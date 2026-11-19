@@ -1,0 +1,124 @@
+#!/usr/bin/env node
+/**
+ * `navara-forest-tiles <config>`: writes a 3D Tiles tileset of instanced
+ * trees from GeoJSON points and tree models, as a configuration file says.
+ */
+import { existsSync, readdirSync } from "node:fs";
+import { mkdir, readFile, writeFile } from "node:fs/promises";
+import { dirname, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+
+import { buildTreeTiles, treesFromGeoJson } from "./index";
+
+const USAGE = `Usage: navara-forest-tiles <config.json | config.mjs>
+
+Writes a 3D Tiles 1.1 tileset of instanced trees (EXT_mesh_gpu_instancing)
+from the Point and MultiPoint features of a GeoJSON file. "model" is the
+tree model of every tree, or "models" maps the values of the "species"
+property to models ("default" for trees without one). A model is a GLB, Y up,
+in meters, with its origin at the foot of the trunk. Paths are relative to
+the configuration; "output" must not exist or be empty. For example:
+
+{
+  "input": "trees.geojson",
+  "output": "forest",
+  "models": { "default": "broadleaf.glb", "pine": "pine.glb" },
+  "species": "species",
+  "size": "height",
+  "rotation": "heading",
+  "properties": ["species", "height"],
+  "maxTreesPerTile": 2000
+}
+`;
+
+type Config = {
+  input: string;
+  output: string;
+  model?: string;
+  models?: Record<string, string>;
+  species?: string;
+  size?: string;
+  rotation?: string;
+  properties?: string[] | Record<string, string>;
+  maxTreesPerTile?: number;
+};
+
+async function loadConfig(path: string): Promise<Config> {
+  const config = path.endsWith(".json")
+    ? JSON.parse(await readFile(path, "utf8"))
+    : ((await import(pathToFileURL(path).href)) as { default: unknown })
+        .default;
+  if (typeof config !== "object" || config === null) {
+    throw new Error("the configuration must be an object");
+  }
+  const { input, output, model, models } = config as Config;
+  if (typeof input !== "string" || typeof output !== "string") {
+    throw new Error('the configuration needs "input" and "output"');
+  }
+  if (!model === !models) {
+    throw new Error('the configuration needs one of "model" and "models"');
+  }
+  return config as Config;
+}
+
+async function main(args: string[]) {
+  if (args.length !== 1 || args[0] === "--help" || args[0] === "-h") {
+    process.stdout.write(USAGE);
+    process.exit(args.length === 1 ? 0 : 1);
+  }
+  const configPath = resolve(args[0]);
+  const config = await loadConfig(configPath);
+  const base = dirname(configPath);
+  const output = resolve(base, config.output);
+  if (existsSync(output) && readdirSync(output).length > 0) {
+    throw new Error(`the output ${output} is not empty`);
+  }
+
+  const modelPaths = config.models ?? { default: config.model as string };
+  const models: Record<string, Uint8Array> = {};
+  for (const [key, path] of Object.entries(modelPaths)) {
+    models[key] = new Uint8Array(await readFile(resolve(base, path)));
+  }
+  const geojson = JSON.parse(
+    await readFile(resolve(base, config.input), "utf8"),
+  );
+  const { trees, skipped } = treesFromGeoJson(geojson, {
+    species: config.species,
+    size: config.size,
+    rotation: config.rotation,
+  });
+  const result = buildTreeTiles(trees, models, {
+    maxTreesPerTile: config.maxTreesPerTile,
+    properties: config.properties,
+  });
+
+  let bytes = 0;
+  for (const [path, data] of result.files) {
+    const target = join(output, path);
+    await mkdir(dirname(target), { recursive: true });
+    await writeFile(target, data);
+    bytes += data.byteLength;
+  }
+  const lines = [
+    `${trees.length} trees, ${result.files.size} files, ${(bytes / 1e6).toFixed(1)} MB in ${output}`,
+    ...result.species.map(
+      (s) =>
+        `  ${s.species}: ${s.trees} trees, ${s.tiles} tiles, ${s.levels} levels (${s.directory}/)`,
+    ),
+    `  properties: ${
+      result.properties
+        .map((p) => (p.id === p.source ? p.id : `${p.id} (from "${p.source}")`))
+        .join(", ") || "none"
+    }`,
+  ];
+  if (skipped > 0)
+    lines.push(`  skipped ${skipped} features that are not points`);
+  process.stdout.write(`${lines.join("\n")}\n`);
+}
+
+main(process.argv.slice(2)).catch((error: unknown) => {
+  process.stderr.write(
+    `navara-forest-tiles: ${error instanceof Error ? error.message : error}\n`,
+  );
+  process.exit(1);
+});

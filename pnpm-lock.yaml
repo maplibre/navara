@@ -168,6 +168,12 @@ importers:
         specifier: 1.65.0
         version: 1.65.0
 
+  web/experimental/navara_forest_tiles:
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
+
   web/experimental/navara_three_flood_mesh:
     dependencies:
       '@navaramap/engine-api':

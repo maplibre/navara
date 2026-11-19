@@ -1,0 +1,11 @@
+{
+  "extends": "../../tsconfig.common.json",
+  "include": ["src"],
+  "exclude": [
+    "./dist",
+    "./node_modules",
+    "./src/**/*.test.ts",
+    "./src/__fixtures__",
+    "./src/cli.ts"
+  ]
+}
