@@ -41,7 +41,19 @@ pub struct ScatteredTree {
     pub y: f64,
     /// Heading in degrees clockwise from north, stable for the tree.
     pub bearing: f32,
+    /// Ground meters per screen pixel past which the tree is not drawn: where
+    /// the trees of its level, the coarsest zoom whose tiles hold it, come
+    /// closer than [`FADE_OUT_SPACING_PX`] on screen.
+    pub fade_out_mpp: f32,
 }
+
+/// On-screen spacing in pixels below which a level's trees are faded out.
+/// With the default `maxSse` a vector tile stays drawn while it spans about
+/// 512 to 1024 pixels (measured), so its finest trees, 1/64 of it apart at
+/// 4096 a tile, are 8 to 16 pixels apart: they arrive faded out, and are
+/// drawn in full by the time the tile splits and its children's trees arrive
+/// at 8.
+pub const FADE_OUT_SPACING_PX: f64 = 8.0;
 
 fn mix(mut h: u64) -> u64 {
     h ^= h >> 33;
@@ -161,10 +173,26 @@ impl TreeScatter {
                 if x < x0 || x >= x1 || y < y0 || y >= y1 || !inside(x, y) {
                     continue;
                 }
+                // Walk up past the coarse cell while each parent still passes
+                // its candidate down this way: the tree is in those levels too.
+                let (mut ui, mut uj, mut survives) = (ci, cj, m);
+                for level in (0..coarse).rev() {
+                    let child = (ui & 1) | ((uj & 1) << 1);
+                    (ui, uj) = (ui >> 1, uj >> 1);
+                    if cell_hash(level, ui, uj, 0) & 3 != child {
+                        break;
+                    }
+                    survives += 1;
+                }
+                // Its level: the coarsest zoom whose tiles sample it.
+                let level = k.saturating_sub(self.per_side_bits() + survives);
+                let spacing =
+                    WORLD_METERS * lat.cos() / 2f64.powi((level + self.per_side_bits()) as i32);
                 emit(ScatteredTree {
                     x,
                     y,
                     bearing: (unit(cell_hash(k, i, j, 3)) * 360.0) as f32,
+                    fade_out_mpp: (spacing / FADE_OUT_SPACING_PX) as f32,
                 });
             }
         }
@@ -290,6 +318,27 @@ mod tests {
         // 300 trees/ha: fine cells 2^-23 of the world; 4096 cells, 64 a side.
         assert_eq!(scatter().fine_level(), 23);
         assert_eq!(scatter().full_detail_zoom(), 17);
+    }
+
+    #[test]
+    fn a_tree_fades_out_at_the_spacing_of_the_coarsest_tile_holding_it() {
+        let s = scatter();
+        let mut fades = vec![];
+        s.trees_in(
+            Z14,
+            EXTENT,
+            [0.0, 0.0, EXTENT, EXTENT],
+            |_, _| true,
+            |t| fades.push(t.fade_out_mpp),
+        );
+        // z14 at Paris: tiles 1.6 km, cells 1/64 of that.
+        let cell = 40_075_016.686 / 2f64.powi(14) * 48.86f64.to_radians().cos() / 64.0;
+        let z14 = (cell / FADE_OUT_SPACING_PX) as f32;
+        assert!(fades.iter().all(|&f| f >= z14 * 0.999));
+        // A quarter of a z14 tile's trees already sit in its parent's, and so on.
+        let coarser = fades.iter().filter(|&&f| f > z14 * 1.5).count() as f64;
+        let share = coarser / fades.len() as f64;
+        assert!((share - 0.25).abs() < 0.05, "{share}");
     }
 
     #[test]

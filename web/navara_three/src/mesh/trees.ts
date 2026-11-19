@@ -12,11 +12,13 @@ import {
   Mesh,
   Quaternion,
   Vector3,
+  type Material,
 } from "three";
 
 import type { Color } from "../Color";
 import type { EventContext } from "../event/context";
 import { createGltfLoader } from "../loaders";
+import { createReplacer } from "../utils";
 
 import { ModelMesh, type ModelMeshMaterial } from "./model";
 import { canopyColorOf, type TreePart } from "./treeCanopyColor";
@@ -96,6 +98,54 @@ const unitOf = (bearing: number) => {
   return x - Math.floor(x);
 };
 
+/**
+ * Fades each tree out as the trees of its level close up on screen: drawn
+ * in full until the ground under it is half its `treeFadeMpp` meters per
+ * pixel, gone past it, and dithered (no blending, so it stays in the
+ * G-buffer) in between. A tree faded out is moved off screen.
+ */
+function applyTreeFade(material: Material, viewportHeight: { value: number }) {
+  const transform = material.onBeforeCompile.bind(material);
+  const programCacheKey = material.customProgramCacheKey.bind(material);
+  material.onBeforeCompile = (shader, renderer) => {
+    transform(shader, renderer);
+    shader.uniforms.nvrTreeViewportHeight = viewportHeight;
+    shader.vertexShader = createReplacer(shader.vertexShader)
+      .replace(
+        "void main() {",
+        `in float treeFadeMpp;
+uniform float nvrTreeViewportHeight;
+out float nvrTreeFade;
+void main() {`,
+      )
+      .replace(
+        "#include <project_vertex>",
+        `#include <project_vertex>
+{
+  // Ground meters per CSS pixel at the tree's foot.
+  float depth = -(modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).z;
+  float mpp = depth * 2.0 / (projectionMatrix[1][1] * nvrTreeViewportHeight);
+  nvrTreeFade = 1.0 - smoothstep(0.5 * treeFadeMpp, treeFadeMpp, mpp);
+}`,
+      )
+      .replace(
+        "#include <logdepthbuf_vertex>",
+        `#include <logdepthbuf_vertex>
+if (nvrTreeFade <= 0.0) gl_Position = vec4(2.0, 2.0, 0.0, 1.0);`,
+      ).source;
+    shader.fragmentShader = createReplacer(shader.fragmentShader).replace(
+      "void main() {",
+      `in float nvrTreeFade;
+void main() {
+  // Interleaved gradient noise: an even screen-door pattern.
+  if (nvrTreeFade < 1.0 &&
+      fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715)))) >= nvrTreeFade)
+    discard;`,
+    ).source;
+  };
+  material.customProgramCacheKey = () => `${programCacheKey()}|nvr-tree-fade`;
+}
+
 const WGS84_A2 = 6378137 ** 2;
 const WGS84_B2 = 6356752.314245 ** 2;
 const Z_AXIS = new Vector3(0, 0, 1);
@@ -141,6 +191,8 @@ export class TreesMesh extends ModelMesh {
       center: Vector3;
       positions: Float32Array;
       bearings: Float32Array;
+      /** Per tree: ground meters per pixel past which it is not drawn. */
+      fadeOutMpp: Float32Array;
       featureIndices: Uint32Array;
       batchIds: Uint32Array;
     },
@@ -152,6 +204,10 @@ export class TreesMesh extends ModelMesh {
       geometry.setAttribute(
         "_batchid",
         new InstancedBufferAttribute(Float32Array.from(data.featureIndices), 1),
+      );
+      geometry.setAttribute(
+        "treeFadeMpp",
+        new InstancedBufferAttribute(data.fadeOutMpp, 1),
       );
       const mesh = new InstancedMesh(geometry, part.material.clone(), count);
       group.add(mesh);
@@ -178,6 +234,13 @@ export class TreesMesh extends ModelMesh {
     this.positions = data.positions;
     this.material = t.material;
     this.position.copy(data.center);
+    const viewportHeight = { value: 1 };
+    for (const mesh of meshes) {
+      applyTreeFade(mesh.material as Material, viewportHeight);
+      mesh.onBeforeRender = (renderer) => {
+        viewportHeight.value = renderer.domElement.clientHeight || 1;
+      };
+    }
     this.placeTrees();
   }
 
@@ -189,7 +252,8 @@ export class TreesMesh extends ModelMesh {
   instanceBytes(): number {
     return this.meshes.reduce(
       (sum, mesh) =>
-        sum + mesh.instanceMatrix.array.byteLength + mesh.count * 4 * 2, // `_batchid` and `batchId`
+        // Per tree, beside its matrix: `_batchid`, `batchId`, `treeFadeMpp`.
+        sum + mesh.instanceMatrix.array.byteLength + mesh.count * 4 * 3,
       0,
     );
   }
@@ -251,9 +315,17 @@ export async function createTreesMesh(
   const positions = g.position ? buf.removeF32(g.position.data) : undefined;
   const batchIds = buf.removeF32(g.batch_ids.data);
   const bearings = g.bearings ? buf.removeF32(g.bearings.data) : undefined;
+  // `[min, max]` ground meters per pixel per tree; a tree always drawn has an
+  // infinite `max`, which the shader takes as the largest float.
+  const bands = g.scale_bands ? buf.removeF32(g.scale_bands.data) : undefined;
   const featureIndices = buf.u32(g.batch_index.data)?.slice();
   const url = t.material.url;
-  if (!url || !positions || !batchIds || !bearings || !featureIndices) return;
+  if (!url || !positions || !batchIds || !bearings || !bands || !featureIndices)
+    return;
+  const fadeOutMpp = Float32Array.from(
+    { length: featureIndices.length },
+    (_, i) => Math.min(bands[i * 2 + 1], 3.4e38),
+  );
   const model = await loadTreeModel(url);
   if (!model) return;
   const { tx, ty, tz } = t.transform;
@@ -261,6 +333,7 @@ export async function createTreesMesh(
     center: new Vector3(tx, ty, tz),
     positions,
     bearings,
+    fadeOutMpp,
     featureIndices,
     batchIds: Uint32Array.from(batchIds),
   });

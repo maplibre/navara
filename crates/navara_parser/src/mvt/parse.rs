@@ -379,11 +379,13 @@ fn projection_of(config: &LayerParseConfig) -> usize {
     if config.flat { FLAT } else { GEOGRAPHIC }
 }
 
-/// A tree's heading, carried as an always-shown anchor's bearing.
-fn tree_line(bearing: f32) -> AlongLine {
+/// A tree's heading, carried as an anchor's bearing, and the scale band it
+/// is drawn over: up to `fade_out_mpp` ground meters per pixel, always when
+/// `None`.
+fn tree_line(bearing: f32, fade_out_mpp: Option<f32>) -> AlongLine {
     AlongLine {
         bearing,
-        scale_band: ALWAYS_SHOWN,
+        scale_band: fade_out_mpp.map_or(ALWAYS_SHOWN, |mpp| [0.0, mpp]),
         path: None,
     }
 }
@@ -689,7 +691,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 }
             };
             let line = (emitter.kind == LayerParseKind::Trees)
-                .then(|| tree_line(bearing_at(coords.x, coords.y)));
+                .then(|| tree_line(bearing_at(coords.x, coords.y), None));
             self.push_point(index, emitter.kind, coords, world_pos, line);
         }
     }
@@ -810,7 +812,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                     emitter.kind,
                     coords,
                     world_pos,
-                    Some(tree_line(tree.bearing)),
+                    Some(tree_line(tree.bearing, Some(tree.fade_out_mpp))),
                 );
             }
         }
