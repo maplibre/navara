@@ -4,6 +4,7 @@ use std::sync::Arc;
 use bevy_ecs::{entity::Entity, system::Commands};
 use navara_buffer_store::BufferStore;
 use navara_component::{OrderByDistance, Priority};
+use navara_core::{TileXYZ, TilingScheme};
 use navara_data_requester::{DataRequester, DataRequesterStatus};
 use navara_feature_component::batch::BatchTable;
 use navara_material::Appearance;
@@ -41,6 +42,36 @@ impl OwnedMatchedLayerInfo {
 pub struct MvtSource {
     pub url: String,
     pub layers: Vec<OwnedMatchedLayerInfo>,
+    /// The source's deepest zoom: a tile past it (a trees-only layer's detail
+    /// tile, see `TraversalConfig::with_tree_detail`) fetches and parses its
+    /// ancestor at this zoom.
+    pub max_zoom: usize,
+}
+
+impl MvtSource {
+    /// The URL of the data `coords` draws from. A tile past `max_zoom` fetches
+    /// its ancestor, as its siblings do. Requests for one URL share one buffer,
+    /// which a parse takes, so the fragment (never sent; the HTTP cache serves
+    /// the repeats) gives each drawn tile its own.
+    fn tile_url(&self, coords: TileXYZ) -> String {
+        let data_coords = self.data_coords(coords);
+        let url = TilingScheme::WebMercator { tms: false }.tile_url(&self.url, data_coords);
+        if data_coords == coords {
+            url
+        } else {
+            format!("{url}#{}/{}/{}", coords.z, coords.x, coords.y)
+        }
+    }
+
+    /// The tile whose data `coords` draws from.
+    fn data_coords(&self, coords: TileXYZ) -> TileXYZ {
+        let up = coords.z.saturating_sub(self.max_zoom);
+        TileXYZ {
+            x: coords.x >> up,
+            y: coords.y >> up,
+            z: coords.z - up,
+        }
+    }
 }
 
 impl VectorTileSource for MvtSource {
@@ -58,15 +89,9 @@ impl VectorTileSource for MvtSource {
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool {
-        let requested = request_mvt_data(
-            commands,
-            tile,
-            buf,
-            &self.url,
-            handle,
-            data_requesters,
-            priority,
-        );
+        let url = self.tile_url(tile.coords);
+        let requested =
+            request_mvt_data(commands, tile, buf, url, handle, data_requesters, priority);
         if let Some(e) = requested {
             tc.requested_tile_caches.insert(handle, e);
         }
@@ -85,6 +110,8 @@ impl VectorTileSource for MvtSource {
         data_requester: Option<&DataRequester>,
     ) -> Option<Vec<Entity>> {
         let data_req = data_requester?;
+        let data_coords = self.data_coords(tile.coords);
+        let drawn = (data_coords != tile.coords).then_some(tile.coords);
 
         #[cfg(feature = "delegated_worker")]
         {
@@ -98,7 +125,8 @@ impl VectorTileSource for MvtSource {
                 buf,
                 rendered_tile,
                 _tile_handle,
-                tile.coords,
+                data_coords,
+                drawn,
                 tile.extent,
                 order,
                 &self.layers,
@@ -120,7 +148,8 @@ impl VectorTileSource for MvtSource {
                 batch_table,
                 buf,
                 mvt_bin,
-                tile.coords,
+                data_coords,
+                drawn,
                 &matched_layers,
                 Some((_tile_handle, tile.extent)),
                 order,
@@ -141,5 +170,37 @@ impl VectorTileSource for MvtSource {
             Some((_, dr)) if matches!(dr.status, DataRequesterStatus::Fail) => ReadyState::Failed,
             _ => ReadyState::Pending,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_past_max_zoom_fetches_its_ancestor_under_its_own_key() {
+        let source = MvtSource {
+            url: "https://t.example/{z}/{x}/{y}.pbf".to_string(),
+            layers: vec![],
+            max_zoom: 14,
+        };
+        let at_max = TileXYZ {
+            x: 8296,
+            y: 5636,
+            z: 14,
+        };
+        assert_eq!(
+            source.tile_url(at_max),
+            "https://t.example/14/8296/5636.pbf"
+        );
+        let detail = TileXYZ {
+            x: 8296 * 8 + 5,
+            y: 5636 * 8 + 2,
+            z: 17,
+        };
+        assert_eq!(
+            source.tile_url(detail),
+            "https://t.example/14/8296/5636.pbf#17/66373/45090"
+        );
     }
 }

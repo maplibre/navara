@@ -21,8 +21,7 @@ use navara_feature_component::batch::BatchTable;
 use navara_material::Appearance;
 use navara_math::{FloatType, Vec3};
 use navara_parser::mvt::{
-    LayerParseConfig, LayerParseKind, MvtLayerData, PackedMvtStreamsCursor, ParsedMvtGroupHeader,
-    UnpackedMvtGroup,
+    LayerParseKind, MvtLayerData, PackedMvtStreamsCursor, ParsedMvtGroupHeader, UnpackedMvtGroup,
 };
 use navara_tile_component::TileHandle;
 use navara_vector_tile::{RenderedTile, TileCacheManager};
@@ -37,7 +36,7 @@ use navara_worker::{
 use crate::source::OwnedMatchedLayerInfo;
 
 use super::process::{
-    build_accumulated_geometry, layer_parse_config, spawn_finalized_group, to_appearance_kind,
+    build_accumulated_geometry, spawn_finalized_group, tile_parse_configs, to_appearance_kind,
 };
 
 /// Spawn a delegated MVT parse task and its finalize context. Shared by the
@@ -52,16 +51,14 @@ pub(crate) fn spawn_parse_mvt_task(
     rendered_tile: Entity,
     tile_handle: TileHandle,
     coords: TileXYZ,
+    drawn: Option<TileXYZ>,
     tile_extent: Extent<FloatType, Radians>,
     order: &OrderByDistance,
     layers: &[OwnedMatchedLayerInfo],
     pbf_handle: Handle,
     compression: u8,
 ) -> Option<Vec<Entity>> {
-    let configs: Vec<LayerParseConfig> = layers
-        .iter()
-        .map(|l| layer_parse_config(&l.as_ref()))
-        .collect();
+    let configs = tile_parse_configs(layers.iter().map(OwnedMatchedLayerInfo::as_ref), drawn);
     if configs.is_empty() {
         // No task (and thus no finalize) will ever consume the pbf; free it now
         // instead of leaving it resident until the tile's data requester is

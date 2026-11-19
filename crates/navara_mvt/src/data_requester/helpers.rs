@@ -1,7 +1,6 @@
 use bevy_ecs::{entity::Entity, system::Commands};
 use navara_buffer_store::BufferStore;
 use navara_component::{OrderByDistance, Priority};
-use navara_core::TilingScheme;
 use navara_data_requester::{DataRequester, DataRequesterExtension};
 use navara_tile_component::{TileHandle, VectorTile};
 
@@ -11,7 +10,7 @@ pub(crate) fn request_mvt_data(
     commands: &mut Commands,
     tile: &mut VectorTile,
     buf: &mut BufferStore,
-    url: &str,
+    url: String,
     handle: TileHandle,
     data_requesters: &MvtDataRequesterQuery,
     priority: Priority,
@@ -24,11 +23,7 @@ pub(crate) fn request_mvt_data(
     let e = commands
         .spawn((
             MvtDataRequesterMarker(handle),
-            DataRequester::from_store(
-                TilingScheme::WebMercator { tms: false }.tile_url(url, tile.coords),
-                buf,
-                DataRequesterExtension::Mvt,
-            ),
+            DataRequester::from_store(url, buf, DataRequesterExtension::Mvt),
             OrderByDistance {
                 sse: tile.sse,
                 distance: tile.distance_from_camera,

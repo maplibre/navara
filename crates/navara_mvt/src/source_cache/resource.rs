@@ -2,6 +2,7 @@ pub use navara_vector_tile::{
     SourceId, TraversalConfig, VectorTileSourceCache, VectorTileSourceResources,
 };
 
+use navara_core::is_pmtiles_url;
 use navara_layer::MvtLayer;
 
 /// Backward compatibility aliases.
@@ -42,6 +43,13 @@ impl MvtSourceId for SourceId {
             source.overscaled_max_zoom(),
             dynamic_sse_scale,
         );
+        // Detail tiles fetch their `max_zoom` ancestor by URL; a PMTiles
+        // archive resolves tiles through its directory instead.
+        let traversal_config = if is_pmtiles_url(&url) {
+            traversal_config
+        } else {
+            traversal_config.with_tree_detail(&layer.appearances)
+        };
 
         Some(SourceId::new(url, traversal_config))
     }

@@ -26,6 +26,7 @@ use navara_vector_tile::VectorTileFeatureMarker;
 // ============================================================================
 
 /// Information about a matched layer for multi-layer processing.
+#[derive(Clone, Copy)]
 pub struct MatchedLayerInfo<'a> {
     /// The layer ID
     pub layer_id: &'a str,
@@ -109,6 +110,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                 scatter: Some(TreeScatter {
                     density: m.density,
                     max_per_tile: m.max_per_tile,
+                    target: None,
                 }),
                 ..point_emitter(
                     LayerParseKind::Trees,
@@ -136,6 +138,31 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
     }
 }
 
+/// The parse configurations of `layers` for a tile drawn as `drawn` when it
+/// is finer than the tile whose data is parsed (see
+/// `TraversalConfig::with_tree_detail`): its trees are scattered for it alone.
+pub(crate) fn tile_parse_configs<'a>(
+    layers: impl IntoIterator<Item = MatchedLayerInfo<'a>>,
+    drawn: Option<TileXYZ>,
+) -> Vec<LayerParseConfig> {
+    layers
+        .into_iter()
+        .map(|layer| {
+            let mut config = layer_parse_config(&layer);
+            if let Some(drawn) = drawn {
+                for scatter in config
+                    .point_emitters
+                    .iter_mut()
+                    .filter_map(|e| e.scatter.as_mut())
+                {
+                    scatter.target = Some([drawn.z as u32, drawn.x as u32, drawn.y as u32]);
+                }
+            }
+            config
+        })
+        .collect()
+}
+
 pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind {
     match kind {
         LayerParseKind::Point => GeometryAppearanceKind::Point,
@@ -160,6 +187,7 @@ pub fn construct_geometry_multi_layer(
     buf: &mut BufferStore,
     mvt_bin: Vec<u8>,
     xyz: TileXYZ,
+    drawn: Option<TileXYZ>,
     matched_layers: &[MatchedLayerInfo],
     tile_info: Option<(TileHandle, Extent<FloatType, Radians>)>,
     order: &OrderByDistance,
@@ -172,7 +200,7 @@ pub fn construct_geometry_multi_layer(
         .map(|(_, ext)| Aabb::from_extent_f64(ext, 0., 1.).center)
         .unwrap_or(Vec3::ZERO);
 
-    let configs: Vec<LayerParseConfig> = matched_layers.iter().map(layer_parse_config).collect();
+    let configs = tile_parse_configs(matched_layers.iter().cloned(), drawn);
 
     // A tile with nothing for these layers is still parsed: `Some` of no
     // features, never `None`, which the traversal reads as "still pending" and
@@ -603,6 +631,7 @@ mod test {
             &mut buf,
             input.mvt_bin.clone(),
             xyz,
+            None,
             &matched_layers,
             None,
             &order,
@@ -723,6 +752,7 @@ mod test {
             &mut buf,
             input.mvt_bin.clone(),
             TileXYZ { x: 0, y: 0, z: 0 },
+            None,
             &matched_layers,
             None,
             &OrderByDistance {

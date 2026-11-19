@@ -26,6 +26,11 @@ pub struct TreeScatter {
     pub density: f32,
     /// Most candidates one tile samples.
     pub max_per_tile: u32,
+    /// The tile drawn, `[z, x, y]`, when it is finer than the tile parsed: a
+    /// tile past the source's `maxZoom` parses its ancestor's data and keeps
+    /// only its own part, sampled at its own zoom.
+    #[serde(default)]
+    pub target: Option<[u32; 3]>,
 }
 
 /// One tree of a tile.
@@ -70,8 +75,33 @@ impl TreeScatter {
         (cells.log2().ceil().max(0.0) as u32).min(MAX_LEVEL)
     }
 
-    /// The trees of tile `z/x/y` inside `[x0, x1) × [y0, y1)` (tile units of
-    /// a tile `extent` wide, clipped to the tile) for which `inside` holds.
+    /// Levels of cells per tile side a tile may sample: at most
+    /// `max_per_tile` cells in all.
+    fn per_side_bits(&self) -> u32 {
+        (f64::from(self.max_per_tile.max(1)).log2() / 2.0).floor() as u32
+    }
+
+    /// The coarsest zoom whose tiles draw every tree: past it, a tile draws
+    /// what its parent draws.
+    pub fn full_detail_zoom(&self) -> u32 {
+        self.fine_level().saturating_sub(self.per_side_bits())
+    }
+
+    /// The drawn tile's part of the parsed tile `z/x/y`, in its tile units,
+    /// `[x0, y0, x1, y1]`.
+    pub fn drawn_rect(&self, (z, tile_x, tile_y): (u32, u32, u32), extent: f64) -> [f64; 4] {
+        let Some([tz, tx, ty]) = self.target else {
+            return [0.0, 0.0, extent, extent];
+        };
+        let scale = 2f64.powi(tz as i32 - z as i32);
+        let x0 = (f64::from(tx) / scale - f64::from(tile_x)) * extent;
+        let y0 = (f64::from(ty) / scale - f64::from(tile_y)) * extent;
+        [x0, y0, x0 + extent / scale, y0 + extent / scale]
+    }
+
+    /// The trees inside `[x0, x1) × [y0, y1)` (in units of the parsed tile
+    /// `z/x/y`, `extent` wide) for which `inside` holds, of the drawn tile:
+    /// [`Self::target`] if set, else the parsed tile itself.
     pub fn trees_in(
         &self,
         (z, tile_x, tile_y): (u32, u32, u32),
@@ -83,16 +113,15 @@ impl TreeScatter {
         if self.density <= 0.0 || self.max_per_tile == 0 {
             return;
         }
-        let [x0, y0] = [x0.max(0.0), y0.max(0.0)];
-        let [x1, y1] = [x1.min(extent), y1.min(extent)];
+        let [rx0, ry0, rx1, ry1] = self.drawn_rect((z, tile_x, tile_y), extent);
+        let [x0, y0] = [x0.max(rx0), y0.max(ry0)];
+        let [x1, y1] = [x1.min(rx1), y1.min(ry1)];
         if x0 >= x1 || y0 >= y1 {
             return;
         }
         let k = self.fine_level();
-        // Levels of cells per tile side the tile may sample: at most
-        // `max_per_tile` cells in all.
-        let per_side_bits = (f64::from(self.max_per_tile).log2() / 2.0).floor() as u32;
-        let m = k.saturating_sub(z + per_side_bits);
+        let drawn_zoom = self.target.map_or(z, |[tz, _, _]| tz);
+        let m = k.saturating_sub(drawn_zoom + self.per_side_bits());
         let coarse = k - m;
         // Tile units → fine cells: a tile is 2^(K - z) fine cells across.
         let fine_per_unit = 2f64.powi(k as i32 - z as i32) / extent;
@@ -198,6 +227,7 @@ mod tests {
         TreeScatter {
             density: 300.0,
             max_per_tile: 4096,
+            target: None,
         }
     }
 
@@ -237,6 +267,29 @@ mod tests {
         let side = 40_075_016.686 / 2f64.powi(17) * (48.86f64).to_radians().cos();
         let per_hectare = trees / (side * side) * 10_000.0;
         assert!((per_hectare - 300.0).abs() < 30.0, "{per_hectare} trees/ha");
+    }
+
+    #[test]
+    fn a_detail_tile_parsed_from_its_ancestor_draws_what_it_would_draw_itself() {
+        // The z16 tile at the south-east corner of the z14 tile.
+        let detail = (16, Z14.1 * 4 + 3, Z14.2 * 4 + 3);
+        let from_ancestor = TreeScatter {
+            target: Some([detail.0, detail.1, detail.2]),
+            ..scatter()
+        };
+        let mut via_ancestor = global(&all(&from_ancestor, Z14), Z14);
+        let mut direct = global(&all(&scatter(), detail), detail);
+        via_ancestor.sort_unstable();
+        direct.sort_unstable();
+        assert!(!direct.is_empty());
+        assert_eq!(via_ancestor, direct);
+    }
+
+    #[test]
+    fn full_detail_is_reached_where_a_tile_holds_every_fine_cell() {
+        // 300 trees/ha: fine cells 2^-23 of the world; 4096 cells, 64 a side.
+        assert_eq!(scatter().fine_level(), 23);
+        assert_eq!(scatter().full_detail_zoom(), 17);
     }
 
     #[test]

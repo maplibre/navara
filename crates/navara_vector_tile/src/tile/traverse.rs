@@ -99,7 +99,7 @@ pub fn traverse_tile(
         .scaled(traversal_config.dynamic_sse_scale() as f64)
         .for_max_sse(max_sse);
 
-    if tile.coords.z > traversal_config.max_zoom && !is_texturized {
+    if tile.coords.z > traversal_config.detail_max_zoom() && !is_texturized {
         return TraversalResult::NotFound;
     }
 
@@ -117,10 +117,10 @@ pub fn traverse_tile(
     let is_culled_by_frustum = !tile.intersect_with_camera_frustum(frustum);
 
     let is_overscaled = ready_parent_tile_handle.is_some()
-        && tile.coords.z > traversal_config.max_zoom
+        && tile.coords.z > traversal_config.detail_max_zoom()
         && tile.coords.z <= traversal_config.overscaled_max_zoom;
 
-    if tile.coords.z > traversal_config.max_zoom && !is_overscaled {
+    if tile.coords.z > traversal_config.detail_max_zoom() && !is_overscaled {
         // Record the inherited drape source even on this early exit: the vector
         // draping resolve reads the field, and a node that never records one (e.g.
         // past `overscaled_max_zoom` on deeply subdivided/upsampled terrain) would

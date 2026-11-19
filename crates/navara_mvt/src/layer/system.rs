@@ -214,6 +214,7 @@ fn create_new_source(
         Box::new(MvtSource {
             url,
             layers: owned_layers,
+            max_zoom: source_id.traversal_config().max_zoom,
         })
     };
 

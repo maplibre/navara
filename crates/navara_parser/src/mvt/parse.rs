@@ -672,6 +672,14 @@ impl<'a> MvtFeatureProcessor<'a> {
             if !source.per_vertex(&emitter) {
                 continue;
             }
+            // A tree point belongs to the one drawn tile holding it.
+            if let Some(scatter) = emitter.scatter {
+                let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+                let [x0, y0, x1, y1] = scatter.drawn_rect(xyz, self.converter.extent());
+                if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                    continue;
+                }
+            }
             let world_pos = match self.height_cache.iter().find(|(h, _)| *h == emitter.height) {
                 Some(&(_, world_pos)) => world_pos,
                 None => {
@@ -1912,6 +1920,7 @@ mod test {
         emitter.scatter = Some(crate::tree_scatter::TreeScatter {
             density: 300.0,
             max_per_tile: 4096,
+            target: None,
         });
         // The western half of a z14 tile in Paris.
         let tile = TileXYZ {
