@@ -12,20 +12,14 @@ import {
   Mesh,
   Quaternion,
   Vector3,
-  type Material,
 } from "three";
 
+import type { Color } from "../Color";
 import type { EventContext } from "../event/context";
 import { createGltfLoader } from "../loaders";
 
 import { ModelMesh, type ModelMeshMaterial } from "./model";
-
-/** One mesh of a tree model, placed in model space. */
-type TreePart = {
-  geometry: BufferGeometry;
-  material: Material;
-  matrix: Matrix4;
-};
+import { canopyColorOf, type TreePart } from "./treeCanopyColor";
 
 /** A tree model, loaded once per URL and shared by every tile. */
 type TreeModel = { parts: TreePart[]; height: number };
@@ -270,4 +264,20 @@ export async function createTreesMesh(
     featureIndices,
     batchIds: Uint32Array.from(batchIds),
   });
+}
+
+/**
+ * The color of a tree model seen from above, to paint the forest it stands
+ * in with a draped canopy polygon under the trees, which carries the forest
+ * where few trees are drawn. It is the average base color of the model's
+ * upward-facing surfaces, weighted by the area they show from above (texture
+ * and vertex colors averaged in) and darkened by the cosine of their tilt, so
+ * trunk sides and the undersides of crowns count for nothing. It matches the
+ * trees' hue, not their lighting: crowns seen from the side render darker
+ * than flat ground under most lights. `undefined` when the model cannot be
+ * loaded or shows nothing from above.
+ */
+export async function treeCanopyColor(url: string): Promise<Color | undefined> {
+  const model = await loadTreeModel(url);
+  return model && canopyColorOf(model);
 }
