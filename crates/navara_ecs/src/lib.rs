@@ -237,6 +237,7 @@ impl App {
             RenderableFeature::Point { render_info, .. } => render_info,
             RenderableFeature::Billboard { render_info, .. } => render_info,
             RenderableFeature::Text { render_info, .. } => render_info,
+            RenderableFeature::Trees { render_info, .. } => render_info,
             _ => unreachable!("Unexpected RenderableFeature type"),
         };
         render_info.is_rendered = true;

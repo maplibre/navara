@@ -20,7 +20,7 @@ use navara_source::{
 use navara_wasm_types::{
     BillboardMaterial, ElevationDecoder, ElevationHeatmapMaterial, HillshadeMaterial,
     ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, RasterMaterial,
-    TerrainMaterial, TextMaterial,
+    TerrainMaterial, TextMaterial, TreesMaterial,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -216,6 +216,10 @@ pub struct VectorLayerDescription {
     pub polyline: Option<PolylineMaterial>,
     #[wasm_bindgen(getter_with_clone)]
     pub polygon: Option<PolygonMaterial>,
+    /// Trees scattered over polygons and placed at points. Vector-tile
+    /// sources only.
+    #[wasm_bindgen(getter_with_clone)]
+    pub trees: Option<TreesMaterial>,
 }
 
 /// Merge a partial material update (`$new`) onto the previous internal material
@@ -270,6 +274,7 @@ impl VectorLayerDescription {
         merge_appearance!(result, self.text.take(), old, Text);
         merge_appearance!(result, self.polyline.take(), old, Polyline);
         merge_appearance!(result, self.polygon.take(), old, Polygon);
+        merge_appearance!(result, self.trees.take(), old, Trees);
         result
     }
 

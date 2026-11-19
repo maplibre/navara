@@ -47,6 +47,7 @@ const MATERIALS = {
   text: ["TextMaterial", "TextMaterial"],
   polyline: ["PolylineMaterial", "PolylineMaterial"],
   polygon: ["PolygonMaterial", "PolygonMaterial"],
+  trees: ["TreesMaterial", "TreesMaterial"],
   model: ["ModelMaterial", "ModelMaterial"],
   raster: ["RasterMaterial", "RasterMaterial"],
   terrain: ["TerrainMaterial", "TerrainMaterial"],

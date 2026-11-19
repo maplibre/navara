@@ -16,6 +16,7 @@ import {
   PolygonMesh,
   PolylineMesh,
 } from "../mesh";
+import { createTreesMesh, TreesMesh } from "../mesh/trees";
 import { FEATURE_RENDER_ORDER, STROKE_RENDER_ORDER } from "../renderOrder";
 import type { Scenes } from "../scene";
 
@@ -94,6 +95,9 @@ export function renderFeature(
   if (f.text) {
     return renderText(ctx, f.text, layerId, pairGroup);
   }
+  if (f.trees) {
+    return createTreesMesh(ctx, f.trees);
+  }
 }
 
 export const isModelFeature = (feature: RenderableFeature): boolean =>
@@ -152,7 +156,7 @@ export async function processRenderableFeatureAdded(
   const id = generate_id_from_entity(ev);
   const feature = ev.feature;
 
-  const { point, billboard, text, polyline, polygon, model } = feature;
+  const { point, billboard, text, polyline, polygon, model, trees } = feature;
 
   const overscaledTileHandle = ev.overscaled_tile_handle;
 
@@ -164,7 +168,7 @@ export async function processRenderableFeatureAdded(
   // in its render/bake scene (see below), by which point `ev` may be gone.
   const bits = ev.bits;
   const renderedType =
-    point || billboard || text
+    point || billboard || text || trees
       ? "point"
       : model
         ? "model"
@@ -189,6 +193,11 @@ export async function processRenderableFeatureAdded(
     // undercounts Draco content). Draco decode inflates geometry markedly.
     if (model && r) {
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
+    }
+    // A tile's trees share the model's buffers; only their instances are
+    // the tile's own.
+    if (trees && r instanceof TreesMesh) {
+      featureHandler.reportFeatureGpuBytes(ev.bits, r.instanceBytes());
     }
     // The billboard image atlas (CPU pixel buffer + GPU texture) is
     // allocated and grown lazily on the JS side as images load, so the
@@ -386,11 +395,12 @@ export async function processRenderableFeatureChanged(
   const overscaledTileHandle = ev.overscaled_tile_handle;
   const tileHandle = overscaledTileHandle?.handle;
 
-  const { point, billboard, text, polyline, polygon, model } = ev.feature;
+  const { point, billboard, text, polyline, polygon, model, trees } =
+    ev.feature;
 
   const active =
-    (point ?? billboard ?? text ?? polyline ?? polygon ?? model)?.active ??
-    true;
+    (point ?? billboard ?? text ?? polyline ?? polygon ?? model ?? trees)
+      ?.active ?? true;
 
   // Capture visibility before material updates to detect changes
   const prevVisible = obj.visible;
@@ -421,6 +431,15 @@ export async function processRenderableFeatureChanged(
   }
   if (obj instanceof ModelMesh && model) {
     processModelChanged(obj, model, active);
+  }
+  if (obj instanceof TreesMesh && trees) {
+    // Fresh positions after a terrain update; none when only the material
+    // changed while the trees were hidden.
+    const position = trees.geometry.position;
+    obj.updateTrees(
+      trees,
+      (position && ctx.buf.removeF32(position.data)) || undefined,
+    );
   }
   if (obj instanceof PolylineMesh && polyline) {
     processPolylineChanged(obj, polyline, active);

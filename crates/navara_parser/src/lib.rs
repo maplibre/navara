@@ -8,3 +8,4 @@ pub mod line_placement;
 pub mod mvt;
 pub mod pmtiles;
 pub mod pnts;
+pub mod tree_scatter;

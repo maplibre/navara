@@ -416,7 +416,10 @@ impl PackedMvtStreamsCursor {
 
         let batch_indices = self.take_u32(lens.batch_indices)?;
         let geometry = match kind {
-            LayerParseKind::Point | LayerParseKind::Billboard | LayerParseKind::Text => {
+            LayerParseKind::Point
+            | LayerParseKind::Billboard
+            | LayerParseKind::Text
+            | LayerParseKind::Trees => {
                 // Unflatten straight off the stream: the `Vec3`s are the owned
                 // buffer, so an intermediate `to_vec` would only be dropped.
                 let coords = unflatten_vec3(self.take_f64_slice(lens.coords)?);

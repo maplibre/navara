@@ -5,7 +5,7 @@ use navara_geometry::{TransferableFloatAttribute, TransferableUintAttribute};
 use navara_layer::LayerId;
 use navara_material::{
     BillboardMaterial, ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial,
-    TextMaterial,
+    TextMaterial, TreesMaterial,
 };
 use navara_math::{FloatType, Transform, Vec3};
 
@@ -52,6 +52,19 @@ pub enum RenderableFeature {
         transform: Transform,
         feature_id: Entity,
         render_info: PointRenderInformation,
+        geometry: TransferablePointGeometry,
+        feature_batch_id: u32,
+        batch_length: u32,
+    },
+    /// A tile's trees: one tree model instanced at every point.
+    Trees {
+        active: bool,
+        material: TreesMaterial,
+        /// The RTC center of `geometry`'s positions.
+        transform: Transform,
+        feature_id: Entity,
+        render_info: PointRenderInformation,
+        /// Positions, feature batch indices and headings (`bearings`).
         geometry: TransferablePointGeometry,
         feature_batch_id: u32,
         batch_length: u32,
@@ -130,6 +143,7 @@ impl RenderableFeature {
     pub fn activate(&mut self, v: bool) {
         match self {
             RenderableFeature::Point { active, .. } => *active = v,
+            RenderableFeature::Trees { active, .. } => *active = v,
             RenderableFeature::Billboard { active, .. } => *active = v,
             RenderableFeature::Text { active, .. } => *active = v,
             RenderableFeature::Polyline { active, .. } => *active = v,
@@ -142,6 +156,7 @@ impl RenderableFeature {
     pub fn is_active(&self) -> bool {
         match self {
             RenderableFeature::Point { active, .. } => *active,
+            RenderableFeature::Trees { active, .. } => *active,
             RenderableFeature::Billboard { active, .. } => *active,
             RenderableFeature::Text { active, .. } => *active,
             RenderableFeature::Polyline { active, .. } => *active,
@@ -179,6 +194,7 @@ impl RenderableFeature {
     pub fn is_rendered(&self) -> bool {
         match self {
             RenderableFeature::Point { render_info, .. } => render_info.is_rendered,
+            RenderableFeature::Trees { render_info, .. } => render_info.is_rendered,
             RenderableFeature::Billboard { render_info, .. } => render_info.is_rendered,
             RenderableFeature::Text { render_info, .. } => render_info.is_rendered,
             RenderableFeature::Polyline { render_info, .. } => render_info.is_rendered,
@@ -191,6 +207,12 @@ impl RenderableFeature {
     pub fn destroy(&mut self, buf: &mut BufferStore, batch_table_res: &mut BatchTable) {
         match self {
             RenderableFeature::Point {
+                geometry,
+                feature_batch_id,
+                render_info,
+                ..
+            }
+            | RenderableFeature::Trees {
                 geometry,
                 feature_batch_id,
                 render_info,

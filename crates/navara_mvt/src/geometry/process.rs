@@ -16,7 +16,7 @@ use navara_material::{Appearance, Placement, SourceGeometryType};
 use navara_math::{FloatType, Transform, Vec3};
 use navara_parser::mvt::{
     LayerParseConfig, LayerParseKind, MvtLayerData, ParsedGeometry, ParsedLayerGroup, PointEmitter,
-    PointPlacement, parse_mvt_tile,
+    PointPlacement, TreeScatter, parse_mvt_tile,
 };
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
 use navara_vector_tile::VectorTileFeatureMarker;
@@ -61,6 +61,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
             Placement::LineCenter => PointPlacement::LineCenter,
         },
         spacing_px,
+        scatter: None,
     };
 
     let mut point_emitters = Vec::new();
@@ -101,6 +102,22 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                     && m.geometry_types.contains(&SourceGeometryType::Polygon);
             }
             Appearance::Polygon(_) => polygon = true,
+            // One tree per point feature, and trees scattered over polygons.
+            Appearance::Trees(m) => point_emitters.push(PointEmitter {
+                from_lines: false,
+                from_polygons: true,
+                scatter: Some(TreeScatter {
+                    density: m.density,
+                    max_per_tile: m.max_per_tile,
+                }),
+                ..point_emitter(
+                    LayerParseKind::Trees,
+                    m.height,
+                    &[SourceGeometryType::Point],
+                    Placement::Point,
+                    0.0,
+                )
+            }),
             _ => {}
         }
     }
@@ -126,6 +143,7 @@ pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind
         LayerParseKind::Text => GeometryAppearanceKind::Text,
         LayerParseKind::Polyline => GeometryAppearanceKind::Polyline,
         LayerParseKind::Polygon => GeometryAppearanceKind::Polygon,
+        LayerParseKind::Trees => GeometryAppearanceKind::Trees,
     }
 }
 
@@ -375,10 +393,12 @@ mod test {
         polygon::PolygonMarker,
         polyline::PolylineMarker,
         text::TextMarker,
+        trees::TreesMarker,
     };
     use navara_layer::LayerId;
     use navara_material::{
         BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
+        TreesMaterial,
     };
 
     /// Helper: encode a zigzag integer (MVT spec parameter encoding).
@@ -852,6 +872,37 @@ mod test {
             .world_mut()
             .query_filtered::<&VectorTileFeatureMarker, With<PointMarker>>();
         assert_eq!(mvt_query.iter(app.world()).count(), 1);
+    }
+
+    #[test]
+    fn trees_scatter_over_polygons_and_stand_at_points() {
+        let layer = make_layer(
+            "landcover",
+            vec![
+                polygon_feature(
+                    &[(1024, 1024), (2048, 1024), (2048, 2048), (1024, 2048)],
+                    vec![],
+                ),
+                point_feature(3072, 3072, vec![]),
+            ],
+            vec![],
+            vec![],
+        );
+        let mvt_bin = encode_tile(vec![layer]);
+
+        let mut app = run_mvt_construct(mvt_bin, vec![Appearance::Trees(TreesMaterial::default())]);
+
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(&BatchedPointGeometry, &TreesMaterial), With<TreesMarker>>();
+        let results: Vec<_> = query.iter(app.world()).collect();
+        assert_eq!(results.len(), 1);
+        let (geom, _) = results[0];
+        // Many trees inside the polygon, one at the point.
+        assert!(geom.coords.len() > 10, "{} trees", geom.coords.len());
+        let buf = app.world().resource::<BufferStore>();
+        let indices = geom.batch_indices(buf).unwrap();
+        assert_eq!(indices.iter().filter(|&&i| i == 1).count(), 1);
     }
 
     #[test]

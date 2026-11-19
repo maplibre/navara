@@ -458,6 +458,91 @@ impl PointMaterial {
     }
 }
 
+/// Trees scattered over polygons and placed at points, one tree model
+/// instanced per tile.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TreesMaterial {
+    pub show: Option<bool>,
+    /// URL of the tree model: a glTF, Y up, in meters, with its origin at the
+    /// foot of the trunk.
+    #[wasm_bindgen(getter_with_clone)]
+    pub url: Option<String>,
+    /// Trees per hectare inside polygons. Defaults to `300`.
+    pub density: Option<f32>,
+    /// Height of a tree in meters. Defaults to `12`.
+    pub size: Option<f32>,
+    /// Spread of tree heights around `size`, as a fraction: each tree is
+    /// `size * (1 ± sizeVariation)`. Defaults to `0.3`.
+    #[wasm_bindgen(js_name = sizeVariation)]
+    #[serde(rename = "sizeVariation")]
+    pub size_variation: Option<f32>,
+    /// Most trees one tile draws; a tile far from the camera draws an even
+    /// subset of the trees. Defaults to `4096`.
+    #[wasm_bindgen(js_name = maxPerTile)]
+    #[serde(rename = "maxPerTile")]
+    pub max_per_tile: Option<u32>,
+    /// Height above the ground in meters. Defaults to `0`.
+    pub height: Option<f32>,
+    #[wasm_bindgen(js_name = clampToGround)]
+    #[serde(rename = "clampToGround")]
+    pub clamp_to_ground: Option<bool>,
+    /// Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.
+    pub color: Option<u32>,
+    #[wasm_bindgen(js_name = castShadow)]
+    #[serde(rename = "castShadow")]
+    pub cast_shadow: Option<bool>,
+    #[wasm_bindgen(js_name = receiveShadow)]
+    #[serde(rename = "receiveShadow")]
+    pub receive_shadow: Option<bool>,
+    /// Apply the lighting equation; see `ModelMaterial.lit`.
+    pub lit: Option<bool>,
+}
+
+impl From<TreesMaterial> for navara_material::TreesMaterial {
+    fn from(val: TreesMaterial) -> Self {
+        val.merge(&navara_material::TreesMaterial::default())
+    }
+}
+
+impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
+    fn from(value: &'a navara_material::TreesMaterial) -> TreesMaterial {
+        TreesMaterial {
+            show: Some(value.show),
+            url: Some(value.url.clone()),
+            density: Some(value.density),
+            size: Some(value.size),
+            size_variation: Some(value.size_variation),
+            max_per_tile: Some(value.max_per_tile),
+            height: Some(value.height),
+            clamp_to_ground: Some(value.clamp_to_ground),
+            color: Some(value.color),
+            cast_shadow: Some(value.cast_shadow),
+            receive_shadow: Some(value.receive_shadow),
+            lit: value.lit,
+        }
+    }
+}
+
+impl TreesMaterial {
+    pub fn merge(&self, other: &navara_material::TreesMaterial) -> navara_material::TreesMaterial {
+        navara_material::TreesMaterial {
+            show: self.show.unwrap_or(other.show),
+            url: self.url.clone().unwrap_or_else(|| other.url.clone()),
+            density: self.density.unwrap_or(other.density),
+            size: self.size.unwrap_or(other.size),
+            size_variation: self.size_variation.unwrap_or(other.size_variation),
+            max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
+            height: self.height.unwrap_or(other.height),
+            clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
+            color: self.color.unwrap_or(other.color),
+            cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),
+            receive_shadow: self.receive_shadow.unwrap_or(other.receive_shadow),
+            lit: self.lit.or(other.lit),
+        }
+    }
+}
+
 #[wasm_bindgen]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NearFar {

@@ -5,6 +5,7 @@
 //! parse core run either inline or inside a Web Worker.
 
 pub use crate::line_placement::{LineAnchors, PointPlacement, PolygonAnchors};
+pub use crate::tree_scatter::TreeScatter;
 
 /// The geometry-appearance kind a parsed group belongs to.
 ///
@@ -17,6 +18,7 @@ pub enum LayerParseKind {
     Text,
     Polyline,
     Polygon,
+    Trees,
 }
 
 impl LayerParseKind {
@@ -28,6 +30,7 @@ impl LayerParseKind {
             LayerParseKind::Text => 2,
             LayerParseKind::Polyline => 3,
             LayerParseKind::Polygon => 4,
+            LayerParseKind::Trees => 5,
         }
     }
 
@@ -39,6 +42,7 @@ impl LayerParseKind {
             2 => Some(LayerParseKind::Text),
             3 => Some(LayerParseKind::Polyline),
             4 => Some(LayerParseKind::Polygon),
+            5 => Some(LayerParseKind::Trees),
             _ => None,
         }
     }
@@ -74,6 +78,9 @@ pub struct PointEmitter {
     /// anchor's sampled path and scale bands.
     #[serde(default = "default_spacing")]
     pub spacing_px: f32,
+    /// How a [`LayerParseKind::Trees`] emitter scatters trees over polygons.
+    #[serde(default)]
+    pub scatter: Option<TreeScatter>,
 }
 
 impl PointEmitter {
@@ -87,6 +94,9 @@ impl PointEmitter {
     /// Where this emitter anchors on a polygon: text and billboards label it
     /// once, point markers mark its vertices.
     pub fn polygon_anchors(&self) -> PolygonAnchors {
+        if self.kind == LayerParseKind::Trees {
+            return PolygonAnchors::Scatter;
+        }
         self.placement
             .polygon_anchors(self.kind != LayerParseKind::Point)
     }

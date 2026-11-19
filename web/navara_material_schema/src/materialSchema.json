@@ -1,6 +1,6 @@
 {
   "layers": {
-    "vector": ["point", "billboard", "text", "polyline", "polygon"],
+    "vector": ["point", "billboard", "text", "polyline", "polygon", "trees"],
     "raster": ["raster", "hillshade", "elevationHeatmap"],
     "terrain": ["terrain"],
     "3d-tiles": ["model"]
@@ -1132,6 +1132,81 @@
         "name": "emissiveColor",
         "kind": "color",
         "doc": "Emissive glow color in 0xRRGGBB format",
+        "applies": "live"
+      }
+    ],
+    "trees": [
+      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "url",
+        "kind": "string",
+        "doc": "URL of the tree model: a glTF, Y up, in meters, with its origin at the foot of the trunk.",
+        "applies": "reload"
+      },
+      {
+        "name": "density",
+        "kind": "number",
+        "doc": "Trees per hectare inside polygons. Defaults to `300`.",
+        "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "size",
+        "kind": "number",
+        "doc": "Height of a tree in meters. Defaults to `12`.",
+        "default": 12,
+        "applies": "live"
+      },
+      {
+        "name": "sizeVariation",
+        "kind": "number",
+        "doc": "Spread of tree heights around `size`, as a fraction: each tree is `size * (1 ± sizeVariation)`. Defaults to `0.3`.",
+        "default": 0.3,
+        "applies": "live"
+      },
+      {
+        "name": "maxPerTile",
+        "kind": "number",
+        "doc": "Most trees one tile draws; a tile far from the camera draws an even subset of the trees. Defaults to `4096`.",
+        "default": 4096,
+        "applies": "reload"
+      },
+      {
+        "name": "height",
+        "kind": "number",
+        "doc": "Height above the ground in meters. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "clampToGround",
+        "kind": "boolean",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "color",
+        "kind": "color",
+        "doc": "Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.",
+        "default": 16777215,
+        "applies": "live"
+      },
+      {
+        "name": "castShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "receiveShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "lit",
+        "kind": "boolean",
+        "doc": "Apply the lighting equation; see `ModelMaterial.lit`.",
         "applies": "live"
       }
     ],

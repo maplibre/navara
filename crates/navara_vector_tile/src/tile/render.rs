@@ -25,37 +25,39 @@ pub struct OwningVectorTile(pub Entity);
 
 /// GPU cost terms of a rendered vector tile, mirroring `TerrainTileGpuCost`:
 /// `geometry` is the buffer-byte measurement taken at finalize
-/// (`estimate_vector_tile_cost`), `billboard_atlases` the JS-measured texture
-/// atlas footprint per billboard feature — billboards pack their images into a
-/// per-mesh atlas that is allocated and grown lazily on the JS side, so only a
-/// JS report (`reportFeatureGpuBytes`) can size it. The owning
+/// (`estimate_vector_tile_cost`), `frontend` what the JS side allocates per
+/// feature on top of the transferred geometry — a billboard's image atlas,
+/// grown lazily as images load, or a tile's tree instance matrices — which
+/// only a JS report (`reportFeatureGpuBytes`) can size. The owning
 /// `TileCost.gpu_est` is kept equal to [`VectorTileGpuCost::total`].
 #[derive(Component, Default, Debug)]
 pub struct VectorTileGpuCost {
     pub geometry: u64,
-    billboard_atlases: FxHashMap<Entity, u64>,
+    /// Bytes the frontend allocates per feature (see `set_frontend_bytes`).
+    frontend: FxHashMap<Entity, u64>,
 }
 
 impl VectorTileGpuCost {
     pub fn new(geometry: u64) -> Self {
         Self {
             geometry,
-            billboard_atlases: FxHashMap::default(),
+            frontend: FxHashMap::default(),
         }
     }
 
-    /// Replaces (not accumulates) the atlas footprint reported for one
-    /// billboard feature; `0` clears the entry (the JS mesh was disposed).
-    pub fn set_billboard_atlas(&mut self, feature: Entity, bytes: u64) {
+    /// Replaces (not accumulates) the bytes the frontend measured for one
+    /// feature's mesh: a billboard's image atlas, a tile's tree instances.
+    /// `0` clears the entry (the JS mesh was disposed).
+    pub fn set_frontend_bytes(&mut self, feature: Entity, bytes: u64) {
         if bytes == 0 {
-            self.billboard_atlases.remove(&feature);
+            self.frontend.remove(&feature);
         } else {
-            self.billboard_atlases.insert(feature, bytes);
+            self.frontend.insert(feature, bytes);
         }
     }
 
     pub fn total(&self) -> u64 {
-        self.billboard_atlases
+        self.frontend
             .values()
             .fold(self.geometry, |acc, b| acc.saturating_add(*b))
     }

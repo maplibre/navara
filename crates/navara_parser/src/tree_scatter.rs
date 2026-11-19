@@ -1,0 +1,274 @@
+//! A world-anchored pattern of tree positions, sampled per vector tile.
+//!
+//! The world is cut into a grid of *fine cells*, `2^-K` of the Web Mercator
+//! square each, with `K` set by the density so that a fine cell holds at most
+//! one tree. Each fine cell holds one candidate at a fixed jittered position,
+//! kept with the probability that turns the cell's ground area into the asked
+//! density (a Mercator cell shrinks on the ground with `cos(lat)`).
+//!
+//! Coarser levels nest: of each 2×2 block of level `l - 1` cells, one
+//! (picked by a hash of the block) carries on to level `l`. A level-`m` cell
+//! therefore holds exactly one candidate, and the candidates of level `m` are
+//! a subset of those of level `m - 1`. A tile samples the level whose cells
+//! make at most `max_per_tile` candidates, so a coarser tile draws an even
+//! subset of what its children draw, and zooming in only adds trees.
+
+/// Earth's circumference along the equator in Web Mercator meters.
+const WORLD_METERS: f64 = 40_075_016.686;
+
+/// Finest level used, whatever the density: cells of 2.4 cm at the equator.
+const MAX_LEVEL: u32 = 30;
+
+/// How trees are sampled for one tile.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TreeScatter {
+    /// Trees per hectare.
+    pub density: f32,
+    /// Most candidates one tile samples.
+    pub max_per_tile: u32,
+}
+
+/// One tree of a tile.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ScatteredTree {
+    /// Position in tile units.
+    pub x: f64,
+    pub y: f64,
+    /// Heading in degrees clockwise from north, stable for the tree.
+    pub bearing: f32,
+}
+
+fn mix(mut h: u64) -> u64 {
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xc4ce_b9fe_1a85_ec53);
+    h ^ (h >> 33)
+}
+
+/// A hash of a cell at a level, with a salt for independent draws.
+fn cell_hash(level: u32, i: u64, j: u64, salt: u64) -> u64 {
+    mix(mix(mix(i ^ (u64::from(level) << 58) ^ salt) ^ j) ^ salt.rotate_left(17))
+}
+
+fn unit(h: u64) -> f64 {
+    (h >> 11) as f64 / (1u64 << 53) as f64
+}
+
+/// A stable heading in degrees for a position, from the bits of its
+/// coordinates.
+pub fn bearing_at(x: f64, y: f64) -> f32 {
+    (unit(mix(x.to_bits() ^ mix(y.to_bits()))) * 360.0) as f32
+}
+
+impl TreeScatter {
+    /// The fine level `K`: the coarsest whose cells at the equator are small
+    /// enough to hold the density at one tree per cell.
+    pub fn fine_level(&self) -> u32 {
+        let per_square_meter = f64::from(self.density.max(0.0)) / 10_000.0;
+        let cells = WORLD_METERS * per_square_meter.sqrt();
+        (cells.log2().ceil().max(0.0) as u32).min(MAX_LEVEL)
+    }
+
+    /// The trees of tile `z/x/y` inside `[x0, x1) × [y0, y1)` (tile units of
+    /// a tile `extent` wide, clipped to the tile) for which `inside` holds.
+    pub fn trees_in(
+        &self,
+        (z, tile_x, tile_y): (u32, u32, u32),
+        extent: f64,
+        [x0, y0, x1, y1]: [f64; 4],
+        mut inside: impl FnMut(f64, f64) -> bool,
+        mut emit: impl FnMut(ScatteredTree),
+    ) {
+        if self.density <= 0.0 || self.max_per_tile == 0 {
+            return;
+        }
+        let [x0, y0] = [x0.max(0.0), y0.max(0.0)];
+        let [x1, y1] = [x1.min(extent), y1.min(extent)];
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let k = self.fine_level();
+        // Levels of cells per tile side the tile may sample: at most
+        // `max_per_tile` cells in all.
+        let per_side_bits = (f64::from(self.max_per_tile).log2() / 2.0).floor() as u32;
+        let m = k.saturating_sub(z + per_side_bits);
+        let coarse = k - m;
+        // Tile units → fine cells: a tile is 2^(K - z) fine cells across.
+        let fine_per_unit = 2f64.powi(k as i32 - z as i32) / extent;
+        let to_fine =
+            |tile: u32, u: f64| f64::from(tile) * extent * fine_per_unit + u * fine_per_unit;
+        let span = |a: f64, b: f64, tile: u32| {
+            let lo = (to_fine(tile, a) / 2f64.powi(m as i32)).floor() as u64;
+            let hi = (to_fine(tile, b) / 2f64.powi(m as i32)).ceil() as u64;
+            lo..hi
+        };
+        let cell_area_at_equator = (WORLD_METERS / 2f64.powi(k as i32)).powi(2);
+        let per_square_meter = f64::from(self.density) / 10_000.0;
+        let fine_cells = 2f64.powi(k as i32);
+
+        for ci in span(x0, x1, tile_x) {
+            for cj in span(y0, y1, tile_y) {
+                // Walk down from the coarse cell to the fine cell carrying
+                // its candidate: each cell passes it to one of its four
+                // children, so every finer cell on the way picks the same.
+                let (mut i, mut j) = (ci, cj);
+                for level in coarse..k {
+                    let pick = cell_hash(level, i, j, 0) & 3;
+                    i = 2 * i + (pick & 1);
+                    j = 2 * j + (pick >> 1);
+                }
+                let h = cell_hash(k, i, j, 1);
+                let fx = (i as f64 + 0.1 + 0.8 * unit(h)) / fine_cells;
+                let fy = (j as f64 + 0.1 + 0.8 * unit(mix(h))) / fine_cells;
+                // Ground area of the cell at its latitude.
+                let lat = (std::f64::consts::PI * (1.0 - 2.0 * fy)).sinh().atan();
+                let keep = per_square_meter * cell_area_at_equator * lat.cos().powi(2);
+                if unit(cell_hash(k, i, j, 2)) >= keep {
+                    continue;
+                }
+                let x = fx * 2f64.powi(z as i32) * extent - f64::from(tile_x) * extent;
+                let y = fy * 2f64.powi(z as i32) * extent - f64::from(tile_y) * extent;
+                if x < x0 || x >= x1 || y < y0 || y >= y1 || !inside(x, y) {
+                    continue;
+                }
+                emit(ScatteredTree {
+                    x,
+                    y,
+                    bearing: (unit(cell_hash(k, i, j, 3)) * 360.0) as f32,
+                });
+            }
+        }
+    }
+}
+
+/// Whether `(x, y)` lies inside the polygon whose rings (outer first, then
+/// holes) are given, by the even-odd rule.
+pub fn inside_rings(rings: &[Vec<(f64, f64)>], x: f64, y: f64) -> bool {
+    let mut inside = false;
+    for ring in rings {
+        let n = ring.len();
+        for a in 0..n {
+            let (xa, ya) = ring[a];
+            let (xb, yb) = ring[(a + 1) % n];
+            if (ya > y) != (yb > y) && x < xa + (y - ya) / (yb - ya) * (xb - xa) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EXTENT: f64 = 4096.0;
+
+    fn all(scatter: &TreeScatter, (z, x, y): (u32, u32, u32)) -> Vec<(f64, f64)> {
+        let mut out = vec![];
+        scatter.trees_in(
+            (z, x, y),
+            EXTENT,
+            [0.0, 0.0, EXTENT, EXTENT],
+            |_, _| true,
+            |t| out.push((t.x, t.y)),
+        );
+        out
+    }
+
+    /// Positions of a tile's trees in the frame of a tile `levels` deeper.
+    fn global(trees: &[(f64, f64)], (z, x, y): (u32, u32, u32)) -> Vec<(u64, u64)> {
+        trees
+            .iter()
+            .map(|&(tx, ty)| {
+                let gx = (f64::from(x) + tx / EXTENT) / 2f64.powi(z as i32);
+                let gy = (f64::from(y) + ty / EXTENT) / 2f64.powi(z as i32);
+                ((gx * 1e12).round() as u64, (gy * 1e12).round() as u64)
+            })
+            .collect()
+    }
+
+    // Paris, z14 and its parent and grandparent.
+    const Z14: (u32, u32, u32) = (14, 8296, 5636);
+    const Z13: (u32, u32, u32) = (13, 4148, 2818);
+    const Z12: (u32, u32, u32) = (12, 2074, 1409);
+
+    fn scatter() -> TreeScatter {
+        TreeScatter {
+            density: 300.0,
+            max_per_tile: 4096,
+        }
+    }
+
+    #[test]
+    fn a_coarser_tile_draws_a_subset_of_its_child() {
+        let s = scatter();
+        let child = global(&all(&s, Z14), Z14);
+        let side = 1e12 / 16384.0;
+        let (cx, cy) = (f64::from(Z14.1) * side, f64::from(Z14.2) * side);
+        for tile in [Z13, Z12] {
+            let in_child: Vec<_> = global(&all(&s, tile), tile)
+                .into_iter()
+                .filter(|&(x, y)| {
+                    let (x, y) = (x as f64, y as f64);
+                    x >= cx && x < cx + side && y >= cy && y < cy + side
+                })
+                .collect();
+            assert!(!in_child.is_empty());
+            for p in &in_child {
+                assert!(
+                    child.contains(p),
+                    "tree {p:?} of {tile:?} missing from the child"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_tile_stays_under_its_cap_and_near_the_density() {
+        let s = scatter();
+        for tile in [Z12, Z13, Z14] {
+            assert!(all(&s, tile).len() <= 4096);
+        }
+        // z17 at Paris: 4096 fine cells fit, so every tree is drawn.
+        let z17 = (17, 8296 * 8, 5636 * 8);
+        let trees = all(&s, z17).len() as f64;
+        let side = 40_075_016.686 / 2f64.powi(17) * (48.86f64).to_radians().cos();
+        let per_hectare = trees / (side * side) * 10_000.0;
+        assert!((per_hectare - 300.0).abs() < 30.0, "{per_hectare} trees/ha");
+    }
+
+    #[test]
+    fn neighbouring_tiles_share_no_tree() {
+        let s = scatter();
+        let left = global(&all(&s, Z14), Z14);
+        let right = global(&all(&s, (14, Z14.1 + 1, Z14.2)), (14, Z14.1 + 1, Z14.2));
+        assert!(left.iter().all(|p| !right.contains(p)));
+    }
+
+    #[test]
+    fn keeps_only_trees_inside_the_polygon() {
+        let square = vec![(0.0, 0.0), (2048.0, 0.0), (2048.0, 2048.0), (0.0, 2048.0)];
+        let hole = vec![
+            (512.0, 512.0),
+            (1536.0, 512.0),
+            (1536.0, 1536.0),
+            (512.0, 1536.0),
+        ];
+        let rings = [square, hole];
+        let mut trees = vec![];
+        scatter().trees_in(
+            Z14,
+            EXTENT,
+            [0.0, 0.0, 2048.0, 2048.0],
+            |x, y| inside_rings(&rings, x, y),
+            |t| trees.push(t),
+        );
+        assert!(!trees.is_empty());
+        for t in trees {
+            assert!(t.x < 2048.0 && t.y < 2048.0);
+            assert!(!(t.x > 512.0 && t.x < 1536.0 && t.y > 512.0 && t.y < 1536.0));
+        }
+    }
+}

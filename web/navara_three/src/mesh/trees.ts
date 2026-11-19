@@ -1,0 +1,273 @@
+import type {
+  TreesMaterial as NavaraTreesMaterial,
+  TreesMesh as NavaraTreesMesh,
+} from "@navaramap/engine";
+import {
+  Box3,
+  BufferGeometry,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  Quaternion,
+  Vector3,
+  type Material,
+} from "three";
+
+import type { EventContext } from "../event/context";
+import { createGltfLoader } from "../loaders";
+
+import { ModelMesh, type ModelMeshMaterial } from "./model";
+
+/** One mesh of a tree model, placed in model space. */
+type TreePart = {
+  geometry: BufferGeometry;
+  material: Material;
+  matrix: Matrix4;
+};
+
+/** A tree model, loaded once per URL and shared by every tile. */
+type TreeModel = { parts: TreePart[]; height: number };
+
+const treeModels = new Map<string, Promise<TreeModel | undefined>>();
+
+/** The tree model at `url`, loaded on first use. */
+function loadTreeModel(url: string): Promise<TreeModel | undefined> {
+  let model = treeModels.get(url);
+  if (!model) {
+    model = createGltfLoader()
+      .loadAsync(url)
+      .then(({ scene }) => {
+        scene.updateMatrixWorld(true);
+        const parts: TreePart[] = [];
+        scene.traverse((object) => {
+          if (!(object instanceof Mesh) || object instanceof InstancedMesh) {
+            return;
+          }
+          const geometry = object.geometry as BufferGeometry;
+          // Bounds before tiles share it: they release its CPU arrays.
+          geometry.computeBoundingSphere();
+          const materials = Array.isArray(object.material)
+            ? object.material
+            : [object.material];
+          parts.push({
+            geometry,
+            material: materials[0],
+            matrix: object.matrixWorld.clone(),
+          });
+        });
+        const height = new Box3().setFromObject(scene).max.y;
+        return parts.length > 0 && height > 0 ? { parts, height } : undefined;
+      })
+      .catch((e: unknown) => {
+        console.warn(`Failed to load tree model: ${url}`, e);
+        return undefined;
+      });
+    treeModels.set(url, model);
+  }
+  return model;
+}
+
+/**
+ * A tile's geometry of one model part: the model's own vertex attributes,
+ * shared by every tile, plus the tile's instance attributes. Disposing it
+ * frees only what is the tile's own.
+ */
+class TileGeometry extends BufferGeometry {
+  private readonly shared: BufferGeometry;
+
+  constructor(shared: BufferGeometry) {
+    super();
+    this.shared = shared;
+    for (const [name, attribute] of Object.entries(shared.attributes)) {
+      this.setAttribute(name, attribute);
+    }
+    this.setIndex(shared.index);
+    this.boundingSphere = shared.boundingSphere;
+  }
+
+  override dispose() {
+    for (const name of Object.keys(this.shared.attributes)) {
+      this.deleteAttribute(name);
+    }
+    this.setIndex(null);
+    super.dispose();
+  }
+}
+
+/** A stable number in [0, 1) from a tree's heading. */
+const unitOf = (bearing: number) => {
+  const x = Math.sin(bearing * 12.9898) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+const WGS84_A2 = 6378137 ** 2;
+const WGS84_B2 = 6356752.314245 ** 2;
+const Z_AXIS = new Vector3(0, 0, 1);
+
+const _p = new Vector3();
+const _up = new Vector3();
+const _east = new Vector3();
+const _north = new Vector3();
+const _frame = new Matrix4();
+const _yaw = new Quaternion();
+const _tree = new Matrix4();
+const _scale = new Vector3();
+const _m = new Matrix4();
+
+function modelMaterial(m: NavaraTreesMaterial): ModelMeshMaterial {
+  return {
+    show: m.show,
+    color: m.color,
+    castShadow: m.castShadow,
+    receiveShadow: m.receiveShadow,
+    lit: m.lit,
+  } as ModelMeshMaterial;
+}
+
+/**
+ * A tile's trees: the tree model's parts instanced once per tree, each tree
+ * upright on the ellipsoid normal at its position, turned to its heading and
+ * scaled to its height. The object sits at the tile's RTC center.
+ */
+export class TreesMesh extends ModelMesh {
+  private readonly meshes: InstancedMesh[];
+  private readonly model: TreeModel;
+  private bearings: Float32Array;
+  private positions: Float32Array;
+  private material: NavaraTreesMaterial;
+
+  constructor(
+    ctx: EventContext,
+    model: TreeModel,
+    t: NavaraTreesMesh,
+    data: {
+      /** The tile's RTC center, which `positions` are relative to. */
+      center: Vector3;
+      positions: Float32Array;
+      bearings: Float32Array;
+      featureIndices: Uint32Array;
+      batchIds: Uint32Array;
+    },
+  ) {
+    const count = data.featureIndices.length;
+    const group = new Group();
+    const meshes = model.parts.map((part) => {
+      const geometry = new TileGeometry(part.geometry);
+      geometry.setAttribute(
+        "_batchid",
+        new InstancedBufferAttribute(Float32Array.from(data.featureIndices), 1),
+      );
+      const mesh = new InstancedMesh(geometry, part.material.clone(), count);
+      group.add(mesh);
+      return mesh;
+    });
+    const perFeature = new Uint32Array(
+      data.featureIndices.reduce((max, i) => Math.max(max, i + 1), 0),
+    );
+    data.featureIndices.forEach((feature, i) => {
+      perFeature[feature] = data.batchIds[i];
+    });
+    super(
+      ctx,
+      { scene: group },
+      {
+        material: modelMaterial(t.material),
+        batchLength: perFeature.length,
+        batchIds: perFeature,
+      },
+    );
+    this.meshes = meshes;
+    this.model = model;
+    this.bearings = data.bearings;
+    this.positions = data.positions;
+    this.material = t.material;
+    this.position.copy(data.center);
+    this.placeTrees();
+  }
+
+  /** The model's vertex arrays are shared by every tile and kept: another
+   * view may still need to upload them. */
+  protected override _releaseGeometryArrays() {}
+
+  /** Bytes of the instance data on the GPU (the model's own are shared). */
+  instanceBytes(): number {
+    return this.meshes.reduce(
+      (sum, mesh) =>
+        sum + mesh.instanceMatrix.array.byteLength + mesh.count * 4 * 2, // `_batchid` and `batchId`
+      0,
+    );
+  }
+
+  /** Applies a changed event: new positions (terrain) and material. */
+  updateTrees(t: NavaraTreesMesh, positions: Float32Array | undefined) {
+    this.material = t.material;
+    if (positions) this.positions = positions;
+    this._update(modelMaterial(t.material), t.active);
+    this.placeTrees();
+  }
+
+  private placeTrees() {
+    const { size = 12, sizeVariation = 0.3, height = 0 } = this.material;
+    const center = this.position;
+    for (let i = 0; i < this.bearings.length; i++) {
+      _p.fromArray(this.positions, i * 3);
+      // Up: the ellipsoid normal at the tree's absolute position.
+      _up
+        .set(
+          (_p.x + center.x) / WGS84_A2,
+          (_p.y + center.y) / WGS84_A2,
+          (_p.z + center.z) / WGS84_B2,
+        )
+        .normalize();
+      _east.crossVectors(Z_AXIS, _up).normalize();
+      _north.crossVectors(_up, _east);
+      // glTF is Y up: +X east, +Y up, +Z south.
+      _frame.makeBasis(_east, _up, _north.negate());
+      _frame.setPosition(_p.addScaledVector(_up, height));
+      const bearing = this.bearings[i];
+      _yaw.setFromAxisAngle(_up.set(0, 1, 0), (-bearing * Math.PI) / 180);
+      const treeHeight = size * (1 + sizeVariation * (2 * unitOf(bearing) - 1));
+      _scale.setScalar(treeHeight / this.model.height);
+      _tree.compose(_p.set(0, 0, 0), _yaw, _scale).premultiply(_frame);
+      this.meshes.forEach((mesh, k) => {
+        mesh.setMatrixAt(
+          i,
+          _m.multiplyMatrices(_tree, this.model.parts[k].matrix),
+        );
+      });
+    }
+    for (const mesh of this.meshes) {
+      mesh.instanceMatrix.needsUpdate = true;
+      mesh.computeBoundingSphere();
+    }
+  }
+}
+
+/** Builds a tile's trees from the engine's event, or nothing when the
+ * model cannot be loaded. Takes the event's point buffers. */
+export async function createTreesMesh(
+  ctx: EventContext,
+  t: NavaraTreesMesh,
+): Promise<TreesMesh | undefined> {
+  const { buf } = ctx;
+  const g = t.geometry;
+  // Taken now, while the handles are live; the model loads asynchronously.
+  const positions = g.position ? buf.removeF32(g.position.data) : undefined;
+  const batchIds = buf.removeF32(g.batch_ids.data);
+  const bearings = g.bearings ? buf.removeF32(g.bearings.data) : undefined;
+  const featureIndices = buf.u32(g.batch_index.data)?.slice();
+  const url = t.material.url;
+  if (!url || !positions || !batchIds || !bearings || !featureIndices) return;
+  const model = await loadTreeModel(url);
+  if (!model) return;
+  const { tx, ty, tz } = t.transform;
+  return new TreesMesh(ctx, model, t, {
+    center: new Vector3(tx, ty, tz),
+    positions,
+    bearings,
+    featureIndices,
+    batchIds: Uint32Array.from(batchIds),
+  });
+}

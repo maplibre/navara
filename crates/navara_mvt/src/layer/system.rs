@@ -294,6 +294,17 @@ pub fn update_mvt_layer(
                             render_info.should_recalculate_height = true;
                         }
                     }
+                    Appearance::Trees(trees) => {
+                        if let RenderableFeature::Trees {
+                            material,
+                            render_info,
+                            ..
+                        } = f.as_mut()
+                        {
+                            *material = trees.clone();
+                            render_info.should_recalculate_height = true;
+                        }
+                    }
                     Appearance::Text(pt) => {
                         if let RenderableFeature::Text {
                             material,

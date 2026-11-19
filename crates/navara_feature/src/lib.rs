@@ -23,6 +23,7 @@ mod point;
 mod polygon;
 mod polyline;
 mod text;
+mod trees;
 
 pub struct FeaturePlugin;
 
@@ -55,6 +56,15 @@ impl Plugin for FeaturePlugin {
                     billboard::system::transfer_batched_mesh,
                     billboard::system::update_height_by_terrain_for_batched.after(TileSet),
                     billboard::system::remove_batched_feature,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                Update,
+                (
+                    trees::system::transfer_batched_mesh,
+                    trees::system::update_height_by_terrain_for_batched.after(TileSet),
+                    trees::system::remove_batched_feature,
                 )
                     .chain(),
             )

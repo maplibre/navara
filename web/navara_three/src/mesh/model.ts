@@ -1,9 +1,5 @@
 import { Unimplemented } from "@navaramap/core";
-import {
-  ModelMaterial as NavaraModelMaterial,
-  ModelMesh as NavaraModelMesh,
-  Vec3,
-} from "@navaramap/engine";
+import { ModelMaterial as NavaraModelMaterial, Vec3 } from "@navaramap/engine";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -48,6 +44,46 @@ import type { PickableMesh } from "./pickableMesh";
 import { releaseGeometryArraysAfterUpload } from "./releaseGeometryArrays";
 
 export type ModelMaterial = MeshStandardMaterial | MeshPhysicalMaterial;
+
+/** The fields of a model material that `ModelMesh` reads. */
+export type ModelMeshMaterial = Pick<
+  NavaraModelMaterial,
+  | "__internal__"
+  | "castShadow"
+  | "color"
+  | "depthWrite"
+  | "effectIds"
+  | "emissiveColor"
+  | "emissiveIntensity"
+  | "flowSpeed"
+  | "height"
+  | "ior"
+  | "lit"
+  | "metalness"
+  | "opacity"
+  | "pointSize"
+  | "receiveShadow"
+  | "roughness"
+  | "shininess"
+  | "show"
+  | "showBoundingBox"
+  | "specular"
+  | "specularStrength"
+  | "transparent"
+  | "water"
+  | "waterScale"
+  | "waveDirection"
+  | "waveExaggeration"
+  | "waveStrength"
+>;
+
+/** What a `ModelMesh` is built from. */
+export type ModelMeshInput = {
+  material: ModelMeshMaterial;
+  batchLength?: number;
+  /** Global batch id per feature; `null` for content without features. */
+  batchIds: Uint32Array | null;
+};
 
 /**
  * Whether `mesh` is a glTF instanced node whose first `EXT_instance_features`
@@ -105,12 +141,12 @@ export class ModelMesh
       scene: Group;
       credit?: string;
     },
-    m: NavaraModelMesh,
+    m: ModelMeshInput,
   ) {
     super();
     this.ctx = ctx;
     this.credit = gltfInfo.credit;
-    this.batchLength = m.batch_length;
+    this.batchLength = m.batchLength;
     this.add(gltfInfo.scene);
     this.init(m);
     this.addEventListener("removedFromWorld", () => {
@@ -137,16 +173,8 @@ export class ModelMesh
     }
   }
 
-  private init(m: NavaraModelMesh) {
-    const { buf } = this.ctx;
-    const batchIdsData = m.geometry.batch_ids;
-    const dataSize = batchIdsData?.size ?? 0;
-    // buf.u32 returns a short-lived view into WASM memory; copy to retain it
-    // across the traversal below.
-    const batchIds = batchIdsData
-      ? (buf.u32(batchIdsData.data)?.slice() ?? null)
-      : new Uint32Array(dataSize);
-
+  private init(m: ModelMeshInput) {
+    const { batchIds } = m;
     const meshMaterial = m.material;
     const uniforms = this.ctx.uniforms;
 
@@ -171,13 +199,7 @@ export class ModelMesh
 
     this.traverse((object: Object3D) => {
       if (object instanceof Mesh) {
-        this._setupMeshNode(
-          object,
-          meshMaterial,
-          batchIds,
-          dataSize,
-          modelInitialProps,
-        );
+        this._setupMeshNode(object, meshMaterial, batchIds, modelInitialProps);
         this._releaseGeometryArrays(object);
       } else if (object instanceof Points) {
         this._setupPointsNode(object, pntsInitialProps);
@@ -235,7 +257,7 @@ export class ModelMesh
    * Skipped for skinned meshes and geometries with morph targets: those keep
    * their CPU arrays for per-frame skinning/morphing on the CPU.
    */
-  private _releaseGeometryArrays(node: Mesh | Points) {
+  protected _releaseGeometryArrays(node: Mesh | Points) {
     if (node instanceof SkinnedMesh) return;
     const geometry = node.geometry;
     if (!(geometry instanceof BufferGeometry)) return;
@@ -303,15 +325,14 @@ export class ModelMesh
 
   private _setupMeshNode(
     mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
-    meshMaterial: NavaraModelMaterial,
+    meshMaterial: ModelMeshMaterial,
     batchIds: Uint32Array<ArrayBufferLike> | null,
-    dataSize: number,
     initialProps: ModelMaterialProps,
   ) {
     // Content without features (e.g. GLB in a 1.0 tileset) has no batch IDs.
     // The shader then reads `batchId` as 0, i.e. nothing to pick.
     if (batchIds) {
-      this._setBatchIdAttribute(mesh, batchIds, dataSize);
+      this._setBatchIdAttribute(mesh, batchIds);
     }
 
     // The enhancer supports standard/physical only. Unlit materials
@@ -343,7 +364,6 @@ export class ModelMesh
   private _setBatchIdAttribute(
     mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
     batchIds: Uint32Array<ArrayBufferLike>,
-    dataSize: number,
   ) {
     // B3DM (1.0) uses _batchid; glTF with EXT_mesh_features (1.1) uses _FEATURE_ID_N.
     // Assign _FEATURE_ID_0 to _batchid so the batch texture shader works unchanged.
@@ -364,7 +384,7 @@ export class ModelMesh
         "batchId",
         new InstancedBufferAttribute(
           vertexGlobalBatchIds(featureIndices, batchIds),
-          dataSize,
+          1,
         ),
       );
       return;
@@ -374,7 +394,7 @@ export class ModelMesh
         "batchId",
         new InstancedBufferAttribute(
           Float32Array.from({ length: mesh.count }, (_, i) => batchIds[i] ?? 0),
-          dataSize,
+          1,
         ),
       );
       return;
@@ -383,10 +403,7 @@ export class ModelMesh
       ? vertexGlobalBatchIds(featureIndices, batchIds)
       : new Float32Array(attrs?.position?.count).fill(batchIds[0]);
 
-    mesh.geometry.setAttribute(
-      "batchId",
-      new BufferAttribute(attrBatchIds, dataSize),
-    );
+    mesh.geometry.setAttribute("batchId", new BufferAttribute(attrBatchIds, 1));
   }
 
   private _setupPointsNode(
@@ -415,7 +432,7 @@ export class ModelMesh
     );
   }
 
-  _update(material: NavaraModelMaterial, active: boolean) {
+  _update(material: ModelMeshMaterial, active: boolean) {
     this.visible = (material.show ?? true) && active;
     this._syncBoundingBoxes(!!material.showBoundingBox);
 
@@ -448,9 +465,9 @@ export class ModelMesh
   }
 
   /**
-   * Build update props from NavaraModelMaterial for enhancer.update().
+   * Build update props from the model material for enhancer.update().
    */
-  private buildUpdateProps(material: NavaraModelMaterial): ModelMaterialProps {
+  private buildUpdateProps(material: ModelMeshMaterial): ModelMaterialProps {
     return {
       base: {
         color: material.color,

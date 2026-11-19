@@ -186,7 +186,17 @@ export async function renderModel(ctx: EventContext, m: NavaraModelMesh) {
     );
   }
 
-  const scene = new ModelMesh(ctx, { scene: rawScene, credit }, m);
+  const batchIds = m.geometry.batch_ids;
+  const scene = new ModelMesh(
+    ctx,
+    { scene: rawScene, credit },
+    {
+      material: m.material,
+      batchLength: m.batch_length,
+      // A short-lived view into WASM memory; copied to outlive this call.
+      batchIds: batchIds ? (ctx.buf.u32(batchIds.data)?.slice() ?? null) : null,
+    },
+  );
 
   return scene;
 }

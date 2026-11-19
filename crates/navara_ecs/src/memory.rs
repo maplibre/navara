@@ -66,13 +66,14 @@ impl App {
     /// 2. ModelGeometry → content: `construct_system` records the link in
     ///    [`ModelContentIndex`] (removed on the content's destroy path).
     ///
-    /// **Billboards** — the report is the measured texture-atlas footprint of
-    /// the feature's JS mesh (CPU pixel buffer + GPU texture, allocated and
-    /// grown lazily as images load); it is *folded into* the owning vector
+    /// **Billboards and trees** — the report is what the feature's JS mesh
+    /// allocates: a billboard's texture atlas (CPU pixel buffer + GPU texture,
+    /// allocated and grown lazily as images load), a tile's tree instances
+    /// (their matrices on the GPU); it is *folded into* the owning vector
     /// tile's cost next to the geometry term, replacing this feature's
     /// previous atlas report (`0` clears it — the mesh was disposed):
     /// 1. RenderableFeature → batched feature: `transfer_batched_mesh` embeds
-    ///    the batched feature entity in `RenderableFeature::Billboard.feature_id`.
+    ///    the batched feature entity in the variant's `feature_id`.
     /// 2. Batched feature → tile: the [`OwningVectorTile`] component inserted
     ///    at tile finalize points back at the `RenderedTile` entity, whose
     ///    [`VectorTileGpuCost`] carries the per-feature atlas terms.
@@ -100,8 +101,12 @@ impl App {
                     gpu_est: gpu_bytes,
                 });
             }
-            // Hop 1: the `Billboard` variant carries the batched feature entity.
-            Some(RenderableFeature::Billboard { feature_id, .. }) => {
+            // Hop 1: the `Billboard` and `Trees` variants carry the batched
+            // feature entity.
+            Some(
+                RenderableFeature::Billboard { feature_id, .. }
+                | RenderableFeature::Trees { feature_id, .. },
+            ) => {
                 let batched_feature = *feature_id;
 
                 // Hop 2: batched feature → owning rendered tile. Non-tiled
@@ -116,7 +121,7 @@ impl App {
                 let Some(mut gpu_cost) = world.get_mut::<VectorTileGpuCost>(tile) else {
                     return;
                 };
-                gpu_cost.set_billboard_atlas(batched_feature, gpu_bytes);
+                gpu_cost.set_frontend_bytes(batched_feature, gpu_bytes);
                 let gpu_est = gpu_cost.total();
                 // Preserve cpu; re-inserting TileCost auto-corrects the ledger.
                 let cpu = world.get::<TileCost>(tile).map(|t| t.cpu).unwrap_or(0);

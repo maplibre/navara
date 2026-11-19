@@ -44,7 +44,7 @@ export type LayerInspectorPluginOptions = DevtoolPluginOptions & {
 
 /** Material groups whose `show` hides a layer of that type. */
 const SHOWABLE: Record<string, string[]> = {
-  vector: ["point", "billboard", "text", "polyline", "polygon"],
+  vector: ["point", "billboard", "text", "polyline", "polygon", "trees"],
   raster: ["raster"],
   "3d-tiles": ["model"],
   // Hides the globe surface and everything drawn onto it; heights still load.

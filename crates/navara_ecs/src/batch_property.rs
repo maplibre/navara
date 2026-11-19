@@ -95,6 +95,9 @@ impl App {
             }
             | RenderableFeature::Text {
                 feature_batch_id, ..
+            }
+            | RenderableFeature::Trees {
+                feature_batch_id, ..
             } => *feature_batch_id,
             RenderableFeature::Unknown => return None,
         };
@@ -177,6 +180,12 @@ impl App {
                     ..
                 }
                 | RenderableFeature::Text {
+                    feature_batch_id,
+                    batch_length,
+                    feature_id,
+                    ..
+                }
+                | RenderableFeature::Trees {
                     feature_batch_id,
                     batch_length,
                     feature_id,

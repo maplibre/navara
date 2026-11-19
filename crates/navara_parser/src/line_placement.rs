@@ -80,6 +80,8 @@ pub enum PolygonAnchors {
     LabelPoint,
     /// Each ring is walked as a line, by the emitter's along-line placement.
     AlongRings,
+    /// Trees scattered inside the polygon (`crate::tree_scatter`).
+    Scatter,
 }
 
 /// Path samples stored per along-line text anchor.

@@ -35,6 +35,7 @@ export const RELOAD = {
     creaseNormalAngle: "",
     maxSse: "",
   },
+  trees: { url: "", density: "", maxPerTile: "" },
   raster: { showBoundingBox: "" },
   terrain: { skirt: "", skirtExaggeration: "" },
 };

@@ -377,6 +377,7 @@ pub enum Appearance {
     Polygon(PolygonMaterial),
     Model(ModelMaterial),
     TerrainTile(RasterMaterial),
+    Trees(TreesMaterial),
 }
 
 impl Appearance {
@@ -401,6 +402,9 @@ impl Appearance {
                 *dist = src.clone();
             }
             (Appearance::TerrainTile(dist), Appearance::TerrainTile(src)) => {
+                *dist = src.clone();
+            }
+            (Appearance::Trees(dist), Appearance::Trees(src)) => {
                 *dist = src.clone();
             }
             _ => {}
@@ -545,6 +549,58 @@ impl PointMaterial {
             transform.scale = Vec3::splat(from.size as f64);
         }
         *self = from.clone();
+    }
+}
+
+/// Trees scattered over polygons, one instanced glTF model per tile.
+///
+/// The trees come from one world-anchored pattern, so a tile at any zoom
+/// draws a subset of the trees of the tiles finer than it (see
+/// `navara_parser::tree_scatter`). A point feature is one tree.
+#[derive(Debug, Clone, PartialEq, Component)]
+pub struct TreesMaterial {
+    pub show: bool,
+    /// URL of the tree model: a glTF, Y up, in meters, with its origin at the
+    /// foot of the trunk.
+    pub url: String,
+    /// Trees per hectare inside polygons. Default `300.0`.
+    pub density: f32,
+    /// Height of a tree in meters. Default `12.0`.
+    pub size: f32,
+    /// Spread of tree heights around `size`, as a fraction: each tree is
+    /// `size * (1 ± size_variation)`. Default `0.3`.
+    pub size_variation: f32,
+    /// Most trees one tile draws. A coarser tile draws an even subset of the
+    /// trees, so a tile far from the camera draws at most this many. Default
+    /// `4096`.
+    pub max_per_tile: u32,
+    /// Height above the ground in meters. Default `0.0`.
+    pub height: f32,
+    pub clamp_to_ground: bool,
+    /// Tint multiplied into the model's colors. Default white.
+    pub color: u32,
+    pub cast_shadow: bool,
+    pub receive_shadow: bool,
+    /// See [`ModelMaterial::lit`].
+    pub lit: Option<bool>,
+}
+
+impl Default for TreesMaterial {
+    fn default() -> Self {
+        Self {
+            show: true,
+            url: String::new(),
+            density: 300.0,
+            size: 12.0,
+            size_variation: 0.3,
+            max_per_tile: 4096,
+            height: 0.0,
+            clamp_to_ground: true,
+            color: 0xffffff,
+            cast_shadow: false,
+            receive_shadow: false,
+            lit: None,
+        }
     }
 }
 

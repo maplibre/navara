@@ -19,7 +19,10 @@ use navara_math::{FloatType, Vec3};
 
 use super::config::{LayerParseConfig, LayerParseKind, LineAnchors, PointEmitter, PolygonAnchors};
 use super::pos_converter::PosConverter;
-use crate::line_placement::{AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing};
+use crate::line_placement::{
+    ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
+};
+use crate::tree_scatter::{bearing_at, inside_rings};
 
 // ============================================================================
 // Output types
@@ -178,17 +181,18 @@ enum GeomBuf {
 impl GeomBuf {
     fn new(kind: LayerParseKind) -> Self {
         match kind {
-            LayerParseKind::Point | LayerParseKind::Billboard | LayerParseKind::Text => {
-                GeomBuf::Points {
-                    coords: Vec::new(),
-                    batch_indices: Vec::new(),
-                    encoded_coords: Vec::new(),
-                    bearings: Vec::new(),
-                    scale_bands: Vec::new(),
-                    path_samples: Vec::new(),
-                    path_meta: Vec::new(),
-                }
-            }
+            LayerParseKind::Point
+            | LayerParseKind::Billboard
+            | LayerParseKind::Text
+            | LayerParseKind::Trees => GeomBuf::Points {
+                coords: Vec::new(),
+                batch_indices: Vec::new(),
+                encoded_coords: Vec::new(),
+                bearings: Vec::new(),
+                scale_bands: Vec::new(),
+                path_samples: Vec::new(),
+                path_meta: Vec::new(),
+            },
             LayerParseKind::Polyline => GeomBuf::Polylines {
                 points: Vec::new(),
                 points_sizes: Vec::new(),
@@ -375,6 +379,15 @@ fn projection_of(config: &LayerParseConfig) -> usize {
     if config.flat { FLAT } else { GEOGRAPHIC }
 }
 
+/// A tree's heading, carried as an always-shown anchor's bearing.
+fn tree_line(bearing: f32) -> AlongLine {
+    AlongLine {
+        bearing,
+        scale_band: ALWAYS_SHOWN,
+        path: None,
+    }
+}
+
 /// Nominal CSS pixels across a vector tile. MVT geometry arrives in `extent`
 /// units, so `extent / TILE_SIZE_PX` turns a pixel spacing into tile units —
 /// the ratio MapLibre calls `tilePixelRatio` when resolving `symbol-spacing`.
@@ -408,6 +421,8 @@ struct RingBufs {
 struct MvtFeatureProcessor<'a> {
     layers: Vec<LayerAccum<'a>>,
     converter: &'a PosConverter,
+    /// The tile, for the world-anchored tree pattern.
+    xyz: TileXYZ,
     rtc_center: Vec3,
 
     /// Vertex buffers per projection mode ([`GEOGRAPHIC`] / [`FLAT`]).
@@ -459,6 +474,8 @@ struct MvtFeatureProcessor<'a> {
     derive_points_along_rings: bool,
     /// Whether any of those emitters labels each polygon once.
     derive_polygon_label_points: bool,
+    /// Whether any of those emitters scatters trees over polygons.
+    derive_polygon_scatter: bool,
     /// Whether any layer's derived boundary polylines render as real (non-draped)
     /// geometry, which requires splitting rings at tile-clip edges (the raw ring
     /// is collected alongside `projected` for the split).
@@ -472,6 +489,7 @@ struct MvtFeatureProcessor<'a> {
 impl<'a> MvtFeatureProcessor<'a> {
     fn new(
         converter: &'a PosConverter,
+        xyz: TileXYZ,
         configs: &[&'a LayerParseConfig],
         rtc_center: Vec3,
     ) -> Self {
@@ -489,6 +507,7 @@ impl<'a> MvtFeatureProcessor<'a> {
         let mut derive_points_per_vertex_from_polygons = false;
         let mut derive_points_along_rings = false;
         let mut derive_polygon_label_points = false;
+        let mut derive_polygon_scatter = false;
         let mut derive_boundary_runs = false;
 
         for (index, config) in configs.iter().enumerate() {
@@ -506,6 +525,8 @@ impl<'a> MvtFeatureProcessor<'a> {
                 derive_points_along_rings |= PointSource::Polygons.along_line(emitter);
                 derive_polygon_label_points |= emitter.from_polygons
                     && emitter.polygon_anchors() == PolygonAnchors::LabelPoint;
+                derive_polygon_scatter |=
+                    emitter.from_polygons && emitter.polygon_anchors() == PolygonAnchors::Scatter;
             }
             if config.polyline {
                 line_consumers[projection].push(index);
@@ -531,6 +552,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 })
                 .collect(),
             converter,
+            xyz,
             rtc_center,
             rings: Default::default(),
             pending_tags: None,
@@ -552,6 +574,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             derive_points_per_vertex_from_polygons,
             derive_points_along_rings,
             derive_polygon_label_points,
+            derive_polygon_scatter,
             derive_boundary_runs,
             height_cache: Vec::new(),
         }
@@ -657,7 +680,9 @@ impl<'a> MvtFeatureProcessor<'a> {
                     world_pos
                 }
             };
-            self.push_point(index, emitter.kind, coords, world_pos, None);
+            let line = (emitter.kind == LayerParseKind::Trees)
+                .then(|| tree_line(bearing_at(coords.x, coords.y)));
+            self.push_point(index, emitter.kind, coords, world_pos, line);
         }
     }
 
@@ -709,7 +734,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 self.emit_line_placed_points(&path, source);
             }
         }
-        if is_polygon_ring && self.derive_polygon_label_points {
+        if is_polygon_ring && (self.derive_polygon_label_points || self.derive_polygon_scatter) {
             self.polygon_rings.push(ring[..count].to_vec());
         }
         // Hand the buffer (and its capacity) back for the next ring.
@@ -731,6 +756,55 @@ impl<'a> MvtFeatureProcessor<'a> {
             self.emit_label_point(point, |e| {
                 e.from_polygons && e.polygon_anchors() == PolygonAnchors::LabelPoint
             });
+        }
+        // Hand the buffer (and its capacity) back for the next polygon.
+        self.polygon_rings = rings;
+        self.polygon_rings.clear();
+    }
+
+    /// Scatter trees over the polygon just closed, for every emitter that
+    /// does (`PolygonAnchors::Scatter`). Trees in the tile's buffer belong to
+    /// the neighbouring tile, which scatters its own piece of the polygon.
+    fn emit_polygon_trees(&mut self) {
+        let rings = std::mem::take(&mut self.polygon_rings);
+        let extent = self.converter.extent();
+        let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for &(x, y) in rings.iter().flatten() {
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+        let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+        for i in 0..self.emitters.len() {
+            let (index, emitter) = self.emitters[i];
+            let Some(scatter) = emitter.scatter.filter(|_| {
+                emitter.from_polygons && emitter.polygon_anchors() == PolygonAnchors::Scatter
+            }) else {
+                continue;
+            };
+            let mut trees = Vec::new();
+            scatter.trees_in(
+                xyz,
+                extent,
+                bounds,
+                |x, y| inside_rings(&rings, x, y),
+                |tree| trees.push(tree),
+            );
+            for tree in trees {
+                let (px, py) = self.converter.project_point(tree.x, tree.y);
+                let coords = Vec3::new(px, py, 0.0 as FloatType);
+                let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
+                self.push_point(
+                    index,
+                    emitter.kind,
+                    coords,
+                    world_pos,
+                    Some(tree_line(tree.bearing)),
+                );
+            }
         }
         // Hand the buffer (and its capacity) back for the next polygon.
         self.polygon_rings = rings;
@@ -1113,6 +1187,9 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
     }
 
     fn polygon_end(&mut self, _tagged: bool, _idx: usize) -> geozero::error::Result<()> {
+        if self.derive_polygon_scatter {
+            self.emit_polygon_trees();
+        }
         if self.derive_polygon_label_points {
             self.emit_polygon_label_points();
         }
@@ -1194,7 +1271,7 @@ fn parse_layer(
     let keys = Arc::new(std::mem::take(&mut mvt_layer.keys));
     let values = Arc::new(std::mem::take(&mut mvt_layer.values));
 
-    let mut processor = MvtFeatureProcessor::new(&converter, &matched, rtc_center);
+    let mut processor = MvtFeatureProcessor::new(&converter, xyz, &matched, rtc_center);
     for feature in &mut mvt_layer.features {
         let tags = std::mem::take(&mut feature.tags);
         processor.begin_feature(tags);
@@ -1377,6 +1454,7 @@ mod test {
             from_polygons: false,
             placement: PointPlacement::Point,
             spacing_px: 250.0,
+            scatter: None,
         }
     }
 
@@ -1822,6 +1900,48 @@ mod test {
                 assert_eq!(coords.len(), 4);
             }
             _ => panic!("expected points"),
+        }
+    }
+
+    #[test]
+    fn trees_emitter_scatters_inside_polygons_with_a_heading_each() {
+        let mut config = point_config();
+        let emitter = &mut config.point_emitters[0];
+        emitter.kind = LayerParseKind::Trees;
+        emitter.from_polygons = true;
+        emitter.scatter = Some(crate::tree_scatter::TreeScatter {
+            density: 300.0,
+            max_per_tile: 4096,
+        });
+        // The western half of a z14 tile in Paris.
+        let tile = TileXYZ {
+            x: 8296,
+            y: 5636,
+            z: 14,
+        };
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(0, 0), (2048, 0), (2048, 4096), (0, 4096)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].kind, LayerParseKind::Trees);
+        let ParsedGeometry::Points {
+            coords, bearings, ..
+        } = &groups[0].geometry
+        else {
+            panic!("expected points");
+        };
+        assert!(coords.len() > 100, "{} trees", coords.len());
+        assert_eq!(bearings.len(), coords.len());
+        let converter = PosConverter::new(tile, 4096);
+        let (mid_lng, _) = converter.project_point(2048.0, 0.0);
+        let (west_lng, _) = converter.project_point(0.0, 0.0);
+        for c in coords {
+            assert!(c.x >= west_lng && c.x < mid_lng, "tree at {} outside", c.x);
         }
     }
 

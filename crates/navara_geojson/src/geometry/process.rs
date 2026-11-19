@@ -222,6 +222,7 @@ fn accumulate_point_rte(
                 }
             }
             PolygonAnchors::LabelPoint => add_label_point(builder, rings, kind, height),
+            PolygonAnchors::Scatter => unreachable!("only tree emitters scatter"),
         }
     };
 
