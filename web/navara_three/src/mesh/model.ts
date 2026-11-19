@@ -10,6 +10,8 @@ import {
   Box3Helper,
   Color,
   Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
   Mesh,
   Points,
   MeshPhysicalMaterial,
@@ -46,6 +48,21 @@ import type { PickableMesh } from "./pickableMesh";
 import { releaseGeometryArraysAfterUpload } from "./releaseGeometryArrays";
 
 export type ModelMaterial = MeshStandardMaterial | MeshPhysicalMaterial;
+
+/**
+ * Whether `mesh` is a glTF instanced node whose first `EXT_instance_features`
+ * feature ID set has no attribute, i.e. the instance index is the feature ID.
+ * GLTFLoader keeps the extension in `userData.gltfExtensions` of the node
+ * object: the `InstancedMesh` itself, or the group holding one per primitive.
+ */
+function hasImplicitInstanceFeatureIds(mesh: Mesh): mesh is InstancedMesh {
+  if (!(mesh instanceof InstancedMesh)) return false;
+  const extension = (mesh.userData.gltfExtensions?.EXT_instance_features ??
+    mesh.parent?.userData.gltfExtensions?.EXT_instance_features) as
+    { featureIds?: { attribute?: number }[] } | undefined;
+  const first = extension?.featureIds?.[0];
+  return !!first && first.attribute === undefined;
+}
 
 // TODO: Height to adjust the height based on its property.
 export type ModelBatchedAttributeName =
@@ -340,6 +357,28 @@ export class ModelMesh
       mesh.geometry.setAttribute("_batchid", featureIdAttribute.clone());
     }
     const featureIndices = attrs?._batchid;
+    // glTF `EXT_mesh_gpu_instancing` + `EXT_instance_features`: one feature
+    // per instance, so the batch ids are per instance too.
+    if (featureIndices instanceof InstancedBufferAttribute) {
+      mesh.geometry.setAttribute(
+        "batchId",
+        new InstancedBufferAttribute(
+          vertexGlobalBatchIds(featureIndices, batchIds),
+          dataSize,
+        ),
+      );
+      return;
+    }
+    if (hasImplicitInstanceFeatureIds(mesh)) {
+      mesh.geometry.setAttribute(
+        "batchId",
+        new InstancedBufferAttribute(
+          Float32Array.from({ length: mesh.count }, (_, i) => batchIds[i] ?? 0),
+          dataSize,
+        ),
+      );
+      return;
+    }
     const attrBatchIds = featureIndices
       ? vertexGlobalBatchIds(featureIndices, batchIds)
       : new Float32Array(attrs?.position?.count).fill(batchIds[0]);

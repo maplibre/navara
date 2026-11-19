@@ -73,61 +73,41 @@ impl<'a> GlbSchemaParser<'a> {
         })
     }
 
-    /// Extracts the feature count from the first FeatureIdSet in EXT_mesh_features.
+    /// The first FeatureIdSet of the glTF: from `EXT_instance_features` on an
+    /// instanced node, else from `EXT_mesh_features` on a primitive.
     ///
-    /// Reads `meshes[*].primitives[*].extensions.EXT_mesh_features.featureIds[0].featureCount`.
-    /// Returns 0 if the extension is not present or has no feature IDs.
-    pub fn feature_count(&self) -> u32 {
-        let meshes = match self.json.get("meshes").and_then(|m| m.as_array()) {
-            Some(m) => m,
-            None => return 0,
-        };
-
-        for mesh in meshes {
-            let primitives = match mesh.get("primitives").and_then(|p| p.as_array()) {
-                Some(p) => p,
-                None => continue,
-            };
-            for primitive in primitives {
-                if let Some(feature_count) = primitive
-                    .get("extensions")
-                    .and_then(|e| e.get("EXT_mesh_features"))
-                    .and_then(|mf| mf.get("featureIds"))
-                    .and_then(|fids| fids.as_array())
-                    .and_then(|fids| fids.first())
-                    .and_then(|fid| fid.get("featureCount"))
-                    .and_then(|fc| fc.as_u64())
-                {
-                    return feature_count as u32;
-                }
-            }
-        }
-        0
+    /// Instance features take precedence because the loader stores the
+    /// instance `_FEATURE_ID_N` attribute over a primitive's attribute of the
+    /// same name, so the instances are what the feature IDs index.
+    fn first_feature_id_set(&self) -> Option<&Value> {
+        let nodes = self.json.get("nodes").and_then(Value::as_array);
+        let instance_set = nodes
+            .into_iter()
+            .flatten()
+            .find_map(|node| first_feature_id_set_of(node, "EXT_instance_features"));
+        instance_set.or_else(|| {
+            let meshes = self.json.get("meshes")?.as_array()?;
+            meshes
+                .iter()
+                .filter_map(|mesh| mesh.get("primitives")?.as_array())
+                .flatten()
+                .find_map(|primitive| first_feature_id_set_of(primitive, "EXT_mesh_features"))
+        })
     }
 
-    /// Gets the property table index from the first FeatureIdSet.
+    /// Feature count of the first FeatureIdSet (see `first_feature_id_set`),
+    /// or 0 when the glTF has none.
+    pub fn feature_count(&self) -> u32 {
+        self.first_feature_id_set()
+            .and_then(|set| set.get("featureCount")?.as_u64())
+            .unwrap_or(0) as u32
+    }
+
+    /// Property table index of the first FeatureIdSet.
     pub fn property_table_index(&self) -> Option<usize> {
-        let meshes = self.json.get("meshes")?.as_array()?;
-        for mesh in meshes {
-            let primitives = match mesh.get("primitives").and_then(|p| p.as_array()) {
-                Some(p) => p,
-                None => continue,
-            };
-            for primitive in primitives {
-                if let Some(idx) = primitive
-                    .get("extensions")
-                    .and_then(|e| e.get("EXT_mesh_features"))
-                    .and_then(|mf| mf.get("featureIds"))
-                    .and_then(|fids| fids.as_array())
-                    .and_then(|fids| fids.first())
-                    .and_then(|fid| fid.get("propertyTable"))
-                    .and_then(|pt| pt.as_u64())
-                {
-                    return Some(idx as usize);
-                }
-            }
-        }
-        None
+        self.first_feature_id_set()
+            .and_then(|set| set.get("propertyTable")?.as_u64())
+            .map(|idx| idx as usize)
     }
 
     /// Extracts PropertyTable data from EXT_structural_metadata.
@@ -277,6 +257,16 @@ impl<'a> GlbSchemaParser<'a> {
 
 /// Parse an offset or scale value from JSON. Per spec, this can be a single number (SCALAR)
 /// or an array of numbers (VEC/MAT types).
+/// `owner.extensions[extension].featureIds[0]`.
+fn first_feature_id_set_of<'v>(owner: &'v Value, extension: &str) -> Option<&'v Value> {
+    owner
+        .get("extensions")?
+        .get(extension)?
+        .get("featureIds")?
+        .as_array()?
+        .first()
+}
+
 fn parse_offset_scale(value: Option<&Value>) -> Option<Vec<f64>> {
     let v = value?;
     if let Some(n) = v.as_f64() {
@@ -433,6 +423,52 @@ mod tests {
             }]
         }));
         assert_eq!(parser.feature_count(), 0);
+    }
+
+    #[test]
+    fn test_feature_count_from_instance_features() {
+        let parser = make_parser_from_json(json!({
+            "nodes": [
+                { "children": [1] },
+                {
+                    "mesh": 0,
+                    "extensions": {
+                        "EXT_mesh_gpu_instancing": {
+                            "attributes": { "TRANSLATION": 0, "_FEATURE_ID_0": 1 }
+                        },
+                        "EXT_instance_features": {
+                            "featureIds": [{ "featureCount": 956, "attribute": 0, "propertyTable": 2 }]
+                        }
+                    }
+                }
+            ],
+            "meshes": [{ "primitives": [{}] }]
+        }));
+        assert_eq!(parser.feature_count(), 956);
+        assert_eq!(parser.property_table_index(), Some(2));
+    }
+
+    #[test]
+    fn test_instance_features_take_precedence_over_mesh_features() {
+        let parser = make_parser_from_json(json!({
+            "nodes": [{
+                "mesh": 0,
+                "extensions": {
+                    "EXT_instance_features": { "featureIds": [{ "featureCount": 4 }] }
+                }
+            }],
+            "meshes": [{
+                "primitives": [{
+                    "extensions": {
+                        "EXT_mesh_features": {
+                            "featureIds": [{ "featureCount": 30, "propertyTable": 0 }]
+                        }
+                    }
+                }]
+            }]
+        }));
+        assert_eq!(parser.feature_count(), 4);
+        assert_eq!(parser.property_table_index(), None);
     }
 
     // =========================================================================

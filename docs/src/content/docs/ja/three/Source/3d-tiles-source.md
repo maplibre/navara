@@ -55,6 +55,8 @@ Navara が読み取るのは pnts の feature table の一部です。点の色�
 | GLB POINTS プリミティブ      | `mode: POINTS` の glTF メッシュを点群として描画（3D Tiles 1.1 の点群対応）。                  |
 | `EXT_mesh_features`          | glTF メッシュ内の FeatureId セットによるフィーチャー識別。                                    |
 | `EXT_structural_metadata`    | glTF アセットに埋め込まれたプロパティテーブルによるフィーチャーごとのメタデータへのアクセス。 |
+| `EXT_mesh_gpu_instancing`    | インスタンス化されたメッシュ。1 回の描画呼び出しでメッシュのすべてのインスタンスを描画。      |
+| `EXT_instance_features`      | インスタンスごとのフィーチャー識別。インスタンスを個別にピック・スタイル設定できる。          |
 | `KHR_draco_mesh_compression` | Draco 圧縮されたメッシュデータのデコード。                                                    |
 | `KHR_mesh_quantization`      | 量子化された頂点属性によるコンパクトな glTF アセットへの対応。                                |
 | `EXT_meshopt_compression`    | meshopt 圧縮バッファのデコード。                                                              |
