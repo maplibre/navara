@@ -146,6 +146,7 @@ const plugin = new MapLibreStylePlugin(style, {
 | `sizeVariation` | `number` | `0.3` | `size` を中心とした木の高さのばらつき（割合）。 |
 | `maxPerTile` | `number` | `4096` | 1 タイルが描画する木の最大数。カメラから遠いタイルは均等に間引いた木を描画します。 |
 | `height` | `number` | `0` | 地面からの高さ（メートル）。 |
+| `wind` | `number` | `0` | 木の先端が風で揺れる幅（木の高さに対する割合）。風は東に向かって吹きます。木はビューがフレームを描画している間だけ揺れます（例: `animation: true`）。 |
 | `clampToGround` | `boolean` | `true` | 木を地形の上に配置します。 |
 | `color` | `string` | `"#ffffff"` | モデルの色に乗算する CSS カラー。 |
 | `castShadow` | `boolean` | `false` | 木が影を落とします。 |

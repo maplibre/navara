@@ -1179,6 +1179,13 @@
         "applies": "live"
       },
       {
+        "name": "wind",
+        "kind": "number",
+        "doc": "How far the top of a tree sways in the wind, as a fraction of its height. `0` keeps the trees still. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
         "name": "clampToGround",
         "kind": "boolean",
         "default": true,

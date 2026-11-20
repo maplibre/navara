@@ -146,6 +146,7 @@ The value of `navara:trees` is an object with these fields:
 | `sizeVariation` | `number` | `0.3` | Spread of tree heights around `size`, as a fraction. |
 | `maxPerTile` | `number` | `4096` | Most trees one tile draws. A tile far from the camera draws an even subset. |
 | `height` | `number` | `0` | Height above the ground in meters. |
+| `wind` | `number` | `0` | How far the top of a tree sways, as a fraction of its height. The wind blows east. Trees sway only while the view renders frames, for example with `animation: true`. |
 | `clampToGround` | `boolean` | `true` | Places the trees on the terrain. |
 | `color` | `string` | `"#ffffff"` | CSS color multiplied into the model's colors. |
 | `castShadow` | `boolean` | `false` | Trees cast shadows. |

@@ -5,9 +5,11 @@ import type {
 import {
   Box3,
   BufferGeometry,
+  type Camera,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
+  Matrix3,
   Matrix4,
   Mesh,
   Quaternion,
@@ -98,35 +100,113 @@ const unitOf = (bearing: number) => {
   return x - Math.floor(x);
 };
 
+/** The camera the fade is measured from, in the shadow pass: the main
+ * camera's view of the mesh and its projection's `[1][1]`. */
+type FadeCamera = {
+  modelView: { value: Matrix4 };
+  projection11: { value: number };
+};
+
+/** Uniforms of one tile's trees, shared by its parts. */
+type TreeUniforms = {
+  screenHeight: { value: number | null | undefined };
+  /** Milliseconds, the view's clock. */
+  time: { value: number | null | undefined };
+  /** Sway of a tree top, as a fraction of the tree's height. */
+  wind: { value: number };
+  /** Where the wind blows to, a unit vector in the tile's frame. */
+  windDirection: { value: Vector3 };
+};
+
+/** Where a model part sits in its tree: the tree's foot and up axis in the
+ * part's own coordinates, and the model's height. */
+type PartFrame = {
+  foot: { value: Vector3 };
+  up: { value: Vector3 };
+  modelHeight: { value: number };
+};
+
 /**
- * Fades each tree out as the trees of its level close up on screen: drawn
- * in full until the ground under it is half its `treeFadeMpp` meters per
- * pixel, gone past it, and dithered (no blending, so it stays in the
- * G-buffer) in between. A tree faded out is moved off screen.
+ * Patches a tree part's material:
+ *
+ * - Fade: each tree fades out as the trees of its level close up on screen,
+ *   drawn in full until the ground under it is half its `treeFadeMpp` meters
+ *   per pixel, gone past it, and dithered (no blending, so it stays in the
+ *   G-buffer) in between. A tree faded out is moved off screen.
+ * - Wind: a tree bends away from the wind, more with height, and sways around
+ *   that lean. Only trees at least a few dozen pixels tall move: the sway of
+ *   a smaller tree would not show.
+ *
+ * With `shadowOf`, it patches a shadow depth material instead, which is drawn
+ * from the light: the fade is then measured from the main camera, so a tree
+ * casts a shadow exactly where and as it is drawn.
  */
-function applyTreeFade(material: Material, viewportHeight: { value: number }) {
+function applyTreeShader(
+  material: Material,
+  tree: TreeUniforms,
+  part: PartFrame,
+  shadowOf?: FadeCamera,
+) {
   const transform = material.onBeforeCompile.bind(material);
   const programCacheKey = material.customProgramCacheKey.bind(material);
+  const [modelView, projection11] = shadowOf
+    ? ["nvrTreeMainModelView", "nvrTreeMainProjection11"]
+    : ["modelViewMatrix", "projectionMatrix[1][1]"];
   material.onBeforeCompile = (shader, renderer) => {
     transform(shader, renderer);
-    shader.uniforms.nvrTreeViewportHeight = viewportHeight;
+    Object.assign(shader.uniforms, {
+      nvrTreeScreenHeight: tree.screenHeight,
+      nvrTreeTime: tree.time,
+      nvrTreeWind: tree.wind,
+      nvrTreeWindDirection: tree.windDirection,
+      nvrTreeFoot: part.foot,
+      nvrTreeUp: part.up,
+      nvrTreeModelHeight: part.modelHeight,
+      ...(shadowOf && {
+        nvrTreeMainModelView: shadowOf.modelView,
+        nvrTreeMainProjection11: shadowOf.projection11,
+      }),
+    });
     shader.vertexShader = createReplacer(shader.vertexShader)
       .replace(
         "void main() {",
         `in float treeFadeMpp;
-uniform float nvrTreeViewportHeight;
+uniform float nvrTreeScreenHeight;
+uniform float nvrTreeTime;
+uniform float nvrTreeWind;
+uniform vec3 nvrTreeWindDirection;
+uniform vec3 nvrTreeFoot;
+uniform vec3 nvrTreeUp;
+uniform float nvrTreeModelHeight;
+${shadowOf ? "uniform mat4 nvrTreeMainModelView;\nuniform float nvrTreeMainProjection11;" : ""}
 out float nvrTreeFade;
 void main() {`,
       )
       .replace(
         "#include <project_vertex>",
-        `#include <project_vertex>
-{
+        `{
+  vec3 foot = (instanceMatrix * vec4(nvrTreeFoot, 1.0)).xyz;
   // Ground meters per CSS pixel at the tree's foot.
-  float depth = -(modelViewMatrix * instanceMatrix * vec4(0.0, 0.0, 0.0, 1.0)).z;
-  float mpp = depth * 2.0 / (projectionMatrix[1][1] * nvrTreeViewportHeight);
+  float depth = -(${modelView} * vec4(foot, 1.0)).z;
+  float mpp = depth * 2.0 / (${projection11} * max(nvrTreeScreenHeight, 1.0));
   nvrTreeFade = 1.0 - smoothstep(0.5 * treeFadeMpp, treeFadeMpp, mpp);
-}`,
+  if (nvrTreeWind > 0.0) {
+    // The tree's up axis in the tile's frame, its length the tree's scale.
+    vec3 up = mat3(instanceMatrix) * nvrTreeUp;
+    float scale2 = dot(up, up);
+    float treeHeight = sqrt(scale2) * nvrTreeModelHeight;
+    vec3 fromFoot = (instanceMatrix * vec4(transformed, 1.0)).xyz - foot;
+    float along = clamp(dot(fromFoot, up) / (scale2 * nvrTreeModelHeight), 0.0, 1.5);
+    float pixels = treeHeight / max(mpp, 1e-6);
+    float phase = 6.2831853 * fract(sin(dot(foot.xy + foot.z, vec2(12.9898, 78.233))) * 43758.5453);
+    float t = nvrTreeTime * 0.001;
+    float sway = 0.65 + 0.3 * sin(1.7 * t + phase) + 0.05 * sin(4.3 * t + 2.0 * phase);
+    vec3 offset = nvrTreeWindDirection * (nvrTreeWind * treeHeight * along * along * sway *
+      smoothstep(16.0, 64.0, pixels));
+    transformed += inverse(mat3(instanceMatrix)) * offset;
+  }
+}
+#include <project_vertex>`,
       )
       .replace(
         "#include <logdepthbuf_vertex>",
@@ -143,7 +223,8 @@ void main() {
     discard;`,
     ).source;
   };
-  material.customProgramCacheKey = () => `${programCacheKey()}|nvr-tree-fade`;
+  material.customProgramCacheKey = () =>
+    `${programCacheKey()}|nvr-tree${shadowOf ? "-shadow" : ""}`;
 }
 
 const WGS84_A2 = 6378137 ** 2;
@@ -159,6 +240,23 @@ const _yaw = new Quaternion();
 const _tree = new Matrix4();
 const _scale = new Vector3();
 const _m = new Matrix4();
+const _c = new Vector3();
+
+/** `array` reordered by `order`, `stride` values per item. */
+function permute<T extends Float32Array | Uint32Array>(
+  array: T,
+  order: Uint32Array,
+  stride: number,
+): T {
+  const out = new (array.constructor as new (length: number) => T)(
+    array.length,
+  );
+  order.forEach((from, to) => {
+    for (let k = 0; k < stride; k++)
+      out[to * stride + k] = array[from * stride + k];
+  });
+  return out;
+}
 
 function modelMaterial(m: NavaraTreesMaterial): ModelMeshMaterial {
   return {
@@ -181,6 +279,11 @@ export class TreesMesh extends ModelMesh {
   private bearings: Float32Array;
   private positions: Float32Array;
   private material: NavaraTreesMaterial;
+  private readonly treeUniforms: TreeUniforms;
+  /** Tree `i` here is tree `order[i]` of the engine's buffers. */
+  private readonly order: Uint32Array;
+  /** Per tree, falling: ground meters per pixel past which it is gone. */
+  private readonly fadeOutMpp: Float32Array;
 
   constructor(
     ctx: EventContext,
@@ -198,16 +301,23 @@ export class TreesMesh extends ModelMesh {
     },
   ) {
     const count = data.featureIndices.length;
+    // Trees that fade out last first, so a tile whose nearest point is far
+    // draws only a prefix of them.
+    const order = Uint32Array.from({ length: count }, (_, i) => i).sort(
+      (a, b) => data.fadeOutMpp[b] - data.fadeOutMpp[a],
+    );
+    const fadeOutMpp = permute(data.fadeOutMpp, order, 1);
+    const featureIndices = permute(data.featureIndices, order, 1);
     const group = new Group();
     const meshes = model.parts.map((part) => {
       const geometry = new TileGeometry(part.geometry);
       geometry.setAttribute(
         "_batchid",
-        new InstancedBufferAttribute(Float32Array.from(data.featureIndices), 1),
+        new InstancedBufferAttribute(Float32Array.from(featureIndices), 1),
       );
       geometry.setAttribute(
         "treeFadeMpp",
-        new InstancedBufferAttribute(data.fadeOutMpp, 1),
+        new InstancedBufferAttribute(fadeOutMpp, 1),
       );
       const mesh = new InstancedMesh(geometry, part.material.clone(), count);
       group.add(mesh);
@@ -230,17 +340,58 @@ export class TreesMesh extends ModelMesh {
     );
     this.meshes = meshes;
     this.model = model;
-    this.bearings = data.bearings;
-    this.positions = data.positions;
+    this.order = order;
+    this.fadeOutMpp = fadeOutMpp;
+    this.bearings = permute(data.bearings, order, 1);
+    this.positions = permute(data.positions, order, 3);
     this.material = t.material;
     this.position.copy(data.center);
-    const viewportHeight = { value: 1 };
-    for (const mesh of meshes) {
-      applyTreeFade(mesh.material as Material, viewportHeight);
-      mesh.onBeforeRender = (renderer) => {
-        viewportHeight.value = renderer.domElement.clientHeight || 1;
+    const shadowOf: FadeCamera = {
+      modelView: { value: new Matrix4() },
+      projection11: { value: 1 },
+    };
+    this.treeUniforms = {
+      screenHeight: ctx.uniforms.screenHeightPx,
+      time: ctx.uniforms.time,
+      wind: { value: t.material.wind ?? 0 },
+      // Toward the east of the tile's center.
+      windDirection: {
+        value: new Vector3().crossVectors(Z_AXIS, data.center).normalize(),
+      },
+    };
+    meshes.forEach((mesh, k) => {
+      const toPart = model.parts[k].matrix.clone().invert();
+      const part: PartFrame = {
+        foot: { value: new Vector3().applyMatrix4(toPart) },
+        up: {
+          value: new Vector3(0, 1, 0).applyMatrix3(
+            new Matrix3().setFromMatrix4(toPart),
+          ),
+        },
+        modelHeight: { value: model.height },
       };
-    }
+      applyTreeShader(mesh.material as Material, this.treeUniforms, part);
+      if (mesh.customDepthMaterial) {
+        applyTreeShader(
+          mesh.customDepthMaterial,
+          this.treeUniforms,
+          part,
+          shadowOf,
+        );
+      }
+      mesh.onBeforeRender = (_renderer, _scene, camera) => {
+        mesh.count = this.drawnCount(mesh, camera);
+      };
+      // `camera` is the main camera: the one the frame is rendered with.
+      mesh.onBeforeShadow = (_renderer, object, camera) => {
+        shadowOf.modelView.value.multiplyMatrices(
+          camera.matrixWorldInverse,
+          object.matrixWorld,
+        );
+        shadowOf.projection11.value = camera.projectionMatrix.elements[5];
+        mesh.count = this.drawnCount(mesh, camera);
+      };
+    });
     this.placeTrees();
   }
 
@@ -253,7 +404,7 @@ export class TreesMesh extends ModelMesh {
     return this.meshes.reduce(
       (sum, mesh) =>
         // Per tree, beside its matrix: `_batchid`, `batchId`, `treeFadeMpp`.
-        sum + mesh.instanceMatrix.array.byteLength + mesh.count * 4 * 3,
+        sum + mesh.instanceMatrix.array.byteLength + this.order.length * 4 * 3,
       0,
     );
   }
@@ -261,9 +412,35 @@ export class TreesMesh extends ModelMesh {
   /** Applies a changed event: new positions (terrain) and material. */
   updateTrees(t: NavaraTreesMesh, positions: Float32Array | undefined) {
     this.material = t.material;
-    if (positions) this.positions = positions;
+    this.treeUniforms.wind.value = t.material.wind ?? 0;
+    if (positions) this.positions = permute(positions, this.order, 3);
     this._update(modelMaterial(t.material), t.active);
     this.placeTrees();
+  }
+
+  /**
+   * How many trees `camera` may see of `mesh`: those not yet faded out at the
+   * mesh's nearest point, the leading run of the falling `fadeOutMpp`.
+   */
+  private drawnCount(mesh: InstancedMesh, camera: Camera): number {
+    const sphere = mesh.boundingSphere;
+    const screenHeight = this.treeUniforms.screenHeight.value;
+    if (!sphere || !screenHeight) return this.order.length;
+    _c.copy(sphere.center)
+      .applyMatrix4(mesh.matrixWorld)
+      .applyMatrix4(camera.matrixWorldInverse);
+    const depth = -_c.z - sphere.radius;
+    if (depth <= 0) return this.order.length;
+    const mpp =
+      (depth * 2) / (camera.projectionMatrix.elements[5] * screenHeight);
+    // First tree gone at `mpp`: `fadeOutMpp` falls, so binary search.
+    let [lo, hi] = [0, this.fadeOutMpp.length];
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (this.fadeOutMpp[mid] > mpp) lo = mid + 1;
+      else hi = mid;
+    }
+    return lo;
   }
 
   private placeTrees() {
@@ -298,6 +475,8 @@ export class TreesMesh extends ModelMesh {
     }
     for (const mesh of this.meshes) {
       mesh.instanceMatrix.needsUpdate = true;
+      // The bounds take in every tree, not the last frame's drawn count.
+      mesh.count = this.order.length;
       mesh.computeBoundingSphere();
     }
   }

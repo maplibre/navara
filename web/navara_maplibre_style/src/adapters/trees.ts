@@ -20,6 +20,7 @@ const NUMBER_FIELDS = [
   "sizeVariation",
   "maxPerTile",
   "height",
+  "wind",
 ] as const;
 const BOOLEAN_FIELDS = [
   "clampToGround",

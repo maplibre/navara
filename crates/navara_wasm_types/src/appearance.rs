@@ -484,6 +484,9 @@ pub struct TreesMaterial {
     pub max_per_tile: Option<u32>,
     /// Height above the ground in meters. Defaults to `0`.
     pub height: Option<f32>,
+    /// How far the top of a tree sways in the wind, as a fraction of its
+    /// height. `0` keeps the trees still. Defaults to `0`.
+    pub wind: Option<f32>,
     #[wasm_bindgen(js_name = clampToGround)]
     #[serde(rename = "clampToGround")]
     pub clamp_to_ground: Option<bool>,
@@ -515,6 +518,7 @@ impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
             size_variation: Some(value.size_variation),
             max_per_tile: Some(value.max_per_tile),
             height: Some(value.height),
+            wind: Some(value.wind),
             clamp_to_ground: Some(value.clamp_to_ground),
             color: Some(value.color),
             cast_shadow: Some(value.cast_shadow),
@@ -534,6 +538,7 @@ impl TreesMaterial {
             size_variation: self.size_variation.unwrap_or(other.size_variation),
             max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
             height: self.height.unwrap_or(other.height),
+            wind: self.wind.unwrap_or(other.wind),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
             color: self.color.unwrap_or(other.color),
             cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),

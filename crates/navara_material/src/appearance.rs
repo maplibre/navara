@@ -576,6 +576,9 @@ pub struct TreesMaterial {
     pub max_per_tile: u32,
     /// Height above the ground in meters. Default `0.0`.
     pub height: f32,
+    /// How far the top of a tree sways in the wind, as a fraction of its
+    /// height. `0.0` keeps the trees still. Default `0.0`.
+    pub wind: f32,
     pub clamp_to_ground: bool,
     /// Tint multiplied into the model's colors. Default white.
     pub color: u32,
@@ -595,6 +598,7 @@ impl Default for TreesMaterial {
             size_variation: 0.3,
             max_per_tile: 4096,
             height: 0.0,
+            wind: 0.0,
             clamp_to_ground: true,
             color: 0xffffff,
             cast_shadow: false,
