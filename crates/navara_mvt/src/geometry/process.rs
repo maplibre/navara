@@ -18,6 +18,7 @@ use navara_parser::mvt::{
     LayerParseConfig, LayerParseKind, MvtLayerData, ParsedGeometry, ParsedLayerGroup, PointEmitter,
     PointPlacement, TreeScatter, parse_mvt_tile,
 };
+use navara_parser::tree_scatter::{SpeciesChoice, TreeSpeciesRule};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
 use navara_vector_tile::VectorTileFeatureMarker;
 
@@ -127,6 +128,24 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
     // never emit and would only slow down the per-coordinate walk.
     point_emitters.retain(|e| e.from_points || e.from_lines || e.from_polygons);
 
+    // A mixed forest: which model each tree draws, picked while scattering.
+    let tree_species = matched.appearances.iter().find_map(|a| match a {
+        Appearance::Trees(m) if m.models.len() > 1 || m.species_property.is_some() => {
+            Some(TreeSpeciesRule {
+                property: m.species_property.clone(),
+                species: m
+                    .models
+                    .iter()
+                    .map(|s| SpeciesChoice {
+                        weight: s.weight,
+                        values: s.values.clone(),
+                    })
+                    .collect(),
+            })
+        }
+        _ => None,
+    });
+
     LayerParseConfig {
         layer_id: matched.layer_id.to_owned(),
         flat,
@@ -135,6 +154,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         polyline_from_polygons,
         polygon,
         limit_layers: matched.limit_layers.clone(),
+        tree_species,
     }
 }
 

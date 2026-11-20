@@ -133,6 +133,9 @@ pub struct LayerParseConfig {
     pub polygon: bool,
     /// Optional MVT sublayer name filter.
     pub limit_layers: Option<Vec<String>>,
+    /// Which model each tree of a mixed forest draws; `None` for one model.
+    #[serde(default)]
+    pub tree_species: Option<crate::tree_scatter::TreeSpeciesRule>,
 }
 
 impl LayerParseConfig {

@@ -22,7 +22,7 @@ use super::pos_converter::PosConverter;
 use crate::line_placement::{
     ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
 };
-use crate::tree_scatter::{bearing_at, inside_rings};
+use crate::tree_scatter::{bearing_at, heading_with_species, inside_rings};
 
 // ============================================================================
 // Output types
@@ -303,6 +303,9 @@ impl GroupAccum {
 struct LayerAccum<'a> {
     config: &'a LayerParseConfig,
     groups: Vec<GroupAccum>,
+    /// The current feature's value of the layer's tree species property
+    /// (`TreeSpeciesRule::property`), as text.
+    tree_value: Option<String>,
 }
 
 impl LayerAccum<'_> {
@@ -379,6 +382,36 @@ fn projection_of(config: &LayerParseConfig) -> usize {
     if config.flat { FLAT } else { GEOGRAPHIC }
 }
 
+/// The text of feature `tags`' value for `key`, matched against a tree
+/// species' `values`: strings as they are, numbers in their shortest
+/// decimal form (`3`, `2.5`), booleans as `true`/`false`.
+fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) -> Option<String> {
+    let value = tags
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .find(|[k, _]| keys.get(*k as usize).is_some_and(|k| k == key))
+        .and_then(|[_, v]| values.get(*v as usize))?;
+    if let Some(s) = &value.string_value {
+        return Some(s.clone());
+    }
+    let number = |n: f64| {
+        if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{}", n as i64)
+        } else {
+            format!("{n}")
+        }
+    };
+    value
+        .double_value
+        .map(number)
+        .or(value.float_value.map(|f| number(f64::from(f))))
+        .or(value.int_value.map(|i| i.to_string()))
+        .or(value.uint_value.map(|u| u.to_string()))
+        .or(value.sint_value.map(|i| i.to_string()))
+        .or(value.bool_value.map(|b| b.to_string()))
+}
+
 /// A tree's heading, carried as an anchor's bearing, and the scale band it
 /// is drawn over: up to `fade_out_mpp` ground meters per pixel, always when
 /// `None`.
@@ -432,6 +465,9 @@ struct MvtFeatureProcessor<'a> {
 
     /// Tags of the feature currently being processed (committed lazily per kind).
     pending_tags: Option<Vec<u32>>,
+    /// The sublayer's tag keys and values, which `pending_tags` index.
+    keys: &'a [String],
+    values: &'a [tile::Value],
     /// Whether we are inside a point/multipoint geometry.
     in_point: bool,
     /// Whether `linestring_end` should push to rings (polygon) vs a polyline.
@@ -494,6 +530,7 @@ impl<'a> MvtFeatureProcessor<'a> {
         xyz: TileXYZ,
         configs: &[&'a LayerParseConfig],
         rtc_center: Vec3,
+        (keys, values): (&'a [String], &'a [tile::Value]),
     ) -> Self {
         let mut emitters = Vec::new();
         let mut line_consumers: [Vec<usize>; PROJECTIONS] = Default::default();
@@ -551,6 +588,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 .map(|config| LayerAccum {
                     config,
                     groups: Vec::new(),
+                    tree_value: None,
                 })
                 .collect(),
             converter,
@@ -558,6 +596,8 @@ impl<'a> MvtFeatureProcessor<'a> {
             rtc_center,
             rings: Default::default(),
             pending_tags: None,
+            keys,
+            values,
             in_point: false,
             in_polygon: false,
             raw_ring: Vec::new(),
@@ -583,11 +623,30 @@ impl<'a> MvtFeatureProcessor<'a> {
     }
 
     fn begin_feature(&mut self, tags: Vec<u32>) {
-        self.pending_tags = Some(tags);
         for layer in &mut self.layers {
             for group in &mut layer.groups {
                 group.committed = false;
             }
+            let property = layer
+                .config
+                .tree_species
+                .as_ref()
+                .and_then(|r| r.property.as_deref());
+            layer.tree_value = property.and_then(|p| tag_text(&tags, self.keys, self.values, p));
+        }
+        self.pending_tags = Some(tags);
+    }
+
+    /// The heading layer `index` sends for a tree of heading `bearing` of the
+    /// current feature, its species in whole turns; `None` when no species
+    /// of the layer grows in the feature.
+    fn tree_heading(&self, index: usize, bearing: f32) -> Option<f32> {
+        let layer = &self.layers[index];
+        match &layer.config.tree_species {
+            None => Some(bearing),
+            Some(rule) => rule
+                .pick(layer.tree_value.as_deref(), bearing)
+                .map(|species| heading_with_species(bearing, species)),
         }
     }
 
@@ -690,8 +749,14 @@ impl<'a> MvtFeatureProcessor<'a> {
                     world_pos
                 }
             };
-            let line = (emitter.kind == LayerParseKind::Trees)
-                .then(|| tree_line(bearing_at(coords.x, coords.y), None));
+            let line = if emitter.kind == LayerParseKind::Trees {
+                match self.tree_heading(index, bearing_at(coords.x, coords.y)) {
+                    Some(heading) => Some(tree_line(heading, None)),
+                    None => continue,
+                }
+            } else {
+                None
+            };
             self.push_point(index, emitter.kind, coords, world_pos, line);
         }
     }
@@ -804,6 +869,9 @@ impl<'a> MvtFeatureProcessor<'a> {
                 |tree| trees.push(tree),
             );
             for tree in trees {
+                let Some(heading) = self.tree_heading(index, tree.bearing) else {
+                    continue;
+                };
                 let (px, py) = self.converter.project_point(tree.x, tree.y);
                 let coords = Vec3::new(px, py, 0.0 as FloatType);
                 let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
@@ -812,7 +880,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                     emitter.kind,
                     coords,
                     world_pos,
-                    Some(tree_line(tree.bearing, Some(tree.fade_out_mpp))),
+                    Some(tree_line(heading, Some(tree.fade_out_mpp))),
                 );
             }
         }
@@ -1281,7 +1349,8 @@ fn parse_layer(
     let keys = Arc::new(std::mem::take(&mut mvt_layer.keys));
     let values = Arc::new(std::mem::take(&mut mvt_layer.values));
 
-    let mut processor = MvtFeatureProcessor::new(&converter, xyz, &matched, rtc_center);
+    let mut processor =
+        MvtFeatureProcessor::new(&converter, xyz, &matched, rtc_center, (&keys, &values));
     for feature in &mut mvt_layer.features {
         let tags = std::mem::take(&mut feature.tags);
         processor.begin_feature(tags);
@@ -1477,6 +1546,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
+            tree_species: None,
         }
     }
 
@@ -1489,6 +1559,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
+            tree_species: None,
         }
     }
 
@@ -1501,6 +1572,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: true,
             limit_layers: None,
+            tree_species: None,
         }
     }
 

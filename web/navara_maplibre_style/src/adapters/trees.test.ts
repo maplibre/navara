@@ -64,6 +64,43 @@ describe("toTreesLayerDescription", () => {
     expect(color).toMatchObject({ r: 1, g: 0.8, b: 0 });
   });
 
+  it("reads a weighted list of models instead of one url", () => {
+    const models = [{ url: "oak.glb", weight: 3 }, { url: "birch.glb" }];
+    const desc = toTreesLayerDescription(
+      source,
+      wood({ "navara:trees": { models, density: 200 } }),
+      "vector",
+    );
+    expect(desc).toMatchObject({ trees: { models, density: 200 } });
+  });
+
+  it("reads species chosen by a feature property, with their own sizes", () => {
+    const models = [
+      { url: "oak.glb", values: ["broadleaved", "mixed"], size: 20 },
+      { url: "fir.glb", values: ["needleleaved", "mixed"], sizeVariation: 0.1 },
+    ];
+    const desc = toTreesLayerDescription(
+      source,
+      wood({ "navara:trees": { models, speciesProperty: "leaf_type" } }),
+      "vector",
+    );
+    expect(desc).toMatchObject({
+      trees: { models, speciesProperty: "leaf_type" },
+    });
+  });
+
+  it("skips models that are not a list of { url, weight? }", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(
+      toTreesLayerDescription(
+        source,
+        wood({ "navara:trees": { models: [{ weight: 1 }] } }),
+        "vector",
+      ),
+    ).toBeUndefined();
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("skips what it cannot use, with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const trees = { url: "tree.glb" };

@@ -140,7 +140,9 @@ The value of `navara:trees` is an object with these fields:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `url` | `string` | (required) | URL of a glTF tree model, Y up, in meters, with its origin at the foot of the trunk. |
+| `url` | `string` | — | URL of a glTF tree model, Y up, in meters, with its origin at the foot of the trunk. Required unless `models` is set. |
+| `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | Models of a mixed forest. Each tree draws one of them, in proportion to the weights (default `1`). A tree keeps its model on every tile and reload. `values` lists the `speciesProperty` values of the features the model grows in (every feature when absent). `size` and `sizeVariation` replace the layer's for that model. Used instead of `url`. |
+| `speciesProperty` | `string` | — | Feature property whose value chooses among `models`. Numbers match in their shortest decimal form (`3`, `2.5`) and booleans as `true` or `false`. A tree whose feature matches no model is not drawn. |
 | `density` | `number` | `300` | Trees per hectare. |
 | `size` | `number` | `12` | Tree height in meters. |
 | `sizeVariation` | `number` | `0.3` | Spread of tree heights around `size`, as a fraction. |
@@ -158,7 +160,7 @@ Requirements:
 - The layer is a `fill` layer.
 - The layer's source is a `vector` source.
 
-The plugin logs a warning and adds no trees when a requirement is not met or `url` is missing. It also warns about a field with an unknown name or a wrong type and ignores that field.
+The plugin logs a warning and adds no trees when a requirement is not met or both `url` and `models` are missing. It also warns about a field with an unknown name or a wrong type and ignores that field.
 
 ## Constructor
 

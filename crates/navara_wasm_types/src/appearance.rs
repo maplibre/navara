@@ -458,6 +458,41 @@ impl PointMaterial {
     }
 }
 
+/// One tree model of a mixed forest and its share of the trees.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TreeSpecies {
+    /// URL of the model, as `TreesMaterial.url`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub url: String,
+    /// Share of the trees, relative to the other models' weights. Defaults
+    /// to `1`.
+    pub weight: Option<f32>,
+    /// Values of `speciesProperty` of the features it grows in; every
+    /// feature when absent.
+    #[wasm_bindgen(getter_with_clone)]
+    pub values: Option<Vec<String>>,
+    /// Tree height in meters for this model, instead of the material's `size`.
+    pub size: Option<f32>,
+    /// Spread of the heights for this model, instead of the material's
+    /// `sizeVariation`.
+    #[wasm_bindgen(js_name = sizeVariation)]
+    #[serde(rename = "sizeVariation")]
+    pub size_variation: Option<f32>,
+}
+
+impl From<&TreeSpecies> for navara_material::TreeSpecies {
+    fn from(value: &TreeSpecies) -> Self {
+        navara_material::TreeSpecies {
+            url: value.url.clone(),
+            weight: value.weight.unwrap_or(1.0).max(0.0),
+            values: value.values.clone().unwrap_or_default(),
+            size: value.size,
+            size_variation: value.size_variation,
+        }
+    }
+}
+
 /// Trees scattered over polygons and placed at points, one tree model
 /// instanced per tile.
 #[wasm_bindgen]
@@ -468,6 +503,16 @@ pub struct TreesMaterial {
     /// foot of the trunk.
     #[wasm_bindgen(getter_with_clone)]
     pub url: Option<String>,
+    /// Models of a mixed forest: each tree draws one, picked by its own
+    /// stable random number in proportion to the weights. Used instead of
+    /// `url` when not empty.
+    #[wasm_bindgen(getter_with_clone)]
+    pub models: Option<Vec<TreeSpecies>>,
+    /// The feature property whose value chooses among `models` (see
+    /// `TreeSpecies.values`). By weight alone when absent.
+    #[wasm_bindgen(getter_with_clone, js_name = speciesProperty)]
+    #[serde(rename = "speciesProperty")]
+    pub species_property: Option<String>,
     /// Trees per hectare inside polygons. Defaults to `300`.
     pub density: Option<f32>,
     /// Height of a tree in meters. Defaults to `12`.
@@ -513,6 +558,20 @@ impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
         TreesMaterial {
             show: Some(value.show),
             url: Some(value.url.clone()),
+            models: Some(
+                value
+                    .models
+                    .iter()
+                    .map(|m| TreeSpecies {
+                        url: m.url.clone(),
+                        weight: Some(m.weight),
+                        values: Some(m.values.clone()),
+                        size: m.size,
+                        size_variation: m.size_variation,
+                    })
+                    .collect(),
+            ),
+            species_property: value.species_property.clone(),
             density: Some(value.density),
             size: Some(value.size),
             size_variation: Some(value.size_variation),
@@ -533,6 +592,14 @@ impl TreesMaterial {
         navara_material::TreesMaterial {
             show: self.show.unwrap_or(other.show),
             url: self.url.clone().unwrap_or_else(|| other.url.clone()),
+            models: self.models.as_ref().map_or_else(
+                || other.models.clone(),
+                |models| models.iter().map(Into::into).collect(),
+            ),
+            species_property: self
+                .species_property
+                .clone()
+                .or_else(|| other.species_property.clone()),
             density: self.density.unwrap_or(other.density),
             size: self.size.unwrap_or(other.size),
             size_variation: self.size_variation.unwrap_or(other.size_variation),

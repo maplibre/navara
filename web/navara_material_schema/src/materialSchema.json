@@ -1144,6 +1144,19 @@
         "applies": "reload"
       },
       {
+        "name": "models",
+        "kind": "list",
+        "doc": "Models of a mixed forest: each tree draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
+        "default": [],
+        "applies": "reload"
+      },
+      {
+        "name": "speciesProperty",
+        "kind": "string",
+        "doc": "The feature property whose value chooses among `models` (see `TreeSpecies.values`). By weight alone when absent.",
+        "applies": "reload"
+      },
+      {
         "name": "density",
         "kind": "number",
         "doc": "Trees per hectare inside polygons. Defaults to `300`.",

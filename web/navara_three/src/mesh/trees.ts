@@ -32,6 +32,7 @@ import {
   IMPOSTOR_GLSL,
   type TreeImpostor,
 } from "./treeImpostor";
+import { headingWithoutSpecies, speciesOfHeading } from "./treeSpecies";
 
 /**
  * A tree model, loaded once per URL and shared by every tile: its levels of
@@ -547,6 +548,9 @@ class Bucket {
   /** Makes the buffers for `capacity` trees; false when they exist. */
   allocate(capacity: number): boolean {
     if (this.matrices) return false;
+    // At least one tree: a species the tile has no tree of still uploads
+    // (an empty draw) the front of its buffers.
+    capacity = Math.max(capacity, 1);
     this.matrices = new Float32Array(capacity * 16);
     this.featureIndices = new Float32Array(capacity);
     this.batchIds = new Float32Array(capacity);
@@ -605,59 +609,45 @@ class Bucket {
   }
 }
 
+/** A tree model of a tile, with its impostor when it has one, and the tree
+ * height and spread of its own when it has them. */
+type SpeciesModel = {
+  model: TreeModel;
+  impostor: TreeImpostor | undefined;
+  size?: number;
+  sizeVariation?: number;
+};
+
 /**
- * A tile's trees: each tree upright on the ellipsoid normal at its position,
- * turned to its heading and scaled to its height, drawn by the model level
- * or the impostor its height on screen calls for. The object sits at the
- * tile's RTC center.
- *
- * The tile sorts its trees into the representations on the CPU, again only
- * when the camera has moved or turned enough to change which one a tree may
- * need: a representation then draws only its own trees, so a detailed level
- * costs nothing for the trees too small for it.
+ * The trees of a tile that draw one model: the model's representations (its
+ * levels, finest first, then its impostor) and which trees they are.
  */
-export class TreesMesh extends ModelMesh {
-  private readonly model: TreeModel;
-  /** Model levels finest first, then the impostor when there is one. */
-  private readonly buckets: Bucket[];
-  private readonly treeUniforms: TreeUniforms;
-  /** See `TreeUniforms.thinBelow`. */
-  private readonly thinBelow = THIN_BELOW;
-  private readonly sphere = new Sphere();
-  private bearings: Float32Array;
-  private positions: Float32Array;
-  private readonly featureIndices: Uint32Array;
-  /** Per tree, the batch id of its feature. */
-  private readonly treeBatchIds: Float32Array;
-  private readonly fadeOutMpp: Float32Array;
-  private material: NavaraTreesMaterial;
-  /** Per tree: its matrix (tree space to the tile's) and height, meters. */
-  private matrices: Float32Array;
-  private heights: Float32Array;
-  /** The camera the trees were last sorted for, `undefined` to re-sort. */
-  private sortedFor?: { position: Vector3; forward: Vector3; scale: number };
+class Species {
+  readonly model: TreeModel;
+  readonly impostor: TreeImpostor | undefined;
+  /** Its own tree height and spread, over the material's. */
+  readonly size?: number;
+  readonly sizeVariation?: number;
+  readonly buckets: Bucket[];
+  /** The tile's indices of the trees of this species. */
+  readonly trees: Uint32Array;
+  readonly uniforms: TreeUniforms;
 
   constructor(
-    ctx: EventContext,
-    model: TreeModel,
-    t: NavaraTreesMesh,
-    data: {
-      /** The tile's RTC center, which `positions` are relative to. */
-      center: Vector3;
-      positions: Float32Array;
-      bearings: Float32Array;
-      /** Per tree: ground meters per pixel past which it is not drawn. */
-      fadeOutMpp: Float32Array;
-      featureIndices: Uint32Array;
-      batchIds: Uint32Array;
-    },
-    impostor: TreeImpostor | undefined,
+    { model, impostor, size, sizeVariation }: SpeciesModel,
+    trees: Uint32Array,
+    group: Group,
+    uniforms: TreeUniforms,
   ) {
-    const count = data.featureIndices.length;
-    const group = new Group();
+    this.model = model;
+    this.impostor = impostor;
+    this.size = size;
+    this.sizeVariation = sizeVariation;
+    this.trees = trees;
+    this.uniforms = uniforms;
     const levels = model.levels.length;
     const edge = (level: number) => model.edges[level];
-    const buckets = model.levels.map((parts, level) => {
+    this.buckets = model.levels.map((parts, level) => {
       const meshes = parts.map((part) => {
         const mesh = new InstancedMesh(
           new TileGeometry(part.geometry),
@@ -677,22 +667,113 @@ export class TreesMesh extends ModelMesh {
         1,
       );
       group.add(mesh);
-      buckets.push(new Bucket([mesh], 0, edge(levels - 1)));
+      this.buckets.push(new Bucket([mesh], 0, edge(levels - 1)));
     }
     // Shadows come from the coarsest model level (and the impostor): a
     // detailed level would be drawn again for each shadow cascade.
-    const coarsestModel = buckets[levels - 1];
+    const coarsestModel = this.buckets[levels - 1];
     coarsestModel.castsFinerShadows = levels > 1;
     if (levels > 1) {
       Object.assign(coarsestModel, {
         shadowEdges: { value: new Vector2(coarsestModel.edges.value.x, 0) },
       });
     }
-    for (const bucket of buckets.slice(0, levels - 1))
+    for (const bucket of this.buckets.slice(0, levels - 1))
       bucket.skipsShadows = true;
     // The coarsest representation has buffers from the start: its meshes
     // are drawn, so their callbacks sort the tile.
-    buckets[buckets.length - 1].allocate(count);
+    this.coarsest.allocate(trees.length);
+  }
+
+  get coarsest(): Bucket {
+    return this.buckets[this.buckets.length - 1];
+  }
+
+  /** The level that casts the finer levels' shadows, when there is one. */
+  get caster(): Bucket | undefined {
+    const bucket = this.buckets[this.model.levels.length - 1];
+    return bucket.castsFinerShadows ? bucket : undefined;
+  }
+}
+
+/**
+ * A tile's trees: each tree upright on the ellipsoid normal at its position,
+ * turned to its heading and scaled to its height, drawn by its species'
+ * model level or impostor its height on screen calls for. The object sits at
+ * the tile's RTC center.
+ *
+ * The tile sorts its trees into the representations on the CPU, again only
+ * when the camera has moved or turned enough to change which one a tree may
+ * need: a representation then draws only its own trees, so a detailed level
+ * costs nothing for the trees too small for it.
+ */
+export class TreesMesh extends ModelMesh {
+  /** Per species index of the material's `models`; `undefined` when the
+   * tile has no tree of it, or its model could not be loaded (its trees are
+   * not drawn). */
+  private readonly species: (Species | undefined)[];
+  /** Per tree, its species' index in `species`. */
+  private readonly speciesOf: Uint8Array;
+  /** Uniforms all species share (wind, clock, screen). */
+  private readonly shared: Omit<TreeUniforms, "modelHeight">;
+  /** See `TreeUniforms.thinBelow`. */
+  private readonly thinBelow = THIN_BELOW;
+  private readonly sphere = new Sphere();
+  private bearings: Float32Array;
+  private positions: Float32Array;
+  private readonly featureIndices: Uint32Array;
+  /** Per tree, the batch id of its feature. */
+  private readonly treeBatchIds: Float32Array;
+  private readonly fadeOutMpp: Float32Array;
+  private material: NavaraTreesMaterial;
+  /** Per tree: its matrix (tree space to the tile's) and height, meters. */
+  private matrices: Float32Array;
+  private heights: Float32Array;
+  /** The camera the trees were last sorted for, `undefined` to re-sort. */
+  private sortedFor?: { position: Vector3; forward: Vector3; scale: number };
+
+  constructor(
+    ctx: EventContext,
+    /** Per species of the material's `models` (or its one `url`). */
+    models: (SpeciesModel | undefined)[],
+    t: NavaraTreesMesh,
+    data: {
+      /** The tile's RTC center, which `positions` are relative to. */
+      center: Vector3;
+      positions: Float32Array;
+      bearings: Float32Array;
+      /** Per tree: ground meters per pixel past which it is not drawn. */
+      fadeOutMpp: Float32Array;
+      featureIndices: Uint32Array;
+      batchIds: Uint32Array;
+    },
+  ) {
+    const count = data.featureIndices.length;
+    const group = new Group();
+    const shared = {
+      screenHeight: ctx.uniforms.screenHeightPx,
+      time: ctx.uniforms.time,
+      wind: { value: t.material.wind ?? 0 },
+      // Toward the east of the tile's center.
+      windDirection: {
+        value: new Vector3().crossVectors(Z_AXIS, data.center).normalize(),
+      },
+      thinBelow: { value: THIN_BELOW },
+    };
+    // The engine picked each tree's species while scattering.
+    const speciesOf = Uint8Array.from(data.bearings, speciesOfHeading);
+    // A species with no tree in the tile makes no meshes.
+    const species = models.map((m, k) => {
+      const trees = Uint32Array.from({ length: count }, (_, i) => i).filter(
+        (i) => speciesOf[i] === k,
+      );
+      return m && trees.length > 0
+        ? new Species(m, trees, group, {
+            ...shared,
+            modelHeight: { value: m.model.height },
+          })
+        : undefined;
+    });
 
     const perFeature = new Uint32Array(
       data.featureIndices.reduce((max, i) => Math.max(max, i + 1), 0),
@@ -709,9 +790,12 @@ export class TreesMesh extends ModelMesh {
         batchIds: perFeature,
       },
     );
-    this.model = model;
-    this.buckets = buckets;
-    for (const bucket of buckets) bucket.bind();
+    this.species = species;
+    this.speciesOf = speciesOf;
+    this.shared = shared;
+    for (const s of this.loadedSpecies) {
+      for (const bucket of s.buckets) bucket.bind();
+    }
     this.bearings = data.bearings;
     this.positions = data.positions;
     this.featureIndices = data.featureIndices;
@@ -724,40 +808,36 @@ export class TreesMesh extends ModelMesh {
     this.matrices = new Float32Array(count * 16);
     this.heights = new Float32Array(count);
     this.position.copy(data.center);
-    this.treeUniforms = {
-      screenHeight: ctx.uniforms.screenHeightPx,
-      time: ctx.uniforms.time,
-      wind: { value: t.material.wind ?? 0 },
-      // Toward the east of the tile's center.
-      windDirection: {
-        value: new Vector3().crossVectors(Z_AXIS, data.center).normalize(),
-      },
-      modelHeight: { value: model.height },
-      thinBelow: { value: this.thinBelow },
-    };
     const shadowOf: FadeCamera = {
       modelView: { value: new Matrix4() },
       projection11: { value: 1 },
     };
-    for (const bucket of buckets) {
-      const isImpostor = impostor && bucket === buckets[buckets.length - 1];
-      for (const mesh of bucket.meshes) {
-        this.patch(mesh, bucket, shadowOf, isImpostor ? impostor : undefined);
+    for (const s of this.loadedSpecies) {
+      for (const bucket of s.buckets) {
+        const impostor = bucket === s.coarsest ? s.impostor : undefined;
+        for (const mesh of bucket.meshes) {
+          this.patch(mesh, bucket, s.uniforms, shadowOf, impostor);
+        }
       }
     }
     this.placeTrees();
+  }
+
+  private get loadedSpecies(): Species[] {
+    return this.species.filter((s) => s !== undefined);
   }
 
   /** Patches `mesh`'s materials and keeps the tile sorted before it draws. */
   private patch(
     mesh: InstancedMesh,
     bucket: Bucket,
+    uniforms: TreeUniforms,
     shadowOf: FadeCamera,
     impostor?: TreeImpostor,
   ) {
     applyTreeShader(
       mesh.material as Material,
-      this.treeUniforms,
+      uniforms,
       bucket.edges,
       undefined,
       impostor,
@@ -765,7 +845,7 @@ export class TreesMesh extends ModelMesh {
     if (mesh.customDepthMaterial) {
       applyTreeShader(
         mesh.customDepthMaterial,
-        this.treeUniforms,
+        uniforms,
         bucket.shadowEdges,
         shadowOf,
         impostor,
@@ -797,17 +877,20 @@ export class TreesMesh extends ModelMesh {
    * the buffers made so far, 19 floats per tree (matrix, `_batchid`,
    * `batchId`, `treeFadeMpp`). */
   instanceBytes(): number {
-    return this.buckets.reduce(
-      (sum, bucket) =>
-        sum + (bucket.matrices ? bucket.matrices.length / 16 : 0) * 19 * 4,
-      0,
-    );
+    let trees = 0;
+    for (const s of this.loadedSpecies) {
+      for (const bucket of s.buckets) {
+        trees += bucket.matrices ? bucket.matrices.length / 16 : 0;
+      }
+    }
+    return trees * 19 * 4;
   }
 
-  /** Applies a changed event: new positions (terrain) and material. */
+  /** Applies a changed event: new positions (terrain) and material. Which
+   * models draw the trees is fixed when the tile is built. */
   updateTrees(t: NavaraTreesMesh, positions: Float32Array | undefined) {
     this.material = t.material;
-    this.treeUniforms.wind.value = t.material.wind ?? 0;
+    this.shared.wind.value = t.material.wind ?? 0;
     if (positions) this.positions = positions;
     this._update(modelMaterial(t.material), t.active);
     this.placeTrees();
@@ -821,7 +904,7 @@ export class TreesMesh extends ModelMesh {
    */
   private sortTrees() {
     const camera = this.ctx.camera.raw;
-    const screenHeight = this.treeUniforms.screenHeight.value;
+    const screenHeight = this.shared.screenHeight.value;
     if (!screenHeight) return;
     _inverse.copy(this.matrixWorld).invert();
     _camera.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(_inverse);
@@ -857,21 +940,20 @@ export class TreesMesh extends ModelMesh {
       forward: _forward.clone(),
       scale,
     };
-
-    const { positions, heights, matrices, fadeOutMpp, buckets } = this;
-    const coarsest = buckets[buckets.length - 1];
-    const levels = this.model.levels.length;
-    const caster = buckets[levels - 1].castsFinerShadows
-      ? buckets[levels - 1]
-      : undefined;
-    for (const bucket of buckets) bucket.count = 0;
     // Half-widths of the view per meter of depth, grown by the margin.
     const tanX = (1 + MARGIN) / camera.projectionMatrix.elements[0];
     const tanY = (1 + MARGIN) / camera.projectionMatrix.elements[5];
+    for (const s of this.loadedSpecies) this.sortSpecies(s, scale, tanX, tanY);
+  }
+
+  private sortSpecies(s: Species, scale: number, tanX: number, tanY: number) {
+    const { positions, heights, matrices, fadeOutMpp } = this;
+    const { buckets, coarsest, caster } = s;
+    for (const bucket of buckets) bucket.count = 0;
     /** Trees a finer level draws that the shadow caster does not. */
     const finerOnly: number[] = [];
     const put = (bucket: Bucket, i: number) => {
-      if (bucket.allocate(heights.length)) this.requestFrame();
+      if (bucket.allocate(s.trees.length)) this.requestFrame();
       const k = bucket.count++;
       bucket.matrices?.set(matrices.subarray(i * 16, i * 16 + 16), k * 16);
       if (bucket.featureIndices)
@@ -879,7 +961,7 @@ export class TreesMesh extends ModelMesh {
       if (bucket.batchIds) bucket.batchIds[k] = this.treeBatchIds[i];
       if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
     };
-    for (let i = 0; i < heights.length; i++) {
+    for (const i of s.trees) {
       const dx = positions[i * 3] - _camera.x;
       const dy = positions[i * 3 + 1] - _camera.y;
       const dz = positions[i * 3 + 2] - _camera.z;
@@ -946,7 +1028,10 @@ export class TreesMesh extends ModelMesh {
     const { size = 12, sizeVariation = 0.3, height = 0 } = this.material;
     const center = this.position;
     const box = new Box3();
+    let tallest = 0;
     for (let i = 0; i < this.bearings.length; i++) {
+      const species = this.species[this.speciesOf[i]];
+      if (!species) continue;
       _p.fromArray(this.positions, i * 3);
       // Up: the ellipsoid normal at the tree's absolute position.
       _up
@@ -962,17 +1047,20 @@ export class TreesMesh extends ModelMesh {
       _frame.makeBasis(_east, _up, _north.negate());
       _frame.setPosition(_p.addScaledVector(_up, height));
       box.expandByPoint(_p);
-      const bearing = this.bearings[i];
+      const bearing = headingWithoutSpecies(this.bearings[i]);
       _yaw.setFromAxisAngle(_up.set(0, 1, 0), (-bearing * Math.PI) / 180);
-      const treeHeight = size * (1 + sizeVariation * (2 * unitOf(bearing) - 1));
+      const treeSize = species.size ?? size;
+      const variation = species.sizeVariation ?? sizeVariation;
+      const treeHeight = treeSize * (1 + variation * (2 * unitOf(bearing) - 1));
       this.heights[i] = treeHeight;
-      _scale.setScalar(treeHeight / this.model.height);
+      tallest = Math.max(tallest, treeHeight);
+      _scale.setScalar(treeHeight / species.model.height);
       _tree.compose(_p.set(0, 0, 0), _yaw, _scale).premultiply(_frame);
       _tree.toArray(this.matrices, i * 16);
     }
     // Every tree's foot, grown by the tallest tree: crowns spread and lean.
     box.getBoundingSphere(this.sphere);
-    this.sphere.radius += size * (1 + sizeVariation);
+    this.sphere.radius += tallest;
     this.sortedFor = undefined;
     this.requestFrame();
   }
@@ -1022,30 +1110,50 @@ export async function createTreesMesh(
   // infinite `max`, which the shader takes as the largest float.
   const bands = g.scale_bands ? buf.removeF32(g.scale_bands.data) : undefined;
   const featureIndices = buf.u32(g.batch_index.data)?.slice();
-  const url = t.material.url;
-  if (!url || !positions || !batchIds || !bearings || !bands || !featureIndices)
-    return;
+  if (!positions || !batchIds || !bearings || !bands || !featureIndices) return;
   const fadeOutMpp = Float32Array.from(
     { length: featureIndices.length },
     (_, i) => Math.min(bands[i * 2 + 1], 3.4e38),
   );
-  const model = await loadTreeModel(url);
-  if (!model) return;
-  const { tx, ty, tz } = t.transform;
-  return new TreesMesh(
-    ctx,
-    model,
-    t,
-    {
-      center: new Vector3(tx, ty, tz),
-      positions,
-      bearings,
-      fadeOutMpp,
-      featureIndices,
-      batchIds: Uint32Array.from(batchIds),
-    },
-    impostorOf(model, ctx.viewContext.getRenderer()),
+  const renderer = ctx.viewContext.getRenderer();
+  const models = await Promise.all(
+    speciesOf(t.material).map(async ({ url, size, sizeVariation }) => {
+      const model = url ? await loadTreeModel(url) : undefined;
+      return (
+        model && {
+          model,
+          impostor: impostorOf(model, renderer),
+          size,
+          sizeVariation,
+        }
+      );
+    }),
   );
+  if (models.every((m) => m === undefined)) return;
+  const { tx, ty, tz } = t.transform;
+  return new TreesMesh(ctx, models, t, {
+    center: new Vector3(tx, ty, tz),
+    positions,
+    bearings,
+    fadeOutMpp,
+    featureIndices,
+    batchIds: Uint32Array.from(batchIds),
+  });
+}
+
+/** The material's species in its order (a tree's species is an index of
+ * it): `models`, or else `url` alone. */
+function speciesOf(
+  m: NavaraTreesMaterial,
+): { url?: string; size?: number; sizeVariation?: number }[] {
+  if (m.models?.length) {
+    return m.models.map((s) => ({
+      url: s.url,
+      size: s.size,
+      sizeVariation: s.sizeVariation,
+    }));
+  }
+  return [{ url: m.url }];
 }
 
 /**

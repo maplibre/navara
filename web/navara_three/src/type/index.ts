@@ -136,6 +136,22 @@ export type VariableAnchor = {
 };
 
 /**
+ * One tree model of a mixed forest — an entry of `models` on the trees
+ * material: the model's URL, its share of the trees relative to the other
+ * entries' weights (default `1`), the values of the material's
+ * `speciesProperty` of the features it grows in (every feature when absent),
+ * and its own tree height and spread over the material's `size` and
+ * `sizeVariation`.
+ */
+export type TreeSpecies = {
+  url: string;
+  weight?: number;
+  values?: string[];
+  size?: number;
+  sizeVariation?: number;
+};
+
+/**
  * Horizontal alignment of the lines of a multi-line label — MapLibre's
  * `text-justify`. `"auto"` aligns towards the horizontal side of the text's
  * `anchor`.
@@ -181,12 +197,14 @@ type ConvertStringUnionFields<T> = {
                   ? ExtrusionBase | Extract<T[K], undefined>
                   : K extends "variableAnchors"
                     ? VariableAnchor[] | Extract<T[K], undefined>
-                    : K extends "dashArray" | "declutterPadding"
-                      ? number[] | Extract<T[K], undefined>
-                      : T[K] extends object | undefined
-                        ? | ConvertStringUnionFields<T[K]>
-                          | Extract<T[K], undefined>
-                        : T[K];
+                    : K extends "models"
+                      ? TreeSpecies[] | Extract<T[K], undefined>
+                      : K extends "dashArray" | "declutterPadding"
+                        ? number[] | Extract<T[K], undefined>
+                        : T[K] extends object | undefined
+                          ? | ConvertStringUnionFields<T[K]>
+                            | Extract<T[K], undefined>
+                          : T[K];
 };
 
 /**

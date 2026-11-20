@@ -72,6 +72,68 @@ fn unit(h: u64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
+/// Which model of a mixed forest each tree draws (`TreesMaterial::models`).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct TreeSpeciesRule {
+    /// The feature property whose value chooses among the species; `None`
+    /// to pick by weight alone.
+    pub property: Option<String>,
+    /// The species, in the material's order: a tree's species is its index.
+    pub species: Vec<SpeciesChoice>,
+}
+
+/// One species of a [`TreeSpeciesRule`].
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct SpeciesChoice {
+    /// Share of the trees among the species a feature may hold.
+    pub weight: f32,
+    /// Property values of the features it grows in; empty for every feature.
+    pub values: Vec<String>,
+}
+
+impl TreeSpeciesRule {
+    /// The species of a tree of heading `bearing` in a feature whose
+    /// property is `value`: among the species listing the value (or listing
+    /// none), one picked by the tree's own stable random number in proportion
+    /// to their weights. `None` when no species may grow there: the tree is
+    /// not drawn.
+    pub fn pick(&self, value: Option<&str>, bearing: f32) -> Option<u8> {
+        let grows = |s: &SpeciesChoice| {
+            s.weight > 0.0
+                && (s.values.is_empty() || value.is_some_and(|v| s.values.iter().any(|w| w == v)))
+        };
+        let total: f32 = self
+            .species
+            .iter()
+            .filter(|s| grows(s))
+            .map(|s| s.weight)
+            .sum();
+        if total <= 0.0 {
+            return None;
+        }
+        let target = unit(mix(u64::from(bearing.to_bits()) ^ SPECIES_SALT)) as f32 * total;
+        let mut sum = 0.0;
+        let mut last = None;
+        for (k, s) in self.species.iter().enumerate().filter(|(_, s)| grows(s)) {
+            sum += s.weight;
+            last = Some(k as u8);
+            if target < sum {
+                return last;
+            }
+        }
+        last
+    }
+}
+
+const SPECIES_SALT: u64 = 0x05ee_d5be_c1e5_0000;
+
+/// A tree's heading as sent to the renderer, carrying its species in whole
+/// turns: `bearing + 360 × species`. Whole turns do not turn the tree; the
+/// renderer reads the species back as `floor(heading / 360)`.
+pub fn heading_with_species(bearing: f32, species: u8) -> f32 {
+    bearing + 360.0 * f32::from(species)
+}
+
 /// A stable heading in degrees for a position, from the bits of its
 /// coordinates.
 pub fn bearing_at(x: f64, y: f64) -> f32 {
@@ -250,6 +312,76 @@ mod tests {
     const Z14: (u32, u32, u32) = (14, 8296, 5636);
     const Z13: (u32, u32, u32) = (13, 4148, 2818);
     const Z12: (u32, u32, u32) = (12, 2074, 1409);
+
+    fn rule(property: Option<&str>, species: &[(f32, &[&str])]) -> TreeSpeciesRule {
+        TreeSpeciesRule {
+            property: property.map(str::to_string),
+            species: species
+                .iter()
+                .map(|(weight, values)| SpeciesChoice {
+                    weight: *weight,
+                    values: values.iter().map(|v| v.to_string()).collect(),
+                })
+                .collect(),
+        }
+    }
+
+    fn headings(count: usize) -> impl Iterator<Item = f32> {
+        (0..count).map(|i| (i as f32 * 137.507_76) % 360.0)
+    }
+
+    #[test]
+    fn species_follow_the_weights() {
+        let rule = rule(None, &[(3.0, &[]), (1.0, &[])]);
+        let picks: Vec<_> = headings(20_000)
+            .map(|b| rule.pick(None, b).unwrap())
+            .collect();
+        let share = picks.iter().filter(|&&k| k == 0).count() as f32 / picks.len() as f32;
+        assert!((0.72..0.78).contains(&share), "{share}");
+        // The same tree, the same species.
+        assert_eq!(rule.pick(None, 12.5), rule.pick(None, 12.5));
+    }
+
+    #[test]
+    fn species_follow_the_feature_value() {
+        let rule = rule(
+            Some("leaf_type"),
+            &[
+                (1.0, &["broadleaved", "mixed"]),
+                (1.0, &["needleleaved", "mixed"]),
+                (0.0, &[]),
+            ],
+        );
+        let picks = |value| {
+            headings(1000)
+                .map(|b| rule.pick(value, b))
+                .collect::<Vec<_>>()
+        };
+        assert!(picks(Some("broadleaved")).iter().all(|&k| k == Some(0)));
+        assert!(picks(Some("needleleaved")).iter().all(|&k| k == Some(1)));
+        let mixed = picks(Some("mixed"));
+        assert!(mixed.contains(&Some(0)) && mixed.contains(&Some(1)));
+        // No species grows there (the weightless one does not count).
+        assert!(picks(Some("leafless")).iter().all(|&k| k.is_none()));
+        assert!(picks(None).iter().all(|&k| k.is_none()));
+    }
+
+    #[test]
+    fn species_without_values_grow_everywhere() {
+        let rule = rule(Some("leaf_type"), &[(1.0, &["needleleaved"]), (1.0, &[])]);
+        assert!(headings(100).all(|b| rule.pick(Some("broadleaved"), b) == Some(1)));
+        let picks: Vec<_> = headings(1000)
+            .map(|b| rule.pick(Some("needleleaved"), b))
+            .collect();
+        assert!(picks.contains(&Some(0)) && picks.contains(&Some(1)));
+    }
+
+    #[test]
+    fn species_ride_on_whole_turns() {
+        let heading = heading_with_species(147.25, 2);
+        assert_eq!((heading / 360.0).floor(), 2.0);
+        assert!((heading % 360.0 - 147.25).abs() < 1e-3);
+    }
 
     fn scatter() -> TreeScatter {
         TreeScatter {

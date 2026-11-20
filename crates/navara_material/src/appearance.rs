@@ -552,6 +552,22 @@ impl PointMaterial {
     }
 }
 
+/// One tree model of a mixed forest and its share of the trees.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeSpecies {
+    /// URL of the model, as `TreesMaterial::url`.
+    pub url: String,
+    /// Share of the trees, relative to the other models' weights.
+    pub weight: f32,
+    /// Values of `TreesMaterial::species_property` of the features it grows
+    /// in; empty for every feature.
+    pub values: Vec<String>,
+    /// Tree height and its spread for this model, instead of the material's
+    /// `size` and `size_variation`.
+    pub size: Option<f32>,
+    pub size_variation: Option<f32>,
+}
+
 /// Trees scattered over polygons, one instanced glTF model per tile.
 ///
 /// The trees come from one world-anchored pattern, so a tile at any zoom
@@ -563,6 +579,13 @@ pub struct TreesMaterial {
     /// URL of the tree model: a glTF, Y up, in meters, with its origin at the
     /// foot of the trunk.
     pub url: String,
+    /// Models of a mixed forest: each tree draws one, picked by its own
+    /// stable random number in proportion to the weights. Used instead of
+    /// `url` when not empty. Default empty.
+    pub models: Vec<TreeSpecies>,
+    /// The feature property whose value chooses among `models` (see
+    /// `TreeSpecies::values`). Default `None`: by weight alone.
+    pub species_property: Option<String>,
     /// Trees per hectare inside polygons. Default `300.0`.
     pub density: f32,
     /// Height of a tree in meters. Default `12.0`.
@@ -593,6 +616,8 @@ impl Default for TreesMaterial {
         Self {
             show: true,
             url: String::new(),
+            models: Vec::new(),
+            species_property: None,
             density: 300.0,
             size: 12.0,
             size_variation: 0.3,
