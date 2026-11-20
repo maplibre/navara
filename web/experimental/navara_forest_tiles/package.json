@@ -2,7 +2,7 @@
   "name": "@navaramap/forest-tiles",
   "type": "module",
   "version": "0.0.0",
-  "description": "Writes 3D Tiles tilesets of instanced trees from tree points (nightly builds only)",
+  "description": "Prepares trees for Navara: 3D Tiles tilesets of instanced trees from tree points, and levels of detail of tree models (nightly builds only)",
   "module": "dist/index.js",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

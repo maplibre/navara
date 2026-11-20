@@ -2,7 +2,7 @@
 
 > **Nightly.** This package is published only in Navara nightly builds, under the `nightly` dist-tag, and any nightly may change its API: `npm install @navaramap/forest-tiles@nightly`. Depend on exact versions.
 
-Writes a [3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html) tileset of instanced trees from tree points, such as a city's tree inventory. Every tile draws one tree model per species once, with `EXT_mesh_gpu_instancing`, and each tree is a feature (`EXT_instance_features`) with its own properties (`EXT_structural_metadata`), so a click picks one tree. Navara renders the result as any 3D Tiles source:
+Prepares trees for Navara. It writes a [3D Tiles 1.1](https://docs.ogc.org/cs/22-025r4/22-025r4.html) tileset of instanced trees from tree points, such as a city's tree inventory. Every tile draws one tree model per species once, with `EXT_mesh_gpu_instancing`, and each tree is a feature (`EXT_instance_features`) with its own properties (`EXT_structural_metadata`), so a click picks one tree. Navara renders the result as any 3D Tiles source:
 
 ```typescript
 const forest = view.addSource({ type: "3d-tiles", url: "forest/tileset.json" });
@@ -55,6 +55,14 @@ Each species is a quadtree with `ADD` refinement. A tile draws at most `maxTrees
 
 - Trees stand at their input height. Nothing places them on terrain, so with terrain the input needs ellipsoidal heights of the ground.
 - Every tile carries its own copy of the model, so a large textured model grows every tile.
+
+## Levels of detail
+
+`navara-forest-tiles lods <model.gltf | model.glb> <out.glb> [--node <name>] [--triangles 150000,30000,6000]` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first, for the `trees` material of a Navara vector layer. It prints the triangles of each level.
+
+- Leaves (primitives with an alpha material, or of at least 200 separate pieces of at most 64 triangles, such as needles modeled as geometry) are simplified inside each leaf's outline, then thinned: an even share of the leaves is kept, each grown around its center by `1 / √share` (at most 4×), so the crown keeps about its cover. Branches and trunks are simplified by edge collapse, and small detached pieces are dropped.
+- `BLEND` materials become `MASK` (cutoff 0.5), and `KHR_materials_*` extensions are dropped.
+- `--node` picks the model by its root node's name when the file holds several side by side. Its translation is dropped, so the model stands at the origin.
 
 ## API
 

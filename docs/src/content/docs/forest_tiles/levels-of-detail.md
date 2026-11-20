@@ -1,0 +1,57 @@
+---
+title: Levels of Detail
+description: Turning a detailed tree model into one GLB holding its levels of detail for TreesMaterial.
+sidebar:
+  order: 3
+since: nightly
+---
+
+`navara-forest-tiles lods` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first. [`TreesMaterial`](../../three/material/trees-material/#levels-of-detail) reads them and draws each tree with the level its height on screen calls for, so a model of a million triangles can stand in a forest.
+
+```bash
+npx navara-forest-tiles lods island_tree/main.gltf island.glb
+```
+
+```
+LOD0: 146544 triangles
+LOD1: 29811 triangles
+LOD2: 5459 triangles
+```
+
+```typescript
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["forest"],
+  trees: { url: "https://example.com/models/island.glb" },
+});
+```
+
+## Options
+
+```
+navara-forest-tiles lods <model.gltf | model.glb> <out.glb>
+                         [--node <name>] [--triangles 150000,30000,6000]
+```
+
+| Option        | Description                                                                                                                                                                       |
+| ------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--triangles` | Triangles of each level, finest first. Default `150000,30000,6000`. Each part of the model gets its share, so the totals land close to these numbers.                            |
+| `--node`      | The model's root node, by name, when the file holds several models side by side (for example three variants of one tree). Its translation is dropped, so the model stands at the origin. |
+
+TreesMaterial draws a level of `T` triangles only for trees at least `√(T / 0.25)` pixels tall on screen, so the triangle counts set where the levels switch. With the defaults the levels switch at about 155, 345 and 775 pixels, and smaller trees are drawn as impostors.
+
+## How the Levels Are Made
+
+- **Leaves**: primitives with an alpha material (`MASK` or `BLEND`), or made of at least 200 separate pieces of at most 64 triangles each (such as leaves or needles modeled as geometry). Each leaf is first simplified inside its outline. Then an even share of the leaves is kept, and each kept leaf grows around its center by `1 / √share`, at most 4 times, so the crown keeps about its cover.
+- **Branches and trunk**: simplified by edge collapse. Small detached pieces are dropped.
+
+## Materials
+
+- `BLEND` materials become alpha-tested (`MASK`, cutoff `0.5`), because blended surfaces cannot draw into Navara's G-buffer.
+- `KHR_materials_*` extensions (specular, IOR, clearcoat, and the like) are dropped: on bark and leaves they cost a heavier material for no visible change.
+- Textures are kept as they are.
+
+## Model Requirements
+
+The model is a glTF or GLB file, Y up, in meters, with its origin at the foot of the trunk. Only triangle primitives are kept.
