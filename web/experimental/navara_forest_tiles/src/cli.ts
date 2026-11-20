@@ -8,9 +8,13 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { buildTreeLods } from "./lods";
+
 import { buildTreeTiles, treesFromGeoJson } from "./index";
 
 const USAGE = `Usage: navara-forest-tiles <config.json | config.mjs>
+       navara-forest-tiles lods <model.gltf | model.glb> <out.glb>
+                                [--node <name>] [--triangles 150000,30000,6000]
 
 Writes a 3D Tiles 1.1 tileset of instanced trees (EXT_mesh_gpu_instancing)
 from the Point and MultiPoint features of a GeoJSON file. "model" is the
@@ -29,7 +33,38 @@ the configuration; "output" must not exist or be empty. For example:
   "properties": ["species", "height"],
   "maxTreesPerTile": 2000
 }
+
+"lods" writes one GLB holding the model's levels of detail, finest first,
+as MSFT_lod, with about the given number of triangles each. Leaves (alpha
+materials) are thinned and the kept leaves grown, so crowns keep their cover;
+blended materials become alpha-tested. --node picks the model when the file
+holds several; its translation is dropped so the model stands at the origin.
 `;
+
+async function lods(args: string[]) {
+  const [input, output, ...rest] = args;
+  if (!input || !output) {
+    process.stdout.write(USAGE);
+    process.exit(1);
+  }
+  const option = (name: string) => {
+    const i = rest.indexOf(name);
+    return i >= 0 ? rest[i + 1] : undefined;
+  };
+  const triangles = (option("--triangles") ?? "150000,30000,6000")
+    .split(",")
+    .map(Number);
+  if (triangles.some((n) => !Number.isFinite(n) || n <= 0)) {
+    throw new Error("--triangles takes positive numbers, finest first");
+  }
+  const report = await buildTreeLods(resolve(input), resolve(output), {
+    node: option("--node"),
+    triangles,
+  });
+  process.stdout.write(
+    `${report.map((l) => `LOD${l.level}: ${l.triangles} triangles`).join("\n")}\n`,
+  );
+}
 
 type Config = {
   input: string;
@@ -62,6 +97,7 @@ async function loadConfig(path: string): Promise<Config> {
 }
 
 async function main(args: string[]) {
+  if (args[0] === "lods") return lods(args.slice(1));
   if (args.length !== 1 || args[0] === "--help" || args[0] === "-h") {
     process.stdout.write(USAGE);
     process.exit(args.length === 1 ? 0 : 1);

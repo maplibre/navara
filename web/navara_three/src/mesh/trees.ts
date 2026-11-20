@@ -5,18 +5,18 @@ import type {
 import {
   Box3,
   BufferGeometry,
-  type Camera,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
-  Matrix3,
   Matrix4,
   Mesh,
   MeshStandardMaterial,
   Quaternion,
+  Sphere,
   Vector2,
   Vector3,
   type Material,
+  type Object3D,
   type WebGLRenderer,
 } from "three";
 
@@ -33,8 +33,95 @@ import {
   type TreeImpostor,
 } from "./treeImpostor";
 
-/** A tree model, loaded once per URL and shared by every tile. */
-type TreeModel = { parts: TreePart[]; height: number };
+/**
+ * A tree model, loaded once per URL and shared by every tile: its levels of
+ * detail, finest first (`MSFT_lod`, or the one model), each a list of parts
+ * in model space (the file's node transforms baked into their geometry).
+ */
+type TreeModel = {
+  levels: TreePart[][];
+  height: number;
+  /** Per level, the tree height on screen (CSS pixels) from which it is
+   * drawn, taking over from the next coarser representation. */
+  edges: number[];
+};
+
+const IDENTITY = new Matrix4();
+
+/** The meshes under `root`, their world transform baked in. */
+function partsOf(root: Object3D): TreePart[] {
+  root.updateMatrixWorld(true);
+  const parts: TreePart[] = [];
+  root.traverse((object) => {
+    if (!(object instanceof Mesh) || object instanceof InstancedMesh) return;
+    let geometry = object.geometry as BufferGeometry;
+    if (!object.matrixWorld.equals(IDENTITY)) {
+      geometry = geometry.clone().applyMatrix4(object.matrixWorld);
+    }
+    // Bounds before tiles share it: they release its CPU arrays.
+    geometry.computeBoundingSphere();
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material];
+    parts.push({ geometry, material: materials[0], matrix: new Matrix4() });
+  });
+  return parts;
+}
+
+async function readTreeModel(url: string): Promise<TreeModel | undefined> {
+  const gltf = await createGltfLoader().loadAsync(url);
+  const levels: TreePart[][] = [partsOf(gltf.scene)];
+  // `MSFT_lod` on a node of the scene names its coarser levels, which no
+  // scene holds.
+  const nodes = (gltf.parser.json.nodes ?? []) as {
+    extensions?: { MSFT_lod?: { ids?: number[] } };
+  }[];
+  const lods: number[][] = [];
+  gltf.scene.traverse((object) => {
+    const index = gltf.parser.associations.get(object)?.nodes;
+    const ids =
+      index === undefined ? undefined : nodes[index]?.extensions?.MSFT_lod?.ids;
+    if (Array.isArray(ids)) lods.push(ids);
+  });
+  for (const ids of lods) {
+    for (const [k, id] of ids.entries()) {
+      const node = (await gltf.parser.getDependency("node", id)) as Object3D;
+      (levels[k + 1] ??= []).push(...partsOf(node));
+    }
+  }
+  const height = new Box3().setFromObject(gltf.scene).max.y;
+  const kept = levels.filter((parts) => parts.length > 0);
+  return kept.length > 0 && height > 0
+    ? { levels: kept, height, edges: levelEdges(kept) }
+    : undefined;
+}
+
+/**
+ * Where each level takes over: a level of `T` triangles is drawn only for
+ * trees at least `√(T / TRIANGLES_PER_PIXEL)` pixels tall, so a detailed
+ * level never draws more triangles than pixels can show. The coarsest takes
+ * over from the impostor at `IMPOSTOR_EDGE` or later, and each edge is
+ * `EDGE_GAP` times the next coarser one or more, so hand-overs never meet.
+ */
+function levelEdges(levels: TreePart[][]): number[] {
+  const triangles = levels.map((parts) =>
+    parts.reduce(
+      (n, part) =>
+        n +
+        (part.geometry.index?.count ??
+          part.geometry.attributes.position.count) /
+          3,
+      0,
+    ),
+  );
+  const edges = new Array<number>(levels.length);
+  for (let k = levels.length - 1; k >= 0; k--) {
+    const floor =
+      k === levels.length - 1 ? IMPOSTOR_EDGE : EDGE_GAP * edges[k + 1];
+    edges[k] = Math.max(Math.sqrt(triangles[k] / TRIANGLES_PER_PIXEL), floor);
+  }
+  return edges;
+}
 
 const treeModels = new Map<string, Promise<TreeModel | undefined>>();
 
@@ -42,34 +129,10 @@ const treeModels = new Map<string, Promise<TreeModel | undefined>>();
 function loadTreeModel(url: string): Promise<TreeModel | undefined> {
   let model = treeModels.get(url);
   if (!model) {
-    model = createGltfLoader()
-      .loadAsync(url)
-      .then(({ scene }) => {
-        scene.updateMatrixWorld(true);
-        const parts: TreePart[] = [];
-        scene.traverse((object) => {
-          if (!(object instanceof Mesh) || object instanceof InstancedMesh) {
-            return;
-          }
-          const geometry = object.geometry as BufferGeometry;
-          // Bounds before tiles share it: they release its CPU arrays.
-          geometry.computeBoundingSphere();
-          const materials = Array.isArray(object.material)
-            ? object.material
-            : [object.material];
-          parts.push({
-            geometry,
-            material: materials[0],
-            matrix: object.matrixWorld.clone(),
-          });
-        });
-        const height = new Box3().setFromObject(scene).max.y;
-        return parts.length > 0 && height > 0 ? { parts, height } : undefined;
-      })
-      .catch((e: unknown) => {
-        console.warn(`Failed to load tree model: ${url}`, e);
-        return undefined;
-      });
+    model = readTreeModel(url).catch((e: unknown) => {
+      console.warn(`Failed to load tree model: ${url}`, e);
+      return undefined;
+    });
     treeModels.set(url, model);
   }
   return model;
@@ -108,6 +171,34 @@ const unitOf = (bearing: number) => {
   return x - Math.floor(x);
 };
 
+/**
+ * Tree heights on screen, in CSS pixels, where representations hand over
+ * (see `levelEdges`). Each hand-over dithers across `[edge, HANDOVER × edge]`.
+ * Below `IMPOSTOR_EDGE` the impostor's views (128 texels) are sharp enough.
+ */
+const IMPOSTOR_EDGE = 64;
+const HANDOVER = 1.5;
+const EDGE_GAP = 1.6;
+/** Triangles per square pixel of tree height a level may draw. */
+const TRIANGLES_PER_PIXEL = 0.25;
+/**
+ * Crowns a view ray may pass through in a far forest. A forest seen at a
+ * grazing angle stacks many rows of impostors on each pixel, and every one
+ * is shaded (the logarithmic depth buffer writes depth per fragment, so the
+ * GPU cannot skip hidden ones): small trees keep only the levels whose
+ * spacing lets about this many crowns cover a pixel, which still hides what
+ * lies behind (all of them miss with odds e^-6).
+ */
+const LAYERS = 6;
+/** Tree height on screen (CSS pixels) below which far forests thin to
+ * `LAYERS`, fully at two thirds of it: nearer trees keep their density. */
+const THIN_BELOW = 48;
+/** The grazing angle's sine below which rows stack no deeper. */
+const MIN_SINE = 0.02;
+/** Ground spacing between trees of a level, per meter per pixel its trees
+ * fade at (see `FADE_OUT_SPACING_PX` in the engine). */
+const SPACING_PER_FADE_MPP = 8;
+
 /** The camera the fade is measured from, in the shadow pass: the main
  * camera's view of the mesh and its projection's `[1][1]`. */
 type FadeCamera = {
@@ -115,7 +206,7 @@ type FadeCamera = {
   projection11: { value: number };
 };
 
-/** Uniforms of one tile's trees, shared by its parts. */
+/** Uniforms of one tile's trees, shared by all its meshes. */
 type TreeUniforms = {
   screenHeight: { value: number | null | undefined };
   /** Milliseconds, the view's clock. */
@@ -124,50 +215,42 @@ type TreeUniforms = {
   wind: { value: number };
   /** Where the wind blows to, a unit vector in the tile's frame. */
   windDirection: { value: Vector3 };
-  /** Tree heights on screen, in CSS pixels, over which the model hands over
-   * to its impostor; at or below `x` only the impostor is drawn. */
-  band: { value: Vector2 };
-};
-
-/** Where a model part sits in its tree: the tree's foot and up axis in the
- * part's own coordinates, and the model's height. */
-type PartFrame = {
-  foot: { value: Vector3 };
-  up: { value: Vector3 };
+  /** The model's height in model units. */
   modelHeight: { value: number };
+  /** Tree height on screen (CSS pixels) below which far forests thin out
+   * to a few layers (see `THIN_BELOW`). */
+  thinBelow: { value: number };
 };
-
-/** Pixel heights of the hand-over from model to impostor. */
-const IMPOSTOR_BAND = new Vector2(64, 96);
-/** A band no tree is in: the model is always drawn. */
-const NO_IMPOSTOR_BAND = new Vector2(-2, -1);
 
 /**
- * Patches a tree material, of a model part or (with `impostor`) of the
- * impostor quad:
+ * Patches the material of one representation of the trees: a part of a
+ * model level, or (with `impostor`) the impostor quad. Instance matrices
+ * place the tree itself: model space, Y up, origin at the foot.
  *
  * - Fade: each tree fades out as the trees of its level close up on screen,
  *   drawn in full until the ground under it is half its `treeFadeMpp` meters
  *   per pixel, gone past it, and dithered (no blending, so it stays in the
  *   G-buffer) in between. A tree faded out is moved off screen.
- * - Impostor band: below `band.y` pixels tall a tree dithers over from its
- *   model to its impostor, gone from the model at `band.x`. The two keep
- *   complementary ranges of the same noise, so no pixel shows both or neither.
+ * - Levels: `edges` are the tree heights on screen (CSS pixels) where this
+ *   representation takes over from the next coarser one (`x`, 0 for none)
+ *   and hands over to the next finer one (`y`, 0 for none), each over
+ *   `HANDOVER` times the edge. Neighbors keep complementary ranges of the
+ *   same noise, so no pixel shows both or neither.
  * - Wind: a model's tree bends away from the wind, more with height, and
- *   sways around that lean, fully from `band.y` pixels tall and not at all
- *   below `band.x`. Impostors stand still.
+ *   sways around that lean, fully from the impostor's hand-over up and not
+ *   at all below it. Impostors stand still.
  * - Impostor: the quad faces the view of the impostor grid nearest the
  *   camera's direction, textured with that view's base color and normal.
  *
  * With `shadowOf`, it patches a shadow depth material instead, which is drawn
- * from the light: the fade and band are then measured from the main camera,
- * so a tree casts a shadow exactly where and as it is drawn, and an impostor
- * faces the light.
+ * from the light: the fade and levels are then measured from the main
+ * camera, so a tree casts a shadow exactly where and as it is drawn, and an
+ * impostor faces the light.
  */
 function applyTreeShader(
   material: Material,
   tree: TreeUniforms,
-  part: PartFrame,
+  edges: { value: Vector2 },
   shadowOf?: FadeCamera,
   impostor?: TreeImpostor,
 ) {
@@ -183,10 +266,9 @@ function applyTreeShader(
       nvrTreeTime: tree.time,
       nvrTreeWind: tree.wind,
       nvrTreeWindDirection: tree.windDirection,
-      nvrTreeBand: tree.band,
-      nvrTreeFoot: part.foot,
-      nvrTreeUp: part.up,
-      nvrTreeModelHeight: part.modelHeight,
+      nvrTreeModelHeight: tree.modelHeight,
+      nvrTreeThinBelow: tree.thinBelow,
+      nvrTreeEdges: edges,
       ...(shadowOf && {
         nvrTreeMainModelView: shadowOf.modelView,
         nvrTreeMainProjection11: shadowOf.projection11,
@@ -206,10 +288,9 @@ uniform float nvrTreeScreenHeight;
 uniform float nvrTreeTime;
 uniform float nvrTreeWind;
 uniform vec3 nvrTreeWindDirection;
-uniform vec2 nvrTreeBand;
-uniform vec3 nvrTreeFoot;
-uniform vec3 nvrTreeUp;
 uniform float nvrTreeModelHeight;
+uniform float nvrTreeThinBelow;
+uniform vec2 nvrTreeEdges;
 ${shadowOf ? "uniform mat4 nvrTreeMainModelView;\nuniform float nvrTreeMainProjection11;" : ""}
 ${
   impostor
@@ -264,19 +345,29 @@ nvrImpostorUv = (nvrCell + position.xy * 0.5 + 0.5) / nvrImpostorFrames;`,
       .replace(
         "#include <project_vertex>",
         `{
-  vec3 foot = (instanceMatrix * vec4(nvrTreeFoot, 1.0)).xyz;
+  vec3 foot = instanceMatrix[3].xyz;
   // Ground meters per CSS pixel at the tree's foot.
   float depth = -(${modelView} * vec4(foot, 1.0)).z;
   float mpp = depth * 2.0 / (${projection11} * max(nvrTreeScreenHeight, 1.0));
-  float fade = 1.0 - smoothstep(0.5 * treeFadeMpp, treeFadeMpp, mpp);
   // The tree's up axis in the tile's frame, its length the tree's scale.
-  vec3 up = mat3(instanceMatrix) * nvrTreeUp;
+  vec3 up = instanceMatrix[1].xyz;
+  float fade = 1.0 - smoothstep(0.5 * treeFadeMpp, treeFadeMpp, mpp);
   float scale2 = dot(up, up);
   float treeHeight = sqrt(scale2) * nvrTreeModelHeight;
-  float pixels = treeHeight / max(mpp, 1e-6);
-  // The model's share; the impostor draws the rest.
-  float model = smoothstep(nvrTreeBand.x, nvrTreeBand.y, pixels);
-  nvrTreeKeep = ${impostor ? "vec2(fade * model, fade)" : "vec2(0.0, fade * model)"};
+  float pixels = depth > 0.0 ? treeHeight / mpp : -1.0;
+  {
+    // Small trees of a forest seen at a grazing angle keep only the levels
+    // that stack about LAYERS crowns on a pixel (see LAYERS).
+    vec3 eye = -transpose(mat3(${modelView})) * ${modelView}[3].xyz;
+    float sine = max(abs(dot(normalize(foot - eye), normalize(up))), ${MIN_SINE.toFixed(3)});
+    float spacing = ${SPACING_PER_FADE_MPP.toFixed(1)} * treeFadeMpp;
+    float least = treeHeight / sqrt(${LAYERS.toFixed(1)} * sine);
+    float small = 1.0 - smoothstep(0.667 * nvrTreeThinBelow, nvrTreeThinBelow, pixels);
+    fade *= mix(1.0, smoothstep(0.7 * least, least, spacing), small);
+  }
+  float rise = nvrTreeEdges.x > 0.0 ? smoothstep(nvrTreeEdges.x, ${HANDOVER.toFixed(1)} * nvrTreeEdges.x, pixels) : 1.0;
+  float fall = nvrTreeEdges.y > 0.0 ? smoothstep(nvrTreeEdges.y, ${HANDOVER.toFixed(1)} * nvrTreeEdges.y, pixels) : 0.0;
+  nvrTreeKeep = vec2(fade * fall, fade * rise);
 ${
   impostor
     ? ""
@@ -287,7 +378,7 @@ ${
     float t = nvrTreeTime * 0.001;
     float sway = 0.65 + 0.3 * sin(1.7 * t + phase) + 0.05 * sin(4.3 * t + 2.0 * phase);
     vec3 offset = nvrTreeWindDirection * (nvrTreeWind * treeHeight * along * along * sway *
-      smoothstep(${IMPOSTOR_BAND.x.toFixed(1)}, ${IMPOSTOR_BAND.y.toFixed(1)}, pixels));
+      smoothstep(${IMPOSTOR_EDGE.toFixed(1)}, ${(HANDOVER * IMPOSTOR_EDGE).toFixed(1)}, pixels));
     transformed += inverse(mat3(instanceMatrix)) * offset;
   }`
 }
@@ -354,6 +445,13 @@ const WGS84_A2 = 6378137 ** 2;
 const WGS84_B2 = 6356752.314245 ** 2;
 const Z_AXIS = new Vector3(0, 0, 1);
 
+/**
+ * How far a tree's height on screen may drift before the tile re-sorts its
+ * trees: each tree goes to every representation it may need within this
+ * share, and the tile re-sorts before the camera can move it further.
+ */
+const MARGIN = 0.15;
+
 const _p = new Vector3();
 const _up = new Vector3();
 const _east = new Vector3();
@@ -362,24 +460,11 @@ const _frame = new Matrix4();
 const _yaw = new Quaternion();
 const _tree = new Matrix4();
 const _scale = new Vector3();
-const _m = new Matrix4();
-const _c = new Vector3();
-
-/** `array` reordered by `order`, `stride` values per item. */
-function permute<T extends Float32Array | Uint32Array>(
-  array: T,
-  order: Uint32Array,
-  stride: number,
-): T {
-  const out = new (array.constructor as new (length: number) => T)(
-    array.length,
-  );
-  order.forEach((from, to) => {
-    for (let k = 0; k < stride; k++)
-      out[to * stride + k] = array[from * stride + k];
-  });
-  return out;
-}
+const _camera = new Vector3();
+const _forward = new Vector3();
+const _right = new Vector3();
+const _cameraUp = new Vector3();
+const _inverse = new Matrix4();
 
 function modelMaterial(m: NavaraTreesMaterial): ModelMeshMaterial {
   return {
@@ -391,45 +476,166 @@ function modelMaterial(m: NavaraTreesMaterial): ModelMeshMaterial {
   } as ModelMeshMaterial;
 }
 
-/** The impostor quad instanced `count` times, lit like the model's largest
- * part. */
-function createImpostorMesh(
-  impostor: TreeImpostor,
-  model: TreeModel,
-  count: number,
-): InstancedMesh {
-  const largest = model.parts.reduce((a, b) =>
+/** The impostor quad's material, lit like the model's largest part. */
+function impostorMaterial(model: TreeModel): MeshStandardMaterial {
+  const largest = model.levels[0].reduce((a, b) =>
     (b.geometry.boundingSphere?.radius ?? 0) >
     (a.geometry.boundingSphere?.radius ?? 0)
       ? b
       : a,
   ).material as Partial<MeshStandardMaterial>;
-  const material = new MeshStandardMaterial({
+  return new MeshStandardMaterial({
     roughness: largest.roughness ?? 1,
     metalness: largest.metalness ?? 0,
   });
-  return new InstancedMesh(new TileGeometry(impostor.quad), material, count);
 }
 
 /**
- * A tile's trees: the tree model's parts instanced once per tree, each tree
- * upright on the ellipsoid normal at its position, turned to its heading and
- * scaled to its height. The object sits at the tile's RTC center.
+ * The trees of a tile that one representation (a model level or the
+ * impostor) draws: their instance data packed at the front of buffers shared
+ * by the representation's meshes. The buffers are made when the
+ * representation first has trees, sized for all of the tile's.
+ */
+class Bucket {
+  readonly meshes: InstancedMesh[];
+  /** Screen heights where it takes over and hands over, see the shader. */
+  readonly edges: { value: Vector2 };
+  /** `edges` for the shadow pass: the coarsest model level casts the
+   * shadows of the finer ones, so it hands over to none there. */
+  readonly shadowEdges: { value: Vector2 };
+  /** Trees the representation draws; in the shadow pass, `shadowCount`. */
+  count = 0;
+  shadowCount = 0;
+  /** Whether this level casts the shadows of the finer levels. */
+  castsFinerShadows = false;
+  /** Whether a finer level, whose shadows a coarser one casts. */
+  skipsShadows = false;
+  matrices?: Float32Array;
+  featureIndices?: Float32Array;
+  batchIds?: Float32Array;
+  fadeOutMpp?: Float32Array;
+
+  constructor(meshes: InstancedMesh[], rise: number, fall: number) {
+    this.meshes = meshes;
+    this.edges = { value: new Vector2(rise, fall) };
+    this.shadowEdges = this.edges;
+    for (const mesh of meshes) {
+      mesh.count = 0;
+      mesh.visible = false;
+      // Read by `ModelMesh` to set up per-feature styling; replaced when the
+      // buffers are made, before the mesh is first drawn.
+      mesh.geometry.setAttribute(
+        "_batchid",
+        new InstancedBufferAttribute(new Float32Array(1), 1),
+      );
+      mesh.geometry.setAttribute(
+        "treeFadeMpp",
+        new InstancedBufferAttribute(new Float32Array(1), 1),
+      );
+    }
+  }
+
+  /** Whether a tree `pixels` tall on screen may show here, within `MARGIN`. */
+  wants(pixels: number): boolean {
+    const { x: rise, y: fall } = this.edges.value;
+    return (
+      pixels * (1 + MARGIN) >= rise &&
+      (fall === 0 || pixels * (1 - MARGIN) <= HANDOVER * fall)
+    );
+  }
+
+  /** Makes the buffers for `capacity` trees; false when they exist. */
+  allocate(capacity: number): boolean {
+    if (this.matrices) return false;
+    this.matrices = new Float32Array(capacity * 16);
+    this.featureIndices = new Float32Array(capacity);
+    this.batchIds = new Float32Array(capacity);
+    this.fadeOutMpp = new Float32Array(capacity);
+    this.attributes = {
+      matrices: new InstancedBufferAttribute(this.matrices, 16),
+      featureIndices: new InstancedBufferAttribute(this.featureIndices, 1),
+      batchIds: new InstancedBufferAttribute(this.batchIds, 1),
+      fadeOutMpp: new InstancedBufferAttribute(this.fadeOutMpp, 1),
+    };
+    this.bind();
+    return true;
+  }
+
+  private attributes?: Record<
+    "matrices" | "featureIndices" | "batchIds" | "fadeOutMpp",
+    InstancedBufferAttribute
+  >;
+
+  /** Points the meshes at the buffers (again after `ModelMesh` set up its
+   * own `batchId`). */
+  bind() {
+    if (!this.attributes) return;
+    const { matrices, featureIndices, batchIds, fadeOutMpp } = this.attributes;
+    for (const mesh of this.meshes) {
+      mesh.instanceMatrix = matrices;
+      mesh.geometry.setAttribute("_batchid", featureIndices);
+      mesh.geometry.setAttribute("batchId", batchIds);
+      mesh.geometry.setAttribute("treeFadeMpp", fadeOutMpp);
+      // three keeps the instance count of the first draw otherwise.
+      delete (mesh.geometry as { _maxInstanceCount?: number })
+        ._maxInstanceCount;
+      mesh.visible = true;
+    }
+  }
+
+  /** Uploads the packed front of the buffers and sets the draw count. */
+  commit() {
+    if (!this.attributes) return;
+    for (const a of Object.values(this.attributes)) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, Math.max(this.shadowCount, 1) * a.itemSize);
+      a.needsUpdate = true;
+    }
+    for (const mesh of this.meshes) mesh.count = this.count;
+  }
+
+  /** Sets the draw count for the main (`false`) or the shadow pass. */
+  drawFor(shadow: boolean) {
+    const count = !shadow
+      ? this.count
+      : this.skipsShadows
+        ? 0
+        : this.shadowCount;
+    for (const mesh of this.meshes) mesh.count = count;
+  }
+}
+
+/**
+ * A tile's trees: each tree upright on the ellipsoid normal at its position,
+ * turned to its heading and scaled to its height, drawn by the model level
+ * or the impostor its height on screen calls for. The object sits at the
+ * tile's RTC center.
+ *
+ * The tile sorts its trees into the representations on the CPU, again only
+ * when the camera has moved or turned enough to change which one a tree may
+ * need: a representation then draws only its own trees, so a detailed level
+ * costs nothing for the trees too small for it.
  */
 export class TreesMesh extends ModelMesh {
-  private readonly meshes: InstancedMesh[];
   private readonly model: TreeModel;
+  /** Model levels finest first, then the impostor when there is one. */
+  private readonly buckets: Bucket[];
+  private readonly treeUniforms: TreeUniforms;
+  /** See `TreeUniforms.thinBelow`. */
+  private readonly thinBelow = THIN_BELOW;
+  private readonly sphere = new Sphere();
   private bearings: Float32Array;
   private positions: Float32Array;
-  private material: NavaraTreesMaterial;
-  private readonly treeUniforms: TreeUniforms;
-  /** Tree `i` here is tree `order[i]` of the engine's buffers. */
-  private readonly order: Uint32Array;
-  /** Per tree, falling: ground meters per pixel past which it is gone. */
+  private readonly featureIndices: Uint32Array;
+  /** Per tree, the batch id of its feature. */
+  private readonly treeBatchIds: Float32Array;
   private readonly fadeOutMpp: Float32Array;
-  /** One quad per tree, drawn for the trees too small on screen for the
-   * model; absent when the model has no impostor. */
-  private readonly impostor: InstancedMesh | undefined;
+  private material: NavaraTreesMaterial;
+  /** Per tree: its matrix (tree space to the tile's) and height, meters. */
+  private matrices: Float32Array;
+  private heights: Float32Array;
+  /** The camera the trees were last sorted for, `undefined` to re-sort. */
+  private sortedFor?: { position: Vector3; forward: Vector3; scale: number };
 
   constructor(
     ctx: EventContext,
@@ -448,41 +654,46 @@ export class TreesMesh extends ModelMesh {
     impostor: TreeImpostor | undefined,
   ) {
     const count = data.featureIndices.length;
-    // Trees that fade out last first, so a tile whose nearest point is far
-    // draws only a prefix of them.
-    const order = Uint32Array.from({ length: count }, (_, i) => i).sort(
-      (a, b) => data.fadeOutMpp[b] - data.fadeOutMpp[a],
-    );
-    const fadeOutMpp = permute(data.fadeOutMpp, order, 1);
-    const featureIndices = permute(data.featureIndices, order, 1);
     const group = new Group();
-    const meshes = model.parts.map((part) => {
-      const geometry = new TileGeometry(part.geometry);
-      geometry.setAttribute(
-        "_batchid",
-        new InstancedBufferAttribute(Float32Array.from(featureIndices), 1),
-      );
-      geometry.setAttribute(
-        "treeFadeMpp",
-        new InstancedBufferAttribute(fadeOutMpp, 1),
-      );
-      const mesh = new InstancedMesh(geometry, part.material.clone(), count);
-      group.add(mesh);
-      return mesh;
+    const levels = model.levels.length;
+    const edge = (level: number) => model.edges[level];
+    const buckets = model.levels.map((parts, level) => {
+      const meshes = parts.map((part) => {
+        const mesh = new InstancedMesh(
+          new TileGeometry(part.geometry),
+          part.material.clone(),
+          1,
+        );
+        group.add(mesh);
+        return mesh;
+      });
+      const rise = level === levels - 1 && !impostor ? 0 : edge(level);
+      return new Bucket(meshes, rise, level === 0 ? 0 : edge(level - 1));
     });
-    const impostorMesh = impostor && createImpostorMesh(impostor, model, count);
-    if (impostorMesh) {
-      const geometry = impostorMesh.geometry;
-      geometry.setAttribute(
-        "_batchid",
-        new InstancedBufferAttribute(Float32Array.from(featureIndices), 1),
+    if (impostor) {
+      const mesh = new InstancedMesh(
+        new TileGeometry(impostor.quad),
+        impostorMaterial(model),
+        1,
       );
-      geometry.setAttribute(
-        "treeFadeMpp",
-        new InstancedBufferAttribute(fadeOutMpp.slice(), 1),
-      );
-      group.add(impostorMesh);
+      group.add(mesh);
+      buckets.push(new Bucket([mesh], 0, edge(levels - 1)));
     }
+    // Shadows come from the coarsest model level (and the impostor): a
+    // detailed level would be drawn again for each shadow cascade.
+    const coarsestModel = buckets[levels - 1];
+    coarsestModel.castsFinerShadows = levels > 1;
+    if (levels > 1) {
+      Object.assign(coarsestModel, {
+        shadowEdges: { value: new Vector2(coarsestModel.edges.value.x, 0) },
+      });
+    }
+    for (const bucket of buckets.slice(0, levels - 1))
+      bucket.skipsShadows = true;
+    // The coarsest representation has buffers from the start: its meshes
+    // are drawn, so their callbacks sort the tile.
+    buckets[buckets.length - 1].allocate(count);
+
     const perFeature = new Uint32Array(
       data.featureIndices.reduce((max, i) => Math.max(max, i + 1), 0),
     );
@@ -498,19 +709,21 @@ export class TreesMesh extends ModelMesh {
         batchIds: perFeature,
       },
     );
-    this.meshes = meshes;
-    this.impostor = impostorMesh;
     this.model = model;
-    this.order = order;
-    this.fadeOutMpp = fadeOutMpp;
-    this.bearings = permute(data.bearings, order, 1);
-    this.positions = permute(data.positions, order, 3);
+    this.buckets = buckets;
+    for (const bucket of buckets) bucket.bind();
+    this.bearings = data.bearings;
+    this.positions = data.positions;
+    this.featureIndices = data.featureIndices;
+    this.treeBatchIds = Float32Array.from(
+      data.featureIndices,
+      (f) => perFeature[f],
+    );
+    this.fadeOutMpp = data.fadeOutMpp;
     this.material = t.material;
+    this.matrices = new Float32Array(count * 16);
+    this.heights = new Float32Array(count);
     this.position.copy(data.center);
-    const shadowOf: FadeCamera = {
-      modelView: { value: new Matrix4() },
-      projection11: { value: 1 },
-    };
     this.treeUniforms = {
       screenHeight: ctx.uniforms.screenHeightPx,
       time: ctx.uniforms.time,
@@ -519,44 +732,33 @@ export class TreesMesh extends ModelMesh {
       windDirection: {
         value: new Vector3().crossVectors(Z_AXIS, data.center).normalize(),
       },
-      band: { value: impostorMesh ? IMPOSTOR_BAND : NO_IMPOSTOR_BAND },
+      modelHeight: { value: model.height },
+      thinBelow: { value: this.thinBelow },
     };
-    meshes.forEach((mesh, k) => {
-      const toPart = model.parts[k].matrix.clone().invert();
-      const part: PartFrame = {
-        foot: { value: new Vector3().applyMatrix4(toPart) },
-        up: {
-          value: new Vector3(0, 1, 0).applyMatrix3(
-            new Matrix3().setFromMatrix4(toPart),
-          ),
-        },
-        modelHeight: { value: model.height },
-      };
-      this.patch(mesh, part, shadowOf);
-    });
-    if (impostorMesh && impostor) {
-      const tree: PartFrame = {
-        foot: { value: new Vector3() },
-        up: { value: new Vector3(0, 1, 0) },
-        modelHeight: { value: model.height },
-      };
-      this.patch(impostorMesh, tree, shadowOf, impostor);
+    const shadowOf: FadeCamera = {
+      modelView: { value: new Matrix4() },
+      projection11: { value: 1 },
+    };
+    for (const bucket of buckets) {
+      const isImpostor = impostor && bucket === buckets[buckets.length - 1];
+      for (const mesh of bucket.meshes) {
+        this.patch(mesh, bucket, shadowOf, isImpostor ? impostor : undefined);
+      }
     }
     this.placeTrees();
   }
 
-  /** Patches `mesh`'s materials and counts the trees it draws per pass. */
+  /** Patches `mesh`'s materials and keeps the tile sorted before it draws. */
   private patch(
     mesh: InstancedMesh,
-    part: PartFrame,
+    bucket: Bucket,
     shadowOf: FadeCamera,
     impostor?: TreeImpostor,
   ) {
-    const role = impostor ? "impostor" : "model";
     applyTreeShader(
       mesh.material as Material,
       this.treeUniforms,
-      part,
+      bucket.edges,
       undefined,
       impostor,
     );
@@ -564,13 +766,16 @@ export class TreesMesh extends ModelMesh {
       applyTreeShader(
         mesh.customDepthMaterial,
         this.treeUniforms,
-        part,
+        bucket.shadowEdges,
         shadowOf,
         impostor,
       );
     }
-    mesh.onBeforeRender = (_renderer, _scene, camera) => {
-      mesh.count = this.drawnCount(mesh, camera, role);
+    // Every tile mesh's buffers hold the whole tile.
+    mesh.boundingSphere = this.sphere;
+    mesh.onBeforeRender = () => {
+      this.sortTrees();
+      bucket.drawFor(false);
     };
     // `camera` is the main camera: the one the frame is rendered with.
     mesh.onBeforeShadow = (_renderer, object, camera) => {
@@ -579,24 +784,22 @@ export class TreesMesh extends ModelMesh {
         object.matrixWorld,
       );
       shadowOf.projection11.value = camera.projectionMatrix.elements[5];
-      mesh.count = this.drawnCount(mesh, camera, role);
+      this.sortTrees();
+      bucket.drawFor(true);
     };
-  }
-
-  private get allMeshes(): InstancedMesh[] {
-    return this.impostor ? [...this.meshes, this.impostor] : this.meshes;
   }
 
   /** The model's vertex arrays are shared by every tile and kept: another
    * view may still need to upload them. */
   protected override _releaseGeometryArrays() {}
 
-  /** Bytes of the instance data on the GPU (the model's own are shared). */
+  /** Bytes of the instance data on the GPU (the model's own are shared):
+   * the buffers made so far, 19 floats per tree (matrix, `_batchid`,
+   * `batchId`, `treeFadeMpp`). */
   instanceBytes(): number {
-    return this.allMeshes.reduce(
-      (sum, mesh) =>
-        // Per tree, beside its matrix: `_batchid`, `batchId`, `treeFadeMpp`.
-        sum + mesh.instanceMatrix.array.byteLength + this.order.length * 4 * 3,
+    return this.buckets.reduce(
+      (sum, bucket) =>
+        sum + (bucket.matrices ? bucket.matrices.length / 16 : 0) * 19 * 4,
       0,
     );
   }
@@ -605,59 +808,144 @@ export class TreesMesh extends ModelMesh {
   updateTrees(t: NavaraTreesMesh, positions: Float32Array | undefined) {
     this.material = t.material;
     this.treeUniforms.wind.value = t.material.wind ?? 0;
-    if (positions) this.positions = permute(positions, this.order, 3);
+    if (positions) this.positions = positions;
     this._update(modelMaterial(t.material), t.active);
     this.placeTrees();
   }
 
   /**
-   * How many trees `camera` may see of `mesh`: those not yet faded out at the
-   * mesh's nearest point, the leading run of the falling `fadeOutMpp`. None
-   * when every tree of the tile is in the other's part of the impostor band:
-   * too small on screen for the model, or too large for the impostor.
+   * Sorts the trees into the representations for the main camera, when it
+   * has moved or turned enough since the last sort to change which ones a
+   * tree may need (see `MARGIN`). A representation that gets its first trees
+   * makes its buffers and asks for one more frame: this one has passed it.
    */
-  private drawnCount(
-    mesh: InstancedMesh,
-    camera: Camera,
-    role: "model" | "impostor",
-  ): number {
-    const sphere = mesh.boundingSphere;
+  private sortTrees() {
+    const camera = this.ctx.camera.raw;
     const screenHeight = this.treeUniforms.screenHeight.value;
-    const all = this.order.length;
-    if (!sphere || !screenHeight) return all;
-    _c.copy(sphere.center)
-      .applyMatrix4(mesh.matrixWorld)
-      .applyMatrix4(camera.matrixWorldInverse);
-    const [near, far] = [-_c.z - sphere.radius, -_c.z + sphere.radius];
-    // Ground meters per CSS pixel at `depth`.
-    const mppAt = (depth: number) =>
-      (depth * 2) / (camera.projectionMatrix.elements[5] * screenHeight);
-    const band = this.treeUniforms.band.value;
-    const { size = 12, sizeVariation = 0.3 } = this.material;
-    if (role === "model" && near > 0) {
-      const tallest = size * (1 + sizeVariation);
-      if (tallest / mppAt(near) <= band.x) return 0;
+    if (!screenHeight) return;
+    _inverse.copy(this.matrixWorld).invert();
+    _camera.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(_inverse);
+    _forward
+      .set(0, 0, -1)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    _right
+      .set(1, 0, 0)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    _cameraUp
+      .set(0, 1, 0)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    // Ground meters per CSS pixel per meter of depth.
+    const scale = 2 / (camera.projectionMatrix.elements[5] * screenHeight);
+    const last = this.sortedFor;
+    const near = Math.max(
+      _camera.distanceTo(this.sphere.center) - this.sphere.radius,
+      1,
+    );
+    if (
+      last &&
+      last.position.distanceTo(_camera) < 0.05 * near &&
+      last.forward.angleTo(_forward) < 0.035 &&
+      Math.abs(scale / last.scale - 1) < 0.02
+    ) {
+      return;
     }
-    if (role === "impostor") {
-      if (far <= 0) return 0;
-      const shortest = size * (1 - sizeVariation);
-      if (shortest / mppAt(far) >= band.y) return 0;
+    this.sortedFor = {
+      position: _camera.clone(),
+      forward: _forward.clone(),
+      scale,
+    };
+
+    const { positions, heights, matrices, fadeOutMpp, buckets } = this;
+    const coarsest = buckets[buckets.length - 1];
+    const levels = this.model.levels.length;
+    const caster = buckets[levels - 1].castsFinerShadows
+      ? buckets[levels - 1]
+      : undefined;
+    for (const bucket of buckets) bucket.count = 0;
+    // Half-widths of the view per meter of depth, grown by the margin.
+    const tanX = (1 + MARGIN) / camera.projectionMatrix.elements[0];
+    const tanY = (1 + MARGIN) / camera.projectionMatrix.elements[5];
+    /** Trees a finer level draws that the shadow caster does not. */
+    const finerOnly: number[] = [];
+    const put = (bucket: Bucket, i: number) => {
+      if (bucket.allocate(heights.length)) this.requestFrame();
+      const k = bucket.count++;
+      bucket.matrices?.set(matrices.subarray(i * 16, i * 16 + 16), k * 16);
+      if (bucket.featureIndices)
+        bucket.featureIndices[k] = this.featureIndices[i];
+      if (bucket.batchIds) bucket.batchIds[k] = this.treeBatchIds[i];
+      if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
+    };
+    for (let i = 0; i < heights.length; i++) {
+      const dx = positions[i * 3] - _camera.x;
+      const dy = positions[i * 3 + 1] - _camera.y;
+      const dz = positions[i * 3 + 2] - _camera.z;
+      const depth = dx * _forward.x + dy * _forward.y + dz * _forward.z;
+      // Out of view a tree only casts a shadow: the coarsest will do. Its
+      // bounds: a sphere as large as the tree is tall, around its foot.
+      const r = heights[i];
+      const x = Math.abs(dx * _right.x + dy * _right.y + dz * _right.z);
+      const y = Math.abs(
+        dx * _cameraUp.x + dy * _cameraUp.y + dz * _cameraUp.z,
+      );
+      if (
+        depth <= 0 ||
+        x - r * (1 + tanX) > depth * tanX ||
+        y - r * (1 + tanY) > depth * tanY
+      ) {
+        put(coarsest, i);
+        continue;
+      }
+      const mpp = depth * scale;
+      if (mpp * (1 - MARGIN) >= fadeOutMpp[i]) continue;
+      const pixels = heights[i] / mpp;
+      // Small trees in a forest seen at a grazing angle: few layers (see
+      // `LAYERS` and the shader).
+      if (pixels * (1 - MARGIN) < this.thinBelow) {
+        const m = i * 16;
+        const sine = Math.abs(
+          (dx * matrices[m + 4] + dy * matrices[m + 5] + dz * matrices[m + 6]) /
+            (Math.hypot(dx, dy, dz) *
+              Math.hypot(matrices[m + 4], matrices[m + 5], matrices[m + 6])),
+        );
+        const spacing = SPACING_PER_FADE_MPP * fadeOutMpp[i];
+        const least = heights[i] / Math.sqrt(LAYERS * Math.max(sine, MIN_SINE));
+        if (spacing * (1 + MARGIN) < 0.7 * least) continue;
+      }
+      let finer = false;
+      for (const bucket of buckets) {
+        if (!bucket.wants(pixels)) continue;
+        put(bucket, i);
+        if (bucket.skipsShadows) finer = true;
+      }
+      if (finer && caster && !caster.wants(pixels)) finerOnly.push(i);
     }
-    if (near <= 0) return all;
-    const mpp = mppAt(near);
-    // First tree gone at `mpp`: `fadeOutMpp` falls, so binary search.
-    let [lo, hi] = [0, this.fadeOutMpp.length];
-    while (lo < hi) {
-      const mid = (lo + hi) >> 1;
-      if (this.fadeOutMpp[mid] > mpp) lo = mid + 1;
-      else hi = mid;
+    // The shadow caster draws the finer levels' trees after its own, in the
+    // shadow pass only.
+    for (const bucket of buckets) bucket.shadowCount = bucket.count;
+    if (caster) {
+      const own = caster.count;
+      for (const i of finerOnly) put(caster, i);
+      caster.shadowCount = caster.count;
+      caster.count = own;
     }
-    return lo;
+    for (const bucket of buckets) if (bucket.matrices) bucket.commit();
+  }
+
+  /** Asks for a frame after this one (the flag is cleared after a render). */
+  private requestFrame() {
+    setTimeout(() => {
+      this.ctx.renderFlag.forceUpdate = true;
+    }, 0);
   }
 
   private placeTrees() {
     const { size = 12, sizeVariation = 0.3, height = 0 } = this.material;
     const center = this.position;
+    const box = new Box3();
     for (let i = 0; i < this.bearings.length; i++) {
       _p.fromArray(this.positions, i * 3);
       // Up: the ellipsoid normal at the tree's absolute position.
@@ -673,25 +961,20 @@ export class TreesMesh extends ModelMesh {
       // glTF is Y up: +X east, +Y up, +Z south.
       _frame.makeBasis(_east, _up, _north.negate());
       _frame.setPosition(_p.addScaledVector(_up, height));
+      box.expandByPoint(_p);
       const bearing = this.bearings[i];
       _yaw.setFromAxisAngle(_up.set(0, 1, 0), (-bearing * Math.PI) / 180);
       const treeHeight = size * (1 + sizeVariation * (2 * unitOf(bearing) - 1));
+      this.heights[i] = treeHeight;
       _scale.setScalar(treeHeight / this.model.height);
       _tree.compose(_p.set(0, 0, 0), _yaw, _scale).premultiply(_frame);
-      this.meshes.forEach((mesh, k) => {
-        mesh.setMatrixAt(
-          i,
-          _m.multiplyMatrices(_tree, this.model.parts[k].matrix),
-        );
-      });
-      this.impostor?.setMatrixAt(i, _tree);
+      _tree.toArray(this.matrices, i * 16);
     }
-    for (const mesh of this.allMeshes) {
-      mesh.instanceMatrix.needsUpdate = true;
-      // The bounds take in every tree, not the last frame's drawn count.
-      mesh.count = this.order.length;
-      mesh.computeBoundingSphere();
-    }
+    // Every tree's foot, grown by the tallest tree: crowns spread and lean.
+    box.getBoundingSphere(this.sphere);
+    this.sphere.radius += size * (1 + sizeVariation);
+    this.sortedFor = undefined;
+    this.requestFrame();
   }
 }
 
@@ -702,7 +985,7 @@ const impostors = new WeakMap<
   Map<TreeModel, TreeImpostor | null>
 >();
 
-/** The model's impostor, baked on first use. */
+/** The model's impostor, baked from its finest level on first use. */
 function impostorOf(
   model: TreeModel,
   renderer: WebGLRenderer,
@@ -711,7 +994,7 @@ function impostorOf(
   if (!byModel) impostors.set(renderer, (byModel = new Map()));
   if (!byModel.has(model)) {
     try {
-      byModel.set(model, bakeTreeImpostor(renderer, model.parts));
+      byModel.set(model, bakeTreeImpostor(renderer, model.levels[0]));
     } catch (e: unknown) {
       console.warn(
         "Failed to bake the tree impostor: far trees draw the model",
@@ -769,14 +1052,14 @@ export async function createTreesMesh(
  * The color of a tree model seen from above, to paint the forest it stands
  * in with a draped canopy polygon under the trees, which carries the forest
  * where few trees are drawn. It is the average base color of the model's
- * upward-facing surfaces, weighted by the area they show from above (texture
- * and vertex colors averaged in) and darkened by the cosine of their tilt, so
- * trunk sides and the undersides of crowns count for nothing. It matches the
- * trees' hue, not their lighting: crowns seen from the side render darker
- * than flat ground under most lights. `undefined` when the model cannot be
- * loaded or shows nothing from above.
+ * upward-facing surfaces (finest level), weighted by the area they show from
+ * above (texture and vertex colors averaged in) and darkened by the cosine of
+ * their tilt, so trunk sides and the undersides of crowns count for nothing.
+ * It matches the trees' hue, not their lighting: crowns seen from the side
+ * render darker than flat ground under most lights. `undefined` when the
+ * model cannot be loaded or shows nothing from above.
  */
 export async function treeCanopyColor(url: string): Promise<Color | undefined> {
   const model = await loadTreeModel(url);
-  return model && canopyColorOf(model);
+  return model && canopyColorOf({ parts: model.levels[0] });
 }
