@@ -33,6 +33,7 @@ import {
   symbolLayerFollowsZoom,
   toLayerDescription,
 } from "./adapters/toLayerDescription";
+import { toTreesLayerDescription } from "./adapters/trees";
 import { BackgroundHandler } from "./BackgroundHandler";
 import { RustStyleEngine } from "./engine/RustStyleEngine";
 import { validateAndMigrateStyle } from "./engine/styleEngineUtils";
@@ -881,15 +882,25 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     ) {
       this.setupFeatureEvaluation(layer, styleLayer);
     }
+
+    const treesDesc = toTreesLayerDescription(
+      source,
+      styleLayer,
+      this.parsedStyle.sources[styleLayer.source]?.type,
+    );
+    if (treesDesc) {
+      const treesLayer = view.addLayer(treesDesc);
+      this.layers.push(treesLayer);
+      this.setupTreesFilter(treesLayer, styleLayer);
+    }
   }
 
   /**
-   * Set up feature evaluation callbacks for a layer.
-   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   * Re-evaluate `layer` when the zoom changes: at every zoom step when the
+   * style layer's expressions use the zoom, only when it crosses the layer's
+   * `minzoom`/`maxzoom` otherwise.
    */
-  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
-    // Zoom expressions need re-evaluation at every zoom step; minzoom/maxzoom
-    // alone only when the zoom crosses the range
+  private trackZoom(layer: Layer, styleLayer: StyleLayer): void {
     const hasMinMaxZoom =
       ("minzoom" in styleLayer && styleLayer.minzoom !== undefined) ||
       ("maxzoom" in styleLayer && styleLayer.maxzoom !== undefined);
@@ -899,19 +910,19 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     } else if (hasMinMaxZoom) {
       this.zoomRangeLayers.set(layer, styleLayer);
     }
+  }
 
-    // Determine MapLibre feature geometry type for expression evaluation
-    // This is the GeoJSON geometry type used in MapLibre expressions (e.g., ["geometry-type"])
-    // Symbol layers placed along lines only consume line geometry (see toLayerDescription).
-    const featureGeometryType =
-      styleLayer.type === "fill" || styleLayer.type === "fill-extrusion"
-        ? "Polygon"
-        : styleLayer.type === "line" ||
-            getSymbolPlacement(styleLayer, this.engine) !== "point"
-          ? "LineString"
-          : "Point";
-
-    // Create base filter function from styleLayer.filter expression
+  /**
+   * Whether a feature is drawn: the style layer's `filter` and its
+   * `minzoom`/`maxzoom`. An invalid filter draws nothing.
+   */
+  private createLayerFilter(
+    styleLayer: StyleLayer,
+    featureGeometryType: "Polygon" | "LineString" | "Point",
+  ): (ctx: {
+    properties: Record<string, unknown> | undefined;
+    zoom?: number;
+  }) => boolean {
     let baseFilterFn: (ctx: {
       properties: Record<string, unknown> | undefined;
       zoom?: number;
@@ -946,6 +957,51 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Then apply the style filter expression
       return baseFilterFn(ctx);
     };
+
+    return filterFn;
+  }
+
+  /**
+   * Show the trees of a `fill` layer's `navara:trees` where the fill's
+   * `filter` and zoom range draw it. Its paint (`fill-color`) is not applied
+   * to the trees.
+   */
+  private setupTreesFilter(layer: Layer, styleLayer: StyleLayer): void {
+    this.trackZoom(layer, styleLayer);
+    const filterFn = this.createLayerFilter(styleLayer, "Polygon");
+    const evaluateFeature = ({
+      evaluator,
+    }: {
+      evaluator: FeatureEvaluator;
+    }) => {
+      const zoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0;
+      evaluator.evaluate(({ properties }: FeatureInfo) => ({
+        show: filterFn({ properties, zoom }),
+      }));
+    };
+    layer.on("featureCreated", evaluateFeature);
+    layer.on("featureUpdated", evaluateFeature);
+  }
+
+  /**
+   * Set up feature evaluation callbacks for a layer.
+   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   */
+  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
+    this.trackZoom(layer, styleLayer);
+
+    // Determine MapLibre feature geometry type for expression evaluation
+    // This is the GeoJSON geometry type used in MapLibre expressions (e.g., ["geometry-type"])
+    // Symbol layers placed along lines only consume line geometry (see toLayerDescription).
+    const featureGeometryType =
+      styleLayer.type === "fill" || styleLayer.type === "fill-extrusion"
+        ? "Polygon"
+        : styleLayer.type === "line" ||
+            getSymbolPlacement(styleLayer, this.engine) !== "point"
+          ? "LineString"
+          : "Point";
+
+    const filterFn = this.createLayerFilter(styleLayer, featureGeometryType);
 
     // Create paint property evaluators
     const paintEvaluators = createPaintEvaluators(

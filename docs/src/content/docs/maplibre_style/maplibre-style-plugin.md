@@ -112,6 +112,53 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **Note:** Currently, only `font-faces` overrides are supported. Other properties (like `layers` or `sources`) are not merged.
 
+### Trees on Fill Layers
+
+A `fill` layer with a `navara:trees` key in its `metadata` also places 3D tree models inside its polygons. MapLibre GL JS ignores `metadata`, so the same style still renders there as a flat fill.
+
+```json
+{
+  "id": "wood",
+  "type": "fill",
+  "source": "openmaptiles",
+  "source-layer": "landcover",
+  "filter": ["==", ["get", "class"], "wood"],
+  "paint": { "fill-color": "#3f6b3a" },
+  "metadata": {
+    "navara:trees": {
+      "url": "https://example.com/models/broadleaf.glb",
+      "density": 300,
+      "size": 14
+    }
+  }
+}
+```
+
+The trees use the layer's `filter`, including zoom-dependent filters, and the layer's `paint` properties do not apply to them. The fill keeps drawing under the trees, so its `fill-color` shows as the canopy where trees are sparse. `treeCanopyColor(url)` from `@navaramap/three` resolves to the color of the model seen from above. It matches the hue of the trees, not their lit brightness.
+
+The value of `navara:trees` is an object with these fields:
+
+| Field | Type | Default | Description |
+|-------|------|---------|-------------|
+| `url` | `string` | (required) | URL of a glTF tree model, Y up, in meters, with its origin at the foot of the trunk. |
+| `density` | `number` | `300` | Trees per hectare. |
+| `size` | `number` | `12` | Tree height in meters. |
+| `sizeVariation` | `number` | `0.3` | Spread of tree heights around `size`, as a fraction. |
+| `maxPerTile` | `number` | `4096` | Most trees one tile draws. A tile far from the camera draws an even subset. |
+| `height` | `number` | `0` | Height above the ground in meters. |
+| `clampToGround` | `boolean` | `true` | Places the trees on the terrain. |
+| `color` | `string` | `"#ffffff"` | CSS color multiplied into the model's colors. |
+| `castShadow` | `boolean` | `false` | Trees cast shadows. |
+| `receiveShadow` | `boolean` | `false` | Trees receive shadows. |
+| `lit` | `boolean` | `undefined` | Same as `lit` on a model material. |
+
+Requirements:
+
+- The layer is a `fill` layer.
+- The layer's source is a `vector` source.
+
+The plugin logs a warning and adds no trees when a requirement is not met or `url` is missing. It also warns about a field with an unknown name or a wrong type and ignores that field.
+
 ## Constructor
 
 ```typescript

@@ -112,6 +112,53 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **注:** 現在、`font-faces` オーバーライドのみがサポートされています。他のプロパティ（`layers` や `sources` など）はマージされません。
 
+### fill レイヤーに木を配置する
+
+`metadata` に `navara:trees` キーを持つ `fill` レイヤーは、ポリゴンの内側に 3D の木のモデルも配置します。MapLibre GL JS は `metadata` を無視するため、同じスタイルは MapLibre では平らな塗りとして表示されます。
+
+```json
+{
+  "id": "wood",
+  "type": "fill",
+  "source": "openmaptiles",
+  "source-layer": "landcover",
+  "filter": ["==", ["get", "class"], "wood"],
+  "paint": { "fill-color": "#3f6b3a" },
+  "metadata": {
+    "navara:trees": {
+      "url": "https://example.com/models/broadleaf.glb",
+      "density": 300,
+      "size": 14
+    }
+  }
+}
+```
+
+木にはレイヤーの `filter`（ズームに依存するフィルターを含む）が適用され、レイヤーの `paint` プロパティは適用されません。塗りは木の下に描画され続けるため、木がまばらな場所では `fill-color` が樹冠の色として見えます。`@navaramap/three` の `treeCanopyColor(url)` は、モデルを上から見た色を返します。この色は木の色相に合いますが、ライティング後の明るさには合いません。
+
+`navara:trees` の値は次のフィールドを持つオブジェクトです：
+
+| フィールド | 型 | デフォルト | 説明 |
+|-------|------|---------|-------------|
+| `url` | `string` | （必須） | glTF の木のモデルの URL。Y 軸が上、単位はメートル、原点は幹の根元。 |
+| `density` | `number` | `300` | 1 ヘクタールあたりの木の本数。 |
+| `size` | `number` | `12` | 木の高さ（メートル）。 |
+| `sizeVariation` | `number` | `0.3` | `size` を中心とした木の高さのばらつき（割合）。 |
+| `maxPerTile` | `number` | `4096` | 1 タイルが描画する木の最大数。カメラから遠いタイルは均等に間引いた木を描画します。 |
+| `height` | `number` | `0` | 地面からの高さ（メートル）。 |
+| `clampToGround` | `boolean` | `true` | 木を地形の上に配置します。 |
+| `color` | `string` | `"#ffffff"` | モデルの色に乗算する CSS カラー。 |
+| `castShadow` | `boolean` | `false` | 木が影を落とします。 |
+| `receiveShadow` | `boolean` | `false` | 木が影を受けます。 |
+| `lit` | `boolean` | `undefined` | モデルマテリアルの `lit` と同じです。 |
+
+要件：
+
+- レイヤーが `fill` レイヤーであること。
+- レイヤーのソースが `vector` ソースであること。
+
+要件を満たさない場合や `url` がない場合、プラグインは警告を出し、木を追加しません。名前が不明なフィールドや型が違うフィールドにも警告を出し、そのフィールドを無視します。
+
 ## 完全な例
 
 ```typescript
