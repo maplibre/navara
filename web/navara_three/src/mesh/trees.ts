@@ -25,7 +25,12 @@ import type { EventContext } from "../event/context";
 import { createGltfLoader } from "../loaders";
 import { createReplacer } from "../utils";
 
-import { ModelMesh, type ModelMeshMaterial } from "./model";
+import {
+  ModelMesh,
+  type ModelBatchedAttributeName,
+  type ModelMaterial,
+  type ModelMeshMaterial,
+} from "./model";
 import { canopyColorOf, type TreePart } from "./treeCanopyColor";
 import {
   bakeTreeImpostor,
@@ -201,21 +206,20 @@ const MIN_SINE = 0.02;
 const SPACING_PER_FADE_MPP = 8;
 
 /** The camera the fade is measured from, in the shadow pass: the main
- * camera's view of the mesh and its projection's `[1][1]`. */
+ * camera's view from the shadow camera (both near the scene, so it keeps its
+ * precision as float32), and the main projection's `[1][1]`. */
 type FadeCamera = {
-  modelView: { value: Matrix4 };
+  fromShadow: { value: Matrix4 };
   projection11: { value: number };
 };
 
-/** Uniforms of one tile's trees, shared by all its meshes. */
+/** Uniforms of a model's trees in one layer, shared by all its tiles. */
 type TreeUniforms = {
   screenHeight: { value: number | null | undefined };
   /** Milliseconds, the view's clock. */
   time: { value: number | null | undefined };
   /** Sway of a tree top, as a fraction of the tree's height. */
   wind: { value: number };
-  /** Where the wind blows to, a unit vector in the tile's frame. */
-  windDirection: { value: Vector3 };
   /** The model's height in model units. */
   modelHeight: { value: number };
   /** Tree height on screen (CSS pixels) below which far forests thin out
@@ -266,12 +270,11 @@ function applyTreeShader(
       nvrTreeScreenHeight: tree.screenHeight,
       nvrTreeTime: tree.time,
       nvrTreeWind: tree.wind,
-      nvrTreeWindDirection: tree.windDirection,
       nvrTreeModelHeight: tree.modelHeight,
       nvrTreeThinBelow: tree.thinBelow,
       nvrTreeEdges: edges,
       ...(shadowOf && {
-        nvrTreeMainModelView: shadowOf.modelView,
+        nvrTreeMainFromShadow: shadowOf.fromShadow,
         nvrTreeMainProjection11: shadowOf.projection11,
       }),
       ...(impostor && {
@@ -288,11 +291,10 @@ function applyTreeShader(
 uniform float nvrTreeScreenHeight;
 uniform float nvrTreeTime;
 uniform float nvrTreeWind;
-uniform vec3 nvrTreeWindDirection;
 uniform float nvrTreeModelHeight;
 uniform float nvrTreeThinBelow;
 uniform vec2 nvrTreeEdges;
-${shadowOf ? "uniform mat4 nvrTreeMainModelView;\nuniform float nvrTreeMainProjection11;" : ""}
+${shadowOf ? "uniform mat4 nvrTreeMainFromShadow;\nuniform float nvrTreeMainProjection11;" : ""}
 ${
   impostor
     ? `uniform vec3 nvrImpostorCenter;
@@ -346,6 +348,7 @@ nvrImpostorUv = (nvrCell + position.xy * 0.5 + 0.5) / nvrImpostorFrames;`,
       .replace(
         "#include <project_vertex>",
         `{
+${shadowOf ? "  mat4 nvrTreeMainModelView = nvrTreeMainFromShadow * modelViewMatrix;" : ""}
   vec3 foot = instanceMatrix[3].xyz;
   // Ground meters per CSS pixel at the tree's foot.
   float depth = -(${modelView} * vec4(foot, 1.0)).z;
@@ -378,7 +381,8 @@ ${
     float phase = 6.2831853 * fract(sin(dot(foot.xy + foot.z, vec2(12.9898, 78.233))) * 43758.5453);
     float t = nvrTreeTime * 0.001;
     float sway = 0.65 + 0.3 * sin(1.7 * t + phase) + 0.05 * sin(4.3 * t + 2.0 * phase);
-    vec3 offset = nvrTreeWindDirection * (nvrTreeWind * treeHeight * along * along * sway *
+    // East of the tree: the tile's axes are the earth's.
+    vec3 offset = normalize(cross(vec3(0.0, 0.0, 1.0), up)) * (nvrTreeWind * treeHeight * along * along * sway *
       smoothstep(${IMPOSTOR_EDGE.toFixed(1)}, ${(HANDOVER * IMPOSTOR_EDGE).toFixed(1)}, pixels));
     transformed += inverse(mat3(instanceMatrix)) * offset;
   }`
@@ -516,10 +520,14 @@ class Bucket {
   batchIds?: Float32Array;
   fadeOutMpp?: Float32Array;
 
-  constructor(meshes: InstancedMesh[], rise: number, fall: number) {
+  constructor(
+    meshes: InstancedMesh[],
+    edges: { value: Vector2 },
+    shadowEdges: { value: Vector2 },
+  ) {
     this.meshes = meshes;
-    this.edges = { value: new Vector2(rise, fall) };
-    this.shadowEdges = this.edges;
+    this.edges = edges;
+    this.shadowEdges = shadowEdges;
     for (const mesh of meshes) {
       mesh.count = 0;
       mesh.visible = false;
@@ -609,6 +617,189 @@ class Bucket {
   }
 }
 
+/** One part of a representation (a model level or the impostor), as the
+ * tiles of a layer share it. */
+type SharedPart = {
+  geometry: BufferGeometry;
+  /** A new copy of the model's own material, for a tile that takes its own
+   * (see `TreesMesh.ownMaterials`). */
+  source: () => Material;
+  material: Material;
+  /** `material`'s shadow depth material. */
+  depth: Material | undefined;
+};
+
+/**
+ * A tree model's materials for the tiles of one layer in one view, set up
+ * once by `ModelMesh` and patched once: the renderer then sets each up once
+ * per pass, not once per tile. Each tile still has its own shadow depth
+ * materials, and takes its own copies of the rest for per-feature styling
+ * (the batch texture is indexed by the tile's features).
+ */
+class TreeMaterials extends ModelMesh {
+  readonly model: TreeModel;
+  readonly impostor: TreeImpostor | undefined;
+  readonly uniforms: TreeUniforms;
+  /** Set by each tile before it casts its shadows. */
+  readonly shadowOf: FadeCamera = {
+    fromShadow: { value: new Matrix4() },
+    projection11: { value: 1 },
+  };
+  /** Per representation (the levels finest first, then the impostor). */
+  readonly parts: SharedPart[][];
+  readonly edges: { value: Vector2 }[];
+  /** `edges` for the shadow pass: the coarsest model level casts the
+   * shadows of the finer ones, so it hands over to none there. */
+  readonly shadowEdges: { value: Vector2 }[];
+  private tiles = 0;
+  private readonly disposers: (() => void)[] = [];
+  private readonly forget: () => void;
+
+  constructor(
+    ctx: EventContext,
+    model: TreeModel,
+    impostor: TreeImpostor | undefined,
+    material: NavaraTreesMaterial,
+    forget: () => void,
+  ) {
+    const sources: { geometry: BufferGeometry; source: () => Material }[][] =
+      model.levels.map((parts) =>
+        parts.map((part) => ({
+          geometry: part.geometry,
+          source: () => part.material.clone(),
+        })),
+      );
+    if (impostor) {
+      sources.push([
+        { geometry: impostor.quad, source: () => impostorMaterial(model) },
+      ]);
+    }
+    const group = new Group();
+    const templates = sources.map((parts) =>
+      parts.map(({ geometry, source }) => {
+        const mesh = new Mesh(geometry, source());
+        group.add(mesh);
+        return mesh;
+      }),
+    );
+    super(
+      ctx,
+      { scene: group },
+      { material: modelMaterial(material), batchLength: 0, batchIds: null },
+    );
+    this.model = model;
+    this.impostor = impostor;
+    this.forget = forget;
+    this.uniforms = {
+      screenHeight: ctx.uniforms.screenHeightPx,
+      time: ctx.uniforms.time,
+      wind: { value: material.wind ?? 0 },
+      modelHeight: { value: model.height },
+      thinBelow: { value: THIN_BELOW },
+    };
+    const levels = model.levels.length;
+    const edge = (level: number) => model.edges[level];
+    this.edges = model.levels.map((_, level) => ({
+      value: new Vector2(
+        level === levels - 1 && !impostor ? 0 : edge(level),
+        level === 0 ? 0 : edge(level - 1),
+      ),
+    }));
+    if (impostor) this.edges.push({ value: new Vector2(0, edge(levels - 1)) });
+    this.shadowEdges = [...this.edges];
+    if (levels > 1) {
+      this.shadowEdges[levels - 1] = {
+        value: new Vector2(this.edges[levels - 1].value.x, 0),
+      };
+    }
+    this.parts = templates.map((meshes, r) =>
+      meshes.map((mesh, i) => {
+        const shared = mesh.material as Material;
+        const depth = mesh.customDepthMaterial;
+        applyTreeShader(
+          shared,
+          this.uniforms,
+          this.edges[r],
+          undefined,
+          r === levels ? impostor : undefined,
+        );
+        if (depth) {
+          applyTreeShader(
+            depth,
+            this.uniforms,
+            this.shadowEdges[r],
+            this.shadowOf,
+            r === levels ? impostor : undefined,
+          );
+        }
+        // Removing a tile disposes its meshes' materials: these go with the
+        // last tile instead.
+        const dispose = shared.dispose.bind(shared);
+        shared.dispose = () => {};
+        this.disposers.push(dispose, () => depth?.dispose());
+        return {
+          geometry: mesh.geometry,
+          source: sources[r][i].source,
+          material: shared,
+          depth,
+        };
+      }),
+    );
+  }
+
+  /** The model's vertex arrays are shared by every tile and kept. */
+  protected override _releaseGeometryArrays() {}
+
+  retain() {
+    this.tiles++;
+  }
+
+  /** Lets go of a tile; the last one disposes the materials. */
+  release() {
+    if (--this.tiles > 0) return;
+    this.dispose();
+    for (const dispose of this.disposers) dispose();
+    this.forget();
+  }
+
+  /** Applies the layer's changed material. */
+  update(material: NavaraTreesMaterial) {
+    this.uniforms.wind.value = material.wind ?? 0;
+    this._update(modelMaterial(material), true);
+  }
+}
+
+/** The layer's shared materials per renderer, layer and model. */
+const treeMaterials = new WeakMap<
+  WebGLRenderer,
+  Map<string, Map<TreeModel, TreeMaterials>>
+>();
+
+function treeMaterialsOf(
+  ctx: EventContext,
+  layerId: string,
+  model: TreeModel,
+  impostor: TreeImpostor | undefined,
+  material: NavaraTreesMaterial,
+): TreeMaterials {
+  const renderer = ctx.viewContext.getRenderer();
+  let byLayer = treeMaterials.get(renderer);
+  if (!byLayer) treeMaterials.set(renderer, (byLayer = new Map()));
+  let byModel = byLayer.get(layerId);
+  if (!byModel) byLayer.set(layerId, (byModel = new Map()));
+  let shared = byModel.get(model);
+  if (!shared) {
+    const models = byModel;
+    const layers = byLayer;
+    shared = new TreeMaterials(ctx, model, impostor, material, () => {
+      models.delete(model);
+      if (models.size === 0) layers.delete(layerId);
+    });
+    byModel.set(model, shared);
+  }
+  return shared;
+}
+
 /** A tree model of a tile, with its impostor when it has one, and the tree
  * height and spread of its own when it has them. */
 type SpeciesModel = {
@@ -623,66 +814,61 @@ type SpeciesModel = {
  * levels, finest first, then its impostor) and which trees they are.
  */
 class Species {
-  readonly model: TreeModel;
-  readonly impostor: TreeImpostor | undefined;
+  readonly shared: TreeMaterials;
   /** Its own tree height and spread, over the material's. */
   readonly size?: number;
   readonly sizeVariation?: number;
   readonly buckets: Bucket[];
   /** The tile's indices of the trees of this species. */
   readonly trees: Uint32Array;
-  readonly uniforms: TreeUniforms;
 
+  /** Draws with `shared`, which it holds until `TreesMesh.dispose`. */
   constructor(
-    { model, impostor, size, sizeVariation }: SpeciesModel,
+    shared: TreeMaterials,
+    { size, sizeVariation }: SpeciesModel,
     trees: Uint32Array,
-    group: Group,
-    uniforms: TreeUniforms,
   ) {
-    this.model = model;
-    this.impostor = impostor;
+    shared.retain();
+    this.shared = shared;
     this.size = size;
     this.sizeVariation = sizeVariation;
     this.trees = trees;
-    this.uniforms = uniforms;
-    const levels = model.levels.length;
-    const edge = (level: number) => model.edges[level];
-    this.buckets = model.levels.map((parts, level) => {
-      const meshes = parts.map((part) => {
-        const mesh = new InstancedMesh(
-          new TileGeometry(part.geometry),
-          part.material.clone(),
-          1,
-        );
-        group.add(mesh);
-        return mesh;
-      });
-      const rise = level === levels - 1 && !impostor ? 0 : edge(level);
-      return new Bucket(meshes, rise, level === 0 ? 0 : edge(level - 1));
-    });
-    if (impostor) {
-      const mesh = new InstancedMesh(
-        new TileGeometry(impostor.quad),
-        impostorMaterial(model),
-        1,
-      );
-      group.add(mesh);
-      this.buckets.push(new Bucket([mesh], 0, edge(levels - 1)));
-    }
+    this.buckets = shared.parts.map(
+      (parts, r) =>
+        new Bucket(
+          parts.map(
+            (part) =>
+              new InstancedMesh(
+                new TileGeometry(part.geometry),
+                part.material,
+                1,
+              ),
+          ),
+          shared.edges[r],
+          shared.shadowEdges[r],
+        ),
+    );
     // Shadows come from the coarsest model level (and the impostor): a
     // detailed level would be drawn again for each shadow cascade.
-    const coarsestModel = this.buckets[levels - 1];
-    coarsestModel.castsFinerShadows = levels > 1;
-    if (levels > 1) {
-      Object.assign(coarsestModel, {
-        shadowEdges: { value: new Vector2(coarsestModel.edges.value.x, 0) },
-      });
-    }
+    const levels = shared.model.levels.length;
+    this.buckets[levels - 1].castsFinerShadows = levels > 1;
     for (const bucket of this.buckets.slice(0, levels - 1))
       bucket.skipsShadows = true;
     // The coarsest representation has buffers from the start: its meshes
     // are drawn, so their callbacks sort the tile.
     this.coarsest.allocate(trees.length);
+  }
+
+  get model(): TreeModel {
+    return this.shared.model;
+  }
+
+  get impostor(): TreeImpostor | undefined {
+    return this.shared.impostor;
+  }
+
+  get uniforms(): TreeUniforms {
+    return this.shared.uniforms;
   }
 
   get coarsest(): Bucket {
@@ -714,14 +900,14 @@ export class TreesMesh extends ModelMesh {
   private readonly species: (Species | undefined)[];
   /** Per tree, its species' index in `species`. */
   private readonly speciesOf: Uint8Array;
-  /** Uniforms all species share (wind, clock, screen). */
-  private readonly shared: Omit<TreeUniforms, "modelHeight">;
   /** See `TreeUniforms.thinBelow`. */
   private readonly thinBelow = THIN_BELOW;
   private readonly sphere = new Sphere();
   private bearings: Float32Array;
   private positions: Float32Array;
   private readonly featureIndices: Uint32Array;
+  /** Per feature, its global batch id. */
+  private readonly perFeature: Uint32Array;
   /** Per tree, the batch id of its feature. */
   private readonly treeBatchIds: Float32Array;
   private readonly fadeOutMpp: Float32Array;
@@ -731,12 +917,17 @@ export class TreesMesh extends ModelMesh {
   private heights: Float32Array;
   /** The camera the trees were last sorted for, `undefined` to re-sort. */
   private sortedFor?: { position: Vector3; forward: Vector3; scale: number };
+  /** Whether the meshes draw with the tile's own materials. */
+  private ownsMaterials = false;
+  /** Per feature, 1 when per-feature styling hides it. */
+  private readonly hiddenFeatures: Uint8Array;
 
   constructor(
     ctx: EventContext,
     /** Per species of the material's `models` (or its one `url`). */
     models: (SpeciesModel | undefined)[],
     t: NavaraTreesMesh,
+    layerId: string,
     data: {
       /** The tile's RTC center, which `positions` are relative to. */
       center: Vector3;
@@ -749,17 +940,6 @@ export class TreesMesh extends ModelMesh {
     },
   ) {
     const count = data.featureIndices.length;
-    const group = new Group();
-    const shared = {
-      screenHeight: ctx.uniforms.screenHeightPx,
-      time: ctx.uniforms.time,
-      wind: { value: t.material.wind ?? 0 },
-      // Toward the east of the tile's center.
-      windDirection: {
-        value: new Vector3().crossVectors(Z_AXIS, data.center).normalize(),
-      },
-      thinBelow: { value: THIN_BELOW },
-    };
     // The engine picked each tree's species while scattering.
     const speciesOf = Uint8Array.from(data.bearings, speciesOfHeading);
     // A species with no tree in the tile makes no meshes.
@@ -768,10 +948,11 @@ export class TreesMesh extends ModelMesh {
         (i) => speciesOf[i] === k,
       );
       return m && trees.length > 0
-        ? new Species(m, trees, group, {
-            ...shared,
-            modelHeight: { value: m.model.height },
-          })
+        ? new Species(
+            treeMaterialsOf(ctx, layerId, m.model, m.impostor, t.material),
+            m,
+            trees,
+          )
         : undefined;
     });
 
@@ -781,6 +962,9 @@ export class TreesMesh extends ModelMesh {
     data.featureIndices.forEach((feature, i) => {
       perFeature[feature] = data.batchIds[i];
     });
+    // The meshes join the group after `ModelMesh` set up its (none): they
+    // draw with the shared materials.
+    const group = new Group();
     super(
       ctx,
       { scene: group },
@@ -792,10 +976,8 @@ export class TreesMesh extends ModelMesh {
     );
     this.species = species;
     this.speciesOf = speciesOf;
-    this.shared = shared;
-    for (const s of this.loadedSpecies) {
-      for (const bucket of s.buckets) bucket.bind();
-    }
+    this.perFeature = perFeature;
+    this.hiddenFeatures = new Uint8Array(perFeature.length);
     this.bearings = data.bearings;
     this.positions = data.positions;
     this.featureIndices = data.featureIndices;
@@ -808,18 +990,17 @@ export class TreesMesh extends ModelMesh {
     this.matrices = new Float32Array(count * 16);
     this.heights = new Float32Array(count);
     this.position.copy(data.center);
-    const shadowOf: FadeCamera = {
-      modelView: { value: new Matrix4() },
-      projection11: { value: 1 },
-    };
     for (const s of this.loadedSpecies) {
-      for (const bucket of s.buckets) {
-        const impostor = bucket === s.coarsest ? s.impostor : undefined;
-        for (const mesh of bucket.meshes) {
-          this.patch(mesh, bucket, s.uniforms, shadowOf, impostor);
-        }
-      }
+      s.buckets.forEach((bucket, r) => {
+        bucket.meshes.forEach((mesh, i) => {
+          group.add(mesh);
+          mesh.customDepthMaterial = s.shared.parts[r][i].depth;
+          this.hook(mesh, s, bucket);
+        });
+        bucket.bind();
+      });
     }
+    this.applyShadows(t.material);
     this.placeTrees();
   }
 
@@ -827,46 +1008,146 @@ export class TreesMesh extends ModelMesh {
     return this.species.filter((s) => s !== undefined);
   }
 
-  /** Patches `mesh`'s materials and keeps the tile sorted before it draws. */
-  private patch(
-    mesh: InstancedMesh,
-    bucket: Bucket,
-    uniforms: TreeUniforms,
-    shadowOf: FadeCamera,
-    impostor?: TreeImpostor,
+  /** Every mesh of the tile, with its species and representation. */
+  private forEachMesh(
+    callback: (mesh: InstancedMesh, s: Species, bucket: Bucket) => void,
   ) {
-    applyTreeShader(
-      mesh.material as Material,
-      uniforms,
-      bucket.edges,
-      undefined,
-      impostor,
-    );
-    if (mesh.customDepthMaterial) {
-      applyTreeShader(
-        mesh.customDepthMaterial,
-        uniforms,
-        bucket.shadowEdges,
-        shadowOf,
-        impostor,
-      );
+    for (const s of this.loadedSpecies) {
+      for (const bucket of s.buckets) {
+        for (const mesh of bucket.meshes) callback(mesh, s, bucket);
+      }
     }
+  }
+
+  /** The shared materials' meshes follow the layer's shadow flags (`ModelMesh`
+   * sets those of the tile's own). */
+  private applyShadows(m: NavaraTreesMaterial) {
+    if (this.ownsMaterials) return;
+    this.forEachMesh((mesh) => {
+      mesh.castShadow = !!m.castShadow;
+      mesh.receiveShadow = !!m.receiveShadow;
+    });
+  }
+
+  /**
+   * Sorts the trees before three lists and uploads what to draw: it updates
+   * the world matrices first. Sorting later (in a mesh's `onBeforeRender`)
+   * would draw this frame's counts with the last frame's buffers, and miss
+   * the meshes the sort makes buffers for.
+   */
+  override updateMatrixWorld(force?: boolean) {
+    super.updateMatrixWorld(force);
+    if (this.visible) this.sortTrees();
+  }
+
+  /** Keeps the tile sorted before `mesh` draws. */
+  private hook(mesh: InstancedMesh, s: Species, bucket: Bucket) {
     // Every tile mesh's buffers hold the whole tile.
     mesh.boundingSphere = this.sphere;
     mesh.onBeforeRender = () => {
       this.sortTrees();
       bucket.drawFor(false);
     };
-    // `camera` is the main camera: the one the frame is rendered with.
-    mesh.onBeforeShadow = (_renderer, object, camera) => {
-      shadowOf.modelView.value.multiplyMatrices(
+    // `camera` is the main camera: the one the frame is rendered with. The
+    // value is the same for every tile, and three uploads it when the shadow
+    // camera changes, before the cascade's first draw of each material.
+    mesh.onBeforeShadow = (_renderer, _object, camera, shadowCamera) => {
+      const { fromShadow, projection11 } = s.shared.shadowOf;
+      fromShadow.value.multiplyMatrices(
         camera.matrixWorldInverse,
-        object.matrixWorld,
+        shadowCamera.matrixWorld,
       );
-      shadowOf.projection11.value = camera.projectionMatrix.elements[5];
+      projection11.value = camera.projectionMatrix.elements[5];
       this.sortTrees();
       bucket.drawFor(true);
     };
+  }
+
+  /**
+   * Gives the tile its own copies of the shared materials, set up as any
+   * `ModelMesh`'s, for per-feature styling other than `show`: it writes a
+   * batch texture indexed by the tile's features into them.
+   */
+  private ownMaterials() {
+    if (this.ownsMaterials) return;
+    this.ownsMaterials = true;
+    const meshes: InstancedMesh[] = [];
+    for (const s of this.loadedSpecies) {
+      s.buckets.forEach((bucket, r) => {
+        bucket.meshes.forEach((mesh, i) => {
+          mesh.customDepthMaterial = undefined;
+          mesh.material = s.shared.parts[r][i].source();
+          meshes.push(mesh);
+        });
+      });
+    }
+    // The buckets set the meshes' batch id attributes themselves.
+    this._setupMeshes(meshes, {
+      material: modelMaterial(this.material),
+      batchLength: this.perFeature.length,
+      batchIds: null,
+    });
+    this.forEachMesh((mesh, s, bucket) => {
+      applyTreeShader(
+        mesh.material as Material,
+        s.uniforms,
+        bucket.edges,
+        undefined,
+        bucket === s.coarsest ? s.impostor : undefined,
+      );
+      if (mesh.customDepthMaterial) {
+        applyTreeShader(
+          mesh.customDepthMaterial,
+          s.uniforms,
+          bucket.shadowEdges,
+          s.shared.shadowOf,
+          bucket === s.coarsest ? s.impostor : undefined,
+        );
+      }
+    });
+    this.traverseMesh((mesh) => super._initBatchDataTexture(mesh));
+  }
+
+  override _initBatchDataTexture(mesh: Mesh<BufferGeometry, ModelMaterial>) {
+    if (this.ownsMaterials) super._initBatchDataTexture(mesh);
+  }
+
+  /** `show` leaves a feature's trees out of the sort, so the materials stay
+   * shared; the other attributes take the tile's own. */
+  override _updateBatchAttribute(
+    mesh: Mesh<BufferGeometry, ModelMaterial>,
+    batchId: number,
+    attribute: ModelBatchedAttributeName,
+    value: number | number[] | boolean,
+  ): void {
+    if (attribute === "show") {
+      const hidden = value ? 0 : 1;
+      if (this.hiddenFeatures[batchId] === hidden) return;
+      this.hiddenFeatures[batchId] = hidden;
+      this.sortedFor = undefined;
+      this.requestFrame();
+      return;
+    }
+    this.ownMaterials();
+    super._updateBatchAttribute(mesh, batchId, attribute, value);
+  }
+
+  override onBeforePicking(): void {
+    super.onBeforePicking();
+    for (const s of this.loadedSpecies) s.shared.onBeforePicking();
+  }
+
+  override onAfterPicking(): void {
+    super.onAfterPicking();
+    for (const s of this.loadedSpecies) s.shared.onAfterPicking();
+  }
+
+  override dispose() {
+    super.dispose();
+    if (this.ownsMaterials) {
+      this.forEachMesh((mesh) => mesh.customDepthMaterial?.dispose());
+    }
+    for (const s of this.loadedSpecies) s.shared.release();
   }
 
   /** The model's vertex arrays are shared by every tile and kept: another
@@ -889,11 +1170,21 @@ export class TreesMesh extends ModelMesh {
   /** Applies a changed event: new positions (terrain) and material. Which
    * models draw the trees is fixed when the tile is built. */
   updateTrees(t: NavaraTreesMesh, positions: Float32Array | undefined) {
+    const placed = this.material;
     this.material = t.material;
-    this.shared.wind.value = t.material.wind ?? 0;
-    if (positions) this.positions = positions;
+    for (const s of this.loadedSpecies) s.shared.update(t.material);
+    this.applyShadows(t.material);
     this._update(modelMaterial(t.material), t.active);
-    this.placeTrees();
+    const resized =
+      placed.size !== t.material.size ||
+      placed.sizeVariation !== t.material.sizeVariation ||
+      placed.height !== t.material.height;
+    if (resized) {
+      if (positions) this.positions = positions;
+      this.placeTrees();
+    } else if (positions) {
+      this.moveTrees(positions);
+    }
   }
 
   /**
@@ -904,7 +1195,7 @@ export class TreesMesh extends ModelMesh {
    */
   private sortTrees() {
     const camera = this.ctx.camera.raw;
-    const screenHeight = this.shared.screenHeight.value;
+    const screenHeight = this.ctx.uniforms.screenHeightPx.value;
     if (!screenHeight) return;
     _inverse.copy(this.matrixWorld).invert();
     _camera.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(_inverse);
@@ -962,6 +1253,7 @@ export class TreesMesh extends ModelMesh {
       if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
     };
     for (const i of s.trees) {
+      if (this.hiddenFeatures[this.featureIndices[i]]) continue;
       const dx = positions[i * 3] - _camera.x;
       const dy = positions[i * 3 + 1] - _camera.y;
       const dz = positions[i * 3 + 2] - _camera.z;
@@ -1019,9 +1311,40 @@ export class TreesMesh extends ModelMesh {
 
   /** Asks for a frame after this one (the flag is cleared after a render). */
   private requestFrame() {
+    const flag = this.ctx.renderFlag;
+    if (framesRequested.has(flag)) return;
+    framesRequested.add(flag);
     setTimeout(() => {
-      this.ctx.renderFlag.forceUpdate = true;
+      framesRequested.delete(flag);
+      flag.forceUpdate = true;
     }, 0);
+  }
+
+  /**
+   * Moves the trees to new `positions` of their feet (the terrain under them
+   * changed), keeping their heading and size: only the matrices' translation
+   * changes, along each tree's up axis.
+   */
+  private moveTrees(positions: Float32Array) {
+    this.positions = positions;
+    const { height = 0 } = this.material;
+    const { matrices } = this;
+    const box = new Box3();
+    let tallest = 0;
+    for (let i = 0; i < this.bearings.length; i++) {
+      if (!this.species[this.speciesOf[i]]) continue;
+      const m = i * 16;
+      // The matrix's Y column is the tree's up axis, scaled.
+      _up.fromArray(matrices, m + 4).normalize();
+      _p.fromArray(positions, i * 3).addScaledVector(_up, height);
+      _p.toArray(matrices, m + 12);
+      box.expandByPoint(_p);
+      tallest = Math.max(tallest, this.heights[i]);
+    }
+    box.getBoundingSphere(this.sphere);
+    this.sphere.radius += tallest;
+    this.sortedFor = undefined;
+    this.requestFrame();
   }
 
   private placeTrees() {
@@ -1066,6 +1389,9 @@ export class TreesMesh extends ModelMesh {
   }
 }
 
+/** Views whose next frame a tile has asked for (see `requestFrame`). */
+const framesRequested = new WeakSet<object>();
+
 /** Impostors per renderer (a texture belongs to one GL context) and model,
  * `null` when baking failed. Kept for the page's life, like the models. */
 const impostors = new WeakMap<
@@ -1099,6 +1425,7 @@ function impostorOf(
 export async function createTreesMesh(
   ctx: EventContext,
   t: NavaraTreesMesh,
+  layerId: string,
 ): Promise<TreesMesh | undefined> {
   const { buf } = ctx;
   const g = t.geometry;
@@ -1131,7 +1458,7 @@ export async function createTreesMesh(
   );
   if (models.every((m) => m === undefined)) return;
   const { tx, ty, tz } = t.transform;
-  return new TreesMesh(ctx, models, t, {
+  return new TreesMesh(ctx, models, t, layerId, {
     center: new Vector3(tx, ty, tz),
     positions,
     bearings,

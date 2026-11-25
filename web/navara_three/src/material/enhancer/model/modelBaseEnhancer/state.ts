@@ -1,11 +1,11 @@
 import type { ModelBaseProps, ModelBaseState } from "./types";
 
+/** Metalness and roughness have none: the material keeps its own (a glTF's)
+ * until a layer gives them. */
 export const DEFAULT_BASE_PROPS: Required<
-  Omit<ModelBaseProps, "batchDataTexture">
+  Omit<ModelBaseProps, "batchDataTexture" | "metalness" | "roughness">
 > = {
   color: 0,
-  metalness: 0,
-  roughness: 0,
   transparent: false,
   opacity: 1.0,
   depthWrite: true,

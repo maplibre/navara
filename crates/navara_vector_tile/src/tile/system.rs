@@ -272,7 +272,11 @@ pub fn update_tiles(
                 &mut renderable_features,
             );
 
-            if std::mem::take(&mut tc.drape_sources_changed) {
+            // Only draped layers are drape sources: a revision bumped for the
+            // others re-resolves every shown terrain tile while the camera moves.
+            if std::mem::take(&mut tc.drape_sources_changed)
+                && source.source_id.traversal_config().has_clamp_to_ground
+            {
                 terrain.2.bump();
             }
         }
@@ -2064,6 +2068,17 @@ mod keep_drawn_descendants_tests {
 
     /// A clamp-to-ground layer backs the drape of terrain tiles outside the
     /// frustum too.
+    #[test]
+    fn it_should_bump_the_drape_revision_only_for_a_draped_layer() {
+        for draped in [false, true] {
+            let (mut app, scene) = setup();
+            traversal_config(&mut app, &scene).has_clamp_to_ground = draped;
+            settle(&mut app, &scene);
+            let revision = app.world().resource::<VectorResolveRevision>().0;
+            assert_eq!(revision != 0, draped, "draped: {draped}");
+        }
+    }
+
     #[test]
     fn it_should_draw_a_texturized_tile_outside_the_frustum() {
         let (mut app, scene) = narrow_scene(3);

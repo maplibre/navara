@@ -96,7 +96,7 @@ export function renderFeature(
     return renderText(ctx, f.text, layerId, pairGroup);
   }
   if (f.trees) {
-    return createTreesMesh(ctx, f.trees);
+    return createTreesMesh(ctx, f.trees, layerId);
   }
 }
 

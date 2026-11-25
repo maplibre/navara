@@ -403,19 +403,15 @@ impl TerrainTile {
         }
     }
 
-    pub fn get_terrain_data_requester(
+    pub fn get_terrain_data_requester<'q>(
         &self,
-        terrain_data_requester: &TileTerrainDataRequesterQuery,
-    ) -> Option<DataRequester> {
+        terrain_data_requester: &'q TileTerrainDataRequesterQuery,
+    ) -> Option<&'q DataRequester> {
         let data_requester_entity_id = self
             .terrain_data
             .as_ref()
             .and_then(|t| t.data_requester_entity_id());
-        data_requester_entity_id.and_then(|e| {
-            terrain_data_requester
-                .get(e)
-                .map_or(None, |d| Some(d.1.clone()))
-        })
+        data_requester_entity_id.and_then(|e| terrain_data_requester.get(e).ok().map(|d| d.1))
     }
 
     /// Whether a hillshade entity's data has finished loading. Hillshade is

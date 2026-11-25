@@ -305,6 +305,20 @@ export class TileMesh
     this.reportDrapeGpuBytesIfChanged();
   }
 
+  /** The scene the tile draws in while shown. */
+  private globe?: Object3D;
+
+  /**
+   * Shows or hides the tile. A hidden tile (cached for when it is needed
+   * again) leaves the scene: every pass walks the scene graph each frame, and
+   * the cached tiles outnumber the shown ones several times over.
+   */
+  private setShown(shown: boolean) {
+    this.visible = shown;
+    if (!shown) this.removeFromParent();
+    else if (this.parent !== this.globe) this.globe?.add(this);
+  }
+
   private _onBeforeRender = () => {
     if (!this.visible) return;
     this.drawnInFrame = true;
@@ -560,7 +574,7 @@ export class TileMesh
     this.visible = false;
     this.renderOrder = mesh.render_order;
     if (transform) setTransform(this, transform);
-    scenes.globe.add(this);
+    this.globe = scenes.globe;
     meshes.set(id, this);
   }
 
@@ -1094,7 +1108,7 @@ ${generateTileCommonInjection(maxTextures)}
 
     const maxTextures = textureOptions.maxTextures;
 
-    this.visible = active && changedMaterial.showMesh;
+    this.setShown(active && changedMaterial.showMesh);
 
     if (active) {
       this.ensureCorrectMaterialType(changedMaterial, globe);
