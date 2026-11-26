@@ -9,6 +9,7 @@ import type {
   LatLngHeight,
   LatLng,
   RegisteredJobKind,
+  FeatureSetId,
 } from "@navaramap/core";
 import initCore, {
   Core,
@@ -121,7 +122,7 @@ import { disposeAllObjects } from "./event/objectRemoved";
 import { createTileHandler } from "./event/tileHandler";
 import { InMemoryBufferStore } from "./inMemoryBufferStore";
 import { registerInputEvents } from "./input";
-import { Layer, type LayerEvent } from "./layer";
+import { Layer, type FeatureSetContent, type LayerEvent } from "./layer";
 import {
   MRTPassEffectDesc,
   SkyEnvMapEffectDesc,
@@ -185,6 +186,10 @@ import {
   positionIfStatic,
   type TextureSlot,
 } from "./utils";
+import {
+  createWebGL2Context,
+  supportsReversedDepthBuffer,
+} from "./utils/depthBuffer";
 import { WaterState } from "./water/waterState";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 /** @ts-ignore ignore: https://v3.vitejs.dev/guide/features.html#import-with-query-suffixes  */
@@ -227,6 +232,7 @@ const FLY_TO_EASING_CODE: Record<FlyToEasing, number> = {
 
 export { ColorMap, EventHandler, Plugin } from "@navaramap/core";
 export type {
+  FeatureSetId,
   Nullable,
   XYZ,
   LatLng,
@@ -397,7 +403,23 @@ export type Options = {
   multisampling?: number;
   /** Uses half-float precision for post-processing. Higher quality when true. @defaultValue true */
   halfFloat?: boolean;
-  /** Enables logarithmic depth buffer for improved depth precision at large scales. @defaultValue true */
+  /**
+   * Renders depth reversed (1 at the near plane, 0 at the far plane) into
+   * floating-point depth buffers, which keeps precision from street level to
+   * space and lets the GPU skip hidden fragments before shading them. Needs
+   * `EXT_clip_control` and `EXT_color_buffer_float`; without them the view
+   * falls back to `logarithmicDepthBuffer`. Must be set at initialization time.
+   * @defaultValue true
+   */
+  reversedDepthBuffer?: boolean;
+  /**
+   * Uses a logarithmic depth buffer where the reversed depth buffer is off or
+   * unsupported. Every shader then writes its depth per fragment, so hidden
+   * fragments are shaded too. Has no effect while the reversed depth buffer
+   * is in use (a warning is logged when set to `true`); set
+   * `reversedDepthBuffer: false` to use it.
+   * @defaultValue true
+   */
   logarithmicDepthBuffer?: boolean;
   /** Enables shadow mapping. Must be set at initialization time. */
   shadow?: boolean;
@@ -1110,9 +1132,6 @@ export default class ThreeView<
       this.addPlugin(this._attribution);
     }
 
-    // Initialize terrain picker
-    this._terrainPicker = new TerrainPicker();
-
     // disable right-click
     options.canvas?.addEventListener(
       "contextmenu",
@@ -1122,11 +1141,30 @@ export default class ThreeView<
       { signal: this._canvasListeners.signal },
     );
 
+    const antialias = (options.multisampling ?? 0) > 0;
+    // Created here so the depth mode is read from the context the renderer
+    // uses, in a worker too. Handed a context, three starts with a clear
+    // alpha of 0 instead of 1; the background color below sets it to 1.
+    const context = options.canvas
+      ? createWebGL2Context(options.canvas, { antialias, stencil: true })
+      : null;
+    const reversedDepthBuffer =
+      (options.reversedDepthBuffer ?? true) &&
+      !!context &&
+      supportsReversedDepthBuffer(context);
+    if (reversedDepthBuffer && options.logarithmicDepthBuffer === true) {
+      console.warn(
+        "ThreeView: `logarithmicDepthBuffer: true` is ignored because the reversed depth buffer is in use. Set `reversedDepthBuffer: false` to use a logarithmic depth buffer.",
+      );
+    }
     const renderer = new WebGLRenderer({
       // If it's true, some noise will happen. So use other AA algorithm instead.
-      antialias: (options.multisampling ?? 0) > 0,
-      logarithmicDepthBuffer: options.logarithmicDepthBuffer ?? true,
+      antialias,
+      reversedDepthBuffer,
+      logarithmicDepthBuffer:
+        !reversedDepthBuffer && (options.logarithmicDepthBuffer ?? true),
       canvas: options.canvas,
+      context: context ?? undefined,
       stencil: true,
     });
     renderer.info.autoReset = false;
@@ -1135,6 +1173,14 @@ export default class ThreeView<
     renderer.autoClearDepth = false;
 
     this._renderer = renderer;
+
+    this._terrainPicker = new TerrainPicker(
+      renderer.capabilities.reversedDepthBuffer
+        ? "reversed"
+        : renderer.capabilities.logarithmicDepthBuffer
+          ? "logarithmic"
+          : "standard",
+    );
 
     renderer.shadowMap.enabled = !!options.shadow;
     this._renderer.shadowMap.type = PCFShadowMap;
@@ -3609,6 +3655,8 @@ export default class ThreeView<
         // evaluator exposes (a MultiPoint feature spans many instances).
         batchId: prop.batchId ?? batchId,
         layerId: prop.layerId,
+        featureSetId: prop.featureSetId,
+        content: this._featureSetContent(prop.layerId, prop.featureSetId),
       };
     }
     return {
@@ -3616,6 +3664,17 @@ export default class ThreeView<
       batchId,
       layerId: undefined,
     };
+  }
+
+  private _featureSetContent(
+    layerId: string | undefined,
+    featureSetId: FeatureSetId | undefined,
+  ): FeatureSetContent | undefined {
+    if (layerId === undefined || featureSetId === undefined) return;
+    const layer = this.layersManager.get(layerId);
+    return layer instanceof Layer
+      ? layer.getFeatureSetContent(featureSetId)
+      : undefined;
   }
 
   /**

@@ -11,9 +11,10 @@
 //!     ↓
 //! Cesium3dTilesTree (root tile tree, attached to entity)
 //!     └── Cesium3dTileContent (recursive tile state, stored in tree)
-//!         ├── data_requester_id → DataRequester entity
-//!         └── rendered_tile_id → RenderedCesium3dTileContent entity
-//!                                     └── feature_id → Model entity
+//!         └── ContentSlot (one per content)
+//!             ├── data_requester_id → DataRequester entity
+//!             └── rendered_tile_id → RenderedCesium3dTileContent entity
+//!                                         └── feature_id → Model entity
 //! ```
 //!
 //! # Key Concepts
@@ -35,7 +36,14 @@ use navara_feature_component::{id::FeatureId, model::GltfResourceBase, render::R
 use navara_layer::Cesium3dTilesLayer;
 use navara_material::Appearance;
 use navara_math::{FloatType, Mat4, Transform, Vec3};
-use navara_parser::cesium3dtiles::{self, tileset::Refine};
+use navara_parser::cesium3dtiles::{
+    self,
+    metadata_entity::resolve_metadata_entity,
+    tileset::{Groups, Refine},
+};
+use serde::Serialize;
+use serde_json::Value;
+use smallvec::SmallVec;
 use std::{collections::HashMap, sync::Arc};
 use url::{ParseError, Url};
 
@@ -73,10 +81,35 @@ pub struct Cesium3dTilesTree {
     pub num_rendered_tiles: u32,
     /// Whether this tileset is 3D Tiles version 1.1.
     pub is_v1_1: bool,
-    /// Schema from tileset.json for resolving property types in EXT_structural_metadata.
-    /// In 3D Tiles 1.1, the schema is typically defined at the tileset level,
-    /// not embedded in each tile's glTF.
-    pub schema: Option<serde_json::Value>,
+    pub scope: TilesetMetadataScope,
+}
+
+/// Metadata definitions of the root tileset JSON. Every tile resolves against
+/// them, nested tilesets included: as in CesiumJS, the `schema` and `groups`
+/// of a nested tileset are not read.
+/// <https://github.com/CesiumGS/cesium/blob/main/packages/engine/Source/Scene/findTileMetadata.js>
+#[derive(Debug, Default, Clone)]
+pub struct TilesetMetadataScope {
+    /// Resolves JSON metadata entities and the property tables of
+    /// `EXT_structural_metadata` in glTF content.
+    pub schema: Option<Arc<Value>>,
+    /// Resolved group metadata entities, referenced by `content.group`.
+    pub groups: Option<Arc<Groups<Value>>>,
+}
+
+impl TilesetMetadataScope {
+    pub fn new(tileset: &navara_parser::cesium3dtiles::tileset::Tileset) -> Self {
+        let schema = tileset.schema.clone();
+        let groups = tileset.groups.as_ref().map(|groups| {
+            Arc::new(groups.map(|g| {
+                resolve_metadata_entity(schema.as_ref(), &g.class_, g.properties.as_ref())
+            }))
+        });
+        Self {
+            schema: schema.map(Arc::new),
+            groups,
+        }
+    }
 }
 
 impl Cesium3dTilesTree {
@@ -87,7 +120,8 @@ impl Cesium3dTilesTree {
         metadata: &navara_parser::cesium3dtiles::tileset::Tileset,
     ) -> Result<Self, ParseError> {
         let base_url = Arc::new(Url::parse(url)?);
-        let root = Cesium3dTileContent::new(&metadata.root, None);
+        let scope = TilesetMetadataScope::new(metadata);
+        let root = Cesium3dTileContent::new(&metadata.root, None, &scope);
 
         let appearance = layer
             .appearances
@@ -100,11 +134,6 @@ impl Cesium3dTilesTree {
 
         let is_v1_1 = metadata.asset.version == "1.1";
 
-        let schema = metadata
-            .schema
-            .as_ref()
-            .and_then(|s| serde_json::to_value(s).ok());
-
         Ok(Self {
             layer_id,
             base_url,
@@ -113,7 +142,7 @@ impl Cesium3dTilesTree {
             max_num_rendered_tiles: 100,
             num_rendered_tiles: 0,
             is_v1_1,
-            schema,
+            scope,
         })
     }
 }
@@ -134,23 +163,13 @@ impl Cesium3dTilesTree {
 /// out of view. This prevents memory accumulation for deep tile hierarchies.
 #[derive(Debug)]
 pub struct Cesium3dTileContent {
-    /// Relative URL to tile content (may be a path, not full URL).
-    pub uri: Option<String>,
-    /// Entity with [`DataRequester`] for this tile's content.
-    ///
-    /// For renderable tiles this points to the content data requester
-    /// (b3dm/glb/pnts). For non-renderable JSON tiles this points to the
-    /// metadata data requester that fetched the nested `tileset.json` —
-    /// it is also the key into [`Cesium3dTilesNestedTreeMap`](super::Cesium3dTilesNestedTreeMap).
-    pub data_requester_id: Option<Entity>,
-    /// Entity with [`RenderedCesium3dTileContent`] when tile is rendered.
-    pub rendered_tile_id: Option<Entity>,
+    /// One slot for `content`, one per supported entry of `contents`; empty
+    /// for an empty tile. A [`ContentKind::Json`] slot is always the only one.
+    pub contents: SmallVec<[ContentSlot; 1]>,
     /// Child tiles (lazily allocated, cleared when out of view).
     pub children: Option<Vec<Cesium3dTileContent>>,
     /// Refinement strategy (REPLACE or ADD).
     pub refine: Refine,
-    /// Format of `uri`; `None` for an empty tile.
-    pub kind: Option<ContentKind>,
     /// Bounding volume for frustum culling and SSE distance. Built as an OBB
     /// for both region (ENU-aligned at patch center) and box (preserves the
     /// source orientation) sources, so the envelope stays tight against
@@ -163,23 +182,35 @@ pub struct Cesium3dTileContent {
 }
 
 impl Cesium3dTileContent {
-    pub fn new(tile: &cesium3dtiles::tileset::Tile, parent: Option<&Self>) -> Self {
-        // Legacy tilesets name the content URI `url`.
-        let uri = tile
-            .content
+    pub fn new(
+        tile: &cesium3dtiles::tileset::Tile,
+        parent: Option<&Self>,
+        scope: &TilesetMetadataScope,
+    ) -> Self {
+        let schema = scope.schema.as_deref();
+        let tile_metadata = tile
+            .metadata
             .as_ref()
-            .and_then(|c| c.uri.as_ref().or(c.url.as_ref()));
-        let (uri, kind) = match uri.map(|u| (u, ContentKind::from_uri(u))) {
-            Some((uri, Some(kind))) => (Some(uri.clone()), Some(kind)),
-            Some((uri, None)) if !uri.is_empty() => {
-                // TODO: support other formats like i3dm, cmpt, plain glTF, etc.
-                // Kept as an empty tile so its children still render.
-                // A data URI can be megabytes long.
-                let uri: String = uri.chars().take(128).collect();
-                warn!("Unsupported 3D Tiles content, skipping: {uri}");
-                (None, None)
-            }
-            _ => (None, None),
+            .map(|m| resolve_metadata_entity(schema, &m.class_, m.properties.as_ref()));
+        let new_slot = |content| ContentSlot::new(content, tile_metadata.as_ref(), scope);
+        let contents = match (&tile.content, &tile.contents) {
+            (Some(content), _) => new_slot(content).into_iter().collect(),
+            (None, Some(contents)) => contents
+                .iter()
+                .filter_map(new_slot)
+                .filter(|slot| {
+                    // As in CesiumJS, which rejects an external tileset here.
+                    let is_tileset = slot.kind == ContentKind::Json;
+                    if is_tileset {
+                        warn!(
+                            "External tileset in 3D Tiles `contents`, skipping: {}",
+                            truncate_uri(&slot.uri)
+                        );
+                    }
+                    !is_tileset
+                })
+                .collect(),
+            (None, None) => SmallVec::new(),
         };
 
         // Per 3D Tiles 1.1 spec, `tile.transform` is defined relative to the parent
@@ -263,11 +294,8 @@ impl Cesium3dTileContent {
         };
         let default_refine = Refine::Replace;
         Self {
-            uri,
-            data_requester_id: None,
-            rendered_tile_id: None,
+            contents,
             children: None,
-            kind,
             bounding_volume,
             refine: match tile
                 .refine
@@ -284,48 +312,157 @@ impl Cesium3dTileContent {
 
     /// True for B3DM/PNTS/GLB, false for nested tileset.json or an empty tile.
     pub fn is_renderable_content(&self) -> bool {
-        self.kind.is_some_and(|kind| kind != ContentKind::Json)
+        self.contents
+            .first()
+            .is_some_and(|slot| slot.kind != ContentKind::Json)
+    }
+
+    /// The slot of a nested tileset.json.
+    pub fn tileset_slot(&self) -> Option<&ContentSlot> {
+        self.contents
+            .first()
+            .filter(|slot| slot.kind == ContentKind::Json)
+    }
+
+    /// Key of the loaded nested tileset in
+    /// [`Cesium3dTilesNestedTreeMap`](super::Cesium3dTilesNestedTreeMap).
+    pub fn tileset_requester_id(&self) -> Option<Entity> {
+        self.tileset_slot().and_then(|slot| slot.data_requester_id)
     }
 
     pub fn reset_state(&mut self) {
         self.state.reset();
     }
 
+    /// Whether every content has been drawn.
     pub fn is_rendered(
         &self,
         rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
         features: &Query<&FeatureId>,
         renderable_features: &Query<&RenderableFeature>,
     ) -> bool {
-        let Some(renderable_feature) = self
-            .rendered_tile_id
-            .and_then(|e| rendered_tiles.get(e).ok().and_then(|t| t.feature_id))
-            .and_then(|feature_id| features.get(feature_id).ok().and_then(|f| f.0))
-            .and_then(|renderable_feature_id| renderable_features.get(renderable_feature_id).ok())
-        else {
-            return false;
-        };
-
-        matches!(renderable_feature, RenderableFeature::Model { render_info, .. } if render_info.is_rendered)
+        self.all_contents_match(rendered_tiles, features, renderable_features, |f| {
+            matches!(f, RenderableFeature::Model { render_info, .. } if render_info.is_rendered)
+        })
     }
 
+    /// Whether every content is active.
     pub fn is_active(
         &self,
         rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
         features: &Query<&FeatureId>,
         renderable_features: &Query<&RenderableFeature>,
     ) -> bool {
-        let Some(renderable_feature) = self
-            .rendered_tile_id
-            .and_then(|e| rendered_tiles.get(e).ok().and_then(|t| t.feature_id))
-            .and_then(|feature_id| features.get(feature_id).ok().and_then(|f| f.0))
-            .and_then(|renderable_feature_id| renderable_features.get(renderable_feature_id).ok())
-        else {
-            return false;
-        };
-
-        matches!(renderable_feature, RenderableFeature::Model { active, .. } if *active)
+        self.all_contents_match(
+            rendered_tiles,
+            features,
+            renderable_features,
+            |f| matches!(f, RenderableFeature::Model { active, .. } if *active),
+        )
     }
+
+    fn all_contents_match(
+        &self,
+        rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
+        features: &Query<&FeatureId>,
+        renderable_features: &Query<&RenderableFeature>,
+        f: impl Fn(&RenderableFeature) -> bool,
+    ) -> bool {
+        !self.contents.is_empty()
+            && self.contents.iter().all(|slot| {
+                slot.rendered_tile_id
+                    .and_then(|e| rendered_tiles.get(e).ok().and_then(|t| t.feature_id))
+                    .and_then(|feature_id| features.get(feature_id).ok().and_then(|f| f.0))
+                    .and_then(|id| renderable_features.get(id).ok())
+                    .is_some_and(&f)
+            })
+    }
+}
+
+/// One content of a tile, with the entities that load and render it.
+#[derive(Debug)]
+pub struct ContentSlot {
+    /// Relative URL to the content (may be a path, not full URL).
+    pub uri: String,
+    pub kind: ContentKind,
+    /// Entity with [`DataRequester`](navara_data_requester::DataRequester)
+    /// for this content.
+    ///
+    /// For a [`ContentKind::Json`] slot this is the metadata data requester
+    /// that fetched the nested `tileset.json` — it is also the key into
+    /// [`Cesium3dTilesNestedTreeMap`](super::Cesium3dTilesNestedTreeMap).
+    pub data_requester_id: Option<Entity>,
+    /// Entity with [`RenderedCesium3dTileContent`] when the content is rendered.
+    pub rendered_tile_id: Option<Entity>,
+    /// JSON of the resolved `{ tile?, content?, group? }` metadata; `None`
+    /// when none of them is defined.
+    pub metadata: Option<Arc<str>>,
+}
+
+impl ContentSlot {
+    /// `None` for a content without a URI or in an unsupported format.
+    fn new(
+        content: &cesium3dtiles::tileset::Content,
+        tile_metadata: Option<&Value>,
+        scope: &TilesetMetadataScope,
+    ) -> Option<Self> {
+        // Legacy tilesets name the content URI `url`.
+        let uri = content.uri.as_ref().or(content.url.as_ref())?;
+        let Some(kind) = ContentKind::from_uri(uri) else {
+            // TODO: support other formats like cmpt.
+            // The tile is kept so its children still render.
+            if !uri.is_empty() {
+                warn!(
+                    "Unsupported 3D Tiles content, skipping: {}",
+                    truncate_uri(uri)
+                );
+            }
+            return None;
+        };
+        Some(Self {
+            uri: uri.clone(),
+            kind,
+            data_requester_id: None,
+            rendered_tile_id: None,
+            metadata: content_metadata(tile_metadata, content, scope),
+        })
+    }
+}
+
+fn content_metadata(
+    tile_metadata: Option<&Value>,
+    content: &cesium3dtiles::tileset::Content,
+    scope: &TilesetMetadataScope,
+) -> Option<Arc<str>> {
+    #[derive(Serialize)]
+    struct ContentMetadata<'a> {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tile: Option<&'a Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        content: Option<Value>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        group: Option<&'a Value>,
+    }
+
+    let metadata = ContentMetadata {
+        tile: tile_metadata,
+        content: content.metadata.as_ref().map(|m| {
+            resolve_metadata_entity(scope.schema.as_deref(), &m.class_, m.properties.as_ref())
+        }),
+        group: content
+            .group
+            .as_ref()
+            .and_then(|g| scope.groups.as_ref()?.get(g)),
+    };
+    if metadata.tile.is_none() && metadata.content.is_none() && metadata.group.is_none() {
+        return None;
+    }
+    serde_json::to_string(&metadata).ok().map(Into::into)
+}
+
+/// A data URI can be megabytes long.
+fn truncate_uri(uri: &str) -> String {
+    uri.chars().take(128).collect()
 }
 
 /// Supported format of a tile's content.
@@ -334,6 +471,7 @@ pub enum ContentKind {
     /// A nested tileset.
     Json,
     B3dm,
+    I3dm,
     Pnts,
     Glb,
     /// JSON glTF, which the frontend packs into a GLB, so it is then handled
@@ -352,6 +490,7 @@ impl ContentKind {
         match content_extension(uri)? {
             "json" => Some(Self::Json),
             "b3dm" => Some(Self::B3dm),
+            "i3dm" => Some(Self::I3dm),
             "pnts" => Some(Self::Pnts),
             "glb" => Some(Self::Glb),
             "gltf" => Some(Self::Gltf),
@@ -375,6 +514,7 @@ impl ContentKind {
         };
         match &magic {
             b"b3dm" => Some(Self::B3dm),
+            b"i3dm" => Some(Self::I3dm),
             b"pnts" => Some(Self::Pnts),
             b"glTF" => Some(Self::Glb),
             [b'{', ..] => Some(Self::Json),
@@ -386,6 +526,7 @@ impl ContentKind {
         match self {
             Self::Json => DataRequesterExtension::Json,
             Self::B3dm => DataRequesterExtension::B3dm,
+            Self::I3dm => DataRequesterExtension::I3dm,
             Self::Pnts => DataRequesterExtension::Pnts,
             Self::Glb => DataRequesterExtension::Glb,
             Self::Gltf => DataRequesterExtension::Gltf,
@@ -567,8 +708,9 @@ mod tests {
             ("data:model/gltf+json,{}", Some(ContentKind::Gltf)),
             ("data:application/json,{}", Some(ContentKind::Json)),
             ("data:,{\"asset\":{}}", Some(ContentKind::Json)),
-            // "i3dm".
-            ("data:;base64,aTNkbQEAAAA=", None),
+            ("data:;base64,aTNkbQEAAAA=", Some(ContentKind::I3dm)),
+            // "cmpt".
+            ("data:;base64,Y21wdAEAAAA=", None),
             ("data:;base64,YjNk", None),
             ("data:;base64", None),
         ];
@@ -586,6 +728,67 @@ mod tests {
         );
         let data = "data:application/octet-stream;base64,YjNkbQEAAAA=";
         assert_eq!(resolve_content_url(&base, data).unwrap().as_str(), data);
+    }
+
+    #[test]
+    fn contents_keep_supported_renderable_slots() {
+        let tile = |json: &str| {
+            let tile: cesium3dtiles::tileset::Tile = serde_json::from_str(json).unwrap();
+            Cesium3dTileContent::new(&tile, None, &TilesetMetadataScope::default())
+        };
+        let kinds = |t: &Cesium3dTileContent| t.contents.iter().map(|s| s.kind).collect::<Vec<_>>();
+
+        let multi = tile(
+            r#"{"contents": [{"uri": "a.b3dm"}, {"uri": "b.cmpt"}, {"uri": "c.glb"}, {"uri": "d.json"}]}"#,
+        );
+        assert_eq!(kinds(&multi), [ContentKind::B3dm, ContentKind::Glb]);
+        assert!(multi.is_renderable_content());
+
+        // A single `content` may still be a nested tileset.
+        let nested = tile(r#"{"content": {"uri": "d.json"}}"#);
+        assert_eq!(kinds(&nested), [ContentKind::Json]);
+        assert!(!nested.is_renderable_content());
+    }
+
+    #[test]
+    fn contents_carry_tile_content_and_group_metadata() {
+        let tileset: navara_parser::cesium3dtiles::tileset::Tileset = serde_json::from_value(serde_json::json!({
+            "asset": { "version": "1.1" },
+            "geometricError": 1,
+            "schema": { "id": "s", "classes": {
+                "t": { "properties": { "area": { "type": "SCALAR", "componentType": "UINT8", "normalized": true, "scale": 10 } } },
+                "g": { "properties": { "name": { "type": "STRING" } } },
+            } },
+            "groups": [{ "class": "g", "properties": { "name": "a" } }],
+            "root": {
+                "boundingVolume": { "sphere": [0, 0, 0, 1] },
+                "geometricError": 0,
+                "metadata": { "class": "t", "properties": { "area": 255 } },
+                "contents": [
+                    { "uri": "a.b3dm", "group": 0, "metadata": { "class": "c", "properties": { "n": 1 } } },
+                    { "uri": "b.b3dm" },
+                ],
+            },
+        }))
+        .unwrap();
+        let scope = TilesetMetadataScope::new(&tileset);
+        let tile = Cesium3dTileContent::new(&tileset.root, None, &scope);
+        let metadata = |i: usize| -> Value {
+            serde_json::from_str(tile.contents[i].metadata.as_deref().unwrap()).unwrap()
+        };
+
+        assert_eq!(
+            metadata(0),
+            serde_json::json!({
+                "tile": { "class": "t", "properties": { "area": 10.0 } },
+                "content": { "class": "c", "properties": { "n": 1 } },
+                "group": { "class": "g", "properties": { "name": "a" } },
+            })
+        );
+        assert_eq!(
+            metadata(1),
+            serde_json::json!({ "tile": { "class": "t", "properties": { "area": 10.0 } } })
+        );
     }
 
     #[test]

@@ -1,5 +1,9 @@
 import { Unimplemented } from "@navaramap/core";
-import { ModelMaterial as NavaraModelMaterial, Vec3 } from "@navaramap/engine";
+import {
+  ModelMaterial as NavaraModelMaterial,
+  PointColorsFormat,
+  Vec3,
+} from "@navaramap/engine";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -28,6 +32,7 @@ import {
   type BatchTextureSupport,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
+import type { FeatureSetContent, Tiles3dContentMetadata } from "../layer";
 import { applyLitOption, createShadowDepthMaterial } from "../material";
 import {
   createModelMaterialEnhancer,
@@ -39,7 +44,13 @@ import type { CustomObject3DEventMap } from "../object3DEvent";
 
 import { GEOMETRY_TYPES } from "./constants";
 import type { FeatureMesh } from "./featureMesh";
-import { vertexGlobalBatchIds } from "./modelBatchIds";
+import {
+  featureIndexAttribute,
+  type GltfFeatureIds,
+  shareAttributes,
+  vertexCount,
+  vertexGlobalBatchIds,
+} from "./modelBatchIds";
 import type { PickableMesh } from "./pickableMesh";
 import { releaseGeometryArraysAfterUpload } from "./releaseGeometryArrays";
 
@@ -77,27 +88,27 @@ export type ModelMeshMaterial = Pick<
   | "waveStrength"
 >;
 
-/** What a `ModelMesh` is built from. */
+/** What a `ModelMesh` is built from: a model event's parts, or the same
+ * parts of a feature that builds its meshes itself (`TreesMesh`). */
 export type ModelMeshInput = {
   material: ModelMeshMaterial;
   batchLength?: number;
-  /** Global batch id per feature; `null` for content without features. */
+  /** Global batch id per feature; `null` when the meshes set their own. */
   batchIds: Uint32Array | null;
+  /** Item size of the batch id data. */
+  dataSize?: number;
+  /** The 3D Tiles content metadata, as JSON. */
+  metadata?: string;
 };
 
-/**
- * Whether `mesh` is a glTF instanced node whose first `EXT_instance_features`
- * feature ID set has no attribute, i.e. the instance index is the feature ID.
- * GLTFLoader keeps the extension in `userData.gltfExtensions` of the node
- * object: the `InstancedMesh` itself, or the group holding one per primitive.
- */
-function hasImplicitInstanceFeatureIds(mesh: Mesh): mesh is InstancedMesh {
-  if (!(mesh instanceof InstancedMesh)) return false;
-  const extension = (mesh.userData.gltfExtensions?.EXT_instance_features ??
-    mesh.parent?.userData.gltfExtensions?.EXT_instance_features) as
-    { featureIds?: { attribute?: number }[] } | undefined;
-  const first = extension?.featureIds?.[0];
-  return !!first && first.attribute === undefined;
+/** `CONSTANT_RGBA` (`0xRRGGBBAA`, sRGB) as the PNTS base color. */
+function constantRgba(
+  rgba: number,
+): Pick<PntsProps, "baseColor" | "baseOpacity"> {
+  return {
+    baseColor: new Color().setHex(rgba >>> 8),
+    baseOpacity: (rgba & 0xff) / 0xff,
+  };
 }
 
 // TODO: Height to adjust the height based on its property.
@@ -133,6 +144,9 @@ export class ModelMesh
 
   // model credit for attribution
   credit: string | undefined;
+  private _isTiles3d: boolean;
+  private _metadataJson: string | undefined;
+  private _content: FeatureSetContent | undefined;
   batchLength?: number;
 
   constructor(
@@ -140,18 +154,37 @@ export class ModelMesh
     gltfInfo: {
       scene: Group;
       credit?: string;
+      /** Loaded from 3D Tiles content. */
+      isTiles3d?: boolean;
     },
     m: ModelMeshInput,
   ) {
     super();
     this.ctx = ctx;
     this.credit = gltfInfo.credit;
+    this._isTiles3d = gltfInfo.isTiles3d ?? false;
+    this._metadataJson = m.metadata;
     this.batchLength = m.batchLength;
     this.add(gltfInfo.scene);
     this.init(m);
     this.addEventListener("removedFromWorld", () => {
       this.dispose();
     });
+  }
+
+  /** The source content this model was loaded from, built on first read. */
+  get content(): FeatureSetContent | undefined {
+    if (!this._isTiles3d) return undefined;
+    this._content ??= {
+      type: "3d-tiles",
+      credit: this.credit,
+      metadata:
+        this._metadataJson !== undefined
+          ? (JSON.parse(this._metadataJson) as Tiles3dContentMetadata)
+          : undefined,
+    };
+    this._metadataJson = undefined;
+    return this._content;
   }
 
   /**
@@ -174,32 +207,41 @@ export class ModelMesh
   }
 
   private init(m: ModelMeshInput) {
-    const { batchIds } = m;
+    const { batchIds, dataSize = 0 } = m;
     const meshMaterial = m.material;
-    const uniforms = this.ctx.uniforms;
+    const modelInitialProps = this.initialProps(meshMaterial);
 
-    const updateProps = this.buildUpdateProps(meshMaterial);
-    const modelInitialProps: ModelMaterialProps = {
-      ...updateProps,
-      water: {
-        ...updateProps.water,
-        getWaterState: () => uniforms.water,
-      },
-    };
-
+    const internal = meshMaterial.__internal__;
+    const gltfFeatureIds: GltfFeatureIds | undefined = internal?.gltfFeatureIds
+      ? { propertyTable: internal.gltfPropertyTable }
+      : undefined;
     const geodeticNormal: Vec3 =
-      meshMaterial.__internal__?.pointCloudGeodeticNormal ?? new Vec3(0, 0, 0);
+      internal?.pointCloudGeodeticNormal ?? new Vec3(0, 0, 0);
+    const layout = internal?.pointCloudLayout;
     const pntsInitialProps: PntsProps = {
       color: meshMaterial.color ?? 0,
       pointSize: meshMaterial.pointSize ?? 1,
       height: meshMaterial.height ?? 0,
+      opacity: meshMaterial.opacity,
+      transparent: meshMaterial.transparent,
+      depthWrite: meshMaterial.depthWrite,
       geodeticNormal,
-      srgbVertexColor: meshMaterial.__internal__?.pointCloud,
+      srgbVertexColor: internal?.pointCloud,
+      ...(layout?.colorsFormat === PointColorsFormat.Constant
+        ? constantRgba(layout.constantColor)
+        : {}),
     };
 
     this.traverse((object: Object3D) => {
       if (object instanceof Mesh) {
-        this._setupMeshNode(object, meshMaterial, batchIds, modelInitialProps);
+        this._setupMeshNode(
+          object,
+          meshMaterial,
+          batchIds,
+          dataSize,
+          gltfFeatureIds,
+          modelInitialProps,
+        );
         this._releaseGeometryArrays(object);
       } else if (object instanceof Points) {
         this._setupPointsNode(object, pntsInitialProps);
@@ -209,6 +251,40 @@ export class ModelMesh
 
     this.visible = meshMaterial.show ?? true;
     this._syncBoundingBoxes(!!meshMaterial.showBoundingBox);
+  }
+
+  private initialProps(material: ModelMeshMaterial): ModelMaterialProps {
+    const uniforms = this.ctx.uniforms;
+    const updateProps = this.buildUpdateProps(material);
+    return {
+      ...updateProps,
+      water: {
+        ...updateProps.water,
+        getWaterState: () => uniforms.water,
+      },
+    };
+  }
+
+  /** Sets up meshes added after construction, as the constructor sets up
+   * its own. */
+  protected _setupMeshes(meshes: Iterable<Object3D>, m: ModelMeshInput) {
+    const props = this.initialProps(m.material);
+    const internal = m.material.__internal__;
+    const gltfFeatureIds: GltfFeatureIds | undefined = internal?.gltfFeatureIds
+      ? { propertyTable: internal.gltfPropertyTable }
+      : undefined;
+    for (const mesh of meshes) {
+      if (!(mesh instanceof Mesh)) continue;
+      this._setupMeshNode(
+        mesh,
+        m.material,
+        m.batchIds,
+        m.dataSize ?? 0,
+        gltfFeatureIds,
+        props,
+      );
+      this._releaseGeometryArrays(mesh);
+    }
   }
 
   /** One per mesh / point node while `showBoundingBox` is on. */
@@ -236,8 +312,15 @@ export class ModelMesh
       }
     });
     for (const node of nodes) {
-      const box = (node.geometry as BufferGeometry).boundingBox;
+      // Only the box `GLTFLoader` gave the geometry: its arrays may be
+      // released, and an instanced mesh computes its box from that one.
+      let box = (node.geometry as BufferGeometry).boundingBox;
       if (!box) continue;
+      if (node instanceof InstancedMesh) {
+        node.computeBoundingBox();
+        invariant(node.boundingBox);
+        box = node.boundingBox;
+      }
       const helper = new Box3Helper(
         box,
         node instanceof Points ? 0xff0000 : 0x0000ff,
@@ -327,12 +410,14 @@ export class ModelMesh
     mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
     meshMaterial: ModelMeshMaterial,
     batchIds: Uint32Array<ArrayBufferLike> | null,
+    dataSize: number,
+    gltfFeatureIds: GltfFeatureIds | undefined,
     initialProps: ModelMaterialProps,
   ) {
     // Content without features (e.g. GLB in a 1.0 tileset) has no batch IDs.
     // The shader then reads `batchId` as 0, i.e. nothing to pick.
     if (batchIds) {
-      this._setBatchIdAttribute(mesh, batchIds);
+      this._setBatchIdAttribute(mesh, batchIds, dataSize, gltfFeatureIds);
     }
 
     // The enhancer supports standard/physical only. Unlit materials
@@ -364,46 +449,36 @@ export class ModelMesh
   private _setBatchIdAttribute(
     mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
     batchIds: Uint32Array<ArrayBufferLike>,
+    dataSize: number,
+    gltfFeatureIds: GltfFeatureIds | undefined,
   ) {
-    // B3DM (1.0) uses _batchid; glTF with EXT_mesh_features (1.1) uses _FEATURE_ID_N.
-    // Assign _FEATURE_ID_0 to _batchid so the batch texture shader works unchanged.
-    // Also accept lowercase _feature_id_0 as a compatibility fallback.
-    const attrs = mesh.geometry.attributes;
-    const featureIdAttribute =
-      attrs?.["_FEATURE_ID_0"] ?? attrs?.["_feature_id_0"];
-    if (!attrs?._batchid && featureIdAttribute) {
-      // TODO: Support other feature ID semantics such as `_FEATURE_ID_n`.
-      // Need to clone, since it might be switch to different feature ID attributes.
-      mesh.geometry.setAttribute("_batchid", featureIdAttribute.clone());
+    const featureIndices = featureIndexAttribute(mesh, gltfFeatureIds);
+    if (!featureIndices) {
+      // A B3DM without `_BATCHID` is one feature; a glTF mesh without
+      // feature IDs is none.
+      const batchId = gltfFeatureIds ? 0 : (batchIds[0] ?? 0);
+      mesh.geometry.setAttribute(
+        "batchId",
+        new BufferAttribute(
+          new Float32Array(vertexCount(mesh.geometry)).fill(batchId),
+          dataSize,
+        ),
+      );
+      return;
     }
-    const featureIndices = attrs?._batchid;
-    // glTF `EXT_mesh_gpu_instancing` + `EXT_instance_features`: one feature
-    // per instance, so the batch ids are per instance too.
     if (featureIndices instanceof InstancedBufferAttribute) {
-      mesh.geometry.setAttribute(
-        "batchId",
-        new InstancedBufferAttribute(
-          vertexGlobalBatchIds(featureIndices, batchIds),
-          1,
-        ),
-      );
-      return;
+      // The nodes instancing one glTF mesh share its geometry.
+      mesh.geometry = shareAttributes(mesh.geometry);
     }
-    if (hasImplicitInstanceFeatureIds(mesh)) {
-      mesh.geometry.setAttribute(
-        "batchId",
-        new InstancedBufferAttribute(
-          Float32Array.from({ length: mesh.count }, (_, i) => batchIds[i] ?? 0),
-          1,
-        ),
-      );
-      return;
-    }
-    const attrBatchIds = featureIndices
-      ? vertexGlobalBatchIds(featureIndices, batchIds)
-      : new Float32Array(attrs?.position?.count).fill(batchIds[0]);
-
-    mesh.geometry.setAttribute("batchId", new BufferAttribute(attrBatchIds, 1));
+    // `_batchid` marks the mesh as batched for the feature evaluator.
+    mesh.geometry.setAttribute("_batchid", featureIndices);
+    const globalBatchIds = vertexGlobalBatchIds(featureIndices, batchIds);
+    mesh.geometry.setAttribute(
+      "batchId",
+      featureIndices instanceof InstancedBufferAttribute
+        ? new InstancedBufferAttribute(globalBatchIds, dataSize)
+        : new BufferAttribute(globalBatchIds, dataSize),
+    );
   }
 
   private _setupPointsNode(
@@ -413,7 +488,14 @@ export class ModelMesh
     const enhancer = createPntsEnhancer(points.material);
     this._pntsEnhancers.set(points, enhancer);
 
-    enhancer.mount(initialProps);
+    // glTF points: the layer tints their own base color and alpha instead of
+    // replacing them, as `tintBaseColor` does for meshes.
+    const { color, opacity } = points.material;
+    enhancer.mount(
+      initialProps.srgbVertexColor
+        ? initialProps
+        : { ...initialProps, baseColor: color.clone(), baseOpacity: opacity },
+    );
 
     points.material.customProgramCacheKey = () => enhancer.programCacheKey();
     points.material.onBeforeCompile = enhancer.transformShader;
@@ -458,6 +540,9 @@ export class ModelMesh
       color: material.color,
       pointSize: material.pointSize,
       height: material.height,
+      opacity: material.opacity,
+      transparent: material.transparent,
+      depthWrite: material.depthWrite,
     };
     for (const enhancer of this._pntsEnhancers.values()) {
       enhancer.update(pntsProps);
@@ -465,7 +550,7 @@ export class ModelMesh
   }
 
   /**
-   * Build update props from the model material for enhancer.update().
+   * Build update props from NavaraModelMaterial for enhancer.update().
    */
   private buildUpdateProps(material: ModelMeshMaterial): ModelMaterialProps {
     return {
@@ -561,9 +646,9 @@ export class ModelMesh
   }
 
   dispose() {
-    this.traverseMesh((m) => {
-      this.ctx.viewContext.removeShadowMaterial(m.material);
-    });
+    for (const mesh of this._enhancers.keys()) {
+      this.ctx.viewContext.removeShadowMaterial(mesh.material);
+    }
     for (const enhancer of this._enhancers.values()) {
       enhancer.mutates().water.dispose();
     }

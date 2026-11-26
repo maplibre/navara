@@ -7,6 +7,10 @@ use serde_json::Value;
 
 use super::data::{PropertyColumnData, PropertyTableData, encode_no_data, infer_component_type};
 
+fn property_table_of(set: &Value) -> Option<usize> {
+    Some(set.get("propertyTable")?.as_u64()? as usize)
+}
+
 /// Parses a GLB binary and provides methods for extracting 3D Tiles 1.1
 /// feature metadata from EXT_mesh_features and EXT_structural_metadata.
 pub struct GlbSchemaParser<'a> {
@@ -73,41 +77,48 @@ impl<'a> GlbSchemaParser<'a> {
         })
     }
 
-    /// The first FeatureIdSet of the glTF: from `EXT_instance_features` on an
-    /// instanced node, else from `EXT_mesh_features` on a primitive.
-    ///
-    /// Instance features take precedence because the loader stores the
-    /// instance `_FEATURE_ID_N` attribute over a primitive's attribute of the
-    /// same name, so the instances are what the feature IDs index.
-    fn first_feature_id_set(&self) -> Option<&Value> {
-        let nodes = self.json.get("nodes").and_then(Value::as_array);
-        let instance_set = nodes
-            .into_iter()
-            .flatten()
-            .find_map(|node| first_feature_id_set_of(node, "EXT_instance_features"));
-        instance_set.or_else(|| {
-            let meshes = self.json.get("meshes")?.as_array()?;
-            meshes
-                .iter()
-                .filter_map(|mesh| mesh.get("primitives")?.as_array())
+    /// The first feature ID set of each node's `EXT_instance_features`, then
+    /// of each primitive's `EXT_mesh_features`: the sets a renderer reads by
+    /// default.
+    fn default_feature_id_sets(&self) -> impl Iterator<Item = &Value> {
+        fn first<'v>(owner: &'v Value, extension: &str) -> Option<&'v Value> {
+            owner
+                .get("extensions")?
+                .get(extension)?
+                .get("featureIds")?
+                .as_array()?
+                .first()
+        }
+        let array = |key: &str| {
+            self.json
+                .get(key)
+                .and_then(Value::as_array)
+                .into_iter()
                 .flatten()
-                .find_map(|primitive| first_feature_id_set_of(primitive, "EXT_mesh_features"))
-        })
+        };
+        let instance_sets = array("nodes").filter_map(|node| first(node, "EXT_instance_features"));
+        let primitive_sets = array("meshes")
+            .filter_map(|mesh| mesh.get("primitives")?.as_array())
+            .flatten()
+            .filter_map(|primitive| first(primitive, "EXT_mesh_features"));
+        instance_sets.chain(primitive_sets)
     }
 
-    /// Feature count of the first FeatureIdSet (see `first_feature_id_set`),
-    /// or 0 when the glTF has none.
+    /// Largest `featureCount` of the default feature ID sets referencing
+    /// [`Self::property_table_index`]; 0 without one. Only those sets have
+    /// features.
     pub fn feature_count(&self) -> u32 {
-        self.first_feature_id_set()
-            .and_then(|set| set.get("featureCount")?.as_u64())
-            .unwrap_or(0) as u32
+        let table = self.property_table_index();
+        self.default_feature_id_sets()
+            .filter(|set| property_table_of(set) == table)
+            .filter_map(|set| set.get("featureCount")?.as_u64())
+            .max()
+            .map_or(0, |count| count as u32)
     }
 
-    /// Property table index of the first FeatureIdSet.
+    /// `propertyTable` of the first default feature ID set with one.
     pub fn property_table_index(&self) -> Option<usize> {
-        self.first_feature_id_set()
-            .and_then(|set| set.get("propertyTable")?.as_u64())
-            .map(|idx| idx as usize)
+        self.default_feature_id_sets().find_map(property_table_of)
     }
 
     /// Extracts PropertyTable data from EXT_structural_metadata.
@@ -217,6 +228,7 @@ impl<'a> GlbSchemaParser<'a> {
             } else {
                 None
             };
+            let default = schema_prop.and_then(|sp| sp.get("default")).cloned();
 
             // Spec: normalized, offset, and scale transform raw values.
             let normalized = schema_prop
@@ -239,6 +251,7 @@ impl<'a> GlbSchemaParser<'a> {
                     element_type,
                     no_data,
                     string_no_data,
+                    default,
                     string_offsets_range,
                     string_offset_type,
                     normalized,
@@ -257,16 +270,6 @@ impl<'a> GlbSchemaParser<'a> {
 
 /// Parse an offset or scale value from JSON. Per spec, this can be a single number (SCALAR)
 /// or an array of numbers (VEC/MAT types).
-/// `owner.extensions[extension].featureIds[0]`.
-fn first_feature_id_set_of<'v>(owner: &'v Value, extension: &str) -> Option<&'v Value> {
-    owner
-        .get("extensions")?
-        .get(extension)?
-        .get("featureIds")?
-        .as_array()?
-        .first()
-}
-
 fn parse_offset_scale(value: Option<&Value>) -> Option<Vec<f64>> {
     let v = value?;
     if let Some(n) = v.as_f64() {
@@ -425,52 +428,6 @@ mod tests {
         assert_eq!(parser.feature_count(), 0);
     }
 
-    #[test]
-    fn test_feature_count_from_instance_features() {
-        let parser = make_parser_from_json(json!({
-            "nodes": [
-                { "children": [1] },
-                {
-                    "mesh": 0,
-                    "extensions": {
-                        "EXT_mesh_gpu_instancing": {
-                            "attributes": { "TRANSLATION": 0, "_FEATURE_ID_0": 1 }
-                        },
-                        "EXT_instance_features": {
-                            "featureIds": [{ "featureCount": 956, "attribute": 0, "propertyTable": 2 }]
-                        }
-                    }
-                }
-            ],
-            "meshes": [{ "primitives": [{}] }]
-        }));
-        assert_eq!(parser.feature_count(), 956);
-        assert_eq!(parser.property_table_index(), Some(2));
-    }
-
-    #[test]
-    fn test_instance_features_take_precedence_over_mesh_features() {
-        let parser = make_parser_from_json(json!({
-            "nodes": [{
-                "mesh": 0,
-                "extensions": {
-                    "EXT_instance_features": { "featureIds": [{ "featureCount": 4 }] }
-                }
-            }],
-            "meshes": [{
-                "primitives": [{
-                    "extensions": {
-                        "EXT_mesh_features": {
-                            "featureIds": [{ "featureCount": 30, "propertyTable": 0 }]
-                        }
-                    }
-                }]
-            }]
-        }));
-        assert_eq!(parser.feature_count(), 4);
-        assert_eq!(parser.property_table_index(), None);
-    }
-
     // =========================================================================
     // property_table_index
     // =========================================================================
@@ -534,6 +491,54 @@ mod tests {
     fn test_property_table_index_no_meshes() {
         let parser = make_parser_from_json(json!({}));
         assert_eq!(parser.property_table_index(), None);
+    }
+
+    // =========================================================================
+    // EXT_instance_features
+    // =========================================================================
+
+    #[test]
+    fn test_feature_id_sets_of_another_property_table_have_no_features() {
+        let parser = make_parser_from_json(json!({
+            "nodes": [
+                { "mesh": 0 },
+                {
+                    "mesh": 0,
+                    "extensions": {
+                        "EXT_instance_features": {
+                            "featureIds": [
+                                { "featureCount": 4, "propertyTable": 1 },
+                                { "featureCount": 20, "attribute": 0, "propertyTable": 0 }
+                            ]
+                        }
+                    }
+                }
+            ],
+            "meshes": [{
+                "primitives": [{
+                    "extensions": {
+                        "EXT_mesh_features": {
+                            "featureIds": [{ "featureCount": 9, "attribute": 0, "propertyTable": 0 }]
+                        }
+                    }
+                }]
+            }]
+        }));
+        assert_eq!(parser.feature_count(), 4);
+        assert_eq!(parser.property_table_index(), Some(1));
+    }
+
+    #[test]
+    fn test_property_table_index_skips_sets_without_one() {
+        let parser = make_parser_from_json(json!({
+            "meshes": [{
+                "primitives": [
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [{ "featureCount": 5 }] } } },
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [{ "featureCount": 5, "propertyTable": 0 }] } } }
+                ]
+            }]
+        }));
+        assert_eq!(parser.property_table_index(), Some(0));
     }
 
     // =========================================================================

@@ -2,6 +2,8 @@ const CESIUM_SPECS =
   "https://raw.githubusercontent.com/CesiumGS/cesium/main/Specs/Data/Cesium3DTiles";
 const SAMPLES =
   "https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main";
+const CESIUM_MODELS =
+  "https://raw.githubusercontent.com/CesiumGS/cesium/main/Specs/Data/Models/glTF-2.0";
 
 export type Dataset = {
   group: string;
@@ -18,6 +20,24 @@ const specs = (group: string, names: string[], note?: string): Dataset[] =>
     url: `${CESIUM_SPECS}/${group}/${name}/tileset.json`,
     note,
   }));
+
+/**
+ * Wraps a tileset or glTF without a transform, which would sit at the Earth's
+ * center, as the content of a root placed by `transform`.
+ */
+const placed = (url: string, transform: number[], box: number[]) =>
+  `data:application/json,${encodeURIComponent(
+    JSON.stringify({
+      asset: { version: "1.1" },
+      geometricError: 2,
+      root: {
+        transform,
+        boundingVolume: { box },
+        geometricError: 2,
+        content: { uri: url },
+      },
+    }),
+  )}`;
 
 export const DATASETS: Dataset[] = [
   ...specs("Batched", [
@@ -83,7 +103,7 @@ export const DATASETS: Dataset[] = [
   ...specs(
     "PointCloud",
     ["PointCloudQuantized", "PointCloudQuantizedOctEncoded"],
-    "POSITION_QUANTIZED: not supported, nothing renders",
+    "POSITION_QUANTIZED; normals are not read",
   ),
   ...specs("GltfContent", ["glb"], "3D Tiles 1.1 glTF content"),
   ...specs("GltfContent", ["glTF"], "Plain .gltf content"),
@@ -97,23 +117,67 @@ export const DATASETS: Dataset[] = [
     "ContentMetadata",
     "GroupMetadata",
     "TilesetMetadata",
-  ].map((name) => ({
-    group: "Metadata",
-    name,
-    url: `${CESIUM_SPECS}/Metadata/${name}/tileset_1.1.json`,
-    note: "3D Tiles 1.1 metadata over B3DM content",
-  })),
+    "ExternalSchema",
+  ].flatMap((name) => [
+    {
+      group: "Metadata",
+      name,
+      url: `${CESIUM_SPECS}/Metadata/${name}/tileset_1.1.json`,
+      note: "3D Tiles 1.1 metadata over B3DM content: see the pane on load and click",
+    },
+    {
+      group: "Metadata",
+      name: `${name} (1.0)`,
+      url: `${CESIUM_SPECS}/Metadata/${name}/tileset_1.0.json`,
+      note: "The same metadata in the 1.0 `3DTILES_metadata` extension",
+    },
+  ]),
   {
     group: "MultipleContents",
     name: "MultipleContents",
     url: `${CESIUM_SPECS}/MultipleContents/MultipleContents/tileset_1.1.json`,
-    note: "Tile `contents`: not supported, nothing renders",
+    note: "Tile `contents`: a B3DM and an I3DM render together",
   },
+  ...specs("Instanced", [
+    "InstancedOrientation",
+    "InstancedOct32POrientation",
+    "InstancedQuantized",
+    "InstancedQuantizedOct32POrientation",
+    "InstancedRTC",
+    "InstancedZeroRTC",
+    "InstancedScale",
+    "InstancedScaleNonUniform",
+    "InstancedWithBatchIds",
+    "InstancedWithBatchTable",
+    "InstancedWithBatchTableBinary",
+    "InstancedWithoutBatchTable",
+    "InstancedWithTransform",
+    "InstancedTextured",
+    "InstancedRedMaterial",
+    "InstancedWithCopyright",
+  ]),
   ...specs(
     "Instanced",
-    ["InstancedOrientation", "InstancedWithBatchTable", "InstancedRTC"],
-    "I3DM: not supported, skipped",
+    ["InstancedGltfExternal", "InstancedWithoutNormals"],
+    "I3DM with a glTF referenced by URI (gltfFormat 0)",
   ),
+  {
+    group: "Instanced",
+    name: "BoxInstanced (EXT_mesh_gpu_instancing)",
+    url: placed(
+      `${CESIUM_MODELS}/BoxInstanced/glTF/box-instanced.gltf`,
+      // ENU at (-75.152408, 39.9471, 13 m), scaled 5x: the instances span
+      // ±10 m vertically.
+      [
+        4.833054361860749, 1.281243745467188, 0, 0, -0.8226610647256213,
+        3.1032078488354995, 3.8331879447152417, 0, 0.9822496158733259,
+        -3.7052011432076077, 3.2104003146788007, 0, 1254719.7023, -4733001.4696,
+        4073492.6578, 1,
+      ],
+      [0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 3],
+    ),
+    note: "glTF instancing with EXT_instance_features: click an instance for its `box` row",
+  },
   ...specs(
     "Composite",
     ["Composite", "CompositeOfComposite"],
@@ -134,6 +198,22 @@ export const DATASETS: Dataset[] = [
     group: "3d-tiles-samples 1.0",
     name: "TilesetWithTreeBillboards",
     url: `${SAMPLES}/1.0/TilesetWithTreeBillboards/tileset.json`,
-    note: "I3DM: not supported, skipped",
+    note: "I3DM trees over a B3DM",
+  },
+  {
+    group: "3d-tiles-samples 1.1",
+    name: "MultipleContents",
+    url: placed(
+      `${SAMPLES}/1.1/MultipleContents/tileset.json`,
+      // The sample's Sandcastle placement: ENU at (-75.152408, 39.9471, 1 m), scaled 15x.
+      [
+        14.499163085582246, 3.8437312364015646, 0, 0, -2.4679831941768637,
+        9.309623546506499, 11.499563834145725, 0, 2.9467488476199777,
+        -11.115603429622823, 9.631200944036403, 0, 1254717.3449038235,
+        -4732992.577051421, 4073484.9527697754, 1,
+      ],
+      [0.5, -0.5, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.1],
+    ),
+    note: "Tile `contents`: two GLBs (triangles and points) render together",
   },
 ];

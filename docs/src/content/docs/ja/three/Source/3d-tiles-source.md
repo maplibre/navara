@@ -25,23 +25,23 @@ Google Maps Platform の Google Photorealistic 3D Tiles に対応しています
 | ----------------------------------------------------- | -------------------------------------------------------------- |
 | b3dm (Batched 3D Model)                               | ⚠️ glTF 2.0 のペイロードのみ                                   |
 | pnts (Point Cloud)                                    | ⚠️ feature table の一部のみ。[PNTS の属性](#pnts-の属性)を参照 |
-| i3dm (Instanced 3D Model)                             | ❌                                                             |
+| i3dm (Instanced 3D Model)                             | ⚠️ 三角形メッシュのみ                                          |
 | cmpt (Composite)                                      | ❌                                                             |
 | 外部タイルセット（コンテンツとしての `tileset.json`） | ✅                                                             |
 
 ### PNTS の属性
 
-Navara が読み取るのは pnts の feature table の一部です。点の色は sRGB として扱われます。位置を `POSITION_QUANTIZED` でしか持たないタイルは描画されません。
+Navara が読み取るのは pnts の feature table の一部です。点の色は sRGB として扱われます。色を持たないタイルはレイヤーの色で描画されます。点の alpha（`RGBA` や `CONSTANT_RGBA`）は、レイヤーの material で `transparent: true` を指定したときだけ適用されます。指定がなければ点は不透明で描画されます。半透明の点は並べ替えずにブレンドするため、点が重なる箇所では描画順によって結果が変わることがあります。
 
 | セマンティクス                    | 対応状況                          |
 | --------------------------------- | --------------------------------- |
 | `POSITION`                        | ✅                                |
-| `POSITION_QUANTIZED`              | ❌                                |
+| `POSITION_QUANTIZED`              | ✅                                |
 | `RTC_CENTER`                      | ✅                                |
-| `RGB`                             | ⚠️ Draco 圧縮されたタイルのみ     |
-| `RGBA`                            | ⚠️ Draco 圧縮されたタイルのみ     |
-| `RGB565`                          | ❌                                |
-| `CONSTANT_RGBA`                   | ❌                                |
+| `RGB`                             | ✅                                |
+| `RGBA`                            | ✅                                |
+| `RGB565`                          | ✅                                |
+| `CONSTANT_RGBA`                   | ✅                                |
 | `NORMAL` / `NORMAL_OCT16P`        | ❌                                |
 | `BATCH_ID` と batch table         | ❌                                |
 | `3DTILES_draco_point_compression` | ⚠️ `POSITION`、`RGB`、`RGBA` のみ |
@@ -55,14 +55,15 @@ Navara が読み取るのは pnts の feature table の一部です。点の色�
 | GLB POINTS プリミティブ      | `mode: POINTS` の glTF メッシュを点群として描画（3D Tiles 1.1 の点群対応）。                  |
 | `EXT_mesh_features`          | glTF メッシュ内の FeatureId セットによるフィーチャー識別。                                    |
 | `EXT_structural_metadata`    | glTF アセットに埋め込まれたプロパティテーブルによるフィーチャーごとのメタデータへのアクセス。 |
-| `EXT_mesh_gpu_instancing`    | インスタンス化されたメッシュ。1 回の描画呼び出しでメッシュのすべてのインスタンスを描画。      |
-| `EXT_instance_features`      | インスタンスごとのフィーチャー識別。インスタンスを個別にピック・スタイル設定できる。          |
+| `EXT_mesh_gpu_instancing`    | インスタンス化された三角形メッシュを、メッシュごとに 1 回のドローコールで描画。点と線は 1 つだけ描画されます。 |
+| `EXT_instance_features`      | インスタンスごとのフィーチャー識別。インスタンス単位でピッキングやスタイリングができます。    |
+| tileset のメタデータ         | tileset・タイル・コンテンツ・グループの `metadata`。[メタデータ](#メタデータ)を参照。         |
 | `KHR_draco_mesh_compression` | Draco 圧縮されたメッシュデータのデコード。                                                    |
 | `KHR_mesh_quantization`      | 量子化された頂点属性によるコンパクトな glTF アセットへの対応。                                |
 | `EXT_meshopt_compression`    | meshopt 圧縮バッファのデコード。                                                              |
 
 :::note
-Implicit tiling には対応していないため、タイルセットは `tileset.json` で明示的なタイル階層を記述する必要があります。複数のコンテンツ（`contents`）を持つタイルは何も描画されません。読み取るのは単一の `content` のみです。
+Implicit tiling には対応していないため、タイルセットは `tileset.json` で明示的なタイル階層を記述する必要があります。
 :::
 
 ### タイルセットの機能
@@ -73,9 +74,34 @@ Implicit tiling には対応していないため、タイルセットは `tiles
 | タイルの `transform`                                            | ✅                   |
 | b3dm の `RTC_CENTER` と glTF の `CESIUM_RTC`                    | ✅                   |
 | `data:` URI のコンテンツ                                        | ✅                   |
+| タイルごとの複数のコンテンツ（`contents`）                      | ✅                   |
 | 1.0 以前のタイルセット（`content.url`、旧形式の b3dm ヘッダー） | ✅                   |
 | `viewerRequestVolume`                                           | ❌                   |
 | `asset.gltfUpAxis`                                              | ⚠️ `Y`（既定値）のみ |
+
+## メタデータ
+
+Navara は tileset・タイル・コンテンツ・グループのメタデータを、3D Tiles 1.1 の core と 1.0 の `3DTILES_metadata` 拡張のどちらで書かれていても読み、各値を tileset の `schema` で解決します。`normalized`・`offset`・`scale` を適用し、`noData` の値はそのプロパティの `default`（なければ `null`）に置き換え、省略されたプロパティには `default` を補います。
+
+- タイル・コンテンツ・グループのメタデータは、レイヤーの `featureCreated` イベントでフィーチャーセットごとに `content.metadata: { tile?, content?, group? }` として届きます（`content.type` は `"3d-tiles"`）。ビューの `featureClick` / `featureHover` / `featureEnter` イベントでも、ピックしたフィーチャーに同じ `content` が付きます。
+- tileset のメタデータと schema は、読み込みごとに 1 回レイヤーの `tilesetLoaded` イベントで届き、その後も `layer.tileset` から読めます。
+
+schema はルート tileset JSON から読みます（インラインでも `schemaUri` でも構いません）。CesiumJS と同じく、すべてのタイルはルート tileset の `schema` と `groups` で解決し、外部（ネストした）tileset の `schema` と `groups` は無視します。implicit tiling の subtree にあるメタデータは読みません。
+
+```typescript
+const layer = view.addLayer({ type: "3d-tiles", source: tileset });
+
+layer.on("tilesetLoaded", ({ metadata }) => {
+  console.log("Tileset metadata:", metadata?.properties);
+});
+
+view.on("featureClick", (info) => {
+  const content = info?.content;
+  if (content?.type === "3d-tiles") {
+    console.log("Tile metadata:", content.metadata?.tile);
+  }
+});
+```
 
 ## 使用例
 

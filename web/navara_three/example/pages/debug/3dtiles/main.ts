@@ -32,8 +32,22 @@ const params = {
   note: "",
   asset: "",
   features: 0,
+  tileset: "",
   picked: "",
 };
+
+// Kept across dataset switches.
+const material = {
+  pointSize: 4,
+  color: 0xffffff,
+  opacity: 1,
+  transparent: false,
+  depthWrite: true,
+};
+const modelProps = () => ({
+  ...material,
+  color: new Color().setHex(material.color),
+});
 
 // Emissive, so the highlight does not hide the feature's own color.
 const HIGHLIGHT = new Color().setHex(0x00ffff);
@@ -103,14 +117,19 @@ async function load(url: string, note = "") {
   params.note = note;
   params.asset = "";
   params.features = 0;
+  params.tileset = "";
   params.picked = "";
   pickedBatchId = undefined;
   pane.refresh();
 
   source = view.addSource({ type: "3d-tiles", url });
-  layer = view.addLayer({ type: "3d-tiles", source });
+  layer = view.addLayer({ type: "3d-tiles", source, model: modelProps() });
   layer.on("featureCreated", () => {
     params.features++;
+  });
+  layer.on("tilesetLoaded", ({ metadata }) => {
+    params.tileset = metadata ? JSON.stringify(metadata, null, 1) : "";
+    pane.refresh();
   });
   layer.on("featureUpdated", ({ evaluator }) => {
     evaluator.evaluate(({ batchId }) => {
@@ -153,12 +172,25 @@ pane
 pane.addBinding(params, "note", { readonly: true });
 pane.addBinding(params, "asset", { readonly: true, label: "version" });
 pane.addBinding(params, "features", { readonly: true, interval: 500 });
+pane.addBinding(params, "tileset", {
+  readonly: true,
+  multiline: true,
+  rows: 6,
+  label: "tileset metadata",
+});
 pane.addBinding(params, "picked", {
   readonly: true,
   multiline: true,
   rows: 10,
   label: "clicked",
 });
+const materialFolder = pane.addFolder({ title: "Material" });
+materialFolder.addBinding(material, "pointSize", { min: 1, max: 20, step: 1 });
+materialFolder.addBinding(material, "color", { color: { type: "int" } });
+materialFolder.addBinding(material, "opacity", { min: 0, max: 1, step: 0.01 });
+materialFolder.addBinding(material, "transparent");
+materialFolder.addBinding(material, "depthWrite");
+materialFolder.on("change", () => layer?.update({ model: modelProps() }));
 pane.addBinding(params, "url", { label: "custom url" });
 pane.addButton({ title: "Load custom url" }).on("click", () => {
   if (!params.url) {
@@ -171,7 +203,11 @@ pane.addButton({ title: "Load custom url" }).on("click", () => {
 view.on("featureClick", (info) => {
   const hit = info && info.layerId === layer?.id ? info : undefined;
   params.picked = hit
-    ? JSON.stringify({ batchId: hit.batchId, ...hit.properties }, null, 1)
+    ? JSON.stringify(
+        { batchId: hit.batchId, ...hit.properties, content: hit.content },
+        null,
+        1,
+      )
     : "";
   pane.refresh();
   if (hit?.batchId !== pickedBatchId) {
