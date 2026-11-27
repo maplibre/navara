@@ -33,7 +33,7 @@ view.addLayer({
 });
 ```
 
-Layer material `color` fields take the `Color` class from `@navaramap/three` (`new Color().setHex(...)` / `.setStyle("#00aaff")`), not raw hex numbers — raw numbers only work in mesh Descriptor configs. For one-off inline data, a `geojson` **source** accepts a `data` field (a GeoJSON object) instead of a URL; layers themselves always reference a source.
+Layer material `color` fields take the `Color` class from `@navaramap/three` (`new Color().setHex(...)` / `.setStyle("#00aaff")`), not raw hex numbers — raw numbers only work in mesh Descriptor configs. The constructor takes the same forms, `new Color(r, g, b)` (sRGB, 0–1, unlike three's `Color`, which reads linear values) / `new Color(0xff0000)` (an integer in 0..0xffffff) / `new Color("#00aaff")`; no arguments is white, and any other form, a non-finite component or an out-of-range hex throws a `TypeError` (the setters do not validate). For one-off inline data, a `geojson` **source** accepts a `data` field (a GeoJSON object) instead of a URL; layers themselves always reference a source.
 
 Vector material options and gotchas (sizes, `clampToGround`, `geometryTypes`, dashes): [vector-styling.md](vector-styling.md). Labels and icons: [labels-and-sprites.md](labels-and-sprites.md).
 
