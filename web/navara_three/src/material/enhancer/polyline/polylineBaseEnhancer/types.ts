@@ -27,8 +27,9 @@ export type PolylineBaseProps = {
   width?: number;
   maxWidth?: number;
   /**
-   * Pixels inside `width`, on each side, over which the edge fades out. A
-   * blurred line blends whatever `transparent` says.
+   * Pixels over which the edge fades out, as MapLibre's `line-blur`: from half
+   * a device pixel past `width` on each side, over `blur` plus one device
+   * pixel. A blurred line blends whatever `transparent` says.
    */
   blur?: number;
 

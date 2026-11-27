@@ -15,6 +15,7 @@ flat in float nvr_vBatchId;
 
 #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
 #include chunks/line_blur_pars_fragment;
+// The fade in drape texels: the blur and MapLibre's antialiasing pixel.
 flat in float nvr_vLineBlur;
 #if !defined(NVR_LINE_DASH) && !defined(USE_BATCH_LINE_DASH)
 in float nvr_vLineAcross;
@@ -48,6 +49,10 @@ void main() {
     int nvr_lineDashRow = int(nvr_vLineDashLine.x + 0.5);
     if (nvr_lineDashRow > 0 && nvr_uPickable <= 0.0) {
         float nvr_capRadius = nvr_vLineDashLine.y * 0.5;
+    #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+        // Round ends reach as far as the blurred line's sides.
+        nvr_capRadius += 0.5 * nvr_lineBlurAntialias(nvr_vLineBlur, nvr_vLineDashLine.y, 1.0);
+    #endif
         // Laid out along the original line, from its start, so the tiles a line
         // was clipped into continue one pattern. Distances are then compared in
         // drape texels.
@@ -85,7 +90,10 @@ void main() {
     bool nvr_roundCap = false;
     #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
         float nvr_blurAcross = nvr_vLineDashCoord.y;
-        float nvr_blurHalfWidth = 0.5 * nvr_vLineDashLine.y;
+        // Past the width by half the antialiasing pixel, as the vertex
+        // shader draws it.
+        float nvr_blurHalfWidth = 0.5 * (nvr_vLineDashLine.y
+            + nvr_lineBlurAntialias(nvr_vLineBlur, nvr_vLineDashLine.y, 1.0));
         // Only a row other than 0 gives the line a cap.
         int nvr_capRow = int(nvr_vLineDashLine.x + 0.5);
         if (nvr_capRow > 0) {

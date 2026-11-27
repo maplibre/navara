@@ -44,21 +44,21 @@ in vec3 vNormal;
     uniform vec4 frustumRatio;
 
     // At `depth` meters in front of the eye: x, meters per pixel; y, half the
-    // line's width in meters, clamped to maxWidth like the volume the vertex
-    // shader builds.
-    vec2 nvr_lineScaleAtDepth(float depth) {
+    // line's width in meters, widened by half of `antialiasPixels` and
+    // clamped to maxWidth like the volume the vertex shader builds.
+    vec2 nvr_lineScaleAtDepth(float depth, float antialiasPixels) {
         float metersPerPixel = nvr_metersPerPixel(vec4(0.0, 0.0, -depth, 1.0), viewportAndPixelRatio, frustumNearFar, frustumRatio);
-        return vec2(metersPerPixel, min(v_startPlaneNormalEcAndHalfWidth.w * metersPerPixel, 0.5 * maxWidth));
+        return vec2(metersPerPixel, min((v_startPlaneNormalEcAndHalfWidth.w + 0.5 * antialiasPixels) * metersPerPixel, 0.5 * maxWidth));
     }
 
     // The same at an eye-space point.
-    vec2 nvr_lineScaleAt(vec3 pointEc) {
-        return nvr_lineScaleAtDepth(-pointEc.z);
+    vec2 nvr_lineScaleAt(vec3 pointEc, float antialiasPixels) {
+        return nvr_lineScaleAtDepth(-pointEc.z, antialiasPixels);
     }
 
     // The line's width in meters at `depth` meters in front of the eye.
     float nvr_lineWidthAtDepth(float depth) {
-        return 2.0 * nvr_lineScaleAtDepth(depth).y;
+        return 2.0 * nvr_lineScaleAtDepth(depth, 0.0).y;
     }
 
     // The line's width in meters at an eye-space point.
@@ -211,6 +211,20 @@ in vec3 vNormal;
 void main() {
     #include chunks/show_fragment;
 
+#ifdef NVR_USE_LINE_BLUR
+    #ifdef USE_BATCH_LINE_BLUR
+        float nvrBlurPixels = nvr_vLineBlur;
+    #else
+        float nvrBlurPixels = uLineBlur;
+    #endif
+    // One device pixel, as the vertex shader widens the volume by.
+    float nvrAntialiasPixels = nvr_lineBlurAntialias(
+        nvrBlurPixels, v_startPlaneNormalEcAndHalfWidth.w, 1.0 / viewportAndPixelRatio.z
+    );
+#else
+    float nvrAntialiasPixels = 0.0;
+#endif
+
 #ifdef NVR_GROUND_POLYLINE
     // Keep the fragment only where the ground point lies within half a line
     // width of the segment, between its miter planes.
@@ -231,11 +245,8 @@ void main() {
 
     // Clamped to maxWidth like the volume, whose forward push only reaches
     // half the clamped width past each end.
-    float nvrHalfWidth = min(
-        v_startPlaneNormalEcAndHalfWidth.w
-            * nvr_metersPerPixel(vec4(positionEc, 1.0), viewportAndPixelRatio, frustumNearFar, frustumRatio),
-        0.5 * maxWidth
-    );
+    vec2 nvrGroundScale = nvr_lineScaleAt(positionEc, nvrAntialiasPixels);
+    float nvrHalfWidth = nvrGroundScale.y;
     float nvrAcross = nvr_planeDistance(v_rightPlaneEC, positionEc);
     float nvrFromStart = nvr_planeDistance(v_startPlaneNormalEcAndHalfWidth.xyz, v_startPlaneOffsetEc, positionEc);
     float nvrToEnd = nvr_planeDistance(v_endPlaneNormalEc, v_endPlaneOffsetEc, positionEc);
@@ -277,7 +288,7 @@ void main() {
 #endif
 #ifdef NVR_USE_LINE_DASH
     // The scale at the fragment, where the round cap is tested.
-    vec2 nvrFragmentScale = nvr_lineScaleAt(positionEc);
+    vec2 nvrFragmentScale = nvr_lineScaleAt(positionEc, nvrAntialiasPixels);
     if (!nvr_lineDashKeepsEnds(
             nvr_vLineDashPlaneScale.x * nvrFromStart,
             nvr_vLineDashPlaneScale.y * nvrToEnd,
@@ -297,11 +308,6 @@ void main() {
 #endif
 
 #ifdef NVR_USE_LINE_BLUR
-    #ifdef USE_BATCH_LINE_BLUR
-        float nvrBlurPixels = nvr_vLineBlur;
-    #else
-        float nvrBlurPixels = uLineBlur;
-    #endif
     float nvrBeyondLineEnd = 0.0;
     bool nvrRoundCap = false;
     #ifdef NVR_USE_LINE_DASH
@@ -320,16 +326,16 @@ void main() {
     // fade ends where the line is cut.
     #ifdef NVR_GROUND_POLYLINE
         // The ground test above cuts the sides and the caps.
-        float nvrMetersPerPixel = nvr_metersPerPixel(vec4(positionEc, 1.0), viewportAndPixelRatio, frustumNearFar, frustumRatio);
-        float nvrHalfWidthPixels = nvrHalfWidth / nvrMetersPerPixel;
-        float nvrEdgePixels = nvr_lineEdgeDistance(nvrBeyondLineEnd, nvrAcross, nvrHalfWidth, nvrRoundCap) / nvrMetersPerPixel;
+        float nvrHalfWidthPixels = nvrHalfWidth / nvrGroundScale.x;
+        float nvrEdgePixels = nvr_lineEdgeDistance(nvrBeyondLineEnd, nvrAcross, nvrHalfWidth, nvrRoundCap) / nvrGroundScale.x;
     #else
         // The volume's sides follow the width at the center line.
         vec3 nvrCenterEc = positionEc - v_rightPlaneEC.xyz * nvrAcross;
-        vec2 nvrCenterScale = nvr_lineScaleAt(nvrCenterEc);
-        float nvrHalfWidthPixels = nvrCenterScale.y / nvrCenterScale.x;
+        vec2 nvrCenterScale = nvr_lineScaleAt(nvrCenterEc, 0.0);
+        float nvrOutset = nvr_lineScaleAt(nvrCenterEc, nvrAntialiasPixels).y;
+        float nvrHalfWidthPixels = nvrOutset / nvrCenterScale.x;
         bool nvrInRoundCap = nvrRoundCap && nvrBeyondLineEnd > 0.0;
-        float nvrEdgePixels = nvr_lineEdgeDistance(nvrBeyondLineEnd, nvrAcross, nvrCenterScale.y, nvrInRoundCap)
+        float nvrEdgePixels = nvr_lineEdgeDistance(nvrBeyondLineEnd, nvrAcross, nvrOutset, nvrInRoundCap)
             / nvrCenterScale.x;
         #ifdef NVR_USE_LINE_DASH
             if (nvrInRoundCap) {
@@ -343,12 +349,14 @@ void main() {
             }
         #endif
     #endif
-    float nvrLineBlurAlpha = nvr_lineBlurAlpha(nvrEdgePixels, nvrBlurPixels);
+    float nvrBlurFade = nvrBlurPixels + nvrAntialiasPixels;
+    float nvrLineBlurAlpha = nvr_lineBlurAlpha(nvrEdgePixels, nvrBlurFade);
     // Whether the line covers the pixel enough to stand for the surface
     // there: the pixel reaches where the line has half of its own peak
-    // coverage, which a blur above half the width keeps below 1.
+    // coverage, (half width + antialiasing / 2) / (blur + antialiasing) when
+    // that is below 1.
     bool nvrLineCovers = nvrBlurPixels <= 0.0
-        || nvrEdgePixels >= 0.5 * min(nvrHalfWidthPixels, nvrBlurPixels) - 0.5;
+        || nvrEdgePixels >= 0.5 * min(nvrHalfWidthPixels, nvrBlurFade) - 0.5;
 #endif
 
 #ifdef NVR_USE_LINE_DASH
@@ -429,6 +437,15 @@ void main() {
         // change of unit between two periods cuts no dash.
         float nvr_position = (nvr_phase * nvr_periodWidths + nvr_lineDashGapCenter(nvr_lineDashRow)) * nvr_unit;
         float nvr_capRadius = nvr_lineWidth * 0.5;
+    #ifdef NVR_USE_LINE_BLUR
+        // Round ends reach as far as the blurred line's sides: on the ground,
+        // where the test above cuts them, at the fragment.
+        #ifdef NVR_GROUND_POLYLINE
+            nvr_capRadius = nvrHalfWidth;
+        #else
+            nvr_capRadius = nvrOutset;
+        #endif
+    #endif
         // Only a dash within a cap radius of the line's end can reach past
         // it.
         vec2 nvr_lineEnds = vec2(-1.0e20, 1.0e20);

@@ -56,7 +56,7 @@ export type EvaluatableMaterialProperty = {
   text: AvailableMaterialProperty["text"];
   /** Line width expression from layer configuration (for polylines). */
   width: AvailableMaterialProperty["width"];
-  /** Pixels inside the width over which this line's edge fades out (for
+  /** Pixels over which this line's edge fades out (for
    *  polylines). Overrides the material's `blur`; a feature keeps the last
    *  value returned for it. */
   blur: AvailableMaterialProperty["blur"];
@@ -483,7 +483,7 @@ export class FeatureEvaluator {
    * - `extrudedHeight` - Extrusion height for polygons in meters
    * - `text` - Label text content (for text/label features)
    * - `width` - Line width in pixels (for polylines)
-   * - `blur` - Pixels inside the width over which the line's edge fades out
+   * - `blur` - Pixels over which the line's edge fades out
    *   (for polylines)
    * - `size` - Feature size in pixels (for points/text)
    * - `opacity` - Feature opacity 0-1

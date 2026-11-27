@@ -49,8 +49,11 @@ out vec3 vViewPosition;
 flat out float nvr_vBatchId;
 out vec3 vNormal;
 
-#ifdef USE_BATCH_LINE_BLUR
+#if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+#include chunks/line_blur_antialias;
 uniform float uLineBlur;
+#endif
+#ifdef USE_BATCH_LINE_BLUR
 // The line's blur in pixels.
 flat out float nvr_vLineBlur;
 #endif
@@ -254,6 +257,17 @@ void main() {
 
     v_startPlaneNormalEcAndHalfWidth.xyz = startPlaneEC.xyz;
     v_startPlaneNormalEcAndHalfWidth.w = lineWidth * 0.5;
+
+    #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+        // A blurred line reaches half a device pixel past its width on each
+        // side; the fragment shader fades it out.
+        #ifdef USE_BATCH_LINE_BLUR
+            float nvrBlur = nvr_vLineBlur;
+        #else
+            float nvrBlur = uLineBlur;
+        #endif
+        lineWidth += nvr_lineBlurAntialias(nvrBlur, lineWidth, 1.0 / viewportAndPixelRatio.z);
+    #endif
 
     v_endPlaneNormalEc.xyz = endPlaneEC.xyz;
 

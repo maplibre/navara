@@ -44,9 +44,13 @@ order.
   matches Navara's value.
 - Also visible in `fill-opacity/*`, `line-opacity/*`, `combinations/*`, and
   `regressions/mapbox-gl-native#7714`.
-- Also in `line-blur/*`: the blurred edges are lighter than MapLibre's, while
-  their widths and fade lengths match. Converted to opacity, the center of a
-  width 10, blur 10 line is 0.59 in Navara and 0.61 in MapLibre.
+- Also in `line-blur/*`, the only difference left there: converted to
+  opacity with each engine's own blending, the fades match (the alpha summed
+  across a line is 1.03, 1.05 and 1.00 times MapLibre's in `literal`,
+  `function` and `property-function`), but a faint dark fade over white
+  shows about 2.2 times lighter in Navara. Mean ink (255 minus the mean RGB)
+  is 2.72 against MapLibre's 5.98 in `literal`, 0.98 against 2.26 in
+  `function` and 55.2 against 70.6 in `property-function`.
 - Also in `fill-extrusion-opacity/*`: a 75% black extrusion over white is ≈137
   in Navara and 64 in MapLibre. Those cases still differ by about 66%, since
   the extrusion's sides are shaded differently too (see "Lighting").
