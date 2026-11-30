@@ -2260,6 +2260,28 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert_eq!(draped(&app, &scene, DRAWN_CHILD), vec![DRAWN_CHILD]);
     }
 
+    /// A clamp-to-ground layer whose source has no data for the root, and
+    /// whose z1 tiles never load: a zoom-out selects the root over the z2
+    /// tiles drawn alone, and nothing is drawn. Their scenes are not draped
+    /// either.
+    #[test]
+    fn it_should_drape_nothing_when_the_selected_root_has_no_data() {
+        let (mut app, scene) = clamp_to_ground_scene();
+        set_absent(&mut app, &scene, ROOT);
+        for c in children_of(ROOT) {
+            set_pending(&mut app, &scene, c, true);
+        }
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, DRAWN_CHILD));
+
+        app.world_mut().resource_mut::<Globe>().max_sse = f32::MAX;
+        settle(&mut app, &scene);
+        assert!(!is_drawn(&app, &scene, DRAWN_CHILD));
+
+        assert_eq!(draped(&app, &scene, ROOT), vec![]);
+        assert_eq!(draped(&app, &scene, DRAWN_CHILD), vec![]);
+    }
+
     /// A clamp-to-ground layer: a zoom-out selects the root, which takes over
     /// as soon as it loads, before it is built. The built z1 scenes stay the
     /// drape until it is.

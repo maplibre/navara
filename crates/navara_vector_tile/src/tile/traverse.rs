@@ -993,10 +993,10 @@ pub(crate) enum TakeBack {
 /// Takes back and hides the tiles queued in `run` (between two
 /// [`PendingActivations::mark`]s), and returns how many it took back. A
 /// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
-/// relies on, unless the tile is under one with no data at the source: the
-/// drape resolve looks for finer sources under a tile without a scene, so
-/// it would keep draping it where that tile's area shows nothing or the tile
-/// standing in for it.
+/// relies on, unless nothing is drawn there ([`TakeBack::NoData`]) or the
+/// tile is under one with no data at the source: the drape resolve looks
+/// for finer sources under a tile without a scene, so it would keep draping
+/// it where that tile's area shows nothing or the tile standing in for it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_back(
     qt: &mut VectorTileQuadtree,
@@ -1008,8 +1008,8 @@ pub(crate) fn take_back(
     features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
     renderable_features: &mut Query<&mut RenderableFeature>,
 ) -> usize {
-    let leave_kept = matches!(reason, TakeBack::NoData);
-    activations.take_back(run, leave_kept, |handle, under_absent| {
+    let no_data = matches!(reason, TakeBack::NoData);
+    activations.take_back(run, no_data, |handle, under_absent| {
         tc.kept_off_view.remove(&handle);
         write_activation(
             tc,
@@ -1019,7 +1019,9 @@ pub(crate) fn take_back(
             renderable_features,
             false,
         );
-        if under_absent && let Some(tile) = qt.qt.get_mut(handle) {
+        if (no_data || under_absent)
+            && let Some(tile) = qt.qt.get_mut(handle)
+        {
             record_drape_source(tile, tc, None);
         }
     })
