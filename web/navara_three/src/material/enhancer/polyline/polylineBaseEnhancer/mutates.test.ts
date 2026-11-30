@@ -73,6 +73,43 @@ describe("polylineBaseEnhancer/mutates", () => {
       return packed;
     };
 
+    // standard: MapLibre draws a line without line-progress (a polygon
+    // outline) at progress 0.
+    it("holds the color at progress 0 for lines without progress, whatever range the ramp covers", () => {
+      const state: PolylineBaseState = {
+        ...DEFAULT_BASE_STATE,
+        gradient: gradientOf(0.25),
+        gradientRange: [0.5, 0.75],
+      };
+      const mutates = createBaseMutates(false);
+      mutates.update(state);
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, state);
+      const start = uniforms.nvr_uLineGradientStart?.value as number[];
+      [1, 0, 0, 0.25].forEach((v, k) => expect(start[k]).toBeCloseTo(v, 6));
+      expect(uniforms.nvr_uLineGradientRange?.value).toEqual([0.5, 4]);
+    });
+
+    it("keeps the ramp within the device's texture size", () => {
+      const packed = packLineGradient([
+        { progress: 0, color: new Color(0xff0000) },
+        { progress: 1e-4, color: new Color(0x0000ff) },
+      ]);
+      if (!packed) throw new Error("no gradient");
+      const state: PolylineBaseState = {
+        ...DEFAULT_BASE_STATE,
+        gradient: packed,
+        gradientMaxWidth: 1024,
+      };
+      const mutates = createBaseMutates(false);
+      mutates.update(state);
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, state);
+      expect(
+        (uniforms.nvr_tLineGradient?.value as DataTexture).image.width,
+      ).toBe(1024);
+    });
+
     it("writes the ramp only when the gradient changes", () => {
       const first = gradientOf(0.25);
       const state: PolylineBaseState = {

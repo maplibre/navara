@@ -49,6 +49,11 @@ export type PolylineBaseProps = {
    * to `[0, 1]`.
    */
   gradientRange?: [number, number];
+  /**
+   * The widest ramp texture the device takes (its `MAX_TEXTURE_SIZE`).
+   * Defaults to `MAX_LINE_GRADIENT_RAMP_WIDTH`.
+   */
+  gradientMaxWidth?: number;
 
   /**
    * Row of the line's dash pattern in `lineDashAtlas` (`LineDashAtlas.register`);
@@ -141,6 +146,7 @@ export type PolylineBaseState = Readonly<{
   blur: number;
   gradient: PackedLineGradient | null;
   gradientRange: [number, number];
+  gradientMaxWidth: number;
   dashRow: number;
   color: number;
   /**
@@ -181,6 +187,11 @@ export type PolylineBaseRefs = {
   nvr_tLineGradient: UniformValue<DataTexture | null>;
   /** The ramp's progress range: its start and 1 / its length. */
   nvr_uLineGradientRange: UniformValue<[number, number]>;
+  /**
+   * The gradient's straight-alpha sRGB color at progress 0, for lines
+   * without progress (polygon outlines), which the ramp may not cover.
+   */
+  nvr_uLineGradientStart: UniformValue<[number, number, number, number]>;
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
@@ -245,12 +256,12 @@ export type PolylineBaseMutates = Mutates<
      * This is needed to update the picking coordinate uniform.
      */
     setPickingCoord: (coord: Vector2) => void;
+    /** Frees the gradient's ramp texture. */
+    dispose: () => void;
     /**
      * Set external uniform references shared across materials.
      * These are typically passed from CommonUniforms and should be set once during mount.
      */
-    /** Frees the gradient's ramp texture. */
-    dispose: () => void;
     setExternalRefs: (externalRefs: {
       batchDataTexture?: UniformValue<Texture | null>;
       viewportAndPixelRatio?: {

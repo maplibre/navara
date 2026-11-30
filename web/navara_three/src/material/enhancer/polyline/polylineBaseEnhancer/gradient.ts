@@ -9,8 +9,9 @@ import type { Color } from "../../../../Color";
 export const LINE_GRADIENT_RAMP_WIDTH = 256;
 
 /**
- * Most texels a ramp takes, within the texture size every WebGL 2 device
- * with a 4096 limit supports.
+ * Most texels a ramp takes. WebGL 2 guarantees a texture 2048 texels wide
+ * only, so the material also keeps a ramp within the device's
+ * `MAX_TEXTURE_SIZE`.
  */
 export const MAX_LINE_GRADIENT_RAMP_WIDTH = 4096;
 
@@ -130,32 +131,33 @@ function packPackedLineGradientStops(
 }
 
 /**
- * Texels of the ramp of `gradient` over the progress `range`:
- * {@link LINE_GRADIENT_RAMP_WIDTH}, or for a stepped gradient enough that its
- * closest two steps in the range lie four texels apart, as MapLibre widens a
- * ramp to keep steps where a line is seen up close; at most
- * {@link MAX_LINE_GRADIENT_RAMP_WIDTH}, in powers of two.
+ * Texels of the ramp of `gradient` over the progress `range`: enough that the
+ * closest two of its stops in the range, or a stop and an end of the range,
+ * lie four texels apart, so stops close together on a long line keep their
+ * places, as MapLibre widens a ramp where a line is seen up close. At least
+ * {@link LINE_GRADIENT_RAMP_WIDTH} and at most `maxWidth`, in powers of two.
+ *
+ * @param maxWidth - The widest ramp the device takes; at most
+ *   {@link MAX_LINE_GRADIENT_RAMP_WIDTH}.
  */
 export function lineGradientRampWidth(
   gradient: PackedLineGradient,
   range: readonly [number, number] = [0, 1],
+  maxWidth = MAX_LINE_GRADIENT_RAMP_WIDTH,
 ): number {
   const [lo, hi] = range;
-  if (!gradient.stepped || !(hi > lo)) return LINE_GRADIENT_RAMP_WIDTH;
+  const cap = Math.min(maxWidth, MAX_LINE_GRADIENT_RAMP_WIDTH);
+  if (!(hi > lo)) return Math.min(LINE_GRADIENT_RAMP_WIDTH, cap);
   let spacing = Infinity;
-  let previous: number | undefined;
+  let previous = lo;
   for (const { progress } of gradient.stops) {
-    if (progress <= lo || progress >= hi || progress === previous) continue;
-    if (previous !== undefined)
-      spacing = Math.min(spacing, progress - previous);
+    if (progress <= previous || progress >= hi) continue;
+    spacing = Math.min(spacing, progress - previous);
     previous = progress;
   }
-  if (!Number.isFinite(spacing)) return LINE_GRADIENT_RAMP_WIDTH;
+  spacing = Math.min(spacing, hi - previous);
   const width = 2 ** Math.ceil(Math.log2((4 * (hi - lo)) / spacing));
-  return Math.min(
-    Math.max(width, LINE_GRADIENT_RAMP_WIDTH),
-    MAX_LINE_GRADIENT_RAMP_WIDTH,
-  );
+  return Math.min(Math.max(width, LINE_GRADIENT_RAMP_WIDTH), cap);
 }
 
 /**
@@ -176,9 +178,13 @@ export function bakeLineGradientRamp(
 ): Uint8Array {
   const [lo, hi] = range;
   const width = target.length / 4;
+  const { stops } = gradient;
+  // The texels' progress ascends, so the stop after it only moves forward.
+  let upper = 0;
   for (let texel = 0; texel < width; texel++) {
     const progress = lo + ((hi - lo) * texel) / (width - 1);
-    const rgba = colorAt(gradient.stops, progress);
+    while (upper < stops.length && stops[upper].progress <= progress) upper++;
+    const rgba = colorBetween(stops, upper, progress);
     for (let k = 0; k < 4; k++) {
       target[texel * 4 + k] = Math.round(rgba[k] * 255);
     }
@@ -187,20 +193,36 @@ export function bakeLineGradientRamp(
 }
 
 /**
- * The straight-alpha sRGB color at `progress`: linear between the stops on
- * either side, clamped before the first and after the last. Where two stops
- * share a progress, the later one's color starts there.
+ * The straight-alpha sRGB color of `gradient` at `progress`, as the ramp
+ * bakes it.
  */
-function colorAt(
+export function lineGradientColorAt(
+  gradient: PackedLineGradient,
+  progress: number,
+): [number, number, number, number] {
+  const upper = gradient.stops.findIndex((stop) => stop.progress > progress);
+  return colorBetween(
+    gradient.stops,
+    upper === -1 ? gradient.stops.length : upper,
+    progress,
+  );
+}
+
+/**
+ * The straight-alpha sRGB color at `progress`, given `upper`, the first stop
+ * past it: linear between the stops on either side, clamped before the first
+ * and after the last. Where two stops share a progress, the later one's color
+ * starts there.
+ */
+function colorBetween(
   stops: readonly PackedLineGradientStop[],
+  upper: number,
   progress: number,
 ): [number, number, number, number] {
   const rgba = (
     stop: PackedLineGradientStop,
   ): [number, number, number, number] => [...stop.srgb, stop.opacity];
-  const last = stops[stops.length - 1];
-  if (progress >= last.progress) return rgba(last);
-  const upper = stops.findIndex((stop) => stop.progress > progress);
+  if (upper >= stops.length) return rgba(stops[stops.length - 1]);
   if (upper === 0) return rgba(stops[0]);
   const a = rgba(stops[upper - 1]);
   const b = rgba(stops[upper]);

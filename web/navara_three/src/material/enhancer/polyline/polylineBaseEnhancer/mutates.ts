@@ -19,6 +19,7 @@ import type { UniformValue } from "../../../types";
 
 import {
   bakeLineGradientRamp,
+  lineGradientColorAt,
   lineGradientRampWidth,
   type PackedLineGradient,
 } from "./gradient";
@@ -50,6 +51,7 @@ const DEFAULT_BASE_REFS: PolylineBaseRefs = {
   uLineBlur: { value: DEFAULT_BASE_PROPS.blur },
   nvr_tLineGradient: { value: null },
   nvr_uLineGradientRange: { value: [0, 1] },
+  nvr_uLineGradientStart: { value: [0, 0, 0, 0] },
 };
 
 /**
@@ -62,8 +64,9 @@ const writeGradientRamp = (
   texture: DataTexture | null,
   gradient: PackedLineGradient,
   range: readonly [number, number],
+  maxWidth: number,
 ): DataTexture => {
-  const width = lineGradientRampWidth(gradient, range);
+  const width = lineGradientRampWidth(gradient, range, maxWidth);
   // A texture keeps its size; another width takes a new one.
   if (texture && texture.image.width !== width) texture.dispose();
   const ramp =
@@ -154,6 +157,11 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
           refs.nvr_tLineGradient.value,
           state.gradient,
           range,
+          state.gradientMaxWidth,
+        );
+        refs.nvr_uLineGradientStart.value = lineGradientColorAt(
+          state.gradient,
+          0,
         );
         refs.nvr_uLineGradientRange.value = [
           range[0],
@@ -185,6 +193,7 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       uniforms.uLineBlur = refs.uLineBlur;
       uniforms.nvr_tLineGradient = refs.nvr_tLineGradient;
       uniforms.nvr_uLineGradientRange = refs.nvr_uLineGradientRange;
+      uniforms.nvr_uLineGradientStart = refs.nvr_uLineGradientStart;
       if (refs.tLineDashAtlas) {
         uniforms.tLineDashAtlas = refs.tLineDashAtlas;
       }

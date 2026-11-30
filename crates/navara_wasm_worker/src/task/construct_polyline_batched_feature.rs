@@ -30,7 +30,7 @@ fn construct_polyline(
     let crs: navara_core::CRS = (&features.crs).into();
 
     let mut combined_attributes = PolylineGeometryAttributes::with_batch_id_and_rte();
-    let mut line_progress = LineProgressCombiner::default();
+    let mut line_progress = LineProgressCombiner::new(features.has_line_progress());
     let mut indices = vec![];
     let mut index_offset = 0;
 
@@ -199,7 +199,7 @@ fn construct_flat_polyline(
         line_distance_and_ends: Some(FloatAttribute::new(vec![], 4)),
         ..PolylineGeometryAttributes::with_batch_id()
     };
-    let mut line_progress = LineProgressCombiner::default();
+    let mut line_progress = LineProgressCombiner::new(features.has_line_progress());
     let mut indices = vec![];
     let mut index_offset = 0;
 
@@ -308,17 +308,25 @@ fn construct_flat_polyline(
     ))
 }
 
-/// Concatenates the `line_progress` of a batch's lines. A line without one
-/// (a polygon boundary, a vector tile's line) takes
-/// `LINE_PROGRESS_UNKNOWN` on its vertices, which the shader clamps to the
-/// gradient's start; a batch where no line has one keeps no attribute.
-#[derive(Default)]
+/// Concatenates the `line_progress` of a batch's lines. A line without one (a
+/// polygon outline) takes `LINE_PROGRESS_UNKNOWN` on its vertices, which the
+/// shaders draw with the gradient's color at progress 0, as MapLibre does. A
+/// batch from a source that measures no progress (a vector tile) keeps no
+/// attribute, and its lines draw without a gradient.
 struct LineProgressCombiner {
     data: Vec<f32>,
     known: bool,
 }
 
 impl LineProgressCombiner {
+    /// `known`: the source measured its lines' progress.
+    fn new(known: bool) -> Self {
+        Self {
+            data: Vec::new(),
+            known,
+        }
+    }
+
     fn append(&mut self, progress: Option<FloatAttribute>, vertex_count: usize, size: usize) {
         match progress {
             Some(mut progress) => {
@@ -344,7 +352,7 @@ mod tests {
 
     #[test]
     fn line_progress_fills_lines_without_one() {
-        let mut combiner = LineProgressCombiner::default();
+        let mut combiner = LineProgressCombiner::new(true);
         combiner.append(None, 2, 1);
         combiner.append(Some(FloatAttribute::new(vec![0.25, 0.5], 1)), 2, 1);
         let combined = combiner.finish(1).unwrap();
@@ -352,9 +360,18 @@ mod tests {
         assert_eq!(combined.size, 1);
     }
 
+    /// Polygon outlines of a source that measures progress keep the
+    /// attribute, so they draw the gradient's start.
     #[test]
-    fn a_batch_without_progress_has_no_attribute() {
-        let mut combiner = LineProgressCombiner::default();
+    fn a_batch_of_outlines_keeps_unknown_progress() {
+        let mut combiner = LineProgressCombiner::new(true);
+        combiner.append(None, 2, 2);
+        assert_eq!(combiner.finish(2).unwrap().data, vec![-1.; 4]);
+    }
+
+    #[test]
+    fn a_batch_without_measured_progress_has_no_attribute() {
+        let mut combiner = LineProgressCombiner::new(false);
         combiner.append(None, 3, 2);
         assert!(combiner.finish(2).is_none());
     }

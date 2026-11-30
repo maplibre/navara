@@ -155,6 +155,7 @@ const ctxMethods = {
   removeShadowMaterial: vi.fn(),
   emit: vi.fn(),
   selectiveEffectRegistry: { computeMask: () => 0 },
+  getRenderer: () => ({ capabilities: { maxTextureSize: 2048 } }),
 };
 // The desc reads a dozen `get*Uniform()`s it only hands to the enhancer.
 const ctx = new Proxy(ctxMethods, {
@@ -335,6 +336,22 @@ describe("PolylineMeshDesc gradient", () => {
 
     desc.onUpdateConfig({ polyline: { gradient: [] } });
     expect(enhancer.base.gradient).toBeNull();
+  });
+
+  it("puts the progress on the geometry only once the line has a gradient", () => {
+    const desc = create({ positions: [A, B] });
+    expect(lineProgressOf(desc)).toBeUndefined();
+    expect(enhancer.base.gradientMaxWidth).toBe(2048);
+
+    // A gradient set later needs no new geometry.
+    const geometry = meshOf(desc).geometry;
+    desc.onUpdateConfig({ polyline: { gradient: stops } });
+    expect(meshOf(desc).geometry).toBe(geometry);
+    expect(lineProgressOf(desc).array[0]).toBe(2);
+
+    // A new line keeps it while the gradient stays.
+    desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
+    expect(lineProgressOf(desc).array[0]).toBe(3);
   });
 
   it("updates the material once per positions update", () => {

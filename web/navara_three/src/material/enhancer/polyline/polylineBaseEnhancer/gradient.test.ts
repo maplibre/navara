@@ -113,17 +113,17 @@ describe("packLineGradient", () => {
   ];
 
   it.each(cases)(
-    "bakes %s into a ramp whose texel i holds the linear interpolation of the bracketing stops at i / 255, clamped outside them",
+    "bakes %s into a ramp whose texel i of w holds the linear interpolation of the bracketing stops at i / (w - 1), clamped outside them",
     (_, stops) => {
       const packed = packLineGradient(stops);
       if (!packed) throw new Error("no gradient");
-      expect(bakeLineGradientRamp(packed)).toHaveLength(
-        LINE_GRADIENT_RAMP_WIDTH * 4,
-      );
-      for (let texel = 0; texel < LINE_GRADIENT_RAMP_WIDTH; texel++) {
+      const width = bakeLineGradientRamp(packed).length / 4;
+      expect(width).toBe(lineGradientRampWidth(packed));
+      expect(width).toBeGreaterThanOrEqual(LINE_GRADIENT_RAMP_WIDTH);
+      for (let texel = 0; texel < width; texel++) {
         expectColor(
           rampTexel(packed, texel),
-          expected(stops, texel / (LINE_GRADIENT_RAMP_WIDTH - 1)),
+          expected(stops, texel / (width - 1)),
         );
       }
     },
@@ -167,14 +167,58 @@ describe("packLineGradient", () => {
     expect(lineGradientRampWidth(packed, [0, 0.5])).toBe(2048);
   });
 
-  it("keeps a ramp that changes between its stops at its own width", () => {
-    const packed = packLineGradient([
+  it("widens a ramp for stops close together whether or not it steps, counting the range's ends", () => {
+    const linear = packLineGradient([
       stop(0, "#ff0000"),
       stop(0.001, "#0000ff"),
       stop(0.002, "#00ff00"),
     ]);
+    if (!linear) throw new Error("no gradient");
+    expect(linear.stepped).toBe(false);
+    expect(lineGradientRampWidth(linear)).toBe(MAX_LINE_GRADIENT_RAMP_WIDTH);
+    // One stop just inside the range is as close to its end.
+    const one = packLineGradient([stop(0.9995, "#ff0000")]);
+    if (!one) throw new Error("no gradient");
+    expect(lineGradientRampWidth(one)).toBe(MAX_LINE_GRADIENT_RAMP_WIDTH);
+    // Stops all outside the range need nothing more.
+    expect(lineGradientRampWidth(linear, [0.5, 0.75])).toBe(
+      LINE_GRADIENT_RAMP_WIDTH,
+    );
+  });
+
+  it("keeps a ramp within the device's texture size", () => {
+    const linear = packLineGradient([
+      stop(0, "#ff0000"),
+      stop(1e-4, "#0000ff"),
+    ]);
+    if (!linear) throw new Error("no gradient");
+    expect(lineGradientRampWidth(linear, [0, 1], 2048)).toBe(2048);
+    expect(lineGradientRampWidth(linear, [0, 1], 16384)).toBe(
+      MAX_LINE_GRADIENT_RAMP_WIDTH,
+    );
+  });
+
+  // A 40 m fade at the start of a 50 km route: with 256 texels it was
+  // discarded for about 98 m and opaque only after about 293 m.
+  it("keeps a 40 m fade on a 50 km line within one texel of 12 m", () => {
+    const fadeEnd = 40 / 50_000;
+    const packed = packLineGradient([
+      stop(0, "#ff4f9a", 0),
+      stop(fadeEnd, "#ff4f9a"),
+    ]);
     if (!packed) throw new Error("no gradient");
-    expect(lineGradientRampWidth(packed)).toBe(LINE_GRADIENT_RAMP_WIDTH);
+    const ramp = bakeLineGradientRamp(packed);
+    const width = ramp.length / 4;
+    expect(width).toBe(MAX_LINE_GRADIENT_RAMP_WIDTH);
+    const metersPerTexel = 50_000 / (width - 1);
+    expect(metersPerTexel).toBeLessThan(13);
+    // The texels within the fade ramp up, the first past it is opaque.
+    const alphaAt = (meters: number) =>
+      ramp[Math.round(meters / metersPerTexel) * 4 + 3] / 255;
+    expect(alphaAt(0)).toBe(0);
+    expect(alphaAt(20)).toBeGreaterThan(0.2);
+    expect(alphaAt(20)).toBeLessThan(0.8);
+    expect(alphaAt(52)).toBe(1);
   });
 
   it("packs hex colors as the same sRGB colors", () => {

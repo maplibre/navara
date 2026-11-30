@@ -106,6 +106,8 @@ type BuiltLine =
       extent: GeographicExtent;
       lineSegments: Float32Array;
       lineLength: number;
+      /** The progress a gradient reads (`nvr_lineProgress`). */
+      lineProgress: Float32Array;
     }
   | { empty: true; geometry: BufferGeometry };
 
@@ -172,6 +174,11 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private builtLineLength = 0;
   /** The style's gradient, packed for the material. */
   private gradient: PackedLineGradient | undefined;
+  /**
+   * The current line's progress, which goes on the geometry only once the
+   * line has a gradient, so a line without one uploads none.
+   */
+  private lineProgress?: Float32Array;
   /** The current geometry's segment table. */
   private readonly lineSegments: { value: DataTexture | null } = {
     value: null,
@@ -346,6 +353,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       maxWidth: style.maxWidth,
       blur: style.blur,
       gradient: this.gradient ?? null,
+      gradientMaxWidth: this.ctx.getRenderer().capabilities.maxTextureSize,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
       addHeight: isClampedToGround(style) ? 0 : (style.height ?? 0),
@@ -438,20 +446,40 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     this.adoptLine(built);
   }
 
-  /** Takes the segment table, length and ground extent of the new geometry. */
+  /**
+   * Takes the segment table, length, progress and ground extent of the new
+   * geometry.
+   */
   private adoptLine(built: BuiltLine): void {
     this.empty = built.empty;
     this.builtLineLength = built.empty ? 0 : built.lineLength;
+    this.lineProgress = built.empty ? undefined : built.lineProgress;
     this.lineSegments.value?.dispose();
     if (built.empty) {
       this.lineSegments.value = null;
       this.ground.watch(undefined);
       return;
     }
+    this.attachLineProgress(built.geometry);
     this.lineSegments.value = createLineSegmentTextureReleasedOnUpload(
       built.lineSegments,
     );
     this.ground.watch(isClampedToGround(this.style) ? built.extent : undefined);
+  }
+
+  /** Puts the line's progress on `geometry` once the line has a gradient. */
+  private attachLineProgress(geometry: BufferGeometry): void {
+    if (
+      !this.gradient ||
+      !this.lineProgress ||
+      geometry.getAttribute("nvr_lineProgress")
+    ) {
+      return;
+    }
+    geometry.setAttribute(
+      "nvr_lineProgress",
+      new BufferAttribute(this.lineProgress, 2),
+    );
   }
 
   /** Builds from `style` without touching the descriptor's state. */
@@ -509,11 +537,6 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       "right_normal_and_line_length",
       new BufferAttribute(built.rightNormalAndLineLength, 4),
     );
-    // The progress `gradient` reads, baked from `lineLength`.
-    geometry.setAttribute(
-      "nvr_lineProgress",
-      new BufferAttribute(built.lineProgress, 2),
-    );
     geometry.setIndex(new BufferAttribute(built.indices, 1));
     setBatchIdAttribute(
       geometry,
@@ -528,6 +551,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       extent: built.extent,
       lineSegments: built.lineSegments,
       lineLength: built.lineLength,
+      lineProgress: built.lineProgress,
     };
   }
 
@@ -566,6 +590,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
       // `clampToGround` is a geometry key, so a toggle always rebuilds.
       if (built) this.replaceGeometry(built);
+      else this.attachLineProgress(this._instance.geometry);
 
       if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
         this.ctx.emit("gbufferRequirementsChanged");

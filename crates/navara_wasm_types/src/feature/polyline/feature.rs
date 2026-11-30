@@ -19,8 +19,9 @@ pub struct TransferablePolylineBatchedFeature {
     /// keeps its end caps even when its endpoints coincide.
     ring_flags: Vec<u8>,
     /// Per polyline, where its first and last position lie on the whole line
-    /// it was cut from, as fractions of that line's length; negative when
-    /// unknown. Empty when no polyline knows it.
+    /// it was cut from, as fractions of that line's length; negative for a
+    /// line without progress (a polygon outline). Empty when the source does
+    /// not measure progress (a vector tile).
     line_progress: Vec<f32>,
 
     #[wasm_bindgen(getter_with_clone)]
@@ -180,8 +181,14 @@ impl TransferablePolylineBatchedFeature {
         self.batch_indices.push(batch_index.0);
     }
 
+    /// Whether the source measured the progress of its lines (a GeoJSON
+    /// source does, a vector tile does not).
+    pub fn has_line_progress(&self) -> bool {
+        !self.line_progress.is_empty()
+    }
+
     /// Where polyline `idx` starts and ends on the whole line it was cut from,
-    /// as fractions of that line's length, when the source measured it.
+    /// as fractions of that line's length, when it has a progress.
     pub fn line_progress(&self, idx: usize) -> Option<[f64; 2]> {
         let start = *self.line_progress.get(idx * 2)?;
         let end = *self.line_progress.get(idx * 2 + 1)?;

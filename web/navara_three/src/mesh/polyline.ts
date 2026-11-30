@@ -78,6 +78,32 @@ export function progressRange(progress: Float32Array): [number, number] {
   return lo <= hi ? [lo, hi] : [0, 1];
 }
 
+/**
+ * Packed gradients by their stops, shared by the tile meshes of a layer so
+ * each new tile does not validate and convert the same stops again. The
+ * oldest is dropped past {@link PACKED_GRADIENT_CACHE_SIZE}.
+ */
+const packedGradients = new Map<string, PackedLineGradient | null>();
+const PACKED_GRADIENT_CACHE_SIZE = 32;
+
+function packMaterialGradient(
+  stops: NonNullable<MaterialGradient>,
+): PackedLineGradient | null {
+  const key = JSON.stringify(
+    stops.map((stop) => [stop.progress, stop.color, stop.opacity ?? 1]),
+  );
+  let packed = packedGradients.get(key);
+  if (packed === undefined) {
+    packed = packLineGradientHex(stops) ?? null;
+    if (packedGradients.size >= PACKED_GRADIENT_CACHE_SIZE) {
+      const oldest = packedGradients.keys().next().value;
+      if (oldest !== undefined) packedGradients.delete(oldest);
+    }
+    packedGradients.set(key, packed);
+  }
+  return packed;
+}
+
 function sameGradient(a: MaterialGradient, b: MaterialGradient): boolean {
   if (!a?.length || !b?.length) return !a?.length === !b?.length;
   return (
@@ -161,8 +187,10 @@ export class PolylineMesh
   private _pendingLineDistanceAndEnds?: BufferAttribute;
   /**
    * The geometry's `line_progress`, kept off the geometry until the line has
-   * a gradient. Absent when the source does not measure where its lines lie
-   * on the whole line (a vector tile).
+   * a gradient, so a line never given one does not upload it. Its array stays
+   * in memory until then: only the worker can rebuild it. Absent when the
+   * source does not measure where its lines lie on the whole line (a vector
+   * tile); polygon outlines of a source that does carry negative values.
    */
   private _pendingLineProgress?: BufferAttribute;
   private _hasLineProgress = false;
@@ -424,6 +452,8 @@ export class PolylineMesh
         blur: meshMaterial.blur,
         gradient: this._gradientFor(meshMaterial.gradient),
         gradientRange: this._lineProgressRange,
+        gradientMaxWidth:
+          this.ctx.viewContext.getRenderer().capabilities.maxTextureSize,
         lineDashAtlas: this.ctx.viewContext.getLineDashAtlasUniform(),
         lineDashSegments: this._lineSegmentTexture,
         isTexturized,
@@ -607,21 +637,19 @@ export class PolylineMesh
   /**
    * The packed gradient of the material's `gradient`, repacked only when its
    * stops change; `null` without one. A line whose source does not measure
-   * its progress draws `color`, with a warning.
+   * its progress (a vector tile) draws `color`, with a warning.
    */
   private _gradientFor(stops: MaterialGradient): PackedLineGradient | null {
     if (!sameGradient(stops, this._gradientStops)) {
       this._gradientStops = stops;
-      this._packedGradient = stops?.length
-        ? (packLineGradientHex(stops) ?? null)
-        : null;
+      this._packedGradient = stops?.length ? packMaterialGradient(stops) : null;
     }
     if (!this._packedGradient) return null;
     if (!this._hasLineProgress) {
       if (!warnedGradientWithoutProgress) {
         warnedGradientWithoutProgress = true;
         console.warn(
-          "polyline: `gradient` needs a `geojson` source, which measures where each line lies on the whole line; lines of other sources draw with `color`.",
+          "polyline: `gradient` needs a `geojson` source, which measures where each line lies on the whole line; lines of a `vector-tile` source draw with `color`.",
         );
       }
       return null;

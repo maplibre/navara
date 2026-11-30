@@ -1495,8 +1495,8 @@ pub struct PolylineMaterial {
     /// MapLibre's `line-gradient`: stops of a progress from `0` at the line's
     /// first position to `1` at its last, by length in Web Mercator over the
     /// whole line (a `geojson` source only; a `vector-tile` line draws
-    /// `color`). Linear between two stops, clamped outside them. `[]` removes
-    /// it.
+    /// `color`, and a polygon outline the color at progress `0`). Linear
+    /// between two stops, clamped outside them. `[]` removes it.
     #[wasm_bindgen(getter_with_clone)]
     pub gradient: Option<Vec<PolylineGradientStop>>,
     /// Alternating dash and gap lengths, in multiples of the line width,

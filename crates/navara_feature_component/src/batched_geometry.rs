@@ -166,9 +166,10 @@ pub struct PolylineGeometryAccumulator {
     /// end caps even when its endpoints coincide.
     pub ring_flags: Vec<u8>,
     /// Per polyline, two entries: where its first and last position lie on the
-    /// whole line it was cut from, as fractions of that line's length
-    /// ([`LINE_PROGRESS_UNKNOWN`] for both when the source does not measure
-    /// it). Empty when no polyline of the batch has it.
+    /// whole line it was cut from, as fractions of that line's length, or
+    /// [`LINE_PROGRESS_UNKNOWN`] for both on a polygon outline, which has no
+    /// progress (MapLibre draws it at progress 0). Empty when the source does
+    /// not measure progress at all (a vector tile).
     pub line_progress: Vec<f32>,
     pub crs: CRS,
 }
@@ -189,24 +190,13 @@ impl PolylineGeometryAccumulator {
         }
     }
 
-    /// Records one polyline's progress range, `None` when it is unknown.
-    /// Before the first known one, the batch keeps no entries at all.
+    /// Records the progress range of the polyline just tracked, `None` for one
+    /// without progress (a polygon outline).
     pub fn push_line_progress(&mut self, progress: Option<[f64; 2]>) {
-        let line_index = self.points_sizes.len() - 1;
-        match progress {
-            Some([start, end]) => {
-                if self.line_progress.is_empty() {
-                    self.line_progress
-                        .resize(line_index * 2, LINE_PROGRESS_UNKNOWN);
-                }
-                self.line_progress.extend([start as f32, end as f32]);
-            }
-            None if !self.line_progress.is_empty() => {
-                self.line_progress
-                    .extend([LINE_PROGRESS_UNKNOWN, LINE_PROGRESS_UNKNOWN]);
-            }
-            None => {}
-        }
+        let [start, end] = progress.map_or([LINE_PROGRESS_UNKNOWN; 2], |[start, end]| {
+            [start as f32, end as f32]
+        });
+        self.line_progress.extend([start, end]);
     }
 
     /// Convert to a handle-based component, storing Vec data in BufferStore.
@@ -681,13 +671,13 @@ mod tests {
         assert!(buf.is_empty());
     }
 
-    /// A batch keeps no progress until a line has one, then one pair per line.
+    /// One pair per line, unknown for a line without progress.
     #[test]
-    fn polyline_line_progress_is_kept_per_line_once_known() {
+    fn polyline_line_progress_is_kept_per_line() {
         let mut acc = PolylineGeometryAccumulator::new(CRS::Geographic);
         acc.points_sizes.push(6);
         acc.push_line_progress(None);
-        assert!(acc.line_progress.is_empty());
+        assert_eq!(acc.line_progress, vec![-1., -1.]);
         acc.points_sizes.push(6);
         acc.push_line_progress(Some([0.5, 0.75]));
         acc.points_sizes.push(6);

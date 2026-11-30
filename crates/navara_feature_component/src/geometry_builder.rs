@@ -243,7 +243,7 @@ impl GeometryGroups {
     /// `ring` marks a polygon ring, whose repeated first vertex is a seam to
     /// join rather than two ends to cap. `progress` is where the first and last
     /// point lie on the whole line the polyline was cut from, as fractions of
-    /// its length, when the source measures it.
+    /// its length; `None` for a polygon outline, which has none.
     /// Returns `(batch_index, commit_batch_id)`.
     pub fn track_polyline(
         &mut self,
@@ -792,7 +792,7 @@ mod test {
                 assert_eq!(acc.batch_indices, vec![0, 1]);
                 // The ring intent rides along per polyline.
                 assert_eq!(acc.ring_flags, vec![0, 1]);
-                // The first line's progress is unknown, the second's is not.
+                // The first line has no progress, the second has.
                 assert_eq!(acc.line_progress, vec![-1., -1., 0.25, 0.5]);
             }
             _ => panic!("expected Polylines"),
