@@ -15,10 +15,10 @@ use super::{
 pub struct PolylineGeometry {
     pub attributes: PolylineGeometryAttributes,
     pub indices: Vec<u32>,
-    /// The line's length from its first position to its last: meters along
-    /// the wall bottom for a volume line, which is where the lengths so far
-    /// of its segments are measured, and the position's units for a flat one.
-    pub line_length: f64,
+    /// A volume line's length from its first position to its last, in meters
+    /// along the wall bottom, where the lengths so far of its segments are
+    /// measured. `None` for a flat line.
+    pub line_length: Option<f64>,
 }
 
 pub const DEFAULT_POLYLINE_GRANULARITY_METERS: f64 = 9999.;
@@ -252,7 +252,7 @@ pub fn create_polyline_geometry(
     Some(PolylineGeometry {
         attributes,
         indices,
-        line_length,
+        line_length: Some(line_length),
     })
 }
 
@@ -794,7 +794,7 @@ pub fn create_flat_polyline_geometry(
             line_distance_and_ends: Some(crate::FloatAttribute::new(line_distance_and_ends, 4)),
         },
         indices,
-        line_length: line_length as f64,
+        line_length: None,
     })
 }
 
@@ -1677,15 +1677,27 @@ mod test {
             assert_eq!(starts.len(), 4);
             assert_eq!(starts[0].0, 0.0);
             let (last_start, last_length) = starts[3];
+            let line_length = geometry.line_length.unwrap();
             assert!(
-                (geometry.line_length - (last_start + last_length)).abs() < 1e-2,
-                "ring {ring}: length {} but the last segment ends at {}",
-                geometry.line_length,
+                (line_length - (last_start + last_length)).abs() < 1e-2,
+                "ring {ring}: length {line_length} but the last segment ends at {}",
                 last_start + last_length
             );
             // Four sides of 0.1 degrees near the equator.
-            assert!((geometry.line_length - 4.0 * 11_100.0).abs() < 200.0);
+            assert!((line_length - 4.0 * 11_100.0).abs() < 200.0);
         }
+
+        // A flat line's positions are in tile units, not meters.
+        let flat = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
+            positions: vec![
+                navara_math::Vec3::new(0.0, 0.0, 0.0),
+                navara_math::Vec3::new(0.5, 0.0, 0.0),
+            ],
+            width: 1.0,
+            ring: false,
+        })
+        .unwrap();
+        assert_eq!(flat.line_length, None);
     }
 
     #[test]

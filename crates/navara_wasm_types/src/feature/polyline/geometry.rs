@@ -19,8 +19,8 @@ impl ConstructedPolylineGeometry {
     }
 
     /// Sets the length of the geometry's single line, in meters.
-    pub fn with_line_length(mut self, line_length: f64) -> Self {
-        self.line_length = Some(line_length);
+    pub fn with_line_length(mut self, line_length: Option<f64>) -> Self {
+        self.line_length = line_length;
         self
     }
 }

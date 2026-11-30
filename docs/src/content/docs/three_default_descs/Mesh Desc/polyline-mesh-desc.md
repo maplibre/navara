@@ -285,13 +285,13 @@ import { Color } from "@navaramap/three";
 
 **Description:** Colors the line along its length instead of with `color`, following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last, measured by length on the ground. Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values, so the caps take the color of their end. Two stops at the same progress make a hard change.
 
-A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. Unlike MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. The transparent parts of the line still pick. With `ring`, the progress jumps from `1` back to `0` at the seam. A gradient takes up to 16 stops in ascending `progress`, and `[]` removes it.
+A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. Unlike MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. Where the opacity reaches `0`, the line draws nothing and hides nothing behind it, but it still picks. With `ring`, the progress jumps from `1` back to `0` at the seam. A gradient takes up to 16 stops in ascending `progress`, and `[]` removes it.
 
-| Field | Type | Description |
-| --- | --- | --- |
-| `progress` | `number` | Where the stop lies along the line, from `0` to `1` |
-| `color` | `Color` | Color of the line at the stop |
-| `opacity` | `number \| undefined` | Opacity of the line at the stop, from `0` to `1`. Defaults to `1` |
+| Field      | Type                  | Description                                                       |
+| ---------- | --------------------- | ----------------------------------------------------------------- |
+| `progress` | `number`              | Where the stop lies along the line, from `0` to `1`               |
+| `color`    | `Color`               | Color of the line at the stop                                     |
+| `opacity`  | `number \| undefined` | Opacity of the line at the stop, from `0` to `1`. Defaults to `1` |
 
 **Default:** `undefined`
 
@@ -494,7 +494,11 @@ const source = view.addSource({
 view.addLayer({
   type: "vector",
   source,
-  polyline: { color: new Color().setHex(0xff6b2c), width: 4, clampToGround: true },
+  polyline: {
+    color: new Color().setHex(0xff6b2c),
+    width: 4,
+    clampToGround: true,
+  },
 });
 line.delete();
 ```

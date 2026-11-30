@@ -6,7 +6,13 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PolylineMeshDesc, type PolylineMeshConfig } from "./PolylineMeshDesc";
 
 /** Base props the last mounted polyline enhancer holds. */
-const enhancer = vi.hoisted(() => ({ base: {} as Record<string, unknown> }));
+const enhancer = vi.hoisted(() => ({
+  base: {} as Record<string, unknown>,
+  /** `update()` calls since the last mount. */
+  updates: 0,
+}));
+/** Calls to the stubbed `packLineGradient`. */
+const packCalls = vi.hoisted(() => ({ count: 0 }));
 /** The materials the geometry builder was called with. */
 const builtMaterials = vi.hoisted(() => [] as Record<string, unknown>[]);
 
@@ -47,6 +53,7 @@ vi.mock("@navaramap/three", async () => {
     SOLID_DASH_ROW: 0,
     // Validated like the real one, packed into what a test can read back.
     packLineGradient: (stops: { progress: number }[]) => {
+      packCalls.count++;
       if (stops.some((s) => !(s.progress >= 0 && s.progress <= 1))) {
         throw new RangeError("gradient: progress outside [0, 1]");
       }
@@ -69,9 +76,11 @@ vi.mock("@navaramap/three", async () => {
     createPolylineMaterialEnhancer: () => ({
       mount: (props: { base: Record<string, unknown> }) => {
         enhancer.base = { ...props.base };
+        enhancer.updates = 0;
       },
       update: (props: { base: Record<string, unknown> }) => {
         Object.assign(enhancer.base, props.base);
+        enhancer.updates++;
       },
       states: () => ({}),
       mutates: () => ({
@@ -318,6 +327,32 @@ describe("PolylineMeshDesc gradient", () => {
 
     desc.onUpdateConfig({ polyline: { gradient: [] } });
     expect(enhancer.base.gradient).toBeNull();
+  });
+
+  it("updates the material once per positions update", () => {
+    // A clamped line also updates it when it watches the new ground.
+    const desc = create({
+      positions: [A, B],
+      gradient: stops,
+      clampToGround: false,
+    });
+    desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
+    expect(enhancer.updates).toBe(1);
+    expect(enhancer.base.lineLength).toBe(200);
+  });
+
+  it("packs the gradient only when a patch sets it", () => {
+    const desc = create({ positions: [A, B], gradient: stops });
+    const packed = enhancer.base.gradient;
+    packCalls.count = 0;
+
+    desc.onUpdateConfig({ polyline: { width: 3, positions: [A, C] } });
+    expect(packCalls.count).toBe(0);
+    expect(enhancer.base.gradient).toBe(packed);
+
+    desc.onUpdateConfig({ polyline: { gradient: stops.slice(1) } });
+    expect(packCalls.count).toBe(1);
+    expect(enhancer.base.gradient).toMatchObject({ count: 1 });
   });
 
   it("takes no length from an empty line", () => {

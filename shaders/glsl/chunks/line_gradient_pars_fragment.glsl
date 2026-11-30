@@ -4,6 +4,9 @@
 // clamped before the first and after the last. See packLineGradient.
 
 #define NVR_LINE_GRADIENT_MAX_STOPS 16
+// Below half an 8-bit step, a stretch of the line is invisible: it draws
+// nothing.
+#define NVR_LINE_GRADIENT_HIDDEN_ALPHA (0.5 / 255.0)
 
 // Stop i's progress is component i % 4 of entry i / 4; they ascend.
 uniform vec4 nvr_uLineGradientProgress[NVR_LINE_GRADIENT_MAX_STOPS / 4];
@@ -14,9 +17,7 @@ uniform int nvr_uLineGradientStopCount;
 uniform float nvr_uLineLength;
 
 float nvr_lineGradientStopProgress(int stop) {
-    vec4 group = nvr_uLineGradientProgress[stop / 4];
-    int component = stop - (stop / 4) * 4;
-    return component == 0 ? group.x : component == 1 ? group.y : component == 2 ? group.z : group.w;
+    return nvr_uLineGradientProgress[stop / 4][stop % 4];
 }
 
 // The straight-alpha sRGB color at `progress`. Where two stops share a

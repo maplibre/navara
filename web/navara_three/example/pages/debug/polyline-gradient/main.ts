@@ -14,6 +14,10 @@
  *
  * The "route" row is a route that fades in 40 m ahead of a vehicle and fades
  * out at its far end; the pane's "vehicle" slider moves the vehicle along it.
+ *
+ * The "hidden half" row (3D column only) holds a line 40 m up whose second
+ * half fades out to opacity 0, drawn before a cyan line 5 m up under it.
+ * Where the upper line is invisible, it must not hide the cyan line.
  */
 import ThreeView, {
   Color,
@@ -152,7 +156,8 @@ const COLUMNS = ["clampToGround", "3D"];
 const UNCLAMPED_HEIGHT = 5;
 const ORACLE_ROW = ROWS.length;
 const ROUTE_ROW = ORACLE_ROW + 1;
-const ROW_COUNT = ROUTE_ROW + 1;
+const HIDDEN_ROW = ROUTE_ROW + 1;
+const ROW_COUNT = HIDDEN_ROW + 1;
 
 const columnLng = (column: number): number =>
   ORIGIN.lng + column * (COLUMN_WIDTH + COLUMN_GAP);
@@ -340,12 +345,48 @@ const moveVehicle = () => {
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
+// ── Hidden half: an invisible stretch hides nothing behind it ──────────────
+
+const hiddenPositions = (height: number): LatLngHeight[] => [
+  { lng: columnLng(1), lat: rowLat(HIDDEN_ROW), height },
+  { lng: columnLng(1) + COLUMN_WIDTH, lat: rowLat(HIDDEN_ROW), height },
+];
+/** Drawn first, so an invisible stretch that wrote depth would hide the line under it. */
+const HIDDEN_HALF = [
+  stop(0, PINK),
+  stop(0.4, PINK),
+  stop(0.5, PINK, 0),
+  stop(1, PINK, 0),
+];
+const hiddenMesh = view.addMesh<PolylineMeshDesc>({
+  polyline: {
+    ...lineStyle(1),
+    positions: hiddenPositions(0),
+    height: 40,
+    gradient: HIDDEN_HALF,
+  },
+  lit: false,
+});
+view.addMesh<PolylineMeshDesc>({
+  polyline: {
+    ...lineStyle(1),
+    positions: hiddenPositions(0),
+    color: new Color().setStyle("#00e5ff"),
+    // Blended, so it draws after the line above it.
+    transparent: true,
+    opacity: 0.99,
+  },
+  lit: false,
+});
+
 const labelOf = (row: number): string =>
   row === ORACLE_ROW
     ? "oracle (references below)"
-    : row === ROUTE_ROW
-      ? "route ahead of a vehicle"
-      : ROWS[row].label;
+    : row === HIDDEN_ROW
+      ? "hidden half over a cyan line"
+      : row === ROUTE_ROW
+        ? "route ahead of a vehicle"
+        : ROWS[row].label;
 
 const labelFeatures = () => {
   const features = [];
@@ -395,12 +436,17 @@ labelLayer.on("featureUpdated", ({ evaluator }) => {
 
 // ── Pane ────────────────────────────────────────────────────────────────────
 
-const allMeshes = () => [...rowMeshes.flat(), ...oracleMeshes];
+const allMeshes = () => [...rowMeshes.flat(), ...oracleMeshes, hiddenMesh];
 
 const applyGradient = () => {
   allMeshes().forEach((mesh) => {
     const index = rowMeshes.flat().indexOf(mesh);
-    const gradient = index === -1 ? ORACLE : ROWS[index % ROWS.length].gradient;
+    const gradient =
+      mesh === hiddenMesh
+        ? HIDDEN_HALF
+        : index === -1
+          ? ORACLE
+          : ROWS[index % ROWS.length].gradient;
     mesh.update({ polyline: { gradient: params.gradient ? gradient : [] } });
   });
   moveVehicle();
@@ -475,6 +521,19 @@ const screenOf = (lng: number, lat: number, height = 0) => {
         reference: screenOf(lng, rowLat(ORACLE_ROW) - REFERENCE_OFFSET, height),
       };
     }),
+  /**
+   * Where the hidden-half row's lines lie on the screen: in the upper line's
+   * opaque half and in its invisible half.
+   */
+  hiddenSamples: () =>
+    [0.2, 0.75].map((progress) => ({
+      progress,
+      point: screenOf(
+        columnLng(1) + progress * COLUMN_WIDTH,
+        rowLat(HIDDEN_ROW),
+        UNCLAMPED_HEIGHT,
+      ),
+    })),
   setGradient: (on: boolean) => {
     params.gradient = on;
     pane.refresh();

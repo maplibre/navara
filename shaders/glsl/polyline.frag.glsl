@@ -27,6 +27,7 @@ in vec3 vNormal;
 #endif
 #if defined(NVR_USE_LINE_DASH) || defined(NVR_LINE_GRADIENT)
     // A dash pattern or a gradient reads the fragment's place along the line.
+    #define NVR_USE_LINE_LENGTH
     flat in vec4 nvr_vLineDash;
     flat in vec2 nvr_vLineDashPlaneScale;
 #endif
@@ -319,6 +320,15 @@ void main() {
     #include <logdepthbuf_fragment>
 #endif
 
+#ifdef NVR_USE_LINE_LENGTH
+    // Both planes face into the segment, so the distances to them along the
+    // segment split it at the fragment. Past a plane, in a cap at the line's
+    // own end, the distance along the segment runs past it too.
+    float nvrSegmentFromStart = nvr_vLineDashPlaneScale.x * nvrFromStart;
+    float nvrSegmentToEnd = nvr_vLineDashPlaneScale.y * nvrToEnd;
+    float nvrAlongSegment = nvr_vLineDash.x * nvrSegmentFromStart / (nvrSegmentFromStart + nvrSegmentToEnd);
+#endif
+
 #ifdef NVR_USE_LINE_BLUR
     float nvrBeyondLineEnd = 0.0;
     bool nvrRoundCap = false;
@@ -328,10 +338,7 @@ void main() {
         int nvrCapRow = int(nvr_vLineDash.w + 0.5);
         if (nvrCapRow > 0) {
             nvrRoundCap = nvr_lineDashRound(nvrCapRow);
-            nvrBeyondLineEnd = max(
-                -nvr_vLineDashPlaneScale.x * nvrFromStart,
-                -nvr_vLineDashPlaneScale.y * nvrToEnd
-            );
+            nvrBeyondLineEnd = max(-nvrSegmentFromStart, -nvrSegmentToEnd);
         }
     #endif
     // How far inside the line's cut the fragment lies, in pixels, so that the
@@ -375,15 +382,17 @@ void main() {
     // The fragment's progress along the line: its length so far over the
     // line's length. Past the line's ends, in a cap, it clamps, so the cap
     // takes the end's color.
-    float nvrGradientFromStart = nvr_vLineDashPlaneScale.x * nvrFromStart;
-    float nvrGradientToEnd = nvr_vLineDashPlaneScale.y * nvrToEnd;
-    float nvrGradientAlong = nvr_vLineDash.x * nvrGradientFromStart / (nvrGradientFromStart + nvrGradientToEnd);
     float nvrGradientProgress = clamp(
-        nvr_vLineDash.y / nvr_uLineLength + (nvr_vLineDash.z + nvrGradientAlong) / nvr_uLineLength,
+        nvr_vLineDash.y / nvr_uLineLength + (nvr_vLineDash.z + nvrAlongSegment) / nvr_uLineLength,
         0.0,
         1.0
     );
     vec4 nvrGradientColor = nvr_lineGradientColor(nvrGradientProgress);
+    // Where the gradient fades the line out, it draws nothing, as a dash gap:
+    // no color, and no depth to hide what lies behind. It still picks.
+    if (nvrGradientColor.a < NVR_LINE_GRADIENT_HIDDEN_ALPHA && nvr_uPickable <= 0.0) {
+        discard;
+    }
 #endif
 
 #ifdef NVR_USE_LINE_FADE
@@ -407,15 +416,9 @@ void main() {
     // Row 0 is a solid line. Gaps stay pickable.
     int nvr_lineDashRow = int(nvr_vLineDash.w + 0.5);
     if (nvr_lineDashRow > 0 && nvr_uPickable <= 0.0) {
-        // Both planes face into the segment, so the distances to them along
-        // the segment split it at the fragment.
-        float nvr_fromStart = nvr_vLineDashPlaneScale.x
-            * nvr_planeDistance(v_startPlaneNormalEcAndHalfWidth.xyz, v_startPlaneOffsetEc, positionEc);
-        float nvr_toEnd = nvr_vLineDashPlaneScale.y
-            * nvr_planeDistance(v_endPlaneNormalEc, v_endPlaneOffsetEc, positionEc);
         // A square cap past the line's end takes the pattern at the end; a
         // round one shows the round dashes reaching past the end.
-        float nvr_alongSegment = nvr_vLineDash.x * nvr_fromStart / (nvr_fromStart + nvr_toEnd);
+        float nvr_alongSegment = nvrAlongSegment;
         if (!nvr_lineDashRound(nvr_lineDashRow)) {
             nvr_alongSegment = clamp(nvr_alongSegment, 0.0, nvr_vLineDash.x);
         }

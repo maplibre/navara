@@ -162,6 +162,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private dashRow = SOLID_DASH_ROW;
   /** The current line's length in meters; 0 while empty. */
   private lineLength = 0;
+  /** The style's gradient, packed for the material. */
+  private gradient: PackedLineGradient | undefined;
   /** The current geometry's segment table. */
   private readonly lineSegments: { value: DataTexture | null } = {
     value: null,
@@ -221,7 +223,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     const style = this.style;
     // Before anything starts watching the ground, so a rejected gradient
     // leaves nothing behind.
-    const gradient = packLineGradient(style.gradient ?? []);
+    this.gradient = packLineGradient(style.gradient ?? []);
 
     this.pickBatchId = this.config.pickable
       ? this.ctx.genGlobalBatchId()
@@ -248,7 +250,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     const enhancer = createPolylineMaterialEnhancer(material);
     enhancer.mount({
       base: {
-        ...this.baseProps(style, gradient),
+        ...this.baseProps(style),
         useRTE: true,
         isTexturized: false,
         pickable: false,
@@ -306,14 +308,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     return usesGroundNormals(this.style) && !this.empty;
   }
 
-  /**
-   * Enhancer props derived from the style, shared by mount and update.
-   * `gradient` is the style's, packed before the style is committed.
-   */
-  private baseProps(
-    style: NonNullable<Description["polyline"]>,
-    gradient: PackedLineGradient | undefined,
-  ) {
+  /** Enhancer props derived from the style, shared by mount and update. */
+  private baseProps(style: NonNullable<Description["polyline"]>) {
     return {
       color: style.color?.toHex(),
       opacity: style.opacity,
@@ -322,7 +318,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       width: style.width,
       maxWidth: style.maxWidth,
       blur: style.blur,
-      gradient: gradient ?? null,
+      gradient: this.gradient ?? null,
       lineLength: this.lineLength,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
@@ -400,6 +396,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     if (!this._instance || transform.equals(this.bakedTransform)) return;
     const shadedWithGroundNormals = this.shadesWithGroundNormals();
     this.replaceGeometry(this.buildGeometry(this.style, transform));
+    this.enhancer?.update({ base: { lineLength: this.lineLength } });
     this.bakedTransform = transform;
     if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
       this.ctx.emit("gbufferRequirementsChanged");
@@ -420,7 +417,6 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private adoptLine(built: BuiltLine): void {
     this.empty = built.empty;
     this.lineLength = built.empty ? 0 : built.lineLength;
-    this.enhancer?.update({ base: { lineLength: this.lineLength } });
     this.lineSegments.value?.dispose();
     if (built.empty) {
       this.lineSegments.value = null;
@@ -526,12 +522,16 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       Object.assign(next, patch);
       // Build and pack before committing anything, so a throwing patch
       // leaves the descriptor as it was.
-      const gradient = packLineGradient(next.gradient ?? []);
+      const gradient =
+        patch.gradient !== undefined
+          ? packLineGradient(patch.gradient)
+          : this.gradient;
       const built = geometryChanged
         ? this.buildGeometry(next, this.bakedTransform)
         : undefined;
 
       Object.assign(style, next);
+      this.gradient = gradient;
       const clamped = isClampedToGround(style);
 
       // `clampToGround` is a geometry key, so a toggle always rebuilds.
@@ -543,7 +543,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
       this.enhancer.update({
         base: {
-          ...this.baseProps(style, gradient),
+          ...this.baseProps(style),
           groundCulling: clamped,
           useGroundNormals: style.useGroundNormals,
         },
