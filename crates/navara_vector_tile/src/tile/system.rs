@@ -264,7 +264,9 @@ pub fn update_tiles(
                         &mut tc,
                         &mut activations,
                         run,
-                        TakeBack::NoData,
+                        TakeBack::NoData {
+                            under: zero_tile_handle,
+                        },
                         &rendered_tiles,
                         &features,
                         &mut renderable_features,
@@ -2288,7 +2290,6 @@ pub(crate) mod keep_drawn_descendants_tests {
     /// with the z1 tiles built as the texturized fallback before the z2
     /// tiles took over.
     #[test]
-    #[ignore = "bug: a built clamp-to-ground tile that is not drawn when a tile above it without data at the source is selected stays a drape source"]
     fn it_should_drape_nothing_when_the_selected_root_has_no_data_over_built_fallbacks() {
         let (mut app, scene) = clamp_to_ground_scene();
         set_absent(&mut app, &scene, ROOT);
@@ -2300,6 +2301,40 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert!(!is_drawn(&app, &scene, DRAWN_CHILD));
 
         assert_eq!(draped(&app, &scene, ROOT), vec![]);
+    }
+
+    /// A clamp-to-ground layer: a zoom-out selects `DRAWN_CHILD`, which the
+    /// source has no data for, nor for its siblings, while `PARENT`, which
+    /// stands in, loads. The tiles drawn under `DRAWN_CHILD` stay drawn, and
+    /// a terrain tile there still drapes their scenes.
+    #[test]
+    fn it_should_keep_draping_the_drawn_tiles_under_a_selected_tile_without_data_while_its_parent_loads()
+     {
+        let (mut app, scene) = clamp_to_ground_scene();
+        {
+            let config = traversal_config(&mut app, &scene);
+            config.max_zoom = 3;
+            config.overscaled_max_zoom = 3;
+        }
+        settle(&mut app, &scene);
+        let under: Vec<Coords> = children_of(DRAWN_CHILD)
+            .into_iter()
+            .filter(|c| is_drawn(&app, &scene, *c))
+            .collect();
+        assert!(!under.is_empty());
+        for child in children_of(PARENT) {
+            set_absent(&mut app, &scene, child);
+        }
+
+        set_pending(&mut app, &scene, PARENT, true);
+        let max_sse = (tile(&app, &scene, PARENT).sse + tile(&app, &scene, DRAWN_CHILD).sse) / 2.;
+        app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+        settle(&mut app, &scene);
+
+        for c in under {
+            assert!(is_drawn(&app, &scene, c), "{c:?} is not drawn");
+            assert_eq!(draped(&app, &scene, c), vec![c]);
+        }
     }
 
     /// A clamp-to-ground layer: a zoom-out selects the root, which takes over

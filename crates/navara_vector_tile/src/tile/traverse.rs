@@ -552,7 +552,7 @@ pub fn traverse_tile(
                     tc,
                     activations,
                     run.clone(),
-                    TakeBack::NoData,
+                    TakeBack::NoData { under: children[i] },
                     rendered_tiles,
                     features,
                     renderable_features,
@@ -925,6 +925,11 @@ impl PendingActivations {
         run.end - kept_end
     }
 
+    /// Whether `handle` is queued in `range` (between two [`Self::mark`]s).
+    pub fn is_queued(&self, range: Range<usize>, handle: TileHandle) -> bool {
+        self.queued[range].iter().any(|tile| tile.handle == handle)
+    }
+
     /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
     /// screen.
     pub fn any_drawn(&self, range: Range<usize>) -> bool {
@@ -984,19 +989,21 @@ impl PendingActivations {
 pub(crate) enum TakeBack {
     /// A tile above them is drawn in their place.
     HandOver,
-    /// Nothing is drawn where they are: the source has no data there and no
+    /// Nothing is drawn under `under`: the source has no data there and no
     /// ancestor stands in. The tiles kept for a tile that failed for good
     /// stay queued.
-    NoData,
+    NoData { under: TileHandle },
 }
 
 /// Takes back and hides the tiles queued in `run` (between two
 /// [`PendingActivations::mark`]s), and returns how many it took back. A
 /// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
-/// relies on, unless nothing is drawn there ([`TakeBack::NoData`]) or the
-/// tile is under one with no data at the source: the drape resolve looks
-/// for finer sources under a tile without a scene, so it would keep draping
-/// it where that tile's area shows nothing or the tile standing in for it.
+/// relies on, unless the tile is under one with no data at the source: the
+/// drape resolve looks for finer sources under a tile without a scene, so
+/// it would keep draping it where that tile's area shows nothing or the tile
+/// standing in for it. On [`TakeBack::NoData`], no tile under `under` but
+/// the kept ones stays a drape source, whether queued, hidden earlier (a
+/// fallback the tiles under it took over from) or pooled.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_back(
     qt: &mut VectorTileQuadtree,
@@ -1008,8 +1015,8 @@ pub(crate) fn take_back(
     features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
     renderable_features: &mut Query<&mut RenderableFeature>,
 ) -> usize {
-    let no_data = matches!(reason, TakeBack::NoData);
-    activations.take_back(run, no_data, |handle, under_absent| {
+    let no_data = matches!(reason, TakeBack::NoData { .. });
+    let taken = activations.take_back(run.clone(), no_data, |handle, under_absent| {
         tc.kept_off_view.remove(&handle);
         write_activation(
             tc,
@@ -1019,12 +1026,38 @@ pub(crate) fn take_back(
             renderable_features,
             false,
         );
-        if (no_data || under_absent)
-            && let Some(tile) = qt.qt.get_mut(handle)
-        {
+        if under_absent && let Some(tile) = qt.qt.get_mut(handle) {
             record_drape_source(tile, tc, None);
         }
-    })
+    });
+    if let TakeBack::NoData { under } = reason {
+        let kept = run.start..run.end - taken;
+        drop_drape_sources_under(qt, tc, activations, kept, under);
+    }
+    taken
+}
+
+/// Drops every tile under `handle` as a drape source, except the tiles
+/// queued in `kept` and those under them.
+fn drop_drape_sources_under(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    activations: &PendingActivations,
+    kept: Range<usize>,
+    handle: TileHandle,
+) {
+    let child_count = qt.qt.get(handle).unwrap().children.len();
+    for i in 0..child_count {
+        let child = qt.qt.get(handle).unwrap().children[i];
+        if activations.is_queued(kept.clone(), child) {
+            continue;
+        }
+        let Some(tile) = qt.qt.get_mut(child) else {
+            continue;
+        };
+        record_drape_source(tile, tc, None);
+        drop_drape_sources_under(qt, tc, activations, kept.clone(), child);
+    }
 }
 
 /// Whether the traversal descended through the tile in the last pass: a

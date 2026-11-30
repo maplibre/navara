@@ -31,7 +31,9 @@
 //!   tile above them is drawn. A tile the source has no data for counts as
 //!   having no data for the finest-data rule, but nothing drawn under it is
 //!   kept for it. For a texturized layer, a terrain tile where nothing is
-//!   drawn under such a tile drapes no scene of it or of a tile under it.
+//!   drawn under such a tile drapes no scene of it or of a tile under it;
+//!   a built tile above it may be draped there (the rule's clamp-to-ground
+//!   exception).
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the
 //!   memory budget, nothing pooled may be evicted and no tile is kept drawn
@@ -285,20 +287,14 @@ enum KnownBug {
     /// A texturized tile falls back to drawing itself over drawn tiles under
     /// it while the selected tiles replacing them are not on screen yet.
     TexturizedFallbackOverDrawn,
-    /// A built texturized tile that is not drawn when a tile above it that
-    /// the source has no data for is selected, with no tile standing in,
-    /// stays a drape source: a fallback the tiles under it took over from,
-    /// or a tile hidden behind the horizon and pooled.
-    BuiltSceneDrapedUnderAbsent,
 }
 
 impl KnownBug {
-    const ALL: [KnownBug; 5] = [
+    const ALL: [KnownBug; 4] = [
         KnownBug::RootTakesOverUnbuilt,
         KnownBug::StartsUnderFailedTile,
         KnownBug::BudgetDropsDrawnTiles,
         KnownBug::TexturizedFallbackOverDrawn,
-        KnownBug::BuiltSceneDrapedUnderAbsent,
     ];
 }
 
@@ -513,10 +509,6 @@ struct Explorer {
     budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     ever_drawn_off_view: BTreeSet<Coords>,
-    /// Tiles that stopped being drawn in the drawn area when the selection
-    /// put them under a tile without data at the source with none standing
-    /// in, and are still there and not drawn again.
-    taken_back_under_absent: BTreeSet<Coords>,
 }
 
 impl Explorer {
@@ -589,7 +581,6 @@ impl Explorer {
             left_view: BTreeSet::new(),
             budget_culled_before: vec![],
             ever_drawn_off_view: BTreeSet::new(),
-            taken_back_under_absent: BTreeSet::new(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
@@ -1332,13 +1323,6 @@ impl Explorer {
         self.reach.passes += 1;
         self.reach.hidden += hidden;
         self.reach.hidden_max = self.reach.hidden_max.max(hidden);
-        self.taken_back_under_absent
-            .retain(|d| !after.contains(d) && target.is_under_absent_alone(*d));
-        for &d in before.difference(&after) {
-            if self.is_drawn_area(d) && target.is_under_absent_alone(d) {
-                self.taken_back_under_absent.insert(d);
-            }
-        }
         let previous = std::mem::replace(&mut self.previous, before.clone());
         self.record_reach(&previous, &before, &after, &target);
         self.holding = after
@@ -1669,8 +1653,9 @@ impl Explorer {
     /// `settled-selection-is-sse-rule`, for the drape of a texturized layer:
     /// where the selection draws nothing because the source has no data for
     /// a selected tile (or the finest data) and no tile above it stands in,
-    /// a terrain tile drapes no scene of that tile or of one under it. A
-    /// built ancestor of it may back the drape there.
+    /// a terrain tile drapes no scene of that tile or of one under it. The
+    /// scene of a built strict ancestor of that tile may still be draped
+    /// there: the rule's clamp-to-ground exception.
     fn check_settled_drape(&mut self, selection: &Target) -> Result<(), String> {
         let (max_zoom, _) = self.config();
         let world = self.app.world();
@@ -1691,11 +1676,7 @@ impl Explorer {
                 .into_iter()
                 .filter(|s| ancestors_and_self(*s).any(|a| a == absent))
                 .collect();
-            let built_scene_draped = self.masked.masks(KnownBug::BuiltSceneDrapedUnderAbsent)
-                && under_absent
-                    .iter()
-                    .all(|s| !self.taken_back_under_absent.contains(s));
-            if !under_absent.is_empty() && !built_scene_draped {
+            if !under_absent.is_empty() {
                 return Err(format!(
                     "settled-selection-is-sse-rule (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
                     self.drawn
@@ -2065,8 +2046,10 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_one
     run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
 
+/// A texturized tile drawn under one the source has no data for goes behind
+/// the horizon and is pooled; back in view, the tile without data is
+/// selected outside the frustum, and the pooled scene is not draped there.
 #[test]
-#[ignore = "bug: a built clamp-to-ground tile that is not drawn when a tile above it without data at the source is selected stays a drape source"]
 fn it_should_drape_nothing_under_a_selected_tile_without_data_after_a_glance() {
     use Action::*;
     let variant = Variant {
