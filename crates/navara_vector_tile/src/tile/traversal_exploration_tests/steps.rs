@@ -1,0 +1,272 @@
+//! The outside events ([`Action`]), their weights and how they apply.
+
+use bevy_ecs::prelude::*;
+use proptest::prelude::*;
+
+use crate::tile::system::keep_drawn_descendants_tests::Coords;
+
+use super::expectation::ancestors_and_self;
+use super::explorer::Explorer;
+
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Action {
+    /// Moves the camera above the equator at `lng * 45°`, through a 20° or
+    /// 90° wide view.
+    Look {
+        lng: u8,
+        narrow: bool,
+    },
+    /// Turns the camera by `steps * 5.625°` of longitude, keeping its view.
+    Turn(i8),
+    /// Picks a max SSE between the errors of two zoom levels.
+    SetMaxSse(u8),
+    /// The data of an outstanding request arrives.
+    Deliver(u8),
+    /// An outstanding request fails, for good.
+    Fail(u8),
+    /// The frontend builds the features of a selected tile...
+    Construct(u8),
+    /// ...and reports them rendered.
+    Report(u8),
+    Traverse,
+    /// Passes with every request answered and every selected tile built and
+    /// reported in between: the tiles of the view get drawn.
+    Load,
+    /// Like [`Action::Load`], but only the selected tiles arrive: the tiles a
+    /// texturized layer requests to stand in for them keep loading.
+    LoadSelected,
+    /// Picks the next coarser max SSE and runs a pass: the tiles drawn hold
+    /// the area while the coarser ones load.
+    ZoomOut,
+    /// Turns the camera away (by `steps * 11.25°`, or behind the horizon for
+    /// 0), runs a pass, optionally answers every request, and turns back:
+    /// the tiles holding drawn tiles leave the view and come back with their
+    /// data in another state.
+    Glance {
+        steps: u8,
+        deliver: bool,
+    },
+    /// [`Action::ZoomOut`], then [`Action::Glance`]: the coarser tiles leave
+    /// and come back while they load.
+    HoldAndGlance {
+        steps: u8,
+        deliver: bool,
+    },
+    /// Narrows the view, then [`Action::LoadSelected`] and
+    /// [`Action::Glance`]: the tiles a texturized layer requests to stand in
+    /// leave the frustum and come back while they load.
+    LoadSelectedAndGlance {
+        steps: u8,
+        deliver: bool,
+    },
+    /// [`Action::ZoomOut`], then the coarser tile with the most drawn tiles
+    /// under it fails for good.
+    ZoomOutAndFail,
+    /// [`Action::LoadSelected`] through a 90° wide view, then a pass through
+    /// a 20° wide view turned by `steps * 11.25°`, and the view turns back.
+    /// With a tight budget, the budget is twice the memory usage for that
+    /// pass and 3/4 of it for another one: a texturized layer keeps the tiles
+    /// that left the frustum drawn, then eviction is needed.
+    GlanceOverBudget(u8),
+    /// With a tight budget, the application sets the budget to
+    /// `(6 + n % 5) / 8` of the memory the tiles in use take (outside the
+    /// retention pool), then a pass runs: lowering and raising it closes the
+    /// load gate and holds it closed between the eviction target and the
+    /// budget.
+    SetBudget(u8),
+}
+
+pub(super) fn action() -> impl Strategy<Value = Action> {
+    prop_oneof![
+        2 => (0..8u8, any::<bool>()).prop_map(|(lng, narrow)| Action::Look { lng, narrow }),
+        2 => (-3..=3i8).prop_map(Action::Turn),
+        2 => any::<u8>().prop_map(Action::SetMaxSse),
+        3 => any::<u8>().prop_map(Action::Deliver),
+        1 => any::<u8>().prop_map(Action::Fail),
+        2 => any::<u8>().prop_map(Action::Construct),
+        2 => any::<u8>().prop_map(Action::Report),
+        4 => Just(Action::Traverse),
+        1 => Just(Action::Load),
+        1 => Just(Action::LoadSelected),
+        1 => Just(Action::ZoomOut),
+        1 => (0..4u8, any::<bool>()).prop_map(|(steps, deliver)| Action::Glance { steps, deliver }),
+        2 => (0..4u8, any::<bool>())
+            .prop_map(|(steps, deliver)| Action::HoldAndGlance { steps, deliver }),
+        3 => (1..4u8, any::<bool>())
+            .prop_map(|(steps, deliver)| Action::LoadSelectedAndGlance { steps, deliver }),
+        1 => Just(Action::ZoomOutAndFail),
+        2 => (1..4u8).prop_map(Action::GlanceOverBudget),
+        2 => any::<u8>().prop_map(Action::SetBudget),
+    ]
+}
+
+impl Explorer {
+    /// Applies the action and returns it with the tile an index picked.
+    pub(super) fn apply(&mut self, action: &Action) -> Result<String, String> {
+        let pick = |items: usize, i: u8| (items > 0).then(|| i as usize % items);
+        let picked = |c: Option<Coords>| match c {
+            Some(c) => format!("({c:?})"),
+            None => "(none)".to_string(),
+        };
+        let resolved = match *action {
+            Action::Look { lng, narrow } => {
+                self.look(lng as f64 * 45., narrow);
+                format!("{action:?}")
+            }
+            Action::Turn(steps) => {
+                let (lng, narrow) = self.camera;
+                self.look(lng + steps as f64 * 5.625, narrow);
+                format!("{action:?}")
+            }
+            Action::SetMaxSse(i) => {
+                let i = i as usize % self.max_sse_choices.len();
+                self.max_sse_choice = i;
+                self.set_max_sse(self.max_sse_choices[i]);
+                format!("SetMaxSse({i})")
+            }
+            Action::LoadSelected => {
+                self.load_selected()?;
+                "LoadSelected".to_string()
+            }
+            Action::LoadSelectedAndGlance { steps, deliver } => {
+                self.look(self.camera.0, true);
+                self.load_selected()?;
+                self.glance(steps, deliver)?;
+                format!("{action:?}")
+            }
+            Action::ZoomOut => format!("ZoomOut(to {})", self.zoom_out()?),
+            Action::GlanceOverBudget(steps) => {
+                let (lng, narrow) = self.camera;
+                self.look(lng, false);
+                self.load_selected()?;
+                self.look(lng + steps as f64 * 11.25, true);
+                if self.variant.tight_budget {
+                    self.set_budget(self.usage() * 2);
+                }
+                self.traverse_and_check()?;
+                if self.variant.tight_budget {
+                    self.set_budget(self.usage() * 3 / 4);
+                    self.traverse_and_check()?;
+                }
+                self.look(lng, narrow);
+                format!("{action:?}")
+            }
+            Action::SetBudget(n) => {
+                if self.variant.tight_budget {
+                    let budget = self.set_budget(self.hard_usage() * (6 + n as u64 % 5) / 8);
+                    self.traverse_and_check()?;
+                    format!("SetBudget(to {budget})")
+                } else {
+                    "SetBudget(none)".to_string()
+                }
+            }
+            Action::ZoomOutAndFail => {
+                let i = self.zoom_out()?;
+                let drawn = self.drawn.clone();
+                let c = self.outstanding().into_iter().max_by_key(|c| {
+                    drawn
+                        .iter()
+                        .filter(|d| ancestors_and_self(**d).skip(1).any(|a| a == *c))
+                        .count()
+                });
+                if let Some(c) = c {
+                    self.reach.failed_in_view |= self.is_in_view(c);
+                    self.mock().failed.insert(c);
+                }
+                format!("ZoomOutAndFail(to {i}, {})", picked(c))
+            }
+            Action::Glance { steps, deliver } => {
+                self.glance(steps, deliver)?;
+                format!("{action:?}")
+            }
+            Action::HoldAndGlance { steps, deliver } => {
+                let i = self.zoom_out()?;
+                self.glance(steps, deliver)?;
+                format!("{action:?}(to {i})")
+            }
+            Action::Deliver(i) => {
+                let outstanding = self.outstanding();
+                let c = pick(outstanding.len(), i).map(|i| outstanding[i]);
+                if let Some(c) = c {
+                    self.deliver(c);
+                }
+                format!("Deliver{}", picked(c))
+            }
+            Action::Fail(i) => {
+                let outstanding = self.outstanding();
+                let c = pick(outstanding.len(), i).map(|i| outstanding[i]);
+                if let Some(c) = c {
+                    self.reach.failed_in_view |= self.is_in_view(c);
+                    self.mock().failed.insert(c);
+                }
+                format!("Fail{}", picked(c))
+            }
+            Action::Construct(i) => {
+                let unbuilt = self.unbuilt();
+                let tile = pick(unbuilt.len(), i).map(|i| unbuilt[i]);
+                if let Some((_, e)) = tile {
+                    self.construct(e);
+                }
+                format!("Construct{}", picked(tile.map(|(c, _)| c)))
+            }
+            Action::Report(i) => {
+                let unreported = self.unreported();
+                let renderable = pick(unreported.len(), i).map(|i| unreported[i]);
+                if let Some((_, r)) = renderable {
+                    self.report(r);
+                }
+                format!("Report{}", picked(renderable.map(|(c, _)| c)))
+            }
+            Action::Traverse => {
+                self.traverse_and_check()?;
+                "Traverse".to_string()
+            }
+            Action::Load => {
+                self.traverse_and_check()?;
+                self.deliver_everything();
+                self.traverse_and_check()?;
+                self.build_everything();
+                self.traverse_and_check()?;
+                "Load".to_string()
+            }
+        };
+        Ok(resolved)
+    }
+
+    pub(super) fn load_selected(&mut self) -> Result<(), String> {
+        self.traverse_and_check()?;
+        let target = self.selection().tiles;
+        for c in self.outstanding() {
+            if target.contains(&c) {
+                self.deliver(c);
+            }
+        }
+        self.traverse_and_check()?;
+        self.build_everything();
+        self.traverse_and_check()
+    }
+
+    pub(super) fn zoom_out(&mut self) -> Result<usize, String> {
+        let i = (self.max_sse_choice + 1).min(self.max_sse_choices.len() - 1);
+        self.max_sse_choice = i;
+        self.set_max_sse(self.max_sse_choices[i]);
+        self.traverse_and_check()?;
+        Ok(i)
+    }
+
+    pub(super) fn glance(&mut self, steps: u8, deliver: bool) -> Result<(), String> {
+        let (lng, narrow) = self.camera;
+        let turn = if steps == 0 {
+            180.
+        } else {
+            steps as f64 * 11.25
+        };
+        self.look(lng + turn, narrow);
+        self.traverse_and_check()?;
+        if deliver {
+            self.deliver_everything();
+        }
+        self.look(lng, narrow);
+        Ok(())
+    }
+}
