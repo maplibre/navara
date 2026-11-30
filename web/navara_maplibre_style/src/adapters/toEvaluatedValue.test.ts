@@ -733,6 +733,10 @@ describe("line-blur", () => {
     expect(blurAt(expr, {}, 13)).toBe(5);
   });
 
+  it("writes a 0 that a global-state expression reaches", () => {
+    expect(blurAt(["case", ["global-state", "glow"], 5, 0], {}, 10)).toBe(0);
+  });
+
   it("follows a zoom expression", () => {
     const expr = ["interpolate", ["linear"], ["zoom"], 10, 0, 14, 8];
     expect(blurAt(expr, {}, 10)).toBe(0);
