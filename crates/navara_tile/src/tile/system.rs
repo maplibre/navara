@@ -5412,6 +5412,96 @@ mod draped_slot_tests {
         assert_eq!(material(&app, mesh_entity).opacities, vec![0.1, 0.2, 0.4]);
     }
 
+    /// user: raster-material-scopes-drape-slots — a layer's `raster` material
+    /// sets the slot of its imagery, elevation heatmap or hillshade alike:
+    /// `opacity` and `color` come from it (the frontend applies `color` to
+    /// imagery only), a hidden layer takes no slot whatever it draws, and an
+    /// `opacity` update reaches the slot on the next run.
+    #[test]
+    fn raster_material_sets_every_slot_kind() {
+        let mut app = App::new();
+        let ready = || DataRequester {
+            status: DataRequesterStatus::Success,
+            ..Default::default()
+        };
+        let hillshade = app.world_mut().spawn(ready()).id();
+        let hidden_hillshade = app.world_mut().spawn(ready()).id();
+        let with = |mut l: TilesLayer, color: u32| {
+            l.source_id = Some("dem".to_string());
+            if let Some(Appearance::TerrainTile(m)) = l.appearance.as_mut() {
+                m.color = color;
+            }
+            l
+        };
+        app.world_mut()
+            .spawn((with(layer("I", 0.1, true, false), 0xff0000), Order(0)));
+        let mut heatmap = with(layer("E", 0.5, true, false), 0x00ff00);
+        heatmap.elevation_heatmap_config = Some(navara_material::ElevationHeatmapConfig {
+            max_height: 100.,
+            min_height: 0.,
+            logarithmic: false,
+            log_boundary: 0.,
+            filter: "linear".to_string(),
+            color_map_hash: None,
+            color_stops_hash: None,
+        });
+        let e = app.world_mut().spawn((heatmap, Order(1))).id();
+        let h = app
+            .world_mut()
+            .spawn((with(layer("H", 0.25, true, true), 0x0000ff), Order(2)))
+            .id();
+        app.world_mut()
+            .spawn((with(layer("HX", 0.9, false, true), 0xffffff), Order(3)));
+        let mesh_entity = setup(
+            TilingScheme::Geographic { tms: true },
+            Some(vec![None, None, Some(hillshade), Some(hidden_hillshade)]),
+            RasterTileQuadtree::new_with_linear_qt(),
+            &mut app,
+        );
+        app.world_mut()
+            .resource_mut::<navara_source::SourceStore>()
+            .add(
+                "dem".to_string(),
+                navara_source::Source::RasterDem(navara_source::RasterDemSource {
+                    source_id: "dem".to_string(),
+                    url: String::new(),
+                    tms: false,
+                    elevation_decoder: Default::default(),
+                    tile_size: 512,
+                    min_zoom: 0,
+                    max_zoom: 14,
+                    overscaled_max_zoom: 14,
+                }),
+            );
+
+        app.update();
+        let m = material(&app, mesh_entity);
+        assert_eq!(m.opacities, vec![0.1, 0.5, 0.25]);
+        assert_eq!(m.colors, vec![0xff0000, 0x00ff00, 0x0000ff]);
+        assert_eq!(m.is_hillshades, vec![false, false, true]);
+        assert_eq!(
+            m.elevation_heatmap_layers
+                .iter()
+                .map(|d| d.as_ref().map(|d| d.layer_id.as_str()))
+                .collect::<Vec<_>>(),
+            vec![None, Some("E"), None]
+        );
+        assert_eq!(
+            m.texture_fragments,
+            Some(vec![None, None, Some(hillshade)]),
+            "the hidden hillshade layer takes no slot"
+        );
+
+        for (layer, opacity) in [(e, 0.75), (h, 0.)] {
+            let mut l = app.world_mut().get_mut::<TilesLayer>(layer).unwrap();
+            if let Some(Appearance::TerrainTile(m)) = l.appearance.as_mut() {
+                m.opacity = opacity;
+            }
+        }
+        app.update();
+        assert_eq!(material(&app, mesh_entity).opacities, vec![0.1, 0.75, 0.]);
+    }
+
     /// On WebMercator terrain each slot binds its layer's own fragment, looked
     /// up by the sorted layer index: hiding the middle layer must not shift the
     /// next layer onto the hidden layer's texture.

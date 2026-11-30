@@ -309,7 +309,8 @@ that is **shown AND bound to a texture**:
 - **`CompositeLayer`** — a discriminated union: `raster` (a raster tile *or* a
   texturized vector scene), `hillshade`, or `elevationHeatmap`. Each carries its
   `absSlot`, `region` (`raster` | `vector`), `texture`, and UV transform; raster
-  layers also carry color / opacity / water. On Geographic terrain, `raster`
+  layers also carry color / opacity / water, `elevationHeatmap` and
+  `hillshade` layers opacity. On Geographic terrain, `raster`
   **and** `elevationHeatmap` layers carry a `reproject` `[south, north]`
   latitude range, supplied by the slot's drape resolver (`slotReproject`) —
   hillshade is terrain-side and never reprojects (see
@@ -404,7 +405,7 @@ per tile by `TileTextureCache`. The single quad draw writes all of them:
 | --- | --- | --- |
 | `color` | rgba | Alpha-over composited diffuse (last opaque writer wins) |
 | `attr` | r / g / b / a | `isWater` / `isTexturized` / `0` / `(winningSlot+1)/255` |
-| `normal` | rgb / a | Hillshade normal in `[0,1]` / `1` when present else `0` |
+| `normal` | rgb / a | Hillshade normal in `[0,1]` / the hillshade's opacity, `0` when none |
 
 Only the main shader's hillshade branch reads `normal`, so the atlas has that
 attachment only while the tile's main material compiles that branch
@@ -413,7 +414,7 @@ material rather than the bake's own layer list, which counts a hillshade layer
 only once its texture has loaded, so the atlas does not change shape when that
 texture arrives. Without the attachment, the composite shader does not declare
 its location 2 output and the tile's `normal` output is `null`: three binds an
-all-zero texture (`a = 0`, as if no hillshade slot won).
+all-zero texture (`a = 0`, as if no hillshade slot wrote a normal).
 
 A tile has no atlas until its first bake. `runCompositePassIfDirty` asks the
 cache for an atlas of the needed shape (`prepareAtlasForBake`): the current one
@@ -460,14 +461,14 @@ flowchart LR
 
   subgraph CP["Stage 4 · tileHillshadeEnhancer"]
     Z["perSlotPostSample:<br/>texColor = 0 (no color)"]
-    N["postLoop:<br/>sample normal × exaggeration<br/>(last hillshade slot wins)"]
+    N["postLoop:<br/>sample normal<br/>(last hillshade slot with opacity > 0 wins)"]
   end
 
-  CP --> NB["atlas.normal<br/>rgb = normal, a = 1"]
+  CP --> NB["atlas.normal<br/>rgb = normal, a = opacity"]
   NB --> MS
 
   subgraph MS["Stage 5 · main shader"]
-    TBN["if a > 0.5:<br/>build TBN from geometric N,<br/>rotate DEM normal to view space"]
+    TBN["if a > 0:<br/>exaggerate, build TBN from geometric N,<br/>rotate DEM normal to view space,<br/>blend it in by a"]
   end
 
   MS --> LIT["Lambert lighting<br/>uses perturbed normal"]
@@ -477,20 +478,29 @@ It touches three places that must agree:
 
 - **Material type** — `shouldUseNormal()` selects `MeshLambertMaterial` (instead
   of the cheaper `MeshBasicMaterial`) and sets the `USE_HILLSHADE` define when
-  any hillshade slot is active; normal-based lighting needs Lambert.
+  any hillshade slot is active with an opacity above 0; normal-based lighting
+  needs Lambert. At opacity 0 the tile gets the material it has without the
+  hillshade.
 - **Bake (stage 4)** — `tileHillshadeEnhancer` zeroes the slot's color, then in
-  `postLoop` unpacks each hillshade slot's normal, applies
-  `uHillshadeExaggeration`, and writes the last one into the normal attachment
-  with `a = 1` (neutral `0.5,0.5,1`, `a = 0` when none).
+  `postLoop` unpacks the normal of each hillshade slot whose opacity
+  (`raster.opacity`) is above 0 and writes the last one into the normal
+  attachment with `a` = that opacity (neutral `0.5,0.5,1`, `a = 0` when none).
+  The normal is stored unexaggerated.
 - **Sample (stage 5)** — `generateTileNormalFragmentMaps` samples `uNormalAtlas`;
-  when `a > 0.5` it rebuilds a TBN basis from the geometric normal `N` (with a
-  pole fallback), rotates the stored DEM normal into view space, and replaces
-  `normal` so lighting reacts to the terrain micro-relief.
+  when `a > 0` it applies `uHillshadeExaggeration`, rebuilds a TBN basis from
+  the geometric normal `N` (with a pole fallback) and rotates the DEM normal
+  into view space. At `a = 1` that normal replaces `normal` exactly. Below 1 it
+  is blended in, `normalize(mix(normal, hillshadeNormal, a))`, toward the
+  normal the tile uses without a hillshade (the vertex normal when the mesh has
+  one, else the ellipsoid normal), so lighting reacts to the terrain
+  micro-relief in proportion to the opacity. Where `a = 0` (no hillshade data
+  yet, or outside the DEM) the tile keeps that same normal.
 
 The composite feature set (`deriveCompositeFeatures`, layer-derived) and the main
 shader's `USE_HILLSHADE` (define-derived) stay consistent: an active hillshade
-layer implies the define, and when no hillshade slot wins a pixel the normal
-attachment's `a = 0` short-circuits the main-shader branch anyway.
+layer implies the define, and when no hillshade slot writes a normal (none is
+loaded, or every one has opacity 0) the normal attachment's `a = 0`
+short-circuits the main-shader branch.
 
 ## Scheduling: per-frame and dirty tracking
 

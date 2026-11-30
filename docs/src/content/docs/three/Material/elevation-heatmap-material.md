@@ -158,6 +158,19 @@ view.addLayer({
 });
 ```
 
+### Semi-transparent heatmap
+
+The heatmap has no opacity of its own. Set it with the layer's [`raster.opacity`](../../../three/material/raster-material/#opacity) to see the imagery below through it.
+
+```typescript
+view.addLayer({
+  type: "raster",
+  source: dem,
+  raster: { opacity: 0.5 },
+  elevationHeatmap: { maxHeight: 3000, minHeight: 0 },
+});
+```
+
 ### Customizing the colormap
 
 Each layer can have its own color map. Define it using the `colorMap` property.

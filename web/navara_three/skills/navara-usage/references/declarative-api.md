@@ -56,6 +56,7 @@ Quantized-mesh terrain uses `type: "quantized-mesh"` sources (or `CesiumIonPlugi
 
 ## Elevation heatmap
 
+- **`raster` sets visibility and opacity for `hillshade` and `elevationHeatmap` too.** Neither material has an `opacity`: `raster: { opacity: 0.5 }` makes the heatmap semi-transparent and fades the hillshade (0 = shaded as without it), and `raster.show: false` hides either. `raster.color` tints imagery only. A layer with both `hillshade` and `elevationHeatmap` draws only the hillshade.
 - **`elevationHeatmap`: colors come from a per-layer RGBA `colorMap`.** The material itself is unlit and needs no terrain layer or lights; each layer's `colorMap` property supplies the colors as a flattened RGBA Float32Array (`ColorMap.flatten()` produces it with alpha 1; a length that is not a multiple of 4, e.g. an old flattened RGB array, is rejected with a warning and the layer falls back to grayscale, but an RGB array whose length happens to be a multiple of 4 is silently misread). Entries are evenly spaced over `minHeight`..`maxHeight`; for unevenly spaced stops (e.g. a MapLibre-style color ramp) pass `colorStops` (ascending meters, one per entry), which places each color exactly and makes min/max/logarithmic irrelevant to the colors. `layer.update()` and `view.updateLayerById()` both update a colorMap; an update that omits `colorMap`/`colorStops` keeps the current values, and an explicit `colorMap: undefined` switches back to grayscale.
 
 ## Update / delete semantics (easy to get wrong)

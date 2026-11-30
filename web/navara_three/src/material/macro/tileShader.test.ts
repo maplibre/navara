@@ -108,8 +108,24 @@ describe("generateTileNormalFragmentMaps", () => {
     });
     const matches = src.match(/texture2D\(uNormalAtlas/g) ?? [];
     expect(matches.length).toBe(1);
-    expect(src).toContain("atlasNormalSample.a > 0.5");
+    // .a is the hillshade's opacity: blend toward the hillshade normal by it.
+    expect(src).toContain("atlasNormalSample.a > 0.0");
+    expect(src).toContain(
+      "normalize(mix(normal, hillshadeNormal, atlasNormalSample.a))",
+    );
     expect(src).toContain("uHillshadeExaggeration");
+  });
+
+  it("keeps the vertex normal under a hillshade as its base", () => {
+    // Pixels with no hillshade normal, and the blend below opacity 1, use the
+    // normal the tile has without a hillshade: the vertex normal when the mesh
+    // has one.
+    const src = generateTileNormalFragmentMaps({
+      ...FEATURES_OFF,
+      hasHillshade: true,
+    });
+    expect(src).toMatch(/#if USE_VERTEX_NORMAL\s*\n/);
+    expect(src).not.toContain("!USE_HILLSHADE");
   });
 
   it("omits the water surface when neither water nor a watermask is present", () => {

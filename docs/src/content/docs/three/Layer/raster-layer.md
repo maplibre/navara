@@ -18,13 +18,15 @@ A `raster` layer renders a [`raster-tile`](../../../three/source/raster-tile-sou
 
 | Material                                                                              | Config key         | Description                                                     |
 | ------------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------- |
-| [RasterMaterial](../../../three/material/raster-material/)                       | `raster`           | Imagery appearance (color, opacity, …).                        |
+| [RasterMaterial](../../../three/material/raster-material/)                       | `raster`           | Visibility and opacity of the layer, and the imagery's color.  |
 | [HillshadeMaterial](../../../three/material/hillshade-material/)                 | `hillshade`        | Shaded relief from a `raster-dem` source.                      |
 | [ElevationHeatmapMaterial](../../../three/material/elevation-heatmap-material/)  | `elevationHeatmap` | Color-coded elevation from a `raster-dem` source.              |
 
 :::note
 `hillshade` and `elevationHeatmap` decode DEM tiles, so they require a `raster-dem` source. The elevation decoder is taken from the source (`raster-dem`'s `elevationDecoder`), not from the render options.
 :::
+
+`raster` applies to whatever the layer draws. `show` hides the hillshade or the elevation heatmap too, and `opacity` sets the opacity of the imagery and the elevation heatmap and how strongly the hillshade shades the terrain. `color` tints only the imagery. A layer that sets both `hillshade` and `elevationHeatmap` draws only the hillshade.
 
 ## Examples
 

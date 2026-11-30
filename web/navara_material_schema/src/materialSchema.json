@@ -1383,14 +1383,27 @@
       }
     ],
     "raster": [
-      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "show",
+        "kind": "boolean",
+        "doc": "Whether the layer is drawn: its imagery, hillshade or elevation heatmap.",
+        "default": true,
+        "applies": "live"
+      },
       {
         "name": "color",
         "kind": "color",
+        "doc": "Tint of the imagery. The hillshade and the elevation heatmap ignore it.",
         "default": 16777215,
         "applies": "live"
       },
-      { "name": "opacity", "kind": "number", "default": 1, "applies": "live" },
+      {
+        "name": "opacity",
+        "kind": "number",
+        "doc": "Opacity of the imagery or the elevation heatmap, from 0 to 1. For a hillshade, the strength of its shading: 0 shades the terrain as without the hillshade.",
+        "default": 1,
+        "applies": "live"
+      },
       {
         "name": "showBoundingBox",
         "kind": "boolean",

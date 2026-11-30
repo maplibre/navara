@@ -142,6 +142,8 @@ export type RasterCompositeLayer = CompositeLayerBase & {
 /** A DEM-derived normal map; contributes no color, only a hillshade normal. */
 export type HillshadeCompositeLayer = CompositeLayerBase & {
   kind: "hillshade";
+  /** How strongly the hillshade normal replaces the tile's own normal. */
+  opacity: number;
 };
 
 /** A DEM elevation raster colorized through the shared colormap. */
