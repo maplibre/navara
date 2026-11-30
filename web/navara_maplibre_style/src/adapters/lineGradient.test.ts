@@ -233,6 +233,33 @@ describe("toLineGradient", () => {
     expect(warn).toHaveBeenCalledOnce();
   });
 
+  // standard: maplibre-gl-js draw_line.ts picks the pattern program before
+  // the gradient ones; a dash array keeps the gradient (lineGradientSDF).
+  it("leaves the gradient to a line-pattern, not to a line-dasharray", () => {
+    const gradient = [
+      "interpolate",
+      ["linear"],
+      ["line-progress"],
+      0,
+      "red",
+      1,
+      "blue",
+    ];
+    const withPaint = (paint: Record<string, unknown>) =>
+      ({
+        id: "line",
+        type: "line",
+        source: "lines",
+        paint: { "line-gradient": gradient, ...paint },
+      }) as StyleLayer;
+    expect(
+      toLineGradient(withPaint({ "line-pattern": "dots" }), GEOJSON),
+    ).toBeUndefined();
+    expect(
+      toLineGradient(withPaint({ "line-dasharray": [2, 1] }), GEOJSON),
+    ).toHaveLength(2);
+  });
+
   it("ignores a layer without line-gradient", () => {
     expect(
       toLineGradient(

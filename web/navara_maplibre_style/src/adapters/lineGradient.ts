@@ -61,17 +61,21 @@ function toStop(progress: number, value: unknown): LineGradientStop {
  *
  * MapLibre draws a gradient only for a `geojson` source with
  * `lineMetrics: true`; for any other source this warns and returns
- * `undefined`, so the line draws with `line-color`.
+ * `undefined`, so the line draws with `line-color`. A layer with a
+ * `line-pattern` also gets none, as MapLibre draws the pattern instead.
  */
 export function toLineGradient(
   styleLayer: StyleLayer,
   source: SourceLike,
 ): LineGradientStop[] | undefined {
   if (styleLayer.type !== "line") return undefined;
-  const expression = (
-    styleLayer.paint as Record<string, unknown> | undefined
-  )?.["line-gradient"];
+  const paint = styleLayer.paint as Record<string, unknown> | undefined;
+  const expression = paint?.["line-gradient"];
   if (expression === undefined) return undefined;
+  // MapLibre draws a `line-pattern` instead (`draw_line.ts` picks the pattern
+  // program first). With `line-dasharray` it colors the dashes by the
+  // gradient (the `line-gradient-dasharray/*` render tests), as Navara does.
+  if (paint?.["line-pattern"] !== undefined) return undefined;
 
   if (source?.type !== "geojson" || source.lineMetrics !== true) {
     console.warn(
