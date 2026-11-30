@@ -244,16 +244,16 @@ pub fn traverse_tile(
     let meets_error = sse <= degrade.effective_max_sse(max_sse, distance_from_camera);
     let meets_sse = coords_z >= traversal_config.min_zoom && meets_error;
 
+    // Set again by `PendingActivations::apply` while a tile under this one is
+    // drawn.
+    let were_children_rendered = std::mem::take(&mut tile.were_children_rendered);
+
     // The descent toward `min_zoom` ends once the traversal's budget is
     // spent. The tile has no data to show, so it is left out like a culled
     // one. A frustum-culled tile does not descend and takes no budget.
     if meets_error && !meets_sse && !is_culled_by_frustum && !tc.min_zoom_descent.try_spend() {
         return TraversalResult::Culled;
     }
-
-    // Set again by `PendingActivations::apply` while a tile under this one is
-    // drawn.
-    let were_children_rendered = std::mem::take(&mut tile.were_children_rendered);
 
     let is_renderable = is_rendered_last_frame || is_tile_ready;
     // Frustum-culled (texturized) tiles still request but demoted, so in-view

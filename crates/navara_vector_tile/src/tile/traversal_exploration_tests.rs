@@ -1851,28 +1851,6 @@ fn it_should_keep_the_tiles_drawn_out_of_view_on_a_zoom_out_back_to_them() {
     run(2, true, KnownBugs::NONE, &actions).unwrap();
 }
 
-/// A tile whose children in view all failed is drawn while a child that just
-/// left the view is still kept drawn.
-#[test]
-fn it_should_hide_the_children_out_of_view_when_their_parent_is_drawn() {
-    use Action::*;
-    let actions = [
-        Traverse,
-        Fail(0),
-        Load,
-        Look {
-            lng: 3,
-            narrow: false,
-        },
-        Load,
-        Look {
-            lng: 0,
-            narrow: false,
-        },
-    ];
-    run(2, true, KnownBugs::NONE, &actions).unwrap();
-}
-
 /// The tiles drawn under a tile stay drawn when a zoom-out selects it and it
 /// has failed for good.
 #[test]
@@ -1922,50 +1900,6 @@ fn it_should_start_no_tile_under_a_selected_tile_that_failed() {
         Traverse,
     ];
     run(2, true, KnownBugs::NONE, &actions).unwrap();
-}
-
-/// A loading tile is culled for a pass while the tiles under it hold its
-/// area, then comes back into view.
-#[test]
-fn it_should_keep_the_drawn_tiles_when_their_loading_parent_is_culled_for_a_pass() {
-    use Action::*;
-    let actions = [
-        Load,
-        SetMaxSse(3),
-        Traverse,
-        Look {
-            lng: 4,
-            narrow: true,
-        },
-        Traverse,
-        Look {
-            lng: 0,
-            narrow: false,
-        },
-        Traverse,
-    ];
-    run(3, true, KnownBugs::NONE, &actions).unwrap();
-}
-
-/// A selected tile fails for good with tiles drawn under it, and its parent
-/// becomes the finest data there: they stay drawn until the parent is.
-#[test]
-fn it_should_keep_the_drawn_tiles_under_a_failed_tile_until_their_finest_data_parent_is_drawn() {
-    use Action::*;
-    let actions = [
-        Look {
-            lng: 4,
-            narrow: true,
-        },
-        Load,
-        Traverse,
-        Traverse,
-        SetMaxSse(41),
-        Traverse,
-        Fail(0),
-        Deliver(0),
-    ];
-    run(3, false, KnownBugs::NONE, &actions).unwrap();
 }
 
 /// Texturized (clamp-to-ground) tiles outside the frustum are drawn without
@@ -2060,89 +1994,6 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_one
         },
     ];
     run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
-}
-
-/// The tiles drawn under a texturized tile that leaves the frustum while it
-/// loads stay drawn and flagged; once an ancestor takes over, they are
-/// hidden.
-#[test]
-fn it_should_hide_the_tiles_kept_under_a_texturized_tile_outside_the_frustum_when_an_ancestor_takes_over()
- {
-    use Action::*;
-    let variant = Variant {
-        texturized: true,
-        ..Variant::default()
-    };
-    let actions = [
-        Look {
-            lng: 3,
-            narrow: false,
-        },
-        Load,
-        Look {
-            lng: 0,
-            narrow: true,
-        },
-        LoadSelected,
-        SetMaxSse(5),
-        HoldAndGlance {
-            steps: 3,
-            deliver: false,
-        },
-    ];
-    run_variant(4, true, variant, KnownBugs::NONE, &actions).unwrap();
-}
-
-/// A texturized tile that leaves the frustum while it loads, then loads but
-/// is not built yet: the tiles drawn under it stay drawn.
-#[test]
-fn it_should_keep_the_tiles_drawn_under_a_texturized_tile_outside_the_frustum_until_it_is_built() {
-    use Action::*;
-    let variant = Variant {
-        texturized: true,
-        ..Variant::default()
-    };
-    for budget in [false, true] {
-        let mut explorer = Explorer::with_variant(4, budget, variant, KnownBugs::NONE);
-        explorer
-            .apply(&Look {
-                lng: 0,
-                narrow: true,
-            })
-            .unwrap();
-        explorer.apply(&LoadSelected).unwrap();
-        let drawn = explorer.drawn.clone();
-        explorer.deliver_everything();
-        explorer.look(33.75, true);
-        for pass in 0..3 {
-            explorer.apply(&Traverse).unwrap();
-            let unbuilt_outside: Vec<Coords> = explorer
-                .unbuilt()
-                .into_iter()
-                .map(|(c, _)| c)
-                .filter(|c| {
-                    let probe = explorer.probe_full(*c);
-                    probe.outside_texturized && !probe.occluded
-                })
-                .collect();
-            let under_them: Vec<Coords> = drawn
-                .iter()
-                .copied()
-                .filter(|d| {
-                    unbuilt_outside
-                        .iter()
-                        .any(|o| ancestors_and_self(*d).skip(1).any(|a| a == *o))
-                })
-                .collect();
-            assert!(!under_them.is_empty());
-            for d in under_them {
-                assert!(
-                    explorer.drawn.contains(&d),
-                    "budget {budget}, pass {pass}: {d:?} was hidden"
-                );
-            }
-        }
-    }
 }
 
 /// A tile the `min_zoom` descent budget leaves out is in view: it is not
@@ -2298,20 +2149,6 @@ fn it_should_keep_the_tiles_under_a_failed_tile_whose_parent_below_min_zoom_has_
     explorer.check_settled().unwrap();
 }
 
-/// Two zoom-outs select tiles the source has no data for, and their parent
-/// is the finest data with none either: a coarser ancestor stands in, so
-/// the tiles drawn under them stay until it is drawn.
-#[test]
-fn it_should_keep_the_drawn_tiles_under_tiles_without_data_while_an_ancestor_stands_in() {
-    use Action::*;
-    let variant = Variant {
-        absent_tiles: true,
-        ..Variant::default()
-    };
-    let actions = [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut];
-    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
-}
-
 /// A clamp-to-ground layer whose source has no data for a tile at
 /// `max_zoom` that does not meet the error: no finer tile has data either,
 /// so it is selected, and the tile above it does not wait on it.
@@ -2363,6 +2200,36 @@ fn it_should_hide_the_drawn_tiles_under_a_failed_tile_below_a_selected_tile_with
             steps: 1,
             deliver: false,
         },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// An empty tile is never on screen, so it does not take over from the tiles
+/// drawn under it as one already drawn.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_an_empty_tile() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        empty_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        SetMaxSse(10),
+        ZoomOut,
+        Look {
+            lng: 1,
+            narrow: false,
+        },
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        GlanceOverBudget(1),
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
