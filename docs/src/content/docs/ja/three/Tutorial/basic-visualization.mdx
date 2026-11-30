@@ -226,6 +226,8 @@ view.atmosphere.date = new Date("2026-07-16T01:00:00Z");
 
 太陽の方向は `view.atmosphere.date` から導出されます。どのマシンでも同じ見た目になるよう、UTC 文字列（`"...Z"`）で指定してください。詳細については、[SunLightDesc](../../../three_default_descs/light-desc/sun-light-desc/) を参照してください。
 
+この太陽は大気から色を求めるため、明るいベースマップは暖色寄りの色味を帯びます。白い太陽光で照らすには `sun: { applyColor: true, intensity: Math.PI }` を指定します。完全に照らされた面がベースマップ本来の明るさで描画されます（[大気システムを使わないライティング](../../../three_default_descs/light-desc/about/#大気システムを使わないライティング)を参照）。トーンマッピングを加える `addDefaultPhotorealScene()` のフォトリアルなシーンについては、[フォトリアルなシーンで明るいベースマップを使う](../../../three_default_descs/light-desc/about/#フォトリアルなシーンで明るいベースマップを使う)を参照してください。
+
 太陽は、地形レイヤーに設定した `castShadow` / `receiveShadow` オプションを通じて地形に影も落とします。シャドウマッピングはビューの構築時に有効化する必要があるため（`shadow` は初期化時にのみ設定できるオプションです）、`ThreeView` のコンストラクタ呼び出しを変更します。
 
 ```typescript

@@ -314,6 +314,48 @@
       { "name": "height", "kind": "number", "default": 1, "applies": "live" },
       { "name": "url", "kind": "string", "default": "", "applies": "live" },
       {
+        "name": "sprite",
+        "kind": "list",
+        "doc": "Icon sheets that `icon` names refer to, as MapLibre's `sprite`: a URL (a single sheet with id `\"default\"`) or a list of `{ id, url }`. A URL names the sheet without extension; `<url>.json` and `<url>.png` are fetched, or their `@2x` variants on a high-DPI screen.",
+        "default": [],
+        "applies": "live"
+      },
+      {
+        "name": "icon",
+        "kind": "string",
+        "doc": "Name of the image in `sprite` to draw, in place of `url`: `<name>` in the `\"default\"` sheet, `<id>:<name>` in the others. A name the sprite lacks, or any name without a `sprite`, draws nothing.",
+        "default": "",
+        "applies": "live"
+      },
+      {
+        "name": "outlineColor",
+        "kind": "color",
+        "doc": "Color of the halo around an `\"sdf\": true` sprite icon, in 0xRRGGBB, as MapLibre's `icon-halo-color`. Other images draw no halo. Defaults to black.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "outlineOpacity",
+        "kind": "number",
+        "doc": "Opacity of the halo, from 0 to 1. Defaults to `1.0`.",
+        "default": 1,
+        "applies": "live"
+      },
+      {
+        "name": "outlineWidth",
+        "kind": "number",
+        "doc": "Width of the halo outside the icon's edge, in screen pixels, as MapLibre's `icon-halo-width`. Defaults to `0.0`: no halo, unless `outlineBlur` draws a soft edge.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "outlineBlur",
+        "kind": "number",
+        "doc": "Width over which the halo fades out, in screen pixels, as MapLibre's `icon-halo-blur`. Defaults to `0.0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
         "name": "sizeInMeters",
         "kind": "boolean",
         "doc": "Whether the size is specified in meters. If false, the size is in pixels. Default is true.",
@@ -325,6 +367,13 @@
         "kind": "boolean",
         "doc": "Whether `size` scales the image's own pixel height instead of being the quad's height, like MapLibre's `icon-size`: `1` draws the image at its natural size. `offset` keeps the unit `sizeInMeters` gives it. Default is false.",
         "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "tintImages",
+        "kind": "boolean",
+        "doc": "Whether `color` tints images that are not SDF icons. `false` draws them in their own colors, as MapLibre's `icon-color` does; SDF icons always take `color`. Default is true.",
+        "default": true,
         "applies": "live"
       },
       {
@@ -815,6 +864,13 @@
         "kind": "number",
         "doc": "Maximum line width in pixels, clamping the rendered width regardless of zoom level. Smaller values are cheaper to render as they reduce fragment shader overdraw.",
         "default": 10000,
+        "applies": "live"
+      },
+      {
+        "name": "blur",
+        "kind": "number",
+        "doc": "Softens the line's edge: its opacity fades out toward the edge over `blur` pixels. Defaults to `0`, a hard edge.",
+        "default": 0,
         "applies": "live"
       },
       {
@@ -1436,14 +1492,27 @@
       }
     ],
     "raster": [
-      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "show",
+        "kind": "boolean",
+        "doc": "Whether the layer is drawn: its imagery, hillshade or elevation heatmap.",
+        "default": true,
+        "applies": "live"
+      },
       {
         "name": "color",
         "kind": "color",
+        "doc": "Tint of the imagery. The hillshade and the elevation heatmap ignore it.",
         "default": 16777215,
         "applies": "live"
       },
-      { "name": "opacity", "kind": "number", "default": 1, "applies": "live" },
+      {
+        "name": "opacity",
+        "kind": "number",
+        "doc": "Opacity of the imagery or the elevation heatmap, from 0 to 1. For a hillshade, the strength of its shading: 0 shades the terrain as without the hillshade.",
+        "default": 1,
+        "applies": "live"
+      },
       {
         "name": "showBoundingBox",
         "kind": "boolean",

@@ -32,10 +32,15 @@ describe("instancedSpriteBaseEnhancer/mutates", () => {
         translateViewport: true,
         sizeInMeters: false,
         sizeRelativeToImage: true,
+        tintImages: false,
         offsetDepth: false,
         alphaTest: 0.3,
         pickable: true,
         atlasSize: [512, 256] as [number, number],
+        outlineColor: 0xffffff,
+        outlineOpacity: 0.5,
+        outlineWidth: 3,
+        outlineBlur: 1,
       };
       const mutates = createBaseMutates(false, false);
       mutates.update(state);
@@ -53,11 +58,16 @@ describe("instancedSpriteBaseEnhancer/mutates", () => {
       expect(uniforms.uTranslateViewport?.value).toBe(true);
       expect(uniforms.uSizeInMeters?.value).toBe(false);
       expect(uniforms.uSizeRelativeToImage?.value).toBe(true);
+      expect(uniforms.uTintImages?.value).toBe(false);
       expect(uniforms.uOffsetDepth?.value).toBe(false);
       expect(uniforms.uAlphaTest?.value).toBe(0.3);
       expect(uniforms.nvr_uPickable?.value).toBe(1.0);
       expect(uniforms.uAtlasSize?.value.x).toBe(512);
       expect(uniforms.uAtlasSize?.value.y).toBe(256);
+      expect(uniforms.uOutlineColor?.value.getHex()).toBe(0xffffff);
+      expect(uniforms.uOutlineOpacity?.value).toBe(0.5);
+      expect(uniforms.uOutlineWidth?.value).toBe(3);
+      expect(uniforms.uOutlineBlur?.value).toBe(1);
     });
   });
 

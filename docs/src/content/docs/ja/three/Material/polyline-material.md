@@ -9,6 +9,25 @@ sidebar:
 
 ## Properties
 
+### blur :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** ラインの縁をぼかします。縁に向かって `blur` ピクセルかけて不透明度が下がります。太くぼかしたラインの上に細いラインを重ねると、光っているように見せられます。`0` で縁がくっきりします。
+
+**Default:** `0`
+
+**Example:**
+
+```typescript
+{
+  polyline: {
+    width: 12,
+    blur: 4
+  }
+}
+```
+
 ### cap
 
 **Type:** `"butt" | "round" | "square" | undefined`

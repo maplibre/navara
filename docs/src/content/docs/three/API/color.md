@@ -9,7 +9,7 @@ The `Color` class is a class for representing colors. It manages colors based on
 
 ## Basic Usage
 
-The `Color` class uses method chaining to set colors. The constructor takes no arguments, and colors are set using one of the `setRGB()`, `setHex()`, or `setStyle()` methods.
+The `Color` class uses method chaining to set colors. Colors are set using one of the `setRGB()`, `setHex()`, or `setStyle()` methods, or passed to the [constructor](#constructor) in the same forms.
 
 ```typescript
 import { Color } from "@navaramap/three";
@@ -22,6 +22,30 @@ const green = new Color().setHex(0x00ff00);
 
 // Set by CSS color string
 const blue = new Color().setStyle("#0000ff");
+```
+
+## Constructor :since[0.3.2]
+
+```typescript
+new Color()
+new Color(r: number, g: number, b: number)
+new Color(hex: number)
+new Color(style: string)
+```
+
+Without arguments, the color is white. The constructor first validates its arguments: RGB components must be finite numbers, and a hex value must be an integer from `0x000000` to `0xffffff`. Arguments that fail this check or match none of the forms, such as two numbers or a `NaN` component, throw a `TypeError` instead of leaving the color white. Valid arguments then set the color as `setRGB()`, `setHex()`, and `setStyle()` do, in the sRGB color space. The setters themselves do not validate their arguments. An unknown CSS color string logs a warning and leaves the color white, as `setStyle()` does.
+
+Unlike three.js `Color`, whose `new Color(r, g, b)` reads linear values, `new Color(r, g, b)` reads sRGB values, so `new Color(0.5, 0.5, 0.5)` is `0x808080` here and `0xbcbcbc` in three.js.
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const red = new Color(1.0, 0.0, 0.0);
+const green = new Color(0x00ff00);
+const blue = new Color("#0000ff");
+const white = new Color();
 ```
 
 ## Methods

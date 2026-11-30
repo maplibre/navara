@@ -26,6 +26,10 @@ import {
 } from "../lineDash";
 import { applyLitOption } from "../material";
 import { createPolylineMaterialEnhancer } from "../material/enhancer";
+import {
+  clampLineBlur,
+  drawsTranslucent,
+} from "../material/enhancer/polyline/polylineBaseEnhancer";
 import type { DrapeBakedMesh } from "../tileTexture/types";
 
 import {
@@ -98,8 +102,6 @@ export class PolylineMesh
   implements DrapeBakedMesh
 {
   readonly ctx: EventContext;
-  /** See {@link DrapeBakedMesh}. */
-  drapeTransparent = false;
   /** Material enhancer for managing shader state */
   private _enhancedMaterial?: ReturnType<typeof createPolylineMaterialEnhancer>;
   /** Flag indicating geometry initialization failed - mesh should never be visible */
@@ -359,6 +361,7 @@ export class PolylineMesh
         addHeight: meshMaterial.height ?? 0,
         width: meshMaterial.width,
         maxWidth: meshMaterial.maxWidth,
+        blur: meshMaterial.blur,
         lineDashAtlas: this.ctx.viewContext.getLineDashAtlasUniform(),
         lineDashSegments: this._lineSegmentTexture,
         isTexturized,
@@ -437,6 +440,11 @@ export class PolylineMesh
     attribute: BatchedAttributeName,
     value: number | number[] | boolean,
   ): boolean {
+    // Only the "material's blur" sentinel is negative in the slot.
+    if (attribute === "lineBlur" && typeof value === "number") {
+      value = clampLineBlur(value);
+    }
+
     // Write the texture first: a rejected write must not stamp any define —
     // the shaders have no safety net for an unwritten receiver.
     if (!super._updateBatchAttribute(batchId, attribute, value)) return false;
@@ -449,6 +457,16 @@ export class PolylineMesh
           base: { batchColorEnabled: true, color: 0xffffff },
         });
       }
+    }
+    // A feature's blur of 0 is a hard edge, so blending waits for a blurred
+    // one.
+    if (
+      attribute === "lineBlur" &&
+      typeof value === "number" &&
+      value > 0 &&
+      !this.getEnhancer().states().batchBlurEnabled
+    ) {
+      this.getEnhancer().update({ base: { batchBlurEnabled: true } });
     }
     return true;
   }
@@ -554,7 +572,6 @@ export class PolylineMesh
     this.visible = enhancer.states().isTexturized ? shown : shown && active;
     this.castShadow = !!material.castShadow;
     this.receiveShadow = !!material.receiveShadow;
-    this.drapeTransparent = !!material.transparent;
     applyLitOption(this.material, material.lit);
 
     const base = enhancer.states();
@@ -579,6 +596,7 @@ export class PolylineMesh
         addHeight: material.height,
         width: material.width,
         maxWidth: material.maxWidth,
+        blur: material.blur,
         dashRow: this._dashRow,
         transparent: material.transparent,
         opacity: material.opacity,
@@ -616,6 +634,14 @@ export class PolylineMesh
 
   get draped(): boolean {
     return this.getEnhancer().states().isTexturized;
+  }
+
+  /**
+   * See {@link DrapeBakedMesh}. A blurred edge draws translucent texels too.
+   */
+  get drapeTransparent(): boolean {
+    const state = this._enhancedMaterial?.states();
+    return !!state && drawsTranslucent(state);
   }
 
   get emissiveColor(): number {

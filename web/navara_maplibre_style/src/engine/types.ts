@@ -11,6 +11,7 @@ import type {
   RasterDEMSourceSpecification,
   TerrainSpecification,
   FontFacesSpecification,
+  SpriteSpecification,
 } from "@maplibre/maplibre-gl-style-spec";
 
 /**
@@ -22,6 +23,7 @@ export type ParsedStyle = {
   sources: Record<string, StyleSource>;
   layers: StyleLayer[];
   terrain?: TerrainSpecification;
+  sprite?: SpriteSpecification; // Icon sheets that icon-image names refer to
   glyphs?: string; // URL template for font glyphs (not supported, use font-faces instead)
   "font-faces"?: FontFacesSpecification; // Font face definitions
   metadata?: Record<string, unknown>; // Custom metadata
@@ -143,6 +145,7 @@ export type LinePaint = {
   "line-color"?: ValueExpression;
   "line-width"?: ValueExpression;
   "line-opacity"?: ValueExpression;
+  "line-blur"?: ValueExpression;
 };
 
 export type CircleLayer = {
@@ -245,6 +248,9 @@ export type SymbolPaint = {
   "text-halo-color"?: ValueExpression;
   "text-halo-width"?: ValueExpression;
   "text-halo-blur"?: ValueExpression;
+  "icon-halo-color"?: ValueExpression;
+  "icon-halo-width"?: ValueExpression;
+  "icon-halo-blur"?: ValueExpression;
   "text-translate"?: ValueExpression;
   "text-translate-anchor"?: ValueExpression;
   "icon-translate"?: ValueExpression;
@@ -268,6 +274,8 @@ export type FilterExpression = unknown[];
  */
 export type EvaluationContext = {
   properties: Record<string, unknown> | undefined;
+  /** Feature id read by `["id"]` (GeoJSON ids already coerced as MapLibre does). */
+  featureId?: string | number;
   zoom?: number;
   /** Terrain elevation in meters for `["elevation"]` (color-relief-color). */
   elevation?: number;
@@ -278,6 +286,8 @@ export type EvaluationContext = {
  */
 export type FeatureContext = {
   properties: Record<string, unknown> | undefined;
+  /** Feature id read by `["id"]` / legacy `$id` (GeoJSON ids already coerced as MapLibre does). */
+  featureId?: string | number;
   zoom?: number;
 };
 

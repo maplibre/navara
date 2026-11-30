@@ -23,7 +23,7 @@ export const POLYGON_BATCH_SUPPORT: BatchTextureSupport = {
 export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
   // No extrudedHeight, and no emissive: polyline.frag has no emissive
   // G-buffer output.
-  scalars: ["height", "lineWidth", "lineDash"],
+  scalars: ["height", "lineWidth", "lineBlur", "lineDash"],
   vec3s: ["color"],
 };
 
@@ -42,7 +42,7 @@ export const SPRITE_BATCH_SUPPORT: BatchTextureSupport = {
     "offsetX",
     "offsetY",
   ],
-  vec3s: ["color", "emissive"],
+  vec3s: ["color", "emissive", "outlineColor"],
 };
 
 export const TEXT_BATCH_SUPPORT: BatchTextureSupport = {

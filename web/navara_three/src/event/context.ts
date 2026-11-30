@@ -24,6 +24,8 @@ import type { ColorMapAtlas } from "../colorMapAtlas";
 import type { ViewContext } from "../core";
 import type { DeclutterManager } from "../declutter";
 import type { LayersManager } from "../layersManager";
+import { loadSpriteSheetFromUrl } from "../mesh/sprite/billboardAtlasImageLoader";
+import { SpriteCache } from "../mesh/sprite/spriteCache";
 import type { TileMesh } from "../mesh/tile";
 import type { Scenes, TexturizedSceneByTileCoordinates } from "../scene";
 import type { TextureOptions } from "../textures";
@@ -165,18 +167,25 @@ export type FeatureHandler = {
    * no owner lookup for are a no-op (currently wired: 3D Tiles models, whose
    * post-glTF/Draco-decode size undercounts otherwise). */
   reportFeatureGpuBytes: (bits: bigint, bytes: number) => void;
+  /** `featureId` is the row's top-level id (GeoJSON `id` or MVT feature id), if any. */
   readAllBatchedProperties(
     bits: bigint,
     callback: (
       batchIdx: number,
       batchId: number,
       properties?: Record<string, unknown>,
+      featureId?: string | number,
     ) => void,
   ): void;
   readFilteredBatchedProperties(
     bits: bigint,
     keys: string[],
-    callback: (batchIdx: number, batchId: number, filtered?: unknown[]) => void,
+    callback: (
+      batchIdx: number,
+      batchId: number,
+      filtered?: unknown[],
+      featureId?: string | number,
+    ) => void,
   ): void;
 };
 
@@ -220,6 +229,8 @@ type EventContextArgs = {
   hillshadeContext?: HillshadeContext;
   declutter?: DeclutterManager;
   colorMapAtlas?: ColorMapAtlas;
+  /** Defaults to one that fetches sheets over the network. */
+  sprites?: SpriteCache;
 };
 
 /**
@@ -258,6 +269,8 @@ export class EventContext {
   readonly declutter?: DeclutterManager;
   /** ColorMap atlas for elevation heatmap layers. */
   readonly colorMapAtlas?: ColorMapAtlas;
+  /** Billboard `sprite`s, loaded once for every layer and tile. */
+  readonly sprites: SpriteCache;
 
   updatedAt = 0;
 
@@ -291,5 +304,6 @@ export class EventContext {
     this.hillshadeContext = args.hillshadeContext;
     this.declutter = args.declutter;
     this.colorMapAtlas = args.colorMapAtlas;
+    this.sprites = args.sprites ?? new SpriteCache(loadSpriteSheetFromUrl);
   }
 }

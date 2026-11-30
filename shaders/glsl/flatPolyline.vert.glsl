@@ -18,6 +18,19 @@ uniform float uDrapeRtSize;
 
 flat out float nvr_vBatchId;
 
+#if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+#include chunks/line_blur_antialias;
+uniform float uLineBlur;
+// The fade in drape texels: the blur and MapLibre's antialiasing pixel.
+flat out float nvr_vLineBlur;
+#if !defined(NVR_LINE_DASH) && !defined(USE_BATCH_LINE_DASH)
+// Signed distance from the center line, and half the drawn width, in drape
+// texels; with a dash, nvr_vLineDashCoord.y and nvr_vLineDashLine.y carry them.
+out float nvr_vLineAcross;
+flat out float nvr_vLineHalfWidth;
+#endif
+#endif
+
 #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
 uniform float uLineDashRow;
 uniform sampler2D tLineDashAtlas;
@@ -65,9 +78,23 @@ void main() {
     #else
         float baseWidth = minMaxHeightAndWidth.z;
     #endif
+    #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+        // Negative batchLineBlur follows the material's blur.
+        #ifdef USE_BATCH_LINE_BLUR
+            float nvr_blur = batchLineBlur >= 0.0 ? batchLineBlur : uLineBlur;
+        #else
+            float nvr_blur = uLineBlur;
+        #endif
+        // The drape's pixel is a texel, as width maps one pixel to one, so
+        // a bake does not depend on the view's pixel ratio.
+        float nvr_antialias = nvr_lineBlurAntialias(nvr_blur, baseWidth, 1.0);
+        float nvr_drawnWidth = baseWidth + nvr_antialias;
+    #else
+        float nvr_drawnWidth = baseWidth;
+    #endif
     // Positions span [-1, 1] (2.0 units) across the drape render target,
     // so one texel of width is 2.0 / uDrapeRtSize in normalized coordinates.
-    float lineWidth = baseWidth * (2.0 / uDrapeRtSize);
+    float lineWidth = nvr_drawnWidth * (2.0 / uDrapeRtSize);
 
     // Compensate for parent tile zoom-in: when a parent tile's mesh is rendered
     // for a child tile, the ortho camera narrows its bounds, magnifying the geometry.
@@ -77,6 +104,14 @@ void main() {
 
     // Offset position by miter normal scaled by half width and miter length
     vec3 offsetPos = position + vec3(miterNormal * lineWidth * 0.5 * miterLength, 0.0);
+
+    #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+        nvr_vLineBlur = nvr_blur + nvr_antialias;
+        #if !defined(NVR_LINE_DASH) && !defined(USE_BATCH_LINE_DASH)
+            nvr_vLineAcross = sign(miterLength) * 0.5 * nvr_drawnWidth;
+            nvr_vLineHalfWidth = 0.5 * nvr_drawnWidth;
+        #endif
+    #endif
 
     #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
         #ifdef USE_BATCH_LINE_DASH
@@ -97,7 +132,7 @@ void main() {
             nvr_hasStart ? 0.0 : -1.0e20,
             nvr_hasEnd ? nvr_lineLength * nvr_toTexels : 1.0e20
         );
-        nvr_vLineDashCoord = vec2(nvr_distance * nvr_toTexels, sign(miterLength) * 0.5 * baseWidth);
+        nvr_vLineDashCoord = vec2(nvr_distance * nvr_toTexels, sign(miterLength) * 0.5 * nvr_drawnWidth);
         nvr_vLineDashDistance = line_distance_and_ends.xy;
         // The pattern's unit is the line width rounded up to a power of two of
         // the position's units. A drape level has half the texel size of the
@@ -113,8 +148,8 @@ void main() {
             float nvr_outward = nvr_distance == 0.0 ? -1.0 : 1.0;
             vec2 nvr_lineDirection = vec2(miterNormal.y, -miterNormal.x);
             offsetPos.xy += nvr_outward * nvr_lineDirection * lineWidth * 0.5;
-            nvr_vLineDashCoord.x += nvr_outward * 0.5 * baseWidth;
-            nvr_vLineDashDistance.y += nvr_outward * 0.5 * baseWidth / nvr_toTexels;
+            nvr_vLineDashCoord.x += nvr_outward * 0.5 * nvr_drawnWidth;
+            nvr_vLineDashDistance.y += nvr_outward * 0.5 * nvr_drawnWidth / nvr_toTexels;
         }
     #endif
 

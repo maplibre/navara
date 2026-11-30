@@ -17,10 +17,15 @@ import {
   type EvaluationContext,
   type PropertySpec,
   type StyleLayer,
+  type ParsedStyle,
   type SymbolLayer,
   type ValueExpression,
 } from "../engine/types";
-import { expressionUsesFeatureData } from "../utils/expressionHelpers";
+import {
+  expressionUsesFeatureData,
+  expressionUsesState,
+  expressionUsesZoom,
+} from "../utils/expressionHelpers";
 
 import {
   fromRadialOffset,
@@ -32,6 +37,8 @@ type EvaluatedResult = {
   color?: Color;
   opacity?: number;
   width?: number;
+  /** Pixels, like MapLibre's `line-blur`. */
+  blur?: number;
   size?: number;
   letterSpacing?: number;
   height?: number;
@@ -39,6 +46,8 @@ type EvaluatedResult = {
   show?: boolean;
   text?: string;
   image?: string;
+  /** Name of an icon in the billboard's `sprite`, used in place of `image`. */
+  icon?: string;
   /** Degrees clockwise, like MapLibre's `text-rotate` / `icon-rotate`. */
   rotation?: number;
   declutterPriority?: number;
@@ -49,7 +58,7 @@ type EvaluatedResult = {
   textAlign?: TextAlign;
   outlineColor?: Color;
   outlineOpacity?: number;
-  /** 1/64 em, like `outlineBlur`. */
+  /** 1/64 em for text, screen pixels for icons; `outlineBlur` too. */
   outlineWidth?: number;
   outlineBlur?: number;
 };
@@ -337,15 +346,14 @@ function processFillLayer(
 /**
  * Process fill-extrusion layer properties.
  *
- * MapLibre semantics:
- * - fill-extrusion-base: Absolute height of the bottom (default 0)
- * - fill-extrusion-height: Absolute height of the top (default 0)
+ * MapLibre places the bottom cap at `max(0, fill-extrusion-base)` and the top
+ * cap at `max(0, fill-extrusion-height)`, both in meters above ground
+ * (fill_extrusion.vertex.glsl).
  *
- * Navara semantics:
- * - height: Base height where the feature sits
- * - extrudedHeight: Extrusion delta/thickness (how much to extrude upward)
- *
- * Conversion: extrudedHeight = fill-extrusion-height - fill-extrusion-base
+ * The plugin applies these through the FeatureEvaluator, whose per-feature
+ * values are both absolute: the bottom cap sits at `height` and the top cap at
+ * `extrudedHeight` (polygonBaseEnhancer/shader.ts). This differs from the
+ * polygon material, where the top sits at `height + extrudedHeight`.
  */
 function processFillExtrusionLayer(
   result: EvaluatedResult,
@@ -357,29 +365,20 @@ function processFillExtrusionLayer(
     paintValues["fill-extrusion-opacity"],
   );
 
-  // Extract base and height values
-  const fillExtrusionBase = paintValues["fill-extrusion-base"];
-  const fillExtrusionHeight = paintValues["fill-extrusion-height"];
+  const base = paintValues["fill-extrusion-base"];
+  const top = paintValues["fill-extrusion-height"];
 
-  const base =
-    typeof fillExtrusionBase === "number" && Number.isFinite(fillExtrusionBase)
-      ? fillExtrusionBase
-      : 0; // MapLibre default
+  // Always set both: an omitted per-feature value falls back to 0, not to
+  // the other cap.
+  result.height = toExtrusionCap(base);
+  result.extrudedHeight = toExtrusionCap(top);
+}
 
-  const top =
-    typeof fillExtrusionHeight === "number" &&
-    Number.isFinite(fillExtrusionHeight)
-      ? fillExtrusionHeight
-      : 0; // MapLibre default
-
-  // Set base height
-  result.height = base;
-
-  // Calculate extrusion delta (clamped at 0 to avoid negative extrusion)
-  const extrusionDelta = Math.max(0, top - base);
-  if (extrusionDelta > 0) {
-    result.extrudedHeight = extrusionDelta;
-  }
+/** MapLibre's default of 0 for a missing value, clamped to ground level. */
+function toExtrusionCap(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, value)
+    : 0;
 }
 
 /**
@@ -388,6 +387,7 @@ function processFillExtrusionLayer(
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
     result,
@@ -400,6 +400,35 @@ function processLineLayer(
   if (typeof lineWidth === "number" && Number.isFinite(lineWidth)) {
     result.width = lineWidth;
   }
+
+  const lineBlur = paintValues["line-blur"];
+  if (
+    typeof lineBlur === "number" &&
+    Number.isFinite(lineBlur) &&
+    (lineBlur !== 0 || lineBlurCanChange(styleLayer))
+  ) {
+    result.blur = lineBlur;
+  }
+}
+
+const lineBlurCanChangeByLayer = new WeakMap<StyleLayer, boolean>();
+
+/**
+ * Whether the layer's `line-blur` can change for the same feature over time,
+ * with zoom or global or feature state. A feature keeps the last blur written
+ * for it, so only such a layer has to write a blur of 0; any other feature at
+ * 0 is left unwritten and draws the material's blur, 0 here, without a
+ * per-feature slot or shader variant.
+ */
+function lineBlurCanChange(styleLayer: StyleLayer): boolean {
+  let canChange = lineBlurCanChangeByLayer.get(styleLayer);
+  if (canChange === undefined) {
+    const paint = styleLayer.paint as Record<string, unknown> | undefined;
+    const expr = paint?.["line-blur"];
+    canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
+    lineBlurCanChangeByLayer.set(styleLayer, canChange);
+  }
+  return canChange;
 }
 
 /**
@@ -463,6 +492,56 @@ function applyTextTransform(text: string, transform: unknown): string {
   if (transform === "uppercase") return text.toLocaleUpperCase();
   if (transform === "lowercase") return text.toLocaleLowerCase();
   return text;
+}
+
+/**
+ * Apply `icon-color` and `icon-opacity`. MapLibre fades only an SDF icon's
+ * fill with `icon-color`'s alpha; plain icons and the halo ignore it. The
+ * plugin cannot tell SDF icons apart (the engine loads the sprite), and
+ * `opacity` fades the whole icon, halo included, so the alpha is dropped:
+ * `opacity` is `icon-opacity` alone.
+ */
+function applyIconColorAndOpacity(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+): void {
+  const color = toNavaraColor(paintValues["icon-color"]);
+  if (color) result.color = color.color;
+  const opacity = paintValues["icon-opacity"];
+  if (typeof opacity === "number" && Number.isFinite(opacity)) {
+    result.opacity = Math.max(0, Math.min(1, opacity));
+  }
+}
+
+/**
+ * Apply `icon-halo-*`, drawn by the engine around SDF icons only, as in
+ * MapLibre. Width and blur are screen pixels in both. An unset halo color is
+ * transparent.
+ *
+ * As for text, MapLibre skips the halo, blur included, when
+ * `icon-halo-width` reads no feature data and is 0; a data-driven width of 0
+ * still draws the blurred edge.
+ */
+function applyIconHalo(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+  haloWidthExpr: unknown,
+): void {
+  const color = paintValues["icon-halo-color"];
+  const width = paintValues["icon-halo-width"];
+  const blur = paintValues["icon-halo-blur"];
+  if (color === undefined && width === undefined && blur === undefined) return;
+
+  const halo = color === undefined ? undefined : toNavaraColor(color);
+  if (halo) result.outlineColor = halo.color;
+  result.outlineOpacity = halo?.alpha ?? 0;
+  const toPixels = (px: unknown) =>
+    typeof px === "number" && Number.isFinite(px) ? Math.max(0, px) : 0;
+  result.outlineWidth = toPixels(width);
+  result.outlineBlur =
+    result.outlineWidth === 0 && !expressionUsesFeatureData(haloWidthExpr)
+      ? 0
+      : toPixels(blur);
 }
 
 /**
@@ -551,6 +630,7 @@ function processSymbolLayer(
   meshGeomType: GeometryType | undefined,
   styleLayer: SymbolLayer,
   warnedLayers?: Set<string>, // Set to track layers that have already warned (prevents log spam)
+  sprite?: ParsedStyle["sprite"],
 ): void {
   // Determine what this specific feature has based on evaluated layout values
   // Extract string values from MapLibre internal types (ResolvedImage, Formatted)
@@ -580,13 +660,16 @@ function processSymbolLayer(
 
   // Process icon properties for billboard geometry
   if (meshGeomType === "billboard" && hasIcon) {
-    result.image = iconImage;
+    // With a sprite, the name is an icon of its sheets (the engine hides a
+    // feature whose icon the sprite lacks, as MapLibre does); without one,
+    // Navara reads it as an image URL.
+    if (sprite === undefined) {
+      result.image = iconImage;
+    } else {
+      result.icon = iconImage;
+    }
 
-    applyColorAndOpacity(
-      result,
-      paintValues["icon-color"],
-      paintValues["icon-opacity"],
-    );
+    applyIconColorAndOpacity(result, paintValues);
 
     // Handle icon-size from layout
     // Note: createLayoutEvaluators ensures icon-size is always present (using spec.default = 1)
@@ -594,18 +677,15 @@ function processSymbolLayer(
     const iconSize = layoutValues?.["icon-size"] ?? 1;
     const validIconSize =
       typeof iconSize === "number" && Number.isFinite(iconSize);
-    if (validIconSize) {
-      result.size = iconSize;
-    }
+    const scale = validIconSize ? iconSize : 1;
+    // Scales the image's own size; the engine divides a sprite icon's by its
+    // sheet's pixel ratio.
+    result.size = scale;
+    applyIconHalo(result, paintValues, styleLayer.paint?.["icon-halo-width"]);
 
     // `icon-offset` is scaled by `icon-size` into pixels, the billboard's
     // size unit.
-    applySymbolPlacement(
-      result,
-      layoutValues,
-      "icon",
-      validIconSize ? iconSize : 1,
-    );
+    applySymbolPlacement(result, layoutValues, "icon", scale);
   }
 
   // Process text properties for text geometry
@@ -679,6 +759,8 @@ function processSymbolLayer(
  * @param layoutValues - Evaluated layout property values (for symbol layers)
  * @param meshGeomType - Mesh geometry type (e.g., "billboard", "text"). Not GeoJSON geometry type.
  * @param warnedLayers - Set to track layers that have warned (prevents log spam, optional)
+ * @param sprite - The style's `sprite`, whose icons `icon-image` names refer
+ *   to; undefined when the style has none (names are image URLs)
  * @returns Navara EvaluatedValue object
  */
 export function toEvaluatedValue(
@@ -687,6 +769,7 @@ export function toEvaluatedValue(
   layoutValues?: Record<string, unknown>,
   meshGeomType?: GeometryType,
   warnedLayers?: Set<string>,
+  sprite?: ParsedStyle["sprite"],
 ): EvaluatedResult {
   const result: EvaluatedResult = {};
 
@@ -699,7 +782,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues);
+      processLineLayer(result, paintValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);
@@ -712,6 +795,7 @@ export function toEvaluatedValue(
         meshGeomType,
         styleLayer,
         warnedLayers,
+        sprite,
       );
       break;
   }

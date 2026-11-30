@@ -11,9 +11,12 @@ import type {
   TextMaterial,
 } from "@navaramap/engine";
 import { BufferGeometry, Mesh, Object3D } from "three";
-import type { NormalBufferAttributes } from "three";
+import type { Material, NormalBufferAttributes } from "three";
 
-import type { BatchedAttributeName } from "../batchTexture";
+import {
+  hasFeatureIdTexture,
+  type BatchedAttributeName,
+} from "../batchTexture";
 import { Color } from "../Color";
 import type { FeatureHandler } from "../event/context";
 import type { LineCap } from "../lineDash";
@@ -56,6 +59,9 @@ export type EvaluatableMaterialProperty = {
   text: AvailableMaterialProperty["text"];
   /** Line width expression from layer configuration (for polylines). */
   width: AvailableMaterialProperty["width"];
+  /** Softens this line's edge over this many pixels (for polylines).
+   *  Overrides the material's `blur`. */
+  blur: AvailableMaterialProperty["blur"];
   /** Dash pattern of this line: alternating dash and gap lengths in line
    *  widths. An empty array draws it solid. Overrides the material's
    *  `dashArray`. */
@@ -74,6 +80,9 @@ export type EvaluatableMaterialProperty = {
   declutterPriority: AvailableMaterialProperty["declutterPriority"];
   /** Image URL for billboards; packed into a shared per-mesh texture atlas. */
   image: string;
+  /** Name of an icon in the billboard material's `sprite`, in place of
+   *  `image`. */
+  icon: string;
   /** Whether this label/sprite lies in the screen plane (`"upright"`) or on
    *  the globe surface (`"flat"`). Overrides the material's
    *  `textFacing`/`billboardFacing`/`pointFacing` for this feature. */
@@ -101,17 +110,19 @@ export type EvaluatableMaterialProperty = {
   /** Line justification of this label (for text). Overrides the material's
    *  `textAlign`. */
   textAlign: TextAlign;
-  /** Outline color of this label (for text). Overrides the material's
-   *  `outlineColor`. */
+  /** Outline color of this label, or halo color of this billboard's SDF
+   *  icon. Overrides the material's `outlineColor`. */
   outlineColor: AvailableMaterialProperty["outlineColor"];
-  /** Outline opacity of this label (for text). Overrides the material's
-   *  `outlineOpacity`. */
+  /** Outline opacity of this label, or halo opacity of this billboard's SDF
+   *  icon. Overrides the material's `outlineOpacity`. */
   outlineOpacity: AvailableMaterialProperty["outlineOpacity"];
-  /** Outline thickness of this label in 1/64 em (for text). Overrides the
-   *  material's `outlineWidth`. */
+  /** Outline thickness of this label in 1/64 em, or halo width of this
+   *  billboard's SDF icon in screen pixels. Overrides the material's
+   *  `outlineWidth`. */
   outlineWidth: AvailableMaterialProperty["outlineWidth"];
-  /** Width over which this label's outline fades out, in 1/64 em (for
-   *  text). Overrides the material's `outlineBlur`. */
+  /** Width over which this label's outline (1/64 em) or this billboard's
+   *  SDF halo (screen pixels) fades out. Overrides the material's
+   *  `outlineBlur`. */
   outlineBlur: AvailableMaterialProperty["outlineBlur"];
   /** Emissive color expression (for polygons/3D Tiles models/points/billboards/text). */
   emissive: AvailableMaterialProperty["emissiveColor"];
@@ -128,6 +139,7 @@ type EvaluatedMaterialProperty = {
   height: number;
   text: string;
   width: number;
+  blur: number;
   dashArray: number[];
   cap: LineCap;
   size: number;
@@ -135,6 +147,7 @@ type EvaluatedMaterialProperty = {
   opacity: number;
   declutterPriority: number;
   image: string | null;
+  icon: string | null;
   facing: "upright" | "flat";
   rotateWithCamera: boolean;
   spreadGlyphs: boolean;
@@ -175,9 +188,17 @@ export type FeatureInfo = {
    * The feature's canonical global batch id (its first instance's id when a
    * feature spans several instances, e.g. MultiPoint). Pick events report the
    * same canonical id, so picks and evaluations correlate through this field.
+   * Valid only while the feature set exists: removing it frees the id for
+   * reuse by other features.
    */
   batchId: number;
   properties: Record<string, unknown> | undefined;
+  /**
+   * The feature's top-level id (GeoJSON `id` or MVT feature id), as a string
+   * or number, when the source data has one. It is stored apart from
+   * `properties`, so it never collides with a property name.
+   */
+  featureId?: string | number;
   layerId: LayerId | undefined;
   /** Mesh geometry type (e.g., "billboard", "text"). Not GeoJSON geometry ("Point", "Polygon"). */
   meshGeomType?: GeometryType;
@@ -242,7 +263,12 @@ export type FeatureEvaluatorCallback = (
 export class FeatureEvaluator {
   private handler: FeatureHandler;
   private layerId: LayerId;
-  private featureSetId: FeatureSetId;
+  /**
+   * The feature set's id, as in the layer's feature events and picks. A tile
+   * loaded again is a new feature set with a new id; to identify a feature,
+   * use {@link FeatureInfo.featureId}.
+   */
+  readonly featureSetId: FeatureSetId;
   private cachedBatchedProperties?: Map<
     number,
     Record<string, unknown> | undefined
@@ -253,6 +279,8 @@ export class FeatureEvaluator {
     Record<string, unknown> | undefined
   >;
   private batchIds: number[] = [];
+  /** Top-level feature ids (GeoJSON or MVT) by batch index, for cached reads. */
+  private featureIds: (string | number | undefined)[] = [];
 
   /**
    * The underlying Three.js object representing this feature.
@@ -317,13 +345,6 @@ export class FeatureEvaluator {
   }
 
   /**
-   * Gets the unique identifier of this feature set.
-   */
-  get id() {
-    return this.featureSetId;
-  }
-
-  /**
    * Reads the properties of this feature from the data source.
    * The callback is invoked for each batch within this feature.
    *
@@ -355,6 +376,7 @@ export class FeatureEvaluator {
             layerId: this.layerId,
             batchId: this.batchIds[batchIdx],
             properties,
+            featureId: this.featureIds[batchIdx],
             meshGeomType,
           },
           batchIdx,
@@ -368,14 +390,17 @@ export class FeatureEvaluator {
           batchIdx: number,
           batchId: number,
           properties: Record<string, unknown> | undefined,
+          featureId: string | number | undefined,
         ) => {
           this.cachedBatchedProperties?.set(batchIdx, properties);
           this.batchIds[batchIdx] = batchId;
+          this.featureIds[batchIdx] = featureId;
           f(
             {
               layerId: this.layerId,
               batchId,
               properties,
+              featureId,
               meshGeomType,
             },
             batchIdx,
@@ -414,6 +439,7 @@ export class FeatureEvaluator {
             layerId: this.layerId,
             batchId: this.batchIds[batchIndex],
             properties: filtered,
+            featureId: this.featureIds[batchIndex],
             meshGeomType,
           },
           batchIndex,
@@ -426,18 +452,25 @@ export class FeatureEvaluator {
       this.handler.readFilteredBatchedProperties(
         this.featureSetId,
         keys,
-        (batchIndex: number, batchId: number, filtered?: unknown[]) => {
+        (
+          batchIndex: number,
+          batchId: number,
+          filtered?: unknown[],
+          featureId?: string | number,
+        ) => {
           const properties: Record<string, unknown> = {};
           for (let i = 0; i < keys.length; i++) {
             properties[keys[i]] = filtered?.[i];
           }
           this.cachedFilteredProperties?.set(batchIndex, properties);
           this.batchIds[batchIndex] = batchId;
+          this.featureIds[batchIndex] = featureId;
           f(
             {
               layerId: this.layerId,
               batchId,
               properties,
+              featureId,
               meshGeomType,
             },
             batchIndex,
@@ -458,6 +491,7 @@ export class FeatureEvaluator {
    * - `extrudedHeight` - Extrusion height for polygons in meters
    * - `text` - Label text content (for text/label features)
    * - `width` - Line width in pixels (for polylines)
+   * - `blur` - Softens the line's edge over this many pixels (for polylines)
    * - `size` - Feature size in pixels (for points/text)
    * - `opacity` - Feature opacity 0-1
    * - `declutterPriority` - Placement priority for decluttering; higher wins
@@ -466,6 +500,9 @@ export class FeatureEvaluator {
    *   packed into the layer's texture atlas. Return `null` to clear a
    *   previous per-feature image and revert to the material's default `url`;
    *   omit the key to leave it unchanged.
+   * - `icon` - Name of an icon in the billboard material's `sprite`, in place
+   *   of `image`; a name the sprite lacks hides the billboard. `null` and an
+   *   omitted key work as for `image`.
    * - `emissive` - Emissive color (for batched polygons/3D Tiles models/
    *   points/billboards/text; ignored on models without batch/feature ids).
    *   Pairs with `emissiveIntensity` and drives selective bloom. On text only
@@ -473,8 +510,9 @@ export class FeatureEvaluator {
    * - `emissiveIntensity` - Emissive intensity multiplier (for batched
    *   polygons/3D Tiles models/points/billboards/text)
    * - `outlineColor`, `outlineOpacity`, `outlineWidth`, `outlineBlur` - The
-   *   label's outline (for text); width and blur in 1/64 em, like the
-   *   material's
+   *   label's outline (for text), or the halo of an SDF icon (for
+   *   billboards); width and blur in the material's unit (1/64 em for text,
+   *   screen pixels for billboards). Unset fields keep their current value
    *
    * Note: Evaluated styles override the layer's default styles.
    *
@@ -602,6 +640,22 @@ export class FeatureEvaluator {
         // loads by URL so evaluating many features costs one fetch per image.
         // A nullish url clears the override back to the material default.
         void obj.setFeatureImageByBatchIndex(batchIndex, evaluated.image);
+      }
+      if ("icon" in evaluated) {
+        void obj.setFeatureIconByBatchIndex(batchIndex, evaluated.icon);
+      }
+      if (
+        evaluated.outlineColor != null ||
+        evaluated.outlineOpacity != null ||
+        evaluated.outlineWidth != null ||
+        evaluated.outlineBlur != null
+      ) {
+        obj.setFeatureOutlineByBatchIndex(batchIndex, {
+          color: evaluated.outlineColor?.toHex(),
+          opacity: evaluated.outlineOpacity ?? undefined,
+          width: evaluated.outlineWidth ?? undefined,
+          blur: evaluated.outlineBlur ?? undefined,
+        });
       }
       return;
     }
@@ -739,15 +793,20 @@ export class FeatureEvaluator {
     batchIndex: number,
     evaluated: Partial<EvaluatedValue>,
   ) {
-    const batchIdAttr =
-      "geometry" in m ? m.geometry.getAttribute("_batchid") : undefined;
+    if (parent instanceof ModelMesh && !parent._hasFeatures(m)) return;
 
-    // Non-batched feature mesh path (a mesh without a `_batchid` attribute,
-    // e.g. a plain glTF model layer whose meshes carry no feature ids —
-    // GeoJSON polygons/polylines are batched). Only the attributes below are
-    // applicable here; emissive/emissiveIntensity need the batch texture.
+    // Feature IDs per vertex (`_batchid`) or per texel.
+    const batched =
+      "geometry" in m &&
+      (!!m.geometry.getAttribute("_batchid") ||
+        hasFeatureIdTexture(m.material as Material));
+
+    // Non-batched feature mesh path (a mesh without feature IDs, e.g. a plain
+    // glTF model layer — GeoJSON polygons/polylines are batched). Only the
+    // attributes below are applicable here; emissive/emissiveIntensity need
+    // the batch texture.
     const featureMesh = (() => {
-      if (batchIdAttr) return;
+      if (batched) return;
       if (parent) return isFeatureMesh(parent) ? parent : undefined;
       return isFeatureMesh(m) ? m : undefined;
     })();
@@ -772,7 +831,7 @@ export class FeatureEvaluator {
     }
 
     // Batched mesh path
-    if (!batchIdAttr) return;
+    if (!batched) return;
 
     const mesh =
       parent instanceof ModelMesh
@@ -816,6 +875,9 @@ export class FeatureEvaluator {
     }
     if (evaluated.width != null) {
       updateBatchAttribute("lineWidth", evaluated.width);
+    }
+    if (evaluated.blur != null) {
+      updateBatchAttribute("lineBlur", evaluated.blur);
     }
     if (
       mesh instanceof PolylineMesh &&

@@ -12,7 +12,7 @@ description: >
 
 ## Flow
 
-1. Check the branch is committed and pushed (`git status`, `git ls-remote origin <branch>`). Commit only if the user asks.
+1. Check the branch is committed and pushed (`git status`, `git ls-remote origin <branch>`). Commit only if the user asks. If `git commit` fails at signing (e.g. `1Password: agent returned an error`), retry once, then ask the user to unlock or approve it; never pass `--no-gpg-sign` or change the signing config.
 2. Write the description in English from `.github/pull_request_template.md` (rules below).
 3. Capture the screenshots (see below).
 4. Open the PR as a **draft**.
@@ -28,17 +28,28 @@ Same principle as the description: the subject alone should tell what the commit
 
 ## Writing the description
 
-Keep it terse: a reviewer should see what changed at a glance. Leave implementation details to the code.
+Keep it terse: a reviewer should see what changed at a glance. Leave implementation details to the code, and say each thing in one section only.
+
+Describe the final diff, not the conversation; the reviewer never saw the chat. A requirement the user added later folds into the item it refines instead of becoming a nested bullet. Leave out who asked for what, code-level trial and error, and bugs introduced and fixed within the branch.
 
 - **Title:** a Conventional Commit, e.g. `feat: support instanced 3D Tiles`. Use `feat!:` for a breaking change.
-- **Overview:** state the problem and how the PR solves it, in two or three sentences. Do not list what was implemented; the next section does that. Put a related issue URL first when there is one.
-- **What I've done:** bullets for spec changes, and for public APIs added, changed or removed. Write "No public API change." when that is the case. No implementation details.
+- **Overview:** state the problem and how the PR solves it, in two or three sentences. Do not list what was implemented; the next section does that. Put the related issues first, one per line:
+  - `Closes #<n>` for an issue the PR fixes completely, so that merging closes it. One line per issue; `Closes #1, #2` closes only the first.
+  - The issue URL alone for one the PR fixes only partly or is merely related to, so that it stays open. Say in the overview what is left.
+  - For a complex feature or a performance change, add the approaches that were compared and why this one was chosen, with the measurements for a performance change. A future reader needs this to know what was already ruled out.
+- **What I've done:** bullets for spec changes, and for public APIs added, changed or removed. Write "No public API change." when that is the case.
+  - One sentence per bullet, with any qualification inside it: "Supported I3DM (`.i3dm`) content, including its batch table and glTF referenced by URI (`gltfFormat: 0`)." Nest bullets only to enumerate parallel items.
+  - Leave docs updates to the checklist and the pages used for checking to "How I tested".
 - **What I haven't done:** known limitations and out-of-scope items, as bullets. Leave it empty when there are none.
 - **How I tested:** name the example pages and datasets, and the unit-test targets.
 - **Which point I want you to review particularly:** leave it empty unless the user names something.
-- **Screenshots:** images or videos that show the change at a glance.
+- **Screenshots:** images or videos that show the change at a glance. They are the reviewer's evidence of what changed and that it works, so a fix gets them as well as a feature.
   - Use a video when the change is about motion or interaction: picking, hover, animation, camera movement, loading over time. Use images for a static result.
   - Add a before/after only when "before" shows something. When "before" rendered nothing, say so in one line instead.
+  - A fix too small to see from the page's default view: frame the view where it shows (move the camera close to the error, mark the expected position), or show the page's own readout of the fixed value (a pick result, a value in the debug pane).
+  - A fix for a crash or an error: "before" is what the page shows of it (the missing result, the error in the page or console), "after" is the working result.
+  - Capture on a page and dataset in the repository, so that the reviewer can reproduce the shot. When the page cannot show the change, add a debug page or a dataset to its list in the same PR.
+  - Write "No visual change" only when no page can show the change (build, CI or docs-only changes).
   - Lay the images out with a Markdown table and put the captions in the table cells. Do not draw text onto the images.
   - Reference each image or video by its local path; `--attach` uploads it (see "Attaching images and videos").
 - **Checklist:** tick only what holds.

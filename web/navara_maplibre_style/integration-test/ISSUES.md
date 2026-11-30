@@ -5,6 +5,8 @@ expected images) for 224 supported cases at maplibre-gl-js `397dd408`.
 Marking `projection`, `transition`, `sky.atmosphere-blend`, and
 `raster-fade-duration` as ignored (⚠️) in supported.json has since made 38
 more cases, mostly raster, supported; those are not reviewed yet.
+Supporting `sprite` has made 110 more cases supported; the entries below cover
+the ones reviewed (`sprites/*`, `icon-*`, `symbol-*`, `visibility/*`).
 
 Each entry lists representative case ids (directories under
 `maplibre-gl-js/test/integration/render/tests/`). "Verified" marks
@@ -44,6 +46,13 @@ order.
   matches Navara's value.
 - Also visible in `fill-opacity/*`, `line-opacity/*`, `combinations/*`, and
   `regressions/mapbox-gl-native#7714`.
+- Also in `line-blur/*`, the only difference left there: converted to
+  opacity with each engine's own blending, the fades match (the alpha summed
+  across a line is 1.03, 1.05 and 1.00 times MapLibre's in `literal`,
+  `function` and `property-function`), but a faint dark fade over white
+  shows about 2.2 times lighter in Navara. Mean ink (255 minus the mean RGB)
+  is 2.72 against MapLibre's 5.98 in `literal`, 0.98 against 2.26 in
+  `function` and 55.2 against 70.6 in `property-function`.
 - Also in `fill-extrusion-opacity/*`: a 75% black extrusion over white is ≈137
   in Navara and 64 in MapLibre. Those cases still differ by about 66%, since
   the extrusion's sides are shaded differently too (see "Lighting").
@@ -83,20 +92,31 @@ only means both images are mostly background.
 - Cases: `text-anchor/*`, `text-offset/*`, `text-variable-anchor/*`,
   `text-variable-anchor-offset/*`, `text-radial-offset/basic`.
 
+### Vector-tile symbol layers draw no icons
+
+Every case that draws `icon-image` from a vector tile source is blank, while
+the same style from a GeoJSON source draws (`icon-image/property-function`,
+`sprites/array-multiple`).
+
+- Verified: the layer's billboard description is built correctly, but the
+  plugin's evaluator never runs for these features (`featureCreated` does not
+  fire, not even before the filter). A variant with no `sprite` and an image
+  URL as `icon-image` is blank too, so sprites are not the cause. The cause is
+  not found.
+- Cases: `icon-offset/*`, `icon-translate/*`, `icon-translate-anchor/*`,
+  `icon-pixelratio-mismatch/default`, `symbol-placement/*`,
+  `symbol-spacing/*`, `linear-filter-opacity-edge/literal`,
+  `visibility/icon/visible`, `visibility/symbol/visible`. A low `diffRatio`
+  here only means both images are mostly background.
+- `visibility/*/none` match because both images are blank.
+
 ## Style parsing and evaluation
 
-### CSS named colors are only partially supported
+### `within` always evaluates to false
 
-- `pink` (`fill-extrusion-multiple/interleaved-layers`) and `forestgreen`
-  (`sparse-tileset/*`) fail with `Could not parse color from value '…'`.
-- The evaluator or background layer is dropped as a result.
-
-### Invalid color results raise errors instead of falling back to the default
-
-- Expressions evaluating to `null`, `0`, or `"invalid"` log
-  `Expression evaluation error: … CouldNotParse { ty: "color" … }`.
-- MapLibre uses the property default instead.
-- Cases: `global-state/default`, `regressions/mapbox-gl-js#4124`, `#4150`.
+- `within/paint-circle` and `within/paint-icon` draw the point inside the
+  polygon in the `false` color (blue) where MapLibre draws red. Not related to
+  the layer type.
 
 ## Packaging and docs
 

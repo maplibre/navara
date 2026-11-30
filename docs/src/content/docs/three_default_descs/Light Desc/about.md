@@ -160,6 +160,34 @@ view.addLight<AmbientLightDesc>({
 });
 ```
 
+### Bright basemap with the photoreal scene
+
+`addDefaultPhotorealScene()` lights surfaces that have normals, such as terrain loaded with `requestVertexNormals: true`, with a sun whose color comes from the atmosphere. It tone maps the frame with `AGX` and leaves `view.toneMappingExposure` at `1`. Under these defaults a bright basemap, such as a light map style, renders darker than its tiles and takes a warm tint from the sunlight. The following settings keep it bright and neutral while the terrain stays shaded:
+
+```typescript
+import ThreeView from "@navaramap/three";
+import { ToneMappingMode } from "@navaramap/three-default-descs";
+import { DefaultPlugin, type DefaultDescriptions } from "@navaramap/three-default-plugin";
+
+const plugin = new DefaultPlugin();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(plugin);
+await view.init();
+
+const layers = plugin.addDefaultPhotorealScene();
+layers.toneMapping.update({ toneMapping: { mode: ToneMappingMode.NEUTRAL } });
+layers.sun.update({ sun: { applyColor: true } });
+view.toneMappingExposure = 3;
+```
+
+- [`view.toneMappingExposure`](../../../three/api/threeview-properties/#tonemappingexposure) brightens the frame. Around `3` suits bright tiles (see [choosing the exposure](../../../three_default_descs/effect-desc/tone-mapping-effect-desc/#choosing-the-exposure)).
+- The [`NEUTRAL`](../../../three_default_descs/effect-desc/tone-mapping-effect-desc/#mode) tone mapping keeps the basemap's own colors and only rolls off the highlights.
+- [`applyColor: true`](../../../three_default_descs/light-desc/sun-light-desc/#applycolor) lights the scene with the sun's `color`, white by default, instead of the atmosphere's warm sunlight.
+
+`applyColor` applies to the default forward lighting only. With [`deferredLighting: true`](../../../three_default_plugin/about/#deferred-lighting), the atmosphere lights the scene in post, and `applyColor` does not change the color of that light.
+
+To draw the basemap without any shading instead, turn lighting off: [`lit: false`](../../../three/material/terrain-material/#lit) on the terrain layer, or [`view.lit = false`](../../../three/api/threeview-properties/#lit) for every material.
+
 ### Night Scene Setup
 
 For night scenes, additional light probes are effective:

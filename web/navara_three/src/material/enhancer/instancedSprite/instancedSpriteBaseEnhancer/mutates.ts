@@ -53,6 +53,7 @@ export const createBaseMutates = (
     uRotation: { value: 0 },
     uSizeInMeters: { value: true },
     uSizeRelativeToImage: { value: false },
+    uTintImages: { value: true },
     uOffsetDepth: { value: true },
     uAlphaTest: { value: 0.0 },
     uFarPlane: { value: 0.0 },
@@ -61,6 +62,10 @@ export const createBaseMutates = (
     uEffectIdsMask: { value: 0 },
     uEmissiveColor: { value: new Color(0, 0, 0) },
     uEmissiveIntensity: { value: 0 },
+    uOutlineColor: { value: new Color(0, 0, 0) },
+    uOutlineOpacity: { value: 1.0 },
+    uOutlineWidth: { value: 0.0 },
+    uOutlineBlur: { value: 0.0 },
     uFovRad: { value: 1.0 },
     uScreenHeightPx: { value: 1080 },
   };
@@ -90,6 +95,7 @@ export const createBaseMutates = (
       refs.uRotation.value = state.rotation;
       refs.uSizeInMeters.value = state.sizeInMeters;
       refs.uSizeRelativeToImage.value = state.sizeRelativeToImage;
+      refs.uTintImages.value = state.tintImages;
       refs.uOffsetDepth.value = state.offsetDepth;
       refs.uAlphaTest.value = state.alphaTest;
       refs.uAtlasSize.value.set(state.atlasSize[0], state.atlasSize[1]);
@@ -97,6 +103,10 @@ export const createBaseMutates = (
       refs.uEffectIdsMask.value = state.effectIdsMask;
       refs.uEmissiveColor.value.set(state.emissiveColor);
       refs.uEmissiveIntensity.value = state.emissiveIntensity;
+      refs.uOutlineColor.value.set(state.outlineColor);
+      refs.uOutlineOpacity.value = state.outlineOpacity;
+      refs.uOutlineWidth.value = state.outlineWidth;
+      refs.uOutlineBlur.value = state.outlineBlur;
     },
 
     updateUniforms: (uniforms) => {
@@ -118,6 +128,7 @@ export const createBaseMutates = (
       uniforms.uRotation = refs.uRotation;
       uniforms.uSizeInMeters = refs.uSizeInMeters;
       uniforms.uSizeRelativeToImage = refs.uSizeRelativeToImage;
+      uniforms.uTintImages = refs.uTintImages;
       uniforms.uOffsetDepth = refs.uOffsetDepth;
       uniforms.uAlphaTest = refs.uAlphaTest;
       uniforms.uFarPlane = refs.uFarPlane;
@@ -128,6 +139,10 @@ export const createBaseMutates = (
       uniforms.uEffectIdsMask = refs.uEffectIdsMask;
       uniforms.uEmissiveColor = refs.uEmissiveColor;
       uniforms.uEmissiveIntensity = refs.uEmissiveIntensity;
+      uniforms.uOutlineColor = refs.uOutlineColor;
+      uniforms.uOutlineOpacity = refs.uOutlineOpacity;
+      uniforms.uOutlineWidth = refs.uOutlineWidth;
+      uniforms.uOutlineBlur = refs.uOutlineBlur;
 
       if (refs.uTexture) {
         uniforms.uTexture = refs.uTexture;

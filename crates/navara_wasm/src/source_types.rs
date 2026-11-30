@@ -780,8 +780,10 @@ pub struct RasterLayerDescription {
     pub r#type: Option<String>,
     #[wasm_bindgen(getter_with_clone)]
     pub source: Option<String>,
-    /// Imagery rendering options for the raster texture. Parallel to `hillshade`
-    /// and `elevationHeatmap`; `show`/`color`/etc. apply only to the imagery.
+    /// Display options for whatever the layer draws: imagery, `hillshade` or
+    /// `elevationHeatmap`. `show` hides each of them, `opacity` sets the
+    /// opacity of the imagery and the heatmap and fades the hillshade, and
+    /// `color` tints only the imagery.
     #[wasm_bindgen(getter_with_clone)]
     pub raster: Option<RasterMaterial>,
     #[wasm_bindgen(getter_with_clone)]

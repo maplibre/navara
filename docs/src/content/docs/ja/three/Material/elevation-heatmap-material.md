@@ -158,6 +158,19 @@ view.addLayer({
 });
 ```
 
+### 半透明のヒートマップ
+
+ヒートマップ自体には不透明度がありません。レイヤーの [`raster.opacity`](../../../three/material/raster-material/#opacity) で設定すると、下の画像が透けて見えます。
+
+```typescript
+view.addLayer({
+  type: "raster",
+  source: dem,
+  raster: { opacity: 0.5 },
+  elevationHeatmap: { maxHeight: 3000, minHeight: 0 },
+});
+```
+
 ### カラーマップのカスタマイズ
 
 各レイヤーは独自のカラーマップを持つことができます。`colorMap` プロパティで定義します。

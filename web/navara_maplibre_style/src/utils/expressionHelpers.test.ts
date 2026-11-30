@@ -3,6 +3,7 @@ import { describe, it, expect } from "vitest";
 import {
   expressionUsesFeatureData,
   expressionUsesGeometryType,
+  expressionUsesState,
   expressionUsesZoom,
 } from "./expressionHelpers";
 
@@ -62,6 +63,25 @@ describe("expressionUsesFeatureData", () => {
         ],
       }),
     ).toBe(true);
+  });
+});
+
+describe("expressionUsesState", () => {
+  it("finds global and feature state at any depth", () => {
+    expect(expressionUsesState(["case", ["global-state", "glow"], 5, 0])).toBe(
+      true,
+    );
+    expect(
+      expressionUsesState(["+", 1, ["number", ["feature-state", "x"], 0]]),
+    ).toBe(true);
+  });
+
+  it("ignores zoom, feature properties and constants", () => {
+    expect(
+      expressionUsesState(["interpolate", ["linear"], ["zoom"], 0, 1]),
+    ).toBe(false);
+    expect(expressionUsesState(["get", "glow"])).toBe(false);
+    expect(expressionUsesState(0)).toBe(false);
   });
 });
 

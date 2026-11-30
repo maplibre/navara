@@ -160,6 +160,34 @@ view.addLight<AmbientLightDesc>({
 });
 ```
 
+### フォトリアルなシーンで明るいベースマップを使う
+
+`addDefaultPhotorealScene()` は、`requestVertexNormals: true` で読み込んだ地形のように法線を持つ面を、大気から色を求める太陽で照らします。フレームのトーンマッピングは `AGX` で、`view.toneMappingExposure` は `1` のままです。このデフォルト設定では、明るい地図スタイルのような明るいベースマップはタイルより暗く描画され、太陽光による暖色寄りの色味を帯びます。次の設定で、地形の陰影を保ったままベースマップを明るくニュートラルな色で表示できます。
+
+```typescript
+import ThreeView from "@navaramap/three";
+import { ToneMappingMode } from "@navaramap/three-default-descs";
+import { DefaultPlugin, type DefaultDescriptions } from "@navaramap/three-default-plugin";
+
+const plugin = new DefaultPlugin();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(plugin);
+await view.init();
+
+const layers = plugin.addDefaultPhotorealScene();
+layers.toneMapping.update({ toneMapping: { mode: ToneMappingMode.NEUTRAL } });
+layers.sun.update({ sun: { applyColor: true } });
+view.toneMappingExposure = 3;
+```
+
+- [`view.toneMappingExposure`](../../../three/api/threeview-properties/#tonemappingexposure) はフレームを明るくします。明るいタイルには `3` 前後が目安です（[露出の選び方](../../../three_default_descs/effect-desc/tone-mapping-effect-desc/#露出の選び方)を参照）。
+- [`NEUTRAL`](../../../three_default_descs/effect-desc/tone-mapping-effect-desc/#mode) のトーンマッピングは、ベースマップ本来の色を保ち、ハイライトだけを圧縮します。
+- [`applyColor: true`](../../../three_default_descs/light-desc/sun-light-desc/#applycolor) を指定すると、大気による暖色寄りの太陽光の代わりに、太陽の `color`（デフォルトは白）でシーンを照らします。
+
+`applyColor` が効くのはデフォルトのフォワードライティングだけです。[`deferredLighting: true`](../../../three_default_plugin/about/#ディファードライティング) では大気がポストプロセスでシーンを照らすため、`applyColor` はその光の色を変えません。
+
+陰影をつけずにベースマップを描画する場合は、ライティングをオフにします。地形レイヤーだけなら [`lit: false`](../../../three/material/terrain-material/#lit)、すべてのマテリアルなら [`view.lit = false`](../../../three/api/threeview-properties/#lit) を指定します。
+
 ### 夜間シーンのセットアップ
 
 夜間シーンには、追加のライトプローブが効果的です：

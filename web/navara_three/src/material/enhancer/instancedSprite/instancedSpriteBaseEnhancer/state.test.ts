@@ -52,9 +52,34 @@ describe("instancedSpriteBaseEnhancer / state", () => {
       expect(state.sizeRelativeToImage).toBe(true);
     });
 
+    it("updates tintImages, defaulting to true", () => {
+      expect(DEFAULT_BASE_STATE.tintImages).toBe(true);
+      const state = updateState({ tintImages: false }, DEFAULT_BASE_STATE);
+      expect(state.tintImages).toBe(false);
+    });
+
     it("updates offsetDepth", () => {
       const state = updateState({ offsetDepth: false }, DEFAULT_BASE_STATE);
       expect(state.offsetDepth).toBe(false);
+    });
+
+    it("updates the SDF halo, defaulting to an opaque black ring of width 0", () => {
+      expect(DEFAULT_BASE_STATE).toMatchObject({
+        outlineColor: 0x000000,
+        outlineOpacity: 1,
+        outlineWidth: 0,
+        outlineBlur: 0,
+      });
+      const state = updateState(
+        { outlineColor: 0xffd400, outlineWidth: 3, outlineBlur: 1 },
+        DEFAULT_BASE_STATE,
+      );
+      expect(state).toMatchObject({
+        outlineColor: 0xffd400,
+        outlineOpacity: 1,
+        outlineWidth: 3,
+        outlineBlur: 1,
+      });
     });
 
     it("updates alphaTest", () => {

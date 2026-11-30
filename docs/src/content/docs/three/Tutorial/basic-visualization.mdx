@@ -226,6 +226,8 @@ view.atmosphere.date = new Date("2026-07-16T01:00:00Z");
 
 The sun direction is derived from `view.atmosphere.date`. Use a UTC string (`"...Z"`) so the scene looks the same on every machine. For details, see [SunLightDesc](../../../three_default_descs/light-desc/sun-light-desc/).
 
+This sun takes its color from the atmosphere, which gives the bright basemap a warm tint. To light it with a white sun instead, use `sun: { applyColor: true, intensity: Math.PI }`, which renders fully lit surfaces at the basemap's own brightness (see [Lighting without the atmosphere system](../../../three_default_descs/light-desc/about/#lighting-without-the-atmosphere-system)). For the photorealistic scene of `addDefaultPhotorealScene()`, which adds tone mapping, see [Bright basemap with the photoreal scene](../../../three_default_descs/light-desc/about/#bright-basemap-with-the-photoreal-scene).
+
 The sun also casts shadows onto the terrain through the `castShadow` and `receiveShadow` options set on the terrain layer. Shadow mapping must be enabled when the view is constructed (`shadow` is an initialization-only option), so change the `ThreeView` constructor call:
 
 ```typescript

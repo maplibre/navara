@@ -87,6 +87,7 @@ import {
 } from "../releaseGeometryArrays";
 
 import type { DrapeResolver } from "./drapeResolver";
+import { hasActiveHillshade } from "./hillshadeActive";
 import {
   BakedRasterDrapeResolver,
   DirectRasterDrapeResolver,
@@ -449,6 +450,7 @@ export class TileMesh
           texture,
           uvOffset,
           uvScale,
+          opacity: opacities[absSlot] ?? 1,
         });
       } else {
         // WebMercator-on-Geographic latitude reprojection, resolved by the
@@ -900,10 +902,11 @@ export class TileMesh
     // Lambert (normal-based) shading is needed if any of these is true:
     // 1. globe.useNormal is set
     // 2. a per-vertex normal attribute is bound (e.g. quantized-mesh)
-    // 3. any hillshade slot is active
-    const hillshadeActive = !!mat.isHillshades?.some((v) => v !== 0);
+    // 3. a hillshade slot shades the tile (`hasActiveHillshade`)
     return (
-      !!globe.useNormal || !!this.userData.hasNormalAttribute || hillshadeActive
+      !!globe.useNormal ||
+      !!this.userData.hasNormalAttribute ||
+      hasActiveHillshade(mat.isHillshades, mat.opacities)
     );
   }
 
@@ -1467,8 +1470,9 @@ ${generateTileCommonInjection(maxTextures)}
     }
 
     const prevHillshade = m.userData.defines.USE_HILLSHADE;
-    const newHillshade = m.userData.isHillshades.value.some(
-      (v: boolean) => v === true,
+    const newHillshade = hasActiveHillshade(
+      m.userData.isHillshades.value,
+      m.userData.opacities.value,
     )
       ? 1
       : 0;
@@ -1563,13 +1567,13 @@ ${generateTileCommonInjection(maxTextures)}
 
     // Raster textures fill slots [0, texturizedSceneIndexFrom); texturized vector
     // scenes occupy the rest. Exactly `texturizedSceneIndexFrom` raster layers fit
-    // (indices 0..from-1), so only a strictly larger count overflows. Each layer
-    // costs one slot (a baked layer's overlap is mosaicked into a single render
-    // target), so this guard is the final safety net for an oversized layer
-    // count and the extra fragments are dropped below.
+    // (indices 0..from-1), so only a strictly larger count overflows. Each shown
+    // layer costs one slot (a hidden layer none, and a baked layer's overlap is
+    // mosaicked into a single render target), so this guard is the final safety
+    // net for an oversized layer count and the extra fragments are dropped below.
     if (textureFragmentsLen > this.texturizedSceneIndexFrom) {
       console.error(
-        `Exceeded maximum textures: ${textureFragmentsLen} layers are provided. Maximum the number of textures is ${this.texturizedSceneIndexFrom}.`,
+        `Too many layers draped on the terrain: ${textureFragmentsLen} are shown, but at most ${this.texturizedSceneIndexFrom} fit on this device. Remove or hide layers.`,
       );
     }
 
