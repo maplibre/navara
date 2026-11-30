@@ -88,19 +88,31 @@ geoJsonHandle.delete();
 
 #### forceUpdate()
 
-次のフレームでレイヤーの更新をマークします。`featureUpdated` イベントをトリガーする必要がある場合に呼び出します。
+次のフレームでレイヤーの更新をマークします。レイヤーのすべてのフィーチャーセットで `featureUpdated` が発火し、evaluate コールバックが再び実行されます。
 
 **Syntax:**
 
 ```typescript
-forceUpdate(): void
+forceUpdate(options?: { batchIds?: readonly (number | undefined)[] }): void
 ```
+
+**Parameters:**
+
+- `options.batchIds` :since[0.3.2]: 指定した地物だけを再評価します。地物は evaluate コールバックとピックした地物が持つ `batchId` で指定します。`featureUpdated` はそれらを含むフィーチャーセットでだけ発火し、`evaluate()` はそれらの地物についてだけコールバックを呼びます。`undefined` の要素と、すでに読み込まれていない地物は無視します。ポインタに追従するハイライトは、レイヤーの地物数によらず 2 地物分の評価で済みます。evaluate コールバックは毎回すべての値を返してください。地物がすでに持っている値はアップロードされません。評価の間で状態を持つリスナーは、状態を地物ごとに持ちます。`batchIds` を指定した評価は、セットの一部の地物しか対象にしないためです。
 
 **Example:**
 
 ```typescript
 // スタイル変更後に再評価をトリガー
 layer.forceUpdate();
+
+// ポインタが離れた地物と入った地物だけを再評価
+let hovered: number | undefined;
+view.on("featureHover", (info) => {
+  if (info?.batchId === hovered) return;
+  layer.forceUpdate({ batchIds: [hovered, info?.batchId] });
+  hovered = info?.batchId;
+});
 ```
 
 #### getFeatureSetContent()
@@ -174,6 +186,7 @@ layer.on("featureCreated", ({ evaluator }) => {
 | `featureSetId` | `FeatureSetId`     | 更新されたフィーチャーセットの一意な識別子 |
 | `evaluator`    | `FeatureEvaluator` | 地物のスタイリングに使用する評価クラス     |
 | `updatedAt`    | `number`           | 更新時刻（タイムスタンプ）                 |
+| `batchIds` :since[0.3.2] | `ReadonlySet<number> \| undefined` | 一部の地物だけを評価し直すときに `forceUpdate({ batchIds })` に渡した batch id。セットのすべての地物を評価し直すときは `undefined` |
 
 **Example:**
 
@@ -272,6 +285,42 @@ layer.on("updated", (description) => {
 layer.on("deleted", () => {
   console.log("レイヤーが削除されました");
 });
+```
+
+#### transitionStart :since[0.3.2]
+
+**Description:** レイヤーの地物の [transition](../feature-evaluator/#transition-type) が 1 つも補間していない状態から、`delay` の後に補間を始めた最初のフレームで発火します。
+
+**Handler Type:**
+
+```typescript
+() => void
+```
+
+**Example:**
+
+```typescript
+layer.on("transitionStart", () => {
+  console.log("地物が動き始めました");
+});
+```
+
+#### transitionEnd :since[0.3.2]
+
+**Description:** レイヤーの地物で最後に動いていた [transition](../feature-evaluator/#transition-type) が終わったフレームの後に発火します。動いている途中で取り除かれたフィーチャーセット（読み込みが解除されたタイルなど）は終わったものとして数えます。
+
+**Handler Type:**
+
+```typescript
+() => void
+```
+
+**Example:**
+
+```typescript
+// 地物がフェードアウトし終わったらレイヤーを削除する
+layer.once("transitionEnd", () => layer.delete());
+layer.forceUpdate(); // evaluate コールバックが transition 付きで show: false と opacity: 0 を返すようになった後
 ```
 
 ---

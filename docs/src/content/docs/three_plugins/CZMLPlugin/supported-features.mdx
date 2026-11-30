@@ -1,0 +1,74 @@
+---
+title: Supported CZML
+description: Complete list of the CZML packets, graphics and properties supported by CZMLPlugin.
+sidebar:
+  order: 10
+since: 0.3.2
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+import CZMLSupportTable from "@components/CZMLSupportTable.astro";
+
+This page lists the CZML packets, graphics and properties supported by [`CZMLPlugin`](../).
+
+For the meaning of each property, see the [CZML Guide](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide).
+
+**Legend:**
+
+- ✅ Supported
+- ⚠️ Partial support
+- ❌ Not supported
+
+A property marked ❌ is ignored and the rest of its shape is still shown, except in the cases listed under [Shapes that are left out](#shapes-that-are-left-out).
+
+## Packet
+
+<CZMLSupportTable category="packet" />
+
+The packet whose `id` is `"document"` gives the `name` and the `clock` of the document. Every other packet shows each of its `polygon`, `polyline` and `label`.
+
+## Clock
+
+<CZMLSupportTable category="clock" />
+
+When the document packet has no `clock.interval`, [`CZMLDocument.clock`](../api/#clock) gets an interval from the earliest start to the latest stop of the availabilities of the packets shown.
+
+## Graphics
+
+<CZMLSupportTable category="graphics" />
+
+A boolean property such as `perPositionHeight`, `clampToGround` or `showBackground` is on for any truthy constant. A document that gives its booleans as strings therefore turns the property on with `"True"`, and with `"False"` as well. An empty list in `holes` is ignored.
+
+## Material
+
+<CZMLSupportTable category="material" />
+
+An unset material is opaque white.
+
+## Interpolation
+
+A value is given either as a constant or as time-tagged samples: a list of a time followed by its value, where the time is an ISO 8601 string or a number of seconds from `epoch`. Only `polygon.extrudedHeight` and the `color` of a `solidColor` material can be sampled. A value given as a list of intervals or as a `reference` is not supported.
+
+<CZMLSupportTable category="interpolation" />
+
+Every sampled value of a document must use the same sample times. Otherwise [`load()`](../api/#loadoptions) rejects. Before the first sample and after the last, the value of that sample is shown.
+
+## Shapes that are left out
+
+The following shapes are left out with a console warning, while the other shapes of the packet are still shown:
+
+- A polygon with neither `extrudedHeight` nor `perPositionHeight`, or with `height`
+- A polygon, polyline, label, point or billboard whose positions are sampled over time, or given as `cartesian` or as references
+- A polygon or polyline whose material is not `solidColor`
+- A polygon or polyline with a value whose `interpolationAlgorithm` is not `LINEAR`
+- A polyline whose `width` is sampled
+- A label whose `text`, `fillColor`, `backgroundColor` or `pixelOffset` is not constant
+- A label whose `font` gives its size in a unit other than `px` or `pt`
+- A point whose `pixelSize` or `color` is not constant
+- A billboard whose `image`, `scale`, `pixelOffset`, `rotation` or `color` is not constant
+- A billboard with a `width` or a `height`, or with `sizeInMeters` and a `pixelOffset`
+- A billboard whose `image` cannot be read as a URL
+
+A packet whose `availability` has several intervals is left out as a whole, with a console warning. The graphics marked ❌ are reported the same way, with one warning per kind stating how many packets it was left out of.

@@ -13,17 +13,31 @@ export function setupBatchMaterial(
   batchLength: number,
   scalars: BatchTextureConfig["scalars"] = ["height", "extrudedHeight"],
   vec3s?: BatchTextureConfig["vec3s"],
+  transitions?: boolean,
 ): {
   material: MeshBasicMaterial;
   config: BatchTextureConfig;
 } {
-  const config: BatchTextureConfig = { scalars, vec3s, batchLength };
+  const config: BatchTextureConfig = {
+    scalars,
+    vec3s,
+    transitions,
+    batchLength,
+  };
   const material = new MeshBasicMaterial();
-  initBatchedMaterial(material, { scalars, vec3s, batchLength: 0 });
+  initBatchedMaterial(material, {
+    scalars,
+    vec3s,
+    transitions,
+    batchLength: 0,
+  });
   initBatchedMaterial(material, config);
   return { material, config };
 }
 
 export function mockRenderer(): WebGLRenderer {
-  return { initTexture: vi.fn() } as unknown as WebGLRenderer;
+  return {
+    initTexture: vi.fn(),
+    capabilities: { maxTextureSize: 16384 },
+  } as unknown as WebGLRenderer;
 }

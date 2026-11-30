@@ -12,12 +12,16 @@ import type { BatchTextureConfig } from "./types";
  * `addExtrudedHeight` in the polyline shaders) breaks shader compilation.
  * Writes outside the list are silently ignored.
  */
-export type BatchTextureSupport = Pick<BatchTextureConfig, "scalars" | "vec3s">;
+export type BatchTextureSupport = Pick<
+  BatchTextureConfig,
+  "scalars" | "vec3s" | "transitions"
+>;
 
 export const POLYGON_BATCH_SUPPORT: BatchTextureSupport = {
   // No lineWidth/size: the polygon shaders declare no receivers for them.
   scalars: ["height", "extrudedHeight"],
   vec3s: ["color", "emissive"],
+  transitions: true,
 };
 
 export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
@@ -25,6 +29,7 @@ export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
   // G-buffer output.
   scalars: ["height", "lineWidth", "lineBlur", "lineDash"],
   vec3s: ["color"],
+  transitions: true,
 };
 
 export const MODEL_BATCH_SUPPORT: BatchTextureSupport = {

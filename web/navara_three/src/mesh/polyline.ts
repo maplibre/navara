@@ -5,6 +5,7 @@ import {
 import {
   BufferAttribute,
   BufferGeometry,
+  Color as ThreeColor,
   type DataTexture,
   Matrix4,
   ShaderMaterial,
@@ -13,10 +14,15 @@ import {
 import invariant from "tiny-invariant";
 
 import {
+  getBatchTransitionTimeUniform,
   registerBatchedMaterial,
   POLYLINE_BATCH_SUPPORT,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
 import {
@@ -97,6 +103,7 @@ function sameDashArray(
   return true;
 }
 
+const layerColor = new ThreeColor();
 export class PolylineMesh
   extends BatchedFeatureMesh<BufferGeometry<Attributes>, ShaderMaterial>
   implements DrapeBakedMesh
@@ -106,6 +113,10 @@ export class PolylineMesh
   private _enhancedMaterial?: ReturnType<typeof createPolylineMaterialEnhancer>;
   /** Flag indicating geometry initialization failed - mesh should never be visible */
   private _geometryInitFailed = false;
+
+  // The layer's values, where a transition starts when a feature enters.
+  private _layerColor = 0xffffff;
+  private _layerHeight = 0;
   /** Material dash pattern, completing a per-feature one that sets only half. */
   private _dashArray?: number[];
   private _cap: LineCap = "butt";
@@ -415,6 +426,11 @@ export class PolylineMesh
     this.ctx.viewContext.applyShadowMaterial(this.material);
 
     this._initBatchedMaterial();
+    enhancer.update({
+      base: {
+        batchTransitionTime: getBatchTransitionTimeUniform(this.material),
+      },
+    });
 
     this._update(meshMaterial, mesh.active);
   }
@@ -448,7 +464,42 @@ export class PolylineMesh
     // Write the texture first: a rejected write must not stamp any define —
     // the shaders have no safety net for an unwritten receiver.
     if (!super._updateBatchAttribute(batchId, attribute, value)) return false;
+    this._onBatchAttributeWritten(attribute, value);
+    return true;
+  }
 
+  _updateBatchTransition(
+    batchId: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    start: BatchTransitionStart,
+    timing: BatchTransitionTiming,
+    now: number,
+  ): boolean {
+    if (!super._updateBatchTransition(batchId, key, to, start, timing, now)) {
+      return false;
+    }
+    if (key === "color") this._onBatchAttributeWritten(key);
+    return true;
+  }
+
+  _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
+    switch (key) {
+      case "color":
+        layerColor.setHex(this._layerColor).toArray(out);
+        return;
+      case "height":
+        out[0] = this._layerHeight;
+        return;
+      default:
+        super._layerTransitionValue(key, out);
+    }
+  }
+
+  private _onBatchAttributeWritten(
+    attribute: BatchedAttributeName,
+    value?: number | number[] | boolean,
+  ) {
     if (attribute === "color") {
       // When batch color is first used, set material.color to white
       // (multiplier identity: white * batch color = batch color).
@@ -468,7 +519,6 @@ export class PolylineMesh
     ) {
       this.getEnhancer().update({ base: { batchBlurEnabled: true } });
     }
-    return true;
   }
 
   /**
@@ -570,6 +620,8 @@ export class PolylineMesh
     // stable drape source — the vector twin of a loaded raster texture.
     const shown = material.show ?? true;
     this.visible = enhancer.states().isTexturized ? shown : shown && active;
+    this._layerColor = material.color ?? 0xffffff;
+    this._layerHeight = material.height ?? 0;
     this.castShadow = !!material.castShadow;
     this.receiveShadow = !!material.receiveShadow;
     applyLitOption(this.material, material.lit);

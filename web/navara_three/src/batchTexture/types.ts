@@ -60,6 +60,39 @@ export const BATCH_VEC3_KEYS = ["color", "emissive", "outlineColor"] as const;
 
 export type BatchVec3Key = (typeof BATCH_VEC3_KEYS)[number];
 
+/**
+ * Attributes that can transition. `show` and `opacity` share the packed
+ * `showOpacity` target slot, each with its own timing and start value.
+ */
+export const BATCH_TRANSITION_KEYS = [
+  "color",
+  "emissive",
+  "emissiveIntensity",
+  "height",
+  "extrudedHeight",
+  "lineWidth",
+  "show",
+  "opacity",
+] as const;
+
+export type BatchTransitionKey = (typeof BATCH_TRANSITION_KEYS)[number];
+
+/**
+ * vec3 rows of transitions: the value a color transition starts from, and the
+ * `(start, duration, easing)` timing of every transition key.
+ */
+export type BatchTransitionVec3Key =
+  "colorFrom" | "emissiveFrom" | `${BatchTransitionKey}Timing`;
+
+/** Scalar slots holding the value a scalar transition starts from. */
+export type BatchTransitionScalarKey = `${Exclude<
+  BatchTransitionKey,
+  "color" | "emissive"
+>}From`;
+
+/** Every vec3 row key of the layout. */
+export type BatchVec3RowKey = BatchVec3Key | BatchTransitionVec3Key;
+
 /** Scalar attributes, one texel component each. */
 export const BATCH_SCALAR_KEYS = [
   "height",
@@ -94,8 +127,8 @@ export type BatchScalarKey = (typeof BATCH_SCALAR_KEYS)[number];
  * Scalar slot keys: the public scalar attributes plus internal components —
  * packed show/opacity (written through `show`/`opacity`), the emissive
  * intensity paired with the emissive vec3 row, the outline scalars paired
- * with the outline color row (written through `outline`), and the pick IDs
- * (written through `writeBatchPickIds`).
+ * with the outline color row (written through `outline`), the pick IDs
+ * (written through `writeBatchPickIds`), and the start values of transitions.
  */
 export type BatchScalarSlotKey =
   | BatchScalarKey
@@ -105,7 +138,8 @@ export type BatchScalarSlotKey =
   | "outlineWidth"
   | "outlineBlur"
   /** Global pick ID per feature, read when features resolve per fragment. */
-  | "pickId";
+  | "pickId"
+  | BatchTransitionScalarKey;
 
 export type BatchTextureConfig = {
   /**
@@ -121,6 +155,13 @@ export type BatchTextureConfig = {
    * Same receiver rule as `scalars`.
    */
   vec3s?: BatchVec3Key[];
+  /**
+   * Whether this mesh type can blend transitions (see
+   * `updateBatchTransition`). Its shaders must bind the transition time
+   * uniform, and nothing on the CPU may depend on the values, since the blend
+   * exists in the vertex shader only.
+   */
+  transitions?: boolean;
   batchLength: number;
 };
 
@@ -129,3 +170,9 @@ export type BatchSlot = { row: number; comp: number };
 
 /** Shared sampler ref: texture growth swaps `.value`, every holder sees the new texture. */
 export type BatchTextureUniform = { value: DataTexture | null };
+
+/**
+ * Shared ref of the transition clock every holder's shader reads: the current
+ * time minus the state's epoch, in milliseconds.
+ */
+export type BatchTransitionTimeUniform = { value: number };

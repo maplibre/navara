@@ -71,6 +71,9 @@ export function createPolygonBaseEnhancer(
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
       }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
+      }
       updateMaterialProps(material, mergedProps, state.isTexturized);
     },
 
@@ -85,6 +88,9 @@ export function createPolygonBaseEnhancer(
       // Handle external refs that are passed through props
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
+      }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
       }
       updateMaterialProps(material, props, state.isTexturized);
     },

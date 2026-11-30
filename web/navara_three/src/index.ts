@@ -64,7 +64,11 @@ import {
 import invariant from "tiny-invariant";
 
 import { Atmosphere, type AtmosphereOptions } from "./atmosphere";
-import { flushBatchTextureUpdates } from "./batchTexture";
+import {
+  flushBatchTextureUpdates,
+  releaseBatchTransitions,
+  tickBatchTransitions,
+} from "./batchTexture";
 import { ThreeViewCamera } from "./camera";
 import { applyCameraState, readCameraState } from "./cameraState";
 import { Color } from "./Color";
@@ -281,7 +285,47 @@ export type {
 } from "./terrain/sampleTerrainMostDetailed";
 export * from "./constants";
 export * from "./light";
-export * from "./batchTexture";
+export {
+  BATCHED_ATTRIBUTE_NAMES,
+  BATCH_SCALAR_KEYS,
+  BATCH_VEC3_KEYS,
+  BatchTextureLayout,
+  EASINGS,
+  MAX_BATCH_TEXTURE_WIDTH,
+  MODEL_BATCH_SUPPORT,
+  POLYGON_BATCH_SUPPORT,
+  POLYLINE_BATCH_SUPPORT,
+  SPRITE_BATCH_SUPPORT,
+  TEXT_BATCH_SUPPORT,
+  attachBatchedMaterial,
+  batchBaseIndex,
+  ease,
+  enableDefine,
+  flushBatchTextureUpdates,
+  getBatchDataTexture,
+  getBatchTextureLayout,
+  getBatchTextureUniform,
+  hasBatchScalarSlot,
+  initBatchedMaterial,
+  packShowOpacity,
+  readBatchScalar,
+  readBatchShowOpacity,
+  readBatchVec3,
+  registerBatchedMaterial,
+  setBatchTextureRenderer,
+  unpackOrientation,
+  unpackShowOpacity,
+  updateBatchAttribute,
+  type BatchAttributeDefaults,
+  type BatchScalarKey,
+  type BatchSlot,
+  type BatchTextureConfig,
+  type BatchTextureSupport,
+  type BatchTextureUniform,
+  type BatchVec3Key,
+  type BatchedAttributeName,
+  type Easing,
+} from "./batchTexture";
 export {
   SOLID_DASH_ROW,
   createLineSegmentTextureReleasedOnUpload,
@@ -2096,6 +2140,7 @@ export default class ThreeView<
     if (this.eventContext) {
       disposeAllObjects(this.eventContext);
     }
+    releaseBatchTransitions(this._renderer);
 
     // Delete every descriptor, so each disposes what it created. Newest
     // first: the built-in passes (MRT, final) are added before the effects
@@ -3679,6 +3724,10 @@ export default class ThreeView<
       // Batch texture writes accumulated during event processing above are
       // turned into partial GPU uploads here, before the render consumes them.
       flushBatchTextureUpdates(this._renderer);
+      // A running transition advances its clock and keeps the view rendering.
+      if (tickBatchTransitions(this._renderer, time)) {
+        this._renderFlag.forceUpdate = true;
+      }
       const rendered =
         updated || this._renderFlag.forceUpdate || this._renderFlag.animation;
       if (rendered) {

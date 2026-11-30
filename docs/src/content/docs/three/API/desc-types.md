@@ -88,19 +88,31 @@ geoJsonHandle.delete();
 
 #### forceUpdate()
 
-Marks the layer for update on the next frame. Call this when you need to trigger `featureUpdated` events.
+Marks the layer for update on the next frame: `featureUpdated` fires for every feature set of the layer, and their evaluate callbacks run again.
 
 **Syntax:**
 
 ```typescript
-forceUpdate(): void
+forceUpdate(options?: { batchIds?: readonly (number | undefined)[] }): void
 ```
+
+**Parameters:**
+
+- `options.batchIds` :since[0.3.2]: Re-evaluates only these features, identified by the `batchId` that evaluate callbacks and picked features carry. `featureUpdated` then fires only for the feature sets holding them, and `evaluate()` calls back only for them. Entries that are `undefined` or no longer loaded are skipped. A highlight that follows the pointer costs two features this way, however many features the layer holds. An evaluate callback returns every value on every evaluation: a value a feature already has costs no upload. A listener that keeps state between evaluations keeps it per feature, since an evaluation with `batchIds` covers only some features of a set.
 
 **Example:**
 
 ```typescript
 // Trigger re-evaluation after style changes
 layer.forceUpdate();
+
+// Re-evaluate only the feature the pointer left and the one it entered
+let hovered: number | undefined;
+view.on("featureHover", (info) => {
+  if (info?.batchId === hovered) return;
+  layer.forceUpdate({ batchIds: [hovered, info?.batchId] });
+  hovered = info?.batchId;
+});
 ```
 
 #### getFeatureSetContent()
@@ -174,6 +186,7 @@ layer.on("featureCreated", ({ evaluator }) => {
 | `featureSetId` | `FeatureSetId` | Unique identifier of the updated feature set |
 | `evaluator` | `FeatureEvaluator` | Evaluator class used for feature styling |
 | `updatedAt` | `number` | Update timestamp |
+| `batchIds` :since[0.3.2] | `ReadonlySet<number> \| undefined` | The batch ids given to `forceUpdate({ batchIds })` when only those features are re-evaluated. `undefined` when every feature of the set is |
 
 **Example:**
 
@@ -272,6 +285,42 @@ layer.on("updated", (description) => {
 layer.on("deleted", () => {
   console.log("Layer has been deleted");
 });
+```
+
+#### transitionStart :since[0.3.2]
+
+**Description:** Fires on the first frame a [transition](../feature-evaluator/#transition-type) of the layer's features blends in, after its `delay`, when none of them was blending before.
+
+**Handler Type:**
+
+```typescript
+() => void
+```
+
+**Example:**
+
+```typescript
+layer.on("transitionStart", () => {
+  console.log("Features started moving");
+});
+```
+
+#### transitionEnd :since[0.3.2]
+
+**Description:** Fires after the frame the last running [transition](../feature-evaluator/#transition-type) of the layer's features ends in. A feature set removed while it moves, such as a tile that unloads, counts as ended.
+
+**Handler Type:**
+
+```typescript
+() => void
+```
+
+**Example:**
+
+```typescript
+// Delete the layer once its features have faded out
+layer.once("transitionEnd", () => layer.delete());
+layer.forceUpdate(); // Its evaluate callback now returns show: false and opacity: 0 with a transition
 ```
 
 ---

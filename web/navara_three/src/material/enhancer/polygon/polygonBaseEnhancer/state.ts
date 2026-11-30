@@ -3,7 +3,10 @@ import { GBUFFER_PHONG_ROUGHNESS } from "../../../gbufferLayout";
 import type { PolygonBaseProps, PolygonBaseState } from "./types";
 
 export const DEFAULT_BASE_PROPS: Required<
-  Omit<PolygonBaseProps, "batchDataTexture" | "minMaxHeight">
+  Omit<
+    PolygonBaseProps,
+    "batchDataTexture" | "batchTransitionTime" | "minMaxHeight"
+  >
 > = {
   color: 0,
   opacity: 1,

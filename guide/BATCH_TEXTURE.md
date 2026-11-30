@@ -125,7 +125,12 @@ for the current lists. The list must only contain attributes with declared
 receiver variables in that mesh type's shaders: a slot outside the list is
 never allocated (the write is silently ignored and reported back via the
 `wrote` return value), because enabling the `USE_BATCH_*` define with an
-undeclared receiver breaks shader compilation.
+undeclared receiver breaks shader compilation. `acceptsBatchAttribute` in
+`core.ts` is the one gate: it checks the value's type and the capability
+lists before a write allocates a slot or enables a define.
+
+`BatchTextureConfig.transitions` is a capability of the same kind: only a
+mesh type that sets it can blend [transitions](#transitions).
 
 ## Slot mechanisms
 
@@ -190,7 +195,9 @@ flowchart TD
 
 The texture is created lazily by the first attribute write and reallocated
 when a write allocates a new row (the planar layout makes growth a plain
-append). All samplers keep working because every holder shares one **uniform
+append). Once a transition has started, the CPU buffer keeps room for half
+as many rows again (capped by `maxAttributeRows`), so a growth within it makes a new texture over the same
+buffer without copying. All samplers keep working because every holder shares one **uniform
 ref** (`getBatchTextureUniform`) whose `.value` is swapped in place. Enhancers and `onBeforeCompile` closures must
 capture this ref, never the texture itself. Growth settles after the first
 evaluate pass, and steady-state writes never reallocate.
@@ -285,6 +292,143 @@ samples its polygon mesh's texture). A material joins via
 only for attributes the attached material's shader consumes
 (`enableBatchShowOpacity()` etc. on the outline).
 
+## Transitions
+
+A transition blends one attribute of a feature from a start value to its
+target over a duration, in the vertex shader. Running it changes one uniform
+per frame and writes no texel, so its cost does not depend on the feature
+count. `FeatureEvaluator` starts one per property returned with a
+`transition` (API: `EvaluatedResult` in `evaluations/FeatureEvaluator.ts`).
+
+### Slots
+
+The transition keys are the stored attributes that can blend:
+`BATCH_TRANSITION_KEYS` in `types.ts`. `show` and `opacity` keep their
+targets in the packed `showOpacity` slot, each with its own start value and
+timing. The value row of a key keeps holding the target. Its first transition
+allocates two more slots through the normal layout growth, so nothing
+relocates:
+
+- `<key>From`: the start value, a vec3 row for `color` and `emissive`, a
+  scalar slot otherwise (`showFrom` holds 0 or 1, unpacked).
+- `<key>Timing`: a vec3 row of `(start, duration, easing)`, the start in ms
+  from the state's epoch and the easing an index into `EASINGS`
+  (`easing.ts`). Its fourth component is free for scalars.
+
+The timing backfills `(ENDED, 0, 0)`, a start before any clock value, so
+every feature shows its target. On a mesh type that can blend,
+`BatchTextureState.received` keeps one bit per feature that any write
+(`writeBatchAttribute`) has given a value of any attribute; a feature
+without it enters.
+
+Allocating a key's slots adds it to `BatchTextureState.transitions`, which
+stamps `USE_BATCH_TRANSITION_<KEY>` on every attached material, like the
+layout defines. The blend sits inside the attribute's own `USE_BATCH_*`
+block, so a material that does not receive the attribute (an outline without
+color) compiles it out.
+
+### Writing
+
+`updateBatchTransition(material, batchId, key, to, start, timing, now)`,
+where `start` is `{ from, restart, enter, entering, hidden }`:
+
+- A component of `to` left undefined keeps its target. Each other component
+  starts from `from` where it is finite. Otherwise, when the feature enters
+  (`entering`, or a feature without its `received` bit), it starts from
+  `enter`.
+  Otherwise it starts from the value shown at `now`, which the CPU computes
+  from the stored start value, target and timing with the shader's formula
+  (`shownValue`). A start or duration that is not finite applies at once.
+- Unless the feature enters or `restart` is set, a `to` equal to the stored
+  target (compared as float32) writes nothing. A start equal to `to`, and a
+  feature entering hidden (`hidden`, which `FeatureEvaluator` sets from the
+  feature's `show` after the evaluation, or a `show` towards hidden),
+  write the target and end the transition.
+- `enter` defaults, in `FeatureEvaluator`, to
+  `BatchedFeatureMesh._layerTransitionValue`: the value the layer draws a
+  feature with, which for `color` and `emissive` is the layer material's
+  rather than the backfill. `FeatureEvaluator` sets `entering` for a hidden
+  feature that is shown, and for every feature of a set on its first whole
+  evaluation after `featureVisibilityChanged` shows the set again
+  (`_markEntering`).
+- The target goes through `writeBatchAttribute`, so its slot, define and
+  side effects (batch color white-out) are those of a plain write.
+- Before a state's first transition, `transitionsFit` checks the texture
+  height against `maxTextureSize` with every row the mesh type can allocate
+  (`maxAttributeRows`), so a later key always fits. A state that does not fit
+  logs once and applies every transition's `to` at once.
+
+`updateBatchAttribute` ends a running transition of the attribute it writes
+(timing back to `(ENDED, 0, 0)`; a timing already ended is not rewritten): a
+value without a transition applies at once. The check is one `transitions.size` test on the hot path.
+
+`FeatureEvaluator` writes every value of a feature that is hidden and stays
+hidden as a plain write. `isBatchShown(material, batchId, now)` gives the
+visibility the shader draws at `now`, the rule of the show blend included.
+
+### Shader
+
+`batch_texture_pars_vertex.glsl` declares `nvr_transitionTime`,
+`nvrTransitionLinear(timing)` (a zero duration steps at the start),
+`nvrEase(id, t)` (the polynomials of `easeById`) and `nvrTransitionBlend`.
+`batch_texture_vertex.glsl` mixes from the start value to the fetched target
+after each fetch:
+
+| Key                                                                  | Between start and target                                                                                  |
+| -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
+| `color`, `emissive`, `emissiveIntensity`, `height`, `extrudedHeight` | eased blend (emissive and its intensity blend before they fold)                                           |
+| `opacity`                                                            | eased blend                                                                                               |
+| `show`                                                               | switches at the start when it shows the feature, at the end when it hides it; no easing                   |
+| `lineWidth`                                                          | eased blend, unless either end is the "use the material" sentinel: then it switches when the blend starts |
+
+The shadow depth material, the depth pre-pass twin, CSM and picking compile
+through the owning material's hook (or draw the owning material), so they
+render the same blend.
+
+### Clock
+
+`nvr_transitionTime` is a `{ value }` ref on the `BatchTextureState`
+(`getBatchTransitionTimeUniform`), shared by every attached material. The
+polygon and polyline enhancers take it as their `batchTransitionTime` prop,
+passed once when the mesh registers its material, and the polygon outline
+binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
+the `performance.now()` clock (the main loop's frame time). Start times count
+from the same epoch, which keeps them small enough for float32: the epoch is
+set by the state's first transition and moved to `now` when a transition
+starts more than an hour after it, shifting the stored starts and the uniform
+together.
+
+`updateBatchTransition` adds the state to `runningStates` and widens
+`state.transitionStart` and `state.transitionEnd`. A transition ended early
+(by `updateBatchAttribute`), replaced by one that ends sooner, or replaced by
+one that starts later before the state ran, marks the state stale, and the
+next tick recomputes both from its timing rows. Once per frame, after `flushBatchTextureUpdates`, the view calls
+`tickBatchTransitions(renderer, time)`: for every running state of that
+renderer (all of them when the state has none, as in tests) it skips a
+state whose first transition has yet to start (the shaders show its start
+values without a clock update), otherwise sets the uniform, never back past
+the value a transition started during the frame set it to, drops the state
+after the frame its last transition ends, and returns whether any ran, which
+keeps the view rendering. A state runs from its earliest start to its latest
+end, gaps between its transitions included. A state's
+`BatchTransitionListener` (`setBatchTransitionListener`) hears `start` on the
+first ticked frame, `frame` on every one, and `end` after the last, also when
+the last material of the state is disposed while it runs. A disposed view
+drops its running states through `releaseBatchTransitions(renderer)`.
+
+`BatchedFeatureMesh` forwards `start` and `end` to `_onTransitionChange`,
+which `Layer` sets through its feature evaluators to emit `transitionStart`
+and `transitionEnd` when its first feature set starts moving and its last one
+stops. A feature set unregistered while it moves counts as stopped.
+
+### Draped meshes
+
+`BatchedFeatureMesh` sends `frame` to its `needsUpdate` event,
+which marks the tiles of a draped mesh for a re-bake
+(`event/feature.ts`). A running transition of a draped mesh therefore
+re-bakes every tile it covers on every frame. Non-draped meshes have no
+listener for the event.
+
 ## Update flow
 
 ```mermaid
@@ -306,7 +450,9 @@ sequenceDiagram
 ```
 
 Writes go to the CPU-side array and record a dirty span (min/max column per
-physical texture row). Uploads are deferred to `flushBatchTextureUpdates()`,
+physical texture row). A write of the value a texel already holds (compared
+as float32) records nothing, so re-evaluating unchanged features uploads
+nothing. Uploads are deferred to `flushBatchTextureUpdates()`,
 called once per frame by the view's main loop: each row's span becomes a
 `texture.addUpdateRange` entry, so a burst of per-feature writes becomes a
 few `texSubImage2D` row uploads instead of a full-texture upload per write,

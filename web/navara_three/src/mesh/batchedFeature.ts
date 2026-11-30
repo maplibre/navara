@@ -12,10 +12,17 @@ import invariant from "tiny-invariant";
 
 import {
   BATCHED_ATTRIBUTE_NAMES,
+  batchTransitionDefault,
   initBatchedMaterial,
+  setBatchTransitionListener,
   updateBatchAttribute,
+  updateBatchTransition,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
 } from "../batchTexture";
 import type { CustomObject3DEventMap } from "../object3DEvent";
 
@@ -37,6 +44,8 @@ export class BatchedFeatureMesh<
   implements PickableMesh
 {
   batchLength?: number;
+  /** Told when the transitions of this mesh start running and when they end. */
+  _onTransitionChange?: (running: boolean) => void;
   static _isBatchedAttributeName(v: string): v is BatchedAttributeName {
     return BATCHED_ATTRIBUTE_NAMES.includes(v as BatchedAttributeName);
   }
@@ -68,6 +77,13 @@ export class BatchedFeatureMesh<
       ...this._getBatchTextureSupport(),
       batchLength: 0,
     });
+    // A draped mesh re-bakes its tiles on `needsUpdate`, so a running
+    // transition has to dispatch it on every frame.
+    setBatchTransitionListener(this.material, {
+      start: () => this._onTransitionChange?.(true),
+      frame: () => this.needsUpdate(),
+      end: () => this._onTransitionChange?.(false),
+    });
   }
 
   _initBatchDataTexture(): void {
@@ -94,6 +110,41 @@ export class BatchedFeatureMesh<
 
     if (wrote) this.needsUpdate();
     return wrote;
+  }
+
+  /**
+   * Starts a transition of one batch (see {@link updateBatchTransition}).
+   * Returns whether anything was written.
+   */
+  _updateBatchTransition(
+    batchId: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    start: BatchTransitionStart,
+    timing: BatchTransitionTiming,
+    now: number,
+  ): boolean {
+    const wrote = updateBatchTransition(
+      this.material,
+      batchId,
+      key,
+      to,
+      start,
+      timing,
+      now,
+    );
+
+    if (wrote) this.needsUpdate();
+    return wrote;
+  }
+
+  /**
+   * Writes into `out` the value of `key` the layer draws a feature with when
+   * no evaluation set it, as the batch data texture stores it: where a
+   * transition starts when the feature enters.
+   */
+  _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
+    batchTransitionDefault(key, out);
   }
 
   needsUpdate() {
