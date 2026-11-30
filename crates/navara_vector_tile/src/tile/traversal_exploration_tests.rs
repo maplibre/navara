@@ -934,18 +934,22 @@ impl Explorer {
             .count()
     }
 
+    /// The usage the next frame reads: the credit for this frame's
+    /// evictions lasts until the frame ends, and by then their deferred
+    /// despawns have freed the same bytes.
     fn hard_usage(&self) -> u64 {
         let world = self.app.world();
-        world
-            .resource::<MemoryLedger>()
-            .hard_usage(world.resource::<BufferStore>().total_bytes() as u64)
+        let ledger = world.resource::<MemoryLedger>();
+        ledger.hard_usage(world.resource::<BufferStore>().total_bytes() as u64)
+            + ledger.pending_evicted_gpu_bytes
     }
 
+    /// See [`Self::hard_usage`].
     fn usage(&self) -> u64 {
         let world = self.app.world();
-        world
-            .resource::<MemoryLedger>()
-            .usage(world.resource::<BufferStore>().total_bytes() as u64)
+        let ledger = world.resource::<MemoryLedger>();
+        ledger.usage(world.resource::<BufferStore>().total_bytes() as u64)
+            + ledger.pending_evicted_gpu_bytes
     }
 
     /// Whether `enforce_memory_budget` evicts: over the budget, or above
@@ -2067,6 +2071,38 @@ fn it_should_let_the_budget_evict_the_tiles_kept_outside_the_view() {
             steps: 1,
             deliver: false,
         },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A pass evicts over a tight budget; on the next one the camera turns, the
+/// eviction credit is gone and usage is still over the budget, so the tiles
+/// kept outside the view go.
+#[test]
+fn it_should_let_the_budget_evict_the_tiles_kept_outside_the_view_right_after_another_eviction() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        tight_budget: true,
+        ..Variant::default()
+    };
+    let glance = LoadSelectedAndGlance {
+        steps: 1,
+        deliver: false,
+    };
+    let actions = [
+        glance,
+        Turn(2),
+        Turn(3),
+        SetBudget(64),
+        glance,
+        ZoomOutAndFail,
+        HoldAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        Traverse,
+        glance,
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
