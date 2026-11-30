@@ -38,6 +38,7 @@ type EvaluatedResult = {
   width?: number;
   /** Pixels, like MapLibre's `line-blur`. */
   blur?: number;
+  cap?: LineCap;
   size?: number;
   letterSpacing?: number;
   height?: number;
@@ -59,6 +60,15 @@ type EvaluatedResult = {
   outlineWidth?: number;
   outlineBlur?: number;
 };
+
+type LineCap = "butt" | "round" | "square";
+
+/** A MapLibre `line-cap` value, which names the same caps as Navara's. */
+export function toLineCap(value: unknown): LineCap | undefined {
+  return value === "butt" || value === "round" || value === "square"
+    ? value
+    : undefined;
+}
 
 /** Navara's outline unit: pixels of text drawn 64 pixels tall. */
 const OUTLINE_UNITS_PER_EM = 64;
@@ -201,7 +211,7 @@ export function createPaintEvaluators(
 }
 
 /**
- * Create evaluator functions for a symbol layer's layout properties.
+ * Create evaluator functions for a symbol or line layer's layout properties.
  *
  * Uses the style engine's getLayoutSpec() to retrieve official MapLibre Style Spec
  * defaults and types, preventing drift from hardcoded values.
@@ -221,7 +231,7 @@ export function createLayoutEvaluators(
 ) {
   const evaluators: Record<string, (ctx: EvaluationContext) => unknown> = {};
 
-  if (styleLayer.type !== "symbol") {
+  if (styleLayer.type !== "symbol" && styleLayer.type !== "line") {
     return evaluators;
   }
 
@@ -248,6 +258,21 @@ export function createLayoutEvaluators(
       return () => spec.default;
     }
   };
+
+  if (styleLayer.type === "line") {
+    // A constant or unset `line-cap` is the layer material's cap
+    // (toLayerDescription); only an expression is evaluated per feature.
+    const lineCap = styleLayer.layout?.["line-cap"];
+    const spec = engine.getLayoutSpec("line", "line-cap");
+    if (spec && lineCap != null && typeof lineCap !== "string") {
+      evaluators["line-cap"] = createWrappedEvaluator(
+        "line-cap",
+        lineCap as ValueExpression,
+        spec,
+      );
+    }
+    return evaluators;
+  }
 
   // Curated list of symbol layout properties we support
   // These get evaluators even if not specified in style (using spec.default)
@@ -384,6 +409,7 @@ function toExtrusionCap(value: unknown): number {
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  layoutValues: Record<string, unknown> | undefined,
   styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
@@ -402,28 +428,53 @@ function processLineLayer(
   if (
     typeof lineBlur === "number" &&
     Number.isFinite(lineBlur) &&
-    (lineBlur !== 0 || lineBlurCanChange(styleLayer))
+    (lineBlur !== 0 || lineValueCanChange(styleLayer, "paint", "line-blur"))
   ) {
     result.blur = lineBlur;
   }
+
+  // Set only for an expression; see createLayoutEvaluators. A feature left
+  // unwritten draws a butt cap: the material's, which such a layer leaves
+  // unset, or the solid row once another feature has written its own.
+  const lineCap = toLineCap(layoutValues?.["line-cap"]);
+  if (
+    lineCap !== undefined &&
+    (lineCap !== "butt" || lineValueCanChange(styleLayer, "layout", "line-cap"))
+  ) {
+    result.cap = lineCap;
+  }
 }
 
-const lineBlurCanChangeByLayer = new WeakMap<StyleLayer, boolean>();
+const lineValueCanChangeByLayer = new WeakMap<
+  StyleLayer,
+  Map<string, boolean>
+>();
 
 /**
- * Whether the layer's `line-blur` can change for the same feature over time,
- * with zoom or global or feature state. A feature keeps the last blur written
- * for it, so only such a layer has to write a blur of 0; any other feature at
- * 0 is left unwritten and draws the material's blur, 0 here, without a
- * per-feature slot or shader variant.
+ * Whether the layer's `line-blur` or `line-cap` can change for the same
+ * feature over time, with zoom or global or feature state. A feature keeps
+ * the last value written for it, so only such a layer has to write the
+ * material's value (a blur of 0, a butt cap); any other feature at that value
+ * is left unwritten and draws the material's, without a per-feature slot or
+ * shader variant.
  */
-function lineBlurCanChange(styleLayer: StyleLayer): boolean {
-  let canChange = lineBlurCanChangeByLayer.get(styleLayer);
+function lineValueCanChange(
+  styleLayer: StyleLayer,
+  section: "paint" | "layout",
+  key: "line-blur" | "line-cap",
+): boolean {
+  let byKey = lineValueCanChangeByLayer.get(styleLayer);
+  if (byKey === undefined) {
+    byKey = new Map();
+    lineValueCanChangeByLayer.set(styleLayer, byKey);
+  }
+  let canChange = byKey.get(key);
   if (canChange === undefined) {
-    const paint = styleLayer.paint as Record<string, unknown> | undefined;
-    const expr = paint?.["line-blur"];
+    const properties = styleLayer[section] as
+      Record<string, unknown> | undefined;
+    const expr = properties?.[key];
     canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
-    lineBlurCanChangeByLayer.set(styleLayer, canChange);
+    byKey.set(key, canChange);
   }
   return canChange;
 }
@@ -702,7 +753,7 @@ function processSymbolLayer(
  *
  * @param styleLayer - MapLibre layer definition
  * @param paintValues - Evaluated paint property values
- * @param layoutValues - Evaluated layout property values (for symbol layers)
+ * @param layoutValues - Evaluated layout property values (for symbol and line layers)
  * @param meshGeomType - Mesh geometry type (e.g., "billboard", "text"). Not GeoJSON geometry type.
  * @param warnedLayers - Set to track layers that have warned (prevents log spam, optional)
  * @returns Navara EvaluatedValue object
@@ -725,7 +776,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues, styleLayer);
+      processLineLayer(result, paintValues, layoutValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);

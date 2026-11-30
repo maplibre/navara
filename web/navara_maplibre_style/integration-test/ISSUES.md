@@ -123,7 +123,8 @@ only means both images are mostly background.
   does not match it: MapLibre anchors the light to the viewport (azimuth
   210°).
 - **Globe vs. Web Mercator.** Navara always renders a globe. At low zoom,
-  straight lines bow (`line-opacity/*`, `regressions/mapbox-gl-native#7714`) and
+  straight lines bow and shorten (`line-opacity/*`, `line-cap/property-function`,
+  `regressions/mapbox-gl-native#7714`) and
   the globe's limb is visible inside 256 px canvases at z0
   (`sparse-tileset/*`, `line-join/default`).
 - **Soft edges in small canvases.** Draped fills and lines have blurred edges
