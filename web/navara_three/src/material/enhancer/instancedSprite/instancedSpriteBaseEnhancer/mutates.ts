@@ -53,6 +53,7 @@ export const createBaseMutates = (
     uRotation: { value: 0 },
     uSizeInMeters: { value: true },
     uSizeRelativeToImage: { value: false },
+    uTintImages: { value: true },
     uOffsetDepth: { value: true },
     uAlphaTest: { value: 0.0 },
     uFarPlane: { value: 0.0 },
@@ -94,6 +95,7 @@ export const createBaseMutates = (
       refs.uRotation.value = state.rotation;
       refs.uSizeInMeters.value = state.sizeInMeters;
       refs.uSizeRelativeToImage.value = state.sizeRelativeToImage;
+      refs.uTintImages.value = state.tintImages;
       refs.uOffsetDepth.value = state.offsetDepth;
       refs.uAlphaTest.value = state.alphaTest;
       refs.uAtlasSize.value.set(state.atlasSize[0], state.atlasSize[1]);
@@ -126,6 +128,7 @@ export const createBaseMutates = (
       uniforms.uRotation = refs.uRotation;
       uniforms.uSizeInMeters = refs.uSizeInMeters;
       uniforms.uSizeRelativeToImage = refs.uSizeRelativeToImage;
+      uniforms.uTintImages = refs.uTintImages;
       uniforms.uOffsetDepth = refs.uOffsetDepth;
       uniforms.uAlphaTest = refs.uAlphaTest;
       uniforms.uFarPlane = refs.uFarPlane;

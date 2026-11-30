@@ -90,7 +90,7 @@ Only a flat billboard (see [`billboardFacing`](#billboardfacing)) has a back the
 
 **Type:** `Color`
 
-**Description:** Specifies the billboard color as a `Color` instance.
+**Description:** Specifies the billboard color as a `Color` instance. It multiplies the image's colors, unless [`tintImages`](#tintimages) is `false`. An SDF icon of the [`sprite`](#sprite) is drawn in this color.
 
 **Default:** Required
 
@@ -455,7 +455,7 @@ import { Color } from "@navaramap/three";
 
 All four `outline*` fields can also be set per feature from a [feature evaluator](../../api/feature-evaluator/). A field the evaluator leaves out keeps the feature's current value. Once any feature has its own halo, changing a field on the material with `layer.update()` sets that field on every feature, replacing their own values for it.
 
-**Default:** `0.0` (no halo)
+**Default:** `0.0` (no halo, unless [`outlineBlur`](#outlineblur) draws a soft edge)
 
 **Example:**
 
@@ -767,6 +767,29 @@ An icon marked `"sdf": true` in the index is a signed distance field, as MapLibr
 {
   billboard: {
     standalone: false
+  }
+}
+```
+
+### tintImages
+
+**Type:** `boolean | undefined`
+
+**Description:** Whether [`color`](#color) tints images that are not SDF icons. With `false`, they are drawn in their own colors and only SDF icons take `color`, as with MapLibre's `icon-color`.
+
+**Default:** `true`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+{
+  billboard: {
+    sprite: "https://example.com/sprites/maki",
+    icon: "dot",
+    color: new Color().setHex(0x000000), // SDF icons only
+    tintImages: false
   }
 }
 ```

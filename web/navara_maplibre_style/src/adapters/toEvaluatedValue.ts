@@ -18,6 +18,7 @@ import {
   type EvaluationContext,
   type PropertySpec,
   type StyleLayer,
+  type ParsedStyle,
   type SymbolLayer,
   type ValueExpression,
 } from "../engine/types";
@@ -47,6 +48,8 @@ type EvaluatedResult = {
   show?: boolean;
   text?: string;
   image?: string;
+  /** Name of an icon in the billboard's `sprite`, used in place of `image`. */
+  icon?: string;
   /** Degrees clockwise, like MapLibre's `text-rotate` / `icon-rotate`. */
   rotation?: number;
   declutterPriority?: number;
@@ -57,7 +60,7 @@ type EvaluatedResult = {
   textAlign?: TextAlign;
   outlineColor?: Color;
   outlineOpacity?: number;
-  /** 1/64 em, like `outlineBlur`. */
+  /** 1/64 em for text, screen pixels for icons; `outlineBlur` too. */
   outlineWidth?: number;
   outlineBlur?: number;
 };
@@ -562,6 +565,56 @@ function applyTextTransform(text: string, transform: unknown): string {
 }
 
 /**
+ * Apply `icon-color` and `icon-opacity`. MapLibre fades only an SDF icon's
+ * fill with `icon-color`'s alpha; plain icons and the halo ignore it. The
+ * plugin cannot tell SDF icons apart (the engine loads the sprite), and
+ * `opacity` fades the whole icon, halo included, so the alpha is dropped:
+ * `opacity` is `icon-opacity` alone.
+ */
+function applyIconColorAndOpacity(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+): void {
+  const color = toNavaraColor(paintValues["icon-color"]);
+  if (color) result.color = color.color;
+  const opacity = paintValues["icon-opacity"];
+  if (typeof opacity === "number" && Number.isFinite(opacity)) {
+    result.opacity = Math.max(0, Math.min(1, opacity));
+  }
+}
+
+/**
+ * Apply `icon-halo-*`, drawn by the engine around SDF icons only, as in
+ * MapLibre. Width and blur are screen pixels in both. An unset halo color is
+ * transparent.
+ *
+ * As for text, MapLibre skips the halo, blur included, when
+ * `icon-halo-width` reads no feature data and is 0; a data-driven width of 0
+ * still draws the blurred edge.
+ */
+function applyIconHalo(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+  haloWidthExpr: unknown,
+): void {
+  const color = paintValues["icon-halo-color"];
+  const width = paintValues["icon-halo-width"];
+  const blur = paintValues["icon-halo-blur"];
+  if (color === undefined && width === undefined && blur === undefined) return;
+
+  const halo = color === undefined ? undefined : toNavaraColor(color);
+  if (halo) result.outlineColor = halo.color;
+  result.outlineOpacity = halo?.alpha ?? 0;
+  const toPixels = (px: unknown) =>
+    typeof px === "number" && Number.isFinite(px) ? Math.max(0, px) : 0;
+  result.outlineWidth = toPixels(width);
+  result.outlineBlur =
+    result.outlineWidth === 0 && !expressionUsesFeatureData(haloWidthExpr)
+      ? 0
+      : toPixels(blur);
+}
+
+/**
  * Apply `text-halo-*`. MapLibre draws a halo in pixels of the text laid out
  * at its `text-size` (its shader divides them by the font scale), so they
  * convert to ems of that size. An unset halo color is transparent.
@@ -647,6 +700,7 @@ function processSymbolLayer(
   meshGeomType: GeometryType | undefined,
   styleLayer: SymbolLayer,
   warnedLayers?: Set<string>, // Set to track layers that have already warned (prevents log spam)
+  sprite?: ParsedStyle["sprite"],
 ): void {
   // Determine what this specific feature has based on evaluated layout values
   // Extract string values from MapLibre internal types (ResolvedImage, Formatted)
@@ -676,13 +730,16 @@ function processSymbolLayer(
 
   // Process icon properties for billboard geometry
   if (meshGeomType === "billboard" && hasIcon) {
-    result.image = iconImage;
+    // With a sprite, the name is an icon of its sheets (the engine hides a
+    // feature whose icon the sprite lacks, as MapLibre does); without one,
+    // Navara reads it as an image URL.
+    if (sprite === undefined) {
+      result.image = iconImage;
+    } else {
+      result.icon = iconImage;
+    }
 
-    applyColorAndOpacity(
-      result,
-      paintValues["icon-color"],
-      paintValues["icon-opacity"],
-    );
+    applyIconColorAndOpacity(result, paintValues);
 
     // Handle icon-size from layout
     // Note: createLayoutEvaluators ensures icon-size is always present (using spec.default = 1)
@@ -690,18 +747,15 @@ function processSymbolLayer(
     const iconSize = layoutValues?.["icon-size"] ?? 1;
     const validIconSize =
       typeof iconSize === "number" && Number.isFinite(iconSize);
-    if (validIconSize) {
-      result.size = iconSize;
-    }
+    const scale = validIconSize ? iconSize : 1;
+    // Scales the image's own size; the engine divides a sprite icon's by its
+    // sheet's pixel ratio.
+    result.size = scale;
+    applyIconHalo(result, paintValues, styleLayer.paint?.["icon-halo-width"]);
 
     // `icon-offset` is scaled by `icon-size` into pixels, the billboard's
     // size unit.
-    applySymbolPlacement(
-      result,
-      layoutValues,
-      "icon",
-      validIconSize ? iconSize : 1,
-    );
+    applySymbolPlacement(result, layoutValues, "icon", scale);
   }
 
   // Process text properties for text geometry
@@ -775,6 +829,8 @@ function processSymbolLayer(
  * @param layoutValues - Evaluated layout property values (for symbol and line layers)
  * @param meshGeomType - Mesh geometry type (e.g., "billboard", "text"). Not GeoJSON geometry type.
  * @param warnedLayers - Set to track layers that have warned (prevents log spam, optional)
+ * @param sprite - The style's `sprite`, whose icons `icon-image` names refer
+ *   to; undefined when the style has none (names are image URLs)
  * @returns Navara EvaluatedValue object
  */
 export function toEvaluatedValue(
@@ -783,6 +839,7 @@ export function toEvaluatedValue(
   layoutValues?: Record<string, unknown>,
   meshGeomType?: GeometryType,
   warnedLayers?: Set<string>,
+  sprite?: ParsedStyle["sprite"],
 ): EvaluatedResult {
   const result: EvaluatedResult = {};
 
@@ -808,6 +865,7 @@ export function toEvaluatedValue(
         meshGeomType,
         styleLayer,
         warnedLayers,
+        sprite,
       );
       break;
   }

@@ -2,6 +2,8 @@
 #include "chunks/pick.glsl"
 #ifdef BILLBOARD
     uniform sampler2D uTexture;
+    // Whether the color tints images that are not SDF icons.
+    uniform bool uTintImages;
     flat varying float vSdf;
     flat varying float vIconScale;
     flat varying vec3 vOutlineColor;
@@ -22,7 +24,8 @@
         float opacity = vOutline.x;
         float width = vOutline.y;
         float blur = vOutline.z;
-        if (width <= 0.0 || opacity <= 0.0) {
+        // A blur alone still draws a soft edge, as on text.
+        if ((width <= 0.0 && blur <= 0.0) || opacity <= 0.0) {
             return vec4(fillColor, fill);
         }
         // Distances are in icon pixels; the halo's are in screen pixels.
@@ -102,7 +105,7 @@ void main() {
         if (vSdf > 0.5) {
             // The shape takes the material color; the sheet's RGB is unused.
             color = nvr_sdfColor(color.a, sdfGamma, vColor);
-        } else {
+        } else if (uTintImages) {
             // Tint RGB only, preserve texture alpha (avoid squaring alpha)
             color.rgb *= vColor;
         }

@@ -21,6 +21,7 @@ export const DEFAULT_BASE_PROPS: Required<
   rotation: 0,
   sizeInMeters: true,
   sizeRelativeToImage: false,
+  tintImages: true,
   offsetDepth: true,
   alphaTest: 0.0,
   pickable: false,
@@ -57,6 +58,7 @@ export const DEFAULT_BASE_STATE: InstancedSpriteBaseState = {
   rotation: DEFAULT_BASE_PROPS.rotation * MathUtils.DEG2RAD,
   sizeInMeters: DEFAULT_BASE_PROPS.sizeInMeters,
   sizeRelativeToImage: DEFAULT_BASE_PROPS.sizeRelativeToImage,
+  tintImages: DEFAULT_BASE_PROPS.tintImages,
   offsetDepth: DEFAULT_BASE_PROPS.offsetDepth,
   alphaTest: DEFAULT_BASE_PROPS.alphaTest,
   pickable: DEFAULT_BASE_PROPS.pickable,
@@ -111,6 +113,7 @@ export const updateState = (
     sizeInMeters: props.sizeInMeters ?? currentState.sizeInMeters,
     sizeRelativeToImage:
       props.sizeRelativeToImage ?? currentState.sizeRelativeToImage,
+    tintImages: props.tintImages ?? currentState.tintImages,
     offsetDepth: props.offsetDepth ?? currentState.offsetDepth,
     alphaTest: props.alphaTest ?? currentState.alphaTest,
     pickable: props.pickable ?? currentState.pickable,

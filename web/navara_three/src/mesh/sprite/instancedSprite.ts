@@ -790,6 +790,8 @@ export class InstancedSpriteMesh
           "sizeRelativeToImage" in m.material
             ? (m.material.sizeRelativeToImage ?? false)
             : false,
+        tintImages:
+          "tintImages" in m.material ? (m.material.tintImages ?? true) : true,
         offsetDepth: m.material.offsetDepth ?? true,
         transparent: m.material.transparent ?? true,
         depthTest: m.material.depthTest ?? true,
@@ -1012,6 +1014,8 @@ export class InstancedSpriteMesh
           "sizeRelativeToImage" in m.material
             ? (m.material.sizeRelativeToImage ?? false)
             : false,
+        tintImages:
+          "tintImages" in m.material ? (m.material.tintImages ?? true) : true,
         offsetDepth: m.material.offsetDepth ?? true,
         alphaTest: isBillboard ? (m.material.alphaTest ?? 0.0) : 0.0,
         pickable: false,
