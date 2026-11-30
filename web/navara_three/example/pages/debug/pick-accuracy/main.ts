@@ -59,22 +59,9 @@ view.setCamera({
 });
 
 const A = 6378137;
-const F = 1 / 298.257223563;
-const B = A * (1 - F);
-const E2 = F * (2 - F);
+const B = A * (1 - 1 / 298.257223563);
 
-/** Height above the WGS84 ellipsoid of an ECEF point. */
-const geodeticHeight = ({ x, y, z }: Vector3) => {
-  const p = Math.hypot(x, y);
-  let lat = Math.atan2(z, p * (1 - E2));
-  let h = 0;
-  for (let i = 0; i < 8; i++) {
-    const n = A / Math.sqrt(1 - E2 * Math.sin(lat) ** 2);
-    h = p / Math.cos(lat) - n;
-    lat = Math.atan2(z, p * (1 - (E2 * n) / (n + h)));
-  }
-  return h;
-};
+const geodeticHeight = (p: Vector3) => vector3ToGeodetic(p).height;
 
 /** Nearest positive distance along a unit ray to the WGS84 ellipsoid. */
 const hitEllipsoid = (origin: Vector3, dir: Vector3) => {
@@ -115,34 +102,34 @@ const hitTriangles = (origin: Vector3, dir: Vector3) => {
 };
 
 /**
- * Picks at client coordinates and compares, along the pick's own camera ray,
- * with the analytic ellipsoid hit and with the drawn triangles.
+ * Compares a picked point, along its own camera ray, with the analytic
+ * ellipsoid hit and with the drawn triangles.
  */
-const measure = (clientX: number, clientY: number) => {
+const describe = (p: Vector3 | null | undefined) => {
+  if (!p) return null;
   const origin = new Vector3().setFromMatrixPosition(camera.matrixWorld);
-  const describe = (p: Vector3 | null | undefined) => {
-    if (!p) return null;
-    const d = p.clone().sub(origin);
-    const dist = d.length();
-    const dir = d.divideScalar(dist);
-    const t = hitEllipsoid(origin, dir);
-    const tri = hitTriangles(origin, dir);
-    const hit: Hit = { dist, h: geodeticHeight(p), err: t && dist - t };
-    const triangle: Hit | null =
-      tri === null
-        ? null
-        : {
-            dist: tri,
-            h: geodeticHeight(origin.clone().addScaledVector(dir, tri)),
-            err: t && tri - t,
-          };
-    return { pick: hit, triangle, near: camera.near, far: camera.far };
-  };
-  return {
-    terrain: describe(view.pickTerrainPosition(clientX, clientY)),
-    depth: describe(view.pickDepthPosition(clientX, clientY)),
-  };
+  const d = p.clone().sub(origin);
+  const dist = d.length();
+  const dir = d.divideScalar(dist);
+  const t = hitEllipsoid(origin, dir);
+  const tri = hitTriangles(origin, dir);
+  const hit: Hit = { dist, h: geodeticHeight(p), err: t && dist - t };
+  const triangle: Hit | null =
+    tri === null
+      ? null
+      : {
+          dist: tri,
+          h: geodeticHeight(origin.clone().addScaledVector(dir, tri)),
+          err: t && tri - t,
+        };
+  return { pick: hit, triangle, near: camera.near, far: camera.far };
 };
+
+/** Both depth picks at client coordinates, each with {@link describe}. */
+const measure = (clientX: number, clientY: number) => ({
+  terrain: describe(view.pickTerrainPosition(clientX, clientY)),
+  depth: describe(view.pickDepthPosition(clientX, clientY)),
+});
 
 (window as { pickAccuracy?: unknown }).pickAccuracy = { view, measure };
 
@@ -165,15 +152,14 @@ pane.addBinding(result, "triangles", {
 });
 
 view.on("click", (event) => {
-  const m = measure(event.clientX, event.clientY).terrain;
-  if (!m) return;
+  const picked = view.pickTerrainPosition(event.clientX, event.clientY);
+  const m = describe(picked);
+  if (!picked || !m) return;
   result.distance = m.pick.dist.toFixed(1);
   result.height = m.pick.h.toFixed(4);
   result.alongRay = m.pick.err?.toFixed(4) ?? "-";
   result.triangles = m.triangle?.err?.toFixed(4) ?? "-";
   pane.refresh();
-  const picked = view.pickTerrainPosition(event.clientX, event.clientY);
-  if (!picked) return;
   view.addMesh<SphereMeshDesc>({
     sphere: { radius: m.pick.dist / 200, color: new Color("#0091ff") },
     geodetic: vector3ToGeodetic(picked),

@@ -10,6 +10,8 @@ import {
 } from "three";
 import { describe, expect, it } from "vitest";
 
+import { RenderedCamera } from "../passes/renderedCamera";
+
 import { type DepthEncoding, TerrainPicker } from "./pickTerrain";
 
 const CSS_WIDTH = 800;
@@ -86,6 +88,13 @@ const createCamera = () => {
   return camera;
 };
 
+/** The pose a frame was drawn with, as the render pass records it. */
+const renderedFrom = (camera: PerspectiveCamera) => {
+  const rendered = new RenderedCamera();
+  rendered.capture(camera);
+  return rendered;
+};
+
 // x/y are client coordinates
 // (MouseEvent.clientX/clientY), so the picked texel is the one under the
 // pointer wherever the canvas sits on the page.
@@ -103,15 +112,16 @@ describe("TerrainPicker client coordinates", () => {
     const atOrigin = createRendererStub({ left: 0, top: 0 });
     const offsetCanvas = createRendererStub(offset);
     const picker = new TerrainPicker("reversed");
-    picker.captureCamera(camera);
+    const rendered = renderedFrom(camera);
 
     for (const [x, y] of points) {
-      const expected = picker.pick(x, y, atOrigin.renderer, depth);
+      const expected = picker.pick(x, y, atOrigin.renderer, depth, rendered);
       const actual = picker.pick(
         offset.left + x,
         offset.top + y,
         offsetCanvas.renderer,
         depth,
+        rendered,
       );
       expect(actual).not.toBeNull();
       expect(actual).toEqual(expected);
@@ -125,15 +135,22 @@ describe("TerrainPicker client coordinates", () => {
     const atOrigin = createRendererStub({ left: 0, top: 0 });
     const offsetCanvas = createRendererStub(offset);
     const picker = new TerrainPicker("reversed");
-    picker.captureCamera(camera);
+    const rendered = renderedFrom(camera);
 
     for (const [x, y] of points) {
-      const expected = await picker.pickAsync(x, y, atOrigin.renderer, depth);
+      const expected = await picker.pickAsync(
+        x,
+        y,
+        atOrigin.renderer,
+        depth,
+        rendered,
+      );
       const actual = await picker.pickAsync(
         offset.left + x,
         offset.top + y,
         offsetCanvas.renderer,
         depth,
+        rendered,
       );
       expect(actual).not.toBeNull();
       expect(actual).toEqual(expected);
@@ -147,11 +164,11 @@ describe("TerrainPicker client coordinates", () => {
     const atOrigin = createRendererStub({ left: 0, top: 0 });
     const offscreen = createRendererStub();
     const picker = new TerrainPicker("reversed");
-    picker.captureCamera(camera);
+    const rendered = renderedFrom(camera);
 
     for (const [x, y] of points) {
-      expect(picker.pick(x, y, offscreen.renderer, depth)).toEqual(
-        picker.pick(x, y, atOrigin.renderer, depth),
+      expect(picker.pick(x, y, offscreen.renderer, depth, rendered)).toEqual(
+        picker.pick(x, y, atOrigin.renderer, depth, rendered),
       );
     }
     expect(offscreen.samples).toEqual(atOrigin.samples);
@@ -181,6 +198,23 @@ const packDepthToRGBABytes = (v: number, pixels: Pixels) => {
   ]);
 };
 
+/** The point at view depth `w` on the ray through the texel under x/y. */
+const pointOnTexelRay = (
+  camera: PerspectiveCamera,
+  x: number,
+  y: number,
+  w: number,
+) => {
+  const ndc = new Vector3(
+    ((Math.floor(x * PIXEL_RATIO) + 0.5) / (CSS_WIDTH * PIXEL_RATIO)) * 2 - 1,
+    1 - ((Math.floor(y * PIXEL_RATIO) + 0.5) / (CSS_HEIGHT * PIXEL_RATIO)) * 2,
+    0.5,
+  );
+  const dir = ndc.unproject(camera).sub(camera.position).normalize();
+  const forward = camera.getWorldDirection(new Vector3());
+  return camera.position.clone().addScaledVector(dir, w / dir.dot(forward));
+};
+
 // user: pick-returns-drawn-surface
 describe("TerrainPicker logarithmic depth", () => {
   const far = 1e7;
@@ -199,8 +233,7 @@ describe("TerrainPicker logarithmic depth", () => {
         camera.near = near;
         camera.far = far;
         camera.updateProjectionMatrix();
-        picker.captureCamera(camera);
-        const forward = camera.getWorldDirection(new Vector3());
+        const rendered = renderedFrom(camera);
 
         for (const w of viewDepths) {
           const { renderer } = createRendererStub(
@@ -208,28 +241,18 @@ describe("TerrainPicker logarithmic depth", () => {
             (pixels) => packDepthToRGBABytes(encodeLogDepth(w, far), pixels),
           );
           for (const [x, y] of points) {
-            // The ray through the sampled texel's center.
-            const ndc = new Vector3(
-              ((Math.floor(x * PIXEL_RATIO) + 0.5) /
-                (CSS_WIDTH * PIXEL_RATIO)) *
-                2 -
-                1,
-              1 -
-                ((Math.floor(y * PIXEL_RATIO) + 0.5) /
-                  (CSS_HEIGHT * PIXEL_RATIO)) *
-                  2,
-              0.5,
+            const expected = pointOnTexelRay(camera, x, y, w);
+            const actual = await picker[method](
+              x,
+              y,
+              renderer,
+              new Texture(),
+              rendered,
             );
-            const dir = ndc.unproject(camera).sub(camera.position).normalize();
-            const expected = camera.position
-              .clone()
-              .addScaledVector(dir, w / dir.dot(forward));
-
-            const actual = await picker[method](x, y, renderer, new Texture());
             expect(actual).not.toBeNull();
             // The RGBA copy rounds the log depth to ~1e-10, ~1e-8 of w.
             expect(
-              actual?.distanceTo(expected),
+              actual?.position.distanceTo(expected),
               `near ${near}, w ${w}`,
             ).toBeLessThan(1e-6 * w);
           }
@@ -287,23 +310,6 @@ const encodeDepth = (
   }
 };
 
-/** The point at view depth `w` on the ray through the texel under x/y. */
-const pointOnTexelRay = (
-  camera: PerspectiveCamera,
-  x: number,
-  y: number,
-  w: number,
-) => {
-  const ndc = new Vector3(
-    ((Math.floor(x * PIXEL_RATIO) + 0.5) / (CSS_WIDTH * PIXEL_RATIO)) * 2 - 1,
-    1 - ((Math.floor(y * PIXEL_RATIO) + 0.5) / (CSS_HEIGHT * PIXEL_RATIO)) * 2,
-    0.5,
-  );
-  const dir = ndc.unproject(camera).sub(camera.position).normalize();
-  const forward = camera.getWorldDirection(new Vector3());
-  return camera.position.clone().addScaledVector(dir, w / dir.dot(forward));
-};
-
 // user: pick-returns-drawn-surface
 describe("TerrainPicker rendered camera", () => {
   const near = 1;
@@ -323,19 +329,20 @@ describe("TerrainPicker rendered camera", () => {
   const encodings: DepthEncoding[] = ["reversed", "logarithmic", "standard"];
 
   const setup = (encoding: DepthEncoding) => {
-    const rendered = createPosedCamera(
+    const pose = createPosedCamera(
       encoding,
       new Vector3(3000, 4000, 12000),
       near,
       far,
     );
-    const drawn = pointOnTexelRay(rendered, x, y, w);
+    const drawn = pointOnTexelRay(pose, x, y, w);
     const { renderer } = createRendererStub({ left: 0, top: 0 }, (pixels) =>
-      encodeDepth(encoding, rendered, drawn, pixels),
+      encodeDepth(encoding, pose, drawn, pixels),
     );
     const picker = new TerrainPicker(encoding);
-    picker.captureCamera(rendered);
-    return { drawn, renderer, picker };
+    const rendered = renderedFrom(pose);
+    const drawnDistance = drawn.distanceTo(pose.position);
+    return { drawn, drawnDistance, renderer, picker, rendered };
   };
 
   // The frame after: the engine has moved the camera and switched near/far.
@@ -345,30 +352,54 @@ describe("TerrainPicker rendered camera", () => {
   it.each(encodings)(
     "pick returns the drawn point within what %s depth represents",
     (encoding) => {
-      const { drawn, renderer, picker } = setup(encoding);
-      const actual = picker.pick(x, y, renderer, new Texture());
+      const { drawn, drawnDistance, renderer, picker, rendered } =
+        setup(encoding);
+      const actual = picker.pick(x, y, renderer, new Texture(), rendered);
       expect(actual).not.toBeNull();
-      expect(actual?.distanceTo(drawn)).toBeLessThan(bound[encoding]);
+      expect(actual?.position.distanceTo(drawn)).toBeLessThan(bound[encoding]);
+      // From the camera the depth was drawn with, not the live one.
+      expect(Math.abs((actual?.distance ?? 0) - drawnDistance)).toBeLessThan(
+        bound[encoding],
+      );
     },
   );
 
   it.each(encodings)(
     "pickAsync reconstructs %s depth with the camera of the frame at call time",
     async (encoding) => {
-      const { drawn, renderer, picker } = setup(encoding);
-      const pending = picker.pickAsync(x, y, renderer, new Texture());
+      const { drawn, drawnDistance, renderer, picker, rendered } =
+        setup(encoding);
+      const pending = picker.pickAsync(x, y, renderer, new Texture(), rendered);
       // The next frame renders while the readback is in flight.
-      picker.captureCamera(moved(encoding));
+      rendered.capture(moved(encoding));
       const actual = await pending;
       expect(actual).not.toBeNull();
-      expect(actual?.distanceTo(drawn)).toBeLessThan(bound[encoding]);
+      expect(actual?.position.distanceTo(drawn)).toBeLessThan(bound[encoding]);
+      expect(Math.abs((actual?.distance ?? 0) - drawnDistance)).toBeLessThan(
+        bound[encoding],
+      );
     },
   );
 
-  it("picks nothing before a frame was rendered", () => {
-    const { renderer } = createRendererStub({ left: 0, top: 0 });
-    expect(
-      new TerrainPicker("reversed").pick(x, y, renderer, new Texture()),
-    ).toBeNull();
-  });
+  it.each(["pick", "pickAsync"] as const)(
+    "%s picks nothing while the depth copies hold no frame",
+    async (method) => {
+      const { renderer, picker, rendered } = setup("reversed");
+      // Before the first render.
+      expect(
+        await picker[method](
+          x,
+          y,
+          renderer,
+          new Texture(),
+          new RenderedCamera(),
+        ),
+      ).toBeNull();
+      // After a resize reallocated the depth copies.
+      rendered.invalidate();
+      expect(
+        await picker[method](x, y, renderer, new Texture(), rendered),
+      ).toBeNull();
+    },
+  );
 });

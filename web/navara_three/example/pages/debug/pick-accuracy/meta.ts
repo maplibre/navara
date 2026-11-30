@@ -2,8 +2,8 @@ import type { DevPageMeta } from "../../../helpers/devPageMeta";
 
 export default {
   covers: [
-    "web/navara_three/src/pick/pickTerrain.ts",
     "web/navara_three/src/pick/**",
+    "web/navara_three/src/passes/renderedCamera.ts",
   ],
   lookFor:
     "Only the bare WGS84 ellipsoid is drawn. Clicking it shows how far the `pickTerrainPosition` result lies from the analytic ellipsoid hit along the same camera ray (pick err) next to the same error for the drawn triangles (triangle err); the two agree within what the depth mode can represent at that distance.",

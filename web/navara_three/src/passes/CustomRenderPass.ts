@@ -35,6 +35,8 @@ import { DrapedMesh, setupMaterialForDrape } from "../mesh/DrapedMesh";
 import type { Scenes } from "../scene";
 import type { RefThree } from "../uniforms";
 
+import { RenderedCamera } from "./renderedCamera";
+
 import { AllDepthCopyPass, NormalCopyPass, RenderTargetCopyPass } from ".";
 
 // Scratch color reused when re-asserting the clear color each frame.
@@ -123,6 +125,8 @@ export class CustomRenderPass extends RenderPass {
   private readonly globeNormalUniform: RefThree<Texture> = { value: null };
   private width = 1;
   private height = 1;
+  /** The camera the depth copies were last drawn with. */
+  readonly renderedCamera = new RenderedCamera();
 
   constructor(
     scenes: Scenes,
@@ -519,6 +523,10 @@ export class CustomRenderPass extends RenderPass {
     this.allDepthCopyPass.setDepthTexture(finalTarget?.depthTexture ?? null);
     this.allDepthCopyPass.copyDepth(clearDepth);
     this.allDepthCopyPass.render(renderer, null, null);
+
+    // After the draws: the first one may still update the camera's matrices
+    // (matrixWorld, the reversed projection).
+    this.renderedCamera.capture(this._camera);
   }
 
   // `shadowMap.render` needs the render state only `renderer.render` sets up,
@@ -552,6 +560,11 @@ export class CustomRenderPass extends RenderPass {
   setDepthTexture(): void {}
 
   setSize(width: number, height: number) {
+    // Resizing reallocates the depth copies: they hold no frame until the
+    // next render, so there is nothing to pick.
+    if (width !== this.width || height !== this.height) {
+      this.renderedCamera.invalidate();
+    }
     this.width = width;
     this.height = height;
     this.gbufferRenderTarget.setSize(width, height);

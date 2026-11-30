@@ -269,3 +269,48 @@ describe("setBuffers", () => {
     expect(depthTexture?.renderTarget).toBe(pass.gbufferRenderTarget);
   });
 });
+
+// user: pick-returns-drawn-surface
+describe("renderedCamera", () => {
+  /** A renderer whose every call is a no-op. */
+  const createRendererStub = () =>
+    new Proxy(
+      { shadowMap: { enabled: false }, capabilities: {} },
+      {
+        get: (target, key) =>
+          key in target ? target[key as keyof typeof target] : () => undefined,
+      },
+    ) as unknown as WebGLRenderer;
+
+  it("records the camera the depth copies were drawn with", () => {
+    const camera = new PerspectiveCamera(60, 1, 1, 1e6);
+    camera.position.set(1, 2, 3);
+    camera.updateMatrixWorld();
+    const pass = new CustomRenderPass(
+      createScenes(),
+      camera,
+      new WebGLRenderTarget(1, 1),
+      {} as Globe,
+      { buffers: resolveGBufferOptions({ shadow: true }), lit: true },
+    );
+    expect(pass.renderedCamera.valid).toBe(false);
+
+    pass.render(createRendererStub(), new WebGLRenderTarget(1, 1), null);
+    camera.position.set(4, 5, 6);
+    camera.updateMatrixWorld();
+
+    expect(pass.renderedCamera.valid).toBe(true);
+    expect(pass.renderedCamera.origin().toArray()).toEqual([1, 2, 3]);
+  });
+
+  it("holds no frame once a resize reallocates the depth copies", () => {
+    const pass = createPass(createScenes(), true);
+    pass.setSize(800, 600);
+    pass.renderedCamera.capture(new PerspectiveCamera());
+
+    pass.setSize(800, 600);
+    expect(pass.renderedCamera.valid).toBe(true);
+    pass.setSize(1024, 600);
+    expect(pass.renderedCamera.valid).toBe(false);
+  });
+});

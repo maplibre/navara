@@ -1652,10 +1652,6 @@ export default class ThreeView<
     return [rect.left + rect.width / 2, rect.top + rect.height / 2];
   }
 
-  private _distanceFromCamera(pos: Nullable<Vector3>): number | null {
-    return pos ? this._camera.raw.position.distanceTo(pos) : null;
-  }
-
   private get globeDepthTexture() {
     return this.renderPass.globeDepthCopyPass.texture;
   }
@@ -1871,20 +1867,31 @@ export default class ThreeView<
       // Input deltas are scaled by the distance to whatever is under the
       // screen center; served from a cache so wheel bursts don't each block
       // on a GPU readback.
+      // The distance is from the camera the depth was drawn with, which the
+      // live one has left once the engine moved it.
       const terrainDistance = new TerrainDistanceCache(
-        () =>
-          this._distanceFromCamera(
-            this.pickDepthPosition(...this._viewportCenter()),
-          ),
+        () => {
+          const [x, y] = this._viewportCenter();
+          return (
+            this._terrainPicker.pick(
+              x,
+              y,
+              this._renderer,
+              this.depthTexture,
+              this.renderPass.renderedCamera,
+            )?.distance ?? null
+          );
+        },
         async () => {
           const [x, y] = this._viewportCenter();
-          const pos = await this._terrainPicker.pickAsync(
+          const hit = await this._terrainPicker.pickAsync(
             x,
             y,
             this._renderer,
             this.depthTexture,
+            this.renderPass.renderedCamera,
           );
-          return this._distanceFromCamera(pos);
+          return hit?.distance ?? null;
         },
       );
       this._eventDisposer = registerInputEvents(
@@ -2504,9 +2511,6 @@ export default class ThreeView<
     this.emit("preRender", updatedAt);
 
     this.renderPassOrchestrator.render();
-    // The depth copies now hold this pose; picks until the next render
-    // reconstruct with it, even after the engine has moved the camera.
-    this._terrainPicker.captureCamera(this._camera.raw);
     this._pickHelper?.renderDebugCanvas();
 
     for (const tile of this._tileMapByHandle.values()) {
@@ -3665,9 +3669,8 @@ export default class ThreeView<
 
       // Before this frame's render: the GPU has usually finished the previous
       // frame by now, so the pick's synchronous readback waits for the pick
-      // alone. Before the resize too: until then the depth copy and the camera
-      // are those of the frame on screen, which a listener's
-      // `pickDepthPosition` reads.
+      // alone. Before the resize too: it reallocates the depth copies, which
+      // then hold no frame and give no position until the next render.
       this._pickHelper?.pickHover();
 
       if (this._resizePending) {
@@ -3907,15 +3910,10 @@ export default class ThreeView<
    * The position comes from the depth of the frame on screen, reconstructed
    * with the camera that frame was drawn with, so a call after the camera
    * moved but before the next render (in `postUpdate` or `preRender`) still
-   * returns the point drawn under the pointer. It is as precise as the depth
-   * buffer at that distance: about 1e-7 of the distance with the reversed
-   * depth buffer, up to 6e-7 with the logarithmic one, and about 1e-7 ×
-   * distance² / near (meters) without either. The GPU's rounding of the
-   * drawn triangles adds to it: up to about 3e-6 of the distance on hardware
-   * GPUs, and 5e-5 on a software renderer such as SwiftShader at oblique
-   * views. The drawn globe is a tessellation of the ellipsoid, so the point
-   * lies on its triangles: from hundreds of kilometers away, tens to
-   * hundreds of meters below the ellipsoid.
+   * returns the point drawn under the pointer. After a resize nothing is on
+   * screen to pick until the next render, and it returns `null`. Its
+   * precision depends on the depth buffer, the GPU and the distance: see
+   * https://navara.world/docs/three/API/threeview-functions/#pickterrainposition
    * @param x - Client X coordinate in CSS pixels (`MouseEvent.clientX`),
    * relative to the viewport, not to the canvas
    * @param y - Client Y coordinate in CSS pixels (`MouseEvent.clientY`),
@@ -3923,11 +3921,14 @@ export default class ThreeView<
    * @returns World position Vector3 in ECEF coordinates, or null if no terrain is hit
    */
   pickTerrainPosition(x: number, y: number): Nullable<Vector3> {
-    return this._terrainPicker.pick(
-      x,
-      y,
-      this._renderer,
-      this.globeDepthTexture,
+    return (
+      this._terrainPicker.pick(
+        x,
+        y,
+        this._renderer,
+        this.globeDepthTexture,
+        this.renderPass.renderedCamera,
+      )?.position ?? null
     );
   }
 
@@ -3943,7 +3944,15 @@ export default class ThreeView<
    * @returns World position Vector3 in ECEF coordinates, or null if nothing is hit
    */
   pickDepthPosition(x: number, y: number): Nullable<Vector3> {
-    return this._terrainPicker.pick(x, y, this._renderer, this.depthTexture);
+    return (
+      this._terrainPicker.pick(
+        x,
+        y,
+        this._renderer,
+        this.depthTexture,
+        this.renderPass.renderedCamera,
+      )?.position ?? null
+    );
   }
 }
 

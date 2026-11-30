@@ -1133,7 +1133,7 @@ pickTerrainPosition(x: number, y: number): Vector3 | null
 
 World position (ECEF coordinates), or `null` if no terrain is hit
 
-The position is read from the depth of the frame on screen and reconstructed with the camera that frame was drawn with. A call after the camera has moved but before the next render, such as in a `postUpdate` or `preRender` listener, still returns the point drawn under the pointer.
+The position is read from the depth of the frame on screen and reconstructed with the camera that frame was drawn with. A call after the camera has moved but before the next render, such as in a `postUpdate` or `preRender` listener, still returns the point drawn under the pointer. After a resize, nothing is on screen to pick until the next render, and the method returns `null`.
 
 **Precision:**
 
