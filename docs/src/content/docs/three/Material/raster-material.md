@@ -1,6 +1,6 @@
 ---
 title: RasterMaterial
-description: Raster imagery rendering options for a raster layer
+description: Display options of a raster layer, for its imagery, hillshade or elevation heatmap
 sidebar:
   order: 570
 ---

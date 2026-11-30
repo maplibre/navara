@@ -87,6 +87,7 @@ import {
 } from "../releaseGeometryArrays";
 
 import type { DrapeResolver } from "./drapeResolver";
+import { hasActiveHillshade } from "./hillshadeActive";
 import {
   BakedRasterDrapeResolver,
   DirectRasterDrapeResolver,
@@ -887,14 +888,11 @@ export class TileMesh
     // Lambert (normal-based) shading is needed if any of these is true:
     // 1. globe.useNormal is set
     // 2. a per-vertex normal attribute is bound (e.g. quantized-mesh)
-    // 3. any hillshade slot is active with a non-zero opacity: at opacity 0
-    //    the tile is drawn as without the hillshade
-    const opacities = mat.opacities;
-    const hillshadeActive = !!mat.isHillshades?.some(
-      (v, i) => v !== 0 && (opacities?.[i] ?? 1) > 0,
-    );
+    // 3. a hillshade slot shades the tile (`hasActiveHillshade`)
     return (
-      !!globe.useNormal || !!this.userData.hasNormalAttribute || hillshadeActive
+      !!globe.useNormal ||
+      !!this.userData.hasNormalAttribute ||
+      hasActiveHillshade(mat.isHillshades, mat.opacities)
     );
   }
 
@@ -1458,10 +1456,9 @@ ${generateTileCommonInjection(maxTextures)}
     }
 
     const prevHillshade = m.userData.defines.USE_HILLSHADE;
-    // Mirrors `shouldUseNormal`: a hillshade at opacity 0 compiles nothing.
-    const newHillshade = m.userData.isHillshades.value.some(
-      (v: boolean, i: number) =>
-        v === true && m.userData.opacities.value[i] > 0,
+    const newHillshade = hasActiveHillshade(
+      m.userData.isHillshades.value,
+      m.userData.opacities.value,
     )
       ? 1
       : 0;

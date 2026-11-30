@@ -1,6 +1,6 @@
 ---
 title: RasterMaterial
-description: raster レイヤーのラスター画像描画オプション
+description: raster レイヤーの表示オプション（画像、陰影起伏、標高ヒートマップ）
 sidebar:
   order: 570
 ---

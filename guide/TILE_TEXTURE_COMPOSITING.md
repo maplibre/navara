@@ -493,7 +493,8 @@ It touches three places that must agree:
   is blended in, `normalize(mix(normal, hillshadeNormal, a))`, toward the
   normal the tile uses without a hillshade (the vertex normal when the mesh has
   one, else the ellipsoid normal), so lighting reacts to the terrain
-  micro-relief in proportion to the opacity.
+  micro-relief in proportion to the opacity. Where `a = 0` (no hillshade data
+  yet, or outside the DEM) the tile keeps that same normal.
 
 The composite feature set (`deriveCompositeFeatures`, layer-derived) and the main
 shader's `USE_HILLSHADE` (define-derived) stay consistent: an active hillshade
