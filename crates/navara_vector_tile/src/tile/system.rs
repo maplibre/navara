@@ -157,12 +157,6 @@ pub fn update_tiles(
                 tc.previous_pass_frame = tc.last_rendered_frame;
             }
             tc.kept_off_view.clear();
-            let tc_inner = &mut *tc;
-            std::mem::swap(
-                &mut tc_inner.previous_no_data_tiles,
-                &mut tc_inner.no_data_tiles,
-            );
-            tc.no_data_tiles.clear();
             tc.is_updated_in_this_frame = true;
             tc.last_rendered_frame = frame.rendered_frame();
 
@@ -265,7 +259,6 @@ pub fn update_tiles(
                 // Nothing is drawn, and nothing above stands in.
                 TraversalResult::Absent => {
                     let run = 0..activations.mark();
-                    let self_sources = 0..activations.self_sources_mark();
                     take_back(
                         &mut qt,
                         &mut tc,
@@ -273,7 +266,6 @@ pub fn update_tiles(
                         run,
                         TakeBack::NoData {
                             under: zero_tile_handle,
-                            self_sources,
                         },
                         &rendered_tiles,
                         &features,
@@ -292,6 +284,7 @@ pub fn update_tiles(
                 }
                 _ => {}
             };
+            activations.drop_drape_sources_where_nothing_is_drawn(&mut qt, &mut tc);
             activations.apply(
                 &mut qt,
                 &mut tc,
@@ -2343,6 +2336,39 @@ pub(crate) mod keep_drawn_descendants_tests {
             assert!(is_drawn(&app, &scene, c), "{c:?} is not drawn");
             assert_eq!(draped(&app, &scene, c), vec![c]);
         }
+    }
+
+    /// A clamp-to-ground layer: `PARENT` is drawn, then `min_zoom` rises
+    /// past it and the source turns out to have no data for its children.
+    /// `PARENT` is then the finest data below `min_zoom`, so nothing is drawn
+    /// there, and from the first pass on the drape there shows no scene of
+    /// it or of a tile under it (a built tile above it may back it).
+    #[test]
+    fn it_should_drape_nothing_where_the_finest_data_lies_below_min_zoom() {
+        let (mut app, scene) = clamp_to_ground_scene();
+        traverse(&mut app, &scene);
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, PARENT));
+
+        for child in children_of(PARENT) {
+            set_absent(&mut app, &scene, child);
+        }
+        traversal_config(&mut app, &scene).min_zoom = 2;
+        app.world_mut().resource_mut::<Globe>().max_sse = 0.;
+        for pass in 0..5 {
+            traverse(&mut app, &scene);
+            build_meshes(&mut app);
+            if !is_drawn(&app, &scene, PARENT) {
+                let draped = draped(&app, &scene, PARENT);
+                assert!(
+                    draped.iter().all(|c| c.2 < PARENT.2),
+                    "pass {pass}: {draped:?}"
+                );
+            }
+        }
+        assert!(!is_drawn(&app, &scene, PARENT));
     }
 
     /// A clamp-to-ground layer: a zoom-out selects the root, which takes over

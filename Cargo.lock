@@ -2451,6 +2451,7 @@ dependencies = [
  "navara_mesh",
  "navara_occluder",
  "navara_parser",
+ "navara_quadtree",
  "navara_tile_component",
  "navara_window",
  "proptest",

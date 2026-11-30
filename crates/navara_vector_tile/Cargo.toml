@@ -20,6 +20,7 @@ navara_data_requester.workspace = true
 navara_feature_component.workspace = true
 navara_component.workspace = true
 navara_tile_component.workspace = true
+navara_quadtree.workspace = true
 navara_camera.workspace = true
 navara_window.workspace = true
 navara_occluder.workspace = true

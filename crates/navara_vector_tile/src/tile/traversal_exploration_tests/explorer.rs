@@ -264,6 +264,11 @@ pub(super) struct Explorer {
     pub(super) budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     pub(super) ever_drawn_off_view: BTreeSet<Coords>,
+    /// Tiles drawn under a selected tile that failed for good, in any pass.
+    pub(super) ever_kept_under_failed: BTreeSet<Coords>,
+    /// Tiles that started being drawn with
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked.
+    pub(super) started_under_absent_below_failed: BTreeSet<Coords>,
 }
 
 impl Explorer {
@@ -341,6 +346,8 @@ impl Explorer {
             left_view: BTreeSet::new(),
             budget_culled_before: vec![],
             ever_drawn_off_view: BTreeSet::new(),
+            ever_kept_under_failed: BTreeSet::new(),
+            started_under_absent_below_failed: BTreeSet::new(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
@@ -853,6 +860,13 @@ impl Explorer {
         self.ever_drawn_off_view.retain(|c| rendered.contains(c));
         self.ever_drawn_off_view
             .extend(self.kept_off_view(&target.tiles));
+        self.ever_kept_under_failed
+            .extend(after.iter().filter(|c| target.is_under_failed(**c)));
+        for &c in after.difference(&before) {
+            if self.starts_under_absent_below_failed(c, &target, &failed) {
+                self.started_under_absent_below_failed.insert(c);
+            }
+        }
         let result = self.check_traversal(
             &before,
             &after,
@@ -1134,7 +1148,7 @@ impl Explorer {
         let is_selected_or_kept = |c: &Coords| {
             target.contains(c)
                 || selection.is_under_failed(*c)
-                || self.starts_under_absent_below_failed(*c, &selection, &failed)
+                || self.started_under_absent_below_failed.contains(c)
         };
         let empty_built = self.empty_built();
         let shown: BTreeSet<Coords> = self
@@ -1224,15 +1238,17 @@ impl Explorer {
                 .filter(|a| selection.absent.contains(a))
                 .last()
                 .unwrap();
-            // Under a selected tile that failed for good, the tiles drawn
-            // before stay: that rule decides there.
-            if selection.is_under_failed(absent) {
-                continue;
-            }
             // Tiles kept drawn under a failed tile, and the finer built
-            // scenes under them, drape where they are drawn.
+            // scenes under them, drape where they are drawn. Under a tile
+            // without data below a selected tile that failed for good, so do
+            // the scenes of tiles kept there once they left the view (pooled
+            // scenes under a failed tile drape until evicted).
             let is_kept = |s: Coords| {
-                ancestors_and_self(s).any(|a| shown.contains(&a) && selection.is_under_failed(a))
+                ancestors_and_self(s).any(|a| {
+                    shown.contains(&a) && selection.is_under_failed(a)
+                        || selection.is_under_failed(absent)
+                            && self.ever_kept_under_failed.contains(&a)
+                })
             };
             let under_absent: Vec<Coords> = draped(&self.app, &self.scene, c)
                 .into_iter()
