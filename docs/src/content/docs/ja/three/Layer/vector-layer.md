@@ -127,6 +127,65 @@ view.addLayer({
 
 タイル分割された描画パス（ベクタータイルソース、または `tiled` / `clampToGround` を指定したマテリアル）では、派生はタイルごとにクリップされたリングを走査します。境界ポリラインはこれを自動で処理し、タイルクリップで挿入されたエッジは描画されないため、ポリゴン内部にタイルの輪郭が現れることはありません。一方、ベクタータイルのポリゴン頂点から派生したポイントは、タイル端のクリップで挿入された頂点に現れることがあります。それが問題になる場合は、ポイント派生にはタイル分割しない GeoJSON レイヤーを使用してください。複数のベクタータイルにまたがるポリゴンには、その一部を含むタイルごとにビルボードまたはラベルが配置されます。
 
+### 地面にクランプしたポリゴンの輪郭線
+
+地面にクランプしたレイヤーで、`polygon` マテリアルと並べて `geometryTypes: ["polygon"]` の `polyline` マテリアルを指定すると、各ポリゴンのすべてのリング（穴を含む）に沿ってラインが描画されます。隣り合う 2 つのポリゴンが共有する辺にもラインが描画されるため、同じ色の隣接ポリゴンを見分けられます。ベクタータイルソースでは、タイルクリップで追加された辺は描画されません。
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+import { TileJsonPlugin } from "@navaramap/three-plugins";
+
+const view = new ThreeView<DefaultDescriptions>({ container });
+view.addPlugin(new DefaultPlugin());
+const tilejson = new TileJsonPlugin();
+view.addPlugin(tilejson);
+await view.init();
+
+view.setCamera({
+  lng: 139.7622,
+  lat: 35.6745,
+  height: 600,
+  heading: 30,
+  pitch: -60,
+  roll: 0,
+});
+
+// ポリゴンを重ねるベースマップと、それを照らす環境光。
+view.addLight({ ambient: {} });
+const basemap = await tilejson.addSource({
+  type: "raster-tile",
+  url: "https://papers.reearth.land/styles/protomaps-light/tilejson.json",
+});
+view.addLayer({ type: "raster", source: basemap });
+
+// OpenMapTiles の建物のフットプリント。
+// Credit: OpenFreeMap © OpenMapTiles Data from OpenStreetMap (https://openfreemap.org/)
+const tiles = await tilejson.addSource({
+  type: "vector-tile",
+  url: "https://tiles.openfreemap.org/planet",
+});
+
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["building"],
+  polygon: {
+    color: new Color().setStyle("#8a93a6"),
+    clampToGround: true,
+  },
+  polyline: {
+    color: new Color().setStyle("#f4f7ff"),
+    width: 1.5,
+    clampToGround: true,
+    geometryTypes: ["polygon"],
+  },
+});
+```
+
 ### ライン沿いのラベルとスプライトの配置
 
 `geometryTypes` に `"line"` または `"polygon"` を含めると、`point`、`billboard`、`text` の各マテリアルで `placement` も指定できます。
