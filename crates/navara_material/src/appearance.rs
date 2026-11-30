@@ -988,10 +988,8 @@ pub struct PolylineMaterial {
     pub color: u32,
     pub width: f32,
     pub max_width: f32,
-    /// Width in pixels over which the line's edge fades out, as MapLibre's
-    /// `line-blur`: the line reaches half a device pixel past `width` on each
-    /// side and fades over `blur` plus one device pixel (on a draped line, a
-    /// drape texel), and only while `blur` is above 0. `0` draws a hard edge.
+    /// Softens the line's edge: its opacity fades out toward the edge over
+    /// `blur` pixels. `0` draws a hard edge.
     pub blur: f32,
     /// Alternating dash and gap lengths in line widths, repeated along the
     /// line. `None` draws a solid line.

@@ -1428,13 +1428,8 @@ pub struct PolylineMaterial {
     #[wasm_bindgen(js_name = maxWidth)]
     #[serde(rename = "maxWidth")]
     pub max_width: Option<f32>,
-    /// Width in pixels over which the line's edge fades out, as MapLibre's
-    /// `line-blur`: the line reaches half a device pixel past `width` on each
-    /// side and fades over `blur` plus one device pixel (on a draped line, a
-    /// drape texel), and only while `blur` is above 0, unlike MapLibre. A fade
-    /// longer than half the drawn width fades the whole line, whose center
-    /// then reaches (`width` / 2 + 0.5) / (`blur` + 1), in device pixels (drape
-    /// texels when draped) below `maxWidth`. Defaults to `0`, a hard edge.
+    /// Softens the line's edge: its opacity fades out toward the edge over
+    /// `blur` pixels. Defaults to `0`, a hard edge.
     pub blur: Option<f32>,
     /// Alternating dash and gap lengths, in multiples of the line width,
     /// repeated along the line. The pattern's period is the sum of the
