@@ -16,7 +16,12 @@ use crate::{
 pub enum ReadyState {
     /// Data available and ready to render.
     Success,
-    /// No data at this location (e.g., empty GeoJSON area, server 404).
+    /// The source knows it has no data at this location (e.g., a tile missing
+    /// from a PMTiles archive, a GeoJSON area without features). Nothing is
+    /// fetched, and the tile covers its area like a tile with no features.
+    Absent,
+    /// The request failed, and is not retried (e.g., a network error, an
+    /// HTTP error status).
     Failed,
     /// Waiting for data (e.g., network request in flight).
     Pending,

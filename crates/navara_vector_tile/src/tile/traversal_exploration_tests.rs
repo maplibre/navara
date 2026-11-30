@@ -4,8 +4,9 @@
 //! `update_tiles`, `clear_caches` and `enforce_memory_budget` systems
 //! headlessly; only the source and the frontend are mocked. Each case also
 //! picks a [`Variant`] of the source: a clamp-to-ground (texturized) layer,
-//! a `min_zoom` with a small descent budget, tiles that parse to no
-//! features, a tight memory budget.
+//! a `min_zoom` with a small descent budget, tiles with no features (built
+//! empty, or coarser tiles the source has no data for), a tight memory
+//! budget.
 //!
 //! # What it checks
 //!
@@ -23,10 +24,11 @@
 //!   (user-spec): once settled, the drawn tiles are the selection of
 //!   [`Explorer::select`], which knows only the camera, the config and the
 //!   tiles that failed for good, and they cover the view once (a tile with
-//!   no features covers its area, an area the descent budget leaves out
-//!   has none); where a
-//!   selected tile failed for good, the tiles already drawn under it stay
-//!   drawn until a selected tile above them is drawn.
+//!   no features or with no data at the source covers its area, an area the
+//!   descent budget leaves out has none); where a selected tile failed for
+//!   good, the tiles already drawn under it stay drawn until a selected tile
+//!   above them is drawn. A selected tile with no data at the source
+//!   replaces them like a built tile with no features.
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the
 //!   memory budget, nothing pooled may be evicted and no tile is kept drawn
@@ -38,8 +40,9 @@
 //!   to the target.
 //! - `draws-only-selected` and `requests-only-selected` (proposed): a tile
 //!   starts being drawn only when it or a tile above it is selected (and did
-//!   not fail for good), and only selected tiles are fetched; a texturized
-//!   tile may also stand in for selected tiles under it.
+//!   not fail for good), and only selected tiles are fetched, never one the
+//!   source has no data for; a texturized tile may also stand in for
+//!   selected tiles under it.
 //!
 //! The tile errors and the culling come from the tile geometry
 //! ([`Explorer::probe`]); the selection rule built on them is the
@@ -211,7 +214,10 @@ struct Variant {
     texturized: bool,
     /// `min_zoom` 2 with a descent budget of [`MIN_ZOOM_BUDGET`] tiles.
     min_zoom_budget: bool,
-    /// Some tiles parse to no features ([`Variant::is_empty_tile`]).
+    /// Some tiles parse to no features ([`Variant::is_empty_tile`]), and
+    /// the source has no data for half the tiles above `max_zoom`, as an
+    /// archive missing coarse levels reports without a fetch
+    /// ([`Variant::is_absent_tile`]).
     empty_tiles: bool,
     /// A memory budget of [`TIGHT_BUDGET`] tiles, with the real load gate
     /// (nothing is delivered while it is closed) and eviction.
@@ -232,6 +238,11 @@ impl Variant {
             empty_tiles: bits & 4 != 0,
             tight_budget: bits & 8 != 0,
         }
+    }
+
+    /// The root is not among them.
+    fn is_absent_tile(&self, (x, y, z): Coords, max_zoom: usize) -> bool {
+        self.empty_tiles && z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
     }
 
     /// The root among them.
@@ -333,6 +344,8 @@ struct Reach {
     budget_spent_in_view: bool,
     /// A selected tile parsed to no features.
     empty_selected: bool,
+    /// A selected tile the source has no data for replaced drawn tiles.
+    absent_replaced_drawn: bool,
     /// A tile kept drawn outside the view was evicted.
     off_view_evicted: bool,
     /// Settled above the eviction target and within the budget, with the
@@ -345,7 +358,7 @@ struct Reach {
 }
 
 impl Reach {
-    const NAMES: [&'static str; 18] = [
+    const NAMES: [&'static str; 19] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -362,11 +375,12 @@ impl Reach {
         "reentered_built",
         "budget_spent_in_view",
         "empty_selected",
+        "absent_replaced_drawn",
         "off_view_evicted",
         "settled_gate_closed_in_band",
     ];
 
-    fn flags(&self) -> [bool; 18] {
+    fn flags(&self) -> [bool; 19] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -384,6 +398,7 @@ impl Reach {
             self.reentered_built,
             self.budget_spent_in_view,
             self.empty_selected,
+            self.absent_replaced_drawn,
             self.off_view_evicted,
             self.settled_gate_closed_in_band,
         ]
@@ -453,6 +468,8 @@ struct Explorer {
     budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     ever_drawn_off_view: BTreeSet<Coords>,
+    /// The tiles the source has no data for.
+    absent: FxHashSet<Coords>,
 }
 
 impl Explorer {
@@ -525,8 +542,13 @@ impl Explorer {
             left_view: BTreeSet::new(),
             budget_culled_before: vec![],
             ever_drawn_off_view: BTreeSet::new(),
+            absent: FxHashSet::default(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
+        explorer.absent = all_tiles(max_zoom)
+            .filter(|c| variant.is_absent_tile(*c, max_zoom))
+            .collect();
+        explorer.mock().absent = explorer.absent.clone();
         explorer.max_sse_choices = explorer.level_thresholds(max_zoom);
         let max_sse = explorer.config().1;
         explorer.set_max_sse(max_sse);
@@ -665,10 +687,11 @@ impl Explorer {
 
     /// The reference selection: a tile meeting the error is drawn, else its
     /// children are, except where no child in view has data (each is past
-    /// `max_zoom` or failed), where the tile is the finest data. A tile under
-    /// `min_zoom` is never drawn; descending from one that meets the error
-    /// takes one of the `budget` tiles, in traversal order, and once they
-    /// are spent it is left out. A texturized tile outside the frustum is
+    /// `max_zoom` or failed), where the tile is the finest data. A tile the
+    /// source has no data for is selected like any other: it covers its area
+    /// with nothing. A tile under `min_zoom` is never drawn; descending from
+    /// one that meets the error takes one of the `budget` tiles, in traversal
+    /// order, and once they are spent it is left out. A texturized tile outside the frustum is
     /// drawn without descending.
     fn select(
         &self,
@@ -1225,7 +1248,7 @@ impl Explorer {
         let requested: BTreeSet<Coords> = mock.requests[requested_before..]
             .iter()
             .map(|(c, _)| *c)
-            .filter(|c| !loaded.contains(c) && !mock.failed.contains(c))
+            .filter(|c| mock.absent.contains(c) || !loaded.contains(c) && !mock.failed.contains(c))
             .collect();
         let target = self.selection();
         let after = self.drawn_tiles();
@@ -1242,13 +1265,22 @@ impl Explorer {
             .filter(|a| self.is_in_view(*a))
             .collect();
         // An empty tile reads as drawn whatever its target: it covers its
-        // area where it is selected or stands in for selected tiles.
+        // area where it is selected or stands in for selected tiles. So does
+        // a tile the source has no data for.
+        let absent = &self.absent;
         let shown_empty: BTreeSet<Coords> = self
             .empty_built()
             .into_iter()
+            .chain(absent.iter().copied())
             .filter(|c| target.tiles.contains(c) || self.is_texturized_fallback(*c, &target.tiles))
             .collect();
-        self.reach.empty_selected |= !shown_empty.is_empty();
+        self.reach.empty_selected |= shown_empty.iter().any(|c| !absent.contains(c));
+        self.reach.absent_replaced_drawn |= before.difference(&after).any(|d| {
+            self.is_drawn_area(*d)
+                && ancestors_and_self(*d)
+                    .skip(1)
+                    .any(|a| absent.contains(&a) && target.tiles.contains(&a))
+        });
         let failed = self.mock().failed.clone();
         let rendered: BTreeSet<Coords> =
             self.rendered_tiles().into_iter().map(|(c, _)| c).collect();
@@ -1390,6 +1422,11 @@ impl Explorer {
             }
         }
         for c in requested {
+            if self.absent.contains(c) {
+                return Err(format!(
+                    "requests-only-selected: {c:?} was requested, but the source has no data there"
+                ));
+            }
             if !target.contains(c) && !self.is_texturized_fallback(*c, target) {
                 return Err(format!(
                     "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
@@ -1495,12 +1532,16 @@ impl Explorer {
         // one); the per-pass `draws-only-selected` checks that none starts
         // there.
         let is_selected_or_kept = |c: &Coords| target.contains(c) || selection.is_under_failed(*c);
-        let empty_built = self.empty_built();
+        let empty: BTreeSet<Coords> = self
+            .empty_built()
+            .into_iter()
+            .chain(self.absent.iter().copied())
+            .collect();
         let shown: BTreeSet<Coords> = self
             .drawn
             .iter()
             .copied()
-            .chain(empty_built.intersection(target).copied())
+            .chain(empty.intersection(target).copied())
             .collect();
         if !target.is_subset(&shown) || !self.drawn.iter().all(is_selected_or_kept) {
             return Err(format!(
@@ -2135,4 +2176,40 @@ fn it_should_not_keep_the_tiles_behind_the_horizon_under_a_texturized_tile_outsi
             .collect();
         assert_eq!(behind_horizon, vec![]);
     }
+}
+
+/// The camera turns away from tiles kept under a selected tile that failed
+/// for good. Its parent is below `min_zoom` and has no data at the source:
+/// it is not drawn, so it does not take over from them.
+#[test]
+fn it_should_keep_the_tiles_under_a_failed_tile_whose_parent_below_min_zoom_has_no_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        min_zoom_budget: true,
+        empty_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 4,
+            narrow: false,
+        },
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        ZoomOutAndFail,
+        HoldAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        ZoomOutAndFail,
+        ZoomOut,
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+    ];
+    run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
 }

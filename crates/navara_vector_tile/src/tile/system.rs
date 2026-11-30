@@ -232,14 +232,16 @@ pub fn update_tiles(
                 &mut buf,
                 None,
             ) {
-                TraversalResult::TileRendered => {
-                    spawn_tile_entity(
-                        &mut commands,
-                        &mut tc,
-                        qt.qt.get_mut(zero_tile_handle).unwrap(),
-                        &frame,
-                        zero_tile_handle,
-                    );
+                result @ (TraversalResult::TileRendered | TraversalResult::Empty) => {
+                    if matches!(result, TraversalResult::TileRendered) {
+                        spawn_tile_entity(
+                            &mut commands,
+                            &mut tc,
+                            qt.qt.get_mut(zero_tile_handle).unwrap(),
+                            &frame,
+                            zero_tile_handle,
+                        );
+                    }
                     // Nothing above the root reads whether it is drawn.
                     for handle in
                         activations.activate(zero_tile_handle, None, false, 0..activations.mark())
@@ -1403,10 +1405,14 @@ pub(crate) mod keep_drawn_descendants_tests {
     const DRAWN_CHILD: Coords = (2, 1, 2);
     const NEW_CHILD: Coords = (3, 1, 2);
 
-    /// Every tile is loaded, except the `pending` and `failed` ones. With
-    /// `loaded` set, only those tiles are, and an evicted tile drops out.
+    /// Every tile is loaded, except the `absent`, `pending` and `failed`
+    /// ones. With `loaded` set, only those tiles are, and an evicted tile
+    /// drops out.
     #[derive(Default)]
     pub(crate) struct MockSource {
+        /// The source has no data there, like a PMTiles archive without the
+        /// tile.
+        pub(crate) absent: FxHashSet<Coords>,
         pub(crate) pending: FxHashSet<Coords>,
         pub(crate) failed: FxHashSet<Coords>,
         pub(crate) loaded: Option<FxHashSet<Coords>>,
@@ -1479,7 +1485,9 @@ pub(crate) mod keep_drawn_descendants_tests {
             _data_requesters: &VectorTileDataRequesterQuery,
         ) -> ReadyState {
             let coords = (tile.coords.x, tile.coords.y, tile.coords.z);
-            if self.pending.contains(&coords) {
+            if self.absent.contains(&coords) {
+                ReadyState::Absent
+            } else if self.pending.contains(&coords) {
                 ReadyState::Pending
             } else if self.failed.contains(&coords) {
                 ReadyState::Failed
@@ -2056,6 +2064,44 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert!(is_drawn(&app, &scene, DRAWN_CHILD));
         assert!(!is_drawn(&app, &scene, PARENT));
         assert!(is_drawn(&app, &scene, OTHER_IN_VIEW));
+    }
+
+    /// Only z2 has data, as in an archive without the coarser levels: a
+    /// zoom-out that selects `PARENT` hides the tiles drawn under it, and
+    /// nothing is drawn or fetched there.
+    #[test]
+    fn it_should_hide_the_drawn_tiles_when_the_selected_tile_has_no_data() {
+        let (mut app, scene) = setup();
+        {
+            let mut source = app.world_mut().get_mut::<TileSource>(scene.source).unwrap();
+            let mock = source.0.as_any_mut().downcast_mut::<MockSource>().unwrap();
+            mock.absent.insert(ROOT);
+            for x in 0..2 {
+                for y in 0..2 {
+                    mock.absent.insert((x, y, 1));
+                }
+            }
+        }
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, DRAWN_CHILD));
+
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        set_max_sse(&mut app, &scene, max_sse);
+        take_requests(&mut app, &scene);
+        settle(&mut app, &scene);
+
+        for z in 0..=2 {
+            for x in 0..1 << z {
+                for y in 0..1 << z {
+                    assert!(
+                        !is_drawn(&app, &scene, (x, y, z)),
+                        "{:?} is drawn",
+                        (x, y, z)
+                    );
+                }
+            }
+        }
+        assert!(requested(&mut app, &scene).is_empty());
     }
 
     /// On a zoom-in, the drawn tile stays when its children in view failed.

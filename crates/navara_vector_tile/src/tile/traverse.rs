@@ -40,7 +40,8 @@ use super::render::RenderedTile;
 //    drawn on its own and the missing children's area stays empty until they load.
 // 8. If all children is rendered, use children.
 // 9. If no child in view has data (each is past `max_zoom`, failed or culled), this tile is the finest data
-//    there, so it is requested and drawn like a leaf.
+//    there, so it is requested and drawn like a leaf. A tile the source has no data for (`ReadyState::Absent`)
+//    is never requested and is drawn like a tile with no features: it covers its area with nothing.
 // 10. If the tile is overscaled, it's leaf is marked just in quadtree, but it isn't actually rendered. It reuses a parent tile.
 
 /// How far above its terrain the features of a non-texturized tile are at least assumed to reach
@@ -161,6 +162,16 @@ pub fn traverse_tile(
     let ready_state = source.ready_state(tile, data_requesters);
     let is_tile_ready = matches!(ready_state, ReadyState::Success);
     let is_tile_failed = matches!(ready_state, ReadyState::Failed);
+    // The source has no data here: the tile is ready with no features and is
+    // never fetched or built. Below `min_zoom` no tile is drawn, so there it
+    // is left unloaded like any other.
+    let is_tile_absent =
+        matches!(ready_state, ReadyState::Absent) && coords_z >= traversal_config.min_zoom;
+    let drawn_result = if is_tile_absent {
+        TraversalResult::Empty
+    } else {
+        TraversalResult::TileRendered
+    };
 
     let activation = get_renderable_feature_activation_state(
         tc,
@@ -250,7 +261,7 @@ pub fn traverse_tile(
     // drawn.
     let were_children_rendered = std::mem::take(&mut tile.were_children_rendered);
 
-    let is_renderable = is_rendered_last_frame || is_tile_ready;
+    let is_renderable = is_rendered_last_frame || is_tile_ready || is_tile_absent;
     // Frustum-culled (texturized) tiles still request but demoted, so in-view
     // tiles win the pending-request slots.
     let request_priority = if is_culled_by_frustum {
@@ -271,13 +282,13 @@ pub fn traverse_tile(
             // Keep rendering children while preparing the tile if it's available, because rendering tile takes some time.
             && !were_children_rendered
         {
-            return TraversalResult::TileRendered;
+            return drawn_result;
         }
 
         // A tile that isn't loaded and keeps its children drawn is requested
         // once, below, after its children.
         let is_requested_below = were_children_rendered && !is_renderable;
-        if !meets_sse_ancestors && !is_requested_below {
+        if !meets_sse_ancestors && !is_requested_below && !is_tile_absent {
             request_tile_data(
                 command,
                 source,
@@ -347,6 +358,8 @@ pub fn traverse_tile(
         let mut ready_children = vec![false; children.len()];
         // Children on screen.
         let mut drawn_children = vec![false; children.len()];
+        // Children the source has no data for: ready, with nothing to build.
+        let mut absent_children = vec![false; children.len()];
         // Children hidden with what is drawn under them, being culled.
         let mut culled_children = vec![false; children.len()];
         // Whether a child is past `max_zoom` or failed, and whether one is
@@ -452,12 +465,18 @@ pub fn traverse_tile(
             if matches!(
                 traversal_result,
                 TraversalResult::TileRendered
+                    | TraversalResult::Empty
                     | TraversalResult::ChildrenRendered
                     | TraversalResult::ChildrenMeshPrepared
                     | TraversalResult::DescendantsKept
                     | TraversalResult::Culled
             ) {
                 any_children_rendered = true;
+            }
+
+            if matches!(traversal_result, TraversalResult::Empty) {
+                absent_children[i] = true;
+                ready_children[i] = true;
             }
 
             if matches!(traversal_result, TraversalResult::TileRendered) {
@@ -543,7 +562,7 @@ pub fn traverse_tile(
                     }
 
                     // If this child's children are rendered, skip rendering this child.
-                    if rendered_children_indices.contains(&i) {
+                    if rendered_children_indices.contains(&i) || absent_children[i] {
                         continue;
                     }
 
@@ -677,7 +696,7 @@ pub fn traverse_tile(
         return TraversalResult::NotFound;
     }
 
-    TraversalResult::TileRendered
+    drawn_result
 }
 
 pub fn get_renderable_feature<'a>(
@@ -1221,6 +1240,9 @@ pub(crate) fn raise_aabb(aabb: &Aabb, height: FloatType) -> Aabb {
 
 pub enum TraversalResult {
     TileRendered,
+    /// Drawn, and the source has no data there: like a built tile with no
+    /// features, it replaces the tiles drawn under it and draws nothing.
+    Empty,
     ChildrenRendered,
     ChildrenMeshPrepared,
     /// A child is missing and this tile is not drawn: the ready tiles under
@@ -1230,6 +1252,7 @@ pub enum TraversalResult {
     NotFound,
     /// Nothing is drawn for this tile and nothing waits for it: it is past
     /// `max_zoom`, or its request failed (a failed request is not retried).
+    /// The tiles drawn under a failed one stay drawn.
     NoData,
     Overscaled,
 }

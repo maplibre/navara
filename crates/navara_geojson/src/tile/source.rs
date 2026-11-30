@@ -122,7 +122,7 @@ impl VectorTileSource for GeoJsonTileSource {
             ReadyState::Success
         } else if self.prepared.contains(&key) {
             // prepare_tile was called but no tile was generated — area has no features.
-            ReadyState::Failed
+            ReadyState::Absent
         } else {
             // Not yet prepared (or was evicted). Return Pending so the traversal
             // calls prepare_tile() instead of treating the tile as permanently failed.
