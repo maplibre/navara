@@ -52,6 +52,12 @@ describe("instancedSpriteBaseEnhancer / state", () => {
       expect(state.sizeRelativeToImage).toBe(true);
     });
 
+    it("updates tintImages, defaulting to true", () => {
+      expect(DEFAULT_BASE_STATE.tintImages).toBe(true);
+      const state = updateState({ tintImages: false }, DEFAULT_BASE_STATE);
+      expect(state.tintImages).toBe(false);
+    });
+
     it("updates offsetDepth", () => {
       const state = updateState({ offsetDepth: false }, DEFAULT_BASE_STATE);
       expect(state.offsetDepth).toBe(false);

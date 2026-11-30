@@ -42,6 +42,8 @@ export type InstancedSpriteBaseProps = {
   sizeInMeters?: boolean;
   /** `scale` multiplies the image's pixel height (billboards only). */
   sizeRelativeToImage?: boolean;
+  /** Whether `color` tints images that are not SDF icons (billboards only). */
+  tintImages?: boolean;
   offsetDepth?: boolean;
   alphaTest?: number;
   pickable?: boolean;
@@ -102,6 +104,7 @@ export type InstancedSpriteBaseState = Readonly<{
   rotation: number; // pre-converted: degrees -> radians
   sizeInMeters: boolean;
   sizeRelativeToImage: boolean;
+  tintImages: boolean;
   offsetDepth: boolean;
   alphaTest: number;
   pickable: boolean;
@@ -152,6 +155,7 @@ export type InstancedSpriteBaseRefs = {
   uRotation: UniformValue<number>;
   uSizeInMeters: UniformValue<boolean>;
   uSizeRelativeToImage: UniformValue<boolean>;
+  uTintImages: UniformValue<boolean>;
   uOffsetDepth: UniformValue<boolean>;
   uAlphaTest: UniformValue<number>;
   uFarPlane: UniformValue<number>;

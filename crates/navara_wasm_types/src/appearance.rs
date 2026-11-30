@@ -618,7 +618,8 @@ pub struct BillboardMaterial {
     #[serde(rename = "outlineOpacity")]
     pub outline_opacity: Option<f32>,
     /// Width of the halo outside the icon's edge, in screen pixels, as
-    /// MapLibre's `icon-halo-width`. Defaults to `0.0` (no halo).
+    /// MapLibre's `icon-halo-width`. Defaults to `0.0`: no halo, unless
+    /// `outlineBlur` draws a soft edge.
     #[wasm_bindgen(js_name = outlineWidth)]
     #[serde(rename = "outlineWidth")]
     pub outline_width: Option<f32>,
@@ -638,6 +639,12 @@ pub struct BillboardMaterial {
     #[wasm_bindgen(js_name = sizeRelativeToImage)]
     #[serde(rename = "sizeRelativeToImage")]
     pub size_relative_to_image: Option<bool>,
+    /// Whether `color` tints images that are not SDF icons. `false` draws
+    /// them in their own colors, as MapLibre's `icon-color` does; SDF icons
+    /// always take `color`. Default is true.
+    #[wasm_bindgen(js_name = tintImages)]
+    #[serde(rename = "tintImages")]
+    pub tint_images: Option<bool>,
     #[wasm_bindgen(js_name = clampToGround)]
     #[serde(rename = "clampToGround")]
     pub clamp_to_ground: Option<bool>,
@@ -752,6 +759,7 @@ impl From<BillboardMaterial> for navara_material::BillboardMaterial {
             size_relative_to_image: val
                 .size_relative_to_image
                 .unwrap_or(default.size_relative_to_image),
+            tint_images: val.tint_images.unwrap_or(default.tint_images),
             clamp_to_ground: val.clamp_to_ground.unwrap_or(default.clamp_to_ground),
             depth_test: val.depth_test.unwrap_or(default.depth_test),
             backface_culling: val.backface_culling.unwrap_or(default.backface_culling),
@@ -801,6 +809,7 @@ impl<'a> From<&'a navara_material::BillboardMaterial> for BillboardMaterial {
             outline_blur: Some(value.outline_blur),
             size_in_meters: Some(value.size_in_meters),
             size_relative_to_image: Some(value.size_relative_to_image),
+            tint_images: Some(value.tint_images),
             clamp_to_ground: Some(value.clamp_to_ground),
             depth_test: Some(value.depth_test),
             backface_culling: Some(value.backface_culling),
@@ -859,6 +868,7 @@ impl BillboardMaterial {
             size_relative_to_image: self
                 .size_relative_to_image
                 .unwrap_or(other.size_relative_to_image),
+            tint_images: self.tint_images.unwrap_or(other.tint_images),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
             depth_test: self.depth_test.unwrap_or(other.depth_test),
             backface_culling: self.backface_culling.unwrap_or(other.backface_culling),

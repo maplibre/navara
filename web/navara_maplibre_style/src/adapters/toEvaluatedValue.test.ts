@@ -539,6 +539,110 @@ describe("toEvaluatedValue", () => {
       expect(result.declutterPriority).toBe(-3);
     });
 
+    it("should name a sprite icon with a sprite, or an image URL without one", () => {
+      const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
+      const evaluate = (sprite?: string) =>
+        toEvaluatedValue(
+          layer,
+          {},
+          { "icon-image": "marker", "icon-size": 1.5, "icon-offset": [2, 0] },
+          "billboard",
+          undefined,
+          sprite,
+        );
+
+      // The engine looks the name up and divides its size by the sheet's
+      // pixel ratio, so `size` is `icon-size` either way.
+      const fromSprite = evaluate("https://example.com/sprite");
+      expect(fromSprite).toMatchObject({ icon: "marker", size: 1.5 });
+      expect(fromSprite.image).toBeUndefined();
+      // `icon-offset` is in pixels scaled by `icon-size`.
+      expect(fromSprite.offset).toEqual({ x: 3, y: 0 });
+
+      const fromUrl = evaluate();
+      expect(fromUrl).toMatchObject({ image: "marker", size: 1.5 });
+      expect(fromUrl.icon).toBeUndefined();
+    });
+
+    it("should take icon opacity from icon-opacity alone, not icon-color's alpha", () => {
+      const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
+      const evaluate = (paintValues: Record<string, unknown>) =>
+        toEvaluatedValue(
+          layer,
+          paintValues,
+          { "icon-image": "marker", "icon-size": 1 },
+          "billboard",
+        );
+
+      const translucent = evaluate({
+        "icon-color": { r: 1, g: 0, b: 0, a: 0.3 },
+        "icon-opacity": 0.5,
+      });
+      expect(translucent.color).toMatchObject({ r: 1, g: 0, b: 0 });
+      // The alpha would also fade plain icons and the SDF halo.
+      expect(translucent.opacity).toBe(0.5);
+
+      const colorOnly = evaluate({ "icon-color": { r: 1, g: 0, b: 0, a: 0 } });
+      expect(colorOnly).not.toHaveProperty("opacity");
+    });
+
+    it("should map icon-halo-* to the billboard outline in pixels", () => {
+      const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
+      const evaluate = (paintValues: Record<string, unknown>) =>
+        toEvaluatedValue(
+          layer,
+          paintValues,
+          { "icon-image": "marker", "icon-size": 2 },
+          "billboard",
+        );
+
+      const halo = evaluate({
+        "icon-halo-color": { r: 1, g: 1, b: 1, a: 0.5 },
+        "icon-halo-width": 3,
+        "icon-halo-blur": 1,
+      });
+      expect(halo.outlineColor).toMatchObject({ r: 1, g: 1, b: 1 });
+      expect(halo).toMatchObject({
+        outlineOpacity: 0.5,
+        // Screen pixels, not scaled by icon-size.
+        outlineWidth: 3,
+        outlineBlur: 1,
+      });
+
+      // An unset halo color is transparent, MapLibre's default.
+      expect(evaluate({ "icon-halo-width": 2 })).toMatchObject({
+        outlineOpacity: 0,
+        outlineWidth: 2,
+        outlineBlur: 0,
+      });
+      expect(evaluate({ "icon-halo-width": -1 }).outlineWidth).toBe(0);
+
+      // No icon-halo-* leaves the material's halo alone.
+      expect(evaluate({})).not.toHaveProperty("outlineWidth");
+    });
+
+    it("should keep the icon halo blur at width 0 only when the width reads feature data", () => {
+      const evaluate = (haloWidth: unknown) =>
+        toEvaluatedValue(
+          {
+            id: "test",
+            type: "symbol",
+            source: "test",
+            paint: { "icon-halo-width": haloWidth },
+          } as StyleLayer,
+          { "icon-halo-width": 0, "icon-halo-blur": 2 },
+          { "icon-image": "marker", "icon-size": 1 },
+          "billboard",
+        );
+
+      // MapLibre skips the halo, blur included, for a constant width of 0.
+      expect(evaluate(0)).toMatchObject({ outlineWidth: 0, outlineBlur: 0 });
+      expect(evaluate(["get", "w"])).toMatchObject({
+        outlineWidth: 0,
+        outlineBlur: 2,
+      });
+    });
+
     it("should map text-rotate, text-transform and symbol-sort-key for text", () => {
       const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
 

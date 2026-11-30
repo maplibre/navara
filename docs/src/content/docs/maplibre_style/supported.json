@@ -191,7 +191,7 @@
       "status": "⚠️",
       "paint": {
         "icon-color": {
-          "status": "✅"
+          "status": "⚠️ Its alpha is ignored: MapLibre fades only an SDF icon's fill with it, while Navara draws the fill opaque. `icon-opacity` fades the whole icon, halo included"
         },
         "icon-opacity": {
           "status": "✅"
@@ -212,13 +212,13 @@
           "status": "✅"
         },
         "icon-halo-color": {
-          "status": "❌"
+          "status": "✅"
         },
         "icon-halo-width": {
-          "status": "❌"
+          "status": "⚠️ Ends where the icon's distance field ends (6 icon pixels in MapLibre sprites); a wider halo is cut off there, where MapLibre fills the icon's whole box"
         },
         "icon-halo-blur": {
-          "status": "❌"
+          "status": "⚠️ Ends where the icon's distance field ends, like `icon-halo-width`"
         },
         "icon-translate": {
           "status": "⚠️ Follows zoom, but is the same for every feature in the layer. With the `map` anchor it turns with the camera heading but, unlike MapLibre, is not foreshortened by pitch"
@@ -1000,7 +1000,7 @@
       "status": "✅"
     },
     "sprite": {
-      "status": "❌"
+      "status": "⚠️ The `stretchX`/`stretchY`/`content` metadata is ignored"
     },
     "glyphs": {
       "status": "❌"
@@ -1071,7 +1071,7 @@
     }
   },
   "sprite": {
-    "status": "❌"
+    "status": "⚠️ The `stretchX`/`stretchY`/`content` metadata is ignored"
   },
   "glyphs": {
     "status": "❌"

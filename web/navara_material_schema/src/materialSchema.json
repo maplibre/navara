@@ -344,7 +344,7 @@
       {
         "name": "outlineWidth",
         "kind": "number",
-        "doc": "Width of the halo outside the icon's edge, in screen pixels, as MapLibre's `icon-halo-width`. Defaults to `0.0` (no halo).",
+        "doc": "Width of the halo outside the icon's edge, in screen pixels, as MapLibre's `icon-halo-width`. Defaults to `0.0`: no halo, unless `outlineBlur` draws a soft edge.",
         "default": 0,
         "applies": "live"
       },
@@ -367,6 +367,13 @@
         "kind": "boolean",
         "doc": "Whether `size` scales the image's own pixel height instead of being the quad's height, like MapLibre's `icon-size`: `1` draws the image at its natural size. `offset` keeps the unit `sizeInMeters` gives it. Default is false.",
         "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "tintImages",
+        "kind": "boolean",
+        "doc": "Whether `color` tints images that are not SDF icons. `false` draws them in their own colors, as MapLibre's `icon-color` does; SDF icons always take `color`. Default is true.",
+        "default": true,
         "applies": "live"
       },
       {

@@ -680,6 +680,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
         this.engine,
         zoom,
         entry.rank,
+        this.parsedStyle?.sprite,
       );
       if (!layerDesc) continue;
       const materials = serializeMaterials(layerDesc);
@@ -846,6 +847,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       this.engine,
       view.getZoomLevel(MAPLIBRE_TILE_SIZE),
       rank,
+      this.parsedStyle?.sprite,
     );
 
     // Skip unsupported layers (toLayerDescription returns null for unsupported types)
@@ -1088,6 +1090,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
             layoutValues,
             meshGeometryType,
             this.warnedLayers,
+            this.parsedStyle?.sprite,
           );
         },
       );

@@ -14,7 +14,11 @@ import {
 
 import { PAINT_SPECS_BY_TYPE } from "../engine/paintSpecs";
 import type { StyleEngine } from "../engine/StyleEngine";
-import { type StyleLayer, type ValueExpression } from "../engine/types";
+import {
+  type ParsedStyle,
+  type StyleLayer,
+  type ValueExpression,
+} from "../engine/types";
 import {
   expressionUsesGeometryType,
   expressionUsesZoom,
@@ -415,6 +419,12 @@ function defaultColorField(layerType: keyof typeof COLOR_PROPERTIES): {
   return color ? { color: color.color } : {};
 }
 
+/** The spec default of `icon-color`, black. */
+function defaultIconColorField(): { color?: Color } {
+  const color = toNavaraColor(PAINT_SPECS_BY_TYPE.symbol["icon-color"].default);
+  return color ? { color: color.color } : {};
+}
+
 /**
  * Create layer description for fill layer.
  */
@@ -710,17 +720,22 @@ function getTransparentPlaceholder(): string {
 }
 
 /**
- * Get icon URL from layout.
- * For constant strings, returns the URL directly.
- * For expressions, returns a transparent placeholder - the actual image will be set
- * dynamically via the `image` property during feature evaluation.
+ * The billboard's image for `icon-image`. With a sprite, a constant name is
+ * the billboard's `icon`, which the engine looks up in the sheets; without
+ * one, Navara reads the name as an image URL. An expression gets a transparent
+ * placeholder, replaced per feature during evaluation (`icon` or `image`).
  */
-function getIconUrl(iconImage: unknown): string {
-  // If icon-image is a constant string, use it directly
-  // If it's an expression, use transparent placeholder (will be overridden via feature.image)
-  return typeof iconImage === "string" && iconImage
-    ? iconImage
-    : getTransparentPlaceholder();
+function getIconImage(
+  iconImage: unknown,
+  sprite: ParsedStyle["sprite"],
+): Pick<BillboardDescription, "url" | "sprite" | "icon"> {
+  const name = typeof iconImage === "string" && iconImage ? iconImage : "";
+  if (sprite === undefined) {
+    return { url: name || getTransparentPlaceholder() };
+  }
+  return name
+    ? { sprite, icon: name }
+    : { sprite, url: getTransparentPlaceholder() };
 }
 
 /**
@@ -734,6 +749,7 @@ function createSymbolLayer(
   engine?: StyleEngine,
   zoom = CONSTRUCTION_ZOOM,
   rank = 0,
+  sprite?: ParsedStyle["sprite"],
 ): LayerDescription | null {
   const layout = styleLayer.layout;
 
@@ -785,9 +801,13 @@ function createSymbolLayer(
       sizeInMeters: false,
       clampToGround: true,
       depthTest: true,
-      url: getIconUrl(layout?.["icon-image"]),
+      ...getIconImage(layout?.["icon-image"], sprite),
       offsetDepth: true,
       transparent: true,
+      // As MapLibre's `icon-color`, which defaults to black: only SDF icons
+      // take the color, and other images keep their own.
+      ...defaultIconColorField(),
+      tintImages: false,
     };
 
     if (engine && orientation) {
@@ -879,6 +899,8 @@ function createSymbolLayer(
  *   {@link CONSTRUCTION_ZOOM}
  * @param rank - Symbol placement rank: the layer's index in the style, as
  *   MapLibre places symbols from the top-most layer down
+ * @param sprite - The style's `sprite`, whose icons `icon-image` names refer
+ *   to; undefined when the style has none (names are image URLs)
  * @returns Navara layer description, or null if the layer cannot be processed
  *
  * Note: Returns null for unsupported/misconfigured layers instead of throwing,
@@ -894,6 +916,7 @@ export function toLayerDescription(
   engine?: StyleEngine,
   zoom?: number,
   rank?: number,
+  sprite?: ParsedStyle["sprite"],
 ): LayerDescription | null {
   switch (styleLayer.type) {
     case "fill":
@@ -918,6 +941,7 @@ export function toLayerDescription(
         engine,
         zoom,
         rank,
+        sprite,
       );
     default:
       // Warn but don't throw - allows loading third-party styles with unsupported layers

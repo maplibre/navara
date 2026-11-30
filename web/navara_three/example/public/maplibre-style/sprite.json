@@ -1,0 +1,456 @@
+{
+  "version": 8,
+  "name": "Sprite test",
+  "metadata": {
+    "test": [
+      "Red dots mark each feature's anchor point.",
+      "shapes.json has pixelRatio 1 and shapes@2x.json pixelRatio 2 over a sheet twice the size, so icons draw at the same size at any DPR.",
+      "Row 1: icon-size 1 / 1.5 / 2 (labels below).",
+      "Row 2: icon-anchor center / bottom / top-left / right.",
+      "Row 3: data-driven icon-image: 'arrow' (default sprite), 'extra:arrow' (prefixed by the sprite id; its URL carries '?extra' because sprite URLs must be unique, which also checks @2x goes before the query), 'missing' (not in the sprite: draws nothing, as in MapLibre), icon-rotate 45, 'wide' (a 48x24 icon keeps its aspect ratio).",
+      "Row 4: icon-opacity 0.4, icon-offset [40, 0], icon + text, icon-size interpolated by zoom (zoom in/out).",
+      "Row 5: SDF icons. 'dot-sdf' with no icon-color is black (MapLibre's default); icon-color red; 'plus-sdf' with a data-driven icon-color and a white icon-halo-width 2; a blue halo with icon-halo-blur 2. 'plain + color': 'circle' is not SDF, so icon-color purple must leave it red.",
+      "Row 6: 'plain + rgba': icon-color's alpha 0.3 must not fade the non-SDF circle, it stays opaque red. 'halo, clear fill': a white halo around an SDF dot whose icon-color is transparent; MapLibre draws only the ring, Navara also draws the fill, opaque black (icon-color's alpha is ignored). 'blur, width 0' and 'blur, width w=0' share icon-halo-blur 3: with a constant icon-halo-width 0 MapLibre draws no halo, while a width of 0 read from the feature still draws a soft blue edge.",
+      "Sprite URLs: 'default' is an origin-relative path (the examples are served under /examples/), 'extra' is an absolute URL, so both forms are tested. The absolute one hard-codes the dev server origin (http://localhost:5173); change it if yours differs."
+    ]
+  },
+  "projection": {
+    "type": "globe"
+  },
+  "center": [0, -12],
+  "zoom": 2.6,
+  "pitch": 0,
+  "bearing": 0,
+  "sprite": [
+    { "id": "default", "url": "/examples/sprites/shapes" },
+    { "id": "extra", "url": "http://localhost:5173/examples/sprites/shapes?extra" }
+  ],
+  "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
+  "sources": {
+    "osm": {
+      "type": "raster",
+      "tiles": ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+      "tileSize": 256,
+      "maxzoom": 19,
+      "attribution": "© OpenStreetMap contributors"
+    },
+    "points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          {
+            "type": "Feature",
+            "properties": { "test": "size", "size": 1, "label": "icon-size 1" },
+            "geometry": { "type": "Point", "coordinates": [-12, 18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "size", "size": 1.5, "label": "icon-size 1.5" },
+            "geometry": { "type": "Point", "coordinates": [0, 18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "size", "size": 2, "label": "icon-size 2" },
+            "geometry": { "type": "Point", "coordinates": [12, 18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "anchor", "anchor": "center", "label": "center" },
+            "geometry": { "type": "Point", "coordinates": [-18, 4] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "anchor", "anchor": "bottom", "label": "bottom" },
+            "geometry": { "type": "Point", "coordinates": [-6, 4] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "anchor", "anchor": "top-left", "label": "top-left" },
+            "geometry": { "type": "Point", "coordinates": [6, 4] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "anchor", "anchor": "right", "label": "right" },
+            "geometry": { "type": "Point", "coordinates": [18, 4] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "image", "icon": "arrow", "rotate": 0, "label": "arrow" },
+            "geometry": { "type": "Point", "coordinates": [-20, -6] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "image", "icon": "extra:arrow", "rotate": 0, "label": "extra:arrow" },
+            "geometry": { "type": "Point", "coordinates": [-10, -6] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "image", "icon": "missing", "rotate": 0, "label": "missing" },
+            "geometry": { "type": "Point", "coordinates": [0, -6] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "image", "icon": "arrow", "rotate": 45, "label": "rotate 45" },
+            "geometry": { "type": "Point", "coordinates": [10, -6] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "image", "icon": "wide", "rotate": 0, "label": "wide" },
+            "geometry": { "type": "Point", "coordinates": [20, -6] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "opacity", "label": "opacity 0.4" },
+            "geometry": { "type": "Point", "coordinates": [-18, -18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "offset", "label": "offset [40, 0]" },
+            "geometry": { "type": "Point", "coordinates": [-8, -18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "with-text", "label": "icon + text" },
+            "geometry": { "type": "Point", "coordinates": [6, -18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "zoom-size", "label": "size by zoom" },
+            "geometry": { "type": "Point", "coordinates": [18, -18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-default", "label": "SDF default" },
+            "geometry": { "type": "Point", "coordinates": [-24, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-color", "label": "SDF color" },
+            "geometry": { "type": "Point", "coordinates": [-12, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-halo", "color": "#2e7d32", "label": "SDF halo" },
+            "geometry": { "type": "Point", "coordinates": [0, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-halo-blur", "label": "SDF halo blur" },
+            "geometry": { "type": "Point", "coordinates": [12, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "plain-color", "label": "plain + color" },
+            "geometry": { "type": "Point", "coordinates": [24, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "plain-rgba", "label": "plain + rgba" },
+            "geometry": { "type": "Point", "coordinates": [-18, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "halo-clear-fill", "label": "halo, clear fill" },
+            "geometry": { "type": "Point", "coordinates": [-6, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "blur-width-0", "label": "blur, width 0" },
+            "geometry": { "type": "Point", "coordinates": [6, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "blur-width-w", "w": 0, "label": "blur, width w=0" },
+            "geometry": { "type": "Point", "coordinates": [18, -42] }
+          }
+        ]
+      }
+    }
+  },
+  "layers": [
+    {
+      "id": "osm-basemap",
+      "type": "raster",
+      "source": "osm"
+    },
+    {
+      "id": "icon-size",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "size"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": ["get", "size"],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "icon-anchor",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "anchor"],
+      "layout": {
+        "icon-image": "square",
+        "icon-size": 1.5,
+        "icon-anchor": ["get", "anchor"],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "icon-image-expression",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "image"],
+      "layout": {
+        "icon-image": ["get", "icon"],
+        "icon-size": 1.5,
+        "icon-rotate": ["get", "rotate"],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "icon-opacity",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "opacity"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-opacity": 0.4
+      }
+    },
+    {
+      "id": "icon-offset",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "offset"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-offset": [40, 0],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "icon-with-text",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "with-text"],
+      "layout": {
+        "icon-image": "square",
+        "icon-size": 1.5,
+        "icon-anchor": "bottom",
+        "text-field": "icon + text",
+        "text-font": ["Open Sans Semibold"],
+        "text-size": 14,
+        "text-anchor": "top",
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true,
+        "text-allow-overlap": true,
+        "text-ignore-placement": true
+      },
+      "paint": {
+        "text-color": "#1b1f3b",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.5
+      }
+    },
+    {
+      "id": "icon-size-zoom",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "zoom-size"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 2, 0.5, 5, 3],
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "sdf-default",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-default"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "sdf-color",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-color"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#e53935"
+      }
+    },
+    {
+      "id": "sdf-halo",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-halo"],
+      "layout": {
+        "icon-image": "plus-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": ["get", "color"],
+        "icon-halo-color": "#ffffff",
+        "icon-halo-width": 2
+      }
+    },
+    {
+      "id": "sdf-halo-blur",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-halo-blur"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": 3,
+        "icon-halo-blur": 2
+      }
+    },
+    {
+      "id": "plain-color",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "plain-color"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#8e24aa"
+      }
+    },
+    {
+      "id": "plain-rgba",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "plain-rgba"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "rgba(142, 36, 170, 0.3)"
+      }
+    },
+    {
+      "id": "halo-clear-fill",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "halo-clear-fill"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "rgba(0, 0, 0, 0)",
+        "icon-halo-color": "#ffffff",
+        "icon-halo-width": 3
+      }
+    },
+    {
+      "id": "blur-width-0",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "blur-width-0"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": 0,
+        "icon-halo-blur": 3
+      }
+    },
+    {
+      "id": "blur-width-w",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "blur-width-w"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": ["get", "w"],
+        "icon-halo-blur": 3
+      }
+    },
+    {
+      "id": "labels",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["!=", ["get", "test"], "with-text"],
+      "layout": {
+        "text-field": ["get", "label"],
+        "text-font": ["Open Sans Semibold"],
+        "text-size": 12,
+        "text-anchor": "top",
+        "text-offset": [0, 3.5],
+        "text-allow-overlap": true,
+        "text-ignore-placement": true
+      },
+      "paint": {
+        "text-color": "#1b1f3b",
+        "text-halo-color": "#ffffff",
+        "text-halo-width": 1.5
+      }
+    },
+    {
+      "id": "anchor-dots",
+      "type": "circle",
+      "source": "points",
+      "paint": {
+        "circle-radius": 3,
+        "circle-color": "#e00000",
+        "circle-stroke-color": "#ffffff",
+        "circle-stroke-width": 1
+      }
+    }
+  ]
+}

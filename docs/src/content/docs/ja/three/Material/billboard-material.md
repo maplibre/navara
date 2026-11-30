@@ -90,7 +90,7 @@ sidebar:
 
 **Type:** `Color`
 
-**Description:** ビルボードの色を`Color`インスタンスで指定します。
+**Description:** ビルボードの色を`Color`インスタンスで指定します。[`tintImages`](#tintimages) が `false` でない限り、画像の色に乗算されます。[`sprite`](#sprite) の SDF アイコンはこの色で描画されます。
 
 **Default:** Required
 
@@ -455,7 +455,7 @@ import { Color } from "@navaramap/three";
 
 4 つの `outline*` フィールドは、[`FeatureEvaluator`](../../api/feature-evaluator/) から地物ごとに指定することもできます。evaluator が返さないフィールドは、その地物の現在の値のままです。いずれかの地物が独自のハローを持った後に `layer.update()` でマテリアルのフィールドを変更すると、そのフィールドはすべての地物に設定され、地物ごとの値は置き換えられます。
 
-**Default:** `0.0` (ハローなし)
+**Default:** `0.0` (ハローなし。ただし [`outlineBlur`](#outlineblur) を指定すると縁がぼけて描画されます)
 
 **Example:**
 
@@ -767,6 +767,29 @@ MapLibre の `symbol-spacing` と同様に、ラインに沿った長さが `spa
 {
   billboard: {
     standalone: false
+  }
+}
+```
+
+### tintImages
+
+**Type:** `boolean | undefined`
+
+**Description:** SDF アイコン以外の画像を [`color`](#color) で着色するかどうか。`false` の場合、それらの画像は元の色のまま描画され、MapLibre の `icon-color` と同じく SDF アイコンだけが `color` で描画されます。
+
+**Default:** `true`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+{
+  billboard: {
+    sprite: "https://example.com/sprites/maki",
+    icon: "dot",
+    color: new Color().setHex(0x000000), // SDF アイコンのみ
+    tintImages: false
   }
 }
 ```
