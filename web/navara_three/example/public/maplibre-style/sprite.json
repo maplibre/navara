@@ -4,12 +4,12 @@
   "metadata": {
     "test": [
       "Red dots mark each feature's anchor point.",
-      "face.json has pixelRatio 1 and face@2x.json pixelRatio 2 over the same 165x153 image, so on a high-DPI screen every icon draws at half the size it does at DPR 1.",
-      "Row 1: icon-size 0.25 / 0.5 / 1 (labels below).",
+      "shapes.json has pixelRatio 1 and shapes@2x.json pixelRatio 2 over a sheet twice the size, so icons draw at the same size at any DPR.",
+      "Row 1: icon-size 1 / 1.5 / 2 (labels below).",
       "Row 2: icon-anchor center / bottom / top-left / right.",
-      "Row 3: data-driven icon-image: 'face' (default sprite), 'extra:face' (prefixed by the sprite id; its URL carries '?extra' because sprite URLs must be unique, which also checks @2x goes before the query), 'missing' (not in the sprite: draws nothing, as in MapLibre), icon-rotate 45.",
-      "Row 4: icon-opacity 0.4, icon-offset [60, 0], icon + text, icon-size interpolated by zoom (zoom in/out).",
-      "Row 5: icons cut from other cells of the sheet (sad, surprised, wink; 'extra:surprised' via the second sprite). face/sad/surprised/wink share one PNG, so each must show its own expression, not the top-left cell.",
+      "Row 3: data-driven icon-image: 'arrow' (default sprite), 'extra:arrow' (prefixed by the sprite id; its URL carries '?extra' because sprite URLs must be unique, which also checks @2x goes before the query), 'missing' (not in the sprite: draws nothing, as in MapLibre), icon-rotate 45, 'wide' (a 48x24 icon keeps its aspect ratio).",
+      "Row 4: icon-opacity 0.4, icon-offset [40, 0], icon + text, icon-size interpolated by zoom (zoom in/out).",
+      "Row 5: SDF icons. 'dot-sdf' with no icon-color is black (MapLibre's default); icon-color red; 'plus-sdf' with a data-driven icon-color and a white icon-halo-width 2; a blue halo with icon-halo-blur 2. 'plain + color': 'circle' is not SDF, so icon-color purple must leave it red.",
       "Sprite URLs: 'default' is an origin-relative path (the examples are served under /examples/), 'extra' is an absolute URL, so both forms are tested. The absolute one hard-codes the dev server origin (http://localhost:5173); change it if yours differs."
     ]
   },
@@ -21,8 +21,8 @@
   "pitch": 0,
   "bearing": 0,
   "sprite": [
-    { "id": "default", "url": "/examples/maplibre-style/sprite/face" },
-    { "id": "extra", "url": "http://localhost:5173/examples/maplibre-style/sprite/face?extra" }
+    { "id": "default", "url": "/examples/sprites/shapes" },
+    { "id": "extra", "url": "http://localhost:5173/examples/sprites/shapes?extra" }
   ],
   "glyphs": "https://demotiles.maplibre.org/font/{fontstack}/{range}.pbf",
   "sources": {
@@ -40,17 +40,17 @@
         "features": [
           {
             "type": "Feature",
-            "properties": { "test": "size", "size": 0.25, "label": "icon-size 0.25" },
+            "properties": { "test": "size", "size": 1, "label": "icon-size 1" },
             "geometry": { "type": "Point", "coordinates": [-12, 18] }
           },
           {
             "type": "Feature",
-            "properties": { "test": "size", "size": 0.5, "label": "icon-size 0.5" },
+            "properties": { "test": "size", "size": 1.5, "label": "icon-size 1.5" },
             "geometry": { "type": "Point", "coordinates": [0, 18] }
           },
           {
             "type": "Feature",
-            "properties": { "test": "size", "size": 1, "label": "icon-size 1" },
+            "properties": { "test": "size", "size": 2, "label": "icon-size 2" },
             "geometry": { "type": "Point", "coordinates": [12, 18] }
           },
           {
@@ -75,43 +75,28 @@
           },
           {
             "type": "Feature",
-            "properties": { "test": "image", "icon": "face", "rotate": 0, "label": "face" },
-            "geometry": { "type": "Point", "coordinates": [-18, -6] }
+            "properties": { "test": "image", "icon": "arrow", "rotate": 0, "label": "arrow" },
+            "geometry": { "type": "Point", "coordinates": [-20, -6] }
           },
           {
             "type": "Feature",
-            "properties": { "test": "image", "icon": "extra:face", "rotate": 0, "label": "extra:face" },
-            "geometry": { "type": "Point", "coordinates": [-6, -6] }
+            "properties": { "test": "image", "icon": "extra:arrow", "rotate": 0, "label": "extra:arrow" },
+            "geometry": { "type": "Point", "coordinates": [-10, -6] }
           },
           {
             "type": "Feature",
             "properties": { "test": "image", "icon": "missing", "rotate": 0, "label": "missing" },
-            "geometry": { "type": "Point", "coordinates": [6, -6] }
+            "geometry": { "type": "Point", "coordinates": [0, -6] }
           },
           {
             "type": "Feature",
-            "properties": { "test": "image", "icon": "face", "rotate": 45, "label": "rotate 45" },
-            "geometry": { "type": "Point", "coordinates": [18, -6] }
+            "properties": { "test": "image", "icon": "arrow", "rotate": 45, "label": "rotate 45" },
+            "geometry": { "type": "Point", "coordinates": [10, -6] }
           },
           {
             "type": "Feature",
-            "properties": { "test": "image", "icon": "sad", "rotate": 0, "label": "sad" },
-            "geometry": { "type": "Point", "coordinates": [-18, -30] }
-          },
-          {
-            "type": "Feature",
-            "properties": { "test": "image", "icon": "surprised", "rotate": 0, "label": "surprised" },
-            "geometry": { "type": "Point", "coordinates": [-6, -30] }
-          },
-          {
-            "type": "Feature",
-            "properties": { "test": "image", "icon": "wink", "rotate": 0, "label": "wink" },
-            "geometry": { "type": "Point", "coordinates": [6, -30] }
-          },
-          {
-            "type": "Feature",
-            "properties": { "test": "image", "icon": "extra:surprised", "rotate": 0, "label": "extra:surprised" },
-            "geometry": { "type": "Point", "coordinates": [18, -30] }
+            "properties": { "test": "image", "icon": "wide", "rotate": 0, "label": "wide" },
+            "geometry": { "type": "Point", "coordinates": [20, -6] }
           },
           {
             "type": "Feature",
@@ -120,7 +105,7 @@
           },
           {
             "type": "Feature",
-            "properties": { "test": "offset", "label": "offset [60, 0]" },
+            "properties": { "test": "offset", "label": "offset [40, 0]" },
             "geometry": { "type": "Point", "coordinates": [-8, -18] }
           },
           {
@@ -132,6 +117,31 @@
             "type": "Feature",
             "properties": { "test": "zoom-size", "label": "size by zoom" },
             "geometry": { "type": "Point", "coordinates": [18, -18] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-default", "label": "SDF default" },
+            "geometry": { "type": "Point", "coordinates": [-24, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-color", "label": "SDF color" },
+            "geometry": { "type": "Point", "coordinates": [-12, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-halo", "color": "#2e7d32", "label": "SDF halo" },
+            "geometry": { "type": "Point", "coordinates": [0, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "sdf-halo-blur", "label": "SDF halo blur" },
+            "geometry": { "type": "Point", "coordinates": [12, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "plain-color", "label": "plain + color" },
+            "geometry": { "type": "Point", "coordinates": [24, -30] }
           }
         ]
       }
@@ -149,7 +159,7 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "size"],
       "layout": {
-        "icon-image": "face",
+        "icon-image": "circle",
         "icon-size": ["get", "size"],
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
@@ -161,8 +171,8 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "anchor"],
       "layout": {
-        "icon-image": "face",
-        "icon-size": 0.5,
+        "icon-image": "square",
+        "icon-size": 1.5,
         "icon-anchor": ["get", "anchor"],
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
@@ -175,7 +185,7 @@
       "filter": ["==", ["get", "test"], "image"],
       "layout": {
         "icon-image": ["get", "icon"],
-        "icon-size": 0.5,
+        "icon-size": 1.5,
         "icon-rotate": ["get", "rotate"],
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
@@ -187,8 +197,8 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "opacity"],
       "layout": {
-        "icon-image": "face",
-        "icon-size": 0.5,
+        "icon-image": "circle",
+        "icon-size": 1.5,
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
       },
@@ -202,9 +212,9 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "offset"],
       "layout": {
-        "icon-image": "face",
-        "icon-size": 0.5,
-        "icon-offset": [60, 0],
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-offset": [40, 0],
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
       }
@@ -215,8 +225,8 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "with-text"],
       "layout": {
-        "icon-image": "face",
-        "icon-size": 0.5,
+        "icon-image": "square",
+        "icon-size": 1.5,
         "icon-anchor": "bottom",
         "text-field": "icon + text",
         "text-font": ["Open Sans Semibold"],
@@ -239,10 +249,87 @@
       "source": "points",
       "filter": ["==", ["get", "test"], "zoom-size"],
       "layout": {
-        "icon-image": "face",
-        "icon-size": ["interpolate", ["linear"], ["zoom"], 2, 0.2, 5, 1],
+        "icon-image": "circle",
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 2, 0.5, 5, 3],
         "icon-allow-overlap": true,
         "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "sdf-default",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-default"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      }
+    },
+    {
+      "id": "sdf-color",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-color"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#e53935"
+      }
+    },
+    {
+      "id": "sdf-halo",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-halo"],
+      "layout": {
+        "icon-image": "plus-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": ["get", "color"],
+        "icon-halo-color": "#ffffff",
+        "icon-halo-width": 2
+      }
+    },
+    {
+      "id": "sdf-halo-blur",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "sdf-halo-blur"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": 3,
+        "icon-halo-blur": 2
+      }
+    },
+    {
+      "id": "plain-color",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "plain-color"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#8e24aa"
       }
     },
     {
