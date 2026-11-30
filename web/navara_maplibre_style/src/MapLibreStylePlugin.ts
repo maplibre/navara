@@ -962,15 +962,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       featureGeometryType,
     );
 
-    // Create layout property evaluators (for symbol layers)
-    const layoutEvaluators =
-      styleLayer.type === "symbol"
-        ? createLayoutEvaluators(styleLayer, this.engine, featureGeometryType)
-        : {};
+    // Create layout property evaluators (for symbol and line layers)
+    const layoutEvaluators = createLayoutEvaluators(
+      styleLayer,
+      this.engine,
+      featureGeometryType,
+    );
+    const hasLayoutEvaluators = Object.keys(layoutEvaluators).length > 0;
 
     /**
-     * Evaluate layout properties for symbol layers based on meshGeometryType.
-     * Performance: Only evaluates properties needed for the current rendering mode.
+     * Evaluate layout properties for symbol and line layers. For symbol
+     * layers, only the properties needed for the current rendering mode
+     * (meshGeometryType) are evaluated.
      */
     const evaluateLayoutProperties = (
       ctx: {
@@ -979,7 +982,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       },
       meshGeometryType: string | undefined,
     ): Record<string, unknown> | undefined => {
-      if (styleLayer.type !== "symbol") {
+      if (!hasLayoutEvaluators) {
         return undefined;
       }
 
@@ -1078,7 +1081,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
             }
           }
 
-          // Evaluate layout properties (only for symbol layers)
+          // Evaluate layout properties (for symbol and line layers)
           const layoutValues = evaluateLayoutProperties(ctx, meshGeometryType);
 
           // Convert to Navara's EvaluatedValue format

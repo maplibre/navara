@@ -315,6 +315,30 @@ describe("toLayerDescription", () => {
       expect(toVector("fill-extrusion").polygon?.color).toEqual(black);
     });
 
+    // standard: MapLibre Style Spec line-cap
+    // ref: https://maplibre.org/maplibre-style-spec/layers/#line-cap
+    it("gives a line layer a constant line-cap as its cap", () => {
+      const capOf = (layout: StyleLayer["layout"]) =>
+        (
+          toLayerDescription(mockSource, {
+            id: "test-layer",
+            type: "line",
+            source: "test",
+            layout,
+          } as StyleLayer) as VectorLayer
+        ).polyline?.cap;
+
+      expect(capOf({ "line-cap": "round" })).toBe("round");
+      expect(capOf({ "line-cap": "square" })).toBe("square");
+      expect(capOf({ "line-cap": "butt" })).toBe("butt");
+      // MapLibre falls back to the spec default for a value that is not a cap.
+      expect(capOf({ "line-cap": "bogus" })).toBe("butt");
+      // The polyline's default cap is butt, the spec default.
+      expect(capOf(undefined)).toBeUndefined();
+      // An expression is evaluated per feature.
+      expect(capOf({ "line-cap": ["get", "cap"] })).toBeUndefined();
+    });
+
     it("keeps a circle layer filtering on geometry type to points", () => {
       for (const filter of [
         ["==", "$type", "Point"],
