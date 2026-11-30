@@ -35,6 +35,13 @@ export class ConstructedPolylineGeometryLike {
   indices: Uint32Array;
   line_segments: Float32Array | undefined;
   line_distance_and_ends: Float32Array | undefined;
+  /**
+   * Where each vertex lies along the whole line, as a fraction of its length:
+   * one value per vertex for a flat line, the progress at the segment's start
+   * and end for a volume line. Undefined when the line's progress is unknown.
+   */
+  line_progress: Float32Array | undefined;
+  line_progress_size: number | undefined;
 
   constructor(t: ConstructedPolylineGeometry) {
     const extent = t.extent;
@@ -80,5 +87,7 @@ export class ConstructedPolylineGeometryLike {
     this.indices = t.indices().slice();
     this.line_segments = t.line_segments()?.slice();
     this.line_distance_and_ends = t.line_distance_and_ends()?.slice();
+    this.line_progress = t.line_progress()?.slice();
+    this.line_progress_size = t.line_progress_size();
   }
 }

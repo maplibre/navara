@@ -75,6 +75,12 @@ flat out vec4 nvr_vLineDash;
 flat out vec2 nvr_vLineDashPlaneScale;
 #endif
 
+#ifdef NVR_LINE_GRADIENT
+// The progress along the whole line at the segment's start (x) and end (y).
+in vec2 nvr_lineProgress;
+flat out vec2 nvr_vLineProgress;
+#endif
+
 #ifdef NVR_USE_LINE_DASH
 uniform float uLineDashRow;
 // Height range of the terrain under a ground line; minMaxHeightAndWidth also
@@ -141,6 +147,9 @@ void main() {
         #else
             nvr_vLineDash.w = 0.0;
         #endif
+    #endif
+    #ifdef NVR_LINE_GRADIENT
+        nvr_vLineProgress = nvr_lineProgress;
     #endif
 
     vec3 ecStart;

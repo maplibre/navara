@@ -114,6 +114,11 @@ pub struct TileLine {
     /// Distance along the original line at the first point, in tile-local units: a
     /// line the tile clipped out of a longer one starts there, not at zero.
     pub start: f64,
+    /// Where the first and the last point lie on the original line, as fractions
+    /// of its length in [0,1] space (MapLibre's `line-progress`). They are taken
+    /// before simplification drops points, so the pieces of one line that
+    /// neighboring tiles clip out of it meet at the same progress.
+    pub progress: [f64; 2],
 }
 
 /// Geometry types for output tiles with coordinates in tile-local space.

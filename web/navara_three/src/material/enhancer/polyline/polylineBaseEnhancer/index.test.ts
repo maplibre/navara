@@ -1,9 +1,16 @@
-import { ShaderMaterial, type WebGLProgramParametersWithUniforms } from "three";
-import { beforeEach, describe, expect, it } from "vitest";
+import {
+  LinearFilter,
+  NearestFilter,
+  NoColorSpace,
+  ShaderMaterial,
+  type DataTexture,
+  type WebGLProgramParametersWithUniforms,
+} from "three";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { Color } from "../../../../Color";
 
-import { packLineGradient } from "./gradient";
+import { bakeLineGradientRamp, packLineGradient } from "./gradient";
 import type { PolylineBaseProps } from "./types";
 
 import { createPolylineBaseEnhancer } from "./index";
@@ -192,9 +199,9 @@ describe("polylineBaseEnhancer", () => {
       expect(defines).not.toHaveProperty("NVR_LINE_BLUR");
     });
 
-    it("defines the gradient path and binds its stops and the line's length only while the line has a gradient", () => {
+    it("defines the gradient path and binds its ramp only while the line has a gradient", () => {
       const gradient = gradientOf(0, 1, 1);
-      enhancer.mount({ gradient, lineLength: 1234 });
+      enhancer.mount({ gradient });
       const defines: Record<string, unknown> = {};
       const shader = {
         uniforms: {},
@@ -205,22 +212,55 @@ describe("polylineBaseEnhancer", () => {
 
       enhancer.transformShader(shader);
       expect(defines.NVR_LINE_GRADIENT).toBe(true);
-      expect(shader.uniforms.nvr_uLineGradientStopCount.value).toBe(3);
-      expect(
-        Array.from(shader.uniforms.nvr_uLineGradientProgress.value),
-      ).toEqual(Array.from(gradient.progress));
-      expect(Array.from(shader.uniforms.nvr_uLineGradientColors.value)).toEqual(
-        Array.from(gradient.colors),
+      const ramp = shader.uniforms.nvr_tLineGradient.value as DataTexture;
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(bakeLineGradientRamp(gradient)),
       );
-      expect(shader.uniforms.nvr_uLineLength.value).toBe(1234);
+      // A ramp that changes between stops is filtered, as MapLibre filters
+      // an `interpolate` expression's.
+      expect(ramp.magFilter).toBe(LinearFilter);
+      expect(ramp.minFilter).toBe(LinearFilter);
+      expect(ramp.colorSpace).toBe(NoColorSpace);
 
-      // A new line keeps the gradient and takes its own length.
-      enhancer.update({ lineLength: 50 });
-      expect(shader.uniforms.nvr_uLineLength.value).toBe(50);
+      // New stops reuse the texture; steps are sampled without filtering.
+      const step = packLineGradient([
+        { progress: 0, color: new Color(0xff0000) },
+        { progress: 0.5, color: new Color(0xff0000) },
+        { progress: 0.5, color: new Color(0x0000ff) },
+      ]);
+      enhancer.update({ gradient: step });
+      expect(shader.uniforms.nvr_tLineGradient.value).toBe(ramp);
+      expect(ramp.magFilter).toBe(NearestFilter);
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(step ? bakeLineGradientRamp(step) : []),
+      );
+
+      // A geometry covering part of the line bakes the ramp over that part.
+      enhancer.update({ gradientRange: [0.25, 0.75] });
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(step ? bakeLineGradientRamp(step, [0.25, 0.75]) : []),
+      );
+      expect(shader.uniforms.nvr_uLineGradientRange.value).toEqual([0.25, 2]);
 
       enhancer.update({ gradient: null });
       enhancer.transformShader(shader);
       expect(defines).not.toHaveProperty("NVR_LINE_GRADIENT");
+    });
+
+    it("frees the ramp with the material", () => {
+      enhancer.mount({ gradient: gradientOf(0, 1) });
+      const shader = {
+        uniforms: {},
+        vertexShader: "",
+        fragmentShader: "",
+        defines: {},
+      } as WebGLProgramParametersWithUniforms;
+      enhancer.transformShader(shader);
+      const ramp = shader.uniforms.nvr_tLineGradient.value as DataTexture;
+      const dispose = vi.spyOn(ramp, "dispose");
+      enhancer.material.dispose();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(shader.uniforms.nvr_tLineGradient.value).toBeNull();
     });
   });
 
@@ -322,13 +362,14 @@ describe("polylineBaseEnhancer", () => {
       expect(version()).toBeGreaterThan(before);
 
       before = version();
-      enhancer.update({ gradient: gradientOf(0, 1, 0) });
+      const stops = gradientOf(0, 1, 0);
+      enhancer.update({ gradient: stops });
       expect(version()).toBe(before);
-      expect(enhancer.states().gradient?.count).toBe(3);
+      expect(enhancer.states().gradient).toBe(stops);
 
       // Other props leave the gradient as it is.
       enhancer.update({ width: 4 });
-      expect(enhancer.states().gradient?.count).toBe(3);
+      expect(enhancer.states().gradient).toBe(stops);
 
       enhancer.update({ gradient: null });
       expect(version()).toBeGreaterThan(before);

@@ -289,6 +289,8 @@ pub(crate) fn build_accumulated_geometry(
             points_sizes,
             batch_indices,
             ring_flags,
+            // A vector tile does not say where its lines lie on the whole line.
+            line_progress: Vec::new(),
             crs: CRS::Geographic,
         }),
         ParsedGeometry::Polygons {

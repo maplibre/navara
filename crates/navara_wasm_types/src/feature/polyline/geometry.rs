@@ -137,6 +137,12 @@ impl ConstructedPolylineGeometry {
     pub fn line_distance_and_ends(&mut self) -> Option<js_sys::Float32Array> {
         self.geometry.line_distance_and_ends()
     }
+    pub fn line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.geometry.line_progress()
+    }
+    pub fn line_progress_size(&mut self) -> Option<u8> {
+        self.geometry.line_progress_size()
+    }
 }
 
 #[wasm_bindgen]
@@ -251,6 +257,12 @@ impl PolylineGeometry {
     pub fn line_distance_and_ends(&mut self) -> Option<js_sys::Float32Array> {
         self.attributes.transfer_line_distance_and_ends()
     }
+    pub fn line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.attributes.transfer_line_progress()
+    }
+    pub fn line_progress_size(&mut self) -> Option<u8> {
+        self.attributes.line_progress.as_ref().map(|attr| attr.size)
+    }
 }
 
 #[wasm_bindgen]
@@ -272,6 +284,7 @@ pub struct PolylineGeometryAttributes {
     batch_index: Option<UintAttribute>,
     line_segments: Option<FloatAttribute>,
     line_distance_and_ends: Option<FloatAttribute>,
+    line_progress: Option<FloatAttribute>,
 }
 
 #[wasm_bindgen]
@@ -390,6 +403,9 @@ impl PolylineGeometryAttributes {
             .as_mut()
             .map(|attr| attr.transfer_data())
     }
+    pub fn transfer_line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.line_progress.as_mut().map(|attr| attr.transfer_data())
+    }
 }
 
 impl From<PolylineGeometryAttributes> for navara_geometry::PolylineGeometryAttributes {
@@ -411,6 +427,7 @@ impl From<PolylineGeometryAttributes> for navara_geometry::PolylineGeometryAttri
             batch_index: val.batch_index.map(|v| v.into()),
             line_segments: val.line_segments.map(|v| v.into()),
             line_distance_and_ends: val.line_distance_and_ends.map(|v| v.into()),
+            line_progress: val.line_progress.map(|v| v.into()),
         }
     }
 }
@@ -433,6 +450,7 @@ impl From<navara_geometry::PolylineGeometryAttributes> for PolylineGeometryAttri
             batch_index: val.batch_index.map(|v| v.into()),
             line_segments: val.line_segments.map(|v| v.into()),
             line_distance_and_ends: val.line_distance_and_ends.map(|v| v.into()),
+            line_progress: val.line_progress.map(|v| v.into()),
         }
     }
 }

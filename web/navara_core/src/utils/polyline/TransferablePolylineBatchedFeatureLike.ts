@@ -17,6 +17,12 @@ export class TransferablePolylineBatchedFeatureLike implements RemoveFreeRecursi
    * keeps its end caps even when its endpoints coincide.
    */
   ring_flags: Uint8Array;
+  /**
+   * Per polyline, where its first and last position lie on the whole line it
+   * was cut from, as fractions of that line's length; negative when unknown.
+   * Empty when no polyline knows it.
+   */
+  line_progress: Float32Array;
   crs: CRS;
   length: number;
 
@@ -26,6 +32,7 @@ export class TransferablePolylineBatchedFeatureLike implements RemoveFreeRecursi
     this.batch_ids = t.transferBatchIds();
     this.batch_indices = t.transferBatchIndices();
     this.ring_flags = t.transferRingFlags();
+    this.line_progress = t.transferLineProgress();
     this.crs = t.crs();
     this.length = t.length();
   }
@@ -35,6 +42,7 @@ export class TransferablePolylineBatchedFeatureLike implements RemoveFreeRecursi
   setBatchIds(_byte_length: number, _f: () => void): void {}
   setBatchIndices(_length: number, _f: () => void) {}
   setRingFlags(_byte_length: number, _f: () => void): void {}
+  setLineProgress(_byte_length: number, _f: () => void): void {}
 
   transferPoints(): Float64Array {
     throw new Error();
@@ -49,6 +57,9 @@ export class TransferablePolylineBatchedFeatureLike implements RemoveFreeRecursi
     throw new Error();
   }
   transferRingFlags(): Uint8Array {
+    throw new Error();
+  }
+  transferLineProgress(): Float32Array {
     throw new Error();
   }
 }

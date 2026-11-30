@@ -20,5 +20,8 @@ export function toTransferablePolylineBatchedFeatureLike(
   t.setRingFlags(like.ring_flags.length, (b: Uint8Array) => {
     b.set(like.ring_flags);
   });
+  t.setLineProgress(like.line_progress.length, (b: Float32Array) => {
+    b.set(like.line_progress);
+  });
   return t;
 }

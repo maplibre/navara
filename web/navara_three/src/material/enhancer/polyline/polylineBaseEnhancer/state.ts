@@ -18,6 +18,7 @@ export const DEFAULT_BASE_PROPS: Required<
     | "lineDashAtlas"
     | "lineDashSegments"
     | "gradient"
+    | "gradientRange"
   >
 > = {
   color: 0xffffff,
@@ -28,7 +29,6 @@ export const DEFAULT_BASE_PROPS: Required<
   width: 1,
   maxWidth: 1000,
   blur: 0,
-  lineLength: 0,
   dashRow: SOLID_DASH_ROW,
   isTexturized: false,
   drapeRtSize: 512,
@@ -61,7 +61,7 @@ export const DEFAULT_BASE_STATE: PolylineBaseState = {
   maxWidth: DEFAULT_BASE_PROPS.maxWidth,
   blur: DEFAULT_BASE_PROPS.blur,
   gradient: null,
-  lineLength: DEFAULT_BASE_PROPS.lineLength,
+  gradientRange: [0, 1],
   dashRow: DEFAULT_BASE_PROPS.dashRow,
   color: DEFAULT_BASE_PROPS.color,
   transparent: DEFAULT_BASE_PROPS.transparent,
@@ -125,7 +125,7 @@ export const updateState = (
     blur: props.blur != null ? clampLineBlur(props.blur) : currentState.blur,
     gradient:
       props.gradient !== undefined ? props.gradient : currentState.gradient,
-    lineLength: props.lineLength ?? currentState.lineLength,
+    gradientRange: props.gradientRange ?? currentState.gradientRange,
     dashRow: props.dashRow ?? currentState.dashRow,
     color: props.color ?? currentState.color,
     transparent: props.transparent ?? currentState.transparent,

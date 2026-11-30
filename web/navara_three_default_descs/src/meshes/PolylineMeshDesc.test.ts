@@ -126,6 +126,8 @@ vi.mock("@navaramap/three", async () => {
         indices: new Uint32Array((distinct - 1) * 6),
         extent: { west: 0, south: 0, east: 1, north: 1 },
         lineSegments: new Float32Array((distinct - 1) * 12),
+        // Stand-in progress whose size tells the lines apart.
+        lineProgress: new Float32Array(vertices * 2).fill(distinct),
         // A stand-in length that tells the lines apart.
         lineLength: (distinct - 1) * 100,
       };
@@ -306,17 +308,23 @@ describe("PolylineMeshDesc gradient", () => {
     NonNullable<PolylineMeshConfig["polyline"]>["gradient"]
   >;
 
-  it("hands the gradient and the line's length to the material, not to the geometry", () => {
+  /** The `nvr_lineProgress` attribute of the desc's current geometry. */
+  const lineProgressOf = (desc: PolylineMeshDesc) =>
+    (meshOf(desc).geometry as BufferGeometry).getAttribute("nvr_lineProgress");
+
+  it("hands the gradient to the material and the progress to the geometry", () => {
     const desc = create({ positions: [A, B], gradient: stops });
     expect(enhancer.base.gradient).toMatchObject({ count: 2 });
-    expect(enhancer.base.lineLength).toBe(100);
+    expect(enhancer.base).not.toHaveProperty("lineLength");
     expect(builtMaterials[builtMaterials.length - 1]).not.toHaveProperty(
       "gradient",
     );
+    expect(lineProgressOf(desc).itemSize).toBe(2);
+    expect(lineProgressOf(desc).array[0]).toBe(2);
 
-    // A new line takes its own length and keeps the gradient.
+    // A new line brings its own progress and keeps the gradient.
     desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
-    expect(enhancer.base.lineLength).toBe(200);
+    expect(lineProgressOf(desc).array[0]).toBe(3);
     expect(enhancer.base.gradient).toMatchObject({ count: 2 });
 
     // A style change keeps the gradient without rebuilding the line.
@@ -338,7 +346,6 @@ describe("PolylineMeshDesc gradient", () => {
     });
     desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
     expect(enhancer.updates).toBe(1);
-    expect(enhancer.base.lineLength).toBe(200);
   });
 
   it("packs the gradient only when a patch sets it", () => {
@@ -361,7 +368,6 @@ describe("PolylineMeshDesc gradient", () => {
 
     desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
     expect(desc.lineLength).toBe(200);
-    expect(enhancer.base.lineLength).toBe(desc.lineLength);
 
     // A style change keeps the line, and its length.
     desc.onUpdateConfig({ polyline: { width: 4 } });
@@ -371,7 +377,6 @@ describe("PolylineMeshDesc gradient", () => {
   it("takes no length from an empty line", () => {
     const desc = create({ positions: [A, B], gradient: stops });
     desc.onUpdateConfig({ polyline: { positions: [A] } });
-    expect(enhancer.base.lineLength).toBe(0);
     expect(desc.lineLength).toBe(0);
   });
 
@@ -391,6 +396,6 @@ describe("PolylineMeshDesc gradient", () => {
     ).toThrow(RangeError);
     expect(meshOf(desc).geometry).toBe(geometry);
     expect(enhancer.base.gradient).toMatchObject({ count: 2 });
-    expect(enhancer.base.lineLength).toBe(100);
+    expect(desc.lineLength).toBe(100);
   });
 });

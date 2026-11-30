@@ -52,7 +52,14 @@ type PolylineMeshEventMap = Object3DEventMap & CustomObject3DEventMap;
  */
 export type PolylineMeshStyle = Omit<
   NonNullable<VectorLayer["polyline"]>,
-  "tiled" | "geodesic" | "geometryTypes" | "show" | "lit" | "__internal__"
+  | "tiled"
+  | "geodesic"
+  | "geometryTypes"
+  | "show"
+  | "lit"
+  | "__internal__"
+  // The mesh takes its own, by `lineLength`.
+  | "gradient"
 >;
 
 type Description = {
@@ -66,9 +73,9 @@ type Description = {
        * first position to `1` at the last, by
        * {@link PolylineMeshDesc.lineLength}, each with a color and an
        * opacity. Linear between two stops, clamped before the first and
-       * after the last; a stop's opacity multiplies `opacity`. At most 16
-       * stops, in ascending progress; `[]` removes the gradient. Throws on
-       * other stops.
+       * after the last; a stop's opacity multiplies `opacity`. Stops in
+       * ascending progress; `[]` removes the gradient. Throws on other
+       * stops. Drawn from a ramp of 256 colors, as MapLibre draws it.
        */
       gradient?: LineGradientStop[];
       /**
@@ -339,7 +346,6 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       maxWidth: style.maxWidth,
       blur: style.blur,
       gradient: this.gradient ?? null,
-      lineLength: this.builtLineLength,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
       addHeight: isClampedToGround(style) ? 0 : (style.height ?? 0),
@@ -416,7 +422,6 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     if (!this._instance || transform.equals(this.bakedTransform)) return;
     const shadedWithGroundNormals = this.shadesWithGroundNormals();
     this.replaceGeometry(this.buildGeometry(this.style, transform));
-    this.enhancer?.update({ base: { lineLength: this.builtLineLength } });
     this.bakedTransform = transform;
     if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
       this.ctx.emit("gbufferRequirementsChanged");
@@ -503,6 +508,11 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     geometry.setAttribute(
       "right_normal_and_line_length",
       new BufferAttribute(built.rightNormalAndLineLength, 4),
+    );
+    // The progress `gradient` reads, baked from `lineLength`.
+    geometry.setAttribute(
+      "nvr_lineProgress",
+      new BufferAttribute(built.lineProgress, 2),
     );
     geometry.setIndex(new BufferAttribute(built.indices, 1));
     setBatchIdAttribute(

@@ -241,7 +241,9 @@ impl GeometryGroups {
 
     /// Accumulate polyline geometry without spawning a child entity.
     /// `ring` marks a polygon ring, whose repeated first vertex is a seam to
-    /// join rather than two ends to cap.
+    /// join rather than two ends to cap. `progress` is where the first and last
+    /// point lie on the whole line the polyline was cut from, as fractions of
+    /// its length, when the source measures it.
     /// Returns `(batch_index, commit_batch_id)`.
     pub fn track_polyline(
         &mut self,
@@ -250,6 +252,7 @@ impl GeometryGroups {
         crs: CRS,
         global_batch_id: u32,
         ring: bool,
+        progress: Option<[f64; 2]>,
     ) -> (u32, Option<u32>) {
         let group = self.groups.iter_mut().find(|g| g.kind == kind).unwrap();
 
@@ -280,6 +283,7 @@ impl GeometryGroups {
         acc.points.extend(points);
         acc.batch_indices.push(batch_index);
         acc.ring_flags.push(ring as u8);
+        acc.push_line_progress(progress);
 
         (batch_index, commit_batch_id)
     }
@@ -765,6 +769,7 @@ mod test {
             CRS::Geographic,
             50,
             false,
+            None,
         );
         assert_eq!(idx0, 0);
 
@@ -776,6 +781,7 @@ mod test {
             CRS::Geographic,
             51,
             true,
+            Some([0.25, 0.5]),
         );
         assert_eq!(idx1, 1);
 
@@ -786,6 +792,8 @@ mod test {
                 assert_eq!(acc.batch_indices, vec![0, 1]);
                 // The ring intent rides along per polyline.
                 assert_eq!(acc.ring_flags, vec![0, 1]);
+                // The first line's progress is unknown, the second's is not.
+                assert_eq!(acc.line_progress, vec![-1., -1., 0.25, 0.5]);
             }
             _ => panic!("expected Polylines"),
         }

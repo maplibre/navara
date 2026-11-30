@@ -47,6 +47,7 @@ export function createPolylineBaseEnhancer(
   let state: PolylineBaseState | null = null;
   // Internal mutates object (refs are hidden inside)
   let mutates: PolylineBaseMutates | null = null;
+  let disposesWithMaterial = false;
 
   return {
     material,
@@ -85,6 +86,11 @@ export function createPolylineBaseEnhancer(
         lineDashSegments: props.lineDashSegments,
       });
       updateMaterialProps(material, mergedProps, state);
+      // The ramp texture lives as long as the material.
+      if (!disposesWithMaterial) {
+        disposesWithMaterial = true;
+        material.addEventListener("dispose", () => mutates?.dispose());
+      }
     },
 
     update: (props: PolylineBaseProps): void => {
@@ -154,10 +160,15 @@ export type { PolylineBaseMutates, PolylineBaseProps, PolylineBaseState };
 export { clampLineBlur, drawsTranslucent } from "./state";
 
 export {
-  MAX_LINE_GRADIENT_STOPS,
+  bakeLineGradientRamp,
+  LINE_GRADIENT_RAMP_WIDTH,
+  lineGradientRampWidth,
+  MAX_LINE_GRADIENT_RAMP_WIDTH,
   packLineGradient,
+  packLineGradientHex,
   type LineGradientStop,
   type PackedLineGradient,
+  type PackedLineGradientStop,
 } from "./gradient";
 
 // Re-export SupportedMaterial for use by composing enhancers

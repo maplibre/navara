@@ -103,6 +103,8 @@ pub struct TransferablePolylineGeometry {
     pub line_segments: Option<TransferableFloatAttribute>,
     #[wasm_bindgen(getter_with_clone)]
     pub line_distance_and_ends: Option<TransferableFloatAttribute>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub line_progress: Option<TransferableFloatAttribute>,
 }
 
 #[wasm_bindgen]
@@ -127,6 +129,7 @@ impl TransferablePolylineGeometry {
         indices: Handle,
         line_segments: Option<TransferableFloatAttribute>,
         line_distance_and_ends: Option<TransferableFloatAttribute>,
+        line_progress: Option<TransferableFloatAttribute>,
     ) -> Self {
         Self {
             position,
@@ -146,6 +149,7 @@ impl TransferablePolylineGeometry {
             indices,
             line_segments,
             line_distance_and_ends,
+            line_progress,
         }
     }
 }
@@ -172,6 +176,7 @@ impl From<TransferablePolylineGeometry>
             indices: val.indices,
             line_segments: val.line_segments.map(|p| p.into()),
             line_distance_and_ends: val.line_distance_and_ends.map(|p| p.into()),
+            line_progress: val.line_progress.map(|p| p.into()),
         }
     }
 }
@@ -205,6 +210,7 @@ impl<'a> From<&'a navara_feature_component::render::TransferablePolylineGeometry
             indices: val.indices,
             line_segments: val.line_segments.as_ref().map(|p| p.into()),
             line_distance_and_ends: val.line_distance_and_ends.as_ref().map(|p| p.into()),
+            line_progress: val.line_progress.as_ref().map(|p| p.into()),
         }
     }
 }

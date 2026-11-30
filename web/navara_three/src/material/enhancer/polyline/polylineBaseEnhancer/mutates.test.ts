@@ -1,4 +1,4 @@
-import { Vector2 } from "three";
+import { Vector2, type DataTexture } from "three";
 import { describe, expect, it } from "vitest";
 
 import { Color } from "../../../../Color";
@@ -63,7 +63,7 @@ describe("polylineBaseEnhancer/mutates", () => {
     });
   });
 
-  describe("gradient uniforms", () => {
+  describe("gradient ramp", () => {
     const gradientOf = (opacity: number) => {
       const packed = packLineGradient([
         { progress: 0, color: new Color(0xff0000), opacity },
@@ -73,27 +73,32 @@ describe("polylineBaseEnhancer/mutates", () => {
       return packed;
     };
 
-    it("copies the stops only when the gradient changes", () => {
+    it("writes the ramp only when the gradient changes", () => {
       const first = gradientOf(0.25);
       const state: PolylineBaseState = {
         ...DEFAULT_BASE_STATE,
         gradient: first,
       };
       const mutates = createBaseMutates(false);
-      mutates.update(state);
       const uniforms: ShaderUniforms = {};
-      mutates.updateUniforms(uniforms, state);
-      const colors = uniforms.nvr_uLineGradientColors?.value as Float32Array;
-      expect(colors[3]).toBe(0.25);
+      mutates.updateUniforms(uniforms, DEFAULT_BASE_STATE);
+      // No texture before the first gradient.
+      expect(uniforms.nvr_tLineGradient?.value).toBeNull();
 
-      // Another update with the same gradient leaves the uniform as it is.
-      colors[3] = -1;
+      mutates.update(state);
+      const ramp = uniforms.nvr_tLineGradient?.value as DataTexture;
+      const texels = ramp.image.data as Uint8Array;
+      expect(texels[3]).toBe(Math.round(0.25 * 255));
+      const version = ramp.version;
+
+      // Another update with the same gradient leaves the texture as it is.
       mutates.update({ ...state, width: 5 });
-      expect(colors[3]).toBe(-1);
+      expect(ramp.version).toBe(version);
 
       mutates.update({ ...state, gradient: gradientOf(0.5) });
-      expect(colors[3]).toBe(0.5);
-      expect(uniforms.nvr_uLineGradientStopCount?.value).toBe(2);
+      expect(uniforms.nvr_tLineGradient?.value).toBe(ramp);
+      expect(texels[3]).toBe(Math.round(0.5 * 255));
+      expect(ramp.version).toBeGreaterThan(version);
     });
   });
 

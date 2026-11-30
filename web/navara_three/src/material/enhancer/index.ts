@@ -21,8 +21,12 @@ export type {
 // Polyline enhancers
 export {
   createPolylineMaterialEnhancer,
-  MAX_LINE_GRADIENT_STOPS,
+  bakeLineGradientRamp,
+  LINE_GRADIENT_RAMP_WIDTH,
+  lineGradientRampWidth,
+  MAX_LINE_GRADIENT_RAMP_WIDTH,
   packLineGradient,
+  packLineGradientHex,
 } from "./polyline";
 export type {
   PolylineMaterialProps,
@@ -31,6 +35,7 @@ export type {
   PolylineBaseState,
   LineGradientStop,
   PackedLineGradient,
+  PackedLineGradientStop,
 } from "./polyline";
 
 // InstancedSprite enhancers

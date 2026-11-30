@@ -24,7 +24,7 @@ fn add_boundary_runs(builder: &mut GeometryBuilder, converter: &PosConverter, ri
     for run in runs {
         let projected = converter.project_points(run.iter().map(|&i| ring[i]));
         if !projected.is_empty() {
-            builder.add_polyline(projected, CRS::Geographic, true);
+            builder.add_polyline(projected, CRS::Geographic, true, None);
         }
     }
 }
@@ -172,11 +172,11 @@ pub(crate) fn construct_geojson_tile_geometry(
                             // closed polylines; the bake clips the tile-buffer
                             // zone, so clip edges never show.
                             close_flat_ring(&mut outer_ring);
-                            builder.add_polyline(outer_ring, CRS::Geographic, true);
+                            builder.add_polyline(outer_ring, CRS::Geographic, true, None);
                             for hole in holes {
                                 let mut ring = hole.outer_ring;
                                 close_flat_ring(&mut ring);
-                                builder.add_polyline(ring, CRS::Geographic, true);
+                                builder.add_polyline(ring, CRS::Geographic, true, None);
                             }
                         } else {
                             // Non-draped boundaries render as real geometry,
@@ -201,7 +201,7 @@ pub(crate) fn construct_geojson_tile_geometry(
                     if projected.is_empty() {
                         continue;
                     }
-                    builder.add_polyline(projected, CRS::Geographic, false);
+                    builder.add_polyline(projected, CRS::Geographic, false, Some(line.progress));
                 }
             }
             _ => {}
@@ -284,7 +284,11 @@ mod test {
             geometry: TileGeometry::Lines(
                 coords
                     .into_iter()
-                    .map(|points| TileLine { points, start: 0.0 })
+                    .map(|points| TileLine {
+                        points,
+                        start: 0.0,
+                        progress: [0.0, 1.0],
+                    })
                     .collect(),
             ),
             properties: Arc::new(serde_json::json!({})),
@@ -897,6 +901,7 @@ mod test {
         let line = TileLine {
             points: vec![[0.0, 2048.0], [2048.0, 2048.0], [2048.0, 0.0]],
             start: 1024.0,
+            progress: [0.25, 1.0],
         };
         let projected = project_line_on_center(&converter, &line);
         let distances: Vec<f64> = projected.chunks(3).map(|p| p[2]).collect();

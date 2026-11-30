@@ -1,16 +1,27 @@
 import { RTE_ONE_UNIFORM } from "@navaramap/three-api";
 import {
+  ClampToEdgeWrapping,
   Color as ThreeColor,
+  DataTexture,
+  LinearFilter,
   Matrix4 as ThreeMatrix4,
+  NearestFilter,
+  NoColorSpace,
+  RGBAFormat,
   Texture,
   UniformsLib,
+  UnsignedByteType,
   Vector2 as ThreeVector2,
   Vector3 as ThreeVector3,
 } from "three";
 
 import type { UniformValue } from "../../../types";
 
-import { MAX_LINE_GRADIENT_STOPS } from "./gradient";
+import {
+  bakeLineGradientRamp,
+  lineGradientRampWidth,
+  type PackedLineGradient,
+} from "./gradient";
 import { DEFAULT_BASE_PROPS } from "./state";
 import type {
   PolylineBaseMutates,
@@ -37,14 +48,43 @@ const DEFAULT_BASE_REFS: PolylineBaseRefs = {
   uDrapeRtSize: { value: DEFAULT_BASE_PROPS.drapeRtSize },
   uLineDashRow: { value: DEFAULT_BASE_PROPS.dashRow },
   uLineBlur: { value: DEFAULT_BASE_PROPS.blur },
-  nvr_uLineGradientProgress: {
-    value: new Float32Array(MAX_LINE_GRADIENT_STOPS),
-  },
-  nvr_uLineGradientColors: {
-    value: new Float32Array(MAX_LINE_GRADIENT_STOPS * 4),
-  },
-  nvr_uLineGradientStopCount: { value: 1 },
-  nvr_uLineLength: { value: DEFAULT_BASE_PROPS.lineLength },
+  nvr_tLineGradient: { value: null },
+  nvr_uLineGradientRange: { value: [0, 1] },
+};
+
+/**
+ * Writes a gradient's ramp into `texture`, creating it on the first one. The
+ * texels are straight-alpha sRGB values the shader decodes itself, so the
+ * texture has no color space; a stepped gradient is sampled without
+ * filtering, as MapLibre samples a `step` expression.
+ */
+const writeGradientRamp = (
+  texture: DataTexture | null,
+  gradient: PackedLineGradient,
+  range: readonly [number, number],
+): DataTexture => {
+  const width = lineGradientRampWidth(gradient, range);
+  // A texture keeps its size; another width takes a new one.
+  if (texture && texture.image.width !== width) texture.dispose();
+  const ramp =
+    texture?.image.width === width
+      ? texture
+      : new DataTexture(
+          new Uint8Array(width * 4),
+          width,
+          1,
+          RGBAFormat,
+          UnsignedByteType,
+        );
+  bakeLineGradientRamp(gradient, range, ramp.image.data as Uint8Array);
+  ramp.colorSpace = NoColorSpace;
+  ramp.wrapS = ClampToEdgeWrapping;
+  ramp.wrapT = ClampToEdgeWrapping;
+  ramp.generateMipmaps = false;
+  ramp.minFilter = gradient.stepped ? NearestFilter : LinearFilter;
+  ramp.magFilter = gradient.stepped ? NearestFilter : LinearFilter;
+  ramp.needsUpdate = true;
+  return ramp;
 };
 
 /**
@@ -69,9 +109,10 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     refs.u_cameraPositionLow = { value: new ThreeVector3() };
   }
 
-  // The gradient whose stops the refs hold; a packed gradient is never
-  // mutated, so the same object needs no copy.
+  // The gradient and range whose ramp the texture holds; a packed gradient is
+  // never mutated, so the same object needs no copy.
   let uploadedGradient: PolylineBaseState["gradient"] = null;
+  let uploadedRange: PolylineBaseState["gradientRange"] | null = null;
 
   return {
     update: (state) => {
@@ -100,13 +141,25 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       refs.uDrapeRtSize.value = state.drapeRtSize;
       refs.uLineDashRow.value = state.dashRow;
       refs.uLineBlur.value = state.blur;
-      if (state.gradient && state.gradient !== uploadedGradient) {
+      const range = state.gradientRange;
+      if (
+        state.gradient &&
+        (state.gradient !== uploadedGradient ||
+          range[0] !== uploadedRange?.[0] ||
+          range[1] !== uploadedRange?.[1])
+      ) {
         uploadedGradient = state.gradient;
-        refs.nvr_uLineGradientProgress.value.set(state.gradient.progress);
-        refs.nvr_uLineGradientColors.value.set(state.gradient.colors);
-        refs.nvr_uLineGradientStopCount.value = state.gradient.count;
+        uploadedRange = range;
+        refs.nvr_tLineGradient.value = writeGradientRamp(
+          refs.nvr_tLineGradient.value,
+          state.gradient,
+          range,
+        );
+        refs.nvr_uLineGradientRange.value = [
+          range[0],
+          range[1] > range[0] ? 1 / (range[1] - range[0]) : 0,
+        ];
       }
-      refs.nvr_uLineLength.value = state.lineLength;
 
       // Update color uniform using Color.setHex()
       refs.color.value.setHex(state.color);
@@ -130,10 +183,8 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       uniforms.uDrapeRtSize = refs.uDrapeRtSize;
       uniforms.uLineDashRow = refs.uLineDashRow;
       uniforms.uLineBlur = refs.uLineBlur;
-      uniforms.nvr_uLineGradientProgress = refs.nvr_uLineGradientProgress;
-      uniforms.nvr_uLineGradientColors = refs.nvr_uLineGradientColors;
-      uniforms.nvr_uLineGradientStopCount = refs.nvr_uLineGradientStopCount;
-      uniforms.nvr_uLineLength = refs.nvr_uLineLength;
+      uniforms.nvr_tLineGradient = refs.nvr_tLineGradient;
+      uniforms.nvr_uLineGradientRange = refs.nvr_uLineGradientRange;
       if (refs.tLineDashAtlas) {
         uniforms.tLineDashAtlas = refs.tLineDashAtlas;
       }
@@ -185,6 +236,12 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
           uniforms.tGlobeNormal = refs.tGlobeNormal;
         }
       }
+    },
+    dispose: (): void => {
+      refs.nvr_tLineGradient.value?.dispose();
+      refs.nvr_tLineGradient.value = null;
+      uploadedGradient = null;
+      uploadedRange = null;
     },
     setBatchDataTexture: (texture: UniformValue<Texture | null>): void => {
       refs.batchDataTexture = texture;

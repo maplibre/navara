@@ -411,6 +411,10 @@ fn add_line_anchors(
     }
 }
 
+/// The progress range of a line this path keeps whole: from its start to its
+/// end.
+const WHOLE_LINE: Option<[f64; 2]> = Some([0.0, 1.0]);
+
 /// Accumulate polyline geometry into the builder.
 ///
 /// `geometry_types` opts the polyline appearance into deriving a closed
@@ -424,20 +428,20 @@ fn accumulate_polyline(
         GeometryValue::LineString { coordinates: f }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
-            builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false);
+            builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false, WHOLE_LINE);
         }
         GeometryValue::MultiLineString { coordinates: fs }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
             for f in fs {
-                builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false);
+                builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false, WHOLE_LINE);
             }
         }
         GeometryValue::Polygon { coordinates: rings }
             if geometry_types.contains(&SourceGeometryType::Polygon) =>
         {
             for ring in rings {
-                builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true);
+                builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true, None);
             }
         }
         GeometryValue::MultiPolygon { coordinates: fs }
@@ -445,7 +449,7 @@ fn accumulate_polyline(
         {
             for rings in fs {
                 for ring in rings {
-                    builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true);
+                    builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true, None);
                 }
             }
         }

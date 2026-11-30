@@ -364,6 +364,11 @@ impl ReturnedTransferablePolylineBatchedFeature {
         self.transferable.transfer_ring_flags()
     }
 
+    #[wasm_bindgen(js_name = "transferLineProgress")]
+    pub fn transfer_line_progress(&mut self) -> js_sys::Float32Array {
+        self.transferable.transfer_line_progress()
+    }
+
     pub fn crs(&self) -> CRS {
         self.transferable.crs.clone()
     }

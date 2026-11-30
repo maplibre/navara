@@ -44,6 +44,8 @@ in vec3 vNormal;
 
 #ifdef NVR_LINE_GRADIENT
     #include chunks/line_gradient_pars_fragment;
+    // The progress along the whole line at the segment's start (x) and end (y).
+    flat in vec2 nvr_vLineProgress;
 #endif
 
 #if defined(NVR_USE_LINE_BLUR) || defined(NVR_LINE_GRADIENT)
@@ -379,15 +381,12 @@ void main() {
 #endif
 
 #ifdef NVR_LINE_GRADIENT
-    // The fragment's progress along the line: its length so far over the
-    // line's length. Past the line's ends, in a cap, it clamps, so the cap
-    // takes the end's color.
-    float nvrGradientProgress = clamp(
-        nvr_vLineDash.y / nvr_uLineLength + (nvr_vLineDash.z + nvrAlongSegment) / nvr_uLineLength,
-        0.0,
-        1.0
+    // The fragment's progress along the line: the segment's, at the
+    // fragment's place along it. Past the line's ends, in a cap, it clamps, so
+    // the cap takes the end's color.
+    vec4 nvrGradientColor = nvr_lineGradientColor(
+        nvr_vLineProgress.x + (nvr_vLineProgress.y - nvr_vLineProgress.x) * nvrAlongSegment / nvr_vLineDash.x
     );
-    vec4 nvrGradientColor = nvr_lineGradientColor(nvrGradientProgress);
     // Where the gradient fades the line out, it draws nothing, as a dash gap:
     // no color, and no depth to hide what lies behind. It still picks.
     if (nvrGradientColor.a < NVR_LINE_GRADIENT_HIDDEN_ALPHA && nvr_uPickable <= 0.0) {
@@ -530,7 +529,10 @@ void main() {
     ReflectedLight reflectedLight = ReflectedLight( vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ) );
 	vec3 totalEmissiveRadiance = vec3(0.);
 
+#ifndef NVR_LINE_GRADIENT
+    // A feature's own color; a gradient replaces it as it replaces `color`.
     #include <color_fragment>
+#endif
 
 #ifdef USE_BATCH_SHOW_OPACITY
     diffuseColor.a *= nvr_vOpacity;

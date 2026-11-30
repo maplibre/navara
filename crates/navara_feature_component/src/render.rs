@@ -275,6 +275,7 @@ pub struct TransferablePolylineGeometry {
     pub indices: Handle,
     pub line_segments: Option<TransferableFloatAttribute>,
     pub line_distance_and_ends: Option<TransferableFloatAttribute>,
+    pub line_progress: Option<TransferableFloatAttribute>,
 }
 
 impl TransferablePolylineGeometry {
@@ -389,6 +390,13 @@ impl TransferablePolylineGeometry {
                     size: attr.size,
                 }
             }),
+            line_progress: geo
+                .attributes
+                .line_progress
+                .map(|attr| TransferableFloatAttribute {
+                    data: buf.new_f32(attr.data),
+                    size: attr.size,
+                }),
         }
     }
 
@@ -452,6 +460,9 @@ impl TransferablePolylineGeometry {
         }
         if let Some(line_distance_and_ends) = &self.line_distance_and_ends {
             buf.remove(&line_distance_and_ends.data);
+        }
+        if let Some(line_progress) = &self.line_progress {
+            buf.remove(&line_progress.data);
         }
         buf.remove(&self.indices);
         removed_batch_ids

@@ -47,6 +47,9 @@ fn build_polyline(
         // No tile center to be relative to, so RTE.
         true,
         ring,
+        // A mesh's gradient runs over its own length, which `lineLength`
+        // reports.
+        navara_geometry::LineProgress::Length,
     )?;
 
     Some(

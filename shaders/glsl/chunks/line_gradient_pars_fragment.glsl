@@ -1,39 +1,21 @@
-// A color gradient along a volume line, as MapLibre's line-gradient: stops of
-// a progress (0 at the line's first position, 1 at its last, by length) and a
-// straight-alpha sRGB color, interpolated linearly between two stops and
-// clamped before the first and after the last. See packLineGradient.
+// A color gradient along a line, as MapLibre's line-gradient: a ramp of
+// straight-alpha sRGB colors over the progress along the line (0 at its first
+// position, 1 at its last, by length). The ramp covers the progress range of
+// the geometry's lines, texel i holding the color at lo + (hi - lo) *
+// i / (width - 1), as MapLibre bakes one for each tile's piece of a line, and
+// is sampled where the progress lies in that range, as MapLibre samples it.
+// See bakeLineGradientRamp.
 
-#define NVR_LINE_GRADIENT_MAX_STOPS 16
 // Below half an 8-bit step, a stretch of the line is invisible: it draws
 // nothing.
 #define NVR_LINE_GRADIENT_HIDDEN_ALPHA (0.5 / 255.0)
 
-// Stop i's progress is component i % 4 of entry i / 4; they ascend.
-uniform vec4 nvr_uLineGradientProgress[NVR_LINE_GRADIENT_MAX_STOPS / 4];
-uniform vec4 nvr_uLineGradientColors[NVR_LINE_GRADIENT_MAX_STOPS];
-// At least 1.
-uniform int nvr_uLineGradientStopCount;
-// The line's length, in the meters of its lengths so far.
-uniform float nvr_uLineLength;
+uniform sampler2D nvr_tLineGradient;
+// x: the ramp's lowest progress, y: 1 / the length of its range.
+uniform vec2 nvr_uLineGradientRange;
 
-float nvr_lineGradientStopProgress(int stop) {
-    return nvr_uLineGradientProgress[stop / 4][stop % 4];
-}
-
-// The straight-alpha sRGB color at `progress`. Where two stops share a
-// progress, the later one's color starts there.
+// The straight-alpha sRGB color at `progress`, clamped to the line's ends.
 vec4 nvr_lineGradientColor(float progress) {
-    vec4 color = nvr_uLineGradientColors[0];
-    float from = nvr_lineGradientStopProgress(0);
-    for (int i = 1; i < NVR_LINE_GRADIENT_MAX_STOPS; i++) {
-        if (i >= nvr_uLineGradientStopCount || progress < from) {
-            break;
-        }
-        float to = nvr_lineGradientStopProgress(i);
-        color = to > from
-            ? mix(nvr_uLineGradientColors[i - 1], nvr_uLineGradientColors[i], clamp((progress - from) / (to - from), 0.0, 1.0))
-            : nvr_uLineGradientColors[i];
-        from = to;
-    }
-    return color;
+    float u = (clamp(progress, 0.0, 1.0) - nvr_uLineGradientRange.x) * nvr_uLineGradientRange.y;
+    return texture2D(nvr_tLineGradient, vec2(clamp(u, 0.0, 1.0), 0.5));
 }

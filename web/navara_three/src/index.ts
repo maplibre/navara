@@ -142,6 +142,7 @@ import {
   exceededGBufferCapacity,
   resolveGBufferOptions,
   unionGBufferRequirements,
+  packLineGradientHex,
   type GBufferName,
   type ResolvedGBufferOptions,
 } from "./material";
@@ -2532,7 +2533,10 @@ export default class ThreeView<
   /**
    * Since passing Color class to WASM is tricky, converts Navara Color
    * objects to numbers in layer descriptions.
-   * Handles the two-level structure: layer -> material -> color fields.
+   * Handles the two-level structure: layer -> material -> color fields, and
+   * the stops of a `polyline` material's `gradient`, which it also validates.
+   *
+   * @throws When a `gradient`'s stops are not valid (see `packLineGradient`).
    */
   private _convertColorsToNumbers(obj: unknown): unknown {
     if (obj === null || obj === undefined || typeof obj !== "object") {
@@ -2550,6 +2554,22 @@ export default class ThreeView<
           if (nestedValue instanceof Color) {
             nestedResult[nestedKey] = nestedValue.toHex();
           }
+        }
+        if (key === "polyline" && Array.isArray(nestedResult.gradient)) {
+          const stops = (
+            nestedResult.gradient as {
+              progress: number;
+              color: Color | number;
+              opacity?: number;
+            }[]
+          ).map((stop) => ({
+            ...stop,
+            color:
+              stop.color instanceof Color ? stop.color.toHex() : stop.color,
+          }));
+          // Rejected here, where the caller sees it, not where a tile is built.
+          packLineGradientHex(stops);
+          nestedResult.gradient = stops;
         }
         result[key] = nestedResult;
       }

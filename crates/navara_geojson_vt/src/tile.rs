@@ -254,8 +254,29 @@ fn add_tile_line(
             points,
             // The scale `transform_point` gives a distance in [0,1] space.
             start: ring.line_start * z2 * extent,
+            progress: line_progress(ring),
         });
     }
+}
+
+/// Where a line ring's first and last point lie on the original line, as
+/// fractions of its length: from where the ring starts on it, plus the length
+/// of all of its points, simplified or not.
+fn line_progress(ring: &Ring) -> [f64; 2] {
+    if ring.size <= 0.0 {
+        return [0.0, 0.0];
+    }
+    let mut length = 0.0;
+    for i in 1..ring.len() {
+        let dx = ring.coords[i * 3] - ring.coords[(i - 1) * 3];
+        let dy = ring.coords[i * 3 + 1] - ring.coords[(i - 1) * 3 + 1];
+        length += dx.hypot(dy);
+    }
+    let fraction = |distance: f64| (distance / ring.size).clamp(0.0, 1.0);
+    [
+        fraction(ring.line_start),
+        fraction(ring.line_start + length),
+    ]
 }
 
 /// Filters points by simplification importance, skips small geometries,

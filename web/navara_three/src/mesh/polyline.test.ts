@@ -1,4 +1,5 @@
 import type { PolylineMaterial } from "@navaramap/engine";
+import { BufferAttribute } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -11,7 +12,7 @@ import { createPolylineMaterialEnhancer } from "../material/enhancer";
 import { TileScene } from "../scene";
 
 import { BatchedFeatureMesh } from "./batchedFeature";
-import { PolylineMesh } from "./polyline";
+import { PolylineMesh, progressRange } from "./polyline";
 
 // Mock worker module to avoid os.cpus() error in test environment
 vi.mock("@navaramap/worker", () => ({}));
@@ -139,5 +140,71 @@ describe("PolylineMesh per-feature blur", () => {
     mesh._updateBatchAttribute(0, "lineBlur", -1);
 
     expect(readBatchScalar(mesh.material, 0, "lineBlur")).toBe(0);
+  });
+});
+
+describe("PolylineMesh gradient", () => {
+  const materialWithGradient = (
+    gradient: { progress: number; color: number; opacity?: number }[],
+  ) =>
+    ({
+      gradient,
+      width: 6,
+      maxWidth: 1000,
+    }) as unknown as PolylineMaterial;
+  const stops = [
+    { progress: 0, color: 0xff0000, opacity: 0 },
+    { progress: 1, color: 0x0000ff },
+  ];
+
+  /** A draped mesh whose geometry came with `line_progress`, as `initGeometry` keeps it. */
+  const withLineProgress = () => {
+    const { mesh, enhancer } = drapedPolyline();
+    const progress = new BufferAttribute(new Float32Array([0, 0.5, 1]), 1);
+    Object.assign(mesh, {
+      _pendingLineProgress: progress,
+      _hasLineProgress: true,
+    });
+    return { mesh, enhancer, progress };
+  };
+
+  it("attaches the progress and packs the stops once the material has a gradient", () => {
+    const { mesh, enhancer, progress } = withLineProgress();
+    mesh._update(materialWithGradient([]), true);
+    expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
+
+    mesh._update(materialWithGradient(stops), true);
+    const packed = enhancer.states().gradient;
+    expect(packed?.stops.map((s) => s.opacity)).toEqual([0, 1]);
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBe(progress);
+    // A blended stop makes the drape bake blend.
+    expect(mesh.drapeTransparent).toBe(true);
+
+    // The same stops in another material object keep the packed gradient.
+    mesh._update(materialWithGradient(stops.map((s) => ({ ...s }))), true);
+    expect(enhancer.states().gradient).toBe(packed);
+
+    mesh._update(materialWithGradient([]), true);
+    expect(enhancer.states().gradient).toBeNull();
+  });
+
+  it("draws the color with a warning when the source did not measure progress", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { mesh, enhancer } = drapedPolyline();
+    mesh._update(materialWithGradient(stops), true);
+    expect(enhancer.states().gradient).toBeNull();
+    // Once per page, not per tile.
+    mesh._update(materialWithGradient(stops), true);
+    expect(warn.mock.calls.length).toBeLessThanOrEqual(1);
+  });
+});
+
+describe("progressRange", () => {
+  it("covers the known progress values, skipping the unknown negative ones", () => {
+    expect(progressRange(new Float32Array([-1, -1, 0.25, 0.5, 0.375]))).toEqual(
+      [0.25, 0.5],
+    );
+    expect(progressRange(new Float32Array([-1, -1]))).toEqual([0, 1]);
   });
 });

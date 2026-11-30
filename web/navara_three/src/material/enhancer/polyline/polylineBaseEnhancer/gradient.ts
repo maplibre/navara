@@ -1,10 +1,18 @@
 import type { Color } from "../../../../Color";
 
 /**
- * Most stops a line gradient takes: the shader's uniform arrays hold this
- * many (`NVR_LINE_GRADIENT_MAX_STOPS`).
+ * Texels of a line gradient's ramp, as MapLibre bakes a `line-gradient`: over
+ * a progress range `[lo, hi]`, texel `i` of a ramp `width` texels wide holds
+ * the color at progress `lo + (hi - lo) * i / (width - 1)`. A ramp has this
+ * many texels unless {@link lineGradientRampWidth} needs more.
  */
-export const MAX_LINE_GRADIENT_STOPS = 16;
+export const LINE_GRADIENT_RAMP_WIDTH = 256;
+
+/**
+ * Most texels a ramp takes, within the texture size every WebGL 2 device
+ * with a 4096 limit supports.
+ */
+export const MAX_LINE_GRADIENT_RAMP_WIDTH = 4096;
 
 /**
  * A stop of a line gradient, as MapLibre's `line-gradient` takes it over
@@ -21,20 +29,23 @@ export type LineGradientStop = {
   opacity?: number;
 };
 
-/** A line gradient as the polyline shader takes it. */
+/** A stop whose color is a straight-alpha sRGB `[r, g, b]` in `[0, 1]`. */
+export type PackedLineGradientStop = {
+  progress: number;
+  srgb: readonly [number, number, number];
+  opacity: number;
+};
+
+/** A line gradient's validated stops, which a ramp is baked from. */
 export type PackedLineGradient = Readonly<{
-  /** Number of stops, from 1 to {@link MAX_LINE_GRADIENT_STOPS}. */
-  count: number;
+  /** The stops, with straight-alpha sRGB colors. */
+  stops: readonly PackedLineGradientStop[];
   /**
-   * The stops' progress in ascending order, padded to
-   * {@link MAX_LINE_GRADIENT_STOPS} (`vec4[MAX / 4]`).
+   * Whether the color is the same everywhere between two stops, so it only
+   * changes in steps: the ramp is then sampled without filtering, as
+   * MapLibre samples a `step` expression.
    */
-  progress: Float32Array;
-  /**
-   * The stops' straight-alpha sRGB colors, RGBA per stop, padded to
-   * {@link MAX_LINE_GRADIENT_STOPS} (`vec4[MAX]`).
-   */
-  colors: Float32Array;
+  stepped: boolean;
   /** Whether a stop has an opacity below 1, which only blending draws. */
   translucent: boolean;
 }>;
@@ -43,25 +54,48 @@ export type PackedLineGradient = Readonly<{
  * Validates `stops` and packs them for the shader, or returns `undefined` for
  * no stops (no gradient).
  *
- * @throws When there are more than {@link MAX_LINE_GRADIENT_STOPS} stops, a
- *   progress or an opacity lies outside `[0, 1]`, or a progress is below the
- *   one before it.
+ * @throws When a progress or an opacity lies outside `[0, 1]`, or a progress
+ *   is below the one before it.
  */
 export function packLineGradient(
   stops: readonly LineGradientStop[],
 ): PackedLineGradient | undefined {
-  if (stops.length === 0) return undefined;
-  if (stops.length > MAX_LINE_GRADIENT_STOPS) {
-    throw new RangeError(
-      `gradient: ${stops.length} stops, at most ${MAX_LINE_GRADIENT_STOPS} are supported`,
-    );
-  }
+  return packPackedLineGradientStops(
+    stops.map((stop) => ({
+      progress: stop.progress,
+      srgb: stop.color.srgb().toArray(),
+      opacity: stop.opacity ?? 1,
+    })),
+  );
+}
 
-  const progress = new Float32Array(MAX_LINE_GRADIENT_STOPS);
-  const colors = new Float32Array(MAX_LINE_GRADIENT_STOPS * 4);
-  let translucent = false;
+/**
+ * {@link packLineGradient} for stops whose color is an sRGB hex `0xRRGGBB`,
+ * as a layer's `polyline` material holds them.
+ *
+ * @throws As {@link packLineGradient}.
+ */
+export function packLineGradientHex(
+  stops: readonly { progress: number; color: number; opacity?: number }[],
+): PackedLineGradient | undefined {
+  return packPackedLineGradientStops(
+    stops.map((stop) => ({
+      progress: stop.progress,
+      srgb: [
+        ((stop.color >> 16) & 0xff) / 255,
+        ((stop.color >> 8) & 0xff) / 255,
+        (stop.color & 0xff) / 255,
+      ],
+      opacity: stop.opacity ?? 1,
+    })),
+  );
+}
+
+function packPackedLineGradientStops(
+  stops: readonly PackedLineGradientStop[],
+): PackedLineGradient | undefined {
+  if (stops.length === 0) return undefined;
   stops.forEach((stop, index) => {
-    const opacity = stop.opacity ?? 1;
     if (!(stop.progress >= 0 && stop.progress <= 1)) {
       throw new RangeError(
         `gradient: stop ${index} has progress ${stop.progress}, outside [0, 1]`,
@@ -72,16 +106,111 @@ export function packLineGradient(
         `gradient: stop ${index} has progress ${stop.progress}, below the ${stops[index - 1].progress} of the stop before it`,
       );
     }
-    if (!(opacity >= 0 && opacity <= 1)) {
+    if (!(stop.opacity >= 0 && stop.opacity <= 1)) {
       throw new RangeError(
-        `gradient: stop ${index} has opacity ${opacity}, outside [0, 1]`,
+        `gradient: stop ${index} has opacity ${stop.opacity}, outside [0, 1]`,
       );
     }
-    progress[index] = stop.progress;
-    const [r, g, b] = stop.color.srgb().toArray();
-    colors.set([r, g, b, opacity], index * 4);
-    translucent ||= opacity < 1;
   });
 
-  return { count: stops.length, progress, colors, translucent };
+  let stepped = true;
+  for (let i = 1; i < stops.length && stepped; i++) {
+    const a = stops[i - 1];
+    const b = stops[i];
+    stepped =
+      a.progress === b.progress ||
+      (a.opacity === b.opacity && a.srgb.every((c, k) => c === b.srgb[k]));
+  }
+
+  return {
+    stops,
+    stepped,
+    translucent: stops.some((stop) => stop.opacity < 1),
+  };
+}
+
+/**
+ * Texels of the ramp of `gradient` over the progress `range`:
+ * {@link LINE_GRADIENT_RAMP_WIDTH}, or for a stepped gradient enough that its
+ * closest two steps in the range lie four texels apart, as MapLibre widens a
+ * ramp to keep steps where a line is seen up close; at most
+ * {@link MAX_LINE_GRADIENT_RAMP_WIDTH}, in powers of two.
+ */
+export function lineGradientRampWidth(
+  gradient: PackedLineGradient,
+  range: readonly [number, number] = [0, 1],
+): number {
+  const [lo, hi] = range;
+  if (!gradient.stepped || !(hi > lo)) return LINE_GRADIENT_RAMP_WIDTH;
+  let spacing = Infinity;
+  let previous: number | undefined;
+  for (const { progress } of gradient.stops) {
+    if (progress <= lo || progress >= hi || progress === previous) continue;
+    if (previous !== undefined)
+      spacing = Math.min(spacing, progress - previous);
+    previous = progress;
+  }
+  if (!Number.isFinite(spacing)) return LINE_GRADIENT_RAMP_WIDTH;
+  const width = 2 ** Math.ceil(Math.log2((4 * (hi - lo)) / spacing));
+  return Math.min(
+    Math.max(width, LINE_GRADIENT_RAMP_WIDTH),
+    MAX_LINE_GRADIENT_RAMP_WIDTH,
+  );
+}
+
+/**
+ * Bakes `gradient` into RGBA8 texels of straight-alpha sRGB over the progress
+ * `range`, as MapLibre bakes a `line-gradient` over the part of the line a
+ * tile clipped out of it, so a line seen up close keeps the detail of its
+ * stops.
+ *
+ * @param target - Texels to write into, four bytes per texel; a new array of
+ *   {@link lineGradientRampWidth} texels when omitted.
+ */
+export function bakeLineGradientRamp(
+  gradient: PackedLineGradient,
+  range: readonly [number, number] = [0, 1],
+  target: Uint8Array = new Uint8Array(
+    lineGradientRampWidth(gradient, range) * 4,
+  ),
+): Uint8Array {
+  const [lo, hi] = range;
+  const width = target.length / 4;
+  for (let texel = 0; texel < width; texel++) {
+    const progress = lo + ((hi - lo) * texel) / (width - 1);
+    const rgba = colorAt(gradient.stops, progress);
+    for (let k = 0; k < 4; k++) {
+      target[texel * 4 + k] = Math.round(rgba[k] * 255);
+    }
+  }
+  return target;
+}
+
+/**
+ * The straight-alpha sRGB color at `progress`: linear between the stops on
+ * either side, clamped before the first and after the last. Where two stops
+ * share a progress, the later one's color starts there.
+ */
+function colorAt(
+  stops: readonly PackedLineGradientStop[],
+  progress: number,
+): [number, number, number, number] {
+  const rgba = (
+    stop: PackedLineGradientStop,
+  ): [number, number, number, number] => [...stop.srgb, stop.opacity];
+  const last = stops[stops.length - 1];
+  if (progress >= last.progress) return rgba(last);
+  const upper = stops.findIndex((stop) => stop.progress > progress);
+  if (upper === 0) return rgba(stops[0]);
+  const a = rgba(stops[upper - 1]);
+  const b = rgba(stops[upper]);
+  const t =
+    (progress - stops[upper - 1].progress) /
+    (stops[upper].progress - stops[upper - 1].progress);
+  return a.map((x, k) => x + (b[k] - x) * t) as [
+    number,
+    number,
+    number,
+    number,
+  ];
 }

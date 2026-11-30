@@ -165,8 +165,17 @@ pub struct PolylineGeometryAccumulator {
     /// A ring's repeated first vertex is a seam to join; an open line keeps its
     /// end caps even when its endpoints coincide.
     pub ring_flags: Vec<u8>,
+    /// Per polyline, two entries: where its first and last position lie on the
+    /// whole line it was cut from, as fractions of that line's length
+    /// ([`LINE_PROGRESS_UNKNOWN`] for both when the source does not measure
+    /// it). Empty when no polyline of the batch has it.
+    pub line_progress: Vec<f32>,
     pub crs: CRS,
 }
+
+/// A [`PolylineGeometryAccumulator::line_progress`] entry of a polyline whose
+/// progress along its whole line is unknown.
+pub const LINE_PROGRESS_UNKNOWN: f32 = -1.;
 
 impl PolylineGeometryAccumulator {
     pub fn new(crs: CRS) -> Self {
@@ -175,7 +184,28 @@ impl PolylineGeometryAccumulator {
             points_sizes: Vec::new(),
             batch_indices: Vec::new(),
             ring_flags: Vec::new(),
+            line_progress: Vec::new(),
             crs,
+        }
+    }
+
+    /// Records one polyline's progress range, `None` when it is unknown.
+    /// Before the first known one, the batch keeps no entries at all.
+    pub fn push_line_progress(&mut self, progress: Option<[f64; 2]>) {
+        let line_index = self.points_sizes.len() - 1;
+        match progress {
+            Some([start, end]) => {
+                if self.line_progress.is_empty() {
+                    self.line_progress
+                        .resize(line_index * 2, LINE_PROGRESS_UNKNOWN);
+                }
+                self.line_progress.extend([start as f32, end as f32]);
+            }
+            None if !self.line_progress.is_empty() => {
+                self.line_progress
+                    .extend([LINE_PROGRESS_UNKNOWN, LINE_PROGRESS_UNKNOWN]);
+            }
+            None => {}
         }
     }
 
@@ -186,6 +216,7 @@ impl PolylineGeometryAccumulator {
             points_sizes: buf.new_u32(self.points_sizes),
             batch_indices: buf.new_u32(self.batch_indices),
             ring_flags: buf.new_u8(self.ring_flags),
+            line_progress: buf.new_f32(self.line_progress),
             crs: self.crs,
         }
     }
@@ -345,6 +376,8 @@ pub struct TakenPolylineGeometry {
     pub points_sizes: Vec<u32>,
     pub batch_indices: Vec<u32>,
     pub ring_flags: Vec<u8>,
+    /// See [`PolylineGeometryAccumulator::line_progress`].
+    pub line_progress: Vec<f32>,
 }
 
 /// Pre-accumulated polyline geometry for all features in a batch.
@@ -357,6 +390,7 @@ pub struct BatchedPolylineGeometry {
     points_sizes: Handle,
     batch_indices: Handle,
     ring_flags: Handle,
+    line_progress: Handle,
     pub crs: CRS,
 }
 
@@ -384,6 +418,7 @@ impl BatchedPolylineGeometry {
             points_sizes: buf.remove_u32(&self.points_sizes).unwrap_or_default(),
             batch_indices: buf.remove_u32(&self.batch_indices).unwrap_or_default(),
             ring_flags: buf.remove_u8(&self.ring_flags).unwrap_or_default(),
+            line_progress: buf.remove_f32(&self.line_progress).unwrap_or_default(),
         }
     }
 
@@ -393,6 +428,7 @@ impl BatchedPolylineGeometry {
         buf.remove(&self.points_sizes);
         buf.remove(&self.batch_indices);
         buf.remove(&self.ring_flags);
+        buf.remove(&self.line_progress);
     }
 }
 
@@ -645,12 +681,26 @@ mod tests {
         assert!(buf.is_empty());
     }
 
+    /// A batch keeps no progress until a line has one, then one pair per line.
+    #[test]
+    fn polyline_line_progress_is_kept_per_line_once_known() {
+        let mut acc = PolylineGeometryAccumulator::new(CRS::Geographic);
+        acc.points_sizes.push(6);
+        acc.push_line_progress(None);
+        assert!(acc.line_progress.is_empty());
+        acc.points_sizes.push(6);
+        acc.push_line_progress(Some([0.5, 0.75]));
+        acc.points_sizes.push(6);
+        acc.push_line_progress(None);
+        assert_eq!(acc.line_progress, vec![-1., -1., 0.5, 0.75, -1., -1.]);
+    }
+
     #[test]
     fn polyline_remove_from_buf_cleans_up() {
         let mut buf = BufferStore::new();
         let acc = PolylineGeometryAccumulator::new(CRS::Geographic);
         let geom = acc.into_component(&mut buf);
-        assert_eq!(buf.len(), 4);
+        assert_eq!(buf.len(), 5);
         geom.remove_from_buf(&mut buf);
         assert!(buf.is_empty());
     }
