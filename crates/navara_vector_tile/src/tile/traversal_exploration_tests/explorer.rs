@@ -19,8 +19,8 @@ use navara_globe::Globe;
 use navara_layer::{LayerId, LayerStore};
 use navara_math::Transform;
 use navara_memory::{
-    MemoryLedger, SsePressure, TileCost, eviction::is_evictable, reset_pending_evicted_gpu_bytes,
-    update_sse_pressure,
+    MIN_RETAIN_FRAMES, MemoryLedger, SsePressure, TileCost, eviction::is_evictable,
+    reset_pending_evicted_gpu_bytes, update_sse_pressure,
 };
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
 use navara_tile_component::{
@@ -1120,9 +1120,9 @@ impl Explorer {
         self.traverse_and_check()?;
         if gate_closed || self.needs_eviction() {
             // The load gate held data back, so the selection may not be
-            // drawn: what is pooled or kept outside the view goes first, over
-            // a few passes.
-            for _ in 0..4 {
+            // drawn: what is pooled or kept outside the view goes first, once
+            // the tiles the last settling pass pooled are past their grace.
+            for _ in 0..=MIN_RETAIN_FRAMES {
                 self.traverse_and_check()?;
             }
             let evictable = self.evictable_pooled();
@@ -1225,9 +1225,13 @@ impl Explorer {
     /// scene of a built strict ancestor of that tile may still be draped
     /// there: the rule's clamp-to-ground exception. A tile kept drawn under
     /// a selected tile that failed for good drapes where it is drawn, with
-    /// the finer built scenes under it.
+    /// the finer built scenes under it. With
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, nothing under a
+    /// tile without data below a tile under `min_zoom` that failed for good
+    /// is checked: the scenes drawn or pooled there drape until evicted.
     pub(super) fn check_settled_drape(&mut self, selection: &Target) -> Result<(), String> {
         let (max_zoom, _) = self.config();
+        let failed = self.mock().failed.clone();
         let world = self.app.world();
         self.reach.settled_built_under_absent |= self.rendered_tiles().iter().any(|(c, e)| {
             world.get::<RenderedTile>(*e).unwrap().feature_ids.is_some()
@@ -1258,7 +1262,11 @@ impl Explorer {
             };
             let under_absent: Vec<Coords> = draped(&self.app, &self.scene, c)
                 .into_iter()
-                .filter(|s| ancestors_and_self(*s).any(|a| a == absent) && !is_kept(*s))
+                .filter(|s| {
+                    ancestors_and_self(*s).any(|a| a == absent)
+                        && !is_kept(*s)
+                        && !self.starts_under_absent_below_failed(*s, selection, &failed)
+                })
                 .collect();
             if !under_absent.is_empty() {
                 return Err(format!(

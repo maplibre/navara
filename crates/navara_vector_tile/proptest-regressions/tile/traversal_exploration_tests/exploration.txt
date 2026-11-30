@@ -6,3 +6,5 @@
 # everyone who runs the test benefits from these saved cases.
 cc 66fd949534e185ec91168911a10900846118c0c59384fd829834d9decb6e4716 # shrinks to (4, false, 16, [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut])
 cc 40572934e453e1d311cd3019c5e7db68b16e75c40f9e87e044d3a198040d1710 # shrinks to (4, false, 18, [ZoomOut, HoldAndGlance { steps: 0, deliver: false }, GlanceOverBudget(1), ZoomOutAndFail, HoldAndGlance { steps: 1, deliver: false }])
+cc ae933199ddd0b36ded8831aece1de2b40963143719df9a49b7586145e2ff7faa # shrinks to (3, true, 23, [Look { lng: 5, narrow: true }, Turn(3), FailUnderAbsentAndTurn(1), SetMaxSse(154)])
+cc eae0f0ece77f1a76a8f198e400f4fe06594e4514b11c32186fb10bd295d91fe1 # shrinks to (4, false, 9, [LoadSelectedAndGlance { steps: 1, deliver: false }, Look { lng: 2, narrow: true }, FailUnderAbsentAndTurn(1), ZoomOut, HoldAndGlance { steps: 1, deliver: false }, FailUnderAbsentAndTurn(1), SetMaxSse(237)])

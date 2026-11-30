@@ -973,6 +973,11 @@ impl PendingActivations {
             }
             let mut is_under_no_data = false;
             for zoom in (0..=z).rev() {
+                // Above every no-data tile, only a drawn one could change
+                // the answer, and it would only keep the record.
+                if zoom < min_z && !is_under_no_data {
+                    break;
+                }
                 let c = ancestor_coords((x, y, z), zoom);
                 if scratch.drawn.contains(&c) {
                     is_under_no_data = false;
@@ -1051,9 +1056,9 @@ impl PendingActivations {
 pub(crate) enum TakeBack {
     /// A tile above them is drawn in their place.
     HandOver,
-    /// Nothing is drawn under `under`: the source has no data there and no
-    /// ancestor stands in. The tiles kept for a tile that failed for good
-    /// stay queued.
+    /// Nothing is drawn under `under`: the source has no data there, and
+    /// its parent draws its other children instead of standing in for it.
+    /// The tiles kept for a tile that failed for good stay queued.
     NoData { under: TileHandle },
 }
 
@@ -1062,10 +1067,12 @@ pub(crate) enum TakeBack {
 /// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
 /// relies on. On [`TakeBack::HandOver`], the queued tiles under one with no
 /// data at the source stop being drape sources so the tile standing in for
-/// it is draped; built scenes hidden or pooled there earlier keep their
+/// it is draped; built scenes hidden or pooled there earlier, including
+/// those taken back on [`TakeBack::NoData`] in the same pass, keep their
 /// record until evicted, and the drape shows the finest of them, as
 /// anywhere else. On [`TakeBack::NoData`], `under` and the tiles under it
 /// stop being drape sources once the traversal is done, but the kept ones
+/// and those with a tile still queued at or above them
 /// ([`PendingActivations::drop_drape_sources_where_nothing_is_drawn`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_back(
