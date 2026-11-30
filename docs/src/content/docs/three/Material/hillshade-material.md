@@ -29,6 +29,14 @@ Because it decodes DEM tiles, it requires a [`raster-dem`](../../../three/source
 { hillshade: { exaggeration: 0.5 } }
 ```
 
+## Opacity :since[0.3.2]
+
+`HillshadeMaterial` has no opacity of its own. The layer's [`raster.opacity`](../../../three/material/raster-material/#opacity) fades the hillshade: at `0` the terrain is shaded as without it, and at `1` (the default) the hillshade alone shades it. `exaggeration` scales the shading, and `opacity` fades the result.
+
+```typescript
+{ raster: { opacity: 0.5 }, hillshade: { exaggeration: 0.5 } }
+```
+
 ## Usage Example
 
 Add hillshade on top of a flat basemap by referencing a `raster-dem` source. The decoder lives on the source.

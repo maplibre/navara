@@ -75,17 +75,28 @@ export const run = async (view: ThreeView<CustomDeclarations>) => {
     },
   });
 
+  const query = new URLSearchParams(location.search);
+  const params = {
+    enable: query.get("hillshade") !== "0",
+    exaggeration: 0.5,
+    opacity: Number(query.get("opacity") ?? 1),
+  };
+
   const layerDef: LayerDescription = {
     type: "raster",
     source: mapterhornTerrainDem,
+    raster: {
+      opacity: params.opacity,
+    },
     hillshade: {
-      exaggeration: 0.5,
+      exaggeration: params.exaggeration,
     },
   };
 
   // Add hillshade layer
-  let hillshadeLayer: ReturnType<typeof view.addLayer> | null =
-    view.addLayer(layerDef);
+  let hillshadeLayer: ReturnType<typeof view.addLayer> | null = params.enable
+    ? view.addLayer(layerDef)
+    : null;
 
   view.setCamera({
     lng: 173.8798307478,
@@ -105,16 +116,12 @@ export const run = async (view: ThreeView<CustomDeclarations>) => {
   addCameraControl(view, pane);
   attribution?.add([TERRAIN_DATASETS.mapterhorn, TILE_DATASETS.openstreetmap]);
 
-  const params = {
-    enable: true,
-    exaggeration: 0.5,
-  };
-
   const changeFunc = () => {
-    if (!layerDef.hillshade) {
+    if (!layerDef.hillshade || !layerDef.raster) {
       return;
     }
     layerDef.hillshade.exaggeration = params.exaggeration;
+    layerDef.raster.opacity = params.opacity;
 
     if (hillshadeLayer) {
       view.updateLayerById(hillshadeLayer.id, layerDef);
@@ -143,6 +150,14 @@ export const run = async (view: ThreeView<CustomDeclarations>) => {
       min: 0.1,
       max: 5.0,
       step: 0.1,
+    })
+    .on("change", changeFunc);
+
+  folder
+    .addBinding(params, "opacity", {
+      min: 0,
+      max: 1,
+      step: 0.05,
     })
     .on("change", changeFunc);
 };

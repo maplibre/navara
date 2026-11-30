@@ -108,7 +108,11 @@ describe("generateTileNormalFragmentMaps", () => {
     });
     const matches = src.match(/texture2D\(uNormalAtlas/g) ?? [];
     expect(matches.length).toBe(1);
-    expect(src).toContain("atlasNormalSample.a > 0.5");
+    // .a is the hillshade's opacity: blend toward the hillshade normal by it.
+    expect(src).toContain("atlasNormalSample.a > 0.0");
+    expect(src).toContain(
+      "normalize(mix(normal, hillshadeNormal, atlasNormalSample.a))",
+    );
     expect(src).toContain("uHillshadeExaggeration");
   });
 

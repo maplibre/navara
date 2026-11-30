@@ -29,6 +29,14 @@ DEM タイルをデコードするため、[`raster-dem`](../../../three/source/
 { hillshade: { exaggeration: 0.5 } }
 ```
 
+## 不透明度 :since[0.3.2]
+
+`HillshadeMaterial` 自体には不透明度がありません。レイヤーの [`raster.opacity`](../../../three/material/raster-material/#opacity) で陰影起伏をフェードします。`0` では陰影起伏がない場合と同じ陰影になり、`1`（デフォルト）では陰影起伏だけで陰影を付けます。`exaggeration` は陰影の強さを拡大縮小し、`opacity` はその結果をフェードします。
+
+```typescript
+{ raster: { opacity: 0.5 }, hillshade: { exaggeration: 0.5 } }
+```
+
 ## 使用例
 
 `raster-dem` の Source を参照して、平坦なベースマップの上に陰影起伏を追加します。デコーダは Source 側にあります。

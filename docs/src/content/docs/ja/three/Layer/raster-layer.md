@@ -18,13 +18,15 @@ sidebar:
 
 | マテリアル                                                                            | 設定キー           | 説明                                                            |
 | ------------------------------------------------------------------------------------- | ------------------ | -------------------------------------------------------------- |
-| [RasterMaterial](../../../three/material/raster-material/)                       | `raster`           | 画像の見た目（色、不透明度など）。                              |
+| [RasterMaterial](../../../three/material/raster-material/)                       | `raster`           | レイヤーの表示・不透明度と、画像の色。                          |
 | [HillshadeMaterial](../../../three/material/hillshade-material/)                 | `hillshade`        | `raster-dem` の Source から生成する陰影起伏。                   |
 | [ElevationHeatmapMaterial](../../../three/material/elevation-heatmap-material/)  | `elevationHeatmap` | `raster-dem` の Source から生成する色分けされた標高。           |
 
 :::note
 `hillshade` と `elevationHeatmap` は DEM タイルをデコードするため、`raster-dem` の Source が必要です。標高デコーダは Source（`raster-dem` の `elevationDecoder`）から取得され、描画オプションからは取得されません。
 :::
+
+`raster` はレイヤーが描画するものすべてに適用されます。`show` は陰影起伏や標高ヒートマップも非表示にし、`opacity` は画像と標高ヒートマップの不透明度、および陰影起伏が地形に陰影を付ける強さを設定します。`color` は画像だけに色を付けます。`hillshade` と `elevationHeatmap` の両方を設定したレイヤーは、陰影起伏だけを描画します。
 
 ## 使用例
 

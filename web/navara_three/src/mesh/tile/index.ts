@@ -435,6 +435,7 @@ export class TileMesh
           texture,
           uvOffset,
           uvScale,
+          opacity: opacities[absSlot] ?? 1,
         });
       } else {
         // WebMercator-on-Geographic latitude reprojection, resolved by the
@@ -886,8 +887,12 @@ export class TileMesh
     // Lambert (normal-based) shading is needed if any of these is true:
     // 1. globe.useNormal is set
     // 2. a per-vertex normal attribute is bound (e.g. quantized-mesh)
-    // 3. any hillshade slot is active
-    const hillshadeActive = !!mat.isHillshades?.some((v) => v !== 0);
+    // 3. any hillshade slot is active with a non-zero opacity: at opacity 0
+    //    the tile is drawn as without the hillshade
+    const opacities = mat.opacities;
+    const hillshadeActive = !!mat.isHillshades?.some(
+      (v, i) => v !== 0 && (opacities?.[i] ?? 1) > 0,
+    );
     return (
       !!globe.useNormal || !!this.userData.hasNormalAttribute || hillshadeActive
     );
@@ -1453,8 +1458,10 @@ ${generateTileCommonInjection(maxTextures)}
     }
 
     const prevHillshade = m.userData.defines.USE_HILLSHADE;
+    // Mirrors `shouldUseNormal`: a hillshade at opacity 0 compiles nothing.
     const newHillshade = m.userData.isHillshades.value.some(
-      (v: boolean) => v === true,
+      (v: boolean, i: number) =>
+        v === true && m.userData.opacities.value[i] > 0,
     )
       ? 1
       : 0;
