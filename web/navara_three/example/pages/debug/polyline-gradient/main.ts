@@ -1,0 +1,488 @@
+/**
+ * Debug page for the `gradient` option of `PolylineMeshDesc`.
+ *
+ * One row per gradient setting and two columns: `clampToGround` on the left,
+ * a line 5 m above the ellipsoid on the right. Each line bends twice and turns
+ * one sharp corner, so the progress must run on across joints.
+ *
+ * The "oracle" row is a straight line whose gradient changes color and
+ * opacity. Below it, short solid lines carry the color and opacity that a
+ * linear interpolation of its stops gives at a few progress values, so a
+ * pixel of the gradient line over a reference line must match it.
+ * `window.__gradientProbe` returns the canvas pixel of a position for a
+ * script that compares them.
+ *
+ * The "route" row is a route that fades in 40 m ahead of a vehicle and fades
+ * out at its far end; the pane's "vehicle" slider moves the vehicle along it.
+ */
+import ThreeView, {
+  Color,
+  fetchFontFamilyFromCss,
+  geodeticToVector3,
+  type LatLngHeight,
+  type LineGradientStop,
+  type MeshHandle,
+} from "@navaramap/three";
+import type { PolylineMeshDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+import { Pane } from "tweakpane";
+
+const params = {
+  width: 10,
+  gradient: true,
+  /** Where the vehicle is on the route, from its start (0) to its end (1). */
+  vehicle: 0.2,
+  /** Meters over which the route fades in ahead of the vehicle. */
+  fadeIn: 40,
+};
+
+const PINK = "#ff4f9a";
+
+const stop = (
+  progress: number,
+  style: string,
+  opacity = 1,
+): LineGradientStop => ({
+  progress,
+  color: new Color().setStyle(style),
+  opacity,
+});
+
+type Row = {
+  label: string;
+  gradient: LineGradientStop[];
+  style?: {
+    dashArray?: number[];
+    cap?: "butt" | "round" | "square";
+    blur?: number;
+  };
+};
+
+// Transparent at both ends, opaque from 10 % to 90 %.
+const FADE_IN_OUT = [
+  stop(0, PINK, 0),
+  stop(0.1, PINK),
+  stop(0.9, PINK),
+  stop(1, PINK, 0),
+];
+
+const ROWS: Row[] = [
+  { label: "fade in and out", gradient: FADE_IN_OUT },
+  {
+    label: "green, yellow, red",
+    gradient: [stop(0, "#00c853"), stop(0.5, "#ffd600"), stop(1, "#d50000")],
+  },
+  {
+    label: "hard step at 0.5",
+    gradient: [
+      stop(0, "#2979ff"),
+      stop(0.5, "#2979ff"),
+      stop(0.5, "#ff9100"),
+      stop(1, "#ff9100"),
+    ],
+  },
+  {
+    label: "clamped: stops at 0.3 and 0.7",
+    gradient: [stop(0.3, "#2979ff"), stop(0.7, "#d50000")],
+  },
+  {
+    label: "fade + dashArray [2, 2] round",
+    gradient: FADE_IN_OUT,
+    style: { dashArray: [2, 2], cap: "round" },
+  },
+  {
+    label: "fade + blur 4 + round cap",
+    gradient: FADE_IN_OUT,
+    style: { blur: 4, cap: "round" },
+  },
+  {
+    label: "fade + square cap",
+    gradient: [stop(0, "#2979ff", 0.2), stop(1, "#d50000")],
+    style: { cap: "square" },
+  },
+];
+
+/** The oracle line's stops: color and opacity both change. */
+const ORACLE = [
+  stop(0, "#0000ff"),
+  stop(0.25, "#00ff00", 0.4),
+  stop(1, "#ff0000"),
+];
+/** Progress values the reference lines sample the oracle at. */
+const ORACLE_SAMPLES = [0.05, 0.125, 0.25, 0.4, 0.625, 0.9];
+
+/**
+ * The oracle: at `progress`, the straight sRGB interpolation of the
+ * bracketing stops, clamped below the first and above the last.
+ */
+const interpolate = (
+  stops: LineGradientStop[],
+  progress: number,
+): { color: Color; opacity: number } => {
+  const srgb = (s: LineGradientStop) => [...s.color.srgb().toArray()];
+  let upper = stops.findIndex((s) => s.progress > progress);
+  if (upper === -1) upper = stops.length - 1;
+  const lower = Math.max(upper - 1, 0);
+  const a = stops[lower];
+  const b = stops[upper];
+  const t =
+    b.progress > a.progress
+      ? Math.min(
+          Math.max((progress - a.progress) / (b.progress - a.progress), 0),
+          1,
+        )
+      : 1;
+  const [r, g, bl] = srgb(a).map((c, i) => c + (srgb(b)[i] - c) * t);
+  return {
+    color: new Color(r, g, bl),
+    opacity: (a.opacity ?? 1) + ((b.opacity ?? 1) - (a.opacity ?? 1)) * t,
+  };
+};
+
+// ── Layout (degrees) ────────────────────────────────────────────────────────
+
+const ORIGIN = { lng: 140.1, lat: 35.7 };
+const COLUMN_WIDTH = 0.012;
+const COLUMN_GAP = 0.004;
+const ROW_STEP = 0.0022;
+const COLUMNS = ["clampToGround", "3D"];
+const UNCLAMPED_HEIGHT = 5;
+const ORACLE_ROW = ROWS.length;
+const ROUTE_ROW = ORACLE_ROW + 1;
+const ROW_COUNT = ROUTE_ROW + 1;
+
+const columnLng = (column: number): number =>
+  ORIGIN.lng + column * (COLUMN_WIDTH + COLUMN_GAP);
+const rowLat = (row: number): number => ORIGIN.lat - row * ROW_STEP;
+
+/** A cell's line: two shallow bends, then a sharp corner. */
+const cellPositions = (column: number, row: number): LatLngHeight[] => {
+  const lng = columnLng(column);
+  const lat = rowLat(row);
+  const at = (x: number, y: number): LatLngHeight => ({
+    lng: lng + x * COLUMN_WIDTH,
+    lat: lat + y * ROW_STEP,
+    height: 0,
+  });
+  return [
+    at(0, 0),
+    at(0.3, 0),
+    at(0.45, 0.3),
+    at(0.6, 0),
+    at(0.8, 0),
+    at(0.88, 0.35),
+    at(0.96, 0),
+    at(1, 0),
+  ];
+};
+
+const oraclePositions = (column: number): LatLngHeight[] => [
+  { lng: columnLng(column), lat: rowLat(ORACLE_ROW), height: 0 },
+  {
+    lng: columnLng(column) + COLUMN_WIDTH,
+    lat: rowLat(ORACLE_ROW),
+    height: 0,
+  },
+];
+
+/** Where the reference lines run, south of the oracle line. */
+const REFERENCE_OFFSET = 0.0006;
+const REFERENCE_HALF_LENGTH = 0.00012;
+
+// ── View ────────────────────────────────────────────────────────────────────
+
+const LABEL_FONT = "PolylineGradientLabels";
+
+const view = new ThreeView<DefaultDescriptions>({ debug: true });
+view.addPlugin(new DefaultPlugin());
+await view.init();
+
+view.addFontFamily(
+  await fetchFontFamilyFromCss(
+    LABEL_FONT,
+    "https://fonts.googleapis.com/css2?family=Noto+Sans:wght@600",
+  ),
+);
+
+view.addLayer({ type: "terrain", ellipsoid: {} });
+view.globe.color = new Color().setStyle("#12233a");
+
+const lineStyle = (column: number) => ({
+  width: params.width,
+  maxWidth: 1_000_000,
+  clampToGround: column === 0,
+  height: column === 0 ? 0 : UNCLAMPED_HEIGHT,
+  // Shown when the gradient is off.
+  color: new Color().setStyle("#ffffff"),
+});
+
+const rowMeshes: MeshHandle<PolylineMeshDesc>[][] = COLUMNS.map((_, column) =>
+  ROWS.map((row, index) =>
+    view.addMesh<PolylineMeshDesc>({
+      polyline: {
+        positions: cellPositions(column, index),
+        ...lineStyle(column),
+        ...row.style,
+        gradient: row.gradient,
+      },
+      lit: false,
+    }),
+  ),
+);
+
+const oracleMeshes = COLUMNS.map((_, column) =>
+  view.addMesh<PolylineMeshDesc>({
+    polyline: {
+      positions: oraclePositions(column),
+      ...lineStyle(column),
+      gradient: ORACLE,
+    },
+    lit: false,
+  }),
+);
+
+// The reference lines: solid, in the oracle's color and opacity.
+for (let column = 0; column < COLUMNS.length; column++) {
+  for (const progress of ORACLE_SAMPLES) {
+    const { color, opacity } = interpolate(ORACLE, progress);
+    const lng = columnLng(column) + progress * COLUMN_WIDTH;
+    const lat = rowLat(ORACLE_ROW) - REFERENCE_OFFSET;
+    view.addMesh<PolylineMeshDesc>({
+      polyline: {
+        positions: [
+          { lng: lng - REFERENCE_HALF_LENGTH, lat, height: 0 },
+          { lng: lng + REFERENCE_HALF_LENGTH, lat, height: 0 },
+        ],
+        ...lineStyle(column),
+        color,
+        opacity,
+        transparent: true,
+      },
+      lit: false,
+    });
+  }
+}
+
+// ── Route: fades in ahead of a vehicle ─────────────────────────────────────
+
+const routeOf = (column: number): LatLngHeight[] =>
+  cellPositions(column, ROUTE_ROW);
+
+/** Meters between two positions, on a sphere. */
+const distance = (a: LatLngHeight, b: LatLngHeight): number =>
+  geodeticToVector3({ ...a, height: 0 }).distanceTo(
+    geodeticToVector3({ ...b, height: 0 }),
+  );
+
+/**
+ * The route from the vehicle at `fraction` of its length, and the stops that
+ * fade it in over `fadeIn` meters from there and out over its last 5 %.
+ */
+const routeAhead = (
+  route: LatLngHeight[],
+  fraction: number,
+): { positions: LatLngHeight[]; gradient: LineGradientStop[] } => {
+  const lengths = route.slice(1).map((p, i) => distance(route[i], p));
+  const total = lengths.reduce((sum, l) => sum + l, 0);
+  let along = fraction * total;
+  let segment = 0;
+  while (segment < lengths.length - 1 && along > lengths[segment]) {
+    along -= lengths[segment];
+    segment++;
+  }
+  const t = Math.min(along / lengths[segment], 1);
+  const a = route[segment];
+  const b = route[segment + 1];
+  const vehicle = {
+    lng: a.lng + (b.lng - a.lng) * t,
+    lat: a.lat + (b.lat - a.lat) * t,
+    height: 0,
+  };
+  const positions = [vehicle, ...route.slice(segment + 1)];
+  const remaining = (1 - fraction) * total;
+  const fadeIn = Math.min(params.fadeIn / remaining, 0.5);
+  return {
+    positions,
+    gradient: [
+      stop(0, PINK, 0),
+      stop(fadeIn, PINK),
+      stop(0.95, PINK),
+      stop(1, PINK, 0),
+    ],
+  };
+};
+
+const routeMeshes = COLUMNS.map((_, column) =>
+  view.addMesh<PolylineMeshDesc>({
+    polyline: {
+      ...lineStyle(column),
+      ...routeAhead(routeOf(column), params.vehicle),
+      cap: "round",
+    },
+    lit: false,
+  }),
+);
+
+const moveVehicle = () => {
+  routeMeshes.forEach((mesh, column) => {
+    const ahead = routeAhead(routeOf(column), params.vehicle);
+    mesh.update({
+      polyline: {
+        positions: ahead.positions,
+        gradient: params.gradient ? ahead.gradient : [],
+      },
+    });
+  });
+};
+
+// ── Labels ──────────────────────────────────────────────────────────────────
+
+const labelOf = (row: number): string =>
+  row === ORACLE_ROW
+    ? "oracle (references below)"
+    : row === ROUTE_ROW
+      ? "route ahead of a vehicle"
+      : ROWS[row].label;
+
+const labelFeatures = () => {
+  const features = [];
+  for (let row = 0; row < ROW_COUNT; row++) {
+    features.push({
+      type: "Feature" as const,
+      properties: { label: labelOf(row) },
+      geometry: {
+        type: "Point" as const,
+        coordinates: [ORIGIN.lng - 0.008, rowLat(row)],
+      },
+    });
+  }
+  COLUMNS.forEach((label, column) => {
+    features.push({
+      type: "Feature" as const,
+      properties: { label },
+      geometry: {
+        type: "Point" as const,
+        coordinates: [columnLng(column) + COLUMN_WIDTH / 2, rowLat(-0.8)],
+      },
+    });
+  });
+  return { type: "FeatureCollection" as const, features };
+};
+
+const labelLayer = view.addLayer({
+  type: "vector",
+  source: view.addSource({ type: "geojson", data: labelFeatures() }),
+  text: {
+    font: LABEL_FONT,
+    size: 13,
+    sizeInMeters: false,
+    clampToGround: true,
+    color: new Color().setStyle("#ffffff"),
+    outlineColor: new Color().setStyle("#12233a"),
+    outlineWidth: 3,
+    declutter: false,
+  },
+});
+labelLayer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({ text: String(properties?.["label"] ?? "") }),
+    { filters: ["label"] },
+  );
+});
+
+// ── Pane ────────────────────────────────────────────────────────────────────
+
+const allMeshes = () => [...rowMeshes.flat(), ...oracleMeshes];
+
+const applyGradient = () => {
+  allMeshes().forEach((mesh) => {
+    const index = rowMeshes.flat().indexOf(mesh);
+    const gradient = index === -1 ? ORACLE : ROWS[index % ROWS.length].gradient;
+    mesh.update({ polyline: { gradient: params.gradient ? gradient : [] } });
+  });
+  moveVehicle();
+};
+
+const pane = new Pane({ title: "Polyline gradient" });
+pane.addBinding(params, "gradient").on("change", applyGradient);
+pane
+  .addBinding(params, "width", { min: 1, max: 30, step: 1 })
+  .on("change", ({ value }) => {
+    for (const mesh of [...allMeshes(), ...routeMeshes]) {
+      mesh.update({ polyline: { width: value } });
+    }
+  });
+pane
+  .addBinding(params, "vehicle", { min: 0, max: 0.95, step: 0.005 })
+  .on("change", moveVehicle);
+pane
+  .addBinding(params, "fadeIn", { label: "fade in (m)", min: 5, max: 200 })
+  .on("change", moveVehicle);
+
+const CAMERA_TARGET = {
+  lng: columnLng(0) + COLUMN_WIDTH + COLUMN_GAP / 2 - 0.003,
+  lat: rowLat(ROW_COUNT / 2 - 0.5),
+};
+const topDown = () =>
+  view.setCamera({
+    ...CAMERA_TARGET,
+    height: 3_400,
+    heading: 0,
+    pitch: -90,
+    roll: 0,
+  });
+const cameraFolder = pane.addFolder({ title: "camera" });
+cameraFolder.addButton({ title: "top down" }).on("click", topDown);
+cameraFolder.addButton({ title: "oblique" }).on("click", () =>
+  view.setCamera({
+    lng: CAMERA_TARGET.lng,
+    lat: rowLat(ROW_COUNT) - 0.012,
+    height: 900,
+    heading: 0,
+    pitch: -30,
+    roll: 0,
+  }),
+);
+topDown();
+
+// ── Probe ───────────────────────────────────────────────────────────────────
+
+/** Canvas pixel (CSS px, origin top left) of a position on the ground. */
+const screenOf = (lng: number, lat: number, height = 0) => {
+  const ndc = geodeticToVector3({ lng, lat, height }).project(view.camera.raw);
+  const rect = view.canvas.getBoundingClientRect();
+  return {
+    x: rect.left + ((ndc.x + 1) / 2) * rect.width,
+    y: rect.top + ((1 - ndc.y) / 2) * rect.height,
+  };
+};
+
+(window as unknown as Record<string, unknown>).__gradientProbe = {
+  /**
+   * The oracle samples of a column: where the gradient line and its
+   * reference line lie on the screen at each sampled progress.
+   */
+  samples: (column: number) =>
+    ORACLE_SAMPLES.map((progress) => {
+      const lng = columnLng(column) + progress * COLUMN_WIDTH;
+      const height = column === 0 ? 0 : UNCLAMPED_HEIGHT;
+      return {
+        progress,
+        line: screenOf(lng, rowLat(ORACLE_ROW), height),
+        reference: screenOf(lng, rowLat(ORACLE_ROW) - REFERENCE_OFFSET, height),
+      };
+    }),
+  setGradient: (on: boolean) => {
+    params.gradient = on;
+    pane.refresh();
+    applyGradient();
+  },
+  setVehicle: (fraction: number) => {
+    params.vehicle = fraction;
+    pane.refresh();
+    moveVehicle();
+  },
+};

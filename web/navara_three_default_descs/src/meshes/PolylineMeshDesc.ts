@@ -4,14 +4,17 @@ import {
   buildPolylineGeometry,
   polylineGroundVolume,
   createPolylineMaterialEnhancer,
+  packLineGradient,
   SOLID_DASH_ROW,
   setupRTECallback,
   createLineSegmentTextureReleasedOnUpload,
   type CustomObject3DEventMap,
   type GBufferName,
   type GeographicExtent,
+  type LineGradientStop,
   type MeshConfigWithSelectiveEffect,
   type MeshUpdateWithSelectiveEffect,
+  type PackedLineGradient,
   type PassKey,
   type PolylineGeometryMaterial,
   type VectorLayer,
@@ -58,6 +61,16 @@ type Description = {
       /** Join a repeated first position as a seam instead of two end caps. */
       ring?: boolean;
       /**
+       * Colors the line along its length instead of with `color`, like
+       * MapLibre's `line-gradient`: stops of a `progress` from `0` at the
+       * first position to `1` at the last, by length, each with a color and
+       * an opacity. Linear between two stops, clamped before the first and
+       * after the last; a stop's opacity multiplies `opacity`. At most 16
+       * stops, in ascending progress; `[]` removes the gradient. Throws on
+       * other stops.
+       */
+      gradient?: LineGradientStop[];
+      /**
        * Light a `clampToGround` line with the terrain normal instead of the
        * volume's.
        *
@@ -84,6 +97,7 @@ type BuiltLine =
       geometry: BufferGeometry;
       extent: GeographicExtent;
       lineSegments: Float32Array;
+      lineLength: number;
     }
   | { empty: true; geometry: BufferGeometry };
 
@@ -94,7 +108,12 @@ type BuiltLine =
 const GEOMETRY_KEYS = ["clampToGround", "height", "ring"] as const;
 
 /** Style keys the geometry builder does not read. */
-const NON_GEOMETRY_KEYS = [...POSITION_KEYS, "ring", "useGroundNormals"];
+const NON_GEOMETRY_KEYS = [
+  ...POSITION_KEYS,
+  "ring",
+  "useGroundNormals",
+  "gradient",
+];
 
 /**
  * A ground line is culled against the camera's globe depth, which is invalid
@@ -141,6 +160,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private enhancer?: ReturnType<typeof createPolylineMaterialEnhancer>;
   /** The dash atlas row this mesh holds. */
   private dashRow = SOLID_DASH_ROW;
+  /** The current line's length in meters; 0 while empty. */
+  private lineLength = 0;
   /** The current geometry's segment table. */
   private readonly lineSegments: { value: DataTexture | null } = {
     value: null,
@@ -198,6 +219,9 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
   createMesh(): PolylineMeshInstance {
     const style = this.style;
+    // Before anything starts watching the ground, so a rejected gradient
+    // leaves nothing behind.
+    const gradient = packLineGradient(style.gradient ?? []);
 
     this.pickBatchId = this.config.pickable
       ? this.ctx.genGlobalBatchId()
@@ -224,7 +248,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     const enhancer = createPolylineMaterialEnhancer(material);
     enhancer.mount({
       base: {
-        ...this.baseProps(style),
+        ...this.baseProps(style, gradient),
         useRTE: true,
         isTexturized: false,
         pickable: false,
@@ -282,8 +306,14 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     return usesGroundNormals(this.style) && !this.empty;
   }
 
-  /** Enhancer props derived from the style, shared by mount and update. */
-  private baseProps(style: NonNullable<Description["polyline"]>) {
+  /**
+   * Enhancer props derived from the style, shared by mount and update.
+   * `gradient` is the style's, packed before the style is committed.
+   */
+  private baseProps(
+    style: NonNullable<Description["polyline"]>,
+    gradient: PackedLineGradient | undefined,
+  ) {
     return {
       color: style.color?.toHex(),
       opacity: style.opacity,
@@ -292,6 +322,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       width: style.width,
       maxWidth: style.maxWidth,
       blur: style.blur,
+      gradient: gradient ?? null,
+      lineLength: this.lineLength,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
       addHeight: isClampedToGround(style) ? 0 : (style.height ?? 0),
@@ -384,9 +416,11 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     this.adoptLine(built);
   }
 
-  /** Takes the segment table and ground extent of the new geometry. */
+  /** Takes the segment table, length and ground extent of the new geometry. */
   private adoptLine(built: BuiltLine): void {
     this.empty = built.empty;
+    this.lineLength = built.empty ? 0 : built.lineLength;
+    this.enhancer?.update({ base: { lineLength: this.lineLength } });
     this.lineSegments.value?.dispose();
     if (built.empty) {
       this.lineSegments.value = null;
@@ -467,6 +501,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       geometry,
       extent: built.extent,
       lineSegments: built.lineSegments,
+      lineLength: built.lineLength,
     };
   }
 
@@ -489,8 +524,9 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         }
       }
       Object.assign(next, patch);
-      // Build before committing anything, so a throwing patch leaves the
-      // descriptor as it was.
+      // Build and pack before committing anything, so a throwing patch
+      // leaves the descriptor as it was.
+      const gradient = packLineGradient(next.gradient ?? []);
       const built = geometryChanged
         ? this.buildGeometry(next, this.bakedTransform)
         : undefined;
@@ -507,7 +543,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
       this.enhancer.update({
         base: {
-          ...this.baseProps(style),
+          ...this.baseProps(style, gradient),
           groundCulling: clamped,
           useGroundNormals: style.useGroundNormals,
         },

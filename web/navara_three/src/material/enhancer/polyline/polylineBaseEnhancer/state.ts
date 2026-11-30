@@ -17,6 +17,7 @@ export const DEFAULT_BASE_PROPS: Required<
     | "inverseProjectionMatrix"
     | "lineDashAtlas"
     | "lineDashSegments"
+    | "gradient"
   >
 > = {
   color: 0xffffff,
@@ -27,6 +28,7 @@ export const DEFAULT_BASE_PROPS: Required<
   width: 1,
   maxWidth: 1000,
   blur: 0,
+  lineLength: 0,
   dashRow: SOLID_DASH_ROW,
   isTexturized: false,
   drapeRtSize: 512,
@@ -58,6 +60,8 @@ export const DEFAULT_BASE_STATE: PolylineBaseState = {
   width: DEFAULT_BASE_PROPS.width,
   maxWidth: DEFAULT_BASE_PROPS.maxWidth,
   blur: DEFAULT_BASE_PROPS.blur,
+  gradient: null,
+  lineLength: DEFAULT_BASE_PROPS.lineLength,
   dashRow: DEFAULT_BASE_PROPS.dashRow,
   color: DEFAULT_BASE_PROPS.color,
   transparent: DEFAULT_BASE_PROPS.transparent,
@@ -78,10 +82,13 @@ export const hasLineBlur = (state: PolylineBaseState): boolean =>
 
 /**
  * Whether the line draws translucent pixels, which only blending draws: it
- * asked for `transparent`, or its edge fades out.
+ * asked for `transparent`, its edge fades out, or its gradient has a
+ * translucent stop.
  */
 export const drawsTranslucent = (state: PolylineBaseState): boolean =>
-  state.transparent || hasLineBlur(state);
+  state.transparent ||
+  hasLineBlur(state) ||
+  (state.gradient?.translucent ?? false);
 
 /**
  * Update immutable state from props.
@@ -116,6 +123,9 @@ export const updateState = (
     width: props.width ?? currentState.width,
     maxWidth: props.maxWidth ?? currentState.maxWidth,
     blur: props.blur != null ? clampLineBlur(props.blur) : currentState.blur,
+    gradient:
+      props.gradient !== undefined ? props.gradient : currentState.gradient,
+    lineLength: props.lineLength ?? currentState.lineLength,
     dashRow: props.dashRow ?? currentState.dashRow,
     color: props.color ?? currentState.color,
     transparent: props.transparent ?? currentState.transparent,

@@ -103,6 +103,12 @@ The shaders need each fragment's distance along the line. The geometry builders
   `−(n + 1)`, which tells its seam from two ends. From it a fragment finds
   its line's first segment and binary-searches the lengths so far, which
   increase along the line, for the segment holding any length.
+- **Gradients read the same lengths.** A volume line's `gradient`
+  (`NVR_LINE_GRADIENT`, `PolylineMeshDesc` only) takes the segment's length
+  and length so far from the dash varyings and divides by the line's length
+  (`PolylineGeometry::line_length`, the `nvr_uLineLength` uniform), so
+  progress 1 falls where the last segment ends. One uniform holds one line's
+  length, which is why a batched mesh of several lines has no gradient.
 - **Upload on first dash.** A line that is never dashed never uploads its
   dash data. The flat mesh keeps `line_distance_and_ends` off the geometry
   until it registers a pattern other than the solid row, or any per-feature

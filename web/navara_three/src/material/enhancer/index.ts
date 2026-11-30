@@ -19,12 +19,18 @@ export type {
 } from "./shadowMap";
 
 // Polyline enhancers
-export { createPolylineMaterialEnhancer } from "./polyline";
+export {
+  createPolylineMaterialEnhancer,
+  MAX_LINE_GRADIENT_STOPS,
+  packLineGradient,
+} from "./polyline";
 export type {
   PolylineMaterialProps,
   PolylineBaseMutates,
   PolylineBaseProps,
   PolylineBaseState,
+  LineGradientStop,
+  PackedLineGradient,
 } from "./polyline";
 
 // InstancedSprite enhancers

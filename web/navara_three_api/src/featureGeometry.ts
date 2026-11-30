@@ -55,6 +55,11 @@ export type PolylineGeometryData = {
   indices: Uint32Array;
   /** One entry of three RGBA texels per segment, for a dash pattern. */
   lineSegments: Float32Array;
+  /**
+   * The line's length in meters, measured like the lengths so far in the
+   * attributes: where its last segment ends.
+   */
+  lineLength: number;
   extent: GeographicExtent;
 };
 
@@ -180,6 +185,7 @@ export function buildPolylineGeometry(
     const startNormalAndLengthHigh = built.start_normal_and_length_high();
     const endNormal = built.end_normal_and_segment_length();
     const lineSegments = built.line_segments();
+    const lineLength = built.lineLength;
     const extent = built.extent;
     if (
       !positionHigh ||
@@ -191,6 +197,7 @@ export function buildPolylineGeometry(
       !startNormalAndLengthHigh ||
       !endNormal ||
       !lineSegments ||
+      lineLength === undefined ||
       !extent
     ) {
       throw new Error("buildPolylineGeometry: incomplete RTE geometry");
@@ -209,6 +216,7 @@ export function buildPolylineGeometry(
       rightNormalAndLineLength: built.right_normal_and_line_length(),
       indices: built.indices(),
       lineSegments,
+      lineLength,
       extent: toDegrees(extent),
     };
   } finally {

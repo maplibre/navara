@@ -279,6 +279,43 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `LineGradientStop[]`
+
+**Description:** `color` の代わりに、線の長さに沿って色を変えます。MapLibre Style Spec の `line-gradient` プロパティに従います。各ストップは、線に沿った `progress` における色と不透明度を指定します。`progress` は最初の位置で `0`、最後の位置で `1` で、地表上の長さで測ります。2 つのストップの間では色と不透明度が線形に変化します。最初のストップより前と最後のストップより後ではそのストップの値のままなので、キャップは端の色になります。同じ `progress` の 2 つのストップは色を急に切り替えます。
+
+ストップの不透明度は `opacity` に乗算され、`1` 未満のストップがあると `transparent` なしでも線がブレンドされます。MapLibre と異なり、グラデーションは `dashArray` のパターンにも色を付けます。各ダッシュは線上の位置の色になります。線の透明な部分もピックされます。`ring` では、継ぎ目で `progress` が `1` から `0` に戻ります。ストップは `progress` の昇順で 16 個までで、`[]` でグラデーションを外します。
+
+| フィールド | 型 | 説明 |
+| --- | --- | --- |
+| `progress` | `number` | 線に沿ったストップの位置。`0` から `1` |
+| `color` | `Color` | ストップでの線の色 |
+| `opacity` | `number \| undefined` | ストップでの線の不透明度。`0` から `1` で、既定値は `1` |
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const pink = new Color().setHex(0xff4f9a);
+
+{
+  polyline: {
+    width: 10,
+    // 線の最初の 2 % でフェードインし、最後の 2 % でフェードアウトする
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: 0.02, color: pink },
+      { progress: 0.98, color: pink },
+      { progress: 1, color: pink, opacity: 0 },
+    ],
+  }
+}
+```
+
 ### opacity
 
 **Type:** `number`

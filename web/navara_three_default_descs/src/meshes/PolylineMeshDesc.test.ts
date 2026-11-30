@@ -7,6 +7,8 @@ import { PolylineMeshDesc, type PolylineMeshConfig } from "./PolylineMeshDesc";
 
 /** Base props the last mounted polyline enhancer holds. */
 const enhancer = vi.hoisted(() => ({ base: {} as Record<string, unknown> }));
+/** The materials the geometry builder was called with. */
+const builtMaterials = vi.hoisted(() => [] as Record<string, unknown>[]);
 
 // Importing the real @navaramap/three touches WASM at module load. The base
 // class is stubbed down to what the desc calls, and the WASM geometry builder
@@ -43,6 +45,15 @@ vi.mock("@navaramap/three", async () => {
     MeshDescWithSelectiveEffect,
     DrapedMesh: class DrapedMesh extends Mesh {},
     SOLID_DASH_ROW: 0,
+    // Validated like the real one, packed into what a test can read back.
+    packLineGradient: (stops: { progress: number }[]) => {
+      if (stops.some((s) => !(s.progress >= 0 && s.progress <= 1))) {
+        throw new RangeError("gradient: progress outside [0, 1]");
+      }
+      return stops.length === 0
+        ? undefined
+        : { count: stops.length, progress: stops.map((s) => s.progress) };
+    },
     geodeticToVector3: (p: LatLngHeight) => new Vector3(p.lng, p.lat, p.height),
     vector3ToGeodetic: (v: InstanceType<typeof Vector3>) => ({
       lng: v.x,
@@ -70,7 +81,13 @@ vi.mock("@navaramap/three", async () => {
       programCacheKey: () => "",
       transformShader: () => {},
     }),
-    buildPolylineGeometry: (ring: Float64Array) => {
+    buildPolylineGeometry: (
+      ring: Float64Array,
+      _geocentric: boolean,
+      _ring: boolean,
+      material: Record<string, unknown>,
+    ) => {
+      builtMaterials.push(material);
       if (ring.length === 0) return undefined;
       let distinct = 1;
       for (let i = 3; i < ring.length; i += 3) {
@@ -100,6 +117,8 @@ vi.mock("@navaramap/three", async () => {
         indices: new Uint32Array((distinct - 1) * 6),
         extent: { west: 0, south: 0, east: 1, north: 1 },
         lineSegments: new Float32Array((distinct - 1) * 12),
+        // A stand-in length that tells the lines apart.
+        lineLength: (distinct - 1) * 100,
       };
     },
   };
@@ -136,6 +155,7 @@ const ctx = new Proxy(ctxMethods, {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  builtMaterials.length = 0;
 });
 
 const create = (polyline: PolylineMeshConfig["polyline"]) => {
@@ -266,5 +286,62 @@ describe("PolylineMeshDesc empty line", () => {
       desc.onUpdateConfig({ polyline: { positions: [[A, B], [C]] } }),
     ).toThrow(/single line/);
     expect(meshOf(desc).geometry).toBe(geometry);
+  });
+});
+
+describe("PolylineMeshDesc gradient", () => {
+  const stops = [
+    { progress: 0, color: { toHex: () => 0xff4f9a }, opacity: 0 },
+    { progress: 1, color: { toHex: () => 0xff4f9a } },
+  ] as unknown as NonNullable<
+    NonNullable<PolylineMeshConfig["polyline"]>["gradient"]
+  >;
+
+  it("hands the gradient and the line's length to the material, not to the geometry", () => {
+    const desc = create({ positions: [A, B], gradient: stops });
+    expect(enhancer.base.gradient).toMatchObject({ count: 2 });
+    expect(enhancer.base.lineLength).toBe(100);
+    expect(builtMaterials[builtMaterials.length - 1]).not.toHaveProperty(
+      "gradient",
+    );
+
+    // A new line takes its own length and keeps the gradient.
+    desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
+    expect(enhancer.base.lineLength).toBe(200);
+    expect(enhancer.base.gradient).toMatchObject({ count: 2 });
+
+    // A style change keeps the gradient without rebuilding the line.
+    const geometry = meshOf(desc).geometry;
+    desc.onUpdateConfig({ polyline: { width: 3 } });
+    expect(enhancer.base.gradient).toMatchObject({ count: 2 });
+    expect(meshOf(desc).geometry).toBe(geometry);
+
+    desc.onUpdateConfig({ polyline: { gradient: [] } });
+    expect(enhancer.base.gradient).toBeNull();
+  });
+
+  it("takes no length from an empty line", () => {
+    const desc = create({ positions: [A, B], gradient: stops });
+    desc.onUpdateConfig({ polyline: { positions: [A] } });
+    expect(enhancer.base.lineLength).toBe(0);
+  });
+
+  it("rejects a gradient and leaves the line as it was", () => {
+    const bad = [{ ...stops[0], progress: 2 }];
+    expect(() =>
+      create({ positions: [A, B], gradient: bad, clampToGround: true }),
+    ).toThrow(RangeError);
+    expect(view.observeTerrainHeightRange).not.toHaveBeenCalled();
+
+    const desc = create({ positions: [A, B], gradient: stops });
+    const geometry = meshOf(desc).geometry;
+    expect(() =>
+      desc.onUpdateConfig({
+        polyline: { positions: [A, B, C], gradient: bad },
+      }),
+    ).toThrow(RangeError);
+    expect(meshOf(desc).geometry).toBe(geometry);
+    expect(enhancer.base.gradient).toMatchObject({ count: 2 });
+    expect(enhancer.base.lineLength).toBe(100);
   });
 });

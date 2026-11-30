@@ -159,7 +159,7 @@ pub(super) fn generate_geometry_attributes(
     // Whether the wall closes back on its first vertex, so the segment before
     // the first one is the last.
     closed_ring: bool,
-) -> (PolylineGeometryAttributes, Vec<u32>) {
+) -> (PolylineGeometryAttributes, Vec<u32>, f64) {
     let segment_count = bottom_positions_array.len() / 3 - 1;
     let vertex_count = segment_count * 8;
     let array_size_vec3 = vertex_count * 3;
@@ -480,5 +480,5 @@ pub(super) fn generate_geometry_attributes(
 
     // TODO: Bounding sphere
 
-    (attributes, indices)
+    (attributes, indices, length_so_far)
 }

@@ -1,9 +1,25 @@
 import { ShaderMaterial, type WebGLProgramParametersWithUniforms } from "three";
 import { beforeEach, describe, expect, it } from "vitest";
 
+import { Color } from "../../../../Color";
+
+import { packLineGradient } from "./gradient";
 import type { PolylineBaseProps } from "./types";
 
 import { createPolylineBaseEnhancer } from "./index";
+
+/** A gradient of `opacities.length` stops evenly along the line. */
+const gradientOf = (...opacities: number[]) => {
+  const packed = packLineGradient(
+    opacities.map((opacity, index) => ({
+      progress: index / Math.max(opacities.length - 1, 1),
+      color: new Color(0xff4f9a),
+      opacity,
+    })),
+  );
+  if (!packed) throw new Error("no gradient");
+  return packed;
+};
 
 describe("polylineBaseEnhancer", () => {
   let enhancer: ReturnType<typeof createPolylineBaseEnhancer>;
@@ -175,6 +191,37 @@ describe("polylineBaseEnhancer", () => {
       enhancer.transformShader(shader);
       expect(defines).not.toHaveProperty("NVR_LINE_BLUR");
     });
+
+    it("defines the gradient path and binds its stops and the line's length only while the line has a gradient", () => {
+      const gradient = gradientOf(0, 1, 1);
+      enhancer.mount({ gradient, lineLength: 1234 });
+      const defines: Record<string, unknown> = {};
+      const shader = {
+        uniforms: {},
+        vertexShader: "",
+        fragmentShader: "",
+        defines,
+      } as WebGLProgramParametersWithUniforms;
+
+      enhancer.transformShader(shader);
+      expect(defines.NVR_LINE_GRADIENT).toBe(true);
+      expect(shader.uniforms.nvr_uLineGradientStopCount.value).toBe(3);
+      expect(
+        Array.from(shader.uniforms.nvr_uLineGradientProgress.value),
+      ).toEqual(Array.from(gradient.progress));
+      expect(Array.from(shader.uniforms.nvr_uLineGradientColors.value)).toEqual(
+        Array.from(gradient.colors),
+      );
+      expect(shader.uniforms.nvr_uLineLength.value).toBe(1234);
+
+      // A new line keeps the gradient and takes its own length.
+      enhancer.update({ lineLength: 50 });
+      expect(shader.uniforms.nvr_uLineLength.value).toBe(50);
+
+      enhancer.update({ gradient: null });
+      enhancer.transformShader(shader);
+      expect(defines).not.toHaveProperty("NVR_LINE_GRADIENT");
+    });
   });
 
   describe("blending", () => {
@@ -196,6 +243,17 @@ describe("polylineBaseEnhancer", () => {
       enhancer.update({ blur: 2 });
       enhancer.update({ blur: 0 });
       expect(enhancer.material.transparent).toBe(true);
+    });
+
+    it("blends while the gradient has a translucent stop, and restores its own setting", () => {
+      enhancer.mount({ gradient: gradientOf(1, 1) });
+      expect(enhancer.material.transparent).toBe(false);
+
+      enhancer.update({ gradient: gradientOf(0, 1) });
+      expect(enhancer.material.transparent).toBe(true);
+
+      enhancer.update({ gradient: null });
+      expect(enhancer.material.transparent).toBe(false);
     });
 
     it("blends once a feature has its own blur", () => {
@@ -254,6 +312,29 @@ describe("polylineBaseEnhancer", () => {
     });
   });
 
+  describe("update gradient", () => {
+    it("recompiles when a gradient is set or cleared, not when its stops change", () => {
+      enhancer.mount({ transparent: true });
+      const version = () => enhancer.material.version;
+
+      let before = version();
+      enhancer.update({ gradient: gradientOf(0, 1) });
+      expect(version()).toBeGreaterThan(before);
+
+      before = version();
+      enhancer.update({ gradient: gradientOf(0, 1, 0) });
+      expect(version()).toBe(before);
+      expect(enhancer.states().gradient?.count).toBe(3);
+
+      // Other props leave the gradient as it is.
+      enhancer.update({ width: 4 });
+      expect(enhancer.states().gradient?.count).toBe(3);
+
+      enhancer.update({ gradient: null });
+      expect(version()).toBeGreaterThan(before);
+    });
+  });
+
   describe("programCacheKey", () => {
     it("should return cache key based on shader-affecting state", () => {
       enhancer.mount({
@@ -271,6 +352,7 @@ describe("polylineBaseEnhancer", () => {
         useRTE: true,
         dashed: false,
         blurred: false,
+        gradient: false,
       });
     });
 

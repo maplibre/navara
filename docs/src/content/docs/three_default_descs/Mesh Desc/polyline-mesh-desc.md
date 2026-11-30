@@ -279,6 +279,43 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `LineGradientStop[]`
+
+**Description:** Colors the line along its length instead of with `color`, following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last, measured by length on the ground. Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values, so the caps take the color of their end. Two stops at the same progress make a hard change.
+
+A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. Unlike MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. The transparent parts of the line still pick. With `ring`, the progress jumps from `1` back to `0` at the seam. A gradient takes up to 16 stops in ascending `progress`, and `[]` removes it.
+
+| Field | Type | Description |
+| --- | --- | --- |
+| `progress` | `number` | Where the stop lies along the line, from `0` to `1` |
+| `color` | `Color` | Color of the line at the stop |
+| `opacity` | `number \| undefined` | Opacity of the line at the stop, from `0` to `1`. Defaults to `1` |
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const pink = new Color().setHex(0xff4f9a);
+
+{
+  polyline: {
+    width: 10,
+    // Fades in over the first 2 % of the line and out over the last 2 %
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: 0.02, color: pink },
+      { progress: 0.98, color: pink },
+      { progress: 1, color: pink, opacity: 0 },
+    ],
+  }
+}
+```
+
 ### opacity
 
 **Type:** `number`

@@ -6,11 +6,22 @@ use crate::{ExtentRadianF32, FloatAttribute, UintAttribute, copy_u32_array};
 pub struct ConstructedPolylineGeometry {
     extent: Option<ExtentRadianF32>,
     geometry: PolylineGeometry,
+    line_length: Option<f64>,
 }
 
 impl ConstructedPolylineGeometry {
     pub fn new(extent: Option<ExtentRadianF32>, geometry: PolylineGeometry) -> Self {
-        Self { extent, geometry }
+        Self {
+            extent,
+            geometry,
+            line_length: None,
+        }
+    }
+
+    /// Sets the length of the geometry's single line, in meters.
+    pub fn with_line_length(mut self, line_length: f64) -> Self {
+        self.line_length = Some(line_length);
+        self
     }
 }
 
@@ -19,6 +30,14 @@ impl ConstructedPolylineGeometry {
     #[wasm_bindgen(getter)]
     pub fn extent(&self) -> Option<ExtentRadianF32> {
         self.extent
+    }
+
+    /// The length of the geometry's line in meters, along the volume's wall
+    /// bottom: the length so far of its last segment plus that segment's
+    /// length. `undefined` for a geometry of several lines.
+    #[wasm_bindgen(getter, js_name = lineLength)]
+    pub fn line_length(&self) -> Option<f64> {
+        self.line_length
     }
 }
 

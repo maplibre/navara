@@ -10,6 +10,7 @@ import {
 
 import type { UniformValue } from "../../../types";
 
+import { MAX_LINE_GRADIENT_STOPS } from "./gradient";
 import { DEFAULT_BASE_PROPS } from "./state";
 import type {
   PolylineBaseMutates,
@@ -36,6 +37,14 @@ const DEFAULT_BASE_REFS: PolylineBaseRefs = {
   uDrapeRtSize: { value: DEFAULT_BASE_PROPS.drapeRtSize },
   uLineDashRow: { value: DEFAULT_BASE_PROPS.dashRow },
   uLineBlur: { value: DEFAULT_BASE_PROPS.blur },
+  nvr_uLineGradientProgress: {
+    value: new Float32Array(MAX_LINE_GRADIENT_STOPS),
+  },
+  nvr_uLineGradientColors: {
+    value: new Float32Array(MAX_LINE_GRADIENT_STOPS * 4),
+  },
+  nvr_uLineGradientStopCount: { value: 1 },
+  nvr_uLineLength: { value: DEFAULT_BASE_PROPS.lineLength },
 };
 
 /**
@@ -87,6 +96,12 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       refs.uDrapeRtSize.value = state.drapeRtSize;
       refs.uLineDashRow.value = state.dashRow;
       refs.uLineBlur.value = state.blur;
+      if (state.gradient) {
+        refs.nvr_uLineGradientProgress.value.set(state.gradient.progress);
+        refs.nvr_uLineGradientColors.value.set(state.gradient.colors);
+        refs.nvr_uLineGradientStopCount.value = state.gradient.count;
+      }
+      refs.nvr_uLineLength.value = state.lineLength;
 
       // Update color uniform using Color.setHex()
       refs.color.value.setHex(state.color);
@@ -110,6 +125,10 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       uniforms.uDrapeRtSize = refs.uDrapeRtSize;
       uniforms.uLineDashRow = refs.uLineDashRow;
       uniforms.uLineBlur = refs.uLineBlur;
+      uniforms.nvr_uLineGradientProgress = refs.nvr_uLineGradientProgress;
+      uniforms.nvr_uLineGradientColors = refs.nvr_uLineGradientColors;
+      uniforms.nvr_uLineGradientStopCount = refs.nvr_uLineGradientStopCount;
+      uniforms.nvr_uLineLength = refs.nvr_uLineLength;
       if (refs.tLineDashAtlas) {
         uniforms.tLineDashAtlas = refs.tLineDashAtlas;
       }

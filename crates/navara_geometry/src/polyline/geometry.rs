@@ -15,6 +15,10 @@ use super::{
 pub struct PolylineGeometry {
     pub attributes: PolylineGeometryAttributes,
     pub indices: Vec<u32>,
+    /// The line's length from its first position to its last: meters along
+    /// the wall bottom for a volume line, which is where the lengths so far
+    /// of its segments are measured, and the position's units for a flat one.
+    pub line_length: f64,
 }
 
 pub const DEFAULT_POLYLINE_GRANULARITY_METERS: f64 = 9999.;
@@ -235,7 +239,7 @@ pub fn create_polyline_geometry(
         end_cartographic.lng.val(),
     ]);
 
-    let (attributes, indices) = generate_geometry_attributes(
+    let (attributes, indices, line_length) = generate_geometry_attributes(
         bottom_positions_array,
         top_positions_array,
         normals_array,
@@ -248,6 +252,7 @@ pub fn create_polyline_geometry(
     Some(PolylineGeometry {
         attributes,
         indices,
+        line_length,
     })
 }
 
@@ -789,6 +794,7 @@ pub fn create_flat_polyline_geometry(
             line_distance_and_ends: Some(crate::FloatAttribute::new(line_distance_and_ends, 4)),
         },
         indices,
+        line_length: line_length as f64,
     })
 }
 
@@ -1627,6 +1633,58 @@ mod test {
                 .hypot(entry[9] as f64)
                 .hypot(entry[10] as f64);
             assert!((offset_length - end_normals[n + 3].abs() as f64).abs() < 1e-3);
+        }
+    }
+
+    #[test]
+    fn volume_line_length_ends_its_last_segment() {
+        use crate::polyline::LINE_SEGMENT_TEXELS;
+
+        // A gradient's progress is the length so far over the line's length:
+        // 0 where the first segment starts, 1 where the last one ends.
+        let corners = [(0.0, 0.0), (0.1, 0.0), (0.1, 0.1), (0.0, 0.1), (0.0, 0.0)];
+        for ring in [false, true] {
+            let geometry = create_polyline_geometry(
+                WGS84_64,
+                PolylineGeometryOptions {
+                    positions: corners
+                        .iter()
+                        .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
+                        .collect(),
+                    granularity: 0.0,
+                    use_rte: true,
+                    ring,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let table = geometry
+                .attributes
+                .line_segments
+                .as_ref()
+                .unwrap()
+                .data
+                .clone();
+            let starts: Vec<(f64, f64)> = table
+                .chunks(LINE_SEGMENT_TEXELS * 4)
+                .map(|entry| {
+                    let length = (entry[8] as f64)
+                        .hypot(entry[9] as f64)
+                        .hypot(entry[10] as f64);
+                    (entry[3] as f64 + entry[7] as f64, length)
+                })
+                .collect();
+            assert_eq!(starts.len(), 4);
+            assert_eq!(starts[0].0, 0.0);
+            let (last_start, last_length) = starts[3];
+            assert!(
+                (geometry.line_length - (last_start + last_length)).abs() < 1e-2,
+                "ring {ring}: length {} but the last segment ends at {}",
+                geometry.line_length,
+                last_start + last_length
+            );
+            // Four sides of 0.1 degrees near the equator.
+            assert!((geometry.line_length - 4.0 * 11_100.0).abs() < 200.0);
         }
     }
 

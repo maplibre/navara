@@ -49,10 +49,13 @@ fn build_polyline(
         ring,
     )?;
 
-    Some(ConstructedPolylineGeometry::new(
-        Some((&extent).into()),
-        PolylineGeometry::new(geometry.attributes.into(), geometry.indices),
-    ))
+    Some(
+        ConstructedPolylineGeometry::new(
+            Some((&extent).into()),
+            PolylineGeometry::new(geometry.attributes.into(), geometry.indices),
+        )
+        .with_line_length(geometry.line_length),
+    )
 }
 
 /// `[min, max]` height a clamp-to-ground polyline volume over the extent (radians)

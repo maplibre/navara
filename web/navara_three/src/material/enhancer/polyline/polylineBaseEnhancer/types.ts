@@ -3,6 +3,8 @@ import type { Color, Matrix4, Texture, Vector2, Vector3 } from "three";
 import type { UniformValue } from "../../../types";
 import type { Mutates } from "../../MaterialEnhancer";
 
+import type { PackedLineGradient } from "./gradient";
+
 /**
  * Props for the polyline base enhancer.
  */
@@ -28,6 +30,17 @@ export type PolylineBaseProps = {
   maxWidth?: number;
   /** Softens the line's edge over this many pixels; `0` draws a hard edge. */
   blur?: number;
+  /**
+   * Colors the line along its length instead of with `color`
+   * (`packLineGradient`); `null` removes it. Volume lines only, and only of
+   * a geometry with one line, whose length is `lineLength`.
+   */
+  gradient?: PackedLineGradient | null;
+  /**
+   * Length of a volume line in meters, as its lengths so far are measured
+   * (`PolylineGeometryData.lineLength`). Needed while it has a `gradient`.
+   */
+  lineLength?: number;
 
   /**
    * Row of the line's dash pattern in `lineDashAtlas` (`LineDashAtlas.register`);
@@ -118,9 +131,14 @@ export type PolylineBaseState = Readonly<{
   width: number;
   maxWidth: number;
   blur: number;
+  gradient: PackedLineGradient | null;
+  lineLength: number;
   dashRow: number;
   color: number;
-  /** The requested `transparent`; a blurred line blends regardless. */
+  /**
+   * The requested `transparent`; a blurred line, or one whose gradient has a
+   * translucent stop, blends regardless.
+   */
   transparent: boolean;
   opacity: number;
   // Batch texture state - when true, material.color is white and colors come from batch texture
@@ -151,6 +169,10 @@ export type PolylineBaseRefs = {
   uDrapeRtSize: UniformValue<number>;
   uLineDashRow: UniformValue<number>;
   uLineBlur: UniformValue<number>;
+  nvr_uLineGradientProgress: UniformValue<Float32Array>;
+  nvr_uLineGradientColors: UniformValue<Float32Array>;
+  nvr_uLineGradientStopCount: UniformValue<number>;
+  nvr_uLineLength: UniformValue<number>;
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
