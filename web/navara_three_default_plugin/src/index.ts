@@ -72,6 +72,7 @@ import {
   SSAOEffectDesc,
   SSREffectDesc,
   ToneMappingEffectDesc,
+  UnderwaterFogEffectDesc,
   type AerialPerspectiveConfig,
   type BuildingWindowsConfig,
   type CloudsConfig,
@@ -87,6 +88,7 @@ import {
   type SSAOConfig,
   type SSRConfig,
   type ToneMappingConfig,
+  type UnderwaterFogConfig,
   SunLightDesc,
   AmbientLightDesc,
   SkyLightProbeDesc,
@@ -155,6 +157,7 @@ export class DefaultPlugin extends Plugin<
     view.registerEffect("toneMapping", ToneMappingEffectDesc);
     view.registerEffect("smaa", SMAAEffectDesc);
     view.registerEffect("fxaa", FXAAEffectDesc);
+    view.registerEffect("underwaterFog", UnderwaterFogEffectDesc);
   }
 
   /**
@@ -278,7 +281,8 @@ export type DefaultEffectDescription =
   | SMAAConfig
   | SSAOConfig
   | SSRConfig
-  | ToneMappingConfig;
+  | ToneMappingConfig
+  | UnderwaterFogConfig;
 
 export type DefaultMeshDescription =
   | PolygonMeshConfig

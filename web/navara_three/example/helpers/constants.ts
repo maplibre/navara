@@ -314,6 +314,13 @@ export const TILES_3D_DATASETS = {
     attributionUrl:
       "https://www.geospatial.jp/ckan/dataset/plateau-13104-shinjuku-ku-2023",
   },
+  plateauShibuya: {
+    url: "https://assets.cms.plateau.reearth.io/assets/4c/92c509-8082-47cb-9c0c-cab712d49dbd/13113_shibuya-ku_pref_2025_citygml_1_op_bldg_3dtiles_13113_shibuya-ku_lod2_no_texture/tileset.json",
+    attribution:
+      "3D City Model (Project PLATEAU) Shibuya Ward (FY2025) - MLIT PLATEAU",
+    attributionUrl:
+      "https://www.geospatial.jp/ckan/dataset/plateau-13113-shibuya-ku-2025",
+  },
   plateauAjigasawa: {
     url: "https://assets.cms.plateau.reearth.io/assets/89/c2aabc-6010-4c01-97e2-ce0fd8838fb3/02321_ajigasawa-machi_city_2025_citygml_1_op_bldg_3dtiles_lod1/tileset.json",
     attribution:
