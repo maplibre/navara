@@ -440,7 +440,8 @@ pub fn traverse_tile(
                 TraversalResult::NoData => {
                     any_child_without_data = true;
                     // Failed, or past `max_zoom`: what is drawn under it is
-                    // kept for it where it is the selection, not a tile above.
+                    // kept for it, unless this tile meets the error or is
+                    // under one that does (then that tile is the selection).
                     if !meets_sse && !meets_sse_ancestors {
                         activations.keep(queued_start..activations.mark());
                     }
@@ -448,6 +449,7 @@ pub fn traverse_tile(
                 TraversalResult::Absent => {
                     any_child_without_data = true;
                     absent_children |= 1 << i;
+                    activations.mark_under_absent(queued_start..activations.mark());
                 }
                 TraversalResult::Culled => {}
                 _ => any_child_with_data = true,
@@ -545,11 +547,12 @@ pub fn traverse_tile(
                     continue;
                 }
                 let run = queued_descendants[i].clone();
-                let taken = take_back_unkept(
+                let taken = take_back(
                     qt,
                     tc,
                     activations,
                     run.clone(),
+                    TakeBack::NoData,
                     rendered_tiles,
                     features,
                     renderable_features,
@@ -646,6 +649,7 @@ pub fn traverse_tile(
                         tc,
                         activations,
                         queued_descendants[i].clone(),
+                        TakeBack::HandOver,
                         rendered_tiles,
                         features,
                         renderable_features,
@@ -819,7 +823,7 @@ pub fn activate_if_changed(mut feature: Mut<RenderableFeature>, active: bool) {
 /// decides whether to hand over to it. A parent that falls back to drawing
 /// itself (a sibling is not ready) must not leave those descendants active
 /// beside it. The traversal is post-order, so everything a child's subtree
-/// queues sits in one contiguous run, which [`Self::activate`] drops.
+/// queues sits in one contiguous run, which [`Self::take_back`] drops.
 #[derive(Default)]
 pub struct PendingActivations {
     queued: Vec<QueuedTile>,
@@ -847,6 +851,8 @@ struct QueuedTile {
     drawn: bool,
     /// Kept for a tile above it that failed for good.
     kept: bool,
+    /// Under a tile with no data at the source (`TraversalResult::Absent`).
+    under_absent: bool,
 }
 
 impl PendingActivations {
@@ -874,6 +880,7 @@ impl PendingActivations {
             parent,
             drawn,
             kept: false,
+            under_absent: false,
         });
     }
 
@@ -885,41 +892,33 @@ impl PendingActivations {
         }
     }
 
-    /// Queues `handle` (under the node `parent`) active (`drawn`: whether it
-    /// is on screen now) and takes back the tiles queued under it
-    /// (`descendants`, a run between two [`Self::mark`]s), to deactivate.
-    pub fn activate(
-        &mut self,
-        handle: TileHandle,
-        parent: Option<NodeId>,
-        drawn: bool,
-        descendants: Range<usize>,
-    ) -> impl Iterator<Item = TileHandle> + '_ {
-        self.queue(handle, parent, drawn);
-        self.take_back(descendants)
+    /// Marks the tiles queued in `run` (between two [`Self::mark`]s) as
+    /// under a tile with no data at the source.
+    pub fn mark_under_absent(&mut self, run: Range<usize>) {
+        for tile in &mut self.queued[run] {
+            tile.under_absent = true;
+        }
     }
 
     /// Takes back the tiles queued in `run` (between two [`Self::mark`]s),
-    /// to deactivate.
-    pub fn take_back(&mut self, run: Range<usize>) -> impl Iterator<Item = TileHandle> + '_ {
-        self.queued.drain(run).map(|tile| tile.handle)
-    }
-
-    /// Like [`Self::take_back`], but leaves the tiles marked by
-    /// [`Self::keep`] at the start of `run`. Calls `taken` for each tile
-    /// taken back and returns how many there were.
-    pub fn take_back_unkept(
+    /// to deactivate, calling `taken` for each (with whether it was marked
+    /// by [`Self::mark_under_absent`]), and returns how many there were. With
+    /// `leave_kept`, the tiles marked by [`Self::keep`] stay queued, at the
+    /// start of `run`.
+    pub fn take_back(
         &mut self,
         run: Range<usize>,
-        mut taken: impl FnMut(TileHandle),
+        leave_kept: bool,
+        mut taken: impl FnMut(TileHandle, bool),
     ) -> usize {
         let mut kept_end = run.start;
         for i in run.clone() {
-            if self.queued[i].kept {
+            let tile = &self.queued[i];
+            if leave_kept && tile.kept {
                 self.queued.swap(kept_end, i);
                 kept_end += 1;
             } else {
-                taken(self.queued[i].handle);
+                taken(tile.handle, tile.under_absent);
             }
         }
         self.queued.drain(kept_end..run.end);
@@ -980,77 +979,50 @@ impl PendingActivations {
     }
 }
 
-/// Takes back the tiles queued in `run` (between two
-/// [`PendingActivations::mark`]s), hides them, and drops them as drape
-/// sources: the drape resolve prefers the finer sources under a tile with no
-/// data of its own, so their records would keep their scenes draped.
+/// Why the traversal takes tiles back from [`PendingActivations`].
+#[derive(Clone, Copy)]
+pub(crate) enum TakeBack {
+    /// A tile above them is drawn in their place.
+    HandOver,
+    /// Nothing is drawn where they are: the source has no data there and no
+    /// ancestor stands in. The tiles kept for a tile that failed for good
+    /// stay queued.
+    NoData,
+}
+
+/// Takes back and hides the tiles queued in `run` (between two
+/// [`PendingActivations::mark`]s), and returns how many it took back. A
+/// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
+/// relies on, unless the tile is under one with no data at the source: the
+/// drape resolve looks for finer sources under a tile without a scene, so
+/// it would keep draping it where that tile's area shows nothing or the tile
+/// standing in for it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_back(
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
     activations: &mut PendingActivations,
     run: Range<usize>,
-    rendered_tiles: &Query<&RenderedTile>,
-    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
-    renderable_features: &mut Query<&mut RenderableFeature>,
-) {
-    for handle in activations.take_back(run) {
-        hide_taken_back(
-            qt,
-            tc,
-            handle,
-            rendered_tiles,
-            features,
-            renderable_features,
-        );
-    }
-}
-
-/// Like [`take_back`], but keeps the tiles kept for a tile that failed for
-/// good (see [`PendingActivations::take_back_unkept`]). Returns how many it
-/// took back.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn take_back_unkept(
-    qt: &mut VectorTileQuadtree,
-    tc: &mut TileCacheManager,
-    activations: &mut PendingActivations,
-    run: Range<usize>,
+    reason: TakeBack,
     rendered_tiles: &Query<&RenderedTile>,
     features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
     renderable_features: &mut Query<&mut RenderableFeature>,
 ) -> usize {
-    activations.take_back_unkept(run, |handle| {
-        hide_taken_back(
-            qt,
+    let leave_kept = matches!(reason, TakeBack::NoData);
+    activations.take_back(run, leave_kept, |handle, under_absent| {
+        tc.kept_off_view.remove(&handle);
+        write_activation(
             tc,
-            handle,
+            &handle,
             rendered_tiles,
             features,
             renderable_features,
+            false,
         );
+        if under_absent && let Some(tile) = qt.qt.get_mut(handle) {
+            record_drape_source(tile, tc, None);
+        }
     })
-}
-
-fn hide_taken_back(
-    qt: &mut VectorTileQuadtree,
-    tc: &mut TileCacheManager,
-    handle: TileHandle,
-    rendered_tiles: &Query<&RenderedTile>,
-    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
-    renderable_features: &mut Query<&mut RenderableFeature>,
-) {
-    tc.kept_off_view.remove(&handle);
-    write_activation(
-        tc,
-        &handle,
-        rendered_tiles,
-        features,
-        renderable_features,
-        false,
-    );
-    if let Some(tile) = qt.qt.get_mut(handle) {
-        record_drape_source(tile, tc, None);
-    }
 }
 
 /// Whether the traversal descended through the tile in the last pass: a
@@ -1513,6 +1485,7 @@ mod test {
                     parent: None,
                     drawn: false,
                     kept: false,
+                    under_absent: false,
                 })
                 .collect(),
             nodes: vec![],
@@ -1523,20 +1496,25 @@ mod test {
         pending.queued.iter().map(|tile| tile.handle).collect()
     }
 
+    fn take_back(pending: &mut PendingActivations, run: Range<usize>) -> Vec<TileHandle> {
+        let mut taken = vec![];
+        pending.take_back(run, false, |handle, _| taken.push(handle));
+        taken
+    }
+
     #[test]
     fn it_should_drop_the_descendants_of_an_activated_tile() {
         let mut pending = PendingActivations::default();
-        assert_eq!(pending.activate(1, None, false, 0..0).count(), 0);
+        pending.queue(1, None, false);
 
         let start = pending.mark();
         for grandchild in 10..14 {
-            let at = pending.mark();
-            assert_eq!(pending.activate(grandchild, None, false, at..at).count(), 0);
+            pending.queue(grandchild, None, false);
         }
         let end = pending.mark();
 
-        let dropped: Vec<TileHandle> = pending.activate(2, None, false, start..end).collect();
-        assert_eq!(dropped, vec![10, 11, 12, 13]);
+        assert_eq!(take_back(&mut pending, start..end), vec![10, 11, 12, 13]);
+        pending.queue(2, None, false);
         assert_eq!(handles(&pending), vec![1, 2]);
     }
 
@@ -1546,15 +1524,14 @@ mod test {
     fn it_should_tell_whether_a_tile_queued_in_a_run_is_drawn() {
         let mut pending = PendingActivations::default();
         let start = pending.mark();
-        let at = pending.mark();
-        assert_eq!(pending.activate(10, None, true, at..at).count(), 0);
-        let at = pending.mark();
-        assert_eq!(pending.activate(11, None, false, at..at).count(), 0);
+        pending.queue(10, None, true);
+        pending.queue(11, None, false);
         assert!(pending.any_drawn(start..pending.mark()));
         assert!(!pending.any_drawn(1..2));
 
         let end = pending.mark();
-        assert_eq!(pending.activate(1, None, false, start..end).count(), 2);
+        assert_eq!(take_back(&mut pending, start..end).len(), 2);
+        pending.queue(1, None, false);
         assert!(!pending.any_drawn(0..pending.mark()));
     }
 
@@ -1566,13 +1543,27 @@ mod test {
         let mut pending = queued(&[10, 11, 12]);
         let (first, second) = (0..2, 2..3);
 
-        let dropped: Vec<TileHandle> = pending.activate(2, None, false, second).collect();
-        assert_eq!(dropped, vec![12]);
+        assert_eq!(take_back(&mut pending, second), vec![12]);
+        pending.queue(2, None, false);
         assert_eq!(handles(&pending), vec![10, 11, 2]);
 
-        let dropped: Vec<TileHandle> = pending.activate(1, None, false, first).collect();
-        assert_eq!(dropped, vec![10, 11]);
+        assert_eq!(take_back(&mut pending, first), vec![10, 11]);
+        pending.queue(1, None, false);
         assert_eq!(handles(&pending), vec![2, 1]);
+    }
+
+    /// Taking back for a tile without data leaves the tiles kept for a tile
+    /// that failed for good queued, at the start of the run.
+    #[test]
+    fn it_should_leave_the_kept_tiles_queued_when_asked() {
+        let mut pending = queued(&[10, 11, 12, 13]);
+        pending.keep(1..2);
+        pending.keep(3..4);
+
+        let mut taken = vec![];
+        assert_eq!(pending.take_back(0..4, true, |h, _| taken.push(h)), 2);
+        assert_eq!(taken, vec![10, 12]);
+        assert_eq!(handles(&pending), vec![11, 13]);
     }
 
     #[test]

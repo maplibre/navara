@@ -33,9 +33,9 @@ use crate::{
 
 use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
 use super::traverse::{
-    FEATURE_HEIGHT_MARGIN, PendingActivations, TraversalResult, activate_if_changed,
-    are_all_renderable_features_active, spawn_tile_entity, take_back, take_back_unkept,
-    traverse_tile, write_activation,
+    FEATURE_HEIGHT_MARGIN, PendingActivations, TakeBack, TraversalResult, activate_if_changed,
+    are_all_renderable_features_active, spawn_tile_entity, take_back, traverse_tile,
+    write_activation,
 };
 
 /// Generic tile update system that delegates to `TileSource::prepare_tile`.
@@ -247,6 +247,7 @@ pub fn update_tiles(
                         &mut tc,
                         &mut activations,
                         run,
+                        TakeBack::HandOver,
                         &rendered_tiles,
                         &features,
                         &mut renderable_features,
@@ -258,11 +259,12 @@ pub fn update_tiles(
                 // Nothing is drawn, and nothing above stands in.
                 TraversalResult::Absent => {
                     let run = 0..activations.mark();
-                    take_back_unkept(
+                    take_back(
                         &mut qt,
                         &mut tc,
                         &mut activations,
                         run,
+                        TakeBack::NoData,
                         &rendered_tiles,
                         &features,
                         &mut renderable_features,
@@ -2192,19 +2194,12 @@ pub(crate) mod keep_drawn_descendants_tests {
     /// z1 area takes the root's scene, not those of the z2 tiles it replaced.
     #[test]
     fn it_should_drape_the_tile_standing_in_for_tiles_without_data() {
-        use navara_core::{TileXYZ, TilingScheme};
-        let (mut app, scene) = setup();
-        {
-            let config = traversal_config(&mut app, &scene);
-            config.has_clamp_to_ground = true;
-            config.overscaled_max_zoom = 2;
-        }
+        let (mut app, scene) = clamp_to_ground_scene();
         for x in 0..2 {
             for y in 0..2 {
                 set_absent(&mut app, &scene, (x, y, 1));
             }
         }
-        app.world_mut().resource_mut::<Globe>().max_sse = 0.;
         settle(&mut app, &scene);
         assert!(
             children_of(PARENT)
@@ -2217,20 +2212,73 @@ pub(crate) mod keep_drawn_descendants_tests {
         settle(&mut app, &scene);
         assert!(is_drawn(&app, &scene, ROOT));
 
+        assert_eq!(draped(&app, &scene, PARENT), vec![ROOT]);
+    }
+
+    /// The vector tiles draped over the extent of `coords`, for a terrain
+    /// tile at its zoom.
+    fn draped(app: &App, scene: &Scene, (x, y, z): Coords) -> Vec<Coords> {
+        use navara_core::{TileXYZ, TilingScheme};
         let qt = app
             .world()
             .get::<VectorTileQuadtree>(scene.quadtree)
             .unwrap();
-        let (x, y, z) = PARENT;
         let extent = TilingScheme::WebMercator { tms: false }.tile_extent(TileXYZ { x, y, z });
-        let draped: Vec<Coords> = crate::resolve::resolve_vector_tiles(qt, &extent, 1, 4)
+        crate::resolve::resolve_vector_tiles(qt, &extent, z, 4)
             .into_iter()
             .map(|t| {
                 let c = qt.qt.get(t.tile_handle).unwrap().coords;
                 (c.x, c.y, c.z)
             })
-            .collect();
-        assert_eq!(draped, vec![ROOT]);
+            .collect()
+    }
+
+    fn clamp_to_ground_scene() -> (App, Scene) {
+        let (mut app, scene) = setup();
+        let config = traversal_config(&mut app, &scene);
+        config.has_clamp_to_ground = true;
+        config.overscaled_max_zoom = 2;
+        app.world_mut().resource_mut::<Globe>().max_sse = 0.;
+        (app, scene)
+    }
+
+    /// A clamp-to-ground layer: on a zoom-out, `PARENT` takes over from the
+    /// z2 tiles drawn under it. Their scenes stay built, so a terrain tile at
+    /// z2 still drapes the finer scene, not `PARENT`'s.
+    #[test]
+    fn it_should_keep_draping_the_finer_scenes_after_a_hand_over() {
+        let (mut app, scene) = clamp_to_ground_scene();
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, DRAWN_CHILD));
+
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, PARENT));
+        assert!(!is_drawn(&app, &scene, DRAWN_CHILD));
+
+        assert_eq!(draped(&app, &scene, DRAWN_CHILD), vec![DRAWN_CHILD]);
+    }
+
+    /// A clamp-to-ground layer: a zoom-out selects the root, which takes over
+    /// as soon as it loads, before it is built. The built z1 scenes stay the
+    /// drape until it is.
+    #[test]
+    fn it_should_keep_draping_the_built_scenes_while_the_root_is_built() {
+        let (mut app, scene) = clamp_to_ground_scene();
+        set_pending(&mut app, &scene, ROOT, true);
+        traverse(&mut app, &scene);
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, PARENT));
+
+        app.world_mut().resource_mut::<Globe>().max_sse = f32::MAX;
+        set_pending(&mut app, &scene, ROOT, false);
+        traverse(&mut app, &scene);
+        assert!(rendered_tile(&app, &scene, ROOT).is_some_and(|t| t.feature_ids.is_none()));
+
+        assert_eq!(draped(&app, &scene, PARENT), vec![PARENT]);
     }
 
     /// A zoom-out selects `PARENT` while it loads, over tiles drawn under
