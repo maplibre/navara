@@ -34,7 +34,7 @@ Set exactly one of `positions`, `points` or `geojson`. Setting one in `update()`
 
 A mesh draws one line. Add one mesh per part of a multi-line.
 
-A line with fewer than two distinct positions, `[]` included, is empty: the mesh stays in the view but draws and picks nothing until `update()` gives it a line again.
+A line is empty when fewer than two of its positions are apart on the ground, for example `[]`, a single position, or positions that differ only in height or lie within 1 mm of each other. An empty line throws no error: the mesh stays in the view but draws and picks nothing until `update()` gives it a line again.
 
 ### positions
 
@@ -434,7 +434,7 @@ The layer-only options `tiled`, `geodesic`, `geometryTypes`, `show` and `lit` of
 
 ### toGeoJSON()
 
-Returns the line as a GeoJSON `LineString`, for example to add it to a `geojson` source once editing is done.
+Returns the line as a GeoJSON `LineString`, for example to add it to a `geojson` source once editing is done. An empty line returns no coordinates.
 
 **Syntax:**
 

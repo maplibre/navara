@@ -74,10 +74,16 @@ mod tests {
     }
 
     #[test]
-    fn fewer_than_two_distinct_positions_make_no_line() {
+    fn fewer_than_two_positions_apart_on_the_ground_make_no_line() {
         assert!(!construct(vec![]));
         assert!(!construct(vec![139.0, 35.0, 0.0]));
         assert!(!construct(vec![139.0, 35.0, 0.0, 139.0, 35.0, 0.0]));
-        assert!(construct(vec![139.0, 35.0, 0.0, 139.1, 35.1, 0.0]));
+        // Apart only in height.
+        assert!(!construct(vec![139.0, 35.0, 0.0, 139.0, 35.0, 100.0]));
+        // About 0.5 mm apart.
+        let lat = 35.0 + 4.5e-9;
+        assert!(!construct(vec![139.0, 35.0, 0.0, 139.0, lat, 0.0]));
+        // About 1 m apart.
+        assert!(construct(vec![139.0, 35.0, 0.0, 139.0, 35.000009, 0.0]));
     }
 }

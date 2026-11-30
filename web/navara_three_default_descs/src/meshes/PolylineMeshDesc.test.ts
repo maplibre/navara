@@ -230,9 +230,30 @@ describe("PolylineMeshDesc empty line", () => {
     );
   });
 
-  it("returns an empty GeoJSON line", () => {
-    const desc = create({ positions: [] });
+  it.each([
+    ["no positions", []],
+    ["one position", [A]],
+    ["the same position twice", [A, { ...A }]],
+  ])("returns no coordinates for an empty line from %s", (_, positions) => {
+    const desc = create({ positions });
     expect(desc.toGeoJSON()).toEqual({ type: "LineString", coordinates: [] });
+  });
+
+  it("requests the globe normal only while a line shades with it", () => {
+    const desc = create({ positions: [A], useGroundNormals: true });
+    expect(desc.getRequiredBuffers()).toEqual([]);
+
+    desc.onUpdateConfig({ polyline: { positions: [A, B] } });
+    expect(desc.getRequiredBuffers()).toEqual(["globeNormal"]);
+    expect(ctxMethods.emit).toHaveBeenCalledTimes(1);
+    expect(ctxMethods.emit).toHaveBeenCalledWith("gbufferRequirementsChanged");
+
+    desc.onUpdateConfig({ polyline: { positions: [B] } });
+    expect(desc.getRequiredBuffers()).toEqual([]);
+    expect(ctxMethods.emit).toHaveBeenCalledTimes(2);
+
+    desc.onUpdateConfig({ polyline: { positions: [A] } });
+    expect(ctxMethods.emit).toHaveBeenCalledTimes(2);
   });
 
   it("keeps throwing on a configuration error and leaves the line as it was", () => {

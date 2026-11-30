@@ -77,7 +77,7 @@ export type PolylineMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
 type PolylineMeshInstance = FeatureMesh<ShaderMaterial, PolylineMeshEventMap>;
 
-/** A built line, or an empty one: fewer than two distinct positions. */
+/** A built line, or an empty one (see {@link PolylineMeshDesc}). */
 type BuiltLine =
   | {
       empty: false;
@@ -85,7 +85,7 @@ type BuiltLine =
       extent: GeographicExtent;
       lineSegments: Float32Array;
     }
-  | { empty: true };
+  | { empty: true; geometry: BufferGeometry };
 
 /**
  * Style keys the geometry builder reads; patching one rebuilds the geometry.
@@ -122,8 +122,10 @@ function usesGroundNormals(
  * shadows at its ground point.
  * Otherwise the line is drawn at `height`.
  *
- * A line with fewer than two distinct positions is empty: it draws and picks
- * nothing until an update gives it a line again.
+ * A line is empty when fewer than two of its positions are apart on the
+ * ground: positions that differ only in height or lie within 1 mm of each
+ * other count as one. An empty line draws and picks nothing until an update
+ * gives it a line again.
  *
  * The line is lit, so it renders black without lights unless `lit: false`.
  */
@@ -148,6 +150,11 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
    * `position`, for which three.js issues no draw.
    */
   private empty = false;
+  /**
+   * The geometry of every empty state, so a line that stays empty allocates
+   * nothing.
+   */
+  private readonly emptyGeometry = new BufferGeometry();
   private readonly ground = new GroundVolumeWatch(
     this.view,
     polylineGroundVolume,
@@ -204,7 +211,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     material.lights = true;
 
     const mesh = new FeatureMesh<ShaderMaterial, PolylineMeshEventMap>(
-      built.empty ? new BufferGeometry() : built.geometry,
+      built.geometry,
       material,
       this.pickBatchId ?? 0,
       (pickable: boolean) => this.enhancer?.update({ base: { pickable } }),
@@ -268,7 +275,11 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
   /** Requests the globe normal copy only while shading with it. */
   override getRequiredBuffers(): readonly GBufferName[] {
-    return usesGroundNormals(this.style) ? ["globeNormal"] : [];
+    return this.shadesWithGroundNormals() ? ["globeNormal"] : [];
+  }
+
+  private shadesWithGroundNormals(): boolean {
+    return usesGroundNormals(this.style) && !this.empty;
   }
 
   /** Enhancer props derived from the style, shared by mount and update. */
@@ -354,8 +365,12 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   protected override applyTransform(): void {
     const transform = this.composeTransform();
     if (!this._instance || transform.equals(this.bakedTransform)) return;
+    const shadedWithGroundNormals = this.shadesWithGroundNormals();
     this.replaceGeometry(this.buildGeometry(this.style, transform));
     this.bakedTransform = transform;
+    if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
+      this.ctx.emit("gbufferRequirementsChanged");
+    }
     this.emit("needsUpdate");
   }
 
@@ -364,9 +379,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     // its geometry.
     if (!this._instance || (built.empty && this.empty)) return;
     this._instance.geometry.dispose();
-    this._instance.geometry = built.empty
-      ? new BufferGeometry()
-      : built.geometry;
+    this._instance.geometry = built.geometry;
     this.adoptLine(built);
   }
 
@@ -407,7 +420,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         style.ring ?? false,
         toGeometryMaterial<PolylineGeometryMaterial>(style, NON_GEOMETRY_KEYS),
       );
-    if (!built) return { empty: true };
+    if (!built) return { empty: true, geometry: this.emptyGeometry };
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new BufferAttribute(built.position, 3));
     geometry.setAttribute(
@@ -466,7 +479,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         GEOMETRY_KEYS.some(
           (key) => patch[key] !== undefined && patch[key] !== style[key],
         );
-      const usedGroundNormals = usesGroundNormals(style);
+      const shadedWithGroundNormals = this.shadesWithGroundNormals();
       const next = { ...style };
       if (POSITION_KEYS.some((key) => patch[key] !== undefined)) {
         // Position sources are mutually exclusive.
@@ -487,7 +500,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       // `clampToGround` is a geometry key, so a toggle always rebuilds.
       if (built) this.replaceGeometry(built);
 
-      if (usesGroundNormals(style) !== usedGroundNormals) {
+      if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
         this.ctx.emit("gbufferRequirementsChanged");
       }
 
@@ -519,7 +532,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
   /** The line as drawn, in geodetic GeoJSON, e.g. to hand it to a layer source. */
   toGeoJSON(): LineString {
-    const [coordinates = []] = toGeoJsonRings(
+    if (this.empty) return { type: "LineString", coordinates: [] };
+    const [coordinates] = toGeoJsonRings(
       buildPositions(this.style, this.composeTransform()),
     );
     return { type: "LineString", coordinates };
