@@ -568,7 +568,8 @@ impl TerrainTile {
 
     /// Terrain-side texture readiness. Regular raster textures are owned by the
     /// raster pipeline and pulled separately (with ancestor fallback), so this
-    /// only gates on hillshade layers, which derive from the terrain DEM.
+    /// only gates on the shown hillshade layers, which derive from the terrain
+    /// DEM; a hidden one is drawn nowhere, so it gates nothing.
     /// `sorted_layers` is the layer list sorted by `Order`, collected once per
     /// system run (this is called per traversed tile).
     pub fn is_hillshade_ready(
@@ -577,40 +578,33 @@ impl TerrainTile {
         sorted_layers: &[(&TilesLayer, &Order)],
         source_store: &navara_source::SourceStore,
     ) -> bool {
-        if sorted_layers.is_empty() {
+        // Each layer keeps its index in `sorted_layers`, the index of its
+        // `hillshade_entity_ids` slot.
+        let shown_hillshades = || {
+            sorted_layers.iter().enumerate().filter(|(_, (layer, _))| {
+                layer.hillshade_config.is_some() && layer.appearance().unwrap().show
+            })
+        };
+
+        // No shown hillshade layer: nothing to wait for.
+        if shown_hillshades().next().is_none() {
             return true;
         }
 
-        // Check if there are any hillshade layers in the sorted tiles
-        let has_hillshade_layers = sorted_layers
-            .iter()
-            .any(|(layer, _)| layer.hillshade_config.is_some());
-
-        // If no hillshade layers exist, default to true (nothing to wait for)
-        if !has_hillshade_layers {
-            return true;
-        }
-
-        // Has hillshade layers, check if entities are ready
         self.hillshade_entity_ids.as_ref().is_none_or(|hill_ids| {
-            hill_ids
-                .iter()
-                .zip(sorted_layers.iter())
-                .any(|(&entity_opt, (layer, _))| {
-                    if let Some(entity) = entity_opt {
-                        // Entity exists, check if it's ready
-                        TerrainTile::is_hillshade_entity_ready(entity, data_requesters)
-                    } else {
-                        // Entity is None, check if this layer is beyond max_zoom
-                        // (resolved live from its source).
-                        layer.hillshade_config.is_some()
-                            && layer
-                                .source_id
-                                .as_deref()
-                                .and_then(|id| source_store.get(id))
-                                .is_some_and(|s| s.is_over_max_zoom(self.coords.z))
-                    }
-                })
+            shown_hillshades().any(|(i, (layer, _))| {
+                if let Some(entity) = hill_ids.get(i).copied().flatten() {
+                    TerrainTile::is_hillshade_entity_ready(entity, data_requesters)
+                } else {
+                    // No entity: ready if this layer is beyond its max zoom
+                    // (resolved live from its source).
+                    layer
+                        .source_id
+                        .as_deref()
+                        .and_then(|id| source_store.get(id))
+                        .is_some_and(|s| s.is_over_max_zoom(self.coords.z))
+                }
+            })
         })
     }
 
@@ -2368,6 +2362,65 @@ mod terrain_tile_tests {
             assert!(
                 ready,
                 "pending regular must not block; terrain gating is hillshade-only"
+            );
+        }
+
+        fn hidden(mut layer: TilesLayer) -> TilesLayer {
+            if let Some(Appearance::TerrainTile(m)) = layer.appearance.as_mut() {
+                m.show = false;
+            }
+            layer
+        }
+
+        fn spawn_requester(
+            world: &mut bevy_ecs::world::World,
+            status: DataRequesterStatus,
+        ) -> Entity {
+            world
+                .spawn((TileTextureFragmentMarker(0), data_requester(status)))
+                .id()
+        }
+
+        /// A hidden hillshade layer does not gate the tile, even while its data
+        /// is still loading.
+        #[test]
+        fn pending_hidden_hillshade_does_not_block() {
+            let ready = run(
+                vec![(hidden(hillshade_layer("h", 0, 20)), Order(0))],
+                |world| {
+                    let h0 = spawn_requester(world, DataRequesterStatus::Pending);
+                    (vec![None], vec![Some(h0)])
+                },
+            );
+
+            assert!(ready, "a hidden hillshade layer must not gate the tile");
+        }
+
+        /// Only the shown hillshade layers count, each read by its own sorted
+        /// layer index: the hidden layer before the shown one shifts no slot.
+        #[test]
+        fn shown_hillshade_gates_next_to_a_hidden_one() {
+            let run_with = |hidden_status, shown_status| {
+                run(
+                    vec![
+                        (hidden(hillshade_layer("hidden", 0, 20)), Order(0)),
+                        (hillshade_layer("shown", 0, 20), Order(1)),
+                    ],
+                    move |world| {
+                        let h0 = spawn_requester(world, hidden_status);
+                        let h1 = spawn_requester(world, shown_status);
+                        (vec![None, None], vec![Some(h0), Some(h1)])
+                    },
+                )
+            };
+
+            assert!(
+                !run_with(DataRequesterStatus::Success, DataRequesterStatus::Pending),
+                "a loaded hidden hillshade must not stand in for the pending shown one"
+            );
+            assert!(
+                run_with(DataRequesterStatus::Pending, DataRequesterStatus::Success),
+                "the loaded shown hillshade makes the tile ready"
             );
         }
     }

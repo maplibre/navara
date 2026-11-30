@@ -301,8 +301,10 @@ Three subtleties make terrain + imagery work together:
 - **Geometry-first rendering.** A terrain tile is "ready" to render as soon as
   its **geometry** is ready — it does not wait for textures. Textures are
   requested lazily and pulled in as they arrive (see below). Terrain-side
-  texture readiness (`is_texture_ready`) therefore only gates on **hillshade**,
-  which is terrain-owned.
+  texture readiness (`is_texture_ready`) therefore only gates on **shown
+  hillshade** layers, which are terrain-owned, and it only decides which
+  ancestor is recorded as the tile's ready parent (`ready_parent_tile_handle`),
+  never whether the tile is shown.
 
 The mesh itself is built off the main thread: `transfer_mesh` spawns a worker
 task for every newly selected tile — an upsample from the nearest ready
