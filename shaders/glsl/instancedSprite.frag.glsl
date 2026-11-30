@@ -2,6 +2,8 @@
 #include "chunks/pick.glsl"
 #ifdef BILLBOARD
     uniform sampler2D uTexture;
+    // Whether the color tints images that are not SDF icons.
+    uniform bool uTintImages;
     flat varying float vSdf;
     flat varying float vIconScale;
     flat varying vec3 vOutlineColor;
@@ -102,7 +104,7 @@ void main() {
         if (vSdf > 0.5) {
             // The shape takes the material color; the sheet's RGB is unused.
             color = nvr_sdfColor(color.a, sdfGamma, vColor);
-        } else {
+        } else if (uTintImages) {
             // Tint RGB only, preserve texture alpha (avoid squaring alpha)
             color.rgb *= vColor;
         }

@@ -370,6 +370,13 @@
         "applies": "live"
       },
       {
+        "name": "tintImages",
+        "kind": "boolean",
+        "doc": "Whether `color` tints images that are not SDF icons. `false` draws them in their own colors, as MapLibre's `icon-color` does; SDF icons always take `color`. Default is true.",
+        "default": true,
+        "applies": "live"
+      },
+      {
         "name": "clampToGround",
         "kind": "boolean",
         "default": true,

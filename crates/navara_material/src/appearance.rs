@@ -616,6 +616,10 @@ pub struct BillboardMaterial {
     /// size, in pixels, or a meter per image pixel with `size_in_meters`.
     /// `offset` stays in the unit of `size_in_meters`. Default `false`.
     pub size_relative_to_image: bool,
+    /// Whether `color` tints images that are not SDF icons. `false` draws
+    /// them in their own colors, as MapLibre's `icon-color` does; SDF icons
+    /// always take `color`. Default `true`.
+    pub tint_images: bool,
     pub clamp_to_ground: bool,
     pub depth_test: bool,
     /// Cull faces seen from behind. Off by default. Only a flat quad has a
@@ -692,6 +696,7 @@ impl Default for BillboardMaterial {
             outline_blur: 0.0,
             size_in_meters: true,
             size_relative_to_image: false,
+            tint_images: true,
             depth_test: true,
             backface_culling: false,
             offset_depth: true,
