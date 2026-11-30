@@ -344,7 +344,7 @@
       {
         "name": "outlineWidth",
         "kind": "number",
-        "doc": "Width of the halo outside the icon's edge, in screen pixels, as MapLibre's `icon-halo-width`. Defaults to `0.0` (no halo).",
+        "doc": "Width of the halo outside the icon's edge, in screen pixels, as MapLibre's `icon-halo-width`. Defaults to `0.0`: no halo, unless `outlineBlur` draws a soft edge.",
         "default": 0,
         "applies": "live"
       },

@@ -191,7 +191,7 @@
       "status": "⚠️",
       "paint": {
         "icon-color": {
-          "status": "✅"
+          "status": "⚠️ Its alpha is ignored: MapLibre fades only an SDF icon's fill with it, while Navara draws the fill opaque. `icon-opacity` fades the whole icon, halo included"
         },
         "icon-opacity": {
           "status": "✅"

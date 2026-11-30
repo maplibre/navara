@@ -246,6 +246,9 @@ export type SymbolPaint = {
   "text-halo-color"?: ValueExpression;
   "text-halo-width"?: ValueExpression;
   "text-halo-blur"?: ValueExpression;
+  "icon-halo-color"?: ValueExpression;
+  "icon-halo-width"?: ValueExpression;
+  "icon-halo-blur"?: ValueExpression;
   "text-translate"?: ValueExpression;
   "text-translate-anchor"?: ValueExpression;
   "icon-translate"?: ValueExpression;

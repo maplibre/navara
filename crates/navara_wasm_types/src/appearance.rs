@@ -618,7 +618,8 @@ pub struct BillboardMaterial {
     #[serde(rename = "outlineOpacity")]
     pub outline_opacity: Option<f32>,
     /// Width of the halo outside the icon's edge, in screen pixels, as
-    /// MapLibre's `icon-halo-width`. Defaults to `0.0` (no halo).
+    /// MapLibre's `icon-halo-width`. Defaults to `0.0`: no halo, unless
+    /// `outlineBlur` draws a soft edge.
     #[wasm_bindgen(js_name = outlineWidth)]
     #[serde(rename = "outlineWidth")]
     pub outline_width: Option<f32>,

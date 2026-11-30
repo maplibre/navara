@@ -10,13 +10,14 @@
       "Row 3: data-driven icon-image: 'arrow' (default sprite), 'extra:arrow' (prefixed by the sprite id; its URL carries '?extra' because sprite URLs must be unique, which also checks @2x goes before the query), 'missing' (not in the sprite: draws nothing, as in MapLibre), icon-rotate 45, 'wide' (a 48x24 icon keeps its aspect ratio).",
       "Row 4: icon-opacity 0.4, icon-offset [40, 0], icon + text, icon-size interpolated by zoom (zoom in/out).",
       "Row 5: SDF icons. 'dot-sdf' with no icon-color is black (MapLibre's default); icon-color red; 'plus-sdf' with a data-driven icon-color and a white icon-halo-width 2; a blue halo with icon-halo-blur 2. 'plain + color': 'circle' is not SDF, so icon-color purple must leave it red.",
+      "Row 6: 'plain + rgba': icon-color's alpha 0.3 must not fade the non-SDF circle, it stays opaque red. 'halo, clear fill': a white halo around an SDF dot whose icon-color is transparent; MapLibre draws only the ring, Navara also draws the fill, opaque black (icon-color's alpha is ignored). 'blur, width 0' and 'blur, width w=0' share icon-halo-blur 3: with a constant icon-halo-width 0 MapLibre draws no halo, while a width of 0 read from the feature still draws a soft blue edge.",
       "Sprite URLs: 'default' is an origin-relative path (the examples are served under /examples/), 'extra' is an absolute URL, so both forms are tested. The absolute one hard-codes the dev server origin (http://localhost:5173); change it if yours differs."
     ]
   },
   "projection": {
     "type": "globe"
   },
-  "center": [0, -6],
+  "center": [0, -12],
   "zoom": 2.6,
   "pitch": 0,
   "bearing": 0,
@@ -56,22 +57,22 @@
           {
             "type": "Feature",
             "properties": { "test": "anchor", "anchor": "center", "label": "center" },
-            "geometry": { "type": "Point", "coordinates": [-18, 6] }
+            "geometry": { "type": "Point", "coordinates": [-18, 4] }
           },
           {
             "type": "Feature",
             "properties": { "test": "anchor", "anchor": "bottom", "label": "bottom" },
-            "geometry": { "type": "Point", "coordinates": [-6, 6] }
+            "geometry": { "type": "Point", "coordinates": [-6, 4] }
           },
           {
             "type": "Feature",
             "properties": { "test": "anchor", "anchor": "top-left", "label": "top-left" },
-            "geometry": { "type": "Point", "coordinates": [6, 6] }
+            "geometry": { "type": "Point", "coordinates": [6, 4] }
           },
           {
             "type": "Feature",
             "properties": { "test": "anchor", "anchor": "right", "label": "right" },
-            "geometry": { "type": "Point", "coordinates": [18, 6] }
+            "geometry": { "type": "Point", "coordinates": [18, 4] }
           },
           {
             "type": "Feature",
@@ -142,6 +143,26 @@
             "type": "Feature",
             "properties": { "test": "plain-color", "label": "plain + color" },
             "geometry": { "type": "Point", "coordinates": [24, -30] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "plain-rgba", "label": "plain + rgba" },
+            "geometry": { "type": "Point", "coordinates": [-18, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "halo-clear-fill", "label": "halo, clear fill" },
+            "geometry": { "type": "Point", "coordinates": [-6, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "blur-width-0", "label": "blur, width 0" },
+            "geometry": { "type": "Point", "coordinates": [6, -42] }
+          },
+          {
+            "type": "Feature",
+            "properties": { "test": "blur-width-w", "w": 0, "label": "blur, width w=0" },
+            "geometry": { "type": "Point", "coordinates": [18, -42] }
           }
         ]
       }
@@ -330,6 +351,74 @@
       },
       "paint": {
         "icon-color": "#8e24aa"
+      }
+    },
+    {
+      "id": "plain-rgba",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "plain-rgba"],
+      "layout": {
+        "icon-image": "circle",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "rgba(142, 36, 170, 0.3)"
+      }
+    },
+    {
+      "id": "halo-clear-fill",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "halo-clear-fill"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "rgba(0, 0, 0, 0)",
+        "icon-halo-color": "#ffffff",
+        "icon-halo-width": 3
+      }
+    },
+    {
+      "id": "blur-width-0",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "blur-width-0"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": 0,
+        "icon-halo-blur": 3
+      }
+    },
+    {
+      "id": "blur-width-w",
+      "type": "symbol",
+      "source": "points",
+      "filter": ["==", ["get", "test"], "blur-width-w"],
+      "layout": {
+        "icon-image": "dot-sdf",
+        "icon-size": 1.5,
+        "icon-allow-overlap": true,
+        "icon-ignore-placement": true
+      },
+      "paint": {
+        "icon-color": "#1b1f3b",
+        "icon-halo-color": "#1e88e5",
+        "icon-halo-width": ["get", "w"],
+        "icon-halo-blur": 3
       }
     },
     {

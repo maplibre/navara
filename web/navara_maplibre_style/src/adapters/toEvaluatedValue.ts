@@ -495,22 +495,37 @@ function applyTextTransform(text: string, transform: unknown): string {
 }
 
 /**
- * Apply `text-halo-*`. MapLibre draws a halo in pixels of the text laid out
- * at its `text-size` (its shader divides them by the font scale), so they
- * convert to ems of that size. An unset halo color is transparent.
- *
- * MapLibre skips the halo, blur included, when `text-halo-width` reads no
- * feature data and is 0 (`draw_symbol.ts`: `constantOr(1) !== 0`); a
- * data-driven width of 0 still draws the blurred edge.
+ * Apply `icon-color` and `icon-opacity`. MapLibre fades only an SDF icon's
+ * fill with `icon-color`'s alpha; plain icons and the halo ignore it. The
+ * plugin cannot tell SDF icons apart (the engine loads the sprite), and
+ * `opacity` fades the whole icon, halo included, so the alpha is dropped:
+ * `opacity` is `icon-opacity` alone.
  */
+function applyIconColorAndOpacity(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+): void {
+  const color = toNavaraColor(paintValues["icon-color"]);
+  if (color) result.color = color.color;
+  const opacity = paintValues["icon-opacity"];
+  if (typeof opacity === "number" && Number.isFinite(opacity)) {
+    result.opacity = Math.max(0, Math.min(1, opacity));
+  }
+}
+
 /**
  * Apply `icon-halo-*`, drawn by the engine around SDF icons only, as in
  * MapLibre. Width and blur are screen pixels in both. An unset halo color is
  * transparent.
+ *
+ * As for text, MapLibre skips the halo, blur included, when
+ * `icon-halo-width` reads no feature data and is 0; a data-driven width of 0
+ * still draws the blurred edge.
  */
 function applyIconHalo(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  haloWidthExpr: unknown,
 ): void {
   const color = paintValues["icon-halo-color"];
   const width = paintValues["icon-halo-width"];
@@ -523,9 +538,21 @@ function applyIconHalo(
   const toPixels = (px: unknown) =>
     typeof px === "number" && Number.isFinite(px) ? Math.max(0, px) : 0;
   result.outlineWidth = toPixels(width);
-  result.outlineBlur = toPixels(blur);
+  result.outlineBlur =
+    result.outlineWidth === 0 && !expressionUsesFeatureData(haloWidthExpr)
+      ? 0
+      : toPixels(blur);
 }
 
+/**
+ * Apply `text-halo-*`. MapLibre draws a halo in pixels of the text laid out
+ * at its `text-size` (its shader divides them by the font scale), so they
+ * convert to ems of that size. An unset halo color is transparent.
+ *
+ * MapLibre skips the halo, blur included, when `text-halo-width` reads no
+ * feature data and is 0 (`draw_symbol.ts`: `constantOr(1) !== 0`); a
+ * data-driven width of 0 still draws the blurred edge.
+ */
 function applyTextHalo(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
@@ -642,11 +669,7 @@ function processSymbolLayer(
       result.icon = iconImage;
     }
 
-    applyColorAndOpacity(
-      result,
-      paintValues["icon-color"],
-      paintValues["icon-opacity"],
-    );
+    applyIconColorAndOpacity(result, paintValues);
 
     // Handle icon-size from layout
     // Note: createLayoutEvaluators ensures icon-size is always present (using spec.default = 1)
@@ -658,7 +681,7 @@ function processSymbolLayer(
     // Scales the image's own size; the engine divides a sprite icon's by its
     // sheet's pixel ratio.
     result.size = scale;
-    applyIconHalo(result, paintValues);
+    applyIconHalo(result, paintValues, styleLayer.paint?.["icon-halo-width"]);
 
     // `icon-offset` is scaled by `icon-size` into pixels, the billboard's
     // size unit.

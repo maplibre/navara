@@ -455,7 +455,7 @@ import { Color } from "@navaramap/three";
 
 All four `outline*` fields can also be set per feature from a [feature evaluator](../../api/feature-evaluator/). A field the evaluator leaves out keeps the feature's current value. Once any feature has its own halo, changing a field on the material with `layer.update()` sets that field on every feature, replacing their own values for it.
 
-**Default:** `0.0` (no halo)
+**Default:** `0.0` (no halo, unless [`outlineBlur`](#outlineblur) draws a soft edge)
 
 **Example:**
 

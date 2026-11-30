@@ -24,7 +24,8 @@
         float opacity = vOutline.x;
         float width = vOutline.y;
         float blur = vOutline.z;
-        if (width <= 0.0 || opacity <= 0.0) {
+        // A blur alone still draws a soft edge, as on text.
+        if ((width <= 0.0 && blur <= 0.0) || opacity <= 0.0) {
             return vec4(fillColor, fill);
         }
         // Distances are in icon pixels; the halo's are in screen pixels.

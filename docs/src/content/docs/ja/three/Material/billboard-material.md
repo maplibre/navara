@@ -455,7 +455,7 @@ import { Color } from "@navaramap/three";
 
 4 つの `outline*` フィールドは、[`FeatureEvaluator`](../../api/feature-evaluator/) から地物ごとに指定することもできます。evaluator が返さないフィールドは、その地物の現在の値のままです。いずれかの地物が独自のハローを持った後に `layer.update()` でマテリアルのフィールドを変更すると、そのフィールドはすべての地物に設定され、地物ごとの値は置き換えられます。
 
-**Default:** `0.0` (ハローなし)
+**Default:** `0.0` (ハローなし。ただし [`outlineBlur`](#outlineblur) を指定すると縁がぼけて描画されます)
 
 **Example:**
 
