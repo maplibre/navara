@@ -69,6 +69,10 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     refs.u_cameraPositionLow = { value: new ThreeVector3() };
   }
 
+  // The gradient whose stops the refs hold; a packed gradient is never
+  // mutated, so the same object needs no copy.
+  let uploadedGradient: PolylineBaseState["gradient"] = null;
+
   return {
     update: (state) => {
       // Sync refs from state
@@ -96,7 +100,8 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       refs.uDrapeRtSize.value = state.drapeRtSize;
       refs.uLineDashRow.value = state.dashRow;
       refs.uLineBlur.value = state.blur;
-      if (state.gradient) {
+      if (state.gradient && state.gradient !== uploadedGradient) {
+        uploadedGradient = state.gradient;
         refs.nvr_uLineGradientProgress.value.set(state.gradient.progress);
         refs.nvr_uLineGradientColors.value.set(state.gradient.colors);
         refs.nvr_uLineGradientStopCount.value = state.gradient.count;

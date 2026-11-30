@@ -283,11 +283,11 @@ import { Color } from "@navaramap/three";
 
 **Type:** `LineGradientStop[]`
 
-**Description:** Colors the line along its length instead of with `color`, following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last, measured by length on the ground. Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values, so the caps take the color of their end. Two stops at the same progress make a hard change.
+**Description:** Colors the line along its length instead of with `color`, following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last, measured by [`lineLength`](#linelength). Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values, so the caps take the color of their end. Two stops at the same progress make a hard change.
 
 A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. Unlike MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. Where the opacity reaches `0`, the line draws nothing and hides nothing behind it, but it still picks. With `ring`, the progress jumps from `1` back to `0` at the seam. A gradient takes up to 16 stops in ascending `progress`, and `[]` removes it.
 
-To place a stop at a distance in meters, divide the distance by [`lineLength`](#linelength), the length the progress is measured on. Read it after the `update()` that sets new positions, as in the second example below.
+To place a stop at a distance in meters, divide the distance by [`lineLength`](#linelength), as in the second example below. The stops keep their progress when the length changes, so recompute such a stop after each change that can change it: new positions in `update()`, and a change of the transform, including the terrain height under a `geodetic` placement with `heightReference: "terrain"`.
 
 | Field      | Type                  | Description                                                       |
 | ---------- | --------------------- | ----------------------------------------------------------------- |
@@ -528,7 +528,7 @@ line.delete();
 
 **Type:** `number`
 
-**Description:** Length of the line in meters, the length the [`gradient`](#gradient) progress is measured on: along the ground from the first position to the last, without the positions' heights. It changes when `update()` or a transform change rebuilds the line, and is `0` for an empty line.
+**Description:** Length of the line in meters, which the [`gradient`](#gradient) progress is measured by. It is the sum of the straight segments between the positions placed on the ellipsoid at height 0, after a segment longer than about 10 km is split along the geodesic, so neither the positions' heights nor the terrain count. New positions and a change of the transform change it (see [`gradient`](#gradient)), and it is `0` for an empty line.
 
 ## Usage Examples
 

@@ -1,8 +1,10 @@
 import { Vector2 } from "three";
 import { describe, expect, it } from "vitest";
 
+import { Color } from "../../../../Color";
 import type { ShaderUniforms } from "../../MaterialEnhancer";
 
+import { packLineGradient } from "./gradient";
 import { createBaseMutates } from "./mutates";
 import { DEFAULT_BASE_STATE } from "./state";
 import type { PolylineBaseState } from "./types";
@@ -58,6 +60,40 @@ describe("polylineBaseEnhancer/mutates", () => {
       expect(uniforms.nvr_uPickable?.value).toBe(1);
       expect(uniforms.uDrapeRtSize?.value).toBe(1024);
       expect(uniforms.uOpacity?.value).toBe(0.4);
+    });
+  });
+
+  describe("gradient uniforms", () => {
+    const gradientOf = (opacity: number) => {
+      const packed = packLineGradient([
+        { progress: 0, color: new Color(0xff0000), opacity },
+        { progress: 1, color: new Color(0x0000ff) },
+      ]);
+      if (!packed) throw new Error("no gradient");
+      return packed;
+    };
+
+    it("copies the stops only when the gradient changes", () => {
+      const first = gradientOf(0.25);
+      const state: PolylineBaseState = {
+        ...DEFAULT_BASE_STATE,
+        gradient: first,
+      };
+      const mutates = createBaseMutates(false);
+      mutates.update(state);
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, state);
+      const colors = uniforms.nvr_uLineGradientColors?.value as Float32Array;
+      expect(colors[3]).toBe(0.25);
+
+      // Another update with the same gradient leaves the uniform as it is.
+      colors[3] = -1;
+      mutates.update({ ...state, width: 5 });
+      expect(colors[3]).toBe(-1);
+
+      mutates.update({ ...state, gradient: gradientOf(0.5) });
+      expect(colors[3]).toBe(0.5);
+      expect(uniforms.nvr_uLineGradientStopCount?.value).toBe(2);
     });
   });
 

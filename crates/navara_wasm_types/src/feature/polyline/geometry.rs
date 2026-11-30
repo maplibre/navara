@@ -32,9 +32,10 @@ impl ConstructedPolylineGeometry {
         self.extent
     }
 
-    /// The length of the geometry's line in meters, along the volume's wall
-    /// bottom: the length so far of its last segment plus that segment's
-    /// length. `undefined` for a geometry of several lines.
+    /// The length of the geometry's volume line in meters, as
+    /// `navara_geometry::PolylineGeometry::line_length` measures it.
+    /// `undefined` unless the geometry was built with one (`with_line_length`):
+    /// for a flat line and for a batched geometry of several lines.
     #[wasm_bindgen(getter, js_name = lineLength)]
     pub fn line_length(&self) -> Option<f64> {
         self.line_length

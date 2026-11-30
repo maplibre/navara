@@ -15,9 +15,12 @@ use super::{
 pub struct PolylineGeometry {
     pub attributes: PolylineGeometryAttributes,
     pub indices: Vec<u32>,
-    /// A volume line's length from its first position to its last, in meters
-    /// along the wall bottom, where the lengths so far of its segments are
-    /// measured. `None` for a flat line.
+    /// A volume line's length from its first position to its last, in meters,
+    /// measured like the lengths so far of its segments: the sum of the
+    /// straight segments between the positions placed on the ellipsoid at
+    /// height 0 (the wall bottom), after a segment longer than the granularity
+    /// is split along the geodesic. Neither the positions' heights nor the
+    /// terrain count. `None` for a flat line.
     pub line_length: Option<f64>,
 }
 

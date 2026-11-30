@@ -63,8 +63,9 @@ type Description = {
       /**
        * Colors the line along its length instead of with `color`, like
        * MapLibre's `line-gradient`: stops of a `progress` from `0` at the
-       * first position to `1` at the last, by length, each with a color and
-       * an opacity. Linear between two stops, clamped before the first and
+       * first position to `1` at the last, by
+       * {@link PolylineMeshDesc.lineLength}, each with a color and an
+       * opacity. Linear between two stops, clamped before the first and
        * after the last; a stop's opacity multiplies `opacity`. At most 16
        * stops, in ascending progress; `[]` removes the gradient. Throws on
        * other stops.
@@ -207,13 +208,19 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   /**
-   * The line's length in meters, as `gradient` measures its progress: along
-   * the ground, from the first position to the last, without the positions'
-   * heights. `0` for an empty line. A rebuild of the line by `update()` or a
-   * transform change updates it.
+   * The line's length in meters, as `gradient` measures its progress: the
+   * straight segments between its positions placed on the ellipsoid at
+   * height 0, a segment longer than about 10 km split along the geodesic.
+   * Neither the positions' heights nor the terrain count. `0` for an empty
+   * line.
    *
    * A distance `d` meters from the first position lies at progress
-   * `d / lineLength`, e.g. to fade the line in over its first 40 m.
+   * `d / lineLength`, e.g. to fade the line in over its first 40 m. The
+   * stops keep their progress when the length changes, so recompute stops
+   * set in meters after each change that can change it: new positions
+   * through `update()`, and a change of the transform (`geodetic`,
+   * `position`, `rotation`, `scale`, or the terrain height under a
+   * `geodetic` placement with `heightReference: "terrain"`).
    */
   get lineLength(): number {
     return this.builtLineLength;
