@@ -401,3 +401,23 @@ fn it_should_keep_the_drawn_tiles_under_an_empty_tile() {
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
+
+/// Settled with selected tiles the source has no data for and no tile
+/// standing in, a pass changes no drape source.
+#[test]
+fn it_should_change_no_drape_source_on_a_pass_over_a_settled_view_without_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        ZoomOut,
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}

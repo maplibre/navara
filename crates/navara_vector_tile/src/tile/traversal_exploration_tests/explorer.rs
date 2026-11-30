@@ -37,7 +37,7 @@ use crate::tile::system::keep_drawn_descendants_tests::{
 use crate::tile::system::{clear_caches, enforce_memory_budget, update_tiles};
 use crate::tile::traverse::raise_aabb;
 use crate::{
-    VectorTileFeatureMarker, VectorTileSourceResources,
+    VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
     layer::{resource::LayerResources, tile_cache_manager::TileCacheManager},
     source::TileSource,
 };
@@ -1116,7 +1116,26 @@ impl Explorer {
         if self.needs_update() {
             return Err("idle-means-settled: the settled view asks for another pass".to_string());
         }
+        if self.variant.texturized {
+            self.check_settled_drape_sources_stable()?;
+        }
         self.reach.evicted |= self.mock().evictions > 0;
+        Ok(())
+    }
+
+    /// `settled-drape-sources-stable` (proposed): once settled, a pass with
+    /// nothing changed changes no drape source, so the drape is not resolved
+    /// again.
+    pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
+        // user: settled-drape-sources-stable (proposed)
+        let revision = self.app.world().resource::<VectorResolveRevision>().0;
+        self.traverse_and_check()?;
+        if self.app.world().resource::<VectorResolveRevision>().0 != revision {
+            return Err(format!(
+                "settled-drape-sources-stable: a pass over the settled view changed a drape source; drawn: {:?}",
+                self.drawn
+            ));
+        }
         Ok(())
     }
 

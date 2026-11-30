@@ -157,6 +157,7 @@ pub fn update_tiles(
                 tc.previous_pass_frame = tc.last_rendered_frame;
             }
             tc.kept_off_view.clear();
+            tc.previous_no_data_tiles = std::mem::take(&mut tc.no_data_tiles);
             tc.is_updated_in_this_frame = true;
             tc.last_rendered_frame = frame.rendered_frame();
 
@@ -259,6 +260,7 @@ pub fn update_tiles(
                 // Nothing is drawn, and nothing above stands in.
                 TraversalResult::Absent => {
                     let run = 0..activations.mark();
+                    let self_sources = 0..activations.self_sources_mark();
                     take_back(
                         &mut qt,
                         &mut tc,
@@ -266,6 +268,7 @@ pub fn update_tiles(
                         run,
                         TakeBack::NoData {
                             under: zero_tile_handle,
+                            self_sources,
                         },
                         &rendered_tiles,
                         &features,

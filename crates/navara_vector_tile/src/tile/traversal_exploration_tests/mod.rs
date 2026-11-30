@@ -35,6 +35,9 @@
 //!   a built tile above it may be draped there (the rule's clamp-to-ground
 //!   exception).
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
+//! - `settled-drape-sources-stable` (proposed): for a texturized layer, a
+//!   pass over a settled view changes no drape source, so the drape is not
+//!   resolved again.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the
 //!   memory budget, nothing pooled may be evicted and no tile is kept drawn
 //!   only for an area outside the view (`drawn-area-kept-until-replaced`

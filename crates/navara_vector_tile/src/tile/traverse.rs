@@ -19,6 +19,7 @@ use navara_tile_component::{
     terrain_height_for_tile,
 };
 use navara_window::Window;
+use rustc_hash::FxHashSet;
 
 use crate::{
     component::VectorTileFeatureMarker, data_requester::VectorTileDataRequesterQuery,
@@ -230,6 +231,7 @@ pub fn traverse_tile(
         is_activated
     };
     let drape_source = if bakeable && !is_overscaled {
+        activations.record_self_source(handle);
         Some(handle)
     } else {
         inherited_drape_source
@@ -352,6 +354,9 @@ pub fn traverse_tile(
         let mut prepared_children_indices = vec![];
         // Each child's run in `activations`: the tiles its subtree queued active.
         let mut queued_descendants: Vec<Range<usize>> = Vec::with_capacity(children.len());
+        // Each child's run of the tiles under it that record themselves as
+        // drape sources in this pass.
+        let mut self_sources: Vec<Range<usize>> = Vec::with_capacity(children.len());
         // Children that can be drawn as they are: selected, with every mesh built.
         let mut ready_children = vec![false; children.len()];
         // Children on screen.
@@ -372,6 +377,7 @@ pub fn traverse_tile(
 
         for (i, child) in children.iter().enumerate() {
             let queued_start = activations.mark();
+            let self_sources_start = activations.self_sources_mark();
             let traversal_result = traverse_tile(
                 command,
                 source_id,
@@ -408,6 +414,7 @@ pub fn traverse_tile(
                 Some(node),
             );
             queued_descendants.push(queued_start..activations.mark());
+            self_sources.push(self_sources_start..activations.self_sources_mark());
 
             // A child that left the view in this pass is hidden with what is
             // drawn under it. One the `min_zoom` descent budget leaves out is
@@ -552,7 +559,10 @@ pub fn traverse_tile(
                     tc,
                     activations,
                     run.clone(),
-                    TakeBack::NoData { under: children[i] },
+                    TakeBack::NoData {
+                        under: children[i],
+                        self_sources: self_sources[i].clone(),
+                    },
                     rendered_tiles,
                     features,
                     renderable_features,
@@ -827,6 +837,9 @@ pub fn activate_if_changed(mut feature: Mut<RenderableFeature>, active: bool) {
 #[derive(Default)]
 pub struct PendingActivations {
     queued: Vec<QueuedTile>,
+    /// The tiles that recorded themselves as drape sources, in traversal
+    /// order: what a subtree records sits in one contiguous run.
+    self_sources: Vec<TileHandle>,
     /// The tiles the traversal descended through, each with its parent's
     /// node, so [`Self::apply`] reaches the ancestors of a queued tile.
     nodes: Vec<Node>,
@@ -925,9 +938,14 @@ impl PendingActivations {
         run.end - kept_end
     }
 
-    /// Whether `handle` is queued in `range` (between two [`Self::mark`]s).
-    pub fn is_queued(&self, range: Range<usize>, handle: TileHandle) -> bool {
-        self.queued[range].iter().any(|tile| tile.handle == handle)
+    /// Records that `handle` drapes its own scene in this pass.
+    pub fn record_self_source(&mut self, handle: TileHandle) {
+        self.self_sources.push(handle);
+    }
+
+    /// The end of the tiles recorded by [`Self::record_self_source`] so far.
+    pub fn self_sources_mark(&self) -> usize {
+        self.self_sources.len()
     }
 
     /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
@@ -985,14 +1003,19 @@ impl PendingActivations {
 }
 
 /// Why the traversal takes tiles back from [`PendingActivations`].
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum TakeBack {
     /// A tile above them is drawn in their place.
     HandOver,
     /// Nothing is drawn under `under`: the source has no data there and no
     /// ancestor stands in. The tiles kept for a tile that failed for good
-    /// stay queued.
-    NoData { under: TileHandle },
+    /// stay queued. `self_sources` is the run of the tiles under `under`
+    /// that recorded themselves as drape sources in this pass
+    /// ([`PendingActivations::self_sources_mark`]).
+    NoData {
+        under: TileHandle,
+        self_sources: Range<usize>,
+    },
 }
 
 /// Takes back and hides the tiles queued in `run` (between two
@@ -1003,7 +1026,8 @@ pub(crate) enum TakeBack {
 /// it would keep draping it where that tile's area shows nothing or the tile
 /// standing in for it. On [`TakeBack::NoData`], no tile under `under` but
 /// the kept ones stays a drape source, whether queued, hidden earlier (a
-/// fallback the tiles under it took over from) or pooled.
+/// fallback the tiles under it took over from) or pooled
+/// ([`drop_drape_sources_under`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_back(
     qt: &mut VectorTileQuadtree,
@@ -1026,37 +1050,70 @@ pub(crate) fn take_back(
             renderable_features,
             false,
         );
-        if under_absent && let Some(tile) = qt.qt.get_mut(handle) {
+        if !no_data
+            && under_absent
+            && let Some(tile) = qt.qt.get_mut(handle)
+        {
             record_drape_source(tile, tc, None);
         }
     });
-    if let TakeBack::NoData { under } = reason {
-        let kept = run.start..run.end - taken;
-        drop_drape_sources_under(qt, tc, activations, kept, under);
+    if let TakeBack::NoData {
+        under,
+        self_sources,
+    } = reason
+    {
+        let kept: FxHashSet<TileHandle> = activations.queued[run.start..run.end - taken]
+            .iter()
+            .map(|tile| tile.handle)
+            .collect();
+        drop_drape_sources_under(
+            qt,
+            tc,
+            under,
+            &activations.self_sources[self_sources],
+            &kept,
+        );
     }
     taken
 }
 
-/// Drops every tile under `handle` as a drape source, except the tiles
-/// queued in `kept` and those under them.
+/// Drops every tile under `under` that records itself as a drape source,
+/// except the `kept` ones and those under them. Records pointing to such a
+/// tile then read as stale in the resolve, and those pointing above `under`
+/// stay. Nothing else records a drape source between two traversals, so
+/// once `under` went through this in the previous traversal, only the tiles
+/// that recorded themselves in this one (`self_sources`) are left to drop;
+/// otherwise the whole subtree is walked once.
 fn drop_drape_sources_under(
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
-    activations: &PendingActivations,
-    kept: Range<usize>,
-    handle: TileHandle,
+    under: TileHandle,
+    self_sources: &[TileHandle],
+    kept: &FxHashSet<TileHandle>,
 ) {
-    let child_count = qt.qt.get(handle).unwrap().children.len();
-    for i in 0..child_count {
-        let child = qt.qt.get(handle).unwrap().children[i];
-        if activations.is_queued(kept.clone(), child) {
+    tc.no_data_tiles.insert(under);
+    if tc.previous_no_data_tiles.contains(&under) {
+        for &handle in self_sources {
+            if !kept.contains(&handle)
+                && let Some(tile) = qt.qt.get_mut(handle)
+            {
+                record_drape_source(tile, tc, None);
+            }
+        }
+        return;
+    }
+    let mut stack: Vec<TileHandle> = qt.qt.get(under).unwrap().children.clone();
+    while let Some(handle) = stack.pop() {
+        if kept.contains(&handle) {
             continue;
         }
-        let Some(tile) = qt.qt.get_mut(child) else {
+        let Some(tile) = qt.qt.get_mut(handle) else {
             continue;
         };
-        record_drape_source(tile, tc, None);
-        drop_drape_sources_under(qt, tc, activations, kept.clone(), child);
+        stack.extend_from_slice(&tile.children);
+        if tile.ready_parent_tile_handle == Some(handle) {
+            record_drape_source(tile, tc, None);
+        }
     }
 }
 
@@ -1523,6 +1580,7 @@ mod test {
                     under_absent: false,
                 })
                 .collect(),
+            self_sources: vec![],
             nodes: vec![],
         }
     }

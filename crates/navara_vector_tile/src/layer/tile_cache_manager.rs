@@ -32,6 +32,11 @@ pub struct TileCacheManager {
     /// Set by a traverse that changed a tile's drape source
     /// (`ready_parent_tile_handle`).
     pub drape_sources_changed: bool,
+    /// The tiles under which the latest traversal dropped the drape sources,
+    /// as nothing is drawn there (`TakeBack::NoData`), and those of the
+    /// traversal before it.
+    pub no_data_tiles: FxHashSet<TileHandle>,
+    pub previous_no_data_tiles: FxHashSet<TileHandle>,
     /// How far above its terrain a tile's AABB is raised for frustum culling,
     /// in meters. Set by `update_tiles` before each traversal.
     pub feature_height_margin: f64,
