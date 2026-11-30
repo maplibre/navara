@@ -34,7 +34,8 @@ use crate::{
 use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
 use super::traverse::{
     FEATURE_HEIGHT_MARGIN, PendingActivations, TraversalResult, activate_if_changed,
-    are_all_renderable_features_active, spawn_tile_entity, traverse_tile, write_activation,
+    are_all_renderable_features_active, spawn_tile_entity, take_back, take_back_unkept,
+    traverse_tile, write_activation,
 };
 
 /// Generic tile update system that delegates to `TileSource::prepare_tile`.
@@ -232,32 +233,40 @@ pub fn update_tiles(
                 &mut buf,
                 None,
             ) {
-                result @ (TraversalResult::TileRendered | TraversalResult::Empty) => {
-                    if matches!(result, TraversalResult::TileRendered) {
-                        spawn_tile_entity(
-                            &mut commands,
-                            &mut tc,
-                            qt.qt.get_mut(zero_tile_handle).unwrap(),
-                            &frame,
-                            zero_tile_handle,
-                        );
-                    }
+                TraversalResult::TileRendered => {
+                    spawn_tile_entity(
+                        &mut commands,
+                        &mut tc,
+                        qt.qt.get_mut(zero_tile_handle).unwrap(),
+                        &frame,
+                        zero_tile_handle,
+                    );
+                    let run = 0..activations.mark();
+                    take_back(
+                        &mut qt,
+                        &mut tc,
+                        &mut activations,
+                        run,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                    );
                     // Nothing above the root reads whether it is drawn.
-                    for handle in
-                        activations.activate(zero_tile_handle, None, false, 0..activations.mark())
-                    {
-                        tc.kept_off_view.remove(&handle);
-                        write_activation(
-                            &mut tc,
-                            &handle,
-                            &rendered_tiles,
-                            &features,
-                            &mut renderable_features,
-                            false,
-                        );
-                    }
-
+                    activations.queue(zero_tile_handle, None, false);
                     qt.qt.get_mut(zero_tile_handle).unwrap().is_rendered = is_rendered;
+                }
+                // Nothing is drawn, and nothing above stands in.
+                TraversalResult::Absent => {
+                    let run = 0..activations.mark();
+                    take_back_unkept(
+                        &mut qt,
+                        &mut tc,
+                        &mut activations,
+                        run,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                    );
                 }
                 TraversalResult::ChildrenMeshPrepared => {
                     write_activation(
@@ -2102,6 +2111,154 @@ pub(crate) mod keep_drawn_descendants_tests {
             }
         }
         assert!(requested(&mut app, &scene).is_empty());
+    }
+
+    fn set_absent(app: &mut App, scene: &Scene, coords: Coords) {
+        let mut source = app.world_mut().get_mut::<TileSource>(scene.source).unwrap();
+        let mock = source.0.as_any_mut().downcast_mut::<MockSource>().unwrap();
+        mock.absent.insert(coords);
+    }
+
+    fn children_of((x, y, z): Coords) -> [Coords; 4] {
+        [
+            (2 * x, 2 * y, z + 1),
+            (2 * x + 1, 2 * y, z + 1),
+            (2 * x, 2 * y + 1, z + 1),
+            (2 * x + 1, 2 * y + 1, z + 1),
+        ]
+    }
+
+    /// On a zoom-in, the source has no data for any child of `PARENT`:
+    /// `PARENT` is the finest data there, so it stays drawn.
+    #[test]
+    fn it_should_keep_the_drawn_tile_when_the_source_has_no_data_for_its_children() {
+        let (mut app, scene) = setup();
+        traverse(&mut app, &scene);
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        set_max_sse(&mut app, &scene, max_sse);
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, PARENT));
+
+        for child in children_of(PARENT) {
+            set_absent(&mut app, &scene, child);
+        }
+        set_max_sse(&mut app, &scene, 0.);
+        take_requests(&mut app, &scene);
+        settle(&mut app, &scene);
+
+        assert!(is_drawn(&app, &scene, PARENT));
+        for child in children_of(PARENT) {
+            assert!(!is_drawn(&app, &scene, child), "{child:?} is drawn");
+        }
+        let requested = requested(&mut app, &scene);
+        assert!(children_of(PARENT).iter().all(|c| !requested.contains(c)));
+    }
+
+    /// A zoom-out selects `DRAWN_CHILD`, which the source has no data for,
+    /// nor for its siblings: their parent stands in. The tiles drawn under
+    /// `DRAWN_CHILD` stay while it loads and are hidden once it is drawn.
+    #[test]
+    fn it_should_draw_the_parent_for_a_selected_tile_without_data_and_hide_the_tiles_under_it() {
+        let (mut app, scene) = setup();
+        traversal_config(&mut app, &scene).max_zoom = 3;
+        settle(&mut app, &scene);
+        let under: Vec<Coords> = children_of(DRAWN_CHILD)
+            .into_iter()
+            .filter(|c| is_drawn(&app, &scene, *c))
+            .collect();
+        assert!(!under.is_empty());
+        for child in children_of(PARENT) {
+            set_absent(&mut app, &scene, child);
+        }
+
+        set_pending(&mut app, &scene, PARENT, true);
+        let max_sse = (tile(&app, &scene, PARENT).sse + tile(&app, &scene, DRAWN_CHILD).sse) / 2.;
+        set_max_sse(&mut app, &scene, max_sse);
+        take_requests(&mut app, &scene);
+        settle(&mut app, &scene);
+        assert!(under.iter().all(|c| is_drawn(&app, &scene, *c)));
+        assert!(requested(&mut app, &scene).contains(&PARENT));
+
+        set_pending(&mut app, &scene, PARENT, false);
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, PARENT));
+        for c in under {
+            assert!(!is_drawn(&app, &scene, c), "{c:?} is drawn");
+        }
+    }
+
+    /// A clamp-to-ground layer whose source has no data at z1: a zoom-out
+    /// selects z1, so the root stands in. Once it is drawn, the drape of the
+    /// z1 area takes the root's scene, not those of the z2 tiles it replaced.
+    #[test]
+    fn it_should_drape_the_tile_standing_in_for_tiles_without_data() {
+        use navara_core::{TileXYZ, TilingScheme};
+        let (mut app, scene) = setup();
+        {
+            let config = traversal_config(&mut app, &scene);
+            config.has_clamp_to_ground = true;
+            config.overscaled_max_zoom = 2;
+        }
+        for x in 0..2 {
+            for y in 0..2 {
+                set_absent(&mut app, &scene, (x, y, 1));
+            }
+        }
+        app.world_mut().resource_mut::<Globe>().max_sse = 0.;
+        settle(&mut app, &scene);
+        assert!(
+            children_of(PARENT)
+                .iter()
+                .any(|c| is_drawn(&app, &scene, *c))
+        );
+
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, ROOT));
+
+        let qt = app
+            .world()
+            .get::<VectorTileQuadtree>(scene.quadtree)
+            .unwrap();
+        let (x, y, z) = PARENT;
+        let extent = TilingScheme::WebMercator { tms: false }.tile_extent(TileXYZ { x, y, z });
+        let draped: Vec<Coords> = crate::resolve::resolve_vector_tiles(qt, &extent, 1, 4)
+            .into_iter()
+            .map(|t| {
+                let c = qt.qt.get(t.tile_handle).unwrap().coords;
+                (c.x, c.y, c.z)
+            })
+            .collect();
+        assert_eq!(draped, vec![ROOT]);
+    }
+
+    /// A zoom-out selects `PARENT` while it loads, over tiles drawn under
+    /// `DRAWN_CHILD`, which the source has no data for; then `PARENT` fails
+    /// for good. The tiles under it stay drawn: the selected tile failed.
+    #[test]
+    fn it_should_keep_the_drawn_tiles_under_a_failed_tile_above_a_tile_without_data() {
+        let (mut app, scene) = setup();
+        traversal_config(&mut app, &scene).max_zoom = 3;
+        settle(&mut app, &scene);
+        let under: Vec<Coords> = children_of(DRAWN_CHILD)
+            .into_iter()
+            .filter(|c| is_drawn(&app, &scene, *c))
+            .collect();
+        assert!(!under.is_empty());
+        set_absent(&mut app, &scene, DRAWN_CHILD);
+
+        set_pending(&mut app, &scene, PARENT, true);
+        let max_sse = (tile(&app, &scene, ROOT).sse + tile(&app, &scene, PARENT).sse) / 2.;
+        set_max_sse(&mut app, &scene, max_sse);
+        settle(&mut app, &scene);
+        assert!(under.iter().all(|c| is_drawn(&app, &scene, *c)));
+
+        set_pending(&mut app, &scene, PARENT, false);
+        set_failed(&mut app, &scene, PARENT);
+        settle(&mut app, &scene);
+        assert!(under.iter().all(|c| is_drawn(&app, &scene, *c)));
+        assert!(!is_drawn(&app, &scene, PARENT));
     }
 
     /// On a zoom-in, the drawn tile stays when its children in view failed.

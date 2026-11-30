@@ -39,9 +39,10 @@ use super::render::RenderedTile;
 //    If it isn't on screen, it is neither requested nor drawn while a child is loading: each ready child is
 //    drawn on its own and the missing children's area stays empty until they load.
 // 8. If all children is rendered, use children.
-// 9. If no child in view has data (each is past `max_zoom`, failed or culled), this tile is the finest data
-//    there, so it is requested and drawn like a leaf. A tile the source has no data for (`ReadyState::Absent`)
-//    is never requested and is drawn like a tile with no features: it covers its area with nothing.
+// 9. If no child in view has data (each is past `max_zoom`, failed, absent at the source or culled), this
+//    tile is the finest data there, so it is requested and drawn like a leaf. A tile the source has no data
+//    for (`ReadyState::Absent`) is never requested; the tiles drawn under it stay drawn only while an ancestor
+//    that is the finest data loads to replace them.
 // 10. If the tile is overscaled, it's leaf is marked just in quadtree, but it isn't actually rendered. It reuses a parent tile.
 
 /// How far above its terrain the features of a non-texturized tile are at least assumed to reach
@@ -162,16 +163,9 @@ pub fn traverse_tile(
     let ready_state = source.ready_state(tile, data_requesters);
     let is_tile_ready = matches!(ready_state, ReadyState::Success);
     let is_tile_failed = matches!(ready_state, ReadyState::Failed);
-    // The source has no data here: the tile is ready with no features and is
-    // never fetched or built. Below `min_zoom` no tile is drawn, so there it
-    // is left unloaded like any other.
-    let is_tile_absent =
-        matches!(ready_state, ReadyState::Absent) && coords_z >= traversal_config.min_zoom;
-    let drawn_result = if is_tile_absent {
-        TraversalResult::Empty
-    } else {
-        TraversalResult::TileRendered
-    };
+    // The source has no data here: the tile is never fetched, and nothing
+    // drawn under it is kept for it.
+    let is_tile_absent = matches!(ready_state, ReadyState::Absent);
 
     let activation = get_renderable_feature_activation_state(
         tc,
@@ -261,7 +255,7 @@ pub fn traverse_tile(
     // drawn.
     let were_children_rendered = std::mem::take(&mut tile.were_children_rendered);
 
-    let is_renderable = is_rendered_last_frame || is_tile_ready || is_tile_absent;
+    let is_renderable = is_rendered_last_frame || is_tile_ready;
     // Frustum-culled (texturized) tiles still request but demoted, so in-view
     // tiles win the pending-request slots.
     let request_priority = if is_culled_by_frustum {
@@ -282,7 +276,7 @@ pub fn traverse_tile(
             // Keep rendering children while preparing the tile if it's available, because rendering tile takes some time.
             && !were_children_rendered
         {
-            return drawn_result;
+            return TraversalResult::TileRendered;
         }
 
         // A tile that isn't loaded and keeps its children drawn is requested
@@ -305,7 +299,9 @@ pub fn traverse_tile(
             // A failed request is never retried: report it as such, or the
             // parent waits on this tile forever and never hands over to its
             // other children.
-            return if is_tile_failed {
+            return if is_tile_absent && !meets_sse_ancestors {
+                TraversalResult::Absent
+            } else if is_tile_failed || is_tile_absent {
                 TraversalResult::NoData
             } else {
                 TraversalResult::NotFound
@@ -337,6 +333,8 @@ pub fn traverse_tile(
         );
     }
 
+    // No child in view has data, so this tile is the finest data there.
+    let mut is_finest_data = false;
     if !is_culled_by_frustum && let Some(children) = VectorTile::traversable_children(qt, handle) {
         let node = activations.enter(handle, parent_node);
         let mut any_children_rendered = false;
@@ -358,12 +356,14 @@ pub fn traverse_tile(
         let mut ready_children = vec![false; children.len()];
         // Children on screen.
         let mut drawn_children = vec![false; children.len()];
-        // Children the source has no data for: ready, with nothing to build.
-        let mut absent_children = vec![false; children.len()];
+        // Bit `i`: child `i` is selected, or the finest data, where the
+        // source has no data (`TraversalResult::Absent`).
+        let mut absent_children = 0u8;
         // Children hidden with what is drawn under them, being culled.
         let mut culled_children = vec![false; children.len()];
-        // Whether a child is past `max_zoom` or failed, and whether one is
-        // neither that nor culled: drawn, ready or loading.
+        // Whether a child is past `max_zoom`, failed or has no data at the
+        // source, and whether one is neither that nor culled: drawn, ready or
+        // loading.
         let mut any_child_without_data = false;
         let mut any_child_with_data = false;
 
@@ -437,7 +437,18 @@ pub fn traverse_tile(
             }
 
             match traversal_result {
-                TraversalResult::NoData => any_child_without_data = true,
+                TraversalResult::NoData => {
+                    any_child_without_data = true;
+                    // Failed, or past `max_zoom`: what is drawn under it is
+                    // kept for it where it is the selection, not a tile above.
+                    if !meets_sse && !meets_sse_ancestors {
+                        activations.keep(queued_start..activations.mark());
+                    }
+                }
+                TraversalResult::Absent => {
+                    any_child_without_data = true;
+                    absent_children |= 1 << i;
+                }
                 TraversalResult::Culled => {}
                 _ => any_child_with_data = true,
             }
@@ -452,7 +463,10 @@ pub fn traverse_tile(
 
             if matches!(
                 traversal_result,
-                TraversalResult::NotFound | TraversalResult::Culled | TraversalResult::NoData
+                TraversalResult::NotFound
+                    | TraversalResult::Culled
+                    | TraversalResult::NoData
+                    | TraversalResult::Absent
             ) {
                 hidden_children_indices.push(i);
             }
@@ -465,18 +479,12 @@ pub fn traverse_tile(
             if matches!(
                 traversal_result,
                 TraversalResult::TileRendered
-                    | TraversalResult::Empty
                     | TraversalResult::ChildrenRendered
                     | TraversalResult::ChildrenMeshPrepared
                     | TraversalResult::DescendantsKept
                     | TraversalResult::Culled
             ) {
                 any_children_rendered = true;
-            }
-
-            if matches!(traversal_result, TraversalResult::Empty) {
-                absent_children[i] = true;
-                ready_children[i] = true;
             }
 
             if matches!(traversal_result, TraversalResult::TileRendered) {
@@ -524,8 +532,34 @@ pub fn traverse_tile(
             }
         }
 
-        // No child in view has data, so this tile is the finest data there.
-        let is_finest_data = any_child_without_data && !any_child_with_data;
+        is_finest_data = any_child_without_data && !any_child_with_data;
+        // A child with data is drawn here, so neither this tile nor one
+        // above it stands in for the children the source has no data for:
+        // nothing is drawn for them, and the tiles drawn under them are
+        // taken back now, except those kept for a tile that failed.
+        if !is_finest_data {
+            // Reversed, so taking from a child's run leaves the earlier runs
+            // in place; the later ones move back.
+            for i in (0..children.len()).rev() {
+                if absent_children & (1 << i) == 0 {
+                    continue;
+                }
+                let run = queued_descendants[i].clone();
+                let taken = take_back_unkept(
+                    qt,
+                    tc,
+                    activations,
+                    run.clone(),
+                    rendered_tiles,
+                    features,
+                    renderable_features,
+                );
+                queued_descendants[i] = run.start..run.end - taken;
+                for later in &mut queued_descendants[i + 1..] {
+                    *later = later.start - taken..later.end - taken;
+                }
+            }
+        }
         // While a child is missing and this tile isn't on screen, each ready
         // child is drawn on its own instead of this tile, and the missing
         // children's area stays empty until they load. Falling back to this
@@ -562,7 +596,7 @@ pub fn traverse_tile(
                     }
 
                     // If this child's children are rendered, skip rendering this child.
-                    if rendered_children_indices.contains(&i) || absent_children[i] {
+                    if rendered_children_indices.contains(&i) {
                         continue;
                     }
 
@@ -607,22 +641,16 @@ pub fn traverse_tile(
                     are_all_children_mesh_prepared && !hide_children
                 };
                 if draws_child {
-                    for descendant in activations.activate(
-                        *child,
-                        Some(node),
-                        drawn_children[i],
+                    take_back(
+                        qt,
+                        tc,
+                        activations,
                         queued_descendants[i].clone(),
-                    ) {
-                        tc.kept_off_view.remove(&descendant);
-                        write_activation(
-                            tc,
-                            &descendant,
-                            rendered_tiles,
-                            features,
-                            renderable_features,
-                            false,
-                        );
-                    }
+                        rendered_tiles,
+                        features,
+                        renderable_features,
+                    );
+                    activations.queue(*child, Some(node), drawn_children[i]);
                 } else {
                     write_activation(
                         tc,
@@ -666,6 +694,22 @@ pub fn traverse_tile(
         return TraversalResult::NoData;
     }
 
+    // Selected where the source has no data, or the finest data where no
+    // tile is drawn: an ancestor that is the finest data may stand in. At
+    // `max_zoom` there is no finer data.
+    let is_selected = meets_sse || is_culled_by_frustum || coords_z >= traversal_config.max_zoom;
+    if !meets_sse_ancestors
+        && (is_tile_absent && is_selected
+            || is_finest_data && (is_tile_absent || coords_z < traversal_config.min_zoom))
+    {
+        return TraversalResult::Absent;
+    }
+    // Under a selected tile, or above tiles with data, it waits like a
+    // loading one.
+    if is_tile_absent {
+        return TraversalResult::NotFound;
+    }
+
     if !is_renderable {
         // Avoid to request or render new tile while waiting for parent tile is activated.
         if meets_sse_ancestors {
@@ -696,7 +740,7 @@ pub fn traverse_tile(
         return TraversalResult::NotFound;
     }
 
-    drawn_result
+    TraversalResult::TileRendered
 }
 
 pub fn get_renderable_feature<'a>(
@@ -801,6 +845,8 @@ struct QueuedTile {
     handle: TileHandle,
     parent: Option<NodeId>,
     drawn: bool,
+    /// Kept for a tile above it that failed for good.
+    kept: bool,
 }
 
 impl PendingActivations {
@@ -827,7 +873,16 @@ impl PendingActivations {
             handle,
             parent,
             drawn,
+            kept: false,
         });
+    }
+
+    /// Marks the tiles queued in `run` (between two [`Self::mark`]s) as kept
+    /// for a tile above them that failed for good.
+    pub fn keep(&mut self, run: Range<usize>) {
+        for tile in &mut self.queued[run] {
+            tile.kept = true;
+        }
     }
 
     /// Queues `handle` (under the node `parent`) active (`drawn`: whether it
@@ -841,7 +896,34 @@ impl PendingActivations {
         descendants: Range<usize>,
     ) -> impl Iterator<Item = TileHandle> + '_ {
         self.queue(handle, parent, drawn);
-        self.queued.drain(descendants).map(|tile| tile.handle)
+        self.take_back(descendants)
+    }
+
+    /// Takes back the tiles queued in `run` (between two [`Self::mark`]s),
+    /// to deactivate.
+    pub fn take_back(&mut self, run: Range<usize>) -> impl Iterator<Item = TileHandle> + '_ {
+        self.queued.drain(run).map(|tile| tile.handle)
+    }
+
+    /// Like [`Self::take_back`], but leaves the tiles marked by
+    /// [`Self::keep`] at the start of `run`. Calls `taken` for each tile
+    /// taken back and returns how many there were.
+    pub fn take_back_unkept(
+        &mut self,
+        run: Range<usize>,
+        mut taken: impl FnMut(TileHandle),
+    ) -> usize {
+        let mut kept_end = run.start;
+        for i in run.clone() {
+            if self.queued[i].kept {
+                self.queued.swap(kept_end, i);
+                kept_end += 1;
+            } else {
+                taken(self.queued[i].handle);
+            }
+        }
+        self.queued.drain(kept_end..run.end);
+        run.end - kept_end
     }
 
     /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
@@ -895,6 +977,79 @@ impl PendingActivations {
                 node = entry.parent;
             }
         }
+    }
+}
+
+/// Takes back the tiles queued in `run` (between two
+/// [`PendingActivations::mark`]s), hides them, and drops them as drape
+/// sources: the drape resolve prefers the finer sources under a tile with no
+/// data of its own, so their records would keep their scenes draped.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_back(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    activations: &mut PendingActivations,
+    run: Range<usize>,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) {
+    for handle in activations.take_back(run) {
+        hide_taken_back(
+            qt,
+            tc,
+            handle,
+            rendered_tiles,
+            features,
+            renderable_features,
+        );
+    }
+}
+
+/// Like [`take_back`], but keeps the tiles kept for a tile that failed for
+/// good (see [`PendingActivations::take_back_unkept`]). Returns how many it
+/// took back.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_back_unkept(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    activations: &mut PendingActivations,
+    run: Range<usize>,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) -> usize {
+    activations.take_back_unkept(run, |handle| {
+        hide_taken_back(
+            qt,
+            tc,
+            handle,
+            rendered_tiles,
+            features,
+            renderable_features,
+        );
+    })
+}
+
+fn hide_taken_back(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    handle: TileHandle,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) {
+    tc.kept_off_view.remove(&handle);
+    write_activation(
+        tc,
+        &handle,
+        rendered_tiles,
+        features,
+        renderable_features,
+        false,
+    );
+    if let Some(tile) = qt.qt.get_mut(handle) {
+        record_drape_source(tile, tc, None);
     }
 }
 
@@ -1240,9 +1395,6 @@ pub(crate) fn raise_aabb(aabb: &Aabb, height: FloatType) -> Aabb {
 
 pub enum TraversalResult {
     TileRendered,
-    /// Drawn, and the source has no data there: like a built tile with no
-    /// features, it replaces the tiles drawn under it and draws nothing.
-    Empty,
     ChildrenRendered,
     ChildrenMeshPrepared,
     /// A child is missing and this tile is not drawn: the ready tiles under
@@ -1254,6 +1406,14 @@ pub enum TraversalResult {
     /// `max_zoom`, or its request failed (a failed request is not retried).
     /// The tiles drawn under a failed one stay drawn.
     NoData,
+    /// Nothing is drawn for this tile and nothing waits for it, like
+    /// [`Self::NoData`]: it is selected where the source has no data
+    /// (`ReadyState::Absent`), or it is the finest data where no tile is
+    /// drawn (absent too, or below `min_zoom`). The tiles drawn under it are
+    /// not kept for it: an ancestor that is the finest data stands in for
+    /// them, or they are taken back where a tile with data is drawn beside
+    /// it, or at the root.
+    Absent,
     Overscaled,
 }
 
@@ -1352,6 +1512,7 @@ mod test {
                     handle,
                     parent: None,
                     drawn: false,
+                    kept: false,
                 })
                 .collect(),
             nodes: vec![],

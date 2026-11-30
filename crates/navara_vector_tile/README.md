@@ -28,7 +28,7 @@ pub trait VectorTileSource: Send + Sync + 'static {
 }
 ```
 
-`ReadyState` is one of `Success`, `Pending`, `Absent` (the source has no data there: the tile covers its area with nothing, and nothing is fetched), or `Failed` (the request failed).
+`ReadyState` is one of `Success`, `Pending`, `Absent` (the source has no data there: nothing is fetched, and the nearest ancestor with data stands in where no finer tile has data), or `Failed` (the request failed).
 
 ### Key Types
 

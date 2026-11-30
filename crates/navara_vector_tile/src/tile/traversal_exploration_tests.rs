@@ -4,9 +4,8 @@
 //! `update_tiles`, `clear_caches` and `enforce_memory_budget` systems
 //! headlessly; only the source and the frontend are mocked. Each case also
 //! picks a [`Variant`] of the source: a clamp-to-ground (texturized) layer,
-//! a `min_zoom` with a small descent budget, tiles with no features (built
-//! empty, or coarser tiles the source has no data for), a tight memory
-//! budget.
+//! a `min_zoom` with a small descent budget, tiles that parse to no
+//! features, tiles the source has no data for, a tight memory budget.
 //!
 //! # What it checks
 //!
@@ -16,19 +15,22 @@
 //!
 //! - `drawn-area-kept-until-replaced` (user-spec): no tile is drawn under a
 //!   drawn ancestor; an area in view that was drawn stays drawn unless a
-//!   finer tile there failed for good; drawn tiles are replaced by a coarser
+//!   finer tile there failed for good, or the selected tile there has no data
+//!   at the source and no ancestor stands in; drawn tiles are replaced by a coarser
 //!   one only when it meets the error (or, texturized, is selected outside
 //!   the frustum). A texturized layer draws the area outside the frustum
 //!   too, up to the horizon.
 //! - `settled-no-hole-no-double` and `settled-selection-is-sse-rule`
 //!   (user-spec): once settled, the drawn tiles are the selection of
-//!   [`Explorer::select`], which knows only the camera, the config and the
-//!   tiles that failed for good, and they cover the view once (a tile with
-//!   no features or with no data at the source covers its area, an area the
-//!   descent budget leaves out has none); where a selected tile failed for
-//!   good, the tiles already drawn under it stay drawn until a selected tile
-//!   above them is drawn. A selected tile with no data at the source
-//!   replaces them like a built tile with no features.
+//!   [`Explorer::select`], which knows only the camera, the config, the
+//!   tiles that failed for good and the tiles the source has no data for,
+//!   and they cover the view once (a tile with no features covers its area;
+//!   an area the descent budget leaves out, or where neither the selected
+//!   tile nor an ancestor has data, has none); where a selected tile failed
+//!   for good, the tiles already drawn under it stay drawn until a selected
+//!   tile above them is drawn. A tile the source has no data for counts as
+//!   having no data for the finest-data rule, but nothing drawn under it is
+//!   kept for it.
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the
 //!   memory budget, nothing pooled may be evicted and no tile is kept drawn
@@ -221,11 +223,11 @@ struct Variant {
     texturized: bool,
     /// `min_zoom` 2 with a descent budget of [`MIN_ZOOM_BUDGET`] tiles.
     min_zoom_budget: bool,
-    /// Some tiles parse to no features ([`Variant::is_empty_tile`]), and
-    /// the source has no data for half the tiles above `max_zoom`, as an
-    /// archive missing coarse levels reports without a fetch
-    /// ([`Variant::is_absent_tile`]).
+    /// Some tiles parse to no features ([`Variant::is_empty_tile`]).
     empty_tiles: bool,
+    /// The source has no data for some tiles, and reports it without a
+    /// fetch ([`Variant::is_absent_tile`]).
+    absent_tiles: bool,
     /// A memory budget of [`TIGHT_BUDGET`] tiles, with the real load gate
     /// (nothing is delivered while it is closed) and eviction.
     tight_budget: bool,
@@ -244,12 +246,17 @@ impl Variant {
             min_zoom_budget: bits & 2 != 0,
             empty_tiles: bits & 4 != 0,
             tight_budget: bits & 8 != 0,
+            absent_tiles: bits & 16 != 0,
         }
     }
 
-    /// The root is not among them.
+    /// Half the tiles above `max_zoom`, as in an archive missing coarse
+    /// levels, and every child of a third of the tiles, as in a sparse one
+    /// whose parent is the finest data. The root is not among them.
     fn is_absent_tile(&self, (x, y, z): Coords, max_zoom: usize) -> bool {
-        self.empty_tiles && z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
+        self.absent_tiles
+            && (z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
+                || z > 0 && (x / 2 * 7 + y / 2 * 5 + z) % 3 == 0)
     }
 
     /// The root among them.
@@ -351,8 +358,12 @@ struct Reach {
     budget_spent_in_view: bool,
     /// A selected tile parsed to no features.
     empty_selected: bool,
-    /// A selected tile the source has no data for replaced drawn tiles.
-    absent_replaced_drawn: bool,
+    /// Drawn tiles under a selected tile the source has no data for were
+    /// hidden, with no ancestor standing in.
+    absent_hid_drawn: bool,
+    /// A tile not meeting the error was drawn as the finest data where the
+    /// source has no data for a child of it in view.
+    stood_in_for_absent: bool,
     /// A tile kept drawn outside the view was evicted.
     off_view_evicted: bool,
     /// Settled above the eviction target and within the budget, with the
@@ -365,7 +376,7 @@ struct Reach {
 }
 
 impl Reach {
-    const NAMES: [&'static str; 19] = [
+    const NAMES: [&'static str; 20] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -382,12 +393,13 @@ impl Reach {
         "reentered_built",
         "budget_spent_in_view",
         "empty_selected",
-        "absent_replaced_drawn",
+        "absent_hid_drawn",
+        "stood_in_for_absent",
         "off_view_evicted",
         "settled_gate_closed_in_band",
     ];
 
-    fn flags(&self) -> [bool; 19] {
+    fn flags(&self) -> [bool; 20] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -405,7 +417,8 @@ impl Reach {
             self.reentered_built,
             self.budget_spent_in_view,
             self.empty_selected,
-            self.absent_replaced_drawn,
+            self.absent_hid_drawn,
+            self.stood_in_for_absent,
             self.off_view_evicted,
             self.settled_gate_closed_in_band,
         ]
@@ -421,6 +434,9 @@ struct Target {
     failed: FxHashSet<Coords>,
     /// Tiles in view left out because the `min_zoom` descent budget ran out.
     budget_culled: Vec<Coords>,
+    /// Selected tiles, or the finest data, the source has no data for: no
+    /// tile is drawn there unless an ancestor stands in.
+    absent: FxHashSet<Coords>,
 }
 
 impl Target {
@@ -428,6 +444,13 @@ impl Target {
         ancestors_and_self(c)
             .skip(1)
             .any(|a| self.failed.contains(&a))
+    }
+
+    /// Under a tile without data at the source, with no selected tile
+    /// above it standing in.
+    fn is_under_absent_alone(&self, c: Coords) -> bool {
+        ancestors_and_self(c).any(|a| self.absent.contains(&a))
+            && !ancestors_and_self(c).any(|a| self.tiles.contains(&a))
     }
 }
 
@@ -475,8 +498,6 @@ struct Explorer {
     budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     ever_drawn_off_view: BTreeSet<Coords>,
-    /// The tiles the source has no data for.
-    absent: FxHashSet<Coords>,
 }
 
 impl Explorer {
@@ -549,13 +570,11 @@ impl Explorer {
             left_view: BTreeSet::new(),
             budget_culled_before: vec![],
             ever_drawn_off_view: BTreeSet::new(),
-            absent: FxHashSet::default(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
-        explorer.absent = all_tiles(max_zoom)
+        explorer.mock().absent = all_tiles(max_zoom)
             .filter(|c| variant.is_absent_tile(*c, max_zoom))
             .collect();
-        explorer.mock().absent = explorer.absent.clone();
         explorer.max_sse_choices = explorer.level_thresholds(max_zoom);
         let max_sse = explorer.config().1;
         explorer.set_max_sse(max_sse);
@@ -704,9 +723,8 @@ impl Explorer {
 
     /// The reference selection: a tile meeting the error is drawn, else its
     /// children are, except where no child in view has data (each is past
-    /// `max_zoom` or failed), where the tile is the finest data. A tile the
-    /// source has no data for is selected like any other: it covers its area
-    /// with nothing. A tile under `min_zoom` is never drawn; descending from
+    /// `max_zoom`, failed or absent at the source), where the tile is the
+    /// finest data. A tile under `min_zoom` is never drawn; descending from
     /// one that meets the error takes one of the `budget` tiles, in traversal
     /// order, and once they are spent it is left out. A texturized tile outside the frustum is
     /// drawn without descending.
@@ -714,6 +732,7 @@ impl Explorer {
         &self,
         c: Coords,
         failed: &FxHashSet<Coords>,
+        absent: &FxHashSet<Coords>,
         budget: &mut usize,
         out: &mut Target,
     ) -> Selection {
@@ -725,6 +744,9 @@ impl Explorer {
         let leaf = |out: &mut Target| {
             if failed.contains(&c) {
                 out.failed.insert(c);
+                Selection::NoData
+            } else if absent.contains(&c) {
+                out.absent.insert(c);
                 Selection::NoData
             } else {
                 Selection::Tiles(vec![c])
@@ -756,7 +778,7 @@ impl Explorer {
         let (mut without_data, mut with_data) = (false, false);
         let mut tiles = vec![];
         for child in children(c) {
-            match self.select(child, failed, budget, out) {
+            match self.select(child, failed, absent, budget, out) {
                 Selection::NoData => without_data = true,
                 Selection::Culled => {}
                 Selection::Tiles(t) => {
@@ -777,6 +799,7 @@ impl Explorer {
     /// The selected tiles, and the selected tiles that failed for good.
     fn selection(&mut self) -> Target {
         let failed = self.mock().failed.clone();
+        let absent = self.mock().absent.clone();
         let mut budget = if self.variant.min_zoom_budget {
             MIN_ZOOM_BUDGET
         } else {
@@ -786,8 +809,11 @@ impl Explorer {
             tiles: BTreeSet::new(),
             failed: FxHashSet::default(),
             budget_culled: vec![],
+            absent: FxHashSet::default(),
         };
-        if let Selection::Tiles(tiles) = self.select(ROOT, &failed, &mut budget, &mut target) {
+        if let Selection::Tiles(tiles) =
+            self.select(ROOT, &failed, &absent, &mut budget, &mut target)
+        {
             target.tiles = tiles.into_iter().collect();
         }
         target
@@ -1294,21 +1320,24 @@ impl Explorer {
             .filter(|a| self.is_in_view(*a))
             .collect();
         // An empty tile reads as drawn whatever its target: it covers its
-        // area where it is selected or stands in for selected tiles. So does
-        // a tile the source has no data for.
-        let absent = &self.absent;
+        // area where it is selected or stands in for selected tiles.
         let shown_empty: BTreeSet<Coords> = self
             .empty_built()
             .into_iter()
-            .chain(absent.iter().copied())
             .filter(|c| target.tiles.contains(c) || self.is_texturized_fallback(*c, &target.tiles))
             .collect();
-        self.reach.empty_selected |= shown_empty.iter().any(|c| !absent.contains(c));
-        self.reach.absent_replaced_drawn |= before.difference(&after).any(|d| {
-            self.is_drawn_area(*d)
-                && ancestors_and_self(*d)
-                    .skip(1)
-                    .any(|a| absent.contains(&a) && target.tiles.contains(&a))
+        self.reach.empty_selected |= !shown_empty.is_empty();
+        let absent = self.mock().absent.clone();
+        let max_sse = self.config().1;
+        self.reach.absent_hid_drawn |= before
+            .difference(&after)
+            .any(|d| self.is_drawn_area(*d) && target.is_under_absent_alone(*d));
+        self.reach.stood_in_for_absent |= after.iter().any(|p| {
+            target.tiles.contains(p)
+                && self.probe(*p).is_some_and(|sse| sse > max_sse)
+                && children(*p)
+                    .iter()
+                    .any(|c| absent.contains(c) && self.is_in_view(*c))
         });
         let failed = self.mock().failed.clone();
         let rendered: BTreeSet<Coords> =
@@ -1327,6 +1356,7 @@ impl Explorer {
             &requested,
             &target,
             &failed,
+            &absent,
             needed_eviction,
         );
         self.budget_culled_before = target.budget_culled.clone();
@@ -1393,6 +1423,8 @@ impl Explorer {
         requested: &BTreeSet<Coords>,
         selection: &Target,
         failed: &FxHashSet<Coords>,
+        // The tiles the source has no data for.
+        absent: &FxHashSet<Coords>,
         // The memory budget needed eviction when the pass started.
         needed_eviction: bool,
     ) -> Result<(), String> {
@@ -1416,8 +1448,13 @@ impl Explorer {
                     *d != p && ancestors_and_self(*d).any(|a| a == p) && self.is_drawn_area(*d)
                 })
                 .collect();
-            let replaces_kept_tiles =
-                target.contains(&p) && covered.iter().all(|d| selection.is_under_failed(*d));
+            // Kept under a failed tile, or under one without data at the
+            // source that `p` stands in for.
+            let replaces_kept_tiles = target.contains(&p)
+                && covered.iter().all(|d| {
+                    selection.is_under_failed(*d)
+                        || ancestors_and_self(*d).any(|a| selection.absent.contains(&a))
+                });
             // A texturized tile outside the frustum is selected whatever its
             // error.
             let is_selected_outside_frustum = self.variant.texturized
@@ -1451,7 +1488,7 @@ impl Explorer {
             }
         }
         for c in requested {
-            if self.absent.contains(c) {
+            if absent.contains(c) {
                 return Err(format!(
                     "requests-only-selected: {c:?} was requested, but the source has no data there"
                 ));
@@ -1508,6 +1545,7 @@ impl Explorer {
                 && !ancestors_and_self(c)
                     .take_while(|a| *a != was)
                     .any(|a| failed.contains(&a))
+                && !selection.is_under_absent_alone(c)
                 && self.is_drawn_area(c)
             {
                 return Err(format!(
@@ -1561,16 +1599,12 @@ impl Explorer {
         // one); the per-pass `draws-only-selected` checks that none starts
         // there.
         let is_selected_or_kept = |c: &Coords| target.contains(c) || selection.is_under_failed(*c);
-        let empty: BTreeSet<Coords> = self
-            .empty_built()
-            .into_iter()
-            .chain(self.absent.iter().copied())
-            .collect();
+        let empty_built = self.empty_built();
         let shown: BTreeSet<Coords> = self
             .drawn
             .iter()
             .copied()
-            .chain(empty.intersection(target).copied())
+            .chain(empty_built.intersection(target).copied())
             .collect();
         if !target.is_subset(&shown) || !self.drawn.iter().all(is_selected_or_kept) {
             return Err(format!(
@@ -1581,9 +1615,13 @@ impl Explorer {
         let (max_zoom, _) = self.config();
         for c in all_tiles(max_zoom).filter(|c| c.2 == max_zoom) {
             let drawn_over = ancestors_and_self(c).filter(|a| shown.contains(a)).count();
-            // Failed for good, or left out once the descent budget ran out.
-            let has_no_data = ancestors_and_self(c)
-                .any(|a| failed.contains(&a) || selection.budget_culled.contains(&a));
+            // Failed for good, left out once the descent budget ran out, or
+            // without data at the source.
+            let has_no_data = ancestors_and_self(c).any(|a| {
+                failed.contains(&a)
+                    || selection.budget_culled.contains(&a)
+                    || selection.absent.contains(&a)
+            });
             if drawn_over > 1 || (drawn_over == 0 && !has_no_data && self.is_drawn_area(c)) {
                 return Err(format!(
                     "settled-no-hole-no-double: {c:?} is drawn by {drawn_over} tiles: {:?}",
@@ -1693,7 +1731,7 @@ fn it_should_keep_the_traversal_rules_on_any_action_sequence() {
     let strategy = (
         2..=4usize,
         any::<bool>(),
-        0..16u8,
+        0..32u8,
         prop::collection::vec(action(), 0..MAX_ACTIONS),
     );
     let result = runner.run(&strategy, |(max_zoom, budget, variant, actions)| {
@@ -2240,5 +2278,91 @@ fn it_should_keep_the_tiles_under_a_failed_tile_whose_parent_below_min_zoom_has_
             deliver: false,
         },
     ];
-    run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+    let mut explorer = Explorer::with_variant(3, false, variant, KnownBugs::NONE);
+    explorer.mock().absent = [
+        (1, 0, 1),
+        (0, 0, 2),
+        (0, 3, 2),
+        (1, 0, 2),
+        (1, 1, 2),
+        (2, 1, 2),
+        (2, 2, 2),
+        (3, 2, 2),
+        (3, 3, 2),
+    ]
+    .into_iter()
+    .collect();
+    for action in &actions {
+        explorer.apply(action).unwrap();
+    }
+    explorer.check_settled().unwrap();
+}
+
+/// Two zoom-outs select tiles the source has no data for, and their parent
+/// is the finest data with none either: a coarser ancestor stands in, so
+/// the tiles drawn under them stay until it is drawn.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_tiles_without_data_while_an_ancestor_stands_in() {
+    use Action::*;
+    let variant = Variant {
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A clamp-to-ground layer whose source has no data for a tile at
+/// `max_zoom` that does not meet the error: no finer tile has data either,
+/// so it is selected, and the tile above it does not wait on it.
+#[test]
+fn it_should_not_wait_on_a_tile_without_data_at_max_zoom() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 1,
+            deliver: true,
+        },
+        Look {
+            lng: 4,
+            narrow: true,
+        },
+        Look {
+            lng: 4,
+            narrow: false,
+        },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A zoom-out selects a tile the source has no data for, over drawn tiles
+/// under a finer tile that failed for good: the failed tile is not the
+/// selection, so nothing is kept for it.
+#[test]
+fn it_should_hide_the_drawn_tiles_under_a_failed_tile_below_a_selected_tile_without_data() {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        ZoomOut,
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+        GlanceOverBudget(1),
+        ZoomOutAndFail,
+        HoldAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }

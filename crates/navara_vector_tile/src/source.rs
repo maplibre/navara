@@ -18,7 +18,8 @@ pub enum ReadyState {
     Success,
     /// The source knows it has no data at this location (e.g., a tile missing
     /// from a PMTiles archive, a GeoJSON area without features). Nothing is
-    /// fetched, and the tile covers its area like a tile with no features.
+    /// fetched; where no finer tile has data either, the nearest ancestor with
+    /// data is drawn instead, and the tiles drawn under it are not kept.
     Absent,
     /// The request failed, and is not retried (e.g., a network error, an
     /// HTTP error status).

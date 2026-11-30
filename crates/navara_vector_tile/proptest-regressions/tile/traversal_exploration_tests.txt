@@ -4,4 +4,5 @@
 #
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
-cc 92a0896787341156dd484942ca4f5d71c7b6171bfc2ae2cbcb59dd96af4ff527 # shrinks to (3, false, 7, [Look { lng: 4, narrow: false }, LoadSelectedAndGlance { steps: 1, deliver: false }, ZoomOutAndFail, HoldAndGlance { steps: 1, deliver: false }, ZoomOutAndFail, ZoomOut, HoldAndGlance { steps: 0, deliver: false }])
+cc 66fd949534e185ec91168911a10900846118c0c59384fd829834d9decb6e4716 # shrinks to (4, false, 16, [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut])
+cc 40572934e453e1d311cd3019c5e7db68b16e75c40f9e87e044d3a198040d1710 # shrinks to (4, false, 18, [ZoomOut, HoldAndGlance { steps: 0, deliver: false }, GlanceOverBudget(1), ZoomOutAndFail, HoldAndGlance { steps: 1, deliver: false }])
