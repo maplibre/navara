@@ -24,11 +24,19 @@
  * `vector` layer `polyline` materials on `geojson` lines about 20 km long,
  * which cross several tile boundaries: a draped line (top), a `tiled` line
  * 30 m up with a stepped gradient (middle) and an untiled line 30 m up
- * (bottom). Their progress is MapLibre's `line-progress`, by Web Mercator
+ * (third row). Their progress is MapLibre's `line-progress`, by Web Mercator
  * length over the whole line, so the straight east-west lines change color
  * evenly with longitude across tile boundaries. The draped line's colors
  * repeat on a thin `PolylineMeshDesc` just south of it, whose progress, in
- * meters along an east-west line, is the same.
+ * meters along an east-west line, is the same. The bottom row draws the
+ * stepped gradient on a draped line and on the outline of a polygon around
+ * it (`geometryTypes: ["line", "polygon"]`): an outline has no progress, so
+ * it is blue, the color at progress 0, in every tile.
+ *
+ * `?case=long` looks down at the start of a `PolylineMeshDesc` about 50 km
+ * long whose gradient fades it in over its first 40 m (a stop at
+ * 40 / `lineLength`), next to 10 m ticks: the fade must end near the 40 m
+ * tick, within a ramp texel of about 12 m.
  */
 import ThreeView, {
   Color,
@@ -572,6 +580,53 @@ view.addLayer({
     lit: false,
   },
 });
+// A polygon outline has no progress: it takes the color at progress 0.
+const outlineRow = LAYER_LINE.lat - 3 * LAYER_ROW_STEP;
+view.addLayer({
+  type: "vector",
+  source: view.addSource({
+    type: "geojson",
+    data: {
+      type: "FeatureCollection",
+      features: [
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "LineString",
+            coordinates: [
+              [LAYER_LINE.west, outlineRow],
+              [LAYER_LINE.east, outlineRow],
+            ],
+          },
+        },
+        {
+          type: "Feature",
+          properties: {},
+          geometry: {
+            type: "Polygon",
+            coordinates: [
+              [
+                [LAYER_LINE.west, outlineRow - 0.004],
+                [LAYER_LINE.east, outlineRow - 0.004],
+                [LAYER_LINE.east, outlineRow + 0.004],
+                [LAYER_LINE.west, outlineRow + 0.004],
+                [LAYER_LINE.west, outlineRow - 0.004],
+              ],
+            ],
+          },
+        },
+      ],
+    },
+  }),
+  polyline: {
+    width: 6,
+    clampToGround: true,
+    geometryTypes: ["line", "polygon"],
+    gradient: STEPS,
+  },
+});
+
 // The draped line's reference: the same gradient on a mesh, a little south.
 view.addMesh<PolylineMeshDesc>({
   polyline: {
@@ -587,8 +642,8 @@ view.addMesh<PolylineMeshDesc>({
 const layersView = () =>
   view.setCamera({
     lng: (LAYER_LINE.west + LAYER_LINE.east) / 2,
-    lat: LAYER_LINE.lat - LAYER_ROW_STEP,
-    height: 30_000,
+    lat: LAYER_LINE.lat - 1.5 * LAYER_ROW_STEP,
+    height: 34_000,
     heading: 0,
     pitch: -90,
     roll: 0,
@@ -607,8 +662,60 @@ cameraFolder.addButton({ title: "oblique" }).on("click", () =>
     roll: 0,
   }),
 );
-if (new URLSearchParams(location.search).get("case") === "layer") {
+// ── Long line: a 40 m fade at the start of a 50 km line ────────────────────
+
+const LONG_LINE = { lng: 140.0, lat: 35.5, length: 0.55 };
+const longLine = view.addMesh<PolylineMeshDesc>({
+  polyline: {
+    positions: [
+      { lng: LONG_LINE.lng, lat: LONG_LINE.lat, height: 0 },
+      { lng: LONG_LINE.lng + LONG_LINE.length, lat: LONG_LINE.lat, height: 0 },
+    ],
+    width: 12,
+    clampToGround: true,
+  },
+  lit: false,
+});
+longLine.update({
+  polyline: {
+    gradient: [
+      stop(0, PINK, 0),
+      stop(Math.min(40 / longLine.ref.lineLength, 1), PINK),
+    ],
+  },
+});
+// Ticks every 10 m along the line's first 80 m, the 40 m one longer.
+const metersPerDegree =
+  (2 * Math.PI * 6_378_137 * Math.cos((LONG_LINE.lat * Math.PI) / 180)) / 360;
+for (let meters = 0; meters <= 80; meters += 10) {
+  const lng = LONG_LINE.lng + meters / metersPerDegree;
+  const half = meters === 40 ? 0.00012 : 0.00006;
+  view.addMesh<PolylineMeshDesc>({
+    polyline: {
+      positions: [
+        { lng, lat: LONG_LINE.lat + 0.00008, height: 0 },
+        { lng, lat: LONG_LINE.lat + 0.00008 + half, height: 0 },
+      ],
+      width: 2,
+      clampToGround: true,
+      color: new Color().setStyle("#ffffff"),
+    },
+    lit: false,
+  });
+}
+
+const caseParam = new URLSearchParams(location.search).get("case");
+if (caseParam === "layer") {
   layersView();
+} else if (caseParam === "long") {
+  view.setCamera({
+    lng: LONG_LINE.lng + 40 / metersPerDegree,
+    lat: LONG_LINE.lat,
+    height: 120,
+    heading: 0,
+    pitch: -90,
+    roll: 0,
+  });
 } else {
   topDown();
 }
