@@ -149,6 +149,8 @@ layers.toneMapping.update({ toneMapping: { mode: ToneMappingMode.NEUTRAL } });
 view.toneMappingExposure = 10; // satellite imagery; around 3 for a bright style
 ```
 
+In the forward-lit scene (`addDefaultPhotorealScene()` without `deferredLighting`), [Bright basemap with the photoreal scene](../../../three_default_descs/light-desc/about/#bright-basemap-with-the-photoreal-scene) combines this exposure with a white sun, which removes the warm tint the atmosphere gives the sunlight.
+
 ## Notes
 
 By applying appropriate tone mapping, you can convert HDR rendering results into visually appealing images. The AGX mode is used by default and provides well-balanced results. Exposure can be adjusted with `view.toneMappingExposure`.

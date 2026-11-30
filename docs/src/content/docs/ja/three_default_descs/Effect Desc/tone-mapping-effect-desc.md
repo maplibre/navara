@@ -149,6 +149,8 @@ layers.toneMapping.update({ toneMapping: { mode: ToneMappingMode.NEUTRAL } });
 view.toneMappingExposure = 10; // 衛星画像の場合。明るいスタイルなら 3 前後
 ```
 
+フォワードライティングのシーン（`deferredLighting` を指定しない `addDefaultPhotorealScene()`）では、この露出に白い太陽光を組み合わせると、大気が太陽光に与える暖色寄りの色味もなくなります（[フォトリアルなシーンで明るいベースマップを使う](../../../three_default_descs/light-desc/about/#フォトリアルなシーンで明るいベースマップを使う)を参照）。
+
 ## 備考
 
 適切なトーンマッピングを適用することで、HDRレンダリングの結果を視覚的に魅力的な画像に変換できます。AGXモードはデフォルトで使用され、バランスの取れた結果を提供します。`view.toneMappingExposure`で露出を調整できます。
