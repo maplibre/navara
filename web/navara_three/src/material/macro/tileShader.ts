@@ -188,15 +188,16 @@ export function generateTileNormalFragmentMaps(
 ): string {
   const hillshadeBlock = features.hasHillshade
     ? `
-    // attr-atlas normal: .a flags whether a hillshade slot won this pixel.
+    // .a is the hillshade's opacity, 0 where no hillshade is drawn.
     vec4 atlasNormalSample = texture2D(uNormalAtlas, vOrigUv);
-    if (atlasNormalSample.a > 0.5) {
+    if (atlasNormalSample.a > 0.0) {
       vec3 demNormal = atlasNormalSample.rgb * 2.0 - 1.0;
       demNormal = normalize(demNormal);
       demNormal.xy *= uHillshadeExaggeration;
       demNormal = normalize(demNormal);
 
       // Build tangent-space basis from the geometric normal (= N).
+      vec3 N = normalize(vPosition);
       vec3 up = vec3(0.0, 0.0, 1.0);
       vec3 T = normalize(cross(up, N));
       if (length(T) < 0.001) T = vec3(1.0, 0.0, 0.0); // pole fallback
@@ -204,7 +205,11 @@ export function generateTileNormalFragmentMaps(
       mat3 TBN = mat3(T, B, N);
 
       vec3 worldDemNormal = normalize(TBN * demNormal);
-      normal = normalize(mat3(viewMatrix) * worldDemNormal);
+      vec3 hillshadeNormal = normalize(mat3(viewMatrix) * worldDemNormal);
+      // Full opacity replaces the normal outright.
+      normal = atlasNormalSample.a < 1.0
+        ? normalize(mix(normal, hillshadeNormal, atlasNormalSample.a))
+        : hillshadeNormal;
     }
     `
     : "";
@@ -236,11 +241,10 @@ export function generateTileNormalFragmentMaps(
     : "";
 
   return `
-  #if USE_VERTEX_NORMAL && !USE_HILLSHADE
+  #if USE_VERTEX_NORMAL
     // Keep the interpolated per-vertex normal (already in view space via three.js).
   #else
-    vec3 N = normalize(vPosition);
-    normal = normalize(mat3(viewMatrix) * N);
+    normal = normalize(mat3(viewMatrix) * normalize(vPosition));
   #endif
   ${hillshadeBlock}
   vec3 origNormal = vec3(normal);

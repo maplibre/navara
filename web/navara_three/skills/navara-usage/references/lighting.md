@@ -6,7 +6,7 @@ Lighting only affects surfaces that carry **normals**. Anything without normals 
 
 - meshes / GLTF models that ship vertex normals
 - `quantized-mesh` terrain loaded with `requestVertexNormals: true`
-- `raster-dem` terrain rendered with a `hillshade` material
+- `raster-dem` terrain rendered with a `hillshade` material (while its layer's `raster.opacity` is above 0)
 - the bare globe when the view was constructed with `useNormal: true` (init-only) — needed for the sun to shade the globe when no terrain or hillshade layer supplies normals
 
 Non-draped vector polylines are lit too and draw black with zero lights: [vector-styling.md](vector-styling.md).

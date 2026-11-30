@@ -9,7 +9,7 @@ sidebar:
 
 ## 基本的な使い方
 
-`Color` クラスは、メソッドチェーンを使用して色を設定します。コンストラクタは引数を取らず、`setRGB()`、`setHex()`、`setStyle()` のいずれかのメソッドで色を設定します。
+`Color` クラスは、メソッドチェーンを使用して色を設定します。`setRGB()`、`setHex()`、`setStyle()` のいずれかのメソッドで色を設定するか、同じ形式の値を[コンストラクタ](#constructor)に渡します。
 
 ```typescript
 import { Color } from "@navaramap/three";
@@ -22,6 +22,30 @@ const green = new Color().setHex(0x00ff00);
 
 // CSS カラー文字列で設定
 const blue = new Color().setStyle("#0000ff");
+```
+
+## Constructor :since[0.3.2]
+
+```typescript
+new Color()
+new Color(r: number, g: number, b: number)
+new Color(hex: number)
+new Color(style: string)
+```
+
+引数を省略すると白になります。コンストラクタはまず引数を検証します。RGB の各成分は有限の数値、16進数の値は `0x000000` から `0xffffff` までの整数でなければなりません。この検証に失敗する引数や、2つの数値や `NaN` の成分など、どの形式にも当てはまらない引数を渡すと、白のままにせず `TypeError` を投げます。有効な引数は、`setRGB()`、`setHex()`、`setStyle()` と同じく sRGB カラースペースで色を設定します。セッター自体は引数を検証しません。未知の CSS カラー文字列は、`setStyle()` と同じく警告を出力して白のままにします。
+
+three.js の `Color` の `new Color(r, g, b)` はリニアの値として読みますが、こちらの `new Color(r, g, b)` は sRGB の値として読みます。そのため `new Color(0.5, 0.5, 0.5)` は、ここでは `0x808080`、three.js では `0xbcbcbc` になります。
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const red = new Color(1.0, 0.0, 0.0);
+const green = new Color(0x00ff00);
+const blue = new Color("#0000ff");
+const white = new Color();
 ```
 
 ## Methods
