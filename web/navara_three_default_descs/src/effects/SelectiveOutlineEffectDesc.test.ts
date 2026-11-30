@@ -67,6 +67,17 @@ describe("SelectiveOutlineEffectDesc inner edges", () => {
     });
   });
 
+  it("drop the fade on an update with null", () => {
+    const desc = create({
+      selectiveOutline: { innerEdgeFadeDistance: [700, 1200] },
+    });
+    desc.onUpdateConfig({ selectiveOutline: { innerEdgeThreshold: 1 } });
+    expect(outline(desc).innerEdgeFadeDistance).toEqual([700, 1200]);
+
+    desc.onUpdateConfig({ selectiveOutline: { innerEdgeFadeDistance: null } });
+    expect(outline(desc).innerEdgeFadeDistance).toBeUndefined();
+  });
+
   it.each([
     [[1200, 700]],
     [[700, 700]],

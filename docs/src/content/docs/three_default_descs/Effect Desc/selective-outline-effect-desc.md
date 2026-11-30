@@ -130,9 +130,9 @@ import { Color } from "@navaramap/three";
 
 ### innerEdgeFadeDistance :since[0.3.2]
 
-**Type:** `readonly [number, number] | undefined`
+**Type:** `readonly [number, number] | null | undefined`
 
-**Description:** Distances from the camera in meters `[start, end]` over which inner edges fade out: drawn in full up to `start` and gone from `end`. Both values must be finite, with `0 <= start < end`, or a `RangeError` is thrown. When unset, inner edges are drawn at every distance. The outer contour is never faded. Applies while `innerEdges` is on.
+**Description:** Distances from the camera in meters `[start, end]` over which inner edges fade out: drawn in full up to `start` and gone from `end`. Both values must be finite, with `0 <= start < end`, or a `RangeError` is thrown. When unset or `null`, inner edges are drawn at every distance, and `update()` with `null` removes a fade set earlier. The outer contour is never faded. Applies while `innerEdges` is on.
 
 **Default:** `undefined` (no fade)
 
@@ -376,4 +376,5 @@ const cubeDesc = view.addMesh<BoxMeshDesc>({
 - Inner edges (`innerEdges`) come from the depth of the scene:
   - Two faces in one plane, such as the flush walls of two touching buildings, get no line between them.
   - A curved surface built from flat facets but shaded smooth, such as a round tower or a tube, gets a line at each facet edge sharper than `innerEdgeThreshold`.
+  - A gap between outlined objects narrower than a pixel, such as two buildings that almost touch, gets a broken line where some pixels see into the gap.
   - An object without the effect that is drawn over an outlined object can get inner lines in the outline color where it covers it. This includes terrain shown through an outlined object with `hideUnderground: false`.

@@ -55,10 +55,11 @@ export type SelectiveOutlineConfig = {
   innerEdgeThreshold?: number;
   /**
    * Distances from the camera in meters `[start, end]` over which inner
-   * edges fade out, with `0 <= start < end < Infinity`. Unset (default),
-   * inner edges are drawn at every distance.
+   * edges fade out, with `0 <= start < end < Infinity`. Unset or `null`
+   * (default), inner edges are drawn at every distance; `null` in an update
+   * removes a fade.
    */
-  innerEdgeFadeDistance?: readonly [number, number];
+  innerEdgeFadeDistance?: readonly [number, number] | null;
 };
 
 export type SelectiveOutlineEffectConfig = {
@@ -124,7 +125,7 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
         innerEdges: c.innerEdges ?? false,
         innerEdgeThreshold:
           c.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
-        innerEdgeFadeDistance: c.innerEdgeFadeDistance,
+        innerEdgeFadeDistance: c.innerEdgeFadeDistance ?? undefined,
       },
     };
 
@@ -169,9 +170,10 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
         outlineUpdates.innerEdgeThreshold;
     }
     if (outlineUpdates.innerEdgeFadeDistance !== undefined) {
-      assertInnerEdgeFadeDistance(outlineUpdates.innerEdgeFadeDistance);
-      this.config.selectiveOutline.innerEdgeFadeDistance =
-        outlineUpdates.innerEdgeFadeDistance;
+      // null removes the fade.
+      const fade = outlineUpdates.innerEdgeFadeDistance ?? undefined;
+      if (fade) assertInnerEdgeFadeDistance(fade);
+      this.config.selectiveOutline.innerEdgeFadeDistance = fade;
     }
     if (outlineUpdates.resolutionScale !== undefined) {
       this.config.selectiveOutline.resolutionScale =
@@ -487,7 +489,7 @@ class SelectiveOutlinePass extends PostProcessingPass {
       this.edgeDetectMaterial,
       config.innerEdges ?? false,
       config.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
-      config.innerEdgeFadeDistance,
+      config.innerEdgeFadeDistance ?? undefined,
       mrt?.depthBuffer,
       this.getCamera(),
     );

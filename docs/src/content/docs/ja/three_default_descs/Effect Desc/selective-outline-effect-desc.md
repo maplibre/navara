@@ -130,9 +130,9 @@ import { Color } from "@navaramap/three";
 
 ### innerEdgeFadeDistance :since[0.3.2]
 
-**Type:** `readonly [number, number] | undefined`
+**Type:** `readonly [number, number] | null | undefined`
 
-**Description:** 内側の線がフェードアウトするカメラからの距離をメートル単位の `[start, end]` で指定します。`start` までは完全に描画し、`end` から先は描画しません。両方とも有限の値で `0 <= start < end` を満たす必要があり、満たさない場合は `RangeError` が投げられます。指定しない場合は、どの距離でも内側の線を描画します。外側の輪郭はフェードしません。`innerEdges` が有効なときに適用されます。
+**Description:** 内側の線がフェードアウトするカメラからの距離をメートル単位の `[start, end]` で指定します。`start` までは完全に描画し、`end` から先は描画しません。両方とも有限の値で `0 <= start < end` を満たす必要があり、満たさない場合は `RangeError` が投げられます。指定しない場合や `null` の場合は、どの距離でも内側の線を描画します。`update()` で `null` を指定すると、設定済みのフェードを解除します。外側の輪郭はフェードしません。`innerEdges` が有効なときに適用されます。
 
 **Default:** `undefined`（フェードしない）
 
@@ -377,4 +377,5 @@ const cubeDesc = view.addMesh<BoxMeshDesc>({
 - 内側の線（`innerEdges`）はシーンの深度から検出します。
   - 接する 2 つの建物の揃った壁のように同じ平面上にある 2 つの面の間には、線が入りません。
   - 円形の塔やチューブのように、平らな面の集まりを滑らかに陰影付けした曲面では、`innerEdgeThreshold` より鋭い面の継ぎ目ごとに線が入ります。
+  - ほとんど接している 2 つの建物の間のように、Outline 対象のオブジェクトの間の隙間が 1 ピクセルより狭いと、隙間の奥が見えるピクセルだけに線が入り、途切れた線になります。
   - エフェクトを適用していないオブジェクトが Outline 対象のオブジェクトの手前に描画されると、重なる部分に Outline の色で内側の線が入ることがあります。`hideUnderground: false` で Outline 対象のオブジェクト越しに見える地形も同様です。
