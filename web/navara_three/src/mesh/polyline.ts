@@ -644,6 +644,9 @@ export class PolylineMesh
     return !!state && drawsTranslucent(state);
   }
 
+  /** See {@link DrapeBakedMesh}. A draped line's width follows the zoom. */
+  readonly drapeZoomDependent = true;
+
   get emissiveColor(): number {
     return this.getEnhancer().states().emissiveColor;
   }

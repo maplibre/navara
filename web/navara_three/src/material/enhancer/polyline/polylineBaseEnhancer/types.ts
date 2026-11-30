@@ -149,6 +149,9 @@ export type PolylineBaseRefs = {
   uOpacity: UniformValue<number>;
   nvr_uPickingCoord: UniformValue<Vector2>;
   uDrapeRtSize: UniformValue<number>;
+  /** Not a per-material ref: `updateUniforms` binds the shared
+   * `DRAPE_TEXELS_PER_PIXEL_UNIFORM`, which the compositor sets per bake. */
+  uDrapeTexelsPerPixel?: UniformValue<number>;
   uLineDashRow: UniformValue<number>;
   uLineBlur: UniformValue<number>;
 

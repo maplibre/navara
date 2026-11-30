@@ -1,6 +1,7 @@
 import { Vector2 } from "three";
 import { describe, expect, it } from "vitest";
 
+import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "../../../../tileTexture/drapeLineScale";
 import type { ShaderUniforms } from "../../MaterialEnhancer";
 
 import { createBaseMutates } from "./mutates";
@@ -58,6 +59,16 @@ describe("polylineBaseEnhancer/mutates", () => {
       expect(uniforms.nvr_uPickable?.value).toBe(1);
       expect(uniforms.uDrapeRtSize?.value).toBe(1024);
       expect(uniforms.uOpacity?.value).toBe(0.4);
+    });
+
+    it("should share the drape line scale every bake sets", () => {
+      const mutates = createBaseMutates(false);
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, DEFAULT_BASE_STATE);
+
+      expect(uniforms.uDrapeTexelsPerPixel).toBe(
+        DRAPE_TEXELS_PER_PIXEL_UNIFORM,
+      );
     });
   });
 

@@ -219,11 +219,10 @@ line.
 The flat path therefore lays the pattern out along the original line
 (`line_distance_and_ends.xy`), from its start, in a unit of the line width
 rounded up to a power of two of the position's units (`nvr_vLineDashUnit`).
-A drape level has
-half the texel size of the one above, so the unit halves with it: the periods
-of a finer bake keep every boundary of a coarser one, and the dashes of two
-tiles at different levels line up, one size apart, without a cut at the tile
-edge. The phase uses the same integer reduction as the volume path, with
+Every drape level draws a line at one width on the ground, its width in
+pixels at the view's quantized zoom (`drapeLineScale.ts`), so every level
+takes the same unit and the dashes of two tiles at different levels line up
+without a cut at the tile edge. The phase uses the same integer reduction as the volume path, with
 `FLAT_LINE_DISTANCE_HIGH_STEP` as the step.
 
 ## Constraints

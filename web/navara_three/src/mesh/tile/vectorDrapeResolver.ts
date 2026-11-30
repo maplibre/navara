@@ -12,6 +12,10 @@ import type { TileHandler } from "../../event/context";
 import type { TexturizedSceneByTileCoordinates } from "../../scene";
 import type { TextureOptions } from "../../textures";
 import type { TileTextureCompositor } from "../../tileTexture";
+import {
+  drapeTexelsPerPixel,
+  terrainTileMercatorWidth,
+} from "../../tileTexture/drapeLineScale";
 import { PolygonMesh } from "../polygon";
 import { PolylineMesh } from "../polyline";
 
@@ -75,6 +79,9 @@ export type VectorDrapeHost = {
   textureOptions: TextureOptions;
   /** Drape render target side length in texels. */
   drapeRtSize: number;
+  /** Whether the terrain is tiled Geographic (two root tiles) rather than
+   * WebMercator; with the tile's level it gives the tile's width. */
+  isGeographicTiling: boolean;
   /** Texturized-vector slot budget (the region's width). */
   numTexturizedVector: number;
   /** First texturized-vector slot index (the region is `[from, maxTextures)`). */
@@ -109,6 +116,9 @@ export class VectorDrapeResolver implements DrapeResolver {
   // path: the resolve averages id-encoded colors along feature edges into
   // batch ids that don't exist (see renderVectorScenes).
   private pickBake = false;
+  // The terrain tile's width as a fraction of the world's, read on the first
+  // bake that draws a line (see `drapeLineScale.ts`).
+  private mercatorWidth: number | undefined;
 
   constructor(private readonly host: VectorDrapeHost) {}
 
@@ -142,11 +152,18 @@ export class VectorDrapeResolver implements DrapeResolver {
     const signature = this.signature();
     if (signature !== this.prevSignature) {
       this.prevSignature = signature;
+      const lineTexelsPerPixel = this.lineTexelsPerPixel();
       this.host.compositor.renderVectorScenes(
         this.vectorSlots,
         this.renderTargets,
-        { antialias: !this.pickBake },
+        {
+          antialias: !this.pickBake,
+          lineTexelsPerPixel: lineTexelsPerPixel ?? 1,
+        },
       );
+      // Without the tile's level the lines were baked one texel per pixel;
+      // bake them again next frame.
+      if (lineTexelsPerPixel === undefined) this.prevSignature = "";
       this.bindSlots();
       this.host.compositor.markDirty(this.host.handle, "vector-revision");
     }
@@ -308,11 +325,14 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Identity of the current slot set + the backing scenes' content. A change means
-   * the offscreen scenes must be re-baked and the per-slot material state re-bound.
+   * Identity of the current slot set + the backing scenes' content, and the
+   * quantized zoom while a scene draws lines, whose width follows it. A change
+   * means the offscreen scenes must be re-baked and the per-slot material state
+   * re-bound.
    */
   private signature(): string {
-    return this.vectorSlots
+    let zoomDependent = false;
+    const slotsSig = this.vectorSlots
       .map((slot) => {
         const sourceSig = slot.sources
           .map((s) => {
@@ -320,12 +340,38 @@ export class VectorDrapeResolver implements DrapeResolver {
               s.tileHandle,
               slot.layerId,
             );
+            if (scene?.hasZoomDependentMesh) zoomDependent = true;
             return `${s.tileHandle}@${s.uvOffset[0]},${s.uvOffset[1]},${s.uvScale[0]},${s.uvScale[1]}#${scene?.revision ?? -1}:${scene?.children.length ?? 0}`;
           })
           .join(",");
         return `${slot.layerId}[${sourceSig}]`;
       })
       .join("|");
+    return zoomDependent
+      ? `${slotsSig}~${this.host.compositor.lineZoom}`
+      : slotsSig;
+  }
+
+  /** Drape texels per pixel of line width on this tile at the view's
+   * quantized zoom; one until the view knows its zoom, and undefined while
+   * the tile's level cannot be read. */
+  private lineTexelsPerPixel(): number | undefined {
+    const zoom = this.host.compositor.lineZoom;
+    if (zoom === undefined) return 1;
+    if (this.mercatorWidth === undefined) {
+      const tile = this.host.tileHandler.getTile(this.host.handle);
+      if (!tile) return undefined;
+      // Both getters hand out owned wasm objects.
+      const coords = tile.coords;
+      const level = coords.z;
+      coords.free();
+      tile.free();
+      this.mercatorWidth = terrainTileMercatorWidth(
+        level,
+        this.host.isGeographicTiling,
+      );
+    }
+    return drapeTexelsPerPixel(this.host.drapeRtSize, zoom, this.mercatorWidth);
   }
 
   /**

@@ -207,6 +207,13 @@ export class TileMesh
 
     this.tileHandler = tileHandler;
 
+    // The globe tiling scheme is fixed for this mesh's lifetime (a runtime
+    // scheme flip drains and rebuilds every tile), so the drape resolvers
+    // read it once here. `mesh.globe` clones a wasm object; release it.
+    const globe = mesh.globe;
+    const isGeographicTiling = globe.isGeographicTiling;
+    globe.free();
+
     // Vector layers always resolve through the baked drape path (WebMercator
     // terrain is its degenerate identity case).
     this.vectorDrape = new VectorDrapeResolver({
@@ -216,19 +223,13 @@ export class TileMesh
       texturizedScenes: texturizedSceneByTileCoordinates,
       textureOptions,
       drapeRtSize: this.drapeRtSize,
+      isGeographicTiling,
       numTexturizedVector: this.numTexturizedVector,
       texturizedSceneIndexFrom: this.texturizedSceneIndexFrom,
       material: () => this.material,
       reportDrapeGpuBytes: () => this.reportDrapeGpuBytesIfChanged(),
     });
 
-    // The globe tiling scheme is fixed for this mesh's lifetime (a runtime
-    // scheme flip drains and rebuilds every tile), so the raster drape
-    // resolver is chosen once here. `mesh.globe` clones a wasm object;
-    // release it.
-    const globe = mesh.globe;
-    const isGeographicTiling = globe.isGeographicTiling;
-    globe.free();
     this.rasterDrape = isGeographicTiling
       ? new BakedRasterDrapeResolver({
           handle,

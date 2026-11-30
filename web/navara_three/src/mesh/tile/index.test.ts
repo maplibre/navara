@@ -39,6 +39,11 @@ function drapedMesh(): Mesh {
   return new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial());
 }
 
+/** A draped mesh whose bake follows the view's zoom, as a polyline's. */
+function drapedLineMesh(): Mesh {
+  return Object.assign(drapedMesh(), { drapeZoomDependent: true });
+}
+
 /** One Rust-resolved vector-tile state (identity WebMercator drape). */
 function state(layerId: string, tileHandle: bigint) {
   return {
@@ -54,7 +59,14 @@ function state(layerId: string, tileHandle: bigint) {
 function makeTile({
   atlasSize = 512,
   atlasAllocated = false,
-}: { atlasSize?: number; atlasAllocated?: boolean } = {}) {
+  level = 0,
+  geographic = false,
+}: {
+  atlasSize?: number;
+  atlasAllocated?: boolean;
+  level?: number;
+  geographic?: boolean;
+} = {}) {
   const texturizedScenes = new TexturizedSceneByTileCoordinates(
     createMockRenderer(),
   );
@@ -71,6 +83,8 @@ function makeTile({
     // desktop and mobile; this mock is parameterized so the sizing math can be
     // exercised at other side lengths too.
     size: atlasSize,
+    // The view's zoom, quantized; see `setLineZoom`.
+    lineZoom: undefined as number | undefined,
     // The MRT composite pass runs only when dirty, and _onBeforeRender returns
     // right after the vector bake when it isn't.
     cache: { isDirty: vi.fn().mockReturnValue(false) },
@@ -95,7 +109,10 @@ function makeTile({
     tileMapByHandle: new Map(),
     tileHandler: {
       getVectorTileStates,
-      getTile: vi.fn().mockReturnValue({ coords: { x: 0, y: 0, z: 0 } }),
+      getTile: vi.fn(() => ({
+        coords: { x: 0, y: 0, z: level, free: vi.fn() },
+        free: vi.fn(),
+      })),
       reportDrapeGpuBytes,
     },
   } as unknown as ConstructorParameters<typeof TileMesh>[0];
@@ -104,7 +121,7 @@ function makeTile({
     tile_handle: 1n,
     // WebMercator tiling → the direct (no-op) raster drape resolver, keeping
     // the baked-raster machinery out of these vector-drape tests.
-    globe: { isGeographicTiling: false, free: vi.fn() },
+    globe: { isGeographicTiling: geographic, free: vi.fn() },
   } as unknown as ConstructorParameters<typeof TileMesh>[1];
 
   const tile = new TileMesh(ctx, meshAdded);
@@ -259,6 +276,136 @@ describe("TileMesh vector bake dirty-gating", () => {
     frame(tile);
     frame(tile);
     expect(getVectorTileStates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TileMesh draped line width", () => {
+  it("re-bakes draped lines when the quantized zoom changes", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile();
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+
+    compositor.lineZoom = 12;
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+
+    compositor.lineZoom = 12.5;
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+  });
+
+  it("keeps a bake without lines across zoom changes", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile();
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedMesh(), 0);
+
+    compositor.lineZoom = 12;
+    frame(tile);
+    compositor.lineZoom = 12.5;
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    // [terrain level, Geographic tiling, zoom, texels per pixel]
+    [12, false, 12, 1],
+    [11, false, 12, 0.5],
+    [13, false, 12, 2],
+    [11, true, 12, 1],
+    [12, false, 12.5, 2 ** -0.5],
+  ])(
+    "bakes a level-%i tile (Geographic %s) at zoom %f with %f texels per pixel",
+    (level, geographic, zoom, texelsPerPixel) => {
+      const {
+        tile,
+        compositor,
+        texturizedScenes,
+        renderVectorScenes,
+        getVectorTileStates,
+      } = makeTile({ level, geographic });
+      getVectorTileStates.mockReturnValue([state("a", 1n)]);
+      texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+
+      compositor.lineZoom = zoom;
+      frame(tile);
+      expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+        lineTexelsPerPixel: expect.closeTo(texelsPerPixel, 10),
+      });
+    },
+  );
+
+  it("keeps a bake whose line is hidden across zoom changes", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile();
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    const line = drapedLineMesh();
+    line.visible = false;
+    texturizedScenes.add(1n, "a", drapedMesh(), 0);
+    texturizedScenes.add(1n, "a", line, 0);
+
+    compositor.lineZoom = 12;
+    frame(tile);
+    compositor.lineZoom = 12.5;
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+  });
+
+  it("bakes again once the tile's level can be read", () => {
+    const {
+      tile,
+      ctx,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile({ level: 11 });
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+    const getTile = (
+      ctx as unknown as { tileHandler: { getTile: ReturnType<typeof vi.fn> } }
+    ).tileHandler.getTile;
+    getTile.mockReturnValueOnce(undefined);
+
+    compositor.lineZoom = 12;
+    frame(tile);
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: 0.5,
+    });
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+  });
+
+  it("maps a pixel to a texel until the view knows its zoom", () => {
+    const { tile, texturizedScenes, renderVectorScenes, getVectorTileStates } =
+      makeTile({ level: 5 });
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+
+    frame(tile);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: 1,
+    });
   });
 });
 
