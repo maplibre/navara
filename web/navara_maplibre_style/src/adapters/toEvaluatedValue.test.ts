@@ -669,78 +669,103 @@ describe("toEvaluatedValue", () => {
   });
 
   describe("fill-extrusion layer conversion", () => {
-    it("should convert base=0, top>0 to height=0 and extrudedHeight=top", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
+    const layer: StyleLayer = {
+      id: "test",
+      type: "fill-extrusion",
+      source: "test",
+    };
 
-      const paintValues = {
-        "fill-extrusion-base": 0,
-        "fill-extrusion-height": 50,
-      };
+    // Per-feature values are absolute: the bottom cap at `height`, the top
+    // cap at `extrudedHeight`.
+    it.each([
+      { base: 0, top: 50, height: 0, extrudedHeight: 50 },
+      { base: 20, top: 80, height: 20, extrudedHeight: 80 },
+      // MapLibre clamps both caps to ground level.
+      { base: -30, top: 40, height: 0, extrudedHeight: 40 },
+      { base: 10, top: -5, height: 10, extrudedHeight: 0 },
+      // Kept as given when the top is below the base, as in MapLibre.
+      { base: 100, top: 50, height: 100, extrudedHeight: 50 },
+    ])(
+      "should place base=$base, height=$top at $height..$extrudedHeight",
+      ({ base, top, height, extrudedHeight }) => {
+        const result = toEvaluatedValue(layer, {
+          "fill-extrusion-base": base,
+          "fill-extrusion-height": top,
+        });
 
-      const result = toEvaluatedValue(layer, paintValues);
+        expect(result.height).toBe(height);
+        expect(result.extrudedHeight).toBe(extrudedHeight);
+      },
+    );
 
-      expect(result.height).toBe(0);
-      expect(result.extrudedHeight).toBe(50);
-    });
-
-    it("should convert base>0, top>base to height=base and extrudedHeight=(top-base)", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      const paintValues = {
-        "fill-extrusion-base": 20,
-        "fill-extrusion-height": 80,
-      };
-
-      const result = toEvaluatedValue(layer, paintValues);
-
-      expect(result.height).toBe(20);
-      expect(result.extrudedHeight).toBe(60); // 80 - 20
-    });
-
-    it("should clamp negative delta when base>top (height=base, no extrudedHeight)", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      const paintValues = {
-        "fill-extrusion-base": 100,
-        "fill-extrusion-height": 50,
-      };
-
-      const result = toEvaluatedValue(layer, paintValues);
-
-      // Base is still set to height
-      expect(result.height).toBe(100);
-      // But extrudedHeight should not be set (delta clamped to 0, then filtered by > 0 check)
-      expect(result.extrudedHeight).toBeUndefined();
-    });
-
-    it("should use defaults (0) when values are missing", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      // Missing both base and height
-      const paintValues = {};
-
-      const result = toEvaluatedValue(layer, paintValues);
+    it("should set both caps to 0 when values are missing", () => {
+      const result = toEvaluatedValue(layer, {});
 
       expect(result.height).toBe(0);
-      // extrudedHeight not set because delta = max(0, 0 - 0) = 0, which fails > 0 check
-      expect(result.extrudedHeight).toBeUndefined();
+      expect(result.extrudedHeight).toBe(0);
     });
+  });
+});
+
+// standard: MapLibre Style Spec line-blur
+// ref: https://maplibre.org/maplibre-style-spec/layers/#line-blur
+describe("line-blur", () => {
+  const engine = new JsStyleEngine();
+  const blurAt = (
+    lineBlur: unknown,
+    properties: Record<string, unknown>,
+    zoom: number,
+  ) => {
+    const layer = {
+      id: "lines",
+      type: "line",
+      source: "test",
+      paint: { "line-blur": lineBlur },
+    } as StyleLayer;
+    const evaluators = createPaintEvaluators(layer, engine, "LineString");
+    const paintValues = {
+      "line-blur": evaluators["line-blur"]({ properties, zoom }),
+    };
+    return toEvaluatedValue(layer, paintValues).blur;
+  };
+
+  it("maps a constant to the line's blur, in pixels", () => {
+    expect(blurAt(4, {}, 10)).toBe(4);
+  });
+
+  // The material's blur, 0 under the plugin, draws an unwritten feature.
+  it("leaves blur unset for a 0 that does not change with zoom", () => {
+    expect(blurAt(0, {}, 10)).toBeUndefined();
+    expect(blurAt(["get", "glow"], { glow: 0 }, 10)).toBeUndefined();
+  });
+
+  // A feature keeps the last blur written for it.
+  it("writes a 0 that a zoom expression reaches", () => {
+    const expr = ["step", ["zoom"], 0, 12, 5];
+    expect(blurAt(expr, {}, 10)).toBe(0);
+    expect(blurAt(expr, {}, 13)).toBe(5);
+  });
+
+  it("writes a 0 that a global-state expression reaches", () => {
+    expect(blurAt(["case", ["global-state", "glow"], 5, 0], {}, 10)).toBe(0);
+  });
+
+  it("follows a zoom expression", () => {
+    const expr = ["interpolate", ["linear"], ["zoom"], 10, 0, 14, 8];
+    expect(blurAt(expr, {}, 10)).toBe(0);
+    expect(blurAt(expr, {}, 12)).toBe(4);
+    expect(blurAt(expr, {}, 14)).toBe(8);
+  });
+
+  it("follows a data-driven expression per feature", () => {
+    const expr = ["get", "glow"];
+    expect(blurAt(expr, { glow: 2 }, 10)).toBe(2);
+    expect(blurAt(expr, { glow: 6 }, 10)).toBe(6);
+  });
+
+  it("leaves blur unset when the style does not set line-blur", () => {
+    const layer = { id: "lines", type: "line", source: "test" } as StyleLayer;
+    expect(toEvaluatedValue(layer, { "line-width": 3 }).blur).toBeUndefined();
   });
 });
 

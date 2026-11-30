@@ -778,16 +778,16 @@ impl Core {
 
     #[wasm_bindgen(js_name = readPropertyByGlobalBatchId)]
     pub fn read_property_by_global_batch_id(&mut self, batch_id: u32) -> BatchPropResult {
-        let (properties, layer_id, canonical_batch_id) = self
+        let picked = self
             .app
             .read_property_by_global_batch_id::<JsPropertyValue>(&batch_id);
 
-        let properties_js = properties.map(|v| v.0).unwrap_or(JsValue::NULL);
-
         BatchPropResult {
-            properties: properties_js,
-            layer_id,
-            batch_id: canonical_batch_id,
+            properties: picked.properties.map(|v| v.0).unwrap_or(JsValue::NULL),
+            layer_id: picked.layer_id,
+            batch_id: picked.batch_id,
+            feature_set_id: picked.feature_set.map(|e| e.to_bits()),
+            feature_id: feature_id_to_js(picked.feature_id.as_ref()),
         }
     }
 
@@ -802,15 +802,20 @@ impl Core {
             .read_all_batched_properties::<JsPropertyValue, JsValue, _>(
                 renderable_feature_bits,
                 None,
-                &|batch_idx, batch_id, props| {
+                &|batch_idx, batch_id, props, feature_id| {
                     let batch_idx = JsValue::from(batch_idx as u32);
                     let batch_id = JsValue::from(batch_id);
-                    match props {
-                        BatchProperties::All(Some(v)) => {
-                            callback.call3(&this, &batch_idx, &batch_id, &v.0)?
-                        }
-                        _ => callback.call2(&this, &batch_idx, &batch_id)?,
+                    let props = match props {
+                        BatchProperties::All(Some(v)) => v.0,
+                        _ => JsValue::UNDEFINED,
                     };
+                    callback.call4(
+                        &this,
+                        &batch_idx,
+                        &batch_id,
+                        &props,
+                        &feature_id_to_js(feature_id),
+                    )?;
                     Ok(())
                 },
             )?;
@@ -831,10 +836,10 @@ impl Core {
             .read_all_batched_properties::<JsPropertyValue, JsValue, _>(
                 renderable_feature_bits,
                 Some(&keys),
-                &|batch_idx, batch_id, props| {
+                &|batch_idx, batch_id, props, feature_id| {
                     let batch_idx = JsValue::from(batch_idx as u32);
                     let batch_id = JsValue::from(batch_id);
-                    match props {
+                    let props = match props {
                         BatchProperties::Filtered(Some(values)) => {
                             let arr = js_sys::Array::new_with_length(values.len() as u32);
                             for (i, val) in values.into_iter().enumerate() {
@@ -843,10 +848,17 @@ impl Core {
                                     None => arr.set(i as u32, JsValue::UNDEFINED),
                                 }
                             }
-                            callback.call3(&this, &batch_idx, &batch_id, &arr.into())?
+                            arr.into()
                         }
-                        _ => callback.call2(&this, &batch_idx, &batch_id)?,
+                        _ => JsValue::UNDEFINED,
                     };
+                    callback.call4(
+                        &this,
+                        &batch_idx,
+                        &batch_id,
+                        &props,
+                        &feature_id_to_js(feature_id),
+                    )?;
                     Ok(())
                 },
             )?;
@@ -895,6 +907,31 @@ impl Core {
     ) -> u32 {
         self.app.fly_to(
             position, pitch, heading, roll, duration, max_height, distance, easing,
+        )
+    }
+
+    /// Starts a flight that frames `positions` (`[lng, lat, height]`
+    /// triples, degrees and meters) or `bbox` (`[west, south, east, north]`,
+    /// degrees) in the canvas less `padding` (`[top, right, bottom, left]`,
+    /// CSS pixels), and returns its id. Heading and pitch default to the
+    /// current camera's (0 and -90 before it is placed). A
+    /// `CameraFlightEndedEvent` with the id reports the end as for `flyTo`,
+    /// `completed: false` at once when no camera frames the target.
+    #[allow(clippy::too_many_arguments)]
+    #[wasm_bindgen(js_name = fitBounds)]
+    pub fn fit_bounds(
+        &mut self,
+        positions: Option<Vec<FloatType>>,
+        bbox: Option<Vec<FloatType>>,
+        padding: Vec<FloatType>,
+        heading: Option<FloatType>,
+        pitch: Option<FloatType>,
+        duration: Option<FloatType>,
+        max_height: Option<FloatType>,
+        easing: Option<u8>,
+    ) -> u32 {
+        self.app.fit_bounds(
+            positions, bbox, padding, heading, pitch, duration, max_height, easing,
         )
     }
 
@@ -952,6 +989,15 @@ impl Core {
             });
         }
         None
+    }
+
+    /// The whole camera in one call: `[lng, lat, height, heading, pitch,
+    /// roll, fov]`; angles in degrees (fov is the vertical field of view),
+    /// height in meters above the ellipsoid. `undefined` until the camera
+    /// exists.
+    #[wasm_bindgen(js_name = getCameraState)]
+    pub fn get_camera_state(&mut self) -> Option<Vec<f64>> {
+        self.app.get_camera_state().map(Vec::from)
     }
 
     /// Vertical field of view in radians as set via `setFrustum`.
@@ -1281,3 +1327,16 @@ pub fn start() {
 
 //     f(app)
 // }
+
+/// A feature's top-level id (a JSON string or number) as a JS `string | number`;
+/// `undefined` for none or any other JSON type. Numbers above 2^53 lose
+/// precision, as they do in MapLibre.
+fn feature_id_to_js(id: Option<&serde_json::Value>) -> JsValue {
+    match id {
+        Some(serde_json::Value::String(s)) => JsValue::from_str(s),
+        Some(serde_json::Value::Number(n)) => {
+            n.as_f64().map_or(JsValue::UNDEFINED, JsValue::from_f64)
+        }
+        _ => JsValue::UNDEFINED,
+    }
+}

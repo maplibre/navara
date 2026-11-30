@@ -26,6 +26,12 @@ navara_three では、レイヤーは以下の 4 種類に分類されます：
 
 **Description:** レイヤーの一意な識別子。
 
+#### tileset
+
+**Type:** `Tiles3dTileset | undefined`
+
+**Description:** `3d-tiles` レイヤーのルート tileset JSON（読み込み後。[`tilesetLoaded`](#tilesetloaded) を参照）。読み込み前、ソースの更新による再読み込み中、他の種類のレイヤーでは `undefined`。[3D Tiles のメタデータ](../../source/3d-tiles-source/#メタデータ)を参照。
+
 ### Methods
 
 #### update()
@@ -97,6 +103,28 @@ forceUpdate(): void
 layer.forceUpdate();
 ```
 
+#### getFeatureSetContent()
+
+フィーチャーセットの読み込み元コンテンツを返します。値は [`featureCreated`](#featurecreated) イベントの `content` と同じです。読み込み元コンテンツの情報がないフィーチャーセットや、削除済みのフィーチャーセットでは `undefined` を返します。
+
+**Syntax:**
+
+```typescript
+getFeatureSetContent(featureSetId: FeatureSetId): FeatureSetContent | undefined
+```
+
+**Example:**
+
+```typescript
+view.on("featureClick", (info) => {
+  if (info?.featureSetId === undefined) return;
+  const content = layer.getFeatureSetContent(info.featureSetId);
+  if (content?.type === "3d-tiles") {
+    console.log(content.credit, content.metadata?.tile);
+  }
+});
+```
+
 ### Events
 
 :::note
@@ -105,7 +133,7 @@ layer.forceUpdate();
 
 #### featureCreated
 
-**Description:** レイヤー内で新しい地物が作成されたときに発火します。
+**Description:** レイヤー内で新しいフィーチャーセットが作成されたときに発火します。
 
 **Handler Type:**
 
@@ -119,19 +147,19 @@ layer.forceUpdate();
 | -------------- | --------------------- | ------------------------------------------ |
 | `featureSetId` | `FeatureSetId`        | 作成されたフィーチャーセットの一意な識別子 |
 | `evaluator`    | `FeatureEvaluator`    | 地物のスタイリングに使用する評価クラス     |
-| `credit`       | `string \| undefined` | データソースのクレジット情報（オプション） |
+| `content`      | `FeatureSetContent \| undefined` | フィーチャーセットの読み込み元コンテンツ。`type` で種類を見分けます。3D Tiles では `{ type: "3d-tiles", credit?, metadata? }` で、`credit` は glTF の `asset.copyright`、`metadata` はタイル・コンテンツ・グループの 3D Tiles メタデータです（[3D Tiles のメタデータ](../../source/3d-tiles-source/#メタデータ)を参照）。その他のレイヤーでは `undefined` |
 
 **Example:**
 
 ```typescript
 layer.on("featureCreated", ({ evaluator }) => {
-  console.log("地物が作成されました:", evaluator.id);
+  console.log("フィーチャーセットが作成されました:", evaluator.featureSetId);
 });
 ```
 
 #### featureUpdated
 
-**Description:** レイヤー内の地物が更新されたときに発火します。
+**Description:** レイヤー内のフィーチャーセットが更新されたときに発火します。
 
 **Handler Type:**
 
@@ -151,8 +179,8 @@ layer.on("featureCreated", ({ evaluator }) => {
 
 ```typescript
 layer.on("featureUpdated", ({ evaluator }) => {
-  evaluator.evaluate((_batchId, property) => {
-    const height = property?.["height"] as number;
+  evaluator.evaluate(({ properties }) => {
+    const height = properties?.["height"] as number;
     return {
       color: new Color().setStyle(height > 50 ? "#ff0000" : "#00ff00"),
     };
@@ -162,7 +190,7 @@ layer.on("featureUpdated", ({ evaluator }) => {
 
 #### featureVisibilityChanged
 
-**Description:** 地物の可視性が変更されたときに発火します。
+**Description:** フィーチャーセットの可視性が変更されたときに発火します。
 
 **Handler Type:**
 
@@ -179,7 +207,7 @@ layer.on("featureUpdated", ({ evaluator }) => {
 
 #### featureRemoved
 
-**Description:** レイヤーから地物が削除されたときに発火します。
+**Description:** レイヤーからフィーチャーセットが削除されたときに発火します。
 
 **Handler Type:**
 
@@ -192,6 +220,23 @@ layer.on("featureUpdated", ({ evaluator }) => {
 | Property       | Type           | Description                          |
 | -------------- | -------------- | ------------------------------------ |
 | `featureSetId` | `FeatureSetId` | 削除されたフィーチャーセットの識別子 |
+
+#### tilesetLoaded
+
+**Description:** `3d-tiles` レイヤーがルート tileset JSON を読み込んだときに発火します。ソースの更新で再読み込みしたときにも再度発火します。値は [`tileset`](#tileset) からも読めます。
+
+**Handler Type:**
+
+```typescript
+(tileset: Tiles3dTileset) => void
+```
+
+**Tiles3dTileset:**
+
+| Property | Type | Description |
+|----------|------|-------------|
+| `metadata` | `Tiles3dMetadataEntity \| undefined` | tileset 自体のメタデータエンティティ |
+| `schema` | `Record<string, unknown> \| undefined` | tileset JSON の `schema` オブジェクト |
 
 #### updated
 

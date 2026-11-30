@@ -56,6 +56,7 @@ impl CompiledExpression {
     /// * `zoom` - Current zoom level
     /// * `geometry_type` - Optional geometry type string (e.g., "Point", "Polygon")
     /// * `elevation` - Optional terrain elevation in meters for `["elevation"]`
+    /// * `feature_id` - Optional top-level feature id (`string | number`) for `["id"]`
     ///
     /// # Returns
     /// Evaluated value as JsValue. Supported types:
@@ -72,6 +73,7 @@ impl CompiledExpression {
         zoom: f64,
         geometry_type: Option<String>,
         elevation: Option<f64>,
+        feature_id: Option<JsValue>,
     ) -> Result<JsValue, JsValue> {
         // 1. Deserialize properties from JSON
         let properties_json: JsonValue = serde_wasm_bindgen::from_value(properties_json)
@@ -82,8 +84,8 @@ impl CompiledExpression {
 
         // 3. Create Feature and EvaluationContext
         let feature = Feature {
-            id: None,               // Not needed for property-based styling
-            properties,             // Main data: feature attributes from GeoJSON
+            id: feature_id_value(feature_id.as_ref()), // Top-level feature id for ["id"]
+            properties,                                // Main data: feature attributes from GeoJSON
             geometry_type,          // Geometry type for ["geometry-type"] expressions
             state: BTreeMap::new(), // Interactive states (hover/selected) set by renderer
             geometry: Vec::new(),   // Coordinates for geometric expressions (distance, area)
@@ -98,19 +100,19 @@ impl CompiledExpression {
         value_to_jsvalue(&result)
     }
 
-    /// Extract all feature property names accessed by this expression.
-    /// Returns a JavaScript array of property name strings.
-    /// This allows filtering properties before evaluation to reduce serialization overhead.
+    /// The feature property names this expression reads, so the caller can
+    /// pass only those. Returns `undefined` when they cannot be named before
+    /// evaluation (a computed `get`/`has` key, or `["properties"]` other than as
+    /// the object of a `get`/`has` with a literal key); an empty array means the
+    /// expression reads no property.
     #[wasm_bindgen(js_name = getRequiredProperties)]
-    pub fn get_required_properties(&self) -> js_sys::Array {
-        let mut properties = HashSet::new();
-        collect_properties(&self.expr, &mut properties);
-
+    pub fn get_required_properties(&self) -> Option<js_sys::Array> {
+        let properties = required_properties(&self.expr)?;
         let js_arr = js_sys::Array::new();
         for prop in properties {
             js_arr.push(&JsValue::from_str(&prop));
         }
-        js_arr
+        Some(js_arr)
     }
 }
 
@@ -144,12 +146,14 @@ impl CompiledFilter {
     /// * `properties_json` - Feature properties as JSON object
     /// * `zoom` - Current zoom level
     /// * `geometry_type` - Optional geometry type string (e.g., "Point", "Polygon")
+    /// * `feature_id` - Optional top-level feature id (`string | number`) for `["id"]` / `$id`
     #[wasm_bindgen]
     pub fn test(
         &self,
         properties_json: JsValue,
         zoom: f64,
         geometry_type: Option<String>,
+        feature_id: Option<JsValue>,
     ) -> Result<bool, JsValue> {
         // Deserialize properties from JSON
         let properties_json: JsonValue = serde_wasm_bindgen::from_value(properties_json)
@@ -159,8 +163,8 @@ impl CompiledFilter {
 
         // Create context and evaluate
         let feature = Feature {
-            id: None,               // Not needed for property-based filtering
-            properties,             // Main data: feature attributes from GeoJSON
+            id: feature_id_value(feature_id.as_ref()), // Top-level feature id for ["id"] / $id
+            properties,                                // Main data: feature attributes from GeoJSON
             geometry_type,          // Geometry type for ["geometry-type"] filters
             state: BTreeMap::new(), // Interactive states not used in filters
             geometry: Vec::new(),   // Coordinates not used in property filters
@@ -181,6 +185,16 @@ impl CompiledFilter {
 }
 
 // Helper functions to convert between JSON and maplibre-expr Value types
+
+/// A feature id from JS (`string | number`); anything else is "no id".
+fn feature_id_value(id: Option<&JsValue>) -> Option<Value> {
+    let id = id?;
+    if let Some(s) = id.as_string() {
+        Some(Value::String(s))
+    } else {
+        id.as_f64().map(Value::Number)
+    }
+}
 
 /// Evaluation context for a compiled expression; `elevation` feeds
 /// `["elevation"]` (maplibre-expr has no builder for it).
@@ -284,107 +298,95 @@ fn value_to_jsvalue(value: &Value) -> Result<JsValue, JsValue> {
     }
 }
 
-/// Recursively traverse expression tree and collect property names.
-/// Extracts property names from ["get", "propertyName"] and ["has", "propertyName"] expressions.
-fn collect_properties(expr: &Expr, properties: &mut HashSet<String>) {
+/// An expression reads feature properties under names known only at evaluation.
+struct DynamicPropertyAccess;
+
+/// The feature property names `expr` reads, or `None` when they cannot be
+/// named before evaluation.
+fn required_properties(expr: &Expr) -> Option<HashSet<String>> {
+    let mut properties = HashSet::new();
+    collect_properties(expr, &mut properties).ok()?;
+    Some(properties)
+}
+
+/// Collects the names read by `get`/`has` with a literal key, on the feature
+/// properties or on `["properties"]`; fails on a computed key there or on any
+/// other `["properties"]`. The two-argument forms on another object read that
+/// object, not the feature properties.
+fn collect_properties(
+    expr: &Expr,
+    properties: &mut HashSet<String>,
+) -> Result<(), DynamicPropertyAccess> {
     match expr {
-        // Handle "get" expression
-        Expr::Call { op, args } if op == "get" => {
-            if !args.is_empty() {
-                // Extract property name if first arg is a string literal
-                // Works for both ["get", "prop"] and ["get", "key", object]
-                if let Expr::Literal(Value::String(prop_name)) = &args[0] {
-                    properties.insert(prop_name.clone());
-                }
-
-                // Recurse into non-literal arguments to handle:
-                // - 2-arg form: ["get", key, object] - recurse into object (args[1])
-                // - Dynamic access: ["get", ["concat", ...]] - recurse into args[0]
-                for arg in args {
-                    if !matches!(arg, Expr::Literal(_)) {
-                        collect_properties(arg, properties);
-                    }
-                }
-            }
+        Expr::Call { op, .. } if op == "properties" => return Err(DynamicPropertyAccess),
+        Expr::Call { op, args }
+            if (op == "get" || op == "has")
+                && (args.len() == 1 || args.get(1).is_some_and(is_properties_object)) =>
+        {
+            let Expr::Literal(Value::String(prop_name)) = &args[0] else {
+                return Err(DynamicPropertyAccess);
+            };
+            properties.insert(prop_name.clone());
         }
-
-        // Handle "has" expression (same logic as "get")
-        Expr::Call { op, args } if op == "has" => {
-            if !args.is_empty() {
-                // Extract property name if first arg is a string literal
-                if let Expr::Literal(Value::String(prop_name)) = &args[0] {
-                    properties.insert(prop_name.clone());
-                }
-
-                // Recurse into non-literal arguments (consistent with "get")
-                for arg in args {
-                    if !matches!(arg, Expr::Literal(_)) {
-                        collect_properties(arg, properties);
-                    }
-                }
-            }
-        }
-
-        // Other function calls: recurse into all arguments
         Expr::Call { args, .. } => {
             for arg in args {
-                collect_properties(arg, properties);
+                collect_properties(arg, properties)?;
             }
         }
 
         // Recursive cases for complex expressions
         Expr::Assert(_, inner) | Expr::Coerce(_, inner) => {
-            collect_properties(inner, properties);
+            collect_properties(inner, properties)?;
         }
         Expr::Let { bindings, body } => {
             for (_, expr) in bindings {
-                collect_properties(expr, properties);
+                collect_properties(expr, properties)?;
             }
-            collect_properties(body, properties);
+            collect_properties(body, properties)?;
         }
         Expr::Match {
             input,
             arms,
             default,
         } => {
-            collect_properties(input, properties);
+            collect_properties(input, properties)?;
             for (_, expr) in arms {
-                collect_properties(expr, properties);
+                collect_properties(expr, properties)?;
             }
-            collect_properties(default, properties);
+            collect_properties(default, properties)?;
         }
         Expr::Step {
             input,
             output0,
             stops,
         } => {
-            collect_properties(input, properties);
-            collect_properties(output0, properties);
+            collect_properties(input, properties)?;
+            collect_properties(output0, properties)?;
             for (_, expr) in stops {
-                collect_properties(expr, properties);
+                collect_properties(expr, properties)?;
             }
         }
         Expr::Interpolate { input, stops, .. } => {
-            collect_properties(input, properties);
+            collect_properties(input, properties)?;
             for (_, expr) in stops {
-                collect_properties(expr, properties);
+                collect_properties(expr, properties)?;
             }
         }
 
         Expr::Format(args) => {
             for a in args {
-                collect_properties(&a.content, properties);
+                collect_properties(&a.content, properties)?;
                 if let Some(e) = &a.scale {
-                    collect_properties(e, properties);
+                    collect_properties(e, properties)?;
                 }
                 if let Some(e) = &a.font {
-                    collect_properties(e, properties);
+                    collect_properties(e, properties)?;
                 }
                 if let Some(e) = &a.text_color {
-                    collect_properties(e, properties);
+                    collect_properties(e, properties)?;
                 }
                 if let Some(e) = &a.vertical_align {
-                    collect_properties(e, properties);
+                    collect_properties(e, properties)?;
                 }
             }
         }
@@ -396,7 +398,7 @@ fn collect_properties(expr: &Expr, properties: &mut HashSet<String>) {
             max_fraction_digits,
             unit,
         } => {
-            collect_properties(value, properties);
+            collect_properties(value, properties)?;
             for e in [
                 locale.as_deref(),
                 currency.as_deref(),
@@ -407,7 +409,7 @@ fn collect_properties(expr: &Expr, properties: &mut HashSet<String>) {
             .into_iter()
             .flatten()
             {
-                collect_properties(e, properties);
+                collect_properties(e, properties)?;
             }
         }
         Expr::Collator {
@@ -423,12 +425,17 @@ fn collect_properties(expr: &Expr, properties: &mut HashSet<String>) {
             .into_iter()
             .flatten()
             {
-                collect_properties(e, properties);
+                collect_properties(e, properties)?;
             }
         }
         // Terminal nodes with no sub-expressions
         Expr::Literal(_) | Expr::Var(_) | Expr::Within(_) | Expr::Distance(_) => {}
     }
+    Ok(())
+}
+
+fn is_properties_object(expr: &Expr) -> bool {
+    matches!(expr, Expr::Call { op, args } if op == "properties" && args.is_empty())
 }
 
 #[cfg(test)]
@@ -621,127 +628,139 @@ mod tests {
         }
     }
 
-    #[test]
-    fn test_collect_properties_simple_get() {
-        // Test simple ["get", "propertyName"]
-        let expr_json = json!(["get", "name"]);
+    /// `required_properties` of `expr_json` after parsing and type-checking,
+    /// with the names sorted.
+    fn required(expr_json: JsonValue) -> Option<Vec<String>> {
         let expr = parse(&expr_json).expect("Failed to parse");
+        let expr = typecheck(&expr, None, false).expect("Failed to typecheck");
+        let mut names: Vec<String> = required_properties(&expr)?.into_iter().collect();
+        names.sort();
+        Some(names)
+    }
 
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 1);
-        assert!(properties.contains("name"));
+    // standard: MapLibre Style Spec, expressions (get, has, properties)
+    // ref: https://maplibre.org/maplibre-style-spec/expressions/
+    #[test]
+    fn test_required_properties_literal_names() {
+        assert_eq!(required(json!(["get", "name"])), Some(vec!["name".into()]));
+        assert_eq!(required(json!(["has", "type"])), Some(vec!["type".into()]));
+        assert_eq!(
+            required(json!([
+                "+",
+                ["get", "x"],
+                ["*", ["get", "y"], ["get", "x"]]
+            ])),
+            Some(vec!["x".into(), "y".into()])
+        );
+        assert_eq!(
+            required(json!([
+                "case",
+                ["==", ["get", "type"], "park"],
+                ["get", "park_color"],
+                ["==", ["get", "type"], "water"],
+                ["get", "water_color"],
+                "#cccccc"
+            ])),
+            Some(vec![
+                "park_color".into(),
+                "type".into(),
+                "water_color".into()
+            ])
+        );
+        assert_eq!(
+            required(json!([
+                "interpolate",
+                ["linear"],
+                ["zoom"],
+                10,
+                ["number", ["get", "min_height"]],
+                15,
+                ["number", ["get", "max_height"]]
+            ])),
+            Some(vec!["max_height".into(), "min_height".into()])
+        );
     }
 
     #[test]
-    fn test_collect_properties_multiple() {
-        // Test expression with multiple property accesses: ["+", ["get", "x"], ["get", "y"]]
-        let expr_json = json!(["+", ["get", "x"], ["get", "y"]]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 2);
-        assert!(properties.contains("x"));
-        assert!(properties.contains("y"));
+    fn test_required_properties_none_read() {
+        assert_eq!(required(json!(42)), Some(vec![]));
+        assert_eq!(
+            required(json!(["interpolate", ["linear"], ["zoom"], 0, 1, 10, 2])),
+            Some(vec![])
+        );
     }
 
     #[test]
-    fn test_collect_properties_has() {
-        // Test ["has", "propertyName"]
-        let expr_json = json!(["has", "type"]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 1);
-        assert!(properties.contains("type"));
+    fn test_required_properties_object_forms_read_their_object() {
+        // The key of `["get", key, object]` names a field of `object`.
+        assert_eq!(
+            required(json!(["get", "x", ["get", "obj"]])),
+            Some(vec!["obj".into()])
+        );
+        assert_eq!(
+            required(json!(["has", ["get", "k"], ["get", "obj"]])),
+            Some(vec!["k".into(), "obj".into()])
+        );
     }
 
     #[test]
-    fn test_collect_properties_nested() {
-        // Test nested expression: ["*", ["get", "width"], 2]
-        let expr_json = json!(["*", ["get", "width"], 2]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 1);
-        assert!(properties.contains("width"));
+    fn test_required_properties_tolerates_get_and_has_without_arguments() {
+        for op in ["get", "has"] {
+            let expr = Expr::Call {
+                op: op.into(),
+                args: vec![],
+            };
+            assert_eq!(required_properties(&expr), Some(HashSet::new()), "{op}");
+        }
     }
 
     #[test]
-    fn test_collect_properties_constant() {
-        // Test constant expression (no properties)
-        let expr_json = json!(42);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 0);
+    fn test_required_properties_literal_key_on_the_properties_object() {
+        assert_eq!(
+            required(json!(["get", "x", ["properties"]])),
+            Some(vec!["x".into()])
+        );
+        assert_eq!(
+            required(json!(["has", "x", ["properties"]])),
+            Some(vec!["x".into()])
+        );
+        assert_eq!(
+            required(json!([
+                "+",
+                ["get", "n"],
+                ["number", ["get", "x", ["properties"]], 0]
+            ])),
+            Some(vec!["n".into(), "x".into()])
+        );
+        assert_eq!(
+            required(json!(["get", "x", ["get", "obj", ["properties"]]])),
+            Some(vec!["obj".into()])
+        );
     }
 
+    // standard: MapLibre Style Spec, expressions (get, has, properties)
+    // ref: https://maplibre.org/maplibre-style-spec/expressions/
     #[test]
-    fn test_collect_properties_case_expression() {
-        // Test case expression with multiple branches
-        let expr_json = json!([
-            "case",
-            ["==", ["get", "type"], "park"],
-            ["get", "park_color"],
-            ["==", ["get", "type"], "water"],
-            ["get", "water_color"],
-            "#cccccc"
-        ]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        // Should collect: type, park_color, water_color
-        assert_eq!(properties.len(), 3);
-        assert!(properties.contains("type"));
-        assert!(properties.contains("park_color"));
-        assert!(properties.contains("water_color"));
-    }
-
-    #[test]
-    fn test_collect_properties_interpolate() {
-        // Test interpolate expression with zoom and property
-        let expr_json = json!([
-            "interpolate",
-            ["linear"],
-            ["zoom"],
-            10,
-            ["get", "min_height"],
-            15,
-            ["get", "max_height"]
-        ]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        assert_eq!(properties.len(), 2);
-        assert!(properties.contains("min_height"));
-        assert!(properties.contains("max_height"));
-    }
-
-    #[test]
-    fn test_collect_properties_no_duplicates() {
-        // Test that duplicate property names are not counted twice
-        let expr_json = json!(["+", ["get", "value"], ["get", "value"]]);
-        let expr = parse(&expr_json).expect("Failed to parse");
-
-        let mut properties = HashSet::new();
-        collect_properties(&expr, &mut properties);
-
-        // Should only have one "value" entry
-        assert_eq!(properties.len(), 1);
-        assert!(properties.contains("value"));
+    fn test_required_properties_unknown_for_computed_names() {
+        for expr_json in [
+            json!(["get", ["get", "k"]]),
+            json!(["+", ["get", "n"], ["number", ["get", ["get", "k"]], 0]]),
+            json!(["get", ["concat", "color_", ["get", "kind"]]]),
+            json!(["has", ["get", "k"]]),
+            json!(["let", "key", ["get", "k"], ["get", ["var", "key"]]]),
+            json!(["properties"]),
+            json!(["get", ["get", "k"], ["properties"]]),
+            json!(["has", ["concat", "a", "b"], ["properties"]]),
+            json!(["concat", ["get", "a"], ["to-string", ["properties"]]]),
+            json!([
+                "step",
+                ["get", "a"],
+                0,
+                1,
+                ["number", ["get", ["get", "k"]], 0]
+            ]),
+        ] {
+            assert_eq!(required(expr_json.clone()), None, "{expr_json}");
+        }
     }
 }

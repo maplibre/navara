@@ -30,6 +30,7 @@ import {
   colorReliefLayerFollowsZoom,
   getSymbolPlacement,
   hillshadeLayerFollowsZoom,
+  rasterLayerFollowsZoomRange,
   symbolLayerFollowsZoom,
   toLayerDescription,
 } from "./adapters/toLayerDescription";
@@ -45,6 +46,8 @@ import {
   MAPLIBRE_TILE_SIZE,
 } from "./utils/cameraHelpers";
 import { expressionUsesZoom } from "./utils/expressionHelpers";
+import { toMapLibreGeoJsonId } from "./utils/featureId";
+import { hasZoomRange, inZoomRange } from "./utils/zoomRange";
 
 /**
  * Options for MapLibreStylePlugin constructor.
@@ -58,10 +61,11 @@ type MapLibreStylePluginOptions = {
 /**
  * The zoom-following part of a layer's materials, comparable across zooms
  * (the source is not): a symbol layer's text/billboard, or a color-relief
- * layer's opacity and resampling. `Color` keeps its value in a private field,
- * which JSON cannot see. The billboard `url` is left out: it comes from a
- * constant `icon-image`, which cannot follow zoom, and a sprite icon's is a
- * long data URL.
+ * layer's opacity and resampling, or a raster layer's visibility inside its
+ * `minzoom`/`maxzoom`. `Color` keeps its value in a private field, which JSON
+ * cannot see. The billboard `url` is left out: it comes from a constant
+ * `icon-image`, which cannot follow zoom, and a sprite icon's is a long data
+ * URL.
  */
 function serializeMaterials(layerDesc: LayerDescription): string {
   if ("text" in layerDesc || "billboard" in layerDesc) {
@@ -82,26 +86,22 @@ function serializeMaterials(layerDesc: LayerDescription): string {
     return JSON.stringify([
       layerDesc.raster?.opacity,
       layerDesc.elevationHeatmap.filter,
+      layerDesc.raster?.show,
     ]);
   }
   if (layerDesc.type === "raster" && layerDesc.hillshade) {
     // An interpolated exaggeration changes continuously with zoom; a 0.05 step keeps
     // `layer.update()` to visible changes.
     const exaggeration = layerDesc.hillshade.exaggeration ?? 0;
-    return String(Math.round(exaggeration / 0.05));
+    return JSON.stringify([
+      Math.round(exaggeration / 0.05),
+      layerDesc.raster?.show,
+    ]);
+  }
+  if (layerDesc.type === "raster") {
+    return JSON.stringify([layerDesc.raster?.show]);
   }
   return "";
-}
-
-/** A layer's `minzoom` is inclusive and its `maxzoom` exclusive. */
-function inZoomRange(styleLayer: StyleLayer, zoom: number): boolean {
-  if ("minzoom" in styleLayer && styleLayer.minzoom !== undefined) {
-    if (zoom < styleLayer.minzoom) return false;
-  }
-  if ("maxzoom" in styleLayer && styleLayer.maxzoom !== undefined) {
-    if (zoom >= styleLayer.maxzoom) return false;
-  }
-  return true;
 }
 
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
@@ -934,7 +934,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     if (
       symbolLayerFollowsZoom(styleLayer) ||
       colorReliefLayerFollowsZoom(styleLayer) ||
-      hillshadeLayerFollowsZoom(styleLayer)
+      hillshadeLayerFollowsZoom(styleLayer) ||
+      rasterLayerFollowsZoomRange(styleLayer)
     ) {
       this.zoomFollowingLayers.set(layer, {
         styleLayer,
@@ -964,15 +965,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
     // Zoom expressions need re-evaluation at every zoom step; minzoom/maxzoom
     // alone only when the zoom crosses the range
-    const hasMinMaxZoom =
-      ("minzoom" in styleLayer && styleLayer.minzoom !== undefined) ||
-      ("maxzoom" in styleLayer && styleLayer.maxzoom !== undefined);
-
     if (MapLibreStylePlugin.layerUsesZoom(styleLayer)) {
       this.zoomDependentLayers.add(layer);
-    } else if (hasMinMaxZoom) {
+    } else if (hasZoomRange(styleLayer)) {
       this.zoomRangeLayers.set(layer, styleLayer);
     }
+
+    // MapLibre keeps a GeoJSON feature id only as an integer (see
+    // toMapLibreGeoJsonId); vector tile ids are integers already.
+    const sourceId = "source" in styleLayer ? styleLayer.source : undefined;
+    const geoJsonSource =
+      typeof sourceId === "string" &&
+      this.parsedStyle?.sources[sourceId]?.type === "geojson";
 
     // Determine MapLibre feature geometry type for expression evaluation
     // This is the GeoJSON geometry type used in MapLibre expressions (e.g., ["geometry-type"])
@@ -988,6 +992,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // Create base filter function from styleLayer.filter expression
     let baseFilterFn: (ctx: {
       properties: Record<string, unknown> | undefined;
+      featureId?: string | number;
       zoom?: number;
     }) => boolean;
 
@@ -1012,6 +1017,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // This controls layer visibility based on zoom level
     const filterFn = (ctx: {
       properties: Record<string, unknown> | undefined;
+      featureId?: string | number;
       zoom?: number;
     }) => {
       // Check layer minzoom/maxzoom (controls entire layer visibility)
@@ -1039,7 +1045,10 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
      * Performance: Only evaluates properties needed for the current rendering mode.
      */
     const evaluateLayoutProperties = (
-      ctx: { properties: Record<string, unknown> | undefined },
+      ctx: {
+        properties: Record<string, unknown> | undefined;
+        featureId?: string | number;
+      },
       meshGeometryType: string | undefined,
     ): Record<string, unknown> | undefined => {
       if (styleLayer.type !== "symbol") {
@@ -1112,9 +1121,19 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       const cameraZoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0;
 
       evaluator.evaluate(
-        ({ properties, meshGeomType: meshGeometryType }: FeatureInfo) => {
+        ({
+          properties,
+          featureId,
+          meshGeomType: meshGeometryType,
+        }: FeatureInfo) => {
           // Use camera zoom for all features (simpler than per-tile zoom)
-          const ctx = { properties, zoom: cameraZoom };
+          const ctx = {
+            properties,
+            featureId: geoJsonSource
+              ? toMapLibreGeoJsonId(featureId)
+              : featureId,
+            zoom: cameraZoom,
+          };
 
           // Check filter first
           if (!filterFn(ctx)) {

@@ -1,13 +1,14 @@
 import {
+  BoxGeometry,
   Mesh,
   MeshBasicMaterial,
-  type Object3D,
+  Object3D,
   PerspectiveCamera,
   Scene,
   Vector2,
   type WebGLRenderer,
 } from "three";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import { DrapedMesh } from "../mesh/DrapedMesh";
 import type { MeshCache } from "../type";
@@ -75,6 +76,8 @@ const createRendererStub = () => {
     pixelAt: undefined as
       ((x: number, y: number) => [number, number, number]) | undefined,
     renderCount: 0,
+    /** Every render target set, in order. */
+    targets: [] as unknown[],
     scissors: [] as { x: number; y: number; w: number; h: number }[],
     /** Clears and renders in call order, with each scene's children then. */
     calls: [] as (
@@ -82,13 +85,16 @@ const createRendererStub = () => {
     )[],
   };
   const renderer = {
+    capabilities: { reversedDepthBuffer: false },
     getContext: () => ({ drawingBufferWidth: 800, drawingBufferHeight: 600 }),
     getPixelRatio: () => 1,
     getClearColor: () => undefined,
     getClearAlpha: () => 1,
     getRenderTarget: () => null,
     setClearColor: () => undefined,
-    setRenderTarget: () => undefined,
+    setRenderTarget: (target: unknown) => {
+      state.targets.push(target);
+    },
     clear: (color: boolean, depth: boolean, stencil: boolean) => {
       state.calls.push({ clear: [color, depth, stencil] });
     },
@@ -125,32 +131,6 @@ const createRendererStub = () => {
 };
 
 describe("PickHelper", () => {
-  let rafCallbacks: Map<number, FrameRequestCallback>;
-  let nextRafId: number;
-
-  beforeEach(() => {
-    rafCallbacks = new Map();
-    nextRafId = 0;
-    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
-      rafCallbacks.set(++nextRafId, cb);
-      return nextRafId;
-    });
-    vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-      rafCallbacks.delete(id);
-    });
-  });
-
-  afterEach(() => {
-    vi.unstubAllGlobals();
-  });
-
-  /** Runs every rAF callback queued so far (one simulated frame). */
-  const runFrame = () => {
-    const callbacks = [...rafCallbacks.values()];
-    rafCallbacks.clear();
-    for (const cb of callbacks) cb(0);
-  };
-
   const setup = (opts?: {
     clickable?: boolean;
     hoverable?: boolean;
@@ -160,6 +140,9 @@ describe("PickHelper", () => {
     const { renderer, state } = createRendererStub();
     const picks: number[][] = [];
     const hovers: number[][] = [];
+    /** The event each pick and hover callback received, in call order. */
+    const pickEvents: PointerEvent[] = [];
+    const hoverEvents: PointerEvent[] = [];
     // Mutable so tests can flip a gate mid-flight (listener removal).
     const gates = {
       clickable: opts?.clickable ?? true,
@@ -170,8 +153,14 @@ describe("PickHelper", () => {
       renderer,
       new PerspectiveCamera(),
       opts?.meshes ?? (new Map() as MeshCache),
-      (arr) => picks.push(arr),
-      (arr) => hovers.push(arr),
+      (arr, event) => {
+        picks.push(arr);
+        pickEvents.push(event);
+      },
+      (arr, event) => {
+        hovers.push(arr);
+        hoverEvents.push(event);
+      },
       () => gates.clickable,
       () => gates.hoverable,
       { value: null },
@@ -179,22 +168,34 @@ describe("PickHelper", () => {
     );
     helper.enablePick(true);
 
+    /** Dispatches a pointer event on the element and returns it. */
     const pointer = (
       type: string,
       x: number,
       y: number,
       init?: PointerEventInit,
-    ) =>
-      element.dispatchEvent(
-        new PointerEvent(type, {
-          clientX: x,
-          clientY: y,
-          isPrimary: true,
-          pointerType: "mouse",
-          ...init,
-        }),
-      );
-    return { helper, element, state, picks, hovers, gates, pointer };
+    ) => {
+      const event = new PointerEvent(type, {
+        clientX: x,
+        clientY: y,
+        isPrimary: true,
+        pointerType: "mouse",
+        ...init,
+      });
+      element.dispatchEvent(event);
+      return event;
+    };
+    return {
+      helper,
+      element,
+      state,
+      picks,
+      hovers,
+      pickEvents,
+      hoverEvents,
+      gates,
+      pointer,
+    };
   };
 
   describe("click picking", () => {
@@ -207,6 +208,36 @@ describe("PickHelper", () => {
 
       expect(picks).toEqual([[258]]);
       expect(state.renderCount).toBe(1);
+    });
+
+    it("passes the pointerup with the result, for a hit and a miss", () => {
+      const { state, picks, pickEvents, pointer } = setup();
+      state.pixel = [0, 0, 7];
+
+      pointer("pointerdown", 100, 100);
+      const hit = pointer("pointerup", 101, 99);
+      state.pixel = [0, 0, 0];
+      pointer("pointerdown", 50, 50);
+      const miss = pointer("pointerup", 50, 50);
+
+      expect(picks).toEqual([[7], []]);
+      expect(pickEvents[0]).toBe(hit);
+      expect(pickEvents[1]).toBe(miss);
+    });
+
+    it("renders only into its own target, so the main pass's depth is kept", () => {
+      // user: pick-returns-drawn-surface — `pickDepthPosition` in a feature
+      // event listener reads the depth copy of the frame on screen, which
+      // the pick render must not overwrite.
+      const { state, pointer } = setup();
+
+      pointer("pointerdown", 100, 100);
+      pointer("pointerup", 100, 100);
+
+      const [pickTarget, ...rest] = state.targets;
+      expect(pickTarget).toBeTruthy();
+      // Back to the renderer's original target (null in the stub) after.
+      expect(rest).toEqual([null]);
     });
 
     it("reports an empty pick for a miss (batch id 0)", () => {
@@ -301,6 +332,90 @@ describe("PickHelper", () => {
     });
   });
 
+  describe("culling to the search window", () => {
+    const pickable = (raw: Object3D) => ({
+      batchId: 1,
+      onBeforePicking: () => undefined,
+      onAfterPicking: () => undefined,
+      getRenderable: () => raw,
+    });
+    /** A unit box at `x`, 10 units in front of the default camera. */
+    const box = (x: number) => {
+      const mesh = new Mesh(new BoxGeometry());
+      mesh.geometry.computeBoundingSphere();
+      mesh.position.set(x, 0, -10);
+      return mesh;
+    };
+    const rendered = (calls: ReturnType<typeof setup>["state"]["calls"]) =>
+      calls.flatMap((call) => ("render" in call ? call.render : []));
+
+    it("leaves out meshes that cannot reach the window", () => {
+      const inside = box(0);
+      const outside = box(50);
+      const neverCulled = box(50);
+      neverCulled.frustumCulled = false;
+      const scene = new Scene().add(inside, outside, neverCulled);
+      scene.updateMatrixWorld();
+      const meshes = new Map([
+        ["inside", pickable(inside)],
+        ["outside", pickable(outside)],
+        ["neverCulled", pickable(neverCulled)],
+      ]) as unknown as MeshCache;
+      const { state, pointer } = setup({ meshes });
+
+      // The screen center, where the camera looks.
+      pointer("pointerdown", 400, 300);
+      pointer("pointerup", 400, 300);
+
+      const drawn = rendered(state.calls);
+      expect(drawn).toContain(inside);
+      expect(drawn).toContain(neverCulled);
+      expect(drawn).not.toContain(outside);
+      expect(outside.parent).toBe(scene);
+    });
+
+    it("judges a container by the meshes inside it", () => {
+      const container = (...xs: number[]) => {
+        const group = new Object3D();
+        group.add(...xs.map(box));
+        return group;
+      };
+      const outside = container(50, -50);
+      const straddling = container(50, 0);
+      const scene = new Scene().add(outside, straddling);
+      scene.updateMatrixWorld();
+      const meshes = new Map([
+        ["outside", pickable(outside)],
+        ["straddling", pickable(straddling)],
+      ]) as unknown as MeshCache;
+      const { state, pointer } = setup({ meshes });
+
+      pointer("pointerdown", 400, 300);
+      pointer("pointerup", 400, 300);
+
+      const drawn = rendered(state.calls);
+      expect(drawn).toContain(straddling);
+      expect(drawn).not.toContain(outside);
+    });
+
+    it("keeps meshes within the margin around the window", () => {
+      // About 20 px right of the window's edge (one unit spans ~86 px here).
+      const nearby = box(0.28);
+      nearby.scale.setScalar(0.01);
+      const scene = new Scene().add(nearby);
+      scene.updateMatrixWorld();
+      const meshes = new Map([
+        ["nearby", pickable(nearby)],
+      ]) as unknown as MeshCache;
+      const { state, pointer } = setup({ meshes });
+
+      pointer("pointerdown", 400, 300);
+      pointer("pointerup", 400, 300);
+
+      expect(rendered(state.calls)).toContain(nearby);
+    });
+  });
+
   describe("touch tap picking", () => {
     const touch = { pointerType: "touch" } as const;
 
@@ -380,77 +495,96 @@ describe("PickHelper", () => {
   });
 
   describe("hover picking", () => {
-    it("picks at most once per animation frame, at the latest position", () => {
-      const { state, hovers, pointer } = setup();
+    it("picks once per frame, at the latest pointermove position", () => {
+      const { helper, state, hovers, pointer } = setup();
       state.pixel = [0, 0, 7];
 
       pointer("pointermove", 10, 10);
       pointer("pointermove", 20, 20);
       pointer("pointermove", 30, 30);
-      expect(hovers).toEqual([]); // nothing until the frame fires
+      expect(hovers).toEqual([]); // nothing until the frame picks
 
-      runFrame();
+      helper.pickHover();
 
       expect(hovers).toEqual([[7]]);
       expect(state.renderCount).toBe(1);
       expect(state.scissors).toEqual([{ x: 27, y: 566, w: 7, h: 7 }]);
+
+      // No pointermove since: nothing to pick.
+      helper.pickHover();
+      expect(state.renderCount).toBe(1);
+    });
+
+    it("passes the latest pointermove with the result", () => {
+      const { helper, state, hoverEvents, pointer } = setup();
+      state.pixel = [0, 0, 7];
+
+      pointer("pointermove", 10, 10);
+      const latest = pointer("pointermove", 30, 30);
+      helper.pickHover();
+
+      expect(hoverEvents).toEqual([latest]);
+      expect(hoverEvents[0]).toBe(latest);
     });
 
     it("reports an empty hover for a miss", () => {
-      const { hovers, pointer } = setup();
+      const { helper, hovers, pointer } = setup();
 
       pointer("pointermove", 10, 10);
-      runFrame();
+      helper.pickHover();
 
       expect(hovers).toEqual([[]]);
     });
 
     it("is suppressed while a button is pressed (including touch contact)", () => {
-      const { state, hovers, pointer } = setup();
+      const { helper, state, hovers, pointer } = setup();
 
       pointer("pointermove", 10, 10, { buttons: 1 });
       pointer("pointermove", 10, 10, { buttons: 1, pointerType: "touch" });
-      runFrame();
+      helper.pickHover();
 
       expect(hovers).toEqual([]);
       expect(state.renderCount).toBe(0);
     });
 
-    it("re-checks the listener gate when the frame fires", () => {
-      const { state, hovers, gates, pointer } = setup();
+    it("re-checks the listener gate when the frame picks", () => {
+      const { helper, state, hovers, gates, pointer } = setup();
       state.pixel = [0, 0, 7];
 
       pointer("pointermove", 10, 10);
       // Listeners are removed between the pointermove and the frame.
       gates.hoverable = false;
-      runFrame();
+      helper.pickHover();
 
       expect(hovers).toEqual([]);
       expect(state.renderCount).toBe(0);
     });
 
-    it("schedules nothing when no hover listener is registered", () => {
-      const { state, hovers, pointer } = setup({ hoverable: false });
+    it("records nothing when no hover listener is registered", () => {
+      const { helper, state, hovers, gates, pointer } = setup({
+        hoverable: false,
+      });
 
       pointer("pointermove", 10, 10);
+      gates.hoverable = true;
+      helper.pickHover();
 
-      expect(rafCallbacks.size).toBe(0);
-      runFrame();
       expect(hovers).toEqual([]);
       expect(state.renderCount).toBe(0);
     });
 
-    it("pointerleave reports nothing hovered and cancels the pending pick", () => {
-      const { state, hovers, pointer } = setup();
+    it("pointerleave reports nothing hovered and drops the pending pick", () => {
+      const { helper, state, hovers, hoverEvents, pointer } = setup();
       state.pixel = [0, 0, 7];
 
       pointer("pointermove", 10, 10);
-      pointer("pointerleave", 10, 10);
+      const leave = pointer("pointerleave", 10, 10);
 
       expect(hovers).toEqual([[]]);
+      expect(hoverEvents[0]).toBe(leave);
 
-      runFrame();
-      // The queued pick was cancelled: no render, no second callback.
+      helper.pickHover();
+      // The pending pick was dropped: no render, no second callback.
       expect(hovers).toEqual([[]]);
       expect(state.renderCount).toBe(0);
     });
@@ -465,18 +599,17 @@ describe("PickHelper", () => {
   });
 
   describe("enablePick(false)", () => {
-    it("detaches every handler and cancels pending hover picks", () => {
+    it("detaches every handler and drops the pending hover pick", () => {
       const { helper, state, picks, hovers, pointer } = setup();
       state.pixel = [0, 0, 7];
       pointer("pointermove", 10, 10);
 
       helper.enablePick(false);
 
-      expect(rafCallbacks.size).toBe(0);
       pointer("pointerdown", 100, 100);
       pointer("pointerup", 100, 100);
       pointer("pointermove", 20, 20);
-      runFrame();
+      helper.pickHover();
 
       expect(picks).toEqual([]);
       expect(hovers).toEqual([]);

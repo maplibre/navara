@@ -2,7 +2,6 @@ use std::sync::Arc;
 
 use geozero::mvt::tile;
 use navara_property::PropertyValue;
-use rustc_hash::FxHashMap;
 
 /// Raw MVT layer data for lazy property parsing.
 /// Properties are only parsed when accessed via `get_property`.
@@ -21,6 +20,8 @@ pub struct MvtLayerData {
     pub feature_tags_flat: Vec<u32>,
     /// Prefix-sum offsets into `feature_tags_flat`; length = feature count + 1.
     pub feature_tag_offsets: Vec<u32>,
+    /// Top-level MVT feature ids by feature index; empty when no feature has one.
+    pub feature_ids: Vec<Option<u64>>,
 }
 
 /// Build prefix-sum offsets (length `sizes.len() + 1`) from per-feature sizes.
@@ -48,7 +49,20 @@ impl MvtLayerData {
             values,
             feature_tags_flat,
             feature_tag_offsets: offsets_from_sizes(feature_tag_sizes),
+            feature_ids: Vec::new(),
         }
+    }
+
+    /// Attach the features' top-level MVT ids (parallel to the tag sizes; empty
+    /// for none).
+    pub fn with_feature_ids(mut self, feature_ids: Vec<Option<u64>>) -> Self {
+        self.feature_ids = feature_ids;
+        self
+    }
+
+    /// The top-level MVT id of `feature_index`, if the feature has one.
+    pub fn feature_id(&self, feature_index: usize) -> Option<u64> {
+        self.feature_ids.get(feature_index).copied().flatten()
     }
 
     /// Number of features (batch entries) stored.
@@ -66,6 +80,7 @@ impl MvtLayerData {
     pub fn owned_bytes(&self) -> usize {
         self.feature_tags_flat.capacity() * size_of::<u32>()
             + self.feature_tag_offsets.capacity() * size_of::<u32>()
+            + self.feature_ids.capacity() * size_of::<Option<u64>>()
     }
 
     /// Stable identity of the shared keys allocation (dedup key).
@@ -251,33 +266,47 @@ impl MvtLayerData {
         Some(V::finalize_map(props))
     }
 
+    /// Resolve `keys` against this layer's key table once, for reading many
+    /// features with [`Self::get_filtered_properties`].
+    pub fn key_filter(&self, keys: &[String]) -> MvtKeyFilter {
+        MvtKeyFilter {
+            positions: self
+                .keys
+                .iter()
+                .map(|layer_key| keys.iter().rposition(|k| k == layer_key))
+                .collect(),
+            len: keys.len(),
+        }
+    }
+
     /// Get only the requested properties for a specific feature index.
-    /// Returns `Vec<Option<V>>` in the same order as `keys` (None for missing keys).
+    /// Returns `Vec<Option<V>>` in the order of the keys `filter` was built
+    /// from (None for missing keys).
     pub fn get_filtered_properties<V: PropertyValue>(
         &self,
         feature_index: usize,
-        keys: &[String],
+        filter: &MvtKeyFilter,
     ) -> Option<Vec<Option<V>>> {
         let tags = self.feature_tags(feature_index)?;
 
-        let mut result: Vec<Option<V>> = keys.iter().map(|_| None).collect();
-        let mut indexed_keys = FxHashMap::default();
-        for (i, k) in keys.iter().enumerate() {
-            indexed_keys.insert(k, i);
-        }
+        let mut result: Vec<Option<V>> = (0..filter.len).map(|_| None).collect();
 
-        for pair in tags.chunks(2) {
-            if let [key_idx, value_idx] = pair {
-                let key = self.keys.get(*key_idx as usize)?;
-                if let Some(pos) = indexed_keys.get(key) {
-                    let value = self.values.get(*value_idx as usize)?;
-                    result[*pos] = Some(tile_value_to_property(value));
-                }
+        for &[key_idx, value_idx] in tags.as_chunks::<2>().0 {
+            if let Some(pos) = *filter.positions.get(key_idx as usize)? {
+                let value = self.values.get(value_idx as usize)?;
+                result[pos] = Some(tile_value_to_property(value));
             }
         }
 
         Some(result)
     }
+}
+
+/// Requested keys resolved against one layer's key table: the output
+/// position of each layer key index. Built by [`MvtLayerData::key_filter`].
+pub struct MvtKeyFilter {
+    positions: Vec<Option<usize>>,
+    len: usize,
 }
 
 #[cfg(test)]
@@ -360,8 +389,9 @@ mod tests {
             "name".to_string(),
         ];
 
-        let result: Vec<Option<serde_json::Value>> =
-            layer.get_filtered_properties(0, &keys).unwrap();
+        let result: Vec<Option<serde_json::Value>> = layer
+            .get_filtered_properties(0, &layer.key_filter(&keys))
+            .unwrap();
 
         assert_eq!(result.len(), 3);
         assert_eq!(result[0], Some(json!(true)));
@@ -374,8 +404,9 @@ mod tests {
         let layer = make_layer_data();
         // Feature 1 has no "visible" tag
         let keys = vec!["visible".to_string(), "name".to_string()];
-        let result: Vec<Option<serde_json::Value>> =
-            layer.get_filtered_properties(1, &keys).unwrap();
+        let result: Vec<Option<serde_json::Value>> = layer
+            .get_filtered_properties(1, &layer.key_filter(&keys))
+            .unwrap();
 
         assert_eq!(result[0], None);
         assert_eq!(result[1], Some(json!("building_b")));

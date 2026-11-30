@@ -21,7 +21,11 @@ import {
   type ValueExpression,
 } from "../engine/types";
 import { resolveIconImage, type SpriteImages } from "../sprite";
-import { expressionUsesFeatureData } from "../utils/expressionHelpers";
+import {
+  expressionUsesFeatureData,
+  expressionUsesState,
+  expressionUsesZoom,
+} from "../utils/expressionHelpers";
 
 import {
   fromRadialOffset,
@@ -33,6 +37,8 @@ type EvaluatedResult = {
   color?: Color;
   opacity?: number;
   width?: number;
+  /** Pixels, like MapLibre's `line-blur`. */
+  blur?: number;
   size?: number;
   letterSpacing?: number;
   height?: number;
@@ -338,15 +344,14 @@ function processFillLayer(
 /**
  * Process fill-extrusion layer properties.
  *
- * MapLibre semantics:
- * - fill-extrusion-base: Absolute height of the bottom (default 0)
- * - fill-extrusion-height: Absolute height of the top (default 0)
+ * MapLibre places the bottom cap at `max(0, fill-extrusion-base)` and the top
+ * cap at `max(0, fill-extrusion-height)`, both in meters above ground
+ * (fill_extrusion.vertex.glsl).
  *
- * Navara semantics:
- * - height: Base height where the feature sits
- * - extrudedHeight: Extrusion delta/thickness (how much to extrude upward)
- *
- * Conversion: extrudedHeight = fill-extrusion-height - fill-extrusion-base
+ * The plugin applies these through the FeatureEvaluator, whose per-feature
+ * values are both absolute: the bottom cap sits at `height` and the top cap at
+ * `extrudedHeight` (polygonBaseEnhancer/shader.ts). This differs from the
+ * polygon material, where the top sits at `height + extrudedHeight`.
  */
 function processFillExtrusionLayer(
   result: EvaluatedResult,
@@ -358,29 +363,20 @@ function processFillExtrusionLayer(
     paintValues["fill-extrusion-opacity"],
   );
 
-  // Extract base and height values
-  const fillExtrusionBase = paintValues["fill-extrusion-base"];
-  const fillExtrusionHeight = paintValues["fill-extrusion-height"];
+  const base = paintValues["fill-extrusion-base"];
+  const top = paintValues["fill-extrusion-height"];
 
-  const base =
-    typeof fillExtrusionBase === "number" && Number.isFinite(fillExtrusionBase)
-      ? fillExtrusionBase
-      : 0; // MapLibre default
+  // Always set both: an omitted per-feature value falls back to 0, not to
+  // the other cap.
+  result.height = toExtrusionCap(base);
+  result.extrudedHeight = toExtrusionCap(top);
+}
 
-  const top =
-    typeof fillExtrusionHeight === "number" &&
-    Number.isFinite(fillExtrusionHeight)
-      ? fillExtrusionHeight
-      : 0; // MapLibre default
-
-  // Set base height
-  result.height = base;
-
-  // Calculate extrusion delta (clamped at 0 to avoid negative extrusion)
-  const extrusionDelta = Math.max(0, top - base);
-  if (extrusionDelta > 0) {
-    result.extrudedHeight = extrusionDelta;
-  }
+/** MapLibre's default of 0 for a missing value, clamped to ground level. */
+function toExtrusionCap(value: unknown): number {
+  return typeof value === "number" && Number.isFinite(value)
+    ? Math.max(0, value)
+    : 0;
 }
 
 /**
@@ -389,6 +385,7 @@ function processFillExtrusionLayer(
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
     result,
@@ -401,6 +398,35 @@ function processLineLayer(
   if (typeof lineWidth === "number" && Number.isFinite(lineWidth)) {
     result.width = lineWidth;
   }
+
+  const lineBlur = paintValues["line-blur"];
+  if (
+    typeof lineBlur === "number" &&
+    Number.isFinite(lineBlur) &&
+    (lineBlur !== 0 || lineBlurCanChange(styleLayer))
+  ) {
+    result.blur = lineBlur;
+  }
+}
+
+const lineBlurCanChangeByLayer = new WeakMap<StyleLayer, boolean>();
+
+/**
+ * Whether the layer's `line-blur` can change for the same feature over time,
+ * with zoom or global or feature state. A feature keeps the last blur written
+ * for it, so only such a layer has to write a blur of 0; any other feature at
+ * 0 is left unwritten and draws the material's blur, 0 here, without a
+ * per-feature slot or shader variant.
+ */
+function lineBlurCanChange(styleLayer: StyleLayer): boolean {
+  let canChange = lineBlurCanChangeByLayer.get(styleLayer);
+  if (canChange === undefined) {
+    const paint = styleLayer.paint as Record<string, unknown> | undefined;
+    const expr = paint?.["line-blur"];
+    canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
+    lineBlurCanChangeByLayer.set(styleLayer, canChange);
+  }
+  return canChange;
 }
 
 /**
@@ -706,7 +732,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues);
+      processLineLayer(result, paintValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);

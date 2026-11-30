@@ -33,13 +33,14 @@
     "@navaramap/three": "workspace:*"
   },
   "dependencies": {
-    "@maplibre/maplibre-gl-style-spec": "26.6.0",
+    "@maplibre/maplibre-gl-style-spec": "26.9.0",
     "@navaramap/core": "workspace:*",
     "@navaramap/engine": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",
     "@types/geojson": "7946.0.16"
   },
   "devDependencies": {
-    "@navaramap/three": "workspace:*"
+    "@navaramap/three": "workspace:*",
+    "fast-check": "4.10.2"
   }
 }

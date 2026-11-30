@@ -1,6 +1,7 @@
 import { JobDispatcher, EventHandler, Globe, Plugin } from "@navaramap/core";
 import type {
   CameraPosition,
+  CameraState,
   GlobeOptions,
   Nullable,
   XYZ,
@@ -8,6 +9,7 @@ import type {
   LatLngHeight,
   LatLng,
   RegisteredJobKind,
+  FeatureSetId,
 } from "@navaramap/core";
 import initCore, {
   Core,
@@ -64,6 +66,7 @@ import invariant from "tiny-invariant";
 import { Atmosphere, type AtmosphereOptions } from "./atmosphere";
 import { flushBatchTextureUpdates } from "./batchTexture";
 import { ThreeViewCamera } from "./camera";
+import { applyCameraState, readCameraState } from "./cameraState";
 import { Color } from "./Color";
 import { ColorMapAtlas } from "./colorMapAtlas";
 import { createDefaultConcurrencyManager } from "./concurrency";
@@ -117,9 +120,14 @@ import {
 } from "./event";
 import { disposeAllObjects } from "./event/objectRemoved";
 import { createTileHandler } from "./event/tileHandler";
+import {
+  fitBoundsArgs,
+  type FitBoundsPadding,
+  type FitBoundsTarget,
+} from "./fitBounds";
 import { InMemoryBufferStore } from "./inMemoryBufferStore";
 import { registerInputEvents } from "./input";
-import { Layer, type LayerEvent } from "./layer";
+import { Layer, type FeatureSetContent, type LayerEvent } from "./layer";
 import {
   MRTPassEffectDesc,
   SkyEnvMapEffectDesc,
@@ -183,6 +191,10 @@ import {
   positionIfStatic,
   type TextureSlot,
 } from "./utils";
+import {
+  createWebGL2Context,
+  supportsReversedDepthBuffer,
+} from "./utils/depthBuffer";
 import { WaterState } from "./water/waterState";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 /** @ts-ignore ignore: https://v3.vitejs.dev/guide/features.html#import-with-query-suffixes  */
@@ -205,6 +217,25 @@ export type FlyToOptions = {
   easing?: FlyToEasing;
 };
 
+export type FitBoundsOptions = FlyToOptions & {
+  /** Space in CSS pixels to keep free at the canvas edges, for all four
+   * sides or per side. Defaults to 0. */
+  padding?: FitBoundsPadding;
+  /** Heading in degrees clockwise from north. Defaults to the current
+   * camera's, or 0 before the first frame. */
+  heading?: number;
+  /** Pitch in degrees, in [-90, 0); -90 looks straight down. Defaults to
+   * the current camera's, or -90 before the first frame. */
+  pitch?: number;
+};
+
+export type {
+  FitBoundsBox,
+  FitBoundsPadding,
+  FitBoundsPosition,
+  FitBoundsTarget,
+} from "./fitBounds";
+
 /** In-flight worker tasks the engine may hold per pool worker: one running
  * plus one queued, so a worker never idles between tasks. */
 const WORKER_TASKS_PER_WORKER = 2;
@@ -225,12 +256,14 @@ const FLY_TO_EASING_CODE: Record<FlyToEasing, number> = {
 
 export { ColorMap, EventHandler, Plugin } from "@navaramap/core";
 export type {
+  FeatureSetId,
   Nullable,
   XYZ,
   LatLng,
   LatLngHeight,
   CameraOrientation,
   CameraPosition,
+  CameraState,
   ColorTuple,
   LUT,
   Globe,
@@ -394,7 +427,23 @@ export type Options = {
   multisampling?: number;
   /** Uses half-float precision for post-processing. Higher quality when true. @defaultValue true */
   halfFloat?: boolean;
-  /** Enables logarithmic depth buffer for improved depth precision at large scales. @defaultValue true */
+  /**
+   * Renders depth reversed (1 at the near plane, 0 at the far plane) into
+   * floating-point depth buffers, which keeps precision from street level to
+   * space and lets the GPU skip hidden fragments before shading them. Needs
+   * `EXT_clip_control` and `EXT_color_buffer_float`; without them the view
+   * falls back to `logarithmicDepthBuffer`. Must be set at initialization time.
+   * @defaultValue true
+   */
+  reversedDepthBuffer?: boolean;
+  /**
+   * Uses a logarithmic depth buffer where the reversed depth buffer is off or
+   * unsupported. Every shader then writes its depth per fragment, so hidden
+   * fragments are shaded too. Has no effect while the reversed depth buffer
+   * is in use (a warning is logged when set to `true`); set
+   * `reversedDepthBuffer: false` to use it.
+   * @defaultValue true
+   */
   logarithmicDepthBuffer?: boolean;
   /** Enables shadow mapping. Must be set at initialization time. */
   shadow?: boolean;
@@ -514,22 +563,51 @@ export type ViewEvents = {
   resize: (w: number, h: number) => void;
   /**
    * Emitted when a feature is clicked or tapped (click-gesture GPU pick).
-   * Receives the clicked feature, or null when empty space was clicked. For
-   * raw click coordinates use the `click` event instead.
+   * Receives the clicked feature, or null when nothing pickable was hit, and
+   * the click's `pointerup` as a `MapPointerEvent`, or a plain `PointerEvent`
+   * without `map` where the pointer is off the globe (the sky). It fires for
+   * any mouse button: check `event.button === 0` to act on the left button
+   * only. A left click emits it before `click`, with the same event object.
+   *
+   * For the point drawn at the click (a roof, a model, the terrain), call
+   * `view.pickDepthPosition(event.clientX, event.clientY)` in the listener
+   * itself: until the next frame renders, the depth is that of the frame on
+   * screen. After an `await` or in a timeout it may read a newer frame. With
+   * the underground shown (`globe.hideUnderground = false`) the depth keeps
+   * the nearer of the terrain and the objects, so for an object below the
+   * terrain it returns the terrain surface above it.
    */
-  featureClick: (info: Nullable<PickedFeature>) => void;
+  featureClick: (
+    info: Nullable<PickedFeature>,
+    event: MapPointerEvent | PointerEvent,
+  ) => void;
   /**
    * Emitted when the hovered feature changes (hover picking). Receives
    * the newly hovered feature, or null when the pointer leaves all pickable
-   * features. Hover picking runs a GPU pick per frame while the pointer
+   * features, and the pointer event it was picked for: the latest
+   * `pointermove`, or the `pointerleave` when the pointer leaves the canvas.
+   * The event is a `MapPointerEvent`, or a plain `PointerEvent` off the globe
+   * (see `featureClick`, which also covers `pickDepthPosition` in the
+   * listener). A `pointermove` is delivered on the next frame, after its
+   * dispatch: `preventDefault()` and `stopPropagation()` have no effect and
+   * `currentTarget` is null. Hover picking runs a GPU pick per frame while the pointer
    * moves, and is active only while at least one `featureHover` /
    * `featureEnter` / `featureLeave` listener is registered.
    */
-  featureHover: (info: Nullable<PickedFeature>) => void;
-  /** Emitted when the pointer starts hovering a pickable feature. See `featureHover` for activation. */
-  featureEnter: (info: PickedFeature) => void;
-  /** Emitted when the pointer stops hovering the previously hovered feature. See `featureHover` for activation. */
-  featureLeave: (info: PickedFeature) => void;
+  featureHover: (
+    info: Nullable<PickedFeature>,
+    event: MapPointerEvent | PointerEvent,
+  ) => void;
+  /** Emitted when the pointer starts hovering a pickable feature, with the pointer event as in `featureHover`. See `featureHover` for activation. */
+  featureEnter: (
+    info: PickedFeature,
+    event: MapPointerEvent | PointerEvent,
+  ) => void;
+  /** Emitted when the pointer stops hovering the previously hovered feature, with the pointer event as in `featureHover`. See `featureHover` for activation. */
+  featureLeave: (
+    info: PickedFeature,
+    event: MapPointerEvent | PointerEvent,
+  ) => void;
   /** Emitted when a layer event occurs. Receives event type, layer ID, and event arguments. */
   layer: <K extends keyof LayerEvent>(
     k: K,
@@ -964,10 +1042,10 @@ export default class ThreeView<
     reportFeatureGpuBytes: (bits, bytes) => {
       this._core?.reportFeatureGpuBytes(bits, bytes);
     },
-    readAllBatchedProperties: (featureId, f) =>
-      this._core?.readAllBatchedProperties(featureId, f),
-    readFilteredBatchedProperties: (featureId, keys, f) =>
-      this._core?.readFilteredBatchedProperties(featureId, keys, f),
+    readAllBatchedProperties: (featureSetId, f) =>
+      this._core?.readAllBatchedProperties(featureSetId, f),
+    readFilteredBatchedProperties: (featureSetId, keys, f) =>
+      this._core?.readFilteredBatchedProperties(featureSetId, keys, f),
   };
   private _meshHandler: MeshHandler = {
     setTileMeshPrepared: (handle: bigint) => {
@@ -1107,9 +1185,6 @@ export default class ThreeView<
       this.addPlugin(this._attribution);
     }
 
-    // Initialize terrain picker
-    this._terrainPicker = new TerrainPicker();
-
     // disable right-click
     options.canvas?.addEventListener(
       "contextmenu",
@@ -1119,11 +1194,30 @@ export default class ThreeView<
       { signal: this._canvasListeners.signal },
     );
 
+    const antialias = (options.multisampling ?? 0) > 0;
+    // Created here so the depth mode is read from the context the renderer
+    // uses, in a worker too. Handed a context, three starts with a clear
+    // alpha of 0 instead of 1; the background color below sets it to 1.
+    const context = options.canvas
+      ? createWebGL2Context(options.canvas, { antialias, stencil: true })
+      : null;
+    const reversedDepthBuffer =
+      (options.reversedDepthBuffer ?? true) &&
+      !!context &&
+      supportsReversedDepthBuffer(context);
+    if (reversedDepthBuffer && options.logarithmicDepthBuffer === true) {
+      console.warn(
+        "ThreeView: `logarithmicDepthBuffer: true` is ignored because the reversed depth buffer is in use. Set `reversedDepthBuffer: false` to use a logarithmic depth buffer.",
+      );
+    }
     const renderer = new WebGLRenderer({
       // If it's true, some noise will happen. So use other AA algorithm instead.
-      antialias: (options.multisampling ?? 0) > 0,
-      logarithmicDepthBuffer: options.logarithmicDepthBuffer ?? true,
+      antialias,
+      reversedDepthBuffer,
+      logarithmicDepthBuffer:
+        !reversedDepthBuffer && (options.logarithmicDepthBuffer ?? true),
       canvas: options.canvas,
+      context: context ?? undefined,
       stencil: true,
     });
     renderer.info.autoReset = false;
@@ -1132,6 +1226,14 @@ export default class ThreeView<
     renderer.autoClearDepth = false;
 
     this._renderer = renderer;
+
+    this._terrainPicker = new TerrainPicker(
+      renderer.capabilities.reversedDepthBuffer
+        ? "reversed"
+        : renderer.capabilities.logarithmicDepthBuffer
+          ? "logarithmic"
+          : "standard",
+    );
 
     renderer.shadowMap.enabled = !!options.shadow;
     this._renderer.shadowMap.type = PCFShadowMap;
@@ -1330,9 +1432,12 @@ export default class ThreeView<
   }
 
   /**
-   * Extend a pointer event with map coordinates at its location
+   * Extend a pointer event with map coordinates at its location. An event
+   * that already has them (a feature event and the pointer event of the same
+   * gesture share the object) is returned as is.
    */
   private convertToMapEvent(event: PointerEvent): MapPointerEvent | null {
+    if ("map" in event) return event as MapPointerEvent;
     const rect = this._renderer.domElement.getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
@@ -1840,6 +1945,16 @@ export default class ThreeView<
 
     this._camera.core = this._core;
 
+    // After the PickHelper's listeners: on a pointerup, `featureClick` fires
+    // before `click`, and both get the event object it gave `map`.
+    this._listenToPointerEvents();
+  }
+
+  /**
+   * Emits the view's pointer events and `click` from the canvas's pointer
+   * events.
+   */
+  private _listenToPointerEvents() {
     // The map events are fed from pointer events; touch produces no
     // compatibility mouse events because the camera-input handlers call
     // preventDefault() on touch events. `click` is a gesture, not the DOM
@@ -3074,28 +3189,28 @@ export default class ThreeView<
   }
 
   /**
-   * Sets the camera position and orientation instantly.
-   * @param camPos - Camera position with lng (degrees), lat (degrees), height (meters), and optional pitch, heading, roll (degrees)
+   * The camera as of the last frame: `lng` / `lat` (degrees), `height`
+   * (meters above the ellipsoid), `heading` / `pitch` / `roll` (degrees) and
+   * `fov` (vertical field of view, degrees). A plain JSON-safe object that
+   * `setCamera()` takes back as is, for saving and restoring a view.
+   * A `setCamera()` shows here only after the next frame.
+   * @returns `undefined` until the engine camera exists: during plugin
+   *   `init()` and until the first frame after `init()` resolves.
    */
-  setCamera(camPos: CameraPosition) {
-    function checkFinite(value: number | undefined): value is number {
-      return Number.isFinite(value) && value != null;
-    }
+  getCamera(): CameraState | undefined {
+    return readCameraState(this._core);
+  }
 
-    const lng = camPos.lng;
-    const lat = camPos.lat;
-    const position =
-      checkFinite(lng) && checkFinite(lat)
-        ? new Float64Array([lng, lat, camPos.height ?? 0])
-        : null;
-
-    this._core?.changeCamera(
-      position,
-      camPos.pitch,
-      camPos.heading,
-      camPos.roll,
-      camPos.distance,
-    );
+  /**
+   * Sets the camera position and orientation without animation. The engine
+   * applies it on the next frame, so `getCamera()` returns the old camera
+   * until then.
+   * @param camPos - Camera position with lng (degrees), lat (degrees), height (meters), and optional pitch, heading, roll (degrees).
+   *   `fov` (vertical field of view, degrees, 1–179) also sets the field of view, so the result of `getCamera()` can be passed as is.
+   *   A `fov`-only call changes only the field of view: it does not stop a flight.
+   */
+  setCamera(camPos: CameraPosition & Partial<Pick<CameraState, "fov">>) {
+    applyCameraState(this._core, camPos);
   }
 
   /**
@@ -3165,19 +3280,81 @@ export default class ThreeView<
     const pos = camPos as CameraPosition & { lng: number; lat: number };
     const position = new Float64Array([pos.lng, pos.lat, pos.height ?? 0]);
 
-    const id = this._core?.flyTo(
-      position,
-      pos.pitch,
-      pos.heading,
-      pos.roll,
-      options.duration,
-      options.maxHeight,
-      pos.distance,
-      options.easing === undefined
-        ? undefined
-        : FLY_TO_EASING_CODE[options.easing],
+    return this._awaitFlight(
+      this._core?.flyTo(
+        position,
+        pos.pitch,
+        pos.heading,
+        pos.roll,
+        options.duration,
+        options.maxHeight,
+        pos.distance,
+        options.easing === undefined
+          ? undefined
+          : FLY_TO_EASING_CODE[options.easing],
+      ),
     );
+  }
 
+  /**
+   * Flies the camera so that a box or a set of positions fills the canvas,
+   * less the padding: the closest camera at the given heading and pitch from
+   * which every position is inside the padded frame. The positions touch the
+   * padded frame on one axis and are centered on the other. Accounts for the
+   * canvas aspect ratio, the vertical field of view and the curvature of the
+   * Earth (a box is sampled along its edges).
+   *
+   * `heading` and `pitch` are the camera's own, in the local frame at its
+   * position (`getCamera()` reports them exactly at city scale, within about
+   * 0.1° for continental extents); roll ends at 0. Positions without `height` are at 0 m
+   * above the ellipsoid; the terrain under them is not sampled, so pass
+   * heights (e.g. from `sampleTerrainMostDetailed`) to frame hilly ground.
+   * Every position stays at least 300 m in front of the camera along its
+   * forward direction, so a single position is seen from 300 m. It can be
+   * called right after `init()`, before the first frame. It applies in call
+   * order with the other camera methods, so a later `setCamera` or `flyTo`
+   * overrides it. A canvas resize before the flight ends solves the fit
+   * again; a resize after it does not. The cost grows with the number of
+   * positions: pass a box or a few representative positions for a large
+   * feature.
+   *
+   * @param target - A box `{ west, south, east, north }` in degrees
+   *   (`west > east` crosses the antimeridian), or positions
+   *   `{ lng, lat, height? }`.
+   * @param options - `padding` (CSS pixels), `heading` / `pitch` (degrees)
+   *   and the flight options of `flyTo`. `duration: 0` jumps without a
+   *   flight.
+   * @returns A promise resolving like `flyTo`'s: `true` when the flight
+   *   completes, `false` when it is interrupted. Also `false`, without moving
+   *   the camera, when there are no positions, the padding leaves no room in
+   *   the canvas, the pitch is outside [-90, 0), or no camera at that heading and
+   *   pitch frames them while staying above the ground and seeing every
+   *   position over the Earth's horizon (for example a box spanning a large
+   *   part of a continent at an oblique pitch).
+   */
+  fitBounds(
+    target: FitBoundsTarget,
+    options: FitBoundsOptions = {},
+  ): Promise<boolean> {
+    const { positions, bbox, padding } = fitBoundsArgs(target, options.padding);
+    return this._awaitFlight(
+      this._core?.fitBounds(
+        positions,
+        bbox,
+        padding,
+        options.heading,
+        options.pitch,
+        options.duration,
+        options.maxHeight,
+        options.easing === undefined
+          ? undefined
+          : FLY_TO_EASING_CODE[options.easing],
+      ),
+    );
+  }
+
+  /** The promise `flyTo` and `fitBounds` return for the flight `id`. */
+  private _awaitFlight(id: number | undefined): Promise<boolean> {
     if (id === undefined) {
       return Promise.resolve(false);
     }
@@ -3484,6 +3661,13 @@ export default class ThreeView<
       const t0 = timing ? performance.now() : 0;
       this._stats?.begin();
 
+      // Before this frame's render: the GPU has usually finished the previous
+      // frame by now, so the pick's synchronous readback waits for the pick
+      // alone. Before the resize too: until then the depth copy and the camera
+      // are those of the frame on screen, which a listener's
+      // `pickDepthPosition` reads.
+      this._pickHelper?.pickHover();
+
       if (this._resizePending) {
         this._resizePending = false;
         this._handleResize();
@@ -3601,6 +3785,9 @@ export default class ThreeView<
         // evaluator exposes (a MultiPoint feature spans many instances).
         batchId: prop.batchId ?? batchId,
         layerId: prop.layerId,
+        featureId: toFeatureId(prop.featureId),
+        featureSetId: prop.featureSetId,
+        content: this._featureSetContent(prop.layerId, prop.featureSetId),
       };
     }
     return {
@@ -3610,26 +3797,37 @@ export default class ThreeView<
     };
   }
 
+  private _featureSetContent(
+    layerId: string | undefined,
+    featureSetId: FeatureSetId | undefined,
+  ): FeatureSetContent | undefined {
+    if (layerId === undefined || featureSetId === undefined) return;
+    const layer = this.layersManager.get(layerId);
+    return layer instanceof Layer
+      ? layer.getFeatureSetContent(featureSetId)
+      : undefined;
+  }
+
   /**
    * Handles pick events and emits the picked feature information.
    * @param pickArr - Array of picked batch IDs
+   * @param event - The click's `pointerup`
    */
-  private onPick(pickArr: number[]) {
+  private onPick(pickArr: number[], event: PointerEvent) {
     this._renderFlag.forceUpdate = true;
 
-    if (pickArr.length > 0) {
-      this.emit("featureClick", this.resolvePickedFeature(pickArr[0]));
-    } else {
-      this.emit("featureClick", null);
-    }
+    const feature =
+      pickArr.length > 0 ? this.resolvePickedFeature(pickArr[0]) : null;
+    this.emit("featureClick", feature, this.convertToMapEvent(event) ?? event);
   }
 
   /**
    * Handles hover pick results and synthesizes `featureHover` / `featureEnter` /
    * `featureLeave` events by diffing against the previously hovered feature.
    * @param pickArr - Array of picked batch IDs
+   * @param event - The pointer event the hover was picked for
    */
-  private onHoverPick(pickArr: number[]) {
+  private onHoverPick(pickArr: number[], event: PointerEvent) {
     // The pick render re-bakes draped vector atlases in pick mode; a main
     // render is needed to restore their normal colors.
     this._renderFlag.forceUpdate = true;
@@ -3641,9 +3839,12 @@ export default class ThreeView<
     const feature = batchId > 0 ? this.resolvePickedFeature(batchId) : null;
     this._hoveredFeature = feature;
 
-    if (prev) this.emit("featureLeave", prev);
-    if (feature) this.emit("featureEnter", feature);
-    this.emit("featureHover", feature);
+    // Only on a change. The view's own pointermove / pointerleave listener
+    // has usually given the event its `map` already.
+    const mapEvent = this.convertToMapEvent(event) ?? event;
+    if (prev) this.emit("featureLeave", prev, mapEvent);
+    if (feature) this.emit("featureEnter", feature, mapEvent);
+    this.emit("featureHover", feature, mapEvent);
   }
 
   /**
@@ -3697,9 +3898,13 @@ export default class ThreeView<
   }
 
   /**
-   * Picks the terrain position at screen coordinates.
-   * @param x - Screen X coordinate in CSS pixels (same as MouseEvent.clientX)
-   * @param y - Screen Y coordinate in CSS pixels (same as MouseEvent.clientY)
+   * Picks the terrain position under a pointer.
+   * On an `OffscreenCanvas`, which has no client rect, x/y are
+   * canvas-relative.
+   * @param x - Client X coordinate in CSS pixels (`MouseEvent.clientX`),
+   * relative to the viewport, not to the canvas
+   * @param y - Client Y coordinate in CSS pixels (`MouseEvent.clientY`),
+   * relative to the viewport, not to the canvas
    * @returns World position Vector3 in ECEF coordinates, or null if no terrain is hit
    */
   pickTerrainPosition(x: number, y: number): Nullable<Vector3> {
@@ -3713,9 +3918,13 @@ export default class ThreeView<
   }
 
   /**
-   * Picks the position at screen coordinates from the depth.
-   * @param x - Screen X coordinate in CSS pixels (same as MouseEvent.clientX)
-   * @param y - Screen Y coordinate in CSS pixels (same as MouseEvent.clientY)
+   * Picks the position under a pointer from the depth.
+   * On an `OffscreenCanvas`, which has no client rect, x/y are
+   * canvas-relative.
+   * @param x - Client X coordinate in CSS pixels (`MouseEvent.clientX`),
+   * relative to the viewport, not to the canvas
+   * @param y - Client Y coordinate in CSS pixels (`MouseEvent.clientY`),
+   * relative to the viewport, not to the canvas
    * @returns World position Vector3 in ECEF coordinates, or null if nothing is hit
    */
   pickDepthPosition(x: number, y: number): Nullable<Vector3> {
@@ -3731,6 +3940,11 @@ export default class ThreeView<
 
 function newId() {
   return Math.random().toString(36).slice(2);
+}
+
+/** Narrows the engine's untyped feature id to `string | number`. */
+function toFeatureId(id: unknown): string | number | undefined {
+  return typeof id === "string" || typeof id === "number" ? id : undefined;
 }
 
 let engineReady: Promise<unknown> | undefined;

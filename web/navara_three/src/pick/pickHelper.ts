@@ -1,7 +1,13 @@
+import DepthConventionChunk from "@shaders/glsl/chunks/depth_convention.glsl?raw";
 import {
   AlwaysDepth,
+  DepthStencilFormat,
+  DepthTexture,
+  FloatType,
   WebGLRenderer,
   WebGLRenderTarget,
+  Frustum,
+  Matrix4,
   Mesh,
   PerspectiveCamera,
   Object3D,
@@ -10,7 +16,9 @@ import {
   Color,
   Scene,
   ShaderMaterial,
+  Sphere,
   Vector2,
+  WebGLCoordinateSystem,
   type Texture,
 } from "three";
 
@@ -26,7 +34,7 @@ export type PickHelperOptions = {
 };
 
 /**
- * Writes the packed globe depth into the depth buffer, so draped meshes can
+ * Writes the globe depth copy into the depth buffer, so draped meshes can
  * be stencil-clipped against the terrain as in the main pass.
  */
 function createGlobeDepthScene(globeDepth: RefThree<Texture>): Scene {
@@ -39,10 +47,11 @@ function createGlobeDepthScene(globeDepth: RefThree<Texture>): Scene {
     `,
     fragmentShader: /* glsl */ `
       #include <packing>
+      ${DepthConventionChunk}
       uniform sampler2D tGlobeDepth;
       void main() {
         vec2 uv = gl_FragCoord.xy / vec2(textureSize(tGlobeDepth, 0));
-        gl_FragDepth = unpackRGBAToDepth(texture2D(tGlobeDepth, uv));
+        gl_FragDepth = nvr_readDepthCopy(tGlobeDepth, uv);
       }
     `,
     colorWrite: false,
@@ -89,6 +98,43 @@ export const PICK_RADIUS = 3;
 export const TOUCH_PICK_RADIUS = 10;
 
 /**
+ * Margin in CSS pixels around the search window within which meshes stay in
+ * the pick render. Screen-space geometry such as pixel-width lines draws
+ * beyond its bounding sphere.
+ */
+const PICK_CULL_MARGIN = 32;
+
+const cullSphere = new Sphere();
+
+/**
+ * Whether anything `object` or its visible descendants draw may reach
+ * `frustum`, by the bounding-sphere test three's own culling uses. A
+ * container such as a 3D Tiles model is judged by the meshes inside it.
+ * Objects three never culls, sprites, and geometry without a computed
+ * bounding sphere count as reaching it.
+ */
+function mayReachFrustum(object: Object3D, frustum: Frustum): boolean {
+  if (!object.visible) return false;
+  const drawable = object as Partial<Mesh> & {
+    boundingSphere?: Sphere | null;
+    isSprite?: boolean;
+  };
+  if (drawable.isSprite) return true;
+  if (drawable.geometry) {
+    if (!object.frustumCulled) return true;
+    // Instanced and skinned meshes keep their own bounds.
+    const bounds =
+      "boundingSphere" in drawable
+        ? drawable.boundingSphere
+        : drawable.geometry.boundingSphere;
+    if (!bounds) return true;
+    cullSphere.copy(bounds).applyMatrix4(object.matrixWorld);
+    if (frustum.intersectsSphere(cullSphere)) return true;
+  }
+  return object.children.some((child) => mayReachFrustum(child, frustum));
+}
+
+/**
  * GPU picking using a dedicated render pass over a small search window.
  *
  * The pick pass does NOT reuse the main render pipeline (globe / MRT /
@@ -105,7 +151,8 @@ export const TOUCH_PICK_RADIUS = 10;
  *
  * Two gestures trigger a pick: a click or touch tap (pointerdown/pointerup
  * within {@link CLICK_PIXEL_TOLERANCE} / {@link TAP_PIXEL_TOLERANCE}) and
- * hovering, throttled to at most one pick per animation frame. Both are
+ * hovering, picked at most once per animation frame by
+ * {@link PickHelper.pickHover}. Both are
  * lazy: a pick runs only while the matching `shouldClickPick` /
  * `shouldHoverPick` gate returns true (i.e. someone is listening for the
  * result). The gestures are detected from pointer events, which fire for
@@ -118,7 +165,8 @@ export class PickHelper {
   private _renderer: WebGLRenderer;
   private _camera: PerspectiveCamera;
   private _meshes: MeshCache;
-  private onPickCallback: (pickArr: number[]) => void;
+  /** Receives the click's batch IDs and its `pointerup` event. */
+  private onPickCallback: (pickArr: number[], event: PointerEvent) => void;
 
   /** Dedicated scene used only during the pick render. */
   private readonly pickScene = new Scene();
@@ -134,8 +182,15 @@ export class PickHelper {
   private debugRenderTarget?: WebGLRenderTarget;
   /** Full-size render target used for click picking with scissor restriction. */
   private pickRenderTarget: WebGLRenderTarget;
+  /** The camera frustum narrowed to the search window plus its margin. */
+  private readonly cullFrustum = new Frustum();
+  private readonly cullMatrix = new Matrix4();
 
-  private onHoverCallback: (pickArr: number[]) => void;
+  /**
+   * Receives the hover's batch IDs and the pointer event they were picked
+   * for: the latest `pointermove`, or the `pointerleave`.
+   */
+  private onHoverCallback: (pickArr: number[], event: PointerEvent) => void;
   /** Click picks run only while this returns true (e.g. featureClick listeners exist). */
   private shouldClickPick: () => boolean;
   /** Hover picks run only while this returns true (e.g. hover listeners exist). */
@@ -146,18 +201,17 @@ export class PickHelper {
   private pointerUpHandler: (event: PointerEvent) => void;
   private pointerCancelHandler: () => void;
   private hoverMoveHandler: (event: PointerEvent) => void;
-  private hoverLeaveHandler: () => void;
-  /** Latest pointermove position awaiting a hover pick, in client coords. */
-  private hoverPosition?: Vector2;
-  private hoverRafId?: number;
+  private hoverLeaveHandler: (event: PointerEvent) => void;
+  /** Latest pointermove awaiting a hover pick. */
+  private hoverEvent?: PointerEvent;
 
   constructor(
     element: HTMLElement,
     renderer: WebGLRenderer,
     camera: PerspectiveCamera,
     meshes: MeshCache,
-    onPickCallback: (pickArr: number[]) => void,
-    onHoverCallback: (pickArr: number[]) => void,
+    onPickCallback: (pickArr: number[], event: PointerEvent) => void,
+    onHoverCallback: (pickArr: number[], event: PointerEvent) => void,
     shouldClickPick: () => boolean,
     shouldHoverPick: () => boolean,
     globeDepth: RefThree<Texture>,
@@ -182,24 +236,17 @@ export class PickHelper {
     this.pointerCancelHandler = () => this.onPointerCancel();
     this.hoverMoveHandler = (event: PointerEvent) =>
       this.onHoverPointerMove(event);
-    this.hoverLeaveHandler = () => this.onHoverPointerLeave();
+    this.hoverLeaveHandler = (event: PointerEvent) =>
+      this.onHoverPointerLeave(event);
 
     const width = this._renderer.getContext().drawingBufferWidth;
     const height = this._renderer.getContext().drawingBufferHeight;
 
-    this.pickRenderTarget = new WebGLRenderTarget(width, height, {
-      format: RGBAFormat,
-      depthBuffer: true,
-      stencilBuffer: true,
-    });
+    this.pickRenderTarget = this.createPickTarget(width, height);
 
     if (options?.debug) {
       this.debugBufferView = new BufferView(width, height);
-      this.debugRenderTarget = new WebGLRenderTarget(width, height, {
-        format: RGBAFormat,
-        depthBuffer: true,
-        stencilBuffer: true,
-      });
+      this.debugRenderTarget = this.createPickTarget(width, height);
     }
   }
 
@@ -259,55 +306,49 @@ export class PickHelper {
       );
       this.element.removeEventListener("pointermove", this.hoverMoveHandler);
       this.element.removeEventListener("pointerleave", this.hoverLeaveHandler);
-      this.cancelPendingHoverPick();
+      this.hoverEvent = undefined;
     }
   }
 
   /**
-   * Hover picking: schedules at most one GPU pick per animation frame from
-   * the latest pointermove position. Suppressed while any button is pressed
-   * (Camera drags would otherwise trigger a pick per frame. For touch,
-   * contact itself sets `buttons`, so touch never hover-picks) and while
-   * `shouldHoverPick` returns false, so pages without hover listeners pay
-   * nothing.
+   * Records the latest pointermove position for {@link pickHover}. Ignored
+   * while any button is pressed (camera drags would otherwise pick every
+   * frame; for touch, contact itself sets `buttons`, so touch never
+   * hover-picks) and while `shouldHoverPick` returns false, so pages without
+   * hover listeners pay nothing.
    */
   private onHoverPointerMove(event: PointerEvent) {
     if (event.buttons !== 0 || !this.shouldHoverPick()) return;
 
-    if (!this.hoverPosition) this.hoverPosition = new Vector2();
-    this.hoverPosition.set(event.clientX, event.clientY);
-
-    if (this.hoverRafId !== undefined) return;
-    this.hoverRafId = requestAnimationFrame(() => {
-      this.hoverRafId = undefined;
-      const position = this.hoverPosition;
-      if (!position) return;
-      this.hoverPosition = undefined;
-
-      // Listeners may have been removed between the pointermove that
-      // scheduled this frame and now. Re-check so no orphan pick runs.
-      if (!this.shouldHoverPick()) return;
-
-      const batchId = this.pickBatchIdAt(position.x, position.y);
-      this.onHoverCallback(batchId > 0 ? [batchId] : []);
-    });
+    this.hoverEvent = event;
   }
 
-  private onHoverPointerLeave() {
-    this.cancelPendingHoverPick();
+  /**
+   * Picks at the latest pointermove since the previous call, if any, and
+   * reports the result with that event. The view calls this at the start
+   * of a frame, before its update and render, so the readback waits for the
+   * pick render alone rather than for that frame's render, and the depth
+   * and the camera are still those of the frame on screen.
+   */
+  pickHover() {
+    const event = this.hoverEvent;
+    if (!event) return;
+    this.hoverEvent = undefined;
+
+    // Listeners may have been removed since the pointermove.
+    if (!this.shouldHoverPick()) return;
+
+    const batchId = this.pickBatchIdAt(event.clientX, event.clientY);
+    this.onHoverCallback(batchId > 0 ? [batchId] : [], event);
+  }
+
+  private onHoverPointerLeave(event: PointerEvent) {
+    this.hoverEvent = undefined;
     // Report "nothing hovered" so diff-based enter/leave synthesis can
     // close out the current hover when the cursor exits the canvas.
     if (this.shouldHoverPick()) {
-      this.onHoverCallback([]);
+      this.onHoverCallback([], event);
     }
-  }
-
-  private cancelPendingHoverPick() {
-    if (this.hoverRafId !== undefined) {
-      cancelAnimationFrame(this.hoverRafId);
-      this.hoverRafId = undefined;
-    }
-    this.hoverPosition = undefined;
   }
 
   /**
@@ -317,7 +358,10 @@ export class PickHelper {
    * are returned, to be stencil-clipped between the two. `teardown` restores
    * original parents and deactivates the uniforms.
    */
-  private stagePickables(pickingCoord?: Vector2): {
+  private stagePickables(
+    pickingCoord?: Vector2,
+    cullFrustum?: Frustum,
+  ): {
     teardown: () => void;
     draped: [DrapedMesh, Object3D][];
   } {
@@ -335,6 +379,16 @@ export class PickHelper {
       // hidden or detached isn't rendered in the main view, so picking
       // it would be surprising.
       if (!originalParent || !raw.visible) continue;
+
+      // Meshes that cannot reach the search window are left out. Those in a
+      // TileScene (below) are drawn into their tile's atlas, so they stay.
+      if (
+        cullFrustum &&
+        !(originalParent instanceof TileScene) &&
+        !mayReachFrustum(raw, cullFrustum)
+      ) {
+        continue;
+      }
 
       obj.onBeforePicking(pickingCoord);
       activated.push(obj);
@@ -408,16 +462,20 @@ export class PickHelper {
   /**
    * Dedicated picking render: clears the target to black (batchId=0) and
    * renders only the pickable raws, regardless of which pass scene they
-   * normally live in.
+   * normally live in, leaving out those outside `cullFrustum` when given.
    */
-  public processRender(target: WebGLRenderTarget, pickingCoord?: Vector2) {
+  public processRender(
+    target: WebGLRenderTarget,
+    pickingCoord?: Vector2,
+    cullFrustum?: Frustum,
+  ) {
     const origClearColor = new Color();
     this._renderer.getClearColor(origClearColor);
     const origClearAlpha = this._renderer.getClearAlpha();
     const origRenderTarget = this._renderer.getRenderTarget();
     const origAutoClear = this._renderer.autoClear;
 
-    const { teardown, draped } = this.stagePickables(pickingCoord);
+    const { teardown, draped } = this.stagePickables(pickingCoord, cullFrustum);
 
     this._renderer.setClearColor(0x000000, 1);
     this._renderer.setRenderTarget(target);
@@ -439,6 +497,26 @@ export class PickHelper {
     this._renderer.setRenderTarget(origRenderTarget);
     this._renderer.setClearColor(origClearColor, origClearAlpha);
     this._renderer.autoClear = origAutoClear;
+  }
+
+  /**
+   * A pick target. Its depth matches the main pass's: a reversed depth is
+   * only precise in floating point, which a target with stencil gets only
+   * from a float depth texture.
+   */
+  private createPickTarget(width: number, height: number): WebGLRenderTarget {
+    // three takes only `null` for "no depth texture".
+    let depthTexture: DepthTexture | null = null;
+    if (this._renderer.capabilities.reversedDepthBuffer) {
+      depthTexture = new DepthTexture(width, height, FloatType);
+      depthTexture.format = DepthStencilFormat;
+    }
+    return new WebGLRenderTarget(width, height, {
+      format: RGBAFormat,
+      depthBuffer: true,
+      stencilBuffer: true,
+      depthTexture,
+    });
   }
 
   public setSize(width: number, height: number) {
@@ -465,7 +543,7 @@ export class PickHelper {
       event.pointerType === "touch" ? TOUCH_PICK_RADIUS : PICK_RADIUS;
     const batchId = this.pickBatchIdAt(event.clientX, event.clientY, radius);
     const pickArr = batchId > 0 ? [batchId] : [];
-    this.onPickCallback(pickArr);
+    this.onPickCallback(pickArr, event);
   }
 
   /**
@@ -516,7 +594,8 @@ export class PickHelper {
     this._renderer.setScissor(minX, minY, width, height);
     this._renderer.setScissorTest(true);
 
-    this.processRender(this.pickRenderTarget, pickingCoord);
+    this.updateCullFrustum(minX, minY, width, height, pixelRatio);
+    this.processRender(this.pickRenderTarget, pickingCoord, this.cullFrustum);
 
     if (this.pixelBuffer.length < width * height * 4) {
       this.pixelBuffer = new Uint8Array(width * height * 4);
@@ -554,6 +633,54 @@ export class PickHelper {
       }
     }
     return bestId;
+  }
+
+  /**
+   * Narrows the camera frustum to the search window (device pixels, WebGL
+   * y-up) plus {@link PICK_CULL_MARGIN}, by scaling the window to fill the
+   * clip space of the unchanged projection.
+   */
+  private updateCullFrustum(
+    minX: number,
+    minY: number,
+    width: number,
+    height: number,
+    pixelRatio: number,
+  ) {
+    const { drawingBufferWidth, drawingBufferHeight } =
+      this._renderer.getContext();
+    const margin = PICK_CULL_MARGIN * pixelRatio;
+    const toNdc = (v: number, size: number) =>
+      (Math.min(Math.max(v, 0), size) / size) * 2 - 1;
+    const x0 = toNdc(minX - margin, drawingBufferWidth);
+    const x1 = toNdc(minX + width + margin, drawingBufferWidth);
+    const y0 = toNdc(minY - margin, drawingBufferHeight);
+    const y1 = toNdc(minY + height + margin, drawingBufferHeight);
+    const cx = (x0 + x1) / 2;
+    const cy = (y0 + y1) / 2;
+    const sx = (x1 - x0) / 2;
+    const sy = (y1 - y0) / 2;
+
+    // The renderer updates the camera the same way before the pick render.
+    const camera = this._camera;
+    if (camera.parent === null && camera.matrixWorldAutoUpdate) {
+      camera.updateMatrixWorld();
+    }
+    // prettier-ignore
+    this.cullMatrix.set(
+      1 / sx, 0, 0, -cx / sx,
+      0, 1 / sy, 0, -cy / sy,
+      0, 0, 1, 0,
+      0, 0, 0, 1,
+    );
+    this.cullMatrix
+      .multiply(camera.projectionMatrix)
+      .multiply(camera.matrixWorldInverse);
+    this.cullFrustum.setFromProjectionMatrix(
+      this.cullMatrix,
+      WebGLCoordinateSystem,
+      camera.reversedDepth,
+    );
   }
 
   public dispose() {

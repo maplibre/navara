@@ -1,7 +1,15 @@
-import { Box3, BoxGeometry, DataTexture, Mesh, MeshBasicMaterial } from "three";
+import {
+  Box3,
+  BoxGeometry,
+  Color,
+  DataTexture,
+  Mesh,
+  MeshBasicMaterial,
+} from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import { TexturizedSceneByTileCoordinates } from "../../scene";
+import type { CompositeLayer } from "../../tileTexture/types";
 
 import { TileMesh } from ".";
 
@@ -654,5 +662,54 @@ describe("TileMesh geometry replacement", () => {
 
     expect(tile.material.version).toBe(version);
     expect(ctx.tileTextureCompositor.markDirty).not.toHaveBeenCalled();
+  });
+});
+
+describe("TileMesh composite layers", () => {
+  // user: raster-material-scopes-drape-slots — `raster.opacity` reaches the
+  // imagery, elevation heatmap and hillshade slots; `raster.color` only the
+  // imagery.
+  it("gives every slot kind its layer's raster opacity", () => {
+    const { tile } = makeTile();
+    const texture = new DataTexture();
+    tile.material.userData = {
+      shows: { value: [1, 1, 1, 0] },
+      textures: { value: [texture, texture, texture, null] },
+      opacities: { value: [0.25, 0.5, 0.75, 1] },
+      colors: { value: [new Color(1, 0, 0), new Color(0, 1, 0)] },
+      isHillshades: { value: [true, false, false, false] },
+      isElevationHeatmaps: { value: [false, true, false, false] },
+    };
+
+    const { layers } = (
+      tile as unknown as {
+        buildCompositeLayers(): { layers: CompositeLayer[] };
+      }
+    ).buildCompositeLayers();
+
+    expect(layers.map((l) => [l.kind, "opacity" in l && l.opacity])).toEqual([
+      ["hillshade", 0.25],
+      ["elevationHeatmap", 0.5],
+      ["raster", 0.75],
+    ]);
+  });
+
+  it("shades a tile as without the hillshade while its opacity is 0", () => {
+    const { tile } = makeTile();
+    const shouldUseNormal = (opacity: number) =>
+      (
+        tile as unknown as {
+          shouldUseNormal(mat: object, globe: object): boolean;
+        }
+      ).shouldUseNormal(
+        {
+          isHillshades: Uint8Array.of(1),
+          opacities: Float32Array.of(opacity),
+        },
+        {},
+      );
+
+    expect(shouldUseNormal(0)).toBe(false);
+    expect(shouldUseNormal(0.01)).toBe(true);
   });
 });

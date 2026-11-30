@@ -338,6 +338,17 @@ pub struct VariableAnchor {
     pub offset: Vec2,
 }
 
+/// One icon sheet of a billboard's `sprite` (an entry of MapLibre's `sprite`).
+/// `url` names the sheet without extension: the frontend fetches
+/// `<url>.json` and `<url>.png`, or their `@2x` variants.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpriteSheet {
+    /// Icons of this sheet are named `<id>:<name>`, or just `<name>` when
+    /// `id` is `"default"`.
+    pub id: String,
+    pub url: String,
+}
+
 /// Frame a label's or sprite's `translate` is measured in (MapLibre's
 /// `*-translate-anchor`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -586,6 +597,19 @@ pub struct BillboardMaterial {
     pub translate_anchor: TranslateAnchor,
     pub height: f32,
     pub url: String,
+    /// Icon sheets that `icon` names refer to. Empty means no sprite.
+    pub sprite: Vec<SpriteSheet>,
+    /// Name of the image in `sprite` to draw, which takes the place of `url`.
+    /// A name the sprite lacks draws nothing. Empty means no icon.
+    pub icon: String,
+    /// Default black.
+    pub outline_color: u32,
+    /// From 0 to 1. Default `1.0`.
+    pub outline_opacity: f32,
+    /// Halo around an SDF icon, in screen pixels. Default `0.0`.
+    pub outline_width: f32,
+    /// Width over which the halo fades out, in screen pixels. Default `0.0`.
+    pub outline_blur: f32,
     pub size_in_meters: bool,
     /// `size` scales the image's own pixel height instead of being the quad's
     /// height (MapLibre's `icon-size`): `1.0` draws the image at its natural
@@ -660,6 +684,12 @@ impl Default for BillboardMaterial {
             clamp_to_ground: true,
             height: 1.,
             url: "".to_string(),
+            sprite: Vec::new(),
+            icon: "".to_string(),
+            outline_color: 0x000000,
+            outline_opacity: 1.0,
+            outline_width: 0.0,
+            outline_blur: 0.0,
             size_in_meters: true,
             size_relative_to_image: false,
             depth_test: true,
@@ -958,6 +988,9 @@ pub struct PolylineMaterial {
     pub color: u32,
     pub width: f32,
     pub max_width: f32,
+    /// Softens the line's edge: its opacity fades out toward the edge over
+    /// `blur` pixels. `0` draws a hard edge.
+    pub blur: f32,
     /// Alternating dash and gap lengths in line widths, repeated along the
     /// line. `None` draws a solid line.
     pub dash_array: Option<Vec<f32>>,
@@ -1000,6 +1033,7 @@ impl Default for PolylineMaterial {
             color: 0xffffff,
             width: 1.,
             max_width: 10000.,
+            blur: 0.,
             dash_array: None,
             cap: LineCap::Butt,
             clamp_to_ground: true,
@@ -1295,6 +1329,61 @@ pub struct ModelInternalMaterial {
     /// is Draco-compressed.
     pub draco_attributes: Option<Vec<DracoAttributeId>>,
     pub point_cloud_geodetic_normal: Vec3,
+    /// Where the points sit in the bin; `Some` for PNTS.
+    pub point_cloud_layout: Option<PointCloudLayout>,
+    /// The glTF names its feature IDs with `EXT_mesh_features` /
+    /// `EXT_instance_features`, not a B3DM `_BATCHID`.
+    pub gltf_feature_ids: bool,
+    /// The property table the batch IDs index. Only the feature ID sets
+    /// referencing it have features.
+    pub gltf_property_table: Option<u32>,
+}
+
+/// Where the points of a PNTS tile sit in its bin, which is the whole tile.
+///
+/// ref: https://github.com/CesiumGS/3d-tiles/blob/main/specification/TileFormats/PointCloud/README.adoc#semantics
+#[derive(Debug, Clone, PartialEq)]
+pub struct PointCloudLayout {
+    /// `POINTS_LENGTH`.
+    pub point_count: u32,
+    pub positions_format: PointPositionsFormat,
+    /// Byte range of the positions; empty for [`PointPositionsFormat::Draco`].
+    pub positions_byte_offset: u32,
+    pub positions_byte_length: u32,
+    /// Subtracted from every `Float32` position: the first point when the
+    /// tile has absolute positions, zero otherwise.
+    pub positions_origin: Vec3,
+    /// `QUANTIZED_VOLUME_SCALE` of `Uint16` positions.
+    pub quantized_volume_scale: Vec3,
+    /// Byte range of the `3DTILES_draco_point_compression` blob; empty
+    /// without it.
+    pub draco_byte_offset: u32,
+    pub draco_byte_length: u32,
+    pub colors_format: PointColorsFormat,
+    pub colors_byte_offset: u32,
+    /// `CONSTANT_RGBA` as `0xRRGGBBAA` for [`PointColorsFormat::Constant`].
+    pub constant_color: u32,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointPositionsFormat {
+    /// `POSITION`.
+    Float32,
+    /// `POSITION_QUANTIZED`, normalized to the quantized volume.
+    Uint16,
+    /// In the `3DTILES_draco_point_compression` blob.
+    Draco,
+}
+
+/// Per-point colors outside the Draco blob.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PointColorsFormat {
+    /// No colors, or Draco decodes them.
+    None,
+    Rgba8,
+    Rgb8,
+    Rgb565,
+    Constant,
 }
 
 /// Maps a 3D Tiles feature table semantic (`POSITION`, `RGB`, ...) to its
@@ -1332,6 +1421,9 @@ pub struct RasterTileInternalMaterial {
     /// Whether the tile mesh is drawn, from the terrain layer's `show`. The
     /// tile and its terrain data stay loaded either way.
     pub show_mesh: bool,
+    /// One entry per raster composite slot, as are the other per-slot vectors
+    /// below: a slot per shown raster layer, in draw order. A hidden layer
+    /// takes no slot.
     pub shows: Vec<bool>,
     pub colors: Vec<u32>,
     pub opacities: Vec<f32>,

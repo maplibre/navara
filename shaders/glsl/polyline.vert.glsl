@@ -49,6 +49,15 @@ out vec3 vViewPosition;
 flat out float nvr_vBatchId;
 out vec3 vNormal;
 
+#if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+#include chunks/line_blur_antialias;
+uniform float uLineBlur;
+#endif
+#ifdef USE_BATCH_LINE_BLUR
+// The line's blur in pixels.
+flat out float nvr_vLineBlur;
+#endif
+
 #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
 uniform float uLineDashRow;
 // Height range of the terrain under a ground line; minMaxHeightAndWidth also
@@ -104,6 +113,11 @@ void main() {
     #endif
 
     #include chunks/batch_texture_vertex;
+
+    #ifdef USE_BATCH_LINE_BLUR
+        // Negative batchLineBlur follows the material's blur.
+        nvr_vLineBlur = batchLineBlur >= 0.0 ? batchLineBlur : uLineBlur;
+    #endif
 
     #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
         nvr_vLineDash.x = abs(end_normal_and_segment_length.w);
@@ -244,6 +258,17 @@ void main() {
     v_startPlaneNormalEcAndHalfWidth.xyz = startPlaneEC.xyz;
     v_startPlaneNormalEcAndHalfWidth.w = lineWidth * 0.5;
 
+    #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
+        // A blurred line reaches half a device pixel past its width on each
+        // side; the fragment shader fades it out.
+        #ifdef USE_BATCH_LINE_BLUR
+            float nvrBlur = nvr_vLineBlur;
+        #else
+            float nvrBlur = uLineBlur;
+        #endif
+        lineWidth += nvr_lineBlurAntialias(nvrBlur, lineWidth, 1.0 / viewportAndPixelRatio.z);
+    #endif
+
     v_endPlaneNormalEc.xyz = endPlaneEC.xyz;
 
     // Pass pre-computed plane offsets to avoid recomputation error in fragment shader
@@ -278,7 +303,11 @@ void main() {
         // a wide extent, and the faces it draws are the far ones. Clamped to
         // the far plane they still cover the ground, and the fragment shader
         // writes the ground's depth.
-        gl_Position.z = min(gl_Position.z, gl_Position.w);
+        #ifdef USE_REVERSED_DEPTH_BUFFER
+            gl_Position.z = max(gl_Position.z, 0.0);
+        #else
+            gl_Position.z = min(gl_Position.z, gl_Position.w);
+        #endif
     #endif
     vViewPosition = -positionEC.xyz;
 

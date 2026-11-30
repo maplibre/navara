@@ -51,6 +51,16 @@ impl CameraFrustum {
         this
     }
 
+    /// Whether `fov_deg` (vertical field of view in **degrees**) can be used
+    /// as a perspective fov: 1° up to (not including) 180°.
+    ///
+    /// 180° or more is not a perspective projection (`tan(fov / 2)` is
+    /// infinite), and NaN would poison the planes and the SSE. NaN fails
+    /// the range check, so it is rejected too.
+    pub fn is_valid_fov_deg(fov_deg: FloatType) -> bool {
+        (1.0..180.0).contains(&fov_deg)
+    }
+
     pub fn update_sse_denominator(&mut self) {
         self.sse_denominator = 2. * (self.fov * 0.5).tan();
     }
@@ -524,6 +534,10 @@ pub struct CameraFlight {
 
     /// Id of the in-progress flight, `None` when idle.
     current_id: Option<u32>,
+    /// The fit a `fitBounds` flight lands on, re-solved when the canvas
+    /// resizes before the flight ends. Applies only while its id is the
+    /// current flight's.
+    pub(crate) fit: Option<crate::fit_bounds::ActiveFit>,
     /// Terminal records drained into the `EventStore` once per frame.
     pub ended: Vec<CameraFlightEnded>,
 }
@@ -755,6 +769,35 @@ impl CameraFlight {
         self.time < self.duration
     }
 
+    /// Id of the in-progress flight, `None` when idle.
+    pub fn current_id(&self) -> Option<u32> {
+        self.current_id
+    }
+
+    /// Moves the end position (`[lng, lat, height]`, degrees and meters) of
+    /// the flight in progress, keeping its timing, easing and arc height.
+    pub(crate) fn retarget(&mut self, position: Vec3) {
+        if !self.is_flying() {
+            return;
+        }
+        // Keep the short way across the antimeridian chosen at the start.
+        let mut lon = position.x;
+        while lon - self.start_options.lon > 180.0 {
+            lon -= 360.0;
+        }
+        while lon - self.start_options.lon < -180.0 {
+            lon += 360.0;
+        }
+        self.end_options.lon = lon;
+        self.end_options.lat = position.y;
+        self.end_options.height = position.z;
+        self.height_function = Some(Self::create_height_function(
+            self.start_options.height,
+            self.end_options.height,
+            self.max_height,
+        ));
+    }
+
     /// True while a flight owns the camera (i.e. its terminal record has not
     /// been emitted yet).
     pub fn is_active(&self) -> bool {
@@ -939,6 +982,20 @@ mod test {
             .distance,
             epsilon = EPSILON5
         );
+    }
+
+    #[test]
+    fn is_valid_fov_deg_accepts_only_perspective_range() {
+        assert!(CameraFrustum::is_valid_fov_deg(1.));
+        assert!(CameraFrustum::is_valid_fov_deg(60.));
+        assert!(CameraFrustum::is_valid_fov_deg(179.9));
+
+        assert!(!CameraFrustum::is_valid_fov_deg(0.));
+        assert!(!CameraFrustum::is_valid_fov_deg(0.5));
+        assert!(!CameraFrustum::is_valid_fov_deg(180.));
+        assert!(!CameraFrustum::is_valid_fov_deg(-60.));
+        assert!(!CameraFrustum::is_valid_fov_deg(f64::NAN as _));
+        assert!(!CameraFrustum::is_valid_fov_deg(f64::INFINITY as _));
     }
 
     #[test]

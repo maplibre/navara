@@ -465,6 +465,61 @@ pub struct NearFar {
     pub far: f32,
 }
 
+/// One icon sheet of a billboard's `sprite`, as an entry of MapLibre's
+/// `sprite` list.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpriteSheet {
+    /// Icons of this sheet are named `<id>:<name>`, or just `<name>` when
+    /// `id` is `"default"`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub id: String,
+    /// The sheet's URL without extension.
+    #[wasm_bindgen(getter_with_clone)]
+    pub url: String,
+}
+
+impl From<&navara_material::SpriteSheet> for SpriteSheet {
+    fn from(value: &navara_material::SpriteSheet) -> Self {
+        SpriteSheet {
+            id: value.id.clone(),
+            url: value.url.clone(),
+        }
+    }
+}
+
+fn to_sprite_sheets(sheets: Vec<SpriteSheet>) -> Vec<navara_material::SpriteSheet> {
+    sheets
+        .into_iter()
+        .map(|s| navara_material::SpriteSheet {
+            id: s.id,
+            url: s.url,
+        })
+        .collect()
+}
+
+/// Accepts MapLibre's two `sprite` forms: a URL becomes one sheet with id
+/// `"default"`.
+fn deserialize_sprite<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<SpriteSheet>>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Sprite {
+        Url(String),
+        Sheets(Vec<SpriteSheet>),
+    }
+    Ok(
+        Option::<Sprite>::deserialize(deserializer)?.map(|sprite| match sprite {
+            Sprite::Url(url) => vec![SpriteSheet {
+                id: "default".to_string(),
+                url,
+            }],
+            Sprite::Sheets(sheets) => sheets,
+        }),
+    )
+}
+
 #[wasm_bindgen]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BillboardMaterial {
@@ -540,6 +595,38 @@ pub struct BillboardMaterial {
     pub height: Option<f32>,
     #[wasm_bindgen(getter_with_clone)]
     pub url: Option<String>,
+    /// Icon sheets that `icon` names refer to, as MapLibre's `sprite`: a URL
+    /// (a single sheet with id `"default"`) or a list of `{ id, url }`. A URL
+    /// names the sheet without extension; `<url>.json` and `<url>.png` are
+    /// fetched, or their `@2x` variants on a high-DPI screen.
+    #[wasm_bindgen(getter_with_clone)]
+    #[serde(default, deserialize_with = "deserialize_sprite")]
+    pub sprite: Option<Vec<SpriteSheet>>,
+    /// Name of the image in `sprite` to draw, in place of `url`: `<name>` in
+    /// the `"default"` sheet, `<id>:<name>` in the others. A name the sprite
+    /// lacks, or any name without a `sprite`, draws nothing.
+    #[wasm_bindgen(getter_with_clone)]
+    pub icon: Option<String>,
+    /// Color of the halo around an `"sdf": true` sprite icon, in 0xRRGGBB, as
+    /// MapLibre's `icon-halo-color`. Other images draw no halo. Defaults to
+    /// black.
+    #[wasm_bindgen(js_name = outlineColor)]
+    #[serde(rename = "outlineColor")]
+    pub outline_color: Option<u32>,
+    /// Opacity of the halo, from 0 to 1. Defaults to `1.0`.
+    #[wasm_bindgen(js_name = outlineOpacity)]
+    #[serde(rename = "outlineOpacity")]
+    pub outline_opacity: Option<f32>,
+    /// Width of the halo outside the icon's edge, in screen pixels, as
+    /// MapLibre's `icon-halo-width`. Defaults to `0.0` (no halo).
+    #[wasm_bindgen(js_name = outlineWidth)]
+    #[serde(rename = "outlineWidth")]
+    pub outline_width: Option<f32>,
+    /// Width over which the halo fades out, in screen pixels, as MapLibre's
+    /// `icon-halo-blur`. Defaults to `0.0`.
+    #[wasm_bindgen(js_name = outlineBlur)]
+    #[serde(rename = "outlineBlur")]
+    pub outline_blur: Option<f32>,
     #[wasm_bindgen(js_name = sizeInMeters)]
     #[serde(rename = "sizeInMeters")]
     /// Whether the size is specified in meters. If false, the size is in pixels. Default is true.
@@ -655,6 +742,12 @@ impl From<BillboardMaterial> for navara_material::BillboardMaterial {
                 .unwrap_or(default.translate_anchor),
             height: val.height.unwrap_or(default.height),
             url: val.url.unwrap_or(default.url),
+            sprite: val.sprite.map_or(default.sprite, to_sprite_sheets),
+            icon: val.icon.unwrap_or(default.icon),
+            outline_color: val.outline_color.unwrap_or(default.outline_color),
+            outline_opacity: val.outline_opacity.unwrap_or(default.outline_opacity),
+            outline_width: val.outline_width.unwrap_or(default.outline_width),
+            outline_blur: val.outline_blur.unwrap_or(default.outline_blur),
             size_in_meters: val.size_in_meters.unwrap_or(default.size_in_meters),
             size_relative_to_image: val
                 .size_relative_to_image
@@ -700,6 +793,12 @@ impl<'a> From<&'a navara_material::BillboardMaterial> for BillboardMaterial {
             rotate_to_line: Some(value.rotate_to_line),
             height: Some(value.height),
             url: Some(value.url.clone()),
+            sprite: Some(value.sprite.iter().map(SpriteSheet::from).collect()),
+            icon: Some(value.icon.clone()),
+            outline_color: Some(value.outline_color),
+            outline_opacity: Some(value.outline_opacity),
+            outline_width: Some(value.outline_width),
+            outline_blur: Some(value.outline_blur),
             size_in_meters: Some(value.size_in_meters),
             size_relative_to_image: Some(value.size_relative_to_image),
             clamp_to_ground: Some(value.clamp_to_ground),
@@ -747,6 +846,15 @@ impl BillboardMaterial {
                 .unwrap_or(other.translate_anchor),
             height: self.height.unwrap_or(other.height),
             url: self.url.clone().unwrap_or(other.url.clone()),
+            sprite: self
+                .sprite
+                .clone()
+                .map_or_else(|| other.sprite.clone(), to_sprite_sheets),
+            icon: self.icon.clone().unwrap_or(other.icon.clone()),
+            outline_color: self.outline_color.unwrap_or(other.outline_color),
+            outline_opacity: self.outline_opacity.unwrap_or(other.outline_opacity),
+            outline_width: self.outline_width.unwrap_or(other.outline_width),
+            outline_blur: self.outline_blur.unwrap_or(other.outline_blur),
             size_in_meters: self.size_in_meters.unwrap_or(other.size_in_meters),
             size_relative_to_image: self
                 .size_relative_to_image
@@ -1320,6 +1428,9 @@ pub struct PolylineMaterial {
     #[wasm_bindgen(js_name = maxWidth)]
     #[serde(rename = "maxWidth")]
     pub max_width: Option<f32>,
+    /// Softens the line's edge: its opacity fades out toward the edge over
+    /// `blur` pixels. Defaults to `0`, a hard edge.
+    pub blur: Option<f32>,
     /// Alternating dash and gap lengths, in multiples of the line width,
     /// repeated along the line. The pattern's period is the sum of the
     /// entries, so an odd-length array ends in a dash that runs into the first
@@ -1420,6 +1531,7 @@ impl PolylineMaterial {
             height,
             width,
             max_width,
+            blur: None,
             dash_array: None,
             cap: None,
             geometry_types: None,
@@ -1447,6 +1559,7 @@ impl PolylineMaterial {
             color: self.color.unwrap_or(other.color),
             width: self.width.unwrap_or(other.width),
             max_width: self.max_width.unwrap_or(other.max_width),
+            blur: self.blur.unwrap_or(other.blur),
             dash_array: self.dash_array.clone().or_else(|| other.dash_array.clone()),
             cap: parse_line_cap(&self.cap).unwrap_or(other.cap),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
@@ -1481,6 +1594,7 @@ impl From<PolylineMaterial> for navara_material::PolylineMaterial {
             color: val.color.unwrap_or(default.color),
             width: val.width.unwrap_or(default.width),
             max_width: val.max_width.unwrap_or(default.max_width),
+            blur: val.blur.unwrap_or(default.blur),
             cap: parse_line_cap(&val.cap).unwrap_or(default.cap),
             dash_array: val.dash_array.or(default.dash_array),
             clamp_to_ground: val.clamp_to_ground.unwrap_or(default.clamp_to_ground),
@@ -1509,6 +1623,7 @@ impl<'a> From<&'a navara_material::PolylineMaterial> for PolylineMaterial {
             color: Some(value.color),
             width: Some(value.width),
             max_width: Some(value.max_width),
+            blur: Some(value.blur),
             dash_array: value.dash_array.clone(),
             cap: Some(value.cap.as_str().to_string()),
             clamp_to_ground: Some(value.clamp_to_ground),
@@ -1537,6 +1652,7 @@ impl From<navara_material::PolylineMaterial> for PolylineMaterial {
             color: Some(value.color),
             width: Some(value.width),
             max_width: Some(value.max_width),
+            blur: Some(value.blur),
             cap: Some(value.cap.as_str().to_string()),
             dash_array: value.dash_array,
             clamp_to_ground: Some(value.clamp_to_ground),
@@ -2306,6 +2422,15 @@ pub struct ModelInternalMaterial {
     #[wasm_bindgen(js_name = pointCloudGeodeticNormal)]
     #[serde(rename = "pointCloudGeodeticNormal")]
     pub point_cloud_geodetic_normal: WasmVec3,
+    #[wasm_bindgen(getter_with_clone, js_name = pointCloudLayout)]
+    #[serde(rename = "pointCloudLayout")]
+    pub point_cloud_layout: Option<PointCloudLayout>,
+    #[wasm_bindgen(js_name = gltfFeatureIds)]
+    #[serde(rename = "gltfFeatureIds")]
+    pub gltf_feature_ids: bool,
+    #[wasm_bindgen(js_name = gltfPropertyTable)]
+    #[serde(rename = "gltfPropertyTable")]
+    pub gltf_property_table: Option<u32>,
 }
 
 impl<'a> From<&'a navara_material::ModelInternalMaterial> for ModelInternalMaterial {
@@ -2321,6 +2446,9 @@ impl<'a> From<&'a navara_material::ModelInternalMaterial> for ModelInternalMater
             point_cloud: value.point_cloud,
             draco_attributes,
             point_cloud_geodetic_normal: value.point_cloud_geodetic_normal.into(),
+            point_cloud_layout: value.point_cloud_layout.as_ref().map(Into::into),
+            gltf_feature_ids: value.gltf_feature_ids,
+            gltf_property_table: value.gltf_property_table,
         }
     }
 }
@@ -2338,6 +2466,139 @@ impl From<ModelInternalMaterial> for navara_material::ModelInternalMaterial {
             point_cloud: value.point_cloud,
             draco_attributes,
             point_cloud_geodetic_normal: value.point_cloud_geodetic_normal.into(),
+            point_cloud_layout: value.point_cloud_layout.map(Into::into),
+            gltf_feature_ids: value.gltf_feature_ids,
+            gltf_property_table: value.gltf_property_table,
+        }
+    }
+}
+
+/// Where the points of a PNTS tile sit in its bin, which is the whole tile.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PointCloudLayout {
+    #[wasm_bindgen(js_name = pointCount)]
+    pub point_count: u32,
+    #[wasm_bindgen(js_name = positionsFormat)]
+    pub positions_format: PointPositionsFormat,
+    #[wasm_bindgen(js_name = positionsByteOffset)]
+    pub positions_byte_offset: u32,
+    #[wasm_bindgen(js_name = positionsByteLength)]
+    pub positions_byte_length: u32,
+    /// Subtracted from every `Float32` position.
+    #[wasm_bindgen(js_name = positionsOrigin)]
+    pub positions_origin: WasmVec3,
+    #[wasm_bindgen(js_name = quantizedVolumeScale)]
+    pub quantized_volume_scale: WasmVec3,
+    /// Byte range of the Draco blob; empty without it.
+    #[wasm_bindgen(js_name = dracoByteOffset)]
+    pub draco_byte_offset: u32,
+    #[wasm_bindgen(js_name = dracoByteLength)]
+    pub draco_byte_length: u32,
+    #[wasm_bindgen(js_name = colorsFormat)]
+    pub colors_format: PointColorsFormat,
+    #[wasm_bindgen(js_name = colorsByteOffset)]
+    pub colors_byte_offset: u32,
+    /// `CONSTANT_RGBA` as `0xRRGGBBAA`.
+    #[wasm_bindgen(js_name = constantColor)]
+    pub constant_color: u32,
+}
+
+impl From<&navara_material::PointCloudLayout> for PointCloudLayout {
+    fn from(value: &navara_material::PointCloudLayout) -> Self {
+        PointCloudLayout {
+            point_count: value.point_count,
+            positions_format: value.positions_format.into(),
+            positions_byte_offset: value.positions_byte_offset,
+            positions_byte_length: value.positions_byte_length,
+            positions_origin: value.positions_origin.into(),
+            quantized_volume_scale: value.quantized_volume_scale.into(),
+            draco_byte_offset: value.draco_byte_offset,
+            draco_byte_length: value.draco_byte_length,
+            colors_format: value.colors_format.into(),
+            colors_byte_offset: value.colors_byte_offset,
+            constant_color: value.constant_color,
+        }
+    }
+}
+
+impl From<PointCloudLayout> for navara_material::PointCloudLayout {
+    fn from(value: PointCloudLayout) -> Self {
+        navara_material::PointCloudLayout {
+            point_count: value.point_count,
+            positions_format: value.positions_format.into(),
+            positions_byte_offset: value.positions_byte_offset,
+            positions_byte_length: value.positions_byte_length,
+            positions_origin: value.positions_origin.into(),
+            quantized_volume_scale: value.quantized_volume_scale.into(),
+            draco_byte_offset: value.draco_byte_offset,
+            draco_byte_length: value.draco_byte_length,
+            colors_format: value.colors_format.into(),
+            colors_byte_offset: value.colors_byte_offset,
+            constant_color: value.constant_color,
+        }
+    }
+}
+
+#[wasm_bindgen]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointPositionsFormat {
+    Float32,
+    Uint16,
+    Draco,
+}
+
+impl From<navara_material::PointPositionsFormat> for PointPositionsFormat {
+    fn from(value: navara_material::PointPositionsFormat) -> Self {
+        match value {
+            navara_material::PointPositionsFormat::Float32 => PointPositionsFormat::Float32,
+            navara_material::PointPositionsFormat::Uint16 => PointPositionsFormat::Uint16,
+            navara_material::PointPositionsFormat::Draco => PointPositionsFormat::Draco,
+        }
+    }
+}
+
+impl From<PointPositionsFormat> for navara_material::PointPositionsFormat {
+    fn from(value: PointPositionsFormat) -> Self {
+        match value {
+            PointPositionsFormat::Float32 => navara_material::PointPositionsFormat::Float32,
+            PointPositionsFormat::Uint16 => navara_material::PointPositionsFormat::Uint16,
+            PointPositionsFormat::Draco => navara_material::PointPositionsFormat::Draco,
+        }
+    }
+}
+
+#[wasm_bindgen]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PointColorsFormat {
+    None,
+    Rgba8,
+    Rgb8,
+    Rgb565,
+    Constant,
+}
+
+impl From<navara_material::PointColorsFormat> for PointColorsFormat {
+    fn from(value: navara_material::PointColorsFormat) -> Self {
+        match value {
+            navara_material::PointColorsFormat::None => PointColorsFormat::None,
+            navara_material::PointColorsFormat::Rgba8 => PointColorsFormat::Rgba8,
+            navara_material::PointColorsFormat::Rgb8 => PointColorsFormat::Rgb8,
+            navara_material::PointColorsFormat::Rgb565 => PointColorsFormat::Rgb565,
+            navara_material::PointColorsFormat::Constant => PointColorsFormat::Constant,
+        }
+    }
+}
+
+impl From<PointColorsFormat> for navara_material::PointColorsFormat {
+    fn from(value: PointColorsFormat) -> Self {
+        match value {
+            PointColorsFormat::None => navara_material::PointColorsFormat::None,
+            PointColorsFormat::Rgba8 => navara_material::PointColorsFormat::Rgba8,
+            PointColorsFormat::Rgb8 => navara_material::PointColorsFormat::Rgb8,
+            PointColorsFormat::Rgb565 => navara_material::PointColorsFormat::Rgb565,
+            PointColorsFormat::Constant => navara_material::PointColorsFormat::Constant,
         }
     }
 }
@@ -2372,14 +2633,20 @@ impl From<DracoAttributeId> for navara_material::DracoAttributeId {
     }
 }
 
-/// Render-only appearance for a `raster` layer's imagery. All fetch/tiling
-/// config lives on the referenced `Source`; only display fields are carried
-/// here. Parallel to [`HillshadeMaterial`] / [`ElevationHeatmapMaterial`].
+/// Render-only appearance of a `raster` layer: its imagery, or its
+/// [`HillshadeMaterial`] / [`ElevationHeatmapMaterial`] output. All
+/// fetch/tiling config lives on the referenced `Source`; only display fields
+/// are carried here.
 #[wasm_bindgen]
 #[derive(Debug, Clone, Deserialize)]
 pub struct RasterMaterial {
+    /// Whether the layer is drawn: its imagery, hillshade or elevation heatmap.
     pub show: Option<bool>,
+    /// Tint of the imagery. The hillshade and the elevation heatmap ignore it.
     pub color: Option<u32>,
+    /// Opacity of the imagery or the elevation heatmap, from 0 to 1. For a
+    /// hillshade, the strength of its shading: 0 shades the terrain as
+    /// without the hillshade.
     pub opacity: Option<f32>,
     #[wasm_bindgen(js_name = showBoundingBox)]
     #[serde(rename = "showBoundingBox")]
@@ -2957,8 +3224,8 @@ pub struct HillshadeMaterial {
 #[cfg(test)]
 mod test {
     use super::{
-        PolygonMaterial, PolylineMaterial, TextMaterial, VariableAnchor, parse_anchor,
-        parse_facing, parse_geometry_types, parse_padding, parse_translate_anchor,
+        BillboardMaterial, PolygonMaterial, PolylineMaterial, TextMaterial, VariableAnchor,
+        parse_anchor, parse_facing, parse_geometry_types, parse_padding, parse_translate_anchor,
         parse_variable_anchors,
     };
     use navara_material::{Anchor, Facing, SourceGeometryType};
@@ -3144,6 +3411,28 @@ mod test {
         assert!(navara_material::PolylineMaterial::from(unset).geodesic);
     }
 
+    /// `blur` defaults to a hard edge, survives both conversions, and a patch
+    /// without it keeps the current value.
+    #[test]
+    fn polyline_blur_defaults_converts_and_merges() {
+        let patch = |json: &str| serde_json::from_str::<PolylineMaterial>(json).unwrap();
+        assert_eq!(navara_material::PolylineMaterial::default().blur, 0.0);
+        assert_eq!(
+            navara_material::PolylineMaterial::from(patch(r#"{ "width": 4 }"#)).blur,
+            0.0
+        );
+
+        let blurred = navara_material::PolylineMaterial::from(patch(r#"{ "blur": 6 }"#));
+        assert_eq!(blurred.blur, 6.0);
+        let js = PolylineMaterial::from(&blurred);
+        assert_eq!(js.blur, Some(6.0));
+        assert_eq!(serde_json::to_value(&js).unwrap()["blur"], 6.0);
+        assert_eq!(navara_material::PolylineMaterial::from(js).blur, 6.0);
+
+        assert_eq!(patch(r#"{ "color": 255 }"#).merge(&blurred).blur, 6.0);
+        assert_eq!(patch(r#"{ "blur": 0 }"#).merge(&blurred).blur, 0.0);
+    }
+
     /// An update that shows the outline asks for its geometry, as an add does;
     /// hiding it keeps the geometry so it can be shown again. Update and add
     /// agree: showing the outline builds it even with `outline: false`.
@@ -3183,5 +3472,67 @@ mod test {
         assert!(add(r#"{ "outline": false, "outlineShow": true }"#));
         assert!(add(r#"{ "outline": true, "outlineShow": false }"#));
         assert!(!add(r#"{ "outlineShow": false }"#));
+    }
+
+    /// `sprite` takes MapLibre's two forms; a patch without it keeps the
+    /// current sheets and icon.
+    #[test]
+    fn billboard_sprite_forms_and_merge() {
+        let parse = |json: &str| serde_json::from_str::<BillboardMaterial>(json).unwrap();
+        let sheet = |id: &str, url: &str| navara_material::SpriteSheet {
+            id: id.to_string(),
+            url: url.to_string(),
+        };
+
+        let url = navara_material::BillboardMaterial::from(parse(
+            r#"{ "sprite": "https://a/sprite", "icon": "airport" }"#,
+        ));
+        assert_eq!(url.sprite, vec![sheet("default", "https://a/sprite")]);
+        assert_eq!(url.icon, "airport");
+
+        let list = navara_material::BillboardMaterial::from(parse(
+            r#"{ "sprite": [{ "id": "maki", "url": "/maki" }, { "id": "default", "url": "/base" }] }"#,
+        ));
+        assert_eq!(
+            list.sprite,
+            vec![sheet("maki", "/maki"), sheet("default", "/base")]
+        );
+
+        let unset = navara_material::BillboardMaterial::from(parse("{}"));
+        assert!(unset.sprite.is_empty());
+        assert!(unset.icon.is_empty());
+
+        let merged = parse(r#"{ "size": 2 }"#).merge(&url);
+        assert_eq!(merged.sprite, url.sprite);
+        assert_eq!(merged.icon, "airport");
+        let replaced = parse(r#"{ "sprite": "/b", "icon": "train" }"#).merge(&url);
+        assert_eq!(replaced.sprite, vec![sheet("default", "/b")]);
+        assert_eq!(replaced.icon, "train");
+
+        let readback = BillboardMaterial::from(&list);
+        let back = readback.merge(&navara_material::BillboardMaterial::default());
+        assert_eq!(back.sprite, list.sprite);
+    }
+
+    /// The SDF halo defaults to none, and a patch keeps the fields it omits.
+    #[test]
+    fn billboard_outline_defaults_and_merge() {
+        let parse = |json: &str| serde_json::from_str::<BillboardMaterial>(json).unwrap();
+        let unset = navara_material::BillboardMaterial::from(parse("{}"));
+        assert_eq!(
+            (
+                unset.outline_color,
+                unset.outline_opacity,
+                unset.outline_width
+            ),
+            (0x000000, 1.0, 0.0)
+        );
+        let halo = navara_material::BillboardMaterial::from(parse(
+            r#"{ "outlineColor": 16777215, "outlineWidth": 3, "outlineBlur": 1 }"#,
+        ));
+        let merged = parse(r#"{ "outlineWidth": 2 }"#).merge(&halo);
+        assert_eq!(merged.outline_width, 2.0);
+        assert_eq!(merged.outline_color, 0xffffff);
+        assert_eq!(merged.outline_blur, 1.0);
     }
 }

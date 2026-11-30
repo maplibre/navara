@@ -10,6 +10,7 @@
   "packageManager": "pnpm@11.28.6",
   "scripts": {
     "navara_three": "pnpm -C web/navara_three",
+    "pages:for": "pnpm navara_three pages:for",
     "integration-tests": "pnpm -filter './web/integration-tests/**'",
     "star": "pnpm navara_three start",
     "dev": "pnpm navara_three dev",
@@ -53,12 +54,12 @@
     "@types/react": "19.3.0",
     "@types/react-dom": "19.3.0",
     "@typescript/typescript6": "6.0.2",
-    "@typescript-eslint/utils": "8.72.2",
+    "@typescript-eslint/utils": "8.73.0",
     "@vitejs/plugin-react": "6.3.0",
-    "eslint": "10.14.0",
+    "eslint": "10.15.0",
     "eslint-config-reearth": "0.4.0",
-    "jsdom": "31.0.0",
-    "prettier": "3.10.0",
+    "jsdom": "31.0.1",
+    "prettier": "3.10.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
     "shadcn": "4.23.0",
@@ -68,7 +69,7 @@
     "vite-plugin-top-level-await": "1.6.0",
     "vite-plugin-wasm": "3.6.0",
     "vite-tsconfig-paths": "6.1.1",
-    "vitest": "5.1.0",
-    "wrangler": "^4.160.1"
+    "vitest": "5.1.1",
+    "wrangler": "^4.165.0"
   }
 }

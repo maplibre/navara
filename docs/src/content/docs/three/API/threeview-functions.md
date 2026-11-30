@@ -430,19 +430,67 @@ view.resize(1920, 1080, 2);
 view.resize(undefined, undefined, window.devicePixelRatio);
 ```
 
-### setCamera()
+### getCamera()
 
-Sets the camera position and orientation immediately. Moves the camera directly without animation.
+Returns the camera as of the last frame, as a plain object: position, orientation and field of view. The object is JSON-safe, and `setCamera()` takes it back as is, so it can save and restore a view.
 
 **Syntax:**
 
 ```tsx
-setCamera(camPos: CameraPosition): void
+getCamera(): CameraState | undefined
+```
+
+**Returns:**
+
+```tsx
+type CameraState = {
+  lng: number;
+  lat: number;
+  height: number;
+  heading: number;
+  pitch: number;
+  roll: number;
+  fov: number;
+};
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `lng` | `number` | Longitude (degrees) |
+| `lat` | `number` | Latitude (degrees) |
+| `height` | `number` | Height above the ellipsoid (meters) |
+| `heading` | `number` | Heading angle (degrees, 0 = North, clockwise) |
+| `pitch` | `number` | Pitch angle (degrees, negative = looking down) |
+| `roll` | `number` | Roll angle (degrees) |
+| `fov` | `number` | Vertical field of view (degrees) |
+
+Returns `undefined` until the engine camera exists: during a plugin's `init()`, and until the first frame after `view.init()` resolves.
+
+**Example:**
+
+```tsx
+// Save the view, for example to localStorage.
+const camera = view.getCamera();
+if (camera) localStorage.setItem("camera", JSON.stringify(camera));
+
+// Restore it later.
+const saved = localStorage.getItem("camera");
+if (saved) view.setCamera(JSON.parse(saved));
+```
+
+### setCamera()
+
+Sets the camera position and orientation without animation. The engine applies it on the next frame, so [`getCamera()`](#getcamera) returns the old camera until then.
+
+**Syntax:**
+
+```tsx
+setCamera(camPos: CameraPosition & { fov?: number }): void
 ```
 
 **Parameters:**
 
-- `camPos`: Camera position and orientation
+- `camPos`: Camera position and orientation, and optionally the field of view. The result of [`getCamera()`](#getcamera) can be passed as is.
 
 ```tsx
 type CameraPosition = {
@@ -465,6 +513,7 @@ type CameraPosition = {
 | `heading` | `number` | Heading angle (degrees) |
 | `roll` | `number` | Roll angle (degrees) |
 | `distance` | `number` | Distance from the target point along the camera forward direction (meters). When specified, the camera is placed so that its forward ray reaches the `lng`/`lat`/`height` target from this distance. If omitted, `height` is used as the camera's own altitude above the surface normal. |
+| `fov` | `number` | Vertical field of view (degrees, 1–179), the same as setting [`camera.fov`](../camera/#fov). Values outside this range (and `NaN`) are ignored. If omitted, the field of view does not change. A call with only `fov` changes only the field of view: it does not stop a flight. |
 
 **Example:**
 
@@ -625,6 +674,70 @@ view.flyTo(
     heading: 45,
   },
   { duration: 4000, easing: "cubicInOut" }
+);
+```
+
+### fitBounds() :since[0.3.2]
+
+Flies the camera so that a box or a set of positions fills the canvas, less the padding. The camera ends at the closest position, for the given heading and pitch, from which every position is inside the padded frame. The positions touch the padded frame on one axis and are centered on the other. The fit accounts for the canvas aspect ratio, the vertical field of view and the curvature of the Earth: a box is sampled along its edges, not only at its corners.
+
+`heading` and `pitch` are those of the camera itself, measured in the local frame at its own position, and roll ends at 0. [`getCamera()`](#getcamera) reports the same values for a city-scale extent and within about 0.1° for a continent-wide one. Positions without `height` are at 0 m above the ellipsoid. The terrain under them is not sampled, so pass heights (for example from [`sampleTerrainMostDetailed()`](#sampleterrainmostdetailed)) to frame hilly ground. Every position stays at least 300 m in front of the camera along its forward direction, so a single position is seen from 300 m. `fitBounds()` can be called right after [`init()`](#init), before the first frame, for example to frame the data a page opens on. Calls take effect in order with the other camera methods, so a `setCamera()` or `flyTo()` made after `fitBounds()` overrides it. If the canvas is resized before the flight ends, the fit is solved again for the new size. A resize after that does not refit, so call `fitBounds()` again from a resize handler if needed. The cost grows with the number of positions: for a large feature, pass a box or a few representative positions instead of every vertex.
+
+**Syntax:**
+
+```tsx
+fitBounds(
+  target: FitBoundsTarget,
+  options?: FitBoundsOptions
+): Promise<boolean>
+
+type FitBoundsTarget =
+  | { west: number; south: number; east: number; north: number }
+  | { lng: number; lat: number; height?: number }[];
+
+type FitBoundsOptions = FlyToOptions & {
+  padding?:
+    | number
+    | { top?: number; right?: number; bottom?: number; left?: number };
+  heading?: number;
+  pitch?: number;
+};
+```
+
+**Parameters:**
+
+- `target`: What to frame.
+  - A box `{ west, south, east, north }` in degrees. `west` greater than `east` crosses the antimeridian.
+  - Or positions `{ lng, lat, height? }`: degrees, and meters above the ellipsoid (default `0`).
+- `options`: Fit and flight options.
+  - `padding`: Space to keep free at the canvas edges (CSS pixels), for all four sides or per side. Default `0`.
+  - `heading`: Heading (degrees, clockwise from north). Defaults to the current camera's, or `0` before the first frame.
+  - `pitch`: Pitch (degrees, from `-90`, straight down, up to but not including `0`). Defaults to the current camera's, or `-90` before the first frame.
+  - `duration`, `maxHeight`, `easing`: As in [`flyTo()`](#flyto). `duration: 0` jumps without a flight.
+
+**Returns:** `Promise<boolean>`: as for `flyTo()`, `true` when the flight completed and `false` when it was interrupted. It is also `false`, without moving the camera, when there are no positions, the padding leaves no room in the canvas, the pitch is outside `[-90, 0)`, or no camera at that heading and pitch frames the positions while staying above the ground and seeing all of them over the Earth's horizon. The last case happens with a large extent at an oblique pitch, for example a box spanning most of a continent at `pitch: -45`.
+
+**Example:**
+
+```tsx
+// A start point and nearby shelters, seen at 45 degrees, clear of a
+// 320 px side panel on the left
+const start = { lng: 139.7671, lat: 35.6812 };
+const shelters = [
+  { lng: 139.756, lat: 35.6735 },
+  { lng: 139.758, lat: 35.6852 },
+  { lng: 139.7633, lat: 35.66 },
+];
+await view.fitBounds([start, ...shelters], {
+  padding: { top: 40, right: 40, bottom: 40, left: 360 },
+  heading: 0,
+  pitch: -45,
+});
+
+// A box, straight down, without a flight
+view.fitBounds(
+  { west: 138.4, south: 34.9, east: 140.9, north: 36.9 },
+  { padding: 40, pitch: -90, duration: 0 }
 );
 ```
 
@@ -1003,7 +1116,7 @@ view.forceUpdate();
 
 ### pickTerrainPosition()
 
-Picks the terrain position at the given screen coordinates. Uses the same CSS pixel coordinates as `clientX` and `clientY` from mouse events.
+Picks the terrain position under a pointer. The coordinates are client coordinates in CSS pixels, such as `clientX` and `clientY` of a mouse event: relative to the viewport, not to the canvas. When the view renders to an `OffscreenCanvas` (for example in a worker), which has no position on the page, the coordinates are relative to the canvas instead.
 
 **Syntax:**
 
@@ -1013,8 +1126,8 @@ pickTerrainPosition(x: number, y: number): Vector3 | null
 
 **Parameters:**
 
-- `x`: Screen X coordinate (CSS pixels, same as `MouseEvent.clientX`)
-- `y`: Screen Y coordinate (CSS pixels, same as `MouseEvent.clientY`)
+- `x`: Client X coordinate (CSS pixels, `MouseEvent.clientX`), relative to the viewport
+- `y`: Client Y coordinate (CSS pixels, `MouseEvent.clientY`), relative to the viewport
 
 **Returns:**
 
@@ -1036,7 +1149,7 @@ view.on("click", (event) => {
 
 ### pickDepthPosition()
 
-Picks the world position at the given screen coordinates using the full scene depth buffer. Unlike `pickTerrainPosition()`, this method reads from the combined depth texture that includes all rendered geometry (terrain, meshes, etc.), so it returns a hit even when non-terrain objects are in front of the terrain.
+Picks the world position under a pointer using the full scene depth buffer. The coordinates are client coordinates, as for `pickTerrainPosition()`. Unlike `pickTerrainPosition()`, this method reads from the combined depth texture that includes all rendered geometry (terrain, meshes, etc.), so it returns a hit even when non-terrain objects are in front of the terrain.
 
 **Syntax:**
 
@@ -1046,8 +1159,8 @@ pickDepthPosition(x: number, y: number): Vector3 | null
 
 **Parameters:**
 
-- `x`: Screen X coordinate (CSS pixels, same as `MouseEvent.clientX`)
-- `y`: Screen Y coordinate (CSS pixels, same as `MouseEvent.clientY`)
+- `x`: Client X coordinate (CSS pixels, `MouseEvent.clientX`), relative to the viewport
+- `y`: Client Y coordinate (CSS pixels, `MouseEvent.clientY`), relative to the viewport
 
 **Returns:**
 

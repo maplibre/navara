@@ -207,6 +207,19 @@ describe("lazy allocation", () => {
     expect(data[batchBaseIndex(6, 1, 5, 0) + 1]).toBe(-1);
   });
 
+  test("lineBlur backfills the material-blur sentinel and keeps a written 0", () => {
+    const { material } = setupBatchMaterial(6, ["lineWidth", "lineBlur"]);
+    updateBatchAttribute(material, 2, "lineBlur", 5);
+    updateBatchAttribute(material, 3, "lineBlur", 0);
+
+    expect(material.userData.defines.USE_BATCH_LINE_BLUR).toBeDefined();
+    expect(material.userData.defines.USE_BATCH_LINE_WIDTH).toBeUndefined();
+    expect(readBatchScalar(material, 2, "lineBlur")).toBe(5);
+    // A styled 0 is a hard edge; untouched batches follow the material.
+    expect(readBatchScalar(material, 3, "lineBlur")).toBe(0);
+    expect(readBatchScalar(material, 5, "lineBlur")).toBe(-1);
+  });
+
   test("lineDash leaves untouched batches on the solid row", () => {
     const { material } = setupBatchMaterial(6, ["lineDash"]);
     updateBatchAttribute(material, 2, "lineDash", 3);
@@ -361,6 +374,21 @@ describe("outline", () => {
     );
     // Untouched features draw no outline: black, opaque, zero width and blur.
     expect(readOutline(data, defines, 3)).toEqual([0, 0, 0, 1, 0, 0]);
+  });
+
+  test("backfills the material's halo given in defaults (sprites)", () => {
+    const { material } = setupBatchMaterial(4, [], ["color", "outlineColor"]);
+    const halo = [1, 1, 1, 0.5, 3, 1] as const;
+    updateBatchAttribute(material, 1, "outline", [1, 0, 0, 1, 4, 0], {
+      outline: halo,
+    });
+
+    const texture = getBatchDataTexture(material);
+    invariant(texture);
+    const data = texture.image.data as Float32Array;
+    const defines = material.userData.defines;
+    expect(readOutline(data, defines, 1)).toEqual([1, 0, 0, 1, 4, 0]);
+    expect(readOutline(data, defines, 3)).toEqual([...halo]);
   });
 
   test("non-finite components fall back to the defaults", () => {

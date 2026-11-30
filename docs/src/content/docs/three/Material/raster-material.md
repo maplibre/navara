@@ -1,11 +1,11 @@
 ---
 title: RasterMaterial
-description: Raster imagery rendering options for a raster layer
+description: Display options of a raster layer, for its imagery, hillshade or elevation heatmap
 sidebar:
   order: 570
 ---
 
-`RasterMaterial` holds the render options for a [`raster`](../../../three/layer/raster-layer/) layer's imagery. It is set via the `raster` key. All fetch/tiling config (zoom range, TMS, …) lives on the referenced [`raster-tile`](../../../three/source/raster-tile-source/) source, not here.
+`RasterMaterial` holds the display options of a [`raster`](../../../three/layer/raster-layer/) layer: its imagery, or its hillshade or elevation heatmap. It is set via the `raster` key. All fetch/tiling config (zoom range, TMS, …) lives on the referenced [`raster-tile`](../../../three/source/raster-tile-source/) source, not here.
 
 ## Properties
 
@@ -13,7 +13,7 @@ sidebar:
 
 **Type:** `boolean | undefined`
 
-**Description:** Whether to show the raster imagery.
+**Description:** Whether to show the layer. `false` also hides its hillshade or elevation heatmap.
 
 ```typescript
 { raster: { show: true } }
@@ -23,7 +23,7 @@ sidebar:
 
 **Type:** `Color`
 
-**Description:** Tint color applied to the raster imagery, as a `Color` instance.
+**Description:** Tint color applied to the raster imagery, as a `Color` instance. The hillshade and the elevation heatmap ignore it.
 
 ```typescript
 import { Color } from "@navaramap/three";
@@ -35,7 +35,9 @@ import { Color } from "@navaramap/three";
 
 **Type:** `number | undefined`
 
-**Description:** Opacity of the raster imagery, from `0.0` to `1.0`.
+**Description:** Opacity of the raster imagery or the elevation heatmap, from `0.0` to `1.0`.
+
+On a hillshade layer it sets how strongly the hillshade shades the terrain: at `0.0` the terrain is shaded as without the hillshade. :since[0.3.2]
 
 ```typescript
 { raster: { opacity: 0.8 } }

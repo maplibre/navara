@@ -107,7 +107,7 @@ console.log(`方位: ${heading}°, 仰俯角: ${pitch}°, ロール: ${roll}°`)
 
 垂直視野角（度）。水平方向の広がりはビューポートのアスペクト比から決まります。
 
-設定時の有効範囲は `1`〜`180` で、範囲外の値は無視されます。読み取りはエンジン未初期化の場合 `undefined` を返します。
+設定時の有効範囲は `1`〜`179` で、範囲外の値（および `NaN`）は無視されます。読み取りはエンジン未初期化の場合 `undefined` を返します。
 
 **Example:**
 
@@ -351,4 +351,4 @@ view.camera.once("moveend", () => {
 ## 関連項目
 
 - [ThreeView プロパティ](../../../three/api/threeview-properties/): `view.camera` やその他のビュープロパティ
-- [ThreeView 関数](../../../three/api/threeview-functions/): `setCamera()`、`flyTo()`、`lookAt()` などのカメラ移動メソッド
+- [ThreeView 関数](../../../three/api/threeview-functions/): `setCamera()`、`flyTo()`、`fitBounds()`、`lookAt()` などのカメラ移動メソッド

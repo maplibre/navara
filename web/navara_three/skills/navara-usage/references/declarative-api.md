@@ -33,7 +33,7 @@ view.addLayer({
 });
 ```
 
-Layer material `color` fields take the `Color` class from `@navaramap/three` (`new Color().setHex(...)` / `.setStyle("#00aaff")`), not raw hex numbers — raw numbers only work in mesh Descriptor configs. For one-off inline data, a `geojson` **source** accepts a `data` field (a GeoJSON object) instead of a URL; layers themselves always reference a source.
+Layer material `color` fields take the `Color` class from `@navaramap/three` (`new Color().setHex(...)` / `.setStyle("#00aaff")`), not raw hex numbers — raw numbers only work in mesh Descriptor configs. The constructor takes the same forms, `new Color(r, g, b)` (sRGB, 0–1, unlike three's `Color`, which reads linear values) / `new Color(0xff0000)` (an integer in 0..0xffffff) / `new Color("#00aaff")`; no arguments is white, and any other form, a non-finite component or an out-of-range hex throws a `TypeError` (the setters do not validate). For one-off inline data, a `geojson` **source** accepts a `data` field (a GeoJSON object) instead of a URL; layers themselves always reference a source.
 
 Vector material options and gotchas (sizes, `clampToGround`, `geometryTypes`, dashes): [vector-styling.md](vector-styling.md). Labels and icons: [labels-and-sprites.md](labels-and-sprites.md).
 
@@ -52,9 +52,11 @@ view.addLayer({ type: "raster", source: imagery });
 Quantized-mesh terrain uses `type: "quantized-mesh"` sources (or `CesiumIonPlugin` for Cesium Ion assets). DEM sources can also feed `raster` layers with `hillshade` or `elevationHeatmap` materials.
 
 - **`terrain: { show: false }` hides the globe surface, not the heights.** The tile meshes stop drawing, and with them the raster layers, hillshade and draped (`clampToGround`) polygons/polylines rendered onto them. Terrain data keeps loading, so `clampToGround` points/billboards/text and terrain sampling still follow the terrain. To flatten the surface instead, `layer.delete()`: it drops to the ellipsoid and draped raster layers re-drape automatically.
+- **Hidden raster layers do not count toward the draped layer limit.** Only a device-dependent number of layers can be draped on the terrain at once; past it the topmost are dropped with a `Too many layers draped on the terrain` console error. A raster layer with `raster: { show: false }` takes no slot, so switch basemaps by toggling `show` on layers kept added. Details and planned changes: https://github.com/maplibre/navara/issues/1039.
 
 ## Elevation heatmap
 
+- **`raster` sets visibility and opacity for `hillshade` and `elevationHeatmap` too.** Neither material has an `opacity`: `raster: { opacity: 0.5 }` makes the heatmap semi-transparent and fades the hillshade (0 = shaded as without it), and `raster.show: false` hides either. `raster.color` tints imagery only. A layer with both `hillshade` and `elevationHeatmap` draws only the hillshade.
 - **`elevationHeatmap`: colors come from a per-layer RGBA `colorMap`.** The material itself is unlit and needs no terrain layer or lights; each layer's `colorMap` property supplies the colors as a flattened RGBA Float32Array (`ColorMap.flatten()` produces it with alpha 1; a length that is not a multiple of 4, e.g. an old flattened RGB array, is rejected with a warning and the layer falls back to grayscale, but an RGB array whose length happens to be a multiple of 4 is silently misread). Entries are evenly spaced over `minHeight`..`maxHeight`; for unevenly spaced stops (e.g. a MapLibre-style color ramp) pass `colorStops` (ascending meters, one per entry), which places each color exactly and makes min/max/logarithmic irrelevant to the colors. `layer.update()` and `view.updateLayerById()` both update a colorMap; an update that omits `colorMap`/`colorStops` keeps the current values, and an explicit `colorMap: undefined` switches back to grayscale.
 
 ## Update / delete semantics (easy to get wrong)
@@ -68,7 +70,11 @@ Quantized-mesh terrain uses `type: "quantized-mesh"` sources (or `CesiumIonPlugi
 
 ## Layer data hierarchy & events
 
-Layer → FeatureSet → Feature → Batch (each batch has a 24-bit `batchId`). Feature events fire per FeatureSet:
+Layer → FeatureSet → Feature → Batch. Feature events fire per FeatureSet, despite the `feature*` names. Which id to key on:
+
+- `featureSetId` (`evaluator.featureSetId`, event params, picks; `bigint`): one rendering unit (e.g. one tile's features of one geometry kind). A reloaded tile gets a new one.
+- `featureId` (`FeatureInfo`/picks, `string | number`): the source feature's top-level GeoJSON `id` / MVT id. Stable, shared by every tile piece of the feature, not checked for uniqueness. Always `undefined` for 3D Tiles — use a stable property (e.g. `gml_id`).
+- `batchId` (24-bit): the picking id of one rendered piece. Always present and unique among what is rendered, so fine for a transient (hover) highlight. Freed and reused when its feature set is removed, so never keep a selection keyed by it.
 
 ```typescript
 layer.on("featureUpdated", ({ evaluator }) => {
@@ -76,7 +82,9 @@ layer.on("featureUpdated", ({ evaluator }) => {
 });
 ```
 
-Layer events: `featureCreated` / `featureUpdated` / `featureVisibilityChanged` / `featureRemoved` / `deleted`. There is no per-layer "loaded" event — to know when everything has finished loading, use the view-level `idle` event (fires after `idleThreshold` ms without tile/data activity).
+Layer events: `featureCreated` / `featureUpdated` / `featureVisibilityChanged` / `featureRemoved` / `tilesetLoaded` / `deleted`. There is no per-layer "loaded" event — `tilesetLoaded` (3d-tiles only) means the root tileset JSON arrived, not its content. To know when everything has finished loading, use the view-level `idle` event (fires after `idleThreshold` ms without tile/data activity).
+
+Feature-set source info: `featureCreated`, picks (`PickedFeature`) and `layer.getFeatureSetContent(featureSetId)` give `content?: FeatureSetContent`, discriminated by `type`; narrow with `content?.type === "3d-tiles"` to read `credit` (glTF copyright) and 3D Tiles metadata `metadata?: { tile?, content?, group? }` (1.1 core or 1.0 `3DTILES_metadata`). Tileset metadata and `schema` in `tilesetLoaded` / `layer.tileset` (`undefined` while a source update reloads). Only the root tileset's `schema`/`groups` are read, as in CesiumJS. `PickedFeature.featureSetId` is a `bigint`, so `JSON.stringify` of a whole pick payload throws: pick the fields to serialize.
 
 **A `Layer` handle does not expose its description.** To know a layer's config, keep it yourself: `layerAdded` passes `(layer, description)` (as given to `addLayer`, a `Source` handle not yet turned into its id) and the layer's `updated` event passes each partial update, which the engine deep-merges into the current config (see "Updates are partial merges" above). `view.layers` iterates the resource layers in add order; `layerAdded` / `layerRemoved` / `sourceAdded` view events track them. A plugin that needs every layer subscribes in its `init()`, which runs before the app can add one. `MaterialSchemaPlugin` (`@navaramap/three-plugins`) does this tracking: `description(layer)` returns the merged config, `describeLayer(layer)` the per-field JSON.
 
@@ -106,6 +114,7 @@ box.delete();
 With `DefaultPlugin` all built-ins are pre-registered; call `addMesh`/`addEffect`/`addLight` directly.
 
 - **Handle events vs desc events:** mesh/light/effect handles (`BaseHandle`) only emit `deleted` — desc-specific events (`load` / `error` / `animationReady` on GLTF, instanced-GLTF, splat and 3D text descs) live on the desc, so subscribe via `handle.ref.on("load", ...)`.
+- **A `PolylineMeshDesc` with fewer than two positions apart on the ground (`[]`, one point, points differing only in height) is an empty line, not an error.** It draws and picks nothing, keeps its handle and pick state, and shows again on a later `update({ polyline: { positions } })`, so a growing or shrinking line needs no placeholder or delete/re-add.
 - **3D text (`text3D`, `Text3DMeshDesc`) takes a font file URL, not a font family.** `font` is a TTF file or a three.js typeface.json hosted by the app (OTF loads, but its holes break with three.js before 0.185); WOFF2 and families registered with `addFontFamily` fail with an `error` event, unlike the `text` material. The mesh appears once the font has loaded; a `font` change through `update()` keeps the current font until the new one loads (last request wins). `size` is in meters, roughly the height of capital letters. The anchor is the bottom center of the text block, the text stands upright with its front facing `geodetic.heading`, and `heading: 180, pitch: 90` lays it flat reading north-up. It is a lit Lambert mesh, so add lights. Docs: `three_default_descs/mesh-desc/text-3d-mesh-desc`.
 
 Full reference: https://navara.world/docs/three/source/about/ · /three/layer/about/ · /three/material/about/
