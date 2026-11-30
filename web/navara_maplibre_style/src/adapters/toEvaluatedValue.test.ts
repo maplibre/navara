@@ -539,54 +539,64 @@ describe("toEvaluatedValue", () => {
       expect(result.declutterPriority).toBe(-3);
     });
 
-    it("should resolve icon-image through the sprite and size by its pixel ratio", () => {
+    it("should name a sprite icon with a sprite, or an image URL without one", () => {
       const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
-      const sprite = new Map([
-        ["marker", { url: "data:marker", pixelRatio: 2 }],
-      ]);
-      const evaluate = (iconImage: string, withSprite = true) =>
+      const evaluate = (sprite?: string) =>
         toEvaluatedValue(
           layer,
           {},
-          { "icon-image": iconImage, "icon-size": 1.5, "icon-offset": [2, 0] },
+          { "icon-image": "marker", "icon-size": 1.5, "icon-offset": [2, 0] },
           "billboard",
           undefined,
-          withSprite ? sprite : undefined,
+          sprite,
         );
 
-      const fromSprite = evaluate("marker");
-      expect(fromSprite.image).toBe("data:marker");
-      expect(fromSprite.size).toBe(0.75);
-      // `icon-offset` is in CSS pixels scaled by `icon-size` only.
+      // The engine looks the name up and divides its size by the sheet's
+      // pixel ratio, so `size` is `icon-size` either way.
+      const fromSprite = evaluate("https://example.com/sprite");
+      expect(fromSprite).toMatchObject({ icon: "marker", size: 1.5 });
+      expect(fromSprite.image).toBeUndefined();
+      // `icon-offset` is in pixels scaled by `icon-size`.
       expect(fromSprite.offset).toEqual({ x: 3, y: 0 });
 
-      // With a sprite, a name it lacks draws nothing, as in MapLibre.
-      const missing = evaluate("/icons/pin.png");
-      expect(missing.show).toBe(false);
-      expect(missing.image).toBeUndefined();
-
-      // Without one, the name is an image URL.
-      const fromUrl = evaluate("/icons/pin.png", false);
-      expect(fromUrl.image).toBe("/icons/pin.png");
-      expect(fromUrl.size).toBe(1.5);
+      const fromUrl = evaluate();
+      expect(fromUrl).toMatchObject({ image: "marker", size: 1.5 });
+      expect(fromUrl.icon).toBeUndefined();
     });
 
-    it("should still divide a sprite icon's size by its pixel ratio when icon-size is not a number", () => {
+    it("should map icon-halo-* to the billboard outline in pixels", () => {
       const layer: StyleLayer = { id: "test", type: "symbol", source: "test" };
-      const sprite = new Map([
-        ["marker", { url: "data:marker", pixelRatio: 2 }],
-      ]);
+      const evaluate = (paintValues: Record<string, unknown>) =>
+        toEvaluatedValue(
+          layer,
+          paintValues,
+          { "icon-image": "marker", "icon-size": 2 },
+          "billboard",
+        );
 
-      const result = toEvaluatedValue(
-        layer,
-        {},
-        { "icon-image": "marker", "icon-size": "invalid" },
-        "billboard",
-        undefined,
-        sprite,
-      );
+      const halo = evaluate({
+        "icon-halo-color": { r: 1, g: 1, b: 1, a: 0.5 },
+        "icon-halo-width": 3,
+        "icon-halo-blur": 1,
+      });
+      expect(halo.outlineColor).toMatchObject({ r: 1, g: 1, b: 1 });
+      expect(halo).toMatchObject({
+        outlineOpacity: 0.5,
+        // Screen pixels, not scaled by icon-size.
+        outlineWidth: 3,
+        outlineBlur: 1,
+      });
 
-      expect(result.size).toBe(0.5);
+      // An unset halo color is transparent, MapLibre's default.
+      expect(evaluate({ "icon-halo-width": 2 })).toMatchObject({
+        outlineOpacity: 0,
+        outlineWidth: 2,
+        outlineBlur: 0,
+      });
+      expect(evaluate({ "icon-halo-width": -1 }).outlineWidth).toBe(0);
+
+      // No icon-halo-* leaves the material's halo alone.
+      expect(evaluate({})).not.toHaveProperty("outlineWidth");
     });
 
     it("should map text-rotate, text-transform and symbol-sort-key for text", () => {

@@ -938,11 +938,9 @@ describe("toLayerDescription", () => {
       expect(billboard?.geometryTypes).toEqual(["point", "line", "polygon"]);
     });
 
-    it("resolves a constant icon-image through the sprite, or as a URL without one", () => {
-      const sprite = new Map([
-        ["marker", { url: "data:marker", pixelRatio: 2 }],
-      ]);
-      const iconUrl = (iconImage: unknown, withSprite = true) =>
+    it("gives a constant icon-image as a sprite icon, or as a URL without a sprite", () => {
+      const sprite = [{ id: "default", url: "https://example.com/sprite" }];
+      const billboardOf = (iconImage: unknown, withSprite = true) =>
         (
           toLayerDescription(
             mockSource,
@@ -952,16 +950,30 @@ describe("toLayerDescription", () => {
             undefined,
             undefined,
             withSprite ? sprite : undefined,
-          ) as { billboard?: { url?: string } }
-        ).billboard?.url;
+          ) as {
+            billboard?: { url?: string; sprite?: unknown; icon?: string };
+          }
+        ).billboard;
 
-      expect(iconUrl("marker")).toBe("data:marker");
-      // A name the sprite lacks gets the placeholder an expression gets.
-      expect(iconUrl("/icons/pin.png")).toBe(iconUrl(["get", "icon"]));
-      expect(iconUrl("/icons/pin.png", false)).toBe("/icons/pin.png");
+      const fromSprite = billboardOf("marker");
+      expect(fromSprite).toMatchObject({ sprite, icon: "marker" });
+      expect(fromSprite?.url).toBeUndefined();
+
+      // An expression gets a placeholder, replaced per feature.
+      const fromExpression = billboardOf(["get", "icon"]);
+      expect(fromExpression).toMatchObject({ sprite });
+      expect(fromExpression?.icon).toBeUndefined();
+      expect(fromExpression?.url).toBe(
+        billboardOf(["get", "icon"], false)?.url,
+      );
+
+      const fromUrl = billboardOf("/icons/pin.png", false);
+      expect(fromUrl).toMatchObject({ url: "/icons/pin.png" });
+      expect(fromUrl).not.toHaveProperty("sprite");
+      expect(fromUrl).not.toHaveProperty("icon");
     });
 
-    it("gives text the spec default text-color, black, and icons no tint", () => {
+    it("gives text and SDF icons the spec default colors, black, and leaves other icons untinted", () => {
       const { text, billboard } = buildSymbol({
         "text-field": "{name}",
         "icon-image": "marker",
@@ -970,9 +982,12 @@ describe("toLayerDescription", () => {
       expect(text?.color).toEqual(
         expect.objectContaining({ r: 0, g: 0, b: 0 }),
       );
-      // `icon-color` only recolors SDF icons, so a default one would blacken
-      // every plain icon.
-      expect(billboard).not.toHaveProperty("color");
+      // `icon-color` only recolors SDF icons: `tintImages: false` keeps the
+      // default black off every other image.
+      expect(billboard?.color).toEqual(
+        expect.objectContaining({ r: 0, g: 0, b: 0 }),
+      );
+      expect(billboard?.tintImages).toBe(false);
     });
 
     it("passes text-line-height through in ems", () => {

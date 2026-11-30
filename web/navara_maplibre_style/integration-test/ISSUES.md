@@ -110,23 +110,13 @@ the same style from a GeoJSON source draws (`icon-image/property-function`,
   here only means both images are mostly background.
 - `visibility/*/none` match because both images are blank.
 
-### SDF sprite icons are not drawn as SDF
-
-The plugin ignores `"sdf": true` in the sprite index, so the icon's distance
-field is drawn as a plain image.
-
-- Verified: `dot.sdf` has white RGB everywhere and its shape only in alpha. It
-  is invisible on a white background, where MapLibre draws it in its default
-  `icon-color`, black. With `icon-color` set, Navara draws a soft-edged blob
-  where MapLibre draws a crisp shape (`icon-color/literal`).
-- Cases that use `dot.sdf`: `icon-anchor/*`, `icon-color/*`,
-  `icon-image/literal`, `icon-overlap/*`, `within/paint-icon`,
-  `combinations/*symbol-translucent*`, `regressions/mapbox-gl-js#5576`,
-  `regressions/mapbox-gl-native#11451`.
-- `icon-halo-*`, `icon-text-fit`, and the index's `stretchX`/`stretchY`/
-  `content` are not supported either (see supported.json).
-
 ## Style parsing and evaluation
+
+### `within` always evaluates to false
+
+- `within/paint-circle` and `within/paint-icon` draw the point inside the
+  polygon in the `false` color (blue) where MapLibre draws red. Not related to
+  the layer type.
 
 ## Packaging and docs
 
