@@ -92,24 +92,6 @@ only means both images are mostly background.
 - Cases: `text-anchor/*`, `text-offset/*`, `text-variable-anchor/*`,
   `text-variable-anchor-offset/*`, `text-radial-offset/basic`.
 
-### Vector-tile symbol layers draw no icons
-
-Every case that draws `icon-image` from a vector tile source is blank, while
-the same style from a GeoJSON source draws (`icon-image/property-function`,
-`sprites/array-multiple`).
-
-- Verified: the layer's billboard description is built correctly, but the
-  plugin's evaluator never runs for these features (`featureCreated` does not
-  fire, not even before the filter). A variant with no `sprite` and an image
-  URL as `icon-image` is blank too, so sprites are not the cause. The cause is
-  not found.
-- Cases: `icon-offset/*`, `icon-translate/*`, `icon-translate-anchor/*`,
-  `icon-pixelratio-mismatch/default`, `symbol-placement/*`,
-  `symbol-spacing/*`, `linear-filter-opacity-edge/literal`,
-  `visibility/icon/visible`, `visibility/symbol/visible`. A low `diffRatio`
-  here only means both images are mostly background.
-- `visibility/*/none` match because both images are blank.
-
 ## Style parsing and evaluation
 
 ### `within` always evaluates to false
