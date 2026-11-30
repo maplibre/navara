@@ -34,11 +34,13 @@ Set exactly one of `positions`, `points` or `geojson`. Setting one in `update()`
 
 A mesh draws one line. Add one mesh per part of a multi-line.
 
+A line with fewer than two distinct positions, `[]` included, is empty: the mesh stays in the view but draws and picks nothing until `update()` gives it a line again.
+
 ### positions
 
 **Type:** `LatLngHeight[]`
 
-**Description:** Geographic positions: `lng` and `lat` in degrees, `height` in meters. At least two distinct positions are required.
+**Description:** Geographic positions: `lng` and `lat` in degrees, `height` in meters.
 
 **Default:** `undefined`
 
@@ -60,7 +62,7 @@ A mesh draws one line. Add one mesh per part of a multi-line.
 
 **Type:** `XYZ[]`
 
-**Description:** Cartesian positions in meters in the mesh's local space, which is ECEF without a transform. At least two distinct positions are required.
+**Description:** Cartesian positions in meters in the mesh's local space, which is ECEF without a transform.
 
 **Default:** `undefined`
 
