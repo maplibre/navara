@@ -34,11 +34,13 @@ sidebar:
 
 1 つのメッシュは 1 本の線を描画します。マルチラインは部分ごとにメッシュを追加してください。
 
+地上で離れた座標が 2 つ未満の線は空の線になります。たとえば `[]`、座標が 1 つだけの線、高さだけが異なる座標や 1 mm 以内にある座標だけの線です。空の線でもエラーにはなりません。メッシュはビューに残りますが、`update()` で再び線を指定するまで何も描画されず、ピックもされません。
+
 ### positions
 
 **Type:** `LatLngHeight[]`
 
-**Description:** 地理座標です。`lng` と `lat` は度、`height` はメートルです。重複しない座標が 2 つ以上必要です。
+**Description:** 地理座標です。`lng` と `lat` は度、`height` はメートルです。
 
 **Default:** `undefined`
 
@@ -60,7 +62,7 @@ sidebar:
 
 **Type:** `XYZ[]`
 
-**Description:** メッシュのローカル座標系での直交座標です。単位はメートルで、変換を指定しなければ ECEF です。重複しない座標が 2 つ以上必要です。
+**Description:** メッシュのローカル座標系での直交座標です。単位はメートルで、変換を指定しなければ ECEF です。
 
 **Default:** `undefined`
 
@@ -432,7 +434,7 @@ import { Color } from "@navaramap/three";
 
 ### toGeoJSON()
 
-線を GeoJSON の `LineString` として返します。編集を終えた線を `geojson` ソースに追加するときなどに使います。
+線を GeoJSON の `LineString` として返します。編集を終えた線を `geojson` ソースに追加するときなどに使います。空の線では座標を返しません。
 
 **Syntax:**
 
