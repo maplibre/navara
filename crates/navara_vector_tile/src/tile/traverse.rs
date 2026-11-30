@@ -20,7 +20,6 @@ use navara_tile_component::{
     terrain_height_for_tile,
 };
 use navara_window::Window;
-use rustc_hash::FxHashSet;
 
 use crate::{
     component::VectorTileFeatureMarker, data_requester::VectorTileDataRequesterQuery,
@@ -930,13 +929,13 @@ impl PendingActivations {
         run.end - kept_end
     }
 
-    /// Drops, once the traversal is done, every rendered tile that records
-    /// itself as a drape source at or under a tile in [`Self::no_data`]
-    /// where nothing is drawn: no tile still queued is it or above it. The
-    /// drape resolve looks for finer sources under a tile without a scene,
-    /// so their records would drape their scenes there. The rendered tiles
-    /// are the ones that can record themselves, and the resolve finds a tile
-    /// by its coordinates, so they are looked at by theirs.
+    /// Once the traversal is done, a rendered tile stops recording itself as
+    /// a drape source when a tile in [`Self::no_data`] is at or above it and
+    /// no tile still queued (drawn) is. The drape resolve looks for finer
+    /// sources under a tile without a scene, so their records would drape
+    /// their scenes where nothing is drawn. The rendered tiles are the ones
+    /// that can record themselves, and the resolve finds a tile by its
+    /// coordinates, so they are looked at by theirs.
     pub fn drop_drape_sources_where_nothing_is_drawn(
         &self,
         qt: &mut VectorTileQuadtree,
@@ -951,32 +950,46 @@ impl PendingActivations {
                 (c.x, c.y, c.z)
             })
         };
-        let no_data: FxHashSet<Coords<usize>> = self.no_data.iter().filter_map(coords).collect();
-        let drawn: FxHashSet<Coords<usize>> = self
-            .queued
+        let mut scratch = std::mem::take(&mut tc.drape_drop_scratch);
+        scratch
+            .no_data
+            .extend(self.no_data.iter().filter_map(coords));
+        scratch
+            .drawn
+            .extend(self.queued.iter().filter_map(|tile| coords(&tile.handle)));
+        let min_z = scratch
+            .no_data
             .iter()
-            .filter_map(|tile| coords(&tile.handle))
-            .collect();
-        let dropped: Vec<TileHandle> = tc
-            .rendered_tile_caches
-            .keys()
-            .copied()
-            .filter(|handle| {
-                let Some(tile) = qt.qt.get(*handle) else {
-                    return false;
-                };
-                let (x, y, z) = (tile.coords.x, tile.coords.y, tile.coords.z);
-                tile.ready_parent_tile_handle == Some(*handle)
-                    && (0..=z)
-                        .rev()
-                        .map(|zoom| ancestor_coords((x, y, z), zoom))
-                        .find(|c| drawn.contains(c) || no_data.contains(c))
-                        .is_some_and(|c| !drawn.contains(&c))
-            })
-            .collect();
-        for handle in dropped {
+            .map(|c| c.2)
+            .min()
+            .unwrap_or(usize::MAX);
+        for &handle in tc.rendered_tile_caches.keys() {
+            let Some(tile) = qt.qt.get(handle) else {
+                continue;
+            };
+            let (x, y, z) = (tile.coords.x, tile.coords.y, tile.coords.z);
+            if z < min_z || tile.ready_parent_tile_handle != Some(handle) {
+                continue;
+            }
+            let mut is_under_no_data = false;
+            for zoom in (0..=z).rev() {
+                let c = ancestor_coords((x, y, z), zoom);
+                if scratch.drawn.contains(&c) {
+                    is_under_no_data = false;
+                    break;
+                }
+                is_under_no_data |= zoom >= min_z && scratch.no_data.contains(&c);
+            }
+            if is_under_no_data {
+                scratch.dropped.push(handle);
+            }
+        }
+        for handle in scratch.dropped.drain(..) {
             record_drape_source(qt.qt.get_mut(handle).unwrap(), tc, handle, None);
         }
+        scratch.no_data.clear();
+        scratch.drawn.clear();
+        tc.drape_drop_scratch = scratch;
     }
 
     /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
@@ -1635,39 +1648,101 @@ mod test {
         assert_eq!(handles(&pending), vec![11, 13]);
     }
 
-    /// Nothing is drawn under the root but `KEPT` (z1, still queued). The
-    /// built `UNDER_KEPT` (z2) under it stays a drape source; the root,
-    /// `OTHER` (z1) and `UNDER_REMOVED` (z2, under a tile no longer in the
-    /// quadtree) do not.
-    #[test]
-    fn it_should_drop_the_drape_sources_where_nothing_is_drawn() {
-        const KEPT: Coords<usize> = (0, 0, 1);
-        const UNDER_KEPT: Coords<usize> = (0, 0, 2);
-        const OTHER: Coords<usize> = (1, 0, 1);
-        const UNDER_REMOVED: Coords<usize> = (0, 2, 2);
+    /// Runs [`PendingActivations::drop_drape_sources_where_nothing_is_drawn`]
+    /// over built tiles at `built` that record themselves, with the tiles at
+    /// `queued` still queued and those at `no_data` taken back with
+    /// [`TakeBack::NoData`]. The tiles at `created_then_removed` are created
+    /// and removed from the quadtree first. Returns the tiles that still
+    /// record themselves.
+    fn self_sources_after_the_drop(
+        built: &[Coords<usize>],
+        queued_at: &[Coords<usize>],
+        no_data: &[Coords<usize>],
+        created_then_removed: &[Coords<usize>],
+    ) -> Vec<Coords<usize>> {
         let mut qt = VectorTileQuadtree::new_with_linear_qt();
         let init = |(x, y, z)| VectorTile::new(navara_core::TileXYZ { x, y, z }, 0., 0.);
         qt.qt.initialize_zero(&init);
-        let root = qt.qt.zero().unwrap().handle();
+        let handle = |qt: &mut VectorTileQuadtree, c: Coords<usize>| match qt.qt.leaf(c) {
+            Some(leaf) => leaf.handle(),
+            None => qt.qt.initialize_leaf(c, &init).unwrap(),
+        };
+        for &c in created_then_removed {
+            let h = handle(&mut qt, c);
+            qt.qt.remove(h);
+        }
         let mut tc = TileCacheManager::default();
-        let mut handles = vec![root];
-        for coords in [KEPT, UNDER_KEPT, OTHER, UNDER_REMOVED] {
-            handles.push(qt.qt.initialize_leaf(coords, &init).unwrap());
+        let built: Vec<(Coords<usize>, TileHandle)> =
+            built.iter().map(|&c| (c, handle(&mut qt, c))).collect();
+        for &(_, h) in &built {
+            qt.qt.get_mut(h).unwrap().ready_parent_tile_handle = Some(h);
+            tc.rendered_tile_caches.insert(h, Entity::PLACEHOLDER);
         }
-        for &handle in &handles {
-            qt.qt.get_mut(handle).unwrap().ready_parent_tile_handle = Some(handle);
-            tc.rendered_tile_caches.insert(handle, Entity::PLACEHOLDER);
+        let queued_handles: Vec<TileHandle> =
+            queued_at.iter().map(|&c| handle(&mut qt, c)).collect();
+        let mut pending = queued(&queued_handles);
+        for &c in no_data {
+            pending.no_data.push(handle(&mut qt, c));
         }
-        let mut pending = queued(&[handles[1]]);
-        pending.no_data.push(root);
 
         pending.drop_drape_sources_where_nothing_is_drawn(&mut qt, &mut tc);
 
-        let records: Vec<bool> = handles
-            .iter()
-            .map(|h| qt.qt.get(*h).unwrap().ready_parent_tile_handle == Some(*h))
-            .collect();
-        assert_eq!(records, vec![false, true, true, false, false]);
+        built
+            .into_iter()
+            .filter(|(_, h)| qt.qt.get(*h).unwrap().ready_parent_tile_handle == Some(*h))
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    /// Nothing is drawn under the root but `(0, 0, 1)`, kept: it and the
+    /// built tile under it stay drape sources, the root and `(1, 0, 1)` do
+    /// not.
+    #[test]
+    fn it_should_keep_the_drape_sources_at_or_under_a_kept_tile() {
+        assert_eq!(
+            self_sources_after_the_drop(
+                &[(0, 0, 0), (0, 0, 1), (0, 0, 2), (1, 0, 1)],
+                &[(0, 0, 1)],
+                &[(0, 0, 0)],
+                &[],
+            ),
+            vec![(0, 0, 1), (0, 0, 2)]
+        );
+    }
+
+    /// `(0, 0, 1)` was taken back for no data, then the root took over and
+    /// is drawn: the built tiles under it keep draping.
+    #[test]
+    fn it_should_keep_the_drape_sources_under_a_tile_without_data_with_a_tile_drawn_above() {
+        assert_eq!(
+            self_sources_after_the_drop(&[(0, 0, 1), (0, 0, 2)], &[(0, 0, 0)], &[(0, 0, 1)], &[],),
+            vec![(0, 0, 1), (0, 0, 2)]
+        );
+    }
+
+    /// Tiles without data under one without data: everything under either
+    /// stops being a drape source, a tile beside them does not.
+    #[test]
+    fn it_should_drop_the_drape_sources_under_nested_tiles_without_data() {
+        assert_eq!(
+            self_sources_after_the_drop(
+                &[(0, 0, 2), (0, 0, 3), (1, 1, 1)],
+                &[],
+                &[(0, 0, 1), (0, 0, 2)],
+                &[],
+            ),
+            vec![(1, 1, 1)]
+        );
+    }
+
+    /// The node of `(0, 1, 1)` was created and then removed: the built tile
+    /// under it is found by its coordinates and stops being a drape source.
+    #[test]
+    fn it_should_drop_the_drape_source_under_a_removed_node() {
+        assert_eq!(
+            self_sources_after_the_drop(&[(0, 2, 2)], &[], &[(0, 0, 0)], &[(0, 1, 1)]),
+            vec![]
+        );
     }
 
     #[test]

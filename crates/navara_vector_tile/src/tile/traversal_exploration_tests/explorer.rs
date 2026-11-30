@@ -264,10 +264,12 @@ pub(super) struct Explorer {
     pub(super) budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     pub(super) ever_drawn_off_view: BTreeSet<Coords>,
-    /// Tiles drawn under a selected tile that failed for good, in any pass.
+    /// Tiles drawn under a selected tile that failed for good, in any pass
+    /// since they were last destroyed.
     pub(super) ever_kept_under_failed: BTreeSet<Coords>,
     /// Tiles that started being drawn with
-    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked.
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, since they were
+    /// last destroyed.
     pub(super) started_under_absent_below_failed: BTreeSet<Coords>,
 }
 
@@ -858,6 +860,9 @@ impl Explorer {
             .iter()
             .any(|c| !rendered.contains(c));
         self.ever_drawn_off_view.retain(|c| rendered.contains(c));
+        self.ever_kept_under_failed.retain(|c| rendered.contains(c));
+        self.started_under_absent_below_failed
+            .retain(|c| rendered.contains(c));
         self.ever_drawn_off_view
             .extend(self.kept_off_view(&target.tiles));
         self.ever_kept_under_failed
@@ -1149,6 +1154,7 @@ impl Explorer {
             target.contains(c)
                 || selection.is_under_failed(*c)
                 || self.started_under_absent_below_failed.contains(c)
+                    && self.starts_under_absent_below_failed(*c, &selection, &failed)
         };
         let empty_built = self.empty_built();
         let shown: BTreeSet<Coords> = self

@@ -32,9 +32,21 @@ pub struct TileCacheManager {
     /// The drape source (`ready_parent_tile_handle`) each tile the current
     /// traversal changed had when it started.
     pub drape_sources_before: FxHashMap<TileHandle, Option<TileHandle>>,
+    /// Kept across traversals so dropping the drape sources where nothing is
+    /// drawn allocates nothing once warm.
+    pub drape_drop_scratch: DrapeDropScratch,
     /// How far above its terrain a tile's AABB is raised for frustum culling,
     /// in meters. Set by `update_tiles` before each traversal.
     pub feature_height_margin: f64,
+}
+
+/// The coordinates of the tiles taken back for no data and of the tiles
+/// still queued, and the tiles found to drop, cleared after each use.
+#[derive(Default)]
+pub struct DrapeDropScratch {
+    pub no_data: FxHashSet<(usize, usize, usize)>,
+    pub drawn: FxHashSet<(usize, usize, usize)>,
+    pub dropped: Vec<TileHandle>,
 }
 
 impl TileCacheManager {
