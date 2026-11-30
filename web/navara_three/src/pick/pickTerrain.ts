@@ -2,6 +2,7 @@ import type { Nullable } from "@navaramap/core";
 import {
   WebGLRenderer,
   WebGLRenderTarget,
+  Matrix4,
   Vector2,
   Vector3,
   Vector4,
@@ -126,8 +127,36 @@ class DepthPickPass {
 /** How the renderer's depth buffer encodes depth. */
 export type DepthEncoding = "reversed" | "logarithmic" | "standard";
 
+/** The camera state a frame's depth was rendered with. */
+type RenderedCamera = {
+  readonly matrixWorld: Matrix4;
+  readonly projectionMatrixInverse: Matrix4;
+  far: number;
+};
+
+const createRenderedCamera = (): RenderedCamera => ({
+  matrixWorld: new Matrix4(),
+  projectionMatrixInverse: new Matrix4(),
+  far: 0,
+});
+
+const copyRenderedCamera = (
+  target: RenderedCamera,
+  source: RenderedCamera,
+): RenderedCamera => {
+  target.matrixWorld.copy(source.matrixWorld);
+  target.projectionMatrixInverse.copy(source.projectionMatrixInverse);
+  target.far = source.far;
+  return target;
+};
+
 export class TerrainPicker {
   private depthPickPass: DepthPickPass;
+  // The camera of the frame the depth copies hold. The live camera moves
+  // between the engine update and the render (`postUpdate`, `preRender`), so
+  // a pick from there would project the old depth through the new pose.
+  private readonly renderedCamera = createRenderedCamera();
+  private hasRenderedCamera = false;
 
   /**
    * @param depthEncoding - The renderer's depth convention. The depth copies
@@ -138,7 +167,18 @@ export class TerrainPicker {
   }
 
   /**
-   * Reads the depth under a pointer and reconstructs its world position.
+   * Records the camera the depth copies were just rendered with. Call it
+   * after every render of the frame the picks read; until the first call,
+   * picks return `null`.
+   */
+  captureCamera(camera: PerspectiveCamera): void {
+    copyRenderedCamera(this.renderedCamera, camera);
+    this.hasRenderedCamera = true;
+  }
+
+  /**
+   * Reads the depth under a pointer and reconstructs its world position with
+   * the camera of the rendered frame ({@link captureCamera}).
    * `clientX`/`clientY` are client coordinates (`MouseEvent.clientX/clientY`);
    * on a canvas without a client rect (an `OffscreenCanvas`) they are taken as
    * canvas-relative.
@@ -148,9 +188,8 @@ export class TerrainPicker {
     clientY: number,
     renderer: WebGLRenderer,
     depthTexture: Texture,
-    camera: PerspectiveCamera,
   ): Nullable<Vector3> {
-    if (!depthTexture) {
+    if (!depthTexture || !this.hasRenderedCamera) {
       return null;
     }
     const [x, y] = this._toCanvas(clientX, clientY, renderer);
@@ -160,39 +199,34 @@ export class TerrainPicker {
       x,
       y,
       renderer,
-      camera,
+      this.renderedCamera,
     );
   }
 
   /**
    * Non-blocking variant of {@link pick}: the depth sample is captured now
    * from the current depth texture, but the result resolves once the GPU has
-   * finished, typically a frame or two later. The camera pose used for the
-   * reconstruction is the one at call time.
+   * finished, typically a frame or two later. The reconstruction uses the
+   * camera of the frame rendered at call time.
    */
   async pickAsync(
     clientX: number,
     clientY: number,
     renderer: WebGLRenderer,
     depthTexture: Texture,
-    camera: PerspectiveCamera,
   ): Promise<Nullable<Vector3>> {
-    if (!depthTexture) {
+    if (!depthTexture || !this.hasRenderedCamera) {
       return null;
     }
     const [x, y] = this._toCanvas(clientX, clientY, renderer);
     this._prepareSample(x, y, renderer, depthTexture);
     const pending = this.depthPickPass.renderAsync(renderer);
-    // Snapshot the pose before awaiting: the camera keeps moving while the
-    // readback is in flight.
-    const cameraSnapshot = camera.clone();
-    return this._positionFromSample(
-      await pending,
-      x,
-      y,
-      renderer,
-      cameraSnapshot,
+    // Frames rendered while the readback is in flight replace the capture.
+    const camera = copyRenderedCamera(
+      createRenderedCamera(),
+      this.renderedCamera,
     );
+    return this._positionFromSample(await pending, x, y, renderer, camera);
   }
 
   private _toCanvas(
@@ -211,7 +245,7 @@ export class TerrainPicker {
     x: number,
     y: number,
     renderer: WebGLRenderer,
-    camera: PerspectiveCamera,
+    camera: RenderedCamera,
   ): Nullable<Vector3> {
     // Nothing was drawn at the far plane (nvr_isFarDepth in
     // chunks/depth_convention). Reversed, it is exactly 0. Standard, it is 1
@@ -298,7 +332,7 @@ export class TerrainPicker {
     y: number,
     depth: number,
     renderer: WebGLRenderer,
-    camera: PerspectiveCamera,
+    camera: RenderedCamera,
   ): Vector3 {
     const far = camera.far;
 

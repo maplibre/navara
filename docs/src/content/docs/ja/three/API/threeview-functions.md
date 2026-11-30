@@ -1055,6 +1055,20 @@ pickTerrainPosition(x: number, y: number): Vector3 | null
 
 ワールド位置（ECEF 座標）、または地形がヒットしない場合は `null`
 
+位置は画面に表示中のフレームの深度から読み取り、そのフレームを描画したときのカメラで復元します。カメラが動いた後、次の描画の前（`postUpdate` や `preRender` のリスナーの中など）に呼び出しても、ポインターの下に描画された点を返します。
+
+**Precision:**
+
+位置の精度は、その距離での深度バッファの精度です。
+
+| 深度バッファ | 誤差 |
+| --- | --- |
+| リバース（[`reversedDepthBuffer`](../threeview-class#reverseddepthbuffer)、既定） | 距離の約 1e-7 |
+| 対数（[`logarithmicDepthBuffer`](../threeview-class#logarithmicdepthbuffer)） | 最大で距離の約 6e-7 |
+| どちらも使わない | 約 1e-7 × 距離² / near（メートル）。near が 1 m なら 20 km で 40 m |
+
+これに、描画される三角形を GPU が丸める誤差が加わります。ハードウェアの GPU では距離の約 3e-6 まで、SwiftShader などのソフトウェアレンダラーで面を斜めに見る場合は約 5e-5 までです。地球は楕円体を近似する三角形で描画され、位置はその三角形の上にあります。数百 km 離れて見ると、三角形は楕円体より数十〜数百 m 下にあります。
+
 **Example:**
 
 ```tsx
@@ -1071,7 +1085,7 @@ view.on("click", (event) => {
 
 ### pickDepthPosition()
 
-ポインター位置のワールド位置を、シーン全体の深度バッファを使用してピックします。座標は `pickTerrainPosition()` と同じくクライアント座標です。`pickTerrainPosition()` と異なり、このメソッドは地形だけでなく全てのレンダリングジオメトリ（メッシュなど）を含む深度テクスチャを読み取るため、地形の手前に他のオブジェクトがある場合でもヒットを返します。
+ポインター位置のワールド位置を、シーン全体の深度バッファを使用してピックします。座標は `pickTerrainPosition()` と同じくクライアント座標です。`pickTerrainPosition()` と異なり、このメソッドは地形だけでなく全てのレンダリングジオメトリ（メッシュなど）を含む深度テクスチャを読み取るため、地形の手前に他のオブジェクトがある場合でもヒットを返します。読み取るフレームとカメラ、および精度は [`pickTerrainPosition()`](#pickterrainposition) と同じです。
 
 **Syntax:**
 

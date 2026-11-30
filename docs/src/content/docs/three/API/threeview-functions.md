@@ -1133,6 +1133,20 @@ pickTerrainPosition(x: number, y: number): Vector3 | null
 
 World position (ECEF coordinates), or `null` if no terrain is hit
 
+The position is read from the depth of the frame on screen and reconstructed with the camera that frame was drawn with. A call after the camera has moved but before the next render, such as in a `postUpdate` or `preRender` listener, still returns the point drawn under the pointer.
+
+**Precision:**
+
+The position is as precise as the depth buffer at that distance:
+
+| Depth buffer | Error |
+| --- | --- |
+| Reversed ([`reversedDepthBuffer`](../threeview-class#reverseddepthbuffer), the default) | About 1e-7 of the distance |
+| Logarithmic ([`logarithmicDepthBuffer`](../threeview-class#logarithmicdepthbuffer)) | Up to about 6e-7 of the distance |
+| Neither | About 1e-7 × distance² / near, in meters: 40 m at 20 km with a 1 m near plane |
+
+The GPU's rounding of the drawn triangles adds to this: up to about 3e-6 of the distance on hardware GPUs, and up to about 5e-5 on a software renderer such as SwiftShader when the surface is seen at an angle. The globe is drawn as triangles that approximate the ellipsoid, and the position lies on those triangles. Seen from hundreds of kilometers away, they lie tens to hundreds of meters below the ellipsoid.
+
 **Example:**
 
 ```tsx
@@ -1149,7 +1163,7 @@ view.on("click", (event) => {
 
 ### pickDepthPosition()
 
-Picks the world position under a pointer using the full scene depth buffer. The coordinates are client coordinates, as for `pickTerrainPosition()`. Unlike `pickTerrainPosition()`, this method reads from the combined depth texture that includes all rendered geometry (terrain, meshes, etc.), so it returns a hit even when non-terrain objects are in front of the terrain.
+Picks the world position under a pointer using the full scene depth buffer. The coordinates are client coordinates, as for `pickTerrainPosition()`. Unlike `pickTerrainPosition()`, this method reads from the combined depth texture that includes all rendered geometry (terrain, meshes, etc.), so it returns a hit even when non-terrain objects are in front of the terrain. The frame and camera it reads and its precision are those described for [`pickTerrainPosition()`](#pickterrainposition).
 
 **Syntax:**
 

@@ -1883,7 +1883,6 @@ export default class ThreeView<
             y,
             this._renderer,
             this.depthTexture,
-            this._camera.raw,
           );
           return this._distanceFromCamera(pos);
         },
@@ -2505,6 +2504,9 @@ export default class ThreeView<
     this.emit("preRender", updatedAt);
 
     this.renderPassOrchestrator.render();
+    // The depth copies now hold this pose; picks until the next render
+    // reconstruct with it, even after the engine has moved the camera.
+    this._terrainPicker.captureCamera(this._camera.raw);
     this._pickHelper?.renderDebugCanvas();
 
     for (const tile of this._tileMapByHandle.values()) {
@@ -3901,6 +3903,19 @@ export default class ThreeView<
    * Picks the terrain position under a pointer.
    * On an `OffscreenCanvas`, which has no client rect, x/y are
    * canvas-relative.
+   *
+   * The position comes from the depth of the frame on screen, reconstructed
+   * with the camera that frame was drawn with, so a call after the camera
+   * moved but before the next render (in `postUpdate` or `preRender`) still
+   * returns the point drawn under the pointer. It is as precise as the depth
+   * buffer at that distance: about 1e-7 of the distance with the reversed
+   * depth buffer, up to 6e-7 with the logarithmic one, and about 1e-7 ×
+   * distance² / near (meters) without either. The GPU's rounding of the
+   * drawn triangles adds to it: up to about 3e-6 of the distance on hardware
+   * GPUs, and 5e-5 on a software renderer such as SwiftShader at oblique
+   * views. The drawn globe is a tessellation of the ellipsoid, so the point
+   * lies on its triangles: from hundreds of kilometers away, tens to
+   * hundreds of meters below the ellipsoid.
    * @param x - Client X coordinate in CSS pixels (`MouseEvent.clientX`),
    * relative to the viewport, not to the canvas
    * @param y - Client Y coordinate in CSS pixels (`MouseEvent.clientY`),
@@ -3913,14 +3928,14 @@ export default class ThreeView<
       y,
       this._renderer,
       this.globeDepthTexture,
-      this._camera.raw,
     );
   }
 
   /**
    * Picks the position under a pointer from the depth.
    * On an `OffscreenCanvas`, which has no client rect, x/y are
-   * canvas-relative.
+   * canvas-relative. Which frame and camera it reads, and its precision, are
+   * as for {@link pickTerrainPosition}.
    * @param x - Client X coordinate in CSS pixels (`MouseEvent.clientX`),
    * relative to the viewport, not to the canvas
    * @param y - Client Y coordinate in CSS pixels (`MouseEvent.clientY`),
@@ -3928,13 +3943,7 @@ export default class ThreeView<
    * @returns World position Vector3 in ECEF coordinates, or null if nothing is hit
    */
   pickDepthPosition(x: number, y: number): Nullable<Vector3> {
-    return this._terrainPicker.pick(
-      x,
-      y,
-      this._renderer,
-      this.depthTexture,
-      this._camera.raw,
-    );
+    return this._terrainPicker.pick(x, y, this._renderer, this.depthTexture);
   }
 }
 
