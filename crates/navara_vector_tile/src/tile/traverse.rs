@@ -1021,10 +1021,11 @@ pub(crate) enum TakeBack {
 /// Takes back and hides the tiles queued in `run` (between two
 /// [`PendingActivations::mark`]s), and returns how many it took back. A
 /// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
-/// relies on, unless the tile is under one with no data at the source: the
-/// drape resolve looks for finer sources under a tile without a scene, so
-/// it would keep draping it where that tile's area shows nothing or the tile
-/// standing in for it. On [`TakeBack::NoData`], no tile under `under` but
+/// relies on. On [`TakeBack::HandOver`], the queued tiles under one with no
+/// data at the source stop being drape sources so the tile standing in for
+/// it is draped; built scenes hidden or pooled there earlier keep their
+/// record until evicted, and the drape shows the finest of them, as
+/// anywhere else. On [`TakeBack::NoData`], no tile under `under` but
 /// the kept ones stays a drape source, whether queued, hidden earlier (a
 /// fallback the tiles under it took over from) or pooled
 /// ([`drop_drape_sources_under`]).
