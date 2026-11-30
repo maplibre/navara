@@ -9,6 +9,25 @@ sidebar:
 
 ## Properties
 
+### blur :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** Softens the edge of the line: its opacity fades out toward the edge over `blur` pixels. A wide blurred line under a thin one makes the line look like it glows. `0` draws a hard edge.
+
+**Default:** `0`
+
+**Example:**
+
+```typescript
+{
+  polyline: {
+    width: 12,
+    blur: 4
+  }
+}
+```
+
 ### cap
 
 **Type:** `"butt" | "round" | "square" | undefined`

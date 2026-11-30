@@ -860,6 +860,13 @@
         "applies": "live"
       },
       {
+        "name": "blur",
+        "kind": "number",
+        "doc": "Softens the line's edge: its opacity fades out toward the edge over `blur` pixels. Defaults to `0`, a hard edge.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
         "name": "dashArray",
         "kind": "list",
         "doc": "Alternating dash and gap lengths, in multiples of the line width, repeated along the line. The pattern's period is the sum of the entries, so an odd-length array ends in a dash that runs into the first one. An empty array draws a solid line, which is the default.",

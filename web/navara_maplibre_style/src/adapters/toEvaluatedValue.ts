@@ -20,7 +20,11 @@ import {
   type SymbolLayer,
   type ValueExpression,
 } from "../engine/types";
-import { expressionUsesFeatureData } from "../utils/expressionHelpers";
+import {
+  expressionUsesFeatureData,
+  expressionUsesState,
+  expressionUsesZoom,
+} from "../utils/expressionHelpers";
 
 import {
   fromRadialOffset,
@@ -32,6 +36,8 @@ type EvaluatedResult = {
   color?: Color;
   opacity?: number;
   width?: number;
+  /** Pixels, like MapLibre's `line-blur`. */
+  blur?: number;
   size?: number;
   letterSpacing?: number;
   height?: number;
@@ -378,6 +384,7 @@ function toExtrusionCap(value: unknown): number {
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
     result,
@@ -390,6 +397,35 @@ function processLineLayer(
   if (typeof lineWidth === "number" && Number.isFinite(lineWidth)) {
     result.width = lineWidth;
   }
+
+  const lineBlur = paintValues["line-blur"];
+  if (
+    typeof lineBlur === "number" &&
+    Number.isFinite(lineBlur) &&
+    (lineBlur !== 0 || lineBlurCanChange(styleLayer))
+  ) {
+    result.blur = lineBlur;
+  }
+}
+
+const lineBlurCanChangeByLayer = new WeakMap<StyleLayer, boolean>();
+
+/**
+ * Whether the layer's `line-blur` can change for the same feature over time,
+ * with zoom or global or feature state. A feature keeps the last blur written
+ * for it, so only such a layer has to write a blur of 0; any other feature at
+ * 0 is left unwritten and draws the material's blur, 0 here, without a
+ * per-feature slot or shader variant.
+ */
+function lineBlurCanChange(styleLayer: StyleLayer): boolean {
+  let canChange = lineBlurCanChangeByLayer.get(styleLayer);
+  if (canChange === undefined) {
+    const paint = styleLayer.paint as Record<string, unknown> | undefined;
+    const expr = paint?.["line-blur"];
+    canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
+    lineBlurCanChangeByLayer.set(styleLayer, canChange);
+  }
+  return canChange;
 }
 
 /**
@@ -689,7 +725,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues);
+      processLineLayer(result, paintValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);

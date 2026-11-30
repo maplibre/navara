@@ -59,6 +59,9 @@ export type EvaluatableMaterialProperty = {
   text: AvailableMaterialProperty["text"];
   /** Line width expression from layer configuration (for polylines). */
   width: AvailableMaterialProperty["width"];
+  /** Softens this line's edge over this many pixels (for polylines).
+   *  Overrides the material's `blur`. */
+  blur: AvailableMaterialProperty["blur"];
   /** Dash pattern of this line: alternating dash and gap lengths in line
    *  widths. An empty array draws it solid. Overrides the material's
    *  `dashArray`. */
@@ -136,6 +139,7 @@ type EvaluatedMaterialProperty = {
   height: number;
   text: string;
   width: number;
+  blur: number;
   dashArray: number[];
   cap: LineCap;
   size: number;
@@ -487,6 +491,7 @@ export class FeatureEvaluator {
    * - `extrudedHeight` - Extrusion height for polygons in meters
    * - `text` - Label text content (for text/label features)
    * - `width` - Line width in pixels (for polylines)
+   * - `blur` - Softens the line's edge over this many pixels (for polylines)
    * - `size` - Feature size in pixels (for points/text)
    * - `opacity` - Feature opacity 0-1
    * - `declutterPriority` - Placement priority for decluttering; higher wins
@@ -870,6 +875,9 @@ export class FeatureEvaluator {
     }
     if (evaluated.width != null) {
       updateBatchAttribute("lineWidth", evaluated.width);
+    }
+    if (evaluated.blur != null) {
+      updateBatchAttribute("lineBlur", evaluated.blur);
     }
     if (
       mesh instanceof PolylineMesh &&

@@ -37,6 +37,9 @@ function scalarDefault(key: BatchScalarKey): number {
     // Negative value indicates shader should fall back to minMaxHeightAndWidth.z
     case "lineWidth":
       return -1.0;
+    // Negative: follow the material's blur. 0 is a styled hard edge.
+    case "lineBlur":
+      return -1.0;
     // The atlas row every view reserves for a solid line.
     case "lineDash":
       return 0.0;
@@ -823,6 +826,7 @@ export function updateBatchAttribute(
     case "height":
     case "extrudedHeight":
     case "lineWidth":
+    case "lineBlur":
     case "lineDash":
     case "size": {
       if (typeof value !== "number") return false;

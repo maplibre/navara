@@ -71,6 +71,25 @@ export function expressionUsesZoom(expr: unknown): boolean {
   return false;
 }
 
+const STATE_OPERATORS = new Set(["global-state", "feature-state"]);
+
+/**
+ * Check if an expression reads global or feature state, whose value can
+ * change without the zoom or the feature changing.
+ */
+export function expressionUsesState(expr: unknown): boolean {
+  if (Array.isArray(expr)) {
+    return (
+      (typeof expr[0] === "string" && STATE_OPERATORS.has(expr[0])) ||
+      expr.some(expressionUsesState)
+    );
+  }
+  if (expr && typeof expr === "object") {
+    return Object.values(expr).some(expressionUsesState);
+  }
+  return false;
+}
+
 /**
  * Check if a filter or expression tests the feature's geometry type, through
  * the legacy `$type` key or the `["geometry-type"]` expression.
