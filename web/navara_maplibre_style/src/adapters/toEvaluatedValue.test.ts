@@ -619,77 +619,40 @@ describe("toEvaluatedValue", () => {
   });
 
   describe("fill-extrusion layer conversion", () => {
-    it("should convert base=0, top>0 to height=0 and extrudedHeight=top", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
+    const layer: StyleLayer = {
+      id: "test",
+      type: "fill-extrusion",
+      source: "test",
+    };
 
-      const paintValues = {
-        "fill-extrusion-base": 0,
-        "fill-extrusion-height": 50,
-      };
+    // Per-feature values are absolute: the bottom cap at `height`, the top
+    // cap at `extrudedHeight`.
+    it.each([
+      { base: 0, top: 50, height: 0, extrudedHeight: 50 },
+      { base: 20, top: 80, height: 20, extrudedHeight: 80 },
+      // MapLibre clamps both caps to ground level.
+      { base: -30, top: 40, height: 0, extrudedHeight: 40 },
+      { base: 10, top: -5, height: 10, extrudedHeight: 0 },
+      // Kept as given when the top is below the base, as in MapLibre.
+      { base: 100, top: 50, height: 100, extrudedHeight: 50 },
+    ])(
+      "should place base=$base, height=$top at $height..$extrudedHeight",
+      ({ base, top, height, extrudedHeight }) => {
+        const result = toEvaluatedValue(layer, {
+          "fill-extrusion-base": base,
+          "fill-extrusion-height": top,
+        });
 
-      const result = toEvaluatedValue(layer, paintValues);
+        expect(result.height).toBe(height);
+        expect(result.extrudedHeight).toBe(extrudedHeight);
+      },
+    );
 
-      expect(result.height).toBe(0);
-      expect(result.extrudedHeight).toBe(50);
-    });
-
-    it("should convert base>0, top>base to height=base and extrudedHeight=(top-base)", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      const paintValues = {
-        "fill-extrusion-base": 20,
-        "fill-extrusion-height": 80,
-      };
-
-      const result = toEvaluatedValue(layer, paintValues);
-
-      expect(result.height).toBe(20);
-      expect(result.extrudedHeight).toBe(60); // 80 - 20
-    });
-
-    it("should clamp negative delta when base>top (height=base, no extrudedHeight)", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      const paintValues = {
-        "fill-extrusion-base": 100,
-        "fill-extrusion-height": 50,
-      };
-
-      const result = toEvaluatedValue(layer, paintValues);
-
-      // Base is still set to height
-      expect(result.height).toBe(100);
-      // But extrudedHeight should not be set (delta clamped to 0, then filtered by > 0 check)
-      expect(result.extrudedHeight).toBeUndefined();
-    });
-
-    it("should use defaults (0) when values are missing", () => {
-      const layer: StyleLayer = {
-        id: "test",
-        type: "fill-extrusion",
-        source: "test",
-      };
-
-      // Missing both base and height
-      const paintValues = {};
-
-      const result = toEvaluatedValue(layer, paintValues);
+    it("should set both caps to 0 when values are missing", () => {
+      const result = toEvaluatedValue(layer, {});
 
       expect(result.height).toBe(0);
-      // extrudedHeight not set because delta = max(0, 0 - 0) = 0, which fails > 0 check
-      expect(result.extrudedHeight).toBeUndefined();
+      expect(result.extrudedHeight).toBe(0);
     });
   });
 });
