@@ -285,7 +285,9 @@ import { Color } from "@navaramap/three";
 
 **Description:** `color` の代わりに、線の長さに沿って色を変えます。MapLibre Style Spec の `line-gradient` プロパティに従います。各ストップは、線に沿った `progress` における色と不透明度を指定します。`progress` は最初の位置で `0`、最後の位置で `1` で、[`lineLength`](#linelength) で測ります。2 つのストップの間では色と不透明度が線形に変化します。最初のストップより前と最後のストップより後ではそのストップの値のままなので、キャップは端の色になります。同じ `progress` の 2 つのストップは色を急に切り替えます。
 
-ストップの不透明度は `opacity` に乗算され、`1` 未満のストップがあると `transparent` なしでも線がブレンドされます。MapLibre と異なり、グラデーションは `dashArray` のパターンにも色を付けます。各ダッシュは線上の位置の色になります。不透明度が `0` になる部分では線は何も描かず、背後のものも隠しませんが、ピックはされます。`ring` では、継ぎ目で `progress` が `1` から `0` に戻ります。ストップは `progress` の昇順で 16 個までで、`[]` でグラデーションを外します。
+ストップの不透明度は `opacity` に乗算され、`1` 未満のストップがあると `transparent` なしでも線がブレンドされます。MapLibre と異なり、グラデーションは `dashArray` のパターンにも色を付けます。各ダッシュは線上の位置の色になります。不透明度が `0` になる部分では線は何も描かず、背後のものも隠しませんが、ピックはされます。`ring` では、継ぎ目で `progress` が `1` から `0` に戻ります。MapLibre と同じく、グラデーションは線全体にわたる256色のランプ（段階的にだけ色が変わるグラデーションでは最大4096色）から描画されるため、ストップの位置はランプの1色分の精度で線上に置かれます。ストップは `progress` の昇順で指定し、`[]` でグラデーションを外します。
+
+ここでの `progress` は [`lineLength`](#linelength) によりメートルで測ります。[`polyline` レイヤーマテリアルの `gradient`](../../../three/material/polyline-material/#gradient) は MapLibre と同じく Web メルカトル上の長さで測るため、長い線、特に南北に延びる線では同じストップが別の位置に来ることがあります。
 
 メートル単位の距離にストップを置くには、下の 2 つ目の例のように、その距離を [`lineLength`](#linelength) で割ります。長さが変わってもストップの `progress` はそのままなので、長さを変えうる変更のたびにそのストップを計算し直します。長さを変えうる変更は、`update()` での新しい位置と、変換の変更です。変換の変更には、`heightReference: "terrain"` の `geodetic` 配置の下の地形の高さの変化も含みます。
 
@@ -480,7 +482,7 @@ import { Color } from "@navaramap/three";
 }
 ```
 
-[`PolylineMaterial`](../../../three/material/polyline-material/) のレイヤー専用オプション `tiled`、`geodesic`、`geometryTypes`、`show`、`lit` は使えません。`show` と `lit` の代わりにメッシュ設定の `visible` と `lit` を使ってください。
+[`PolylineMaterial`](../../../three/material/polyline-material/) のレイヤー専用オプション `tiled`、`geodesic`、`geometryTypes`、`show`、`lit` は使えません。`gradient` は `Color` のストップを取り、progress は [`lineLength`](#linelength) で測ります。`show` と `lit` の代わりにメッシュ設定の `visible` と `lit` を使ってください。
 
 ## メソッドとアクセサ
 

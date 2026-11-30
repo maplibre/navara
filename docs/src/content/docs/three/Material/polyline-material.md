@@ -239,6 +239,35 @@ The option applies to the whole layer: its tiled `polygon` and `polyline` share 
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `{ progress: number; color: Color; opacity?: number }[] | undefined`
+
+**Description:** Colors each line along its length instead of with [`color`](#color), following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last. Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values. Two stops at the same progress make a hard change. A stop's opacity multiplies the line's opacity. The gradient is the same for every line of the layer and replaces a feature's own `color` too.
+
+The progress is measured as MapLibre measures `line-progress`: by length in Web Mercator over the whole line of the source, so the pieces a line is cut into for tiles continue one gradient. Only a `geojson` source measures it. The lines of a `vector-tile` source draw with `color`, and a warning is logged. The [`gradient` of `PolylineMeshDesc`](../../../three_default_descs/mesh-desc/polyline-mesh-desc/#gradient) measures the progress in meters instead.
+
+As in MapLibre, the gradient is drawn from a ramp of 256 colors over the part of the line a tile holds. A gradient whose color changes only in steps takes up to 4096 colors, so that steps close together stay apart. The stops must be in ascending `progress`, with progress and opacity between `0` and `1`; `addLayer()` and `update()` throw otherwise. `[]` removes the gradient.
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+{
+  polyline: {
+    width: 6,
+    // Blue at the start of each line, red at its end
+    gradient: [
+      { progress: 0, color: new Color().setStyle("#2979ff") },
+      { progress: 1, color: new Color().setStyle("#d50000") }
+    ]
+  }
+}
+```
+
 ### height
 
 **Type:** `number | undefined`
