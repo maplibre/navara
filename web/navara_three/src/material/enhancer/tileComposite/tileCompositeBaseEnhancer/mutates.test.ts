@@ -2,7 +2,10 @@ import { Color, Texture, Vector2 } from "three";
 import { describe, expect, it } from "vitest";
 
 import { createTestTileHandler } from "../../../../test-utils/engine";
-import type { RasterCompositeLayer } from "../../../../tileTexture/types";
+import type {
+  HillshadeCompositeLayer,
+  RasterCompositeLayer,
+} from "../../../../tileTexture/types";
 
 import {
   createCoreUniformMutates,
@@ -79,5 +82,28 @@ describe("bindSlot Mercator reprojection constants", () => {
     expect(merc.z).toBe(1);
     expect(merc.w).toBe(0);
     expect(Number.isFinite(merc.y)).toBe(true);
+  });
+});
+
+// user: raster-material-scopes-drape-slots
+describe("bindSlot opacity and color", () => {
+  it("binds the hillshade slot's opacity and leaves its color white", () => {
+    const mutates = createCoreUniformMutates(mercatorY);
+    const target: CompositeUniformTarget = {};
+    mutates.attachUniforms(target, 1, new Texture());
+    const hillshade: HillshadeCompositeLayer = {
+      absSlot: 0,
+      region: "raster",
+      texture: null,
+      uvOffset: new Vector2(0, 0),
+      uvScale: new Vector2(1, 1),
+      kind: "hillshade",
+      opacity: 0.4,
+    };
+
+    mutates.bindSlot(0, hillshade);
+
+    expect(target.uOpacities.value[0]).toBe(0.4);
+    expect(target.uColors.value[0].getHex()).toBe(0xffffff);
   });
 });

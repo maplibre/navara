@@ -300,7 +300,6 @@ export class TerrainPicker {
     renderer: WebGLRenderer,
     camera: PerspectiveCamera,
   ): Vector3 {
-    const near = camera.near;
     const far = camera.far;
 
     const width = renderer.getContext().drawingBufferWidth;
@@ -317,10 +316,11 @@ export class TerrainPicker {
     let clipCoords: Vector4;
 
     if (this.depthEncoding === "logarithmic") {
+      // The inverse of three's logdepthbuf_fragment, as in
+      // nvr_viewDistanceAtDepth (chunks/depth_pars_fragment): the view depth
+      // w from the camera.
       const logDepthBufFC = 2.0 / Math.log2(far + 1.0);
-
-      const linearDepth = Math.pow(2, depth / (logDepthBufFC * 0.5)) - 1.0;
-      const depthFromCamera = linearDepth + near;
+      const viewDepth = Math.pow(2, depth / (logDepthBufFC * 0.5)) - 1.0;
 
       clipCoords = new Vector4(
         screenCoords.x,
@@ -338,7 +338,7 @@ export class TerrainPicker {
       }
 
       // For logarithmic depth, we need to scale the eye coordinate by the actual depth
-      const eyeZ = -depthFromCamera; // Negative because camera looks down -Z
+      const eyeZ = -viewDepth; // Negative because camera looks down -Z
       const scaleFactor = eyeZ / eyeCoordinate.z;
       eyeCoordinate.x *= scaleFactor;
       eyeCoordinate.y *= scaleFactor;

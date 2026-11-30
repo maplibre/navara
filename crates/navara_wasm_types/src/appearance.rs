@@ -2633,14 +2633,20 @@ impl From<DracoAttributeId> for navara_material::DracoAttributeId {
     }
 }
 
-/// Render-only appearance for a `raster` layer's imagery. All fetch/tiling
-/// config lives on the referenced `Source`; only display fields are carried
-/// here. Parallel to [`HillshadeMaterial`] / [`ElevationHeatmapMaterial`].
+/// Render-only appearance of a `raster` layer: its imagery, or its
+/// [`HillshadeMaterial`] / [`ElevationHeatmapMaterial`] output. All
+/// fetch/tiling config lives on the referenced `Source`; only display fields
+/// are carried here.
 #[wasm_bindgen]
 #[derive(Debug, Clone, Deserialize)]
 pub struct RasterMaterial {
+    /// Whether the layer is drawn: its imagery, hillshade or elevation heatmap.
     pub show: Option<bool>,
+    /// Tint of the imagery. The hillshade and the elevation heatmap ignore it.
     pub color: Option<u32>,
+    /// Opacity of the imagery or the elevation heatmap, from 0 to 1. For a
+    /// hillshade, the strength of its shading: 0 shades the terrain as
+    /// without the hillshade.
     pub opacity: Option<f32>,
     #[wasm_bindgen(js_name = showBoundingBox)]
     #[serde(rename = "showBoundingBox")]

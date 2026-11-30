@@ -58,7 +58,8 @@ const defaultRasterSampleProducer = ({ k }: CompositeSlotContext): string => `
  *   1: attrBuffer   — packed material attrs (RGBA8):
  *                       r = isWater, g = isTexturized, b = 0,
  *                       a = (winSlot + 1) / 255 — 0 means no winner
- *   2: normalBuffer — hillshade normal in [0,1]; .a = 1 when present, 0 when not.
+ *   2: normalBuffer — hillshade normal in [0,1]; .a = the hillshade's opacity,
+ *                     0 when there is none.
  *                     Declared only when `writesNormal`, i.e. the target atlas
  *                     has the normal attachment.
  */
@@ -206,7 +207,7 @@ void main() {
   float isTexturized = 0.0;
 
   vec3 hillshadeNormal = vec3(0.5, 0.5, 1.0); // neutral upward
-  bool hasHillshadeNormal = false;
+  float hillshadeOpacity = 0.0; // 0 = no hillshade normal
 
   // Shared WebMercator reprojection latitude for this fragment. The terrain lat
   // range is tile-wide, so mLat is identical across every reprojecting slot —
@@ -229,7 +230,7 @@ ${contributions.postLoop}
     float(winningSlot + 1) / 255.0
   );
 
-${writesNormal ? "  normalBuffer = vec4(hillshadeNormal, hasHillshadeNormal ? 1.0 : 0.0);" : ""}
+${writesNormal ? "  normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);" : ""}
 }
 `;
 }
