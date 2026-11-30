@@ -287,6 +287,8 @@ import { Color } from "@navaramap/three";
 
 ストップの不透明度は `opacity` に乗算され、`1` 未満のストップがあると `transparent` なしでも線がブレンドされます。MapLibre と異なり、グラデーションは `dashArray` のパターンにも色を付けます。各ダッシュは線上の位置の色になります。不透明度が `0` になる部分では線は何も描かず、背後のものも隠しませんが、ピックはされます。`ring` では、継ぎ目で `progress` が `1` から `0` に戻ります。ストップは `progress` の昇順で 16 個までで、`[]` でグラデーションを外します。
 
+メートル単位の距離にストップを置くには、その距離を `progress` の基準となる長さ [`lineLength`](#linelength) で割ります。下の 2 つ目の例のように、新しい位置を設定する `update()` の後に読み取ります。
+
 | フィールド | 型                    | 説明                                                    |
 | ---------- | --------------------- | ------------------------------------------------------- |
 | `progress` | `number`              | 線に沿ったストップの位置。`0` から `1`                  |
@@ -314,6 +316,19 @@ const pink = new Color().setHex(0xff4f9a);
     ],
   }
 }
+```
+
+```typescript
+// 新しい位置の後、線の最初の 40 m でフェードインする
+line.update({ polyline: { positions } });
+line.update({
+  polyline: {
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: Math.min(40 / line.ref.lineLength, 1), color: pink },
+    ],
+  },
+});
 ```
 
 ### opacity
@@ -508,6 +523,12 @@ line.delete();
 **Type:** `number | undefined`
 
 **Description:** `pickable` が `true` のときに割り当てられるバッチ ID です。ピックされたフィーチャーと比較して、どの線がクリックされたかを判定します。[ピッキング](../mesh-desc-base#ピッキング)を参照してください。
+
+### lineLength :since[0.3.2]
+
+**Type:** `number`
+
+**Description:** 線の長さ（メートル）で、[`gradient`](#gradient) の `progress` の基準となる長さです。最初の位置から最後の位置まで地表に沿って測り、位置の高さは含みません。`update()` や変換の変更で線が作り直されると変わり、空の線では `0` です。
 
 ## Usage Examples
 

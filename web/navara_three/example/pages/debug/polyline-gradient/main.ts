@@ -14,6 +14,7 @@
  *
  * The "route" row is a route that fades in 40 m ahead of a vehicle and fades
  * out at its far end; the pane's "vehicle" slider moves the vehicle along it.
+ * The fade's stop is the 40 m over the mesh's `lineLength`.
  *
  * The "hidden half" row (3D column only) holds a line 40 m up whose second
  * half fades out to opacity 0, drawn before a cyan line 5 m up under it.
@@ -276,20 +277,17 @@ for (let column = 0; column < COLUMNS.length; column++) {
 const routeOf = (column: number): LatLngHeight[] =>
   cellPositions(column, ROUTE_ROW);
 
-/** Meters between two positions, on a sphere. */
+/** Meters between two positions, along the chord. */
 const distance = (a: LatLngHeight, b: LatLngHeight): number =>
   geodeticToVector3({ ...a, height: 0 }).distanceTo(
     geodeticToVector3({ ...b, height: 0 }),
   );
 
-/**
- * The route from the vehicle at `fraction` of its length, and the stops that
- * fade it in over `fadeIn` meters from there and out over its last 5 %.
- */
+/** The route from the vehicle at `fraction` of its length. */
 const routeAhead = (
   route: LatLngHeight[],
   fraction: number,
-): { positions: LatLngHeight[]; gradient: LineGradientStop[] } => {
+): LatLngHeight[] => {
   const lengths = route.slice(1).map((p, i) => distance(route[i], p));
   const total = lengths.reduce((sum, l) => sum + l, 0);
   let along = fraction * total;
@@ -306,42 +304,46 @@ const routeAhead = (
     lat: a.lat + (b.lat - a.lat) * t,
     height: 0,
   };
-  const positions = [vehicle, ...route.slice(segment + 1)];
-  const remaining = (1 - fraction) * total;
-  const fadeIn = Math.min(params.fadeIn / remaining, 0.5);
-  return {
-    positions,
-    gradient: [
-      stop(0, PINK, 0),
-      stop(fadeIn, PINK),
-      stop(0.95, PINK),
-      stop(1, PINK, 0),
-    ],
-  };
+  return [vehicle, ...route.slice(segment + 1)];
 };
+
+/**
+ * Stops that fade a line of `lineLength` meters in over its first `fadeIn`
+ * meters and out over its last 5 %.
+ */
+const fadeAhead = (lineLength: number): LineGradientStop[] => [
+  stop(0, PINK, 0),
+  stop(Math.min(params.fadeIn / lineLength, 0.5), PINK),
+  stop(0.95, PINK),
+  stop(1, PINK, 0),
+];
 
 const routeMeshes = COLUMNS.map((_, column) =>
   view.addMesh<PolylineMeshDesc>({
     polyline: {
       ...lineStyle(column),
-      ...routeAhead(routeOf(column), params.vehicle),
+      positions: routeAhead(routeOf(column), params.vehicle),
       cap: "round",
     },
     lit: false,
   }),
 );
 
+// The fade's stop comes from the length the mesh measures progress on, so it
+// can only follow the update that rebuilds the line.
 const moveVehicle = () => {
   routeMeshes.forEach((mesh, column) => {
-    const ahead = routeAhead(routeOf(column), params.vehicle);
+    mesh.update({
+      polyline: { positions: routeAhead(routeOf(column), params.vehicle) },
+    });
     mesh.update({
       polyline: {
-        positions: ahead.positions,
-        gradient: params.gradient ? ahead.gradient : [],
+        gradient: params.gradient ? fadeAhead(mesh.ref.lineLength) : [],
       },
     });
   });
 };
+moveVehicle();
 
 // ── Labels ──────────────────────────────────────────────────────────────────
 
@@ -534,6 +536,17 @@ const screenOf = (lng: number, lat: number, height = 0) => {
         UNCLAMPED_HEIGHT,
       ),
     })),
+  /** Each route mesh's `lineLength`, and the sum of its chords. */
+  routeLengths: () =>
+    routeMeshes.map((mesh, column) => {
+      const route = routeAhead(routeOf(column), params.vehicle);
+      return {
+        lineLength: mesh.ref.lineLength,
+        chords: route
+          .slice(1)
+          .reduce((sum, p, i) => sum + distance(route[i], p), 0),
+      };
+    }),
   setGradient: (on: boolean) => {
     params.gradient = on;
     pane.refresh();

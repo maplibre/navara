@@ -355,10 +355,24 @@ describe("PolylineMeshDesc gradient", () => {
     expect(enhancer.base.gradient).toMatchObject({ count: 1 });
   });
 
+  it("exposes the length the builder measured, the one progress is measured on", () => {
+    const desc = create({ positions: [A, B], gradient: stops });
+    expect(desc.lineLength).toBe(100);
+
+    desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
+    expect(desc.lineLength).toBe(200);
+    expect(enhancer.base.lineLength).toBe(desc.lineLength);
+
+    // A style change keeps the line, and its length.
+    desc.onUpdateConfig({ polyline: { width: 4 } });
+    expect(desc.lineLength).toBe(200);
+  });
+
   it("takes no length from an empty line", () => {
     const desc = create({ positions: [A, B], gradient: stops });
     desc.onUpdateConfig({ polyline: { positions: [A] } });
     expect(enhancer.base.lineLength).toBe(0);
+    expect(desc.lineLength).toBe(0);
   });
 
   it("rejects a gradient and leaves the line as it was", () => {

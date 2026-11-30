@@ -287,6 +287,8 @@ import { Color } from "@navaramap/three";
 
 A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. Unlike MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. Where the opacity reaches `0`, the line draws nothing and hides nothing behind it, but it still picks. With `ring`, the progress jumps from `1` back to `0` at the seam. A gradient takes up to 16 stops in ascending `progress`, and `[]` removes it.
 
+To place a stop at a distance in meters, divide the distance by [`lineLength`](#linelength), the length the progress is measured on. Read it after the `update()` that sets new positions, as in the second example below.
+
 | Field      | Type                  | Description                                                       |
 | ---------- | --------------------- | ----------------------------------------------------------------- |
 | `progress` | `number`              | Where the stop lies along the line, from `0` to `1`               |
@@ -314,6 +316,19 @@ const pink = new Color().setHex(0xff4f9a);
     ],
   }
 }
+```
+
+```typescript
+// Fade the line in over its first 40 m, after new positions
+line.update({ polyline: { positions } });
+line.update({
+  polyline: {
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: Math.min(40 / line.ref.lineLength, 1), color: pink },
+    ],
+  },
+});
 ```
 
 ### opacity
@@ -508,6 +523,12 @@ line.delete();
 **Type:** `number | undefined`
 
 **Description:** The batch ID assigned when `pickable` is `true`. Compare it with the picked feature to tell which line was clicked. See [Picking](../mesh-desc-base#picking).
+
+### lineLength :since[0.3.2]
+
+**Type:** `number`
+
+**Description:** Length of the line in meters, the length the [`gradient`](#gradient) progress is measured on: along the ground from the first position to the last, without the positions' heights. It changes when `update()` or a transform change rebuilds the line, and is `0` for an empty line.
 
 ## Usage Examples
 

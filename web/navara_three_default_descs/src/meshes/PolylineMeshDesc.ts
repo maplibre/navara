@@ -161,7 +161,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   /** The dash atlas row this mesh holds. */
   private dashRow = SOLID_DASH_ROW;
   /** The current line's length in meters; 0 while empty. */
-  private lineLength = 0;
+  private builtLineLength = 0;
   /** The style's gradient, packed for the material. */
   private gradient: PackedLineGradient | undefined;
   /** The current geometry's segment table. */
@@ -204,6 +204,19 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   /** The batch ID assigned to this mesh when picking is enabled. */
   get batchId(): number | undefined {
     return this.pickBatchId;
+  }
+
+  /**
+   * The line's length in meters, as `gradient` measures its progress: along
+   * the ground, from the first position to the last, without the positions'
+   * heights. `0` for an empty line. A rebuild of the line by `update()` or a
+   * transform change updates it.
+   *
+   * A distance `d` meters from the first position lies at progress
+   * `d / lineLength`, e.g. to fade the line in over its first 40 m.
+   */
+  get lineLength(): number {
+    return this.builtLineLength;
   }
 
   private get style(): NonNullable<Description["polyline"]> {
@@ -319,7 +332,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       maxWidth: style.maxWidth,
       blur: style.blur,
       gradient: this.gradient ?? null,
-      lineLength: this.lineLength,
+      lineLength: this.builtLineLength,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
       addHeight: isClampedToGround(style) ? 0 : (style.height ?? 0),
@@ -396,7 +409,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     if (!this._instance || transform.equals(this.bakedTransform)) return;
     const shadedWithGroundNormals = this.shadesWithGroundNormals();
     this.replaceGeometry(this.buildGeometry(this.style, transform));
-    this.enhancer?.update({ base: { lineLength: this.lineLength } });
+    this.enhancer?.update({ base: { lineLength: this.builtLineLength } });
     this.bakedTransform = transform;
     if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
       this.ctx.emit("gbufferRequirementsChanged");
@@ -416,7 +429,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   /** Takes the segment table, length and ground extent of the new geometry. */
   private adoptLine(built: BuiltLine): void {
     this.empty = built.empty;
-    this.lineLength = built.empty ? 0 : built.lineLength;
+    this.builtLineLength = built.empty ? 0 : built.lineLength;
     this.lineSegments.value?.dispose();
     if (built.empty) {
       this.lineSegments.value = null;
