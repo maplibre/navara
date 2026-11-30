@@ -175,6 +175,12 @@ enum Action {
     /// [`Action::ZoomOut`], then the coarser tile with the most drawn tiles
     /// under it fails for good.
     ZoomOutAndFail,
+    /// [`Action::LoadSelected`] through a 90° wide view, then a pass through
+    /// a 20° wide view turned by `steps * 11.25°`, and the view turns back.
+    /// With a tight budget, the budget is twice the memory usage for that
+    /// pass and 3/4 of it for another one: a texturized layer keeps the tiles
+    /// that left the frustum drawn, then eviction is needed.
+    GlanceOverBudget(u8),
     /// With a tight budget, the application sets the budget to
     /// `(6 + n % 5) / 8` of the memory the tiles in use take (outside the
     /// retention pool), then a pass runs: lowering and raising it closes the
@@ -202,6 +208,7 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (1..4u8, any::<bool>())
             .prop_map(|(steps, deliver)| Action::LoadSelectedAndGlance { steps, deliver }),
         1 => Just(Action::ZoomOutAndFail),
+        2 => (1..4u8).prop_map(Action::GlanceOverBudget),
         2 => any::<u8>().prop_map(Action::SetBudget),
     ]
 }
@@ -560,6 +567,16 @@ impl Explorer {
     fn set_max_sse(&mut self, max_sse: f64) {
         set_max_sse(&mut self.app, &self.scene, max_sse);
         self.app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+    }
+
+    /// Sets the memory budget to `bytes`, at least one, and returns it.
+    fn set_budget(&mut self, bytes: u64) -> u64 {
+        let budget = bytes.max(1);
+        self.app
+            .world_mut()
+            .resource_mut::<MemoryLedger>()
+            .budget_bytes = Some(budget);
+        budget
     }
 
     fn look(&mut self, lng: f64, narrow: bool) {
@@ -1044,13 +1061,25 @@ impl Explorer {
                 format!("{action:?}")
             }
             Action::ZoomOut => format!("ZoomOut(to {})", self.zoom_out()?),
+            Action::GlanceOverBudget(steps) => {
+                let (lng, narrow) = self.camera;
+                self.look(lng, false);
+                self.load_selected()?;
+                self.look(lng + steps as f64 * 11.25, true);
+                if self.variant.tight_budget {
+                    self.set_budget(self.usage() * 2);
+                }
+                self.traverse_and_check()?;
+                if self.variant.tight_budget {
+                    self.set_budget(self.usage() * 3 / 4);
+                    self.traverse_and_check()?;
+                }
+                self.look(lng, narrow);
+                format!("{action:?}")
+            }
             Action::SetBudget(n) => {
                 if self.variant.tight_budget {
-                    let budget = (self.hard_usage() * (6 + n as u64 % 5) / 8).max(1);
-                    self.app
-                        .world_mut()
-                        .resource_mut::<MemoryLedger>()
-                        .budget_bytes = Some(budget);
+                    let budget = self.set_budget(self.hard_usage() * (6 + n as u64 % 5) / 8);
                     self.traverse_and_check()?;
                     format!("SetBudget(to {budget})")
                 } else {
