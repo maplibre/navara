@@ -57,6 +57,12 @@ pub struct Ring {
     /// space. Clipping sets it on every piece it cuts out, so a piece knows where it
     /// lies on the whole line.
     pub line_start: f64,
+    /// Line rings: whether the first point is the original line's start, not a
+    /// point where clipping cut it.
+    pub has_start: bool,
+    /// Line rings: whether the last point is the original line's end, not a
+    /// point where clipping cut it.
+    pub has_end: bool,
 }
 
 impl Ring {
@@ -67,6 +73,8 @@ impl Ring {
             dist: 0.0,
             size: 0.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         }
     }
 
@@ -114,6 +122,12 @@ pub struct TileLine {
     /// Distance along the original line at the first point, in tile-local units: a
     /// line the tile clipped out of a longer one starts there, not at zero.
     pub start: f64,
+    /// Whether the first point is the original line's start, not a point where
+    /// a tile clip cut it.
+    pub has_start: bool,
+    /// Whether the last point is the original line's end, not a point where a
+    /// tile clip cut it.
+    pub has_end: bool,
 }
 
 /// Geometry types for output tiles with coordinates in tile-local space.

@@ -93,6 +93,8 @@ fn shift_ring(ring: &crate::types::Ring, offset: f64) -> crate::types::Ring {
         dist: ring.dist,
         size: ring.size,
         line_start: ring.line_start,
+        has_start: ring.has_start,
+        has_end: ring.has_end,
     }
 }
 

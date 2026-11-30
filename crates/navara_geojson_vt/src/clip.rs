@@ -52,17 +52,7 @@ pub fn clip(
             }
             InternalGeometry::LineString(ring) => {
                 let mut new_rings = Vec::new();
-                clip_line(
-                    &ring.coords,
-                    k1,
-                    k2,
-                    axis,
-                    intersect,
-                    false,
-                    ring.size,
-                    ring.line_start,
-                    &mut new_rings,
-                );
+                clip_line_ring(ring, k1, k2, axis, intersect, &mut new_rings);
                 if !new_rings.is_empty() {
                     let mut bbox = BBox::new();
                     for r in &new_rings {
@@ -90,17 +80,7 @@ pub fn clip(
             InternalGeometry::MultiLineString(rings) => {
                 let mut new_rings = Vec::new();
                 for ring in rings {
-                    clip_line(
-                        &ring.coords,
-                        k1,
-                        k2,
-                        axis,
-                        intersect,
-                        false,
-                        ring.size,
-                        ring.line_start,
-                        &mut new_rings,
-                    );
+                    clip_line_ring(ring, k1, k2, axis, intersect, &mut new_rings);
                 }
                 if !new_rings.is_empty() {
                     let mut bbox = BBox::new();
@@ -212,10 +192,39 @@ fn clip_multi_point(
     }
 }
 
+/// [`clip_line`] for a line ring: a piece keeps the ring's own start or end only
+/// where the clip did not cut it.
+fn clip_line_ring(
+    ring: &Ring,
+    k1: f64,
+    k2: f64,
+    axis: usize,
+    intersect: fn(&[f64], &[f64], f64) -> f64,
+    result: &mut Vec<Ring>,
+) {
+    let first = result.len();
+    clip_line(
+        &ring.coords,
+        k1,
+        k2,
+        axis,
+        intersect,
+        false,
+        ring.size,
+        ring.line_start,
+        result,
+    );
+    for piece in &mut result[first..] {
+        piece.has_start &= ring.has_start;
+        piece.has_end &= ring.has_end;
+    }
+}
+
 /// Clips a line (flat coords [x,y,z,...]) to a 1D range [k1, k2] along the given axis.
 /// Produces zero or more Ring segments. `orig_size` is inherited by new Ring segments
 /// for the small-geometry simplification check. `line_start` is the distance along the
-/// original line at `coords`' first point; each new segment records its own.
+/// original line at `coords`' first point; each new segment records its own. A segment
+/// has no start or end (`has_start`, `has_end`) where the clip cut it.
 #[allow(clippy::too_many_arguments)]
 fn clip_line(
     coords: &[f64],
@@ -233,10 +242,12 @@ fn clip_line(
         return;
     }
 
-    let new_ring = |start: f64| {
+    // A piece starts at `coords`' first point or at a cut.
+    let new_ring = |start: f64, has_start: bool| {
         let mut r = Ring::new();
         r.size = orig_size;
         r.line_start = start;
+        r.has_start = has_start;
         r.coords.reserve(coords.len());
         r
     };
@@ -254,7 +265,7 @@ fn clip_line(
         if i == 0 {
             // First point: just add it if inside
             if ak >= k1 && ak <= k2 {
-                let ring = current_ring.get_or_insert_with(|| new_ring(line_start));
+                let ring = current_ring.get_or_insert_with(|| new_ring(line_start, true));
                 ring.coords.extend_from_slice(&[ax, ay, az]);
             }
             continue;
@@ -285,6 +296,7 @@ fn clip_line(
                 let (ix, iy, iz) = interp_point(a_pt, b_pt, t, axis, boundary);
                 if let Some(ref mut ring) = current_ring {
                     ring.coords.extend_from_slice(&[ix, iy, iz]);
+                    ring.has_end = false;
                 }
                 // For lines, push completed segment when exiting
                 if !is_polygon
@@ -298,13 +310,13 @@ fn clip_line(
                 let boundary = if bk < k1 { k1 } else { k2 };
                 let t = intersect(a_pt, b_pt, boundary);
                 let (ix, iy, iz) = interp_point(a_pt, b_pt, t, axis, boundary);
-                let ring = current_ring.get_or_insert_with(|| new_ring(distance_at(t)));
+                let ring = current_ring.get_or_insert_with(|| new_ring(distance_at(t), false));
                 ring.coords.extend_from_slice(&[ix, iy, iz]);
                 ring.coords.extend_from_slice(&[ax, ay, az]);
             }
         } else if a_inside {
             // Both inside: just add current point
-            let ring = current_ring.get_or_insert_with(|| new_ring(distance_at(0.0)));
+            let ring = current_ring.get_or_insert_with(|| new_ring(distance_at(0.0), false));
             ring.coords.extend_from_slice(&[ax, ay, az]);
         } else {
             // Both outside - but the segment might pass through the clip region
@@ -320,7 +332,9 @@ fn clip_line(
                 let (ix2, iy2, iz2) = interp_point(a_pt, b_pt, t2, axis, exit_k);
 
                 // Add in order from b to a (t1 closer to b, t2 closer to a)
-                let ring = current_ring.get_or_insert_with(|| new_ring(distance_at(t1.max(t2))));
+                let ring =
+                    current_ring.get_or_insert_with(|| new_ring(distance_at(t1.max(t2)), false));
+                ring.has_end = false;
                 // Entry and exit in order along the segment (b→a)
                 if t1 > t2 {
                     ring.coords.extend_from_slice(&[ix1, iy1, iz1]);
@@ -385,7 +399,7 @@ fn clip_polygon(
                 area: ring.area,
                 dist: ring.dist,
                 size: ring.size, // Preserve original size for small-geometry check
-                line_start: 0.0,
+                ..Ring::new()
             };
             // Recalculate area for clipped ring (needed for winding direction)
             new_ring.area = calc_ring_area_from_coords(&new_ring.coords);
@@ -732,6 +746,8 @@ mod tests {
             dist: 0.0,
             size: 0.25,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
 
         let feature = make_feature(
@@ -949,6 +965,84 @@ mod tests {
         assert!((result[1].line_start - second).abs() < 1e-12);
     }
 
+    /// `(has_start, has_end)` of each piece.
+    fn piece_ends(pieces: &[Ring]) -> Vec<(bool, bool)> {
+        pieces.iter().map(|r| (r.has_start, r.has_end)).collect()
+    }
+
+    #[test]
+    fn clip_line_marks_the_points_it_cuts_as_no_ends() {
+        let clip_x = |coords: Vec<f64>| {
+            let mut result = Vec::new();
+            clip_line(
+                &coords,
+                0.25,
+                0.75,
+                0,
+                intersect_x,
+                false,
+                0.0,
+                0.0,
+                &mut result,
+            );
+            piece_ends(&result)
+        };
+        // Starts inside, leaves the range.
+        assert_eq!(clip_x(vec![0.5, 0.0, 0.0, 1.0, 0.0, 0.0]), [(true, false)]);
+        // Enters the range, ends inside.
+        assert_eq!(clip_x(vec![0.0, 0.0, 0.0, 0.5, 0.0, 0.0]), [(false, true)]);
+        // Crosses both boundaries on one segment.
+        assert_eq!(clip_x(vec![0.0, 0.0, 0.0, 1.0, 0.0, 0.0]), [(false, false)]);
+        // Leaves and comes back.
+        assert_eq!(
+            clip_x(vec![0.5, 0.0, 0.0, 1.0, 0.0, 0.0, 0.5, 0.25, 0.0]),
+            [(true, false), (false, true)]
+        );
+        // Ends exactly on a boundary: the range includes it.
+        assert_eq!(clip_x(vec![0.5, 0.0, 0.0, 0.75, 0.0, 0.0]), [(true, true)]);
+    }
+
+    #[test]
+    fn clip_keeps_the_ends_a_previous_clip_cut() {
+        let feature = |has_start, has_end| {
+            Arc::new(InternalFeature {
+                geometry: InternalGeometry::MultiLineString(vec![Ring {
+                    coords: vec![0.0, 0.0, 1.0, 0.5, 0.0, 1.0],
+                    has_start,
+                    has_end,
+                    ..Ring::new()
+                }]),
+                bbox: BBox {
+                    min_x: 0.0,
+                    min_y: 0.0,
+                    max_x: 0.5,
+                    max_y: 0.0,
+                },
+                properties: Arc::new(serde_json::Value::Null),
+                id: None,
+                source_index: 0,
+            })
+        };
+        let ends = |has_start, has_end| {
+            // Cuts the start; the end lies inside.
+            let clipped = clip(
+                &[feature(has_start, has_end)],
+                0.25,
+                1.0,
+                0,
+                intersect_x,
+                0.0,
+            );
+            match &clipped[0].geometry {
+                InternalGeometry::MultiLineString(rings) => piece_ends(rings),
+                _ => panic!("Expected MultiLineString"),
+            }
+        };
+        assert_eq!(ends(true, true), [(false, true)]);
+        // An end the previous clip cut stays cut.
+        assert_eq!(ends(true, false), [(false, false)]);
+    }
+
     #[test]
     fn clip_line_z_at_intersection() {
         // Line from (0.0, 0.0, 10.0) to (1.0, 1.0, 20.0)
@@ -1090,6 +1184,8 @@ mod tests {
             dist: 0.0,
             size: 0.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         let feature = make_feature(
             InternalGeometry::LineString(ring),
@@ -1120,6 +1216,8 @@ mod tests {
             dist: 0.0,
             size: 0.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         let ring2 = Ring {
             coords: vec![0.0, 0.7, 0.0, 1.0, 0.7, 0.0],
@@ -1127,6 +1225,8 @@ mod tests {
             dist: 0.0,
             size: 0.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         let feature = make_feature(
             InternalGeometry::MultiLineString(vec![ring1, ring2]),
@@ -1178,6 +1278,8 @@ mod tests {
             dist: 0.0,
             size: (x2 - x1) * (y2 - y1),
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         make_feature(
             InternalGeometry::Polygon(vec![ring]),
@@ -1313,6 +1415,8 @@ mod tests {
             dist: 0.0,
             size: 0.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         let feature = make_feature(
             InternalGeometry::LineString(ring),
@@ -1373,6 +1477,8 @@ mod tests {
             dist: 0.0,
             size: 1.0,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
         let feature = make_feature(
             InternalGeometry::Polygon(vec![ring]),

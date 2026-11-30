@@ -118,10 +118,17 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   square (the display bake clips it in the stencil), so a cap at a clip end
   would draw over the neighbor's line. Every vertex of a
   flat line therefore carries the line's length and which of its ends are its
-  own, in `line_distance_and_ends.zw`. A tile clips its lines on or outside
-  its own square, `[-1, 1]` in the positions' units, so only an end strictly
-  inside the square is the line's own; an own end outside it is drawn by the
-  tile it lies in, and a closed ring has none.
+  own, in `line_distance_and_ends.zw`; a closed ring has none. A GeoJSON
+  source knows them: its clip (`navara_geojson_vt`) marks the points it cuts,
+  and the flags travel to the builder as `PolylineFlags`. Every tile holding
+  an own end, inside its square or in its clip buffer, caps it, and the bake
+  keeps the part inside the tile, so an end on or near a tile edge gets its
+  whole cap. The buffer is 64/4096 of a tile by default
+  (`GeoJsonVtOptions`), about 8 texels of a 512-texel drape, so a cap
+  reaching farther past an edge than that is cut there, like the sides of a
+  line running along the edge. A vector tile does not say
+  which ends are cuts, so for it only an end strictly inside the square,
+  `[-1, 1]` in the positions' units, is the line's own.
 - **Flat: drawing the cap.** For a round or square cap, the vertex shader
   pushes the vertices at an own end half a line width out, extending the
   distance along the line with them, and the fragment shader cuts the cap
