@@ -35,7 +35,8 @@ const railways = view.addSource({
   url: LOCAL_DATASETS.railways.url,
 });
 
-// The glow: a wide line whose edge fades out over `blur` pixels, inside its width.
+// Draped: the bake keeps layer order, so the glow stays under the core.
+// The glow: a wide line whose edge fades out over `blur` pixels.
 view.addLayer({
   type: "vector",
   source: railways,
@@ -44,27 +45,18 @@ view.addLayer({
     width: 18,
     blur: 10.8,
     opacity: 0.7,
-    // Faded edges overlap: without depth writes, each glow blends over the
-    // others instead of hiding them.
-    depthWrite: false,
-    clampToGround: false,
-    height: 2,
-    // The plain color: there are no lights in this scene.
-    lit: false,
+    clampToGround: true,
   },
 });
 
-// The core: a thin sharp line of a lighter tint, a little above the glow so
-// that the glow never covers it.
+// The core: a thin sharp line of a lighter tint, on top of the glow.
 view.addLayer({
   type: "vector",
   source: railways,
   polyline: {
     color: new Color().setStyle("#e3f3ff"),
     width: 2.5,
-    clampToGround: false,
-    height: 3,
-    lit: false,
+    clampToGround: true,
   },
 });
 
