@@ -91,6 +91,62 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### innerEdges :since[0.3.2]
+
+**Type:** `boolean | undefined`
+
+**Description:** Also draws the edges inside the outlined region: where outlined objects meet or overlap on screen, along creases such as a roof edge over its walls, and at steps between surfaces at different depths. Without it, only the outer contour of all outlined objects together is drawn, so touching or overlapping buildings merge into one shape. Inner edges are found from depth, so two faces in one plane (the flush walls of two touching buildings) get no line between them. They use the outline's `color` and `thickness`.
+
+**Default:** `false`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+  }
+}
+```
+
+### innerEdgeThreshold :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** How sharp a crease has to be to get an inner edge, compared by the angles at which the camera sees the two faces. The same value gives the same result at any distance and resolution. Lower values also draw shallow creases, such as the facets of round buildings. Higher values keep only sharp creases and steps in depth. Applies while `innerEdges` is on.
+
+**Default:** `0.5`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+    innerEdgeThreshold: 1.0,
+  }
+}
+```
+
+### innerEdgeFadeDistance :since[0.3.2]
+
+**Type:** `readonly [number, number] | undefined`
+
+**Description:** Distances from the camera in meters `[start, end]` over which inner edges fade out: drawn in full up to `start` and gone from `end`. Far objects cover few pixels, where inner edges would fill them. The outer contour is drawn at every distance. `[start, Infinity]` keeps inner edges at every distance. Applies while `innerEdges` is on.
+
+**Default:** `[700, 1200]`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+    innerEdgeFadeDistance: [2000, 4000],
+  }
+}
+```
+
 ## Applying the Effect to Objects
 
 To apply the selective outline effect to specific objects, specify the outline effect descriptor's ID in the target object's `effectIds` property.
@@ -200,6 +256,39 @@ outlineDesc.update({
   selectiveOutline: {
     color: new Color().setHex(0x00ff00), // Green
     thickness: 2.0,
+  },
+});
+```
+
+### Outlining buildings with inner edges
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+import { SelectiveOutlineEffectDesc } from "@navaramap/three-default-descs";
+
+const view = new ThreeView();
+await view.init();
+
+const outlineDesc = view.addEffect<SelectiveOutlineEffectDesc>({
+  selectiveOutline: {
+    color: new Color().setStyle("#0091ff"),
+    thickness: 2.0,
+    innerEdges: true, // Also draw where buildings meet, roof edges and steps
+  },
+});
+
+const buildingsSource = view.addSource({
+  type: "geojson",
+  data: "https://example.com/buildings.geojson",
+});
+
+view.addLayer({
+  type: "vector",
+  source: buildingsSource,
+  polygon: {
+    extrudedHeight: 20,
+    clampToGround: false,
+    effectIds: [outlineDesc.id],
   },
 });
 ```

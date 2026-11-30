@@ -91,6 +91,62 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### innerEdges :since[0.3.2]
+
+**Type:** `boolean | undefined`
+
+**Description:** Outline の対象領域の内側の線も描画します。画面上で Outline 対象のオブジェクトが接したり重なったりする位置、壁の上の屋根の縁のような折れ目、奥行きの異なる面の段差に線が入ります。指定しない場合は Outline 対象のオブジェクト全体の外側の輪郭だけを描画するため、接したり重なったりする建物は 1 つの形にまとまります。内側の線は深度から検出するため、同じ平面上の 2 つの面（接する 2 つの建物の揃った壁）の間には線が入りません。線の色と太さは Outline の `color` と `thickness` に従います。
+
+**Default:** `false`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+  }
+}
+```
+
+### innerEdgeThreshold :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** 内側の線を描く折れ目の鋭さを、カメラから 2 つの面が見える角度で比較して指定します。同じ値は距離や解像度によらず同じ結果になります。低い値では、円形の建物の側面の多角形の継ぎ目のような浅い折れ目にも線が入ります。高い値では、鋭い折れ目と深度の段差だけに線が入ります。`innerEdges` が有効なときに適用されます。
+
+**Default:** `0.5`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+    innerEdgeThreshold: 1.0,
+  }
+}
+```
+
+### innerEdgeFadeDistance :since[0.3.2]
+
+**Type:** `readonly [number, number] | undefined`
+
+**Description:** 内側の線がフェードアウトするカメラからの距離をメートル単位の `[start, end]` で指定します。`start` までは完全に描画し、`end` から先は描画しません。遠くのオブジェクトは数ピクセルにしかならず、内側の線で埋まってしまうためです。外側の輪郭はどの距離でも描画します。`[start, Infinity]` を指定すると、どの距離でも内側の線を描画します。`innerEdges` が有効なときに適用されます。
+
+**Default:** `[700, 1200]`
+
+**Example:**
+
+```typescript
+{
+  selectiveOutline: {
+    innerEdges: true,
+    innerEdgeFadeDistance: [2000, 4000],
+  }
+}
+```
+
 ## オブジェクトへのエフェクト適用
 
 Selective Outline エフェクトを特定のオブジェクトに適用するには、対象オブジェクトの`effectIds`プロパティに Outline エフェクトのIDを指定します。
@@ -201,6 +257,39 @@ outlineDesc.update({
   selectiveOutline: {
     color: new Color().setHex(0x00ff00), // 緑
     thickness: 2.0,
+  },
+});
+```
+
+### 内側の線を含めて建物に Outline を描画する
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+import { SelectiveOutlineEffectDesc } from "@navaramap/three-default-descs";
+
+const view = new ThreeView();
+await view.init();
+
+const outlineDesc = view.addEffect<SelectiveOutlineEffectDesc>({
+  selectiveOutline: {
+    color: new Color().setStyle("#0091ff"),
+    thickness: 2.0,
+    innerEdges: true, // 建物の接する位置、屋根の縁、段差にも線を描画
+  },
+});
+
+const buildingsSource = view.addSource({
+  type: "geojson",
+  data: "https://example.com/buildings.geojson",
+});
+
+view.addLayer({
+  type: "vector",
+  source: buildingsSource,
+  polygon: {
+    extrudedHeight: 20,
+    clampToGround: false,
+    effectIds: [outlineDesc.id],
   },
 });
 ```

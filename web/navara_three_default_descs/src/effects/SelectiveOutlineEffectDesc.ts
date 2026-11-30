@@ -6,6 +6,7 @@ import {
   createFullscreenQuad,
   type EffectConfig,
   type EffectUpdate,
+  type MRTPassEffectDesc,
   type SelectiveEffectConfig,
   type ViewContext,
 } from "@navaramap/three";
@@ -14,6 +15,7 @@ import { Pass as PostProcessingPass } from "postprocessing";
 import {
   Mesh,
   OrthographicCamera,
+  type PerspectiveCamera,
   PlaneGeometry,
   Scene,
   ShaderMaterial,
@@ -21,7 +23,18 @@ import {
   WebGLRenderTarget,
   type WebGLRenderer,
   RGBAFormat,
+  type Texture,
 } from "three";
+
+import {
+  DEFAULT_INNER_EDGE_FADE_DISTANCE,
+  DEFAULT_INNER_EDGE_THRESHOLD,
+  INNER_EDGES_DEFINE,
+  INNER_EDGES_PARS_FRAGMENT,
+  createInnerEdgeUniforms,
+  updateInnerEdges,
+  type InnerEdgeSettings,
+} from "./selectiveOutline/innerEdges";
 
 // Selective Outline configuration
 export type SelectiveOutlineConfig = {
@@ -29,6 +42,24 @@ export type SelectiveOutlineConfig = {
   thickness?: number;
   edgeStrength?: number;
   resolutionScale?: number;
+  /**
+   * Also draws the edges inside the outlined region: where outlined objects
+   * meet or overlap, and along creases and steps of their surfaces, found
+   * from depth. With `false`, only the outer contour of all outlined objects
+   * together is drawn.
+   */
+  innerEdges?: boolean;
+  /**
+   * How sharp a crease has to be to get an inner edge, as the difference of
+   * the tangents of the angles at which the two faces are seen. Higher values
+   * keep only sharper creases and steps in depth.
+   */
+  innerEdgeThreshold?: number;
+  /**
+   * View distances in meters `[start, end]` over which inner edges fade out.
+   * `[start, Infinity]` keeps them at every distance.
+   */
+  innerEdgeFadeDistance?: readonly [number, number];
 };
 
 export type SelectiveOutlineEffectConfig = {
@@ -76,6 +107,25 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
     return this.outline.edgeStrength ?? DEFAULT_EDGE_STRENGTH;
   }
 
+  get innerEdges(): InnerEdgeSettings {
+    return {
+      enabled: this.outline.innerEdges ?? false,
+      threshold:
+        this.outline.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
+      fadeDistance:
+        this.outline.innerEdgeFadeDistance ?? DEFAULT_INNER_EDGE_FADE_DISTANCE,
+    };
+  }
+
+  get viewCamera(): PerspectiveCamera {
+    return this.view.camera.raw;
+  }
+
+  /** Depth copy of the whole scene, read by the inner edges. */
+  getDepthBuffer(): Texture | undefined {
+    return this.find<MRTPassEffectDesc>("mrt")?.depthBuffer;
+  }
+
   constructor(view: ThreeView, ctx: ViewContext, config: EffectConfig) {
     const c =
       (config as Partial<SelectiveOutlineEffectConfig>).selectiveOutline ?? {};
@@ -88,6 +138,11 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
         thickness: c.thickness ?? DEFAULT_THICKNESS,
         edgeStrength: c.edgeStrength ?? DEFAULT_EDGE_STRENGTH,
         resolutionScale: c.resolutionScale ?? 1.0,
+        innerEdges: c.innerEdges ?? false,
+        innerEdgeThreshold:
+          c.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
+        innerEdgeFadeDistance:
+          c.innerEdgeFadeDistance ?? DEFAULT_INNER_EDGE_FADE_DISTANCE,
       },
     };
 
@@ -119,6 +174,17 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
     if (outlineUpdates.edgeStrength !== undefined) {
       this.config.selectiveOutline.edgeStrength = outlineUpdates.edgeStrength;
       changed = true;
+    }
+    if (outlineUpdates.innerEdges !== undefined) {
+      this.config.selectiveOutline.innerEdges = outlineUpdates.innerEdges;
+    }
+    if (outlineUpdates.innerEdgeThreshold !== undefined) {
+      this.config.selectiveOutline.innerEdgeThreshold =
+        outlineUpdates.innerEdgeThreshold;
+    }
+    if (outlineUpdates.innerEdgeFadeDistance !== undefined) {
+      this.config.selectiveOutline.innerEdgeFadeDistance =
+        outlineUpdates.innerEdgeFadeDistance;
     }
     if (outlineUpdates.resolutionScale !== undefined) {
       this.config.selectiveOutline.resolutionScale =
@@ -214,9 +280,11 @@ class SelectiveOutlinePass extends PostProcessingPass {
       new Mesh(this.fullscreenGeometry, this.extractMaterial),
     );
 
-    // Edge detection material (Sobel filter)
+    // Edge detection material (Sobel filter on the mask, plus the inner edges)
     this.edgeDetectMaterial = new ShaderMaterial({
+      defines: {},
       uniforms: {
+        ...createInnerEdgeUniforms(),
         tMask: { value: null },
         resolution: { value: new Vector2(initialWidth, initialHeight) },
         edgeStrength: { value: 1.0 },
@@ -236,6 +304,8 @@ class SelectiveOutlinePass extends PostProcessingPass {
         uniform float thickness;
 
         varying vec2 vUv;
+
+        ${INNER_EDGES_PARS_FRAGMENT}
 
         float sampleMask(vec2 uv) {
           vec3 rgb = texture2D(tMask, uv).rgb;
@@ -259,6 +329,16 @@ class SelectiveOutlinePass extends PostProcessingPass {
           float gy = -tl - 2.0*t - tr + bl + 2.0*b + br;
 
           float edge = length(vec2(gx, gy)) * edgeStrength;
+
+        #ifdef ${INNER_EDGES_DEFINE}
+          // Inside the mask only; the Sobel filter above draws its contour.
+          if (sampleMask(vUv) * t * b * l * r > 0.5) {
+            // At least a pixel apart, or the depth samples coincide.
+            float span = max(thickness, 1.0);
+            edge = max(edge, nvr_innerEdges(vUv, texel * span, span) * edgeStrength);
+          }
+        #endif
+
           edge = clamp(edge, 0.0, 1.0);
 
           gl_FragColor = vec4(vec3(edge), 1.0);
@@ -410,7 +490,12 @@ class SelectiveOutlinePass extends PostProcessingPass {
     renderer.setRenderTarget(this.maskRT);
     renderer.render(this.extractScene, this.fullscreenCamera);
 
-    // Step 2: Sobel edge detection on mask
+    // Step 2: Sobel edge detection on mask, plus the inner edges
+    updateInnerEdges(this.edgeDetectMaterial, this.desc.innerEdges, {
+      depth: this.desc.getDepthBuffer(),
+      camera: this.desc.viewCamera,
+      height: this.size.y,
+    });
     this.edgeDetectMaterial.uniforms.tMask.value = this.maskRT.texture;
     renderer.setRenderTarget(this.edgeRT);
     renderer.render(this.edgeDetectScene, this.fullscreenCamera);
