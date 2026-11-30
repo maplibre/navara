@@ -11,6 +11,7 @@ import { Vector3 } from "three";
 
 import { addSlider } from "../../../../helpers/button";
 import {
+  TERRAIN_DATASETS,
   TILE_DATASETS,
   TILES_3D_DATASETS,
 } from "../../../../helpers/constants";
@@ -55,7 +56,7 @@ view.setCamera({
 
 const terrain = view.addSource({
   type: "quantized-mesh",
-  url: "https://terrain.reearth.land/cesium-mesh/ellipsoid/{z}/{x}/{y}.terrain",
+  url: TERRAIN_DATASETS.reearthQuantizedMesh.url,
   maxZoom: 18,
 });
 view.addLayer({ type: "terrain", source: terrain });
@@ -126,8 +127,9 @@ const flood = view.addLayer({
 // Fog colours are light before tone mapping: divided by the exposure, they
 // show as given.
 const fogColor = (style: string) => {
-  const [r, g, b] = new Color().setStyle(style).toArray();
-  return new Color().setRGBLinear(r / EXPOSURE, g / EXPOSURE, b / EXPOSURE);
+  const color = new Color().setStyle(style);
+  color.raw.multiplyScalar(1 / EXPOSURE);
+  return color;
 };
 
 // Muddy water: silt takes blue first, so the view warms with distance. Half
@@ -153,12 +155,9 @@ addSlider(
 );
 
 view.attribution?.add([
+  TERRAIN_DATASETS.reearthQuantizedMesh,
   TILE_DATASETS.gsiSeamlessphoto,
   TILES_3D_DATASETS.plateauShibuya,
-  {
-    attribution: "© Re:Earth Terrain",
-    attributionUrl: "https://terrain.reearth.land/",
-  },
 ]);
 
 initializeExample(view, [person]);

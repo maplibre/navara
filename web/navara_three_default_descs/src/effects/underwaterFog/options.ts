@@ -18,8 +18,9 @@ export type UnderwaterFogOptions = {
    */
   waterStrength?: Vector3;
   /**
-   * How fast the water thins toward the surface: the density at the surface is
-   * `exp(-waterFalloff)` of the one at the map surface. 0 keeps it uniform.
+   * How fast the water thins toward the surface, 0 or more: the density at
+   * the surface is `exp(-waterFalloff)` of the one at the map surface, and 0
+   * keeps it uniform.
    */
   waterFalloff?: number;
   /** Share of the water column, from the map surface up, of the bottom layer. */

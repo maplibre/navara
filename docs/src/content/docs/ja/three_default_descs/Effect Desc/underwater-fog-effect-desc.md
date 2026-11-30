@@ -64,7 +64,7 @@ since: 0.3.2
 
 **Type:** `number | undefined`
 
-**Description:** 水面に向かって水が薄くなる速さです。水面の密度は地図の面の `exp(-waterFalloff)` 倍になり、`0` で一様になります。水柱全体の濃さは `waterStrength` のままです。
+**Description:** 水面に向かって水が薄くなる速さで、`0` 以上です。水面の密度は地図の面の `exp(-waterFalloff)` 倍になり、`0` で一様になります。水柱全体の濃さは `waterStrength` のままです。
 
 **Default:** `0`
 
@@ -82,7 +82,7 @@ since: 0.3.2
 
 **Type:** `number | undefined`
 
-**Description:** 水がカメラへ散乱させる太陽光の強さを、空の光に対する比で指定します。`0` で無効になります。太陽の方向は `view.atmosphere` に従います。
+**Description:** 水がカメラへ散乱させる太陽光の強さを、空の光に対する比で指定します。`0` で無効になります。太陽の方向は `view.atmosphere` に従い、空の光と太陽光はどちらも太陽の高度に従います。夜の水中では何も散乱せず、水は暗くなります。
 
 **Default:** `1`
 
@@ -207,6 +207,27 @@ await view.init();
 const STREET = 56; // 楕円体高（メートル）
 const level = STREET + 2;
 
+// 浸水する街区
+const blocks = view.addSource({
+  type: "geojson",
+  data: {
+    type: "Feature",
+    properties: null,
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [139.699, 35.661],
+          [139.699, 35.658],
+          [139.702, 35.658],
+          [139.702, 35.661],
+          [139.699, 35.661],
+        ],
+      ],
+    },
+  },
+});
+
 // 水面: 上面が水位になる薄い水のスラブ
 view.addLayer({
   type: "vector",
@@ -253,16 +274,24 @@ function setWaterLevel(level: number) {
 ### データから水位を取る
 
 ```typescript
-import ThreeView from "@navaramap/three";
+import ThreeView, { type LatLng } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
 
 const view = new ThreeView();
 await view.init();
 
-// カメラの真下の水面の楕円体高を毎フレーム問われる。水が無ければ undefined
+// 浸水範囲と、その水面の楕円体高
+const FLOOD = { west: 139.699, east: 139.702, south: 35.658, north: 35.661 };
+const FLOOD_LEVEL = 58;
+const floodLevelAt = ({ lng, lat }: LatLng) =>
+  lng >= FLOOD.west && lng <= FLOOD.east && lat >= FLOOD.south && lat <= FLOOD.north
+    ? FLOOD_LEVEL
+    : undefined;
+
+// 毎フレーム、カメラの真下について問われる。水が無ければ undefined
 view.addEffect<UnderwaterFogEffectDesc>({
   underwaterFog: {
-    waterLevel: (pos) => floodLevelAt(pos),
+    waterLevel: floodLevelAt,
   },
 });
 ```
@@ -296,5 +325,5 @@ view.addEffect<UnderwaterFogEffectDesc>({
 - このエフェクトは水面を描きません。上面が水位になる水のポリゴン（`water: true`）を足すと、水面を下から見られます。
 - 1 フレームの全体に使う水位は、カメラの真下の 1 つだけです。視界の中で水位が変わる場所では、フォグはその水位の平面で終わります。カメラが水際の乾いた地面に立っている時、フォグは出ません。
 - カメラは水面の 0.2 m 上で水から出ます。水面に乗ったカメラでパスが明滅しないためです。
-- カメラの真下の地図の面は地形から取ります。水位が地形と同じかそれ以下の場所では、水は無い扱いです。
+- カメラの真下の地図の面は地形から取ります。水位が地形と同じかそれ以下の場所では、水は無い扱いです。地形レイヤーが無い場合と読み込み前は、水柱を 10 m と見なします。
 - パスは transparent パスの前に走るので、透過メッシュはフォグの上に描かれます。

@@ -1,10 +1,9 @@
 import type ThreeView from "@navaramap/three";
 import {
+  Effect,
   EffectDesc,
-  eastNorthUpToFixedFrame,
   type EffectConfig,
   type EffectUpdate,
-  type LatLng,
   type MRTPassEffectDesc,
   type ViewContext,
 } from "@navaramap/three";
@@ -12,7 +11,7 @@ import { Vector3 } from "three";
 
 import {
   DEFAULT_UNDERWATER_FOG_OPTIONS,
-  UnderwaterFog,
+  UnderwaterFogPostEffect,
   type ResolvedUnderwaterFogOptions,
   type UnderwaterFogOptions,
 } from "./underwaterFog";
@@ -31,8 +30,19 @@ export type UnderwaterFogUpdate = EffectUpdate & {
 // The camera leaves the water this far above the surface, so a camera
 // resting on the surface does not flicker the pass.
 const SURFACE_HYSTERESIS = 0.2;
-// Water column assumed while the terrain under the camera is not loaded.
+// Water column assumed while the terrain under the camera is not loaded, or
+// the view has no terrain.
 const DEFAULT_COLUMN = 10;
+
+// Copies the options given, leaving one passed as undefined alone.
+const assignGiven = (
+  target: ResolvedUnderwaterFogOptions,
+  given: Partial<UnderwaterFogOptions>,
+): void => {
+  for (const [key, value] of Object.entries(given)) {
+    if (value !== undefined) Object.assign(target, { [key]: value });
+  }
+};
 
 /**
  * Fog of the water between the camera and what it sees, read from the MRT
@@ -46,14 +56,13 @@ const DEFAULT_COLUMN = 10;
 export class UnderwaterFogEffectDesc extends EffectDesc<
   UnderwaterFogConfig,
   UnderwaterFogUpdate,
-  UnderwaterFog
+  Effect<UnderwaterFogPostEffect>
 > {
   static key = "underwaterFog";
   static insertBefore = ["transparent"];
 
   /** Options with the defaults filled in; applied to the pass every frame. */
   readonly options: ResolvedUnderwaterFogOptions;
-  private mrt?: MRTPassEffectDesc;
   private underwater = false;
   private readonly cameraPosition = new Vector3();
   private readonly up = new Vector3();
@@ -61,7 +70,8 @@ export class UnderwaterFogEffectDesc extends EffectDesc<
 
   constructor(view: ThreeView, ctx: ViewContext, config: UnderwaterFogConfig) {
     super(view, ctx, config);
-    if (!config.underwaterFog) {
+    const given = config.underwaterFog;
+    if (given?.waterLevel === undefined) {
       throw new Error(
         "UnderwaterFogEffectDesc: underwaterFog.waterLevel is required.",
       );
@@ -71,65 +81,71 @@ export class UnderwaterFogEffectDesc extends EffectDesc<
       // The defaults are shared; the options are this desc's own.
       waterStrength: DEFAULT_UNDERWATER_FOG_OPTIONS.waterStrength.clone(),
       color: DEFAULT_UNDERWATER_FOG_OPTIONS.color.clone(),
-      ...config.underwaterFog,
+      waterLevel: given.waterLevel,
     };
+    assignGiven(this.options, given);
   }
 
-  createPass(): UnderwaterFog {
+  createPass(): Effect<UnderwaterFogPostEffect> {
     const mrt = this.find<MRTPassEffectDesc>("mrt");
     if (!mrt) throw new Error("UnderwaterFogEffectDesc: MRT pass not found.");
-    this.mrt = mrt;
-    return new UnderwaterFog(this.view.camera.raw, { enabled: this.visible });
+    const camera = this.view.camera.raw;
+    return new Effect(camera, new UnderwaterFogPostEffect(camera, mrt), {
+      enabled: this.visible,
+    });
   }
 
   onUpdateConfig(updates: UnderwaterFogUpdate): void {
     super.onUpdateConfig(updates);
-    if (!updates.underwaterFog) return;
-    for (const [key, value] of Object.entries(updates.underwaterFog)) {
-      if (value !== undefined || key === "bottomColor") {
-        Object.assign(this.options, { [key]: value });
-      }
-    }
+    const given = updates.underwaterFog;
+    if (!given) return;
+    assignGiven(this.options, given);
+    if ("bottomColor" in given) this.options.bottomColor = given.bottomColor;
   }
 
   update(): void {
     const fog = this._instance;
-    const mrt = this.mrt;
-    if (!fog || !mrt) return;
+    if (!fog) return;
     const pos = this.view.camera.positionGeographic;
-    const terrain = this.view.sampleTerrainHeight(pos);
-    const level = this.resolveLevel(pos, terrain);
+    const source = this.options.waterLevel;
+    const found = typeof source === "number" ? source : source(pos);
+    // Sampled once the camera can be under the level; the terrain may still
+    // rule the water out, where the level is at or under it.
+    const terrain =
+      found !== undefined && pos.height <= found + SURFACE_HYSTERESIS
+        ? this.view.sampleTerrainHeight(pos)
+        : undefined;
+    const level =
+      terrain !== undefined && found !== undefined && found <= terrain
+        ? undefined
+        : found;
     this.underwater = this.isUnderwater(level, pos.height);
-    fog.visible = this.visible && this.underwater;
+    const visible = this.visible && this.underwater;
+    // Assigned on change only: the setter emits on every assignment.
+    if (fog.visible !== visible) fog.visible = visible;
     if (level === undefined || !this.underwater) return;
 
     // Kept under the camera, where the shader starts the density profile.
     const ground = Math.min(terrain ?? level - DEFAULT_COLUMN, pos.height);
-    fog.apply(this.options, level - pos.height, ground - pos.height);
+    const effect = fog.rawEffect;
+    effect.setWaterColumn(
+      this.options,
+      level - pos.height,
+      ground - pos.height,
+    );
 
     const camera = this.view.camera.raw;
-    this.cameraPosition.setFromMatrixPosition(camera.matrixWorld);
-    this.up
-      .setFromMatrixColumn(eastNorthUpToFixedFrame(this.cameraPosition), 2)
-      .transformDirection(camera.matrixWorldInverse);
-    fog.setUpDirection(this.up);
-    this.sunDirection
-      .copy(this.view.atmosphere.sunDirection)
-      .transformDirection(camera.matrixWorldInverse);
-    fog.setSunDirection(this.sunDirection);
-    fog.setDepthBuffer(mrt.depthBuffer);
-  }
-
-  /** The water level under the camera; none where it is at or under the terrain. */
-  private resolveLevel(
-    pos: LatLng,
-    terrain: number | undefined,
-  ): number | undefined {
-    const source = this.options.waterLevel;
-    const level = typeof source === "number" ? source : source(pos);
-    return terrain !== undefined && level !== undefined && level <= terrain
-      ? undefined
-      : level;
+    const up = this.view.atmosphere.ellipsoid.getSurfaceNormal(
+      this.cameraPosition.setFromMatrixPosition(camera.matrixWorld),
+      this.up,
+    );
+    const sun = this.view.atmosphere.sunDirection;
+    const daylight = Math.max(up.dot(sun), 0);
+    effect.setUpDirection(up.transformDirection(camera.matrixWorldInverse));
+    effect.setSun(
+      this.sunDirection.copy(sun).transformDirection(camera.matrixWorldInverse),
+      daylight,
+    );
   }
 
   private isUnderwater(level: number | undefined, height: number): boolean {

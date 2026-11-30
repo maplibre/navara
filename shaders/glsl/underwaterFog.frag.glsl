@@ -11,7 +11,8 @@ uniform mat4 nvrInverseProjection;
 // Geodetic up at the camera, in view space.
 uniform vec3 nvrUp;
 // Heights above the camera, in meters: the water surface, the map surface
-// and the top of the bottom layer.
+// (never positive: the desc keeps it under the camera) and the top of the
+// bottom layer.
 uniform float nvrSurface;
 uniform float nvrGround;
 uniform float nvrBottomTop;
@@ -27,6 +28,9 @@ uniform vec3 nvrBottomColor;
 uniform vec3 nvrSunDirection;
 uniform float nvrSunIntensity;
 uniform float nvrPhaseG;
+// The sine of the sun's elevation, 0 at and below the horizon: the sky and
+// the sun both follow it.
+uniform float nvrDaylight;
 
 const int NVR_STEPS = 8;
 
@@ -51,14 +55,15 @@ vec3 nvrTauToSurface(float y) {
     * (exp(-nvrFalloff * h) - exp(-nvrFalloff * top)) / nvrFalloff;
 }
 
-// Optical depth along the ray from the camera to distance t: the profile
-// down to the map surface, the map surface's density below it.
-vec3 nvrTauAlong(float t, float rdY) {
+// Optical depth along the ray from the camera to distance t, given the
+// density at the camera: the profile down to the map surface, the map
+// surface's density below it.
+vec3 nvrTauAlong(float t, float rdY, vec3 cameraDensity) {
   float tGround = rdY < 0.0 ? min(nvrGround / rdY, t) : t;
   float fv = nvrFalloff * rdY;
   vec3 above = abs(fv) < 1e-4
-    ? nvrDensity(0.0) * tGround
-    : nvrDensity(0.0) * (1.0 - exp(-fv * tGround)) / fv;
+    ? cameraDensity * tGround
+    : cameraDensity * (1.0 - exp(-fv * tGround)) / fv;
   return above + nvrWaterDensity * (t - tGround);
 }
 
@@ -82,21 +87,24 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   float tStart = nvrSurface < 0.0 && rdY < 0.0
     ? min(nvrSurface / rdY, d) : 0.0;
   float tEnd = tStart + nvrLengthBelow(nvrSurface, rdY, d);
-  vec3 tauStart = nvrTauAlong(tStart, rdY);
-  vec3 transmittance = exp(-(nvrTauAlong(tEnd, rdY) - tauStart));
+  vec3 cameraDensity = nvrDensity(0.0);
+  vec3 tauStart = nvrTauAlong(tStart, rdY, cameraDensity);
+  vec3 transmittance = exp(-(nvrTauAlong(tEnd, rdY, cameraDensity) - tauStart));
 
   // Light the water on the ray scatters toward the camera: the sky from above
   // and the sun, both dimmed by the water over each point.
-  float phase = nvrPhase(dot(dir, nvrSunDirection));
+  float lightScale =
+    nvrDaylight * (1.0 + nvrSunIntensity * nvrPhase(dot(dir, nvrSunDirection)));
   float dt = (tEnd - tStart) / float(NVR_STEPS);
   vec3 scattered = vec3(0.0);
   for (int i = 0; i < NVR_STEPS; i++) {
     float t0 = tStart + float(i) * dt;
-    float y = (t0 + 0.5 * dt) * rdY;
-    vec3 light = exp(-nvrTauToSurface(y)) * (1.0 + nvrSunIntensity * phase);
+    // Clamped: a grazing ray to the far plane puts midpoints over the surface.
+    float y = min((t0 + 0.5 * dt) * rdY, nvrSurface);
+    vec3 light = exp(-nvrTauToSurface(y)) * lightScale;
     // What the step's water takes from the transmittance is what it scatters:
     // exact for the step's density, however long the step.
-    vec3 reach = exp(-(nvrTauAlong(t0, rdY) - tauStart));
+    vec3 reach = exp(-(nvrTauAlong(t0, rdY, cameraDensity) - tauStart));
     scattered += reach * (1.0 - exp(-nvrDensity(y) * dt)) * light;
   }
   scattered *= nvrColor;

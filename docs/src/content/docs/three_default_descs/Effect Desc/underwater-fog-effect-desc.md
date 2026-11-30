@@ -64,7 +64,7 @@ The `UnderwaterFogEffectDesc` class is a Descriptor that fogs the view with the 
 
 **Type:** `number | undefined`
 
-**Description:** How fast the water thins toward the surface. The density at the surface is `exp(-waterFalloff)` of the density at the map surface; `0` keeps it uniform. The column's total strength stays `waterStrength`.
+**Description:** How fast the water thins toward the surface, `0` or more. The density at the surface is `exp(-waterFalloff)` of the density at the map surface; `0` keeps it uniform. The column's total strength stays `waterStrength`.
 
 **Default:** `0`
 
@@ -82,7 +82,7 @@ The `UnderwaterFogEffectDesc` class is a Descriptor that fogs the view with the 
 
 **Type:** `number | undefined`
 
-**Description:** Sunlight scattered by the water toward the camera, relative to the sky light; `0` disables it. The sun direction follows `view.atmosphere`.
+**Description:** Sunlight scattered by the water toward the camera, relative to the sky light; `0` disables it. The sun direction follows `view.atmosphere`, and both lights follow the sun's elevation: under water at night nothing scatters, and the water is dark.
 
 **Default:** `1`
 
@@ -207,6 +207,27 @@ await view.init();
 const STREET = 56; // height above the ellipsoid, in meters
 const level = STREET + 2;
 
+// The flooded blocks
+const blocks = view.addSource({
+  type: "geojson",
+  data: {
+    type: "Feature",
+    properties: null,
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [139.699, 35.661],
+          [139.699, 35.658],
+          [139.702, 35.658],
+          [139.702, 35.661],
+          [139.699, 35.661],
+        ],
+      ],
+    },
+  },
+});
+
 // The water surface: a thin slab of water whose top is the level
 view.addLayer({
   type: "vector",
@@ -253,17 +274,24 @@ function setWaterLevel(level: number) {
 ### Water level from data
 
 ```typescript
-import ThreeView from "@navaramap/three";
+import ThreeView, { type LatLng } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
 
 const view = new ThreeView();
 await view.init();
 
-// The surface height above the ellipsoid under the camera, asked every
-// frame; undefined where there is no water
+// The flooded area and its surface height above the ellipsoid
+const FLOOD = { west: 139.699, east: 139.702, south: 35.658, north: 35.661 };
+const FLOOD_LEVEL = 58;
+const floodLevelAt = ({ lng, lat }: LatLng) =>
+  lng >= FLOOD.west && lng <= FLOOD.east && lat >= FLOOD.south && lat <= FLOOD.north
+    ? FLOOD_LEVEL
+    : undefined;
+
+// Asked under the camera every frame; undefined where there is no water
 view.addEffect<UnderwaterFogEffectDesc>({
   underwaterFog: {
-    waterLevel: (pos) => floodLevelAt(pos),
+    waterLevel: floodLevelAt,
   },
 });
 ```
@@ -297,5 +325,5 @@ view.addEffect<UnderwaterFogEffectDesc>({
 - The effect does not draw the water surface. Add a water polygon (`water: true`) whose top is the level, so the surface is seen from below.
 - One water level, the one under the camera, serves the whole frame. Where the level varies across the view, the fog ends at a plane through that level; where the camera stands on dry ground beside the water, there is no fog.
 - The camera leaves the water 0.2 m above the surface, so a camera resting on the surface does not flicker the pass.
-- The map surface under the camera comes from the terrain. Where the level is at or under the terrain, there is no water.
+- The map surface under the camera comes from the terrain. Where the level is at or under the terrain, there is no water. Without a terrain layer, or before it loads, the column is taken as 10 m.
 - The pass runs before the transparent pass, so transparent meshes are drawn over the fog.
