@@ -56,6 +56,33 @@ order.
 - Also in `fill-extrusion-opacity/*`: a 75% black extrusion over white is ≈137
   in Navara and 64 in MapLibre. Those cases still differ by about 66%, since
   the extrusion's sides are shaded differently too (see "Lighting").
+- Also in `line-gradient/color-interpolation-transparent` and
+  `line-gradient/translucent`: gradients that fade a dark color in from
+  transparent show lighter than MapLibre's.
+
+### At most five draped line layers show per tile
+
+Verified: the page logs `[TileMesh] Exceeded maximum MVT texture slots: 6
+layers requested, but only 5 slots available`, and the layers past the fifth
+are not drawn.
+
+- `line-gradient/color-interpolation-rgb-hcl-lab` (9 line layers): the rows
+  drawn match MapLibre's colors to within 2 of 255 at the center of each line
+  (`(95, 61, 122)` against `(94, 59, 122)`), the rest are missing.
+- `line-gradient/color-interpolation-transparent` (9 line layers).
+
+### Lines are drawn too wide at z2 in 100 px canvases
+
+Seen in cases skipped for `line-cap` and `line-join`, rendered with
+`RENDER_INCLUDE_UNSUPPORTED=1`.
+
+- `line-gradient/gradient`, `line-gradient/gradient-shared-source`,
+  `line-gradient/gradient-step`, `line-gradient/translucent`,
+  `line-layer-opacity/line-gradient`: a 10 px line is drawn about twice as
+  wide, so the line's bends merge. The colors run along the line in
+  MapLibre's order.
+- Verified not to come from the gradient: the same style with `line-color`
+  instead of `line-gradient` is drawn as wide.
 
 ### Draped features inherit a translucent background's opacity
 

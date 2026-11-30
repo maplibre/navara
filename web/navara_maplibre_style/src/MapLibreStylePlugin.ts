@@ -21,6 +21,7 @@ import ThreeView, {
 } from "@navaramap/three";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
 
+import { toLineGradient } from "./adapters/lineGradient";
 import {
   createLayoutEvaluators,
   createPaintEvaluators,
@@ -853,6 +854,16 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // Skip unsupported layers (toLayerDescription returns null for unsupported types)
     if (!layerDesc) {
       return;
+    }
+
+    // A gradient depends on the layer's source, which the description does
+    // not see.
+    if (layerDesc.type === "vector" && layerDesc.polyline) {
+      const gradient = toLineGradient(
+        styleLayer,
+        this.parsedStyle?.sources[styleLayer.source],
+      );
+      if (gradient) layerDesc.polyline.gradient = gradient;
     }
 
     // Add layer
