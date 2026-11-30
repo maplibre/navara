@@ -5,7 +5,7 @@ use proptest::prelude::*;
 
 use crate::tile::system::keep_drawn_descendants_tests::Coords;
 
-use super::expectation::ancestors_and_self;
+use super::expectation::{all_tiles, ancestors_and_self, children};
 use super::explorer::Explorer;
 
 #[derive(Clone, Copy, Debug)]
@@ -62,6 +62,14 @@ pub(super) enum Action {
     /// [`Action::ZoomOut`], then the coarser tile with the most drawn tiles
     /// under it fails for good.
     ZoomOutAndFail,
+    /// [`Action::LoadSelected`], then the children of the coarsest tile in
+    /// view the source has no data for, with drawn tiles under them and none
+    /// of them loaded, are selected, and those the source has data for fail
+    /// for good; then the camera turns east by 5.625° `steps` times, with a
+    /// pass each, then west likewise, and turns back: the tiles kept drawn
+    /// under the failed tiles leave the view one by one and are not drawn
+    /// again, while the tile without data stays selected.
+    FailUnderAbsentAndTurn(u8),
     /// [`Action::LoadSelected`] through a 90° wide view, then a pass through
     /// a 20° wide view turned by `steps * 11.25°`, and the view turns back.
     /// With a tight budget, the budget is twice the memory usage for that
@@ -95,6 +103,7 @@ pub(super) fn action() -> impl Strategy<Value = Action> {
         3 => (1..4u8, any::<bool>())
             .prop_map(|(steps, deliver)| Action::LoadSelectedAndGlance { steps, deliver }),
         1 => Just(Action::ZoomOutAndFail),
+        6 => (1..8u8).prop_map(Action::FailUnderAbsentAndTurn),
         2 => (1..4u8).prop_map(Action::GlanceOverBudget),
         2 => any::<u8>().prop_map(Action::SetBudget),
     ]
@@ -174,6 +183,36 @@ impl Explorer {
                     self.mock().failed.insert(c);
                 }
                 format!("ZoomOutAndFail(to {i}, {})", picked(c))
+            }
+            Action::FailUnderAbsentAndTurn(steps) => {
+                self.load_selected()?;
+                let x = self.absent_over_unloaded();
+                if let Some(x) = x {
+                    // Between the errors of `x` and of its children.
+                    let children_sse = children(x)
+                        .iter()
+                        .map(|c| self.probe_full(*c).sse)
+                        .fold(0., f64::max);
+                    self.set_max_sse((children_sse * self.probe_full(x).sse).sqrt());
+                    self.traverse_and_check()?;
+                    let absent = self.mock().absent.clone();
+                    for c in children(x) {
+                        if !absent.contains(&c) {
+                            self.reach.failed_in_view |= self.is_in_view(c);
+                            self.mock().failed.insert(c);
+                        }
+                    }
+                    self.traverse_and_check()?;
+                    let (lng, narrow) = self.camera;
+                    for direction in [1., -1.] {
+                        for step in 1..=steps {
+                            self.look(lng + direction * step as f64 * 5.625, narrow);
+                            self.traverse_and_check()?;
+                        }
+                    }
+                    self.look(lng, narrow);
+                }
+                format!("FailUnderAbsentAndTurn({steps}, under {})", picked(x))
             }
             Action::Glance { steps, deliver } => {
                 self.glance(steps, deliver)?;
@@ -268,5 +307,22 @@ impl Explorer {
         }
         self.look(lng, narrow);
         Ok(())
+    }
+
+    /// The coarsest tile in view the source has no data for, with drawn
+    /// tiles under its children and none of them loaded.
+    pub(super) fn absent_over_unloaded(&mut self) -> Option<Coords> {
+        let (max_zoom, _) = self.config();
+        let absent = self.mock().absent.clone();
+        let loaded = self.mock().loaded.clone().unwrap();
+        let drawn = self.drawn.clone();
+        all_tiles(max_zoom - 1).find(|&x| {
+            absent.contains(&x)
+                && self.is_in_view(x)
+                && children(x).iter().all(|c| !loaded.contains(c))
+                && drawn
+                    .iter()
+                    .any(|d| d.2 > x.2 + 1 && ancestors_and_self(*d).any(|a| a == x))
+        })
     }
 }

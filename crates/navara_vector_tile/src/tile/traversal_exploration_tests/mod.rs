@@ -5,7 +5,8 @@
 //! headlessly; only the source and the frontend are mocked. Each case also
 //! picks a [`explorer::Variant`] of the source: a clamp-to-ground (texturized) layer,
 //! a `min_zoom` with a small descent budget, tiles that parse to no
-//! features, tiles the source has no data for, a tight memory budget.
+//! features, tiles the source has no data for (some with data under only
+//! one child), a tight memory budget.
 //!
 //! # What it checks
 //!
@@ -35,7 +36,7 @@
 //!   a built tile above it may be draped there (the rule's clamp-to-ground
 //!   exception).
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
-//! - `settled-drape-sources-stable` (proposed): for a texturized layer, a
+//! - `settled-drape-sources-stable` (user-spec): for a texturized layer, a
 //!   pass over a settled view changes no drape source, so the drape is not
 //!   resolved again.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the

@@ -61,6 +61,9 @@ pub(super) struct Variant {
     /// A memory budget of [`TIGHT_BUDGET`] tiles, with the real load gate
     /// (nothing is delivered while it is closed) and eviction.
     pub(super) tight_budget: bool,
+    /// With `absent_tiles`, the source has data for only one child of each
+    /// tile it has no data for ([`Variant::is_absent_tile`]).
+    pub(super) lone_children: bool,
 }
 
 /// Each built tile costs one byte.
@@ -77,18 +80,28 @@ impl Variant {
             empty_tiles: bits & 4 != 0,
             tight_budget: bits & 8 != 0,
             absent_tiles: bits & 16 != 0,
+            lone_children: bits & 32 != 0,
         }
     }
 
     /// Half the tiles above `max_zoom`, as in an archive missing coarse
     /// levels, and every child of a third of the tiles, as in a sparse one
     /// whose parent is the finest data. The root is among them only with a
-    /// `max_zoom` of 3.
+    /// `max_zoom` of 3. With `lone_children`, so are the children of those
+    /// tiles but the first, as in an archive whose data there lies in one
+    /// corner.
     pub(super) fn is_absent_tile(&self, (x, y, z): Coords, max_zoom: usize) -> bool {
-        self.absent_tiles
-            && (z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
+        let is_listed = |(x, y, z): Coords| {
+            z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
                 || z > 0 && (x / 2 * 7 + y / 2 * 5 + z) % 3 == 0
-                || z == 0 && max_zoom == 3)
+                || z == 0 && max_zoom == 3
+        };
+        self.absent_tiles
+            && (is_listed((x, y, z))
+                || self.lone_children
+                    && z > 0
+                    && (x % 2, y % 2) != (0, 0)
+                    && is_listed((x / 2, y / 2, z - 1)))
     }
 
     /// The root among them.
@@ -147,6 +160,12 @@ pub(super) struct Reach {
     /// Settled with a built texturized tile where nothing is drawn, under a
     /// selected tile the source has no data for.
     pub(super) settled_built_under_absent: bool,
+    /// A tile stayed drawn under a selected tile that failed for good, under
+    /// a tile the source has no data for with no failed tile above it.
+    pub(super) kept_under_absent: bool,
+    /// Such a tile stopped being drawn while the tile without data stayed
+    /// selected.
+    pub(super) kept_released_under_absent: bool,
     /// Passes run, tiles that stopped being drawn, and the most in one pass.
     pub(super) passes: usize,
     pub(super) hidden: usize,
@@ -154,7 +173,7 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    pub(super) const NAMES: [&'static str; 21] = [
+    pub(super) const NAMES: [&'static str; 23] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -176,9 +195,11 @@ impl Reach {
         "off_view_evicted",
         "settled_gate_closed_in_band",
         "settled_built_under_absent",
+        "kept_under_absent",
+        "kept_released_under_absent",
     ];
 
-    pub(super) fn flags(&self) -> [bool; 21] {
+    pub(super) fn flags(&self) -> [bool; 23] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -201,6 +222,8 @@ impl Reach {
             self.off_view_evicted,
             self.settled_gate_closed_in_band,
             self.settled_built_under_absent,
+            self.kept_under_absent,
+            self.kept_released_under_absent,
         ]
     }
 }
@@ -875,6 +898,16 @@ impl Explorer {
         reach.zoom_out_hold |= before.intersection(after).any(has_selected_ancestor);
         reach.zoom_out_after_first_draw |= before.difference(previous).any(has_selected_ancestor);
         reach.kept_under_failed |= after.iter().any(|c| target.is_under_failed(*c));
+        let is_kept_under_absent = |c: &Coords| {
+            ancestors_and_self(*c).skip(1).any(|f| {
+                target.failed.contains(&f)
+                    && ancestors_and_self(f)
+                        .skip(1)
+                        .any(|x| target.absent.contains(&x) && !target.is_under_failed(x))
+            })
+        };
+        reach.kept_under_absent |= after.iter().any(is_kept_under_absent);
+        reach.kept_released_under_absent |= before.difference(after).any(is_kept_under_absent);
         reach.budget_spent_in_view |= !target.budget_culled.is_empty();
         let world = self.app.world();
         reach.retained |= !world
@@ -882,6 +915,24 @@ impl Explorer {
             .unwrap()
             .retained
             .is_empty();
+    }
+
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`], masked: `c` is under a
+    /// selected tile the source has no data for, below a tile under
+    /// `min_zoom` that failed for good.
+    pub(super) fn starts_under_absent_below_failed(
+        &self,
+        c: Coords,
+        selection: &Target,
+        failed: &FxHashSet<Coords>,
+    ) -> bool {
+        self.masked.masks(KnownBug::StartsUnderAbsentBelowFailed)
+            && ancestors_and_self(c).any(|a| {
+                selection.absent.contains(&a)
+                    && ancestors_and_self(a)
+                        .skip(1)
+                        .any(|f| f.2 < self.min_zoom() && failed.contains(&f))
+            })
     }
 
     /// A texturized tile stands in for selected tiles under it while they
@@ -961,6 +1012,7 @@ impl Explorer {
                 self.masked.masks(KnownBug::StartsUnderFailedTile) && selection.is_under_failed(c);
             if !ancestors_and_self(c).any(|a| target.contains(&a))
                 && !starts_under_failed_tile
+                && !self.starts_under_absent_below_failed(c, selection, failed)
                 && !self.is_texturized_fallback(c, target)
             {
                 return Err(format!(
@@ -1079,7 +1131,11 @@ impl Explorer {
         // no selected tile above them is (no tile is drawn under a drawn
         // one); the per-pass `draws-only-selected` checks that none starts
         // there.
-        let is_selected_or_kept = |c: &Coords| target.contains(c) || selection.is_under_failed(*c);
+        let is_selected_or_kept = |c: &Coords| {
+            target.contains(c)
+                || selection.is_under_failed(*c)
+                || self.starts_under_absent_below_failed(*c, &selection, &failed)
+        };
         let empty_built = self.empty_built();
         let shown: BTreeSet<Coords> = self
             .drawn
@@ -1116,18 +1172,21 @@ impl Explorer {
         if self.needs_update() {
             return Err("idle-means-settled: the settled view asks for another pass".to_string());
         }
-        if self.variant.texturized {
-            self.check_settled_drape_sources_stable()?;
-        }
         self.reach.evicted |= self.mock().evictions > 0;
+        // Last: it runs another pass, and the reach stays that of the cases.
+        if self.variant.texturized {
+            let reach = self.reach;
+            self.check_settled_drape_sources_stable()?;
+            self.reach = reach;
+        }
         Ok(())
     }
 
-    /// `settled-drape-sources-stable` (proposed): once settled, a pass with
+    /// `settled-drape-sources-stable`: once settled, a pass with
     /// nothing changed changes no drape source, so the drape is not resolved
     /// again.
     pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
-        // user: settled-drape-sources-stable (proposed)
+        // user: settled-drape-sources-stable
         let revision = self.app.world().resource::<VectorResolveRevision>().0;
         self.traverse_and_check()?;
         if self.app.world().resource::<VectorResolveRevision>().0 != revision {
@@ -1144,7 +1203,9 @@ impl Explorer {
     /// a selected tile (or the finest data) and no tile above it stands in,
     /// a terrain tile drapes no scene of that tile or of one under it. The
     /// scene of a built strict ancestor of that tile may still be draped
-    /// there: the rule's clamp-to-ground exception.
+    /// there: the rule's clamp-to-ground exception. A tile kept drawn under
+    /// a selected tile that failed for good drapes where it is drawn, with
+    /// the finer built scenes under it.
     pub(super) fn check_settled_drape(&mut self, selection: &Target) -> Result<(), String> {
         let (max_zoom, _) = self.config();
         let world = self.app.world();
@@ -1153,6 +1214,8 @@ impl Explorer {
                 && self.is_drawn_area(*c)
                 && selection.is_under_absent_alone(*c)
         });
+        // A built tile with no features covers its area.
+        let shown: BTreeSet<Coords> = self.drawn.union(&self.empty_built()).copied().collect();
         for c in all_tiles(max_zoom) {
             if !self.is_drawn_area(c) || !selection.is_under_absent_alone(c) {
                 continue;
@@ -1161,9 +1224,19 @@ impl Explorer {
                 .filter(|a| selection.absent.contains(a))
                 .last()
                 .unwrap();
+            // Under a selected tile that failed for good, the tiles drawn
+            // before stay: that rule decides there.
+            if selection.is_under_failed(absent) {
+                continue;
+            }
+            // Tiles kept drawn under a failed tile, and the finer built
+            // scenes under them, drape where they are drawn.
+            let is_kept = |s: Coords| {
+                ancestors_and_self(s).any(|a| shown.contains(&a) && selection.is_under_failed(a))
+            };
             let under_absent: Vec<Coords> = draped(&self.app, &self.scene, c)
                 .into_iter()
-                .filter(|s| ancestors_and_self(*s).any(|a| a == absent))
+                .filter(|s| ancestors_and_self(*s).any(|a| a == absent) && !is_kept(*s))
                 .collect();
             if !under_absent.is_empty() {
                 return Err(format!(

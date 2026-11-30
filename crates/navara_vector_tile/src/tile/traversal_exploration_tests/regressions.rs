@@ -421,3 +421,29 @@ fn it_should_change_no_drape_source_on_a_pass_over_a_settled_view_without_data()
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
+
+/// Tiles kept drawn under a failed tile, under one the source has no data
+/// for, leave the view while that tile stays selected: their scenes are
+/// not draped where nothing is drawn.
+#[test]
+fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 1,
+            deliver: true,
+        },
+        Look {
+            lng: 4,
+            narrow: false,
+        },
+        FailUnderAbsentAndTurn(4),
+    ];
+    run_variant(3, true, variant, KnownBugs::NONE, &actions).unwrap();
+}

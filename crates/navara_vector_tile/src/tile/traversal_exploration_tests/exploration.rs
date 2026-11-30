@@ -81,7 +81,7 @@ fn it_should_keep_the_traversal_rules_on_any_action_sequence() {
     let strategy = (
         2..=4usize,
         any::<bool>(),
-        0..32u8,
+        0..64u8,
         prop::collection::vec(action(), 0..MAX_ACTIONS),
     );
     let result = runner.run(&strategy, |(max_zoom, budget, variant, actions)| {

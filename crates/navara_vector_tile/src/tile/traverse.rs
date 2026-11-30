@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use navara_component::Priority;
 use std::ops::Range;
 
-use navara_core::{Aabb, Ellipsoid};
+use navara_core::{Aabb, Ellipsoid, TileXYZ};
 
 use navara_buffer_store::BufferStore;
 use navara_feature_component::{id::FeatureId, render::RenderableFeature};
@@ -19,7 +19,6 @@ use navara_tile_component::{
     terrain_height_for_tile,
 };
 use navara_window::Window;
-use rustc_hash::FxHashSet;
 
 use crate::{
     component::VectorTileFeatureMarker, data_requester::VectorTileDataRequesterQuery,
@@ -134,7 +133,7 @@ pub fn traverse_tile(
         } else {
             None
         };
-        record_drape_source(tile, tc, drape_source);
+        record_drape_source(tile, tc, handle, drape_source);
         return TraversalResult::NotFound;
     }
 
@@ -236,7 +235,7 @@ pub fn traverse_tile(
     } else {
         inherited_drape_source
     };
-    record_drape_source(tile, tc, drape_source);
+    record_drape_source(tile, tc, handle, drape_source);
 
     // Clamp LOD selection to the source's data-available floor: a tile below
     // `min_zoom` never counts as a leaf, so dynamic-SSE relaxation can coarsen
@@ -1041,6 +1040,7 @@ pub(crate) fn take_back(
     renderable_features: &mut Query<&mut RenderableFeature>,
 ) -> usize {
     let no_data = matches!(reason, TakeBack::NoData { .. });
+    let mut taken_back = vec![];
     let taken = activations.take_back(run.clone(), no_data, |handle, under_absent| {
         tc.kept_off_view.remove(&handle);
         write_activation(
@@ -1051,11 +1051,10 @@ pub(crate) fn take_back(
             renderable_features,
             false,
         );
-        if !no_data
-            && under_absent
-            && let Some(tile) = qt.qt.get_mut(handle)
-        {
-            record_drape_source(tile, tc, None);
+        if no_data {
+            taken_back.push(handle);
+        } else if under_absent && let Some(tile) = qt.qt.get_mut(handle) {
+            record_drape_source(tile, tc, handle, None);
         }
     });
     if let TakeBack::NoData {
@@ -1063,17 +1062,12 @@ pub(crate) fn take_back(
         self_sources,
     } = reason
     {
-        let kept: FxHashSet<TileHandle> = activations.queued[run.start..run.end - taken]
+        let kept: Vec<TileHandle> = activations.queued[run.start..run.end - taken]
             .iter()
             .map(|tile| tile.handle)
             .collect();
-        drop_drape_sources_under(
-            qt,
-            tc,
-            under,
-            &activations.self_sources[self_sources],
-            &kept,
-        );
+        taken_back.extend_from_slice(&activations.self_sources[self_sources]);
+        drop_drape_sources_under(qt, tc, under, &taken_back, kept);
     }
     taken
 }
@@ -1081,41 +1075,83 @@ pub(crate) fn take_back(
 /// Drops every tile under `under` that records itself as a drape source,
 /// except the `kept` ones and those under them. Records pointing to such a
 /// tile then read as stale in the resolve, and those pointing above `under`
-/// stay. Nothing else records a drape source between two traversals, so
-/// once `under` went through this in the previous traversal, only the tiles
-/// that recorded themselves in this one (`self_sources`) are left to drop;
-/// otherwise the whole subtree is walked once.
+/// stay. Only a built tile records itself, so the tiles looked at are the
+/// rendered ones: the resolve finds a tile by its coordinates, also where a
+/// tile between it and `under` was removed.
+///
+/// Nothing records a drape source between two traversals. So when the
+/// previous traversal went through this for `under` too, only these can
+/// record themselves where it dropped them: `candidates` (the tiles taken
+/// back and those that recorded themselves in this traversal) and the
+/// tiles kept then but not now, with those under them. Otherwise every
+/// rendered tile under `under` is looked at.
 fn drop_drape_sources_under(
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
     under: TileHandle,
-    self_sources: &[TileHandle],
-    kept: &FxHashSet<TileHandle>,
+    candidates: &[TileHandle],
+    kept: Vec<TileHandle>,
 ) {
-    tc.no_data_tiles.insert(under);
-    if tc.previous_no_data_tiles.contains(&under) {
-        for &handle in self_sources {
-            if !kept.contains(&handle)
-                && let Some(tile) = qt.qt.get_mut(handle)
-            {
-                record_drape_source(tile, tc, None);
+    let coords_of =
+        |qt: &VectorTileQuadtree, handle: TileHandle| qt.qt.get(handle).map(|tile| tile.coords);
+    let kept_coords: Vec<TileXYZ> = kept
+        .iter()
+        .filter_map(|handle| coords_of(qt, *handle))
+        .collect();
+    let is_kept = |coords: TileXYZ| kept_coords.iter().any(|k| is_at_or_under(coords, *k));
+    let under_coords = coords_of(qt, under).unwrap();
+    // Areas whose rendered tiles are looked at, and whether the area's own
+    // tile is among them.
+    let mut areas: Vec<(TileXYZ, bool)> = vec![];
+    match tc.previous_no_data_tiles.remove(&under) {
+        Some(previously_kept) => {
+            for &handle in candidates {
+                if let Some(tile) = qt.qt.get_mut(handle)
+                    && tile.ready_parent_tile_handle == Some(handle)
+                    && !is_kept(tile.coords)
+                {
+                    record_drape_source(tile, tc, handle, None);
+                }
+            }
+            for handle in previously_kept {
+                if !kept.contains(&handle)
+                    && let Some(coords) = coords_of(qt, handle)
+                {
+                    areas.push((coords, true));
+                }
             }
         }
-        return;
+        None => areas.push((under_coords, false)),
     }
-    let mut stack: Vec<TileHandle> = qt.qt.get(under).unwrap().children.clone();
-    while let Some(handle) = stack.pop() {
-        if kept.contains(&handle) {
-            continue;
-        }
-        let Some(tile) = qt.qt.get_mut(handle) else {
-            continue;
-        };
-        stack.extend_from_slice(&tile.children);
-        if tile.ready_parent_tile_handle == Some(handle) {
-            record_drape_source(tile, tc, None);
+    if !areas.is_empty() {
+        let in_areas: Vec<TileHandle> = tc
+            .rendered_tile_caches
+            .keys()
+            .copied()
+            .filter(|handle| {
+                coords_of(qt, *handle).is_some_and(|coords| {
+                    !is_kept(coords)
+                        && areas.iter().any(|(area, with_own)| {
+                            is_at_or_under(coords, *area) && (*with_own || coords != *area)
+                        })
+                })
+            })
+            .collect();
+        for handle in in_areas {
+            let tile = qt.qt.get_mut(handle).unwrap();
+            if tile.ready_parent_tile_handle == Some(handle) {
+                record_drape_source(tile, tc, handle, None);
+            }
         }
     }
+    tc.no_data_tiles.insert(under, kept);
+}
+
+/// Whether `coords` is the tile `area` or one under it.
+fn is_at_or_under(coords: TileXYZ, area: TileXYZ) -> bool {
+    area.z <= coords.z
+        && coords.x >> (coords.z - area.z) == area.x
+        && coords.y >> (coords.z - area.z) == area.y
 }
 
 /// Whether the traversal descended through the tile in the last pass: a
@@ -1422,16 +1458,20 @@ pub fn spawn_tile_entity(
     tc.rendered_tile_caches.insert(tile_handle, e.id());
 }
 
-/// Record `tile`'s drape source, flagging `tc` when it changed: the drape
-/// source hand-over re-resolves the shown terrain tiles only then.
+/// Records `tile`'s (`handle`'s) drape source, keeping the record it had
+/// when the traversal started in `tc`: [`TileCacheManager::take_drape_sources_changed`]
+/// compares the two once the traversal ends.
 fn record_drape_source(
     tile: &mut VectorTile,
     tc: &mut TileCacheManager,
+    handle: TileHandle,
     drape_source: Option<TileHandle>,
 ) {
     if tile.ready_parent_tile_handle != drape_source {
+        tc.drape_sources_before
+            .entry(handle)
+            .or_insert(tile.ready_parent_tile_handle);
         tile.ready_parent_tile_handle = drape_source;
-        tc.drape_sources_changed = true;
     }
 }
 
@@ -1660,17 +1700,62 @@ mod test {
         assert_eq!(handles(&pending), vec![11, 13]);
     }
 
+    /// `under` is the root, nothing is drawn under it but `KEPT` (z1), and
+    /// the built `UNDER_KEPT` (z2) under it records itself. Whether the
+    /// previous traversal dropped the drape sources under the root too or
+    /// not, `UNDER_KEPT` stays a drape source, and once `KEPT` is no longer
+    /// kept, neither stays one.
     #[test]
-    fn it_should_flag_only_a_changed_drape_source() {
-        let mut tile = VectorTile::new(navara_core::TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+    fn it_should_drop_the_same_drape_sources_whatever_the_previous_traversal_dropped() {
+        const KEPT: (usize, usize, usize) = (0, 0, 1);
+        const UNDER_KEPT: (usize, usize, usize) = (0, 0, 2);
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        let init = |(x, y, z)| VectorTile::new(TileXYZ { x, y, z }, 0., 0.);
+        qt.qt.initialize_zero(&init);
+        let root = qt.qt.zero().unwrap().handle();
+        let kept = qt.qt.initialize_leaf(KEPT, &init).unwrap();
+        let under_kept = qt.qt.initialize_leaf(UNDER_KEPT, &init).unwrap();
+        let mut tc = TileCacheManager::default();
+        for handle in [kept, under_kept] {
+            qt.qt.get_mut(handle).unwrap().ready_parent_tile_handle = Some(handle);
+            tc.rendered_tile_caches.insert(handle, Entity::PLACEHOLDER);
+        }
+        let records = |qt: &VectorTileQuadtree| {
+            [kept, under_kept].map(|h| qt.qt.get(h).unwrap().ready_parent_tile_handle)
+        };
+
+        for previous_traversal_dropped in [false, true, true] {
+            if !previous_traversal_dropped {
+                tc.no_data_tiles.clear();
+            }
+            tc.previous_no_data_tiles = std::mem::take(&mut tc.no_data_tiles);
+            drop_drape_sources_under(&mut qt, &mut tc, root, &[under_kept], vec![kept]);
+            assert_eq!(records(&qt), [Some(kept), Some(under_kept)]);
+        }
+
+        tc.previous_no_data_tiles = std::mem::take(&mut tc.no_data_tiles);
+        drop_drape_sources_under(&mut qt, &mut tc, root, &[], vec![]);
+        assert_eq!(records(&qt), [None, None]);
+    }
+
+    #[test]
+    fn it_should_flag_only_a_drape_source_that_changed_over_the_traversal() {
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        qt.qt
+            .initialize_zero(&|(x, y, z)| VectorTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let handle = qt.qt.zero().unwrap().handle();
         let mut tc = TileCacheManager::default();
 
-        record_drape_source(&mut tile, &mut tc, None);
-        assert!(!tc.drape_sources_changed);
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, None);
+        assert!(!tc.take_drape_sources_changed(&qt));
 
-        record_drape_source(&mut tile, &mut tc, Some(1));
-        assert!(tc.drape_sources_changed);
-        assert_eq!(tile.ready_parent_tile_handle, Some(1));
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, Some(1));
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, None);
+        assert!(!tc.take_drape_sources_changed(&qt));
+
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, Some(1));
+        assert!(tc.take_drape_sources_changed(&qt));
+        assert_eq!(qt.qt.get(handle).unwrap().ready_parent_tile_handle, Some(1));
     }
 
     /// The camera stands 10 m above the equator at lng 0° and looks north,

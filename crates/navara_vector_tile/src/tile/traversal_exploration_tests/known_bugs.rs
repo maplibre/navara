@@ -20,14 +20,18 @@ pub(super) enum KnownBug {
     /// A texturized tile falls back to drawing itself over drawn tiles under
     /// it while the selected tiles replacing them are not on screen yet.
     TexturizedFallbackOverDrawn,
+    /// A tile under a selected tile the source has no data for, below a
+    /// tile under `min_zoom` that failed for good, starts being drawn.
+    StartsUnderAbsentBelowFailed,
 }
 
 impl KnownBug {
-    pub(super) const ALL: [KnownBug; 4] = [
+    pub(super) const ALL: [KnownBug; 5] = [
         KnownBug::RootTakesOverUnbuilt,
         KnownBug::StartsUnderFailedTile,
         KnownBug::BudgetDropsDrawnTiles,
         KnownBug::TexturizedFallbackOverDrawn,
+        KnownBug::StartsUnderAbsentBelowFailed,
     ];
 }
 
@@ -54,6 +58,11 @@ impl KnownBugs {
 
     pub(super) fn all_masked() -> Self {
         KnownBugs(u8::MAX)
+    }
+
+    /// Every known bug but `bug`.
+    pub(super) fn all_but(bug: KnownBug) -> Self {
+        KnownBugs(!(1 << bug as u8))
     }
 
     pub(super) fn masks(self, bug: KnownBug) -> bool {
@@ -149,4 +158,26 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_one
         },
     ];
     run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+#[test]
+#[ignore = "bug: a tile under a selected tile without data at the source, below a tile under min_zoom that failed for good, starts being drawn"]
+fn it_should_start_no_tile_under_a_selected_tile_without_data_below_a_failed_tile() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        min_zoom_budget: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 2,
+            narrow: true,
+        },
+        FailUnderAbsentAndTurn(1),
+        SetMaxSse(5),
+    ];
+    let masked = KnownBugs::all_but(KnownBug::StartsUnderAbsentBelowFailed);
+    run_variant(3, true, variant, masked, &actions).unwrap();
 }

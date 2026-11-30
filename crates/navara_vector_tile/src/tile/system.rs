@@ -157,7 +157,12 @@ pub fn update_tiles(
                 tc.previous_pass_frame = tc.last_rendered_frame;
             }
             tc.kept_off_view.clear();
-            tc.previous_no_data_tiles = std::mem::take(&mut tc.no_data_tiles);
+            let tc_inner = &mut *tc;
+            std::mem::swap(
+                &mut tc_inner.previous_no_data_tiles,
+                &mut tc_inner.no_data_tiles,
+            );
+            tc.no_data_tiles.clear();
             tc.is_updated_in_this_frame = true;
             tc.last_rendered_frame = frame.rendered_frame();
 
@@ -295,7 +300,7 @@ pub fn update_tiles(
                 &mut renderable_features,
             );
 
-            if std::mem::take(&mut tc.drape_sources_changed) {
+            if tc.take_drape_sources_changed(&qt) {
                 terrain.2.bump();
             }
         }
