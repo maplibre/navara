@@ -113,10 +113,14 @@ The shaders need each fragment's distance along the line. The geometry builders
   (`LineProgress::Mercator`): the GeoJSON tiler records where each piece it
   clips out of a line starts and ends on the whole line, as fractions of its
   Web Mercator length taken before simplification (`TileLine::progress`), and
-  the builder spreads that range over the piece by its own length. Vector
-  tiles have no such range and draw without a gradient. The stops are baked
-  into a ramp texture over the progress range the mesh's lines cover
-  (`bakeLineGradientRamp`), as MapLibre bakes one per tile's piece of a line.
+  the builder spreads that range over the piece by its own length. A polygon
+  outline has no progress: its vertices carry `-1`, which the shaders draw
+  with the gradient's color at progress 0 (`nvr_uLineGradientStart`), as
+  MapLibre does. Vector tiles have no progress and draw without a gradient.
+  The stops are baked into a ramp texture over the progress range the
+  mesh's lines cover (`bakeLineGradientRamp`), as MapLibre bakes one per
+  tile's piece of a line, widened up to 4096 texels (and the device's
+  texture size) so that close stops keep about four texels apart.
 - **Upload on first dash.** A line that is never dashed never uploads its
   dash data. The flat mesh keeps `line_distance_and_ends` off the geometry
   until it registers a pattern other than the solid row, or any per-feature
