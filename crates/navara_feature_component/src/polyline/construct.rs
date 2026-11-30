@@ -24,9 +24,7 @@ pub fn construct_polyline_feature(
         positions.push(crs.to_lle(WGS84_64, vec3, material.height));
     }
 
-    let extent = Extent::from_points(&latlngs);
-
-    create_polyline_geometry(
+    let geometry = create_polyline_geometry(
         WGS84_64,
         PolylineGeometryOptions {
             positions,
@@ -35,8 +33,9 @@ pub fn construct_polyline_feature(
             ring,
             ..Default::default()
         },
-    )
-    .map(|g| (extent, g))
+    )?;
+    // `from_points` panics on no points; a built line has at least two.
+    Some((Extent::from_points(&latlngs), geometry))
 }
 
 /// Constructs a flat polyline feature geometry suitable for texture rendering.
@@ -57,4 +56,28 @@ pub fn construct_flat_polyline_feature(
         width: material.width,
         ring,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn construct(coords: Vec<f64>) -> bool {
+        construct_polyline_feature(
+            &PolylineMaterial::default(),
+            coords,
+            &CRS::Geographic,
+            true,
+            false,
+        )
+        .is_some()
+    }
+
+    #[test]
+    fn fewer_than_two_distinct_positions_make_no_line() {
+        assert!(!construct(vec![]));
+        assert!(!construct(vec![139.0, 35.0, 0.0]));
+        assert!(!construct(vec![139.0, 35.0, 0.0, 139.0, 35.0, 0.0]));
+        assert!(construct(vec![139.0, 35.0, 0.0, 139.1, 35.1, 0.0]));
+    }
 }

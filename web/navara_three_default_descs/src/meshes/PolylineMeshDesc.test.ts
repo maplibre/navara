@@ -10,8 +10,7 @@ const enhancer = vi.hoisted(() => ({ base: {} as Record<string, unknown> }));
 
 // Importing the real @navaramap/three touches WASM at module load. The base
 // class is stubbed down to what the desc calls, and the WASM geometry builder
-// to its contract: `undefined` below two distinct positions, and a throw on an
-// empty ring, where the Rust builder panics.
+// to its contract: `undefined` below two distinct positions.
 vi.mock("@navaramap/three", async () => {
   const { Matrix4, Mesh, Vector3 } = await import("three");
   class MeshDescWithSelectiveEffect {
@@ -72,7 +71,7 @@ vi.mock("@navaramap/three", async () => {
       transformShader: () => {},
     }),
     buildPolylineGeometry: (ring: Float64Array) => {
-      if (ring.length === 0) throw new Error("RuntimeError: unreachable");
+      if (ring.length === 0) return undefined;
       let distinct = 1;
       for (let i = 3; i < ring.length; i += 3) {
         if (
@@ -182,10 +181,16 @@ describe("PolylineMeshDesc empty line", () => {
     expect(drawsNothing(mesh.geometry)).toBe(true);
     expect(disposeLine).toHaveBeenCalled();
 
+    const emptyGeometry = mesh.geometry;
+    const disposeEmpty = vi.spyOn(emptyGeometry, "dispose");
     desc.onUpdateConfig({ polyline: { positions: [A] } });
-    expect(drawsNothing(mesh.geometry)).toBe(true);
+    desc.onUpdateConfig({ polyline: { positions: [B] } });
+    // A line that stays empty keeps its geometry.
+    expect(mesh.geometry).toBe(emptyGeometry);
+    expect(disposeEmpty).not.toHaveBeenCalled();
 
     desc.onUpdateConfig({ polyline: { positions: [A, B, C] } });
+    expect(disposeEmpty).toHaveBeenCalled();
     expect(desc.raw).toBe(mesh);
     expect(drawsNothing(mesh.geometry)).toBe(false);
     expect(mesh.geometry.getAttribute("attrBatchId").getX(0)).toBe(7);

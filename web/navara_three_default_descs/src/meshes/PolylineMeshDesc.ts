@@ -77,12 +77,15 @@ export type PolylineMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
 type PolylineMeshInstance = FeatureMesh<ShaderMaterial, PolylineMeshEventMap>;
 
-/** A built line; an empty line has no `extent` and a geometry without attributes. */
-type BuiltLine = {
-  geometry: BufferGeometry;
-  extent?: GeographicExtent;
-  lineSegments: Float32Array;
-};
+/** A built line, or an empty one: fewer than two distinct positions. */
+type BuiltLine =
+  | {
+      empty: false;
+      geometry: BufferGeometry;
+      extent: GeographicExtent;
+      lineSegments: Float32Array;
+    }
+  | { empty: true };
 
 /**
  * Style keys the geometry builder reads; patching one rebuilds the geometry.
@@ -140,7 +143,10 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private readonly lineSegments: { value: DataTexture | null } = {
     value: null,
   };
-  /** Whether the current geometry is an empty line. */
+  /**
+   * Whether the line is empty. Its geometry then has no index and no
+   * `position`, for which three.js issues no draw.
+   */
   private empty = false;
   private readonly ground = new GroundVolumeWatch(
     this.view,
@@ -198,7 +204,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     material.lights = true;
 
     const mesh = new FeatureMesh<ShaderMaterial, PolylineMeshEventMap>(
-      built.geometry,
+      built.empty ? new BufferGeometry() : built.geometry,
       material,
       this.pickBatchId ?? 0,
       (pickable: boolean) => this.enhancer?.update({ base: { pickable } }),
@@ -293,11 +299,6 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     return this.dashRow;
   }
 
-  private setSegmentTable(table: Float32Array): void {
-    this.lineSegments.value?.dispose();
-    this.lineSegments.value = createLineSegmentTextureReleasedOnUpload(table);
-  }
-
   private effectIdsMask(): number {
     return this._effectIds.length > 0
       ? this.ctx.selectiveEffectRegistry.computeMask(this._effectIds)
@@ -359,16 +360,28 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   private replaceGeometry(built: BuiltLine): void {
-    if (!this._instance) return;
+    // A line that stays empty, e.g. one position following the pointer, keeps
+    // its geometry.
+    if (!this._instance || (built.empty && this.empty)) return;
     this._instance.geometry.dispose();
-    this._instance.geometry = built.geometry;
+    this._instance.geometry = built.empty
+      ? new BufferGeometry()
+      : built.geometry;
     this.adoptLine(built);
   }
 
   /** Takes the segment table and ground extent of the new geometry. */
   private adoptLine(built: BuiltLine): void {
-    this.empty = !built.extent;
-    this.setSegmentTable(built.lineSegments);
+    this.empty = built.empty;
+    this.lineSegments.value?.dispose();
+    if (built.empty) {
+      this.lineSegments.value = null;
+      this.ground.watch(undefined);
+      return;
+    }
+    this.lineSegments.value = createLineSegmentTextureReleasedOnUpload(
+      built.lineSegments,
+    );
     this.ground.watch(isClampedToGround(this.style) ? built.extent : undefined);
   }
 
@@ -383,28 +396,18 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         "PolylineMesh takes a single line; add one mesh per part of a multi-line",
       );
     }
+    // `positions: []` has no ring at all.
     const ring: Float64Array | undefined = positions.rings[0];
-    // The builder panics on an empty ring; one position is no line either.
     // TODO: Build on a worker. This runs on the main thread for every position update.
     const built =
-      ring !== undefined && ring.length >= 6
-        ? buildPolylineGeometry(
-            ring,
-            positions.geocentric,
-            style.ring ?? false,
-            toGeometryMaterial<PolylineGeometryMaterial>(
-              style,
-              NON_GEOMETRY_KEYS,
-            ),
-          )
-        : undefined;
-    if (!built) {
-      // Three.js issues no draw for a geometry without an index or a `position`.
-      return {
-        geometry: new BufferGeometry(),
-        lineSegments: new Float32Array(),
-      };
-    }
+      ring &&
+      buildPolylineGeometry(
+        ring,
+        positions.geocentric,
+        style.ring ?? false,
+        toGeometryMaterial<PolylineGeometryMaterial>(style, NON_GEOMETRY_KEYS),
+      );
+    if (!built) return { empty: true };
     const geometry = new BufferGeometry();
     geometry.setAttribute("position", new BufferAttribute(built.position, 3));
     geometry.setAttribute(
@@ -446,6 +449,7 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     // `position` holds world-space coordinates, used for depth sorting.
     geometry.computeBoundingSphere();
     return {
+      empty: false,
       geometry,
       extent: built.extent,
       lineSegments: built.lineSegments,
