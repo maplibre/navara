@@ -1,6 +1,13 @@
-import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+
+import { initSync } from "@navaramap/engine";
+import { beforeAll, describe, it, expect, vi } from "vitest";
 
 import { JsStyleEngine } from "../engine/JsStyleEngine";
+import { RustStyleEngine } from "../engine/RustStyleEngine";
+import type { StyleEngine } from "../engine/StyleEngine";
 import type { StyleLayer } from "../engine/types";
 
 import {
@@ -721,8 +728,23 @@ describe("line-blur", () => {
 
 // standard: MapLibre Style Spec line-cap
 // ref: https://maplibre.org/maplibre-style-spec/layers/#line-cap
-describe("line-cap", () => {
-  const engine = new JsStyleEngine();
+describe.each([
+  ["JsStyleEngine", () => new JsStyleEngine()],
+  // The engine the plugin uses.
+  ["RustStyleEngine", () => new RustStyleEngine()],
+] as const)("line-cap with %s", (_name, createEngine) => {
+  let engine: StyleEngine;
+  beforeAll(() => {
+    initSync({
+      module: readFileSync(
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../wasm/navara_engine/navara_wasm_bg.wasm",
+        ),
+      ),
+    });
+    engine = createEngine();
+  });
   const line = (lineCap: unknown): StyleLayer =>
     ({
       id: "lines",
@@ -778,6 +800,14 @@ describe("line-cap", () => {
   it("writes a butt that a global-state expression reaches", () => {
     const expr = ["case", ["global-state", "rounded"], "round", "butt"];
     expect(capAt(expr, {}, 10)).toBe("butt");
+  });
+
+  // MapLibre falls back to the spec default for a value that is not a cap.
+  it("takes a value that is not a cap as butt", () => {
+    const expr = ["step", ["zoom"], ["get", "cap"], 12, "round"];
+    expect(capAt(expr, { cap: "bogus" }, 10)).toBe("butt");
+    expect(capAt(expr, { cap: 3 }, 10)).toBe("butt");
+    expect(capAt(["get", "cap"], { cap: "bogus" }, 10)).toBeUndefined();
   });
 });
 

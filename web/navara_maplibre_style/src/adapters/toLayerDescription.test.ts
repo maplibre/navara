@@ -331,6 +331,8 @@ describe("toLayerDescription", () => {
       expect(capOf({ "line-cap": "round" })).toBe("round");
       expect(capOf({ "line-cap": "square" })).toBe("square");
       expect(capOf({ "line-cap": "butt" })).toBe("butt");
+      // MapLibre falls back to the spec default for a value that is not a cap.
+      expect(capOf({ "line-cap": "bogus" })).toBe("butt");
       // The polyline's default cap is butt, the spec default.
       expect(capOf(undefined)).toBeUndefined();
       // An expression is evaluated per feature.

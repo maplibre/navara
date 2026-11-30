@@ -7,6 +7,7 @@ import {
   Color,
   type Anchor,
   type GeometryType,
+  type LineCap,
   type TextAlign,
   type VariableAnchor,
 } from "@navaramap/three";
@@ -61,13 +62,27 @@ type EvaluatedResult = {
   outlineBlur?: number;
 };
 
-type LineCap = "butt" | "round" | "square";
+/**
+ * A MapLibre `line-cap` value as Navara's cap, which has the same names. A
+ * value that is not a cap is butt, the spec default.
+ */
+function toLineCap(value: unknown): LineCap {
+  return value === "round" || value === "square" ? value : "butt";
+}
 
-/** A MapLibre `line-cap` value, which names the same caps as Navara's. */
-export function toLineCap(value: unknown): LineCap | undefined {
-  return value === "butt" || value === "round" || value === "square"
-    ? value
-    : undefined;
+/**
+ * How a line layer applies its `line-cap`: a constant is the layer material's
+ * cap (toLayerDescription), and an expression is evaluated per feature
+ * (createLayoutEvaluators). Undefined when the style does not set it, which
+ * leaves the material's default, butt.
+ */
+export function lineCapOf(
+  styleLayer: StyleLayer,
+): { constant: LineCap } | { expression: ValueExpression } | undefined {
+  const value = styleLayer.layout?.["line-cap"];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return { constant: toLineCap(value) };
+  return { expression: value as ValueExpression };
 }
 
 /** Navara's outline unit: pixels of text drawn 64 pixels tall. */
@@ -260,14 +275,12 @@ export function createLayoutEvaluators(
   };
 
   if (styleLayer.type === "line") {
-    // A constant or unset `line-cap` is the layer material's cap
-    // (toLayerDescription); only an expression is evaluated per feature.
-    const lineCap = styleLayer.layout?.["line-cap"];
+    const lineCap = lineCapOf(styleLayer);
     const spec = engine.getLayoutSpec("line", "line-cap");
-    if (spec && lineCap != null && typeof lineCap !== "string") {
+    if (spec && lineCap && "expression" in lineCap) {
       evaluators["line-cap"] = createWrappedEvaluator(
         "line-cap",
-        lineCap as ValueExpression,
+        lineCap.expression,
         spec,
       );
     }
@@ -428,26 +441,32 @@ function processLineLayer(
   if (
     typeof lineBlur === "number" &&
     Number.isFinite(lineBlur) &&
-    (lineBlur !== 0 || lineValueCanChange(styleLayer, "paint", "line-blur"))
+    (lineBlur !== 0 || lineValueCanChange(styleLayer, "line-blur"))
   ) {
     result.blur = lineBlur;
   }
 
-  // Set only for an expression; see createLayoutEvaluators. A feature left
-  // unwritten draws a butt cap: the material's, which such a layer leaves
-  // unset, or the solid row once another feature has written its own.
-  const lineCap = toLineCap(layoutValues?.["line-cap"]);
-  if (
-    lineCap !== undefined &&
-    (lineCap !== "butt" || lineValueCanChange(styleLayer, "layout", "line-cap"))
-  ) {
-    result.cap = lineCap;
+  // Evaluated only for an expression (lineCapOf). A feature left unwritten
+  // draws a butt cap: the material's, which such a layer leaves unset, or the
+  // solid row once another feature has written its own.
+  if (layoutValues && "line-cap" in layoutValues) {
+    const lineCap = toLineCap(layoutValues["line-cap"]);
+    if (lineCap !== "butt" || lineValueCanChange(styleLayer, "line-cap")) {
+      result.cap = lineCap;
+    }
   }
 }
 
-const lineValueCanChangeByLayer = new WeakMap<
+const LINE_VALUE_SECTIONS = {
+  "line-blur": "paint",
+  "line-cap": "layout",
+} as const;
+
+type LineValueKey = keyof typeof LINE_VALUE_SECTIONS;
+
+const lineValuesCanChangeByLayer = new WeakMap<
   StyleLayer,
-  Map<string, boolean>
+  Record<LineValueKey, boolean>
 >();
 
 /**
@@ -460,23 +479,23 @@ const lineValueCanChangeByLayer = new WeakMap<
  */
 function lineValueCanChange(
   styleLayer: StyleLayer,
-  section: "paint" | "layout",
-  key: "line-blur" | "line-cap",
+  key: LineValueKey,
 ): boolean {
-  let byKey = lineValueCanChangeByLayer.get(styleLayer);
-  if (byKey === undefined) {
-    byKey = new Map();
-    lineValueCanChangeByLayer.set(styleLayer, byKey);
-  }
-  let canChange = byKey.get(key);
+  let canChange = lineValuesCanChangeByLayer.get(styleLayer);
   if (canChange === undefined) {
-    const properties = styleLayer[section] as
-      Record<string, unknown> | undefined;
-    const expr = properties?.[key];
-    canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
-    byKey.set(key, canChange);
+    const exprCanChange = (k: LineValueKey) => {
+      const section = styleLayer[LINE_VALUE_SECTIONS[k]] as
+        Record<string, unknown> | undefined;
+      const expr = section?.[k];
+      return expressionUsesZoom(expr) || expressionUsesState(expr);
+    };
+    canChange = {
+      "line-blur": exprCanChange("line-blur"),
+      "line-cap": exprCanChange("line-cap"),
+    };
+    lineValuesCanChangeByLayer.set(styleLayer, canChange);
   }
-  return canChange;
+  return canChange[key];
 }
 
 /**
