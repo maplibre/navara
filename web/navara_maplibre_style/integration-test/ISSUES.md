@@ -73,7 +73,7 @@ are not drawn.
 
 ### Lines are drawn too wide at z2 in 100 px canvases
 
-Seen in cases skipped for `line-cap` and `line-join`, rendered with
+Seen in cases skipped for `line-join`, rendered with
 `RENDER_INCLUDE_UNSUPPORTED=1`.
 
 - `line-gradient/gradient`, `line-gradient/gradient-shared-source`,
