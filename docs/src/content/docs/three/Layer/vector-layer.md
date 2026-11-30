@@ -127,6 +127,65 @@ Each derived representation is a full-featured instance of its material. A bound
 
 On tiled rendering paths (vector tile sources, or materials with `tiled` / `clampToGround`), derivation walks each tile's clipped rings. Boundary polylines handle this automatically: edges introduced by tile clipping are dropped, so tile outlines never render through polygon interiors. Points derived from polygon vertices on vector tiles can still appear at clip-introduced vertices near tile edges. If that matters, prefer an untiled GeoJSON layer for point derivation. A polygon that spans several vector tiles gets a billboard or label in each tile that holds part of it.
 
+### Outlining clamped polygons
+
+A `polyline` material with `geometryTypes: ["polygon"]` next to the `polygon` material of a clamped layer draws a line along every ring of each polygon, holes included. An edge shared by two neighboring polygons gets a line too, so neighboring polygons of the same color stay distinguishable. On a vector tile source, the edges that tile clipping adds are not drawn.
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+import { TileJsonPlugin } from "@navaramap/three-plugins";
+
+const view = new ThreeView<DefaultDescriptions>({ container });
+view.addPlugin(new DefaultPlugin());
+const tilejson = new TileJsonPlugin();
+view.addPlugin(tilejson);
+await view.init();
+
+view.setCamera({
+  lng: 139.7622,
+  lat: 35.6745,
+  height: 600,
+  heading: 30,
+  pitch: -60,
+  roll: 0,
+});
+
+// A basemap for the polygons to drape on, lit by an ambient light.
+view.addLight({ ambient: {} });
+const basemap = await tilejson.addSource({
+  type: "raster-tile",
+  url: "https://papers.reearth.land/styles/protomaps-light/tilejson.json",
+});
+view.addLayer({ type: "raster", source: basemap });
+
+// OpenMapTiles building footprints.
+// Credit: OpenFreeMap © OpenMapTiles Data from OpenStreetMap (https://openfreemap.org/)
+const tiles = await tilejson.addSource({
+  type: "vector-tile",
+  url: "https://tiles.openfreemap.org/planet",
+});
+
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["building"],
+  polygon: {
+    color: new Color().setStyle("#8a93a6"),
+    clampToGround: true,
+  },
+  polyline: {
+    color: new Color().setStyle("#f4f7ff"),
+    width: 1.5,
+    clampToGround: true,
+    geometryTypes: ["polygon"],
+  },
+});
+```
+
 ### Placing labels and sprites along lines
 
 With `"line"` or `"polygon"` in `geometryTypes`, the `point`, `billboard`, and `text` materials also accept `placement`:
