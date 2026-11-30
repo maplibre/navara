@@ -718,7 +718,19 @@ describe("line-blur", () => {
 
   it("maps a constant to the line's blur, in pixels", () => {
     expect(blurAt(4, {}, 10)).toBe(4);
-    expect(blurAt(0, {}, 10)).toBe(0);
+  });
+
+  // The material's blur, 0 under the plugin, draws an unwritten feature.
+  it("leaves blur unset for a 0 that does not change with zoom", () => {
+    expect(blurAt(0, {}, 10)).toBeUndefined();
+    expect(blurAt(["get", "glow"], { glow: 0 }, 10)).toBeUndefined();
+  });
+
+  // A feature keeps the last blur written for it.
+  it("writes a 0 that a zoom expression reaches", () => {
+    const expr = ["step", ["zoom"], 0, 12, 5];
+    expect(blurAt(expr, {}, 10)).toBe(0);
+    expect(blurAt(expr, {}, 13)).toBe(5);
   });
 
   it("follows a zoom expression", () => {

@@ -20,7 +20,10 @@ import {
   type SymbolLayer,
   type ValueExpression,
 } from "../engine/types";
-import { expressionUsesFeatureData } from "../utils/expressionHelpers";
+import {
+  expressionUsesFeatureData,
+  expressionUsesZoom,
+} from "../utils/expressionHelpers";
 
 import {
   fromRadialOffset,
@@ -390,6 +393,7 @@ function processFillExtrusionLayer(
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
     result,
@@ -404,9 +408,31 @@ function processLineLayer(
   }
 
   const lineBlur = paintValues["line-blur"];
-  if (typeof lineBlur === "number" && Number.isFinite(lineBlur)) {
+  if (
+    typeof lineBlur === "number" &&
+    Number.isFinite(lineBlur) &&
+    (lineBlur !== 0 || lineBlurUsesZoom(styleLayer))
+  ) {
     result.blur = lineBlur;
   }
+}
+
+const lineBlurUsesZoomByLayer = new WeakMap<StyleLayer, boolean>();
+
+/**
+ * Whether the layer's `line-blur` changes with zoom. A feature keeps the last
+ * blur written for it, so only such a layer has to write a blur of 0; any
+ * other feature at 0 is left unwritten and draws the material's blur, 0 here,
+ * without a per-feature slot or shader variant.
+ */
+function lineBlurUsesZoom(styleLayer: StyleLayer): boolean {
+  let usesZoom = lineBlurUsesZoomByLayer.get(styleLayer);
+  if (usesZoom === undefined) {
+    const paint = styleLayer.paint as Record<string, unknown> | undefined;
+    usesZoom = expressionUsesZoom(paint?.["line-blur"]);
+    lineBlurUsesZoomByLayer.set(styleLayer, usesZoom);
+  }
+  return usesZoom;
 }
 
 /**
@@ -706,7 +732,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues);
+      processLineLayer(result, paintValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);

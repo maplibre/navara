@@ -488,27 +488,6 @@ function ensureOffsetSlots(
 }
 
 /**
- * Whether a write of a scalar attribute for `batchId` would be accepted: the
- * material has a batch texture of known length, the id is in range and the
- * attribute is supported. A mesh that serves a write some other way still
- * answers as the write would.
- */
-export function acceptsBatchScalar(
-  material: Material,
-  batchId: number,
-  key: BatchScalarKey,
-): boolean {
-  const state = getBatchTextureState(material);
-  return (
-    !!state &&
-    state.batchLength > 0 &&
-    batchId >= 0 &&
-    batchId < state.batchLength &&
-    state.supported.has(key)
-  );
-}
-
-/**
  * Whether an attribute's slot has already been allocated on this material.
  *
  * Meshes use this to decide whether a **material**-level change has to be

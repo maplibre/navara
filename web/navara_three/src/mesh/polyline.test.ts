@@ -56,8 +56,7 @@ const materialWithBlur = (blur: number) =>
 
 describe("PolylineMesh per-feature blur", () => {
   it("blends only once a feature's blur is above 0", () => {
-    // Material blur 3, so that a feature's 0 is its own hard edge.
-    const { mesh, enhancer } = drapedPolyline(3);
+    const { mesh, enhancer } = drapedPolyline();
     withBatchTexture(mesh, 2);
 
     mesh._updateBatchAttribute(0, "lineBlur", 0);
@@ -91,20 +90,7 @@ describe("PolylineMesh per-feature blur", () => {
     expect(scene.hasTransparentMesh).toBe(true);
   });
 
-  // A MapLibre style's constant `line-blur: 0` returns 0 for every feature.
-  it("allocates no slot and no shader variant for the material's own blur", () => {
-    const { mesh, enhancer } = drapedPolyline();
-    withBatchTexture(mesh, 3);
-
-    for (let id = 0; id < 3; id++)
-      mesh._updateBatchAttribute(id, "lineBlur", 0);
-
-    expect(hasBatchScalarSlot(mesh.material, "lineBlur")).toBe(false);
-    expect(mesh.material.userData.defines?.USE_BATCH_LINE_BLUR).toBeUndefined();
-    expect(enhancer.states().batchBlurEnabled).toBe(false);
-  });
-
-  it("keeps those features at their blur when the material's changes", () => {
+  it("keeps a feature's own blur of 0 when the material's changes", () => {
     const { mesh, enhancer } = drapedPolyline();
     withBatchTexture(mesh, 3);
     mesh._updateBatchAttribute(0, "lineBlur", 0);
@@ -119,7 +105,21 @@ describe("PolylineMesh per-feature blur", () => {
     expect(readBatchScalar(mesh.material, 2, "lineBlur")).toBe(-1);
   });
 
-  it("keeps those features at their blur once another feature takes a slot", () => {
+  it("writes no feature when the material's blur changes", () => {
+    const { mesh } = drapedPolyline();
+    withBatchTexture(mesh, 3);
+    mesh._updateBatchAttribute(0, "lineBlur", 0);
+    const write = vi.spyOn(
+      BatchedFeatureMesh.prototype,
+      "_updateBatchAttribute",
+    );
+
+    mesh._update(materialWithBlur(4), true);
+
+    expect(write).not.toHaveBeenCalled();
+  });
+
+  it("leaves the features never written at the material's blur", () => {
     const { mesh } = drapedPolyline();
     withBatchTexture(mesh, 3);
     mesh._updateBatchAttribute(0, "lineBlur", 0);
@@ -128,46 +128,6 @@ describe("PolylineMesh per-feature blur", () => {
     expect(readBatchScalar(mesh.material, 0, "lineBlur")).toBe(0);
     expect(readBatchScalar(mesh.material, 1, "lineBlur")).toBe(5);
     expect(readBatchScalar(mesh.material, 2, "lineBlur")).toBe(-1);
-  });
-
-  it("answers a blur it need not write as the write would", () => {
-    const { mesh } = drapedPolyline();
-    // No batch texture registered yet.
-    expect(mesh._updateBatchAttribute(0, "lineBlur", 0)).toBe(false);
-
-    withBatchTexture(mesh, 2);
-    expect(mesh._updateBatchAttribute(2, "lineBlur", 0)).toBe(false);
-    expect(mesh._updateBatchAttribute(-1, "lineBlur", 0)).toBe(false);
-    expect(mesh._updateBatchAttribute(1, "lineBlur", 0)).toBe(true);
-  });
-
-  it("writes a feature again when writing its blur was rejected", () => {
-    const { mesh } = drapedPolyline();
-    withBatchTexture(mesh, 2);
-    mesh._updateBatchAttribute(0, "lineBlur", 0);
-    mesh._updateBatchAttribute(1, "lineBlur", 0);
-
-    const write = vi.spyOn(
-      BatchedFeatureMesh.prototype,
-      "_updateBatchAttribute",
-    );
-    write.mockImplementationOnce(() => false);
-    mesh._update(materialWithBlur(4), true);
-    write.mockRestore();
-    // The material's blur changes again: the rejected feature is written then.
-    mesh._update(materialWithBlur(6), true);
-
-    expect(readBatchScalar(mesh.material, 0, "lineBlur")).toBe(0);
-    expect(readBatchScalar(mesh.material, 1, "lineBlur")).toBe(0);
-  });
-
-  it("finds a blur equal to the material's after the material's went through f32", () => {
-    const { mesh } = drapedPolyline(Math.fround(0.1));
-    withBatchTexture(mesh, 1);
-
-    mesh._updateBatchAttribute(0, "lineBlur", 0.1);
-
-    expect(hasBatchScalarSlot(mesh.material, "lineBlur")).toBe(false);
   });
 
   // standard: MapLibre Style Spec line-blur (minimum 0)
