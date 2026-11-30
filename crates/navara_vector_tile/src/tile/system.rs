@@ -2217,7 +2217,7 @@ pub(crate) mod keep_drawn_descendants_tests {
 
     /// The vector tiles draped over the extent of `coords`, for a terrain
     /// tile at its zoom.
-    fn draped(app: &App, scene: &Scene, (x, y, z): Coords) -> Vec<Coords> {
+    pub(crate) fn draped(app: &App, scene: &Scene, (x, y, z): Coords) -> Vec<Coords> {
         use navara_core::{TileXYZ, TilingScheme};
         let qt = app
             .world()
@@ -2244,7 +2244,8 @@ pub(crate) mod keep_drawn_descendants_tests {
 
     /// A clamp-to-ground layer: on a zoom-out, `PARENT` takes over from the
     /// z2 tiles drawn under it. Their scenes stay built, so a terrain tile at
-    /// z2 still drapes the finer scene, not `PARENT`'s.
+    /// z2 still drapes the finer scene, not `PARENT`'s; one at z1 drapes
+    /// `PARENT`.
     #[test]
     fn it_should_keep_draping_the_finer_scenes_after_a_hand_over() {
         let (mut app, scene) = clamp_to_ground_scene();
@@ -2258,6 +2259,7 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert!(!is_drawn(&app, &scene, DRAWN_CHILD));
 
         assert_eq!(draped(&app, &scene, DRAWN_CHILD), vec![DRAWN_CHILD]);
+        assert_eq!(draped(&app, &scene, PARENT), vec![PARENT]);
     }
 
     /// A clamp-to-ground layer whose source has no data for the root, and
@@ -2280,6 +2282,24 @@ pub(crate) mod keep_drawn_descendants_tests {
 
         assert_eq!(draped(&app, &scene, ROOT), vec![]);
         assert_eq!(draped(&app, &scene, DRAWN_CHILD), vec![]);
+    }
+
+    /// Like [`it_should_drape_nothing_when_the_selected_root_has_no_data`],
+    /// with the z1 tiles built as the texturized fallback before the z2
+    /// tiles took over.
+    #[test]
+    #[ignore = "bug: a built clamp-to-ground tile that is not drawn when a tile above it without data at the source is selected stays a drape source"]
+    fn it_should_drape_nothing_when_the_selected_root_has_no_data_over_built_fallbacks() {
+        let (mut app, scene) = clamp_to_ground_scene();
+        set_absent(&mut app, &scene, ROOT);
+        settle(&mut app, &scene);
+        assert!(is_drawn(&app, &scene, DRAWN_CHILD));
+
+        app.world_mut().resource_mut::<Globe>().max_sse = f32::MAX;
+        settle(&mut app, &scene);
+        assert!(!is_drawn(&app, &scene, DRAWN_CHILD));
+
+        assert_eq!(draped(&app, &scene, ROOT), vec![]);
     }
 
     /// A clamp-to-ground layer: a zoom-out selects the root, which takes over

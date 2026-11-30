@@ -30,7 +30,8 @@
 //!   for good, the tiles already drawn under it stay drawn until a selected
 //!   tile above them is drawn. A tile the source has no data for counts as
 //!   having no data for the finest-data rule, but nothing drawn under it is
-//!   kept for it.
+//!   kept for it. For a texturized layer, a terrain tile where nothing is
+//!   drawn under such a tile drapes no scene of it or of a tile under it.
 //! - `idle-means-settled` (user-spec): a settled view asks for no pass.
 //! - `within-budget-or-nothing-evictable` (user-spec): once settled over the
 //!   memory budget, nothing pooled may be evicted and no tile is kept drawn
@@ -106,7 +107,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::render::RenderedTile;
 use super::system::keep_drawn_descendants_tests::{
-    Coords, MockSource, Scene, look_with_fov, set_max_sse, setup, traversal_config, traverse,
+    Coords, MockSource, Scene, draped, look_with_fov, set_max_sse, setup, traversal_config,
+    traverse,
 };
 use super::system::{clear_caches, enforce_memory_budget, update_tiles};
 use super::traverse::raise_aabb;
@@ -252,11 +254,13 @@ impl Variant {
 
     /// Half the tiles above `max_zoom`, as in an archive missing coarse
     /// levels, and every child of a third of the tiles, as in a sparse one
-    /// whose parent is the finest data. The root is not among them.
+    /// whose parent is the finest data. The root is among them only with a
+    /// `max_zoom` of 3.
     fn is_absent_tile(&self, (x, y, z): Coords, max_zoom: usize) -> bool {
         self.absent_tiles
             && (z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
-                || z > 0 && (x / 2 * 7 + y / 2 * 5 + z) % 3 == 0)
+                || z > 0 && (x / 2 * 7 + y / 2 * 5 + z) % 3 == 0
+                || z == 0 && max_zoom == 3)
     }
 
     /// The root among them.
@@ -281,14 +285,20 @@ enum KnownBug {
     /// A texturized tile falls back to drawing itself over drawn tiles under
     /// it while the selected tiles replacing them are not on screen yet.
     TexturizedFallbackOverDrawn,
+    /// A built texturized tile that is not drawn when a tile above it that
+    /// the source has no data for is selected, with no tile standing in,
+    /// stays a drape source: a fallback the tiles under it took over from,
+    /// or a tile hidden behind the horizon and pooled.
+    BuiltSceneDrapedUnderAbsent,
 }
 
 impl KnownBug {
-    const ALL: [KnownBug; 4] = [
+    const ALL: [KnownBug; 5] = [
         KnownBug::RootTakesOverUnbuilt,
         KnownBug::StartsUnderFailedTile,
         KnownBug::BudgetDropsDrawnTiles,
         KnownBug::TexturizedFallbackOverDrawn,
+        KnownBug::BuiltSceneDrapedUnderAbsent,
     ];
 }
 
@@ -369,6 +379,9 @@ struct Reach {
     /// Settled above the eviction target and within the budget, with the
     /// load gate closed.
     settled_gate_closed_in_band: bool,
+    /// Settled with a built texturized tile where nothing is drawn, under a
+    /// selected tile the source has no data for.
+    settled_built_under_absent: bool,
     /// Passes run, tiles that stopped being drawn, and the most in one pass.
     passes: usize,
     hidden: usize,
@@ -376,7 +389,7 @@ struct Reach {
 }
 
 impl Reach {
-    const NAMES: [&'static str; 20] = [
+    const NAMES: [&'static str; 21] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -397,9 +410,10 @@ impl Reach {
         "stood_in_for_absent",
         "off_view_evicted",
         "settled_gate_closed_in_band",
+        "settled_built_under_absent",
     ];
 
-    fn flags(&self) -> [bool; 20] {
+    fn flags(&self) -> [bool; 21] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -421,6 +435,7 @@ impl Reach {
             self.stood_in_for_absent,
             self.off_view_evicted,
             self.settled_gate_closed_in_band,
+            self.settled_built_under_absent,
         ]
     }
 }
@@ -498,6 +513,10 @@ struct Explorer {
     budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     ever_drawn_off_view: BTreeSet<Coords>,
+    /// Tiles that stopped being drawn in the drawn area when the selection
+    /// put them under a tile without data at the source with none standing
+    /// in, and are still there and not drawn again.
+    taken_back_under_absent: BTreeSet<Coords>,
 }
 
 impl Explorer {
@@ -570,6 +589,7 @@ impl Explorer {
             left_view: BTreeSet::new(),
             budget_culled_before: vec![],
             ever_drawn_off_view: BTreeSet::new(),
+            taken_back_under_absent: BTreeSet::new(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
@@ -1312,6 +1332,13 @@ impl Explorer {
         self.reach.passes += 1;
         self.reach.hidden += hidden;
         self.reach.hidden_max = self.reach.hidden_max.max(hidden);
+        self.taken_back_under_absent
+            .retain(|d| !after.contains(d) && target.is_under_absent_alone(*d));
+        for &d in before.difference(&after) {
+            if self.is_drawn_area(d) && target.is_under_absent_alone(d) {
+                self.taken_back_under_absent.insert(d);
+            }
+        }
         let previous = std::mem::replace(&mut self.previous, before.clone());
         self.record_reach(&previous, &before, &after, &target);
         self.holding = after
@@ -1629,10 +1656,52 @@ impl Explorer {
                 ));
             }
         }
+        if self.variant.texturized {
+            self.check_settled_drape(&selection)?;
+        }
         if self.needs_update() {
             return Err("idle-means-settled: the settled view asks for another pass".to_string());
         }
         self.reach.evicted |= self.mock().evictions > 0;
+        Ok(())
+    }
+
+    /// `settled-selection-is-sse-rule`, for the drape of a texturized layer:
+    /// where the selection draws nothing because the source has no data for
+    /// a selected tile (or the finest data) and no tile above it stands in,
+    /// a terrain tile drapes no scene of that tile or of one under it. A
+    /// built ancestor of it may back the drape there.
+    fn check_settled_drape(&mut self, selection: &Target) -> Result<(), String> {
+        let (max_zoom, _) = self.config();
+        let world = self.app.world();
+        self.reach.settled_built_under_absent |= self.rendered_tiles().iter().any(|(c, e)| {
+            world.get::<RenderedTile>(*e).unwrap().feature_ids.is_some()
+                && self.is_drawn_area(*c)
+                && selection.is_under_absent_alone(*c)
+        });
+        for c in all_tiles(max_zoom) {
+            if !self.is_drawn_area(c) || !selection.is_under_absent_alone(c) {
+                continue;
+            }
+            let absent = ancestors_and_self(c)
+                .filter(|a| selection.absent.contains(a))
+                .last()
+                .unwrap();
+            let under_absent: Vec<Coords> = draped(&self.app, &self.scene, c)
+                .into_iter()
+                .filter(|s| ancestors_and_self(*s).any(|a| a == absent))
+                .collect();
+            let built_scene_draped = self.masked.masks(KnownBug::BuiltSceneDrapedUnderAbsent)
+                && under_absent
+                    .iter()
+                    .all(|s| !self.taken_back_under_absent.contains(s));
+            if !under_absent.is_empty() && !built_scene_draped {
+                return Err(format!(
+                    "settled-selection-is-sse-rule (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
+                    self.drawn
+                ));
+            }
+        }
         Ok(())
     }
 }
@@ -1994,6 +2063,25 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_one
         },
     ];
     run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+#[test]
+#[ignore = "bug: a built clamp-to-ground tile that is not drawn when a tile above it without data at the source is selected stays a drape source"]
+fn it_should_drape_nothing_under_a_selected_tile_without_data_after_a_glance() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        GlanceOverBudget(1),
+    ];
+    run_variant(4, true, variant, KnownBugs::NONE, &actions).unwrap();
 }
 
 /// A tile the `min_zoom` descent budget leaves out is in view: it is not
