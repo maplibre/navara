@@ -23,17 +23,15 @@ import {
   WebGLRenderTarget,
   type WebGLRenderer,
   RGBAFormat,
-  type Texture,
 } from "three";
 
 import {
-  DEFAULT_INNER_EDGE_FADE_DISTANCE,
   DEFAULT_INNER_EDGE_THRESHOLD,
+  assertInnerEdgeFadeDistance,
   INNER_EDGES_DEFINE,
   INNER_EDGES_PARS_FRAGMENT,
   createInnerEdgeUniforms,
   updateInnerEdges,
-  type InnerEdgeSettings,
 } from "./selectiveOutline/innerEdges";
 
 // Selective Outline configuration
@@ -45,19 +43,20 @@ export type SelectiveOutlineConfig = {
   /**
    * Also draws the edges inside the outlined region: where outlined objects
    * meet or overlap, and along creases and steps of their surfaces, found
-   * from depth. With `false`, only the outer contour of all outlined objects
-   * together is drawn.
+   * from the scene depth. With `false` (default), only the outer contour of
+   * all outlined objects together is drawn.
    */
   innerEdges?: boolean;
   /**
    * How sharp a crease has to be to get an inner edge, as the difference of
    * the tangents of the angles at which the two faces are seen. Higher values
-   * keep only sharper creases and steps in depth.
+   * keep only sharper creases and steps in depth. Default `0.5`.
    */
   innerEdgeThreshold?: number;
   /**
-   * View distances in meters `[start, end]` over which inner edges fade out.
-   * `[start, Infinity]` keeps them at every distance.
+   * Distances from the camera in meters `[start, end]` over which inner
+   * edges fade out, with `0 <= start < end < Infinity`. Unset (default),
+   * inner edges are drawn at every distance.
    */
   innerEdgeFadeDistance?: readonly [number, number];
 };
@@ -107,28 +106,12 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
     return this.outline.edgeStrength ?? DEFAULT_EDGE_STRENGTH;
   }
 
-  get innerEdges(): InnerEdgeSettings {
-    return {
-      enabled: this.outline.innerEdges ?? false,
-      threshold:
-        this.outline.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
-      fadeDistance:
-        this.outline.innerEdgeFadeDistance ?? DEFAULT_INNER_EDGE_FADE_DISTANCE,
-    };
-  }
-
-  get viewCamera(): PerspectiveCamera {
-    return this.view.camera.raw;
-  }
-
-  /** Depth copy of the whole scene, read by the inner edges. */
-  getDepthBuffer(): Texture | undefined {
-    return this.find<MRTPassEffectDesc>("mrt")?.depthBuffer;
-  }
-
   constructor(view: ThreeView, ctx: ViewContext, config: EffectConfig) {
     const c =
       (config as Partial<SelectiveOutlineEffectConfig>).selectiveOutline ?? {};
+    if (c.innerEdgeFadeDistance) {
+      assertInnerEdgeFadeDistance(c.innerEdgeFadeDistance);
+    }
 
     const postEffectConfig: SelectiveOutlineEffectConfig = {
       ...(config as SelectiveOutlineEffectConfig),
@@ -141,8 +124,7 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
         innerEdges: c.innerEdges ?? false,
         innerEdgeThreshold:
           c.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
-        innerEdgeFadeDistance:
-          c.innerEdgeFadeDistance ?? DEFAULT_INNER_EDGE_FADE_DISTANCE,
+        innerEdgeFadeDistance: c.innerEdgeFadeDistance,
       },
     };
 
@@ -150,7 +132,11 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
   }
 
   createPass(): Pass<SelectiveOutlinePass, null> {
-    const rawPass = new SelectiveOutlinePass(this);
+    const rawPass = new SelectiveOutlinePass(
+      this,
+      () => this.find<MRTPassEffectDesc>("mrt"),
+      () => this.view.camera.raw,
+    );
     this.outlinePass = rawPass;
     return new Pass(rawPass, null, { enabled: true });
   }
@@ -183,6 +169,7 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
         outlineUpdates.innerEdgeThreshold;
     }
     if (outlineUpdates.innerEdgeFadeDistance !== undefined) {
+      assertInnerEdgeFadeDistance(outlineUpdates.innerEdgeFadeDistance);
       this.config.selectiveOutline.innerEdgeFadeDistance =
         outlineUpdates.innerEdgeFadeDistance;
     }
@@ -209,6 +196,8 @@ export class SelectiveOutlineEffectDesc extends SelectiveEffectDesc<
  */
 class SelectiveOutlinePass extends PostProcessingPass {
   private desc: SelectiveOutlineEffectDesc;
+  private getMRT: () => MRTPassEffectDesc | undefined;
+  private getCamera: () => PerspectiveCamera;
 
   private maskRT: WebGLRenderTarget;
   private edgeRT: WebGLRenderTarget;
@@ -227,9 +216,15 @@ class SelectiveOutlinePass extends PostProcessingPass {
 
   private size = new Vector2();
 
-  constructor(desc: SelectiveOutlineEffectDesc) {
+  constructor(
+    desc: SelectiveOutlineEffectDesc,
+    getMRT: () => MRTPassEffectDesc | undefined,
+    getCamera: () => PerspectiveCamera,
+  ) {
     super("SelectiveOutlinePass");
     this.desc = desc;
+    this.getMRT = getMRT;
+    this.getCamera = getCamera;
 
     const renderer = desc.viewContext.getRenderer();
     const renderSize = renderer.getSize(new Vector2());
@@ -305,12 +300,12 @@ class SelectiveOutlinePass extends PostProcessingPass {
 
         varying vec2 vUv;
 
-        ${INNER_EDGES_PARS_FRAGMENT}
-
         float sampleMask(vec2 uv) {
           vec3 rgb = texture2D(tMask, uv).rgb;
           return length(rgb) > 0.1 ? 1.0 : 0.0;
         }
+
+        ${INNER_EDGES_PARS_FRAGMENT}
 
         void main() {
           vec2 texel = 1.0 / resolution;
@@ -331,12 +326,7 @@ class SelectiveOutlinePass extends PostProcessingPass {
           float edge = length(vec2(gx, gy)) * edgeStrength;
 
         #ifdef ${INNER_EDGES_DEFINE}
-          // Inside the mask only; the Sobel filter above draws its contour.
-          if (sampleMask(vUv) * t * b * l * r > 0.5) {
-            // At least a pixel apart, or the depth samples coincide.
-            float span = max(thickness, 1.0);
-            edge = max(edge, nvr_innerEdges(vUv, texel * span, span) * edgeStrength);
-          }
+          edge = max(edge, nvr_innerEdges(vUv, thickness, resolution.y) * edgeStrength);
         #endif
 
           edge = clamp(edge, 0.0, 1.0);
@@ -469,7 +459,8 @@ class SelectiveOutlinePass extends PostProcessingPass {
     );
 
     // Get buffer textures
-    const effectIdsBuffer = this.desc.getEffectIdsBuffer();
+    const mrt = this.getMRT();
+    const effectIdsBuffer = mrt?.effectIdsBuffer;
     const slot = this.desc.getEffectSlot();
 
     // Passthrough if buffers not available — bypass composite to avoid null tEdge sampling
@@ -491,11 +482,15 @@ class SelectiveOutlinePass extends PostProcessingPass {
     renderer.render(this.extractScene, this.fullscreenCamera);
 
     // Step 2: Sobel edge detection on mask, plus the inner edges
-    updateInnerEdges(this.edgeDetectMaterial, this.desc.innerEdges, {
-      depth: this.desc.getDepthBuffer(),
-      camera: this.desc.viewCamera,
-      height: this.size.y,
-    });
+    const config = this.desc.layerConfig.selectiveOutline;
+    updateInnerEdges(
+      this.edgeDetectMaterial,
+      config.innerEdges ?? false,
+      config.innerEdgeThreshold ?? DEFAULT_INNER_EDGE_THRESHOLD,
+      config.innerEdgeFadeDistance,
+      mrt?.depthBuffer,
+      this.getCamera(),
+    );
     this.edgeDetectMaterial.uniforms.tMask.value = this.maskRT.texture;
     renderer.setRenderTarget(this.edgeRT);
     renderer.render(this.edgeDetectScene, this.fullscreenCamera);

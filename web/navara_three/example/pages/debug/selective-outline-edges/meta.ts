@@ -15,6 +15,7 @@ export default {
     depth: "reversed (default) | log | standard: the view's depth buffer",
     outline: "0 removes the effect id from the buildings",
     t: "outline thickness",
+    rs: "outline resolutionScale",
     c: "outline color (CSS)",
     lng: "camera longitude",
     lat: "camera latitude",

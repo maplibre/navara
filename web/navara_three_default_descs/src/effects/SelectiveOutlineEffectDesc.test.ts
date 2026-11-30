@@ -19,6 +19,9 @@ vi.mock("@navaramap/three", async () => ({
     constructor(_view: unknown, _ctx: unknown, config: unknown) {
       this.config = config;
     }
+    get layerConfig() {
+      return this.config;
+    }
     onUpdateConfig() {}
   },
 }));
@@ -31,23 +34,24 @@ const ctx: ViewContext = {} as ViewContext;
 const create = (config: SelectiveOutlineEffectConfig) =>
   new SelectiveOutlineEffectDesc(view, ctx, config);
 
+const outline = (desc: SelectiveOutlineEffectDesc) =>
+  desc.layerConfig.selectiveOutline;
+
 describe("SelectiveOutlineEffectDesc inner edges", () => {
-  it("are off by default", () => {
-    expect(create({ selectiveOutline: {} }).innerEdges).toEqual({
-      enabled: false,
-      threshold: 0.5,
-      fadeDistance: [700, 1200],
-    });
+  it("are off by default, with no fade", () => {
+    const config = outline(create({ selectiveOutline: {} }));
+    expect(config.innerEdges).toBe(false);
+    expect(config.innerEdgeThreshold).toBe(0.5);
+    expect(config.innerEdgeFadeDistance).toBeUndefined();
   });
 
   it("take the options and their updates", () => {
     const desc = create({
       selectiveOutline: { innerEdges: true, innerEdgeThreshold: 1 },
     });
-    expect(desc.innerEdges).toEqual({
-      enabled: true,
-      threshold: 1,
-      fadeDistance: [700, 1200],
+    expect(outline(desc)).toMatchObject({
+      innerEdges: true,
+      innerEdgeThreshold: 1,
     });
 
     desc.onUpdateConfig({
@@ -56,10 +60,28 @@ describe("SelectiveOutlineEffectDesc inner edges", () => {
         innerEdgeFadeDistance: [2000, 3000],
       },
     });
-    expect(desc.innerEdges).toEqual({
-      enabled: false,
-      threshold: 1,
-      fadeDistance: [2000, 3000],
+    expect(outline(desc)).toMatchObject({
+      innerEdges: false,
+      innerEdgeThreshold: 1,
+      innerEdgeFadeDistance: [2000, 3000],
     });
+  });
+
+  it.each([
+    [[1200, 700]],
+    [[700, 700]],
+    [[-1, 700]],
+    [[700, Infinity]],
+    [[NaN, 700]],
+  ] as const)("reject the fade distance %s", (fade) => {
+    expect(() =>
+      create({ selectiveOutline: { innerEdgeFadeDistance: fade } }),
+    ).toThrow(RangeError);
+    const desc = create({ selectiveOutline: {} });
+    expect(() =>
+      desc.onUpdateConfig({
+        selectiveOutline: { innerEdgeFadeDistance: fade },
+      }),
+    ).toThrow(RangeError);
   });
 });

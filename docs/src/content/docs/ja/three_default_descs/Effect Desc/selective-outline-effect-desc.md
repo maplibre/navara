@@ -95,7 +95,7 @@ import { Color } from "@navaramap/three";
 
 **Type:** `boolean | undefined`
 
-**Description:** Outline の対象領域の内側の線も描画します。画面上で Outline 対象のオブジェクトが接したり重なったりする位置、壁の上の屋根の縁のような折れ目、奥行きの異なる面の段差に線が入ります。指定しない場合は Outline 対象のオブジェクト全体の外側の輪郭だけを描画するため、接したり重なったりする建物は 1 つの形にまとまります。内側の線は深度から検出するため、同じ平面上の 2 つの面（接する 2 つの建物の揃った壁）の間には線が入りません。線の色と太さは Outline の `color` と `thickness` に従います。
+**Description:** Outline の対象領域の内側の線も描画します。画面上で Outline 対象のオブジェクトが接したり重なったりする位置、壁の上の屋根の縁のような折れ目、奥行きの異なる面の段差に線が入ります。指定しない場合は Outline 対象のオブジェクト全体の外側の輪郭だけを描画するため、接したり重なったりする建物は 1 つの形にまとまります。内側の線の色と太さは Outline の `color` と `thickness` に従います。制約は[備考](#備考)にまとめています。
 
 **Default:** `false`
 
@@ -132,9 +132,9 @@ import { Color } from "@navaramap/three";
 
 **Type:** `readonly [number, number] | undefined`
 
-**Description:** 内側の線がフェードアウトするカメラからの距離をメートル単位の `[start, end]` で指定します。`start` までは完全に描画し、`end` から先は描画しません。遠くのオブジェクトは数ピクセルにしかならず、内側の線で埋まってしまうためです。外側の輪郭はどの距離でも描画します。`[start, Infinity]` を指定すると、どの距離でも内側の線を描画します。`innerEdges` が有効なときに適用されます。
+**Description:** 内側の線がフェードアウトするカメラからの距離をメートル単位の `[start, end]` で指定します。`start` までは完全に描画し、`end` から先は描画しません。両方とも有限の値で `0 <= start < end` を満たす必要があり、満たさない場合は `RangeError` が投げられます。指定しない場合は、どの距離でも内側の線を描画します。外側の輪郭はフェードしません。`innerEdges` が有効なときに適用されます。
 
-**Default:** `[700, 1200]`
+**Default:** `undefined`（フェードしない）
 
 **Example:**
 
@@ -142,7 +142,7 @@ import { Color } from "@navaramap/three";
 {
   selectiveOutline: {
     innerEdges: true,
-    innerEdgeFadeDistance: [2000, 4000],
+    innerEdgeFadeDistance: [700, 1200],
   }
 }
 ```
@@ -263,6 +263,8 @@ outlineDesc.update({
 
 ### 内側の線を含めて建物に Outline を描画する
 
+都市を見渡す視点では、遠くの建物は 1 棟あたり数ピクセルにしかならず、内側の線で Outline の色に塗りつぶされます。`innerEdgeFadeDistance` を指定すると、外側の輪郭を残したまま内側の線を距離に応じてフェードアウトできます。
+
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { SelectiveOutlineEffectDesc } from "@navaramap/three-default-descs";
@@ -275,6 +277,7 @@ const outlineDesc = view.addEffect<SelectiveOutlineEffectDesc>({
     color: new Color().setStyle("#0091ff"),
     thickness: 2.0,
     innerEdges: true, // 建物の接する位置、屋根の縁、段差にも線を描画
+    innerEdgeFadeDistance: [700, 1200], // 内側の線を 700 m から 1200 m でフェードアウト
   },
 });
 
@@ -371,3 +374,7 @@ const cubeDesc = view.addMesh<BoxMeshDesc>({
 
 - Selective Outline エフェクトは、Sobel フィルタを使用したエッジ検出により、オブジェクトの輪郭を描画します。
 - 選択したオブジェクトのハイライト表示やフォーカス表示に適しています。
+- 内側の線（`innerEdges`）はシーンの深度から検出します。
+  - 接する 2 つの建物の揃った壁のように同じ平面上にある 2 つの面の間には、線が入りません。
+  - 円形の塔やチューブのように、平らな面の集まりを滑らかに陰影付けした曲面では、`innerEdgeThreshold` より鋭い面の継ぎ目ごとに線が入ります。
+  - エフェクトを適用していないオブジェクトが Outline 対象のオブジェクトの手前に描画されると、重なる部分に Outline の色で内側の線が入ることがあります。`hideUnderground: false` で Outline 対象のオブジェクト越しに見える地形も同様です。

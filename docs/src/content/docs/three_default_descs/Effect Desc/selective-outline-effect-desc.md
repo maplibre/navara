@@ -95,7 +95,7 @@ import { Color } from "@navaramap/three";
 
 **Type:** `boolean | undefined`
 
-**Description:** Also draws the edges inside the outlined region: where outlined objects meet or overlap on screen, along creases such as a roof edge over its walls, and at steps between surfaces at different depths. Without it, only the outer contour of all outlined objects together is drawn, so touching or overlapping buildings merge into one shape. Inner edges are found from depth, so two faces in one plane (the flush walls of two touching buildings) get no line between them. They use the outline's `color` and `thickness`.
+**Description:** Also draws the edges inside the outlined region: where outlined objects meet or overlap on screen, along creases such as a roof edge over its walls, and at steps between surfaces at different depths. Without it, only the outer contour of all outlined objects together is drawn, so touching or overlapping buildings merge into one shape. Inner edges use the outline's `color` and `thickness`. Their limits are listed under [Notes](#notes).
 
 **Default:** `false`
 
@@ -132,9 +132,9 @@ import { Color } from "@navaramap/three";
 
 **Type:** `readonly [number, number] | undefined`
 
-**Description:** Distances from the camera in meters `[start, end]` over which inner edges fade out: drawn in full up to `start` and gone from `end`. Far objects cover few pixels, where inner edges would fill them. The outer contour is drawn at every distance. `[start, Infinity]` keeps inner edges at every distance. Applies while `innerEdges` is on.
+**Description:** Distances from the camera in meters `[start, end]` over which inner edges fade out: drawn in full up to `start` and gone from `end`. Both values must be finite, with `0 <= start < end`, or a `RangeError` is thrown. When unset, inner edges are drawn at every distance. The outer contour is never faded. Applies while `innerEdges` is on.
 
-**Default:** `[700, 1200]`
+**Default:** `undefined` (no fade)
 
 **Example:**
 
@@ -142,7 +142,7 @@ import { Color } from "@navaramap/three";
 {
   selectiveOutline: {
     innerEdges: true,
-    innerEdgeFadeDistance: [2000, 4000],
+    innerEdgeFadeDistance: [700, 1200],
   }
 }
 ```
@@ -262,6 +262,8 @@ outlineDesc.update({
 
 ### Outlining buildings with inner edges
 
+In a city view, distant buildings cover only a few pixels each, and their inner edges fill them with the outline color. `innerEdgeFadeDistance` fades the inner edges out with distance while the outer contour stays.
+
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { SelectiveOutlineEffectDesc } from "@navaramap/three-default-descs";
@@ -274,6 +276,7 @@ const outlineDesc = view.addEffect<SelectiveOutlineEffectDesc>({
     color: new Color().setStyle("#0091ff"),
     thickness: 2.0,
     innerEdges: true, // Also draw where buildings meet, roof edges and steps
+    innerEdgeFadeDistance: [700, 1200], // Fade inner edges out from 700 m to 1200 m
   },
 });
 
@@ -370,3 +373,7 @@ const cubeDesc = view.addMesh<BoxMeshDesc>({
 
 - The selective outline effect draws object contours using edge detection with a Sobel filter.
 - It is suitable for highlighting or focusing on selected objects.
+- Inner edges (`innerEdges`) come from the depth of the scene:
+  - Two faces in one plane, such as the flush walls of two touching buildings, get no line between them.
+  - A curved surface built from flat facets but shaded smooth, such as a round tower or a tube, gets a line at each facet edge sharper than `innerEdgeThreshold`.
+  - An object without the effect that is drawn over an outlined object can get inner lines in the outline color where it covers it. This includes terrain shown through an outlined object with `hideUnderground: false`.

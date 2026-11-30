@@ -46,6 +46,7 @@ const outline = view.addEffect<SelectiveOutlineEffectDesc>({
     color: new Color().setStyle("#0091ff"),
     thickness: 2,
     edgeStrength: 1,
+    innerEdges: true,
   },
 });
 

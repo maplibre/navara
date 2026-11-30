@@ -68,6 +68,7 @@ const outline = view.addEffect<SelectiveOutlineEffectDesc>({
   selectiveOutline: {
     color: new Color().setStyle(q.get("c") ?? "#f4f7ff"),
     thickness: num("t", 1),
+    resolutionScale: num("rs", 1),
     innerEdges: q.get("inner") === "1",
     innerEdgeThreshold: q.has("threshold") ? num("threshold", 0) : undefined,
     innerEdgeFadeDistance: fade?.length === 2 ? [fade[0], fade[1]] : undefined,
