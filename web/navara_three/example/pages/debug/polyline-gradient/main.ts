@@ -19,6 +19,16 @@
  * The "hidden half" row (3D column only) holds a line 40 m up whose second
  * half fades out to opacity 0, drawn before a cyan line 5 m up under it.
  * Where the upper line is invisible, it must not hide the cyan line.
+ *
+ * `?case=layer` (or the "layers" camera button) shows the `gradient` of
+ * `vector` layer `polyline` materials on `geojson` lines about 20 km long,
+ * which cross several tile boundaries: a draped line (top), a `tiled` line
+ * 30 m up with a stepped gradient (middle) and an untiled line 30 m up
+ * (bottom). Their progress is MapLibre's `line-progress`, by Web Mercator
+ * length over the whole line, so the straight east-west lines change color
+ * evenly with longitude across tile boundaries. The draped line's colors
+ * repeat on a thin `PolylineMeshDesc` just south of it, whose progress, in
+ * meters along an east-west line, is the same.
  */
 import ThreeView, {
   Color,
@@ -482,7 +492,110 @@ const topDown = () =>
     pitch: -90,
     roll: 0,
   });
+// ── Layers: a gradient over tiles ──────────────────────────────────────────
+
+const LAYER_LINE = { west: 140.14, east: 140.34, lat: 35.62 };
+const LAYER_ROW_STEP = 0.012;
+const RAINBOW = [
+  stop(0, "#2979ff", 0),
+  stop(0.1, "#2979ff"),
+  stop(0.3, "#00e5ff"),
+  stop(0.5, "#00c853"),
+  stop(0.7, "#ffd600"),
+  stop(1, "#d50000"),
+];
+const STEPS = [
+  stop(0, "#2979ff"),
+  stop(0.25, "#2979ff"),
+  stop(0.25, "#ff9100"),
+  stop(0.5, "#ff9100"),
+  stop(0.5, "#d50000"),
+  stop(0.75, "#d50000"),
+  stop(0.75, "#00c853"),
+];
+
+/** A straight east-west line, row `row` of the layer section. */
+const layerLine = (row: number): LatLngHeight[] => [
+  {
+    lng: LAYER_LINE.west,
+    lat: LAYER_LINE.lat - row * LAYER_ROW_STEP,
+    height: 0,
+  },
+  {
+    lng: LAYER_LINE.east,
+    lat: LAYER_LINE.lat - row * LAYER_ROW_STEP,
+    height: 0,
+  },
+];
+/** The middle row zigzags, so its stepped gradient bends with it. */
+const zigzag = (row: number): number[][] =>
+  Array.from({ length: 9 }, (_, i) => [
+    LAYER_LINE.west + ((LAYER_LINE.east - LAYER_LINE.west) * i) / 8,
+    LAYER_LINE.lat - row * LAYER_ROW_STEP + (i % 2 ? 0.003 : 0),
+  ]);
+const lineSource = (coordinates: number[][]) =>
+  view.addSource({
+    type: "geojson",
+    data: {
+      type: "Feature",
+      properties: {},
+      geometry: { type: "LineString", coordinates },
+    },
+  });
+const toLonLat = (line: LatLngHeight[]) => line.map((p) => [p.lng, p.lat]);
+
+view.addLayer({
+  type: "vector",
+  source: lineSource(toLonLat(layerLine(0))),
+  polyline: { width: 10, clampToGround: true, gradient: RAINBOW },
+});
+view.addLayer({
+  type: "vector",
+  source: lineSource(zigzag(1)),
+  polyline: {
+    width: 10,
+    clampToGround: false,
+    tiled: true,
+    height: 30,
+    gradient: STEPS,
+    lit: false,
+  },
+});
+view.addLayer({
+  type: "vector",
+  source: lineSource(toLonLat(layerLine(2))),
+  polyline: {
+    width: 10,
+    clampToGround: false,
+    height: 30,
+    gradient: FADE_IN_OUT,
+    lit: false,
+  },
+});
+// The draped line's reference: the same gradient on a mesh, a little south.
+view.addMesh<PolylineMeshDesc>({
+  polyline: {
+    positions: layerLine(0).map((p) => ({ ...p, lat: p.lat - 0.0012 })),
+    width: 3,
+    maxWidth: 1_000_000,
+    clampToGround: true,
+    gradient: RAINBOW,
+  },
+  lit: false,
+});
+
+const layersView = () =>
+  view.setCamera({
+    lng: (LAYER_LINE.west + LAYER_LINE.east) / 2,
+    lat: LAYER_LINE.lat - LAYER_ROW_STEP,
+    height: 30_000,
+    heading: 0,
+    pitch: -90,
+    roll: 0,
+  });
+
 const cameraFolder = pane.addFolder({ title: "camera" });
+cameraFolder.addButton({ title: "layers" }).on("click", layersView);
 cameraFolder.addButton({ title: "top down" }).on("click", topDown);
 cameraFolder.addButton({ title: "oblique" }).on("click", () =>
   view.setCamera({
@@ -494,7 +607,11 @@ cameraFolder.addButton({ title: "oblique" }).on("click", () =>
     roll: 0,
   }),
 );
-topDown();
+if (new URLSearchParams(location.search).get("case") === "layer") {
+  layersView();
+} else {
+  topDown();
+}
 
 // ── Probe ───────────────────────────────────────────────────────────────────
 
@@ -547,6 +664,18 @@ const screenOf = (lng: number, lat: number, height = 0) => {
           .reduce((sum, p, i) => sum + distance(route[i], p), 0),
       };
     }),
+  /**
+   * Where the layer section's draped line (row 0) and its untiled line (row
+   * 2, 30 m up) lie on the screen at a longitude, with the progress there.
+   */
+  layerSample: (lng: number) => ({
+    progress: (lng - LAYER_LINE.west) / (LAYER_LINE.east - LAYER_LINE.west),
+    draped: screenOf(lng, LAYER_LINE.lat),
+    untiled: screenOf(lng, LAYER_LINE.lat - 2 * LAYER_ROW_STEP, 30),
+  }),
+  /** Looks straight down at a place, from `height` meters. */
+  lookAt: (lng: number, lat: number, height: number) =>
+    view.setCamera({ lng, lat, height, heading: 0, pitch: -90, roll: 0 }),
   setGradient: (on: boolean) => {
     params.gradient = on;
     pane.refresh();
