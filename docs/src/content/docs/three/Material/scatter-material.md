@@ -149,7 +149,7 @@ Shadows come from the coarsest level and the impostor only.
 
 **Type:** `number | undefined`
 
-**Description:** Instances per hectare inside polygons. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+**Description:** Instances per hectare inside polygons. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting). When the new value changes how fine the layer's tiles get, every tile of the layer reloads.
 
 **Default:** `300`
 
@@ -168,7 +168,7 @@ Shadows come from the coarsest level and the impostor only.
 
 **Type:** `("point" | "line" | "polygon")[] | undefined`
 
-**Description:** Source geometry the instances come from: `"point"` puts one instance at each point feature, `"line"` puts rows along lines (needs [`spacing`](#spacing)), and `"polygon"` scatters instances inside polygons (by [`density`](#density)). Leave a type out to place nothing on that geometry, for example when a source layer mixes points and lines. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+**Description:** Source geometry the instances come from: `"point"` puts one instance at each point feature, `"line"` puts rows along lines (needs [`spacing`](#spacing)), and `"polygon"` scatters instances inside polygons (by [`density`](#density)). Leave a type out to place nothing on that geometry, for example when a source layer mixes points and lines. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting). When the new value changes how fine the layer's tiles get, every tile of the layer reloads.
 
 **Default:** `["point", "line", "polygon"]`
 
@@ -266,7 +266,7 @@ Shadows come from the coarsest level and the impostor only.
 
 **Type:** `number | undefined`
 
-**Description:** Most instances one tile draws. A tile far from the camera draws an even share of the instances of the finer tiles. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+**Description:** Most instances one tile draws. A tile far from the camera draws an even share of the instances of the finer tiles. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting). When the new value changes how fine the layer's tiles get, every tile of the layer reloads.
 
 **Default:** `4096`
 
@@ -432,7 +432,7 @@ Shadows come from the coarsest level and the impostor only.
 
 **Type:** `number | undefined`
 
-**Description:** Meters between neighbouring instances along lines (see [Along lines](#along-lines)). When unset, lines draw no instances. An update with `undefined` or `null` unsets it. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+**Description:** Meters between neighbouring instances along lines (see [Along lines](#along-lines)). When unset, lines draw no instances. An update with `undefined` or `null` unsets it. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting). When the new value changes how fine the layer's tiles get, every tile of the layer reloads.
 
 **Default:** `undefined`
 
