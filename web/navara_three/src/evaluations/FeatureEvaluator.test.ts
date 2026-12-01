@@ -503,7 +503,7 @@ describe("FeatureEvaluator", () => {
 
       evaluator.evaluate(() => ({
         height: 2,
-        transition: { duration: 300 },
+        transition: { height: { duration: 300 } },
       }));
 
       expect(read(mesh, 0, "height")).toEqual([2]);
@@ -520,7 +520,10 @@ describe("FeatureEvaluator", () => {
       vi.spyOn(performance, "now").mockReturnValue(0);
       evaluator.evaluate(() => ({ height: 1 }));
 
-      evaluator.evaluate(() => ({ height: 2, transition: { duration: 300 } }));
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300 } },
+      }));
       const renderer = mockRenderer();
       tickBatchTransitions(renderer, 100);
       tickBatchTransitions(renderer, 300);
@@ -538,7 +541,7 @@ describe("FeatureEvaluator", () => {
 
       evaluator.evaluate(() => ({
         height: 2,
-        transition: { duration: 300, delay: 500 },
+        transition: { height: { duration: 300, delay: 500 } },
       }));
       const renderer = mockRenderer();
       tickBatchTransitions(renderer, 100);

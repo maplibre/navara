@@ -50,11 +50,10 @@ import ThreeView, {
   Color,
   Plugin,
   type EvaluatedResult,
+  type EvaluatedTransition,
   type Layer,
   type Source,
-  type PropertyTransition,
   type Transition,
-  type TransitionableProperty,
   type ViewContext,
 } from "@navaramap/three";
 import type { DefaultDescriptions } from "@navaramap/three-default-plugin";
@@ -472,13 +471,9 @@ function writeSampled(
   }
 }
 
-/** The per-property transitions of `result`. */
-function transitionOf(result: EvaluatedResult): {
-  [K in TransitionableProperty]?: PropertyTransition<K>;
-} {
-  return (result.transition ??= {}) as {
-    [K in TransitionableProperty]?: PropertyTransition<K>;
-  };
+/** The transitions of `result`. */
+function transitionOf(result: EvaluatedResult): EvaluatedTransition {
+  return (result.transition ??= {});
 }
 
 function addGroupLayer(

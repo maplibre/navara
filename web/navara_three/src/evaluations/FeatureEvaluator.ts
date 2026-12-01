@@ -225,9 +225,10 @@ export type PropertyTransition<K extends TransitionableProperty> =
     from?: EvaluatedValue[K];
   };
 
-/** One timing for every property of a result, or one per property. */
-export type EvaluatedTransition =
-  Transition | { [K in TransitionableProperty]?: PropertyTransition<K> };
+/** The timing of each property of a result that transitions. */
+export type EvaluatedTransition = {
+  [K in TransitionableProperty]?: PropertyTransition<K>;
+};
 
 /**
  * What the evaluate callback returns: the properties to override, and
@@ -250,17 +251,6 @@ const SCALAR_TRANSITIONS = [
   ["width", "lineWidth"],
   ["opacity", "opacity"],
 ] as const;
-
-/** The timing `transition` gives `property`, in either form. */
-function timingOf<K extends TransitionableProperty>(
-  transition: EvaluatedTransition | undefined,
-  property: K,
-): PropertyTransition<K> | undefined {
-  if (!transition) return undefined;
-  return "duration" in transition
-    ? (transition as Transition)
-    : (transition as { [P in K]?: PropertyTransition<P> })[property];
-}
 
 // Values of the transition being started; nothing keeps them past a call.
 const layerValue = [0, 0, 0];
@@ -963,7 +953,7 @@ export class FeatureEvaluator {
 
     for (const property of ["color", "emissive"] as const) {
       const value = evaluated[property];
-      const t = timingOf(transition, property);
+      const t = transition?.[property];
       if (value == null || !t) continue;
       rest[property] = undefined;
       this.beginTransition(
@@ -979,7 +969,7 @@ export class FeatureEvaluator {
     }
     for (const [property, key] of SCALAR_TRANSITIONS) {
       const value = evaluated[property];
-      const t = timingOf(transition, property);
+      const t = transition?.[property];
       if (value == null || !t) continue;
       rest[property] = undefined;
       scratchTo[0] = value;
@@ -997,8 +987,7 @@ export class FeatureEvaluator {
       );
     }
 
-    const showTiming =
-      evaluated.show != null ? timingOf(transition, "show") : undefined;
+    const showTiming = evaluated.show != null ? transition?.show : undefined;
     if (evaluated.show != null && showTiming) {
       rest.show = undefined;
       scratchTo[0] = +evaluated.show;

@@ -66,7 +66,7 @@ Runnable reference: `example/pages/examples/api/picking/main.ts` (Navara repo). 
 
 ## Transitions: move to new values on the GPU
 
-Return `transition` next to the values and the changed properties blend to them over `duration` ms on the GPU: one evaluation per change, however long the blend runs. Do not animate by calling `layer.forceUpdate()` every tick, which re-runs the callback for every feature.
+Return `transition` next to the values with a timing per property, and those properties blend to their new values over `duration` ms on the GPU: one evaluation per change, however long the blend runs. Do not animate by calling `layer.forceUpdate()` every tick, which re-runs the callback for every feature.
 
 ```typescript
 let selectedId: string | undefined;
@@ -81,7 +81,10 @@ layer.on("featureUpdated", ({ evaluator }) => {
       color: new Color().setStyle(
         properties?.["id"] === selectedId ? "#ff6b2c" : "#cccccc",
       ),
-      transition: { duration: 300, easing: "cubic-out" }, // or per property: { color: {...}, extrudedHeight: {...} }
+      transition: {
+        extrudedHeight: { duration: 300, easing: "cubic-out" },
+        color: { duration: 300, easing: "cubic-out" },
+      },
     }),
     { filters: ["id"] },
   );
@@ -91,11 +94,11 @@ layer.on("featureUpdated", ({ evaluator }) => {
 - Properties: `color`, `opacity`, `show`, `height`, `extrudedHeight`, `width`, `emissive`, `emissiveIntensity`. Easings: `linear`, `quad-in|out|in-out`, `cubic-in|out|in-out` (no custom curves). Types: https://navara.world/docs/three/api/feature-evaluator/#transition-type
 - **Polygons and polylines only.** On points, billboards, text and 3D Tiles models the values apply at once.
 - **Every feature of one `evaluate()` starts together; stagger with `delay`.** A negative `delay` starts part way through.
-- **A value equal to the one a feature already moves to starts nothing**, so `forceUpdate()` leaves running transitions of unchanged features alone. A property without a timing applies at once and cancels its running transition.
-- **A feature enters** when it receives its first value of any property, when its `show` turns true, and when its tile is shown again after another zoom level's tiles hid it. Its properties with a timing then move from `enter` (per-property form), which defaults to the value the layer draws the feature with (the layer material's `color`, `extrudedHeight`, opacity 1, ...). So `transition: { extrudedHeight: { duration } }` alone raises buildings as their tiles appear, on every zoom level. A color timing meant for a hover highlight also blends on load from the layer's `color`: make the layer's `color` the base color, or pass `enter` equal to the value to apply it at once. A feature entering hidden takes its values at once.
+- **A value equal to the one a feature already moves to starts nothing**, so `forceUpdate()` leaves running transitions of unchanged features alone. A property without a timing applies at once and cancels its running transition. Give a timing only to the properties that should move: each property with one takes extra batch texture rows and shader reads, and enters from the layer's value, even when it returns the same value every time.
+- **A feature enters** when it receives its first value of any property, when its `show` turns true, and when its tile is shown again after another zoom level's tiles hid it. Its properties with a timing then move from `enter`, which defaults to the value the layer draws the feature with (the layer material's `color`, `extrudedHeight`, opacity 1, ...). So `transition: { extrudedHeight: { duration } }` alone raises buildings as their tiles appear, on every zoom level. A color timing meant for a hover highlight also blends on load from the layer's `color`: make the layer's `color` the base color, or pass `enter` equal to the value to apply it at once. A feature entering hidden takes its values at once.
 - **A feature that is hidden and stays hidden takes every value at once**, so no transition started while hidden plays when it is shown again. To fade a feature in when it is shown, give `opacity` `enter: 0` (and `show` its own timing); without it, a shown feature enters from the layer's opacity 1.
-- `show` stays visible for the whole blend (shown at the start when appearing, hidden at the end when disappearing). Fade out = `show: false` + `opacity: 0` with one timing (the material must be `transparent` for the opacity to show).
-- **`from` lives in the per-property form** (`transition: { extrudedHeight: { duration, from: 0 } }`) and starts the transition from it on every evaluation, even towards the value it already has; it takes precedence over `enter`. It is for timelines: compute `delay` from the timeline's time so that every evaluation lands on the same blend. Returned on ordinary re-evaluations without that, every `forceUpdate()` restarts the blend; use `enter` for values that should start the blend only when the feature appears.
+- `show` stays visible for the whole blend (shown at the start when appearing, hidden at the end when disappearing). Fade out = `show: false` + `opacity: 0` with the same timing on both (the material must be `transparent` for the opacity to show).
+- **`from`** (`transition: { extrudedHeight: { duration, from: 0 } }`) starts the transition from it on every evaluation, even towards the value it already has; it takes precedence over `enter`. It is for timelines: compute `delay` from the timeline's time so that every evaluation lands on the same blend. Returned on ordinary re-evaluations without that, every `forceUpdate()` restarts the blend; use `enter` for values that should start the blend only when the feature appears.
 - Layer events: `layer.on("transitionStart")` when the layer's features start moving, `layer.on("transitionEnd")` when the last transition ends (e.g. delete a layer after its fade-out).
 - An interrupted transition starts from the value in between (computed on the CPU, no read-back stall).
 - **Timelines are yours.** The engine has no public clock: keep your own playback position, return each value with `delay = itsStart - position` (and its `from`), and re-evaluate (`forceUpdate()`) on pause, seek and speed change. While paused, return the held values without `transition`; `ease(easing, t)` from `@navaramap/three` gives the same curve the GPU plays. Each such re-evaluation costs one pass over the features (about 2 frames for 21,000 buildings).

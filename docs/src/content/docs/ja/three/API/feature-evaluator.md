@@ -179,7 +179,7 @@ evaluate(
 | `outlineBlur` | `number` | アウトラインをぼかす幅、1/64 em 単位（テキスト地物用）または画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineBlur`（[テキスト](../../../three/material/text-material/#outlineblur)、[ビルボード](../../../three/material/billboard-material/#outlineblur)）を上書きします |
 | `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
 | `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用） |
-| `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティが新しい値へ移る方法。すべてに共通の 1 つのタイミング、またはプロパティごとのタイミングを指定します（ポリゴン/ポリライン地物用）。[`Transition`](#transition-type) を参照 |
+| `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン地物用）。[`Transition`](#transition-type) を参照 |
 
 :::note
 評価されたスタイルはレイヤーのデフォルトスタイルを上書きします。
@@ -324,7 +324,7 @@ layer.on("featureUpdated", ({ evaluator }) => {
   evaluator.evaluate(
     ({ properties }) => ({
       extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
-      transition: { duration: 300, easing: "cubic-out" },
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
     }),
     { filters: ["id"] },
   );
@@ -474,12 +474,12 @@ type PropertyTransition<K extends TransitionableProperty> = Transition & {
   from?: EvaluatedValue[K];
 };
 
-type EvaluatedTransition =
-  | Transition
-  | { [K in TransitionableProperty]?: PropertyTransition<K> };
+type EvaluatedTransition = {
+  [K in TransitionableProperty]?: PropertyTransition<K>;
+};
 ```
 
-`transition` は戻り値のすべてのプロパティに共通の 1 つのタイミング、またはプロパティごとのタイミングです。タイミングのないプロパティは即座に反映されます。
+`transition` は、戻り値のプロパティのうち新しい値へ移るものに、プロパティごとのタイミングを指定します。タイミングのないプロパティは即座に反映されます。
 
 - **対応する地物**: ポリゴンとポリラインです。ポイント、ビルボード、テキスト、3D Tiles モデルでは値が即座に反映されます。
 - **開始**: 1 回の `evaluate()` 呼び出しの transition は、すべて呼び出しが反映された時点に `delay` を足した時刻に始まります。負の `delay` を指定すると、補間は途中から始まります。
@@ -487,7 +487,7 @@ type EvaluatedTransition =
 - **割り込み**: 補間の途中で再び変わったプロパティは、その途中の値から始まります。
 - **現れる地物**: 地物は、いずれかのプロパティの最初の値を受け取るとき、`show` が true に変わるとき、別のズームレベルのタイルに隠されていたタイルが再び表示されるときに現れます。このとき timing を持つプロパティは `enter` の値から移ります。`enter` の既定値は、レイヤーがその地物を描く値です。`extrudedHeight` に timing を付けると、建物はタイルが現れたときにレイヤーの `extrudedHeight` から立ち上がります。`enter` の値が新しい値と同じプロパティと、非表示のまま現れる地物の値は、即座に反映されます。
 - **非表示の地物**: 非表示のまま変わらない地物の値はすべて即座に反映されます。そのため、再び表示した地物が、非表示の間に始まった transition を再生することはありません。表示するときにフェードインさせるには、`opacity` の `enter` に 0 を指定します。
-- **`from`**: プロパティごとの形では、`from` で評価のたびに使う開始値を指定できます。表示している値や `enter` の値の代わりに使われ、新しい値がすでに向かっている値と同じでも transition が始まります。独自のタイムラインを持つアプリケーション向けです。`delay` をタイムラインの時刻から計算すれば、シークの後も含めて、評価のたびに transition がタイムライン上の位置に置かれます。
+- **`from`**: 評価のたびに使う開始値を指定します。表示している値や `enter` の値の代わりに使われ、新しい値がすでに向かっている値と同じでも transition が始まります。独自のタイムラインを持つアプリケーション向けです。`delay` をタイムラインの時刻から計算すれば、シークの後も含めて、評価のたびに transition がタイムライン上の位置に置かれます。
 - **`show`**: 補間の間、地物は表示されたままです。表示に変わるときは補間の開始時に表示され、非表示に変わるときは補間の終了時に非表示になります。
 - **`width`**: 両方の幅が指定されているときに補間されます。マテリアルの幅への変更、またはマテリアルの幅からの変更は、補間の開始時に切り替わります。
 - **ドレープしたレイヤー**: `clampToGround` で描画するレイヤーは、transition の実行中、毎フレーム地物を地形のテクスチャに描き直します。

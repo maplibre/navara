@@ -74,7 +74,7 @@ layer.on("featureUpdated", ({ evaluator }) => {
   evaluator.evaluate(
     ({ properties }) => ({
       extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
-      transition: { duration: 300, easing: "cubic-out" },
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
     }),
     { filters: ["id"] },
   );
