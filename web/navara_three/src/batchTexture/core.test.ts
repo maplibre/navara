@@ -11,6 +11,7 @@ import {
   readBatchScalar,
   readBatchShowOpacity,
   releaseBatchTransitions,
+  setBatchTextureBytesListener,
   setBatchTransitionListener,
   tickBatchTransitions,
   unpackOrientation,
@@ -869,6 +870,39 @@ const startOf = (
   entering = false,
   hidden = false,
 ): BatchTransitionStart => ({ from, restart, enter, entering, hidden });
+
+describe("setBatchTextureBytesListener", () => {
+  // width 2, one RGBA float texel per batch and attribute row
+  const rowBytes = 2 * 4 * 4;
+
+  test("tells the bytes of the CPU buffer and the texture as rows are added, then 0", () => {
+    const { material } = setupBatchMaterial(2, ["height"], ["color"]);
+    const listener = vi.fn();
+    setBatchTextureBytesListener(material, listener);
+    expect(listener).not.toHaveBeenCalled();
+
+    updateBatchAttribute(material, 0, "color", [1, 0, 0]);
+    expect(listener).toHaveBeenLastCalledWith(rowBytes * 2);
+    // height takes the free fourth component of the color row.
+    updateBatchAttribute(material, 0, "height", 5);
+    expect(listener).toHaveBeenCalledTimes(1);
+    updateBatchAttribute(material, 0, "show", true);
+    expect(listener).toHaveBeenLastCalledWith(rowBytes * 2 * 2);
+
+    material.dispose();
+    expect(listener).toHaveBeenLastCalledWith(0);
+  });
+
+  test("tells the bytes at once when the texture exists", () => {
+    const { material } = setupBatchMaterial(2, ["height"], ["color"]);
+    updateBatchAttribute(material, 0, "color", [1, 0, 0]);
+    const listener = vi.fn();
+
+    setBatchTextureBytesListener(material, listener);
+
+    expect(listener).toHaveBeenCalledWith(rowBytes * 2);
+  });
+});
 
 describe("transitions", () => {
   const setupTransitions = (batchLength: number, transitions = true) =>

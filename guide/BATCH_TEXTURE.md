@@ -204,6 +204,11 @@ ref** (`getBatchTextureUniform`) whose `.value` is swapped in place. Enhancers a
 capture this ref, never the texture itself. Growth settles after the first
 evaluate pass, and steady-state writes never reallocate.
 
+`setBatchTextureBytesListener` hears the texture's bytes (the CPU buffer,
+spare rows included, plus the GPU texture) on creation, on every growth and as
+0 when the texture is disposed; the feature handler reports them to the memory
+ledger (see [MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md)).
+
 Teardown piggybacks on material disposal: every attached material registers
 a `dispose` listener that detaches it from the state, and the last detach
 disposes the texture (`releaseBatchMaterial`). Without this, the

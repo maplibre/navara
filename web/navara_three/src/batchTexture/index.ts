@@ -10,6 +10,7 @@ export {
   readBatchShowOpacity,
   readBatchVec3,
   releaseBatchTransitions,
+  setBatchTextureBytesListener,
   setBatchTransitionListener,
   tickBatchTransitions,
   unpackOrientation,

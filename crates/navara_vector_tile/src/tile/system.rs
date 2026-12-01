@@ -364,8 +364,9 @@ pub fn transfer_mesh(
                     panic!("It should be cleaned before new feature is added");
                 }
                 // Point each feature back at its owning tile so JS-side
-                // per-feature memory reports (billboard atlases) can land on
-                // this tile's cost (see `App::report_feature_gpu_bytes`).
+                // per-feature memory reports (batch data textures, billboard
+                // atlases) can land on this tile's cost (see
+                // `App::report_feature_gpu_bytes`).
                 for feature_entity in &feature_ids {
                     commands
                         .entity(*feature_entity)
@@ -376,10 +377,10 @@ pub fn transfer_mesh(
                 // geometry = (total_after + pbf_removed) − total_before.
                 let geometry_bytes =
                     (buf.total_bytes() as u64 + pbf_bytes_before).saturating_sub(buf_before);
-                commands.entity(rendered_tile_id).insert((
-                    estimate_vector_tile_cost(geometry_bytes),
-                    VectorTileGpuCost::new(geometry_bytes),
-                ));
+                let cost = estimate_vector_tile_cost(geometry_bytes);
+                commands
+                    .entity(rendered_tile_id)
+                    .insert((cost, VectorTileGpuCost::new(cost.gpu_est)));
                 // Feed the per-source reservation estimator with the landed
                 // actual cost — this is the finalize point the dispatch-time
                 // `ReservedCost` was protecting until. Failed fetches never
@@ -407,10 +408,10 @@ pub fn transfer_mesh(
 /// accounting cannot see. Both are reported from JS against
 /// `TerrainTileGpuCost.drape` (see `report_terrain_drape_gpu_bytes`).
 ///
-/// Billboard image atlases are also not charged here — they are allocated
-/// lazily on the JS side (images load after the tile finalizes) and are folded
-/// into this tile's cost later via [`VectorTileGpuCost`] when JS reports the
-/// measured footprint (see `App::report_feature_gpu_bytes`).
+/// What each feature's JS mesh allocates and grows lazily (its batch data
+/// texture, and a billboard's image atlas) is also not charged here; it is
+/// folded into this tile's cost later via [`VectorTileGpuCost`] when JS
+/// reports the measured footprint (see `App::report_feature_gpu_bytes`).
 pub fn estimate_vector_tile_cost(geometry_bytes: u64) -> TileCost {
     TileCost {
         cpu: 0,
@@ -761,6 +762,7 @@ pub fn enforce_memory_budget(
     batched_features: Query<&BatchedFeature>,
     features: Query<(&FeatureId, &LayerId)>,
     mut tile_sources: Query<&mut TileSource>,
+    tile_costs: Query<&TileCost>,
 ) {
     let current_frame = frame.rendered_frame();
 
@@ -782,7 +784,7 @@ pub fn enforce_memory_budget(
 
         let last_rendered_frame = tc.last_rendered_frame;
         let rendered_tile_caches = std::mem::take(&mut tc.rendered_tile_caches);
-        tc.retained.retain(|handle, _| {
+        tc.retained.retain(|handle, entry| {
             let Some(tile) = qt.qt.get(*handle) else {
                 return false;
             };
@@ -790,8 +792,17 @@ pub fn enforce_memory_budget(
             // one-frame revisit grace vector previously lacked (it used a strict
             // `visited_at < last_rendered_frame`), so a tile keeps its retention
             // slot for one extra frame after leaving view — matching terrain.
-            rendered_tile_caches.contains_key(handle)
-                && navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame)
+            let Some(entity) = rendered_tile_caches.get(handle) else {
+                return false;
+            };
+            // A pooled tile's cost still changes (its features' JS reports
+            // grow, and a removed layer's features drop their terms), so the
+            // eviction credit below reads the live cost, not the pooling-time
+            // snapshot.
+            if let Ok(cost) = tile_costs.get(*entity) {
+                entry.cost = *cost;
+            }
+            navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame)
         });
         tc.rendered_tile_caches = rendered_tile_caches;
     }
@@ -1182,6 +1193,44 @@ mod memory_budget_tests {
         assert!(qt.qt.get(setup.handle).is_none());
         // The TileCost hook must have credited the ledger back to zero.
         assert_eq!(app.world().resource::<MemoryLedger>().gpu_bytes_est, 0);
+    }
+
+    /// A pooled tile's cost keeps changing after it is pooled (its features'
+    /// batch data textures and atlases report growth, and a removed layer's
+    /// features drop their terms), so eviction must credit the live cost.
+    #[test]
+    fn enforce_memory_budget_refreshes_pooled_cost() {
+        let mut app = new_app(None);
+        let setup = setup(&mut app, 100);
+        app.world_mut()
+            .get_mut::<TileCacheManager>(setup.tile_cache_manager)
+            .unwrap()
+            .retained
+            .insert(
+                setup.handle,
+                RetainedEntry {
+                    retained_at: 0,
+                    cost: TileCost {
+                        cpu: 0,
+                        gpu_est: 100,
+                    },
+                },
+            );
+        app.world_mut()
+            .entity_mut(setup.rendered_tile_entity)
+            .insert(TileCost {
+                cpu: 0,
+                gpu_est: 300,
+            });
+        app.add_systems(Update, enforce_memory_budget);
+
+        app.update();
+
+        let tc = app
+            .world()
+            .get::<TileCacheManager>(setup.tile_cache_manager)
+            .unwrap();
+        assert_eq!(tc.retained[&setup.handle].cost.gpu_est, 300);
     }
 
     /// FIX 2: each evicted tile is credited only with its OWN cost, never a

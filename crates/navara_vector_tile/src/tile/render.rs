@@ -3,12 +3,15 @@ use std::collections::HashMap;
 use bevy_ecs::{
     component::Component,
     entity::Entity,
+    lifecycle::HookContext,
     system::{Commands, Query},
+    world::DeferredWorld,
 };
 
 use navara_component::Deleted;
 use navara_feature_component::{batch::BatchedFeature, id::FeatureId};
 use navara_layer::LayerId;
+use navara_memory::TileCost;
 use navara_tile_component::TileHandle;
 use rustc_hash::FxHashMap;
 
@@ -18,44 +21,67 @@ pub type RemovedFeaturesByLayer = HashMap<String, Vec<Entity>>;
 
 /// Points a batched feature entity back at the [`RenderedTile`] that owns it.
 /// Inserted when the tile's geometry finalizes, so JS-side per-feature memory
-/// reports (billboard atlases) can land on the owning tile's cost. Dies with
-/// the feature entity, so no destroy-path bookkeeping is needed.
+/// reports (batch data textures, billboard atlases) can land on the owning
+/// tile's cost. Dies with the feature entity; its removal drops the feature's
+/// term from the tile, because the JS `0` report of the disposed mesh arrives
+/// after the feature is despawned and can no longer resolve the tile.
 #[derive(Component, Clone, Copy)]
+#[component(on_remove = on_owning_vector_tile_remove)]
 pub struct OwningVectorTile(pub Entity);
+
+fn on_owning_vector_tile_remove(mut world: DeferredWorld, ctx: HookContext) {
+    let Some(tile) = world.get::<OwningVectorTile>(ctx.entity).map(|o| o.0) else {
+        return;
+    };
+    let Some(mut gpu_cost) = world.get_mut::<VectorTileGpuCost>(tile) else {
+        return;
+    };
+    if gpu_cost.js_measured.remove(&ctx.entity).is_none() {
+        return;
+    }
+    let gpu_est = gpu_cost.total();
+    let cpu = world.get::<TileCost>(tile).map(|t| t.cpu).unwrap_or(0);
+    // Re-inserting TileCost keeps the ledger in step through its hooks; the
+    // tile may be despawned in the same flush.
+    world
+        .commands()
+        .entity(tile)
+        .try_insert(TileCost { cpu, gpu_est });
+}
 
 /// GPU cost terms of a rendered vector tile, mirroring `TerrainTileGpuCost`:
 /// `geometry` is the buffer-byte measurement taken at finalize
-/// (`estimate_vector_tile_cost`), `billboard_atlases` the JS-measured texture
-/// atlas footprint per billboard feature — billboards pack their images into a
-/// per-mesh atlas that is allocated and grown lazily on the JS side, so only a
-/// JS report (`reportFeatureGpuBytes`) can size it. The owning
-/// `TileCost.gpu_est` is kept equal to [`VectorTileGpuCost::total`].
+/// (`estimate_vector_tile_cost`), `js_measured` the footprint per feature of
+/// what its JS mesh allocates and grows lazily (its batch data texture, and a
+/// billboard's image atlas), which only a JS report (`reportFeatureGpuBytes`)
+/// can size. The owning `TileCost.gpu_est` is kept equal to
+/// [`VectorTileGpuCost::total`].
 #[derive(Component, Default, Debug)]
 pub struct VectorTileGpuCost {
     pub geometry: u64,
-    billboard_atlases: FxHashMap<Entity, u64>,
+    js_measured: FxHashMap<Entity, u64>,
 }
 
 impl VectorTileGpuCost {
     pub fn new(geometry: u64) -> Self {
         Self {
             geometry,
-            billboard_atlases: FxHashMap::default(),
+            js_measured: FxHashMap::default(),
         }
     }
 
-    /// Replaces (not accumulates) the atlas footprint reported for one
-    /// billboard feature; `0` clears the entry (the JS mesh was disposed).
-    pub fn set_billboard_atlas(&mut self, feature: Entity, bytes: u64) {
+    /// Replaces (not accumulates) the JS-measured footprint reported for one
+    /// feature; `0` clears the entry (the JS mesh was disposed).
+    pub fn set_js_measured(&mut self, feature: Entity, bytes: u64) {
         if bytes == 0 {
-            self.billboard_atlases.remove(&feature);
+            self.js_measured.remove(&feature);
         } else {
-            self.billboard_atlases.insert(feature, bytes);
+            self.js_measured.insert(feature, bytes);
         }
     }
 
     pub fn total(&self) -> u64 {
-        self.billboard_atlases
+        self.js_measured
             .values()
             .fold(self.geometry, |acc, b| acc.saturating_add(*b))
     }

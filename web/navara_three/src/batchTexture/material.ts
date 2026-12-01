@@ -117,6 +117,8 @@ export type BatchTextureState = {
   transitionListener?: BatchTransitionListener;
   /** Whether the view's frames have ticked a transition that has not ended. */
   transitionTicked: boolean;
+  /** Told the texture's bytes (CPU copy and GPU texture) whenever they change. */
+  bytesListener?: (bytes: number) => void;
   materials: Set<Material>;
   /**
    * Renderer of the view owning this state's meshes. The flush queues are
@@ -195,6 +197,7 @@ function releaseBatchMaterial(material: Material): void {
   if (state.materials.size === 0) {
     state.uniform.value?.dispose();
     state.uniform.value = null;
+    state.bytesListener?.(0);
   }
 }
 

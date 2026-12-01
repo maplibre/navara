@@ -248,7 +248,33 @@ function ensureTextureRows(state: BatchTextureState): Float32Array {
     pendingFirstUpload.delete(texture);
   });
   state.uniform.value = texture;
+  state.bytesListener?.(textureBytes(state));
   return data;
+}
+
+/** Bytes of the texture: its CPU buffer, spare rows included, and the GPU copy. */
+function textureBytes(state: BatchTextureState): number {
+  const texture = state.uniform.value;
+  if (!texture) return 0;
+  const data = texture.image.data as Float32Array;
+  return (
+    data.buffer.byteLength + texture.image.width * texture.image.height * 16
+  );
+}
+
+/**
+ * Tell `listener` the bytes of the material's batch data texture now, when
+ * it exists, and whenever they change: on growth, and 0 once the texture is
+ * disposed with its last material.
+ */
+export function setBatchTextureBytesListener(
+  material: Material,
+  listener: (bytes: number) => void,
+): void {
+  const state = getBatchTextureState(material);
+  if (!state) return;
+  state.bytesListener = listener;
+  if (state.uniform.value) listener(textureBytes(state));
 }
 
 /** Flat float-array index of a batch's texel in an attribute row. */
