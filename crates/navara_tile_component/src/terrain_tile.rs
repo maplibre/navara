@@ -993,6 +993,40 @@ pub fn find_terrain_tile_for_extent(
     )
 }
 
+/// The loaded terrain tile drawn at `point`: on the path from `roots` down to
+/// `point`, the ready tile drawn most recently (the deepest one on a tie).
+/// Pass [`root_handles`], computed once for many points.
+///
+/// Heights should come from the ground drawn under each point. The one tile
+/// that contains a whole vector tile ([`find_terrain_tile_for_extent`]) is
+/// often a level or more coarser than the tiles drawn under it (a vector tile
+/// is WebMercator, terrain tiles are geographic), and its heights miss the
+/// drawn ground by meters on slopes. The deepest loaded tile is not right
+/// either: after zooming out, finer tiles stay loaded but are no longer drawn.
+/// The traversal stamps `rendered_at` on every tile it draws, so the tile
+/// drawn now has the latest stamp on the path; hidden finer or coarser tiles
+/// keep older ones.
+pub fn find_terrain_tile_for_point(
+    qt: &TerrainTileQuadtree,
+    roots: &[TileHandle],
+    point: &LngLat<FloatType, Radians>,
+) -> Option<TileHandle> {
+    let ready = |t: &TerrainTile| {
+        t.cached_mesh_handle.is_some() && !t.upsampled && t.terrain_data.is_some()
+    };
+    let contains = |h: &TileHandle| qt.qt.get(*h).is_some_and(|t| t.extent.contains(point));
+    let mut found: Option<(usize, TileHandle)> = None;
+    let mut next = roots.iter().copied().find(contains);
+    while let Some(h) = next {
+        let Some(tile) = qt.qt.get(h) else { break };
+        if ready(tile) && found.is_none_or(|(at, _)| tile.rendered_at >= at) {
+            found = Some((tile.rendered_at, h));
+        }
+        next = tile.children.iter().copied().find(contains);
+    }
+    found.map(|(_, h)| h)
+}
+
 /// See [`TerrainTile::mesh_bounds`].
 pub struct MeshBounds {
     pub aabb: Aabb,
@@ -1919,6 +1953,62 @@ mod test {
         let extent = qt.qt.get(handle).unwrap().extent;
         let result = find_terrain_tile_for_extent(&qt, &extent);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn find_terrain_tile_for_point_reads_the_drawn_tile() {
+        use super::{find_terrain_tile_for_point, root_handles};
+        use navara_core::{Extent, LngLat, Radians};
+        use navara_math::FloatType;
+
+        let mut qt = setup_qt_with_ready_tiles();
+        mark_tile_ready(&mut qt, (1, 0, 1));
+        mark_tile_ready(&mut qt, (3, 1, 2));
+        let parent = qt.qt.leaf((1, 0, 1)).unwrap().handle();
+        let child = qt.qt.leaf((3, 1, 2)).unwrap().handle();
+        let parent_extent = qt.qt.get(parent).unwrap().extent;
+        let child_extent = qt.qt.get(child).unwrap().extent;
+        let center = |e: Extent<FloatType, Radians>| {
+            LngLat::<FloatType, Radians>::new(
+                (e.south.val() + e.north.val()) / 2.,
+                (e.west.val() + e.east.val()) / 2.,
+            )
+        };
+        let roots = root_handles(&qt);
+        let in_child = center(child_extent);
+        let drawn_at = |qt: &mut TerrainTileQuadtree, h: TileHandle, frame: usize| {
+            qt.qt.get_mut(h).unwrap().rendered_at = frame;
+        };
+
+        // The extent search stops at the parent, which holds the whole extent.
+        assert_eq!(
+            find_terrain_tile_for_extent(&qt, &parent_extent),
+            Some(parent)
+        );
+        // Both drawn in the same frame: the deeper child is the ground there.
+        drawn_at(&mut qt, parent, 5);
+        drawn_at(&mut qt, child, 5);
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &in_child),
+            Some(child)
+        );
+        // Zoomed out: the parent is drawn again, the child stays loaded but
+        // hidden, so the parent is the ground there.
+        drawn_at(&mut qt, parent, 9);
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &in_child),
+            Some(parent)
+        );
+        // A point whose children are not loaded reads the parent.
+        let elsewhere = LngLat::<FloatType, Radians>::new(
+            center(parent_extent).lat.val(),
+            parent_extent.west.val() + 1e-3,
+        );
+        assert!(!child_extent.contains(&elsewhere));
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &elsewhere),
+            Some(parent)
+        );
     }
 
     #[test]

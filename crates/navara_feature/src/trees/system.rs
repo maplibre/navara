@@ -151,7 +151,6 @@ pub fn update_height_by_terrain_for_batched(
         let mut positions = PositionBuffer::new(Some(transform.translation), geometry.coords.len());
         let mut heights = buf.remove_f64(&render_info.terrain_heights).unwrap();
         resolve_tiled_heights_and_build_positions(
-            &tile_extent.extent,
             &geometry.coords,
             &geometry.crs,
             clamp_to_ground,
