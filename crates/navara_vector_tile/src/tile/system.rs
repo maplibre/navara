@@ -2431,9 +2431,8 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert!(!is_drawn(&app, &scene, PARENT));
     }
 
-    /// A clamp-to-ground layer: a zoom-out selects the root, which takes over
-    /// as soon as it loads, before it is built. The built z1 scenes stay the
-    /// drape until it is.
+    /// A clamp-to-ground layer: a zoom-out selects the root, which loads but
+    /// is not built yet. The built z1 scenes stay the drape until it is.
     #[test]
     fn it_should_keep_draping_the_built_scenes_while_the_root_is_built() {
         let (mut app, scene) = clamp_to_ground_scene();

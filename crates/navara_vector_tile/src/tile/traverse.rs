@@ -1391,7 +1391,7 @@ fn get_renderable_feature_activation_state(
     })
 }
 
-pub fn are_all_features_rendered(renderable_features: Option<Vec<&RenderableFeature>>) -> bool {
+fn are_all_features_rendered(renderable_features: Option<Vec<&RenderableFeature>>) -> bool {
     renderable_features
         .map(|rs| rs.iter().all(|r| r.is_rendered()))
         .unwrap_or(false)
