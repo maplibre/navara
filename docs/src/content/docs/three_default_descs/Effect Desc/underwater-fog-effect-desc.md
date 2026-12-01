@@ -118,7 +118,7 @@ The `UnderwaterFogEffectDesc` class is a Descriptor that fogs the view with the 
 
 **Type:** `number | undefined`
 
-**Description:** Share of the water column, from the map surface up, that the bottom layer fills.
+**Description:** Share of the water column, from the map surface up, that the bottom layer fills, within `[0, 1]`.
 
 **Default:** `0.04`
 
@@ -172,7 +172,7 @@ The `UnderwaterFogEffectDesc` class is a Descriptor that fogs the view with the 
 
 **Type:** `Color | undefined`
 
-**Description:** Colour the bottom layer scatters in.
+**Description:** Colour the bottom layer scatters in. It is lit like `color`: light before tone mapping, dimmed by the water and the bottom layer above it.
 
 **Default:** `color`
 
@@ -199,9 +199,14 @@ The `UnderwaterFogEffectDesc` class is a Descriptor that fogs the view with the 
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 import { Vector3 } from "three";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 const STREET = 56; // height above the ellipsoid, in meters
@@ -257,8 +262,13 @@ view.addEffect<UnderwaterFogEffectDesc>({
 ```typescript
 import ThreeView from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 const fog = view.addEffect<UnderwaterFogEffectDesc>({
@@ -276,8 +286,13 @@ function setWaterLevel(level: number) {
 ```typescript
 import ThreeView, { type LatLng } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 // The flooded area and its surface height above the ellipsoid
@@ -301,9 +316,14 @@ view.addEffect<UnderwaterFogEffectDesc>({
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 import { Vector3 } from "three";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 // Sea level as a height above the ellipsoid: the geoid height here
@@ -327,3 +347,4 @@ view.addEffect<UnderwaterFogEffectDesc>({
 - The camera leaves the water 0.2 m above the surface, so a camera resting on the surface does not flicker the pass.
 - The map surface under the camera comes from the terrain. Where the level is at or under the terrain, there is no water. Without a terrain layer, or before it loads, the column is taken as 10 m.
 - The pass runs before the transparent pass, so transparent meshes are drawn over the fog.
+- SSR and FogLight, and SSAO and LensFlare without a Clouds effect, are also placed right before the transparent pass, so they run in the order they are added. Add this effect after them, so the water fogs what they draw.

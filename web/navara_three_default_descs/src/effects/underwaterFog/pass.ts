@@ -98,18 +98,23 @@ export class UnderwaterFogPostEffect extends PostProcessingEffect {
     // The density at the map surface whose profile integrates to the
     // strength over the column.
     const profile = falloff > 1e-6 ? falloff / (1 - Math.exp(-falloff)) : 1;
+    // Kept within the water, as the shader assumes; a column under
+    // MIN_COLUMN would otherwise lift it over the surface.
+    const bottomRatio = MathUtils.clamp(options.bottomRatio, 0, 1);
     uniforms.nvrSurface.value = surfaceAboveCamera;
     uniforms.nvrGround.value = groundAboveCamera;
-    uniforms.nvrBottomTop.value =
-      groundAboveCamera + options.bottomRatio * column;
+    const bottomTop = Math.min(
+      groundAboveCamera + bottomRatio * column,
+      surfaceAboveCamera,
+    );
+    const bottomThickness = bottomTop - groundAboveCamera;
+    uniforms.nvrBottomTop.value = bottomTop;
     uniforms.nvrWaterDensity.value
       .copy(options.waterStrength)
       .multiplyScalar(profile / column);
     uniforms.nvrFalloff.value = falloff / column;
     uniforms.nvrBottomDensity.value =
-      options.bottomRatio > 0
-        ? options.bottomStrength / (options.bottomRatio * column)
-        : 0;
+      bottomThickness > 0 ? options.bottomStrength / bottomThickness : 0;
     uniforms.nvrColor.value.copy(options.color.raw);
     uniforms.nvrBottomColor.value.copy(
       (options.bottomColor ?? options.color).raw,

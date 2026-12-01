@@ -55,16 +55,33 @@ vec3 nvrTauToSurface(float y) {
     * (exp(-nvrFalloff * h) - exp(-nvrFalloff * top)) / nvrFalloff;
 }
 
-// Optical depth along the ray from the camera to distance t, given the
-// density at the camera: the profile down to the map surface, the map
-// surface's density below it.
-vec3 nvrTauAlong(float t, float rdY, vec3 cameraDensity) {
+// Optical depth along the ray from the camera to distance t: the profile down
+// to the map surface, the map surface's density below it. The exponents stay
+// at or under 0, so nothing overflows however strong the falloff.
+vec3 nvrTauAlong(float t, float rdY) {
   float tGround = rdY < 0.0 ? min(nvrGround / rdY, t) : t;
   float fv = nvrFalloff * rdY;
-  vec3 above = abs(fv) < 1e-4
-    ? cameraDensity * tGround
-    : cameraDensity * (1.0 - exp(-fv * tGround)) / fv;
+  float h0 = max(-nvrGround, 0.0);
+  float atCamera = exp(-nvrFalloff * h0);
+  // The linear form holds while the density changes little over the ray.
+  vec3 above = abs(fv * tGround) < 1e-4
+    ? nvrWaterDensity * atCamera * tGround
+    : nvrWaterDensity
+      * (atCamera - exp(-nvrFalloff * max(h0 + rdY * tGround, 0.0))) / fv;
   return above + nvrWaterDensity * (t - tGround);
+}
+
+// Optical depth of the bottom layer, everything under its top, along the ray
+// from the camera to distance t.
+float nvrBottomTauAlong(float t, float rdY) {
+  return nvrBottomDensity * nvrLengthBelow(nvrBottomTop, rdY, t);
+}
+
+// Light reaching height y from above, through the water and the bottom layer.
+vec3 nvrLightAt(float y) {
+  float bottomAbove =
+    nvrBottomDensity * max(nvrBottomTop - max(y, nvrGround), 0.0);
+  return exp(-nvrTauToSurface(y) - bottomAbove);
 }
 
 // Henyey-Greenstein, scaled so g = 0 gives 1.
@@ -87,12 +104,14 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
   float tStart = nvrSurface < 0.0 && rdY < 0.0
     ? min(nvrSurface / rdY, d) : 0.0;
   float tEnd = tStart + nvrLengthBelow(nvrSurface, rdY, d);
-  vec3 cameraDensity = nvrDensity(0.0);
-  vec3 tauStart = nvrTauAlong(tStart, rdY, cameraDensity);
-  vec3 transmittance = exp(-(nvrTauAlong(tEnd, rdY, cameraDensity) - tauStart));
+  vec3 tauStart = nvrTauAlong(tStart, rdY);
+  // The bottom layer lies under the surface, so all of it is in the water.
+  float bottomStart = nvrBottomTauAlong(tStart, rdY);
+  vec3 transmittance = exp(-(nvrTauAlong(tEnd, rdY) - tauStart)
+    - (nvrBottomTauAlong(tEnd, rdY) - bottomStart));
 
-  // Light the water on the ray scatters toward the camera: the sky from above
-  // and the sun, both dimmed by the water over each point.
+  // Light the water and the bottom layer on the ray scatter toward the camera:
+  // the sky from above and the sun, both dimmed by what lies over each point.
   float lightScale =
     nvrDaylight * (1.0 + nvrSunIntensity * nvrPhase(dot(dir, nvrSunDirection)));
   float dt = (tEnd - tStart) / float(NVR_STEPS);
@@ -101,15 +120,22 @@ void mainImage(const in vec4 inputColor, const in vec2 uv, out vec4 outputColor)
     float t0 = tStart + float(i) * dt;
     // Clamped: a grazing ray to the far plane puts midpoints over the surface.
     float y = min((t0 + 0.5 * dt) * rdY, nvrSurface);
-    vec3 light = exp(-nvrTauToSurface(y)) * lightScale;
-    // What the step's water takes from the transmittance is what it scatters:
-    // exact for the step's density, however long the step.
-    vec3 reach = exp(-(nvrTauAlong(t0, rdY, cameraDensity) - tauStart));
-    scattered += reach * (1.0 - exp(-nvrDensity(y) * dt)) * light;
+    float bottom0 = nvrBottomTauAlong(t0, rdY);
+    vec3 reach = exp(-(nvrTauAlong(t0, rdY) - tauStart)
+      - (bottom0 - bottomStart));
+    // What the step takes from the transmittance is what it scatters: exact
+    // for the step's density, however long the step. The water and the bottom
+    // layer share it by their optical depths.
+    vec3 waterTau = nvrDensity(y) * dt;
+    // Clamped: rounding can leave a step outside the layer slightly negative.
+    float bottomTau = max(nvrBottomTauAlong(t0 + dt, rdY) - bottom0, 0.0);
+    vec3 stepTau = waterTau + bottomTau;
+    vec3 share = (1.0 - exp(-stepTau)) / max(stepTau, vec3(1e-30));
+    // The bottom layer is lit where it is in the step, at or under its top.
+    scattered += reach * share * lightScale
+      * (waterTau * nvrColor * nvrLightAt(y)
+        + bottomTau * nvrBottomColor * nvrLightAt(min(y, nvrBottomTop)));
   }
-  scattered *= nvrColor;
 
-  float tauBottom = nvrBottomDensity * nvrLengthBelow(nvrBottomTop, rdY, d);
-  vec3 color = inputColor.rgb * transmittance + scattered;
-  outputColor = vec4(mix(nvrBottomColor, color, exp(-tauBottom)), inputColor.a);
+  outputColor = vec4(inputColor.rgb * transmittance + scattered, inputColor.a);
 }

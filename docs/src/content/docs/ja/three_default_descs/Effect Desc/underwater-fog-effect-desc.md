@@ -118,7 +118,7 @@ since: 0.3.2
 
 **Type:** `number | undefined`
 
-**Description:** 底面の層が地図の面から占める、水柱の割合です。
+**Description:** 底面の層が地図の面から占める、水柱の割合です。`[0, 1]` の範囲で指定します。
 
 **Default:** `0.04`
 
@@ -172,7 +172,7 @@ since: 0.3.2
 
 **Type:** `Color | undefined`
 
-**Description:** 底面の層が散乱させる光の色です。
+**Description:** 底面の層が散乱させる光の色です。`color` と同じく、トーンマッピング前の光で、上にある水と底面の層で暗くなります。
 
 **Default:** `color`
 
@@ -199,9 +199,14 @@ since: 0.3.2
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 import { Vector3 } from "three";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 const STREET = 56; // 楕円体高（メートル）
@@ -257,8 +262,13 @@ view.addEffect<UnderwaterFogEffectDesc>({
 ```typescript
 import ThreeView from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 const fog = view.addEffect<UnderwaterFogEffectDesc>({
@@ -276,8 +286,13 @@ function setWaterLevel(level: number) {
 ```typescript
 import ThreeView, { type LatLng } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 // 浸水範囲と、その水面の楕円体高
@@ -301,9 +316,14 @@ view.addEffect<UnderwaterFogEffectDesc>({
 ```typescript
 import ThreeView, { Color } from "@navaramap/three";
 import { UnderwaterFogEffectDesc } from "@navaramap/three-default-descs";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
 import { Vector3 } from "three";
 
-const view = new ThreeView();
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
 await view.init();
 
 // 海面の楕円体高。ここではジオイド高
@@ -327,3 +347,4 @@ view.addEffect<UnderwaterFogEffectDesc>({
 - カメラは水面の 0.2 m 上で水から出ます。水面に乗ったカメラでパスが明滅しないためです。
 - カメラの真下の地図の面は地形から取ります。水位が地形と同じかそれ以下の場所では、水は無い扱いです。地形レイヤーが無い場合と読み込み前は、水柱を 10 m と見なします。
 - パスは transparent パスの前に走るので、透過メッシュはフォグの上に描かれます。
+- SSR と FogLight、および Clouds エフェクトが無い時の SSAO と LensFlare も transparent パスの直前に置かれるので、追加した順に走ります。それらが描いた物も水でかすむように、このエフェクトはそれらの後に追加してください。

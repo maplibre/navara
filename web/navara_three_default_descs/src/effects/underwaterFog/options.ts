@@ -23,7 +23,10 @@ export type UnderwaterFogOptions = {
    * keeps it uniform.
    */
   waterFalloff?: number;
-  /** Share of the water column, from the map surface up, of the bottom layer. */
+  /**
+   * Share of the water column, from the map surface up, of the bottom layer,
+   * within [0, 1].
+   */
   bottomRatio?: number;
   /** Optical depth of the bottom layer crossed vertically; 0 for none. */
   bottomStrength?: number;
@@ -32,7 +35,10 @@ export type UnderwaterFogOptions = {
    * `toneMappingExposure` at 10, a colour divided by 10 shows as given.
    */
   color?: Color;
-  /** Colour the bottom layer scatters in. Defaults to `color`. */
+  /**
+   * Colour the bottom layer scatters in, lit like `color`: light before tone
+   * mapping, dimmed by the water and the bottom layer above it. Defaults to `color`.
+   */
   bottomColor?: Color;
   /** Sunlight scattered by the water, relative to the sky light; 0 disables it. */
   sunIntensity?: number;
