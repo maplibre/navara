@@ -15,7 +15,7 @@ sidebar:
 
 | レイヤータイプ                                            | マテリアル（設定キー）                                                         |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| [`vector`](../../../three/layer/vector-layer/)            | `point`, `billboard`, `text`, `polyline`, `polygon`, `trees`                   |
+| [`vector`](../../../three/layer/vector-layer/)            | `point`, `billboard`, `text`, `polyline`, `polygon`, `scatter`, `trees`        |
 | [`raster`](../../../three/layer/raster-layer/)            | `raster`, `hillshade`, `elevationHeatmap`                                       |
 | [`terrain`](../../../three/layer/terrain-layer/)          | `terrain`                                                                       |
 | [`3d-tiles`](../../../three/layer/3d-tiles-layer/)        | `model`                                                                         |
@@ -29,6 +29,7 @@ sidebar:
 | [TextMaterial](../../../three/material/text-material/)                          | `text`             | `vector`                   |
 | [PolylineMaterial](../../../three/material/polyline-material/)                  | `polyline`         | `vector`                   |
 | [PolygonMaterial](../../../three/material/polygon-material/)                    | `polygon`          | `vector`                   |
+| [ScatterMaterial](../../../three/material/scatter-material/)                    | `scatter`          | `vector`（`vector-tile`）  |
 | [TreesMaterial](../../../three/material/trees-material/)                        | `trees`            | `vector`（`vector-tile`）  |
 | [RasterMaterial](../../../three/material/raster-material/)                      | `raster`           | `raster`                   |
 | [HillshadeMaterial](../../../three/material/hillshade-material/)                | `hillshade`        | `raster`（raster-dem）      |

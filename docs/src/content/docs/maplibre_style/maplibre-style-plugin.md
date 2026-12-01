@@ -112,9 +112,9 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **Note:** Currently, only `font-faces` overrides are supported. Other properties (like `layers` or `sources`) are not merged.
 
-### Trees on Fill Layers
+### Models on Fill Layers
 
-A `fill` layer with a `navara:trees` key in its `metadata` also places 3D tree models inside its polygons. MapLibre GL JS ignores `metadata`, so the same style still renders there as a flat fill.
+A `fill` layer with a `navara:trees` or `navara:scatter` key in its `metadata` also places 3D models inside its polygons: `navara:trees` for forests, `navara:scatter` for any other model (rocks, benches, lamp posts). A layer can have both. MapLibre GL JS ignores `metadata`, so the same style still renders there as a flat fill.
 
 ```json
 {
@@ -129,30 +129,35 @@ A `fill` layer with a `navara:trees` key in its `metadata` also places 3D tree m
       "url": "https://example.com/models/broadleaf.glb",
       "density": 300,
       "size": 14
+    },
+    "navara:scatter": {
+      "url": "https://example.com/models/rock.glb",
+      "density": 5
     }
   }
 }
 ```
 
-The trees use the layer's `filter`, including zoom-dependent filters, and the layer's `paint` properties do not apply to them. The fill keeps drawing under the trees, so its `fill-color` shows as the canopy where trees are sparse. `treeCanopyColor(url)` from `@navaramap/three` resolves to the color of the model seen from above. It matches the hue of the trees, not their lit brightness.
+The models use the layer's `filter`, including zoom-dependent filters, and the layer's `paint` properties do not apply to them. The fill keeps drawing under the trees, so its `fill-color` shows as the canopy where trees are sparse. `treeCanopyColor(url)` from `@navaramap/three` resolves to the color of the model seen from above. It matches the hue of the trees, not their lit brightness.
 
-The value of `navara:trees` is an object with these fields:
+Each value is an object with the fields of the [`scatter`](../../../three/material/scatter-material/#properties) material, and `navara:trees` takes the defaults of the [`trees`](../../../three/material/trees-material/) material:
 
 | Field | Type | Default | Description |
 |-------|------|---------|-------------|
-| `url` | `string` | — | URL of a glTF tree model, Y up, in meters, with its origin at the foot of the trunk. Required unless `models` is set. |
-| `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | Models of a mixed forest. Each tree draws one of them, in proportion to the weights (default `1`). A tree keeps its model on every tile and reload. `values` lists the `speciesProperty` values of the features the model grows in (every feature when absent). `size` and `sizeVariation` replace the layer's for that model. Used instead of `url`. |
-| `speciesProperty` | `string` | — | Feature property whose value chooses among `models`. Numbers match in their shortest decimal form (`3`, `2.5`) and booleans as `true` or `false`. A tree whose feature matches no model is not drawn. |
-| `density` | `number` | `300` | Trees per hectare. |
-| `size` | `number` | `12` | Tree height in meters. |
-| `sizeVariation` | `number` | `0.3` | Spread of tree heights around `size`, as a fraction. |
-| `maxPerTile` | `number` | `4096` | Most trees one tile draws. A tile far from the camera draws an even subset. |
+| `url` | `string` | — | URL of a glTF model, Y up, in meters, with its origin at the point that stands on the ground. Required unless `models` is set. |
+| `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | Models of a mix. Each instance draws one of them, in proportion to the weights (default `1`). An instance keeps its model on every tile and reload. `values` lists the `modelProperty` values of the features the model is placed in (every feature when absent). `size` and `sizeVariation` replace the layer's for that model. Used instead of `url`. |
+| `modelProperty` | `string` | — | Feature property whose value chooses among `models`. Numbers match in their shortest decimal form (`3`, `2.5`) and booleans as `true` or `false`. A feature whose value matches no model gets no instances. |
+| `density` | `number` | `300` | Instances per hectare. |
+| `size` | `number` | `12` for trees, else the model's own height | Height in meters. |
+| `sizeVariation` | `number` | `0.3` for trees, else `0` | Spread of heights around `size`, as a fraction. |
+| `maxPerTile` | `number` | `4096` | Most instances one tile draws. A tile far from the camera draws an even subset. |
 | `height` | `number` | `0` | Height above the ground in meters. |
-| `wind` | `number` | `0` | How far the top of a tree sways, as a fraction of its height. The wind blows east. Trees sway only while the view renders frames, for example with `animation: true`. |
-| `clampToGround` | `boolean` | `true` | Places the trees on the terrain. |
+| `wind` | `number` | `0` | How far the top of a model sways, as a fraction of its height. The wind blows east. Models sway only while the view renders frames, for example with `animation: true`. |
+| `impostor` | `boolean` | `true` for trees, else `false` | Draws small instances as an image of the model. |
+| `clampToGround` | `boolean` | `true` | Places the models on the terrain. |
 | `color` | `string` | `"#ffffff"` | CSS color multiplied into the model's colors. |
-| `castShadow` | `boolean` | `false` | Trees cast shadows. |
-| `receiveShadow` | `boolean` | `false` | Trees receive shadows. |
+| `castShadow` | `boolean` | `false` | The models cast shadows. |
+| `receiveShadow` | `boolean` | `false` | The models receive shadows. |
 | `lit` | `boolean` | `undefined` | Same as `lit` on a model material. |
 
 Requirements:
@@ -160,7 +165,7 @@ Requirements:
 - The layer is a `fill` layer.
 - The layer's source is a `vector` source.
 
-The plugin logs a warning and adds no trees when a requirement is not met or both `url` and `models` are missing. It also warns about a field with an unknown name or a wrong type and ignores that field.
+The plugin logs a warning and adds no models when a requirement is not met or both `url` and `models` are missing. It also warns about a field with an unknown name or a wrong type and ignores that field.
 
 ## Constructor
 

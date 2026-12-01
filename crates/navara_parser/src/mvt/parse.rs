@@ -22,7 +22,7 @@ use super::pos_converter::PosConverter;
 use crate::line_placement::{
     ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
 };
-use crate::tree_scatter::{bearing_at, heading_with_species, inside_rings};
+use crate::scatter::{bearing_at, heading_with_model, inside_rings};
 
 // ============================================================================
 // Output types
@@ -187,7 +187,7 @@ impl GeomBuf {
             LayerParseKind::Point
             | LayerParseKind::Billboard
             | LayerParseKind::Text
-            | LayerParseKind::Trees => GeomBuf::Points {
+            | LayerParseKind::Scatter => GeomBuf::Points {
                 coords: Vec::new(),
                 batch_indices: Vec::new(),
                 encoded_coords: Vec::new(),
@@ -308,9 +308,9 @@ impl GroupAccum {
 struct LayerAccum<'a> {
     config: &'a LayerParseConfig,
     groups: Vec<GroupAccum>,
-    /// The current feature's value of the layer's tree species property
-    /// (`TreeSpeciesRule::property`), as text.
-    tree_value: Option<String>,
+    /// The current feature's value of the layer's model property
+    /// (`ModelRule::property`), as text.
+    model_value: Option<String>,
 }
 
 impl LayerAccum<'_> {
@@ -393,8 +393,8 @@ fn projection_of(config: &LayerParseConfig) -> usize {
     if config.flat { FLAT } else { GEOGRAPHIC }
 }
 
-/// The text of feature `tags`' value for `key`, matched against a tree
-/// species' `values`: strings as they are, numbers in their shortest
+/// The text of feature `tags`' value for `key`, matched against a scatter
+/// model's `values`: strings as they are, numbers in their shortest
 /// decimal form (`3`, `2.5`), booleans as `true`/`false`.
 fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) -> Option<String> {
     let value = tags
@@ -423,10 +423,10 @@ fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) ->
         .or(value.bool_value.map(|b| b.to_string()))
 }
 
-/// A tree's heading, carried as an anchor's bearing, and the scale band it
+/// A scatter instance's heading, carried as an anchor's bearing, and the scale band it
 /// is drawn over: up to `fade_out_mpp` ground meters per pixel, always when
 /// `None`.
-fn tree_line(bearing: f32, fade_out_mpp: Option<f32>) -> AlongLine {
+fn instance_line(bearing: f32, fade_out_mpp: Option<f32>) -> AlongLine {
     AlongLine {
         bearing,
         scale_band: fade_out_mpp.map_or(ALWAYS_SHOWN, |mpp| [0.0, mpp]),
@@ -467,7 +467,7 @@ struct RingBufs {
 struct MvtFeatureProcessor<'a> {
     layers: Vec<LayerAccum<'a>>,
     converter: &'a PosConverter,
-    /// The tile, for the world-anchored tree pattern.
+    /// The tile, for the world-anchored scatter pattern.
     xyz: TileXYZ,
     rtc_center: Vec3,
 
@@ -525,7 +525,7 @@ struct MvtFeatureProcessor<'a> {
     derive_points_along_rings: bool,
     /// Whether any of those emitters labels each polygon once.
     derive_polygon_label_points: bool,
-    /// Whether any of those emitters scatters trees over polygons.
+    /// Whether any of those emitters scatters instances over polygons.
     derive_polygon_scatter: bool,
     /// Whether any layer's derived boundary polylines render as real (non-draped)
     /// geometry, which requires splitting rings at tile-clip edges (the raw ring
@@ -601,7 +601,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 .map(|config| LayerAccum {
                     config,
                     groups: Vec::new(),
-                    tree_value: None,
+                    model_value: None,
                 })
                 .collect(),
             converter,
@@ -644,24 +644,24 @@ impl<'a> MvtFeatureProcessor<'a> {
             }
             let property = layer
                 .config
-                .tree_species
+                .model_rule
                 .as_ref()
                 .and_then(|r| r.property.as_deref());
-            layer.tree_value = property.and_then(|p| tag_text(&tags, self.keys, self.values, p));
+            layer.model_value = property.and_then(|p| tag_text(&tags, self.keys, self.values, p));
         }
         self.pending_tags = Some(tags);
     }
 
-    /// The heading layer `index` sends for a tree of heading `bearing` of the
-    /// current feature, its species in whole turns; `None` when no species
-    /// of the layer grows in the feature.
-    fn tree_heading(&self, index: usize, bearing: f32) -> Option<f32> {
+    /// The heading layer `index` sends for an instance of heading `bearing`
+    /// and random number `seed` of the current feature, its model in whole
+    /// turns; `None` when no model of the layer is placed in the feature.
+    fn instance_heading(&self, index: usize, bearing: f32, seed: u64) -> Option<f32> {
         let layer = &self.layers[index];
-        match &layer.config.tree_species {
+        match &layer.config.model_rule {
             None => Some(bearing),
             Some(rule) => rule
-                .pick(layer.tree_value.as_deref(), bearing)
-                .map(|species| heading_with_species(bearing, species)),
+                .pick(layer.model_value.as_deref(), seed)
+                .map(|model| heading_with_model(bearing, model)),
         }
     }
 
@@ -749,7 +749,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             if !source.per_vertex(&emitter) {
                 continue;
             }
-            // A tree point belongs to the one drawn tile holding it.
+            // A scatter point belongs to the one drawn tile holding it.
             if let Some(scatter) = emitter.scatter {
                 let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
                 let [x0, y0, x1, y1] = scatter.drawn_rect(xyz, self.converter.extent());
@@ -765,9 +765,10 @@ impl<'a> MvtFeatureProcessor<'a> {
                     world_pos
                 }
             };
-            let line = if emitter.kind == LayerParseKind::Trees {
-                match self.tree_heading(index, bearing_at(coords.x, coords.y)) {
-                    Some(heading) => Some(tree_line(heading, None)),
+            let line = if emitter.kind == LayerParseKind::Scatter {
+                let bearing = bearing_at(coords.x, coords.y);
+                match self.instance_heading(index, bearing, u64::from(bearing.to_bits())) {
+                    Some(heading) => Some(instance_line(heading, None)),
                     None => continue,
                 }
             } else {
@@ -853,10 +854,10 @@ impl<'a> MvtFeatureProcessor<'a> {
         self.polygon_rings.clear();
     }
 
-    /// Scatter trees over the polygon just closed, for every emitter that
-    /// does (`PolygonAnchors::Scatter`). Trees in the tile's buffer belong to
+    /// Scatter instances over the polygon just closed, for every emitter that
+    /// does (`PolygonAnchors::Scatter`). Instances in the tile's buffer belong to
     /// the neighbouring tile, which scatters its own piece of the polygon.
-    fn emit_polygon_trees(&mut self) {
+    fn emit_polygon_scatter(&mut self) {
         let rings = std::mem::take(&mut self.polygon_rings);
         let extent = self.converter.extent();
         let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
@@ -876,19 +877,28 @@ impl<'a> MvtFeatureProcessor<'a> {
             }) else {
                 continue;
             };
-            let mut trees = Vec::new();
-            scatter.trees_in(
+            // A feature no model is placed in (its property matches none)
+            // has no instances: skip scattering it.
+            let layer = &self.layers[index];
+            if let Some(rule) = &layer.config.model_rule
+                && !rule.grows_any(layer.model_value.as_deref())
+            {
+                continue;
+            }
+            let mut instances = Vec::new();
+            scatter.instances_in(
                 xyz,
                 extent,
                 bounds,
                 |x, y| inside_rings(&rings, x, y),
-                |tree| trees.push(tree),
+                |instance| instances.push(instance),
             );
-            for tree in trees {
-                let Some(heading) = self.tree_heading(index, tree.bearing) else {
+            for instance in instances {
+                let Some(heading) = self.instance_heading(index, instance.bearing, instance.seed)
+                else {
                     continue;
                 };
-                let (px, py) = self.converter.project_point(tree.x, tree.y);
+                let (px, py) = self.converter.project_point(instance.x, instance.y);
                 let coords = Vec3::new(px, py, 0.0 as FloatType);
                 let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
                 self.push_point(
@@ -896,7 +906,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                     emitter.kind,
                     coords,
                     world_pos,
-                    Some(tree_line(heading, Some(tree.fade_out_mpp))),
+                    Some(instance_line(heading, Some(instance.fade_out_mpp))),
                 );
             }
         }
@@ -1282,7 +1292,7 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
 
     fn polygon_end(&mut self, _tagged: bool, _idx: usize) -> geozero::error::Result<()> {
         if self.derive_polygon_scatter {
-            self.emit_polygon_trees();
+            self.emit_polygon_scatter();
         }
         if self.derive_polygon_label_points {
             self.emit_polygon_label_points();
@@ -1569,7 +1579,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
-            tree_species: None,
+            model_rule: None,
         }
     }
 
@@ -1582,7 +1592,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
-            tree_species: None,
+            model_rule: None,
         }
     }
 
@@ -1595,7 +1605,7 @@ mod test {
             polyline_from_polygons: false,
             polygon: true,
             limit_layers: None,
-            tree_species: None,
+            model_rule: None,
         }
     }
 
@@ -2035,9 +2045,9 @@ mod test {
     fn trees_emitter_scatters_inside_polygons_with_a_heading_each() {
         let mut config = point_config();
         let emitter = &mut config.point_emitters[0];
-        emitter.kind = LayerParseKind::Trees;
+        emitter.kind = LayerParseKind::Scatter;
         emitter.from_polygons = true;
-        emitter.scatter = Some(crate::tree_scatter::TreeScatter {
+        emitter.scatter = Some(crate::scatter::ScatterPattern {
             density: 300.0,
             max_per_tile: 4096,
             target: None,
@@ -2057,7 +2067,7 @@ mod test {
         )]);
         let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
         assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].kind, LayerParseKind::Trees);
+        assert_eq!(groups[0].kind, LayerParseKind::Scatter);
         let ParsedGeometry::Points {
             coords, bearings, ..
         } = &groups[0].geometry

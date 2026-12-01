@@ -21,6 +21,7 @@ import ThreeView, {
 } from "@navaramap/three";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
 
+import { toScatterLayerDescription } from "./adapters/scatter";
 import {
   createLayoutEvaluators,
   createPaintEvaluators,
@@ -34,7 +35,6 @@ import {
   symbolLayerFollowsZoom,
   toLayerDescription,
 } from "./adapters/toLayerDescription";
-import { toTreesLayerDescription } from "./adapters/trees";
 import { BackgroundHandler } from "./BackgroundHandler";
 import { RustStyleEngine } from "./engine/RustStyleEngine";
 import { validateAndMigrateStyle } from "./engine/styleEngineUtils";
@@ -886,15 +886,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       this.setupFeatureEvaluation(layer, styleLayer);
     }
 
-    const treesDesc = toTreesLayerDescription(
-      source,
-      styleLayer,
-      this.parsedStyle.sources[styleLayer.source]?.type,
-    );
-    if (treesDesc) {
-      const treesLayer = view.addLayer(treesDesc);
-      this.layers.push(treesLayer);
-      this.setupTreesFilter(treesLayer, styleLayer);
+    for (const kind of ["trees", "scatter"] as const) {
+      const scatterDesc = toScatterLayerDescription(
+        source,
+        styleLayer,
+        this.parsedStyle.sources[styleLayer.source]?.type,
+        kind,
+      );
+      if (scatterDesc) {
+        const scatterLayer = view.addLayer(scatterDesc);
+        this.layers.push(scatterLayer);
+        this.setupScatterFilter(scatterLayer, styleLayer);
+      }
     }
   }
 
@@ -964,11 +967,11 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   }
 
   /**
-   * Show the trees of a `fill` layer's `navara:trees` where the fill's
-   * `filter` and zoom range draw it. Its paint (`fill-color`) is not applied
-   * to the trees.
+   * Show the models of a `fill` layer's `navara:trees` or `navara:scatter`
+   * where the fill's `filter` and zoom range draw it. Its paint
+   * (`fill-color`) is not applied to the models.
    */
-  private setupTreesFilter(layer: Layer, styleLayer: StyleLayer): void {
+  private setupScatterFilter(layer: Layer, styleLayer: StyleLayer): void {
     this.trackZoom(layer, styleLayer);
     const filterFn = this.createLayerFilter(styleLayer, "Polygon");
     const evaluateFeature = ({

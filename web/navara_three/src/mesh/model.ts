@@ -93,7 +93,7 @@ export type ModelMeshMaterial = Pick<
 >;
 
 /** What a `ModelMesh` is built from: a model event's parts, or the same
- * parts of a feature that builds its meshes itself (`TreesMesh`). */
+ * parts of a feature that builds its meshes itself (`ScatterMesh`). */
 export type ModelMeshInput = {
   material: ModelMeshMaterial;
   batchLength?: number;

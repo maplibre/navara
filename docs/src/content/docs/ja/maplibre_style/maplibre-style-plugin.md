@@ -112,9 +112,9 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **注:** 現在、`font-faces` オーバーライドのみがサポートされています。他のプロパティ（`layers` や `sources` など）はマージされません。
 
-### fill レイヤーに木を配置する
+### fill レイヤーにモデルを配置する
 
-`metadata` に `navara:trees` キーを持つ `fill` レイヤーは、ポリゴンの内側に 3D の木のモデルも配置します。MapLibre GL JS は `metadata` を無視するため、同じスタイルは MapLibre では平らな塗りとして表示されます。
+`metadata` に `navara:trees` キーまたは `navara:scatter` キーを持つ `fill` レイヤーは、ポリゴンの内側に 3D モデルも配置します。`navara:trees` は森に、`navara:scatter` はそれ以外のモデル（岩、ベンチ、街灯など）に使います。1 つのレイヤーに両方を指定できます。スタイルレイヤー自体と同じく、`fill` レイヤーはソースレイヤーのポリゴンだけを、`line` レイヤーはラインだけを使います。ソースレイヤー内のポイントフィーチャーにはモデルを配置しません。MapLibre GL JS は `metadata` を無視するため、同じスタイルは MapLibre では平らな塗りとして表示されます。
 
 ```json
 {
@@ -129,30 +129,35 @@ const plugin = new MapLibreStylePlugin(style, {
       "url": "https://example.com/models/broadleaf.glb",
       "density": 300,
       "size": 14
+    },
+    "navara:scatter": {
+      "url": "https://example.com/models/rock.glb",
+      "density": 5
     }
   }
 }
 ```
 
-木にはレイヤーの `filter`（ズームに依存するフィルターを含む）が適用され、レイヤーの `paint` プロパティは適用されません。塗りは木の下に描画され続けるため、木がまばらな場所では `fill-color` が樹冠の色として見えます。`@navaramap/three` の `treeCanopyColor(url)` は、モデルを上から見た色を返します。この色は木の色相に合いますが、ライティング後の明るさには合いません。
+モデルにはレイヤーの `filter`（ズームに依存するフィルターを含む）が適用され、レイヤーの `paint` プロパティは適用されません。塗りは木の下に描画され続けるため、木がまばらな場所では `fill-color` が樹冠の色として見えます。`@navaramap/three` の `treeCanopyColor(url)` は、モデルを上から見た色を返します。この色は木の色相に合いますが、ライティング後の明るさには合いません。
 
-`navara:trees` の値は次のフィールドを持つオブジェクトです：
+それぞれの値は [`scatter`](../../../three/material/scatter-material/#properties) マテリアルのフィールドを持つオブジェクトで、`navara:trees` は [`trees`](../../../three/material/trees-material/) マテリアルのデフォルトを使います：
 
 | フィールド | 型 | デフォルト | 説明 |
 |-------|------|---------|-------------|
-| `url` | `string` | — | glTF の木のモデルの URL。Y 軸が上、単位はメートル、原点は幹の根元。`models` がない場合は必須です。 |
-| `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | 複数の樹種が混ざった森のモデル。各木は重み（デフォルト `1`）の比率でいずれか 1 つのモデルを描画します。木のモデルはどのタイルでも再読み込みしても変わりません。`values` はそのモデルが育つフィーチャーの `speciesProperty` の値の一覧です（省略時はすべてのフィーチャー）。`size` と `sizeVariation` はそのモデルについてレイヤーの値の代わりに使われます。`url` の代わりに使われます。 |
-| `speciesProperty` | `string` | — | `models` の中から選ぶためのフィーチャーのプロパティ。数値は最短の 10 進表記（`3`、`2.5`）、真偽値は `true` または `false` として照合します。どのモデルにも一致しないフィーチャーの木は描画されません。 |
-| `density` | `number` | `300` | 1 ヘクタールあたりの木の本数。 |
-| `size` | `number` | `12` | 木の高さ（メートル）。 |
-| `sizeVariation` | `number` | `0.3` | `size` を中心とした木の高さのばらつき（割合）。 |
-| `maxPerTile` | `number` | `4096` | 1 タイルが描画する木の最大数。カメラから遠いタイルは均等に間引いた木を描画します。 |
+| `url` | `string` | — | glTF モデルの URL。Y 軸が上、単位はメートル、原点は地面に接する点。`models` がない場合は必須です。 |
+| `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | 混ぜて配置するモデル。各インスタンスは重み（デフォルト `1`）の比率でいずれか 1 つのモデルを描画します。インスタンスのモデルはどのタイルでも再読み込みしても変わりません。`values` はそのモデルを配置するフィーチャーの `modelProperty` の値の一覧です（省略時はすべてのフィーチャー）。`size` と `sizeVariation` はそのモデルについてレイヤーの値の代わりに使われます。`url` の代わりに使われます。 |
+| `modelProperty` | `string` | — | `models` の中から選ぶためのフィーチャーのプロパティ。数値は最短の 10 進表記（`3`、`2.5`）、真偽値は `true` または `false` として照合します。どのモデルにも値が一致しないフィーチャーにはインスタンスが配置されません。 |
+| `density` | `number` | `300` | ポリゴン内の 1 ヘクタールあたりのインスタンス数。 |
+| `size` | `number` | 木は `12`、それ以外はモデルの元の高さ | 高さ（メートル）。 |
+| `sizeVariation` | `number` | 木は `0.3`、それ以外は `0` | `size` を中心とした高さのばらつき（割合）。 |
+| `maxPerTile` | `number` | `4096` | 1 タイルが描画するインスタンスの最大数。カメラから遠いタイルは均等に間引いたインスタンスを描画します。 |
 | `height` | `number` | `0` | 地面からの高さ（メートル）。 |
-| `wind` | `number` | `0` | 木の先端が風で揺れる幅（木の高さに対する割合）。風は東に向かって吹きます。木はビューがフレームを描画している間だけ揺れます（例: `animation: true`）。 |
-| `clampToGround` | `boolean` | `true` | 木を地形の上に配置します。 |
+| `wind` | `number` | `0` | モデルの先端が風で揺れる幅（モデルの高さに対する割合）。風は東に向かって吹きます。モデルはビューがフレームを描画している間だけ揺れます（例: `animation: true`）。 |
+| `impostor` | `boolean` | 木は `true`、それ以外は `false` | 小さなインスタンスをモデルの画像として描画します。 |
+| `clampToGround` | `boolean` | `true` | モデルを地形の上に配置します。 |
 | `color` | `string` | `"#ffffff"` | モデルの色に乗算する CSS カラー。 |
-| `castShadow` | `boolean` | `false` | 木が影を落とします。 |
-| `receiveShadow` | `boolean` | `false` | 木が影を受けます。 |
+| `castShadow` | `boolean` | `false` | モデルが影を落とします。 |
+| `receiveShadow` | `boolean` | `false` | モデルが影を受けます。 |
 | `lit` | `boolean` | `undefined` | モデルマテリアルの `lit` と同じです。 |
 
 要件：
@@ -160,7 +165,7 @@ const plugin = new MapLibreStylePlugin(style, {
 - レイヤーが `fill` レイヤーであること。
 - レイヤーのソースが `vector` ソースであること。
 
-要件を満たさない場合や `url` と `models` のどちらもない場合、プラグインは警告を出し、木を追加しません。名前が不明なフィールドや型が違うフィールドにも警告を出し、そのフィールドを無視します。
+要件を満たさない場合や `url` と `models` のどちらもない場合、プラグインは警告を出し、モデルを追加しません。名前が不明なフィールドや型が違うフィールドにも警告を出し、そのフィールドを無視します。
 
 ## 完全な例
 

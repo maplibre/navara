@@ -48,7 +48,7 @@ impl MvtSourceId for SourceId {
         let traversal_config = if is_pmtiles_url(&url) {
             traversal_config
         } else {
-            traversal_config.with_tree_detail(&layer.appearances)
+            traversal_config.with_scatter_detail(&layer.appearances)
         };
 
         Some(SourceId::new(url, traversal_config))

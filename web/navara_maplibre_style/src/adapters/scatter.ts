@@ -1,12 +1,12 @@
 /**
- * Reads the `navara:trees` metadata of a MapLibre `fill` layer into a Navara
- * trees layer over the same features.
+ * Reads the `navara:trees` and `navara:scatter` metadata of a MapLibre `fill`
+ * layer into Navara layers that scatter models over the same features.
  */
 
 import type {
   LayerDescription,
   Source,
-  TreeSpecies,
+  ScatterModel,
   VectorLayer,
 } from "@navaramap/three";
 
@@ -14,10 +14,17 @@ import type { StyleLayer } from "../engine/types";
 
 import { toNavaraColor } from "./toEvaluatedValue";
 
-/** The layer `metadata` key that adds trees to a `fill` layer. */
-export const TREES_METADATA_KEY = "navara:trees";
+/** The scatter materials a `fill` layer's `metadata` can ask for: `trees`
+ * is `scatter` with tree defaults. */
+export type ScatterKind = "trees" | "scatter";
 
-type TreesMaterial = NonNullable<VectorLayer["trees"]>;
+/** The layer `metadata` key that asks for each scatter material. */
+export const SCATTER_METADATA_KEYS: Record<ScatterKind, string> = {
+  trees: "navara:trees",
+  scatter: "navara:scatter",
+};
+
+type ScatterMaterial = NonNullable<VectorLayer["scatter"]>;
 
 const NUMBER_FIELDS = [
   "density",
@@ -28,6 +35,7 @@ const NUMBER_FIELDS = [
   "wind",
 ] as const;
 const BOOLEAN_FIELDS = [
+  "impostor",
   "clampToGround",
   "castShadow",
   "receiveShadow",
@@ -39,10 +47,10 @@ const isOneOf = <T extends string>(list: readonly T[], key: string): key is T =>
 
 /** `models` as `[{ url, weight?, values?, size?, sizeVariation? }]`, or
  * `undefined` when it is not one. */
-function toModels(value: unknown): TreeSpecies[] | undefined {
+function toModels(value: unknown): ScatterModel[] | undefined {
   if (!Array.isArray(value) || value.length === 0) return undefined;
   const isNumber = (v: unknown) => v === undefined || typeof v === "number";
-  const models = value.map((entry: unknown): TreeSpecies | undefined => {
+  const models = value.map((entry: unknown): ScatterModel | undefined => {
     const { url, weight, values, size, sizeVariation } = (entry ??
       {}) as Record<string, unknown>;
     const valid =
@@ -57,37 +65,36 @@ function toModels(value: unknown): TreeSpecies[] | undefined {
       Object.entries({ url, weight, values, size, sizeVariation }).filter(
         ([, v]) => v !== undefined,
       ),
-    ) as TreeSpecies;
+    ) as ScatterModel;
   });
   return models.every((m) => m !== undefined) ? models : undefined;
 }
 
 /**
- * The trees layer a style layer asks for with `metadata["navara:trees"]`, or
- * `undefined` when it asks for none or cannot have them (warned). The value
- * is the `trees` material: `url` or `models` (`[{ url, weight? }]`) is
- * required, a `color` is a CSS color, and other fields keep their JSON value.
+ * The layer a style layer asks for with `metadata["navara:trees"]` (`kind`
+ * `"trees"`) or `metadata["navara:scatter"]` (`"scatter"`), or `undefined`
+ * when it asks for none or cannot have it (warned). The value is the
+ * material: `url` or `models` (`[{ url, weight? }]`) is required, a `color`
+ * is a CSS color, and other fields keep their JSON value.
  */
-export function toTreesLayerDescription(
+export function toScatterLayerDescription(
   source: Source,
   styleLayer: StyleLayer,
   sourceType: string | undefined,
+  kind: ScatterKind = "trees",
 ): LayerDescription | undefined {
+  const key = SCATTER_METADATA_KEYS[kind];
   const value =
-    "metadata" in styleLayer
-      ? styleLayer.metadata?.[TREES_METADATA_KEY]
-      : undefined;
+    "metadata" in styleLayer ? styleLayer.metadata?.[key] : undefined;
   if (value === undefined) return undefined;
   const warn = (message: string) =>
-    console.warn(
-      `Layer "${styleLayer.id}": "${TREES_METADATA_KEY}" ${message}`,
-    );
+    console.warn(`Layer "${styleLayer.id}": "${key}" ${message}`);
   if (styleLayer.type !== "fill") {
-    warn("applies to fill layers only. Skipping its trees.");
+    warn(`applies to fill layers only. Skipping its ${kind}.`);
     return undefined;
   }
   if (sourceType !== "vector") {
-    warn("needs a vector tile source. Skipping its trees.");
+    warn(`needs a vector tile source. Skipping its ${kind}.`);
     return undefined;
   }
   const models = toModels(
@@ -100,26 +107,26 @@ export function toTreesLayerDescription(
     value === null ||
     (typeof (value as { url?: unknown }).url !== "string" && !models)
   ) {
-    warn('needs an object with a "url" or "models". Skipping its trees.');
+    warn(`needs an object with a "url" or "models". Skipping its ${kind}.`);
     return undefined;
   }
 
-  const trees: TreesMaterial = {};
+  const material: ScatterMaterial = {};
   for (const [key, field] of Object.entries(value)) {
     if (key === "url" && typeof field === "string") {
-      trees.url = field;
+      material.url = field;
     } else if (key === "models" && models) {
-      trees.models = models;
-    } else if (key === "speciesProperty" && typeof field === "string") {
-      trees.speciesProperty = field;
+      material.models = models;
+    } else if (key === "modelProperty" && typeof field === "string") {
+      material.modelProperty = field;
     } else if (isOneOf(NUMBER_FIELDS, key) && typeof field === "number") {
-      trees[key] = field;
+      material[key] = field;
     } else if (isOneOf(BOOLEAN_FIELDS, key) && typeof field === "boolean") {
-      trees[key] = field;
+      material[key] = field;
     } else if (key === "color" && toNavaraColor(field)) {
-      trees.color = toNavaraColor(field)?.color;
+      material.color = toNavaraColor(field)?.color;
     } else {
-      warn(`ignores "${key}": not a trees field of the right type.`);
+      warn(`ignores "${key}": not a ${kind} field of the right type.`);
     }
   }
 
@@ -129,6 +136,6 @@ export function toTreesLayerDescription(
     ...("source-layer" in styleLayer && styleLayer["source-layer"]
       ? { sourceLayers: [styleLayer["source-layer"]] }
       : {}),
-    trees,
+    [kind]: material,
   };
 }

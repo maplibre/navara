@@ -435,7 +435,7 @@ impl PackedMvtStreamsCursor {
             LayerParseKind::Point
             | LayerParseKind::Billboard
             | LayerParseKind::Text
-            | LayerParseKind::Trees => {
+            | LayerParseKind::Scatter => {
                 // Unflatten straight off the stream: the `Vec3`s are the owned
                 // buffer, so an intermediate `to_vec` would only be dropped.
                 let coords = unflatten_vec3(self.take_f64_slice(lens.coords)?);

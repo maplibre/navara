@@ -6,7 +6,7 @@ sidebar:
 since: nightly
 ---
 
-`navara-forest-tiles lods` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first. [`TreesMaterial`](../../three/material/trees-material/#levels-of-detail) reads them and draws each tree with the level its height on screen calls for, so a model of a million triangles can stand in a forest.
+`navara-forest-tiles lods` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first. [`TreesMaterial`](../../three/material/scatter-material/#levels-of-detail-and-impostors) reads them and draws each tree with the level its height on screen calls for, so a model of a million triangles can stand in a forest.
 
 ```bash
 npx navara-forest-tiles lods island_tree/main.gltf island.glb

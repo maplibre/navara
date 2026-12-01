@@ -16,7 +16,7 @@ import {
   PolygonMesh,
   PolylineMesh,
 } from "../mesh";
-import { createTreesMesh, TreesMesh } from "../mesh/trees";
+import { createScatterMesh, ScatterMesh } from "../mesh/scatter";
 import { FEATURE_RENDER_ORDER, STROKE_RENDER_ORDER } from "../renderOrder";
 import type { Scenes } from "../scene";
 
@@ -95,8 +95,8 @@ export function renderFeature(
   if (f.text) {
     return renderText(ctx, f.text, layerId, pairGroup);
   }
-  if (f.trees) {
-    return createTreesMesh(ctx, f.trees, layerId);
+  if (f.scatter) {
+    return createScatterMesh(ctx, f.scatter, layerId);
   }
 }
 
@@ -156,7 +156,7 @@ export async function processRenderableFeatureAdded(
   const id = generate_id_from_entity(ev);
   const feature = ev.feature;
 
-  const { point, billboard, text, polyline, polygon, model, trees } = feature;
+  const { point, billboard, text, polyline, polygon, model, scatter } = feature;
 
   const overscaledTileHandle = ev.overscaled_tile_handle;
 
@@ -168,7 +168,7 @@ export async function processRenderableFeatureAdded(
   // in its render/bake scene (see below), by which point `ev` may be gone.
   const bits = ev.bits;
   const renderedType =
-    point || billboard || text || trees
+    point || billboard || text || scatter
       ? "point"
       : model
         ? "model"
@@ -194,9 +194,9 @@ export async function processRenderableFeatureAdded(
     if (model && r) {
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
     }
-    // A tile's trees share the model's buffers; only their instances are
+    // A tile's scatter shares the model's buffers; only their instances are
     // the tile's own.
-    if (trees && r instanceof TreesMesh) {
+    if (scatter && r instanceof ScatterMesh) {
       featureHandler.reportFeatureGpuBytes(ev.bits, r.instanceBytes());
     }
     // The billboard image atlas (CPU pixel buffer + GPU texture) is
@@ -395,11 +395,11 @@ export async function processRenderableFeatureChanged(
   const overscaledTileHandle = ev.overscaled_tile_handle;
   const tileHandle = overscaledTileHandle?.handle;
 
-  const { point, billboard, text, polyline, polygon, model, trees } =
+  const { point, billboard, text, polyline, polygon, model, scatter } =
     ev.feature;
 
   const active =
-    (point ?? billboard ?? text ?? polyline ?? polygon ?? model ?? trees)
+    (point ?? billboard ?? text ?? polyline ?? polygon ?? model ?? scatter)
       ?.active ?? true;
 
   // Capture visibility before material updates to detect changes
@@ -432,12 +432,12 @@ export async function processRenderableFeatureChanged(
   if (obj instanceof ModelMesh && model) {
     processModelChanged(obj, model, active);
   }
-  if (obj instanceof TreesMesh && trees) {
+  if (obj instanceof ScatterMesh && scatter) {
     // Fresh positions after a terrain update; none when only the material
-    // changed while the trees were hidden.
-    const position = trees.geometry.position;
-    obj.updateTrees(
-      trees,
+    // changed while the instances were hidden.
+    const position = scatter.geometry.position;
+    obj.updateInstances(
+      scatter,
       (position && ctx.buf.removeF32(position.data)) || undefined,
     );
   }

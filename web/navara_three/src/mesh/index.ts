@@ -14,4 +14,4 @@ export * from "./sprite";
 export * from "./sdfText";
 export * from "./DrapedMesh";
 export * from "./depthPrePass";
-export { treeCanopyColor } from "./trees";
+export { treeCanopyColor } from "./scatter";

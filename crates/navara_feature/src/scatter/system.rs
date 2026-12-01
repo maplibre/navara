@@ -1,4 +1,4 @@
-//! A tile's trees (`Appearance::Trees`): one renderable per batched feature,
+//! A tile's scatter (`Appearance::Scatter`): one renderable per batched feature,
 //! its positions lifted onto the terrain as the terrain refines.
 
 use bevy_ecs::{
@@ -15,10 +15,10 @@ use navara_feature_component::{
     batched_geometry::BatchedPointGeometry,
     id::FeatureId,
     render::{PointRenderInformation, RenderableFeature, TransferablePointGeometry},
-    trees::TreesMarker,
+    scatter::ScatterMarker,
 };
 use navara_layer::{LayerId, LayerStore};
-use navara_material::TreesMaterial;
+use navara_material::ScatterMaterial;
 use navara_tile_component::{
     TerrainExaggeration, TerrainTileQuadtree, TileExtent, TileMeshMarker,
     TileTerrainDataRequesterQuery,
@@ -37,14 +37,14 @@ pub fn transfer_batched_mesh(
         (
             Entity,
             &LayerId,
-            &TreesMaterial,
+            &ScatterMaterial,
             &BatchedFeature,
             &BatchedPointGeometry,
             &FeatureBatchId,
             &GlobalBatchIds,
             &mut FeatureId,
         ),
-        (With<TreesMarker>, Added<BatchedFeature>, Without<Deleted>),
+        (With<ScatterMarker>, Added<BatchedFeature>, Without<Deleted>),
     >,
     mut layer_store: ResMut<LayerStore>,
     mut buf: ResMut<BufferStore>,
@@ -60,25 +60,25 @@ pub fn transfer_batched_mesh(
         mut feature_id,
     ) in &mut batched_features
     {
-        let tree_count = geometry.coords.len();
+        let instance_count = geometry.coords.len();
         let entity = commands
             .spawn((
-                TreesMarker,
+                ScatterMarker,
                 BatchedFeatureMarker,
                 layer_id.clone(),
-                RenderableFeature::Trees {
+                RenderableFeature::Scatter {
                     active: batched_feature.default_active,
                     material: material.clone(),
                     transform: geometry.transform,
                     feature_id: batched_feature_entity,
                     render_info: PointRenderInformation {
-                        terrain_heights: buf.new_f64(vec![0.0; tree_count]),
+                        terrain_heights: buf.new_f64(vec![0.0; instance_count]),
                         is_rendered: false,
                         should_recalculate_height: true,
                     },
                     geometry: TransferablePointGeometry::from(geometry),
                     feature_batch_id: feature_batch_id.0,
-                    batch_length: tree_count as u32,
+                    batch_length: instance_count as u32,
                 },
             ))
             .id();
@@ -88,7 +88,7 @@ pub fn transfer_batched_mesh(
     }
 }
 
-/// Lifts a tile's trees onto the terrain covering it: once rendered, and
+/// Lifts a tile's scatter onto the terrain covering it: once rendered, and
 /// again whenever a finer terrain tile overlapping it arrives or the
 /// exaggeration changes.
 #[allow(clippy::type_complexity)]
@@ -97,11 +97,11 @@ pub fn update_height_by_terrain_for_batched(
     mut buf: ResMut<BufferStore>,
     mut renderable_features: Query<
         &mut RenderableFeature,
-        (With<TreesMarker>, With<BatchedFeatureMarker>),
+        (With<ScatterMarker>, With<BatchedFeatureMarker>),
     >,
     batched_features: Query<
         (&BatchedPointGeometry, &TileExtent),
-        (With<TreesMarker>, Without<Deleted>),
+        (With<ScatterMarker>, Without<Deleted>),
     >,
     tile_meshes: Query<&TileMeshMarker, Added<TileMeshMarker>>,
     terrain_data_requester: TileTerrainDataRequesterQuery,
@@ -109,7 +109,7 @@ pub fn update_height_by_terrain_for_batched(
 ) {
     let changed_extents = collect_changed_tile_extents(&qt, tile_meshes.iter());
     for mut feature in &mut renderable_features {
-        let RenderableFeature::Trees {
+        let RenderableFeature::Scatter {
             material,
             active,
             feature_id,
@@ -138,7 +138,7 @@ pub fn update_height_by_terrain_for_batched(
             continue;
         }
 
-        let RenderableFeature::Trees {
+        let RenderableFeature::Scatter {
             render_info,
             geometry: transferable,
             transform,
@@ -178,7 +178,7 @@ pub fn remove_batched_feature(
             &GlobalBatchIds,
             &BatchedPointGeometry,
         ),
-        (With<BatchedFeature>, With<TreesMarker>, With<Deleted>),
+        (With<BatchedFeature>, With<ScatterMarker>, With<Deleted>),
     >,
     mut buf: ResMut<BufferStore>,
     mut batch_table: ResMut<BatchTable>,

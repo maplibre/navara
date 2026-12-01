@@ -16,9 +16,9 @@ use navara_material::{Appearance, Placement, SourceGeometryType};
 use navara_math::{FloatType, Transform, Vec3};
 use navara_parser::mvt::{
     LayerParseConfig, LayerParseKind, MvtLayerData, ParsedGeometry, ParsedLayerGroup, PointEmitter,
-    PointPlacement, TreeScatter, parse_mvt_tile,
+    PointPlacement, ScatterPattern, parse_mvt_tile,
 };
-use navara_parser::tree_scatter::{SpeciesChoice, TreeSpeciesRule};
+use navara_parser::scatter::{ModelChoice, ModelRule};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
 use navara_vector_tile::VectorTileFeatureMarker;
 
@@ -104,17 +104,17 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                     && m.geometry_types.contains(&SourceGeometryType::Polygon);
             }
             Appearance::Polygon(_) => polygon = true,
-            // One tree per point feature, and trees scattered over polygons.
-            Appearance::Trees(m) => point_emitters.push(PointEmitter {
+            // One instance per point feature, and instances scattered over polygons.
+            Appearance::Scatter(m) => point_emitters.push(PointEmitter {
                 from_lines: false,
                 from_polygons: true,
-                scatter: Some(TreeScatter {
+                scatter: Some(ScatterPattern {
                     density: m.density,
                     max_per_tile: m.max_per_tile,
                     target: None,
                 }),
                 ..point_emitter(
-                    LayerParseKind::Trees,
+                    LayerParseKind::Scatter,
                     m.height,
                     &[SourceGeometryType::Point],
                     Placement::Point,
@@ -128,15 +128,15 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
     // never emit and would only slow down the per-coordinate walk.
     point_emitters.retain(|e| e.from_points || e.from_lines || e.from_polygons);
 
-    // A mixed forest: which model each tree draws, picked while scattering.
-    let tree_species = matched.appearances.iter().find_map(|a| match a {
-        Appearance::Trees(m) if m.models.len() > 1 || m.species_property.is_some() => {
-            Some(TreeSpeciesRule {
-                property: m.species_property.clone(),
-                species: m
+    // A mixed scatter: which model each instance draws, picked while scattering.
+    let model_rule = matched.appearances.iter().find_map(|a| match a {
+        Appearance::Scatter(m) if m.models.len() > 1 || m.model_property.is_some() => {
+            Some(ModelRule {
+                property: m.model_property.clone(),
+                models: m
                     .models
                     .iter()
-                    .map(|s| SpeciesChoice {
+                    .map(|s| ModelChoice {
                         weight: s.weight,
                         values: s.values.clone(),
                     })
@@ -145,7 +145,6 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         }
         _ => None,
     });
-
     LayerParseConfig {
         layer_id: matched.layer_id.to_owned(),
         flat,
@@ -154,13 +153,13 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         polyline_from_polygons,
         polygon,
         limit_layers: matched.limit_layers.clone(),
-        tree_species,
+        model_rule,
     }
 }
 
 /// The parse configurations of `layers` for a tile drawn as `drawn` when it
 /// is finer than the tile whose data is parsed (see
-/// `TraversalConfig::with_tree_detail`): its trees are scattered for it alone.
+/// `TraversalConfig::with_scatter_detail`): its instances are scattered for it alone.
 pub(crate) fn tile_parse_configs<'a>(
     layers: impl IntoIterator<Item = MatchedLayerInfo<'a>>,
     drawn: Option<TileXYZ>,
@@ -190,7 +189,7 @@ pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind
         LayerParseKind::Text => GeometryAppearanceKind::Text,
         LayerParseKind::Polyline => GeometryAppearanceKind::Polyline,
         LayerParseKind::Polygon => GeometryAppearanceKind::Polygon,
-        LayerParseKind::Trees => GeometryAppearanceKind::Trees,
+        LayerParseKind::Scatter => GeometryAppearanceKind::Scatter,
     }
 }
 
@@ -441,13 +440,13 @@ mod test {
         point::PointMarker,
         polygon::PolygonMarker,
         polyline::PolylineMarker,
+        scatter::ScatterMarker,
         text::TextMarker,
-        trees::TreesMarker,
     };
     use navara_layer::LayerId;
     use navara_material::{
-        BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
-        TreesMaterial,
+        BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, ScatterMaterial,
+        TextMaterial,
     };
 
     /// Helper: encode a zigzag integer (MVT spec parameter encoding).
@@ -941,11 +940,14 @@ mod test {
         );
         let mvt_bin = encode_tile(vec![layer]);
 
-        let mut app = run_mvt_construct(mvt_bin, vec![Appearance::Trees(TreesMaterial::default())]);
+        let mut app = run_mvt_construct(
+            mvt_bin,
+            vec![Appearance::Scatter(ScatterMaterial::default())],
+        );
 
         let mut query = app
             .world_mut()
-            .query_filtered::<(&BatchedPointGeometry, &TreesMaterial), With<TreesMarker>>();
+            .query_filtered::<(&BatchedPointGeometry, &ScatterMaterial), With<ScatterMarker>>();
         let results: Vec<_> = query.iter(app.world()).collect();
         assert_eq!(results.len(), 1);
         let (geom, _) = results[0];

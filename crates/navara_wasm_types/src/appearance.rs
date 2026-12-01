@@ -458,21 +458,21 @@ impl PointMaterial {
     }
 }
 
-/// One tree model of a mixed forest and its share of the trees.
+/// One model of a scatter and its share of the instances.
 #[wasm_bindgen]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct TreeSpecies {
-    /// URL of the model, as `TreesMaterial.url`.
+pub struct ScatterModel {
+    /// URL of the model, as `ScatterMaterial.url`.
     #[wasm_bindgen(getter_with_clone)]
     pub url: String,
-    /// Share of the trees, relative to the other models' weights. Defaults
-    /// to `1`.
+    /// Share of the instances, relative to the other models' weights.
+    /// Defaults to `1`.
     pub weight: Option<f32>,
-    /// Values of `speciesProperty` of the features it grows in; every
+    /// Values of `modelProperty` of the features it is placed in; every
     /// feature when absent.
     #[wasm_bindgen(getter_with_clone)]
     pub values: Option<Vec<String>>,
-    /// Tree height in meters for this model, instead of the material's `size`.
+    /// Height in meters for this model, instead of the material's `size`.
     pub size: Option<f32>,
     /// Spread of the heights for this model, instead of the material's
     /// `sizeVariation`.
@@ -481,9 +481,9 @@ pub struct TreeSpecies {
     pub size_variation: Option<f32>,
 }
 
-impl From<&TreeSpecies> for navara_material::TreeSpecies {
-    fn from(value: &TreeSpecies) -> Self {
-        navara_material::TreeSpecies {
+impl From<&ScatterModel> for navara_material::ScatterModel {
+    fn from(value: &ScatterModel) -> Self {
+        navara_material::ScatterModel {
             url: value.url.clone(),
             weight: value.weight.unwrap_or(1.0).max(0.0),
             values: value.values.clone().unwrap_or_default(),
@@ -493,45 +493,54 @@ impl From<&TreeSpecies> for navara_material::TreeSpecies {
     }
 }
 
-/// Trees scattered over polygons and placed at points, one tree model
-/// instanced per tile.
+/// glTF models scattered over polygons and placed at points, each model
+/// instanced once per tile. The `trees` layer material takes the same fields
+/// with tree defaults (`size` 12, `sizeVariation` 0.3, `impostor` on).
 #[wasm_bindgen]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct TreesMaterial {
+pub struct ScatterMaterial {
     pub show: Option<bool>,
-    /// URL of the tree model: a glTF, Y up, in meters, with its origin at the
-    /// foot of the trunk.
+    /// URL of the model: a glTF, Y up, in meters, with its origin at the
+    /// point that stands on the ground.
     #[wasm_bindgen(getter_with_clone)]
     pub url: Option<String>,
-    /// Models of a mixed forest: each tree draws one, picked by its own
+    /// Models of a mixed scatter: each instance draws one, picked by its own
     /// stable random number in proportion to the weights. Used instead of
     /// `url` when not empty.
     #[wasm_bindgen(getter_with_clone)]
-    pub models: Option<Vec<TreeSpecies>>,
+    pub models: Option<Vec<ScatterModel>>,
     /// The feature property whose value chooses among `models` (see
-    /// `TreeSpecies.values`). By weight alone when absent.
-    #[wasm_bindgen(getter_with_clone, js_name = speciesProperty)]
-    #[serde(rename = "speciesProperty")]
-    pub species_property: Option<String>,
-    /// Trees per hectare inside polygons. Defaults to `300`.
+    /// `ScatterModel.values`). By weight alone when absent.
+    #[wasm_bindgen(getter_with_clone, js_name = modelProperty)]
+    #[serde(rename = "modelProperty")]
+    pub model_property: Option<String>,
+    /// Instances per hectare inside polygons. Defaults to `300`.
     pub density: Option<f32>,
-    /// Height of a tree in meters. Defaults to `12`.
-    pub size: Option<f32>,
-    /// Spread of tree heights around `size`, as a fraction: each tree is
-    /// `size * (1 ± sizeVariation)`. Defaults to `0.3`.
+    /// Height of an instance in meters. The model's own height when absent
+    /// (`12` for trees). An update with `null` or `undefined` clears it.
+    // Outer `None`: an update leaves it as it was; `Some(None)`: clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub size: Option<Option<f32>>,
+    /// Spread of heights around `size`, as a fraction: each instance is
+    /// `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).
     #[wasm_bindgen(js_name = sizeVariation)]
     #[serde(rename = "sizeVariation")]
     pub size_variation: Option<f32>,
-    /// Most trees one tile draws; a tile far from the camera draws an even
-    /// subset of the trees. Defaults to `4096`.
+    /// Most instances one tile draws; a tile far from the camera draws an
+    /// even subset of them. Defaults to `4096`.
     #[wasm_bindgen(js_name = maxPerTile)]
     #[serde(rename = "maxPerTile")]
     pub max_per_tile: Option<u32>,
     /// Height above the ground in meters. Defaults to `0`.
     pub height: Option<f32>,
-    /// How far the top of a tree sways in the wind, as a fraction of its
-    /// height. `0` keeps the trees still. Defaults to `0`.
+    /// How far the top of a model sways in the wind, as a fraction of its
+    /// height. `0` keeps the models still. Defaults to `0`.
     pub wind: Option<f32>,
+    /// Draw far instances as a baked image of the model (an impostor)
+    /// instead of its triangles. Read when a tile is built. Defaults to
+    /// `false` (`true` for trees).
+    pub impostor: Option<bool>,
     #[wasm_bindgen(js_name = clampToGround)]
     #[serde(rename = "clampToGround")]
     pub clamp_to_ground: Option<bool>,
@@ -547,22 +556,22 @@ pub struct TreesMaterial {
     pub lit: Option<bool>,
 }
 
-impl From<TreesMaterial> for navara_material::TreesMaterial {
-    fn from(val: TreesMaterial) -> Self {
-        val.merge(&navara_material::TreesMaterial::default())
+impl From<ScatterMaterial> for navara_material::ScatterMaterial {
+    fn from(val: ScatterMaterial) -> Self {
+        val.merge(&navara_material::ScatterMaterial::default())
     }
 }
 
-impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
-    fn from(value: &'a navara_material::TreesMaterial) -> TreesMaterial {
-        TreesMaterial {
+impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
+    fn from(value: &'a navara_material::ScatterMaterial) -> ScatterMaterial {
+        ScatterMaterial {
             show: Some(value.show),
             url: Some(value.url.clone()),
             models: Some(
                 value
                     .models
                     .iter()
-                    .map(|m| TreeSpecies {
+                    .map(|m| ScatterModel {
                         url: m.url.clone(),
                         weight: Some(m.weight),
                         values: Some(m.values.clone()),
@@ -571,13 +580,14 @@ impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
                     })
                     .collect(),
             ),
-            species_property: value.species_property.clone(),
+            model_property: value.model_property.clone(),
             density: Some(value.density),
             size: Some(value.size),
             size_variation: Some(value.size_variation),
             max_per_tile: Some(value.max_per_tile),
             height: Some(value.height),
             wind: Some(value.wind),
+            impostor: Some(value.impostor),
             clamp_to_ground: Some(value.clamp_to_ground),
             color: Some(value.color),
             cast_shadow: Some(value.cast_shadow),
@@ -587,25 +597,43 @@ impl<'a> From<&'a navara_material::TreesMaterial> for TreesMaterial {
     }
 }
 
-impl TreesMaterial {
-    pub fn merge(&self, other: &navara_material::TreesMaterial) -> navara_material::TreesMaterial {
-        navara_material::TreesMaterial {
+#[wasm_bindgen]
+impl ScatterMaterial {
+    /// See the `size` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> Option<f32> {
+        self.size.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = Some(size);
+    }
+}
+
+impl ScatterMaterial {
+    pub fn merge(
+        &self,
+        other: &navara_material::ScatterMaterial,
+    ) -> navara_material::ScatterMaterial {
+        navara_material::ScatterMaterial {
             show: self.show.unwrap_or(other.show),
             url: self.url.clone().unwrap_or_else(|| other.url.clone()),
             models: self.models.as_ref().map_or_else(
                 || other.models.clone(),
                 |models| models.iter().map(Into::into).collect(),
             ),
-            species_property: self
-                .species_property
+            model_property: self
+                .model_property
                 .clone()
-                .or_else(|| other.species_property.clone()),
+                .or_else(|| other.model_property.clone()),
             density: self.density.unwrap_or(other.density),
             size: self.size.unwrap_or(other.size),
             size_variation: self.size_variation.unwrap_or(other.size_variation),
             max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
             height: self.height.unwrap_or(other.height),
             wind: self.wind.unwrap_or(other.wind),
+            impostor: self.impostor.unwrap_or(other.impostor),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
             color: self.color.unwrap_or(other.color),
             cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),

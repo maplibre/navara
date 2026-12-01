@@ -43,8 +43,8 @@ impl OwnedMatchedLayerInfo {
 pub struct MvtSource {
     pub url: String,
     pub layers: Vec<OwnedMatchedLayerInfo>,
-    /// The source's deepest zoom: a tile past it (a trees-only layer's detail
-    /// tile, see `TraversalConfig::with_tree_detail`) fetches and parses its
+    /// The source's deepest zoom: a tile past it (a scatter-only layer's detail
+    /// tile, see `TraversalConfig::with_scatter_detail`) fetches and parses its
     /// ancestor at this zoom.
     pub max_zoom: usize,
 }

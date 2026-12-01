@@ -21,8 +21,8 @@ use crate::{
     point::{PointGeometry, PointMarker},
     polygon::PolygonMarker,
     polyline::PolylineMarker,
+    scatter::ScatterMarker,
     text::{TextGeometry, TextMarker},
-    trees::TreesMarker,
 };
 
 /// Identifies which geometry-appearance combination a group belongs to.
@@ -33,7 +33,7 @@ pub enum GeometryAppearanceKind {
     Text,
     Polyline,
     Polygon,
-    Trees,
+    Scatter,
 }
 
 /// Pre-accumulated geometry data using Vec-based accumulators.
@@ -497,7 +497,7 @@ fn find_matching_appearance(
                 | (GeometryAppearanceKind::Text, Appearance::Text(_))
                 | (GeometryAppearanceKind::Polyline, Appearance::Polyline(_))
                 | (GeometryAppearanceKind::Polygon, Appearance::Polygon(_))
-                | (GeometryAppearanceKind::Trees, Appearance::Trees(_))
+                | (GeometryAppearanceKind::Scatter, Appearance::Scatter(_))
         )
     })
 }
@@ -538,8 +538,8 @@ fn spawn_batched_entity(
         Appearance::Polygon(mat) => {
             ec.insert((PolygonMarker, mat.clone()));
         }
-        Appearance::Trees(mat) => {
-            ec.insert((TreesMarker, mat.clone()));
+        Appearance::Scatter(mat) => {
+            ec.insert((ScatterMarker, mat.clone()));
         }
         Appearance::Model(_) => {
             warn!("Model material isn't supported");

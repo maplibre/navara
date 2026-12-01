@@ -5,7 +5,7 @@
 //! parse core run either inline or inside a Web Worker.
 
 pub use crate::line_placement::{LineAnchors, PointPlacement, PolygonAnchors};
-pub use crate::tree_scatter::TreeScatter;
+pub use crate::scatter::ScatterPattern;
 
 /// The geometry-appearance kind a parsed group belongs to.
 ///
@@ -18,7 +18,7 @@ pub enum LayerParseKind {
     Text,
     Polyline,
     Polygon,
-    Trees,
+    Scatter,
 }
 
 impl LayerParseKind {
@@ -30,7 +30,7 @@ impl LayerParseKind {
             LayerParseKind::Text => 2,
             LayerParseKind::Polyline => 3,
             LayerParseKind::Polygon => 4,
-            LayerParseKind::Trees => 5,
+            LayerParseKind::Scatter => 5,
         }
     }
 
@@ -42,7 +42,7 @@ impl LayerParseKind {
             2 => Some(LayerParseKind::Text),
             3 => Some(LayerParseKind::Polyline),
             4 => Some(LayerParseKind::Polygon),
-            5 => Some(LayerParseKind::Trees),
+            5 => Some(LayerParseKind::Scatter),
             _ => None,
         }
     }
@@ -78,9 +78,9 @@ pub struct PointEmitter {
     /// anchor's sampled path and scale bands.
     #[serde(default = "default_spacing")]
     pub spacing_px: f32,
-    /// How a [`LayerParseKind::Trees`] emitter scatters trees over polygons.
+    /// How a [`LayerParseKind::Scatter`] emitter scatters instances over polygons.
     #[serde(default)]
-    pub scatter: Option<TreeScatter>,
+    pub scatter: Option<ScatterPattern>,
 }
 
 impl PointEmitter {
@@ -94,7 +94,7 @@ impl PointEmitter {
     /// Where this emitter anchors on a polygon: text and billboards label it
     /// once, point markers mark its vertices.
     pub fn polygon_anchors(&self) -> PolygonAnchors {
-        if self.kind == LayerParseKind::Trees {
+        if self.kind == LayerParseKind::Scatter {
             return PolygonAnchors::Scatter;
         }
         self.placement
@@ -133,9 +133,9 @@ pub struct LayerParseConfig {
     pub polygon: bool,
     /// Optional MVT sublayer name filter.
     pub limit_layers: Option<Vec<String>>,
-    /// Which model each tree of a mixed forest draws; `None` for one model.
+    /// Which model each instance of a mixed scatter draws; `None` for one model.
     #[serde(default)]
-    pub tree_species: Option<crate::tree_scatter::TreeSpeciesRule>,
+    pub model_rule: Option<crate::scatter::ModelRule>,
 }
 
 impl LayerParseConfig {

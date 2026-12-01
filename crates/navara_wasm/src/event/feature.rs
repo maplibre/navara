@@ -14,7 +14,7 @@ use crate::{
 };
 use navara_wasm_types::{
     Aabb, BillboardMaterial, BoundingSphere, CRS, ModelMaterial, PointMaterial, PolygonMaterial,
-    PolylineMaterial, TextMaterial, TreesMaterial, polygon::TransferablePolygonBatchedFeature,
+    PolylineMaterial, ScatterMaterial, TextMaterial, polygon::TransferablePolygonBatchedFeature,
     polyline::TransferablePolylineBatchedFeature,
 };
 
@@ -42,13 +42,13 @@ pub struct BillboardMesh {
     pub batch_length: u32,
 }
 
-/// A tile's trees: `transform` is the RTC center of the geometry's
-/// positions, and each point's bearing is its tree's heading.
+/// A tile's scatter: `transform` is the RTC center of the geometry's
+/// positions, and each point's bearing is its instance's heading.
 #[wasm_bindgen]
 #[derive(Debug, Clone, Serialize)]
-pub struct TreesMesh {
+pub struct ScatterMesh {
     #[wasm_bindgen(getter_with_clone)]
-    pub material: TreesMaterial,
+    pub material: ScatterMaterial,
     pub transform: Transform,
     #[wasm_bindgen(getter_with_clone)]
     pub geometry: TransferablePointGeometry,
@@ -155,7 +155,7 @@ pub struct RenderableFeature {
     #[wasm_bindgen(getter_with_clone)]
     pub model: Option<ModelMesh>,
     #[wasm_bindgen(getter_with_clone)]
-    pub trees: Option<TreesMesh>,
+    pub scatter: Option<ScatterMesh>,
 }
 
 impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for RenderableFeature {
@@ -195,7 +195,7 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
                 }),
                 ..Default::default()
             },
-            navara_feature_component::render::RenderableFeature::Trees {
+            navara_feature_component::render::RenderableFeature::Scatter {
                 material,
                 transform,
                 geometry,
@@ -203,7 +203,7 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
                 batch_length,
                 ..
             } => Self {
-                trees: Some(TreesMesh {
+                scatter: Some(ScatterMesh {
                     material: material.into(),
                     transform: transform.into(),
                     geometry: geometry.into(),

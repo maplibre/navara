@@ -7,14 +7,14 @@ import {
 } from "three";
 import { describe, expect, it } from "vitest";
 
-import { canopyColorOf, type TreePart } from "./treeCanopyColor";
+import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
 
 /** Two triangles over the square `corners` (counterclockwise seen from the side it faces). */
 function quad(
   corners: number[][],
   color: number,
   matrix = new Matrix4(),
-): TreePart {
+): ModelPart {
   const [p, q, r, s] = corners;
   const geometry = new BufferGeometry();
   geometry.setAttribute(

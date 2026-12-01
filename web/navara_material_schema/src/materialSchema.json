@@ -1,6 +1,14 @@
 {
   "layers": {
-    "vector": ["point", "billboard", "text", "polyline", "polygon", "trees"],
+    "vector": [
+      "point",
+      "billboard",
+      "text",
+      "polyline",
+      "polygon",
+      "scatter",
+      "trees"
+    ],
     "raster": ["raster", "hillshade", "elevationHeatmap"],
     "terrain": ["terrain"],
     "3d-tiles": ["model"]
@@ -1191,52 +1199,51 @@
         "applies": "live"
       }
     ],
-    "trees": [
+    "scatter": [
       { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
       {
         "name": "url",
         "kind": "string",
-        "doc": "URL of the tree model: a glTF, Y up, in meters, with its origin at the foot of the trunk.",
+        "doc": "URL of the model: a glTF, Y up, in meters, with its origin at the point that stands on the ground.",
         "applies": "reload"
       },
       {
         "name": "models",
         "kind": "list",
-        "doc": "Models of a mixed forest: each tree draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
+        "doc": "Models of a mixed scatter: each instance draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
         "default": [],
         "applies": "reload"
       },
       {
-        "name": "speciesProperty",
+        "name": "modelProperty",
         "kind": "string",
-        "doc": "The feature property whose value chooses among `models` (see `TreeSpecies.values`). By weight alone when absent.",
+        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`). By weight alone when absent.",
         "applies": "reload"
       },
       {
         "name": "density",
         "kind": "number",
-        "doc": "Trees per hectare inside polygons. Defaults to `300`.",
+        "doc": "Instances per hectare inside polygons. Defaults to `300`.",
         "default": 300,
         "applies": "reload"
       },
       {
         "name": "size",
         "kind": "number",
-        "doc": "Height of a tree in meters. Defaults to `12`.",
-        "default": 12,
+        "doc": "Height of an instance in meters. The model's own height when absent (`12` for trees). An update with `null` or `undefined` clears it.",
         "applies": "live"
       },
       {
         "name": "sizeVariation",
         "kind": "number",
-        "doc": "Spread of tree heights around `size`, as a fraction: each tree is `size * (1 ± sizeVariation)`. Defaults to `0.3`.",
-        "default": 0.3,
+        "doc": "Spread of heights around `size`, as a fraction: each instance is `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).",
+        "default": 0,
         "applies": "live"
       },
       {
         "name": "maxPerTile",
         "kind": "number",
-        "doc": "Most trees one tile draws; a tile far from the camera draws an even subset of the trees. Defaults to `4096`.",
+        "doc": "Most instances one tile draws; a tile far from the camera draws an even subset of them. Defaults to `4096`.",
         "default": 4096,
         "applies": "reload"
       },
@@ -1250,9 +1257,118 @@
       {
         "name": "wind",
         "kind": "number",
-        "doc": "How far the top of a tree sways in the wind, as a fraction of its height. `0` keeps the trees still. Defaults to `0`.",
+        "doc": "How far the top of a model sways in the wind, as a fraction of its height. `0` keeps the models still. Defaults to `0`.",
         "default": 0,
         "applies": "live"
+      },
+      {
+        "name": "impostor",
+        "kind": "boolean",
+        "doc": "Draw far instances as a baked image of the model (an impostor) instead of its triangles. Read when a tile is built. Defaults to `false` (`true` for trees).",
+        "default": false,
+        "applies": "reload"
+      },
+      {
+        "name": "clampToGround",
+        "kind": "boolean",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "color",
+        "kind": "color",
+        "doc": "Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.",
+        "default": 16777215,
+        "applies": "live"
+      },
+      {
+        "name": "castShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "receiveShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "lit",
+        "kind": "boolean",
+        "doc": "Apply the lighting equation; see `ModelMaterial.lit`.",
+        "applies": "live"
+      }
+    ],
+    "trees": [
+      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "url",
+        "kind": "string",
+        "doc": "URL of the model: a glTF, Y up, in meters, with its origin at the point that stands on the ground.",
+        "applies": "reload"
+      },
+      {
+        "name": "models",
+        "kind": "list",
+        "doc": "Models of a mixed scatter: each instance draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
+        "default": [],
+        "applies": "reload"
+      },
+      {
+        "name": "modelProperty",
+        "kind": "string",
+        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`). By weight alone when absent.",
+        "applies": "reload"
+      },
+      {
+        "name": "density",
+        "kind": "number",
+        "doc": "Instances per hectare inside polygons. Defaults to `300`.",
+        "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "size",
+        "kind": "number",
+        "doc": "Height of an instance in meters. The model's own height when absent (`12` for trees). An update with `null` or `undefined` clears it.",
+        "default": 12,
+        "applies": "live"
+      },
+      {
+        "name": "sizeVariation",
+        "kind": "number",
+        "doc": "Spread of heights around `size`, as a fraction: each instance is `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).",
+        "default": 0.3,
+        "applies": "live"
+      },
+      {
+        "name": "maxPerTile",
+        "kind": "number",
+        "doc": "Most instances one tile draws; a tile far from the camera draws an even subset of them. Defaults to `4096`.",
+        "default": 4096,
+        "applies": "reload"
+      },
+      {
+        "name": "height",
+        "kind": "number",
+        "doc": "Height above the ground in meters. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "wind",
+        "kind": "number",
+        "doc": "How far the top of a model sways in the wind, as a fraction of its height. `0` keeps the models still. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "impostor",
+        "kind": "boolean",
+        "doc": "Draw far instances as a baked image of the model (an impostor) instead of its triangles. Read when a tile is built. Defaults to `false` (`true` for trees).",
+        "default": true,
+        "applies": "reload"
       },
       {
         "name": "clampToGround",

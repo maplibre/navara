@@ -1,7 +1,7 @@
 import { Vector3 } from "three";
 import { describe, expect, it } from "vitest";
 
-import { hemiOctDecode, hemiOctEncode, viewFrame } from "./treeImpostor";
+import { hemiOctDecode, hemiOctEncode, viewFrame } from "./impostor";
 
 const FRAMES = 8;
 const gridPoint = (i: number, j: number) =>

@@ -22,8 +22,8 @@ mod model;
 mod point;
 mod polygon;
 mod polyline;
+mod scatter;
 mod text;
-mod trees;
 
 pub struct FeaturePlugin;
 
@@ -62,9 +62,9 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    trees::system::transfer_batched_mesh,
-                    trees::system::update_height_by_terrain_for_batched.after(TileSet),
-                    trees::system::remove_batched_feature,
+                    scatter::system::transfer_batched_mesh,
+                    scatter::system::update_height_by_terrain_for_batched.after(TileSet),
+                    scatter::system::remove_batched_feature,
                 )
                     .chain(),
             )

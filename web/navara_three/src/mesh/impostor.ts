@@ -20,15 +20,15 @@ import {
   type WebGLRenderer,
 } from "three";
 
-import type { TreePart } from "./treeCanopyColor";
+import type { ModelPart } from "./treeCanopyColor";
 
 /**
- * A tree model drawn from the views of the upper hemisphere into two atlases,
- * for drawing a far tree as one quad. The views are the points of a
+ * A model drawn from the views of the upper hemisphere into two atlases,
+ * for drawing a far instance as one quad. The views are the points of a
  * hemi-octahedral grid, `uv = (i, j) / (frames - 1)`, so its outer ring looks
  * along the horizon; `IMPOSTOR_GLSL` picks the point nearest a direction.
  */
-export type TreeImpostor = {
+export type Impostor = {
   /** Base color, sRGB; alpha is the coverage. */
   albedo: Texture;
   /** Model-space normal as `n * 0.5 + 0.5`; alpha is the coverage. */
@@ -135,7 +135,7 @@ void main() {
 }`;
 
 /** The material that draws a part's base color (or normal) unlit. */
-function bakeMaterial(part: TreePart): RawShaderMaterial {
+function bakeMaterial(part: ModelPart): RawShaderMaterial {
   const source = part.material as Partial<MeshStandardMaterial>;
   const attributes = part.geometry.attributes;
   const defines: Record<string, string> = {};
@@ -181,10 +181,10 @@ function atlasTarget(srgb: boolean): WebGLRenderTarget {
  * Draws `parts` from `FRAMES²` views into a base color and a normal atlas.
  * Leaves the renderer's target and clear color as they were.
  */
-export function bakeTreeImpostor(
+export function bakeImpostor(
   renderer: WebGLRenderer,
-  parts: TreePart[],
-): TreeImpostor {
+  parts: ModelPart[],
+): Impostor {
   const scene = new Scene();
   const materials = parts.map(bakeMaterial);
   parts.forEach((part, i) => {

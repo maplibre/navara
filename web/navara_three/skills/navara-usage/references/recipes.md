@@ -155,7 +155,7 @@ scene.sun.update({ sun: { intensity: 1, castShadow: true } });
 
 **Variants:**
 
-- Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `speciesProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
+- Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `modelProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
 - Wind: `wind: 0.03` with `new ThreeView({ animation: true })`; without `animation` the trees only sway while the camera moves.
 - Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-forest-tiles <config>` instead.
 

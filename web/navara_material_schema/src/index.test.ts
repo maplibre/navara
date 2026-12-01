@@ -25,6 +25,7 @@ describe("MATERIAL_SCHEMA", () => {
       "text",
       "polyline",
       "polygon",
+      "scatter",
       "trees",
     ]);
     expect(MATERIAL_SCHEMA.layers["3d-tiles"]).toEqual(["model"]);

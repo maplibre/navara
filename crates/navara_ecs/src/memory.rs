@@ -66,9 +66,9 @@ impl App {
     /// 2. ModelGeometry → content: `construct_system` records the link in
     ///    [`ModelContentIndex`] (removed on the content's destroy path).
     ///
-    /// **Billboards and trees** — the report is what the feature's JS mesh
+    /// **Billboards and scatters** — the report is what the feature's JS mesh
     /// allocates: a billboard's texture atlas (CPU pixel buffer + GPU texture,
-    /// allocated and grown lazily as images load), a tile's tree instances
+    /// allocated and grown lazily as images load), a tile's scatter instances
     /// (their matrices on the GPU); it is *folded into* the owning vector
     /// tile's cost next to the geometry term, replacing this feature's
     /// previous atlas report (`0` clears it — the mesh was disposed):
@@ -101,11 +101,11 @@ impl App {
                     gpu_est: gpu_bytes,
                 });
             }
-            // Hop 1: the `Billboard` and `Trees` variants carry the batched
+            // Hop 1: the `Billboard` and `Scatter` variants carry the batched
             // feature entity.
             Some(
                 RenderableFeature::Billboard { feature_id, .. }
-                | RenderableFeature::Trees { feature_id, .. },
+                | RenderableFeature::Scatter { feature_id, .. },
             ) => {
                 let batched_feature = *feature_id;
 

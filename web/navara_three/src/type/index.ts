@@ -141,14 +141,14 @@ export type VariableAnchor = {
 };
 
 /**
- * One tree model of a mixed forest — an entry of `models` on the trees
- * material: the model's URL, its share of the trees relative to the other
- * entries' weights (default `1`), the values of the material's
- * `speciesProperty` of the features it grows in (every feature when absent),
- * and its own tree height and spread over the material's `size` and
+ * One model of a mixed scatter — an entry of `models` on the `scatter` (or
+ * `trees`) material: the model's URL, its share of the instances relative to
+ * the other entries' weights (default `1`), the values of the material's
+ * `modelProperty` of the features it is placed in (every feature when
+ * absent), and its own height and spread over the material's `size` and
  * `sizeVariation`.
  */
-export type TreeSpecies = {
+export type ScatterModel = {
   url: string;
   weight?: number;
   values?: string[];
@@ -211,7 +211,7 @@ type ConvertStringUnionFields<T> = {
                   : K extends "variableAnchors"
                     ? VariableAnchor[] | Extract<T[K], undefined>
                     : K extends "models"
-                      ? TreeSpecies[] | Extract<T[K], undefined>
+                      ? ScatterModel[] | Extract<T[K], undefined>
                       : K extends "sprite"
                         ? BillboardSprite | Extract<T[K], undefined>
                         : K extends "dashArray" | "declutterPadding"

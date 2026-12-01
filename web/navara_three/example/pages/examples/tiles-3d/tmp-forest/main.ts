@@ -19,7 +19,7 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   ?models=island:2:16,fir_a:1:20   name:weight:size:values (values "+"-joined)
 //     (default: the stylized trees of public/tmp-forest-models/make-trees.mjs)
 //   &fill=4e8a3e  forest fill color under the trees
-//   &speciesProperty=subclass  &wind=0.03  &animation=0  &noshadow  &hour=14
+//   &modelProperty=subclass  &wind=0.03  &animation=0  &noshadow  &hour=14
 //   &shadow (shadows on; off by default)  &terrainZoom=15 (terrain max zoom)
 //   &notrees (the forest fill only)  &nowood (no fill, no trees)
 //   &osmZoom=17 (OSM raster max zoom)  &nofill (trees without the forest fill)
@@ -69,8 +69,8 @@ const trees = {
   wind: Number(params.get("wind") ?? 0.03),
   castShadow: !params.has("noshadow"),
   receiveShadow: true,
-  ...(params.has("speciesProperty")
-    ? { speciesProperty: params.get("speciesProperty") }
+  ...(params.has("modelProperty")
+    ? { modelProperty: params.get("modelProperty") }
     : {}),
 };
 

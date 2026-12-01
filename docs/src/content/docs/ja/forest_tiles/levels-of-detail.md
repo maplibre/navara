@@ -6,7 +6,7 @@ sidebar:
 since: nightly
 ---
 
-`navara-forest-tiles lods` は、詳細な木のモデルを、詳細度のレベルを `MSFT_lod` として含む 1 つの GLB に変換します（最も細かいものが先頭）。[`TreesMaterial`](../../three/material/trees-material/#詳細度のレベル) はそれを読み込み、画面上の高さに合ったレベルで各木を描画します。そのため 100 万三角形のモデルでも森に立てられます。
+`navara-forest-tiles lods` は、詳細な木のモデルを、詳細度のレベルを `MSFT_lod` として含む 1 つの GLB に変換します（最も細かいものが先頭）。[`TreesMaterial`](../../three/material/trees-material/#遠くの森) はそれを読み込み、画面上の高さに合ったレベルで各木を描画します。そのため 100 万三角形のモデルでも森に立てられます。
 
 ```bash
 npx navara-forest-tiles lods island_tree/main.gltf island.glb

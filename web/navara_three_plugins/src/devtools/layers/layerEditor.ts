@@ -116,6 +116,17 @@ export const COMMON: Record<string, string[]> = {
     "castShadow",
     "receiveShadow",
   ],
+  scatter: [
+    "show",
+    "url",
+    "density",
+    "size",
+    "sizeVariation",
+    "wind",
+    "color",
+    "castShadow",
+    "receiveShadow",
+  ],
   raster: ["show", "color", "opacity", "showBoundingBox"],
   terrain: [
     "show",

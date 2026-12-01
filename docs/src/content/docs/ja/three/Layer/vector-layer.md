@@ -26,7 +26,8 @@ sidebar:
 | [TextMaterial](../../../three/material/text-material/)                 | `text`      | Point（ラベル表示）            |
 | [PolylineMaterial](../../../three/material/polyline-material/)         | `polyline`  | LineString, MultiLineString   |
 | [PolygonMaterial](../../../three/material/polygon-material/)           | `polygon`   | Polygon, MultiPolygon         |
-| [TreesMaterial](../../../three/material/trees-material/)               | `trees`     | Polygon（散布）, Point        |
+| [ScatterMaterial](../../../three/material/scatter-material/)           | `scatter`   | Polygon（散布）, Point    |
+| [TreesMaterial](../../../three/material/trees-material/)               | `trees`     | Polygon（散布）, Point    |
 
 デフォルトでは、各マテリアルは上記のジオメトリのみを描画します。`geometryTypes` オプションでマテリアルごとに対応範囲を広げると、1 つのソースジオメトリを複数の表現で同時に描画できます。詳細は [geometryTypes による表現の派生](#geometrytypes-による表現の派生) を参照してください。
 
@@ -223,4 +224,5 @@ view.addLayer({
 
 - [GeoJSON Source](../../../three/source/geojson-source/) / [Vector Tile Source](../../../three/source/vector-tile-source/)
 - [PointMaterial](../../../three/material/point-material/) / [PolygonMaterial](../../../three/material/polygon-material/) / [PolylineMaterial](../../../three/material/polyline-material/): マテリアルの詳細設定
-- [TreesMaterial](../../../three/material/trees-material/): `vector-tile` のポリゴンとポイントに、インスタンス化した木のモデルで森を描画
+- [ScatterMaterial](../../../three/material/scatter-material/): `vector-tile` のポリゴンとポイントに、任意の glTF モデルをインスタンス描画
+- [TreesMaterial](../../../three/material/trees-material/): 森を描画。木向けのデフォルトを持つ `scatter`

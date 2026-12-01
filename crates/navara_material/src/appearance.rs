@@ -388,7 +388,7 @@ pub enum Appearance {
     Polygon(PolygonMaterial),
     Model(ModelMaterial),
     TerrainTile(RasterMaterial),
-    Trees(TreesMaterial),
+    Scatter(ScatterMaterial),
 }
 
 impl Appearance {
@@ -415,7 +415,7 @@ impl Appearance {
             (Appearance::TerrainTile(dist), Appearance::TerrainTile(src)) => {
                 *dist = src.clone();
             }
-            (Appearance::Trees(dist), Appearance::Trees(src)) => {
+            (Appearance::Scatter(dist), Appearance::Scatter(src)) => {
                 *dist = src.clone();
             }
             _ => {}
@@ -563,56 +563,63 @@ impl PointMaterial {
     }
 }
 
-/// One tree model of a mixed forest and its share of the trees.
+/// One model of a scatter and its share of the instances.
 #[derive(Debug, Clone, PartialEq)]
-pub struct TreeSpecies {
-    /// URL of the model, as `TreesMaterial::url`.
+pub struct ScatterModel {
+    /// URL of the model, as `ScatterMaterial::url`.
     pub url: String,
-    /// Share of the trees, relative to the other models' weights.
+    /// Share of the instances, relative to the other models' weights.
     pub weight: f32,
-    /// Values of `TreesMaterial::species_property` of the features it grows
-    /// in; empty for every feature.
+    /// Values of `ScatterMaterial::model_property` of the features it is
+    /// placed in; empty for every feature.
     pub values: Vec<String>,
-    /// Tree height and its spread for this model, instead of the material's
+    /// Height and its spread for this model, instead of the material's
     /// `size` and `size_variation`.
     pub size: Option<f32>,
     pub size_variation: Option<f32>,
 }
 
-/// Trees scattered over polygons, one instanced glTF model per tile.
+/// glTF models scattered over polygons and placed at points, each model
+/// instanced once per tile: trees, rocks, bushes, props.
 ///
-/// The trees come from one world-anchored pattern, so a tile at any zoom
-/// draws a subset of the trees of the tiles finer than it (see
-/// `navara_parser::tree_scatter`). A point feature is one tree.
+/// The instances come from one world-anchored pattern, so a tile at any zoom
+/// draws a subset of the instances of the tiles finer than it (see
+/// `navara_parser::scatter`). A point feature is one instance. The `trees`
+/// layer material is this one with [`ScatterMaterial::trees`] defaults.
 #[derive(Debug, Clone, PartialEq, Component)]
-pub struct TreesMaterial {
+pub struct ScatterMaterial {
     pub show: bool,
-    /// URL of the tree model: a glTF, Y up, in meters, with its origin at the
-    /// foot of the trunk.
+    /// URL of the model: a glTF, Y up, in meters, with its origin at the
+    /// point that stands on the ground.
     pub url: String,
-    /// Models of a mixed forest: each tree draws one, picked by its own
+    /// Models of a mixed scatter: each instance draws one, picked by its own
     /// stable random number in proportion to the weights. Used instead of
     /// `url` when not empty. Default empty.
-    pub models: Vec<TreeSpecies>,
+    pub models: Vec<ScatterModel>,
     /// The feature property whose value chooses among `models` (see
-    /// `TreeSpecies::values`). Default `None`: by weight alone.
-    pub species_property: Option<String>,
-    /// Trees per hectare inside polygons. Default `300.0`.
+    /// `ScatterModel::values`). Default `None`: by weight alone.
+    pub model_property: Option<String>,
+    /// Instances per hectare inside polygons. Default `300.0`.
     pub density: f32,
-    /// Height of a tree in meters. Default `12.0`.
-    pub size: f32,
-    /// Spread of tree heights around `size`, as a fraction: each tree is
-    /// `size * (1 ± size_variation)`. Default `0.3`.
+    /// Height of an instance in meters. Default `None`: the model's own.
+    pub size: Option<f32>,
+    /// Spread of heights around `size`, as a fraction: each instance is
+    /// `size * (1 ± size_variation)`. Default `0.0`.
     pub size_variation: f32,
-    /// Most trees one tile draws. A coarser tile draws an even subset of the
-    /// trees, so a tile far from the camera draws at most this many. Default
+    /// Most instances one tile draws. A coarser tile draws an even subset of
+    /// them, so a tile far from the camera draws at most this many. Default
     /// `4096`.
     pub max_per_tile: u32,
     /// Height above the ground in meters. Default `0.0`.
     pub height: f32,
-    /// How far the top of a tree sways in the wind, as a fraction of its
-    /// height. `0.0` keeps the trees still. Default `0.0`.
+    /// How far the top of a model sways in the wind, as a fraction of its
+    /// height. `0.0` keeps the models still. Default `0.0`.
     pub wind: f32,
+    /// Far instances draw as an image of the model baked from a few view
+    /// directions (an impostor) instead of its triangles: far cheaper for a
+    /// forest seen to the horizon. Read when a tile is built. Default
+    /// `false`.
+    pub impostor: bool,
     pub clamp_to_ground: bool,
     /// Tint multiplied into the model's colors. Default white.
     pub color: u32,
@@ -622,24 +629,38 @@ pub struct TreesMaterial {
     pub lit: Option<bool>,
 }
 
-impl Default for TreesMaterial {
+impl Default for ScatterMaterial {
     fn default() -> Self {
         Self {
             show: true,
             url: String::new(),
             models: Vec::new(),
-            species_property: None,
+            model_property: None,
             density: 300.0,
-            size: 12.0,
-            size_variation: 0.3,
+            size: None,
+            size_variation: 0.0,
             max_per_tile: 4096,
             height: 0.0,
             wind: 0.0,
+            impostor: false,
             clamp_to_ground: true,
             color: 0xffffff,
             cast_shadow: false,
             receive_shadow: false,
             lit: None,
+        }
+    }
+}
+
+impl ScatterMaterial {
+    /// The defaults of the `trees` layer material: 12 m trees of ±30 %
+    /// height, drawn far away as impostors.
+    pub fn trees() -> Self {
+        Self {
+            size: Some(12.0),
+            size_variation: 0.3,
+            impostor: true,
+            ..Self::default()
         }
     }
 }

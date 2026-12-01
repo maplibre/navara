@@ -1,8 +1,8 @@
-//! A world-anchored pattern of tree positions, sampled per vector tile.
+//! A world-anchored pattern of instance positions (trees, rocks, props), sampled per vector tile.
 //!
 //! The world is cut into a grid of *fine cells*, `2^-K` of the Web Mercator
 //! square each, with `K` set by the density so that a fine cell holds at most
-//! one tree. Each fine cell holds one candidate at a fixed jittered position,
+//! one instance. Each fine cell holds one candidate at a fixed jittered position,
 //! kept with the probability that turns the cell's ground area into the asked
 //! density (a Mercator cell shrinks on the ground with `cos(lat)`).
 //!
@@ -11,7 +11,7 @@
 //! therefore holds exactly one candidate, and the candidates of level `m` are
 //! a subset of those of level `m - 1`. A tile samples the level whose cells
 //! make at most `max_per_tile` candidates, so a coarser tile draws an even
-//! subset of what its children draw, and zooming in only adds trees.
+//! subset of what its children draw, and zooming in only adds instances.
 
 /// Earth's circumference along the equator in Web Mercator meters.
 const WORLD_METERS: f64 = 40_075_016.686;
@@ -19,10 +19,10 @@ const WORLD_METERS: f64 = 40_075_016.686;
 /// Finest level used, whatever the density: cells of 2.4 cm at the equator.
 const MAX_LEVEL: u32 = 30;
 
-/// How trees are sampled for one tile.
+/// How instances are sampled for one tile.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TreeScatter {
-    /// Trees per hectare.
+pub struct ScatterPattern {
+    /// Instances per hectare.
     pub density: f32,
     /// Most candidates one tile samples.
     pub max_per_tile: u32,
@@ -33,25 +33,27 @@ pub struct TreeScatter {
     pub target: Option<[u32; 3]>,
 }
 
-/// One tree of a tile.
+/// One instance of a tile.
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ScatteredTree {
+pub struct ScatteredInstance {
     /// Position in tile units.
     pub x: f64,
     pub y: f64,
-    /// Heading in degrees clockwise from north, stable for the tree.
+    /// Heading in degrees clockwise from north, stable for the instance.
     pub bearing: f32,
-    /// Ground meters per screen pixel past which the tree is not drawn: where
-    /// the trees of its level, the coarsest zoom whose tiles hold it, come
+    /// Ground meters per screen pixel past which the instance is not drawn: where
+    /// the instances of its level, the coarsest zoom whose tiles hold it, come
     /// closer than [`FADE_OUT_SPACING_PX`] on screen.
     pub fade_out_mpp: f32,
+    /// The instance's own stable random number, for picking its model.
+    pub seed: u64,
 }
 
-/// On-screen spacing in pixels below which a level's trees are faded out.
+/// On-screen spacing in pixels below which a level's instances are faded out.
 /// With the default `maxSse` a vector tile stays drawn while it spans about
-/// 512 to 1024 pixels (measured), so its finest trees, 1/64 of it apart at
+/// 512 to 1024 pixels (measured), so its finest instances, 1/64 of it apart at
 /// 4096 a tile, are 8 to 16 pixels apart: they arrive faded out, and are
-/// drawn in full by the time the tile splits and its children's trees arrive
+/// drawn in full by the time the tile splits and its children's instances arrive
 /// at 8.
 pub const FADE_OUT_SPACING_PX: f64 = 8.0;
 
@@ -72,38 +74,35 @@ fn unit(h: u64) -> f64 {
     (h >> 11) as f64 / (1u64 << 53) as f64
 }
 
-/// Which model of a mixed forest each tree draws (`TreesMaterial::models`).
+/// Which model of a mixed scatter each instance draws (`ScatterMaterial::models`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct TreeSpeciesRule {
-    /// The feature property whose value chooses among the species; `None`
+pub struct ModelRule {
+    /// The feature property whose value chooses among the models; `None`
     /// to pick by weight alone.
     pub property: Option<String>,
-    /// The species, in the material's order: a tree's species is its index.
-    pub species: Vec<SpeciesChoice>,
+    /// The models, in the material's order: an instance's model is its index.
+    pub models: Vec<ModelChoice>,
 }
 
-/// One species of a [`TreeSpeciesRule`].
+/// One model of a [`ModelRule`].
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
-pub struct SpeciesChoice {
-    /// Share of the trees among the species a feature may hold.
+pub struct ModelChoice {
+    /// Share of the instances among the models a feature may hold.
     pub weight: f32,
     /// Property values of the features it grows in; empty for every feature.
     pub values: Vec<String>,
 }
 
-impl TreeSpeciesRule {
-    /// The species of a tree of heading `bearing` in a feature whose
-    /// property is `value`: among the species listing the value (or listing
-    /// none), one picked by the tree's own stable random number in proportion
-    /// to their weights. `None` when no species may grow there: the tree is
+impl ModelRule {
+    /// The model of an instance of random number `seed` in a feature whose
+    /// property is `value`: among the models listing the value (or listing
+    /// none), one picked by the instance's own stable random number in proportion
+    /// to their weights. `None` when no model may be placed there: the instance is
     /// not drawn.
-    pub fn pick(&self, value: Option<&str>, bearing: f32) -> Option<u8> {
-        let grows = |s: &SpeciesChoice| {
-            s.weight > 0.0
-                && (s.values.is_empty() || value.is_some_and(|v| s.values.iter().any(|w| w == v)))
-        };
+    pub fn pick(&self, value: Option<&str>, seed: u64) -> Option<u8> {
+        let grows = |s: &ModelChoice| s.grows_in(value);
         let total: f32 = self
-            .species
+            .models
             .iter()
             .filter(|s| grows(s))
             .map(|s| s.weight)
@@ -111,10 +110,10 @@ impl TreeSpeciesRule {
         if total <= 0.0 {
             return None;
         }
-        let target = unit(mix(u64::from(bearing.to_bits()) ^ SPECIES_SALT)) as f32 * total;
+        let target = unit(mix(seed ^ MODEL_SALT)) as f32 * total;
         let mut sum = 0.0;
         let mut last = None;
-        for (k, s) in self.species.iter().enumerate().filter(|(_, s)| grows(s)) {
+        for (k, s) in self.models.iter().enumerate().filter(|(_, s)| grows(s)) {
             sum += s.weight;
             last = Some(k as u8);
             if target < sum {
@@ -125,24 +124,47 @@ impl TreeSpeciesRule {
     }
 }
 
-const SPECIES_SALT: u64 = 0x05ee_d5be_c1e5_0000;
+impl ModelRule {
+    /// Whether any model may be placed in a feature whose property is `value`.
+    /// When none may, the feature has no instances, so it need not be scattered.
+    pub fn grows_any(&self, value: Option<&str>) -> bool {
+        self.models.iter().any(|s| s.grows_in(value))
+    }
+}
 
-/// A tree's heading as sent to the renderer, carrying its species in whole
-/// turns: `bearing + 360 × species`. Whole turns do not turn the tree; the
-/// renderer reads the species back as `floor(heading / 360)`.
-pub fn heading_with_species(bearing: f32, species: u8) -> f32 {
-    bearing + 360.0 * f32::from(species)
+impl ModelChoice {
+    fn grows_in(&self, value: Option<&str>) -> bool {
+        self.weight > 0.0
+            && (self.values.is_empty() || value.is_some_and(|v| self.values.iter().any(|w| w == v)))
+    }
+}
+
+const MODEL_SALT: u64 = 0x05ee_d5be_c1e5_0000;
+
+/// An instance's heading as sent to the renderer, carrying its model in whole
+/// turns: `bearing + 360 × model`. Whole turns do not turn the instance; the
+/// renderer reads the model back as `floor(heading / 360)`.
+pub fn heading_with_model(bearing: f32, model: u8) -> f32 {
+    bearing + 360.0 * f32::from(model)
 }
 
 /// A stable heading in degrees for a position, from the bits of its
 /// coordinates.
 pub fn bearing_at(x: f64, y: f64) -> f32 {
-    (unit(mix(x.to_bits() ^ mix(y.to_bits()))) * 360.0) as f32
+    turn_degrees(unit(mix(x.to_bits() ^ mix(y.to_bits()))) * 360.0)
 }
 
-impl TreeScatter {
+/// `degrees` wrapped into `[0, 360)` as an `f32`. Wrapped after the cast too:
+/// a value just below 360 rounds up to `360.0` in `f32`, which the renderer
+/// would read as the next model (see [`heading_with_model`]).
+fn turn_degrees(degrees: f64) -> f32 {
+    let d = degrees.rem_euclid(360.0) as f32;
+    if d >= 360.0 { 0.0 } else { d }
+}
+
+impl ScatterPattern {
     /// The fine level `K`: the coarsest whose cells at the equator are small
-    /// enough to hold the density at one tree per cell.
+    /// enough to hold the density at one instance per cell.
     pub fn fine_level(&self) -> u32 {
         let per_square_meter = f64::from(self.density.max(0.0)) / 10_000.0;
         let cells = WORLD_METERS * per_square_meter.sqrt();
@@ -155,7 +177,7 @@ impl TreeScatter {
         (f64::from(self.max_per_tile.max(1)).log2() / 2.0).floor() as u32
     }
 
-    /// The coarsest zoom whose tiles draw every tree: past it, a tile draws
+    /// The coarsest zoom whose tiles draw every instance: past it, a tile draws
     /// what its parent draws.
     pub fn full_detail_zoom(&self) -> u32 {
         self.fine_level().saturating_sub(self.per_side_bits())
@@ -173,16 +195,16 @@ impl TreeScatter {
         [x0, y0, x0 + extent / scale, y0 + extent / scale]
     }
 
-    /// The trees inside `[x0, x1) × [y0, y1)` (in units of the parsed tile
+    /// The instances inside `[x0, x1) × [y0, y1)` (in units of the parsed tile
     /// `z/x/y`, `extent` wide) for which `inside` holds, of the drawn tile:
     /// [`Self::target`] if set, else the parsed tile itself.
-    pub fn trees_in(
+    pub fn instances_in(
         &self,
         (z, tile_x, tile_y): (u32, u32, u32),
         extent: f64,
         [x0, y0, x1, y1]: [f64; 4],
         mut inside: impl FnMut(f64, f64) -> bool,
-        mut emit: impl FnMut(ScatteredTree),
+        mut emit: impl FnMut(ScatteredInstance),
     ) {
         if self.density <= 0.0 || self.max_per_tile == 0 {
             return;
@@ -236,7 +258,7 @@ impl TreeScatter {
                     continue;
                 }
                 // Walk up past the coarse cell while each parent still passes
-                // its candidate down this way: the tree is in those levels too.
+                // its candidate down this way: the instance is in those levels too.
                 let (mut ui, mut uj, mut survives) = (ci, cj, m);
                 for level in (0..coarse).rev() {
                     let child = (ui & 1) | ((uj & 1) << 1);
@@ -250,11 +272,13 @@ impl TreeScatter {
                 let level = k.saturating_sub(self.per_side_bits() + survives);
                 let spacing =
                     WORLD_METERS * lat.cos() / 2f64.powi((level + self.per_side_bits()) as i32);
-                emit(ScatteredTree {
+                let bearing = turn_degrees(unit(cell_hash(k, i, j, 3)) * 360.0);
+                emit(ScatteredInstance {
                     x,
                     y,
-                    bearing: (unit(cell_hash(k, i, j, 3)) * 360.0) as f32,
+                    bearing,
                     fade_out_mpp: (spacing / FADE_OUT_SPACING_PX) as f32,
+                    seed: u64::from(bearing.to_bits()),
                 });
             }
         }
@@ -284,9 +308,18 @@ mod tests {
 
     const EXTENT: f64 = 4096.0;
 
-    fn all(scatter: &TreeScatter, (z, x, y): (u32, u32, u32)) -> Vec<(f64, f64)> {
+    #[test]
+    fn a_heading_just_below_a_turn_stays_in_the_first_turn() {
+        // 360 - 1e-6 rounds to 360.0 as f32, which reads as model 1.
+        assert_eq!((360.0f64 - 1e-6) as f32, 360.0);
+        assert_eq!(turn_degrees(360.0 - 1e-6), 0.0);
+        assert_eq!(turn_degrees(-1e-6), 0.0);
+        assert_eq!(turn_degrees(450.0), 90.0);
+    }
+
+    fn all(scatter: &ScatterPattern, (z, x, y): (u32, u32, u32)) -> Vec<(f64, f64)> {
         let mut out = vec![];
-        scatter.trees_in(
+        scatter.instances_in(
             (z, x, y),
             EXTENT,
             [0.0, 0.0, EXTENT, EXTENT],
@@ -313,12 +346,12 @@ mod tests {
     const Z13: (u32, u32, u32) = (13, 4148, 2818);
     const Z12: (u32, u32, u32) = (12, 2074, 1409);
 
-    fn rule(property: Option<&str>, species: &[(f32, &[&str])]) -> TreeSpeciesRule {
-        TreeSpeciesRule {
+    fn rule(property: Option<&str>, species: &[(f32, &[&str])]) -> ModelRule {
+        ModelRule {
             property: property.map(str::to_string),
-            species: species
+            models: species
                 .iter()
-                .map(|(weight, values)| SpeciesChoice {
+                .map(|(weight, values)| ModelChoice {
                     weight: *weight,
                     values: values.iter().map(|v| v.to_string()).collect(),
                 })
@@ -326,8 +359,8 @@ mod tests {
         }
     }
 
-    fn headings(count: usize) -> impl Iterator<Item = f32> {
-        (0..count).map(|i| (i as f32 * 137.507_76) % 360.0)
+    fn headings(count: usize) -> impl Iterator<Item = u64> {
+        (0..count).map(|i| u64::from(((i as f32 * 137.507_76) % 360.0).to_bits()))
     }
 
     #[test]
@@ -339,7 +372,7 @@ mod tests {
         let share = picks.iter().filter(|&&k| k == 0).count() as f32 / picks.len() as f32;
         assert!((0.72..0.78).contains(&share), "{share}");
         // The same tree, the same species.
-        assert_eq!(rule.pick(None, 12.5), rule.pick(None, 12.5));
+        assert_eq!(rule.pick(None, 12), rule.pick(None, 12));
     }
 
     #[test]
@@ -364,6 +397,10 @@ mod tests {
         // No species grows there (the weightless one does not count).
         assert!(picks(Some("leafless")).iter().all(|&k| k.is_none()));
         assert!(picks(None).iter().all(|&k| k.is_none()));
+        // `grows_any` agrees, so such a feature is not scattered at all.
+        assert!(rule.grows_any(Some("mixed")));
+        assert!(!rule.grows_any(Some("leafless")));
+        assert!(!rule.grows_any(None));
     }
 
     #[test]
@@ -378,13 +415,13 @@ mod tests {
 
     #[test]
     fn species_ride_on_whole_turns() {
-        let heading = heading_with_species(147.25, 2);
+        let heading = heading_with_model(147.25, 2);
         assert_eq!((heading / 360.0).floor(), 2.0);
         assert!((heading % 360.0 - 147.25).abs() < 1e-3);
     }
 
-    fn scatter() -> TreeScatter {
-        TreeScatter {
+    fn scatter() -> ScatterPattern {
+        ScatterPattern {
             density: 300.0,
             max_per_tile: 4096,
             target: None,
@@ -433,7 +470,7 @@ mod tests {
     fn a_detail_tile_parsed_from_its_ancestor_draws_what_it_would_draw_itself() {
         // The z16 tile at the south-east corner of the z14 tile.
         let detail = (16, Z14.1 * 4 + 3, Z14.2 * 4 + 3);
-        let from_ancestor = TreeScatter {
+        let from_ancestor = ScatterPattern {
             target: Some([detail.0, detail.1, detail.2]),
             ..scatter()
         };
@@ -456,7 +493,7 @@ mod tests {
     fn a_tree_fades_out_at_the_spacing_of_the_coarsest_tile_holding_it() {
         let s = scatter();
         let mut fades = vec![];
-        s.trees_in(
+        s.instances_in(
             Z14,
             EXTENT,
             [0.0, 0.0, EXTENT, EXTENT],
@@ -492,7 +529,7 @@ mod tests {
         ];
         let rings = [square, hole];
         let mut trees = vec![];
-        scatter().trees_in(
+        scatter().instances_in(
             Z14,
             EXTENT,
             [0.0, 0.0, 2048.0, 2048.0],

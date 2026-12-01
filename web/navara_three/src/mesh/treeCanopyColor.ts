@@ -12,7 +12,7 @@ import {
 import { Color } from "../Color";
 
 /** One mesh of a tree model, placed in model space. */
-export type TreePart = {
+export type ModelPart = {
   geometry: BufferGeometry;
   material: Material;
   matrix: Matrix4;
@@ -47,7 +47,9 @@ function averageTextureColor(texture: Texture): ThreeColor {
 }
 
 /** The color of a tree model seen from above: see `treeCanopyColor`. */
-export function canopyColorOf(model: { parts: TreePart[] }): Color | undefined {
+export function canopyColorOf(model: {
+  parts: ModelPart[];
+}): Color | undefined {
   const a = new Vector3();
   const b = new Vector3();
   const c = new Vector3();
