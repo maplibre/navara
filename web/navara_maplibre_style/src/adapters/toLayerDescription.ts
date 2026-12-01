@@ -27,7 +27,7 @@ import { hasZoomRange, inZoomRange } from "../utils/zoomRange";
 
 import { parseColorReliefStops, toColorReliefRamp } from "./colorRelief";
 import { CONSTRUCTION_ZOOM, resolveSymbolOrientation } from "./symbolAlignment";
-import { toNavaraColor } from "./toEvaluatedValue";
+import { lineCapOf, toNavaraColor } from "./toEvaluatedValue";
 
 type TextDescription = NonNullable<VectorLayer["text"]>;
 type BillboardDescription = NonNullable<VectorLayer["billboard"]>;
@@ -477,6 +477,8 @@ function createLineLayer(
   source: Source,
   styleLayer: StyleLayer,
 ): LayerDescription {
+  // An expression is evaluated per feature instead.
+  const lineCap = lineCapOf(styleLayer);
   return {
     type: "vector",
     source,
@@ -484,6 +486,7 @@ function createLineLayer(
     polyline: {
       clampToGround: true,
       ...defaultColorField("line"),
+      ...(lineCap && "constant" in lineCap && { cap: lineCap.constant }),
       // See createFillLayer.
       geodesic: false,
       // Support deriving polylines from both line and polygon geometries

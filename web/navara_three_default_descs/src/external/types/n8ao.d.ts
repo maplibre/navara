@@ -36,6 +36,8 @@ declare module "n8ao" {
     readonly effectCompositerQuad: { material: ShaderMaterial };
     // Created only while `halfRes` is on.
     readonly depthDownsampleQuad?: { material: ShaderMaterial };
+    // Ref: https://github.com/N8python/n8ao/blob/959a536/src/DepthMipAtlas.js
+    readonly depthMipAtlas: { quad: { material: ShaderMaterial } };
     autoDetectTransparency: boolean;
     // The composer's depth texture, assigned by `setDepthTexture()`.
     depthTexture: Texture | null;

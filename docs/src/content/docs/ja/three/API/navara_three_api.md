@@ -1308,6 +1308,45 @@ if (geometry) {
 }
 ```
 
+### polygonCapOffsets(material) :since[0.3.2]
+
+`buildPolygonGeometry()` で作ったクランプしないポリゴンの底面と上面を、押し出し方向にどれだけ持ち上げるかを計算します。そのジオメトリをカスタムメッシュで描くときに使います。
+
+**Syntax:**
+
+```typescript
+function polygonCapOffsets(
+  material: Pick<
+    PolygonGeometryMaterial,
+    "height" | "extrudedHeight" | "perPositionHeight" | "extrusionBase"
+  >,
+): [number, number]
+```
+
+**Parameters:**
+
+- `material`: `buildPolygonGeometry()` に渡したものと同じ [`polygon`](../../../three/material/polygon-material/) マテリアル。`height` と `extrudedHeight` は未設定なら `0` として扱います
+
+**Returns:**
+
+メートル単位の `[bottom, top]`。`scaleNormalAndCap.w` が `0` の頂点と `1` の頂点を持ち上げる量です
+
+**Example:**
+
+```typescript
+import { buildPolygonGeometry, polygonCapOffsets } from "@navaramap/three";
+
+const material = { clampToGround: false, height: 10, extrudedHeight: 30 };
+const outer = new Float64Array([
+  138.72, 35.36, 0,
+  138.75, 35.36, 0,
+  138.75, 35.38, 0,
+  138.72, 35.36, 0,
+]);
+const geometry = buildPolygonGeometry([outer], false, material);
+const [bottom, top] = polygonCapOffsets(material); // [10, 40]
+```
+
 ### polylineGroundVolume(range, extent)
 
 `extent` 上のクランプしたポリラインのボリュームが、`range` の範囲の地面の高さを包み込むために必要な高さの範囲を計算します。`buildPolylineGeometry()` が作る直線の線分を前提にします。

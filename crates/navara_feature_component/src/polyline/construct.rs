@@ -1,7 +1,7 @@
 use navara_core::{CRS, Extent, Radians, WGS84_64};
 use navara_geometry::{
-    FlatPolylineGeometryOptions, PolylineGeometryOptions, create_flat_polyline_geometry,
-    create_polyline_geometry,
+    FlatPolylineGeometryOptions, PolylineFlags, PolylineGeometryOptions,
+    create_flat_polyline_geometry, create_polyline_geometry,
 };
 use navara_material::PolylineMaterial;
 use navara_math::Vec3;
@@ -43,7 +43,7 @@ pub fn construct_polyline_feature(
 pub fn construct_flat_polyline_feature(
     coords: Vec<f64>,
     material: &PolylineMaterial,
-    ring: bool,
+    flags: PolylineFlags,
 ) -> Option<navara_geometry::PolylineGeometry> {
     let mut positions = vec![];
     for i in 0..coords.len() / 3 {
@@ -54,7 +54,8 @@ pub fn construct_flat_polyline_feature(
     create_flat_polyline_geometry(FlatPolylineGeometryOptions {
         positions,
         width: material.width,
-        ring,
+        ring: flags.ring,
+        ends: flags.ends,
     })
 }
 
