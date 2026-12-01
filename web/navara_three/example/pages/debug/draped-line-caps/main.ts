@@ -15,6 +15,12 @@
  *
  * Every line must show both its round caps whole, and `cross` none at the
  * edge. The distances are screen px at the initial camera.
+ *
+ * A line is drawn at its width in px at the view's zoom, and the GeoJSON clip
+ * buffer is 1/64 of a tile, `8 · 2^(zoom − level)` px: about 12 px in a
+ * 900 px tall view, where the tiles are level 12 at zoom 12.6. So `in6` and
+ * `out6` lie inside the buffer of the tile across the edge, which caps them
+ * too, and `in20` lies beyond it, its cap (15 px) short of the edge.
  */
 import ThreeView, { Color } from "@navaramap/three";
 import {

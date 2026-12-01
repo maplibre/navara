@@ -788,6 +788,8 @@ export default class ThreeView<
    *  fade, with the delay it was scheduled at (so a shorter need preempts). */
   private _declutterRetry: ReturnType<typeof setTimeout> | undefined;
   private _declutterRetryDelay = 0;
+  /** Pending frame for draped lines waiting for a re-bake turn. */
+  private _lineFrame: ReturnType<typeof setTimeout> | undefined;
   private _isIdle = false;
   /** Last frame a frontend job (fetch, worker task, mesh build) was still in
    * flight; the view is not idle before `idleThreshold` has passed since. */
@@ -2110,6 +2112,10 @@ export default class ThreeView<
       clearTimeout(this._declutterRetry);
       this._declutterRetry = undefined;
     }
+    if (this._lineFrame !== undefined) {
+      clearTimeout(this._lineFrame);
+      this._lineFrame = undefined;
+    }
     // Dispose the view-owned attribution plugin (other plugins are the caller's).
     this._attribution?.dispose();
     this._attribution = undefined;
@@ -2506,11 +2512,23 @@ export default class ThreeView<
     }, delayMs);
   }
 
+  /** Ask for the next frame for draped lines waiting for a re-bake turn,
+   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  private _scheduleLineFrame() {
+    if (this._lineFrame !== undefined) return;
+    this._lineFrame = setTimeout(() => {
+      this._lineFrame = undefined;
+      this._renderFlag.forceUpdate = true;
+    }, 0);
+  }
+
   private _render(updatedAt: number) {
     // Read the raster resolution revision once per frame so each terrain tile's
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
+    // Draped lines bake at the view's zoom; the tiles read it from here.
+    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(
@@ -2556,6 +2574,9 @@ export default class ThreeView<
 
     for (const tile of this._tileMapByHandle.values()) {
       tile.releaseDrapeGpuMemoryUnlessDrawn();
+    }
+    if (this._tileTextureCompositor.lineRebakes.waiting) {
+      this._scheduleLineFrame();
     }
 
     this.shadowMapViewers.render(this._renderer);
