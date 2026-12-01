@@ -5,8 +5,9 @@ import {
   RenderableFeatureChangedEvent,
   type RenderableFeatureRemovedEvent,
 } from "@navaramap/engine";
-import { Mesh, Sprite, Object3D, Scene } from "three";
+import { Mesh, Sprite, Object3D, Scene, type Material } from "three";
 
+import { setBatchTextureBytesListener } from "../batchTexture";
 import { declutterPairGroup } from "../declutter/participant";
 import { Layer } from "../layer";
 import {
@@ -99,6 +100,47 @@ export function renderFeature(
 export const isModelFeature = (feature: RenderableFeature): boolean =>
   !!feature.model;
 
+/**
+ * Reports what the feature's JS mesh allocates and grows lazily, its batch
+ * data texture and a billboard's image atlas (CPU buffer + GPU texture each),
+ * whenever either changes; the ledger folds the sum into the owning vector
+ * tile's cost. A standalone function, so the listeners that live as long as
+ * the mesh capture only its arguments and not the WASM event objects of the
+ * caller's scope. `featureBits` is a plain bigint because the reports fire
+ * long after the event object is freed.
+ */
+function reportFeatureJsBytes(
+  featureHandler: EventContext["featureHandler"],
+  featureBits: bigint,
+  material: Material,
+  sprite: InstancedSpriteMesh | undefined,
+): void {
+  let batchBytes = 0;
+  let atlasBytes = 0;
+  let reportQueued = false;
+  // The batch data texture grows during an evaluation, which can run inside a
+  // call into the WASM core; calling back into it there throws "recursive use
+  // of an object", so the report waits for a microtask.
+  const report = () => {
+    if (reportQueued) return;
+    reportQueued = true;
+    queueMicrotask(() => {
+      reportQueued = false;
+      featureHandler.reportFeatureGpuBytes(
+        featureBits,
+        batchBytes + atlasBytes,
+      );
+    });
+  };
+  setBatchTextureBytesListener(material, (bytes) => {
+    batchBytes = bytes;
+    report();
+  });
+  sprite?.setAtlasBytesReporter((bytes) => {
+    atlasBytes = bytes;
+    report();
+  });
+}
 /** Products whose `featureCreated` was emitted; only those get a matching
  * `featureRemoved`. */
 const createdFeatures = new WeakSet<Object3D>();
@@ -190,17 +232,12 @@ export async function processRenderableFeatureAdded(
     if (model && r) {
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
     }
-    // The billboard image atlas (CPU pixel buffer + GPU texture) is
-    // allocated and grown lazily on the JS side as images load, so the
-    // mesh reports its measured footprint whenever it changes; the ledger
-    // folds it into the owning vector tile's cost. Capture `bits` as a
-    // plain number now: the reporter fires long after this WASM event
-    // object is freed (async image packs), and a deferred `ev.bits` read
-    // would throw "null pointer passed to rust".
-    if (billboard && r instanceof InstancedSpriteMesh) {
-      const featureBits = ev.bits;
-      r.setAtlasBytesReporter((bytes) =>
-        featureHandler.reportFeatureGpuBytes(featureBits, bytes),
+    if (!model && r instanceof Mesh) {
+      reportFeatureJsBytes(
+        featureHandler,
+        ev.bits,
+        r.material as Material,
+        billboard && r instanceof InstancedSpriteMesh ? r : undefined,
       );
     }
     return r;

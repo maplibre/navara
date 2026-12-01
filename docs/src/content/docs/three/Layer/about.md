@@ -57,6 +57,30 @@ layer.update({ type: "raster", source: imagery, raster: { opacity: 0.5 } });
 layer.delete();
 ```
 
+## Transitions :since[0.3.2]
+
+The [`evaluate()`](../../../three/api/feature-evaluator/#transition-type) callback of a `vector` layer can return a `transition` next to its values, and the features then move to the new values over the given time instead of at once. The blend runs on the GPU, so it costs one evaluation however long it lasts. Polygons and polylines support transitions.
+
+```typescript
+let selectedId: string | undefined;
+
+view.on("featureClick", (info) => {
+  selectedId = info?.properties?.["id"] as string;
+  layer.forceUpdate();
+});
+
+// The clicked polygon rises, and the one clicked before sinks back
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
+    }),
+    { filters: ["id"] },
+  );
+});
+```
+
 ## Related Resources
 
 - [About Source](../../../three/source/about/): the data side

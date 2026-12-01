@@ -64,7 +64,11 @@ import {
 import invariant from "tiny-invariant";
 
 import { Atmosphere, type AtmosphereOptions } from "./atmosphere";
-import { flushBatchTextureUpdates } from "./batchTexture";
+import {
+  flushBatchTextureUpdates,
+  releaseBatchTransitions,
+  tickBatchTransitions,
+} from "./batchTexture";
 import { ThreeViewCamera } from "./camera";
 import { applyCameraState, readCameraState } from "./cameraState";
 import { Color } from "./Color";
@@ -281,7 +285,47 @@ export type {
 } from "./terrain/sampleTerrainMostDetailed";
 export * from "./constants";
 export * from "./light";
-export * from "./batchTexture";
+export {
+  BATCHED_ATTRIBUTE_NAMES,
+  BATCH_SCALAR_KEYS,
+  BATCH_VEC3_KEYS,
+  BatchTextureLayout,
+  EASINGS,
+  MAX_BATCH_TEXTURE_WIDTH,
+  MODEL_BATCH_SUPPORT,
+  POLYGON_BATCH_SUPPORT,
+  POLYLINE_BATCH_SUPPORT,
+  SPRITE_BATCH_SUPPORT,
+  TEXT_BATCH_SUPPORT,
+  attachBatchedMaterial,
+  batchBaseIndex,
+  ease,
+  enableDefine,
+  flushBatchTextureUpdates,
+  getBatchDataTexture,
+  getBatchTextureLayout,
+  getBatchTextureUniform,
+  hasBatchScalarSlot,
+  initBatchedMaterial,
+  packShowOpacity,
+  readBatchScalar,
+  readBatchShowOpacity,
+  readBatchVec3,
+  registerBatchedMaterial,
+  setBatchTextureRenderer,
+  unpackOrientation,
+  unpackShowOpacity,
+  updateBatchAttribute,
+  type BatchAttributeDefaults,
+  type BatchScalarKey,
+  type BatchSlot,
+  type BatchTextureConfig,
+  type BatchTextureSupport,
+  type BatchTextureUniform,
+  type BatchVec3Key,
+  type BatchedAttributeName,
+  type Easing,
+} from "./batchTexture";
 export {
   SOLID_DASH_ROW,
   createLineSegmentTextureReleasedOnUpload,
@@ -614,7 +658,11 @@ export type ViewEvents = {
     layerId: string,
     ...args: Parameters<LayerEvent[K]>
   ) => void;
-  /** Emitted before an update process happens. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted on every frame before an update process happens, and before the
+   * layers re-evaluate their features: a `layer.forceUpdate()` made here is
+   * evaluated in the same frame. Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   preUpdate: (t: number) => void;
   /** Emitted after an update process when state changes occurred. Receives `DOMHighResTimeStamp` as a timestamp. */
   postUpdate: (t: number) => void;
@@ -2096,6 +2144,7 @@ export default class ThreeView<
     if (this.eventContext) {
       disposeAllObjects(this.eventContext);
     }
+    releaseBatchTransitions(this._renderer);
 
     // Delete every descriptor, so each disposes what it created. Newest
     // first: the built-in passes (MRT, final) are added before the effects
@@ -2388,8 +2437,6 @@ export default class ThreeView<
 
   /** Returns true if the scene was updated and needs to be rendered. */
   private _update(updatedAt: number): boolean {
-    this.emit("preUpdate", updatedAt);
-
     this._syncWorkerPool();
     const timing = this._profiling ? this._frameTiming : undefined;
     let t = timing ? performance.now() : 0;
@@ -3673,12 +3720,19 @@ export default class ThreeView<
         this._handleResize();
       }
 
+      // Before the feature updates, so that a `forceUpdate()` made here is
+      // evaluated in this frame.
+      this.emit("preUpdate", time);
       this._forceFeatureUpdates(time);
 
       const updated = this._update(time);
       // Batch texture writes accumulated during event processing above are
       // turned into partial GPU uploads here, before the render consumes them.
       flushBatchTextureUpdates(this._renderer);
+      // A running transition advances its clock and keeps the view rendering.
+      if (tickBatchTransitions(this._renderer, time)) {
+        this._renderFlag.forceUpdate = true;
+      }
       const rendered =
         updated || this._renderFlag.forceUpdate || this._renderFlag.animation;
       if (rendered) {

@@ -21,6 +21,7 @@ navara_three (core: ThreeView, Plugin, addPlugin)
         ├── CesiumIonPlugin (Cesium Ion quantized-mesh terrain)
         ├── TileJsonPlugin (TileJSON 3.0.0 tile source registration)
         ├── StreetLightsPlugin (street lamps, roof beacons and traffic at night)
+        ├── CZMLPlugin (CZML documents whose style changes over time)
         ├── DevtoolsPlugin (development tools: profiler, layer and camera inspectors)
         └── MaterialSchemaPlugin (layer materials and styles as JSON for style UIs;
                                   the schema itself is @navaramap/material-schema)
@@ -38,6 +39,7 @@ import {
   CesiumIonPlugin,
   TileJsonPlugin,
   StreetLightsPlugin,
+  CZMLPlugin,
   DevtoolsPlugin,
   MaterialSchemaPlugin,
 } from "@navaramap/three-plugins";
@@ -64,6 +66,10 @@ Fetches a TileJSON 3.0.0 document and registers it as a single raster, vector, o
 ### StreetLightsPlugin :since[0.3.2]
 
 Takes the roads and the buildings of a vector tile set, each with its source and a reader for its properties, draws the road surfaces, and streams the zoom 14 tiles in around a position to place street lamps along the roads, red beacons on the roofs the reader picks and cars that drive the road segments. The lamps and beacons take part in the selective effects given to `start()`, such as the built-in bloom. See [StreetLightsPlugin](../streetlightsplugin/) for details.
+
+### CZMLPlugin :since[0.3.2]
+
+Reads a CZML document whose shapes stay in place while their style or visibility changes over time, and shows its polygons, polylines and labels as layers. While the document plays, each sampled height and color moves from one sample to the next as a transition blended on the GPU, and `setTime()` or `setSample()` moves it to another point in time. See [CZMLPlugin](../czmlplugin/) for details, and [Supported CZML](../czmlplugin/supported-features/) for the supported properties.
 
 ### DevtoolsPlugin :since[0.3.2]
 
