@@ -1,6 +1,13 @@
-import { describe, it, expect, vi } from "vitest";
+import { readFileSync } from "fs";
+import { dirname, join } from "path";
+import { fileURLToPath } from "url";
+
+import { initSync } from "@navaramap/engine";
+import { beforeAll, describe, it, expect, vi } from "vitest";
 
 import { JsStyleEngine } from "../engine/JsStyleEngine";
+import { RustStyleEngine } from "../engine/RustStyleEngine";
+import type { StyleEngine } from "../engine/StyleEngine";
 import type { StyleLayer } from "../engine/types";
 
 import {
@@ -820,6 +827,91 @@ describe("line-blur", () => {
   it("leaves blur unset when the style does not set line-blur", () => {
     const layer = { id: "lines", type: "line", source: "test" } as StyleLayer;
     expect(toEvaluatedValue(layer, { "line-width": 3 }).blur).toBeUndefined();
+  });
+});
+
+// standard: MapLibre Style Spec line-cap
+// ref: https://maplibre.org/maplibre-style-spec/layers/#line-cap
+describe.each([
+  ["JsStyleEngine", () => new JsStyleEngine()],
+  // The engine the plugin uses.
+  ["RustStyleEngine", () => new RustStyleEngine()],
+] as const)("line-cap with %s", (_name, createEngine) => {
+  let engine: StyleEngine;
+  beforeAll(() => {
+    initSync({
+      module: readFileSync(
+        join(
+          dirname(fileURLToPath(import.meta.url)),
+          "../../../wasm/navara_engine/navara_wasm_bg.wasm",
+        ),
+      ),
+    });
+    engine = createEngine();
+  });
+  const line = (lineCap: unknown): StyleLayer =>
+    ({
+      id: "lines",
+      type: "line",
+      source: "test",
+      layout: lineCap === undefined ? undefined : { "line-cap": lineCap },
+    }) as StyleLayer;
+  const capAt = (
+    lineCap: unknown,
+    properties: Record<string, unknown>,
+    zoom: number,
+  ) => {
+    const layer = line(lineCap);
+    const evaluators = createLayoutEvaluators(layer, engine, "LineString");
+    const layoutValues = Object.fromEntries(
+      Object.entries(evaluators).map(([key, evalFn]) => [
+        key,
+        evalFn({ properties, zoom }),
+      ]),
+    );
+    return toEvaluatedValue(layer, {}, layoutValues).cap;
+  };
+
+  // The layer's material carries a constant line-cap (toLayerDescription).
+  it("evaluates no line-cap per feature when it is constant or unset", () => {
+    expect(createLayoutEvaluators(line("round"), engine, "LineString")).toEqual(
+      {},
+    );
+    expect(
+      createLayoutEvaluators(line(undefined), engine, "LineString"),
+    ).toEqual({});
+  });
+
+  it("follows a data-driven expression per feature", () => {
+    const expr = ["get", "cap"];
+    expect(capAt(expr, { cap: "round" }, 10)).toBe("round");
+    expect(capAt(expr, { cap: "square" }, 10)).toBe("square");
+  });
+
+  // The material's cap, butt under the plugin, draws an unwritten feature.
+  it("leaves cap unset for a butt that does not change with zoom", () => {
+    expect(capAt(["get", "cap"], { cap: "butt" }, 10)).toBeUndefined();
+    expect(capAt(["get", "cap"], {}, 10)).toBeUndefined();
+  });
+
+  // A feature keeps the last cap written for it.
+  it("writes a butt that a zoom expression reaches", () => {
+    const expr = ["step", ["zoom"], "butt", 12, "round"];
+    expect(capAt(expr, {}, 10)).toBe("butt");
+    expect(capAt(expr, {}, 13)).toBe("round");
+  });
+
+  it("writes a butt that a global-state expression reaches", () => {
+    const expr = ["case", ["global-state", "rounded"], "round", "butt"];
+    expect(capAt(expr, {}, 10)).toBe("butt");
+  });
+
+  // MapLibre falls back to the spec default for a value that is not a cap.
+  it("takes a value that is not a cap as butt", () => {
+    const expr = ["step", ["zoom"], ["get", "cap"], 12, "round"];
+    expect(capAt(expr, { cap: "bogus" }, 10)).toBe("butt");
+    expect(capAt(expr, { cap: 3 }, 10)).toBe("butt");
+    expect(capAt(["get", "cap"], { cap: "bogus" }, 10)).toBeUndefined();
   });
 });
 
