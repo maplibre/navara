@@ -26,13 +26,20 @@ import invariant from "tiny-invariant";
 
 import {
   attachBatchedMaterial,
+  batchTransitionDefault,
+  getBatchTextureLayout,
+  getBatchTransitionTimeUniform,
   initBatchedMaterial,
   MODEL_BATCH_SUPPORT,
   registerBatchedMaterial,
+  setBatchTransitionListener,
   setFeatureIdTexture,
   updateBatchAttribute,
+  updateBatchTransition,
   type BatchTextureConfig,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionTimeUniform,
   type FeatureIdTextureSource,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
@@ -46,6 +53,7 @@ import {
 import type { ModelMaterialProps, PntsProps } from "../material/enhancer/model";
 import type { CustomObject3DEventMap } from "../object3DEvent";
 
+import type { BatchTransitionTarget } from "./batchTransitionTarget";
 import { GEOMETRY_TYPES } from "./constants";
 import type { FeatureMesh } from "./featureMesh";
 import {
@@ -83,6 +91,8 @@ export const MODEL_BATCH_TEXTURE_CONFIG: BatchTextureConfig = {
 };
 
 type ModelMaterialEnhancer = ReturnType<typeof createModelMaterialEnhancer>;
+
+const layerColor = new Color();
 type PntsMaterialEnhancer = ReturnType<typeof createPntsEnhancer>;
 
 export class ModelMesh
@@ -111,6 +121,14 @@ export class ModelMesh
   private _featurelessMeshes = new WeakSet<Mesh>();
   /** The first feature ID texture clone of each glTF material. */
   private _featureIdMaterials = new WeakMap<ModelMaterial, ModelMaterial>();
+  /** Where the evaluator starts transitions, per mesh with features. */
+  private _transitionTargets = new Map<Mesh, BatchTransitionTarget>();
+  /** The clock of each batch data texture whose transitions run. */
+  private _runningTransitions = new Set<BatchTransitionTimeUniform>();
+  /** The layer's `color`, which tints the meshes until batch colors own them. */
+  private _layerColor = 0xffffff;
+  /** Told when the transitions of this model start running and when they end. */
+  _onTransitionChange?: (running: boolean) => void;
   batchLength?: number;
 
   constructor(
@@ -187,6 +205,7 @@ export class ModelMesh
 
     const meshMaterial = m.material;
     const uniforms = this.ctx.uniforms;
+    this._layerColor = meshMaterial.color ?? 0xffffff;
 
     const updateProps = this.buildUpdateProps(meshMaterial);
     const modelInitialProps: ModelMaterialProps = {
@@ -345,15 +364,102 @@ export class ModelMesh
     );
     if (!wrote) return;
 
+    if (attribute === "color") this._enableBatchColor(mesh);
+  }
+
+  /** Where the evaluator starts the transitions of `mesh`'s features. */
+  _transitionTarget(mesh: Mesh): BatchTransitionTarget | undefined {
+    return this._transitionTargets.get(mesh);
+  }
+
+  /**
+   * When batch color is first used, untint material.color back to the base
+   * color so the batch color multiplies it like a white layer color.
+   */
+  private _enableBatchColor(
+    mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
+  ) {
     const enhancer = this._enhancers.get(mesh);
-    if (enhancer && attribute === "color") {
-      // When batch color is first used, untint material.color back to the
-      // base color so the batch color multiplies it like a white layer color.
-      if (!enhancer.states().base.batchColorEnabled) {
-        enhancer.update({
-          base: { batchColorEnabled: true, color: 0xffffff },
-        });
-      }
+    if (enhancer && !enhancer.states().base.batchColorEnabled) {
+      enhancer.update({
+        base: { batchColorEnabled: true, color: 0xffffff },
+      });
+    }
+  }
+
+  /**
+   * Binds the transition clock of `mesh`'s batch data texture and registers
+   * the mesh as a transition target. Meshes sharing a texture share its
+   * clock.
+   */
+  private _initTransitions(
+    mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
+    enhancer: ModelMaterialEnhancer,
+  ) {
+    const { material } = mesh;
+    const clock = getBatchTransitionTimeUniform(material);
+    invariant(clock);
+    enhancer.update({ base: { batchTransitionTime: clock } });
+    setBatchTransitionListener(material, {
+      start: () => this._setTransitionRunning(clock, true),
+      frame: () => {},
+      end: () => this._setTransitionRunning(clock, false),
+    });
+    this._transitionTargets.set(mesh, {
+      material,
+      _updateBatchTransition: (batchId, key, to, start, timing, now) => {
+        const wrote = updateBatchTransition(
+          material,
+          batchId,
+          key,
+          to,
+          start,
+          timing,
+          now,
+        );
+        // The texture may be shared with a mesh that wrote the color first.
+        if (
+          key === "color" &&
+          getBatchTextureLayout(material)?.getVec3Row("color") !== undefined
+        ) {
+          this._enableBatchColor(mesh);
+        }
+        return wrote;
+      },
+      _layerTransitionValue: (key, out) =>
+        this._layerTransitionValue(material, key, out),
+    });
+  }
+
+  private _setTransitionRunning(
+    clock: BatchTransitionTimeUniform,
+    running: boolean,
+  ) {
+    const was = this._runningTransitions.size > 0;
+    if (running) this._runningTransitions.add(clock);
+    else this._runningTransitions.delete(clock);
+    const is = this._runningTransitions.size > 0;
+    if (was !== is) this._onTransitionChange?.(is);
+  }
+
+  /** The value of `key` `material` draws a feature with without batch values. */
+  private _layerTransitionValue(
+    material: ModelMaterial,
+    key: BatchTransitionKey,
+    out: number[],
+  ) {
+    switch (key) {
+      case "color":
+        layerColor.setHex(this._layerColor).toArray(out);
+        return;
+      case "emissive":
+        material.emissive.toArray(out);
+        return;
+      case "emissiveIntensity":
+        out[0] = material.emissiveIntensity;
+        return;
+      default:
+        batchTransitionDefault(key, out);
     }
   }
 
@@ -413,6 +519,9 @@ export class ModelMesh
 
     if (batchSource) attachBatchedMaterial(batchSource, mesh.material);
     this._initBatchedMaterial(mesh);
+    if (featureIdSource || mesh.geometry.hasAttribute("_batchid")) {
+      this._initTransitions(mesh, enhancer);
+    }
     if (featureIdSource) {
       this._initBatchDataTexture(mesh);
       setFeatureIdTexture(mesh.material, featureIdSource, batchIds);
@@ -498,6 +607,7 @@ export class ModelMesh
 
   _update(material: NavaraModelMaterial, active: boolean) {
     this.visible = (material.show ?? true) && active;
+    this._layerColor = material.color ?? 0xffffff;
     this._syncBoundingBoxes(!!material.showBoundingBox);
 
     // Each enhancer map is populated only for its node type, so empty maps
@@ -630,6 +740,9 @@ export class ModelMesh
   dispose() {
     this.traverseMesh((m) => {
       this.ctx.viewContext.removeShadowMaterial(m.material);
+      // Removal disposes only `material`; the depth twin shares its batch
+      // texture state, which lives until both are disposed.
+      m.customDepthMaterial?.dispose();
     });
     for (const enhancer of this._enhancers.values()) {
       enhancer.mutates().water.dispose();

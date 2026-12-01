@@ -979,6 +979,14 @@ function hasReceived(state: BatchTextureState, batchId: number): boolean {
   );
 }
 
+/** Whether the batch data texture of `material` can blend `key`. */
+export function canBlendBatchTransition(
+  material: Material,
+  key: BatchTransitionKey,
+): boolean {
+  return getBatchTextureState(material)?.transitionKeys.has(key) ?? false;
+}
+
 /** Whether a write has given one batch a value of any attribute. */
 export function hasBatchReceived(material: Material, batchId: number): boolean {
   const state = getBatchTextureState(material);
@@ -1265,7 +1273,7 @@ function holds(
 
 /**
  * The value of `key` the shaders show at `now`, into `out`: the mirror of the
- * blend in `batch_texture_vertex.glsl`.
+ * blends in `batch_texture_pars.glsl` and `batch_texture_vertex.glsl`.
  */
 function shownValue(
   state: BatchTextureState,
@@ -1445,7 +1453,14 @@ export function updateBatchTransition(
   const enters = start.entering || !hasReceived(state, batchId);
 
   if (!start.restart && !enters) {
-    if (holds(state, data, batchId, key, target, resolvedTo)) return false;
+    if (holds(state, data, batchId, key, target, resolvedTo)) {
+      // A target equal to the backfill, or written through another material
+      // sharing the state, still needs this material's receiver define and
+      // the side effects of a write.
+      if (receivesTarget(material, key)) return false;
+      writeTarget(state, material, batchId, key, resolvedTo);
+      return true;
+    }
   }
 
   const resolvedFrom = scratchFrom;
@@ -1512,6 +1527,25 @@ export function updateBatchTransition(
   state.transitionTime.value = now - state.epoch;
   runningStates.add(state);
   return true;
+}
+
+/** Whether `material` has the define that reads the target of `key`. */
+function receivesTarget(material: Material, key: BatchTransitionKey): boolean {
+  const defines = material.userData.defines;
+  switch (key) {
+    case "color":
+      return !!defines?.USE_BATCH_COLOR;
+    case "show":
+    case "opacity":
+      return !!defines?.USE_BATCH_SHOW_OPACITY;
+    case "emissive":
+    case "emissiveIntensity":
+      return !!defines?.USE_BATCH_EMISSIVE;
+    case "height":
+    case "extrudedHeight":
+    case "lineWidth":
+      return !!defines?.[SCALAR_USE_DEFINE[key]];
+  }
 }
 
 /** Write the target of a transition through the attribute's own write. */

@@ -39,9 +39,15 @@ export const createBaseMutates = (): ModelBaseMutates => {
       if (refs.batchDataTexture) {
         uniforms.batchDataTexture = refs.batchDataTexture;
       }
+      if (refs.nvr_transitionTime) {
+        uniforms.nvr_transitionTime = refs.nvr_transitionTime;
+      }
     },
     setBatchDataTexture: (texture: UniformValue<Texture | null>): void => {
       refs.batchDataTexture = texture;
+    },
+    setBatchTransitionTime: (time: UniformValue<number>): void => {
+      refs.nvr_transitionTime = time;
     },
   };
 };

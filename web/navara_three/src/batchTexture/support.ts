@@ -69,6 +69,7 @@ export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
 export const MODEL_BATCH_SUPPORT: BatchTextureSupport = {
   scalars: [],
   vec3s: ["color", "emissive"],
+  transitions: ["color", "emissive", "emissiveIntensity", "show", "opacity"],
 };
 
 export const SPRITE_BATCH_SUPPORT: BatchTextureSupport = {

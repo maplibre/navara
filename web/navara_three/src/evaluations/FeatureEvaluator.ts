@@ -14,6 +14,7 @@ import { BufferGeometry, Mesh, Object3D } from "three";
 import type { Material, NormalBufferAttributes } from "three";
 
 import {
+  canBlendBatchTransition,
   hasBatchReceived,
   hasFeatureIdTexture,
   isBatchShown,
@@ -41,6 +42,7 @@ import {
   type GeometryType,
   VALID_GEOMETRY_TYPES,
 } from "../mesh";
+import type { BatchTransitionTarget } from "../mesh/batchTransitionTarget";
 import type { Anchor, TextAlign, VariableAnchor } from "../type";
 
 type AvailableMaterialProperty = ExtractProperties<
@@ -918,7 +920,21 @@ export class FeatureEvaluator {
       obj.traverse((m) => {
         if (!(m instanceof Mesh)) return;
         obj._initBatchDataTexture(m);
-        this.apply(m, obj, batchIndex, evaluated);
+        const target = evaluated.transition && obj._transitionTarget(m);
+        this.apply(
+          m,
+          obj,
+          batchIndex,
+          target
+            ? this.applyTransitions(
+                target,
+                batchIndex,
+                evaluated,
+                now,
+                entering,
+              )
+            : evaluated,
+        );
       });
     }
   }
@@ -928,16 +944,17 @@ export class FeatureEvaluator {
    * at once.
    */
   private applyTransitions(
-    mesh: BatchedFeatureMesh,
+    target: BatchTransitionTarget,
     batchIndex: number,
     evaluated: EvaluatedResult,
     now: number,
     entering: boolean,
   ): Partial<EvaluatedValue> {
-    const shown = isBatchShown(mesh.material, batchIndex, now);
+    const { material } = target;
+    const shown = isBatchShown(material, batchIndex, now);
     const show =
       evaluated.show ??
-      (readBatchShowOpacity(mesh.material, batchIndex)?.show ?? 1) > 0;
+      (readBatchShowOpacity(material, batchIndex)?.show ?? 1) > 0;
     // A feature that is hidden and stays hidden takes its values at once, so
     // it shows no leftover transition when it is shown again.
     if (!show && !shown) return evaluated;
@@ -948,16 +965,18 @@ export class FeatureEvaluator {
     // enters for every key of the result. A hidden feature that is shown
     // enters too.
     batchStart.entering =
-      entering || !shown || !hasBatchReceived(mesh.material, batchIndex);
+      entering || !shown || !hasBatchReceived(material, batchIndex);
     batchStart.hidden = !show;
 
     for (const property of ["color", "emissive"] as const) {
       const value = evaluated[property];
       const t = transition?.[property];
-      if (value == null || !t) continue;
+      // A key the mesh cannot blend applies at once.
+      if (value == null || !t || !canBlendBatchTransition(material, property))
+        continue;
       rest[property] = undefined;
       this.beginTransition(
-        mesh,
+        target,
         batchIndex,
         property,
         value.raw.toArray(scratchTo),
@@ -970,13 +989,14 @@ export class FeatureEvaluator {
     for (const [property, key] of SCALAR_TRANSITIONS) {
       const value = evaluated[property];
       const t = transition?.[property];
-      if (value == null || !t) continue;
+      if (value == null || !t || !canBlendBatchTransition(material, key))
+        continue;
       rest[property] = undefined;
       scratchTo[0] = value;
       if (t.from != null) scratchFrom[0] = t.from;
       if (t.enter != null) scratchEnter[0] = t.enter;
       this.beginTransition(
-        mesh,
+        target,
         batchIndex,
         key,
         scratchTo,
@@ -988,13 +1008,17 @@ export class FeatureEvaluator {
     }
 
     const showTiming = evaluated.show != null ? transition?.show : undefined;
-    if (evaluated.show != null && showTiming) {
+    if (
+      evaluated.show != null &&
+      showTiming &&
+      canBlendBatchTransition(material, "show")
+    ) {
       rest.show = undefined;
       scratchTo[0] = +evaluated.show;
       if (showTiming.from != null) scratchFrom[0] = +showTiming.from;
       if (showTiming.enter != null) scratchEnter[0] = +showTiming.enter;
       this.beginTransition(
-        mesh,
+        target,
         batchIndex,
         "show",
         scratchTo,
@@ -1013,7 +1037,7 @@ export class FeatureEvaluator {
    * given.
    */
   private beginTransition(
-    mesh: BatchedFeatureMesh,
+    target: BatchTransitionTarget,
     batchIndex: number,
     key: BatchTransitionKey,
     to: BatchTransitionValue,
@@ -1027,13 +1051,13 @@ export class FeatureEvaluator {
     batchStart.restart = restart;
     if (enter) batchStart.enter = enter;
     else {
-      mesh._layerTransitionValue(key, layerValue);
+      target._layerTransitionValue(key, layerValue);
       batchStart.enter = layerValue;
     }
     batchTiming.start = now + (t.delay ?? 0);
     batchTiming.duration = t.duration;
     batchTiming.easing = t.easing ?? "linear";
-    mesh._updateBatchTransition(
+    target._updateBatchTransition(
       batchIndex,
       key,
       to,
@@ -1098,7 +1122,10 @@ export class FeatureEvaluator {
    * @internal Used by Layer
    */
   _onTransitionChange(callback: (running: boolean) => void) {
-    if (this.obj instanceof BatchedFeatureMesh) {
+    if (
+      this.obj instanceof BatchedFeatureMesh ||
+      this.obj instanceof ModelMesh
+    ) {
       this.obj._onTransitionChange = callback;
     }
   }

@@ -28,6 +28,8 @@ export type ModelBaseProps = {
 
   // Batch texture
   batchDataTexture?: UniformValue<Texture | null>;
+  /** Transition clock of the batch texture, bound as `nvr_transitionTime`. */
+  batchTransitionTime?: UniformValue<number>;
 
   // When batchColorEnabled is true, material.color is the untinted base color and actual colors come from batch texture
   batchColorEnabled?: boolean;
@@ -61,6 +63,7 @@ export type ModelBaseRefs = {
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
+  nvr_transitionTime?: UniformValue<number>;
 };
 
 export type ModelBaseUniforms = Partial<ModelBaseRefs>;
@@ -78,5 +81,7 @@ export type ModelBaseMutates = Mutates<
      * This is needed because batchDataTexture is an external ref passed via props.
      */
     setBatchDataTexture: (texture: UniformValue<Texture | null>) => void;
+    /** Set the transition clock ref of the batch texture. */
+    setBatchTransitionTime: (time: UniformValue<number>) => void;
   }
 >;

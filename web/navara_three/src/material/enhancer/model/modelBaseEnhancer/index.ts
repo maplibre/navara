@@ -62,6 +62,9 @@ export function createModelBaseEnhancer(
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
       }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
+      }
       updateMaterialProps(material, mergedProps);
     },
 
@@ -72,6 +75,9 @@ export function createModelBaseEnhancer(
       // Handle external refs that are passed through props
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
+      }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
       }
       updateMaterialProps(material, props);
     },
