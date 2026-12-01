@@ -71,19 +71,6 @@ are not drawn.
   (`(95, 61, 122)` against `(94, 59, 122)`), the rest are missing.
 - `line-gradient/color-interpolation-transparent` (9 line layers).
 
-### Lines are drawn too wide at z2 in 100 px canvases
-
-Seen in cases skipped for `line-join`, rendered with
-`RENDER_INCLUDE_UNSUPPORTED=1`.
-
-- `line-gradient/gradient`, `line-gradient/gradient-shared-source`,
-  `line-gradient/gradient-step`, `line-gradient/translucent`,
-  `line-layer-opacity/line-gradient`: a 10 px line is drawn about twice as
-  wide, so the line's bends merge. The colors run along the line in
-  MapLibre's order.
-- Verified not to come from the gradient: the same style with `line-color`
-  instead of `line-gradient` is drawn as wide.
-
 ### Draped features inherit a translucent background's opacity
 
 - `combinations/background-translucent--fill-opaque`: an opaque blue fill over
@@ -156,7 +143,10 @@ only means both images are mostly background.
   sides of the square in `extent/65536-line-overzoomed` are about 7.6 px wide
   instead of 10.
 - **Soft edges in small canvases.** Draped fills and lines have blurred edges
-  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`).
+  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`) and in the
+  100 px z2 line-gradient fixtures (`line-gradient/gradient`,
+  `line-layer-opacity/line-gradient`, rendered with
+  `RENDER_INCLUDE_UNSUPPORTED=1`).
 - **Draping blur at z0.** Small polygons are rounded at z0
   (`projection/globe/antimeridian-overdraw/geojson-z0`).
 - **Vector tile zoom.** Navara picks vector tiles by screen-space error and
