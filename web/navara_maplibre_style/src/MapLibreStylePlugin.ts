@@ -903,11 +903,15 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
 
   /**
    * Re-evaluate `layer` when the zoom changes: at every zoom step when the
-   * style layer's expressions use the zoom, only when it crosses the layer's
-   * `minzoom`/`maxzoom` otherwise.
+   * expressions it reads use the zoom (`usesZoom`, by default any of the style
+   * layer's), only when it crosses the layer's `minzoom`/`maxzoom` otherwise.
    */
-  private trackZoom(layer: Layer, styleLayer: StyleLayer): void {
-    if (MapLibreStylePlugin.layerUsesZoom(styleLayer)) {
+  private trackZoom(
+    layer: Layer,
+    styleLayer: StyleLayer,
+    usesZoom = MapLibreStylePlugin.layerUsesZoom(styleLayer),
+  ): void {
+    if (usesZoom) {
       this.zoomDependentLayers.add(layer);
     } else if (hasZoomRange(styleLayer)) {
       this.zoomRangeLayers.set(layer, styleLayer);
@@ -972,7 +976,14 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * it. Its paint is not applied to the models.
    */
   private setupScatterFilter(layer: Layer, styleLayer: StyleLayer): void {
-    this.trackZoom(layer, styleLayer);
+    // The models read only the filter, not the paint or layout.
+    this.trackZoom(
+      layer,
+      styleLayer,
+      "filter" in styleLayer &&
+        !!styleLayer.filter &&
+        expressionUsesZoom(styleLayer.filter),
+    );
     const filterFn = this.createLayerFilter(
       styleLayer,
       styleLayer.type === "line" ? "LineString" : "Polygon",
