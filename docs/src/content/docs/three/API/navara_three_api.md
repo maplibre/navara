@@ -1308,6 +1308,45 @@ if (geometry) {
 }
 ```
 
+### polygonCapOffsets(material) :since[0.3.2]
+
+Computes how far the bottom and the top cap of an unclamped polygon built by `buildPolygonGeometry()` are raised along the extrusion direction, for a custom mesh that draws that geometry.
+
+**Syntax:**
+
+```typescript
+function polygonCapOffsets(
+  material: Pick<
+    PolygonGeometryMaterial,
+    "height" | "extrudedHeight" | "perPositionHeight" | "extrusionBase"
+  >,
+): [number, number]
+```
+
+**Parameters:**
+
+- `material`: The same [`polygon`](../../../three/material/polygon-material/) material passed to `buildPolygonGeometry()`. An unset `height` or `extrudedHeight` counts as `0`
+
+**Returns:**
+
+`[bottom, top]` in meters: the offset of the vertices whose `scaleNormalAndCap.w` is `0` and of those whose `w` is `1`
+
+**Example:**
+
+```typescript
+import { buildPolygonGeometry, polygonCapOffsets } from "@navaramap/three";
+
+const material = { clampToGround: false, height: 10, extrudedHeight: 30 };
+const outer = new Float64Array([
+  138.72, 35.36, 0,
+  138.75, 35.36, 0,
+  138.75, 35.38, 0,
+  138.72, 35.36, 0,
+]);
+const geometry = buildPolygonGeometry([outer], false, material);
+const [bottom, top] = polygonCapOffsets(material); // [10, 40]
+```
+
 ### polylineGroundVolume(range, extent)
 
 Computes the height span a clamped polyline's volume over `extent` must cover to enclose ground heights within `range`, given the straight segments `buildPolylineGeometry()` produces.
