@@ -658,7 +658,11 @@ export type ViewEvents = {
     layerId: string,
     ...args: Parameters<LayerEvent[K]>
   ) => void;
-  /** Emitted before an update process happens. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted on every frame before an update process happens, and before the
+   * layers re-evaluate their features: a `layer.forceUpdate()` made here is
+   * evaluated in the same frame. Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   preUpdate: (t: number) => void;
   /** Emitted after an update process when state changes occurred. Receives `DOMHighResTimeStamp` as a timestamp. */
   postUpdate: (t: number) => void;
@@ -2433,8 +2437,6 @@ export default class ThreeView<
 
   /** Returns true if the scene was updated and needs to be rendered. */
   private _update(updatedAt: number): boolean {
-    this.emit("preUpdate", updatedAt);
-
     this._syncWorkerPool();
     const timing = this._profiling ? this._frameTiming : undefined;
     let t = timing ? performance.now() : 0;
@@ -3718,6 +3720,9 @@ export default class ThreeView<
         this._handleResize();
       }
 
+      // Before the feature updates, so that a `forceUpdate()` made here is
+      // evaluated in this frame.
+      this.emit("preUpdate", time);
       this._forceFeatureUpdates(time);
 
       const updated = this._update(time);

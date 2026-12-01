@@ -279,7 +279,7 @@ view.on("layer", (eventType, layerId, ...args) => {
 
 **Description:**
 
-更新処理の前に発火します。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。
+毎フレーム、更新処理と、レイヤーによる地物の再評価の前に発火します。ここで呼んだ `layer.forceUpdate()` は同じフレームで評価されます。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。
 
 **Handler Type:**
 
