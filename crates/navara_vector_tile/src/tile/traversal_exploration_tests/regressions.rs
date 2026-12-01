@@ -447,3 +447,17 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
     ];
     run_variant(3, true, variant, KnownBugs::NONE, &actions).unwrap();
 }
+
+/// The root loads under drawn tiles and is then selected: it takes over only
+/// once its features are built.
+#[test]
+fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
+    use Action::*;
+    run(
+        2,
+        false,
+        KnownBugs::NONE,
+        &[Load, Traverse, Traverse, SetMaxSse(4)],
+    )
+    .unwrap();
+}

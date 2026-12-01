@@ -34,8 +34,8 @@ use crate::{
 use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
 use super::traverse::{
     FEATURE_HEIGHT_MARGIN, PendingActivations, TakeBack, TraversalResult, activate_if_changed,
-    are_all_renderable_features_active, spawn_tile_entity, take_back, traverse_tile,
-    write_activation,
+    are_all_features_rendered, are_all_renderable_features_active, get_renderable_feature,
+    spawn_tile_entity, take_back, traverse_tile, write_activation,
 };
 
 /// Generic tile update system that delegates to `TileSource::prepare_tile`.
@@ -233,6 +233,34 @@ pub fn update_tiles(
                 &mut buf,
                 None,
             ) {
+                TraversalResult::TileRendered
+                    if !are_all_features_rendered(get_renderable_feature(
+                        &tc,
+                        &zero_tile_handle,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                    )) =>
+                {
+                    // As a parent does for a child, the root takes over from
+                    // the tiles drawn under it only once its features are
+                    // built; until then it builds and they stay drawn.
+                    spawn_tile_entity(
+                        &mut commands,
+                        &mut tc,
+                        qt.qt.get_mut(zero_tile_handle).unwrap(),
+                        &frame,
+                        zero_tile_handle,
+                    );
+                    write_activation(
+                        &mut tc,
+                        &zero_tile_handle,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                        false,
+                    );
+                }
                 TraversalResult::TileRendered => {
                     spawn_tile_entity(
                         &mut commands,

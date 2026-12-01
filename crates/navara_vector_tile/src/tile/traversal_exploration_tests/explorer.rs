@@ -42,7 +42,7 @@ use crate::{
     source::TileSource,
 };
 
-use super::expectation::{ROOT, Target, all_tiles, ancestors_and_self, children};
+use super::expectation::{Target, all_tiles, ancestors_and_self, children};
 use super::known_bugs::{KnownBug, KnownBugs};
 
 /// What the source and its layers are like, beyond the zoom range.
@@ -1050,16 +1050,6 @@ impl Explorer {
                     "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
                 ));
             }
-        }
-        // The root is selected, or stands in for the selected tiles of a
-        // texturized layer.
-        let root_takes_over_unbuilt = self.masked.masks(KnownBug::RootTakesOverUnbuilt)
-            && after.is_empty()
-            && (target.len() == 1 && target.contains(&ROOT)
-                || self.is_texturized_fallback(ROOT, target)
-                    && self.unbuilt().iter().any(|(c, _)| *c == ROOT));
-        if root_takes_over_unbuilt {
-            return Ok(());
         }
         // `within-budget-or-nothing-evictable`, every pass: once eviction is
         // needed and no evictable pooled tile is left, the tiles kept only
