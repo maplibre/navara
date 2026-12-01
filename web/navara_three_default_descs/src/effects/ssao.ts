@@ -2,7 +2,12 @@
 /// <reference path="../external/types/n8ao.d.ts" />
 
 import type { Nullable } from "@navaramap/core";
-import { Color, Pass, type EffectOptions } from "@navaramap/three";
+import {
+  Color,
+  Pass,
+  createReplacer,
+  type EffectOptions,
+} from "@navaramap/three";
 import { N8AOPostPass, type QualityMode } from "n8ao";
 import { Scene, type Camera } from "three";
 
@@ -29,6 +34,29 @@ export const DEFAULT_SSAO_OPTIONS: Required<SSAOOptions> = {
   quality: "Low",
 };
 
+/**
+ * iOS WebKit (ANGLE Metal) loses the WebGL context when a shader reads a
+ * uniform array with a loop index, as n8ao's depth mip atlas shader reads
+ * `levels`; the reads go through a function that indexes it with constants.
+ * Throws when the shader no longer has those reads, so an n8ao upgrade that
+ * changes them fails here instead of crashing on iOS again.
+ */
+function readLevelsWithConstantIndices(shader: string): string {
+  const count = Number(/#define DEPTH_MIP_LEVELS (\d+)/.exec(shader)?.[1]);
+  if (!count) throw new Error("SSAO: n8ao depth mip atlas has no level count");
+  const branches = Array.from(
+    { length: count - 1 },
+    (_, i) => `if (i == ${i}) return levels[${i}];`,
+  ).join(" ");
+  return createReplacer(shader)
+    .replace(
+      "void main()",
+      `vec4 nvrLevel(int i) { ${branches} return levels[${count - 1}]; }\nvoid main()`,
+    )
+    .replace(/levels\[level\]/g, "nvrLevel(level)")
+    .replace("levels[max(below, 0)]", "nvrLevel(max(below, 0))").source;
+}
+
 export class SSAO extends Pass<N8AOPostPass, unknown, SSAOOptions> {
   camera: Camera;
   width: number;
@@ -48,6 +76,9 @@ export class SSAO extends Pass<N8AOPostPass, unknown, SSAOOptions> {
       height,
     );
     super(pass, null, { ...DEFAULT_SSAO_OPTIONS, ...options });
+
+    const atlas = pass.depthMipAtlas.quad.material;
+    atlas.fragmentShader = readLevelsWithConstantIndices(atlas.fragmentShader);
 
     this.camera = camera;
     this.width = width;
