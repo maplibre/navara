@@ -1,5 +1,5 @@
 import { MapLibreStylePlugin } from "@navaramap/maplibre-style";
-import ThreeView, { type FeatureEvaluator } from "@navaramap/three";
+import ThreeView from "@navaramap/three";
 import {
   DefaultPlugin,
   type DefaultDescriptions,
@@ -10,19 +10,28 @@ import {
   TileJsonPlugin,
 } from "@navaramap/three-plugins";
 
-import { addReadout, addSwitch } from "../../../../helpers/button";
+import {
+  addCheckbox,
+  addReadout,
+  addSelect,
+  addSwitch,
+} from "../../../../helpers/button";
 import { atZoneTime } from "../../../../helpers/control";
 
 import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 
 // URL params:
-//   ?models=island:2:16,fir_a:1:20   name:weight:size:values (values "+"-joined)
-//     (default: the stylized trees of public/tmp-forest-models/make-trees.mjs)
+//   ?preset=0  the tree models (index into the Trees dropdown)
+//   &models=island:2:16,fir_a:1:20   name:weight:size:values (values "+"-joined,
+//     default forest+wood); adds a "From URL" entry to the Trees dropdown
 //   &fill=4e8a3e  forest fill color under the trees
-//   &modelProperty=subclass  &wind=0.03  &animation=0  &noshadow  &hour=14
+//   &wind=0.03  &animation=0  &noshadow  &hour=14
 //   &shadow (shadows on; off by default)  &terrainZoom=15 (terrain max zoom)
 //   &notrees (the forest fill only)  &nowood (no fill, no trees)
+//   &modelProperty=subclass (the landcover property the models' values match)
 //   &osmZoom=17 (OSM raster max zoom)  &nofill (trees without the forest fill)
+//   &lanterns (start with the Lanterns scatter on)  &noimpostor (draw far
+//     lanterns in full instead of as impostors)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
 // Models are read from public/tmp-forest-models/<name>.glb.
 const params = new URLSearchParams(location.search);
@@ -49,30 +58,85 @@ view.addPlugin(devtools);
 const tilejson = new TileJsonPlugin();
 view.addPlugin(tilejson);
 
-const models = (
-  params.get("models") ??
-  "toon_round:4:14,toon_pine:3:16,toon_poplar:2:15,toon_autumn:1:13"
-)
-  .split(",")
-  .map((entry) => {
-    const [name, weight, size, values] = entry.split(":");
-    return {
-      url: `${MODELS}/${name}.glb`,
-      weight: Number(weight || 1),
-      ...(size ? { size: Number(size) } : {}),
-      ...(values ? { values: values.split("+") } : {}),
-    };
+// The forest polygons are OpenMapTiles landcover with class "wood"; their
+// `subclass` tells a managed forest (landuse=forest) from a natural wood
+// (natural=wood). Every model lists the subclasses it grows in, so the trees
+// layer reads all of landcover and grows nothing in grass, sand or farmland.
+const FOREST = ["forest", "wood"];
+type TreeModel = {
+  url: string;
+  weight: number;
+  size?: number;
+  values?: string[];
+};
+const model = (
+  name: string,
+  weight: number,
+  size: number,
+  values = FOREST,
+): TreeModel => ({ url: `${MODELS}/${name}.glb`, weight, size, values });
+
+const PRESETS: { label: string; models: TreeModel[] }[] = [
+  {
+    label: "Mixed",
+    models: [
+      model("toon_round", 4, 14),
+      model("toon_pine", 3, 16),
+      model("toon_poplar", 2, 15),
+      model("toon_autumn", 1, 13),
+    ],
+  },
+  { label: "Pines", models: [model("toon_pine", 1, 16)] },
+  { label: "Round", models: [model("toon_round", 1, 14)] },
+  { label: "Poplars", models: [model("toon_poplar", 1, 15)] },
+  {
+    label: "Autumn",
+    models: [model("toon_autumn", 3, 13), model("toon_round", 1, 14)],
+  },
+  {
+    // Chosen by the polygon's metadata: pines in managed forests, broadleaf
+    // trees in natural woods, and small round bushes in scrub.
+    label: "By land type",
+    models: [
+      model("toon_pine", 3, 16, ["forest"]),
+      model("toon_poplar", 1, 15, ["forest"]),
+      model("toon_round", 3, 14, ["wood"]),
+      model("toon_autumn", 1, 13, ["wood"]),
+      model("toon_round", 1, 3, ["scrub"]),
+    ],
+  },
+  {
+    label: "Realistic (heavy)",
+    models: [model("island_low", 2, 16), model("fir_low", 1, 20)],
+  },
+];
+const urlModels = params.get("models");
+if (urlModels) {
+  PRESETS.unshift({
+    label: "From URL",
+    models: urlModels.split(",").map((entry) => {
+      const [name, weight, size, values] = entry.split(":");
+      return {
+        url: `${MODELS}/${name}.glb`,
+        weight: Number(weight || 1),
+        ...(size ? { size: Number(size) } : {}),
+        values: values ? values.split("+") : FOREST,
+      };
+    }),
   });
-const trees = {
+}
+
+const treesOf = (models: TreeModel[]) => ({
   models,
+  modelProperty: params.get("modelProperty") ?? "subclass",
   density: 300,
   wind: Number(params.get("wind") ?? 0.03),
   castShadow: !params.has("noshadow"),
   receiveShadow: true,
-  ...(params.has("modelProperty")
-    ? { modelProperty: params.get("modelProperty") }
-    : {}),
-};
+});
+
+const showFill = !params.has("nowood") && !params.has("nofill");
+const showTrees = !params.has("nowood") && !params.has("notrees");
 
 view.addPlugin(
   new MapLibreStylePlugin({
@@ -95,9 +159,8 @@ view.addPlugin(
     },
     layers: [
       { id: "osm", type: "raster", source: "osm" },
-      ...(params.has("nowood") || params.has("nofill")
-        ? []
-        : [
+      ...(showFill
+        ? [
             {
               id: "wood",
               type: "fill",
@@ -105,9 +168,9 @@ view.addPlugin(
               "source-layer": "landcover",
               filter: ["==", ["get", "class"], "wood"],
               paint: { "fill-color": `#${params.get("fill") ?? "4e8a3e"}` },
-              metadata: params.has("notrees") ? {} : { "navara:trees": trees },
             },
-          ]),
+          ]
+        : []),
     ],
   } as never),
 );
@@ -184,26 +247,49 @@ view.addLayer({
   source: terrain,
   terrain: { castShadow: true, receiveShadow: true },
 });
-if (params.has("nofill")) {
-  // The trees without the draped forest fill under them.
-  const openmaptiles = await tilejson.addSource({
-    type: "vector-tile",
-    url: "https://tiles.openfreemap.org/planet",
-  });
-  const woodTrees = view.addLayer({
+// The trees are their own layer: which models a tile draws is fixed when the
+// tile is built, so switching models replaces the layer.
+const openmaptiles = await tilejson.addSource({
+  type: "vector-tile",
+  url: "https://tiles.openfreemap.org/planet",
+});
+let preset = Math.max(
+  0,
+  Math.min(Math.trunc(Number(params.get("preset"))) || 0, PRESETS.length - 1),
+);
+const addTrees = () =>
+  view.addLayer({
     type: "vector",
     source: openmaptiles,
     sourceLayers: ["landcover"],
-    trees,
+    trees: treesOf(PRESETS[preset].models),
   } as never);
-  const showWood = ({ evaluator }: { evaluator: FeatureEvaluator }) => {
-    evaluator.evaluate(({ properties }) => ({
-      show: properties?.class === "wood",
-    }));
-  };
-  woodTrees.on("featureCreated", showWood);
-  woodTrees.on("featureUpdated", showWood);
-}
+let treesLayer = showTrees ? addTrees() : undefined;
+
+// Any glTF scatters the same way: `scatter` is `trees` without the tree
+// defaults (no impostors, the model's own size unless `size` is given).
+const addLanterns = () =>
+  view.addLayer({
+    type: "vector",
+    source: openmaptiles,
+    sourceLayers: ["landcover"],
+    scatter: {
+      modelProperty: "subclass",
+      models: [
+        {
+          url: `${ASSETS}glTF/Lantern/Lantern.glb`,
+          values: ["park", "grass", "meadow"],
+        },
+      ],
+      density: 3,
+      size: 4,
+      // A detailed model with no levels of detail: far ones as impostors.
+      impostor: !params.has("noimpostor"),
+      castShadow: !params.has("noshadow"),
+      receiveShadow: true,
+    },
+  } as never);
+let lanternsLayer = params.has("lanterns") ? addLanterns() : undefined;
 
 const scene = defaultPlugin.addDefaultPhotorealScene();
 scene.sun.update({ sun: { intensity: 1, castShadow: true } });
@@ -232,6 +318,11 @@ view.attribution?.add([
       "Fox by PixelMannen (CC0), rig & animation by tomkranis (CC BY 4.0)",
     attributionUrl:
       "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox",
+  },
+  {
+    attribution: "Lantern by Microsoft & Frank Galligan (CC0)",
+    attributionUrl:
+      "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Lantern",
   },
   {
     attribution: 'Based on "Animated Bird, Pigeon" by dudecon (CC BY 4.0)',
@@ -268,6 +359,24 @@ window.addEventListener("keydown", (e) => {
   [...document.querySelectorAll("button")]
     .find((b) => b.textContent === label)
     ?.click();
+});
+
+if (showTrees) {
+  addSelect(
+    "Trees",
+    PRESETS.map((p) => p.label),
+    preset,
+    (index) => {
+      preset = index;
+      treesLayer?.delete();
+      treesLayer = addTrees();
+    },
+  );
+}
+
+addCheckbox("Lanterns", lanternsLayer !== undefined, (on) => {
+  lanternsLayer?.delete();
+  lanternsLayer = on ? addLanterns() : undefined;
 });
 
 const frame = addReadout("Frame");
