@@ -3,7 +3,7 @@ use std::any::Any;
 use bevy_ecs::{entity::Entity, prelude::Component, system::Commands};
 use navara_buffer_store::BufferStore;
 use navara_component::{OrderByDistance, Priority};
-use navara_data_requester::DataRequester;
+use navara_data_requester::{DataManager, DataRequester};
 use navara_feature_component::batch::BatchTable;
 use navara_material::Appearance;
 use navara_tile_component::{TileHandle, VectorTile};
@@ -29,7 +29,8 @@ pub trait VectorTileSource: Send + Sync + 'static {
     fn as_any_mut(&mut self) -> &mut dyn Any;
 
     /// Check tile availability and create a DataRequester entity.
-    /// Returns true if a request was initiated.
+    /// Returns true if a request was initiated. A source whose tiles share
+    /// one fetch registers them with `data_manager`.
     fn prepare_tile(
         &mut self,
         commands: &mut Commands,
@@ -37,6 +38,7 @@ pub trait VectorTileSource: Send + Sync + 'static {
         handle: TileHandle,
         tc: &mut TileCacheManager,
         buf: &mut BufferStore,
+        data_manager: &mut DataManager,
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool;

@@ -335,6 +335,7 @@ impl VectorTileSource for PmtilesSource {
         handle: TileHandle,
         tc: &mut TileCacheManager,
         buf: &mut BufferStore,
+        _data_manager: &mut navara_data_requester::DataManager,
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool {

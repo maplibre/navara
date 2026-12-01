@@ -57,6 +57,7 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
                 order,
                 &self.layers,
                 pbf_handle,
+                false,
                 navara_parser::pmtiles::compression_to_code(compression),
             )
         }

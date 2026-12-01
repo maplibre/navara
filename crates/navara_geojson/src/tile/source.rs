@@ -40,6 +40,7 @@ impl VectorTileSource for GeoJsonTileSource {
         _handle: TileHandle,
         tc: &mut TileCacheManager,
         _buf: &mut BufferStore,
+        _data_manager: &mut navara_data_requester::DataManager,
         _data_requesters: &VectorTileDataRequesterQuery,
         _priority: Priority,
     ) -> bool {

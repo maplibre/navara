@@ -5,6 +5,7 @@ use std::ops::Range;
 use navara_core::{Aabb, Ellipsoid};
 
 use navara_buffer_store::BufferStore;
+use navara_data_requester::DataManager;
 use navara_feature_component::{id::FeatureId, render::RenderableFeature};
 use navara_fog::{DynamicSseTerm, Fog};
 use navara_frame::FrameManager;
@@ -80,6 +81,7 @@ pub fn traverse_tile(
     globe: &Globe,
     source: &mut dyn crate::source::VectorTileSource,
     buf: &mut BufferStore,
+    data_manager: &mut DataManager,
 ) -> TraversalResult {
     let tile = qt.qt.get_mut(handle).unwrap();
     tile.is_rendered = false;
@@ -277,6 +279,7 @@ pub fn traverse_tile(
                 tc,
                 handle,
                 buf,
+                data_manager,
                 data_requesters,
                 request_priority,
             );
@@ -359,6 +362,7 @@ pub fn traverse_tile(
                 globe,
                 source,
                 buf,
+                data_manager,
             );
             queued_descendants.push(queued_start..activations.mark());
 
@@ -609,6 +613,7 @@ pub fn traverse_tile(
                 tc,
                 handle,
                 buf,
+                data_manager,
                 data_requesters,
                 request_priority,
             );
@@ -809,6 +814,7 @@ fn request_tile_data(
     tc: &mut TileCacheManager,
     handle: TileHandle,
     buf: &mut BufferStore,
+    data_manager: &mut DataManager,
     data_requesters: &VectorTileDataRequesterQuery,
     priority: Priority,
 ) {
@@ -818,7 +824,16 @@ fn request_tile_data(
         .and_modify(|wanted| *wanted = (*wanted).min(priority))
         .or_insert(priority);
     let tile = qt.qt.get_mut(handle).unwrap();
-    source.prepare_tile(command, tile, handle, tc, buf, data_requesters, priority);
+    source.prepare_tile(
+        command,
+        tile,
+        handle,
+        tc,
+        buf,
+        data_manager,
+        data_requesters,
+        priority,
+    );
 }
 
 pub fn are_all_renderable_features_active(

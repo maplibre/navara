@@ -56,6 +56,7 @@ pub(crate) fn spawn_parse_mvt_task(
     order: &OrderByDistance,
     layers: &[OwnedMatchedLayerInfo],
     pbf_handle: Handle,
+    shared_pbf: bool,
     compression: u8,
 ) -> Option<Vec<Entity>> {
     let configs = tile_parse_configs(layers.iter().map(OwnedMatchedLayerInfo::as_ref), drawn);
@@ -63,7 +64,9 @@ pub(crate) fn spawn_parse_mvt_task(
         // No task (and thus no finalize) will ever consume the pbf; free it now
         // instead of leaving it resident until the tile's data requester is
         // torn down (the synchronous path consumes it here too).
-        buf.remove(&pbf_handle);
+        if !shared_pbf {
+            buf.remove(&pbf_handle);
+        }
         return None;
     }
 
@@ -80,6 +83,7 @@ pub(crate) fn spawn_parse_mvt_task(
             ParseMvtTileMarker,
             ParseMvtTileParameters {
                 pbf_handle,
+                shared_pbf,
                 x: coords.x,
                 y: coords.y,
                 z: coords.z,
@@ -96,6 +100,7 @@ pub(crate) fn spawn_parse_mvt_task(
             order: order.clone(),
             appearances,
             pbf_handle,
+            shared_pbf,
         },
     ));
 
@@ -116,8 +121,10 @@ pub struct MvtParseFinalizeContext {
     /// Appearances per matched layer id (last matching id wins, as in the parse
     /// core), `Arc`-shared with the source's layer list.
     pub appearances: Vec<(String, Arc<Vec<Appearance>>)>,
-    /// BufferStore handle to the pbf bytes, freed once finalized.
+    /// BufferStore handle to the pbf bytes, freed once finalized unless
+    /// `shared_pbf` (its `DataManager` entry frees it then).
     pub pbf_handle: navara_buffer_store::Handle,
+    pub shared_pbf: bool,
 }
 
 /// Consume completed parse results and spawn their feature entities.
@@ -278,7 +285,9 @@ pub(crate) fn finalize_parsed_mvt(
 
         // The dispatch frees the pbf when it transfers it to the worker; this is
         // a no-op safety net for the path where it was never dispatched.
-        buf.remove(&ctx.pbf_handle);
+        if !ctx.shared_pbf {
+            buf.remove(&ctx.pbf_handle);
+        }
         // Mark the delegator for cleanup by the worker plugin's `remove` system.
         commands.entity(delegator).insert(Deleted);
     }
@@ -312,7 +321,9 @@ pub(crate) fn cancel_evicted_parse_tasks(
         if !still_current {
             // Free the pbf in case it was never dispatched (the dispatch frees it
             // otherwise; this is a no-op then), and cancel the task.
-            buf.remove(&ctx.pbf_handle);
+            if !ctx.shared_pbf {
+                buf.remove(&ctx.pbf_handle);
+            }
             // Marking the delegator is enough for cleanup (the worker plugin's
             // `remove` propagates to the delegatee at the despawn point), but
             // marking the delegatee here too aborts the in-flight worker-pool
@@ -437,6 +448,7 @@ mod test {
                     },
                     appearances: Vec::new(),
                     pbf_handle,
+                    shared_pbf: false,
                 },
                 WorkerTaskDelegateeMarker(delegatee),
             ))
@@ -449,6 +461,36 @@ mod test {
         assert!(world.entity(delegator).contains::<Deleted>());
         assert!(world.entity(delegatee).contains::<Deleted>());
         assert!(world.resource::<BufferStore>().is_empty());
+    }
+
+    /// The other detail tiles of the ancestor still read a shared pbf.
+    #[test]
+    fn a_cancelled_parse_keeps_a_shared_pbf() {
+        let mut world = World::new();
+        let mut buf = BufferStore::new();
+        let pbf_handle = buf.new_u8(vec![1, 2, 3]);
+        world.insert_resource(buf);
+
+        let rendered_tile = world.spawn_empty().id();
+        let delegator = world
+            .spawn(MvtParseFinalizeContext {
+                rendered_tile,
+                tile_handle: 0,
+                tile_extent: None,
+                order: OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+                appearances: Vec::new(),
+                pbf_handle,
+                shared_pbf: true,
+            })
+            .id();
+
+        world.run_system_once(cancel_evicted_parse_tasks).unwrap();
+
+        assert!(world.entity(delegator).contains::<Deleted>());
+        assert!(world.resource::<BufferStore>().get(&pbf_handle).is_some());
     }
 
     /// Spawns a completed worker parse of a two-point tile, packed exactly as
@@ -527,6 +569,7 @@ mod test {
                     Arc::new(vec![Appearance::Point(PointMaterial::default())]),
                 )],
                 pbf_handle,
+                shared_pbf: false,
             },
         ));
 
@@ -679,6 +722,7 @@ mod test {
                 },
                 appearances: Vec::new(),
                 pbf_handle,
+                shared_pbf: false,
             },
         ));
 
