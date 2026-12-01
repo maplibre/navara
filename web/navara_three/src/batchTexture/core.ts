@@ -1574,10 +1574,11 @@ function clock(state: BatchTextureState, now: number): number {
 function stopState(state: BatchTextureState): void {
   runningStates.delete(state);
   staleEnds.delete(state);
-  if (state.transitionTicked) state.transitionListener?.end();
+  const ticked = state.transitionTicked;
   state.transitionTicked = false;
   state.transitionStart = Infinity;
   state.transitionEnd = -Infinity;
+  if (ticked) state.transitionListener?.end();
 }
 
 /**
@@ -1628,16 +1629,17 @@ export function tickBatchTransitions(
 }
 
 /**
- * Forget the running transitions of `renderer`'s view, which is disposed and
- * ticks no more.
+ * Stop the running transitions of `renderer`'s view, which is disposed and
+ * ticks no more, telling the listeners of those that ran. A listener that
+ * throws is logged, so the view's disposal still completes.
  */
 export function releaseBatchTransitions(renderer: WebGLRenderer): void {
   for (const state of runningStates) {
     if (state.renderer !== renderer) continue;
-    runningStates.delete(state);
-    staleEnds.delete(state);
-    state.transitionTicked = false;
-    state.transitionStart = Infinity;
-    state.transitionEnd = -Infinity;
+    try {
+      stopState(state);
+    } catch (error) {
+      console.error("A transition listener failed on dispose:", error);
+    }
   }
 }

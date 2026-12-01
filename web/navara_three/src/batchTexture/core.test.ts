@@ -1677,6 +1677,71 @@ describe("transitions", () => {
 
     expect(tickBatchTransitions(renderer, 100)).toBe(false);
     expect(listener.start).not.toHaveBeenCalled();
+    expect(listener.end).not.toHaveBeenCalled();
+  });
+
+  test("releasing a disposed view ends the transitions that ran", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    setBatchTextureRenderer(material, renderer);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+    tickBatchTransitions(renderer, 100);
+    expect(listener.start).toHaveBeenCalledTimes(1);
+
+    releaseBatchTransitions(renderer);
+
+    expect(listener.end).toHaveBeenCalledTimes(1);
+    expect(tickBatchTransitions(renderer, 200)).toBe(false);
+  });
+
+  test("a listener that throws while a disposed view is released does not keep the others running", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const run = (end: () => void) => {
+      const { material } = setupTransitions(1);
+      setBatchTextureRenderer(material, renderer);
+      setBatchTransitionListener(material, {
+        start: vi.fn(),
+        frame: vi.fn(),
+        end,
+      });
+      updateBatchAttribute(material, 0, "height", 0);
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      );
+    };
+    const end = vi.fn();
+    run(() => {
+      throw new Error("handler");
+    });
+    run(end);
+    tickBatchTransitions(renderer, 100);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(() => releaseBatchTransitions(renderer)).not.toThrow();
+
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(tickBatchTransitions(renderer, 200)).toBe(false);
+    error.mockRestore();
   });
 
   test("a feature entering hidden takes every value at once", () => {

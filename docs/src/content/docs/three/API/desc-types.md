@@ -307,7 +307,7 @@ layer.on("transitionStart", () => {
 
 #### transitionEnd :since[0.3.2]
 
-**Description:** Fires after the frame the last running [transition](../feature-evaluator/#transition-type) of the layer's features ends in. A feature set removed while it moves, such as a tile that unloads, counts as ended.
+**Description:** Fires after the frame the last running [transition](../feature-evaluator/#transition-type) of the layer's features ends in. A feature set removed while it moves, such as a tile that unloads, counts as ended, and so do the transitions running when the view is disposed: it fires during `view.dispose()`, after the meshes are removed.
 
 **Handler Type:**
 

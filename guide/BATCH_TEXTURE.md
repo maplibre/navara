@@ -415,8 +415,9 @@ keeps the view rendering. A state runs from its earliest start to its latest
 end, gaps between its transitions included. A state's
 `BatchTransitionListener` (`setBatchTransitionListener`) hears `start` on the
 first ticked frame, `frame` on every one, and `end` after the last, also when
-the last material of the state is disposed while it runs. A disposed view
-drops its running states through `releaseBatchTransitions(renderer)`.
+the last material of the state is disposed while it runs, or its view is
+disposed (`releaseBatchTransitions(renderer)`, which logs a listener that
+throws so the disposal completes).
 
 `BatchedFeatureMesh` forwards `start` and `end` to `_onTransitionChange`,
 which `Layer` sets through its feature evaluators to emit `transitionStart`

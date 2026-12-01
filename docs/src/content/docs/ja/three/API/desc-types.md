@@ -307,7 +307,7 @@ layer.on("transitionStart", () => {
 
 #### transitionEnd :since[0.3.2]
 
-**Description:** レイヤーの地物で最後に動いていた [transition](../feature-evaluator/#transition-type) が終わったフレームの後に発火します。動いている途中で取り除かれたフィーチャーセット（読み込みが解除されたタイルなど）は終わったものとして数えます。
+**Description:** レイヤーの地物で最後に動いていた [transition](../feature-evaluator/#transition-type) が終わったフレームの後に発火します。動いている途中で取り除かれたフィーチャーセット（読み込みが解除されたタイルなど）は終わったものとして数え、ビューを破棄したときに動いていた transition も同様です。この場合は `view.dispose()` の中で、メッシュが取り除かれた後に発火します。
 
 **Handler Type:**
 
