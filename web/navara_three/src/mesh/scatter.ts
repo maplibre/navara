@@ -170,12 +170,14 @@ function levelEdges(levels: ModelPart[][]): number[] {
 
 const modelCache = new Map<string, Promise<LoadedModel | undefined>>();
 
-/** The model at `url`, loaded on first use. */
+/** The model at `url`, loaded on first use. A failed load is not kept, so a
+ * later tile tries again. */
 function loadScatterModel(url: string): Promise<LoadedModel | undefined> {
   let model = modelCache.get(url);
   if (!model) {
     model = readScatterModel(url).catch((e: unknown) => {
       console.warn(`Failed to load scatter model: ${url}`, e);
+      modelCache.delete(url);
       return undefined;
     });
     modelCache.set(url, model);
