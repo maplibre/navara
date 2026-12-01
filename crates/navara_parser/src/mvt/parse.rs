@@ -859,9 +859,8 @@ impl<'a> MvtFeatureProcessor<'a> {
                 e.from_polygons && e.polygon_anchors() == PolygonAnchors::LabelPoint
             });
         }
-        // Hand the buffer (and its capacity) back for the next polygon.
+        // Hand the buffer (and its capacity) back; `polygon_begin` clears it.
         self.polygon_rings = rings;
-        self.polygon_rings.clear();
     }
 
     /// Scatter instances over the polygon just closed, for every emitter that
@@ -920,9 +919,9 @@ impl<'a> MvtFeatureProcessor<'a> {
                 );
             }
         }
-        // Hand the buffer (and its capacity) back for the next polygon.
+        // Hand the rings back: a later pass (label points) reads them too, and
+        // `polygon_begin` clears them for the next polygon.
         self.polygon_rings = rings;
-        self.polygon_rings.clear();
     }
 
     /// Place instances in rows along the line string `verts`, for every
@@ -2140,6 +2139,43 @@ mod test {
         for c in coords {
             assert!(c.x >= west_lng && c.x < mid_lng, "tree at {} outside", c.x);
         }
+    }
+
+    #[test]
+    fn scatter_and_label_on_one_polygon_both_emit() {
+        // The scatter pass runs first and must leave the rings for the label.
+        let mut config = polygon_anchor_config(LayerParseKind::Text, PointPlacement::Point);
+        let mut scatter = point_emitter();
+        scatter.kind = LayerParseKind::Scatter;
+        scatter.from_points = false;
+        scatter.from_polygons = true;
+        scatter.scatter = Some(crate::scatter::ScatterPattern {
+            density: 300.0,
+            max_per_tile: 4096,
+            target: None,
+            heading: None,
+        });
+        config.point_emitters.push(scatter);
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(1000, 1000), (2000, 1000), (2000, 2000), (1000, 2000)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config]);
+        let count = |kind| {
+            groups
+                .iter()
+                .filter(|g| g.kind == kind)
+                .map(|g| match &g.geometry {
+                    ParsedGeometry::Points { coords, .. } => coords.len(),
+                    _ => panic!("expected points"),
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(count(LayerParseKind::Text), 1);
+        assert!(count(LayerParseKind::Scatter) > 0);
     }
 
     #[test]
