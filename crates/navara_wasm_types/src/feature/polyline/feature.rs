@@ -1,4 +1,5 @@
 use navara_feature_component::batch::{BatchId, BatchIndex};
+use navara_geometry::PolylineFlags;
 use wasm_bindgen::prelude::*;
 
 use crate::{
@@ -14,10 +15,8 @@ pub struct TransferablePolylineBatchedFeature {
     points_sizes: Vec<u32>,
     batch_ids: Vec<u32>,
     batch_indices: Vec<u32>,
-    /// Per polyline, whether it is a polygon ring (1) or an open line (0). A
-    /// ring's repeated first vertex is a seam the geometry joins; an open line
-    /// keeps its end caps even when its endpoints coincide.
-    ring_flags: Vec<u8>,
+    /// Per polyline, its [`PolylineFlags`] byte.
+    line_flags: Vec<u8>,
 
     #[wasm_bindgen(getter_with_clone)]
     pub crs: CRS,
@@ -39,7 +38,7 @@ impl TransferablePolylineBatchedFeature {
             points_sizes: vec![],
             batch_ids: vec![],
             batch_indices: vec![],
-            ring_flags: vec![],
+            line_flags: vec![],
             crs,
             length,
             cur_idx: 0,
@@ -63,9 +62,9 @@ impl TransferablePolylineBatchedFeature {
     pub fn set_points_sizes(&mut self, byte_length: usize, f: &js_sys::Function) {
         self.points_sizes = transfer_u32_array(byte_length, f)
     }
-    #[wasm_bindgen(js_name = "setRingFlags")]
-    pub fn set_ring_flags(&mut self, byte_length: usize, f: &js_sys::Function) {
-        self.ring_flags = transfer_u8_array(byte_length, f)
+    #[wasm_bindgen(js_name = "setLineFlags")]
+    pub fn set_line_flags(&mut self, byte_length: usize, f: &js_sys::Function) {
+        self.line_flags = transfer_u8_array(byte_length, f)
     }
 
     #[wasm_bindgen(js_name = "transferBatchIds")]
@@ -88,9 +87,9 @@ impl TransferablePolylineBatchedFeature {
         copy_u32_array(&self.points_sizes)
     }
 
-    #[wasm_bindgen(js_name = "transferRingFlags")]
-    pub fn transfer_ring_flags(&mut self) -> js_sys::Uint8Array {
-        copy_u8_array(&self.ring_flags)
+    #[wasm_bindgen(js_name = "transferLineFlags")]
+    pub fn transfer_line_flags(&mut self) -> js_sys::Uint8Array {
+        copy_u8_array(&self.line_flags)
     }
 }
 
@@ -101,7 +100,7 @@ impl TransferablePolylineBatchedFeature {
         let mut batch_ids = Vec::with_capacity(length);
         let mut batch_indices = Vec::with_capacity(length);
 
-        let mut ring_flags = Vec::with_capacity(length);
+        let mut line_flags = Vec::with_capacity(length);
 
         for (i, (batch_id, mut ps)) in geometries.into_iter().enumerate() {
             points_sizes.push(ps.len() as u32);
@@ -110,7 +109,7 @@ impl TransferablePolylineBatchedFeature {
             batch_ids.push(batch_id);
 
             batch_indices.push(i as u32);
-            ring_flags.push(0);
+            line_flags.push(0);
         }
 
         TransferablePolylineBatchedFeature {
@@ -118,7 +117,7 @@ impl TransferablePolylineBatchedFeature {
             points_sizes,
             batch_ids,
             batch_indices,
-            ring_flags,
+            line_flags,
             crs: CRS::default(),
             length,
             ..Default::default()
@@ -150,16 +149,16 @@ impl TransferablePolylineBatchedFeature {
             points: geom.points,
             points_sizes: geom.points_sizes,
             batch_indices: geom.batch_indices,
-            ring_flags: geom.ring_flags,
+            line_flags: geom.line_flags,
             length,
             ..Default::default()
         }
     }
 
-    pub fn add(&mut self, points: &mut Vec<f64>, batch_index: BatchIndex, ring: bool) {
+    pub fn add(&mut self, points: &mut Vec<f64>, batch_index: BatchIndex, flags: PolylineFlags) {
         self.points_sizes.push(points.len() as u32);
         self.points.append(points);
-        self.ring_flags.push(ring as u8);
+        self.line_flags.push(flags.to_byte());
 
         self.batch_indices.push(batch_index.0);
     }
@@ -171,7 +170,7 @@ impl TransferablePolylineBatchedFeature {
     pub fn to_transferable_by_index(
         &mut self,
         idx: usize,
-    ) -> (Vec<f64>, BatchIndex, BatchId, bool) {
+    ) -> (Vec<f64>, BatchIndex, BatchId, PolylineFlags) {
         let size = self.points_sizes[idx] as usize;
         let start = self.points_offset;
         let end = start + size;
@@ -183,14 +182,17 @@ impl TransferablePolylineBatchedFeature {
         let batch_id = BatchId(self.batch_ids[idx] as f32);
 
         // An older producer may not carry the flags; treat those as open lines.
-        let ring = self.ring_flags.get(idx).is_some_and(|&f| f != 0);
+        let flags = self
+            .line_flags
+            .get(idx)
+            .map_or_else(PolylineFlags::default, |&f| PolylineFlags::from_byte(f));
 
-        (points, BatchIndex(batch_index as u32), batch_id, ring)
+        (points, BatchIndex(batch_index as u32), batch_id, flags)
     }
 }
 
 impl Iterator for TransferablePolylineBatchedFeature {
-    type Item = (Vec<f64>, BatchIndex, BatchId, bool);
+    type Item = (Vec<f64>, BatchIndex, BatchId, PolylineFlags);
     fn next(&mut self) -> Option<Self::Item> {
         if self.cur_idx == self.length {
             return None;
@@ -206,6 +208,7 @@ impl Iterator for TransferablePolylineBatchedFeature {
 mod test {
     use super::TransferablePolylineBatchedFeature;
     use navara_feature_component::batch::BatchIndex;
+    use navara_geometry::PolylineFlags;
 
     /// A MultiLineString feature owns several items sharing one batch index,
     /// but each item carries its own per-instance pick id.
@@ -213,15 +216,21 @@ mod test {
     fn multi_instance_items_keep_their_own_pick_id() {
         let mut t = TransferablePolylineBatchedFeature::empty(3);
         // Feature 0 owns the first two polylines; feature 1 the third.
-        t.add(&mut vec![0., 0., 0., 1., 1., 1.], BatchIndex(0), false);
-        t.add(&mut vec![2., 2., 2., 3., 3., 3.], BatchIndex(0), true);
-        t.add(&mut vec![4., 4., 4., 5., 5., 5.], BatchIndex(1), false);
+        let line = PolylineFlags::default();
+        let ring = PolylineFlags::RING;
+        let clipped = PolylineFlags {
+            ring: false,
+            ends: Some((false, true)),
+        };
+        t.add(&mut vec![0., 0., 0., 1., 1., 1.], BatchIndex(0), line);
+        t.add(&mut vec![2., 2., 2., 3., 3., 3.], BatchIndex(0), ring);
+        t.add(&mut vec![4., 4., 4., 5., 5., 5.], BatchIndex(1), clipped);
         t.add_batch_id(&mut vec![100, 101, 102]);
 
-        let items: Vec<_> = t.map(|(_, idx, id, ring)| (idx.0, id.0, ring)).collect();
+        let items: Vec<_> = t.map(|(_, idx, id, flags)| (idx.0, id.0, flags)).collect();
         assert_eq!(
             items,
-            vec![(0, 100.0, false), (0, 101.0, true), (1, 102.0, false)]
+            vec![(0, 100.0, line), (0, 101.0, ring), (1, 102.0, clipped)]
         );
     }
 
@@ -263,12 +272,12 @@ mod test {
         let mut features: Vec<Vec<f64>> = vec![];
         let mut batch_ids = vec![];
         let mut batch_idxs = vec![];
-        for (feature, batch_index, batch_id, ring) in transferable_features {
+        for (feature, batch_index, batch_id, flags) in transferable_features {
             features.push(feature);
             batch_ids.push(batch_id.0);
             batch_idxs.push(batch_index.0);
-            // `new` has no ring information, so every item is an open line.
-            assert!(!ring);
+            // `new` has no flags, so every item is an open line.
+            assert_eq!(flags, PolylineFlags::default());
         }
 
         assert_eq!(features, points);
