@@ -131,8 +131,9 @@ lists before a write allocates a slot or enables a define.
 
 `BatchTextureConfig.transitions` is a capability of the same kind: the keys
 a mesh type can blend in [transitions](#transitions). A key the CPU reads
-back (declutter, layout) is left out, since the blend exists in the vertex
-shader only.
+back (declutter, layout) is left out, since the blend exists in the shaders
+only. `FeatureEvaluator` writes a key the mesh cannot blend
+(`canBlendBatchTransition`) as a plain write, so its value applies at once.
 
 ## Slot mechanisms
 
@@ -302,7 +303,7 @@ only for attributes the attached material's shader consumes
 ## Transitions
 
 A transition blends one attribute of a feature from a start value to its
-target over a duration, in the vertex shader. Running it changes one uniform
+target over a duration, in the shader stage that reads the attribute. Running it changes one uniform
 per frame and writes no texel, so its cost does not depend on the feature
 count. `FeatureEvaluator` starts one per property returned with a
 `transition` (API: `EvaluatedResult` in `evaluations/FeatureEvaluator.ts`).
@@ -351,10 +352,12 @@ where `start` is `{ from, restart, enter, entering, hidden }`:
   feature entering hidden (`hidden`, which `FeatureEvaluator` sets from the
   feature's `show` after the evaluation, or a `show` towards hidden),
   write the target and end the transition.
-- `enter` defaults, in `FeatureEvaluator`, to
-  `BatchedFeatureMesh._layerTransitionValue`: the value the layer draws a
-  feature with, which for `color` and `emissive` is the layer material's
-  rather than the backfill. `FeatureEvaluator` sets `entering` for a hidden
+- `enter` defaults, in `FeatureEvaluator`, to the target's
+  `_layerTransitionValue` (`BatchTransitionTarget` in
+  `mesh/batchTransitionTarget.ts`): the value the layer draws a feature with,
+  which for `color` and `emissive` is the layer material's rather than the
+  backfill. On a model, `color` is the layer's `color` tint and `emissive`
+  the mesh material's emissive and intensity. `FeatureEvaluator` sets `entering` for a hidden
   feature that is shown, and for every feature of a set on its first whole
   evaluation after `featureVisibilityChanged` shows the set again
   (`_markEntering`).
@@ -375,11 +378,16 @@ visibility the shader draws at `now`, the rule of the show blend included.
 
 ### Shader
 
-`batch_texture_pars_vertex.glsl` declares `nvr_transitionTime`,
+`batch_texture_pars.glsl`, which both stages include, declares
+`nvr_transitionTime` (`highp`, so the two stages agree on its precision),
 `nvrTransitionLinear(timing)` (a zero duration steps at the start),
 `nvrEase(id, t)` (the polynomials of `easeById`) and `nvrTransitionBlend`.
-`batch_texture_vertex.glsl` mixes from the start value to the fetched target
-after each fetch:
+The values a fragment stage can also read blend in one function each:
+`nvr_batchColorAt`, `nvr_batchShowOpacity` and `nvr_batchEmissive`.
+`batch_texture_vertex.glsl` calls them per vertex, and
+`feature_id_texture_fragment.glsl` per fragment for a feature ID texture, so
+both draw the same blend. The vertex-only keys mix after their fetch in
+`batch_texture_vertex.glsl`:
 
 | Key                                                                  | Between start and target                                                                                  |
 | -------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
@@ -396,9 +404,9 @@ render the same blend.
 
 `nvr_transitionTime` is a `{ value }` ref on the `BatchTextureState`
 (`getBatchTransitionTimeUniform`), shared by every attached material. The
-polygon and polyline enhancers take it as their `batchTransitionTime` prop,
-passed once when the mesh registers its material, and the polygon outline
-binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
+polygon, polyline and model enhancers take it as their `batchTransitionTime`
+prop, passed once when the mesh registers its material, and the polygon
+outline binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
 the `performance.now()` clock (the main loop's frame time). Start times count
 from the same epoch, which keeps them small enough for float32: the epoch is
 set by the state's first transition and moved to `now` when a transition
@@ -427,7 +435,11 @@ throws so the disposal completes).
 `BatchedFeatureMesh` forwards `start` and `end` to `_onTransitionChange`,
 which `Layer` sets through its feature evaluators to emit `transitionStart`
 and `transitionEnd` when its first feature set starts moving and its last one
-stops. A feature set unregistered while it moves counts as stopped.
+stops. A feature set unregistered while it moves counts as stopped. A
+`ModelMesh` has one state per glTF material (the feature ID texture clones of
+one material share it) and reports running while any of them runs, so
+states whose transitions do not overlap in time report apart, like separate
+feature sets.
 
 ### Draped meshes
 

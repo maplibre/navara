@@ -179,7 +179,7 @@ The callback function can return an object containing the following properties:
 | `outlineBlur` | `number` | Width over which the outline fades out, in 1/64 em (for text features) or screen pixels (for billboard features). Overrides the material's `outlineBlur` ([text](../../../three/material/text-material/#outlineblur), [billboard](../../../three/material/billboard-material/#outlineblur)) |
 | `emissive` | `Color` | Emissive color (for batched polygons/3D Tiles models/points/billboards/text, ignored on models without batch/feature ids). Pairs with `emissiveIntensity` and drives selective bloom. On text only the glyph fill glows, while the outline and background stay dark |
 | `emissiveIntensity` | `number` | Emissive intensity multiplier (for batched polygons/3D Tiles models/points/billboards/text) |
-| `transition` | `EvaluatedTransition` | The timing of each property of the same result that moves to its new value (for polygon and polyline features). See [`Transition`](#transition-type) |
+| `transition` | `EvaluatedTransition` | The timing of each property of the same result that moves to its new value (for polygon, polyline and model features). See [`Transition`](#transition-type) |
 
 :::note
 Evaluated styles override the layer's default styles.
@@ -495,9 +495,21 @@ type EvaluatedTransition = {
 };
 ```
 
-`transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once.
+`transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once, and so does a property the feature cannot blend:
 
-- **Supported features**: polygons and polylines. On points, billboards, text, and 3D Tiles models the values apply at once.
+| Property            | Polygons | Polylines | 3D Tiles and glTF models | Points, billboards, text |
+| ------------------- | -------- | --------- | ------------------------ | ------------------------ |
+| `color`             | ✅       | ✅        | ✅                       | ❌                       |
+| `opacity`           | ✅       | ✅        | ✅                       | ❌                       |
+| `show`              | ✅       | ✅        | ✅                       | ❌                       |
+| `height`            | ✅       | ✅        | ❌                       | ❌                       |
+| `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                       |
+| `width`             | ❌       | ✅        | ❌                       | ❌                       |
+| `emissive`          | ✅       | ❌        | ✅                       | ❌                       |
+| `emissiveIntensity` | ✅       | ❌        | ✅                       | ❌                       |
+
+A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once.
+
 - **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
 - **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.
 - **Interruption**: a property that changes again while it is blending starts from the value in between.
@@ -507,7 +519,7 @@ type EvaluatedTransition = {
 - **`show`**: the feature stays visible for the whole blend: shown from the start of the blend when it becomes visible, hidden at its end when it becomes hidden.
 - **`width`**: a width blends when both widths are given. A change to or from the material's width switches when the blend starts.
 - **Draped layers**: a layer drawn with `clampToGround` redraws its features into the terrain's textures on every frame while a transition runs.
-- **Events**: the layer emits [`transitionStart`](../desc-types/#transitionstart) when the first of its transitions starts to blend, after its `delay`, and [`transitionEnd`](../desc-types/#transitionend) when the last one ends. The view renders every frame in between, and none while the transitions wait for their `delay`.
+- **Events**: the layer emits [`transitionStart`](../desc-types/#transitionstart) when the first of its transitions starts to blend, after its `delay`, and [`transitionEnd`](../desc-types/#transitionend) when the last one ends. The view renders every frame in between, and none while the transitions wait for their `delay`. The features of one glTF material of a model blend apart from those of its other materials, so when their transitions do not overlap in time, the layer emits one pair of events for each, as it does for separate tiles.
 
 The curves are also available as the function `ease(easing, t)`, which takes the linear progress `t` (clamped to 0-1). An application that pauses its own timeline computes the values the transitions show with it.
 

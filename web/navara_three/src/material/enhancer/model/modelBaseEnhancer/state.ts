@@ -1,7 +1,7 @@
 import type { ModelBaseProps, ModelBaseState } from "./types";
 
 export const DEFAULT_BASE_PROPS: Required<
-  Omit<ModelBaseProps, "batchDataTexture">
+  Omit<ModelBaseProps, "batchDataTexture" | "batchTransitionTime">
 > = {
   color: 0,
   metalness: 0,

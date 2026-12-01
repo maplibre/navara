@@ -67,7 +67,7 @@ describe("packShowOpacity / unpackShowOpacity", () => {
   });
 
   test("shader decode matches: step(0, a) for show, abs(a)-1 for opacity", () => {
-    // Mirrors batch_texture_vertex.glsl — keep in sync.
+    // Mirrors nvr_batchShowOpacity in batch_texture_pars.glsl — keep in sync.
     for (const { show, opacity } of [
       { show: 1, opacity: 0.3 },
       { show: 0, opacity: 0.7 },

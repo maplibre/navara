@@ -13,62 +13,17 @@
   float batchId = NVR_BATCH_ID_EXPR;
 
   #if defined(USE_BATCH_COLOR) && defined(USE_COLOR)
-    vColor.rgb = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_COLOR).rgb;
-    #ifdef USE_BATCH_TRANSITION_COLOR
-      vColor.rgb = mix(
-        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_COLOR_FROM).rgb,
-        vColor.rgb,
-        nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_COLOR_TIMING).xyz)
-      );
-    #endif
+    vColor.rgb = nvr_batchColorAt(batchId);
   #endif
 
   #ifdef USE_BATCH_SHOW_OPACITY
     vec2 nvr_showOpacity = nvr_batchShowOpacity(batchId);
     nvr_vShow = nvr_showOpacity.x;
     nvr_vOpacity = nvr_showOpacity.y;
-    #ifdef USE_BATCH_TRANSITION_SHOW
-    {
-      vec3 nvr_timing = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_SHOW_TIMING).xyz;
-      // Shown from the start of the blend when it shows the feature, until its
-      // end when it hides it.
-      float nvr_switch = nvr_vShow > 0.5 ? nvr_timing.x : nvr_timing.x + nvr_timing.y;
-      if (nvr_transitionTime < nvr_switch) {
-        nvr_vShow = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_SHOW_FROM)[BATCHED_TEXTURE_COMP_SHOW_FROM];
-      }
-    }
-    #endif
-    #ifdef USE_BATCH_TRANSITION_OPACITY
-    {
-      vec3 nvr_timing = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_OPACITY_TIMING).xyz;
-      nvr_vOpacity = mix(
-        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_OPACITY_FROM)[BATCHED_TEXTURE_COMP_OPACITY_FROM],
-        nvr_vOpacity,
-        nvrTransitionBlend(nvr_timing)
-      );
-    }
-    #endif
   #endif
 
   #ifdef USE_BATCH_EMISSIVE
-    // Both slots are always allocated together (see ensureEmissiveSlots).
-    vec3 nvr_emissiveColor = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE).rgb;
-    float nvr_emissiveIntensity = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_INTENSITY)[BATCHED_TEXTURE_COMP_EMISSIVE_INTENSITY];
-    #ifdef USE_BATCH_TRANSITION_EMISSIVE
-      nvr_emissiveColor = mix(
-        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_FROM).rgb,
-        nvr_emissiveColor,
-        nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_TIMING).xyz)
-      );
-    #endif
-    #ifdef USE_BATCH_TRANSITION_EMISSIVE_INTENSITY
-      nvr_emissiveIntensity = mix(
-        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_INTENSITY_FROM)[BATCHED_TEXTURE_COMP_EMISSIVE_INTENSITY_FROM],
-        nvr_emissiveIntensity,
-        nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_INTENSITY_TIMING).xyz)
-      );
-    #endif
-    nvr_vEmissive = nvr_emissiveColor * nvr_emissiveIntensity;
+    nvr_vEmissive = nvr_batchEmissive(batchId);
   #endif
 
   #ifdef USE_BATCH_OUTLINE

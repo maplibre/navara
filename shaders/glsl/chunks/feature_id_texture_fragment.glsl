@@ -11,7 +11,7 @@ if (nvr_featureId >= 0.0) {
     nvr_featurePickId = getBatchTexel(nvr_featureId, BATCHED_TEXTURE_ROW_PICK_ID)[BATCHED_TEXTURE_COMP_PICK_ID];
   #endif
   #ifdef USE_BATCH_COLOR
-    nvr_batchColor = getBatchTexel(nvr_featureId, BATCHED_TEXTURE_ROW_COLOR).rgb;
+    nvr_batchColor = nvr_batchColorAt(nvr_featureId);
   #endif
   #ifdef USE_BATCH_SHOW_OPACITY
     vec2 nvr_showOpacity = nvr_batchShowOpacity(nvr_featureId);
