@@ -195,9 +195,13 @@ export async function processRenderableFeatureAdded(
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
     }
     // A tile's scatter shares the model's buffers; only their instances are
-    // the tile's own.
+    // the tile's own, and their buffers are made as representations first
+    // draw. `bits` is captured for the same reason as the billboard's below.
     if (scatter && r instanceof ScatterMesh) {
-      featureHandler.reportFeatureGpuBytes(ev.bits, r.instanceBytes());
+      const featureBits = ev.bits;
+      r.setBytesReporter((bytes) =>
+        featureHandler.reportFeatureGpuBytes(featureBits, bytes),
+      );
     }
     // The billboard image atlas (CPU pixel buffer + GPU texture) is
     // allocated and grown lazily on the JS side as images load, so the

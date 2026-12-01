@@ -1199,6 +1199,9 @@ export class ScatterMesh extends ModelMesh {
     // only on the mesh's own `dispose` event, not the geometry's.
     this.forEachMesh((mesh) => mesh.dispose());
     for (const s of this.loadedModels) s.shared.release();
+    // The tile may stay while only this feature goes.
+    this.bytesReporter?.(0);
+    this.bytesReporter = undefined;
   }
 
   /** The model's vertex arrays are shared by every tile and kept: another
@@ -1208,7 +1211,7 @@ export class ScatterMesh extends ModelMesh {
   /** Bytes of the instance data on the GPU (the model's own are shared):
    * the buffers made so far, 19 floats per instance (matrix, `_batchid`,
    * `batchId`, `instanceFadeMpp`). */
-  instanceBytes(): number {
+  private instanceBytes(): number {
     let trees = 0;
     for (const s of this.loadedModels) {
       for (const bucket of s.buckets) {
@@ -1216,6 +1219,15 @@ export class ScatterMesh extends ModelMesh {
       }
     }
     return trees * 19 * 4;
+  }
+
+  private bytesReporter?: (bytes: number) => void;
+
+  /** Reports `instanceBytes` to `reporter` now and whenever a representation
+   * makes its buffers. */
+  setBytesReporter(reporter: (bytes: number) => void) {
+    this.bytesReporter = reporter;
+    reporter(this.instanceBytes());
   }
 
   /** Applies a changed event: new positions (terrain) and material. Which
@@ -1304,7 +1316,10 @@ export class ScatterMesh extends ModelMesh {
     /** Instances a finer level draws that the shadow caster does not. */
     const finerOnly: number[] = [];
     const put = (bucket: Bucket, i: number) => {
-      if (bucket.allocate(s.instances.length)) this.requestFrame();
+      if (bucket.allocate(s.instances.length)) {
+        this.requestFrame();
+        this.bytesReporter?.(this.instanceBytes());
+      }
       const k = bucket.count++;
       bucket.matrices?.set(matrices.subarray(i * 16, i * 16 + 16), k * 16);
       if (bucket.featureIndices)
