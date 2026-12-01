@@ -64,7 +64,11 @@ import {
 import invariant from "tiny-invariant";
 
 import { Atmosphere, type AtmosphereOptions } from "./atmosphere";
-import { flushBatchTextureUpdates } from "./batchTexture";
+import {
+  flushBatchTextureUpdates,
+  releaseBatchTransitions,
+  tickBatchTransitions,
+} from "./batchTexture";
 import { ThreeViewCamera } from "./camera";
 import { applyCameraState, readCameraState } from "./cameraState";
 import { Color } from "./Color";
@@ -282,7 +286,47 @@ export type {
 } from "./terrain/sampleTerrainMostDetailed";
 export * from "./constants";
 export * from "./light";
-export * from "./batchTexture";
+export {
+  BATCHED_ATTRIBUTE_NAMES,
+  BATCH_SCALAR_KEYS,
+  BATCH_VEC3_KEYS,
+  BatchTextureLayout,
+  EASINGS,
+  MAX_BATCH_TEXTURE_WIDTH,
+  MODEL_BATCH_SUPPORT,
+  POLYGON_BATCH_SUPPORT,
+  POLYLINE_BATCH_SUPPORT,
+  SPRITE_BATCH_SUPPORT,
+  TEXT_BATCH_SUPPORT,
+  attachBatchedMaterial,
+  batchBaseIndex,
+  ease,
+  enableDefine,
+  flushBatchTextureUpdates,
+  getBatchDataTexture,
+  getBatchTextureLayout,
+  getBatchTextureUniform,
+  hasBatchScalarSlot,
+  initBatchedMaterial,
+  packShowOpacity,
+  readBatchScalar,
+  readBatchShowOpacity,
+  readBatchVec3,
+  registerBatchedMaterial,
+  setBatchTextureRenderer,
+  unpackOrientation,
+  unpackShowOpacity,
+  updateBatchAttribute,
+  type BatchAttributeDefaults,
+  type BatchScalarKey,
+  type BatchSlot,
+  type BatchTextureConfig,
+  type BatchTextureSupport,
+  type BatchTextureUniform,
+  type BatchVec3Key,
+  type BatchedAttributeName,
+  type Easing,
+} from "./batchTexture";
 export {
   SOLID_DASH_ROW,
   createLineSegmentTextureReleasedOnUpload,
@@ -615,7 +659,11 @@ export type ViewEvents = {
     layerId: string,
     ...args: Parameters<LayerEvent[K]>
   ) => void;
-  /** Emitted before an update process happens. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted on every frame before an update process happens, and before the
+   * layers re-evaluate their features: a `layer.forceUpdate()` made here is
+   * evaluated in the same frame. Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   preUpdate: (t: number) => void;
   /** Emitted after an update process when state changes occurred. Receives `DOMHighResTimeStamp` as a timestamp. */
   postUpdate: (t: number) => void;
@@ -741,6 +789,8 @@ export default class ThreeView<
    *  fade, with the delay it was scheduled at (so a shorter need preempts). */
   private _declutterRetry: ReturnType<typeof setTimeout> | undefined;
   private _declutterRetryDelay = 0;
+  /** Pending frame for draped lines waiting for a re-bake turn. */
+  private _lineFrame: ReturnType<typeof setTimeout> | undefined;
   private _isIdle = false;
   /** Last frame a frontend job (fetch, worker task, mesh build) was still in
    * flight; the view is not idle before `idleThreshold` has passed since. */
@@ -2063,6 +2113,10 @@ export default class ThreeView<
       clearTimeout(this._declutterRetry);
       this._declutterRetry = undefined;
     }
+    if (this._lineFrame !== undefined) {
+      clearTimeout(this._lineFrame);
+      this._lineFrame = undefined;
+    }
     // Dispose the view-owned attribution plugin (other plugins are the caller's).
     this._attribution?.dispose();
     this._attribution = undefined;
@@ -2097,6 +2151,7 @@ export default class ThreeView<
     if (this.eventContext) {
       disposeAllObjects(this.eventContext);
     }
+    releaseBatchTransitions(this._renderer);
 
     // Delete every descriptor, so each disposes what it created. Newest
     // first: the built-in passes (MRT, final) are added before the effects
@@ -2389,8 +2444,6 @@ export default class ThreeView<
 
   /** Returns true if the scene was updated and needs to be rendered. */
   private _update(updatedAt: number): boolean {
-    this.emit("preUpdate", updatedAt);
-
     this._syncWorkerPool();
     const timing = this._profiling ? this._frameTiming : undefined;
     let t = timing ? performance.now() : 0;
@@ -2460,11 +2513,23 @@ export default class ThreeView<
     }, delayMs);
   }
 
+  /** Ask for the next frame for draped lines waiting for a re-bake turn,
+   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  private _scheduleLineFrame() {
+    if (this._lineFrame !== undefined) return;
+    this._lineFrame = setTimeout(() => {
+      this._lineFrame = undefined;
+      this._renderFlag.forceUpdate = true;
+    }, 0);
+  }
+
   private _render(updatedAt: number) {
     // Read the raster resolution revision once per frame so each terrain tile's
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
+    // Draped lines bake at the view's zoom; the tiles read it from here.
+    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(
@@ -2510,6 +2575,9 @@ export default class ThreeView<
 
     for (const tile of this._tileMapByHandle.values()) {
       tile.releaseDrapeGpuMemoryUnlessDrawn();
+    }
+    if (this._tileTextureCompositor.lineRebakes.waiting) {
+      this._scheduleLineFrame();
     }
 
     this.shadowMapViewers.render(this._renderer);
@@ -3693,12 +3761,19 @@ export default class ThreeView<
         this._handleResize();
       }
 
+      // Before the feature updates, so that a `forceUpdate()` made here is
+      // evaluated in this frame.
+      this.emit("preUpdate", time);
       this._forceFeatureUpdates(time);
 
       const updated = this._update(time);
       // Batch texture writes accumulated during event processing above are
       // turned into partial GPU uploads here, before the render consumes them.
       flushBatchTextureUpdates(this._renderer);
+      // A running transition advances its clock and keeps the view rendering.
+      if (tickBatchTransitions(this._renderer, time)) {
+        this._renderFlag.forceUpdate = true;
+      }
       const rendered =
         updated || this._renderFlag.forceUpdate || this._renderFlag.animation;
       if (rendered) {

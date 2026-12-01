@@ -1,0 +1,1294 @@
+//! The app under test with its mocked source and frontend, the invariants
+//! checked every pass and once settled, and the states reached.
+
+use std::cell::RefCell;
+use std::collections::BTreeSet;
+
+use bevy_app::{App, PreUpdate, Update};
+use bevy_ecs::prelude::*;
+use navara_buffer_store::BufferStore;
+use navara_camera::CameraFrustum;
+use navara_core::{TileXYZ, WGS84_64};
+use navara_feature_component::{
+    id::FeatureId,
+    render::{PointRenderInformation, RenderableFeature},
+};
+use navara_fog::{DynamicSseTerm, Fog};
+use navara_frame::FrameManager;
+use navara_globe::Globe;
+use navara_layer::{LayerId, LayerStore};
+use navara_math::Transform;
+use navara_memory::{
+    MIN_RETAIN_FRAMES, MemoryLedger, SsePressure, TileCost, eviction::is_evictable,
+    reset_pending_evicted_gpu_bytes, update_sse_pressure,
+};
+use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
+use navara_tile_component::{
+    MinZoomDescentBudget, Tile, VectorTile, VectorTileQuadtree, terrain_height_for_tile,
+};
+use navara_window::Window;
+use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::tile::render::RenderedTile;
+use crate::tile::system::keep_drawn_descendants_tests::{
+    Coords, MockSource, Scene, draped, look_with_fov, set_max_sse, setup, traversal_config,
+    traverse,
+};
+use crate::tile::system::{clear_caches, enforce_memory_budget, update_tiles};
+use crate::tile::traverse::raise_aabb;
+use crate::{
+    VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
+    layer::{resource::LayerResources, tile_cache_manager::TileCacheManager},
+    source::TileSource,
+};
+
+use super::expectation::{ROOT, Target, all_tiles, ancestors_and_self, children};
+use super::known_bugs::{KnownBug, KnownBugs};
+
+/// What the source and its layers are like, beyond the zoom range.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Variant {
+    /// A clamp-to-ground layer: tiles outside the frustum are drawn without
+    /// descending, and the globe's max SSE applies.
+    pub(super) texturized: bool,
+    /// `min_zoom` 2 with a descent budget of [`MIN_ZOOM_BUDGET`] tiles.
+    pub(super) min_zoom_budget: bool,
+    /// Some tiles parse to no features ([`Variant::is_empty_tile`]).
+    pub(super) empty_tiles: bool,
+    /// The source has no data for some tiles, and reports it without a
+    /// fetch ([`Variant::is_absent_tile`]).
+    pub(super) absent_tiles: bool,
+    /// A memory budget of [`TIGHT_BUDGET`] tiles, with the real load gate
+    /// (nothing is delivered while it is closed) and eviction.
+    pub(super) tight_budget: bool,
+    /// With `absent_tiles`, the source has data for only one child of each
+    /// tile it has no data for ([`Variant::is_absent_tile`]).
+    pub(super) lone_children: bool,
+}
+
+/// Each built tile costs one byte.
+pub(super) const TIGHT_BUDGET: u64 = 16;
+
+pub(super) const MIN_ZOOM: usize = 2;
+pub(super) const MIN_ZOOM_BUDGET: usize = 2;
+
+impl Variant {
+    pub(super) fn from_bits(bits: u8) -> Self {
+        Self {
+            texturized: bits & 1 != 0,
+            min_zoom_budget: bits & 2 != 0,
+            empty_tiles: bits & 4 != 0,
+            tight_budget: bits & 8 != 0,
+            absent_tiles: bits & 16 != 0,
+            lone_children: bits & 32 != 0,
+        }
+    }
+
+    /// Half the tiles above `max_zoom`, as in an archive missing coarse
+    /// levels, and every child of a third of the tiles, as in a sparse one
+    /// whose parent is the finest data. The root is among them only with a
+    /// `max_zoom` of 3. With `lone_children`, so are the children of those
+    /// tiles but the first, as in an archive whose data there lies in one
+    /// corner.
+    pub(super) fn is_absent_tile(&self, (x, y, z): Coords, max_zoom: usize) -> bool {
+        let is_listed = |(x, y, z): Coords| {
+            z < max_zoom && (x * 5 + y * 3 + z) % 4 >= 2
+                || z > 0 && (x / 2 * 7 + y / 2 * 5 + z) % 3 == 0
+                || z == 0 && max_zoom == 3
+        };
+        self.absent_tiles
+            && (is_listed((x, y, z))
+                || self.lone_children
+                    && z > 0
+                    && (x % 2, y % 2) != (0, 0)
+                    && is_listed((x / 2, y / 2, z - 1)))
+    }
+
+    /// The root among them.
+    pub(super) fn is_empty_tile(&self, (x, y, z): Coords) -> bool {
+        self.empty_tiles && (x * 7 + y * 3 + z * 2) % 5 == 0
+    }
+}
+
+/// The states a case reached, so that the invariants over them do not hold
+/// vacuously.
+#[derive(Clone, Copy, Default)]
+pub(super) struct Reach {
+    /// A pass ended with tiles drawn.
+    pub(super) drawn: bool,
+    /// Finer tiles replaced a drawn one.
+    pub(super) zoom_in_handover: bool,
+    /// A coarser tile replaced drawn ones.
+    pub(super) zoom_out_handover: bool,
+    /// Drawn tiles stayed while the coarser tile replacing them loads.
+    pub(super) zoom_out_hold: bool,
+    /// A coarser tile was selected in the pass right after the tiles under
+    /// it started being drawn.
+    pub(super) zoom_out_after_first_draw: bool,
+    /// A tile in view failed for good.
+    pub(super) failed_in_view: bool,
+    /// The memory budget pooled a tile.
+    pub(super) retained: bool,
+    /// A tile was evicted from the source.
+    pub(super) evicted: bool,
+    /// A tile stayed drawn under a selected tile that failed for good.
+    pub(super) kept_under_failed: bool,
+    /// A texturized tile outside the frustum was drawn.
+    pub(super) drawn_outside_frustum: bool,
+    /// A tile with drawn tiles under it left the view and came back while
+    /// its own data was not requested, loading, loaded but not built, or
+    /// built.
+    pub(super) reentered_unloaded: bool,
+    pub(super) reentered_loading: bool,
+    pub(super) reentered_ready_unbuilt: bool,
+    pub(super) reentered_built: bool,
+    /// The `min_zoom` descent budget ran out on a tile in view.
+    pub(super) budget_spent_in_view: bool,
+    /// A selected tile parsed to no features.
+    pub(super) empty_selected: bool,
+    /// Drawn tiles under a selected tile the source has no data for were
+    /// hidden, with no ancestor standing in.
+    pub(super) absent_hid_drawn: bool,
+    /// A tile not meeting the error was drawn as the finest data where the
+    /// source has no data for a child of it in view.
+    pub(super) stood_in_for_absent: bool,
+    /// A tile kept drawn outside the view was evicted.
+    pub(super) off_view_evicted: bool,
+    /// Settled above the eviction target and within the budget, with the
+    /// load gate closed.
+    pub(super) settled_gate_closed_in_band: bool,
+    /// Settled with a built texturized tile where nothing is drawn, under a
+    /// selected tile the source has no data for.
+    pub(super) settled_built_under_absent: bool,
+    /// A tile stayed drawn under a selected tile that failed for good, under
+    /// a tile the source has no data for with no failed tile above it.
+    pub(super) kept_under_absent: bool,
+    /// Such a tile stopped being drawn while the tile without data stayed
+    /// selected.
+    pub(super) kept_released_under_absent: bool,
+    /// Passes run, tiles that stopped being drawn, and the most in one pass.
+    pub(super) passes: usize,
+    pub(super) hidden: usize,
+    pub(super) hidden_max: usize,
+}
+
+impl Reach {
+    pub(super) const NAMES: [&'static str; 23] = [
+        "drawn",
+        "zoom_in_handover",
+        "zoom_out_handover",
+        "zoom_out_hold",
+        "zoom_out_after_first_draw",
+        "failed_in_view",
+        "retained",
+        "evicted",
+        "kept_under_failed",
+        "drawn_outside_frustum",
+        "reentered_unloaded",
+        "reentered_loading",
+        "reentered_ready_unbuilt",
+        "reentered_built",
+        "budget_spent_in_view",
+        "empty_selected",
+        "absent_hid_drawn",
+        "stood_in_for_absent",
+        "off_view_evicted",
+        "settled_gate_closed_in_band",
+        "settled_built_under_absent",
+        "kept_under_absent",
+        "kept_released_under_absent",
+    ];
+
+    pub(super) fn flags(&self) -> [bool; 23] {
+        [
+            self.drawn,
+            self.zoom_in_handover,
+            self.zoom_out_handover,
+            self.zoom_out_hold,
+            self.zoom_out_after_first_draw,
+            self.failed_in_view,
+            self.retained,
+            self.evicted,
+            self.kept_under_failed,
+            self.drawn_outside_frustum,
+            self.reentered_unloaded,
+            self.reentered_loading,
+            self.reentered_ready_unbuilt,
+            self.reentered_built,
+            self.budget_spent_in_view,
+            self.empty_selected,
+            self.absent_hid_drawn,
+            self.stood_in_for_absent,
+            self.off_view_evicted,
+            self.settled_gate_closed_in_band,
+            self.settled_built_under_absent,
+            self.kept_under_absent,
+            self.kept_released_under_absent,
+        ]
+    }
+}
+
+/// A tile's culling and error for the current camera, computed with the tile
+/// geometry the traversal uses.
+#[derive(Clone, Copy)]
+pub(super) struct Probe {
+    pub(super) occluded: bool,
+    /// Outside the frustum, with the AABB raised by the feature height.
+    pub(super) outside: bool,
+    /// Outside the frustum by the test a texturized traversal uses.
+    pub(super) outside_texturized: bool,
+    pub(super) sse: f64,
+}
+
+pub(super) struct Explorer {
+    pub(super) app: App,
+    pub(super) scene: Scene,
+    pub(super) max_sse_choices: Vec<f64>,
+    pub(super) masked: KnownBugs,
+    pub(super) drawn: BTreeSet<Coords>,
+    /// The tiles drawn before the last pass.
+    pub(super) previous: BTreeSet<Coords>,
+    pub(super) reach: Reach,
+    /// [`Self::probe_full`] per tile, for the current camera.
+    pub(super) probes: RefCell<FxHashMap<Coords, Probe>>,
+    pub(super) variant: Variant,
+    /// The camera's longitude in degrees and whether its view is narrow.
+    pub(super) camera: (f64, bool),
+    /// The index of the max SSE in `max_sse_choices`.
+    pub(super) max_sse_choice: usize,
+    /// Tiles in view with drawn tiles under them after the last pass.
+    pub(super) holding: BTreeSet<Coords>,
+    /// Those of them that left the view since.
+    pub(super) left_view: BTreeSet<Coords>,
+    /// The tiles the descent budget left out in the last pass.
+    pub(super) budget_culled_before: Vec<Coords>,
+    /// Tiles kept drawn outside the view since they were last destroyed.
+    pub(super) ever_drawn_off_view: BTreeSet<Coords>,
+    /// Tiles drawn under a selected tile that failed for good, in any pass
+    /// since they were last destroyed.
+    pub(super) ever_kept_under_failed: BTreeSet<Coords>,
+    /// Tiles that started being drawn with
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, since they were
+    /// last destroyed.
+    pub(super) started_under_absent_below_failed: BTreeSet<Coords>,
+}
+
+impl Explorer {
+    pub(super) fn new(max_zoom: usize, budget: bool, masked: KnownBugs) -> Self {
+        Self::with_variant(max_zoom, budget, Variant::default(), masked)
+    }
+
+    pub(super) fn with_variant(
+        max_zoom: usize,
+        budget: bool,
+        variant: Variant,
+        masked: KnownBugs,
+    ) -> Self {
+        let (mut app, scene) = setup();
+        let config = traversal_config(&mut app, &scene);
+        config.max_zoom = max_zoom;
+        if variant.texturized {
+            config.has_clamp_to_ground = true;
+            config.overscaled_max_zoom = max_zoom;
+        }
+        if variant.min_zoom_budget {
+            config.min_zoom = MIN_ZOOM;
+            app.world_mut()
+                .get_mut::<TileCacheManager>(scene.tile_cache_manager)
+                .unwrap()
+                .min_zoom_descent = MinZoomDescentBudget::with_limit(MIN_ZOOM_BUDGET);
+        }
+        app.init_resource::<LayerStore>();
+        app.insert_resource(MemoryLedger {
+            budget_bytes: if variant.tight_budget {
+                Some(TIGHT_BUDGET)
+            } else {
+                budget.then_some(u64::MAX)
+            },
+            ..Default::default()
+        });
+        app.world_mut().spawn(LayerResources {
+            layer_id: "test".to_string(),
+            source: scene.source,
+            quadtree: scene.quadtree,
+            tile_cache_manager: scene.tile_cache_manager,
+        });
+        // The SSE degrade is not modelled: the pressure only drives the load
+        // gate.
+        {
+            let mut ledger = app.world_mut().resource_mut::<MemoryLedger>();
+            ledger.max_sse_multiplier = ledger.min_sse_multiplier;
+        }
+        // At the start of each frame, as `MemoryPlugin` does.
+        app.add_systems(PreUpdate, reset_pending_evicted_gpu_bytes);
+        app.add_systems(
+            Update,
+            (
+                clear_caches,
+                enforce_memory_budget,
+                sync_retained_bytes,
+                update_sse_pressure,
+            )
+                .chain()
+                .after(update_tiles),
+        );
+        let mut explorer = Self {
+            app,
+            scene,
+            max_sse_choices: vec![],
+            masked,
+            drawn: BTreeSet::new(),
+            previous: BTreeSet::new(),
+            reach: Reach::default(),
+            probes: RefCell::default(),
+            variant,
+            camera: (0., false),
+            max_sse_choice: 0,
+            holding: BTreeSet::new(),
+            left_view: BTreeSet::new(),
+            budget_culled_before: vec![],
+            ever_drawn_off_view: BTreeSet::new(),
+            ever_kept_under_failed: BTreeSet::new(),
+            started_under_absent_below_failed: BTreeSet::new(),
+        };
+        explorer.mock().loaded = Some(FxHashSet::default());
+        explorer.mock().absent = all_tiles(max_zoom)
+            .filter(|c| variant.is_absent_tile(*c, max_zoom))
+            .collect();
+        explorer.max_sse_choices = explorer.level_thresholds(max_zoom);
+        let max_sse = explorer.config().1;
+        explorer.set_max_sse(max_sse);
+        explorer
+    }
+
+    /// Sets the max SSE the traversal uses: the source's, or the globe's for
+    /// a texturized layer.
+    pub(super) fn set_max_sse(&mut self, max_sse: f64) {
+        set_max_sse(&mut self.app, &self.scene, max_sse);
+        self.app.world_mut().resource_mut::<Globe>().max_sse = max_sse as f32;
+    }
+
+    /// Sets the memory budget to `bytes`, at least one, and returns it.
+    pub(super) fn set_budget(&mut self, bytes: u64) -> u64 {
+        let budget = bytes.max(1);
+        self.app
+            .world_mut()
+            .resource_mut::<MemoryLedger>()
+            .budget_bytes = Some(budget);
+        budget
+    }
+
+    pub(super) fn look(&mut self, lng: f64, narrow: bool) {
+        self.camera = (lng, narrow);
+        look_with_fov(
+            &mut self.app,
+            &self.scene,
+            lng,
+            if narrow { 20. } else { 90. },
+        );
+        self.probes.borrow_mut().clear();
+    }
+
+    pub(super) fn mock(&mut self) -> &mut MockSource {
+        self.app
+            .world_mut()
+            .get_mut::<TileSource>(self.scene.source)
+            .unwrap()
+            .into_inner()
+            .0
+            .as_any_mut()
+            .downcast_mut::<MockSource>()
+            .unwrap()
+    }
+
+    /// Max SSE values that select each zoom level in view, from the errors
+    /// seen from the initial camera.
+    pub(super) fn level_thresholds(&self, max_zoom: usize) -> Vec<f64> {
+        let mut level_max = vec![0f64; max_zoom + 2];
+        for c in all_tiles(max_zoom + 1) {
+            if let Some(sse) = self.probe(c) {
+                level_max[c.2] = level_max[c.2].max(sse);
+            }
+        }
+        let mut choices = vec![0.];
+        for z in (0..=max_zoom).rev() {
+            choices.push((level_max[z] * level_max[z + 1]).sqrt());
+        }
+        choices.push(level_max[0] * 2.);
+        choices
+    }
+
+    /// The tile's error, or `None` when it is out of view, by the frustum
+    /// test the traversal uses for the layer.
+    pub(super) fn probe(&self, c: Coords) -> Option<f64> {
+        let probe = self.probe_full(c);
+        let outside = if self.variant.texturized {
+            probe.outside_texturized
+        } else {
+            probe.outside
+        };
+        (!probe.occluded && !outside).then_some(probe.sse)
+    }
+
+    pub(super) fn probe_full(&self, c: Coords) -> Probe {
+        if let Some(probe) = self.probes.borrow().get(&c) {
+            return *probe;
+        }
+        let probe = self.compute_probe(c);
+        self.probes.borrow_mut().insert(c, probe);
+        probe
+    }
+
+    pub(super) fn compute_probe(&self, (x, y, z): Coords) -> Probe {
+        let world = self.app.world();
+        let frustum = world.get::<CameraFrustum>(self.scene.camera).unwrap();
+        let camera = world.get::<Transform>(self.scene.camera).unwrap();
+        let occluder = world
+            .get::<EllipsoidalOccluder>(self.scene.occluder)
+            .unwrap();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let coords = TileXYZ { x, y, z };
+        let (max_height, min_height) =
+            terrain_height_for_tile(world.resource(), world.resource(), coords);
+        let mut tile = VectorTile::new(coords, 0., 0.);
+        tile.update_heights(max_height, min_height);
+        tile.update_tile_occludee_point(&WGS84_64, occluder);
+        let occluded = tile.is_occluded_by_horizon(occluder);
+        let outside = !tile.is_root()
+            && !frustum.intersection_with_aabb(&raise_aabb(tile.aabb(), tc.feature_height_margin));
+        let outside_texturized = !tile.intersect_with_camera_frustum(frustum);
+        let distance = tile.calc_distance_from_camera(camera, &WGS84_64);
+        let fog = Fog {
+            enabled: false,
+            density: 0.,
+            sse_factor: 1.,
+        };
+        let sse = tile.calc_sse(
+            frustum,
+            world.resource::<Window>(),
+            &WGS84_64,
+            64.,
+            distance,
+            &fog,
+            DynamicSseTerm::NONE,
+        );
+        Probe {
+            occluded,
+            outside,
+            outside_texturized,
+            sse,
+        }
+    }
+
+    pub(super) fn config(&self) -> (usize, f64) {
+        let config = self
+            .app
+            .world()
+            .get::<VectorTileSourceResources>(self.scene.source)
+            .unwrap()
+            .source_id
+            .traversal_config();
+        (config.max_zoom, config.max_sse() as f64)
+    }
+
+    pub(super) fn min_zoom(&self) -> usize {
+        if self.variant.min_zoom_budget {
+            MIN_ZOOM
+        } else {
+            0
+        }
+    }
+
+    /// Whether the tile and every tile above it pass the culling.
+    pub(super) fn is_in_view(&self, c: Coords) -> bool {
+        ancestors_and_self(c).all(|a| self.probe(a).is_some())
+    }
+
+    /// Whether the layer draws the tile's area: in view, or for a texturized
+    /// layer, anywhere before the horizon (the drape covers terrain outside
+    /// the frustum too).
+    pub(super) fn is_drawn_area(&self, c: Coords) -> bool {
+        if self.variant.texturized {
+            ancestors_and_self(c).all(|a| !self.probe_full(a).occluded)
+        } else {
+            self.is_in_view(c)
+        }
+    }
+
+    pub(super) fn rendered_tiles(&self) -> Vec<(Coords, Entity)> {
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let qt = world
+            .get::<VectorTileQuadtree>(self.scene.quadtree)
+            .unwrap();
+        let mut tiles: Vec<(Coords, Entity)> = tc
+            .rendered_tile_caches
+            .iter()
+            .map(|(handle, e)| {
+                let c = qt.qt.get(*handle).unwrap().coords;
+                ((c.x, c.y, c.z), *e)
+            })
+            .collect();
+        tiles.sort();
+        tiles
+    }
+
+    pub(super) fn renderables(&self, tile: Entity) -> Vec<Entity> {
+        let world = self.app.world();
+        world
+            .get::<RenderedTile>(tile)
+            .and_then(|t| t.feature_ids.as_ref())
+            .map(|ids| {
+                ids.iter()
+                    .map(|id| world.get::<FeatureId>(*id).unwrap().0.unwrap())
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    pub(super) fn drawn_tiles(&self) -> BTreeSet<Coords> {
+        let world = self.app.world();
+        self.rendered_tiles()
+            .into_iter()
+            .filter(|(_, e)| {
+                self.renderables(*e).iter().any(|r| {
+                    world
+                        .get::<RenderableFeature>(*r)
+                        .is_some_and(|f| f.is_active())
+                })
+            })
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    pub(super) fn outstanding(&mut self) -> Vec<Coords> {
+        let mock = self.mock();
+        let loaded = mock.loaded.as_ref().unwrap();
+        let requested: BTreeSet<Coords> = mock.requests.iter().map(|(c, _)| *c).collect();
+        requested
+            .into_iter()
+            .filter(|c| {
+                !loaded.contains(c) && !mock.failed.contains(c) && !mock.cancelled.contains(c)
+            })
+            .collect()
+    }
+
+    pub(super) fn unbuilt(&self) -> Vec<(Coords, Entity)> {
+        let world = self.app.world();
+        self.rendered_tiles()
+            .into_iter()
+            .filter(|(_, e)| world.get::<RenderedTile>(*e).unwrap().feature_ids.is_none())
+            .collect()
+    }
+
+    pub(super) fn unreported(&self) -> Vec<(Coords, Entity)> {
+        let world = self.app.world();
+        self.rendered_tiles()
+            .into_iter()
+            .flat_map(|(c, e)| self.renderables(e).into_iter().map(move |r| (c, r)))
+            .filter(|(_, r)| !world.get::<RenderableFeature>(*r).unwrap().is_rendered())
+            .collect()
+    }
+
+    pub(super) fn construct(&mut self, tile: Entity) {
+        let coords = self
+            .rendered_tiles()
+            .into_iter()
+            .find(|(_, e)| *e == tile)
+            .unwrap()
+            .0;
+        let world = self.app.world_mut();
+        world
+            .entity_mut(tile)
+            .insert(TileCost { cpu: 0, gpu_est: 1 });
+        if self.variant.is_empty_tile(coords) {
+            world.get_mut::<RenderedTile>(tile).unwrap().feature_ids = Some(vec![]);
+            return;
+        }
+        let renderable = world
+            .spawn(RenderableFeature::Point {
+                coordinates: Default::default(),
+                crs: Default::default(),
+                active: false,
+                material: Default::default(),
+                transform: Default::default(),
+                feature_id: Entity::PLACEHOLDER,
+                render_info: PointRenderInformation::default(),
+                geometry: Default::default(),
+                feature_batch_id: 0,
+                batch_length: 0,
+            })
+            .id();
+        let feature = world
+            .spawn((
+                FeatureId(Some(renderable)),
+                LayerId("test".to_string()),
+                VectorTileFeatureMarker,
+            ))
+            .id();
+        world.get_mut::<RenderedTile>(tile).unwrap().feature_ids = Some(vec![feature]);
+    }
+
+    pub(super) fn report(&mut self, renderable: Entity) {
+        let mut feature = self
+            .app
+            .world_mut()
+            .get_mut::<RenderableFeature>(renderable)
+            .unwrap();
+        if let RenderableFeature::Point { render_info, .. } = &mut *feature {
+            render_info.is_rendered = true;
+        }
+    }
+
+    /// Answers every outstanding request, and builds and reports every
+    /// selected tile.
+    pub(super) fn answer_everything(&mut self) {
+        self.deliver_everything();
+        self.build_everything();
+    }
+
+    pub(super) fn deliver_everything(&mut self) {
+        for c in self.outstanding() {
+            self.deliver(c);
+        }
+    }
+
+    /// The data of `c` arrives, unless the load gate is closed: no request
+    /// is dispatched then.
+    pub(super) fn deliver(&mut self, c: Coords) {
+        if !self.is_load_gate_closed() {
+            self.mock().loaded.as_mut().unwrap().insert(c);
+        }
+    }
+
+    pub(super) fn is_load_gate_closed(&self) -> bool {
+        self.app.world().resource::<SsePressure>().load_gate_closed
+    }
+
+    /// Pooled tiles past their grace.
+    pub(super) fn evictable_pooled(&self) -> usize {
+        let world = self.app.world();
+        let frame = world.resource::<FrameManager>().rendered_frame();
+        world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .retained
+            .values()
+            .filter(|entry| is_evictable(entry.retained_at, frame))
+            .count()
+    }
+
+    /// The usage the next frame reads: the credit for this frame's
+    /// evictions lasts until the frame ends, and by then their deferred
+    /// despawns have freed the same bytes.
+    pub(super) fn hard_usage(&self) -> u64 {
+        let world = self.app.world();
+        let ledger = world.resource::<MemoryLedger>();
+        ledger.hard_usage(world.resource::<BufferStore>().total_bytes() as u64)
+            + ledger.pending_evicted_gpu_bytes
+    }
+
+    /// See [`Self::hard_usage`].
+    pub(super) fn usage(&self) -> u64 {
+        let world = self.app.world();
+        let ledger = world.resource::<MemoryLedger>();
+        ledger.usage(world.resource::<BufferStore>().total_bytes() as u64)
+            + ledger.pending_evicted_gpu_bytes
+    }
+
+    /// Whether `enforce_memory_budget` evicts: over the budget, or above
+    /// the eviction target while the load gate is closed.
+    pub(super) fn needs_eviction(&self) -> bool {
+        self.app
+            .world()
+            .resource::<MemoryLedger>()
+            .needs_eviction(self.usage(), self.is_load_gate_closed())
+    }
+
+    /// Drawn tiles a texturized layer keeps under a tile outside the
+    /// frustum, though they are not selected.
+    pub(super) fn kept_off_view(&self, target: &BTreeSet<Coords>) -> BTreeSet<Coords> {
+        self.drawn
+            .iter()
+            .copied()
+            .filter(|c| {
+                self.variant.texturized
+                    && !target.contains(c)
+                    && self.is_drawn_area(*c)
+                    && ancestors_and_self(*c)
+                        .skip(1)
+                        .any(|a| self.probe_full(a).outside_texturized)
+            })
+            .collect()
+    }
+
+    pub(super) fn build_everything(&mut self) {
+        for (_, tile) in self.unbuilt() {
+            self.construct(tile);
+        }
+        for (_, renderable) in self.unreported() {
+            self.report(renderable);
+        }
+    }
+
+    pub(super) fn needs_update(&self) -> bool {
+        self.app
+            .world()
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .needs_update
+    }
+
+    /// Built tiles that parse to no features.
+    pub(super) fn empty_built(&self) -> BTreeSet<Coords> {
+        let world = self.app.world();
+        self.rendered_tiles()
+            .into_iter()
+            .filter(|(_, e)| {
+                world
+                    .get::<RenderedTile>(*e)
+                    .unwrap()
+                    .feature_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.is_empty())
+            })
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    /// Records the tiles holding drawn tiles that left the view, and the
+    /// state of their data when they come back.
+    pub(super) fn record_reentries(&mut self) {
+        for c in std::mem::take(&mut self.holding) {
+            if !self.is_in_view(c) {
+                self.left_view.insert(c);
+            }
+        }
+        let back: Vec<Coords> = self
+            .left_view
+            .iter()
+            .copied()
+            .filter(|c| self.is_in_view(*c))
+            .collect();
+        if back.is_empty() {
+            return;
+        }
+        let built: BTreeSet<Coords> = self
+            .rendered_tiles()
+            .into_iter()
+            .filter(|(_, e)| {
+                self.app
+                    .world()
+                    .get::<RenderedTile>(*e)
+                    .unwrap()
+                    .feature_ids
+                    .is_some()
+            })
+            .map(|(c, _)| c)
+            .collect();
+        let outstanding = self.outstanding();
+        for c in back {
+            self.left_view.remove(&c);
+            if built.contains(&c) {
+                self.reach.reentered_built = true;
+            } else if self.mock().loaded.as_ref().unwrap().contains(&c) {
+                self.reach.reentered_ready_unbuilt = true;
+            } else if outstanding.contains(&c) {
+                self.reach.reentered_loading = true;
+            } else {
+                self.reach.reentered_unloaded = true;
+            }
+        }
+    }
+
+    pub(super) fn traverse_and_check(&mut self) -> Result<(), String> {
+        self.record_reentries();
+        let needed_eviction = self.needs_eviction();
+        let requested_before = self.mock().requests.len();
+        traverse(&mut self.app, &self.scene);
+        // Asking again for a loaded or failed tile fetches nothing.
+        let mock = self.mock();
+        let loaded = mock.loaded.as_ref().unwrap();
+        let requested: BTreeSet<Coords> = mock.requests[requested_before..]
+            .iter()
+            .map(|(c, _)| *c)
+            .filter(|c| mock.absent.contains(c) || !loaded.contains(c) && !mock.failed.contains(c))
+            .collect();
+        let target = self.selection();
+        let after = self.drawn_tiles();
+        let before = std::mem::replace(&mut self.drawn, after.clone());
+        let hidden = before.difference(&after).count();
+        self.reach.passes += 1;
+        self.reach.hidden += hidden;
+        self.reach.hidden_max = self.reach.hidden_max.max(hidden);
+        let previous = std::mem::replace(&mut self.previous, before.clone());
+        self.record_reach(&previous, &before, &after, &target);
+        self.holding = after
+            .iter()
+            .flat_map(|c| ancestors_and_self(*c).skip(1))
+            .filter(|a| self.is_in_view(*a))
+            .collect();
+        // An empty tile reads as drawn whatever its target: it covers its
+        // area where it is selected or stands in for selected tiles.
+        let shown_empty: BTreeSet<Coords> = self
+            .empty_built()
+            .into_iter()
+            .filter(|c| target.tiles.contains(c) || self.is_texturized_fallback(*c, &target.tiles))
+            .collect();
+        self.reach.empty_selected |= !shown_empty.is_empty();
+        let absent = self.mock().absent.clone();
+        let max_sse = self.config().1;
+        self.reach.absent_hid_drawn |= before
+            .difference(&after)
+            .any(|d| self.is_drawn_area(*d) && target.is_under_absent_alone(*d));
+        self.reach.stood_in_for_absent |= after.iter().any(|p| {
+            target.tiles.contains(p)
+                && self.probe(*p).is_some_and(|sse| sse > max_sse)
+                && children(*p)
+                    .iter()
+                    .any(|c| absent.contains(c) && self.is_in_view(*c))
+        });
+        let failed = self.mock().failed.clone();
+        let rendered: BTreeSet<Coords> =
+            self.rendered_tiles().into_iter().map(|(c, _)| c).collect();
+        self.reach.off_view_evicted |= self
+            .ever_drawn_off_view
+            .iter()
+            .any(|c| !rendered.contains(c));
+        self.ever_drawn_off_view.retain(|c| rendered.contains(c));
+        self.ever_kept_under_failed.retain(|c| rendered.contains(c));
+        self.started_under_absent_below_failed
+            .retain(|c| rendered.contains(c));
+        self.ever_drawn_off_view
+            .extend(self.kept_off_view(&target.tiles));
+        self.ever_kept_under_failed
+            .extend(after.iter().filter(|c| target.is_under_failed(**c)));
+        for &c in after.difference(&before) {
+            if self.starts_under_absent_below_failed(c, &target, &failed) {
+                self.started_under_absent_below_failed.insert(c);
+            }
+        }
+        let result = self.check_traversal(
+            &before,
+            &after,
+            &shown_empty,
+            &requested,
+            &target,
+            &failed,
+            &absent,
+            needed_eviction,
+        );
+        self.budget_culled_before = target.budget_culled.clone();
+        result
+    }
+
+    pub(super) fn record_reach(
+        &mut self,
+        previous: &BTreeSet<Coords>,
+        before: &BTreeSet<Coords>,
+        after: &BTreeSet<Coords>,
+        target: &Target,
+    ) {
+        let is_under = |c: Coords, a: Coords| ancestors_and_self(c).skip(1).any(|p| p == a);
+        let has_selected_ancestor = |c: &Coords| {
+            ancestors_and_self(*c)
+                .skip(1)
+                .any(|a| target.tiles.contains(&a))
+        };
+        let started: Vec<Coords> = after.difference(before).copied().collect();
+        let drawn_outside_frustum = self.variant.texturized
+            && after.iter().any(|c| {
+                let probe = self.probe_full(*c);
+                probe.outside_texturized && !probe.occluded
+            });
+        let reach = &mut self.reach;
+        reach.drawn_outside_frustum |= drawn_outside_frustum;
+        reach.drawn |= !after.is_empty();
+        reach.zoom_in_handover |= started
+            .iter()
+            .any(|c| before.iter().any(|d| is_under(*c, *d)));
+        reach.zoom_out_handover |= started
+            .iter()
+            .any(|c| before.iter().any(|d| is_under(*d, *c)));
+        reach.zoom_out_hold |= before.intersection(after).any(has_selected_ancestor);
+        reach.zoom_out_after_first_draw |= before.difference(previous).any(has_selected_ancestor);
+        reach.kept_under_failed |= after.iter().any(|c| target.is_under_failed(*c));
+        let is_kept_under_absent = |c: &Coords| {
+            ancestors_and_self(*c).skip(1).any(|f| {
+                target.failed.contains(&f)
+                    && ancestors_and_self(f)
+                        .skip(1)
+                        .any(|x| target.absent.contains(&x) && !target.is_under_failed(x))
+            })
+        };
+        reach.kept_under_absent |= after.iter().any(is_kept_under_absent);
+        reach.kept_released_under_absent |= before.difference(after).any(is_kept_under_absent);
+        reach.budget_spent_in_view |= !target.budget_culled.is_empty();
+        let world = self.app.world();
+        reach.retained |= !world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .retained
+            .is_empty();
+    }
+
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`], masked: `c` is under a
+    /// selected tile the source has no data for, below a tile under
+    /// `min_zoom` that failed for good.
+    pub(super) fn starts_under_absent_below_failed(
+        &self,
+        c: Coords,
+        selection: &Target,
+        failed: &FxHashSet<Coords>,
+    ) -> bool {
+        self.masked.masks(KnownBug::StartsUnderAbsentBelowFailed)
+            && ancestors_and_self(c).any(|a| {
+                selection.absent.contains(&a)
+                    && ancestors_and_self(a)
+                        .skip(1)
+                        .any(|f| f.2 < self.min_zoom() && failed.contains(&f))
+            })
+    }
+
+    /// A texturized tile stands in for selected tiles under it while they
+    /// load, so it may be requested and drawn.
+    pub(super) fn is_texturized_fallback(&self, c: Coords, target: &BTreeSet<Coords>) -> bool {
+        self.variant.texturized
+            && target
+                .iter()
+                .any(|t| ancestors_and_self(*t).skip(1).any(|a| a == c))
+    }
+
+    /// Invariants that hold after every pass.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn check_traversal(
+        &self,
+        before: &BTreeSet<Coords>,
+        after: &BTreeSet<Coords>,
+        // Selected tiles that parse to no features: they cover their area.
+        shown_empty: &BTreeSet<Coords>,
+        requested: &BTreeSet<Coords>,
+        selection: &Target,
+        failed: &FxHashSet<Coords>,
+        // The tiles the source has no data for.
+        absent: &FxHashSet<Coords>,
+        // The memory budget needed eviction when the pass started.
+        needed_eviction: bool,
+    ) -> Result<(), String> {
+        let target = &selection.tiles;
+        for &c in after {
+            if let Some(a) = ancestors_and_self(c).skip(1).find(|a| after.contains(a)) {
+                return Err(format!(
+                    "drawn-area-kept-until-replaced: {c:?} is drawn under the drawn {a:?}"
+                ));
+            }
+        }
+        // A tile starts being drawn over drawn tiles still in view only when
+        // it meets the error, on a zoom-out, or when it is selected and they
+        // are kept under a selected tile that failed for good.
+        let (max_zoom, max_sse) = self.config();
+        for &p in after.difference(before) {
+            let covered: Vec<Coords> = before
+                .iter()
+                .copied()
+                .filter(|d| {
+                    *d != p && ancestors_and_self(*d).any(|a| a == p) && self.is_drawn_area(*d)
+                })
+                .collect();
+            // Kept under a failed tile, or under one without data at the
+            // source that `p` stands in for.
+            let replaces_kept_tiles = target.contains(&p)
+                && covered.iter().all(|d| {
+                    selection.is_under_failed(*d)
+                        || ancestors_and_self(*d).any(|a| selection.absent.contains(&a))
+                });
+            // A texturized tile outside the frustum is selected whatever its
+            // error.
+            let is_selected_outside_frustum = self.variant.texturized
+                && target.contains(&p)
+                && self.probe_full(p).outside_texturized;
+            let texturized_fallback_over_drawn =
+                self.masked.masks(KnownBug::TexturizedFallbackOverDrawn)
+                    && self.is_texturized_fallback(p, target);
+            if !covered.is_empty()
+                && self.probe(p).is_none_or(|sse| sse > max_sse)
+                && !replaces_kept_tiles
+                && !is_selected_outside_frustum
+                && !texturized_fallback_over_drawn
+            {
+                return Err(format!(
+                    "drawn-area-kept-until-replaced: {p:?} replaced finer drawn tiles: {before:?}"
+                ));
+            }
+        }
+        // Tiles under a selected one may fill its area while it loads.
+        for &c in after.difference(before) {
+            let starts_under_failed_tile =
+                self.masked.masks(KnownBug::StartsUnderFailedTile) && selection.is_under_failed(c);
+            if !ancestors_and_self(c).any(|a| target.contains(&a))
+                && !starts_under_failed_tile
+                && !self.starts_under_absent_below_failed(c, selection, failed)
+                && !self.is_texturized_fallback(c, target)
+            {
+                return Err(format!(
+                    "draws-only-selected: {c:?} started being drawn, but the selection is {target:?}"
+                ));
+            }
+        }
+        for c in requested {
+            if absent.contains(c) {
+                return Err(format!(
+                    "requests-only-selected: {c:?} was requested, but the source has no data there"
+                ));
+            }
+            if !target.contains(c) && !self.is_texturized_fallback(*c, target) {
+                return Err(format!(
+                    "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
+                ));
+            }
+        }
+        // The root is selected, or stands in for the selected tiles of a
+        // texturized layer.
+        let root_takes_over_unbuilt = self.masked.masks(KnownBug::RootTakesOverUnbuilt)
+            && after.is_empty()
+            && (target.len() == 1 && target.contains(&ROOT)
+                || self.is_texturized_fallback(ROOT, target)
+                    && self.unbuilt().iter().any(|(c, _)| *c == ROOT));
+        if root_takes_over_unbuilt {
+            return Ok(());
+        }
+        // `within-budget-or-nothing-evictable`, every pass: once eviction is
+        // needed and no evictable pooled tile is left, the tiles kept only
+        // for an area outside the view go in the same pass.
+        // `enforce_memory_budget` evicting them right after the pooled tiles
+        // is an implementation detail this check uses to make the rule
+        // observable every pass.
+        if needed_eviction {
+            let usage = self.usage();
+            let target_bytes = self.app.world().resource::<MemoryLedger>().evict_target();
+            let kept = self.kept_off_view(target);
+            if usage > target_bytes && self.evictable_pooled() == 0 && !kept.is_empty() {
+                return Err(format!(
+                    "within-budget-or-nothing-evictable (per pass): eviction is needed (usage {usage}, target {target_bytes}, load gate closed: {}), but {kept:?} stay kept outside the view",
+                    self.is_load_gate_closed()
+                ));
+            }
+        }
+        let covers =
+            |drawn: &BTreeSet<Coords>, c: Coords| ancestors_and_self(c).find(|a| drawn.contains(a));
+        let shown: BTreeSet<Coords> = after.union(shown_empty).copied().collect();
+        for c in all_tiles(max_zoom).filter(|c| c.2 == max_zoom) {
+            // The tiles under one left out stay drawn for the pass the cache
+            // keeps unvisited tiles.
+            let budget_drops_drawn_tiles = self.masked.masks(KnownBug::BudgetDropsDrawnTiles)
+                && ancestors_and_self(c).any(|a| {
+                    selection.budget_culled.contains(&a) || self.budget_culled_before.contains(&a)
+                });
+            // Tiles kept outside the view may be evicted over the budget.
+            let evicted_off_view = needed_eviction && !self.is_in_view(c);
+            if let Some(was) = covers(before, c)
+                && covers(&shown, c).is_none()
+                && !budget_drops_drawn_tiles
+                && !evicted_off_view
+                && !ancestors_and_self(c)
+                    .take_while(|a| *a != was)
+                    .any(|a| failed.contains(&a))
+                && !selection.is_under_absent_alone(c)
+                && self.is_drawn_area(c)
+            {
+                return Err(format!(
+                    "drawn-area-kept-until-replaced: {c:?} in the drawn area lost its drawn {was:?}; drawn now: {after:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Answers everything until the view settles, then compares the drawn
+    /// tiles with the selection.
+    pub(super) fn check_settled(&mut self) -> Result<(), String> {
+        let mut gate_closed = false;
+        for _ in 0..12 {
+            self.traverse_and_check()?;
+            gate_closed |= self.is_load_gate_closed();
+            self.answer_everything();
+        }
+        self.traverse_and_check()?;
+        if gate_closed || self.needs_eviction() {
+            // The load gate held data back, so the selection may not be
+            // drawn: what is pooled or kept outside the view goes first, once
+            // the tiles the last settling pass pooled are past their grace.
+            for _ in 0..=MIN_RETAIN_FRAMES {
+                self.traverse_and_check()?;
+            }
+            let evictable = self.evictable_pooled();
+            let target = self.selection().tiles;
+            let off_view = self.kept_off_view(&target);
+            let ledger = self.app.world().resource::<MemoryLedger>();
+            let (budget, target) = (ledger.budget_bytes.unwrap(), ledger.evict_target());
+            let usage = self.usage();
+            let gate_closed = self.is_load_gate_closed();
+            self.reach.settled_gate_closed_in_band |=
+                gate_closed && usage > target && usage <= budget;
+            // Eviction runs over the budget, and down to the target while the
+            // gate is closed: then nothing it may evict is left.
+            if self.needs_eviction() && (evictable > 0 || !off_view.is_empty()) {
+                return Err(format!(
+                    "within-budget-or-nothing-evictable: usage {usage} (budget {budget}, target {target}, load gate closed: {gate_closed}) with {evictable} evictable pooled tiles and {off_view:?} kept outside the view"
+                ));
+            }
+            return Ok(());
+        }
+        let selection = self.selection();
+        let target = &selection.tiles;
+        let failed = self.mock().failed.clone();
+        // Tiles already drawn under a failed selected tile stay drawn while
+        // no selected tile above them is (no tile is drawn under a drawn
+        // one); the per-pass `draws-only-selected` checks that none starts
+        // there.
+        let is_selected_or_kept = |c: &Coords| {
+            target.contains(c)
+                || selection.is_under_failed(*c)
+                || self.started_under_absent_below_failed.contains(c)
+                    && self.starts_under_absent_below_failed(*c, &selection, &failed)
+        };
+        let empty_built = self.empty_built();
+        let shown: BTreeSet<Coords> = self
+            .drawn
+            .iter()
+            .copied()
+            .chain(empty_built.intersection(target).copied())
+            .collect();
+        if !target.is_subset(&shown) || !self.drawn.iter().all(is_selected_or_kept) {
+            return Err(format!(
+                "settled-selection-is-sse-rule: settled on {:?}, but the selection is {target:?} with the failed {:?}",
+                self.drawn, selection.failed
+            ));
+        }
+        let (max_zoom, _) = self.config();
+        for c in all_tiles(max_zoom).filter(|c| c.2 == max_zoom) {
+            let drawn_over = ancestors_and_self(c).filter(|a| shown.contains(a)).count();
+            // Failed for good, left out once the descent budget ran out, or
+            // without data at the source.
+            let has_no_data = ancestors_and_self(c).any(|a| {
+                failed.contains(&a)
+                    || selection.budget_culled.contains(&a)
+                    || selection.absent.contains(&a)
+            });
+            if drawn_over > 1 || (drawn_over == 0 && !has_no_data && self.is_drawn_area(c)) {
+                return Err(format!(
+                    "settled-no-hole-no-double: {c:?} is drawn by {drawn_over} tiles: {:?}",
+                    self.drawn
+                ));
+            }
+        }
+        if self.variant.texturized {
+            self.check_settled_drape(&selection)?;
+        }
+        if self.needs_update() {
+            return Err("idle-means-settled: the settled view asks for another pass".to_string());
+        }
+        self.reach.evicted |= self.mock().evictions > 0;
+        // Last: it runs another pass, and the reach stays that of the cases.
+        if self.variant.texturized {
+            let reach = self.reach;
+            self.check_settled_drape_sources_stable()?;
+            self.reach = reach;
+        }
+        Ok(())
+    }
+
+    /// `settled-drape-sources-stable`: once settled, a pass with
+    /// nothing changed changes no drape source, so the drape is not resolved
+    /// again.
+    pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
+        // user: settled-drape-sources-stable
+        let revision = self.app.world().resource::<VectorResolveRevision>().0;
+        self.traverse_and_check()?;
+        if self.app.world().resource::<VectorResolveRevision>().0 != revision {
+            return Err(format!(
+                "settled-drape-sources-stable: a pass over the settled view changed a drape source; drawn: {:?}",
+                self.drawn
+            ));
+        }
+        Ok(())
+    }
+
+    /// `settled-selection-is-sse-rule`, for the drape of a texturized layer:
+    /// where the selection draws nothing because the source has no data for
+    /// a selected tile (or the finest data) and no tile above it stands in,
+    /// a terrain tile drapes no scene of that tile or of one under it. The
+    /// scene of a built strict ancestor of that tile may still be draped
+    /// there: the rule's clamp-to-ground exception. A tile kept drawn under
+    /// a selected tile that failed for good drapes where it is drawn, with
+    /// the finer built scenes under it. With
+    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, nothing under a
+    /// tile without data below a tile under `min_zoom` that failed for good
+    /// is checked: the scenes drawn or pooled there drape until evicted.
+    pub(super) fn check_settled_drape(&mut self, selection: &Target) -> Result<(), String> {
+        let (max_zoom, _) = self.config();
+        let failed = self.mock().failed.clone();
+        let world = self.app.world();
+        self.reach.settled_built_under_absent |= self.rendered_tiles().iter().any(|(c, e)| {
+            world.get::<RenderedTile>(*e).unwrap().feature_ids.is_some()
+                && self.is_drawn_area(*c)
+                && selection.is_under_absent_alone(*c)
+        });
+        // A built tile with no features covers its area.
+        let shown: BTreeSet<Coords> = self.drawn.union(&self.empty_built()).copied().collect();
+        for c in all_tiles(max_zoom) {
+            if !self.is_drawn_area(c) || !selection.is_under_absent_alone(c) {
+                continue;
+            }
+            let absent = ancestors_and_self(c)
+                .filter(|a| selection.absent.contains(a))
+                .last()
+                .unwrap();
+            // Tiles kept drawn under a failed tile, and the finer built
+            // scenes under them, drape where they are drawn. Under a tile
+            // without data below a selected tile that failed for good, so do
+            // the scenes of tiles kept there once they left the view (pooled
+            // scenes under a failed tile drape until evicted).
+            let is_kept = |s: Coords| {
+                ancestors_and_self(s).any(|a| {
+                    shown.contains(&a) && selection.is_under_failed(a)
+                        || selection.is_under_failed(absent)
+                            && self.ever_kept_under_failed.contains(&a)
+                })
+            };
+            let under_absent: Vec<Coords> = draped(&self.app, &self.scene, c)
+                .into_iter()
+                .filter(|s| {
+                    ancestors_and_self(*s).any(|a| a == absent)
+                        && !is_kept(*s)
+                        && !self.starts_under_absent_below_failed(*s, selection, &failed)
+                })
+                .collect();
+            if !under_absent.is_empty() {
+                return Err(format!(
+                    "settled-selection-is-sse-rule (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
+                    self.drawn
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Mirrors `navara_ecs::memory::sync_retained_bytes` for the vector pools:
+/// the retention pools count as evictable, so the load gate reads the
+/// resident footprint without them.
+pub(super) fn sync_retained_bytes(
+    vector: Query<&TileCacheManager>,
+    mut ledger: ResMut<MemoryLedger>,
+) {
+    ledger.retained_evictable_bytes = vector
+        .iter()
+        .flat_map(|tc| tc.retained.values())
+        .map(|entry| entry.cost.total())
+        .sum();
+}

@@ -7,6 +7,7 @@ import { SSAO } from "./ssao";
 vi.mock("@navaramap/three", async () => ({
   ...(await vi.importActual("../../../navara_three/src/effects/effect")),
   ...(await vi.importActual("../../../navara_three/src/Color")),
+  ...(await vi.importActual("../../../navara_three/src/utils/replacer")),
 }));
 
 describe("SSAO.dispose", () => {
@@ -34,5 +35,15 @@ describe("SSAO.dispose", () => {
     ssao.dispose();
 
     for (const spy of spies) expect(spy).toHaveBeenCalled();
+  });
+});
+
+describe("SSAO depth mip atlas", () => {
+  it("reads its level uniforms with constant indices only", () => {
+    const ssao = new SSAO(new PerspectiveCamera(), 4, 4);
+    const shader = ssao.rawPass.depthMipAtlas.quad.material.fragmentShader;
+
+    expect(shader).toContain("levels[0]");
+    expect(shader).not.toMatch(/levels\[(?!\d+\]|DEPTH_MIP_LEVELS\])/);
   });
 });

@@ -17,7 +17,13 @@ import type { ColorRampRow } from "../colorMapAtlas";
  * needs its overlapping sources clipped (see
  * `TileTextureCompositor.renderVectorScenes`).
  */
-export type DrapeBakedMesh = { drapeTransparent: boolean };
+export type DrapeBakedMesh = {
+  drapeTransparent: boolean;
+  /** Whether the mesh's bake follows the view's zoom: a line's width is in
+   * pixels at that zoom (see `drapeLineScale.ts`), so a tile draping one
+   * bakes again when the quantized zoom changes. */
+  drapeZoomDependent?: boolean;
+};
 
 /**
  * Why a tile's composite atlas needs to be re-rendered.

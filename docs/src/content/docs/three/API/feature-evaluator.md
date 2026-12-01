@@ -48,10 +48,20 @@ type FeatureInfo = {
 ### FeatureEvaluatorCallback
 
 ```typescript
-type FeatureEvaluatorCallback = (
-  info: FeatureInfo,
-) => Partial<EvaluatedValue>;
+type FeatureEvaluatorCallback = (info: FeatureInfo) => EvaluatedResult;
 ```
+
+### EvaluatedResult :since[0.3.2]
+
+What the callback returns: the properties of [`EvaluatedValue`](#evaluatedvalue-type) to override, and optionally how they move to their new values.
+
+```typescript
+type EvaluatedResult = Partial<EvaluatedValue> & {
+  transition?: EvaluatedTransition;
+};
+```
+
+See [`Transition`](#transition-type) for `transition`.
 
 ## Methods
 
@@ -169,6 +179,7 @@ The callback function can return an object containing the following properties:
 | `outlineBlur` | `number` | Width over which the outline fades out, in 1/64 em (for text features) or screen pixels (for billboard features). Overrides the material's `outlineBlur` ([text](../../../three/material/text-material/#outlineblur), [billboard](../../../three/material/billboard-material/#outlineblur)) |
 | `emissive` | `Color` | Emissive color (for batched polygons/3D Tiles models/points/billboards/text, ignored on models without batch/feature ids). Pairs with `emissiveIntensity` and drives selective bloom. On text only the glyph fill glows, while the outline and background stay dark |
 | `emissiveIntensity` | `number` | Emissive intensity multiplier (for batched polygons/3D Tiles models/points/billboards/text) |
+| `transition` | `EvaluatedTransition` | The timing of each property of the same result that moves to its new value (for polygon and polyline features). See [`Transition`](#transition-type) |
 
 :::note
 Evaluated styles override the layer's default styles.
@@ -312,6 +323,26 @@ layer.on("featureUpdated", ({ evaluator }) => {
 });
 ```
 
+```typescript
+// Raise the clicked building over 300 ms
+let selectedId: string | undefined;
+
+view.on("featureClick", (info) => {
+  selectedId = info?.properties?.["id"] as string;
+  layer.forceUpdate();
+});
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
+    }),
+    { filters: ["id"] },
+  );
+});
+```
+
 ## EvaluatedValue Type
 
 Type definition that can be returned from the `evaluate()` callback:
@@ -419,3 +450,160 @@ type EvaluatedValue = {
 :::tip[Recommendation]
 Only return the properties you want to change from `evaluate()`. All properties are optional.
 :::
+
+## Transition Type :since[0.3.2]
+
+How a property returned from the `evaluate()` callback moves from the value the feature shows to its new value. The two values are blended on the GPU, so a running transition costs no evaluation, however many features move.
+
+```typescript
+type Transition = {
+  /** Milliseconds the blend takes */
+  duration: number;
+  /** Milliseconds from the evaluation to the start of the blend. Default 0 */
+  delay?: number;
+  /** Curve of the blend. Default "linear" */
+  easing?:
+    | "linear"
+    | "quad-in"
+    | "quad-out"
+    | "quad-in-out"
+    | "cubic-in"
+    | "cubic-out"
+    | "cubic-in-out";
+};
+
+type TransitionableProperty =
+  | "color"
+  | "opacity"
+  | "show"
+  | "height"
+  | "extrudedHeight"
+  | "width"
+  | "emissive"
+  | "emissiveIntensity";
+
+type PropertyTransition<K extends TransitionableProperty> = Transition & {
+  /** The value the blend starts from when the feature enters. Default: the
+   * value the layer draws the feature with */
+  enter?: EvaluatedValue[K];
+  /** The value the blend starts from on every evaluation */
+  from?: EvaluatedValue[K];
+};
+
+type EvaluatedTransition = {
+  [K in TransitionableProperty]?: PropertyTransition<K>;
+};
+```
+
+`transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once.
+
+- **Supported features**: polygons and polylines. On points, billboards, text, and 3D Tiles models the values apply at once.
+- **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
+- **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.
+- **Interruption**: a property that changes again while it is blending starts from the value in between.
+- **Entering features**: a feature enters when it receives its first value of any property, when its `show` turns true, and when its tile is shown again after the tiles of another zoom level hid it. Its properties with a timing then move from their `enter` value, which defaults to the value the layer draws the feature with. With a timing on `extrudedHeight`, a building rises from the layer's `extrudedHeight` when its tile appears. A property whose `enter` value is its new value applies at once, as do the values of a feature entering hidden.
+- **Hidden features**: every value of a feature that is hidden and stays hidden applies at once, so a feature shown again does not play a transition started while it was hidden. To fade a feature in when it is shown, give `opacity` an `enter` value of 0.
+- **`from`**: gives the value the property starts from on every evaluation, instead of the value it shows or its `enter` value, even when the new value is the one it already moves to. It is for an application that keeps its own timeline: with `delay` computed from the timeline's time, each evaluation places the transition at its position on the timeline, after a seek as well.
+- **`show`**: the feature stays visible for the whole blend: shown from the start of the blend when it becomes visible, hidden at its end when it becomes hidden.
+- **`width`**: a width blends when both widths are given. A change to or from the material's width switches when the blend starts.
+- **Draped layers**: a layer drawn with `clampToGround` redraws its features into the terrain's textures on every frame while a transition runs.
+- **Events**: the layer emits [`transitionStart`](../desc-types/#transitionstart) when the first of its transitions starts to blend, after its `delay`, and [`transitionEnd`](../desc-types/#transitionend) when the last one ends. The view renders every frame in between, and none while the transitions wait for their `delay`.
+
+The curves are also available as the function `ease(easing, t)`, which takes the linear progress `t` (clamped to 0-1). An application that pauses its own timeline computes the values the transitions show with it.
+
+**Example:**
+
+```typescript
+// Raise each building from the layer's extrudedHeight when its tile appears
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["height"] as number,
+      transition: { extrudedHeight: { duration: 1000, easing: "cubic-out" } },
+    }),
+    { filters: ["height"] },
+  );
+});
+```
+
+```typescript
+// Fade features in when they appear, out when their category is hidden,
+// and in again when it is shown
+const hidden = new Set<string>();
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => {
+      const visible = !hidden.has(properties?.["category"] as string);
+      return {
+        show: visible,
+        opacity: visible ? 1 : 0,
+        transition: {
+          show: { duration: 250, easing: "quad-out" },
+          opacity: { duration: 250, easing: "quad-out", enter: 0 },
+        },
+      };
+    },
+    { filters: ["category"] },
+  );
+});
+```
+
+```typescript
+import { ease } from "@navaramap/three";
+
+// Raise each building in the year it was built, on a timeline the application keeps
+const FIRST_YEAR = 1900;
+const MS_PER_YEAR = 100;
+const RISE_MS = 1000;
+let playing = true;
+let startedAt = performance.now();
+let pausedAt = 0;
+// Milliseconds into the timeline
+const timelineNow = () => (playing ? performance.now() - startedAt : pausedAt);
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  const now = timelineNow();
+  evaluator.evaluate(
+    ({ properties }) => {
+      const height = properties?.["height"] as number;
+      const year = properties?.["year"] as number;
+      // Milliseconds from now until the building starts to rise
+      const delay = (year - FIRST_YEAR) * MS_PER_YEAR - RISE_MS - now;
+      if (!playing) {
+        // Hold the values the transitions show now
+        return {
+          show: delay <= 0,
+          extrudedHeight: height * ease("quad-out", -delay / RISE_MS),
+        };
+      }
+      return {
+        show: true,
+        extrudedHeight: height,
+        transition: {
+          show: { duration: RISE_MS, delay, from: false },
+          extrudedHeight: {
+            duration: RISE_MS,
+            delay,
+            easing: "quad-out",
+            from: 0,
+          },
+        },
+      };
+    },
+    { filters: ["year", "height"] },
+  );
+});
+
+const pause = () => {
+  pausedAt = timelineNow();
+  playing = false;
+  layer.forceUpdate();
+};
+
+const resume = () => {
+  startedAt = performance.now() - pausedAt;
+  playing = true;
+  layer.forceUpdate();
+};
+```

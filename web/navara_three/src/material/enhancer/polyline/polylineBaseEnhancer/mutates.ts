@@ -15,6 +15,7 @@ import {
   Vector3 as ThreeVector3,
 } from "three";
 
+import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "../../../../tileTexture/drapeLineScale";
 import type { UniformValue } from "../../../types";
 
 import {
@@ -189,6 +190,7 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       uniforms.uOpacity = refs.uOpacity;
       uniforms.nvr_uPickingCoord = refs.nvr_uPickingCoord;
       uniforms.uDrapeRtSize = refs.uDrapeRtSize;
+      uniforms.uDrapeTexelsPerPixel = DRAPE_TEXELS_PER_PIXEL_UNIFORM;
       uniforms.uLineDashRow = refs.uLineDashRow;
       uniforms.uLineBlur = refs.uLineBlur;
       uniforms.nvr_tLineGradient = refs.nvr_tLineGradient;
@@ -217,6 +219,9 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       // Batch texture
       if (refs.batchDataTexture) {
         uniforms.batchDataTexture = refs.batchDataTexture;
+      }
+      if (refs.nvr_transitionTime) {
+        uniforms.nvr_transitionTime = refs.nvr_transitionTime;
       }
 
       // External shared uniforms
@@ -255,11 +260,15 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     setBatchDataTexture: (texture: UniformValue<Texture | null>): void => {
       refs.batchDataTexture = texture;
     },
+    setBatchTransitionTime: (time: UniformValue<number>): void => {
+      refs.nvr_transitionTime = time;
+    },
     setPickingCoord: (coord: ThreeVector2): void => {
       refs.nvr_uPickingCoord.value.copy(coord);
     },
     setExternalRefs: (externalRefs: {
       batchDataTexture?: UniformValue<Texture | null>;
+      batchTransitionTime?: UniformValue<number>;
       viewportAndPixelRatio?: {
         value: [x: number, y: number, z: number] | undefined | null;
       };
@@ -276,6 +285,9 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     }): void => {
       if (externalRefs.batchDataTexture) {
         refs.batchDataTexture = externalRefs.batchDataTexture;
+      }
+      if (externalRefs.batchTransitionTime) {
+        refs.nvr_transitionTime = externalRefs.batchTransitionTime;
       }
       if (externalRefs.viewportAndPixelRatio) {
         refs.viewportAndPixelRatio = externalRefs.viewportAndPixelRatio;

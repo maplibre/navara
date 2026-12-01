@@ -113,6 +113,8 @@ export type PolylineBaseProps = {
 
   // Batch texture
   batchDataTexture?: UniformValue<Texture | null>;
+  /** Transition clock of the batch texture, bound as `nvr_transitionTime`. */
+  batchTransitionTime?: UniformValue<number>;
 
   // When batchColorEnabled is true, material.color is set to white and actual colors come from batch texture
   batchColorEnabled?: boolean;
@@ -181,6 +183,9 @@ export type PolylineBaseRefs = {
   uOpacity: UniformValue<number>;
   nvr_uPickingCoord: UniformValue<Vector2>;
   uDrapeRtSize: UniformValue<number>;
+  /** Not a per-material ref: `updateUniforms` binds the shared
+   * `DRAPE_TEXELS_PER_PIXEL_UNIFORM`, which the compositor sets per bake. */
+  uDrapeTexelsPerPixel?: UniformValue<number>;
   uLineDashRow: UniformValue<number>;
   uLineBlur: UniformValue<number>;
   /** The gradient's ramp; `null` until the line has a gradient. */
@@ -195,6 +200,7 @@ export type PolylineBaseRefs = {
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
+  nvr_transitionTime?: UniformValue<number>;
   tLineDashAtlas?: { value: Texture | null | undefined };
   tLineDashSegments?: { value: Texture | null | undefined };
   tGlobeDepth?: { value: Texture | null | undefined };
@@ -251,6 +257,8 @@ export type PolylineBaseMutates = Mutates<
      * This is needed because batchDataTexture is an external ref passed via props.
      */
     setBatchDataTexture: (texture: UniformValue<Texture | null>) => void;
+    /** Set the transition clock ref, an external ref like the batch data texture. */
+    setBatchTransitionTime: (time: UniformValue<number>) => void;
     /**
      * Set the picking coordinate.
      * This is needed to update the picking coordinate uniform.
@@ -264,6 +272,7 @@ export type PolylineBaseMutates = Mutates<
      */
     setExternalRefs: (externalRefs: {
       batchDataTexture?: UniformValue<Texture | null>;
+      batchTransitionTime?: UniformValue<number>;
       viewportAndPixelRatio?: {
         value: [x: number, y: number, z: number] | undefined | null;
       };

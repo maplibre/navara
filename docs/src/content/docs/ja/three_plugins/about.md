@@ -21,6 +21,7 @@ navara_three（コア: ThreeView, Plugin, addPlugin）
         ├── CesiumIonPlugin（Cesium Ion quantized-mesh 地形）
         ├── TileJsonPlugin（TileJSON 3.0.0 タイルソースの登録）
         ├── StreetLightsPlugin（夜の街灯・屋上灯・車）
+        ├── CZMLPlugin（スタイルが時間変化する CZML ドキュメント）
         ├── DevtoolsPlugin（開発用ツール：プロファイラー、レイヤーとカメラのインスペクター）
         └── MaterialSchemaPlugin（スタイル UI 向けに、レイヤーのマテリアルとスタイルを JSON で提供。
                                   スキーマ自体は @navaramap/material-schema）
@@ -37,6 +38,7 @@ import {
   CesiumIonPlugin,
   TileJsonPlugin,
   StreetLightsPlugin,
+  CZMLPlugin,
   moveOverlayElement,
   DevtoolsPlugin,
   MaterialSchemaPlugin,
@@ -64,6 +66,10 @@ TileJSON 3.0.0 ドキュメントを取得し、`addSource()` を通じて単一
 ### StreetLightsPlugin :since[0.3.2]
 
 ベクトルタイルセットの道路と建物を、それぞれのソースとプロパティのリーダーとともに受け取り、路面を描き、ズーム 14 のタイルを位置の周辺にストリーミングして、道路に沿った街灯、リーダーが選んだ屋上の赤い灯、道路の区間を走る車を配置するプラグインです。街灯と屋上灯は `start()` に渡した Selective Effect（組み込みの Bloom など）に参加します。詳細は [StreetLightsPlugin](../streetlightsplugin/) を参照してください。
+
+### CZMLPlugin :since[0.3.2]
+
+形状が固定でスタイルまたは表示状態が時間変化する CZML ドキュメントを読み込み、ポリゴン、ポリライン、ラベルをレイヤーとして表示するプラグインです。再生中は、サンプルされた高さと色が GPU 上の transition で次のサンプルの値へ移り、`setTime()` または `setSample()` で別の時刻へ移動できます。詳細は [CZMLPlugin](../czmlplugin/) を、対応するプロパティは [Supported CZML](../czmlplugin/supported-features/) を参照してください。
 
 ### DevtoolsPlugin :since[0.3.2]
 

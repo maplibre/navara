@@ -7,6 +7,7 @@ export const DEFAULT_BASE_PROPS: Required<
   Omit<
     PolylineBaseProps,
     | "batchDataTexture"
+    | "batchTransitionTime"
     | "minMaxHeight"
     | "groundHeightRange"
     | "viewportAndPixelRatio"

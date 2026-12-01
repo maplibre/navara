@@ -41,6 +41,11 @@ import {
   type TileScene,
 } from "../scene";
 
+import {
+  DRAPE_TEXELS_PER_PIXEL_UNIFORM,
+  DrapeLineRebakeTurns,
+  nextDrapeLineZoom,
+} from "./drapeLineScale";
 import type { SlotPlan } from "./SlotPlanner";
 import { TileTextureCache } from "./TileTextureCache";
 import type {
@@ -191,6 +196,12 @@ export class TileTextureCompositor {
    * this to size its lazily-allocated drape render targets and to compute the
    * per-tile GPU byte cost it reports to the memory ledger. */
   readonly size: number;
+  /** The view's zoom (MapLibre's, for 512-pixel tiles), quantized, that
+   * draped lines are baked at; undefined until the view knows it (see
+   * `drapeLineScale.ts`). */
+  lineZoom: number | undefined;
+  /** Turns for the line re-bakes a change of {@link lineZoom} asks for. */
+  readonly lineRebakes = new DrapeLineRebakeTurns();
   private readonly texturizedScenes: TexturizedSceneByTileCoordinates;
   private readonly mercatorY: (lat: number) => number;
   // Single camera shared by every drape bake (vector and raster), re-framed
@@ -395,8 +406,19 @@ export class TileTextureCompositor {
       }[];
     }[],
     renderTargets: WebGLRenderTarget[],
-    { antialias = true }: { antialias?: boolean } = {},
+    {
+      antialias = true,
+      lineTexelsPerPixel = 1,
+    }: {
+      antialias?: boolean;
+      /** Drape texels per pixel of line width on this terrain tile (see
+       * `drapeLineScale.ts`). */
+      lineTexelsPerPixel?: number;
+    } = {},
   ): void {
+    // Every flat polyline material reads it; the bakes below run before the
+    // next call sets it again.
+    DRAPE_TEXELS_PER_PIXEL_UNIFORM.value = lineTexelsPerPixel;
     this.bakeSlotTargets(
       slots,
       renderTargets,
@@ -453,6 +475,16 @@ export class TileTextureCompositor {
       },
       antialias ? () => this.acquireMsaaBakeTarget() : undefined,
     );
+  }
+
+  /** Start a frame: hand out the frame's line re-bake turns, and record the
+   * view's zoom for draped lines, quantized (see `nextDrapeLineZoom`). A tile
+   * draping a line bakes it again on its turn when the quantized value
+   * changes. An unknown zoom keeps the last one. */
+  setLineZoom(zoom: number | undefined): void {
+    this.lineRebakes.beginFrame();
+    if (zoom === undefined || !Number.isFinite(zoom)) return;
+    this.lineZoom = nextDrapeLineZoom(this.lineZoom, zoom);
   }
 
   /** The shared multisampled vector-bake target, allocated on first use.

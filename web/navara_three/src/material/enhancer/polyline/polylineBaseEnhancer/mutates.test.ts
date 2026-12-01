@@ -2,6 +2,7 @@ import { Vector2, type DataTexture } from "three";
 import { describe, expect, it } from "vitest";
 
 import { Color } from "../../../../Color";
+import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "../../../../tileTexture/drapeLineScale";
 import type { ShaderUniforms } from "../../MaterialEnhancer";
 
 import { packLineGradient } from "./gradient";
@@ -60,6 +61,16 @@ describe("polylineBaseEnhancer/mutates", () => {
       expect(uniforms.nvr_uPickable?.value).toBe(1);
       expect(uniforms.uDrapeRtSize?.value).toBe(1024);
       expect(uniforms.uOpacity?.value).toBe(0.4);
+    });
+
+    it("should share the drape line scale every bake sets", () => {
+      const mutates = createBaseMutates(false);
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, DEFAULT_BASE_STATE);
+
+      expect(uniforms.uDrapeTexelsPerPixel).toBe(
+        DRAPE_TEXELS_PER_PIXEL_UNIFORM,
+      );
     });
   });
 
@@ -199,6 +210,21 @@ describe("polylineBaseEnhancer/mutates", () => {
       const coord = uniforms.nvr_uPickingCoord as { value: Vector2 };
       expect(coord.value.x).toBe(100);
       expect(coord.value.y).toBe(200);
+    });
+  });
+
+  describe("setBatchTransitionTime", () => {
+    it("should bind the transition clock ref as nvr_transitionTime", () => {
+      const mutates = createBaseMutates(false);
+      mutates.update(DEFAULT_BASE_STATE);
+
+      const timeRef = { value: 0 };
+      mutates.setBatchTransitionTime(timeRef);
+
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, DEFAULT_BASE_STATE);
+
+      expect(uniforms.nvr_transitionTime).toBe(timeRef);
     });
   });
 });

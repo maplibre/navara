@@ -248,6 +248,16 @@ way (`activate_if_changed`, `is_drawn_regardless_of_activation`: draped, and
 not a polygon with an outline, which follows `active`), and the `is_rendered`
 report from the frontend is not echoed back as a change either.
 
+A drape with lines bakes again also when a line's width in drape texels
+changes: when the view's quantized zoom moves to another step
+(`drapeLineScale.ts`), which changes it on every visible tile at once, or when
+the terrain tile's level, unreadable at its first bake, becomes readable (a
+tile looks it up again each frame until then). These re-bakes take
+turns (`DrapeLineRebakeTurns`): each frame grants
+`DRAPE_LINE_REBAKES_PER_FRAME` of the tiles that asked in the frame before,
+the largest on screen first, and the others keep their last bake while the
+view asks for another frame. A content change still bakes at once.
+
 ## Scheme cases
 
 The vector data is always WebMercator; only the **terrain** scheme varies. The WM

@@ -86,13 +86,13 @@ The gotchas, verified behavior and patterns live in `references/`, one file per 
 
 **Tier 2, Imperative API** — per-feature evaluation, spatial queries, math.
 
-- [feature-evaluator.md](references/feature-evaluator.md) — per-feature (data-driven) styling with `FeatureEvaluator`.
+- [feature-evaluator.md](references/feature-evaluator.md) — per-feature (data-driven) styling with `FeatureEvaluator`, and transitions (highlights, fades, timelines) blended on the GPU.
 - [picking-and-events.md](references/picking-and-events.md) — click/hover picking, pointer events, picking a position on terrain or in the depth buffer.
 - [placement-and-math.md](references/placement-and-math.md) — placing meshes/models at a lng/lat or on the ground, terrain height sampling, tangent frames, geodesic/ECEF math.
 
 **Tier 3, Plugins** — reusable purpose-built features.
 
-- [plugins.md](references/plugins.md) — built-in plugins (photoreal scene, attribution, TileJSON, street lights, person view, DOM overlays, Cesium Ion, MapLibre style) and writing your own.
+- [plugins.md](references/plugins.md) — built-in plugins (photoreal scene, attribution, TileJSON, street lights, person view, DOM overlays, Cesium Ion, CZML, MapLibre style) and writing your own.
 
 **Tier 4, Custom descriptors** — your own meshes/effects/lights with access to the render pipeline.
 

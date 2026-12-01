@@ -874,8 +874,8 @@ pub fn create_flat_polyline_geometry(
     let line_length = distances[n - 1];
     // Every tile that holds an end of the line, its own or one in its clip
     // buffer, caps it; the bake keeps only the part inside the tile. An end
-    // farther outside than the buffer, or a cap wider than it, is cut at the
-    // tile's edge, as the line's sides are.
+    // outside a tile by more than the buffer but by less than half the line
+    // width has its cap cut at that tile's edge, as the line's sides are.
     let line_ends = match options.ends {
         _ if closed => 0,
         Some((start, end)) => start as u32 | (end as u32) << 1,
