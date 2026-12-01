@@ -5,12 +5,12 @@
   },
   "private": true,
   "dependencies": {
-    "@hono/node-server": "2.1.9",
+    "@hono/node-server": "2.1.11",
     "canvas": "3.2.3",
-    "hono": "4.13.19"
+    "hono": "4.13.22"
   },
   "devDependencies": {
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "tsx": "4.23.15"
   }
 }

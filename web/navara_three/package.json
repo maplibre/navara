@@ -78,7 +78,7 @@
     "@tweakpane/core": "2.0.5",
     "@types/draco3d": "1.4.10",
     "@types/geojson": "7946.0.16",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/stats.js": "0.17.4",
     "@types/three": "0.187.0",
     "ajv": "8.20.0",
@@ -91,13 +91,13 @@
     "postprocessing": "6.39.6",
     "sharp": "0.35.5",
     "shiki": "4.6.0",
-    "tailwind-merge": "3.7.0",
+    "tailwind-merge": "3.7.1",
     "tailwindcss": "4.3.5",
     "tailwindcss-animate": "1.0.7",
     "three": "0.187.0",
     "tsx": "4.23.15",
     "tweakpane": "4.0.5",
-    "vite-plugin-glsl": "1.6.3",
+    "vite-plugin-glsl": "1.6.4",
     "vite-plugin-static-copy": "4.1.1"
   }
 }
