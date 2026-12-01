@@ -572,6 +572,16 @@ describe("TileTextureCompositor.setLineZoom", () => {
     compositor.setLineZoom(11.9);
     expect(compositor.lineZoom).toBe(12);
   });
+
+  it("starts each frame's line re-bake turns", () => {
+    const { compositor } = setup();
+    compositor.setLineZoom(12);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(false);
+    expect(compositor.lineRebakes.waiting).toBe(true);
+    compositor.setLineZoom(12);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(true);
+    expect(compositor.lineRebakes.waiting).toBe(false);
+  });
 });
 
 describe("TileTextureCompositor.renderRasterTiles", () => {

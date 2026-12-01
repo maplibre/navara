@@ -1,3 +1,5 @@
+import type { TileHandle } from "@navaramap/core";
+
 /**
  * Width of draped (clamp-to-ground) lines in the vector bake.
  *
@@ -14,6 +16,11 @@
  * wavering around a rounding boundary does not re-bake every frame, and a line
  * is drawn up to `2^(STEP / 2 + HYSTERESIS)` (about 23%) wider or narrower than
  * its width.
+ *
+ * A change of the quantized zoom asks every visible tile draping a line to
+ * bake again. {@link DrapeLineRebakeTurns} spreads those bakes over frames,
+ * the tiles largest on screen first; until its turn a tile keeps its old
+ * bake.
  *
  * A line thinner than one drape texel is drawn one texel wide and fades by
  * its width instead (see `flatPolyline.vert.glsl`), as a coverage sample
@@ -78,4 +85,44 @@ export function drapeTexelsPerPixel(
   mercatorWidth: number,
 ): number {
   return size / (WORLD_PIXELS_AT_ZOOM_0 * 2 ** zoom * mercatorWidth);
+}
+
+/** Tiles a frame lets bake their lines again for a new quantized zoom or
+ * once their level is known (see {@link DrapeLineRebakeTurns}). */
+export const DRAPE_LINE_REBAKES_PER_FRAME = 6;
+
+/**
+ * Turns for line re-bakes that no content change asks for. A tile asks during
+ * a frame's render with how large it is on screen, and the next frame grants
+ * the {@link DRAPE_LINE_REBAKES_PER_FRAME} largest; a tile that is not
+ * granted keeps its bake and asks again. A content change bakes at once,
+ * outside these turns.
+ */
+export class DrapeLineRebakeTurns {
+  private readonly asked = new Map<TileHandle, number>();
+  private readonly granted = new Set<TileHandle>();
+
+  /** Start a frame: grant the largest of the last frame's asks. */
+  beginFrame(): void {
+    this.granted.clear();
+    if (this.asked.size === 0) return;
+    const asked = [...this.asked].sort((a, b) => b[1] - a[1]);
+    for (const [handle] of asked.slice(0, DRAPE_LINE_REBAKES_PER_FRAME)) {
+      this.granted.add(handle);
+    }
+    this.asked.clear();
+  }
+
+  /** Whether tile `handle` bakes its lines now; otherwise it asks for a turn
+   * next frame, `screenSize` ranking it. */
+  take(handle: TileHandle, screenSize: number): boolean {
+    if (this.granted.delete(handle)) return true;
+    this.asked.set(handle, screenSize);
+    return false;
+  }
+
+  /** Whether a tile waits for a turn, so the view must draw another frame. */
+  get waiting(): boolean {
+    return this.asked.size > 0;
+  }
 }

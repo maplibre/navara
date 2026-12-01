@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 
 import {
+  DRAPE_LINE_REBAKES_PER_FRAME,
+  DrapeLineRebakeTurns,
   drapeTexelsPerPixel,
   nextDrapeLineZoom,
   quantizeDrapeLineZoom,
@@ -72,5 +74,37 @@ describe("nextDrapeLineZoom", () => {
 
   it("jumps to the zoom's own step on a large change", () => {
     expect(nextDrapeLineZoom(12, 14.1)).toBe(14);
+  });
+});
+
+describe("DrapeLineRebakeTurns", () => {
+  it("grants the largest tiles that asked in the last frame", () => {
+    const turns = new DrapeLineRebakeTurns();
+    const count = DRAPE_LINE_REBAKES_PER_FRAME + 2;
+    const handles = Array.from({ length: count }, (_, i) => BigInt(i));
+    // A tile's screen size grows with its handle.
+    const takeAll = () => handles.filter((h) => turns.take(h, Number(h)));
+
+    turns.beginFrame();
+    expect(takeAll()).toEqual([]);
+    expect(turns.waiting).toBe(true);
+
+    turns.beginFrame();
+    expect(takeAll()).toEqual(handles.slice(2));
+    expect(turns.waiting).toBe(true);
+
+    turns.beginFrame();
+    expect(takeAll().slice(0, 2)).toEqual(handles.slice(0, 2));
+  });
+
+  it("waits for nothing once every tile had its turn", () => {
+    const turns = new DrapeLineRebakeTurns();
+    turns.beginFrame();
+    turns.take(1n, 1);
+    turns.beginFrame();
+    expect(turns.take(1n, 1)).toBe(true);
+    expect(turns.waiting).toBe(false);
+    turns.beginFrame();
+    expect(turns.waiting).toBe(false);
   });
 });

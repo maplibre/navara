@@ -9,6 +9,7 @@ import {
 import { describe, expect, it, vi } from "vitest";
 
 import { TexturizedSceneByTileCoordinates } from "../../scene";
+import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 import type { CompositeLayer } from "../../tileTexture/types";
 
 import { TileMesh } from ".";
@@ -85,6 +86,8 @@ function makeTile({
     size: atlasSize,
     // The view's zoom, quantized; see `setLineZoom`.
     lineZoom: undefined as number | undefined,
+    // `frame` starts each frame's turns, as `setLineZoom` does.
+    lineRebakes: new DrapeLineRebakeTurns(),
     // The MRT composite pass runs only when dirty, and _onBeforeRender returns
     // right after the vector bake when it isn't.
     cache: { isDirty: vi.fn().mockReturnValue(false) },
@@ -160,8 +163,15 @@ function renderTargetCount(tile: TileMesh): number {
 }
 
 /** Invoke the private onBeforeRender hook (args are ignored by the impl). */
+/** Render one frame of `tile`, starting the frame's line re-bake turns
+ * first as the view does. */
 function frame(tile: TileMesh) {
-  (tile as unknown as { _onBeforeRender: () => void })._onBeforeRender();
+  const t = tile as unknown as {
+    _onBeforeRender: () => void;
+    compositor: { lineRebakes: DrapeLineRebakeTurns };
+  };
+  t.compositor.lineRebakes.beginFrame();
+  t._onBeforeRender();
 }
 
 describe("TileMesh vector bake dirty-gating", () => {
@@ -280,14 +290,14 @@ describe("TileMesh vector bake dirty-gating", () => {
 });
 
 describe("TileMesh draped line width", () => {
-  it("re-bakes draped lines when the quantized zoom changes", () => {
+  it("re-bakes draped lines on its turn after the quantized zoom changes", () => {
     const {
       tile,
       compositor,
       texturizedScenes,
       renderVectorScenes,
       getVectorTileStates,
-    } = makeTile();
+    } = makeTile({ level: 12 });
     getVectorTileStates.mockReturnValue([state("a", 1n)]);
     texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
 
@@ -295,9 +305,43 @@ describe("TileMesh draped line width", () => {
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(1);
 
+    // The frame the zoom changes in asks for a turn; the next one grants it.
     compositor.lineZoom = 12.5;
     frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+    expect(compositor.lineRebakes.waiting).toBe(true);
+    frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: expect.closeTo(2 ** -0.5, 10),
+    });
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(compositor.lineRebakes.waiting).toBe(false);
+  });
+
+  it("bakes a content change at once at the current zoom", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile({ level: 12 });
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+
+    compositor.lineZoom = 12;
+    frame(tile);
+    compositor.lineZoom = 12.5;
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: expect.closeTo(2 ** -0.5, 10),
+    });
+    // That bake already drew the lines at the new zoom.
+    frame(tile);
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
   });
@@ -369,7 +413,7 @@ describe("TileMesh draped line width", () => {
     expect(renderVectorScenes).toHaveBeenCalledTimes(1);
   });
 
-  it("bakes again once the tile's level can be read", () => {
+  it("bakes once while the tile's level cannot be read, and again once it can", () => {
     const {
       tile,
       ctx,
@@ -383,15 +427,26 @@ describe("TileMesh draped line width", () => {
     const getTile = (
       ctx as unknown as { tileHandler: { getTile: ReturnType<typeof vi.fn> } }
     ).tileHandler.getTile;
-    getTile.mockReturnValueOnce(undefined);
+    const readable = getTile.getMockImplementation() as () => unknown;
+    getTile.mockImplementation(() => undefined);
 
     compositor.lineZoom = 12;
+    for (let i = 0; i < 5; i++) frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: 1,
+    });
+    // Each frame looks the level up again, and only that.
+    expect(getTile).toHaveBeenCalledTimes(5);
+
+    getTile.mockImplementation(readable);
     frame(tile);
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
     expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
       lineTexelsPerPixel: 0.5,
     });
+    frame(tile);
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
   });

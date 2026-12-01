@@ -36,6 +36,7 @@ import {
   NoColorSpace,
   MeshBasicMaterial,
   LinearFilter,
+  type Camera,
 } from "three";
 import invariant from "tiny-invariant";
 
@@ -101,6 +102,10 @@ import { VectorDrapeResolver } from "./vectorDrapeResolver";
 
 export type TileMaterial = MeshBasicMaterial | MeshLambertMaterial;
 
+// Scratch vectors for `TileMesh.screenSize`.
+const _sphereCenter = new Vector3();
+const _cameraPosition = new Vector3();
+
 /** GPU bytes for one drape render target at side length `size`: size² RGBA. */
 function drapeRtBytes(size: number): number {
   return size * size * 4;
@@ -154,6 +159,8 @@ export class TileMesh
   private reportedDrapeGpuBytes = 0;
   // Whether the frame being rendered drew this tile.
   private drawnInFrame = false;
+  // The camera the tile was last drawn with (see `screenSize`).
+  private renderCamera: Camera | undefined;
   // Whether the tile gave its drape memory back since it was last drawn.
   private drapeGpuMemoryReleased = false;
   private _waterMaskWaves: WaterWavesRef | undefined;
@@ -228,6 +235,7 @@ export class TileMesh
       texturizedSceneIndexFrom: this.texturizedSceneIndexFrom,
       material: () => this.material,
       reportDrapeGpuBytes: () => this.reportDrapeGpuBytesIfChanged(),
+      screenSize: () => this.screenSize(),
     });
 
     this.rasterDrape = isGeographicTiling
@@ -307,9 +315,14 @@ export class TileMesh
     this.reportDrapeGpuBytesIfChanged();
   }
 
-  private _onBeforeRender = () => {
+  private _onBeforeRender = (
+    _renderer: unknown,
+    _scene: unknown,
+    camera: Camera,
+  ) => {
     if (!this.visible) return;
     this.drawnInFrame = true;
+    this.renderCamera = camera;
 
     // Drape resolvers (see `drapeResolver.ts`): each refreshes its Rust-resolved
     // slots on a revision bump and re-bakes on a slot/content signature change.
@@ -337,6 +350,17 @@ export class TileMesh
     );
     if (baked) this.reportDrapeGpuBytesIfChanged();
   };
+
+  /** How large the tile is from the camera it is drawn with: its bounding
+   * sphere's radius over its distance, 1 from inside it. */
+  private screenSize(): number {
+    const sphere = this.geometry.boundingSphere;
+    if (!sphere || !this.renderCamera) return 0;
+    _sphereCenter.copy(sphere.center).applyMatrix4(this.matrixWorld);
+    _cameraPosition.setFromMatrixPosition(this.renderCamera.matrixWorld);
+    const distance = _sphereCenter.distanceTo(_cameraPosition);
+    return sphere.radius / Math.max(distance, sphere.radius);
+  }
 
   // The skirt casts no shadow.
   private _onBeforeShadow = () => {

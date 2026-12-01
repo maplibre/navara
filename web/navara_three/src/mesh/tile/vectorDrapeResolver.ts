@@ -89,6 +89,9 @@ export type VectorDrapeHost = {
   material: () => TileMaterial;
   /** Re-report the tile's drape GPU footprint after the RT pool changed. */
   reportDrapeGpuBytes: () => void;
+  /** How large the tile is on screen, any measure that ranks tiles: the
+   * larger ones re-bake their lines first (see `DrapeLineRebakeTurns`). */
+  screenSize: () => number;
 };
 
 /**
@@ -108,6 +111,12 @@ export class VectorDrapeResolver implements DrapeResolver {
   private renderTargets: WebGLRenderTarget[] = [];
   // Signature of the last baked slot set; a change drives a re-bake + re-bind.
   private prevSignature = "";
+  // Whether the last signature has a scene drawing lines, whose width
+  // follows the view's zoom.
+  private zoomDependent = false;
+  // Drape texels per pixel of line width of the last bake. Baking the lines
+  // again at another value waits for a turn (see `DrapeLineRebakeTurns`).
+  private bakedLineTexelsPerPixel = 1;
   // Whether Rust handed this tile new sources since `vectorSlots` was read.
   // Starts set so a new tile reads them on its first render.
   private sourcesChanged = true;
@@ -147,26 +156,42 @@ export class VectorDrapeResolver implements DrapeResolver {
       this.syncRenderTargets();
     }
 
-    // Re-bake the offscreen vector scenes only when the resolved slots or their
-    // backing scenes changed; otherwise the existing render targets stay valid.
+    // Re-bake the offscreen vector scenes at once when the resolved slots or
+    // their backing scenes changed. Lines whose width in texels changed with
+    // the view's zoom, or once the tile's level is known, re-bake on their
+    // turn; until then the existing render targets stay valid.
     const signature = this.signature();
     if (signature !== this.prevSignature) {
       this.prevSignature = signature;
-      const lineTexelsPerPixel = this.lineTexelsPerPixel();
-      this.host.compositor.renderVectorScenes(
-        this.vectorSlots,
-        this.renderTargets,
-        {
-          antialias: !this.pickBake,
-          lineTexelsPerPixel: lineTexelsPerPixel ?? 1,
-        },
-      );
-      // Without the tile's level the lines were baked one texel per pixel;
-      // bake them again next frame.
-      if (lineTexelsPerPixel === undefined) this.prevSignature = "";
-      this.bindSlots();
-      this.host.compositor.markDirty(this.host.handle, "vector-revision");
+      // Without the tile's level the lines are baked one texel per pixel,
+      // and again on a turn once it is known.
+      this.bake(this.lineTexelsPerPixel() ?? 1);
+      return;
     }
+    if (!this.zoomDependent) return;
+    const lineTexelsPerPixel = this.lineTexelsPerPixel();
+    if (
+      lineTexelsPerPixel === undefined ||
+      lineTexelsPerPixel === this.bakedLineTexelsPerPixel ||
+      !this.host.compositor.lineRebakes.take(
+        this.host.handle,
+        this.host.screenSize(),
+      )
+    ) {
+      return;
+    }
+    this.bake(lineTexelsPerPixel);
+  }
+
+  private bake(lineTexelsPerPixel: number) {
+    this.bakedLineTexelsPerPixel = lineTexelsPerPixel;
+    this.host.compositor.renderVectorScenes(
+      this.vectorSlots,
+      this.renderTargets,
+      { antialias: !this.pickBake, lineTexelsPerPixel },
+    );
+    this.bindSlots();
+    this.host.compositor.markDirty(this.host.handle, "vector-revision");
   }
 
   syncMaterialSlots(): void {
@@ -325,10 +350,10 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Identity of the current slot set + the backing scenes' content, and the
-   * quantized zoom while a scene draws lines, whose width follows it. A change
-   * means the offscreen scenes must be re-baked and the per-slot material state
-   * re-bound.
+   * Identity of the current slot set + the backing scenes' content, and
+   * whether a scene draws lines, recorded in {@link zoomDependent}. A change
+   * means the offscreen scenes must be re-baked and the per-slot material
+   * state re-bound.
    */
   private signature(): string {
     let zoomDependent = false;
@@ -347,14 +372,14 @@ export class VectorDrapeResolver implements DrapeResolver {
         return `${slot.layerId}[${sourceSig}]`;
       })
       .join("|");
-    return zoomDependent
-      ? `${slotsSig}~${this.host.compositor.lineZoom}`
-      : slotsSig;
+    this.zoomDependent = zoomDependent;
+    return zoomDependent ? `${slotsSig}~lines` : slotsSig;
   }
 
   /** Drape texels per pixel of line width on this tile at the view's
    * quantized zoom; one until the view knows its zoom, and undefined while
-   * the tile's level cannot be read. */
+   * the tile's level cannot be read, which is looked up again on each call
+   * until it can. */
   private lineTexelsPerPixel(): number | undefined {
     const zoom = this.host.compositor.lineZoom;
     if (zoom === undefined) return 1;

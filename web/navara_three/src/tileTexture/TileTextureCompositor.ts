@@ -43,6 +43,7 @@ import {
 
 import {
   DRAPE_TEXELS_PER_PIXEL_UNIFORM,
+  DrapeLineRebakeTurns,
   nextDrapeLineZoom,
 } from "./drapeLineScale";
 import type { SlotPlan } from "./SlotPlanner";
@@ -199,6 +200,8 @@ export class TileTextureCompositor {
    * draped lines are baked at; undefined until the view knows it (see
    * `drapeLineScale.ts`). */
   lineZoom: number | undefined;
+  /** Turns for the line re-bakes a change of {@link lineZoom} asks for. */
+  readonly lineRebakes = new DrapeLineRebakeTurns();
   private readonly texturizedScenes: TexturizedSceneByTileCoordinates;
   private readonly mercatorY: (lat: number) => number;
   // Single camera shared by every drape bake (vector and raster), re-framed
@@ -474,10 +477,12 @@ export class TileTextureCompositor {
     );
   }
 
-  /** Record the view's zoom for draped lines, quantized (see
-   * `nextDrapeLineZoom`); a tile draping a line bakes it again when the
-   * quantized value changes. An unknown zoom keeps the last one. */
+  /** Start a frame: hand out the frame's line re-bake turns, and record the
+   * view's zoom for draped lines, quantized (see `nextDrapeLineZoom`). A tile
+   * draping a line bakes it again on its turn when the quantized value
+   * changes. An unknown zoom keeps the last one. */
   setLineZoom(zoom: number | undefined): void {
+    this.lineRebakes.beginFrame();
     if (zoom === undefined || !Number.isFinite(zoom)) return;
     this.lineZoom = nextDrapeLineZoom(this.lineZoom, zoom);
   }
