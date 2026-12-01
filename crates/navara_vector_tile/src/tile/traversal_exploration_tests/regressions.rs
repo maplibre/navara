@@ -461,3 +461,33 @@ fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
     )
     .unwrap();
 }
+
+/// As above on a clamp-to-ground layer, whose root may stand in for the
+/// selected tiles under it.
+#[test]
+fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        tight_budget: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        GlanceOverBudget(3),
+        Deliver(147),
+        Turn(-2),
+        FailUnderAbsentAndTurn(4),
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        ZoomOut,
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
