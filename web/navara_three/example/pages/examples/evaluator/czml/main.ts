@@ -65,6 +65,18 @@ const basemap = await tilejson.addSource({
 view.addLayer({ type: "raster", source: basemap });
 
 const doc = await czml.load({ url: CZML_DATASETS.gistempWarming.url });
+// The layers build their features after the load resolves, and the first
+// frame drawing them can take long (shader compilation); the playback starts
+// after that frame, so it does not run ahead of what is shown.
+await Promise.all(
+  doc.layers.map(
+    (layer) =>
+      new Promise<void>((resolve) =>
+        layer.once("featureCreated", () => resolve()),
+      ),
+  ),
+);
+await new Promise<void>((resolve) => view.once("postRender", () => resolve()));
 const last = doc.times.length - 1;
 const play = () => {
   if (doc.sample === last) doc.setSample(0);
