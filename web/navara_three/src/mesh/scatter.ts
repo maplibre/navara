@@ -496,6 +496,12 @@ const Z_AXIS = new Vector3(0, 0, 1);
  * share, and the tile re-sorts before the camera can move it further.
  */
 const MARGIN = 0.15;
+/**
+ * How far an instance's shadow reaches, in instance heights: as far as a sun
+ * 10° above the horizon casts it. An instance out of view further than this
+ * from the view's edge casts no shadow into it, so it is not drawn.
+ */
+const SHADOW_REACH = 6;
 
 const _p = new Vector3();
 const _up = new Vector3();
@@ -1320,8 +1326,21 @@ export class ScatterMesh extends ModelMesh {
         x - r * (1 + tanX) > depth * tanX ||
         y - r * (1 + tanY) > depth * tanY
       ) {
+        if (!castsShadow) continue;
+        // A shadow under 2 pixels shows nothing, impostor or not.
         const pixels = heights[i] / (Math.hypot(dx, dy, dz) * scale);
-        if (castsShadow && pixels * (1 + MARGIN) >= smallest) put(coarsest, i);
+        if (pixels * (1 + MARGIN) < Math.max(smallest, SMALLEST)) continue;
+        // Nor does one that cannot fall in view: it reaches at most
+        // `SHADOW_REACH` heights from the instance.
+        const reach = r * (1 + SHADOW_REACH);
+        if (
+          depth < -reach ||
+          x - reach * (1 + tanX) > depth * tanX ||
+          y - reach * (1 + tanY) > depth * tanY
+        ) {
+          continue;
+        }
+        put(coarsest, i);
         continue;
       }
       const mpp = depth * scale;
