@@ -1255,13 +1255,6 @@
         "applies": "reload"
       },
       {
-        "name": "speed",
-        "kind": "number",
-        "doc": "Meters per second the instances along lines drive along their row: forward on rows right of the line (and on it), backward on rows left of it. Needs a view that renders every frame (`animation: true`). Defaults to `0`: they stand still.",
-        "default": 0,
-        "applies": "live"
-      },
-      {
         "name": "size",
         "kind": "number",
         "doc": "Height of an instance in meters. The model's own height when absent (`12` for trees). An update with `null` or `undefined` clears it.",
@@ -1388,13 +1381,6 @@
         "kind": "number",
         "doc": "Heading of every instance in degrees clockwise: from north in polygons and at points, from the line's direction along lines (turned half a turn on rows left of the line). A stable random heading per instance when absent. An update with `null` or `undefined` clears it.",
         "applies": "reload"
-      },
-      {
-        "name": "speed",
-        "kind": "number",
-        "doc": "Meters per second the instances along lines drive along their row: forward on rows right of the line (and on it), backward on rows left of it. Needs a view that renders every frame (`animation: true`). Defaults to `0`: they stand still.",
-        "default": 0,
-        "applies": "live"
       },
       {
         "name": "size",

@@ -1,5 +1,5 @@
 import { EventHandler, type JobDispatcher } from "@navaramap/core";
-import { LLE, type Core } from "@navaramap/engine";
+import type { Core } from "@navaramap/engine";
 import {
   reserveWorkerCore,
   type ReadonlyConcurrencyManager,
@@ -113,15 +113,6 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
     this._selectiveEffectRegistry = new SelectiveEffectRegistry(() =>
       this.emit("effectSlotsChanged"),
     );
-  }
-
-  /**
-   * Terrain height (meters above the ellipsoid, exaggerated as drawn) at
-   * `lat`/`lng` in radians, from the terrain tiles resident for rendering;
-   * `undefined` where none is.
-   */
-  sampleTerrainHeight(lat: number, lng: number): number | undefined {
-    return this._core.sampleTerrainHeight(new LLE(lat, lng, 0));
   }
 
   /** Scene containers for different rendering passes. */

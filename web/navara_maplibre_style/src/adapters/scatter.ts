@@ -30,7 +30,6 @@ const NUMBER_FIELDS = [
   "density",
   "spacing",
   "heading",
-  "speed",
   "size",
   "sizeVariation",
   "maxPerTile",

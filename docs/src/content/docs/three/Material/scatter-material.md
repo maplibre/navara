@@ -6,7 +6,7 @@ sidebar:
 since: 0.3.2
 ---
 
-`ScatterMaterial` draws glTF models instanced over a `vector` layer: scattered inside its polygons, in rows along its lines, and one model at each point. Rocks, bushes, lamp posts, benches, parked cars or any other prop work the same way, and models along lines can drive along them (see [Moving along lines](#moving-along-lines)). It is set with the `scatter` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
+`ScatterMaterial` draws glTF models instanced over a `vector` layer: scattered inside its polygons, in rows along its lines, and one model at each point. Rocks, bushes, lamp posts, benches, parked cars or any other prop work the same way. It is set with the `scatter` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
 
 For forests, use the `trees` key: it takes the same fields with tree defaults (see [TreesMaterial](../../../three/material/trees-material/)).
 
@@ -75,39 +75,6 @@ view.addLayer({
 An instance stands where the line crosses a grid of parallels and meridians `spacing` meters apart. A line running more north–south than east–west crosses the parallels, the others cross the meridians. Instances therefore stay in place however tiles cut the line, and a coarser tile keeps every second instance of its children, then every fourth, so zooming in only adds instances. On a straight line the instances are `spacing` apart when the line runs along a parallel or a meridian, and up to 1.4 times that on a diagonal. Where a line bends from one direction to the other, of two instances closer than half of `spacing` only one is kept.
 
 Along a line, [`heading`](#heading) is measured from the line's direction. A row left of the line is turned half a turn, so a model faces the line the same way on both sides: with `heading: 0`, parked cars on both sides of a two-way street face the way their lane goes.
-
-## Moving along lines
-
-With [`speed`](#speed), the instances along lines drive along their row, in meters per second. A row right of the line (or on it) drives in the line's direction, a row left of it drives against it, so `offsets: [-2, 2]` gives two-way traffic. Each instance keeps its model and size, and faces the way it drives, turned by [`heading`](#heading).
-
-```typescript
-const view = new ThreeView({ container, animation: true });
-
-view.addLayer({
-  type: "vector",
-  source: tiles,
-  sourceLayers: ["transportation"],
-  scatter: {
-    url: "https://example.com/models/car.glb",
-    spacing: 30,
-    offsets: [-2, 2],
-    heading: 0,
-    speed: 12,
-    density: 0,
-  },
-});
-```
-
-```
- one row, in one tile:   P0 ──── P1 ──── P2 ──── P3
-                          🚗A     🚙B     🚕C      ·     each instance drives through
- a moment later:            🚗A     🚙B     🚕C          the places after its own
- past the last place:    🚕C ···  the instance leaves the row and comes back in at P0
-```
-
-An instance drives through the places of the instances after it in its row, following the terrain between them. Past the last place it leaves the row for one gap and comes back in at the first place. A row ends where the tile ends and where the line's feature ends, so instances leave and enter there: at a tile's edge the traffic of the two tiles is not joined. A coarser tile far from the camera has fewer instances in each row, which drive the same way.
-
-The view renders only when something changes, so the instances move only while frames render: create the view with `animation: true`. A moving instance under 2 pixels tall is not drawn, impostor or not.
 
 ## Levels of detail and impostors
 
@@ -476,27 +443,6 @@ Shadows come from the coarsest level and the impostor only.
   scatter: {
     url,
     spacing: 25
-  }
-}
-```
-
-### speed
-
-**Type:** `number | undefined`
-
-**Description:** Meters per second the instances along lines drive along their row: forward on rows right of the line (and on it), backward on rows left of it (see [Moving along lines](#moving-along-lines)). Needs a view created with `animation: true`. Applies at once.
-
-**Default:** `0` (they stand still)
-
-**Example:**
-
-```typescript
-{
-  scatter: {
-    url,
-    spacing: 30,
-    offsets: [-2, 2],
-    speed: 12
   }
 }
 ```

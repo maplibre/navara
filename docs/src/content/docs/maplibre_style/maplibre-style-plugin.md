@@ -170,7 +170,6 @@ Each value is an object with the fields of the [`scatter`](../../../three/materi
 | `density` | `number` | `300` | Instances per hectare inside polygons. |
 | `spacing` | `number` | — | Meters between instances along lines. Lines draw no models without it. |
 | `offsets` | `number[]` | `[0]` | Rows beside the line in meters: right of the line's direction when positive, left when negative. |
-| `speed` | `number` | `0` | Meters per second the models along lines drive along their row: forward on the right of the line, backward on the left. The view must render every frame (`animation: true`). |
 | `heading` | `number` | — | Heading of every model in degrees clockwise, from north (from the line's direction along lines; rows on the left are turned half a turn). A random heading per model when absent. |
 | `size` | `number` | `12` for trees, else the model's own height | Height in meters. |
 | `sizeVariation` | `number` | `0.3` for trees, else `0` | Spread of heights around `size`, as a fraction. |

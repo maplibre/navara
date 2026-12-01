@@ -540,11 +540,6 @@ pub struct ScatterMaterial {
     #[wasm_bindgen(skip)]
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub heading: Option<Option<f32>>,
-    /// Meters per second the instances along lines drive along their row:
-    /// forward on rows right of the line (and on it), backward on rows left
-    /// of it. Needs a view that renders every frame (`animation: true`).
-    /// Defaults to `0`: they stand still.
-    pub speed: Option<f32>,
     /// Height of an instance in meters. The model's own height when absent
     /// (`12` for trees). An update with `null` or `undefined` clears it.
     #[wasm_bindgen(skip)]
@@ -614,7 +609,6 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
             spacing: Some(value.spacing),
             offsets: Some(value.offsets.clone()),
             heading: Some(value.heading),
-            speed: Some(value.speed),
             size: Some(value.size),
             size_variation: Some(value.size_variation),
             max_per_tile: Some(value.max_per_tile),
@@ -691,7 +685,6 @@ impl ScatterMaterial {
                 .clone()
                 .unwrap_or_else(|| other.offsets.clone()),
             heading: self.heading.unwrap_or(other.heading),
-            speed: self.speed.unwrap_or(other.speed),
             size: self.size.unwrap_or(other.size),
             size_variation: self.size_variation.unwrap_or(other.size_variation),
             max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
