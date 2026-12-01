@@ -123,11 +123,17 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   and the flags travel to the builder as `PolylineFlags`. Every tile holding
   an own end, inside its square or in its clip buffer, caps it, and the bake
   keeps the part inside the tile, so an end on or near a tile edge gets its
-  whole cap. The buffer is 64/4096 of a tile by default
-  (`GeoJsonVtOptions`), about 8 texels of a 512-texel drape, so a cap
-  reaching farther past an edge than that is cut there, like the sides of a
-  line running along the edge. A vector tile does not say
-  which ends are cuts, so for it only an end strictly inside the square,
+  whole cap. The buffer is 64/4096 of the vector tile by default
+  (`GeoJsonVtOptions`). A tile's clip holds no end lying outside the tile by
+  more than the buffer, so such an end closer to the edge than half the line
+  width, the cap's reach, has its cap cut there, like the sides of a line
+  running along the edge; an end on the edge or within the buffer gets its
+  whole cap at any width. A draped line is drawn at its width in pixels at
+  the view's quantized zoom (`drapeLineScale.ts`), where a vector tile of
+  level `z` spans `512 · 2^(zoom − z)` pixels, so the buffer is
+  `8 · 2^(zoom − z)` pixels, and a line up to twice that wide, 16 px when
+  the tile's level is the zoom, never has a cap cut. A vector tile does not
+  say which ends are cuts, so for it only an end strictly inside the square,
   `[-1, 1]` in the positions' units, is the line's own.
 - **Flat: drawing the cap.** For a round or square cap, the vertex shader
   pushes the vertices at an own end half a line width out, extending the
@@ -226,11 +232,10 @@ line.
 The flat path therefore lays the pattern out along the original line
 (`line_distance_and_ends.xy`), from its start, in a unit of the line width
 rounded up to a power of two of the position's units (`nvr_vLineDashUnit`).
-A drape level has
-half the texel size of the one above, so the unit halves with it: the periods
-of a finer bake keep every boundary of a coarser one, and the dashes of two
-tiles at different levels line up, one size apart, without a cut at the tile
-edge. The phase uses the same integer reduction as the volume path, with
+Every drape level draws a line at one width on the ground, its width in
+pixels at the view's quantized zoom (`drapeLineScale.ts`), so every level
+takes the same unit and the dashes of two tiles at different levels line up
+without a cut at the tile edge. The phase uses the same integer reduction as the volume path, with
 `FLAT_LINE_DISTANCE_HIGH_STEP` as the step.
 
 ## Constraints

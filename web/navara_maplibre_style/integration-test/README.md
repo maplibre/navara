@@ -60,6 +60,11 @@ zoom for a 256 px source, while Navara picks a level by screen-space error.
 Styles with a `raster-dem` source therefore run with `maxSse: 1` and without
 LOD fog (`lib/test-page.ts`), so Navara loads those same tiles.
 
+The vector fixtures likewise ship only the level MapLibre loads,
+`floor(zoom)`. Navara draws symbol and circle layers from tiles one level
+coarser at the default `maxSse`, where every request fails, so vector-tile
+sources run with `maxSse: 1.75` (`lib/test-page.ts`).
+
 ## Unsupported cases
 
 Every case is listed, but one whose style uses anything

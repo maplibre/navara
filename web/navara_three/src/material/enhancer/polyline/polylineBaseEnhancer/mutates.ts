@@ -8,6 +8,7 @@ import {
   Vector3 as ThreeVector3,
 } from "three";
 
+import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "../../../../tileTexture/drapeLineScale";
 import type { UniformValue } from "../../../types";
 
 import { DEFAULT_BASE_PROPS } from "./state";
@@ -108,6 +109,7 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       uniforms.uOpacity = refs.uOpacity;
       uniforms.nvr_uPickingCoord = refs.nvr_uPickingCoord;
       uniforms.uDrapeRtSize = refs.uDrapeRtSize;
+      uniforms.uDrapeTexelsPerPixel = DRAPE_TEXELS_PER_PIXEL_UNIFORM;
       uniforms.uLineDashRow = refs.uLineDashRow;
       uniforms.uLineBlur = refs.uLineBlur;
       if (refs.tLineDashAtlas) {

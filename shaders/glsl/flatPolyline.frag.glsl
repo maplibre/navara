@@ -10,6 +10,7 @@ uniform vec3 color;
 uniform float nvr_uPickable;
 
 flat in float nvr_vBatchId;
+flat in float nvr_vLineWidthFade;
 
 #include chunks/show_pars_fragment;
 
@@ -43,6 +44,7 @@ void main() {
 #ifdef USE_BATCH_SHOW_OPACITY
     diffuseColor.a *= nvr_vOpacity;
 #endif
+    diffuseColor.a *= nvr_vLineWidthFade;
 
 #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
     // Row 0 is a solid line. Gaps stay pickable.
@@ -80,7 +82,7 @@ void main() {
             nvr_capRadius,
             nvr_lineEnds
         );
-        // The bake maps one drape texel to one pixel.
+        // Antialiased over one drape texel, the bake's own pixel.
         diffuseColor.a *= clamp(0.5 - nvr_dashDistance, 0.0, 1.0);
     }
 #endif

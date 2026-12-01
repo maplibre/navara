@@ -10,6 +10,7 @@ import { describe, expect, it, vi } from "vitest";
 import { TexturizedSceneByTileCoordinates } from "../scene";
 import { createTestTileHandler } from "../test-utils/engine";
 
+import { DRAPE_TEXELS_PER_PIXEL_UNIFORM } from "./drapeLineScale";
 import {
   atlasUniforms,
   DRAPE_BAKE_SAMPLES,
@@ -506,6 +507,35 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     expect(renderer.clear).toHaveBeenCalledTimes(2);
   });
 
+  it("draws the bake at the line scale it is given", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", mesh(), 0);
+    const scales: number[] = [];
+    renderer.render.mockImplementation(() => {
+      scales.push(DRAPE_TEXELS_PER_PIXEL_UNIFORM.value);
+    });
+
+    const slots = [
+      {
+        layerId: "layer-a",
+        sources: [
+          {
+            tileHandle: 1n,
+            uvOffset: [0, 0] as [number, number],
+            uvScale: [1, 1] as [number, number],
+          },
+        ],
+      },
+    ];
+    compositor.renderVectorScenes(slots, [fakeRT() as never], {
+      lineTexelsPerPixel: 0.25,
+    });
+    compositor.renderVectorScenes(slots, [fakeRT() as never]);
+
+    // The scene and the MSAA resolve quad of each bake.
+    expect(scales).toEqual([0.25, 0.25, 1, 1]);
+  });
+
   it("leaves a never-touched target alone while its source scene hasn't reached the cache", () => {
     const { compositor, renderer } = setup();
 
@@ -527,6 +557,30 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     expect(renderer.render).not.toHaveBeenCalled();
     expect(renderer.clear).not.toHaveBeenCalled();
     expect(renderer.setRenderTarget).not.toHaveBeenCalledWith(rt);
+  });
+});
+
+describe("TileTextureCompositor.setLineZoom", () => {
+  it("keeps the zoom quantized, and the last one while the view has none", () => {
+    const { compositor } = setup();
+    expect(compositor.lineZoom).toBeUndefined();
+
+    compositor.setLineZoom(12.3);
+    expect(compositor.lineZoom).toBe(12.5);
+    compositor.setLineZoom(undefined);
+    expect(compositor.lineZoom).toBe(12.5);
+    compositor.setLineZoom(11.9);
+    expect(compositor.lineZoom).toBe(12);
+  });
+
+  it("starts each frame's line re-bake turns", () => {
+    const { compositor } = setup();
+    compositor.setLineZoom(12);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(false);
+    expect(compositor.lineRebakes.waiting).toBe(true);
+    compositor.setLineZoom(12);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(true);
+    expect(compositor.lineRebakes.waiting).toBe(false);
   });
 });
 

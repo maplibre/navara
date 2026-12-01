@@ -444,8 +444,8 @@ impl VectorTileSource for PmtilesSource {
             tile.coords.x as u32,
             tile.coords.y as u32,
         ) {
-            // No tile here: report failed so traversal stops waiting on it.
-            Resolution::Absent => ReadyState::Failed,
+            // No tile here: the archive has no data at this location.
+            Resolution::Absent => ReadyState::Absent,
             // A leaf still has to be fetched before this tile can resolve.
             Resolution::NeedLeaf { .. } => ReadyState::Pending,
             Resolution::Tile { .. } => self.tile_ready_state(tile, data_requesters),

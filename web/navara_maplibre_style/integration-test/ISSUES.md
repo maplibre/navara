@@ -92,24 +92,6 @@ only means both images are mostly background.
 - Cases: `text-anchor/*`, `text-offset/*`, `text-variable-anchor/*`,
   `text-variable-anchor-offset/*`, `text-radial-offset/basic`.
 
-### Vector-tile symbol layers draw no icons
-
-Every case that draws `icon-image` from a vector tile source is blank, while
-the same style from a GeoJSON source draws (`icon-image/property-function`,
-`sprites/array-multiple`).
-
-- Verified: the layer's billboard description is built correctly, but the
-  plugin's evaluator never runs for these features (`featureCreated` does not
-  fire, not even before the filter). A variant with no `sprite` and an image
-  URL as `icon-image` is blank too, so sprites are not the cause. The cause is
-  not found.
-- Cases: `icon-offset/*`, `icon-translate/*`, `icon-translate-anchor/*`,
-  `icon-pixelratio-mismatch/default`, `symbol-placement/*`,
-  `symbol-spacing/*`, `linear-filter-opacity-edge/literal`,
-  `visibility/icon/visible`, `visibility/symbol/visible`. A low `diffRatio`
-  here only means both images are mostly background.
-- `visibility/*/none` match because both images are blank.
-
 ## Style parsing and evaluation
 
 ### `within` always evaluates to false
@@ -142,6 +124,10 @@ the same style from a GeoJSON source draws (`icon-image/property-function`,
   (`sparse-tileset/*`, `line-join/default`). Near the limb, lines and their
   caps are foreshortened along the line: in `line-cap/property-function` the
   round and square caps reach about 2 px past the line's end instead of 5.
+  A line keeps the width on the ground its `line-width` has at the center of
+  the view, so away from the center the globe draws it narrower: at z2 the
+  sides of the square in `extent/65536-line-overzoomed` are about 7.6 px wide
+  instead of 10.
 - **Soft edges in small canvases.** Draped fills and lines have blurred edges
   in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`).
 - **Draping blur at z0.** Small polygons are rounded at z0
