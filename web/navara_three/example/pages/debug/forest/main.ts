@@ -22,7 +22,7 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 
 // URL params:
 //   ?preset=0  the tree models (index into the Trees dropdown)
-//   &models=island:2:16,fir_a:1:20   name:weight:size:values (values "+"-joined,
+//   &models=oak_a:2:18,pine_a:1:24   name:weight:size:values (values "+"-joined,
 //     default forest+wood); adds a "From URL" entry to the Trees dropdown
 //   &fill=4e8a3e  forest fill color under the trees
 //   &wind=0.03  &animation=0  &noshadow  &hour=14
@@ -34,16 +34,15 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   &lampHeading=0 (the lamps' heading from the street's direction)
 //   &noimpostor (draw far street lamps in full instead of as impostors)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
-// The toon trees ship in public/glTF/trees. The realistic models (island,
-// fir: Poly Haven, 5 to 14 MB each) are not in the repository: put them in
-// public/tmp-forest-models/<name>.glb for the "Realistic (heavy)" preset and
-// for &models.
+// Trees are read from public/glTF/trees/<name>.glb (see its README); a name
+// with a slash is a path under public/, e.g. tmp-forest-models/fir in &models
+// for a model kept out of the repository.
 const params = new URLSearchParams(location.search);
 const ASSETS = import.meta.env.BASE_URL;
 const urlOf = (name: string) =>
-  name.startsWith("toon_")
-    ? `${ASSETS}glTF/trees/${name}.glb`
-    : `${ASSETS}tmp-forest-models/${name}.glb`;
+  name.includes("/")
+    ? `${ASSETS}${name}.glb`
+    : `${ASSETS}glTF/trees/${name}.glb`;
 
 // A meadow by La Grande Cascade in the Bois de Boulogne, Paris, facing the
 // forest edge 40 m to the east.
@@ -113,8 +112,16 @@ const PRESETS: { label: string; models: TreeModel[] }[] = [
     ],
   },
   {
-    label: "Realistic (heavy)",
-    models: [model("island_low", 2, 16), model("fir_low", 1, 20)],
+    // EZ-Tree presets with levels of detail (see public/glTF/trees).
+    label: "Realistic",
+    models: [
+      model("oak_a", 2, 18),
+      model("oak_b", 2, 20),
+      model("pine_a", 2, 24),
+      model("pine_b", 1, 22),
+      model("aspen_a", 1, 20),
+      model("ash_a", 1, 19),
+    ],
   },
 ];
 const urlModels = params.get("models");

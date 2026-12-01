@@ -20,7 +20,7 @@ export default {
   params: {
     preset: "Index into the Trees dropdown",
     models:
-      "name:weight:size:values,… entries of a 'From URL' preset (models in public/tmp-forest-models)",
+      "name:weight:size:values,… entries of a 'From URL' preset: names in public/glTF/trees, or paths under public/ with a slash",
     fill: "Forest fill color under the trees, hex without #",
     wind: "Sway of the tree tops, as a fraction of their height",
     animation: "0 renders on demand only",
