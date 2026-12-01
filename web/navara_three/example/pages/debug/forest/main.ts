@@ -15,8 +15,8 @@ import {
   addReadout,
   addSelect,
   addSwitch,
-} from "../../../../helpers/button";
-import { atZoneTime } from "../../../../helpers/control";
+} from "../../../helpers/button";
+import { atZoneTime } from "../../../helpers/control";
 
 import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 
@@ -26,20 +26,24 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //     default forest+wood); adds a "From URL" entry to the Trees dropdown
 //   &fill=4e8a3e  forest fill color under the trees
 //   &wind=0.03  &animation=0  &noshadow  &hour=14
-//   &shadow (shadows on; off by default)  &terrainZoom=15 (terrain max zoom)
+//   &terrainZoom=15 (terrain max zoom)
 //   &notrees (the forest fill only)  &nowood (no fill, no trees)
 //   &modelProperty=subclass (the landcover property the models' values match)
 //   &osmZoom=17 (OSM raster max zoom)  &nofill (trees without the forest fill)
-//   &lanterns (start with the Lanterns scatter on)  &noimpostor (draw far
-//     lanterns in full instead of as impostors)
 //   &streettrees  &streetlamps (start with the rows along streets on)
 //   &lampHeading=0 (the lamps' heading from the street's direction)
-//   &traffic (start with the traffic on)  &carHeading=0  &speed=12 (m/s)
+//   &noimpostor (draw far street lamps in full instead of as impostors)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
-// Models are read from public/tmp-forest-models/<name>.glb.
+// The toon trees ship in public/glTF/trees. The realistic models (island,
+// fir: Poly Haven, 5 to 14 MB each) are not in the repository: put them in
+// public/tmp-forest-models/<name>.glb for the "Realistic (heavy)" preset and
+// for &models.
 const params = new URLSearchParams(location.search);
 const ASSETS = import.meta.env.BASE_URL;
-const MODELS = `${ASSETS}tmp-forest-models`;
+const urlOf = (name: string) =>
+  name.startsWith("toon_")
+    ? `${ASSETS}glTF/trees/${name}.glb`
+    : `${ASSETS}tmp-forest-models/${name}.glb`;
 
 // A meadow by La Grande Cascade in the Bois de Boulogne, Paris, facing the
 // forest edge 40 m to the east.
@@ -77,7 +81,7 @@ const model = (
   weight: number,
   size: number,
   values = FOREST,
-): TreeModel => ({ url: `${MODELS}/${name}.glb`, weight, size, values });
+): TreeModel => ({ url: urlOf(name), weight, size, values });
 
 const PRESETS: { label: string; models: TreeModel[] }[] = [
   {
@@ -120,7 +124,7 @@ if (urlModels) {
     models: urlModels.split(",").map((entry) => {
       const [name, weight, size, values] = entry.split(":");
       return {
-        url: `${MODELS}/${name}.glb`,
+        url: urlOf(name),
         weight: Number(weight || 1),
         ...(size ? { size: Number(size) } : {}),
         values: values ? values.split("+") : FOREST,
@@ -269,31 +273,6 @@ const addTrees = () =>
   } as never);
 let treesLayer = showTrees ? addTrees() : undefined;
 
-// Any glTF scatters the same way: `scatter` is `trees` without the tree
-// defaults (no impostors, the model's own size unless `size` is given).
-const addLanterns = () =>
-  view.addLayer({
-    type: "vector",
-    source: openmaptiles,
-    sourceLayers: ["landcover"],
-    scatter: {
-      modelProperty: "subclass",
-      models: [
-        {
-          url: `${ASSETS}glTF/Lantern/Lantern.glb`,
-          values: ["park", "grass", "meadow"],
-        },
-      ],
-      density: 3,
-      size: 4,
-      // A detailed model with no levels of detail: far ones as impostors.
-      impostor: !params.has("noimpostor"),
-      castShadow: !params.has("noshadow"),
-      receiveShadow: true,
-    },
-  } as never);
-let lanternsLayer = params.has("lanterns") ? addLanterns() : undefined;
-
 // Along lines, instances stand `spacing` meters apart, in a row `offsets`
 // meters beside the line (negative: left of it). `density: 0` keeps the
 // polygons of the transportation layer (squares, piers) empty.
@@ -305,7 +284,7 @@ const addStreetTrees = () =>
     sourceLayers: ["transportation"],
     trees: {
       modelProperty: "class",
-      models: [{ url: `${MODELS}/toon_round.glb`, values: STREETS, size: 9 }],
+      models: [{ url: urlOf("toon_round"), values: STREETS, size: 9 }],
       density: 0,
       spacing: 12,
       offsets: [-8, 8],
@@ -344,31 +323,6 @@ const addStreetLamps = () =>
   } as never);
 let streetLampsLayer = params.has("streetlamps") ? addStreetLamps() : undefined;
 
-// `speed` drives the instances along their rows: forward on the right of
-// the line, backward on the left, so a two-way street flows both ways. The
-// view must render every frame (`animation`).
-const addTraffic = () =>
-  view.addLayer({
-    type: "vector",
-    source: openmaptiles,
-    sourceLayers: ["transportation"],
-    scatter: {
-      modelProperty: "class",
-      models: [{ url: `${ASSETS}glTF/car/scene.gltf`, values: STREETS }],
-      density: 0,
-      spacing: 30,
-      offsets: [-2, 2],
-      // 0: the car's front (its +Z axis, glTF's forward) along the road.
-      heading: Number(params.get("carHeading") ?? 0),
-      speed: Number(params.get("speed") ?? 12),
-      size: 1.4,
-      impostor: !params.has("noimpostor"),
-      castShadow: !params.has("noshadow"),
-      receiveShadow: true,
-    },
-  } as never);
-let trafficLayer = params.has("traffic") ? addTraffic() : undefined;
-
 const scene = defaultPlugin.addDefaultPhotorealScene();
 scene.sun.update({ sun: { intensity: 1, castShadow: true } });
 view.atmosphere.date = atZoneTime(
@@ -396,11 +350,6 @@ view.attribution?.add([
       "Fox by PixelMannen (CC0), rig & animation by tomkranis (CC BY 4.0)",
     attributionUrl:
       "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox",
-  },
-  {
-    attribution: 'Car: "Classic Muscle car" by Lexyc16 (CC BY 4.0)',
-    attributionUrl:
-      "https://sketchfab.com/3d-models/classic-muscle-car-641efc889e5f4543bae51d0922e6f4b3",
   },
   {
     attribution: "Lantern by Microsoft & Frank Galligan (CC0)",
@@ -457,10 +406,6 @@ if (showTrees) {
   );
 }
 
-addCheckbox("Lanterns", lanternsLayer !== undefined, (on) => {
-  lanternsLayer?.delete();
-  lanternsLayer = on ? addLanterns() : undefined;
-});
 addCheckbox("Street trees", streetTreesLayer !== undefined, (on) => {
   streetTreesLayer?.delete();
   streetTreesLayer = on ? addStreetTrees() : undefined;
@@ -468,10 +413,6 @@ addCheckbox("Street trees", streetTreesLayer !== undefined, (on) => {
 addCheckbox("Street lamps", streetLampsLayer !== undefined, (on) => {
   streetLampsLayer?.delete();
   streetLampsLayer = on ? addStreetLamps() : undefined;
-});
-addCheckbox("Traffic", trafficLayer !== undefined, (on) => {
-  trafficLayer?.delete();
-  trafficLayer = on ? addTraffic() : undefined;
 });
 
 const frame = addReadout("Frame");

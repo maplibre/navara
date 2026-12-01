@@ -1,7 +1,7 @@
 import {
   addControlsHelp,
   type ControlBinding,
-} from "../../../../helpers/controlsHelp";
+} from "../../../helpers/controlsHelp";
 
 export type Mode = "fox" | "pigeon" | "free";
 
