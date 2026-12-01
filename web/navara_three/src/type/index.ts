@@ -214,7 +214,7 @@ type ConvertStringUnionFields<T> = {
                       ? ScatterModel[] | Extract<T[K], undefined>
                       : K extends "sprite"
                         ? BillboardSprite | Extract<T[K], undefined>
-                        : K extends "dashArray" | "declutterPadding"
+                        : K extends "dashArray" | "declutterPadding" | "offsets"
                           ? number[] | Extract<T[K], undefined>
                           : T[K] extends object | undefined
                             ? | ConvertStringUnionFields<T[K]>

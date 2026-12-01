@@ -1577,14 +1577,27 @@ mod tests {
         assert!(m.impostor);
     }
 
-    // An update that leaves out `size` keeps it; one that sets it to `null`
-    // clears it.
+    // An update that leaves out `spacing`, `heading` or `size` keeps them;
+    // one that sets them to `null` clears them.
     #[test]
     fn a_scatter_update_clears_optional_fields_with_null() {
-        let old = geojson_desc(vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None));
+        let old = geojson_desc(
+            vector_desc(r#"{"trees": {"url": "a.glb", "spacing": 25, "heading": 90}}"#)
+                .appearances(None),
+        );
         let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
-        assert_eq!(only_scatter(&kept).size, Some(12.0));
-        let cleared = vector_desc(r#"{"scatter": {"size": null}}"#).appearances(Some(&old));
-        assert_eq!(only_scatter(&cleared).size, None);
+        let kept = only_scatter(&kept);
+        assert_eq!(
+            (kept.spacing, kept.heading, kept.size),
+            (Some(25.0), Some(90.0), Some(12.0))
+        );
+        let cleared =
+            vector_desc(r#"{"scatter": {"spacing": null, "heading": null, "size": null}}"#)
+                .appearances(Some(&old));
+        let cleared = only_scatter(&cleared);
+        assert_eq!(
+            (cleared.spacing, cleared.heading, cleared.size),
+            (None, None, None)
+        );
     }
 }

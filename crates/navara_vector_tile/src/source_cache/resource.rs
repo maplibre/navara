@@ -1,5 +1,5 @@
 use bevy_ecs::prelude::*;
-use navara_material::Appearance;
+use navara_material::{Appearance, SourceGeometryType};
 use navara_parser::scatter::ScatterPattern;
 use rustc_hash::FxHashMap;
 
@@ -119,14 +119,25 @@ impl TraversalConfig {
             let full_detail = appearances
                 .iter()
                 .filter_map(|a| match a {
-                    Appearance::Scatter(m) => Some(
-                        ScatterPattern {
+                    Appearance::Scatter(m) => {
+                        let pattern = ScatterPattern {
                             density: m.density,
                             max_per_tile: m.max_per_tile,
                             target: None,
-                        }
-                        .full_detail_zoom() as usize,
-                    ),
+                            heading: m.heading,
+                        };
+                        let along = m
+                            .spacing
+                            .filter(|&s| s > 0.0)
+                            .filter(|_| m.geometry_types.contains(&SourceGeometryType::Line))
+                            .map_or(0, |s| pattern.full_detail_zoom_along(s));
+                        let inside = if m.geometry_types.contains(&SourceGeometryType::Polygon) {
+                            pattern.full_detail_zoom()
+                        } else {
+                            0
+                        };
+                        Some(inside.max(along) as usize)
+                    }
                     _ => None,
                 })
                 .max()

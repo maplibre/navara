@@ -22,7 +22,7 @@ use super::pos_converter::PosConverter;
 use crate::line_placement::{
     ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
 };
-use crate::scatter::{bearing_at, heading_with_model, inside_rings};
+use crate::scatter::{heading_with_model, inside_rings};
 
 // ============================================================================
 // Output types
@@ -527,6 +527,8 @@ struct MvtFeatureProcessor<'a> {
     derive_polygon_label_points: bool,
     /// Whether any of those emitters scatters instances over polygons.
     derive_polygon_scatter: bool,
+    /// Whether any of those emitters places instances along lines.
+    derive_line_scatter: bool,
     /// Whether any layer's derived boundary polylines render as real (non-draped)
     /// geometry, which requires splitting rings at tile-clip edges (the raw ring
     /// is collected alongside `projected` for the split).
@@ -560,6 +562,7 @@ impl<'a> MvtFeatureProcessor<'a> {
         let mut derive_points_along_rings = false;
         let mut derive_polygon_label_points = false;
         let mut derive_polygon_scatter = false;
+        let mut derive_line_scatter = false;
         let mut derive_boundary_runs = false;
 
         for (index, config) in configs.iter().enumerate() {
@@ -579,6 +582,9 @@ impl<'a> MvtFeatureProcessor<'a> {
                     && emitter.polygon_anchors() == PolygonAnchors::LabelPoint;
                 derive_polygon_scatter |=
                     emitter.from_polygons && emitter.polygon_anchors() == PolygonAnchors::Scatter;
+                derive_line_scatter |= emitter.from_lines
+                    && emitter.line_anchors() == LineAnchors::Scatter
+                    && config.line_rows.is_some();
             }
             if config.polyline {
                 line_consumers[projection].push(index);
@@ -631,6 +637,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             derive_points_along_rings,
             derive_polygon_label_points,
             derive_polygon_scatter,
+            derive_line_scatter,
             derive_boundary_runs,
             height_cache: Vec::new(),
         }
@@ -765,8 +772,8 @@ impl<'a> MvtFeatureProcessor<'a> {
                     world_pos
                 }
             };
-            let line = if emitter.kind == LayerParseKind::Scatter {
-                let bearing = bearing_at(coords.x, coords.y);
+            let line = if let Some(scatter) = emitter.scatter {
+                let bearing = scatter.heading_at(coords.x, coords.y);
                 match self.instance_heading(index, bearing, u64::from(bearing.to_bits())) {
                     Some(heading) => Some(instance_line(heading, None)),
                     None => continue,
@@ -811,6 +818,9 @@ impl<'a> MvtFeatureProcessor<'a> {
         // around and back to its start, skipping the edges tile clipping cut,
         // which would otherwise run labels along the tile's outline.
         if !is_polygon_ring {
+            if self.derive_line_scatter {
+                self.emit_line_scatter(&ring[..count]);
+            }
             if self.derive_points_along_lines {
                 self.emit_line_placed_points(&ring[..count], source);
             }
@@ -913,6 +923,50 @@ impl<'a> MvtFeatureProcessor<'a> {
         // Hand the buffer (and its capacity) back for the next polygon.
         self.polygon_rings = rings;
         self.polygon_rings.clear();
+    }
+
+    /// Place instances in rows along the line string `verts`, for every
+    /// scatter emitter with [`LayerParseConfig::line_rows`]. Instances in the
+    /// tile's buffer belong to the neighbouring tile.
+    fn emit_line_scatter(&mut self, verts: &[(f64, f64)]) {
+        let extent = self.converter.extent();
+        let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+        for i in 0..self.emitters.len() {
+            let (index, emitter) = self.emitters[i];
+            let layer = &self.layers[index];
+            let (Some(scatter), Some(rows)) = (emitter.scatter, &layer.config.line_rows) else {
+                continue;
+            };
+            if !emitter.from_lines
+                || layer
+                    .config
+                    .model_rule
+                    .as_ref()
+                    .is_some_and(|rule| !rule.grows_any(layer.model_value.as_deref()))
+            {
+                continue;
+            }
+            let mut instances = Vec::new();
+            scatter.instances_along(xyz, extent, rows, verts, |instance| {
+                instances.push(instance)
+            });
+            for instance in instances {
+                let Some(heading) = self.instance_heading(index, instance.bearing, instance.seed)
+                else {
+                    continue;
+                };
+                let (px, py) = self.converter.project_point(instance.x, instance.y);
+                let coords = Vec3::new(px, py, 0.0 as FloatType);
+                let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
+                self.push_point(
+                    index,
+                    emitter.kind,
+                    coords,
+                    world_pos,
+                    Some(instance_line(heading, Some(instance.fade_out_mpp))),
+                );
+            }
+        }
     }
 
     /// Emit one anchor at `(x, y)` (tile units) for every emitter `wants`
@@ -1580,6 +1634,7 @@ mod test {
             polygon: false,
             limit_layers: None,
             model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -1593,6 +1648,7 @@ mod test {
             polygon: false,
             limit_layers: None,
             model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -1606,6 +1662,7 @@ mod test {
             polygon: true,
             limit_layers: None,
             model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -2051,6 +2108,7 @@ mod test {
             density: 300.0,
             max_per_tile: 4096,
             target: None,
+            heading: None,
         });
         // The western half of a z14 tile in Paris.
         let tile = TileXYZ {
@@ -2082,6 +2140,62 @@ mod test {
         for c in coords {
             assert!(c.x >= west_lng && c.x < mid_lng, "tree at {} outside", c.x);
         }
+    }
+
+    #[test]
+    fn scatter_places_rows_along_lines_facing_the_line() {
+        let mut config = point_config();
+        let emitter = &mut config.point_emitters[0];
+        emitter.kind = LayerParseKind::Scatter;
+        emitter.from_points = false;
+        emitter.from_lines = true;
+        emitter.scatter = Some(crate::scatter::ScatterPattern {
+            density: 300.0,
+            max_per_tile: 4096,
+            target: None,
+            heading: Some(0.0),
+        });
+        config.line_rows = Some(crate::scatter::LineRows {
+            spacing: 10.0,
+            offsets: vec![-5.0, 5.0],
+        });
+        // A z16 tile in Paris, about 400 m across, crossed west to east,
+        // the line running on into the buffer at both ends.
+        let tile = TileXYZ {
+            x: 33186,
+            y: 22546,
+            z: 16,
+        };
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![linestring_feature(&[(-200, 2048), (4296, 2048)], vec![])],
+        )]);
+        let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
+        assert_eq!(groups.len(), 1);
+        let ParsedGeometry::Points {
+            coords, bearings, ..
+        } = &groups[0].geometry
+        else {
+            panic!("expected points");
+        };
+        // About 40 a row, two rows.
+        assert!((70..=90).contains(&coords.len()), "{}", coords.len());
+        let converter = PosConverter::new(tile, 4096);
+        let (west, north) = converter.project_point(0.0, 0.0);
+        let (east, _) = converter.project_point(4096.0, 0.0);
+        let (_, on_line) = converter.project_point(0.0, 2048.0);
+        let mut rows = [0, 0];
+        for (c, &bearing) in coords.iter().zip(bearings) {
+            assert!(c.x >= west && c.x < east, "instance in the buffer");
+            // The line runs east: the right row (south) faces east, the
+            // left row (north) west.
+            let left = c.y > on_line;
+            assert!(c.y < north);
+            let facing = if left { 270.0 } else { 90.0 };
+            assert!((bearing - facing).abs() < 0.02, "{bearing}");
+            rows[usize::from(left)] += 1;
+        }
+        assert_eq!(rows[0], rows[1]);
     }
 
     #[test]

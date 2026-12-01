@@ -1401,8 +1401,9 @@ export class ScatterMesh extends ModelMesh {
     upAt(_p, this.position, _up);
     _east.crossVectors(Z_AXIS, _up).normalize();
     _north.crossVectors(_up, _east);
-    // glTF is Y up: +X east, +Y up, +Z south.
-    _frame.makeBasis(_east, _up, _north.negate());
+    // glTF is Y up and faces +Z: +X west, +Y up, +Z north, so heading 0
+    // faces north and headings turn clockwise.
+    _frame.makeBasis(_east.negate(), _up, _north);
     _frame.setPosition(_p.addScaledVector(_up, height));
     _yaw.setFromAxisAngle(_up.set(0, 1, 0), (-bearing * Math.PI) / 180);
     _scale.setScalar(this.heights[i] / entry.model.height);

@@ -200,6 +200,7 @@ fn accumulate_point_rte(
         LineAnchors::Vertices => add_vertices(builder, ps),
         LineAnchors::Start => add_vertices(builder, &ps[..ps.len().min(1)]),
         LineAnchors::Along => add_line_anchors(builder, ps, kind, height, placement, spacing),
+        LineAnchors::Scatter => unreachable!("only scatter emitters place rows"),
     };
     let polygon_anchors = placement.polygon_anchors(label);
     let add_polygon = |builder: &mut GeometryBuilder, rings: &[Vec<Position>]| {

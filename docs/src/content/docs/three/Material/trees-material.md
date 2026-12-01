@@ -6,7 +6,7 @@ sidebar:
 since: 0.3.2
 ---
 
-`TreesMaterial` draws forests: glTF tree models instanced over a `vector` layer, scattered inside its polygons and one tree at each point. It is set with the `trees` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
+`TreesMaterial` draws forests and street trees: glTF tree models instanced over a `vector` layer, scattered inside its polygons, in rows along its lines and one tree at each point. It is set with the `trees` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
 
 `trees` is [`scatter`](../../../three/material/scatter-material/) with tree defaults. It takes the same fields, places trees the same way, and only these defaults differ:
 
@@ -106,6 +106,19 @@ view.addLayer({
 
 The fill must be its own layer: a layer whose only material is `trees` is the one that loads tiles past `maxZoom`.
 
+## Street trees
+
+Trees along streets are rows along lines: set [`spacing`](../../../three/material/scatter-material/#spacing) and [`offsets`](../../../three/material/scatter-material/#offsets) (see [Along lines](../../../three/material/scatter-material/#along-lines)).
+
+```typescript
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["transportation"],
+  trees: { url, spacing: 12, offsets: [-8, 8], density: 0 },
+});
+```
+
 ## Wind
 
 [`wind`](../../../three/material/scatter-material/#wind) sways the tree tops, as a fraction of a tree's height. Trees move only while frames render, so create the view with `animation: true`:
@@ -127,4 +140,4 @@ view.addLayer({
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [treeCanopyColor()](../../../three/api/tree-canopy-color/)
 - [Levels of detail for models](../../../forest_tiles/levels-of-detail/)
-- [MapLibre style: models on fill layers](../../../maplibre_style/maplibre-style-plugin/#models-on-fill-layers)
+- [MapLibre style: models on fill and line layers](../../../maplibre_style/maplibre-style-plugin/#models-on-fill-and-line-layers)

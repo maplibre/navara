@@ -45,6 +45,12 @@ describe("MATERIAL_SCHEMA", () => {
       kind: "enumList",
       default: ["point"],
     });
+    // A default `vec![…]` that rustfmt wraps over several lines.
+    expect(materialField("scatter", "geometryTypes")).toMatchObject({
+      kind: "enumList",
+      default: ["point", "line", "polygon"],
+      applies: "reload",
+    });
     expect(materialField("terrain", "waterMaskColor")?.kind).toBe("color");
   });
 

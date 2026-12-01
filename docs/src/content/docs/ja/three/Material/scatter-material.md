@@ -6,7 +6,7 @@ sidebar:
 since: 0.3.2
 ---
 
-`ScatterMaterial` は、glTF モデルを `vector` レイヤー上にインスタンス描画します。ポリゴンの内側に散らし、ポイントにはそれぞれ 1 つのモデルを置きます。岩、茂み、街灯、ベンチなど、どのような小物も同じように扱えます。`vector-tile` ソースの [vector レイヤー](../../../three/layer/vector-layer/) の `scatter` キーで設定します。
+`ScatterMaterial` は、glTF モデルを `vector` レイヤー上にインスタンス描画します。ポリゴンの内側に散らして、ラインに沿って列状に配置し、ポイントにはそれぞれ 1 つのモデルを置きます。岩、茂み、街灯、ベンチ、駐車中の車など、どのような小物も同じように扱えます。`vector-tile` ソースの [vector レイヤー](../../../three/layer/vector-layer/) の `scatter` キーで設定します。
 
 森には `trees` キーを使います。同じフィールドを木向けのデフォルトで受け取ります（[TreesMaterial](../../../three/material/trees-material/) を参照）。
 
@@ -35,13 +35,46 @@ view.addLayer({
 
 ## インスタンスの配置
 
-各インスタンスは固有の位置・向き・高さを持ち、どのタイル、どのズームレベル、何度再読み込みしても変わりません。インスタンスは地形に沿って立ち、クリックするとそのインスタンスが属するポリゴンまたはポイントのフィーチャーがピックされます。ラインにはインスタンスを描画しません。
+各インスタンスは固有の位置・向き・高さを持ち、どのタイル、どのズームレベル、何度再読み込みしても変わりません。インスタンスは地形に沿って立ち、クリックするとそのインスタンスが属するフィーチャーがピックされます。ラインには [`spacing`](#spacing) を設定したときだけインスタンスを描画します（[ラインに沿った配置](#ラインに沿った配置)を参照）。
 
 1 つのタイルが描画するインスタンスは最大 [`maxPerTile`](#maxpertile) 個で、より細かいタイルのインスタンスを均等に間引いたものです。そのためズームインするとインスタンスが増えるだけです。マテリアルが `scatter`（または `trees`）だけのレイヤーで、URL を持つ `vector-tile` ソースの場合は、すべてのインスタンスを描画するまで（1 ヘクタールあたり 300 個ではズーム 17）ソースの `maxZoom` を超えて細かいタイルを読み込みます。`scatter` を他のマテリアルと組み合わせたレイヤーや PMTiles ソースでは `maxZoom` で止まります。
 
 インスタンスは距離に応じて間引かれます。同じレベルのインスタンス同士が画面上で 8 ピクセルより近づくと、そのインスタンスはディザで消えていきます。[`impostor`](#impostor) がない場合は、画面上の高さが 2 ピクセル未満のインスタンスも消えていき、画面外にあるときはその影も消えます。
 
 ポリゴンには専用のフィルターがありません。一部のポリゴンにだけインスタンスを配置するには、それだけを含むソースレイヤーを使うか、[`modelProperty`](#modelproperty) で各モデルを配置するプロパティの値を列挙するか、[FeatureEvaluator](../../../three/api/feature-evaluator/) の `show` でそれ以外を非表示にします。どのモデルにも値が一致しないポリゴンは、インスタンスを配置する前に除外されます。`show` で非表示にしたポリゴンのインスタンスは構築されます。
+
+## ラインに沿った配置
+
+[`spacing`](#spacing) を設定すると、各ラインに `spacing` メートル間隔のインスタンスの列が、ラインから [`offsets`](#offsets) メートル離れた位置に並びます。ラインの進行方向の右側の列は正のオフセット、左側の列は負のオフセットです。次の例は、OpenMapTiles の `transportation` の道路の両側に 12 メートルごとに木を配置します：
+
+```typescript
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["transportation"],
+  trees: {
+    modelProperty: "class",
+    models: [{ url: "https://example.com/models/oak.glb", values: ["minor", "tertiary"] }],
+    spacing: 12,
+    offsets: [-8, 8],
+    // transportation レイヤーにはポリゴン（広場、桟橋）も含まれるため、そこには配置しない。
+    density: 0,
+  },
+});
+```
+
+```
+  北 ↑
+  ─┼────┼────┼────┼────┼─   地面に固定された格子線、
+   │    │    │    │    │    間隔は `spacing` メートル
+ ━━●━━━━●━━━━●━━━━●━━━━●━━  ライン：格子と交わる位置に 1 つずつ
+   │    │    │    │    │
+  縮小時: ●─────────●─────────●   2 つに 1 つ、次は 4 つに 1 つが残る…
+```
+
+インスタンスは、`spacing` メートル間隔の緯線と経線の格子とラインが交わる位置に立ちます。東西より南北に近い向きのラインは緯線と交わる位置を、それ以外のラインは経線と交わる位置を使います。そのため、タイルがラインをどう分割してもインスタンスの位置は変わりません。粗いタイルは子タイルのインスタンスを 2 つに 1 つ、さらに 4 つに 1 つと残すので、ズームインするとインスタンスが増えるだけです。まっすぐなラインでは、ラインが緯線または経線に沿う場合はインスタンスの間隔が `spacing` になり、斜めの場合は最大でその 1.4 倍になります。ラインが一方の向きからもう一方の向きへ曲がる箇所では、`spacing` の半分より近い 2 つのインスタンスのうち 1 つだけを残します。
+
+ラインに沿った配置では、[`heading`](#heading) はラインの進行方向から測ります。ラインの左側の列は半回転させるため、モデルは両側で同じようにラインに対して向きます。たとえば `heading: 0` では、対面通行の道路の両側に停めた車が、それぞれの車線の進行方向を向きます。
 
 ## 詳細度のレベルとインポスター
 
@@ -127,6 +160,47 @@ view.addLayer({
   scatter: {
     url,
     density: 5
+  }
+}
+```
+
+### geometryTypes
+
+**Type:** `("point" | "line" | "polygon")[] | undefined`
+
+**Description:** インスタンスを配置するソースのジオメトリ。`"point"` はポイントフィーチャーごとに 1 つ、`"line"` はラインに沿って列状に（[`spacing`](#spacing) が必要）、`"polygon"` はポリゴンの内側に（[`density`](#density) に従って）インスタンスを配置します。含めない種類のジオメトリには何も配置しません。たとえばソースレイヤーにポイントとラインが混在する場合に使います。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
+
+**Default:** `["point", "line", "polygon"]`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    geometryTypes: ["line"],
+    spacing: 25
+  }
+}
+```
+
+### heading
+
+**Type:** `number | undefined`
+
+**Description:** すべてのインスタンスの向き（度、時計回り）。ポリゴン内とポイントでは北から、ラインに沿った配置ではラインの進行方向から測ります（[ラインに沿った配置](#ラインに沿った配置)を参照）。glTF モデルは +Z 方向を向いているため、`heading: 0` ではモデルの +Z 軸が北（ラインに沿った配置ではラインの進行方向）を向きます。未設定の場合、各インスタンスに固定のランダムな向きが付きます。`undefined` または `null` で更新すると未設定に戻ります。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
+
+**Default:** `undefined`（インスタンスごとにランダムな向き）
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 25,
+    offsets: [5],
+    heading: 90
   }
 }
 ```
@@ -258,6 +332,26 @@ view.addLayer({
 }
 ```
 
+### offsets
+
+**Type:** `number[] | undefined`
+
+**Description:** ラインに沿ったインスタンスの列。それぞれラインから指定したメートル数だけ離れ、正の値はラインの進行方向の右側、負の値は左側です。どの列も、ライン上の各位置に 1 つずつインスタンスを持ちます。[`spacing`](#spacing) と組み合わせて使います。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
+
+**Default:** `[0]`（ライン上に 1 列）
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 10,
+    offsets: [-6, 6]
+  }
+}
+```
+
 ### receiveShadow
 
 **Type:** `boolean | undefined`
@@ -334,6 +428,25 @@ view.addLayer({
 }
 ```
 
+### spacing
+
+**Type:** `number | undefined`
+
+**Description:** ラインに沿って隣り合うインスタンスの間隔（メートル）。[ラインに沿った配置](#ラインに沿った配置)を参照してください。未設定の場合、ラインにはインスタンスを描画しません。`undefined` または `null` で更新すると未設定に戻ります。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 25
+  }
+}
+```
+
 ### url
 
 **Type:** `string | undefined`
@@ -376,4 +489,4 @@ view.addLayer({
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [TreesMaterial](../../../three/material/trees-material/)
 - [モデルの LOD](../../../forest_tiles/levels-of-detail/)
-- [MapLibre スタイル：fill レイヤーにモデルを配置する](../../../maplibre_style/maplibre-style-plugin/#fill-レイヤーにモデルを配置する)
+- [MapLibre スタイル：fill レイヤーと line レイヤーにモデルを配置する](../../../maplibre_style/maplibre-style-plugin/#fill-レイヤーと-line-レイヤーにモデルを配置する)

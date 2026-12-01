@@ -112,9 +112,9 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **注:** 現在、`font-faces` オーバーライドのみがサポートされています。他のプロパティ（`layers` や `sources` など）はマージされません。
 
-### fill レイヤーにモデルを配置する
+### fill レイヤーと line レイヤーにモデルを配置する
 
-`metadata` に `navara:trees` キーまたは `navara:scatter` キーを持つ `fill` レイヤーは、ポリゴンの内側に 3D モデルも配置します。`navara:trees` は森に、`navara:scatter` はそれ以外のモデル（岩、ベンチ、街灯など）に使います。1 つのレイヤーに両方を指定できます。スタイルレイヤー自体と同じく、`fill` レイヤーはソースレイヤーのポリゴンだけを、`line` レイヤーはラインだけを使います。ソースレイヤー内のポイントフィーチャーにはモデルを配置しません。MapLibre GL JS は `metadata` を無視するため、同じスタイルは MapLibre では平らな塗りとして表示されます。
+`metadata` に `navara:trees` キーまたは `navara:scatter` キーを持つ `fill` レイヤーは、ポリゴンの内側に 3D モデルも配置します。`navara:trees` は森に、`navara:scatter` はそれ以外のモデル（岩、ベンチ、街灯など）に使います。1 つのレイヤーに両方を指定できます。これらのキーのいずれかを持つ `line` レイヤーは、`spacing` と `offsets` に従ってラインに沿って列状にモデルを配置します。スタイルレイヤー自体と同じく、`fill` レイヤーはソースレイヤーのポリゴンだけを、`line` レイヤーはラインだけを使います。ソースレイヤー内のポイントフィーチャーにはモデルを配置しません。MapLibre GL JS は `metadata` を無視するため、同じスタイルは MapLibre では平らな塗りとして表示されます。
 
 ```json
 {
@@ -138,6 +138,26 @@ const plugin = new MapLibreStylePlugin(style, {
 }
 ```
 
+`line` レイヤーでは、同じキーで道路沿いにモデルを並べます：
+
+```json
+{
+  "id": "street",
+  "type": "line",
+  "source": "openmaptiles",
+  "source-layer": "transportation",
+  "filter": ["==", ["get", "class"], "minor"],
+  "paint": { "line-color": "#ffffff" },
+  "metadata": {
+    "navara:trees": {
+      "url": "https://example.com/models/broadleaf.glb",
+      "spacing": 12,
+      "offsets": [-8, 8]
+    }
+  }
+}
+```
+
 モデルにはレイヤーの `filter`（ズームに依存するフィルターを含む）が適用され、レイヤーの `paint` プロパティは適用されません。塗りは木の下に描画され続けるため、木がまばらな場所では `fill-color` が樹冠の色として見えます。`@navaramap/three` の `treeCanopyColor(url)` は、モデルを上から見た色を返します。この色は木の色相に合いますが、ライティング後の明るさには合いません。
 
 それぞれの値は [`scatter`](../../../three/material/scatter-material/#properties) マテリアルのフィールドを持つオブジェクトで、`navara:trees` は [`trees`](../../../three/material/trees-material/) マテリアルのデフォルトを使います：
@@ -148,6 +168,9 @@ const plugin = new MapLibreStylePlugin(style, {
 | `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | 混ぜて配置するモデル。各インスタンスは重み（デフォルト `1`）の比率でいずれか 1 つのモデルを描画します。インスタンスのモデルはどのタイルでも再読み込みしても変わりません。`values` はそのモデルを配置するフィーチャーの `modelProperty` の値の一覧です（省略時はすべてのフィーチャー）。`size` と `sizeVariation` はそのモデルについてレイヤーの値の代わりに使われます。`url` の代わりに使われます。 |
 | `modelProperty` | `string` | — | `models` の中から選ぶためのフィーチャーのプロパティ。数値は最短の 10 進表記（`3`、`2.5`）、真偽値は `true` または `false` として照合します。どのモデルにも値が一致しないフィーチャーにはインスタンスが配置されません。 |
 | `density` | `number` | `300` | ポリゴン内の 1 ヘクタールあたりのインスタンス数。 |
+| `spacing` | `number` | — | ラインに沿ったインスタンスの間隔（メートル）。指定しない場合、ラインにはモデルを描画しません。 |
+| `offsets` | `number[]` | `[0]` | ラインの横に並べる列の距離（メートル）。正の値はラインの進行方向の右側、負の値は左側です。 |
+| `heading` | `number` | — | すべてのモデルの向き（度、時計回り）。北から測ります（ラインに沿った配置ではラインの進行方向から測り、左側の列は半回転します）。省略時はモデルごとにランダムな向き。 |
 | `size` | `number` | 木は `12`、それ以外はモデルの元の高さ | 高さ（メートル）。 |
 | `sizeVariation` | `number` | 木は `0.3`、それ以外は `0` | `size` を中心とした高さのばらつき（割合）。 |
 | `maxPerTile` | `number` | `4096` | 1 タイルが描画するインスタンスの最大数。カメラから遠いタイルは均等に間引いたインスタンスを描画します。 |

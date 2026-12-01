@@ -599,8 +599,23 @@ pub struct ScatterMaterial {
     /// The feature property whose value chooses among `models` (see
     /// `ScatterModel::values`). Default `None`: by weight alone.
     pub model_property: Option<String>,
+    /// Source geometry the instances come from: one per point feature,
+    /// rows along lines (with `spacing`), and scattered inside polygons.
+    /// Default all three.
+    pub geometry_types: Vec<SourceGeometryType>,
     /// Instances per hectare inside polygons. Default `300.0`.
     pub density: f32,
+    /// Ground meters between neighbouring instances along lines. Default
+    /// `None`: lines draw no instances.
+    pub spacing: Option<f32>,
+    /// Rows of instances along lines, in meters right of the line's
+    /// direction (left when negative). Default `[0.0]`: one row on the line.
+    pub offsets: Vec<f32>,
+    /// Heading of every instance in degrees clockwise: from north in
+    /// polygons and at points, from the line's direction along lines (turned
+    /// half a turn on rows left of the line). Default `None`: a stable random
+    /// heading per instance.
+    pub heading: Option<f32>,
     /// Height of an instance in meters. Default `None`: the model's own.
     pub size: Option<f32>,
     /// Spread of heights around `size`, as a fraction: each instance is
@@ -636,7 +651,15 @@ impl Default for ScatterMaterial {
             url: String::new(),
             models: Vec::new(),
             model_property: None,
+            geometry_types: vec![
+                SourceGeometryType::Point,
+                SourceGeometryType::Line,
+                SourceGeometryType::Polygon,
+            ],
             density: 300.0,
+            spacing: None,
+            offsets: vec![0.0],
+            heading: None,
             size: None,
             size_variation: 0.0,
             max_per_tile: 4096,

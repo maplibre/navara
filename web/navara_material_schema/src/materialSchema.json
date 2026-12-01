@@ -1221,10 +1221,37 @@
         "applies": "reload"
       },
       {
+        "name": "geometryTypes",
+        "kind": "enumList",
+        "doc": "Source geometry the instances come from: `\"point\"` (one per point feature), `\"line\"` (rows along lines, with `spacing`) and `\"polygon\"` (scattered inside, by `density`). Defaults to all three.",
+        "default": ["point", "line", "polygon"],
+        "options": ["point", "line", "polygon"],
+        "applies": "reload"
+      },
+      {
         "name": "density",
         "kind": "number",
         "doc": "Instances per hectare inside polygons. Defaults to `300`.",
         "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "spacing",
+        "kind": "number",
+        "doc": "Ground meters between neighbouring instances along lines. Lines draw no instances when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "offsets",
+        "kind": "list",
+        "doc": "Rows of instances along lines, in meters right of the line's direction (left when negative). Defaults to `[0]`: one row on the line.",
+        "default": [0],
+        "applies": "reload"
+      },
+      {
+        "name": "heading",
+        "kind": "number",
+        "doc": "Heading of every instance in degrees clockwise: from north in polygons and at points, from the line's direction along lines (turned half a turn on rows left of the line). A stable random heading per instance when absent. An update with `null` or `undefined` clears it.",
         "applies": "reload"
       },
       {
@@ -1322,10 +1349,37 @@
         "applies": "reload"
       },
       {
+        "name": "geometryTypes",
+        "kind": "enumList",
+        "doc": "Source geometry the instances come from: `\"point\"` (one per point feature), `\"line\"` (rows along lines, with `spacing`) and `\"polygon\"` (scattered inside, by `density`). Defaults to all three.",
+        "default": ["point", "line", "polygon"],
+        "options": ["point", "line", "polygon"],
+        "applies": "reload"
+      },
+      {
         "name": "density",
         "kind": "number",
         "doc": "Instances per hectare inside polygons. Defaults to `300`.",
         "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "spacing",
+        "kind": "number",
+        "doc": "Ground meters between neighbouring instances along lines. Lines draw no instances when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "offsets",
+        "kind": "list",
+        "doc": "Rows of instances along lines, in meters right of the line's direction (left when negative). Defaults to `[0]`: one row on the line.",
+        "default": [0],
+        "applies": "reload"
+      },
+      {
+        "name": "heading",
+        "kind": "number",
+        "doc": "Heading of every instance in degrees clockwise: from north in polygons and at points, from the line's direction along lines (turned half a turn on rows left of the line). A stable random heading per instance when absent. An update with `null` or `undefined` clears it.",
         "applies": "reload"
       },
       {

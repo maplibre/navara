@@ -32,6 +32,8 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   &osmZoom=17 (OSM raster max zoom)  &nofill (trees without the forest fill)
 //   &lanterns (start with the Lanterns scatter on)  &noimpostor (draw far
 //     lanterns in full instead of as impostors)
+//   &streettrees  &streetlamps (start with the rows along streets on)
+//   &lampHeading=0 (the lamps' heading from the street's direction)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
 // Models are read from public/tmp-forest-models/<name>.glb.
 const params = new URLSearchParams(location.search);
@@ -291,6 +293,56 @@ const addLanterns = () =>
   } as never);
 let lanternsLayer = params.has("lanterns") ? addLanterns() : undefined;
 
+// Along lines, instances stand `spacing` meters apart, in a row `offsets`
+// meters beside the line (negative: left of it). `density: 0` keeps the
+// polygons of the transportation layer (squares, piers) empty.
+const STREETS = ["minor", "tertiary", "secondary", "primary"];
+const addStreetTrees = () =>
+  view.addLayer({
+    type: "vector",
+    source: openmaptiles,
+    sourceLayers: ["transportation"],
+    trees: {
+      modelProperty: "class",
+      models: [{ url: `${MODELS}/toon_round.glb`, values: STREETS, size: 9 }],
+      density: 0,
+      spacing: 12,
+      offsets: [-8, 8],
+      wind: Number(params.get("wind") ?? 0.03),
+      castShadow: !params.has("noshadow"),
+      receiveShadow: true,
+    },
+  } as never);
+let streetTreesLayer = params.has("streettrees") ? addStreetTrees() : undefined;
+
+// One row on the right of the line. `heading` turns each lamp from the
+// line's direction, the same on every street: at 0 the model faces along
+// the line, and this one's arm (its +X axis) reaches over the street.
+const addStreetLamps = () =>
+  view.addLayer({
+    type: "vector",
+    source: openmaptiles,
+    sourceLayers: ["transportation"],
+    scatter: {
+      modelProperty: "class",
+      models: [
+        {
+          url: `${ASSETS}glTF/Lantern/Lantern.glb`,
+          values: [...STREETS, "service", "path"],
+        },
+      ],
+      density: 0,
+      spacing: 25,
+      offsets: [5],
+      heading: Number(params.get("lampHeading") ?? 0),
+      size: 5,
+      impostor: !params.has("noimpostor"),
+      castShadow: !params.has("noshadow"),
+      receiveShadow: true,
+    },
+  } as never);
+let streetLampsLayer = params.has("streetlamps") ? addStreetLamps() : undefined;
+
 const scene = defaultPlugin.addDefaultPhotorealScene();
 scene.sun.update({ sun: { intensity: 1, castShadow: true } });
 view.atmosphere.date = atZoneTime(
@@ -377,6 +429,14 @@ if (showTrees) {
 addCheckbox("Lanterns", lanternsLayer !== undefined, (on) => {
   lanternsLayer?.delete();
   lanternsLayer = on ? addLanterns() : undefined;
+});
+addCheckbox("Street trees", streetTreesLayer !== undefined, (on) => {
+  streetTreesLayer?.delete();
+  streetTreesLayer = on ? addStreetTrees() : undefined;
+});
+addCheckbox("Street lamps", streetLampsLayer !== undefined, (on) => {
+  streetLampsLayer?.delete();
+  streetLampsLayer = on ? addStreetLamps() : undefined;
 });
 
 const frame = addReadout("Frame");

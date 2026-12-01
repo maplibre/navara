@@ -967,13 +967,16 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   }
 
   /**
-   * Show the models of a `fill` layer's `navara:trees` or `navara:scatter`
-   * where the fill's `filter` and zoom range draw it. Its paint
-   * (`fill-color`) is not applied to the models.
+   * Show the models of a `fill` or `line` layer's `navara:trees` or
+   * `navara:scatter` where the style layer's `filter` and zoom range draw
+   * it. Its paint is not applied to the models.
    */
   private setupScatterFilter(layer: Layer, styleLayer: StyleLayer): void {
     this.trackZoom(layer, styleLayer);
-    const filterFn = this.createLayerFilter(styleLayer, "Polygon");
+    const filterFn = this.createLayerFilter(
+      styleLayer,
+      styleLayer.type === "line" ? "LineString" : "Polygon",
+    );
     const evaluateFeature = ({
       evaluator,
     }: {

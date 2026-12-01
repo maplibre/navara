@@ -60,6 +60,8 @@ describe("toScatterLayerDescription", () => {
       sourceLayers: ["landcover"],
       trees: {
         url: "tree.glb",
+        // A fill layer draws polygons only: no instances at points or lines.
+        geometryTypes: ["polygon"],
         density: 400,
         size: 15,
         castShadow: true,
@@ -109,10 +111,10 @@ describe("toScatterLayerDescription", () => {
   it("skips what it cannot use, with a warning", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const trees = { url: "tree.glb" };
-    // Not a fill layer, not a vector tile source, no url.
-    const line = { ...wood({ "navara:trees": trees }), type: "line" };
+    // Not a fill or line layer, not a vector tile source, no url.
+    const circle = { ...wood({ "navara:trees": trees }), type: "circle" };
     expect(
-      toScatterLayerDescription(source, line as StyleLayer, "vector"),
+      toScatterLayerDescription(source, circle as StyleLayer, "vector"),
     ).toBeUndefined();
     expect(
       toScatterLayerDescription(
@@ -149,5 +151,34 @@ describe("toScatterLayerDescription", () => {
     expect(
       toScatterLayerDescription(source, layer, "vector", "trees"),
     ).toMatchObject({ trees: { url: "tree.glb" } });
+  });
+
+  it("reads rows along a line layer, leaving its polygons empty", () => {
+    const street = {
+      id: "street",
+      type: "line",
+      source: "openmaptiles",
+      "source-layer": "transportation",
+      metadata: {
+        "navara:scatter": {
+          url: "lamp.glb",
+          spacing: 25,
+          offsets: [-6, 6],
+          heading: 90,
+        },
+      },
+    } as StyleLayer;
+    expect(
+      toScatterLayerDescription(source, street, "vector", "scatter"),
+    ).toMatchObject({
+      sourceLayers: ["transportation"],
+      scatter: {
+        url: "lamp.glb",
+        geometryTypes: ["line"],
+        spacing: 25,
+        offsets: [-6, 6],
+        heading: 90,
+      },
+    });
   });
 });

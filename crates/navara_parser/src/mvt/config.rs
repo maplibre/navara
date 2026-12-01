@@ -78,7 +78,8 @@ pub struct PointEmitter {
     /// anchor's sampled path and scale bands.
     #[serde(default = "default_spacing")]
     pub spacing_px: f32,
-    /// How a [`LayerParseKind::Scatter`] emitter scatters instances over polygons.
+    /// How a [`LayerParseKind::Scatter`] emitter scatters instances over
+    /// polygons and along lines (with [`LayerParseConfig::line_rows`]).
     #[serde(default)]
     pub scatter: Option<ScatterPattern>,
 }
@@ -87,6 +88,9 @@ impl PointEmitter {
     /// Where this emitter anchors on a line string: text and billboards label
     /// it once, point markers mark its vertices.
     pub fn line_anchors(&self) -> LineAnchors {
+        if self.kind == LayerParseKind::Scatter {
+            return LineAnchors::Scatter;
+        }
         self.placement
             .line_anchors(self.kind != LayerParseKind::Point)
     }
@@ -136,6 +140,9 @@ pub struct LayerParseConfig {
     /// Which model each instance of a mixed scatter draws; `None` for one model.
     #[serde(default)]
     pub model_rule: Option<crate::scatter::ModelRule>,
+    /// How a scatter places instances along lines; `None` when lines draw none.
+    #[serde(default)]
+    pub line_rows: Option<crate::scatter::LineRows>,
 }
 
 impl LayerParseConfig {

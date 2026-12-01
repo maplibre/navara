@@ -6,7 +6,7 @@ sidebar:
 since: 0.3.2
 ---
 
-`TreesMaterial` は森を描画します。glTF の木のモデルを `vector` レイヤー上にインスタンス描画し、ポリゴンの内側に散らし、ポイントにはそれぞれ 1 本の木を置きます。`vector-tile` ソースの [vector レイヤー](../../../three/layer/vector-layer/) の `trees` キーで設定します。
+`TreesMaterial` は森と街路樹を描画します。glTF の木のモデルを `vector` レイヤー上にインスタンス描画し、ポリゴンの内側に散らして、ラインに沿って列状に配置し、ポイントにはそれぞれ 1 本の木を置きます。`vector-tile` ソースの [vector レイヤー](../../../three/layer/vector-layer/) の `trees` キーで設定します。
 
 `trees` は、木向けのデフォルトを持つ [`scatter`](../../../three/material/scatter-material/) です。同じフィールドを受け取り、木を同じ方法で配置します。異なるのは次のデフォルトだけです：
 
@@ -106,6 +106,19 @@ view.addLayer({
 
 塗りは別のレイヤーにする必要があります。`maxZoom` を超えてタイルを読み込むのは、マテリアルが `trees` だけのレイヤーです。
 
+## 街路樹
+
+街路樹はラインに沿った列として配置します。[`spacing`](../../../three/material/scatter-material/#spacing) と [`offsets`](../../../three/material/scatter-material/#offsets) を設定してください（[ラインに沿った配置](../../../three/material/scatter-material/#ラインに沿った配置)を参照）。
+
+```typescript
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["transportation"],
+  trees: { url, spacing: 12, offsets: [-8, 8], density: 0 },
+});
+```
+
 ## 風
 
 [`wind`](../../../three/material/scatter-material/#wind) は木の先端を揺らします（木の高さに対する割合）。木が動くのはフレームを描画している間だけなので、`animation: true` でビューを作成します：
@@ -127,4 +140,4 @@ view.addLayer({
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [treeCanopyColor()](../../../three/api/tree-canopy-color/)
 - [モデルの LOD](../../../forest_tiles/levels-of-detail/)
-- [MapLibre スタイル：fill レイヤーにモデルを配置する](../../../maplibre_style/maplibre-style-plugin/#fill-レイヤーにモデルを配置する)
+- [MapLibre スタイル：fill レイヤーと line レイヤーにモデルを配置する](../../../maplibre_style/maplibre-style-plugin/#fill-レイヤーと-line-レイヤーにモデルを配置する)

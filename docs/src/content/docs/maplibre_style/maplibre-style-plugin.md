@@ -112,9 +112,9 @@ const plugin = new MapLibreStylePlugin(style, {
 
 **Note:** Currently, only `font-faces` overrides are supported. Other properties (like `layers` or `sources`) are not merged.
 
-### Models on Fill Layers
+### Models on Fill and Line Layers
 
-A `fill` layer with a `navara:trees` or `navara:scatter` key in its `metadata` also places 3D models inside its polygons: `navara:trees` for forests, `navara:scatter` for any other model (rocks, benches, lamp posts). A layer can have both. MapLibre GL JS ignores `metadata`, so the same style still renders there as a flat fill.
+A `fill` layer with a `navara:trees` or `navara:scatter` key in its `metadata` also places 3D models inside its polygons: `navara:trees` for forests, `navara:scatter` for any other model (rocks, benches, lamp posts). A layer can have both. A `line` layer with one of these keys places models in rows along its lines, with `spacing` and `offsets`. Like the style layer itself, a `fill` layer uses only the polygons of its source layer and a `line` layer only its lines: point features in the source layer get no models. MapLibre GL JS ignores `metadata`, so the same style still renders there as a flat fill.
 
 ```json
 {
@@ -138,6 +138,26 @@ A `fill` layer with a `navara:trees` or `navara:scatter` key in its `metadata` a
 }
 ```
 
+On a `line` layer, the same keys line the streets:
+
+```json
+{
+  "id": "street",
+  "type": "line",
+  "source": "openmaptiles",
+  "source-layer": "transportation",
+  "filter": ["==", ["get", "class"], "minor"],
+  "paint": { "line-color": "#ffffff" },
+  "metadata": {
+    "navara:trees": {
+      "url": "https://example.com/models/broadleaf.glb",
+      "spacing": 12,
+      "offsets": [-8, 8]
+    }
+  }
+}
+```
+
 The models use the layer's `filter`, including zoom-dependent filters, and the layer's `paint` properties do not apply to them. The fill keeps drawing under the trees, so its `fill-color` shows as the canopy where trees are sparse. `treeCanopyColor(url)` from `@navaramap/three` resolves to the color of the model seen from above. It matches the hue of the trees, not their lit brightness.
 
 Each value is an object with the fields of the [`scatter`](../../../three/material/scatter-material/#properties) material, and `navara:trees` takes the defaults of the [`trees`](../../../three/material/trees-material/) material:
@@ -147,7 +167,10 @@ Each value is an object with the fields of the [`scatter`](../../../three/materi
 | `url` | `string` | — | URL of a glTF model, Y up, in meters, with its origin at the point that stands on the ground. Required unless `models` is set. |
 | `models` | `{ url: string; weight?: number; values?: string[]; size?: number; sizeVariation?: number }[]` | — | Models of a mix. Each instance draws one of them, in proportion to the weights (default `1`). An instance keeps its model on every tile and reload. `values` lists the `modelProperty` values of the features the model is placed in (every feature when absent). `size` and `sizeVariation` replace the layer's for that model. Used instead of `url`. |
 | `modelProperty` | `string` | — | Feature property whose value chooses among `models`. Numbers match in their shortest decimal form (`3`, `2.5`) and booleans as `true` or `false`. A feature whose value matches no model gets no instances. |
-| `density` | `number` | `300` | Instances per hectare. |
+| `density` | `number` | `300` | Instances per hectare inside polygons. |
+| `spacing` | `number` | — | Meters between instances along lines. Lines draw no models without it. |
+| `offsets` | `number[]` | `[0]` | Rows beside the line in meters: right of the line's direction when positive, left when negative. |
+| `heading` | `number` | — | Heading of every model in degrees clockwise, from north (from the line's direction along lines; rows on the left are turned half a turn). A random heading per model when absent. |
 | `size` | `number` | `12` for trees, else the model's own height | Height in meters. |
 | `sizeVariation` | `number` | `0.3` for trees, else `0` | Spread of heights around `size`, as a fraction. |
 | `maxPerTile` | `number` | `4096` | Most instances one tile draws. A tile far from the camera draws an even subset. |

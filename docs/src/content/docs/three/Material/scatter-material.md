@@ -6,7 +6,7 @@ sidebar:
 since: 0.3.2
 ---
 
-`ScatterMaterial` draws glTF models instanced over a `vector` layer: scattered inside its polygons, and one model at each point. Rocks, bushes, lamp posts, benches or any other prop work the same way. It is set with the `scatter` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
+`ScatterMaterial` draws glTF models instanced over a `vector` layer: scattered inside its polygons, in rows along its lines, and one model at each point. Rocks, bushes, lamp posts, benches, parked cars or any other prop work the same way. It is set with the `scatter` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
 
 For forests, use the `trees` key: it takes the same fields with tree defaults (see [TreesMaterial](../../../three/material/trees-material/)).
 
@@ -35,13 +35,46 @@ view.addLayer({
 
 ## How instances are placed
 
-Each instance has a position, a heading and a height of its own that stay the same on every tile, every zoom level and every reload. Instances follow the terrain, and a click picks the polygon or point feature an instance belongs to. Lines draw no instances.
+Each instance has a position, a heading and a height of its own that stay the same on every tile, every zoom level and every reload. Instances follow the terrain, and a click picks the feature an instance belongs to. Lines draw instances only when [`spacing`](#spacing) is set (see [Along lines](#along-lines)).
 
 A tile draws at most [`maxPerTile`](#maxpertile) instances: an even share of the instances of the finer tiles, so zooming in only adds instances. A layer whose only material is `scatter` (or `trees`), on a `vector-tile` source with a URL, keeps loading finer tiles past the source's `maxZoom` until it draws every instance (zoom 17 at 300 per hectare). A layer that mixes `scatter` with other materials, or a PMTiles source, stops at `maxZoom`.
 
 Instances thin out with distance: each one dithers out once the instances of its level come closer than 8 pixels on screen. Without an [`impostor`](#impostor), an instance shorter than 2 pixels on screen also fades out, and so does its shadow when it is off screen.
 
 Polygons have no filter of their own. To place instances in some polygons only, use a source layer that holds only them, list the property values each model is placed in with [`modelProperty`](#modelproperty), or hide the others with `show` from a [feature evaluator](../../../three/api/feature-evaluator/). A polygon whose value matches no model is skipped before its instances are placed; a polygon hidden with `show` still has its instances built.
+
+## Along lines
+
+With [`spacing`](#spacing), each line holds rows of instances `spacing` meters apart, [`offsets`](#offsets) meters beside the line. A row on the right of the line's direction has a positive offset, a row on the left a negative one. This example puts a tree every 12 meters on both sides of the streets of OpenMapTiles `transportation`:
+
+```typescript
+view.addLayer({
+  type: "vector",
+  source: tiles,
+  sourceLayers: ["transportation"],
+  trees: {
+    modelProperty: "class",
+    models: [{ url: "https://example.com/models/oak.glb", values: ["minor", "tertiary"] }],
+    spacing: 12,
+    offsets: [-8, 8],
+    // The transportation layer also holds polygons (squares, piers): leave them empty.
+    density: 0,
+  },
+});
+```
+
+```
+  north ↑
+  ─┼────┼────┼────┼────┼─   a grid of lines fixed on the ground,
+   │    │    │    │    │    `spacing` meters apart
+ ━━●━━━━●━━━━●━━━━●━━━━●━━  the line: one instance where it crosses the grid
+   │    │    │    │    │
+  zoomed out: ●─────────●─────────●   every 2nd one stays, then every 4th…
+```
+
+An instance stands where the line crosses a grid of parallels and meridians `spacing` meters apart. A line running more north–south than east–west crosses the parallels, the others cross the meridians. Instances therefore stay in place however tiles cut the line, and a coarser tile keeps every second instance of its children, then every fourth, so zooming in only adds instances. On a straight line the instances are `spacing` apart when the line runs along a parallel or a meridian, and up to 1.4 times that on a diagonal. Where a line bends from one direction to the other, of two instances closer than half of `spacing` only one is kept.
+
+Along a line, [`heading`](#heading) is measured from the line's direction. A row left of the line is turned half a turn, so a model faces the line the same way on both sides: with `heading: 0`, parked cars on both sides of a two-way street face the way their lane goes.
 
 ## Levels of detail and impostors
 
@@ -127,6 +160,47 @@ Shadows come from the coarsest level and the impostor only.
   scatter: {
     url,
     density: 5
+  }
+}
+```
+
+### geometryTypes
+
+**Type:** `("point" | "line" | "polygon")[] | undefined`
+
+**Description:** Source geometry the instances come from: `"point"` puts one instance at each point feature, `"line"` puts rows along lines (needs [`spacing`](#spacing)), and `"polygon"` scatters instances inside polygons (by [`density`](#density)). Leave a type out to place nothing on that geometry, for example when a source layer mixes points and lines. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+
+**Default:** `["point", "line", "polygon"]`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    geometryTypes: ["line"],
+    spacing: 25
+  }
+}
+```
+
+### heading
+
+**Type:** `number | undefined`
+
+**Description:** Heading of every instance in degrees clockwise. In polygons and at points it is measured from north, along lines from the line's direction (see [Along lines](#along-lines)). A glTF model faces +Z, so with `heading: 0` its +Z axis points north, or along the line. When unset, each instance gets a stable random heading. An update with `undefined` or `null` unsets it. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+
+**Default:** `undefined` (a random heading per instance)
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 25,
+    offsets: [5],
+    heading: 90
   }
 }
 ```
@@ -258,6 +332,26 @@ Shadows come from the coarsest level and the impostor only.
 }
 ```
 
+### offsets
+
+**Type:** `number[] | undefined`
+
+**Description:** Rows of instances along lines, each the given number of meters beside the line: right of the line's direction when positive, left when negative. Every row holds an instance at each place along the line. Used with [`spacing`](#spacing). Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+
+**Default:** `[0]` (one row on the line)
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 10,
+    offsets: [-6, 6]
+  }
+}
+```
+
 ### receiveShadow
 
 **Type:** `boolean | undefined`
@@ -334,6 +428,25 @@ Shadows come from the coarsest level and the impostor only.
 }
 ```
 
+### spacing
+
+**Type:** `number | undefined`
+
+**Description:** Meters between neighbouring instances along lines (see [Along lines](#along-lines)). When unset, lines draw no instances. An update with `undefined` or `null` unsets it. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    spacing: 25
+  }
+}
+```
+
 ### url
 
 **Type:** `string | undefined`
@@ -376,4 +489,4 @@ Shadows come from the coarsest level and the impostor only.
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [TreesMaterial](../../../three/material/trees-material/)
 - [Levels of detail for models](../../../forest_tiles/levels-of-detail/)
-- [MapLibre style: models on fill layers](../../../maplibre_style/maplibre-style-plugin/#models-on-fill-layers)
+- [MapLibre style: models on fill and line layers](../../../maplibre_style/maplibre-style-plugin/#models-on-fill-and-line-layers)

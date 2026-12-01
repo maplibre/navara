@@ -18,7 +18,7 @@ use navara_parser::mvt::{
     LayerParseConfig, LayerParseKind, MvtLayerData, ParsedGeometry, ParsedLayerGroup, PointEmitter,
     PointPlacement, ScatterPattern, parse_mvt_tile,
 };
-use navara_parser::scatter::{ModelChoice, ModelRule};
+use navara_parser::scatter::{LineRows, ModelChoice, ModelRule};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
 use navara_vector_tile::VectorTileFeatureMarker;
 
@@ -104,19 +104,22 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                     && m.geometry_types.contains(&SourceGeometryType::Polygon);
             }
             Appearance::Polygon(_) => polygon = true,
-            // One instance per point feature, and instances scattered over polygons.
+            // One instance per point feature, instances scattered over
+            // polygons, and rows along lines when `spacing` is set, each
+            // when `geometry_types` asks for it.
             Appearance::Scatter(m) => point_emitters.push(PointEmitter {
-                from_lines: false,
-                from_polygons: true,
+                from_lines: m.spacing.is_some_and(|s| s > 0.0)
+                    && m.geometry_types.contains(&SourceGeometryType::Line),
                 scatter: Some(ScatterPattern {
                     density: m.density,
                     max_per_tile: m.max_per_tile,
                     target: None,
+                    heading: m.heading,
                 }),
                 ..point_emitter(
                     LayerParseKind::Scatter,
                     m.height,
-                    &[SourceGeometryType::Point],
+                    &m.geometry_types,
                     Placement::Point,
                     0.0,
                 )
@@ -145,6 +148,14 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         }
         _ => None,
     });
+    let line_rows = matched.appearances.iter().find_map(|a| match a {
+        Appearance::Scatter(m) => m.spacing.filter(|&s| s > 0.0).map(|spacing| LineRows {
+            spacing,
+            offsets: m.offsets.clone(),
+        }),
+        _ => None,
+    });
+
     LayerParseConfig {
         layer_id: matched.layer_id.to_owned(),
         flat,
@@ -154,6 +165,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         polygon,
         limit_layers: matched.limit_layers.clone(),
         model_rule,
+        line_rows,
     }
 }
 
@@ -956,6 +968,47 @@ mod test {
         let buf = app.world().resource::<BufferStore>();
         let indices = geom.batch_indices(buf).unwrap();
         assert_eq!(indices.iter().filter(|&&i| i == 1).count(), 1);
+    }
+
+    // `geometry_types` picks the sources: a fill or line style layer draws
+    // no instance at the point features of its source layer.
+    #[test]
+    fn scatter_geometry_types_pick_the_sources() {
+        let scatter_count = |geometry_types: Vec<SourceGeometryType>| {
+            let layer = make_layer(
+                "landcover",
+                vec![
+                    polygon_feature(
+                        &[(1024, 1024), (2048, 1024), (2048, 2048), (1024, 2048)],
+                        vec![],
+                    ),
+                    point_feature(3072, 3072, vec![]),
+                ],
+                vec![],
+                vec![],
+            );
+            let mut app = run_mvt_construct(
+                encode_tile(vec![layer]),
+                vec![Appearance::Scatter(ScatterMaterial {
+                    geometry_types,
+                    ..Default::default()
+                })],
+            );
+            let mut query = app
+                .world_mut()
+                .query_filtered::<&BatchedPointGeometry, With<ScatterMarker>>();
+            query
+                .iter(app.world())
+                .map(|g| g.coords.len())
+                .sum::<usize>()
+        };
+
+        let all = scatter_count(ScatterMaterial::default().geometry_types);
+        assert!(all > 10, "{all} instances");
+        // One at the point feature.
+        assert_eq!(scatter_count(vec![SourceGeometryType::Point]), 1);
+        // All but the one at the point feature.
+        assert_eq!(scatter_count(vec![SourceGeometryType::Polygon]), all - 1);
     }
 
     #[test]

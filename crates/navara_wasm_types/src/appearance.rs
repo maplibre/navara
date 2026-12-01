@@ -493,8 +493,8 @@ impl From<&ScatterModel> for navara_material::ScatterModel {
     }
 }
 
-/// glTF models scattered over polygons and placed at points, each model
-/// instanced once per tile. The `trees` layer material takes the same fields
+/// glTF models scattered over polygons, placed along lines and at points,
+/// each model instanced once per tile. The `trees` layer material takes the same fields
 /// with tree defaults (`size` 12, `sizeVariation` 0.3, `impostor` on).
 #[wasm_bindgen]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -514,11 +514,34 @@ pub struct ScatterMaterial {
     #[wasm_bindgen(getter_with_clone, js_name = modelProperty)]
     #[serde(rename = "modelProperty")]
     pub model_property: Option<String>,
+    /// Source geometry the instances come from: `"point"` (one per point
+    /// feature), `"line"` (rows along lines, with `spacing`) and `"polygon"`
+    /// (scattered inside, by `density`). Defaults to all three.
+    #[wasm_bindgen(getter_with_clone, js_name = geometryTypes)]
+    #[serde(rename = "geometryTypes")]
+    pub geometry_types: Option<Vec<String>>,
     /// Instances per hectare inside polygons. Defaults to `300`.
     pub density: Option<f32>,
+    /// Ground meters between neighbouring instances along lines. Lines draw
+    /// no instances when absent. An update with `null` or `undefined` clears
+    /// it.
+    // Outer `None`: an update leaves it as it was; `Some(None)`: clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub spacing: Option<Option<f32>>,
+    /// Rows of instances along lines, in meters right of the line's
+    /// direction (left when negative). Defaults to `[0]`: one row on the line.
+    #[wasm_bindgen(getter_with_clone)]
+    pub offsets: Option<Vec<f32>>,
+    /// Heading of every instance in degrees clockwise: from north in
+    /// polygons and at points, from the line's direction along lines (turned
+    /// half a turn on rows left of the line). A stable random heading per
+    /// instance when absent. An update with `null` or `undefined` clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub heading: Option<Option<f32>>,
     /// Height of an instance in meters. The model's own height when absent
     /// (`12` for trees). An update with `null` or `undefined` clears it.
-    // Outer `None`: an update leaves it as it was; `Some(None)`: clears it.
     #[wasm_bindgen(skip)]
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub size: Option<Option<f32>>,
@@ -581,7 +604,11 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
                     .collect(),
             ),
             model_property: value.model_property.clone(),
+            geometry_types: Some(geometry_type_names(&value.geometry_types)),
             density: Some(value.density),
+            spacing: Some(value.spacing),
+            offsets: Some(value.offsets.clone()),
+            heading: Some(value.heading),
             size: Some(value.size),
             size_variation: Some(value.size_variation),
             max_per_tile: Some(value.max_per_tile),
@@ -599,6 +626,28 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
 
 #[wasm_bindgen]
 impl ScatterMaterial {
+    /// See the `spacing` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn spacing(&self) -> Option<f32> {
+        self.spacing.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_spacing(&mut self, spacing: Option<f32>) {
+        self.spacing = Some(spacing);
+    }
+
+    /// See the `heading` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn heading(&self) -> Option<f32> {
+        self.heading.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_heading(&mut self, heading: Option<f32>) {
+        self.heading = Some(heading);
+    }
+
     /// See the `size` field. An update with `undefined` clears it.
     #[wasm_bindgen(getter)]
     pub fn size(&self) -> Option<f32> {
@@ -627,7 +676,15 @@ impl ScatterMaterial {
                 .model_property
                 .clone()
                 .or_else(|| other.model_property.clone()),
+            geometry_types: parse_geometry_types(&self.geometry_types)
+                .unwrap_or_else(|| other.geometry_types.clone()),
             density: self.density.unwrap_or(other.density),
+            spacing: self.spacing.unwrap_or(other.spacing),
+            offsets: self
+                .offsets
+                .clone()
+                .unwrap_or_else(|| other.offsets.clone()),
+            heading: self.heading.unwrap_or(other.heading),
             size: self.size.unwrap_or(other.size),
             size_variation: self.size_variation.unwrap_or(other.size_variation),
             max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
