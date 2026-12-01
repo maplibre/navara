@@ -2,7 +2,12 @@
 /// <reference path="../external/types/n8ao.d.ts" />
 
 import type { Nullable } from "@navaramap/core";
-import { Color, Pass, type EffectOptions } from "@navaramap/three";
+import {
+  Color,
+  Pass,
+  createReplacer,
+  type EffectOptions,
+} from "@navaramap/three";
 import { N8AOPostPass, type QualityMode } from "n8ao";
 import { Scene, type Camera } from "three";
 
@@ -29,8 +34,6 @@ export const DEFAULT_SSAO_OPTIONS: Required<SSAOOptions> = {
   quality: "Low",
 };
 
-const LEVEL_READS = ["levels[level]", "levels[max(below, 0)]"];
-
 /**
  * iOS WebKit (ANGLE Metal) loses the WebGL context when a shader reads a
  * uniform array with a loop index, as n8ao's depth mip atlas shader reads
@@ -40,26 +43,18 @@ const LEVEL_READS = ["levels[level]", "levels[max(below, 0)]"];
  */
 function readLevelsWithConstantIndices(shader: string): string {
   const count = Number(/#define DEPTH_MIP_LEVELS (\d+)/.exec(shader)?.[1]);
-  if (!count || !shader.includes("void main()")) {
-    throw new Error("SSAO: unexpected n8ao depth mip atlas shader");
-  }
+  if (!count) throw new Error("SSAO: n8ao depth mip atlas has no level count");
   const branches = Array.from(
     { length: count - 1 },
     (_, i) => `if (i == ${i}) return levels[${i}];`,
   ).join(" ");
-  let out = shader.replace(
-    "void main()",
-    `vec4 nvrLevel(int i) { ${branches} return levels[${count - 1}]; }\nvoid main()`,
-  );
-  for (const read of LEVEL_READS) {
-    if (!out.includes(read)) {
-      throw new Error(`SSAO: n8ao depth mip atlas shader has no ${read}`);
-    }
-    out = out
-      .split(read)
-      .join(read.replace(/^levels\[(.*)\]$/, "nvrLevel($1)"));
-  }
-  return out;
+  return createReplacer(shader)
+    .replace(
+      "void main()",
+      `vec4 nvrLevel(int i) { ${branches} return levels[${count - 1}]; }\nvoid main()`,
+    )
+    .replace(/levels\[level\]/g, "nvrLevel(level)")
+    .replace("levels[max(below, 0)]", "nvrLevel(max(below, 0))").source;
 }
 
 export class SSAO extends Pass<N8AOPostPass, unknown, SSAOOptions> {

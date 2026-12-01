@@ -7,6 +7,7 @@ import { SSAO } from "./ssao";
 vi.mock("@navaramap/three", async () => ({
   ...(await vi.importActual("../../../navara_three/src/effects/effect")),
   ...(await vi.importActual("../../../navara_three/src/Color")),
+  ...(await vi.importActual("../../../navara_three/src/utils/replacer")),
 }));
 
 describe("SSAO.dispose", () => {
