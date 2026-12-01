@@ -5,7 +5,7 @@ use navara_buffer_store::BufferStore;
 use navara_core::{CRS, WGS84_64};
 use navara_feature_component::batch::BatchTable;
 use navara_geometry::{
-    Hierarchy, WindingOrder, close_flat_ring, open_ring_len, pole_of_inaccessibility,
+    Hierarchy, PolylineFlags, WindingOrder, close_flat_ring, open_ring_len, pole_of_inaccessibility,
 };
 use navara_material::{Appearance, Placement, SourceGeometryType};
 use navara_math::Vec3;
@@ -428,20 +428,35 @@ fn accumulate_polyline(
         GeometryValue::LineString { coordinates: f }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
-            builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false, WHOLE_LINE);
+            builder.add_polyline(
+                multi_flat_coords(f),
+                CRS::Geographic,
+                PolylineFlags::default(),
+                WHOLE_LINE,
+            );
         }
         GeometryValue::MultiLineString { coordinates: fs }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
             for f in fs {
-                builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false, WHOLE_LINE);
+                builder.add_polyline(
+                    multi_flat_coords(f),
+                    CRS::Geographic,
+                    PolylineFlags::default(),
+                    WHOLE_LINE,
+                );
             }
         }
         GeometryValue::Polygon { coordinates: rings }
             if geometry_types.contains(&SourceGeometryType::Polygon) =>
         {
             for ring in rings {
-                builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true, None);
+                builder.add_polyline(
+                    closed_ring_coords(ring),
+                    CRS::Geographic,
+                    PolylineFlags::RING,
+                    None,
+                );
             }
         }
         GeometryValue::MultiPolygon { coordinates: fs }
@@ -449,7 +464,12 @@ fn accumulate_polyline(
         {
             for rings in fs {
                 for ring in rings {
-                    builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true, None);
+                    builder.add_polyline(
+                        closed_ring_coords(ring),
+                        CRS::Geographic,
+                        PolylineFlags::RING,
+                        None,
+                    );
                 }
             }
         }

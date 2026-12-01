@@ -255,6 +255,8 @@ fn add_tile_line(
             // The scale `transform_point` gives a distance in [0,1] space.
             start: ring.line_start * z2 * extent,
             progress: line_progress(ring),
+            has_start: ring.has_start,
+            has_end: ring.has_end,
         });
     }
 }
@@ -433,6 +435,8 @@ mod tests {
             dist: 0.25,
             size: 0.25,
             line_start: 0.125,
+            has_start: true,
+            has_end: true,
         };
         let feature = Arc::new(InternalFeature {
             geometry: InternalGeometry::LineString(ring),
@@ -471,6 +475,8 @@ mod tests {
             dist: 0.0,
             size: 0.25,
             line_start: 0.0,
+            has_start: true,
+            has_end: true,
         };
 
         let feature = Arc::new(InternalFeature {

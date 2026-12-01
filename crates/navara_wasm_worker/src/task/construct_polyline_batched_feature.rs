@@ -38,7 +38,7 @@ fn construct_polyline(
 
     for idx in 0..features.length {
         let progress = features.line_progress(idx);
-        let (geometry, batch_index, batch_id, ring) = features.to_transferable_by_index(idx);
+        let (geometry, batch_index, batch_id, flags) = features.to_transferable_by_index(idx);
 
         // TODO: Support RTC for MVT without clamp_to_ground.
         let Some((extent, mut constructed_geometry)) = construct_polyline_feature(
@@ -46,7 +46,7 @@ fn construct_polyline(
             geometry,
             &crs,
             true,
-            ring,
+            flags.ring,
             progress.map_or(LineProgress::None, LineProgress::Mercator),
         ) else {
             continue;
@@ -205,10 +205,10 @@ fn construct_flat_polyline(
 
     for idx in 0..features.length {
         let progress = features.line_progress(idx);
-        let (geometry, batch_index, batch_id, ring) = features.to_transferable_by_index(idx);
+        let (geometry, batch_index, batch_id, flags) = features.to_transferable_by_index(idx);
 
         let Some(mut constructed_geometry) =
-            construct_flat_polyline_feature(geometry, &material, ring, progress)
+            construct_flat_polyline_feature(geometry, &material, flags, progress)
         else {
             continue;
         };
