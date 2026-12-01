@@ -14,7 +14,7 @@ use navara_memory::SseDegrade;
 
 use navara_layer::TerrainLayer;
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
-use navara_quadtree::{Coords, ancestor_coords};
+use navara_quadtree::ancestor_coords;
 use navara_tile_component::{
     TerrainExaggeration, TerrainTileQuadtree, Tile, TileHandle, VectorTile, VectorTileQuadtree,
     terrain_height_for_tile,
@@ -1481,6 +1481,7 @@ pub enum TraversalResult {
 mod test {
     use super::*;
     use navara_feature_component::render::PolygonRenderInformation;
+    use navara_quadtree::Coords;
 
     fn point(active: bool) -> RenderableFeature {
         RenderableFeature::Point {
