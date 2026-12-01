@@ -34,6 +34,7 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //     lanterns in full instead of as impostors)
 //   &streettrees  &streetlamps (start with the rows along streets on)
 //   &lampHeading=0 (the lamps' heading from the street's direction)
+//   &traffic (start with the traffic on)  &carHeading=0  &speed=12 (m/s)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
 // Models are read from public/tmp-forest-models/<name>.glb.
 const params = new URLSearchParams(location.search);
@@ -343,6 +344,31 @@ const addStreetLamps = () =>
   } as never);
 let streetLampsLayer = params.has("streetlamps") ? addStreetLamps() : undefined;
 
+// `speed` drives the instances along their rows: forward on the right of
+// the line, backward on the left, so a two-way street flows both ways. The
+// view must render every frame (`animation`).
+const addTraffic = () =>
+  view.addLayer({
+    type: "vector",
+    source: openmaptiles,
+    sourceLayers: ["transportation"],
+    scatter: {
+      modelProperty: "class",
+      models: [{ url: `${ASSETS}glTF/car/scene.gltf`, values: STREETS }],
+      density: 0,
+      spacing: 30,
+      offsets: [-2, 2],
+      // 0: the car's front (its +Z axis, glTF's forward) along the road.
+      heading: Number(params.get("carHeading") ?? 0),
+      speed: Number(params.get("speed") ?? 12),
+      size: 1.4,
+      impostor: !params.has("noimpostor"),
+      castShadow: !params.has("noshadow"),
+      receiveShadow: true,
+    },
+  } as never);
+let trafficLayer = params.has("traffic") ? addTraffic() : undefined;
+
 const scene = defaultPlugin.addDefaultPhotorealScene();
 scene.sun.update({ sun: { intensity: 1, castShadow: true } });
 view.atmosphere.date = atZoneTime(
@@ -370,6 +396,11 @@ view.attribution?.add([
       "Fox by PixelMannen (CC0), rig & animation by tomkranis (CC BY 4.0)",
     attributionUrl:
       "https://github.com/KhronosGroup/glTF-Sample-Assets/tree/main/Models/Fox",
+  },
+  {
+    attribution: 'Car: "Classic Muscle car" by Lexyc16 (CC BY 4.0)',
+    attributionUrl:
+      "https://sketchfab.com/3d-models/classic-muscle-car-641efc889e5f4543bae51d0922e6f4b3",
   },
   {
     attribution: "Lantern by Microsoft & Frank Galligan (CC0)",
@@ -437,6 +468,10 @@ addCheckbox("Street trees", streetTreesLayer !== undefined, (on) => {
 addCheckbox("Street lamps", streetLampsLayer !== undefined, (on) => {
   streetLampsLayer?.delete();
   streetLampsLayer = on ? addStreetLamps() : undefined;
+});
+addCheckbox("Traffic", trafficLayer !== undefined, (on) => {
+  trafficLayer?.delete();
+  trafficLayer = on ? addTraffic() : undefined;
 });
 
 const frame = addReadout("Frame");

@@ -20,7 +20,7 @@ use navara_math::{FloatType, Vec3};
 use super::config::{LayerParseConfig, LayerParseKind, LineAnchors, PointEmitter, PolygonAnchors};
 use super::pos_converter::PosConverter;
 use crate::line_placement::{
-    ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
+    ALWAYS_SHOWN, AlongLine, LinePath, SCALE_BAND_STRIDE, push_anchor_line_data, tangent_to_bearing,
 };
 use crate::scatter::{heading_with_model, inside_rings};
 
@@ -685,7 +685,9 @@ impl<'a> MvtFeatureProcessor<'a> {
         layers[index].commit_group(kind, pending_tags.as_deref().unwrap_or(&[]), *pending_id)
     }
 
-    /// Push one already-projected point into layer `index`'s group for `kind`.
+    /// Push one already-projected point into layer `index`'s group for
+    /// `kind`. Returns the group's index in the layer and the point's in the
+    /// group.
     fn push_point(
         &mut self,
         index: usize,
@@ -693,13 +695,14 @@ impl<'a> MvtFeatureProcessor<'a> {
         coords: Vec3,
         world_pos: Vec3,
         line: Option<AlongLine>,
-    ) {
+    ) -> (usize, usize) {
         let rtc = [
             (world_pos.x - self.rtc_center.x) as f32,
             (world_pos.y - self.rtc_center.y) as f32,
             (world_pos.z - self.rtc_center.z) as f32,
         ];
         let (group_index, batch_index) = self.commit(index, kind);
+        let mut point = 0;
         if let GeomBuf::Points {
             coords: c,
             batch_indices,
@@ -710,6 +713,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             path_meta,
         } = &mut self.layers[index].groups[group_index].geom
         {
+            point = c.len();
             push_anchor_line_data(
                 c.len(),
                 bearings,
@@ -721,6 +725,16 @@ impl<'a> MvtFeatureProcessor<'a> {
             c.push(coords);
             batch_indices.push(batch_index);
             encoded_coords.extend_from_slice(&rtc);
+        }
+        (group_index, point)
+    }
+
+    /// Link scatter instance `from` of a group to `to`, the next one its row
+    /// drives to: the step between them rides in the lower bound of `from`'s
+    /// scale band, which is `0` for an instance.
+    fn link_instances(&mut self, index: usize, group: usize, from: usize, to: usize) {
+        if let GeomBuf::Points { scale_bands, .. } = &mut self.layers[index].groups[group].geom {
+            scale_bands[from * SCALE_BAND_STRIDE] = to as f32 - from as f32;
         }
     }
 
@@ -946,25 +960,43 @@ impl<'a> MvtFeatureProcessor<'a> {
             {
                 continue;
             }
+            let backward: Vec<bool> = rows.offsets.iter().map(|&o| o < 0.0).collect();
             let mut instances = Vec::new();
             scatter.instances_along(xyz, extent, rows, verts, |instance| {
                 instances.push(instance)
             });
+            // Per row, the last instance pushed: the one before the next in
+            // the line's direction.
+            let mut last: Vec<Option<(usize, usize)>> = vec![None; backward.len()];
             for instance in instances {
+                let row = instance.row.unwrap_or(0);
                 let Some(heading) = self.instance_heading(index, instance.bearing, instance.seed)
                 else {
+                    last[row] = None;
                     continue;
                 };
                 let (px, py) = self.converter.project_point(instance.x, instance.y);
                 let coords = Vec3::new(px, py, 0.0 as FloatType);
                 let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
-                self.push_point(
+                let (group, point) = self.push_point(
                     index,
                     emitter.kind,
                     coords,
                     world_pos,
                     Some(instance_line(heading, Some(instance.fade_out_mpp))),
                 );
+                // A row right of the line (or on it) drives in the line's
+                // direction, a row left of it against.
+                if let Some((g, before)) = last[row].filter(|_| instance.follows)
+                    && g == group
+                {
+                    if backward[row] {
+                        self.link_instances(index, group, point, before);
+                    } else {
+                        self.link_instances(index, group, before, point);
+                    }
+                }
+                last[row] = Some((group, point));
             }
         }
     }
@@ -2173,7 +2205,10 @@ mod test {
         let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
         assert_eq!(groups.len(), 1);
         let ParsedGeometry::Points {
-            coords, bearings, ..
+            coords,
+            bearings,
+            scale_bands,
+            ..
         } = &groups[0].geometry
         else {
             panic!("expected points");
@@ -2196,6 +2231,24 @@ mod test {
             rows[usize::from(left)] += 1;
         }
         assert_eq!(rows[0], rows[1]);
+        // Each instance links to the next of its row: east on the right row,
+        // west on the left one, the last of each row to none.
+        let mut ends = 0;
+        for (i, c) in coords.iter().enumerate() {
+            let step = scale_bands[i * 2];
+            if step == 0.0 {
+                ends += 1;
+                continue;
+            }
+            let next = &coords[(i as isize + step as isize) as usize];
+            assert_eq!(next.y > on_line, c.y > on_line, "a link across rows");
+            if c.y > on_line {
+                assert!(next.x < c.x);
+            } else {
+                assert!(next.x > c.x);
+            }
+        }
+        assert_eq!(ends, 2);
     }
 
     #[test]

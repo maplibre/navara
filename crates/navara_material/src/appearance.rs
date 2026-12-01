@@ -616,6 +616,10 @@ pub struct ScatterMaterial {
     /// half a turn on rows left of the line). Default `None`: a stable random
     /// heading per instance.
     pub heading: Option<f32>,
+    /// Meters per second the instances along lines drive along their row:
+    /// forward on rows right of the line (and on it), backward on rows left
+    /// of it. Default `0.0`: they stand still.
+    pub speed: f32,
     /// Height of an instance in meters. Default `None`: the model's own.
     pub size: Option<f32>,
     /// Spread of heights around `size`, as a fraction: each instance is
@@ -660,6 +664,7 @@ impl Default for ScatterMaterial {
             spacing: None,
             offsets: vec![0.0],
             heading: None,
+            speed: 0.0,
             size: None,
             size_variation: 0.0,
             max_per_tile: 4096,

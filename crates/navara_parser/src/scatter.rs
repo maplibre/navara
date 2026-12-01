@@ -70,6 +70,13 @@ pub struct ScatteredInstance {
     pub fade_out_mpp: f32,
     /// The instance's own stable random number, for picking its model.
     pub seed: u64,
+    /// Along a line, its row's index in [`LineRows::offsets`]; `None` in a
+    /// polygon.
+    pub row: Option<usize>,
+    /// Along a line, whether the instance before it in its row (in the
+    /// line's direction) is in the tile too, with none left out between
+    /// them: the two are neighbours a moving instance drives between.
+    pub follows: bool,
 }
 
 /// On-screen spacing in pixels below which a level's instances are faded out.
@@ -356,10 +363,19 @@ impl ScatterPattern {
         };
 
         let mut crossings: Vec<Crossing> = Vec::new();
+        // Crossings after a stretch of the line too far from the tile: the
+        // row breaks there.
+        let mut breaks: Vec<usize> = Vec::new();
         let step_n = spacing / EARTH_RADIUS * 2f64.powi(m as i32);
         for w in verts.windows(2) {
             let (a, b) = (to_world(w[0]), to_world(w[1]));
-            if a == b || !near(a, b) {
+            if a == b {
+                continue;
+            }
+            if !near(a, b) {
+                if breaks.last() != Some(&crossings.len()) {
+                    breaks.push(crossings.len());
+                }
                 continue;
             }
             let (lat_a, lat_b) = (latitude(a.1), latitude(b.1));
@@ -437,7 +453,12 @@ impl ScatterPattern {
         }
 
         let gap = MIN_GAP * spacing;
+        // Per row, whether its last crossing was emitted.
+        let mut emitted = vec![false; rows.offsets.len()];
         for (i, c) in crossings.iter().enumerate() {
+            if breaks.contains(&i) {
+                emitted.fill(false);
+            }
             let around = i.saturating_sub(GAP_WINDOW)..(i + GAP_WINDOW + 1).min(crossings.len());
             if around
                 .filter(|&j| j != i)
@@ -456,8 +477,10 @@ impl ScatterPattern {
                 let gx = c.gx + right.0 * offset * world_per_meter;
                 let gy = c.gy + right.1 * offset * world_per_meter;
                 if gx < wx0 || gx >= wx1 || gy < wy0 || gy >= wy1 {
+                    emitted[row] = false;
                     continue;
                 }
+                let follows = std::mem::replace(&mut emitted[row], true);
                 let seed = mix(c.hash ^ (row as u64 + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
                 let base = if offset < 0.0 { along + 180.0 } else { along };
                 emit(ScatteredInstance {
@@ -466,6 +489,8 @@ impl ScatterPattern {
                     bearing: self.heading_from(base, unit(seed)),
                     fade_out_mpp: (spacing_out / FADE_OUT_SPACING_PX) as f32,
                     seed,
+                    row: Some(row),
+                    follows,
                 });
             }
         }
@@ -555,6 +580,8 @@ impl ScatterPattern {
                     bearing,
                     fade_out_mpp: (spacing / FADE_OUT_SPACING_PX) as f32,
                     seed: u64::from(bearing.to_bits()),
+                    row: None,
+                    follows: false,
                 });
             }
         }

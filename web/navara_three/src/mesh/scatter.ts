@@ -33,6 +33,7 @@ import {
   type ModelMeshMaterial,
 } from "./model";
 import { headingWithoutModel, modelOfHeading } from "./scatterHeading";
+import { ScatterRows } from "./scatterRows";
 import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
 
 /**
@@ -505,6 +506,12 @@ const MARGIN = 0.15;
  * from the view's edge casts no shadow into it, so it is not drawn.
  */
 const SHADOW_REACH = 6;
+/**
+ * Terrain samples between two neighbouring places of a moving row: a gap of
+ * 30 m is sampled every 3.75 m, about the spacing of a fine terrain mesh's
+ * vertices.
+ */
+const BUMP_SAMPLES = 7;
 
 const _p = new Vector3();
 const _up = new Vector3();
@@ -950,7 +957,41 @@ export class ScatterMesh extends ModelMesh {
   private readonly thinBelow = THIN_BELOW;
   private readonly sphere = new Sphere();
   private bearings: Float32Array;
+  /** Per instance, its foot (3 floats, relative to the tile's center): where
+   * it stands, or drives to this frame along its row. */
   private positions: Float32Array;
+  /** Per instance, the foot the engine placed it at: its place in its row. */
+  private anchors: Float32Array;
+  /** The rows the instances along lines drive along, when the tile has any. */
+  private readonly rows?: ScatterRows;
+  /** Per instance in a row: its heading less the row's direction at its own
+   * place, which it keeps while driving. */
+  private headingOffsets?: Float32Array;
+  /** Per instance, 1 while it is off its row this frame. */
+  private offRow?: Uint8Array;
+  /** Per instance in a row: its row's direction where it drives this frame
+   * (3 floats), and 1 while its matrix is not yet turned to it. Matrices are
+   * built only for the instances drawn. */
+  private directions?: Float32Array;
+  private stale?: Uint8Array;
+  /** Per driven instance: the instances whose places it drives between this
+   * frame, and how far from the first. */
+  private gapFrom?: Int32Array;
+  private gapTo?: Int32Array;
+  private gapFraction?: Float32Array;
+  /** Per instance, for the gap from its place to the next of its row: the
+   * terrain's height over the straight line between the two places at
+   * `BUMP_SAMPLES` points evenly along the way, once `bumped`. Sampled the
+   * first time an instance is drawn there. */
+  private bumps?: Float32Array;
+  private bumped?: Uint8Array;
+  /** The frame time the instances were last driven for; `undefined` while
+   * they stand at their places. */
+  private drivenAt?: number;
+  /** The tallest instance's height, meters. */
+  private tallest = 0;
+  /** The largest ground meters per pixel any instance is drawn at. */
+  private readonly farthestFade: number;
   private readonly featureIndices: Uint32Array;
   /** Per feature, its global batch id. */
   private readonly perFeature: Uint32Array;
@@ -981,6 +1022,9 @@ export class ScatterMesh extends ModelMesh {
       bearings: Float32Array;
       /** Per instance: ground meters per pixel past which it is not drawn. */
       fadeOutMpp: Float32Array;
+      /** Per instance: the index step to the next instance of its row,
+       * `0` for none. */
+      steps: Float32Array;
       featureIndices: Uint32Array;
       batchIds: Uint32Array;
     },
@@ -1025,13 +1069,27 @@ export class ScatterMesh extends ModelMesh {
     this.perFeature = perFeature;
     this.hiddenFeatures = new Uint8Array(perFeature.length);
     this.bearings = data.bearings;
-    this.positions = data.positions;
+    this.anchors = data.positions;
+    this.rows = ScatterRows.from(data.steps, data.positions);
+    // Driving writes the feet: keep the engine's apart.
+    this.positions = this.rows ? data.positions.slice() : data.positions;
+    if (this.rows) {
+      this.offRow = new Uint8Array(count);
+      this.directions = new Float32Array(count * 3);
+      this.stale = new Uint8Array(count);
+      this.gapFrom = new Int32Array(count);
+      this.gapTo = new Int32Array(count);
+      this.gapFraction = new Float32Array(count);
+      this.bumps = new Float32Array(count * BUMP_SAMPLES);
+      this.bumped = new Uint8Array(count);
+    }
     this.featureIndices = data.featureIndices;
     this.instanceBatchIds = Float32Array.from(
       data.featureIndices,
       (f) => perFeature[f],
     );
     this.fadeOutMpp = data.fadeOutMpp;
+    this.farthestFade = data.fadeOutMpp.reduce((a, b) => Math.max(a, b), 0);
     this.material = t.material;
     this.matrices = new Float32Array(count * 16);
     this.heights = new Float32Array(count);
@@ -1048,6 +1106,123 @@ export class ScatterMesh extends ModelMesh {
     }
     this.applyShadows(t.material);
     this.placeInstances();
+    this.measureRows();
+  }
+
+  /** Measures the rows over the instances' places, and the heading each
+   * instance keeps relative to the way it drives: the material's `heading`
+   * (a row left of the line drives against it, already turned half a turn),
+   * or its own random heading. */
+  private measureRows() {
+    const { rows, anchors } = this;
+    if (!rows) return;
+    rows.measure(anchors);
+    const { heading } = this.material;
+    this.headingOffsets ??= Float32Array.from(
+      this.bearings,
+      (b) => heading ?? headingWithoutModel(b),
+    );
+  }
+
+  /** The heading of direction `(dx, dy, dz)` at foot `p` (relative to the
+   * tile's center), in degrees clockwise from north. */
+  private bearingOf(p: Vector3, dx: number, dy: number, dz: number) {
+    upAt(p, this.position, _up);
+    _east.crossVectors(Z_AXIS, _up).normalize();
+    _north.crossVectors(_up, _east);
+    const east = dx * _east.x + dy * _east.y + dz * _east.z;
+    const north = dx * _north.x + dy * _north.y + dz * _north.z;
+    return (Math.atan2(east, north) * 180) / Math.PI;
+  }
+
+  /**
+   * Drives the instances along their rows to where they are at frame time
+   * `time` (ms), `speed` meters per second, or puts them back at their
+   * places when `speed` is `0`. Returns whether they moved.
+   */
+  private drive(
+    time: number,
+    speed: number,
+    shows: (x: number, y: number, z: number, radius: number) => boolean,
+  ): boolean {
+    const { rows, offRow, directions, stale, gapFrom, gapTo, gapFraction } =
+      this;
+    if (
+      !rows ||
+      !offRow ||
+      !directions ||
+      !stale ||
+      !gapFrom ||
+      !gapTo ||
+      !gapFraction
+    ) {
+      return false;
+    }
+    if (speed === 0) {
+      if (this.drivenAt === undefined) return false;
+      this.drivenAt = undefined;
+      offRow.fill(0);
+      stale.fill(0);
+      this.positions.set(this.anchors);
+      this.placeInstances();
+      return true;
+    }
+    if (time === this.drivenAt) return false;
+    this.drivenAt = time;
+    const { positions } = this;
+    rows.drive(
+      (speed * time) / 1000,
+      this.anchors,
+      (i, x, y, z, dx, dy, dz, from, to, f) => {
+        if (
+          x === undefined ||
+          y === undefined ||
+          z === undefined ||
+          dx === undefined ||
+          dy === undefined ||
+          dz === undefined ||
+          from === undefined ||
+          to === undefined ||
+          f === undefined
+        ) {
+          offRow[i] = 1;
+          return;
+        }
+        offRow[i] = 0;
+        stale[i] = 1;
+        positions[i * 3] = x;
+        positions[i * 3 + 1] = y;
+        positions[i * 3 + 2] = z;
+        directions[i * 3] = dx;
+        directions[i * 3 + 1] = dy;
+        directions[i * 3 + 2] = dz;
+        gapFrom[i] = from;
+        gapTo[i] = to;
+        gapFraction[i] = f;
+      },
+      shows,
+    );
+    return true;
+  }
+
+  /** Turns a driven instance's matrix to where it drives this frame, the
+   * first time it is drawn in the frame. */
+  private turn(i: number) {
+    const { stale, directions, headingOffsets } = this;
+    if (!stale?.[i] || !directions || !headingOffsets) return;
+    stale[i] = 0;
+    const entry = this.perModel[this.modelIndex[i]];
+    if (!entry) return;
+    this.followTerrain(i);
+    _p.fromArray(this.positions, i * 3);
+    const bearing =
+      this.bearingOf(
+        _p,
+        directions[i * 3],
+        directions[i * 3 + 1],
+        directions[i * 3 + 2],
+      ) + headingOffsets[i];
+    this.placeOne(i, entry, bearing);
   }
 
   private get loadedModels(): ModelInstances[] {
@@ -1228,7 +1403,7 @@ export class ScatterMesh extends ModelMesh {
       placed.sizeVariation !== t.material.sizeVariation ||
       placed.height !== t.material.height;
     if (resized) {
-      if (positions) this.positions = positions;
+      if (positions) this.setAnchors(positions);
       this.placeInstances();
     } else if (positions) {
       this.moveInstances(positions);
@@ -1264,6 +1439,33 @@ export class ScatterMesh extends ModelMesh {
     // Half-widths of the view per meter of depth, grown by the margin.
     const tanX = (1 + MARGIN) / camera.projectionMatrix.elements[0];
     const tanY = (1 + MARGIN) / camera.projectionMatrix.elements[5];
+    // Moving instances are sorted again each frame, unless the tile shows
+    // none of them: then they need not even drive.
+    const speed = this.material.speed ?? 0;
+    const { center, radius } = this.sphere;
+    if (
+      speed !== 0 &&
+      this.rows &&
+      !this.mayShow(center.x, center.y, center.z, radius, scale, tanX, tanY)
+    ) {
+      if (this.sortedFor) {
+        this.sortedFor = undefined;
+        for (const s of this.loadedModels) {
+          for (const bucket of s.buckets) {
+            bucket.count = 0;
+            bucket.shadowCount = 0;
+          }
+        }
+      }
+      return;
+    }
+    if (
+      this.drive(this.ctx.uniforms.time.value ?? 0, speed, (x, y, z, r) =>
+        this.mayShow(x, y, z, r, scale, tanX, tanY),
+      )
+    ) {
+      this.sortedFor = undefined;
+    }
     const last = this.sortedFor;
     const near = Math.max(
       _camera.distanceTo(this.sphere.center) - this.sphere.radius,
@@ -1285,6 +1487,45 @@ export class ScatterMesh extends ModelMesh {
     for (const s of this.loadedModels) this.sortModels(s, scale, tanX, tanY);
   }
 
+  /**
+   * Whether a moving instance inside the sphere at `(x, y, z)` of `radius`
+   * (relative to the tile's center) may be drawn for the camera set in
+   * `sortInstances`: the sphere (grown by the shadows' reach, when the layer
+   * casts them) touches the view, and its nearest point is near enough for
+   * the tile's coarsest instances not to have faded out and for its tallest
+   * to be 2 pixels tall.
+   */
+  private mayShow(
+    x: number,
+    y: number,
+    z: number,
+    radius: number,
+    scale: number,
+    tanX: number,
+    tanY: number,
+  ): boolean {
+    const reach =
+      radius + (this.material.castShadow ? SHADOW_REACH * this.tallest : 0);
+    const dx = x - _camera.x;
+    const dy = y - _camera.y;
+    const dz = z - _camera.z;
+    const depth = dx * _forward.x + dy * _forward.y + dz * _forward.z;
+    const across = Math.abs(dx * _right.x + dy * _right.y + dz * _right.z);
+    const up = Math.abs(dx * _cameraUp.x + dy * _cameraUp.y + dz * _cameraUp.z);
+    if (
+      depth < -reach ||
+      across - reach * (1 + tanX) > depth * tanX ||
+      up - reach * (1 + tanY) > depth * tanY
+    ) {
+      return false;
+    }
+    const mpp = Math.max(Math.hypot(dx, dy, dz) - radius, 1) * scale;
+    return (
+      mpp * (1 - MARGIN) < this.farthestFade &&
+      (this.tallest / mpp) * (1 + MARGIN) >= SMALLEST
+    );
+  }
+
   private sortModels(
     s: ModelInstances,
     scale: number,
@@ -1301,6 +1542,7 @@ export class ScatterMesh extends ModelMesh {
     /** Instances a finer level draws that the shadow caster does not. */
     const finerOnly: number[] = [];
     const put = (bucket: Bucket, i: number) => {
+      this.turn(i);
       if (bucket.allocate(s.instances.length)) this.requestFrame();
       const k = bucket.count++;
       bucket.matrices?.set(matrices.subarray(i * 16, i * 16 + 16), k * 16);
@@ -1309,8 +1551,11 @@ export class ScatterMesh extends ModelMesh {
       if (bucket.batchIds) bucket.batchIds[k] = this.instanceBatchIds[i];
       if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
     };
+    const { offRow } = this;
+    const moving = this.drivenAt !== undefined;
     for (const i of s.instances) {
       if (this.hiddenFeatures[this.featureIndices[i]]) continue;
+      if (offRow?.[i]) continue;
       const dx = positions[i * 3] - _camera.x;
       const dy = positions[i * 3 + 1] - _camera.y;
       const dz = positions[i * 3 + 2] - _camera.z;
@@ -1349,6 +1594,9 @@ export class ScatterMesh extends ModelMesh {
       const mpp = depth * scale;
       if (mpp * (1 - MARGIN) >= fadeOutMpp[i]) continue;
       const pixels = heights[i] / mpp;
+      // A moving instance under 2 pixels shows no motion, and would be
+      // sorted again every frame: it is not drawn, impostor or not.
+      if (moving && pixels * (1 + MARGIN) < SMALLEST) continue;
       // Small instances in a forest seen at a grazing angle: few layers (see
       // `LAYERS` and the shader).
       if (pixels * (1 - MARGIN) < this.thinBelow) {
@@ -1399,7 +1647,7 @@ export class ScatterMesh extends ModelMesh {
    * changes, along each instance's up axis.
    */
   private moveInstances(positions: Float32Array) {
-    this.positions = positions;
+    this.setAnchors(positions);
     const { height = 0 } = this.material;
     const { matrices } = this;
     const box = new Box3();
@@ -1416,6 +1664,7 @@ export class ScatterMesh extends ModelMesh {
     }
     box.getBoundingSphere(this.sphere);
     this.sphere.radius += tallest;
+    this.tallest = tallest;
     this.sortedFor = undefined;
     this.requestFrame();
   }
@@ -1428,7 +1677,8 @@ export class ScatterMesh extends ModelMesh {
       const entry = this.perModel[this.modelIndex[i]];
       if (!entry) continue;
       const bearing = headingWithoutModel(this.bearings[i]);
-      // No size anywhere: the model's own height.
+      // No size anywhere: the model's own height. The size comes from the
+      // engine's heading, which an instance keeps while it drives.
       const instanceSize = entry.size ?? size ?? entry.model.height;
       const variation = entry.sizeVariation ?? sizeVariation;
       const instanceHeight =
@@ -1444,8 +1694,75 @@ export class ScatterMesh extends ModelMesh {
     // Every instance's foot, grown by the tallest instance: crowns spread and lean.
     box.getBoundingSphere(this.sphere);
     this.sphere.radius += tallest;
+    this.tallest = tallest;
     this.sortedFor = undefined;
     this.requestFrame();
+  }
+
+  /**
+   * Lifts or lowers a driven instance's foot onto the terrain: the straight
+   * line between two places cuts through a bump of the ground between them,
+   * or floats over a dip. Only on terrain (`clampToGround`).
+   */
+  private followTerrain(i: number) {
+    const { gapFrom, gapTo, gapFraction, bumps, bumped } = this;
+    if (!gapFrom || !gapTo || !gapFraction || !bumps || !bumped) return;
+    if (this.material.clampToGround === false) return;
+    const a = gapFrom[i];
+    if (!bumped[a]) this.sampleBumps(a, gapTo[i]);
+    if (!bumped[a]) return;
+    // Piecewise linear through 0 at both places and the samples.
+    const steps = BUMP_SAMPLES + 1;
+    const t = gapFraction[i] * steps;
+    const k = Math.min(Math.floor(t), steps - 1);
+    const at = (q: number) =>
+      q === 0 || q === steps ? 0 : bumps[a * BUMP_SAMPLES + q - 1];
+    const lift = at(k) + (t - k) * (at(k + 1) - at(k));
+    _p.fromArray(this.positions, i * 3);
+    upAt(_p, this.position, _up);
+    _p.addScaledVector(_up, lift).toArray(this.positions, i * 3);
+  }
+
+  /** Samples the terrain over the gap from instance `a`'s place to `b`'s. */
+  private sampleBumps(a: number, b: number) {
+    const { anchors, bumps, bumped } = this;
+    if (!bumps || !bumped) return;
+    const center = this.position;
+    for (let q = 1; q <= BUMP_SAMPLES; q++) {
+      const f = q / (BUMP_SAMPLES + 1);
+      const x = anchors[a * 3] + f * (anchors[b * 3] - anchors[a * 3]);
+      const y =
+        anchors[a * 3 + 1] + f * (anchors[b * 3 + 1] - anchors[a * 3 + 1]);
+      const z =
+        anchors[a * 3 + 2] + f * (anchors[b * 3 + 2] - anchors[a * 3 + 2]);
+      const [lat, lng, height] = geodeticOf(
+        x + center.x,
+        y + center.y,
+        z + center.z,
+      );
+      const ground = this.ctx.viewContext.sampleTerrainHeight(lat, lng);
+      // No terrain there yet: try again when next drawn.
+      if (ground === undefined) return;
+      bumps[a * BUMP_SAMPLES + q - 1] = ground - height;
+    }
+    bumped[a] = 1;
+  }
+
+  /** Takes the engine's new feet: the instances' places, which a moving
+   * tile drives between from the next frame on. */
+  private setAnchors(positions: Float32Array) {
+    this.anchors = positions;
+    if (!this.rows) {
+      this.positions = positions;
+      return;
+    }
+    this.positions = positions.slice();
+    this.offRow?.fill(0);
+    this.stale?.fill(0);
+    // The terrain changed: sample its bumps again.
+    this.bumped?.fill(0);
+    this.drivenAt = undefined;
+    this.measureRows();
   }
 
   /** Writes instance `i`'s matrix: standing on its foot in `positions`,
@@ -1465,6 +1782,25 @@ export class ScatterMesh extends ModelMesh {
     _instance.compose(_p.set(0, 0, 0), _yaw, _scale).premultiply(_frame);
     _instance.toArray(this.matrices, i * 16);
   }
+}
+
+/** Latitude and longitude (radians) and height above the WGS84 ellipsoid of
+ * an Earth-centered point (Bowring's formula, sub-millimeter near the
+ * ground). */
+function geodeticOf(x: number, y: number, z: number): [number, number, number] {
+  const a = 6378137;
+  const b = 6356752.314245179;
+  const e2 = 1 - (b * b) / (a * a);
+  const ep2 = (a * a) / (b * b) - 1;
+  const p = Math.hypot(x, y);
+  const theta = Math.atan2(z * a, p * b);
+  const lat = Math.atan2(
+    z + ep2 * b * Math.sin(theta) ** 3,
+    p - e2 * a * Math.cos(theta) ** 3,
+  );
+  const sin = Math.sin(lat);
+  const n = a / Math.sqrt(1 - e2 * sin * sin);
+  return [lat, Math.atan2(y, x), p / Math.cos(lat) - n];
 }
 
 /** Up at foot `p` (relative to the tile's `center`): the ellipsoid normal at
@@ -1532,6 +1868,12 @@ export async function createScatterMesh(
     { length: featureIndices.length },
     (_, i) => Math.min(bands[i * 2 + 1], 3.4e38),
   );
+  // An instance's lower bound, always 0, carries the step to the next
+  // instance of its row instead.
+  const steps = Float32Array.from(
+    { length: featureIndices.length },
+    (_, i) => bands[i * 2],
+  );
   const renderer = ctx.viewContext.getRenderer();
   const models = await Promise.all(
     entriesOf(t.material).map(async ({ url, size, sizeVariation }) => {
@@ -1555,6 +1897,7 @@ export async function createScatterMesh(
     positions,
     bearings,
     fadeOutMpp,
+    steps,
     featureIndices,
     batchIds: Uint32Array.from(batchIds),
   });
