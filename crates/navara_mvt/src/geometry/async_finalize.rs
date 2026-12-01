@@ -25,7 +25,7 @@ use navara_parser::mvt::{
     UnpackedMvtGroup,
 };
 use navara_tile_component::TileHandle;
-use navara_vector_tile::{RenderedTile, TileCacheManager};
+use navara_vector_tile::{OwningVectorTile, RenderedTile, TileCacheManager, VectorTileGpuCost};
 use navara_worker::{
     WorkerTaskCompleted, WorkerTaskDelegateeMarker,
     parse_mvt_tile::{
@@ -227,6 +227,15 @@ pub(crate) fn finalize_parsed_mvt(
                     &ctx.order,
                 ));
             }
+            // Point each feature back at its owning tile so JS-side
+            // per-feature memory reports (batch data textures, billboard
+            // atlases) land on this tile's cost (see
+            // `App::report_feature_gpu_bytes`).
+            for feature in &feature_ids {
+                commands
+                    .entity(*feature)
+                    .insert(OwningVectorTile(ctx.rendered_tile));
+            }
             // Recorded even when empty, as the synchronous path does: the
             // traversal reads `None` as "still parsing" and would keep the
             // parent tile on screen in this one's place forever.
@@ -245,7 +254,9 @@ pub(crate) fn finalize_parsed_mvt(
             let geometry_bytes = buf.total_bytes().saturating_sub(buf_before as usize) as u64;
             if rendered_tiles.get(ctx.rendered_tile).is_ok() {
                 let cost = navara_vector_tile::estimate_vector_tile_cost(geometry_bytes);
-                commands.entity(ctx.rendered_tile).insert(cost);
+                commands
+                    .entity(ctx.rendered_tile)
+                    .insert((cost, VectorTileGpuCost::new(cost.gpu_est)));
 
                 // Warm the reservation EMA with this landed cost. The key must
                 // be the source entity `filter_requestable_data_requester`
@@ -572,6 +583,49 @@ mod test {
             cost.gpu_est,
             "the TileCost hook must have added the geometry to the ledger"
         );
+    }
+
+    /// Each finalized feature points back at its rendered tile, which carries
+    /// the cost terms that JS-side per-feature reports (batch data textures,
+    /// billboard atlases) fold into.
+    #[test]
+    fn it_should_link_finalized_features_to_their_tile_cost() {
+        use bevy_ecs::system::RunSystemOnce;
+        use navara_vector_tile::{
+            OwningVectorTile, RenderedTile, TileCacheManager, VectorTileGpuCost,
+        };
+
+        let mut world = World::new();
+        let handle: TileHandle = 0;
+        let rendered_tile = spawn_completed_point_parse(&mut world, handle);
+        let mut tc = TileCacheManager::default();
+        tc.rendered_tile_caches.insert(handle, rendered_tile);
+        world.spawn(tc);
+
+        world.run_system_once(finalize_parsed_mvt).unwrap();
+
+        let features = world
+            .entity(rendered_tile)
+            .get::<RenderedTile>()
+            .and_then(|t| t.feature_ids.clone())
+            .unwrap();
+        assert!(!features.is_empty());
+        for feature in features {
+            assert_eq!(
+                world.entity(feature).get::<OwningVectorTile>().map(|o| o.0),
+                Some(rendered_tile)
+            );
+        }
+        let cost = world
+            .entity(rendered_tile)
+            .get::<navara_memory::TileCost>()
+            .copied()
+            .unwrap();
+        let terms = world
+            .entity(rendered_tile)
+            .get::<VectorTileGpuCost>()
+            .unwrap();
+        assert_eq!(terms.total(), cost.gpu_est);
     }
 
     /// The landed cost is recorded under the key

@@ -279,7 +279,7 @@ view.on("layer", (eventType, layerId, ...args) => {
 
 **Description:**
 
-Fires before the update process. Receives a `DOMHighResTimeStamp` as a timestamp.
+Fires on every frame before the update process, and before the layers re-evaluate their features: a `layer.forceUpdate()` called here is evaluated in the same frame. Receives a `DOMHighResTimeStamp` as a timestamp.
 
 **Handler Type:**
 

@@ -28,6 +28,7 @@ import { Line2, LineGeometry, LineMaterial } from "three-stdlib";
 import {
   attachBatchedMaterial,
   enableDefine,
+  getBatchTransitionTimeUniform,
   getBatchTextureUniform,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
@@ -254,6 +255,10 @@ export class PolygonOutlineMesh extends Line2 {
       const batchUniform = getBatchTextureUniform(material);
       if (batchUniform) {
         shader.uniforms.batchDataTexture = batchUniform;
+      }
+      const batchTransitionTime = getBatchTransitionTimeUniform(material);
+      if (batchTransitionTime) {
+        shader.uniforms.nvr_transitionTime = batchTransitionTime;
       }
 
       // RTE uniforms (updated per-frame via setupRTECallback)

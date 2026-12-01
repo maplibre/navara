@@ -72,4 +72,19 @@ describe("polygonBaseEnhancer/mutates", () => {
       expect(uniforms.uEmissiveIntensity?.value).toBe(0.3);
     });
   });
+
+  describe("setBatchTransitionTime", () => {
+    it("should bind the transition clock ref as nvr_transitionTime", () => {
+      const mutates = createBaseMutates(false);
+      mutates.update(DEFAULT_BASE_STATE);
+
+      const timeRef = { value: 0 };
+      mutates.setBatchTransitionTime(timeRef);
+
+      const uniforms: ShaderUniforms = {};
+      mutates.updateUniforms(uniforms, DEFAULT_BASE_STATE);
+
+      expect(uniforms.nvr_transitionTime).toBe(timeRef);
+    });
+  });
 });

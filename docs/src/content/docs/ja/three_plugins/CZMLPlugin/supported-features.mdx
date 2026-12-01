@@ -1,0 +1,74 @@
+---
+title: Supported CZML
+description: CZMLPlugin が対応している CZML のパケット、グラフィックス、プロパティの完全なリスト
+sidebar:
+  order: 10
+since: 0.3.2
+tableOfContents:
+  minHeadingLevel: 2
+  maxHeadingLevel: 3
+---
+
+import CZMLSupportTable from "@components/CZMLSupportTable.astro";
+
+このページは [`CZMLPlugin`](../) が対応している CZML のパケット、グラフィックス、プロパティをリストしています。
+
+各プロパティの意味については、[CZML Guide](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide) を参照してください。
+
+**凡例:**
+
+- ✅ サポート
+- ⚠️ 部分的にサポート
+- ❌ 未サポート
+
+❌ のプロパティは無視され、その形状の残りの部分は表示されます。ただし、[除外される形状](#除外される形状) に挙げた場合を除きます。
+
+## Packet
+
+<CZMLSupportTable category="packet" />
+
+`id` が `"document"` のパケットが、ドキュメントの `name` と `clock` を与えます。それ以外のパケットは、`polygon`、`polyline`、`label` のそれぞれを表示します。
+
+## Clock
+
+<CZMLSupportTable category="clock" />
+
+document パケットに `clock.interval` がない場合、[`CZMLDocument.clock`](../api/#clock) の interval は、表示されるパケットの availability のうち最も早い開始から最も遅い終了までになります。
+
+## Graphics
+
+<CZMLSupportTable category="graphics" />
+
+`perPositionHeight`、`clampToGround`、`showBackground` などの真偽値のプロパティは、真と評価される定数であれば有効になります。そのため、真偽値を文字列で書いたドキュメントでは、`"True"` でも `"False"` でもプロパティが有効になります。`holes` の空のリストは無視されます。
+
+## Material
+
+<CZMLSupportTable category="material" />
+
+material の指定がない場合は不透明な白になります。
+
+## Interpolation
+
+値は、定数、または時刻付きのサンプルで指定します。サンプルは時刻とその値を交互に並べたリストで、時刻は ISO 8601 文字列、または `epoch` からの秒数です。サンプルできるのは、`polygon.extrudedHeight` と、`solidColor` material の `color` だけです。区間のリストで指定した値と、`reference` で指定した値には対応していません。
+
+<CZMLSupportTable category="interpolation" />
+
+ドキュメント内のサンプルされた値は、すべて同じサンプル時刻を使う必要があります。そうでない場合、[`load()`](../api/#loadoptions) は reject されます。最初のサンプルより前と最後のサンプルより後では、そのサンプルの値が表示されます。
+
+## 除外される形状
+
+次の形状はコンソールに警告を出して除外され、パケットのほかの形状は表示されます。
+
+- `extrudedHeight` と `perPositionHeight` のどちらも持たないポリゴン、`height` を持つポリゴン
+- 位置が時間でサンプルされている、または `cartesian` や参照で指定されているポリゴン、ポリライン、ラベル、ポイント、ビルボード
+- material が `solidColor` でないポリゴンとポリライン
+- `interpolationAlgorithm` が `LINEAR` でない値を持つポリゴンとポリライン
+- `width` がサンプルされているポリライン
+- `text`、`fillColor`、`backgroundColor`、`pixelOffset` のいずれかが定数でないラベル
+- `font` のサイズの単位が `px` と `pt` のどちらでもないラベル
+- `pixelSize` または `color` が定数でないポイント
+- `image`、`scale`、`pixelOffset`、`rotation`、`color` のいずれかが定数でないビルボード
+- `width` か `height` を持つビルボード、`sizeInMeters` と `pixelOffset` の両方を持つビルボード
+- `image` を URL として読めないビルボード
+
+`availability` が複数の区間を持つパケットは、コンソールに警告を出してパケットごと除外されます。❌ のグラフィックスも同じように報告され、種類ごとに 1 回、除外されたパケットの数を示す警告が出ます。

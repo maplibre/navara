@@ -160,6 +160,16 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "plugin/person-view": {
     waitTime: 15000,
   },
+  "evaluator/animation": {
+    // Playback reaches the building boom of the 1900s about 10 s after the
+    // buildings load.
+    waitTime: 4500,
+  },
+  "evaluator/czml": {
+    // The playback holds the last sample from 17 to 21 s after the scene-loaded
+    // signal, and waitForWebGL already waits about 5 s after that signal.
+    waitTime: 13500,
+  },
   "effect/selective-bloom": {
     waitTime: 8000,
   },

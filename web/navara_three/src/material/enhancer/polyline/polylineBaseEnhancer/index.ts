@@ -74,6 +74,7 @@ export function createPolylineBaseEnhancer(
       // Set all external refs at once
       mutates.setExternalRefs({
         batchDataTexture: props.batchDataTexture,
+        batchTransitionTime: props.batchTransitionTime,
         viewportAndPixelRatio: props.viewportAndPixelRatio,
         frustumNearFar: props.frustumNearFar,
         frustumRatio: props.frustumRatio,
@@ -113,6 +114,9 @@ export function createPolylineBaseEnhancer(
 
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
+      }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
       }
 
       updateMaterialProps(material, props, state);

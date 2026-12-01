@@ -76,6 +76,10 @@ export const handleFeatureVisibilityChangedEventByLayerId = (
   if (!layer) return;
   if (!(layer instanceof Layer)) return;
 
+  // The `featureUpdated` that follows a set being shown again enters its
+  // features.
+  if (visible) layer._getFeatureEvaluator(featureSetId)?._markEntering();
+
   // Emit the visibility changed event
   layer.emit("featureVisibilityChanged", { featureSetId, visible });
 };

@@ -1,19 +1,34 @@
+import { MeshBasicMaterial, type WebGLRenderer } from "three";
 import invariant from "tiny-invariant";
-import { describe, expect, test } from "vitest";
+import { describe, expect, test, vi } from "vitest";
 
 import {
   flushBatchTextureUpdates,
   getBatchDataTexture,
+  isBatchShown,
   packOrientation,
   packShowOpacity,
   readBatchScalar,
   readBatchShowOpacity,
+  releaseBatchTransitions,
+  setBatchTextureBytesListener,
+  setBatchTransitionListener,
+  tickBatchTransitions,
   unpackOrientation,
   unpackShowOpacity,
   updateBatchAttribute,
+  updateBatchTransition,
+  type BatchTransitionStart,
 } from "./core";
+import { EASINGS, ease } from "./easing";
 import { MAX_BATCH_TEXTURE_WIDTH, batchBaseIndex } from "./layout";
-import { getBatchTextureUniform } from "./material";
+import {
+  getBatchTextureLayout,
+  getBatchTextureUniform,
+  getBatchTransitionTimeUniform,
+  initBatchedMaterial,
+  setBatchTextureRenderer,
+} from "./material";
 import { mockRenderer, setupBatchMaterial } from "./test-utils";
 
 describe("packShowOpacity / unpackShowOpacity", () => {
@@ -84,6 +99,57 @@ describe("lazy allocation", () => {
     expect(defines.USE_BATCH_TEXTURE).toBe(true);
     expect(defines.USE_BATCH_HEIGHT).toBe(true);
     expect(defines.BATCHED_TEXTURE_ROW_COLOR).toBeUndefined();
+  });
+
+  test("a texture without transitions keeps no spare room", () => {
+    const { material } = setupBatchMaterial(2, ["height"], ["color"], true);
+    updateBatchAttribute(material, 1, "color", [0.5, 0.5, 0.5]);
+
+    const texture = getBatchDataTexture(material);
+    invariant(texture);
+    const data = texture.image.data as Float32Array;
+    expect(data.buffer.byteLength).toBe(data.byteLength);
+  });
+
+  test("once a transition starts, a new row within the spare room grows the texture without copying", () => {
+    const { material } = setupBatchMaterial(
+      2,
+      ["height"],
+      ["color", "emissive"],
+      true,
+    );
+    updateBatchTransition(
+      material,
+      1,
+      "color",
+      [0.5, 0.5, 0.5],
+      startOf(undefined, false, [0, 0, 0]),
+      { start: 0, duration: 1000, easing: "linear" },
+      0,
+    );
+    // The transition's own rows fill the room it reserves; the next row
+    // reserves room again.
+    updateBatchAttribute(material, 0, "emissive", [1, 0, 0]);
+    const before = getBatchDataTexture(material);
+    invariant(before);
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [3],
+      startOf(undefined, false, [0]),
+      { start: 0, duration: 1000, easing: "linear" },
+      0,
+    );
+
+    const after = getBatchDataTexture(material);
+    invariant(after);
+    expect(after).not.toBe(before);
+    expect(after.image.height).toBe(before.image.height + 1);
+    const data = after.image.data as Float32Array;
+    expect(data.buffer).toBe((before.image.data as Float32Array).buffer);
+    expect(data[4]).toBe(0.5);
   });
 
   test("caps texture width at MAX_BATCH_TEXTURE_WIDTH for large batch counts", () => {
@@ -545,6 +611,26 @@ describe("flushBatchTextureUpdates", () => {
     expect(renderer.initTexture).toHaveBeenCalledWith(texture);
   });
 
+  test("a write of the value a texel holds uploads nothing", () => {
+    const { material } = setupBatchMaterial(10);
+    const renderer = mockRenderer();
+    updateBatchAttribute(material, 0, "height", 1.1);
+    updateBatchAttribute(material, 0, "color", [0.3, 1, 1]);
+    updateBatchAttribute(material, 0, "show", true);
+    flushBatchTextureUpdates(renderer);
+    const texture = getBatchDataTexture(material);
+    invariant(texture);
+    const versionBefore = texture.version;
+
+    updateBatchAttribute(material, 0, "height", 1.1);
+    updateBatchAttribute(material, 0, "color", [0.3, 1, 1]);
+    updateBatchAttribute(material, 0, "show", true);
+    flushBatchTextureUpdates(renderer);
+
+    expect(texture.updateRanges).toEqual([]);
+    expect(texture.version).toBe(versionBefore);
+  });
+
   test("after the first upload, flush merges writes into per-row update ranges", () => {
     const { material } = setupBatchMaterial(10);
     const renderer = mockRenderer();
@@ -773,5 +859,1028 @@ describe("anchor and offset attributes", () => {
     ]);
     expect(updateBatchAttribute(material, 0, "anchor", 0)).toBe(false);
     expect(updateBatchAttribute(material, 0, "offset", [1, 1])).toBe(false);
+  });
+});
+
+/** A start that enters from `enter`; without it, from the value shown. */
+const startOf = (
+  from: number[] | undefined,
+  restart: boolean,
+  enter: number[] = [],
+  entering = false,
+  hidden = false,
+): BatchTransitionStart => ({ from, restart, enter, entering, hidden });
+
+describe("setBatchTextureBytesListener", () => {
+  // width 2, one RGBA float texel per batch and attribute row
+  const rowBytes = 2 * 4 * 4;
+
+  test("tells the bytes of the CPU buffer and the texture as rows are added, then 0", () => {
+    const { material } = setupBatchMaterial(2, ["height"], ["color"]);
+    const listener = vi.fn();
+    setBatchTextureBytesListener(material, listener);
+    expect(listener).not.toHaveBeenCalled();
+
+    updateBatchAttribute(material, 0, "color", [1, 0, 0]);
+    expect(listener).toHaveBeenLastCalledWith(rowBytes * 2);
+    // height takes the free fourth component of the color row.
+    updateBatchAttribute(material, 0, "height", 5);
+    expect(listener).toHaveBeenCalledTimes(1);
+    updateBatchAttribute(material, 0, "show", true);
+    expect(listener).toHaveBeenLastCalledWith(rowBytes * 2 * 2);
+
+    material.dispose();
+    expect(listener).toHaveBeenLastCalledWith(0);
+  });
+
+  test("tells the bytes at once when the texture exists", () => {
+    const { material } = setupBatchMaterial(2, ["height"], ["color"]);
+    updateBatchAttribute(material, 0, "color", [1, 0, 0]);
+    const listener = vi.fn();
+
+    setBatchTextureBytesListener(material, listener);
+
+    expect(listener).toHaveBeenCalledWith(rowBytes * 2);
+  });
+});
+
+describe("transitions", () => {
+  const setupTransitions = (batchLength: number, transitions = true) =>
+    setupBatchMaterial(
+      batchLength,
+      ["height", "extrudedHeight", "lineWidth"],
+      ["color"],
+      transitions,
+    );
+  const timing = (start: number, duration: number) =>
+    ({ start, duration, easing: "linear" }) as const;
+  /** Components 0-2 of a vec3 row, or one scalar slot, of batch `id`. */
+  const read = (
+    material: Parameters<typeof getBatchDataTexture>[0],
+    id: number,
+    key: string,
+  ) => {
+    const texture = getBatchDataTexture(material);
+    const layout = getBatchTextureLayout(material);
+    invariant(texture && layout);
+    const data = texture.image.data as Float32Array;
+    const width = texture.image.width;
+    const groups = 1;
+    const row = layout.getVec3Row(key as never);
+    if (row != null) {
+      const base = batchBaseIndex(width, groups, id, row);
+      return [...data.subarray(base, base + 3)];
+    }
+    const slot = layout.getScalarSlot(key as never);
+    invariant(slot);
+    return [data[batchBaseIndex(width, groups, id, slot.row) + slot.comp]];
+  };
+
+  test("starts from the value written before and stores the timing from the epoch", () => {
+    const { material } = setupTransitions(2);
+    updateBatchAttribute(material, 0, "extrudedHeight", 2);
+
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "extrudedHeight",
+        [10],
+        startOf(undefined, false),
+        { start: 150, duration: 1000, easing: "quad-out" },
+        100,
+      ),
+    ).toBe(true);
+
+    expect(readBatchScalar(material, 0, "extrudedHeight")).toBe(10);
+    expect(read(material, 0, "extrudedHeightFrom")).toEqual([2]);
+    // The first transition of a texture starts its epoch at `now`.
+    expect(read(material, 0, "extrudedHeightTiming")).toEqual([50, 1000, 2]);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(0);
+    expect(material.userData.defines.USE_BATCH_TRANSITION_EXTRUDED_HEIGHT).toBe(
+      true,
+    );
+  });
+
+  test("enters a feature's first value from `enter`", () => {
+    const { material } = setupTransitions(2);
+    const start = (to: number, now: number) =>
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [to],
+        startOf(undefined, false, [3]),
+        timing(now, 1000),
+        now,
+      );
+
+    expect(start(10, 0)).toBe(true);
+    expect(read(material, 0, "heightFrom")).toEqual([3]);
+    expect(read(material, 0, "heightTiming")[1]).toBe(1000);
+
+    // The next value starts from the value shown.
+    expect(start(20, 1000)).toBe(true);
+    expect(read(material, 0, "heightFrom")).toEqual([10]);
+  });
+
+  test("a feature given a value of another attribute does not enter", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "show", true);
+
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [5],
+        startOf(undefined, false, [3]),
+        timing(0, 1000),
+        0,
+      ),
+    ).toBe(true);
+    expect(read(material, 0, "heightFrom")).toEqual([0]);
+  });
+
+  test("a feature no write has given a value enters, whatever other features received", () => {
+    const { material } = setupTransitions(2);
+    updateBatchAttribute(material, 0, "height", 5);
+    const start = (batchId: number) =>
+      updateBatchTransition(
+        material,
+        batchId,
+        "height",
+        [5],
+        startOf(undefined, false, [3]),
+        timing(0, 1000),
+        0,
+      );
+
+    expect(start(0)).toBe(false);
+    expect(start(1)).toBe(true);
+    expect(read(material, 1, "heightFrom")).toEqual([3]);
+  });
+
+  test("applies a value at once when it enters from the same value", () => {
+    const { material } = setupTransitions(1);
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [10],
+      startOf(undefined, false, [10]),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(readBatchScalar(material, 0, "height")).toBe(10);
+    expect(read(material, 0, "heightTiming")[1]).toBe(0);
+  });
+
+  test("an entering feature starts from `enter` even towards its target", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 10);
+    const start = (entering: boolean) =>
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [10],
+        startOf(undefined, false, [0], entering),
+        timing(0, 1000),
+        0,
+      );
+
+    expect(start(false)).toBe(false);
+    expect(start(true)).toBe(true);
+    expect(read(material, 0, "heightFrom")).toEqual([0]);
+  });
+
+  test("`from` takes precedence over `enter`", () => {
+    const { material } = setupTransitions(1);
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [10],
+      startOf([5], true, [0], true),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(read(material, 0, "heightFrom")).toEqual([5]);
+  });
+
+  test("a feature entering hidden takes its visibility at once", () => {
+    const { material } = setupTransitions(1);
+
+    updateBatchTransition(
+      material,
+      0,
+      "show",
+      [0],
+      startOf(undefined, false, [1]),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(readBatchShowOpacity(material, 0)?.show).toBe(0);
+    expect(read(material, 0, "showTiming")[1]).toBe(0);
+  });
+
+  test("starts nothing towards the value it already moves to, unless restarted", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    const start = (from: number[] | undefined) =>
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [0.1],
+        startOf(from, from !== undefined),
+        timing(0, 1000),
+        0,
+      );
+    expect(start(undefined)).toBe(true);
+    expect(start(undefined)).toBe(false);
+    expect(start([5])).toBe(true);
+    expect(read(material, 0, "heightFrom")).toEqual([5]);
+  });
+
+  test("an interrupted transition starts from the value shown", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [10],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [20],
+      startOf(undefined, false),
+      timing(500, 1000),
+      500,
+    );
+
+    expect(read(material, 0, "heightFrom")).toEqual([5]);
+    expect(read(material, 0, "heightTiming")).toEqual([500, 1000, 0]);
+  });
+
+  test("a value written without a transition ends the running one", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "color", [0, 0, 0]);
+    updateBatchTransition(
+      material,
+      0,
+      "color",
+      [1, 0, 0],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    updateBatchAttribute(material, 0, "color", [0, 1, 0]);
+
+    const [start, duration] = read(material, 0, "colorTiming");
+    expect(start).toBeLessThan(-1e38);
+    expect(duration).toBe(0);
+  });
+
+  test("shows a feature for the whole blend between shown and hidden", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "show", true);
+    // Fading out: shown with a falling opacity until the end.
+    const fade = (show: number, opacity: number, now: number) => {
+      for (const [key, to] of [
+        ["show", show],
+        ["opacity", opacity],
+      ] as const) {
+        updateBatchTransition(
+          material,
+          0,
+          key,
+          [to],
+          startOf(undefined, false),
+          timing(now, 1000),
+          now,
+        );
+      }
+    };
+    fade(0, 0, 0);
+
+    fade(1, 1, 250);
+
+    expect(read(material, 0, "showFrom")).toEqual([1]);
+    expect(read(material, 0, "opacityFrom")[0]).toBeCloseTo(0.75, 6);
+  });
+
+  test("show and opacity keep each other's target and timing", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "opacity", 0.5);
+    updateBatchTransition(
+      material,
+      0,
+      "opacity",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    updateBatchTransition(
+      material,
+      0,
+      "show",
+      [0],
+      startOf(undefined, false),
+      timing(100, 200),
+      100,
+    );
+
+    expect(readBatchShowOpacity(material, 0)).toEqual({ show: 0, opacity: 1 });
+    expect(read(material, 0, "opacityTiming").slice(0, 2)).toEqual([0, 1000]);
+    expect(read(material, 0, "showTiming").slice(0, 2)).toEqual([100, 200]);
+    expect(read(material, 0, "opacityFrom")).toEqual([0.5]);
+  });
+
+  test("a value without a timing ends only its own key's transition", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "show", true);
+    for (const key of ["show", "opacity"] as const) {
+      updateBatchTransition(
+        material,
+        0,
+        key,
+        [0],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      );
+    }
+
+    updateBatchAttribute(material, 0, "opacity", 0.25);
+
+    expect(read(material, 0, "opacityTiming")[0]).toBeLessThan(-1e38);
+    expect(read(material, 0, "showTiming").slice(0, 2)).toEqual([0, 1000]);
+  });
+
+  test("a width standing for the material's switches when the blend starts", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "lineWidth", 2);
+    updateBatchTransition(
+      material,
+      0,
+      "lineWidth",
+      [-1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    updateBatchTransition(
+      material,
+      0,
+      "lineWidth",
+      [4],
+      startOf(undefined, false),
+      timing(1, 1000),
+      1,
+    );
+
+    expect(read(material, 0, "lineWidthFrom")).toEqual([-1]);
+  });
+
+  test("keeps the target of a component left undefined", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "color", [1, 0, 0]);
+
+    updateBatchTransition(
+      material,
+      0,
+      "color",
+      [undefined, 1, undefined],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(read(material, 0, "color")).toEqual([1, 1, 0]);
+  });
+
+  test("a listed key whose attribute the mesh type does not receive is not blended", () => {
+    const material = new MeshBasicMaterial();
+    initBatchedMaterial(material, {
+      scalars: ["height"],
+      vec3s: ["color"],
+      transitions: ["emissive", "lineWidth", "height"],
+      batchLength: 1,
+    });
+
+    for (const key of ["emissive", "lineWidth"] as const) {
+      expect(
+        updateBatchTransition(
+          material,
+          0,
+          key,
+          key === "emissive" ? [1, 0, 0] : [3],
+          startOf(undefined, false),
+          timing(0, 1000),
+          0,
+        ),
+      ).toBe(false);
+    }
+    expect(material.userData.defines?.USE_BATCH_EMISSIVE).toBeUndefined();
+    expect(material.userData.defines?.USE_BATCH_LINE_WIDTH).toBeUndefined();
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      ),
+    ).toBe(true);
+  });
+
+  test("a mesh type that cannot blend writes nothing", () => {
+    const { material } = setupTransitions(1, false);
+    updateBatchAttribute(material, 0, "height", 0);
+
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      ),
+    ).toBe(false);
+    expect(material.userData.defines.USE_BATCH_TRANSITION_HEIGHT).toBe(
+      undefined,
+    );
+  });
+
+  test("moves the epoch an hour on, shifting the running transitions along", () => {
+    const { material } = setupTransitions(2);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchAttribute(material, 1, "height", 0);
+    const hour = 60 * 60 * 1000;
+    const start = (id: number, now: number, duration: number) =>
+      updateBatchTransition(
+        material,
+        id,
+        "height",
+        [now],
+        startOf(undefined, false),
+        timing(now, duration),
+        now,
+      );
+    start(1, 1000, 2 * hour);
+
+    // Within the hour: the epoch stays.
+    start(0, 1500, 1000);
+    expect(read(material, 0, "heightTiming")[0]).toBe(500);
+
+    start(0, 1000 + hour + 1, 1000);
+    expect(read(material, 0, "heightTiming")[0]).toBe(0);
+    expect(read(material, 1, "heightTiming")[0]).toBe(-hour - 1);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(0);
+  });
+
+  test("a start value or timing that is not finite falls back", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "color", [0, 0, 0]);
+
+    updateBatchTransition(
+      material,
+      0,
+      "color",
+      [1, 1, 1],
+      startOf([Number.NaN, 0.5, Number.POSITIVE_INFINITY], true),
+      {
+        start: Number.NaN,
+        duration: Number.POSITIVE_INFINITY,
+        easing: "linear",
+      },
+      100,
+    );
+
+    expect(read(material, 0, "colorFrom")).toEqual([0, 0.5, 0]);
+    const [start, duration] = read(material, 0, "colorTiming");
+    expect(start).toBe(0);
+    expect(duration).toBe(0);
+  });
+
+  test("ends a texture's run when a write ends its last transition early", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 60 * 60 * 1000),
+      0,
+    );
+    expect(tickBatchTransitions(renderer, 100)).toBe(true);
+
+    updateBatchAttribute(material, 0, "height", 0.5);
+
+    expect(tickBatchTransitions(renderer, 200)).toBe(true);
+    expect(listener.end).toHaveBeenCalledOnce();
+    expect(tickBatchTransitions(renderer, 300)).toBe(false);
+  });
+
+  test("ticks only the textures of the renderer's view", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    setBatchTextureRenderer(material, renderer);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(tickBatchTransitions(mockRenderer(), 2000)).toBe(false);
+    expect(tickBatchTransitions(renderer, 2000)).toBe(true);
+  });
+
+  test("applies values at once when transitions could outgrow the device's texture size", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const { material } = setupTransitions(4 * MAX_BATCH_TEXTURE_WIDTH);
+    const renderer = {
+      ...mockRenderer(),
+      capabilities: { maxTextureSize: 8 },
+    } as unknown as WebGLRenderer;
+    setBatchTextureRenderer(material, renderer);
+    updateBatchAttribute(material, 0, "height", 0);
+
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      ),
+    ).toBe(true);
+    expect(read(material, 0, "height")).toEqual([1]);
+    expect(
+      getBatchTextureLayout(material)?.getVec3Row("heightTiming"),
+    ).toBeUndefined();
+    expect(error).toHaveBeenCalledOnce();
+    error.mockRestore();
+  });
+
+  test("ticks the clock of a running texture until its last transition ends", () => {
+    // Earlier tests leave textures running.
+    tickBatchTransitions(mockRenderer(), Infinity);
+    const { material } = setupTransitions(1);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(100, 1000),
+      100,
+    );
+
+    expect(tickBatchTransitions(mockRenderer(), 600)).toBe(true);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(500);
+    expect(tickBatchTransitions(mockRenderer(), 1100)).toBe(true);
+    expect(tickBatchTransitions(mockRenderer(), 1200)).toBe(false);
+    expect(listener.start).toHaveBeenCalledOnce();
+    expect(listener.frame).toHaveBeenCalledTimes(2);
+    expect(listener.end).toHaveBeenCalledOnce();
+    expect(listener.end.mock.invocationCallOrder[0]).toBeGreaterThan(
+      listener.frame.mock.invocationCallOrder[1],
+    );
+  });
+
+  test("a transition replaced by a shorter one ends with it", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    const rise = (to: number, duration: number) =>
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [to],
+        startOf(undefined, false),
+        timing(0, duration),
+        0,
+      );
+    rise(1, 10_000);
+    expect(tickBatchTransitions(renderer, 100)).toBe(true);
+
+    rise(2, 200);
+
+    expect(tickBatchTransitions(renderer, 200)).toBe(true);
+    expect(tickBatchTransitions(renderer, 300)).toBe(false);
+  });
+
+  test("the clock does not run back to a frame time before a transition's start", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(100, 0),
+      100,
+    );
+
+    expect(tickBatchTransitions(renderer, 90)).toBe(true);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(0);
+    expect(tickBatchTransitions(renderer, 110)).toBe(false);
+  });
+
+  test("a transition waiting for its delay does not run", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(1000, 500),
+      0,
+    );
+
+    expect(tickBatchTransitions(renderer, 999)).toBe(false);
+    expect(listener.start).not.toHaveBeenCalled();
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(0);
+    expect(tickBatchTransitions(renderer, 1000)).toBe(true);
+    expect(listener.start).toHaveBeenCalledOnce();
+    expect(tickBatchTransitions(renderer, 1500)).toBe(true);
+    expect(listener.end).toHaveBeenCalledOnce();
+  });
+
+  test("a waiting transition ended by a write stops its texture", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(1000, 500),
+      0,
+    );
+
+    updateBatchAttribute(material, 0, "height", 2);
+
+    tickBatchTransitions(renderer, 100);
+    expect(tickBatchTransitions(renderer, 1200)).toBe(false);
+    expect(listener.start).not.toHaveBeenCalled();
+    expect(listener.end).not.toHaveBeenCalled();
+  });
+
+  test("a waiting transition replaced by a later one waits for it", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    const rise = (start: number) =>
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [start],
+        startOf(undefined, false),
+        timing(start, 500),
+        0,
+      );
+    rise(1000);
+
+    rise(2000);
+
+    expect(tickBatchTransitions(renderer, 1500)).toBe(false);
+    expect(tickBatchTransitions(renderer, 2000)).toBe(true);
+  });
+
+  test("a transition that has ended does not start the next run early", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(2);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchAttribute(material, 1, "height", 0);
+    const rise = (batchId: number, start: number, now: number) =>
+      updateBatchTransition(
+        material,
+        batchId,
+        "height",
+        [start + 1],
+        startOf(undefined, false),
+        timing(start, 500),
+        now,
+      );
+    rise(0, 0, 0);
+    tickBatchTransitions(renderer, 500);
+    expect(listener.end).toHaveBeenCalledOnce();
+
+    rise(1, 1000, 600);
+    rise(1, 2000, 700);
+
+    expect(tickBatchTransitions(renderer, 800)).toBe(false);
+    expect(listener.start).toHaveBeenCalledOnce();
+    expect(tickBatchTransitions(renderer, 2000)).toBe(true);
+    expect(listener.start).toHaveBeenCalledTimes(2);
+  });
+
+  test("a run whose last transitions end in one frame, by a write and by themselves, shows their end", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(2);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchAttribute(material, 1, "height", 0);
+    const rise = (batchId: number, duration: number) =>
+      updateBatchTransition(
+        material,
+        batchId,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, duration),
+        0,
+      );
+    rise(0, 100);
+    rise(1, 10_000);
+    tickBatchTransitions(renderer, 50);
+
+    updateBatchAttribute(material, 1, "height", 2);
+
+    expect(tickBatchTransitions(renderer, 150)).toBe(true);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(150);
+    expect(listener.frame).toHaveBeenCalledTimes(2);
+    expect(listener.end).toHaveBeenCalledOnce();
+    expect(tickBatchTransitions(renderer, 200)).toBe(false);
+  });
+
+  test("a zero-length transition after a delay moves the clock to its start", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(1000, 0),
+      0,
+    );
+
+    expect(tickBatchTransitions(renderer, 500)).toBe(false);
+    expect(tickBatchTransitions(renderer, 1016)).toBe(true);
+    expect(getBatchTransitionTimeUniform(material)?.value).toBe(1016);
+    expect(tickBatchTransitions(renderer, 1032)).toBe(false);
+  });
+
+  test("a disposed view's running transitions are released", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    setBatchTextureRenderer(material, renderer);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+
+    releaseBatchTransitions(renderer);
+
+    expect(tickBatchTransitions(renderer, 100)).toBe(false);
+    expect(listener.start).not.toHaveBeenCalled();
+    expect(listener.end).not.toHaveBeenCalled();
+  });
+
+  test("releasing a disposed view ends the transitions that ran", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const { material } = setupTransitions(1);
+    setBatchTextureRenderer(material, renderer);
+    const listener = { start: vi.fn(), frame: vi.fn(), end: vi.fn() };
+    setBatchTransitionListener(material, listener);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+    tickBatchTransitions(renderer, 100);
+    expect(listener.start).toHaveBeenCalledTimes(1);
+
+    releaseBatchTransitions(renderer);
+
+    expect(listener.end).toHaveBeenCalledTimes(1);
+    expect(tickBatchTransitions(renderer, 200)).toBe(false);
+  });
+
+  test("a listener that throws while a disposed view is released does not keep the others running", () => {
+    const renderer = mockRenderer();
+    tickBatchTransitions(renderer, Infinity);
+    const run = (end: () => void) => {
+      const { material } = setupTransitions(1);
+      setBatchTextureRenderer(material, renderer);
+      setBatchTransitionListener(material, {
+        start: vi.fn(),
+        frame: vi.fn(),
+        end,
+      });
+      updateBatchAttribute(material, 0, "height", 0);
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      );
+    };
+    const end = vi.fn();
+    run(() => {
+      throw new Error("handler");
+    });
+    run(end);
+    tickBatchTransitions(renderer, 100);
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    expect(() => releaseBatchTransitions(renderer)).not.toThrow();
+
+    expect(end).toHaveBeenCalledTimes(1);
+    expect(error).toHaveBeenCalledTimes(1);
+    expect(tickBatchTransitions(renderer, 200)).toBe(false);
+    error.mockRestore();
+  });
+
+  test("a feature entering hidden takes every value at once", () => {
+    const { material } = setupTransitions(1);
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [10],
+      startOf(undefined, false, [0], true, true),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(read(material, 0, "height")).toEqual([10]);
+    expect(read(material, 0, "heightTiming")[0]).toBe(Math.fround(-3e38));
+  });
+
+  test("a write leaves a timing that has ended as it is", () => {
+    const { material } = setupTransitions(1);
+    updateBatchAttribute(material, 0, "height", 0);
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [1],
+      startOf(undefined, false),
+      timing(0, 1000),
+      0,
+    );
+    updateBatchAttribute(material, 0, "height", 2);
+    flushBatchTextureUpdates(mockRenderer());
+    const texture = getBatchTextureUniform(material)?.value;
+    invariant(texture);
+    const flushed = vi.spyOn(texture, "addUpdateRange");
+
+    updateBatchAttribute(material, 0, "height", 3);
+    flushBatchTextureUpdates(mockRenderer());
+
+    // Only the target's texel.
+    expect(flushed).toHaveBeenCalledOnce();
+  });
+});
+
+describe("isBatchShown", () => {
+  test("shows every batch of a material without per-feature visibility", () => {
+    const { material } = setupBatchMaterial(1, [], ["color"], true);
+    expect(isBatchShown(material, 0, 0)).toBe(true);
+  });
+
+  test("keeps a fading feature shown until its transition ends", () => {
+    const { material } = setupBatchMaterial(1, [], ["color"], true);
+    updateBatchAttribute(material, 0, "show", true);
+    updateBatchTransition(
+      material,
+      0,
+      "show",
+      [0],
+      startOf(undefined, false),
+      { start: 0, duration: 1000, easing: "linear" },
+      0,
+    );
+
+    expect(isBatchShown(material, 0, 999)).toBe(true);
+    expect(isBatchShown(material, 0, 1000)).toBe(false);
+  });
+
+  test("shows a feature from the start of a blend that shows it", () => {
+    const { material } = setupBatchMaterial(1, [], ["color"], true);
+    updateBatchAttribute(material, 0, "show", false);
+    updateBatchTransition(
+      material,
+      0,
+      "show",
+      [1],
+      startOf(undefined, false),
+      { start: 500, duration: 1000, easing: "linear" },
+      0,
+    );
+
+    expect(isBatchShown(material, 0, 499)).toBe(false);
+    expect(isBatchShown(material, 0, 500)).toBe(true);
+  });
+});
+
+describe("ease", () => {
+  test("every curve runs from 0 to 1 and clamps its progress", () => {
+    for (const easing of EASINGS) {
+      expect(ease(easing, 0)).toBe(0);
+      expect(ease(easing, 1)).toBe(1);
+      expect(ease(easing, -1)).toBe(0);
+      expect(ease(easing, 2)).toBe(1);
+    }
+  });
+
+  test("cubic-in-out is 4t³ up to the middle and 1 - 4(1 - t)³ after it", () => {
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/main/src/util/util.ts (easeCubicInOut)
+    const easeCubicInOut = (t: number) => {
+      const t2 = t * t;
+      const t3 = t2 * t;
+      return 4 * (t < 0.5 ? t3 : 3 * (t - t2) + t3 - 0.75);
+    };
+    for (const t of [0.1, 0.25, 0.5, 0.75, 0.9]) {
+      expect(ease("cubic-in-out", t)).toBeCloseTo(easeCubicInOut(t), 12);
+    }
   });
 });

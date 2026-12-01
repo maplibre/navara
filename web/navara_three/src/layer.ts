@@ -61,6 +61,11 @@ export type FeatureUpdatedParams = {
   featureSetId: FeatureSetId;
   evaluator: FeatureEvaluator;
   updatedAt: number;
+  /**
+   * The batch ids passed to `forceUpdate({ batchIds })` when only those
+   * features are re-evaluated; `undefined` when every feature is.
+   */
+  batchIds?: ReadonlySet<number>;
 };
 
 export type FeatureVisibilityChangedParams = {
@@ -96,6 +101,13 @@ export type LayerEvent = {
   updated: (l: LayerDescription) => void;
   /** Emitted when the layer is deleted. */
   deleted: () => void;
+  /**
+   * Emitted on the first frame a transition of the layer's features runs
+   * in, when none ran before.
+   */
+  transitionStart: () => void;
+  /** Emitted after the frame the last running transition of the layer ends in. */
+  transitionEnd: () => void;
 };
 
 /**
@@ -161,6 +173,10 @@ export class Layer extends EventHandler<LayerEvent> {
   private core: Core;
   private featureSets = new Map<FeatureSetId, FeatureSetEntry>();
   private needUpdate = false;
+  /** Features to re-evaluate on the next frame when the layer does not update whole. */
+  private pendingBatchIds = new Set<number>();
+  /** Feature sets with a running transition. */
+  private transitioning = new Set<FeatureEvaluator>();
   private convertColors?: (obj: unknown) => unknown;
   private _tileset: Tiles3dTileset | undefined;
 
@@ -200,6 +216,9 @@ export class Layer extends EventHandler<LayerEvent> {
     contentSource?: { readonly content: FeatureSetContent | undefined },
   ) {
     this.featureSets.set(featureSetId, { evaluator, contentSource });
+    evaluator._onTransitionChange((running) =>
+      this.setTransitioning(evaluator, running),
+    );
   }
 
   /**
@@ -210,6 +229,15 @@ export class Layer extends EventHandler<LayerEvent> {
     featureSetId: FeatureSetId,
   ): FeatureSetContent | undefined {
     return this.featureSets.get(featureSetId)?.contentSource?.content;
+  }
+
+  private setTransitioning(evaluator: FeatureEvaluator, running: boolean) {
+    const was = this.transitioning.size > 0;
+    if (running) this.transitioning.add(evaluator);
+    else this.transitioning.delete(evaluator);
+    const is = this.transitioning.size > 0;
+    if (!was && is) this.emit("transitionStart");
+    if (was && !is) this.emit("transitionEnd");
   }
 
   /**
@@ -227,7 +255,10 @@ export class Layer extends EventHandler<LayerEvent> {
    * @internal Used by the event system
    */
   _unregisterFeatureEvaluator(featureSetId: FeatureSetId) {
+    const evaluator = this.featureSets.get(featureSetId)?.evaluator;
     this.featureSets.delete(featureSetId);
+    // A feature set removed while it moves ends its transitions.
+    if (evaluator) this.setTransitioning(evaluator, false);
   }
 
   /**
@@ -235,29 +266,60 @@ export class Layer extends EventHandler<LayerEvent> {
    * @internal Used by the animation loop
    */
   _processFeatureUpdates(updatedAt: number) {
-    if (!this.needUpdate) {
-      return false;
+    if (this.needUpdate) {
+      this.needUpdate = false;
+      this.pendingBatchIds.clear();
+      for (const { evaluator } of this.featureSets.values()) {
+        this.emit("featureUpdated", {
+          featureSetId: evaluator.featureSetId,
+          evaluator,
+          updatedAt,
+        });
+      }
+      return true;
     }
-    this.needUpdate = false;
 
-    // Process all evaluators with the registered callbacks
+    if (this.pendingBatchIds.size === 0) return false;
+    const batchIds = this.pendingBatchIds;
+    this.pendingBatchIds = new Set();
+    let emitted = false;
     for (const { evaluator } of this.featureSets.values()) {
-      this.emit("featureUpdated", {
-        featureSetId: evaluator.featureSetId,
-        evaluator,
-        updatedAt,
-      });
+      const batchIndices = evaluator._batchIndicesOf(batchIds);
+      if (batchIndices.length === 0) continue;
+      evaluator._restrictTo(batchIndices);
+      try {
+        this.emit("featureUpdated", {
+          featureSetId: evaluator.featureSetId,
+          evaluator,
+          updatedAt,
+          batchIds,
+        });
+      } finally {
+        evaluator._restrictTo(undefined);
+      }
+      emitted = true;
     }
-
-    return true;
+    return emitted;
   }
 
   /**
-   * Marks the layer for update on the next frame.
-   * Call this when you need to trigger `featureUpdated` events.
+   * Marks the layer for update on the next frame: `featureUpdated` fires for
+   * every feature set of the layer, and their evaluate callbacks run again.
+   *
+   * @param options.batchIds - Re-evaluates only these features, as
+   *   `FeatureInfo.batchId` and picked features give them: `featureUpdated`
+   *   fires only for the feature sets holding them, and `evaluate()` calls
+   *   back only for them. Entries that are `undefined` or no longer loaded
+   *   are skipped.
    */
-  forceUpdate() {
-    this.needUpdate = true;
+  forceUpdate(options?: { batchIds?: readonly (number | undefined)[] }) {
+    if (!options?.batchIds) {
+      this.needUpdate = true;
+      return;
+    }
+    for (const batchId of options.batchIds) {
+      if (batchId !== undefined) this.pendingBatchIds.add(batchId);
+    }
   }
 
   /**

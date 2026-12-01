@@ -134,6 +134,9 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
       if (refs.batchDataTexture) {
         uniforms.batchDataTexture = refs.batchDataTexture;
       }
+      if (refs.nvr_transitionTime) {
+        uniforms.nvr_transitionTime = refs.nvr_transitionTime;
+      }
 
       // External shared uniforms
       if (refs.viewportAndPixelRatio) {
@@ -165,11 +168,15 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     setBatchDataTexture: (texture: UniformValue<Texture | null>): void => {
       refs.batchDataTexture = texture;
     },
+    setBatchTransitionTime: (time: UniformValue<number>): void => {
+      refs.nvr_transitionTime = time;
+    },
     setPickingCoord: (coord: ThreeVector2): void => {
       refs.nvr_uPickingCoord.value.copy(coord);
     },
     setExternalRefs: (externalRefs: {
       batchDataTexture?: UniformValue<Texture | null>;
+      batchTransitionTime?: UniformValue<number>;
       viewportAndPixelRatio?: {
         value: [x: number, y: number, z: number] | undefined | null;
       };
@@ -186,6 +193,9 @@ export const createBaseMutates = (useRTE: boolean): PolylineBaseMutates => {
     }): void => {
       if (externalRefs.batchDataTexture) {
         refs.batchDataTexture = externalRefs.batchDataTexture;
+      }
+      if (externalRefs.batchTransitionTime) {
+        refs.nvr_transitionTime = externalRefs.batchTransitionTime;
       }
       if (externalRefs.viewportAndPixelRatio) {
         refs.viewportAndPixelRatio = externalRefs.viewportAndPixelRatio;

@@ -1,0 +1,107 @@
+---
+import supported from "../content/docs/three_plugins/CZMLPlugin/czml-supported.json";
+
+interface Props {
+  category: "packet" | "clock" | "graphics" | "material" | "interpolation";
+}
+
+const { category } = Astro.props;
+
+const CZML_WIKI_BASE =
+  "https://github.com/AnalyticalGraphicsInc/czml-writer/wiki";
+
+// The CZML Guide has one page per type, named after the type.
+const categoryPages: Record<string, string> = {
+  packet: "Packet",
+  clock: "Clock",
+  interpolation: "InterpolatableProperty",
+};
+
+const capitalize = (name: string) => name[0].toUpperCase() + name.slice(1);
+
+type Item = {
+  status: string;
+  properties?: Record<string, { status: string }>;
+};
+
+type Row = {
+  name: string;
+  url: string;
+  status: string;
+  isHeader?: boolean;
+};
+
+const items = supported[category] as Record<string, Item>;
+const rows: Row[] = [];
+
+for (const [name, item] of Object.entries(items)) {
+  switch (category) {
+    case "graphics": {
+      // Graphics types as headers, each followed by its properties
+      const url = `${CZML_WIKI_BASE}/${capitalize(name)}`;
+      rows.push({ name, url, status: item.status, isHeader: true });
+      for (const [propName, prop] of Object.entries(item.properties ?? {})) {
+        rows.push({ name: `  ${propName}`, url, status: prop.status });
+      }
+      break;
+    }
+    case "material": {
+      rows.push({
+        name,
+        url: `${CZML_WIKI_BASE}/${capitalize(name)}Material`,
+        status: item.status,
+      });
+      break;
+    }
+    default: {
+      rows.push({
+        name,
+        url: `${CZML_WIKI_BASE}/${categoryPages[category]}`,
+        status: item.status,
+      });
+    }
+  }
+}
+---
+
+<table>
+  <thead>
+    <tr>
+      <th>Name</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    {rows.map((row) => (
+      <tr class={row.isHeader ? "header-row" : ""}>
+        <td>
+          <a href={row.url} target="_blank" rel="noopener noreferrer">
+            {row.name}
+          </a>
+        </td>
+        <td>{row.status}</td>
+      </tr>
+    ))}
+  </tbody>
+</table>
+
+<style>
+  /* Starlight renders tables as `display: block`, which shrinks them to content width */
+  table {
+    display: table;
+    width: 100%;
+    table-layout: fixed;
+  }
+
+  th {
+    width: 50%;
+  }
+
+  .header-row {
+    background-color: var(--sl-color-gray-6);
+  }
+
+  .header-row td:first-child {
+    font-weight: bold;
+  }
+</style>
