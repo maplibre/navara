@@ -416,7 +416,14 @@ fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) ->
     value
         .double_value
         .map(number)
-        .or(value.float_value.map(|f| number(f64::from(f))))
+        // Format an f32 as f32: widening first gives `0.10000000149011612`.
+        .or(value.float_value.map(|f| {
+            if f.fract() == 0.0 && f.abs() < 1e15 {
+                format!("{}", f as i64)
+            } else {
+                format!("{f}")
+            }
+        }))
         .or(value.int_value.map(|i| i.to_string()))
         .or(value.uint_value.map(|u| u.to_string()))
         .or(value.sint_value.map(|i| i.to_string()))
@@ -2176,6 +2183,21 @@ mod test {
         };
         assert_eq!(count(LayerParseKind::Text), 1);
         assert!(count(LayerParseKind::Scatter) > 0);
+    }
+
+    #[test]
+    fn float_tags_match_as_their_shortest_f32_text() {
+        let keys = vec!["h".to_string()];
+        let text = |f: f32| {
+            let values = vec![tile::Value {
+                float_value: Some(f),
+                ..Default::default()
+            }];
+            tag_text(&[0, 0], &keys, &values, "h")
+        };
+        assert_eq!(text(0.1).as_deref(), Some("0.1"));
+        assert_eq!(text(2.5).as_deref(), Some("2.5"));
+        assert_eq!(text(3.0).as_deref(), Some("3"));
     }
 
     #[test]
