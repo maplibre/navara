@@ -1,5 +1,5 @@
 import type { PolylineMaterial } from "@navaramap/engine";
-import { BufferAttribute } from "three";
+import { BufferAttribute, DataTexture } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -158,9 +158,9 @@ describe("PolylineMesh gradient", () => {
   ];
 
   /** A draped mesh whose geometry came with `line_progress`, as `initGeometry` keeps it. */
-  const withLineProgress = () => {
+  const withLineProgress = (values = [0, 0.5, 1]) => {
     const { mesh, enhancer } = drapedPolyline();
-    const progress = new BufferAttribute(new Float32Array([0, 0.5, 1]), 1);
+    const progress = new BufferAttribute(new Float32Array(values), 1);
     Object.assign(mesh, {
       _pendingLineProgress: progress,
       _hasLineProgress: true,
@@ -202,6 +202,59 @@ describe("PolylineMesh gradient", () => {
     drapedPolyline().mesh._update(materialWithGradient(stops), true);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain("lineMetrics: true");
+  });
+});
+
+describe("PolylineMesh gradient range and clones", () => {
+  const stops = [
+    { progress: 0, color: 0xff0000 },
+    { progress: 1, color: 0x0000ff },
+  ];
+  const material = {
+    gradient: stops,
+    width: 6,
+    maxWidth: 1000,
+  } as unknown as PolylineMaterial;
+  /** A draped mesh with a pending `line_progress`, and the stubs `dispose` calls. */
+  const pending = (values: number[]) => {
+    const { mesh, enhancer } = drapedPolyline();
+    Object.assign(mesh.ctx.viewContext, {
+      releaseLineDash: vi.fn(),
+      removeShadowMaterial: vi.fn(),
+    });
+    const progress = new BufferAttribute(new Float32Array(values), 1);
+    Object.assign(mesh, {
+      _pendingLineProgress: progress,
+      _hasLineProgress: true,
+    });
+    return { mesh, enhancer, progress };
+  };
+
+  it("measures the progress range when a gradient first attaches the progress", () => {
+    const { mesh, enhancer } = pending([-1, -1, 0.25, 0.375, 0.5]);
+    mesh._update(material, true);
+    expect(enhancer.states().gradientRange).toEqual([0.25, 0.5]);
+  });
+
+  it("gives a clone the range after the original's array was released", () => {
+    const { mesh, enhancer, progress } = pending([0.25, 0.5]);
+    const clone = mesh.clone();
+    mesh._update(material, true);
+    // What `releaseAttributeAfterUpload` does once the GPU has the array.
+    (progress as unknown as { array: Float32Array | null }).array = null;
+    clone._update(material, true);
+    expect(enhancer.states().gradientRange).toEqual([0.25, 0.5]);
+  });
+
+  it("keeps the shared ramp when a clone is disposed", () => {
+    const { mesh } = pending([0, 1]);
+    mesh._update(material, true);
+    const dispose = vi.spyOn(DataTexture.prototype, "dispose");
+    mesh.clone().dispose();
+    expect(dispose).not.toHaveBeenCalled();
+    // It goes with the material, which the removal disposes.
+    mesh.material.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
   });
 });
 

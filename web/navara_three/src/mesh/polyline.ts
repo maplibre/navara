@@ -85,6 +85,22 @@ export function progressRange(progress: Float32Array): [number, number] {
 }
 
 /**
+ * The progress range of a `line_progress` attribute, measured when a gradient
+ * first attaches it, while its array is still in memory. Clones share the
+ * attribute, and with it the range.
+ */
+const lineProgressRanges = new WeakMap<BufferAttribute, [number, number]>();
+
+function lineProgressRangeOf(attribute: BufferAttribute): [number, number] {
+  let range = lineProgressRanges.get(attribute);
+  if (!range) {
+    range = progressRange(attribute.array as Float32Array);
+    lineProgressRanges.set(attribute, range);
+  }
+  return range;
+}
+
+/**
  * Packed gradients by their stops, shared by the tile meshes of a layer so
  * each new tile does not validate and convert the same stops again. The
  * oldest is dropped past {@link PACKED_GRADIENT_CACHE_SIZE}.
@@ -206,7 +222,10 @@ export class PolylineMesh
    */
   private _pendingLineProgress?: BufferAttribute;
   private _hasLineProgress = false;
-  /** The progress range the geometry's lines cover, for the gradient's ramp. */
+  /**
+   * The progress range the geometry's lines cover, for the gradient's ramp,
+   * measured when a gradient first attaches the progress.
+   */
   private _lineProgressRange: [number, number] = [0, 1];
   /** The material's gradient stops the enhancer holds, as last packed. */
   private _gradientStops: MaterialGradient = undefined;
@@ -385,7 +404,6 @@ export class PolylineMesh
         g.line_progress.size,
       );
       this._hasLineProgress = true;
-      this._lineProgressRange = progressRange(lineProgress);
     }
 
     if (batchIds) {
@@ -463,6 +481,7 @@ export class PolylineMesh
         maxWidth: meshMaterial.maxWidth,
         blur: meshMaterial.blur,
         gradient: this._gradientFor(meshMaterial.gradient),
+        // After `gradient`, as in `_update`.
         gradientRange: this._lineProgressRange,
         gradientMaxWidth:
           this.ctx.viewContext.getRenderer().capabilities.maxTextureSize,
@@ -714,6 +733,7 @@ export class PolylineMesh
     const attribute = this._pendingLineProgress;
     if (!attribute) return;
     this._pendingLineProgress = undefined;
+    this._lineProgressRange = lineProgressRangeOf(attribute);
     this.geometry.setAttribute("nvr_lineProgress", attribute);
     releaseAttributeAfterUpload(attribute);
   }
@@ -776,6 +796,9 @@ export class PolylineMesh
         maxWidth: material.maxWidth,
         blur: material.blur,
         gradient: this._gradientFor(material.gradient),
+        // After `gradient`, which measures it when the gradient first attaches
+        // the progress.
+        gradientRange: this._lineProgressRange,
         dashRow: this._dashRow,
         transparent: material.transparent,
         opacity: material.opacity,
@@ -888,7 +911,7 @@ export class PolylineMesh
 
   dispose() {
     this._lineSegmentTexture.value?.dispose();
-    this._enhancedMaterial?.mutates().dispose();
+    // The gradient's ramp goes with the material, which clones share.
     const { viewContext } = this.ctx;
     viewContext.releaseLineDash(this._dashRow);
     this._dashRow = SOLID_DASH_ROW;
