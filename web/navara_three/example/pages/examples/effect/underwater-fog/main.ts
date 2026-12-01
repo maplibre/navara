@@ -9,7 +9,7 @@ import {
 } from "@navaramap/three-default-plugin";
 import { Vector3 } from "three";
 
-import { addSlider } from "../../../../helpers/button";
+import { addButton, addSlider } from "../../../../helpers/button";
 import {
   TERRAIN_DATASETS,
   TILE_DATASETS,
@@ -46,13 +46,17 @@ defaultPlugin.addDefaultPhotorealScene();
 // The water surface, seen from below, reflects this sky.
 view.addMesh({ sky: { envMap: true } });
 
-view.setCamera({
-  ...EYE,
-  height: STREET + 1.6,
-  heading: 0,
-  pitch: 5,
-  roll: 0,
-});
+// Eye height on the street, facing the person.
+const resetCamera = () => {
+  view.setCamera({
+    ...EYE,
+    height: STREET + 1.6,
+    heading: 0,
+    pitch: 5,
+    roll: 0,
+  });
+};
+resetCamera();
 
 const terrain = view.addSource({
   type: "quantized-mesh",
@@ -115,7 +119,7 @@ const flood = view.addLayer({
   type: "vector",
   source: water,
   polygon: {
-    color: new Color().setStyle("#5a3f1c"),
+    color: new Color().setStyle("#2d7a86"),
     height: STREET + START_DEPTH - SLAB_THICKNESS,
     extrudedHeight: SLAB_THICKNESS,
     clampToGround: false,
@@ -132,14 +136,15 @@ const fogColor = (style: string) => {
   return color;
 };
 
-// Muddy water: silt takes blue first, so the view warms with distance. Half
-// strength per column keeps a 2 m flood see-through for a few metres.
+// Clear sea water: red goes first, so the view sinks into blue-green with
+// distance. Half strength per column keeps a 2 m flood see-through for a few
+// metres.
 const fog = view.addEffect<UnderwaterFogEffectDesc>({
   underwaterFog: {
     waterLevel: STREET + START_DEPTH,
-    waterStrength: new Vector3(0.7, 0.8, 1),
+    waterStrength: new Vector3(1, 0.65, 0.45),
     waterFalloff: 0.5,
-    color: fogColor("#5a3f1c"),
+    color: fogColor("#2d7a86"),
   },
 });
 
@@ -153,6 +158,8 @@ addSlider(
     fog.update({ underwaterFog: { waterLevel: level } });
   },
 );
+
+addButton("Reset camera", resetCamera);
 
 view.attribution?.add([
   TERRAIN_DATASETS.reearthQuantizedMesh,
