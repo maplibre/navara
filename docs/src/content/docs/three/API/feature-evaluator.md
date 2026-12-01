@@ -495,9 +495,21 @@ type EvaluatedTransition = {
 };
 ```
 
-`transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once.
+`transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once, and so does a property the feature cannot blend:
 
-- **Supported features**: polygons and polylines, and the features of 3D Tiles and glTF models (meshes with feature IDs per vertex or in a feature ID texture) for `color`, `opacity`, `show`, `emissive` and `emissiveIntensity`. A property a feature cannot blend applies at once, as do the values of points, billboards, text and model meshes without feature IDs.
+| Property            | Polygons | Polylines | 3D Tiles and glTF models | Points, billboards, text |
+| ------------------- | -------- | --------- | ------------------------ | ------------------------ |
+| `color`             | ✅       | ✅        | ✅                       | ❌                       |
+| `opacity`           | ✅       | ✅        | ✅                       | ❌                       |
+| `show`              | ✅       | ✅        | ✅                       | ❌                       |
+| `height`            | ✅       | ✅        | ❌                       | ❌                       |
+| `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                       |
+| `width`             | ❌       | ✅        | ❌                       | ❌                       |
+| `emissive`          | ✅       | ❌        | ✅                       | ❌                       |
+| `emissiveIntensity` | ✅       | ❌        | ✅                       | ❌                       |
+
+A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once.
+
 - **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
 - **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.
 - **Interruption**: a property that changes again while it is blending starts from the value in between.
