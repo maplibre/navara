@@ -46,9 +46,44 @@ type LoadedModel = {
   /** Per level, the instance height on screen (CSS pixels) from which it is
    * drawn, taking over from the next coarser representation. */
   edges: number[];
+  /** Roughness and metalness of its finest level, averaged over the parts'
+   * surfaces: the impostor's, which has one of each. */
+  surface: { roughness: number; metalness: number };
 };
 
 const IDENTITY = new Matrix4();
+
+/** The averaged surface of `parts`, each weighted by its triangles' area. */
+function surfaceOf(parts: ModelPart[]): LoadedModel["surface"] {
+  let total = 0;
+  let roughness = 0;
+  let metalness = 0;
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  for (const { geometry, material } of parts) {
+    const position = geometry.attributes.position;
+    const index = geometry.index;
+    const count = index ? index.count : position.count;
+    let area = 0;
+    for (let k = 0; k + 2 < count; k += 3) {
+      const [i, j, l] = index
+        ? [index.getX(k), index.getX(k + 1), index.getX(k + 2)]
+        : [k, k + 1, k + 2];
+      a.fromBufferAttribute(position, i);
+      b.fromBufferAttribute(position, j).sub(a);
+      c.fromBufferAttribute(position, l).sub(a);
+      area += b.cross(c).length() / 2;
+    }
+    const m = material as Partial<MeshStandardMaterial>;
+    total += area;
+    roughness += area * (m.roughness ?? 1);
+    metalness += area * (m.metalness ?? 0);
+  }
+  return total > 0
+    ? { roughness: roughness / total, metalness: metalness / total }
+    : { roughness: 1, metalness: 0 };
+}
 
 /** The meshes under `root`, their world transform baked in. */
 function partsOf(root: Object3D): ModelPart[] {
@@ -94,7 +129,12 @@ async function readScatterModel(url: string): Promise<LoadedModel | undefined> {
   const height = new Box3().setFromObject(gltf.scene).max.y;
   const kept = levels.filter((parts) => parts.length > 0);
   return kept.length > 0 && height > 0
-    ? { levels: kept, height, edges: levelEdges(kept) }
+    ? {
+        levels: kept,
+        height,
+        edges: levelEdges(kept),
+        surface: surfaceOf(kept[0]),
+      }
     : undefined;
 }
 
@@ -481,18 +521,11 @@ function modelMaterial(m: NavaraScatterMaterial): ModelMeshMaterial {
   } as ModelMeshMaterial;
 }
 
-/** The impostor quad's material, lit like the model's largest part. */
+/** The impostor quad's material, lit like the model's surface on average:
+ * a part's metal no longer darkens the whole model (a car's chrome trim spans
+ * the car). */
 function impostorMaterial(model: LoadedModel): MeshStandardMaterial {
-  const largest = model.levels[0].reduce((a, b) =>
-    (b.geometry.boundingSphere?.radius ?? 0) >
-    (a.geometry.boundingSphere?.radius ?? 0)
-      ? b
-      : a,
-  ).material as Partial<MeshStandardMaterial>;
-  return new MeshStandardMaterial({
-    roughness: largest.roughness ?? 1,
-    metalness: largest.metalness ?? 0,
-  });
+  return new MeshStandardMaterial(model.surface);
 }
 
 /**
