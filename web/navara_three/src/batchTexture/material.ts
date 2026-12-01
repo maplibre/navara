@@ -2,6 +2,7 @@ import type { Material, WebGLRenderer } from "three";
 
 import type { BatchTransitionListener } from "./core";
 import { BatchTextureLayout, MAX_BATCH_TEXTURE_WIDTH } from "./layout";
+import { receivesTransition } from "./support";
 import type {
   BatchScalarKey,
   BatchScalarSlotKey,
@@ -89,8 +90,8 @@ export type BatchTextureState = {
   batchLength: number;
   width: number;
   groups: number;
-  /** Capability gate: whether the mesh type can blend transitions. */
-  supportsTransitions: boolean;
+  /** Capability gate for transitions; empty when the mesh type blends none. */
+  transitionKeys: ReadonlySet<BatchTransitionKey>;
   /** Keys whose transition slots are allocated. */
   transitions: Set<BatchTransitionKey>;
   /**
@@ -211,7 +212,9 @@ function ensureState(
       batchLength: 0,
       width: 0,
       groups: 0,
-      supportsTransitions: config.transitions ?? false,
+      transitionKeys: new Set(
+        config.transitions?.filter((key) => receivesTransition(config, key)),
+      ),
       transitions: new Set(),
       epoch: 0,
       transitionStart: Infinity,

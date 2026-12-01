@@ -1,4 +1,4 @@
-import type { BatchTextureConfig } from "./types";
+import type { BatchTextureConfig, BatchTransitionKey } from "./types";
 
 /**
  * Batch-texture capability of one mesh type: the attributes its shaders can
@@ -17,11 +17,45 @@ export type BatchTextureSupport = Pick<
   "scalars" | "vec3s" | "transitions"
 >;
 
+/**
+ * Whether a mesh type with these capability lists receives the attribute
+ * that transition `key` blends. A key it does not receive cannot blend.
+ * @internal
+ */
+export function receivesTransition(
+  support: Pick<BatchTextureConfig, "scalars" | "vec3s">,
+  key: BatchTransitionKey,
+): boolean {
+  const vec3s = support.vec3s ?? ["color"];
+  switch (key) {
+    case "show":
+    case "opacity":
+      return true;
+    case "color":
+      return vec3s.includes("color");
+    case "emissive":
+    case "emissiveIntensity":
+      return vec3s.includes("emissive");
+    case "height":
+    case "extrudedHeight":
+    case "lineWidth":
+      return support.scalars.includes(key);
+  }
+}
+
 export const POLYGON_BATCH_SUPPORT: BatchTextureSupport = {
   // No lineWidth/size: the polygon shaders declare no receivers for them.
   scalars: ["height", "extrudedHeight"],
   vec3s: ["color", "emissive"],
-  transitions: true,
+  transitions: [
+    "color",
+    "emissive",
+    "emissiveIntensity",
+    "height",
+    "extrudedHeight",
+    "show",
+    "opacity",
+  ],
 };
 
 export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
@@ -29,7 +63,7 @@ export const POLYLINE_BATCH_SUPPORT: BatchTextureSupport = {
   // G-buffer output.
   scalars: ["height", "lineWidth", "lineBlur", "lineDash"],
   vec3s: ["color"],
-  transitions: true,
+  transitions: ["color", "height", "lineWidth", "show", "opacity"],
 };
 
 export const MODEL_BATCH_SUPPORT: BatchTextureSupport = {

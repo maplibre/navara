@@ -156,12 +156,13 @@ export type BatchTextureConfig = {
    */
   vec3s?: BatchVec3Key[];
   /**
-   * Whether this mesh type can blend transitions (see
-   * `updateBatchTransition`). Its shaders must bind the transition time
-   * uniform, and nothing on the CPU may depend on the values, since the blend
-   * exists in the vertex shader only.
+   * Keys this mesh type can blend (see `updateBatchTransition`), none by
+   * default. A key whose attribute is in neither `scalars` nor `vec3s`
+   * (`show` and `opacity` always are) is ignored. The shaders must bind the
+   * transition time uniform, and a key the CPU reads back must not be listed:
+   * the blend exists in the vertex shader only.
    */
-  transitions?: boolean;
+  transitions?: readonly BatchTransitionKey[];
   batchLength: number;
 };
 

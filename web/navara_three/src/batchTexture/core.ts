@@ -761,7 +761,7 @@ function writeBatchAttribute(
   const number = value as number;
   const vec3 = value as number[];
   const flag = value as boolean;
-  if (state.supportsTransitions) markReceived(state, batchId);
+  if (state.transitionKeys.size !== 0) markReceived(state, batchId);
 
   switch (attribute) {
     case "color": {
@@ -1037,26 +1037,6 @@ export type BatchTransitionStart = {
   hidden: boolean;
 };
 
-function acceptsTransition(
-  state: BatchTextureState,
-  key: BatchTransitionKey,
-): boolean {
-  switch (key) {
-    case "color":
-      return state.supportedVec3s.has("color");
-    case "emissive":
-    case "emissiveIntensity":
-      return state.supportedVec3s.has("emissive");
-    case "show":
-    case "opacity":
-      return true;
-    case "height":
-    case "extrudedHeight":
-    case "lineWidth":
-      return state.supported.has(key);
-  }
-}
-
 /**
  * Writes into `out` the value of `key` a feature no write has set is drawn
  * with, as the batch data texture stores it; a feature counts as shown.
@@ -1105,13 +1085,10 @@ function maxAttributeRows(state: BatchTextureState): number {
   let scalars = state.supported.size + 1;
   if (state.supportedVec3s.has("emissive")) scalars += 1;
   if (state.supportedVec3s.has("outlineColor")) scalars += 3;
-  if (state.supportsTransitions) {
-    for (const key of BATCH_TRANSITION_KEYS) {
-      if (!acceptsTransition(state, key)) continue;
-      // The timing row, and the start value.
-      vec3s += isVec3Key(key) ? 2 : 1;
-      if (!isVec3Key(key)) scalars += 1;
-    }
+  for (const key of state.transitionKeys) {
+    // The timing row, and the start value.
+    vec3s += isVec3Key(key) ? 2 : 1;
+    if (!isVec3Key(key)) scalars += 1;
   }
   return vec3s + Math.ceil(scalars / 4);
 }
@@ -1413,11 +1390,9 @@ export function updateBatchTransition(
   now: number,
 ): boolean {
   const state = getBatchTextureState(material);
-  if (!state || state.batchLength === 0 || !state.supportsTransitions) {
-    return false;
-  }
+  if (!state || state.batchLength === 0) return false;
   if (batchId < 0 || batchId >= state.batchLength) return false;
-  if (!acceptsTransition(state, key)) return false;
+  if (!state.transitionKeys.has(key)) return false;
 
   const target = ensureTargetSlot(state, material, key);
   const size = VALUE_SIZE[key];

@@ -1,4 +1,4 @@
-import type { WebGLRenderer } from "three";
+import { MeshBasicMaterial, type WebGLRenderer } from "three";
 import invariant from "tiny-invariant";
 import { describe, expect, test, vi } from "vitest";
 
@@ -25,6 +25,7 @@ import {
   getBatchTextureLayout,
   getBatchTextureUniform,
   getBatchTransitionTimeUniform,
+  initBatchedMaterial,
   setBatchTextureRenderer,
 } from "./material";
 import { mockRenderer, setupBatchMaterial } from "./test-utils";
@@ -1240,6 +1241,43 @@ describe("transitions", () => {
     );
 
     expect(read(material, 0, "color")).toEqual([1, 1, 0]);
+  });
+
+  test("a listed key whose attribute the mesh type does not receive is not blended", () => {
+    const material = new MeshBasicMaterial();
+    initBatchedMaterial(material, {
+      scalars: ["height"],
+      vec3s: ["color"],
+      transitions: ["emissive", "lineWidth", "height"],
+      batchLength: 1,
+    });
+
+    for (const key of ["emissive", "lineWidth"] as const) {
+      expect(
+        updateBatchTransition(
+          material,
+          0,
+          key,
+          key === "emissive" ? [1, 0, 0] : [3],
+          startOf(undefined, false),
+          timing(0, 1000),
+          0,
+        ),
+      ).toBe(false);
+    }
+    expect(material.userData.defines?.USE_BATCH_EMISSIVE).toBeUndefined();
+    expect(material.userData.defines?.USE_BATCH_LINE_WIDTH).toBeUndefined();
+    expect(
+      updateBatchTransition(
+        material,
+        0,
+        "height",
+        [1],
+        startOf(undefined, false),
+        timing(0, 1000),
+        0,
+      ),
+    ).toBe(true);
   });
 
   test("a mesh type that cannot blend writes nothing", () => {

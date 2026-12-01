@@ -371,7 +371,7 @@ describe("FeatureEvaluator", () => {
         return {
           scalars: ["height", "extrudedHeight"],
           vec3s: ["color"],
-          transitions: true,
+          transitions: ["color", "height", "extrudedHeight", "show", "opacity"],
         };
       }
     }

@@ -129,8 +129,10 @@ undeclared receiver breaks shader compilation. `acceptsBatchAttribute` in
 `core.ts` is the one gate: it checks the value's type and the capability
 lists before a write allocates a slot or enables a define.
 
-`BatchTextureConfig.transitions` is a capability of the same kind: only a
-mesh type that sets it can blend [transitions](#transitions).
+`BatchTextureConfig.transitions` is a capability of the same kind: the keys
+a mesh type can blend in [transitions](#transitions). A key the CPU reads
+back (declutter, layout) is left out, since the blend exists in the vertex
+shader only.
 
 ## Slot mechanisms
 
