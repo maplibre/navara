@@ -24,15 +24,13 @@ function tile(atlas: { color: Texture | null }, drapes: (Texture | null)[]) {
 }
 
 function contextWithGlobe(...meshes: Mesh[]): ViewContext {
-  const globe = new Scene();
-  for (const mesh of meshes) globe.add(mesh);
   return {
     scenes: {
       mrt: new Scene(),
       opaque: new Scene(),
       transparent: new Scene(),
-      globe,
     },
+    getTerrainTiles: () => meshes,
   } as unknown as ViewContext;
 }
 
@@ -61,6 +59,17 @@ describe("collectLayerCosts", () => {
     drapes[0] = null;
 
     expect(collectLayerCosts(ctx).get("(terrain tiles)")?.textureBytes).toBe(0);
+  });
+
+  it("counts a cached tile that left the globe scene", () => {
+    const hidden = tile({ color: new WebGLRenderTarget(16, 16).texture }, []);
+    hidden.visible = false;
+    const cost = collectLayerCosts(contextWithGlobe(hidden)).get(
+      "(terrain tiles)",
+    );
+
+    expect(cost?.textureBytes).toBe(rgba(16));
+    expect(cost?.visible).toBe(0);
   });
 
   it("counts a drape target shared by two tiles once", () => {

@@ -107,6 +107,8 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
     private _meshes: MeshCache,
     private _commonUniforms: CommonUniforms,
     private _dispatcher: JobDispatcher,
+    /** Terrain tile meshes by tile handle, shown or cached. */
+    private _terrainTiles: ReadonlyMap<unknown, Object3D>,
   ) {
     super();
 
@@ -118,6 +120,14 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
   /** Scene containers for different rendering passes. */
   get scenes(): Scenes {
     return this._scenes;
+  }
+
+  /**
+   * Every terrain tile mesh the view holds. A cached tile is hidden and out
+   * of `scenes.globe`, but still holds its GPU memory.
+   */
+  getTerrainTiles(): Iterable<Object3D> {
+    return this._terrainTiles.values();
   }
 
   /** Worker pool size and the pool tasks in flight. */

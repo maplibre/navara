@@ -1821,6 +1821,7 @@ export default class ThreeView<
       this._meshes,
       this._uniforms,
       this._dispatcher,
+      this._tileMapByHandle,
     );
     this.registries = new Registries(this, this.viewContext);
 
