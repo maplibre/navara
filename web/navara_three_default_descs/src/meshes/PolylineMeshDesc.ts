@@ -75,7 +75,9 @@ type Description = {
        * opacity. Linear between two stops, clamped before the first and
        * after the last; a stop's opacity multiplies `opacity`. Stops in
        * ascending progress; `[]` removes the gradient. Throws on other
-       * stops. Drawn from a ramp of 256 colors, as MapLibre draws it.
+       * stops. As in MapLibre, drawn from a ramp of 256 colors, or up to
+       * 4096 (and the device's texture size) when stops lie close together,
+       * and also colors a `dashArray` pattern.
        */
       gradient?: LineGradientStop[];
       /**
