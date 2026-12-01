@@ -236,10 +236,10 @@ function groundVolume(
 }
 
 /**
- * `[bottom, top]` offsets by which the shader raises the caps of an unclamped
- * polygon built by {@link buildPolygonGeometry}, by the vector layer's rule.
- * An unset `height` or `extrudedHeight` reads as 0.
- * @internal For `PolygonMeshDesc`.
+ * `[bottom, top]` offsets in meters by which the shader raises the bottom and
+ * the top cap of an unclamped polygon built by {@link buildPolygonGeometry}
+ * along its extrusion direction. An unset `height` or `extrudedHeight` reads
+ * as 0.
  */
 export function polygonCapOffsets(
   material: Pick<

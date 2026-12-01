@@ -1,5 +1,5 @@
 use navara_core::{CRS, EncodedVec3, WGS84_64};
-use navara_geometry::{Hierarchy, WindingOrder};
+use navara_geometry::{Hierarchy, PolylineFlags, WindingOrder};
 use navara_math::Vec3;
 use navara_parser::line_placement::AlongLine;
 
@@ -122,16 +122,15 @@ impl<'a> GeometryBuilder<'a> {
         batch_index
     }
 
-    /// Accumulate polyline geometry without spawning a child entity. `ring`
-    /// marks a polygon boundary, whose repeated first vertex is a seam to join
-    /// rather than two ends to cap.
-    pub(crate) fn add_polyline(&mut self, points: Vec<f64>, crs: CRS, ring: bool) -> u32 {
+    /// Accumulate polyline geometry without spawning a child entity. `flags`
+    /// tell whether it is a polygon boundary and which of its ends are its own.
+    pub(crate) fn add_polyline(&mut self, points: Vec<f64>, crs: CRS, flags: PolylineFlags) -> u32 {
         let kind = GeometryAppearanceKind::Polyline;
         self.ensure_kind(kind);
         let global_batch_id = self.batch_table.gen_global_batch_id().unwrap_or(0);
         let (batch_index, commit_batch_id) =
             self.groups
-                .track_polyline(kind, points, crs, global_batch_id, ring);
+                .track_polyline(kind, points, crs, global_batch_id, flags);
         self.maybe_commit_props(commit_batch_id);
         batch_index
     }

@@ -3,7 +3,7 @@ use bevy_ecs::system::Commands;
 use bevy_log::warn;
 use navara_buffer_store::BufferStore;
 use navara_core::CRS;
-use navara_geometry::{Hierarchy, WindingOrder};
+use navara_geometry::{Hierarchy, PolylineFlags, WindingOrder};
 use navara_layer::LayerId;
 use navara_material::Appearance;
 use navara_math::{Transform, Vec3};
@@ -240,8 +240,6 @@ impl GeometryGroups {
     }
 
     /// Accumulate polyline geometry without spawning a child entity.
-    /// `ring` marks a polygon ring, whose repeated first vertex is a seam to
-    /// join rather than two ends to cap.
     /// Returns `(batch_index, commit_batch_id)`.
     pub fn track_polyline(
         &mut self,
@@ -249,7 +247,7 @@ impl GeometryGroups {
         points: Vec<f64>,
         crs: CRS,
         global_batch_id: u32,
-        ring: bool,
+        flags: PolylineFlags,
     ) -> (u32, Option<u32>) {
         let group = self.groups.iter_mut().find(|g| g.kind == kind).unwrap();
 
@@ -279,7 +277,7 @@ impl GeometryGroups {
         acc.points_sizes.push(points.len() as u32);
         acc.points.extend(points);
         acc.batch_indices.push(batch_index);
-        acc.ring_flags.push(ring as u8);
+        acc.line_flags.push(flags.to_byte());
 
         (batch_index, commit_batch_id)
     }
@@ -764,7 +762,7 @@ mod test {
             line1,
             CRS::Geographic,
             50,
-            false,
+            PolylineFlags::default(),
         );
         assert_eq!(idx0, 0);
 
@@ -775,7 +773,7 @@ mod test {
             line2,
             CRS::Geographic,
             51,
-            true,
+            PolylineFlags::RING,
         );
         assert_eq!(idx1, 1);
 
@@ -784,8 +782,8 @@ mod test {
                 assert_eq!(acc.points.len(), 15); // 6 + 9
                 assert_eq!(acc.points_sizes, vec![6, 9]);
                 assert_eq!(acc.batch_indices, vec![0, 1]);
-                // The ring intent rides along per polyline.
-                assert_eq!(acc.ring_flags, vec![0, 1]);
+                // The flags ride along per polyline.
+                assert_eq!(acc.line_flags, vec![0, 1]);
             }
             _ => panic!("expected Polylines"),
         }

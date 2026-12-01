@@ -410,11 +410,13 @@ fn duplicate_vertex_at_distance(
 }
 
 /// `1` when a flat line's end point `position` is an end of the line itself,
-/// `0` when a tile clip cut the line there. A tile clips its lines on or
-/// outside its own square, `[-1, 1]` in the flat positions' units, so only an
-/// end strictly inside that square is the line's own. An end of the line that
-/// lies outside the square is drawn by the tile it lies in.
-fn flat_line_end_mask(position: navara_math::Vec3) -> u32 {
+/// `0` when a tile clip cut the line there, for a source that does not tell
+/// which (a vector tile). A tile clips its lines on or outside its own square,
+/// `[-1, 1]` in the flat positions' units, so only an end strictly inside that
+/// square is taken as the line's own. An end outside the square is capped by
+/// the tile it lies in, and its cap is cut at that tile's edge; an end on the
+/// edge gets no cap from either tile.
+fn guess_flat_line_end_mask(position: navara_math::Vec3) -> u32 {
     (position.x.abs() < 1. && position.y.abs() < 1.) as u32
 }
 
@@ -436,6 +438,9 @@ pub struct FlatPolylineGeometryOptions {
     /// Whether these positions are a polygon ring; see
     /// [`PolylineGeometryOptions::ring`].
     pub ring: bool,
+    /// Whether the first and last positions are ends of the line itself or
+    /// points where a tile clip cut it; see [`crate::PolylineFlags::ends`].
+    pub ends: Option<(bool, bool)>,
 }
 
 impl Default for FlatPolylineGeometryOptions {
@@ -444,6 +449,7 @@ impl Default for FlatPolylineGeometryOptions {
             positions: vec![],
             width: 1.0,
             ring: false,
+            ends: None,
         }
     }
 }
@@ -754,10 +760,16 @@ pub fn create_flat_polyline_geometry(
         (line_start / FLAT_LINE_DISTANCE_HIGH_STEP).floor() * FLAT_LINE_DISTANCE_HIGH_STEP;
     let line_start_low = (line_start - line_start_high) as f32;
     let line_length = distances[n - 1];
-    let line_ends = if closed {
-        0
-    } else {
-        flat_line_end_mask(positions[0]) | flat_line_end_mask(positions[n - 1]) << 1
+    // Every tile that holds an end of the line, its own or one in its clip
+    // buffer, caps it; the bake keeps only the part inside the tile. An end
+    // farther outside than the buffer, or a cap wider than it, is cut at the
+    // tile's edge, as the line's sides are.
+    let line_ends = match options.ends {
+        _ if closed => 0,
+        Some((start, end)) => start as u32 | (end as u32) << 1,
+        None => {
+            guess_flat_line_end_mask(positions[0]) | guess_flat_line_end_mask(positions[n - 1]) << 1
+        }
     };
     let mut line_distance_and_ends = Vec::with_capacity(vertex_count as usize * 4);
     for vertex in 0..vertex_count as usize {
@@ -996,6 +1008,7 @@ mod test {
             positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1012,6 +1025,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1032,6 +1046,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1057,6 +1072,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1194,6 +1210,7 @@ mod test {
                 positions,
                 width: 1.0,
                 ring: true,
+                ends: None,
             })
             .unwrap()
         };
@@ -1238,6 +1255,7 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: None,
         })
         .unwrap();
 
@@ -1283,6 +1301,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1407,6 +1426,7 @@ mod test {
             positions: vec![Vec3::new(0.0, 0.0, 2.75), Vec3::new(3.0, 0.0, 5.75)],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1436,6 +1456,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
 
@@ -1475,6 +1496,7 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: None,
         })
         .unwrap();
         let distances = flat_distances(&geometry);
@@ -1701,6 +1723,7 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: None,
         })
         .unwrap();
         assert!(flat_positions_lie_in_the_plane(&geometry));
@@ -1718,6 +1741,7 @@ mod test {
                 positions,
                 width: 1.0,
                 ring: false,
+                ends: None,
             })
             .unwrap();
             flat_line_ends(&geometry)[0].1
@@ -1740,6 +1764,45 @@ mod test {
     }
 
     #[test]
+    fn flat_polyline_takes_its_ends_from_the_clip_when_known() {
+        use navara_math::Vec3;
+
+        let ends = |positions: Vec<Vec3>, ends| {
+            let geometry = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
+                positions,
+                width: 1.0,
+                ring: false,
+                ends: Some(ends),
+            })
+            .unwrap();
+            flat_line_ends(&geometry)[0].1
+        };
+        // An end of the line on the tile's edge, or in its buffer, is its own.
+        assert_eq!(
+            ends(
+                vec![Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.03, 0.0, 0.0)],
+                (true, true)
+            ),
+            3.0
+        );
+        // A cut inside the square is not, though no clip cuts there.
+        assert_eq!(
+            ends(
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)],
+                (false, true)
+            ),
+            2.0
+        );
+        assert_eq!(
+            ends(
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)],
+                (true, false)
+            ),
+            1.0
+        );
+    }
+
+    #[test]
     fn flat_closed_ring_has_no_end_caps() {
         use navara_math::Vec3;
 
@@ -1752,6 +1815,7 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: None,
         })
         .unwrap();
         assert!(flat_positions_lie_in_the_plane(&geometry));
