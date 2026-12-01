@@ -36,3 +36,13 @@ describe("SSAO.dispose", () => {
     for (const spy of spies) expect(spy).toHaveBeenCalled();
   });
 });
+
+describe("SSAO depth mip atlas", () => {
+  it("reads its level uniforms with constant indices only", () => {
+    const ssao = new SSAO(new PerspectiveCamera(), 4, 4);
+    const shader = ssao.rawPass.depthMipAtlas.quad.material.fragmentShader;
+
+    expect(shader).toContain("levels[0]");
+    expect(shader).not.toMatch(/levels\[(?!\d+\]|DEPTH_MIP_LEVELS\])/);
+  });
+});

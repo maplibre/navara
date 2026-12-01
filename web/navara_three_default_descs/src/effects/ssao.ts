@@ -29,6 +29,39 @@ export const DEFAULT_SSAO_OPTIONS: Required<SSAOOptions> = {
   quality: "Low",
 };
 
+const LEVEL_READS = ["levels[level]", "levels[max(below, 0)]"];
+
+/**
+ * iOS WebKit (ANGLE Metal) loses the WebGL context when a shader reads a
+ * uniform array with a loop index, as n8ao's depth mip atlas shader reads
+ * `levels`; the reads go through a function that indexes it with constants.
+ * Throws when the shader no longer has those reads, so an n8ao upgrade that
+ * changes them fails here instead of crashing on iOS again.
+ */
+function readLevelsWithConstantIndices(shader: string): string {
+  const count = Number(/#define DEPTH_MIP_LEVELS (\d+)/.exec(shader)?.[1]);
+  if (!count || !shader.includes("void main()")) {
+    throw new Error("SSAO: unexpected n8ao depth mip atlas shader");
+  }
+  const branches = Array.from(
+    { length: count - 1 },
+    (_, i) => `if (i == ${i}) return levels[${i}];`,
+  ).join(" ");
+  let out = shader.replace(
+    "void main()",
+    `vec4 nvrLevel(int i) { ${branches} return levels[${count - 1}]; }\nvoid main()`,
+  );
+  for (const read of LEVEL_READS) {
+    if (!out.includes(read)) {
+      throw new Error(`SSAO: n8ao depth mip atlas shader has no ${read}`);
+    }
+    out = out
+      .split(read)
+      .join(read.replace(/^levels\[(.*)\]$/, "nvrLevel($1)"));
+  }
+  return out;
+}
+
 export class SSAO extends Pass<N8AOPostPass, unknown, SSAOOptions> {
   camera: Camera;
   width: number;
@@ -48,6 +81,9 @@ export class SSAO extends Pass<N8AOPostPass, unknown, SSAOOptions> {
       height,
     );
     super(pass, null, { ...DEFAULT_SSAO_OPTIONS, ...options });
+
+    const atlas = pass.depthMipAtlas.quad.material;
+    atlas.fragmentShader = readLevelsWithConstantIndices(atlas.fragmentShader);
 
     this.camera = camera;
     this.width = width;
