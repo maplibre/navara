@@ -39,7 +39,7 @@ navara-forest-tiles lods <model.gltf | model.glb> <out.glb>
 | `--triangles` | Triangles of each level, finest first. Default `150000,30000,6000`. Each part of the model gets its share, so the totals land close to these numbers.                            |
 | `--node`      | The model's root node, by name, when the file holds several models side by side (for example three variants of one tree). Its translation is dropped, so the model stands at the origin. |
 
-TreesMaterial draws a level of `T` triangles only for trees at least `√(T / 0.25)` pixels tall on screen, so the triangle counts set where the levels switch. With the defaults the levels switch at about 155, 345 and 775 pixels, and smaller trees are drawn as impostors.
+TreesMaterial draws the coarsest level for trees from 64 pixels tall on screen, and smaller trees as impostors. A finer level of `T` triangles is drawn only for trees at least `√(T / 0.25)` pixels tall, so the triangle counts set where the finer levels switch. With the defaults the levels switch at 64, about 345 and about 775 pixels.
 
 ## How the Levels Are Made
 

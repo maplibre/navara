@@ -139,10 +139,11 @@ async function readScatterModel(url: string): Promise<LoadedModel | undefined> {
 }
 
 /**
- * Where each level takes over: a level of `T` triangles is drawn only for
+ * Where each level takes over. The coarsest takes over from the impostor at
+ * `IMPOSTOR_EDGE`, past which the impostor's views blur, however many
+ * triangles it has. A finer level of `T` triangles is drawn only for
  * instances at least `√(T / TRIANGLES_PER_PIXEL)` pixels tall, so a detailed
- * level never draws more triangles than pixels can show. The coarsest takes
- * over from the impostor at `IMPOSTOR_EDGE` or later, and each edge is
+ * level never draws more triangles than pixels can show, and each edge is
  * `EDGE_GAP` times the next coarser one or more, so hand-overs never meet.
  */
 function levelEdges(levels: ModelPart[][]): number[] {
@@ -157,10 +158,12 @@ function levelEdges(levels: ModelPart[][]): number[] {
     ),
   );
   const edges = new Array<number>(levels.length);
-  for (let k = levels.length - 1; k >= 0; k--) {
-    const floor =
-      k === levels.length - 1 ? IMPOSTOR_EDGE : EDGE_GAP * edges[k + 1];
-    edges[k] = Math.max(Math.sqrt(triangles[k] / TRIANGLES_PER_PIXEL), floor);
+  edges[levels.length - 1] = IMPOSTOR_EDGE;
+  for (let k = levels.length - 2; k >= 0; k--) {
+    edges[k] = Math.max(
+      Math.sqrt(triangles[k] / TRIANGLES_PER_PIXEL),
+      EDGE_GAP * edges[k + 1],
+    );
   }
   return edges;
 }
