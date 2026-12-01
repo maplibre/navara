@@ -42,7 +42,7 @@ use crate::{
     source::TileSource,
 };
 
-use super::expectation::{Target, all_tiles, ancestors_and_self, children};
+use super::expectation::{ROOT, Target, all_tiles, ancestors_and_self, children};
 use super::known_bugs::{KnownBug, KnownBugs};
 
 /// What the source and its layers are like, beyond the zoom range.
@@ -166,6 +166,10 @@ pub(super) struct Reach {
     /// Such a tile stopped being drawn while the tile without data stayed
     /// selected.
     pub(super) kept_released_under_absent: bool,
+    /// The root was selected, or stood in for selected tiles of a
+    /// texturized layer, while loaded but not built, with tiles under it
+    /// drawn.
+    pub(super) root_held_unbuilt: bool,
     /// Passes run, tiles that stopped being drawn, and the most in one pass.
     pub(super) passes: usize,
     pub(super) hidden: usize,
@@ -173,7 +177,7 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    pub(super) const NAMES: [&'static str; 23] = [
+    pub(super) const NAMES: [&'static str; 24] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -197,9 +201,10 @@ impl Reach {
         "settled_built_under_absent",
         "kept_under_absent",
         "kept_released_under_absent",
+        "root_held_unbuilt",
     ];
 
-    pub(super) fn flags(&self) -> [bool; 23] {
+    pub(super) fn flags(&self) -> [bool; 24] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -224,6 +229,7 @@ impl Reach {
             self.settled_built_under_absent,
             self.kept_under_absent,
             self.kept_released_under_absent,
+            self.root_held_unbuilt,
         ]
     }
 }
@@ -840,6 +846,14 @@ impl Explorer {
             .filter(|c| target.tiles.contains(c) || self.is_texturized_fallback(*c, &target.tiles))
             .collect();
         self.reach.empty_selected |= !shown_empty.is_empty();
+        self.reach.root_held_unbuilt |= (target.tiles.contains(&ROOT)
+            || self.is_texturized_fallback(ROOT, &target.tiles))
+            && self
+                .unbuilt()
+                .iter()
+                .chain(&self.unreported())
+                .any(|(c, _)| *c == ROOT)
+            && after.iter().any(|c| *c != ROOT);
         let absent = self.mock().absent.clone();
         let max_sse = self.config().1;
         self.reach.absent_hid_drawn |= before

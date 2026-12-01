@@ -5,7 +5,7 @@ use proptest::prelude::*;
 
 use crate::tile::system::keep_drawn_descendants_tests::Coords;
 
-use super::expectation::{all_tiles, ancestors_and_self, children};
+use super::expectation::{ROOT, all_tiles, ancestors_and_self, children};
 use super::explorer::Explorer;
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +76,10 @@ pub(super) enum Action {
     /// pass and 3/4 of it for another one: a texturized layer keeps the tiles
     /// that left the frustum drawn, then eviction is needed.
     GlanceOverBudget(u8),
+    /// [`Action::Load`], then the coarsest max SSE, so that the root is
+    /// selected over the drawn tiles; a pass with the root's data delivered
+    /// and its features not built yet, then a pass with them built.
+    ZoomOutToRoot,
     /// With a tight budget, the application sets the budget to
     /// `(6 + n % 5) / 8` of the memory the tiles in use take (outside the
     /// retention pool), then a pass runs: lowering and raising it closes the
@@ -106,6 +110,7 @@ pub(super) fn action() -> impl Strategy<Value = Action> {
         6 => (1..8u8).prop_map(Action::FailUnderAbsentAndTurn),
         2 => (1..4u8).prop_map(Action::GlanceOverBudget),
         2 => any::<u8>().prop_map(Action::SetBudget),
+        1 => Just(Action::ZoomOutToRoot),
     ]
 }
 
@@ -267,6 +272,24 @@ impl Explorer {
                 self.build_everything();
                 self.traverse_and_check()?;
                 "Load".to_string()
+            }
+            Action::ZoomOutToRoot => {
+                self.traverse_and_check()?;
+                self.deliver_everything();
+                self.traverse_and_check()?;
+                self.build_everything();
+                self.traverse_and_check()?;
+                let i = self.max_sse_choices.len() - 1;
+                self.max_sse_choice = i;
+                self.set_max_sse(self.max_sse_choices[i]);
+                self.traverse_and_check()?;
+                if self.outstanding().contains(&ROOT) {
+                    self.deliver(ROOT);
+                }
+                self.traverse_and_check()?;
+                self.build_everything();
+                self.traverse_and_check()?;
+                "ZoomOutToRoot".to_string()
             }
         };
         Ok(resolved)
