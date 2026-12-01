@@ -6,6 +6,7 @@ import {
 import BuildingWindowsFragment from "@shaders/glsl/buildingWindows.frag.glsl?raw";
 import DepthConventionChunk from "@shaders/glsl/chunks/depth_convention.glsl?raw";
 import SelectiveEffectMaskChunk from "@shaders/glsl/chunks/selective_effect_mask.glsl?raw";
+import ViewPositionFromDepthChunk from "@shaders/glsl/chunks/view_position_from_depth.glsl?raw";
 import { depth as DepthChunk } from "@takram/three-geospatial/shaders";
 import { Pass as PostProcessingPass } from "postprocessing";
 import {
@@ -50,6 +51,7 @@ ${NORMAL_PACKING_SHADER}
 ${SelectiveEffectMaskChunk}
 ${DepthConventionChunk}
 ${DepthChunk}
+${ViewPositionFromDepthChunk}
 ${BuildingWindowsFragment}
 `;
 

@@ -186,6 +186,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "effect/fog-light": {
     waitTime: 10000,
   },
+  "effect/underwater-fog": {
+    // A PLATEAU tileset, terrain and a glTF model.
+    waitTime: 20000,
+  },
   "effect/ssr": {
     waitTime: 60000,
   },

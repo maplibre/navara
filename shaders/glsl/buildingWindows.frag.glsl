@@ -5,7 +5,8 @@
 //
 // Prepended by the pass: three's <packing>, NORMAL_PACKING_SHADER,
 // selective_effect_mask.glsl, chunks/depth_convention.glsl, takram's depth
-// chunk (reverseLogDepth) and the NVR_* defines carrying the atlas layout.
+// chunk (reverseLogDepth), chunks/view_position_from_depth.glsl and the NVR_*
+// defines carrying the atlas layout.
 
 uniform sampler2D nvrDiffuse;
 uniform sampler2D nvrEffectIds;
@@ -81,15 +82,12 @@ void main() {
   // Roofs and floors get no windows.
   float wall = 1.0 - step(0.5, abs(dot(normalWorld, nvrUp)));
 
-  // Distance along the view axis, with logarithmic depth undone first so the
-  // same code serves both depth modes.
-  float depth = reverseLogDepth(rawDepth, nvrCameraNear, nvrCameraFar);
-  float eyeDistance = -perspectiveDepthToViewZ(depth, nvrCameraNear, nvrCameraFar);
+  float eyeDistance = nvr_eyeDistanceFromDepth(rawDepth, nvrCameraNear, nvrCameraFar);
 
   // Position relative to the anchor origin, in world orientation.
-  vec4 nearPoint = nvrInverseProjection * vec4(nvrUv * 2.0 - 1.0, -1.0, 1.0);
-  vec3 nearEc = nearPoint.xyz / nearPoint.w;
-  vec3 local = nvrCameraRotation * (nearEc * (eyeDistance / -nearEc.z)) + nvrCameraFromOrigin;
+  vec3 local = nvrCameraRotation
+    * nvr_viewPositionAtEyeDistance(nvrUv, eyeDistance, nvrInverseProjection)
+    + nvrCameraFromOrigin;
 
   // Height above the ground. The ground itself drops below the anchor's
   // tangent plane with distance (by d² / 2R), so that drop is added back.
