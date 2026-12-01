@@ -977,18 +977,34 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       styleLayer,
       styleLayer.type === "line" ? "LineString" : "Polygon",
     );
+    const toStyleId = this.featureIdConverter(styleLayer);
     const evaluateFeature = ({
       evaluator,
     }: {
       evaluator: FeatureEvaluator;
     }) => {
       const zoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0;
-      evaluator.evaluate(({ properties }: FeatureInfo) => ({
-        show: filterFn({ properties, zoom }),
+      evaluator.evaluate(({ properties, featureId }: FeatureInfo) => ({
+        show: filterFn({ properties, featureId: toStyleId(featureId), zoom }),
       }));
     };
     layer.on("featureCreated", evaluateFeature);
     layer.on("featureUpdated", evaluateFeature);
+  }
+
+  /**
+   * The feature id as the style layer's `["id"]` reads it. MapLibre keeps a
+   * GeoJSON feature id only as an integer (see `toMapLibreGeoJsonId`); vector
+   * tile ids are integers already.
+   */
+  private featureIdConverter(
+    styleLayer: StyleLayer,
+  ): (id: FeatureInfo["featureId"]) => string | number | undefined {
+    const sourceId = "source" in styleLayer ? styleLayer.source : undefined;
+    const geoJsonSource =
+      typeof sourceId === "string" &&
+      this.parsedStyle?.sources[sourceId]?.type === "geojson";
+    return geoJsonSource ? toMapLibreGeoJsonId : (id) => id;
   }
 
   /**
@@ -1010,13 +1026,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
           : "Point";
 
     const filterFn = this.createLayerFilter(styleLayer, featureGeometryType);
-
-    // MapLibre keeps a GeoJSON feature id only as an integer (see
-    // toMapLibreGeoJsonId); vector tile ids are integers already.
-    const sourceId = "source" in styleLayer ? styleLayer.source : undefined;
-    const geoJsonSource =
-      typeof sourceId === "string" &&
-      this.parsedStyle?.sources[sourceId]?.type === "geojson";
+    const toStyleId = this.featureIdConverter(styleLayer);
 
     // Create paint property evaluators
     const paintEvaluators = createPaintEvaluators(
@@ -1120,9 +1130,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
           // Use camera zoom for all features (simpler than per-tile zoom)
           const ctx = {
             properties,
-            featureId: geoJsonSource
-              ? toMapLibreGeoJsonId(featureId)
-              : featureId,
+            featureId: toStyleId(featureId),
             zoom: cameraZoom,
           };
 
