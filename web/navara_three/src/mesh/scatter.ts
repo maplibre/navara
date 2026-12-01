@@ -1195,6 +1195,9 @@ export class ScatterMesh extends ModelMesh {
     if (this.ownsMaterials) {
       this.forEachMesh((mesh) => mesh.customDepthMaterial?.dispose());
     }
+    // Frees the instance matrices on the GPU: three drops `instanceMatrix`
+    // only on the mesh's own `dispose` event, not the geometry's.
+    this.forEachMesh((mesh) => mesh.dispose());
     for (const s of this.loadedModels) s.shared.release();
   }
 
