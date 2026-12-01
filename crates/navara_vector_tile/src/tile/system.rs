@@ -35,7 +35,7 @@ use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
 use super::traverse::{
     FEATURE_HEIGHT_MARGIN, PendingActivations, TakeBack, TraversalResult, activate_if_changed,
     are_all_renderable_features_active, are_all_renderable_features_rendered, spawn_tile_entity,
-    take_back, traverse_tile, write_activation,
+    take_back, take_over_once_built, traverse_tile, write_activation,
 };
 
 /// Generic tile update system that delegates to `TileSource::prepare_tile`.
@@ -241,39 +241,30 @@ pub fn update_tiles(
                         &frame,
                         zero_tile_handle,
                     );
-                    let run = 0..activations.mark();
-                    // As a parent does for a child, the root takes over from
-                    // the tiles drawn under it only once its features are
-                    // built; until then they stay drawn while it builds.
-                    let builds = !are_all_renderable_features_rendered(
+                    let is_built = are_all_renderable_features_rendered(
                         &tc,
                         &zero_tile_handle,
                         &rendered_tiles,
                         &features,
                         &mut renderable_features,
                     );
-                    if builds {
-                        write_activation(
-                            &mut tc,
-                            &zero_tile_handle,
-                            &rendered_tiles,
-                            &features,
-                            &mut renderable_features,
-                            false,
-                        );
-                    } else {
-                        take_back(
-                            &mut qt,
-                            &mut tc,
-                            &mut activations,
-                            run,
-                            TakeBack::HandOver,
-                            &rendered_tiles,
-                            &features,
-                            &mut renderable_features,
-                        );
-                        // Nothing above the root reads whether it is drawn.
-                        activations.queue(zero_tile_handle, None, false);
+                    let run = 0..activations.mark();
+                    // Nothing above the root reads whether it is drawn.
+                    take_over_once_built(
+                        &mut qt,
+                        &mut tc,
+                        &mut activations,
+                        zero_tile_handle,
+                        None,
+                        false,
+                        run,
+                        true,
+                        is_built,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                    );
+                    if is_built {
                         qt.qt.get_mut(zero_tile_handle).unwrap().is_rendered = is_rendered;
                     }
                 }
