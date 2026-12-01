@@ -7,6 +7,7 @@ pub struct ConstructedPolylineGeometry {
     extent: Option<ExtentRadianF32>,
     geometry: PolylineGeometry,
     line_length: Option<f64>,
+    line_progress_range: Option<[f32; 2]>,
 }
 
 impl ConstructedPolylineGeometry {
@@ -15,7 +16,14 @@ impl ConstructedPolylineGeometry {
             extent,
             geometry,
             line_length: None,
+            line_progress_range: None,
         }
+    }
+
+    /// Sets the range of the known values of the geometry's `line_progress`.
+    pub fn with_line_progress_range(mut self, range: Option<[f32; 2]>) -> Self {
+        self.line_progress_range = range;
+        self
     }
 
     /// Sets the length of the geometry's single line, in meters.
@@ -39,6 +47,14 @@ impl ConstructedPolylineGeometry {
     #[wasm_bindgen(getter, js_name = lineLength)]
     pub fn line_length(&self) -> Option<f64> {
         self.line_length
+    }
+
+    /// `[min, max]` of the known (non-negative) values of `line_progress`,
+    /// the range a gradient's ramp is baked over. `undefined` without
+    /// `line_progress`, or when no value is known (polygon outlines only).
+    #[wasm_bindgen(getter, js_name = lineProgressRange)]
+    pub fn line_progress_range(&self) -> Option<Vec<f32>> {
+        self.line_progress_range.map(|range| range.to_vec())
     }
 }
 

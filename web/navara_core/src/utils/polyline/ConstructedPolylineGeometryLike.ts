@@ -42,6 +42,12 @@ export class ConstructedPolylineGeometryLike {
    */
   line_progress: Float32Array | undefined;
   line_progress_size: number | undefined;
+  /**
+   * `[min, max]` of the known values of `line_progress`, the range a
+   * gradient's ramp is baked over. Undefined without `line_progress`, or when
+   * no value is known.
+   */
+  line_progress_range: [number, number] | undefined;
 
   constructor(t: ConstructedPolylineGeometry) {
     const extent = t.extent;
@@ -89,5 +95,7 @@ export class ConstructedPolylineGeometryLike {
     this.line_distance_and_ends = t.line_distance_and_ends()?.slice();
     this.line_progress = t.line_progress()?.slice();
     this.line_progress_size = t.line_progress_size();
+    const range = t.lineProgressRange;
+    this.line_progress_range = range ? [range[0], range[1]] : undefined;
   }
 }

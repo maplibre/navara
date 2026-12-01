@@ -123,7 +123,8 @@ The shaders need each fragment's distance along the line. The geometry builders
   build, send and keep no progress (`GeometryGroups::line_metrics` off, an
   empty `line_progress`) and draw without a gradient, with one warning.
   The stops are baked into a ramp texture over the progress range the
-  mesh's lines cover (`bakeLineGradientRamp`), as MapLibre bakes one per
+  mesh's lines cover (`bakeLineGradientRamp`; the worker returns the range,
+  `line_progress_range`, from each line's ends), as MapLibre bakes one per
   tile's piece of a line, widened up to 4096 texels (and the device's
   texture size) so that close stops keep about four texels apart.
 - **Upload on first dash.** A line that is never dashed never uploads its

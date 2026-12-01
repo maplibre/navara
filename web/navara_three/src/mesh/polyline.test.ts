@@ -12,7 +12,7 @@ import { createPolylineMaterialEnhancer } from "../material/enhancer";
 import { TileScene } from "../scene";
 
 import { BatchedFeatureMesh } from "./batchedFeature";
-import { PolylineMesh, progressRange } from "./polyline";
+import { PolylineMesh } from "./polyline";
 
 // Mock worker module to avoid os.cpus() error in test environment
 vi.mock("@navaramap/worker", () => ({}));
@@ -190,16 +190,30 @@ describe("PolylineMesh gradient", () => {
   });
 
   // A vector tile, or a `geojson` source without `lineMetrics`, sends no
-  // `line_progress`.
-  it("draws the color with a warning when the source did not measure progress", () => {
+  // `line_progress`. The warning is once per page, so the module is loaded
+  // afresh for this test alone.
+  it("draws the color with a warning when the source did not measure progress", async () => {
+    vi.resetModules();
+    const { PolylineMesh: FreshPolylineMesh } = await import("./polyline");
+    const { createPolylineMaterialEnhancer: freshEnhancer } =
+      await import("../material/enhancer");
+    const fresh = () => {
+      const mesh = new FreshPolylineMesh({
+        viewContext: {},
+      } as unknown as PolylineMesh["ctx"]);
+      const enhancer = freshEnhancer(mesh.material);
+      enhancer.mount({ base: { isTexturized: true } });
+      Object.assign(mesh, { _enhancedMaterial: enhancer });
+      return { mesh, enhancer };
+    };
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { mesh, enhancer } = drapedPolyline();
+    const { mesh, enhancer } = fresh();
     mesh._update(materialWithGradient(stops), true);
     expect(enhancer.states().gradient).toBeNull();
     expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
     // Once per page, not per tile.
     mesh._update(materialWithGradient(stops), true);
-    drapedPolyline().mesh._update(materialWithGradient(stops), true);
+    fresh().mesh._update(materialWithGradient(stops), true);
     expect(warn).toHaveBeenCalledTimes(1);
     expect(String(warn.mock.calls[0][0])).toContain("lineMetrics: true");
   });
@@ -215,39 +229,69 @@ describe("PolylineMesh gradient range and clones", () => {
     width: 6,
     maxWidth: 1000,
   } as unknown as PolylineMaterial;
-  /** A draped mesh with a pending `line_progress`, and the stubs `dispose` calls. */
-  const pending = (values: number[]) => {
+
+  /**
+   * A draped mesh whose geometry went through `initGeometry`: one flat
+   * segment with `line_progress`, and the range the worker measured.
+   */
+  const built = (
+    lineProgress: number[],
+    lineProgressRange: number[] | undefined,
+  ) => {
     const { mesh, enhancer } = drapedPolyline();
     Object.assign(mesh.ctx.viewContext, {
       releaseLineDash: vi.fn(),
       removeShadowMaterial: vi.fn(),
     });
-    const progress = new BufferAttribute(new Float32Array(values), 1);
-    Object.assign(mesh, {
-      _pendingLineProgress: progress,
-      _hasLineProgress: true,
+    const arrays = new Map<number, Float32Array | Uint32Array>([
+      [1, new Float32Array([0, 0, 0, 1, 0, 0])],
+      [2, new Float32Array(8)],
+      [3, new Uint32Array([0, 1])],
+      [4, new Float32Array(lineProgress)],
+    ]);
+    const take = (handle: number) => arrays.get(handle);
+    Object.assign(mesh.ctx, { buf: { removeF32: take, removeU32: take } });
+    const result = (
+      mesh as unknown as {
+        initGeometry: (m: unknown) => { success: boolean };
+      }
+    ).initGeometry({
+      geometry: {
+        position: { data: 1, size: 3 },
+        right_normal_and_line_length: { data: 2, size: 4 },
+        indices: 3,
+        line_progress: { data: 4, size: 1 },
+        line_progress_range:
+          lineProgressRange && new Float32Array(lineProgressRange),
+      },
     });
-    return { mesh, enhancer, progress };
+    expect(result.success).toBe(true);
+    return { mesh, enhancer };
   };
 
-  it("measures the progress range when a gradient first attaches the progress", () => {
-    const { mesh, enhancer } = pending([-1, -1, 0.25, 0.375, 0.5]);
+  it("takes the range the worker measured and attaches nothing without a gradient", () => {
+    // Values outside the range show it is not measured from them.
+    const { mesh, enhancer } = built([0, 1], [0.25, 0.5]);
+    mesh._update(
+      { ...material, gradient: [] } as unknown as PolylineMaterial,
+      true,
+    );
+    expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
+
     mesh._update(material, true);
     expect(enhancer.states().gradientRange).toEqual([0.25, 0.5]);
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeDefined();
   });
 
-  it("gives a clone the range after the original's array was released", () => {
-    const { mesh, enhancer, progress } = pending([0.25, 0.5]);
-    const clone = mesh.clone();
+  it("bakes over [0, 1] when no line of the batch has a known progress", () => {
+    const { mesh, enhancer } = built([-1, -1], undefined);
     mesh._update(material, true);
-    // What `releaseAttributeAfterUpload` does once the GPU has the array.
-    (progress as unknown as { array: Float32Array | null }).array = null;
-    clone._update(material, true);
-    expect(enhancer.states().gradientRange).toEqual([0.25, 0.5]);
+    expect(enhancer.states().gradientRange).toEqual([0, 1]);
   });
 
   it("keeps the shared ramp when a clone is disposed", () => {
-    const { mesh } = pending([0, 1]);
+    const { mesh } = built([0, 1], [0, 1]);
     mesh._update(material, true);
     const dispose = vi.spyOn(DataTexture.prototype, "dispose");
     mesh.clone().dispose();
@@ -255,14 +299,5 @@ describe("PolylineMesh gradient range and clones", () => {
     // It goes with the material, which the removal disposes.
     mesh.material.dispose();
     expect(dispose).toHaveBeenCalledOnce();
-  });
-});
-
-describe("progressRange", () => {
-  it("covers the known progress values, skipping the unknown negative ones", () => {
-    expect(progressRange(new Float32Array([-1, -1, 0.25, 0.5, 0.375]))).toEqual(
-      [0.25, 0.5],
-    );
-    expect(progressRange(new Float32Array([-1, -1]))).toEqual([0, 1]);
   });
 });

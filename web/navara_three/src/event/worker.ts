@@ -959,6 +959,9 @@ async function processConstructPolylineBatchedFeature(
               result.line_progress_size ?? 1,
             )
           : undefined,
+        lineProgress && result.line_progress_range
+          ? new Float32Array(result.line_progress_range)
+          : undefined,
       );
 
       const extent = result.extent;
