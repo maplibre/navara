@@ -21,8 +21,9 @@
  * Where the upper line is invisible, it must not hide the cyan line.
  *
  * `?case=layer` (or the "layers" camera button) shows the `gradient` of
- * `vector` layer `polyline` materials on `geojson` lines about 20 km long,
- * which cross several tile boundaries: a draped line (top), a `tiled` line
+ * `vector` layer `polyline` materials on lines about 20 km long of `geojson`
+ * sources with `lineMetrics: true`, which cross several tile boundaries: a
+ * draped line (top), a `tiled` line
  * 30 m up with a stepped gradient (middle) and an untiled line 30 m up
  * (third row). Their progress is MapLibre's `line-progress`, by Web Mercator
  * length over the whole line, so the straight east-west lines change color
@@ -31,7 +32,9 @@
  * meters along an east-west line, is the same. The bottom row draws the
  * stepped gradient on a draped line and on the outline of a polygon around
  * it (`geometryTypes: ["line", "polygon"]`): an outline has no progress, so
- * it is blue, the color at progress 0, in every tile.
+ * it is blue, the color at progress 0, in every tile. Below it, a draped line
+ * with a gradient on a source without `lineMetrics` has no progress either:
+ * it draws its gray `color`, and the console warns once.
  *
  * `?case=long` looks down at the start of a `PolylineMeshDesc` about 50 km
  * long whose gradient fades it in over its first 40 m (a stop at
@@ -541,7 +544,7 @@ const zigzag = (row: number): number[][] =>
     LAYER_LINE.west + ((LAYER_LINE.east - LAYER_LINE.west) * i) / 8,
     LAYER_LINE.lat - row * LAYER_ROW_STEP + (i % 2 ? 0.003 : 0),
   ]);
-const lineSource = (coordinates: number[][]) =>
+const lineSource = (coordinates: number[][], lineMetrics = true) =>
   view.addSource({
     type: "geojson",
     data: {
@@ -549,6 +552,7 @@ const lineSource = (coordinates: number[][]) =>
       properties: {},
       geometry: { type: "LineString", coordinates },
     },
+    lineMetrics,
   });
 const toLonLat = (line: LatLngHeight[]) => line.map((p) => [p.lng, p.lat]);
 
@@ -618,12 +622,24 @@ view.addLayer({
         },
       ],
     },
+    lineMetrics: true,
   }),
   polyline: {
     width: 6,
     clampToGround: true,
     geometryTypes: ["line", "polygon"],
     gradient: STEPS,
+  },
+});
+// Without `lineMetrics` the source keeps no progress: the line draws `color`.
+view.addLayer({
+  type: "vector",
+  source: lineSource(toLonLat(layerLine(4)), false),
+  polyline: {
+    width: 10,
+    clampToGround: true,
+    color: new Color().setStyle("#9e9e9e"),
+    gradient: RAINBOW,
   },
 });
 
@@ -642,7 +658,7 @@ view.addMesh<PolylineMeshDesc>({
 const layersView = () =>
   view.setCamera({
     lng: (LAYER_LINE.west + LAYER_LINE.east) / 2,
-    lat: LAYER_LINE.lat - 1.5 * LAYER_ROW_STEP,
+    lat: LAYER_LINE.lat - 2 * LAYER_ROW_STEP,
     height: 34_000,
     heading: 0,
     pitch: -90,
@@ -772,13 +788,15 @@ const screenOf = (lng: number, lat: number, height = 0) => {
       };
     }),
   /**
-   * Where the layer section's draped line (row 0) and its untiled line (row
-   * 2, 30 m up) lie on the screen at a longitude, with the progress there.
+   * Where the layer section's draped line (row 0), its untiled line (row 2,
+   * 30 m up) and its line without `lineMetrics` (row 4) lie on the screen at
+   * a longitude, with the progress there.
    */
   layerSample: (lng: number) => ({
     progress: (lng - LAYER_LINE.west) / (LAYER_LINE.east - LAYER_LINE.west),
     draped: screenOf(lng, LAYER_LINE.lat),
     untiled: screenOf(lng, LAYER_LINE.lat - 2 * LAYER_ROW_STEP, 30),
+    withoutLineMetrics: screenOf(lng, LAYER_LINE.lat - 4 * LAYER_ROW_STEP),
   }),
   /** Looks straight down at a place, from `height` meters. */
   lookAt: (lng: number, lat: number, height: number) =>

@@ -189,14 +189,19 @@ describe("PolylineMesh gradient", () => {
     expect(enhancer.states().gradient).toBeNull();
   });
 
+  // A vector tile, or a `geojson` source without `lineMetrics`, sends no
+  // `line_progress`.
   it("draws the color with a warning when the source did not measure progress", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     const { mesh, enhancer } = drapedPolyline();
     mesh._update(materialWithGradient(stops), true);
     expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
     // Once per page, not per tile.
     mesh._update(materialWithGradient(stops), true);
-    expect(warn.mock.calls.length).toBeLessThanOrEqual(1);
+    drapedPolyline().mesh._update(materialWithGradient(stops), true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain("lineMetrics: true");
   });
 });
 

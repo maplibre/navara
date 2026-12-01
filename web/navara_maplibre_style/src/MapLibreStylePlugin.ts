@@ -700,11 +700,21 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     sourceSpec: ParsedStyle["sources"][string],
   ): Promise<void> {
     if (sourceSpec.type === "geojson") {
-      // Handle both inline GeoJSON data and URL-based sources
+      // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
+      // keeps the progress a `line-gradient` reads.
+      const lineMetrics = sourceSpec.lineMetrics === true;
       const source =
         typeof sourceSpec.data === "string"
-          ? view.addSource({ type: "geojson", url: sourceSpec.data })
-          : view.addSource({ type: "geojson", data: sourceSpec.data });
+          ? view.addSource({
+              type: "geojson",
+              url: sourceSpec.data,
+              lineMetrics,
+            })
+          : view.addSource({
+              type: "geojson",
+              data: sourceSpec.data,
+              lineMetrics,
+            });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {
       // Raster tile source (e.g., satellite imagery, basemaps)

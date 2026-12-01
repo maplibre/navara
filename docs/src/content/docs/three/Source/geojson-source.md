@@ -16,6 +16,7 @@ A `geojson` source provides vector data from a GeoJSON document, either fetched 
 | `data`   | `FeatureCollection \| Feature \| Geometry`    | —          | Inline GeoJSON document. Used when `url` is not given.                     |
 | `crs`    | `string`                                      | —          | Coordinate reference system of the data.                                   |
 | `tiled`  | `boolean`                                     | `false`    | Build a tiled spatial index (GeoJSON-VT) for large datasets.              |
+| `lineMetrics` :since[0.3.2] | `boolean`                      | `false`    | Measure where each point of a line lies along the whole line, which a polyline [`gradient`](../../../three/material/polyline-material/#gradient) needs. Without it, the lines draw with `color` instead of a gradient. Leave it off when no layer of the source has a gradient: it adds work and memory for every line. |
 
 ## Examples
 
@@ -40,6 +41,31 @@ const pins = view.addSource({
   },
 });
 view.addLayer({ type: "vector", source: pins, point: { color: 0xff0000, size: 8 } });
+```
+
+### A gradient along lines :since[0.3.2]
+
+A polyline [`gradient`](../../../three/material/polyline-material/#gradient) needs `lineMetrics: true` on the source. The source reads it when its layers are built: [`update()`](../../../three/source/about/#update) with another value reloads them.
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+
+const route = view.addSource({
+  type: "geojson",
+  url: "https://example.com/route.geojson",
+  lineMetrics: true,
+});
+view.addLayer({
+  type: "vector",
+  source: route,
+  polyline: {
+    width: 6,
+    gradient: [
+      { progress: 0, color: new Color().setStyle("#2979ff") },
+      { progress: 1, color: new Color().setStyle("#d50000") },
+    ],
+  },
+});
 ```
 
 ## Related Resources

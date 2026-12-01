@@ -52,13 +52,13 @@ pub fn setup_tiled_geojson(
 
         // Read the inline GeoJSON live from the source; skip until a URL source
         // has been fetched and cached onto the source.
-        let geojson = match layer
+        let (geojson, line_metrics) = match layer
             .source_id
             .as_deref()
             .and_then(|id| source_store.get(id))
         {
             Some(Source::GeoJson(s)) => match &s.data {
-                Some(GeoJsonData::GeoJson(g)) => g,
+                Some(GeoJsonData::GeoJson(g)) => (g, s.line_metrics),
                 _ => continue,
             },
             _ => continue,
@@ -77,6 +77,7 @@ pub fn setup_tiled_geojson(
             // Avoid to stop the tile splitting unexpectedly.
             index_max_points: 0,
             tolerance: if has_polyline { 1.0 } else { 2.0 },
+            line_metrics,
             ..Default::default()
         };
         let max_zoom = opts.max_zoom;
@@ -122,6 +123,7 @@ pub fn setup_tiled_geojson(
                     extent,
                     layer_id: layer.layer_id.clone(),
                     appearances: layer.appearances.clone(),
+                    line_metrics,
                     prepared: Default::default(),
                 })),
             ))

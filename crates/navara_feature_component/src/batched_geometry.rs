@@ -167,7 +167,8 @@ pub struct PolylineGeometryAccumulator {
     /// whole line it was cut from, as fractions of that line's length, or
     /// [`LINE_PROGRESS_UNKNOWN`] for both on a polygon outline, which has no
     /// progress (MapLibre draws it at progress 0). Empty when the source does
-    /// not measure progress at all (a vector tile).
+    /// not measure progress at all (a vector tile, or a GeoJSON source without
+    /// `lineMetrics`).
     pub line_progress: Vec<f32>,
     pub crs: CRS,
 }

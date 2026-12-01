@@ -59,6 +59,7 @@ pub fn construct_feature(
                 geo_data,
                 &layer.appearances,
                 layer.layer_id.as_str(),
+                s.line_metrics,
             );
         }
     }

@@ -33,6 +33,9 @@ pub struct Options {
     pub buffer: u32,
     /// Simplification tolerance.
     pub tolerance: f64,
+    /// Whether to measure where each output line lies on the line it was cut
+    /// from ([`types::TileLine::progress`]), as geojson-vt's `lineMetrics`.
+    pub line_metrics: bool,
 }
 
 impl Default for Options {
@@ -44,6 +47,7 @@ impl Default for Options {
             extent: 4096,
             buffer: 64,
             tolerance: 2.0,
+            line_metrics: false,
         }
     }
 }
@@ -804,8 +808,12 @@ mod tests {
         }))
         .unwrap();
 
+        let options = Options {
+            line_metrics: true,
+            ..Options::default()
+        };
         for z in [0u32, 2, 4] {
-            let mut vt = GeoJsonVt::new(&geojson, Options::default());
+            let mut vt = GeoJsonVt::new(&geojson, options.clone());
             let z2 = f64::from(1u32 << z);
             let mut pieces = 0;
             let mut simplified = false;
@@ -831,7 +839,8 @@ mod tests {
                             let first = world(tile_line.points[0]);
                             let last = world(*tile_line.points.last().unwrap());
                             let expected = [progress_on(&line, first), progress_on(&line, last)];
-                            for (got, want) in tile_line.progress.iter().zip(expected) {
+                            let progress = tile_line.progress.expect("lineMetrics measures it");
+                            for (got, want) in progress.iter().zip(expected) {
                                 assert!(
                                     (got - want).abs() < 1e-9,
                                     "z{z}/{x}/{y}: progress {:?}, expected {expected:?}",
@@ -849,5 +858,35 @@ mod tests {
                 "z0 should simplify the zigzag, or the test checks nothing past the clip ends"
             );
         }
+    }
+
+    /// Without `line_metrics`, as geojson-vt, no line measures its progress.
+    #[test]
+    fn test_lines_have_no_progress_without_line_metrics() {
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "LineString", "coordinates": [[-150.0, 10.0], [150.0, 10.0]] },
+        }))
+        .unwrap();
+        let mut vt = GeoJsonVt::new(&geojson, Options::default());
+        let mut lines = 0;
+        for x in 0..4 {
+            for y in 0..4 {
+                let Some(tile) = vt.get_tile(2, x, y) else {
+                    continue;
+                };
+                for feature in &tile.features {
+                    let types::TileGeometry::Lines(tile_lines) = &feature.geometry else {
+                        panic!("expected lines");
+                    };
+                    for tile_line in tile_lines {
+                        lines += 1;
+                        assert_eq!(tile_line.progress, None);
+                    }
+                }
+            }
+        }
+        assert!(lines > 0, "no line reached a tile");
     }
 }

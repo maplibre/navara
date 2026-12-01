@@ -225,6 +225,7 @@ mod tests {
                 data: Some(GeoJsonData::Url("https://example.com/x.geojson".to_owned())),
                 crs: None,
                 tiled: false,
+                line_metrics: false,
             }),
         );
 

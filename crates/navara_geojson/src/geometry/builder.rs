@@ -29,9 +29,18 @@ pub(crate) struct GeometryBuilder<'a> {
 }
 
 impl<'a> GeometryBuilder<'a> {
-    pub(crate) fn new(batch_table: &'a mut BatchTable, layer_id: &'a str) -> Self {
+    /// `line_metrics` is the source's `lineMetrics`: whether polylines keep
+    /// their progress along the whole line.
+    pub(crate) fn new(
+        batch_table: &'a mut BatchTable,
+        layer_id: &'a str,
+        line_metrics: bool,
+    ) -> Self {
         Self {
-            groups: GeometryGroups::new(),
+            groups: GeometryGroups {
+                line_metrics,
+                ..GeometryGroups::new()
+            },
             batch_table,
             layer_id,
             pending_properties: None,
@@ -126,7 +135,7 @@ impl<'a> GeometryBuilder<'a> {
     /// tell whether it is a polygon boundary and which of its ends are its own.
     /// `progress` is where the first and last point lie on the whole line, as
     /// fractions of its length in Web Mercator (MapLibre's `line-progress`);
-    /// `None` for a polygon boundary.
+    /// `None` for a polygon boundary. Kept only with `line_metrics`.
     pub(crate) fn add_polyline(
         &mut self,
         points: Vec<f64>,
@@ -191,7 +200,7 @@ mod test {
                   mut batch_table: ResMut<BatchTable>,
                   mut out: ResMut<BuilderTestOutput>| {
                 let setup_fn = setup.lock().unwrap().take().unwrap();
-                let mut builder = GeometryBuilder::new(&mut batch_table, "test_layer");
+                let mut builder = GeometryBuilder::new(&mut batch_table, "test_layer", false);
                 setup_fn(&mut commands, &mut builder);
                 out.groups = std::mem::take(&mut builder.groups.groups);
             },

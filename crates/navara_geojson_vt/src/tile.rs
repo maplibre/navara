@@ -30,6 +30,7 @@ pub fn create_tile(
     let tile_x = x as f64;
     let tile_y = y as f64;
     let extent = options.extent as f64;
+    let line_metrics = options.line_metrics;
 
     let mut features_bbox = if features.is_empty() {
         None
@@ -50,6 +51,7 @@ pub fn create_tile(
             extent,
             tolerance,
             sq_tolerance,
+            line_metrics,
             &mut num_points,
             &mut num_simplified,
         ) {
@@ -86,6 +88,7 @@ fn transform_geometry(
     extent: f64,
     tolerance: f64,
     sq_tolerance: f64,
+    line_metrics: bool,
     num_points: &mut u32,
     num_simplified: &mut u32,
 ) -> Option<TileGeometry> {
@@ -128,6 +131,7 @@ fn transform_geometry(
                 extent,
                 tolerance,
                 sq_tolerance,
+                line_metrics,
                 num_points,
                 num_simplified,
             );
@@ -149,6 +153,7 @@ fn transform_geometry(
                     extent,
                     tolerance,
                     sq_tolerance,
+                    line_metrics,
                     num_points,
                     num_simplified,
                 );
@@ -220,7 +225,8 @@ fn transform_geometry(
     }
 }
 
-/// [`add_line`] for a line ring, keeping where the line starts on the original one.
+/// [`add_line`] for a line ring, keeping where the line starts on the original
+/// one, and with `line_metrics` its progress along it.
 #[allow(clippy::too_many_arguments)]
 fn add_tile_line(
     result: &mut Vec<TileLine>,
@@ -231,6 +237,7 @@ fn add_tile_line(
     extent: f64,
     tolerance: f64,
     sq_tolerance: f64,
+    line_metrics: bool,
     num_points: &mut u32,
     num_simplified: &mut u32,
 ) {
@@ -254,7 +261,7 @@ fn add_tile_line(
             points,
             // The scale `transform_point` gives a distance in [0,1] space.
             start: ring.line_start * z2 * extent,
-            progress: line_progress(ring),
+            progress: line_metrics.then(|| line_progress(ring)),
             has_start: ring.has_start,
             has_end: ring.has_end,
         });

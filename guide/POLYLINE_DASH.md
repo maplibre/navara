@@ -110,14 +110,18 @@ The shaders need each fragment's distance along the line. The geometry builders
   its distance along the segment. A `PolylineMeshDesc` measures it by its
   own length (`LineProgress::Length`, the length `lineLength` reports). A
   layer line measures it as MapLibre's `line-progress`
-  (`LineProgress::Mercator`): the GeoJSON tiler records where each piece it
+  (`LineProgress::Mercator`), and only for a `geojson` source with
+  `lineMetrics` (`GeoJsonSource::line_metrics`, read when the layer is
+  built): the GeoJSON tiler records where each piece it
   clips out of a line starts and ends on the whole line, as fractions of its
   Web Mercator length taken before simplification (`TileLine::progress`); the
   range travels to the builder per line as `line_progress`, beside the line's
   `PolylineFlags`, and the builder spreads it over the piece by its own length. A polygon
   outline has no progress: its vertices carry `-1`, which the shaders draw
   with the gradient's color at progress 0 (`nvr_uLineGradientStart`), as
-  MapLibre does. Vector tiles have no progress and draw without a gradient.
+  MapLibre does. Vector tiles and `geojson` sources without `lineMetrics`
+  build, send and keep no progress (`GeometryGroups::line_metrics` off, an
+  empty `line_progress`) and draw without a gradient, with one warning.
   The stops are baked into a ramp texture over the progress range the
   mesh's lines cover (`bakeLineGradientRamp`), as MapLibre bakes one per
   tile's piece of a line, widened up to 4096 texels (and the device's

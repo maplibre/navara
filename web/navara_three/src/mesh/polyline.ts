@@ -201,7 +201,8 @@ export class PolylineMesh
    * a gradient, so a line never given one does not upload it. Its array stays
    * in memory until then: only the worker can rebuild it. Absent when the
    * source does not measure where its lines lie on the whole line (a vector
-   * tile); polygon outlines of a source that does carry negative values.
+   * tile, or a `geojson` source without `lineMetrics`); polygon outlines of a
+   * source that does carry negative values.
    */
   private _pendingLineProgress?: BufferAttribute;
   private _hasLineProgress = false;
@@ -687,7 +688,8 @@ export class PolylineMesh
   /**
    * The packed gradient of the material's `gradient`, repacked only when its
    * stops change; `null` without one. A line whose source does not measure
-   * its progress (a vector tile) draws `color`, with a warning.
+   * its progress (a vector tile, or a `geojson` source without
+   * `lineMetrics`) draws `color`, with a warning.
    */
   private _gradientFor(stops: MaterialGradient): PackedLineGradient | null {
     if (!sameGradient(stops, this._gradientStops)) {
@@ -699,7 +701,7 @@ export class PolylineMesh
       if (!warnedGradientWithoutProgress) {
         warnedGradientWithoutProgress = true;
         console.warn(
-          "polyline: `gradient` needs a `geojson` source, which measures where each line lies on the whole line; lines of a `vector-tile` source draw with `color`.",
+          "polyline: `gradient` needs a `geojson` source with `lineMetrics: true`, which measures where each line lies on the whole line; other lines draw with `color`.",
         );
       }
       return null;

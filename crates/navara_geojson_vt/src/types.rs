@@ -125,8 +125,9 @@ pub struct TileLine {
     /// Where the first and the last point lie on the original line, as fractions
     /// of its length in [0,1] space (MapLibre's `line-progress`). They are taken
     /// before simplification drops points, so the pieces of one line that
-    /// neighboring tiles clip out of it meet at the same progress.
-    pub progress: [f64; 2],
+    /// neighboring tiles clip out of it meet at the same progress. `None`
+    /// unless [`crate::Options::line_metrics`] asks for it.
+    pub progress: Option<[f64; 2]>,
     /// Whether the first point is the original line's start, not a point where
     /// a tile clip cut it.
     pub has_start: bool,
