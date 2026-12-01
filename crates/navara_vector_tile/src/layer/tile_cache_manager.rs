@@ -1,8 +1,8 @@
 use bevy_ecs::{component::Component, entity::Entity};
 use navara_component::Priority;
 use navara_memory::RetainedEntry;
-use navara_tile_component::{MinZoomDescentBudget, TileHandle};
-use rustc_hash::FxHashMap;
+use navara_tile_component::{MinZoomDescentBudget, TileHandle, VectorTileQuadtree};
+use rustc_hash::{FxHashMap, FxHashSet};
 
 // Manage the tiles that are going to be rendered.
 #[derive(Default, Component)]
@@ -18,19 +18,52 @@ pub struct TileCacheManager {
     /// `rendered_tile_caches`.
     pub retained: FxHashMap<TileHandle, RetainedEntry>,
     pub last_rendered_frame: usize,
+    /// The frame of the traversal before the latest one: a tile it reached
+    /// (`visited_at`) and the latest one culls has just left the view.
+    pub previous_pass_frame: usize,
+    /// The tiles the latest traversal keeps drawn only for an area outside
+    /// the view: under a texturized tile outside the frustum, which backs the
+    /// drape. `enforce_memory_budget` evicts them after the pooled tiles. A
+    /// tile an ancestor takes back in the same pass leaves it.
+    pub kept_off_view: FxHashSet<TileHandle>,
     pub is_updated_in_this_frame: bool,
     pub needs_update: bool,
     pub min_zoom_descent: MinZoomDescentBudget,
-    /// Set by a traverse that changed a tile's drape source
-    /// (`ready_parent_tile_handle`).
-    pub drape_sources_changed: bool,
+    /// The drape source (`ready_parent_tile_handle`) each tile the current
+    /// traversal changed had when it started.
+    pub drape_sources_before: FxHashMap<TileHandle, Option<TileHandle>>,
+    /// Kept across traversals so dropping the drape sources where nothing is
+    /// drawn allocates nothing once warm.
+    pub drape_drop_scratch: DrapeDropScratch,
     /// How far above its terrain a tile's AABB is raised for frustum culling,
     /// in meters. Set by `update_tiles` before each traversal.
     pub feature_height_margin: f64,
 }
 
+/// The coordinates of the tiles taken back for no data and of the tiles
+/// still queued, and the tiles found to drop, cleared after each use.
+#[derive(Default)]
+pub struct DrapeDropScratch {
+    pub no_data: FxHashSet<(usize, usize, usize)>,
+    pub drawn: FxHashSet<(usize, usize, usize)>,
+    pub dropped: Vec<TileHandle>,
+}
+
 impl TileCacheManager {
     pub fn has_same_rendered_tile(&self, handle: &TileHandle, target: &Entity) -> bool {
         self.rendered_tile_caches.get(handle) == Some(target)
+    }
+
+    /// Whether the traversal that just ended left a tile's drape source
+    /// different from what it was when it started; the drape re-resolves
+    /// the shown terrain tiles only then. Clears the records it compares.
+    pub fn take_drape_sources_changed(&mut self, qt: &VectorTileQuadtree) -> bool {
+        let changed = self.drape_sources_before.iter().any(|(handle, before)| {
+            qt.qt
+                .get(*handle)
+                .is_none_or(|tile| tile.ready_parent_tile_handle != *before)
+        });
+        self.drape_sources_before.clear();
+        changed
     }
 }
