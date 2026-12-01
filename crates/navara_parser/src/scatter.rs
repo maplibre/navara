@@ -364,6 +364,36 @@ mod tests {
     }
 
     #[test]
+    fn no_tree_grows_in_a_hole() {
+        // A 4000-unit square with a 2000-unit hole in the middle.
+        let outer = vec![(0.0, 0.0), (4000.0, 0.0), (4000.0, 4000.0), (0.0, 4000.0)];
+        let hole = vec![
+            (1000.0, 1000.0),
+            (3000.0, 1000.0),
+            (3000.0, 3000.0),
+            (1000.0, 3000.0),
+        ];
+        let rings = [outer, hole];
+        let scatter = ScatterPattern {
+            density: 300.0,
+            max_per_tile: 100_000,
+            target: None,
+        };
+        let mut trees = vec![];
+        scatter.instances_in(
+            (14, 8294, 5636),
+            EXTENT,
+            [0.0, 0.0, 4000.0, 4000.0],
+            |x, y| inside_rings(&rings, x, y),
+            |t| trees.push((t.x, t.y)),
+        );
+        let in_hole =
+            |&(x, y): &(f64, f64)| (1000.0..3000.0).contains(&x) && (1000.0..3000.0).contains(&y);
+        assert!(trees.len() > 100, "{}", trees.len());
+        assert!(!trees.iter().any(in_hole));
+    }
+
+    #[test]
     fn species_follow_the_weights() {
         let rule = rule(None, &[(3.0, &[]), (1.0, &[])]);
         let picks: Vec<_> = headings(20_000)
