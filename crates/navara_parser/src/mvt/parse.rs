@@ -431,15 +431,18 @@ fn overshoot((x, y): (f64, f64), extent: f64) -> f64 {
 
 /// Whether a line end lying `overshoot` past the tile's square is an end of the
 /// line itself rather than a point where the tiler's clip cut it. A vector tile
-/// does not say which, but a tiler clips the lines of a layer on one
+/// does not say which. This assumes a tiler clips all lines of a layer on one
 /// rectangle, their buffer past the square, so the farthest any line
 /// coordinate of the layer lies out, `clip_overshoot`, is that buffer once the
 /// clip cut a line, and a cut lies on the rectangle. Points and polygons are
 /// left out: a tiler may give them a larger buffer (Planetiler sets one per
-/// feature). An end inside the rectangle is the line's own, also in the buffer
-/// or on the tile's edge. An end of the line lying exactly on the rectangle is
-/// taken as a cut, and so is the farthest end out of a layer whose lines the
-/// clip cut nowhere. MVT coordinates are integers, so "on" is exact.
+/// feature). Where a tiler gives lines of one layer different buffers, the cut
+/// points of the lines with the smaller one are capped; the bake hides those
+/// caps wherever it clips the source to its tile. An end inside the rectangle
+/// is the line's own, also in the buffer or on the tile's edge. An end of the
+/// line lying exactly on the rectangle is taken as a cut. So is, in a layer
+/// whose lines the clip cut nowhere, an end lying as far out as the farthest
+/// line coordinate. MVT coordinates are integers, so "on" is exact.
 fn is_own_line_end(overshoot: f64, clip_overshoot: f64) -> bool {
     overshoot < clip_overshoot
 }
@@ -1709,11 +1712,11 @@ mod test {
         assert_eq!(polyline_flags(&groups), [open_line(false, true)]);
     }
 
-    /// user: drape-line-caps-whole. With no line cut, the farthest line end
-    /// out marks the rectangle and is taken as a cut, whatever lies further
-    /// out among the layer's polygons.
+    /// user: drape-line-caps-whole. With no line cut, the farthest line
+    /// coordinate out marks the rectangle, and an end lying there is taken as
+    /// a cut, whatever lies further out among the layer's polygons.
     #[test]
-    fn a_layer_with_no_line_cut_takes_its_farthest_line_end_as_a_cut() {
+    fn a_layer_with_no_line_cut_takes_an_end_at_its_farthest_line_coordinate_as_a_cut() {
         let bin = encode_tile(vec![make_layer(
             "l",
             vec![
