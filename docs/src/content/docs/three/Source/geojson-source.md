@@ -17,6 +17,7 @@ A `geojson` source provides vector data from a GeoJSON document, either fetched 
 | `crs`    | `string`                                      | —          | Coordinate reference system of the data.                                   |
 | `tiled`  | `boolean`                                     | `false`    | Build a tiled spatial index (GeoJSON-VT) for large datasets.              |
 | `lineMetrics` :since[0.3.2] | `boolean`                      | `false`    | Measure where each point of a line lies along the whole line, which a polyline [`gradient`](../../../three/material/polyline-material/#gradient) needs. Without it, the lines draw with `color` instead of a gradient. Leave it off when no layer of the source has a gradient: it adds work and memory for every line. |
+| `maxZoom` :since[0.3.2] | `number`                      | `18`       | Highest zoom level at which lines and polygons drawn as tiles (a `polygon` or `polyline` with `clampToGround` or `tiled`) keep their full detail, as MapLibre's `maxzoom`. Closer in, they are drawn from the tiles of this level. A higher value keeps finer shapes when zoomed in and builds more tiles. Values above `24` count as `24`. The source reads it when its layers are built: [`update()`](../../../three/source/about/#update) with another value reloads them. |
 
 ## Examples
 

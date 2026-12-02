@@ -17,6 +17,10 @@ use super::source::GeoJsonTileSource;
 #[derive(Component)]
 pub(crate) struct Tiled;
 
+/// The deepest `maxZoom` geojson-vt accepts, and the level traversal
+/// overscales to.
+const MAX_ZOOM_LIMIT: usize = 24;
+
 /// `None` when no polygon or polyline appearance takes the tiled path,
 /// otherwise whether any tiled one is geodesic. One index serves every
 /// appearance of the layer, so a single geodesic appearance densifies the
@@ -52,13 +56,15 @@ pub fn setup_tiled_geojson(
 
         // Read the inline GeoJSON live from the source; skip until a URL source
         // has been fetched and cached onto the source.
-        let (geojson, line_metrics) = match layer
+        let (geojson, line_metrics, max_zoom) = match layer
             .source_id
             .as_deref()
             .and_then(|id| source_store.get(id))
         {
             Some(Source::GeoJson(s)) => match &s.data {
-                Some(GeoJsonData::GeoJson(g)) => (g, s.line_metrics),
+                Some(GeoJsonData::GeoJson(g)) => {
+                    (g, s.line_metrics, s.max_zoom.min(MAX_ZOOM_LIMIT) as u32)
+                }
                 _ => continue,
             },
             _ => continue,
@@ -78,9 +84,9 @@ pub fn setup_tiled_geojson(
             index_max_points: 0,
             tolerance: if has_polyline { 1.0 } else { 2.0 },
             line_metrics,
+            max_zoom,
             ..Default::default()
         };
-        let max_zoom = opts.max_zoom;
         let extent = opts.extent;
 
         let densified = if geodesic {
@@ -100,7 +106,7 @@ pub fn setup_tiled_geojson(
             0,
             max_zoom as usize,
             2.0,
-            24,
+            MAX_ZOOM_LIMIT,
             layer.dynamic_sse_scale,
         );
         let source_id = SourceId::new(format!("geojson:{}", layer.layer_id), traversal_config);
@@ -163,6 +169,81 @@ mod test {
             geodesic,
             ..Default::default()
         })
+    }
+
+    /// Builds the tiled index of a clamped polygon layer over a source with
+    /// `max_zoom`, returning the traversal's max zoom and whether the index
+    /// has a tile at `z` over the polygon.
+    fn build(max_zoom: usize, zooms: &[u32]) -> (usize, Vec<bool>) {
+        use bevy_app::{App, Update};
+        use navara_parser::geojson::GeoJson;
+        use navara_source::GeoJsonSource;
+        use navara_vector_tile::TileSource;
+
+        let mut app = App::new();
+        app.init_resource::<SourceStore>();
+        app.init_resource::<VectorTileSourceCache>();
+        app.add_systems(Update, setup_tiled_geojson);
+        let geojson = GeoJson::from_reader(
+            br#"{"type":"Polygon","coordinates":[[[139.76,35.68],[139.77,35.68],[139.77,35.69],[139.76,35.69],[139.76,35.68]]]}"#
+                .as_slice(),
+        )
+        .unwrap();
+        app.world_mut().resource_mut::<SourceStore>().add(
+            "source".to_string(),
+            Source::GeoJson(GeoJsonSource {
+                source_id: "source".to_string(),
+                data: Some(GeoJsonData::GeoJson(geojson)),
+                crs: None,
+                tiled: false,
+                line_metrics: false,
+                max_zoom,
+            }),
+        );
+        app.world_mut().spawn(GeoJsonLayer {
+            layer_id: "layer".to_string(),
+            source_id: Some("source".to_string()),
+            appearances: vec![polygon(true, false)],
+            crs: None,
+            dynamic_sse_scale: None,
+        });
+        app.update();
+
+        let world = app.world_mut();
+        let traversal_max_zoom = world
+            .query::<&VectorTileSourceResources>()
+            .single(world)
+            .unwrap()
+            .source_id
+            .traversal_config()
+            .max_zoom;
+        let mut tile_source = world.query::<&mut TileSource>().single_mut(world).unwrap();
+        let vt = &mut tile_source.downcast_mut::<GeoJsonTileSource>().unwrap().vt;
+        // The tile over (139.765, 35.685) at each zoom, in XYZ.
+        let has_tile = zooms
+            .iter()
+            .map(|&z| {
+                let n = f64::from(1u32 << z);
+                let x = ((139.765 + 180.) / 360. * n) as u32;
+                let lat = 35.685_f64.to_radians();
+                let y = ((1. - lat.tan().asinh() / std::f64::consts::PI) / 2. * n) as u32;
+                vt.get_tile(z, x, y).is_some()
+            })
+            .collect();
+        (traversal_max_zoom, has_tile)
+    }
+
+    /// standard: MapLibre Style Spec sources geojson maxzoom ("Maximum zoom
+    /// level at which to create vector tiles")
+    /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
+    /// A value above 24, which geojson-vt rejects
+    /// (https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/geojsonvt.ts#L48),
+    /// counts as 24 (user: bad-data-never-crashes).
+    #[test]
+    fn index_and_traversal_stop_at_the_source_max_zoom() {
+        assert_eq!(build(18, &[18, 19]), (18, vec![true, false]));
+        assert_eq!(build(14, &[14, 15]), (14, vec![true, false]));
+        assert_eq!(build(30, &[24]), (24, vec![true]));
     }
 
     #[test]

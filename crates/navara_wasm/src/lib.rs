@@ -490,24 +490,6 @@ impl Core {
             return;
         };
         self.app.update_source(source_id.as_str(), s);
-
-        // Reset every referencing layer so it reloads against the new config: tear
-        // it down and re-add it (the loader rebuilds against the updated source, and
-        // its delete path cleans up the layer's tiles/features). The stored
-        // description is reused unchanged — its `source_id` is stable, so respawned
-        // loaders read the updated source live and all layer-only fields
-        // (appearances, MVT source-layers) are preserved.
-        //
-        // Terrain resets like every other layer: its teardown marker
-        // (`DeleteTerrainLayerMarker`) re-flattens the globe, and the re-add
-        // re-meshes against the updated source, so fetch changes (e.g. URL) fully
-        // reload rather than being masked by cached tiles.
-        for layer_id in self.app.layers_for_source(&source_id) {
-            let Some(desc) = self.app.get_layer_description(&layer_id) else {
-                continue;
-            };
-            self.app.reset_layer(&layer_id, desc);
-        }
     }
 
     /// Delete a source, returning `false` while any layer still references it (or

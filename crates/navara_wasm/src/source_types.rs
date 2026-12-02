@@ -33,6 +33,8 @@ const DEFAULT_MAX_ZOOM: usize = 20;
 const DEFAULT_OVERSCALED_MAX_ZOOM: usize = 24;
 const DEFAULT_TILE_SIZE: u32 = 256;
 const DEFAULT_MAX_SSE: f32 = 2.0;
+/// MapLibre's default `maxzoom` of a `geojson` source.
+const DEFAULT_GEOJSON_MAX_ZOOM: usize = 18;
 
 /// Downcast the previous [`Source`] to a specific variant for partial-update
 /// merges, yielding `Some(&inner)` only when it matches. Every `SourceDescription::to`
@@ -70,6 +72,13 @@ pub struct GeoJsonSourceDescription {
     #[wasm_bindgen(js_name = lineMetrics)]
     #[serde(rename = "lineMetrics")]
     pub line_metrics: Option<bool>,
+    /// Highest zoom level at which lines and polygons drawn as tiles
+    /// (`clampToGround` or `tiled`) keep their full detail (MapLibre's
+    /// `maxzoom`). Deeper levels draw from the tiles of this level. Values
+    /// above 24 count as 24. Defaults to 18.
+    #[wasm_bindgen(js_name = maxZoom)]
+    #[serde(rename = "maxZoom")]
+    pub max_zoom: Option<usize>,
 }
 
 #[wasm_bindgen]
@@ -544,6 +553,30 @@ fn crs(value: Option<String>) -> Option<CRS> {
     value.map(|c| CRS::from_str(c.as_str()))
 }
 
+/// The stored `geojson` source for `desc`: each field the update omits keeps
+/// `old`'s value, or its default without `old`.
+fn geojson_source(
+    source_id: &str,
+    desc: GeoJsonSourceDescription,
+    data: Option<GeoJsonData>,
+    old: Option<&GeoJsonSource>,
+) -> GeoJsonSource {
+    GeoJsonSource {
+        source_id: source_id.to_string(),
+        data,
+        crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
+        tiled: desc.tiled.or(old.map(|o| o.tiled)).unwrap_or(false),
+        line_metrics: desc
+            .line_metrics
+            .or(old.map(|o| o.line_metrics))
+            .unwrap_or(false),
+        max_zoom: desc
+            .max_zoom
+            .or(old.map(|o| o.max_zoom))
+            .unwrap_or(DEFAULT_GEOJSON_MAX_ZOOM),
+    }
+}
+
 impl SourceDescription {
     pub fn from(value: JsValue) -> Option<Self> {
         serde_wasm_bindgen::from_value(value).ok()
@@ -592,16 +625,7 @@ impl SourceDescription {
                     }
                 };
 
-                Some(Source::GeoJson(GeoJsonSource {
-                    source_id: source_id.to_string(),
-                    data,
-                    crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
-                    tiled: desc.tiled.or(old.map(|o| o.tiled)).unwrap_or(false),
-                    line_metrics: desc
-                        .line_metrics
-                        .or(old.map(|o| o.line_metrics))
-                        .unwrap_or(false),
-                }))
+                Some(Source::GeoJson(geojson_source(source_id, desc, data, old)))
             }
             "vector-tile" => {
                 let desc: VectorTileSourceDescription =
@@ -906,6 +930,7 @@ impl From<&GeoJsonSource> for GeoJsonSourceDescription {
             data: JsValue::UNDEFINED,
             tiled: Some(s.tiled),
             line_metrics: Some(s.line_metrics),
+            max_zoom: Some(s.max_zoom),
         }
     }
 }
@@ -1065,6 +1090,26 @@ mod tests {
                 _ => None,
             })
             .expect("expected a point appearance")
+    }
+
+    fn geojson(json: &str, old: Option<&GeoJsonSource>) -> GeoJsonSource {
+        let desc: GeoJsonSourceDescription = serde_json::from_str(json).unwrap();
+        geojson_source("source", desc, None, old)
+    }
+
+    /// standard: MapLibre Style Spec sources geojson maxzoom (default 18)
+    /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
+    #[test]
+    fn geojson_max_zoom_defaults_to_18_and_survives_a_partial_update() {
+        let added = geojson(r#"{"type": "geojson"}"#, None);
+        assert_eq!(added.max_zoom, 18);
+
+        let set = geojson(r#"{"maxZoom": 14}"#, Some(&added));
+        assert_eq!(set.max_zoom, 14);
+
+        let other_field = geojson(r#"{"lineMetrics": true}"#, Some(&set));
+        assert_eq!(other_field.max_zoom, 14);
+        assert!(other_field.line_metrics);
     }
 
     // The reported bug: change point size, then height. The height-only update

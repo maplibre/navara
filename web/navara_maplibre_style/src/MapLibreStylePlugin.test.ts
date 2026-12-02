@@ -296,6 +296,48 @@ describe("MapLibreStylePlugin", () => {
     });
   });
 
+  describe("GeoJSON source maxzoom", () => {
+    // standard: MapLibre Style Spec sources geojson maxzoom (default 18)
+    // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
+    it("passes a geojson source's maxzoom, leaving the default to the engine", async () => {
+      const data: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: [],
+      };
+      const style: StyleSpecification = {
+        version: 8,
+        sources: {
+          detailed: { type: "geojson", data, maxzoom: 14 },
+          plain: { type: "geojson", data },
+          remote: {
+            type: "geojson",
+            data: "https://example.com/lines.geojson",
+            maxzoom: 20,
+          },
+        },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      const added = vi
+        .mocked(view.addSource)
+        .mock.calls.map(([source]) => source);
+      expect(added).toEqual([
+        { type: "geojson", data, lineMetrics: false, maxZoom: 14 },
+        { type: "geojson", data, lineMetrics: false, maxZoom: undefined },
+        {
+          type: "geojson",
+          url: "https://example.com/lines.geojson",
+          lineMetrics: false,
+          maxZoom: 20,
+        },
+      ]);
+    });
+  });
+
   describe("Background Layer", () => {
     it("should apply background color to globe", async () => {
       const style: StyleSpecification = {

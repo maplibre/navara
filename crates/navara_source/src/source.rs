@@ -227,6 +227,11 @@ pub struct GeoJsonSource {
     /// (MapLibre's `lineMetrics`), which a polyline `gradient` reads. Read
     /// when a layer is built; off, no progress is computed or kept.
     pub line_metrics: bool,
+    /// Highest zoom level at which tiled lines and polygons keep their full
+    /// detail (MapLibre's `maxzoom`): the GeoJSON-VT index simplifies for it
+    /// and traversal draws deeper levels from its tiles. Read when a layer is
+    /// built.
+    pub max_zoom: usize,
 }
 
 /// Mapbox Vector Tile (MVT) source. This describes only the tileset; which

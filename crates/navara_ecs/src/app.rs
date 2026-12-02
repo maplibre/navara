@@ -209,4 +209,66 @@ mod test {
         };
         assert_eq!(material.color, NEW);
     }
+
+    /// The traversal max zoom of each tiled index built for `layer`.
+    fn geojson_max_zooms(app: &mut crate::App) -> Vec<usize> {
+        let world = app.app.world_mut();
+        world
+            .query::<&navara_vector_tile::VectorTileSourceResources>()
+            .iter(world)
+            .filter(|r| r.source_id.key == "geojson:layer")
+            .map(|r| r.source_id.traversal_config().max_zoom)
+            .collect()
+    }
+
+    /// A source update with another GeoJSON `max_zoom` reloads the layer, whose
+    /// tiled index is then built for the new value.
+    #[test]
+    fn geojson_source_update_rebuilds_the_layer_for_its_max_zoom() {
+        use navara_layer::{GeoJsonLayer, LayerDescription};
+        use navara_parser::geojson::GeoJson;
+        use navara_source::{GeoJsonData, GeoJsonSource, Source};
+
+        let source = |max_zoom| {
+            let geojson = GeoJson::from_reader(
+                br#"{"type":"Polygon","coordinates":[[[139.76,35.68],[139.77,35.68],[139.77,35.69],[139.76,35.69],[139.76,35.68]]]}"#
+                    .as_slice(),
+            )
+            .unwrap();
+            Source::GeoJson(GeoJsonSource {
+                source_id: "source".to_string(),
+                data: Some(GeoJsonData::GeoJson(geojson)),
+                crs: None,
+                tiled: false,
+                line_metrics: false,
+                max_zoom,
+            })
+        };
+        let mut app = crate::App::new();
+        app.add_source("source", source(18));
+        app.link_layer_source("layer", "source");
+        app.add_layer(
+            "layer",
+            LayerDescription::GeoJson(Box::new(GeoJsonLayer {
+                layer_id: "layer".to_string(),
+                source_id: Some("source".to_string()),
+                appearances: vec![Appearance::Polygon(PolygonMaterial {
+                    clamp_to_ground: true,
+                    ..Default::default()
+                })],
+                crs: None,
+                dynamic_sse_scale: None,
+            })),
+        );
+        for frame in 0..3 {
+            app.update(f64::from(frame));
+        }
+        assert_eq!(geojson_max_zooms(&mut app), vec![18]);
+
+        app.update_source("source", source(14));
+        for frame in 3..13 {
+            app.update(f64::from(frame));
+        }
+        assert_eq!(geojson_max_zooms(&mut app), vec![14]);
+    }
 }

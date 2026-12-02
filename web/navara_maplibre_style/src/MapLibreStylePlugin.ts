@@ -703,17 +703,20 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
+      const maxZoom = sourceSpec.maxzoom;
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
               type: "geojson",
               url: sourceSpec.data,
               lineMetrics,
+              maxZoom,
             })
           : view.addSource({
               type: "geojson",
               data: sourceSpec.data,
               lineMetrics,
+              maxZoom,
             });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {

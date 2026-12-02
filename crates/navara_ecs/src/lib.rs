@@ -559,9 +559,26 @@ impl App {
         }
     }
 
+    /// Replace a source and reset every layer referencing it, so each reloads
+    /// against the new config: torn down and re-added (the loader rebuilds
+    /// against the updated source, and its delete path cleans up the layer's
+    /// tiles/features). The stored description is reused unchanged: its
+    /// `source_id` is stable, so respawned loaders read the updated source live
+    /// and all layer-only fields (appearances, MVT source-layers) are preserved.
+    ///
+    /// Terrain resets like every other layer: its teardown marker
+    /// (`DeleteTerrainLayerMarker`) re-flattens the globe, and the re-add
+    /// re-meshes against the updated source, so fetch changes (e.g. URL) fully
+    /// reload rather than being masked by cached tiles.
     pub fn update_source(&mut self, source_id: &str, source: Source) {
         if let Some(mut source_store) = self.app.world_mut().get_resource_mut::<SourceStore>() {
             source_store.update(source_id.to_owned(), source);
+        }
+        for layer_id in self.layers_for_source(source_id) {
+            let Some(desc) = self.get_layer_description(&layer_id) else {
+                continue;
+            };
+            self.reset_layer(&layer_id, desc);
         }
     }
 
