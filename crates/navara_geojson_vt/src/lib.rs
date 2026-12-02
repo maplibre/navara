@@ -300,8 +300,10 @@ impl GeoJsonVt {
 
     fn intersect_with_ancestor(&self, ancestor_tile: &Tile, z: u32, x: u32, y: u32) -> bool {
         if let Some(ref features_bbox) = ancestor_tile.features_bbox {
-            let buffer_ratio = self.options.buffer as f64 / self.options.extent as f64;
-            let tile_bbox = tile_clip_bbox(z, x, y, buffer_ratio);
+            // A clip keeps points up to two buffers out: `clip_point` widens
+            // the clip range, buffer included, by the buffer again.
+            let reach = 2.0 * self.options.buffer as f64 / self.options.extent as f64;
+            let tile_bbox = tile_clip_bbox(z, x, y, reach);
             if features_bbox.intersects(&tile_bbox) {
                 return true;
             }
@@ -348,15 +350,16 @@ pub enum PredictState {
     NotFound,
 }
 
-/// The area the clip of tile `z/x/y` keeps, its buffer included, in [0,1]
-/// space: a feature lying only in the buffer still belongs to the tile.
-fn tile_clip_bbox(z: u32, x: u32, y: u32, buffer_ratio: f64) -> BBox {
+/// The area the clip of tile `z/x/y` keeps, `reach` of a tile past each
+/// edge, in [0,1] space: a feature lying only in the buffer still belongs to
+/// the tile.
+fn tile_clip_bbox(z: u32, x: u32, y: u32, reach: f64) -> BBox {
     let z2 = (1u64 << z) as f64;
     BBox {
-        min_x: (x as f64 - buffer_ratio) / z2,
-        min_y: (y as f64 - buffer_ratio) / z2,
-        max_x: ((x + 1) as f64 + buffer_ratio) / z2,
-        max_y: ((y + 1) as f64 + buffer_ratio) / z2,
+        min_x: (x as f64 - reach) / z2,
+        min_y: (y as f64 - reach) / z2,
+        max_x: ((x + 1) as f64 + reach) / z2,
+        max_y: ((y + 1) as f64 + reach) / z2,
     }
 }
 
