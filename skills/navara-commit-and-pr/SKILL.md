@@ -50,6 +50,7 @@ Describe the final diff, not the conversation; the reviewer never saw the chat. 
   - A fix for a crash or an error: "before" is what the page shows of it (the missing result, the error in the page or console), "after" is the working result.
   - Capture on a page and dataset in the repository, so that the reviewer can reproduce the shot. When the page cannot show the change, add a debug page or a dataset to its list in the same PR.
   - Write "No visual change" only when no page can show the change (build, CI or docs-only changes).
+  - A change to rendering that the MapLibre Style plugin relies on: run the MapLibre render tests on the base and on the branch ([navara-maplibre-render-review](../navara-maplibre-render-review/SKILL.md)). Add one row per case whose output changed, with the MapLibre expected image, before and after. When no case changed, say so with the case count under "How I tested".
   - Lay the images out with a Markdown table and put the captions in the table cells. Do not draw text onto the images.
   - Reference each image or video by its local path; `--attach` uploads it (see "Attaching images and videos").
 - **Checklist:** tick only what holds.
