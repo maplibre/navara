@@ -2,7 +2,7 @@ use navara_core::{CRS, Ellipsoid, LLE};
 use navara_math::Vec3;
 use radians::Radians;
 
-use crate::helpers::vec::{append_flatten_vec3, get_position, unique_with_delta_e};
+use crate::helpers::vec::{append_flatten_vec3, get_position};
 use crate::ring::ring_endpoints_coincide;
 
 use super::{
@@ -157,30 +157,14 @@ pub fn create_polyline_geometry(
     options: PolylineGeometryOptions,
 ) -> Option<PolylineGeometry> {
     let granularity = options.granularity;
-    let crs = &options.crs;
-    let positions = &options.positions;
-    let cartographics = match crs {
-        CRS::Geographic => positions,
+    let mut cartographics = match options.crs {
+        CRS::Geographic => options.positions,
 
         // TODO: Convert it to geographic coordinates system
         CRS::Geocentric => unimplemented!(),
         CRS::ESPG { code: _code } => unimplemented!(),
     };
 
-    // `unique_with_delta_e` filters duplicates globally, so it also strips a
-    // repeated first vertex, which would drop a real segment. Detect the repeat
-    // first and restore it after filtering — this is about not losing data, so
-    // it applies to every polyline, ring or not.
-    let is_closed_ring = cartographics.len() > 3
-        && cartographics
-            .first()
-            .zip(cartographics.last())
-            .is_some_and(|(first, last)| {
-                (first.lng.val() - last.lng.val()).abs() <= 1e-9
-                    && (first.lat.val() - last.lat.val()).abs() <= 1e-9
-                    && (first.height.val() - last.height.val()).abs() <= 1e-9
-            });
-    let mut cartographics = unique_with_delta_e(cartographics, 9);
     // A step that leaves the wall's bottom in place would make a zero-length
     // segment: one only in height (the wall is built at fixed heights), or
     // between two coordinates of one point (a longitude of ±180°, a pole).
@@ -194,14 +178,19 @@ pub fn create_polyline_geometry(
         }
         keep
     });
-    let restored_closing_vertex = is_closed_ring && cartographics.len() >= 3;
-    if restored_closing_vertex {
-        cartographics.push(cartographics[0]);
-    }
     // Only a polygon ring joins at its repeated vertex. An open polyline that
     // happens to return to its start keeps both caps, and a ring left open by
     // tile clipping has no repeated vertex to join.
-    let closed_ring = options.ring && restored_closing_vertex;
+    let closed_ring = options.ring
+        && cartographics.len() > 3
+        && cartographics
+            .first()
+            .zip(cartographics.last())
+            .is_some_and(|(first, last)| {
+                (first.lng.val() - last.lng.val()).abs() <= 1e-9
+                    && (first.lat.val() - last.lat.val()).abs() <= 1e-9
+                    && (first.height.val() - last.height.val()).abs() <= 1e-9
+            });
     let cartographics_length = cartographics.len();
 
     if cartographics_length < 2 {
@@ -1031,8 +1020,7 @@ mod test {
         };
         let open = square(false);
         let closed = square(true);
-        // The global duplicate filter must not strip the ring-closing vertex:
-        // a closed ring renders one more segment than the open path.
+        // A closed ring renders one more segment than the open path.
         assert!(
             closed.attributes.position.data.len() > open.attributes.position.data.len(),
             "closing segment was dropped"
@@ -1129,6 +1117,57 @@ mod test {
         if let Some(attr) = &geometry.attributes.end_normal_and_segment_length {
             assert_finite(&attr.data, "end_normal_and_segment_length");
         }
+    }
+
+    /// Segments in a volume line's segment table.
+    fn volume_segment_count(positions: Vec<navara_core::LLE<f64, radians::Radians>>) -> usize {
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions,
+                granularity: 0.0,
+                use_rte: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        geometry.attributes.line_segments.unwrap().data.len()
+            / (crate::polyline::LINE_SEGMENT_TEXELS * 4)
+    }
+
+    #[test]
+    fn line_through_one_vertex_twice_keeps_every_vertex() {
+        // standard: Cesium GroundPolylineGeometry (arrayRemoveDuplicates removes adjacent duplicates only)
+        // ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L591
+        let figure_eight = [
+            (0.0, 0.0),
+            (0.1, 0.1),
+            (0.2, 0.0),
+            (0.2, 0.2),
+            (0.1, 0.1),
+            (0.0, 0.2),
+        ];
+        let positions = figure_eight
+            .iter()
+            .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
+            .collect();
+        assert_eq!(volume_segment_count(positions), 5);
+    }
+
+    #[test]
+    fn line_keeps_vertices_a_third_of_a_meter_apart() {
+        // standard: Cesium GroundPolylineGeometry (drops only a position within CesiumMath.EPSILON10 of the one before it)
+        // ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L591
+        // A longitude on the f32 grid near 139.7°E (steps of 2.4e-7 rad) and
+        // one 5.8e-8 rad (0.3 m at 35.6°N) east of it cast to the same f32.
+        let lng = f64::from(139.7_f64.to_radians() as f32);
+        let lat = 35.6_f64.to_radians();
+        let at = |lng: f64, lat: f64| LLE::<f64, radians::Radians>::from_float(lng, lat, 0.);
+        let a = at(lng, lat);
+        let b = at(lng + 5.8e-8, lat);
+        let bottom = |p| crate::helpers::vec::get_position(WGS84_64, &p, 0.);
+        assert!((bottom(a).distance(bottom(b)) - 0.3).abs() < 0.01);
+        assert_eq!(volume_segment_count(vec![a, b, at(lng, lat + 1e-5)]), 2);
     }
 
     #[test]

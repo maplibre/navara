@@ -2090,7 +2090,6 @@ dependencies = [
  "bevy_ecs",
  "bevy_log",
  "earcutr",
- "itertools 0.15.0",
  "navara_buffer_store",
  "navara_core",
  "navara_math",

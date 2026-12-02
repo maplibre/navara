@@ -12,7 +12,6 @@ bevy = ["dep:bevy_ecs"]
 bevy_log.workspace = true
 bevy_ecs = { workspace = true, optional = true }
 radians.workspace = true
-itertools.workspace = true
 serde.workspace = true
 earcutr.workspace = true
 approx.workspace = true

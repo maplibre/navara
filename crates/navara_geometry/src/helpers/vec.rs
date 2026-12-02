@@ -1,84 +1,39 @@
-use std::hash::Hash;
-
-use itertools::Itertools;
 use navara_core::{Ellipsoid, LLE, Meters, xyz_to_vec3};
-use navara_math::{FloatType, Vec3};
+use navara_math::{EPSILON10, Vec3};
 use radians::Radians;
 
-#[derive(Eq, PartialEq, Hash)]
-pub struct SeparatedFloat {
-    v: i32,
-    f: i32,
+/// Whether two positions are one, as Cesium's `Cartesian3.equalsEpsilon` with
+/// `EPSILON10` as both the relative and the absolute epsilon of each component.
+fn equals_epsilon10(a: Vec3, b: Vec3) -> bool {
+    let equal = |l: f64, r: f64| {
+        let diff = (l - r).abs();
+        diff <= EPSILON10 || diff <= EPSILON10 * l.abs().max(r.abs())
+    };
+    equal(a.x, b.x) && equal(a.y, b.y) && equal(a.z, b.z)
 }
 
-pub trait UniqueWithDelta {
-    fn x(&self) -> f32;
-    fn y(&self) -> f32;
-    fn z(&self) -> f32;
-}
-
-impl UniqueWithDelta for LLE<FloatType, Radians> {
-    fn x(&self) -> f32 {
-        self.lng.val() as f32
+/// The positions without each one equal to the last one kept, and with
+/// `wrap_around` also without the last one when it equals the first (a ring's
+/// closing duplicate). A position met again later is kept: a ring may pass
+/// through one vertex twice.
+// Ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Source/Core/arrayRemoveDuplicates.js
+pub fn remove_adjacent_duplicates(positions: &[Vec3], wrap_around: bool) -> Vec<Vec3> {
+    let mut kept: Vec<Vec3> = Vec::with_capacity(positions.len());
+    for &position in positions {
+        if kept
+            .last()
+            .is_none_or(|&last| !equals_epsilon10(last, position))
+        {
+            kept.push(position);
+        }
     }
-    fn y(&self) -> f32 {
-        self.lat.val() as f32
+    if let [first, .., last] = positions
+        && wrap_around
+        && equals_epsilon10(*first, *last)
+    {
+        kept.pop();
     }
-    fn z(&self) -> f32 {
-        self.height.val() as f32
-    }
-}
-
-impl UniqueWithDelta for Vec3 {
-    fn x(&self) -> f32 {
-        self.x as f32
-    }
-    fn y(&self) -> f32 {
-        self.y as f32
-    }
-    fn z(&self) -> f32 {
-        self.z as f32
-    }
-}
-
-fn decimal(v: f64) -> f64 {
-    v.abs() - v.abs().floor()
-}
-
-/// This is used to filter a duplicated struct by delta of epsilon.
-pub fn unique_with_delta_e<V>(a: &[V], e: u32) -> Vec<V>
-where
-    V: UniqueWithDelta + Clone,
-{
-    #[derive(Eq, PartialEq, Hash)]
-    struct Multiplied {
-        x: SeparatedFloat,
-        y: SeparatedFloat,
-        z: SeparatedFloat,
-    }
-
-    if e >= 20 {
-        panic!("Unexpected exponent");
-    }
-
-    let e = 10u64.pow(e) as f64;
-    a.iter()
-        .unique_by(|v| Multiplied {
-            x: SeparatedFloat {
-                v: v.x().floor() as i32,
-                f: (decimal(v.x() as f64) * e).floor() as i32,
-            },
-            y: SeparatedFloat {
-                v: v.y().floor() as i32,
-                f: (decimal(v.y() as f64) * e).floor() as i32,
-            },
-            z: SeparatedFloat {
-                v: v.z().floor() as i32,
-                f: (decimal(v.z() as f64) * e).floor() as i32,
-            },
-        })
-        .cloned()
-        .collect::<Vec<V>>()
+    kept
 }
 
 pub fn append_flatten_vec3(a: &mut Vec<f64>, b: &Vec3) {
@@ -115,136 +70,94 @@ pub fn tangent_direction(a: Vec3, b: Vec3, up: Vec3) -> Vec3 {
 
 #[cfg(test)]
 mod test {
-    use approx::assert_abs_diff_eq;
-    use navara_core::LLE;
     use navara_math::{EPSILON10, Vec3};
-    use radians::Radians;
 
-    use crate::helpers::vec::UniqueWithDelta;
+    use super::remove_adjacent_duplicates;
 
-    use super::unique_with_delta_e;
+    // standard: Cesium arrayRemoveDuplicates with Cartesian3.equalsEpsilon, its own spec's vectors
+    // ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Specs/Core/arrayRemoveDuplicatesSpec.js
 
-    #[test]
-    fn it_should_unique_lle_vec() {
-        fn assert_lle_vec(result: Vec<LLE<f64, Radians>>, expects: Vec<LLE<f64, Radians>>) {
-            assert_eq!(result.len(), expects.len());
-            for (i, r) in result.iter().enumerate() {
-                assert_abs_diff_eq!(r.lng.val(), expects[i].lng.val(), epsilon = EPSILON10);
-                assert_abs_diff_eq!(r.lat.val(), expects[i].lat.val(), epsilon = EPSILON10);
-                assert_abs_diff_eq!(r.height.val(), expects[i].height.val(), epsilon = EPSILON10);
-            }
-        }
-
-        let input_vec: Vec<LLE<f64, Radians>> = vec![
-            LLE::from_float(1.2345, 1.2345, 0.),
-            LLE::from_float(1.234, 1.234, 0.),
-            LLE::from_float(1.234, 1.234, 1.),
-            LLE::from_float(1.23, 1.23, 0.),
-            LLE::from_float(1.2, 1.2, 0.),
-            LLE::from_float(1., 1., 0.),
-            LLE::from_float(1., 0., 0.),
-        ];
-
-        let expects: Vec<LLE<f64, Radians>> = vec![
-            input_vec[0],
-            input_vec[1],
-            input_vec[2],
-            input_vec[3],
-            input_vec[4],
-            input_vec[5],
-            input_vec[6],
-        ];
-        let result = unique_with_delta_e(&input_vec, 3);
-        assert_lle_vec(result, expects);
-
-        let expects: Vec<LLE<f64, Radians>> = vec![
-            input_vec[0],
-            input_vec[2],
-            input_vec[4],
-            input_vec[5],
-            input_vec[6],
-        ];
-        let result = unique_with_delta_e(&input_vec, 2);
-        assert_lle_vec(result, expects);
-
-        let expects: Vec<LLE<f64, Radians>> =
-            vec![input_vec[0], input_vec[2], input_vec[5], input_vec[6]];
-        let result = unique_with_delta_e(&input_vec, 1);
-        assert_lle_vec(result, expects);
+    fn v(x: f64, y: f64, z: f64) -> Vec3 {
+        Vec3::new(x, y, z)
     }
 
     #[test]
-    fn it_should_unique_vec3() {
-        fn assert_lle_vec(result: Vec<Vec3>, expects: Vec<Vec3>) {
-            assert_eq!(result.len(), expects.len());
-            for (i, r) in result.iter().enumerate() {
-                assert_abs_diff_eq!(r.x(), expects[i].x(), epsilon = EPSILON10 as f32);
-                assert_abs_diff_eq!(r.y(), expects[i].y(), epsilon = EPSILON10 as f32);
-                assert_abs_diff_eq!(r.z(), expects[i].z(), epsilon = EPSILON10 as f32);
-            }
+    fn keeps_positions_without_duplicates() {
+        assert_eq!(remove_adjacent_duplicates(&[], false), vec![]);
+        assert_eq!(
+            remove_adjacent_duplicates(&[Vec3::ZERO], true),
+            vec![Vec3::ZERO]
+        );
+        let positions = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::Z];
+        for wrap_around in [false, true] {
+            assert_eq!(
+                remove_adjacent_duplicates(&positions, wrap_around),
+                positions
+            );
         }
+    }
 
-        let input_vec: Vec<Vec3> = vec![
-            Vec3::new(1.2345, 1.2345, 0.),
-            Vec3::new(1.234, 1.234, 0.),
-            Vec3::new(1.234, 1.234, 1.),
-            Vec3::new(1.23, 1.23, 0.),
-            Vec3::new(1.2, 1.2, 0.),
-            Vec3::new(1., 1., 0.),
-            Vec3::new(1., 0., 0.),
-            Vec3::new(0.1234, 0.1234, 0.),
-            Vec3::new(0.123, 0.123, 0.),
-            Vec3::new(0.12, 0.12, 0.),
-            Vec3::new(0.1, 0.1, 0.),
-            Vec3::new(-0.1234, -0.1234, 0.),
-            Vec3::new(-0.123, -0.123, 0.),
-            Vec3::new(-0.12, -0.12, 0.),
-            Vec3::new(-0.1, -0.1, 0.),
-        ];
+    #[test]
+    fn removes_adjacent_duplicates_only() {
+        let (a, b, c) = (v(1., 1., 1.), v(2., 2., 2.), v(3., 3., 3.));
+        assert_eq!(
+            remove_adjacent_duplicates(&[a, a, a, a, b, c, c], false),
+            vec![a, b, c]
+        );
+        assert_eq!(
+            remove_adjacent_duplicates(&[a, a, a, a, b, a, c, c], false),
+            vec![a, b, a, c]
+        );
+    }
 
-        let expects: Vec<Vec3> = vec![
-            input_vec[0],
-            input_vec[1],
-            input_vec[2],
-            input_vec[3],
-            input_vec[4],
-            input_vec[5],
-            input_vec[6],
-            input_vec[7],
-            input_vec[9],
-            input_vec[10],
-            input_vec[11],
-            input_vec[13],
-            input_vec[14],
-        ];
-        let result = unique_with_delta_e(&input_vec, 3);
-        assert_lle_vec(result, expects);
+    #[test]
+    fn removes_positions_within_epsilon10() {
+        assert_eq!(
+            remove_adjacent_duplicates(
+                &[v(1., 1., 1.), v(1., 2., 3.), v(1., 2., 3. + EPSILON10)],
+                false
+            ),
+            vec![v(1., 1., 1.), v(1., 2., 3.)]
+        );
+        assert_eq!(
+            remove_adjacent_duplicates(
+                &[v(0., 0., 1e6), v(0., 0., 3e6), v(0., 0., 3_000_000.000_2)],
+                false
+            ),
+            vec![v(0., 0., 1e6), v(0., 0., 3e6)]
+        );
+        // Only the absolute epsilon holds this close to zero.
+        let near_zero = v(0., 0., 0.5 * EPSILON10);
+        assert_eq!(
+            remove_adjacent_duplicates(&[Vec3::ZERO, near_zero, Vec3::Z], false),
+            vec![Vec3::ZERO, Vec3::Z]
+        );
+    }
 
-        let expects: Vec<Vec3> = vec![
-            input_vec[0],
-            input_vec[2],
-            input_vec[4],
-            input_vec[5],
-            input_vec[6],
-            input_vec[7],
-            input_vec[9],
-            input_vec[10],
-            input_vec[11],
-            input_vec[13],
-            input_vec[14],
-        ];
-        let result = unique_with_delta_e(&input_vec, 2);
-        assert_lle_vec(result, expects);
+    #[test]
+    fn compares_with_the_last_position_kept() {
+        let step = 0.8 * EPSILON10;
+        let positions = [0., 1., 2., 3.].map(|i| v(0., 0., 1. + i * step));
+        assert_eq!(
+            remove_adjacent_duplicates(&positions, false),
+            vec![positions[0], positions[2]]
+        );
+    }
 
-        let expects: Vec<Vec3> = vec![
-            input_vec[0],
-            input_vec[2],
-            input_vec[5],
-            input_vec[6],
-            input_vec[7],
-            input_vec[11],
-        ];
-        let result = unique_with_delta_e(&input_vec, 1);
-        assert_lle_vec(result, expects);
+    #[test]
+    fn wrap_around_removes_the_closing_duplicate() {
+        let (a, b, c) = (v(1., 1., 1.), v(2., 2., 2.), v(3., 3., 3.));
+        assert_eq!(
+            remove_adjacent_duplicates(&[a, b, c, a], false),
+            vec![a, b, c, a]
+        );
+        assert_eq!(
+            remove_adjacent_duplicates(&[a, b, c, a], true),
+            vec![a, b, c]
+        );
+        assert_eq!(
+            remove_adjacent_duplicates(&[a, a, b, b, c, a, a], true),
+            vec![a, b, c]
+        );
     }
 }
