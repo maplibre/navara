@@ -22,12 +22,16 @@
 // in the vertex stage (batch_texture_vertex.glsl), or per fragment with a
 // feature ID texture (feature_id_texture_fragment.glsl). Declared here because
 // this chunk reaches every builtin fragment where USE_BATCH_EMISSIVE can be on.
+// A feature without an emissive of its own (negative red, see
+// nvr_batchEmissive) keeps the material's `fallback`, as does a texel of a
+// feature ID texture outside every feature. The clamp covers a triangle whose
+// vertices interpolate between features with and without one.
 #if defined(USE_BATCH_EMISSIVE) && defined(USE_FEATURE_ID_TEXTURE)
-vec3 nvr_vEmissive = vec3(0.0);
-#define NVR_BATCH_EMISSIVE_OR(fallback) nvr_vEmissive
+vec3 nvr_vEmissive = vec3(-1.0);
+#define NVR_BATCH_EMISSIVE_OR(fallback) (nvr_vEmissive.r < 0.0 ? (fallback) : max(nvr_vEmissive, vec3(0.0)))
 #elif defined(USE_BATCH_EMISSIVE)
 in vec3 nvr_vEmissive;
-#define NVR_BATCH_EMISSIVE_OR(fallback) nvr_vEmissive
+#define NVR_BATCH_EMISSIVE_OR(fallback) (nvr_vEmissive.r < 0.0 ? (fallback) : max(nvr_vEmissive, vec3(0.0)))
 #else
 #define NVR_BATCH_EMISSIVE_OR(fallback) (fallback)
 #endif

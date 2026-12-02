@@ -1094,6 +1094,29 @@ describe("BatchedSdfTextMesh transitions", () => {
     vi.restoreAllMocks();
   });
 
+  it("starts the emissive of a drawn label without one from the material's", () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const { mesh } = makeMesh(
+      material({ emissiveColor: 0x0000ff, emissiveIntensity: 2 } as never),
+    );
+    const evaluator = new FeatureEvaluator(handler, "layer", 0n, mesh);
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 1 ? { text: "AB", emissive: red } : { text: "AB" },
+    );
+
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 0
+        ? { emissive: red, transition: { emissive: { duration: 300 } } }
+        : {},
+    );
+
+    // The material's blue × 2, folded with the intensity of 1 the label now
+    // has.
+    expect(readRow(mesh, 0, "emissiveFrom")).toEqual([0, 0, 2]);
+    expect(readRow(mesh, 0, "emissiveTiming")[1]).toBe(300);
+    vi.restoreAllMocks();
+  });
+
   it("keeps a color transition running when only the opacity is written", () => {
     vi.spyOn(performance, "now").mockReturnValue(0);
     const { mesh } = makeMesh();

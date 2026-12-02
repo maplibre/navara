@@ -5,6 +5,7 @@ export {
   getBatchDataTexture,
   hasBatchReceived,
   hasBatchScalarSlot,
+  hasOwnBatchEmissive,
   holdBatchTransition,
   isBatchShown,
   packShowOpacity,

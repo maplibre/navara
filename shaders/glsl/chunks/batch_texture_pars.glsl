@@ -104,10 +104,13 @@ vec2 nvr_batchShowOpacity(float batchId) {
 
 #ifdef USE_BATCH_EMISSIVE
 // Folded rgb × intensity. Both slots are always allocated together (see
-// ensureEmissiveSlots).
+// ensureEmissiveSlots). A negative intensity marks a feature without an
+// emissive of its own: it returns a negative red, for which
+// NVR_BATCH_EMISSIVE_OR and batch_emissive_fragment keep the material's.
 vec3 nvr_batchEmissive(float batchId) {
   vec3 color = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE).rgb;
   float intensity = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_INTENSITY)[BATCHED_TEXTURE_COMP_EMISSIVE_INTENSITY];
+  if (intensity < 0.0) return vec3(-1.0);
   #ifdef USE_BATCH_TRANSITION_EMISSIVE
     color = mix(
       getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_FROM).rgb,
@@ -122,7 +125,9 @@ vec3 nvr_batchEmissive(float batchId) {
       nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EMISSIVE_INTENSITY_TIMING).xyz)
     );
   #endif
-  return color * intensity;
+  // Not negative part way through a blend from a negative value, which would
+  // read as the marker.
+  return max(color * intensity, vec3(0.0));
 }
 #endif
 #endif // USE_BATCH_TEXTURE
