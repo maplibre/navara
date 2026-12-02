@@ -1,12 +1,13 @@
 use bevy_ecs::prelude::*;
+use navara_feature_component::{batch::BatchedFeature, id::FeatureId};
 use navara_geojson_vt::{GeoJsonVt, Options as GeoJsonVtOptions};
-use navara_layer::GeoJsonLayer;
+use navara_layer::{GeoJsonLayer, LayerId};
 use navara_material::Appearance;
 use navara_source::{GeoJsonData, Source, SourceStore};
 use navara_tile_component::VectorTileQuadtree;
 use navara_vector_tile::{
-    LayerResources, SourceId, TileCacheManager, TileSource, TraversalConfig, VectorTileSourceCache,
-    VectorTileSourceResources,
+    LayerResources, RenderedTile, SourceId, TileCacheManager, TileSource, TraversalConfig,
+    VectorTileSourceCache, VectorTileSourceResources,
 };
 
 use navara_geometry::DEFAULT_POLYLINE_GRANULARITY_METERS;
@@ -32,25 +33,37 @@ fn tiled_geodesic(appearances: &[Appearance]) -> Option<bool> {
         .reduce(|a, b| a || b)
 }
 
-/// The index's clip buffer, in tile units. A layer that only drapes takes
-/// MapLibre's GeoJSON default, 1/4 of a tile (128 px of a 512 px tile): a
-/// line end within it of a tile edge is in the clip of the tile across the
-/// edge, which draws the part of its cap reaching over the edge. Each tile of
-/// a non-draped appearance draws its whole clip, buffer included, where its
-/// neighbour draws too, so such a layer keeps the narrow default.
-fn clip_buffer(appearances: &[Appearance]) -> u32 {
+/// The index's clip buffer, in tile units. A layer that drapes lines (a
+/// clamped polyline appearance, which also draws polygon outlines) and has no
+/// non-draped tiled appearance takes MapLibre's GeoJSON default, 1/4 of a tile
+/// (128 px of a 512 px tile): a line end within it of a tile edge is in the
+/// clip of the tile across the edge, which draws the part of its cap reaching
+/// over the edge. A draped fill ends at its polygon's edge and gains nothing
+/// from it, and each tile of a non-draped appearance draws its whole clip,
+/// buffer included, where its neighbour draws too, so other layers keep the
+/// narrow default.
+pub(crate) fn clip_buffer(appearances: &[Appearance]) -> u32 {
     let options = GeoJsonVtOptions::default();
-    let tiled_in_3d = appearances.iter().any(|a| match a {
-        Appearance::Polygon(p) => p.tiled && !p.clamp_to_ground,
-        Appearance::Polyline(p) => p.tiled && !p.clamp_to_ground,
-        _ => false,
-    });
-    if tiled_in_3d {
-        options.buffer
-    } else {
+    let mut drapes_lines = false;
+    for appearance in appearances {
+        match appearance {
+            Appearance::Polygon(p) if p.tiled && !p.clamp_to_ground => return options.buffer,
+            Appearance::Polyline(p) if p.tiled && !p.clamp_to_ground => return options.buffer,
+            Appearance::Polyline(p) if p.clamp_to_ground => drapes_lines = true,
+            _ => {}
+        }
+    }
+    if drapes_lines {
         options.extent / 4
+    } else {
+        options.buffer
     }
 }
+
+/// Marks a tiled layer whose index [`retile_geojson_on_buffer_change`] took
+/// down, for [`setup_tiled_geojson`] to build again.
+#[derive(Component)]
+pub(crate) struct Retile;
 
 /// Sets up tiled rendering for GeoJSON layers with clamped polygon appearances.
 ///
@@ -61,7 +74,10 @@ fn clip_buffer(appearances: &[Appearance]) -> u32 {
 #[allow(clippy::type_complexity)]
 pub fn setup_tiled_geojson(
     mut commands: Commands,
-    geojson_layers: Query<(Entity, &GeoJsonLayer), (Changed<GeoJsonLayer>, Without<Tiled>)>,
+    geojson_layers: Query<
+        (Entity, &GeoJsonLayer),
+        (Or<(Changed<GeoJsonLayer>, With<Retile>)>, Without<Tiled>),
+    >,
     source_store: Res<SourceStore>,
     mut source_cache: ResMut<VectorTileSourceCache>,
 ) {
@@ -103,6 +119,7 @@ pub fn setup_tiled_geojson(
         };
         let max_zoom = opts.max_zoom;
         let extent = opts.extent;
+        let buffer = opts.buffer;
 
         let densified = if geodesic {
             densify_geojson(geojson, DEFAULT_POLYLINE_GRANULARITY_METERS)
@@ -145,6 +162,7 @@ pub fn setup_tiled_geojson(
                     layer_id: layer.layer_id.clone(),
                     appearances: layer.appearances.clone(),
                     line_metrics,
+                    buffer,
                     prepared: Default::default(),
                 })),
             ))
@@ -160,7 +178,55 @@ pub fn setup_tiled_geojson(
                 quadtree,
                 tile_cache_manager,
             })
-            .insert(Tiled);
+            .insert(Tiled)
+            .remove::<Retile>();
+    }
+}
+
+/// Takes down a tiled layer's index when an update changes the clip buffer
+/// its appearances take ([`clip_buffer`]), so that [`setup_tiled_geojson`]
+/// builds it again: tiles built later follow the updated appearances, and a
+/// buffer chosen for draped lines would be drawn twice where a non-draped
+/// appearance draws its neighbouring tiles.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
+pub fn retile_geojson_on_buffer_change(
+    mut commands: Commands,
+    layers: Query<(Entity, &GeoJsonLayer, &LayerResources), With<Tiled>>,
+    mut tile_sources: Query<&mut TileSource>,
+    mut qts: Query<&mut VectorTileQuadtree>,
+    tc: Query<&TileCacheManager>,
+    feature_ids: Query<(&FeatureId, &LayerId)>,
+    batched_features: Query<&BatchedFeature>,
+    mut rendered_tiles: Query<&mut RenderedTile>,
+    mut sources: Query<&mut VectorTileSourceResources>,
+    mut source_cache: ResMut<VectorTileSourceCache>,
+) {
+    for (layer_entity, layer, resources) in &layers {
+        let Ok(mut tile_source) = tile_sources.get_mut(resources.source) else {
+            continue;
+        };
+        let Some(source) = tile_source.downcast_mut::<GeoJsonTileSource>() else {
+            continue;
+        };
+        if source.buffer == clip_buffer(&layer.appearances) {
+            continue;
+        }
+        resources.destroy(
+            layer_entity,
+            &LayerId(layer.layer_id.clone()),
+            &mut commands,
+            &mut qts,
+            &tc,
+            &feature_ids,
+            &batched_features,
+            &mut rendered_tiles,
+            &mut sources,
+            &mut source_cache,
+        );
+        commands
+            .entity(layer_entity)
+            .remove::<(LayerResources, Tiled)>()
+            .insert(Retile);
     }
 }
 
@@ -214,13 +280,8 @@ mod test {
         })
     }
 
-    /// `(has_start, has_end)` of each line in tile `z/x/y` of the index that
-    /// `setup_tiled_geojson` builds for a layer of `appearances` over one line.
-    fn tiled_line_ends(
-        appearances: Vec<Appearance>,
-        coordinates: serde_json::Value,
-        (z, x, y): (u32, u32, u32),
-    ) -> Vec<(bool, bool)> {
+    /// A source store holding one GeoJSON line, the source `lines`.
+    fn line_source(coordinates: serde_json::Value) -> SourceStore {
         let geojson: GeoJson = serde_json::from_value(serde_json::json!({
             "type": "Feature",
             "properties": {},
@@ -238,20 +299,29 @@ mod test {
                 line_metrics: false,
             }),
         );
-        let mut world = World::new();
-        world.insert_resource(sources);
-        world.init_resource::<VectorTileSourceCache>();
-        world.spawn(GeoJsonLayer {
+        sources
+    }
+
+    fn lines_layer(appearances: Vec<Appearance>) -> GeoJsonLayer {
+        GeoJsonLayer {
             layer_id: "lines".into(),
             source_id: Some("lines".into()),
             appearances,
             crs: None,
             dynamic_sse_scale: None,
-        });
-        world.run_system_once(setup_tiled_geojson).unwrap();
+        }
+    }
 
+    /// The world's one tiled GeoJSON index.
+    fn tile_source(world: &mut World) -> Mut<'_, TileSource> {
         let mut sources = world.query::<&mut TileSource>();
-        let mut source = sources.single_mut(&mut world).unwrap();
+        sources.single_mut(world).unwrap()
+    }
+
+    /// `(has_start, has_end)` of each line in tile `z/x/y` of the world's
+    /// tiled GeoJSON index.
+    fn line_ends(world: &mut World, (z, x, y): (u32, u32, u32)) -> Vec<(bool, bool)> {
+        let mut source = tile_source(world);
         let source = source.downcast_mut::<GeoJsonTileSource>().unwrap();
         let Some(tile) = source.vt.get_tile(z, x, y) else {
             return vec![];
@@ -266,6 +336,21 @@ mod test {
                 _ => vec![],
             })
             .collect()
+    }
+
+    /// `(has_start, has_end)` of each line in tile `z/x/y` of the index that
+    /// `setup_tiled_geojson` builds for a layer of `appearances` over one line.
+    fn tiled_line_ends(
+        appearances: Vec<Appearance>,
+        coordinates: serde_json::Value,
+        tile: (u32, u32, u32),
+    ) -> Vec<(bool, bool)> {
+        let mut world = World::new();
+        world.insert_resource(line_source(coordinates));
+        world.init_resource::<VectorTileSourceCache>();
+        world.spawn(lines_layer(appearances));
+        world.run_system_once(setup_tiled_geojson).unwrap();
+        line_ends(&mut world, tile)
     }
 
     #[test]
@@ -291,10 +376,12 @@ mod test {
                 "{tile:?}"
             );
             // A tile of non-draped geometry keeps its whole clip, so the
-            // neighbours would draw a wide buffer twice.
+            // neighbours would draw a wide buffer twice; a draped fill gains
+            // nothing from a wide buffer.
             for appearances in [
                 vec![tiled_polyline()],
                 vec![polyline(true, false), tiled_polyline()],
+                vec![polygon(true, false)],
             ] {
                 assert_eq!(
                     tiled_line_ends(appearances, coordinates.clone(), tile),
@@ -303,5 +390,69 @@ mod test {
                 );
             }
         }
+    }
+
+    /// The clip buffer of the world's one tiled GeoJSON index, and the entity
+    /// holding it.
+    fn buffer_and_source(world: &mut World) -> (u32, Entity) {
+        let mut sources = world.query::<(Entity, &mut TileSource)>();
+        let (entity, mut source) = sources.single_mut(world).unwrap();
+        let buffer = source.downcast_mut::<GeoJsonTileSource>().unwrap().buffer;
+        (buffer, entity)
+    }
+
+    #[test]
+    fn an_update_that_changes_the_clip_buffer_rebuilds_the_index() {
+        use bevy_app::{App, Update};
+        use navara_layer::{LayerStore, UpdateGeoJsonLayerMarker};
+
+        use crate::system::update_geo_json_layer;
+        use crate::tile::retile_geojson_on_buffer_change;
+
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.init_resource::<VectorTileSourceCache>();
+        app.insert_resource(line_source(serde_json::json!([[90.0, 10.0], [10.0, 10.0]])));
+        app.add_systems(
+            Update,
+            (
+                setup_tiled_geojson,
+                update_geo_json_layer,
+                retile_geojson_on_buffer_change,
+            )
+                .chain(),
+        );
+        app.world_mut()
+            .spawn(lines_layer(vec![polyline(true, false)]));
+        app.update();
+        let (buffer, built) = buffer_and_source(app.world_mut());
+        assert_eq!(buffer, 1024);
+
+        // A change that keeps the buffer keeps the index.
+        let recolored = Appearance::Polyline(PolylineMaterial {
+            color: 0xff0000,
+            geodesic: false,
+            ..Default::default()
+        });
+        app.world_mut().spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "lines".into(),
+            appearance: recolored,
+        });
+        app.update();
+        app.update();
+        assert_eq!(buffer_and_source(app.world_mut()), (1024, built));
+
+        // A polyline drawn in 3D takes the narrow buffer: the next frame
+        // builds the index again with it.
+        app.world_mut().spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "lines".into(),
+            appearance: tiled_polyline(),
+        });
+        app.update();
+        app.update();
+        let (buffer, rebuilt) = buffer_and_source(app.world_mut());
+        assert_eq!(buffer, 64);
+        assert_ne!(rebuilt, built);
+        assert_eq!(line_ends(app.world_mut(), (1, 0, 0)), []);
     }
 }

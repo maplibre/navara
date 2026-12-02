@@ -138,9 +138,9 @@ The shaders need each fragment's distance along the line. The geometry builders
 A line's own ends take the cap; the ends a tile clipped it at do not.
 
 - **Flat: which ends are the line's own.** A drape bake draws several vector
-  tiles into one terrain tile, and the pick bake does not cut each to its own
-  square (the display bake clips it in the stencil), so a cap at a clip end
-  would draw over the neighbor's line. Every vertex of a
+  tiles into one terrain tile, and an opaque line is not cut to its own
+  square (TILE_TEXTURE_COMPOSITING.md), so a cap at a clip end would draw
+  over the neighbor's line. Every vertex of a
   flat line therefore carries the line's length and which of its ends are its
   own, in `line_distance_and_ends.zw`; a closed ring has none. A GeoJSON
   source knows them: its clip (`navara_geojson_vt`) marks the points it cuts,
@@ -148,10 +148,12 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   an own end, inside its square or in its clip buffer, caps it, and the bake
   keeps the part inside the tile, so an end on or near a tile edge gets its
   whole cap. The buffer is 1/4 of the vector tile, MapLibre's GeoJSON
-  default, for a layer whose tiled appearances all drape; a layer with a
-  non-draped tiled appearance keeps 1/64, since each of its tiles draws its
-  buffer where the neighbour draws too (`clip_buffer` in
-  `navara_geojson/src/tile/system.rs`). A tile's clip holds no end lying
+  default, for a layer that drapes lines and whose tiled appearances all
+  drape; a layer with a non-draped tiled appearance keeps 1/64, since each
+  of its tiles draws its buffer where the neighbour draws too, and so does a
+  layer of draped fills, which gain nothing from it (`clip_buffer` in
+  `navara_geojson/src/tile/system.rs`; an update that changes the buffer
+  builds the layer's index again). A tile's clip holds no end lying
   outside the tile by more than the buffer, so such an end closer to the
   edge than half the line width, the cap's reach, has its cap cut there,
   like the sides of a line running along the edge; an end on the edge or

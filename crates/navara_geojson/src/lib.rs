@@ -24,6 +24,7 @@ impl Plugin for GeoJsonPlugin {
                 system::construct_feature,
                 tile::setup_tiled_geojson,
                 system::update_geo_json_layer,
+                tile::retile_geojson_on_buffer_change,
                 system::delete_geo_json_layer,
             )
                 .chain()

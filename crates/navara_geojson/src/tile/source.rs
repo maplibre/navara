@@ -27,6 +27,8 @@ pub(crate) struct GeoJsonTileSource {
     pub appearances: Vec<Appearance>,
     /// The source's `lineMetrics`: whether lines keep their progress.
     pub line_metrics: bool,
+    /// The clip buffer the index was built with, in tile units.
+    pub buffer: u32,
     pub prepared: FxHashSet<TileKey>,
 }
 
