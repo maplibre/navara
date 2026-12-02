@@ -46,9 +46,9 @@ graph TB
 | System | Purpose |
 |--------|---------|
 | `prepare_layer_resource` | For newly added `MvtLayer` entities, creates or reuses `VectorTileSourceResources` and registers `MvtSource` (implements `VectorTileSource`). Runs in `VectorTileSet::Prepare`. |
-| `update_mvt_layer` | Applies appearance changes to rendered features for existing layers |
+| `update_mvt_layer` | Applies appearance changes to the layer, its source, its features (including those not transferred to a `RenderableFeature` yet, `UntransferredFeatureMaterials`) and the tiles whose parse is in flight (they take the source's updated appearances). Runs in `VectorTileSet::Prepare`. |
 | `delete_mvt_layer` | Removes layer entities, tile cache, and all associated features |
-| `finalize_parsed_mvt` | (`delegated_worker`) Spawns feature entities from completed worker parse results and links them to their `RenderedTile` |
+| `finalize_parsed_mvt` | (`delegated_worker`) Spawns feature entities from completed worker parse results and links them to their `RenderedTile`. Runs after `update_mvt_layer`, so a parse finalized in the frame of an update takes the updated appearances. |
 | `cancel_evicted_parse_tasks` | (`delegated_worker`) Cancels in-flight parses whose tile has been evicted |
 
 ### Tile Loading (driven by navara_vector_tile)

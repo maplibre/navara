@@ -108,6 +108,8 @@ commands.spawn((
 
 ## System Pipeline
 
+The `transfer_batched_mesh` systems form `FeatureTransferSet`, which runs before the layer updates in `VectorTileSet::Prepare` (`navara_ecs`): an update then sees the `RenderableFeature`s transferred in the same frame. A feature not transferred yet (a polyline or polygon whose tessellation is still in a worker task, or a feature built in the frame of the update) takes its `BatchedFeature`'s material when it is transferred, so a layer update writes that material through `UntransferredFeatureMaterials` (`navara_feature_component::batch`). `update_polygon` forms `UpdatePolygonSet`, which runs after the layer updates, so the `UpdatePolygon` an update spawns applies in the same frame.
+
 ### Point / Billboard / Text — Direct Transfer (3-stage chain)
 
 1. **`transfer_batched_mesh`** — Queries `Added<BatchedFeature>` with the appropriate marker. Converts `BatchedPointGeometry` → `TransferablePointGeometry` via the `From` trait (zero-copy handle forwarding) and spawns `RenderableFeature::Point` / `Billboard` / `Text` immediately.
