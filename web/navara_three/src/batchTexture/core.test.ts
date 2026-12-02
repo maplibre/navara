@@ -5,6 +5,7 @@ import { describe, expect, test, vi } from "vitest";
 import {
   flushBatchTextureUpdates,
   getBatchDataTexture,
+  hasOwnBatchEmissive,
   isBatchShown,
   packOrientation,
   packShowOpacity,
@@ -369,13 +370,14 @@ describe("emissive", () => {
     expect(defines.USE_BATCH_EMISSIVE).toBe(true);
 
     const data = texture.image.data as Float32Array;
-    // Untouched batch 3 reads the fixed defaults (black, intensity 1).
+    // Untouched batch 3 reads black with a negative intensity: no value of
+    // its own, so the shaders draw the material's emissive.
     const untouched = batchBaseIndex(4, 1, 3, 0);
     expect(data[untouched]).toBe(0);
     expect(data[untouched + 1]).toBe(0);
     expect(data[untouched + 2]).toBe(0);
-    expect(data[untouched + 3]).toBe(1);
-    // Written batch 1: new rgb, default intensity preserved.
+    expect(data[untouched + 3]).toBeLessThan(0);
+    // Written batch 1: new rgb at intensity 1.
     const written = batchBaseIndex(4, 1, 1, 0);
     expect(data[written]).toBe(1);
     expect(data[written + 3]).toBe(1);
@@ -949,6 +951,28 @@ describe("transitions", () => {
     invariant(slot);
     return [data[batchBaseIndex(width, groups, id, slot.row) + slot.comp]];
   };
+
+  test("tells which features have an emissive of their own", () => {
+    const { material } = setupBatchMaterial(3, [], ["color", "emissive"]);
+    expect(hasOwnBatchEmissive(material, 0)).toBe(false);
+
+    evaluated(material, 0, "emissive", [1, 0, 0]);
+    evaluated(material, 1, "emissiveIntensity", 0);
+
+    expect(hasOwnBatchEmissive(material, 0)).toBe(true);
+    expect(read(material, 0, "emissiveIntensity")).toEqual([1]);
+    expect(hasOwnBatchEmissive(material, 1)).toBe(true);
+    expect(hasOwnBatchEmissive(material, 2)).toBe(false);
+  });
+
+  test("keeps a negative emissive intensity from reading as none of its own", () => {
+    const { material } = setupBatchMaterial(1, [], ["color", "emissive"]);
+
+    evaluated(material, 0, "emissiveIntensity", -0.5);
+
+    expect(hasOwnBatchEmissive(material, 0)).toBe(true);
+    expect(read(material, 0, "emissiveIntensity")).toEqual([0]);
+  });
 
   test("starts from the value written before and stores the timing from the epoch", () => {
     const { material } = setupTransitions(2);

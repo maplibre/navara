@@ -177,8 +177,8 @@ evaluate(
 | `outlineOpacity` | `number` | アウトラインまたは SDF ハローの不透明度、範囲 0.0-1.0（テキスト/ビルボード地物用）。マテリアルの `outlineOpacity`（[テキスト](../../../three/material/text-material/#outlineopacity)、[ビルボード](../../../three/material/billboard-material/#outlineopacity)）を上書きします |
 | `outlineWidth` | `number` | アウトラインの太さ、1/64 em 単位（テキスト地物用）、または SDF ハローの幅、画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineWidth`（[テキスト](../../../three/material/text-material/#outlinewidth)、[ビルボード](../../../three/material/billboard-material/#outlinewidth)）を上書きします |
 | `outlineBlur` | `number` | アウトラインをぼかす幅、1/64 em 単位（テキスト地物用）または画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineBlur`（[テキスト](../../../three/material/text-material/#outlineblur)、[ビルボード](../../../three/material/billboard-material/#outlineblur)）を上書きします |
-| `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
-| `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用） |
+| `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。どちらも与えられていない地物はレイヤーのマテリアルの発光のままで、`emissive` だけを与えた地物は強度 1 で発光します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
+| `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用）。`emissiveIntensity` だけを与えた地物は黒に掛かるので、`0` で Bloom から外れます |
 | `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン/モデルの地物用）。[`Transition`](#transition-type) を参照 |
 
 :::note
@@ -492,7 +492,7 @@ type EvaluatedTransition = {
 | `emissive`          | ✅       | ❌         | ✅                      | ✅                   | ✅       |
 | `emissiveIntensity` | ✅       | ❌         | ✅                      | ✅                   | ✅       |
 
-モデルで補間されるのは、頂点ごと（`_BATCHID`、glTF の頂点の feature ID）または feature ID テクスチャ（`EXT_mesh_features`）で地物を識別するメッシュです。地物 ID を持たないメッシュの値は即座に反映されます。ポイントとビルボードは `show`、`size`、`height` などの配置に関わる値から配置とデクラッタを決めるため、これらの値は即座に反映されます。フェードイン・フェードアウトには `opacity` にタイミングを指定します。これらのマテリアルは発光を「地物の色 + 発光色」に強度を掛けて描くため、入場する `emissive` は地物の色を含まない発光色と強度から始まります。テキストも同じ値を補間し、同じ理由で `show`、`text`、`size` などの配置に関わる値は即座に反映されます。フォントの読み込み中や、文字列が空または空白だけのときなど、何も描いていないラベルは、その間に始まった transition を保留し、それぞれをラベルが描かれた時点に始まったものとして、各自の `delay` の後に再生します。レイヤーのイベントもその時点から数えます。
+モデルで補間されるのは、頂点ごと（`_BATCHID`、glTF の頂点の feature ID）または feature ID テクスチャ（`EXT_mesh_features`）で地物を識別するメッシュです。地物 ID を持たないメッシュの値は即座に反映されます。ポイントとビルボードは `show`、`size`、`height` などの配置に関わる値から配置とデクラッタを決めるため、これらの値は即座に反映されます。フェードイン・フェードアウトには `opacity` にタイミングを指定します。これらのマテリアルは発光を「地物の色 + 発光色」に強度を掛けて描くため、入場する `emissive` は地物の色を含まない発光色と強度から始まります。`emissive` も `emissiveIntensity` も持たない地物はレイヤーの発光で描かれるため、その `emissive` はレイヤーの発光色（結果に `emissiveIntensity` がなければレイヤーの強度を掛けた値）から、`emissiveIntensity` はレイヤーの強度から補間されます。`emissiveIntensity` だけを与えた場合は黒に掛かります。ポリゴンとモデルの Bloom は地物の色にレイヤーの強度を掛けた項も加えますが、開始値にはこの項が含まれません。テキストも同じ値を補間し、同じ理由で `show`、`text`、`size` などの配置に関わる値は即座に反映されます。フォントの読み込み中や、文字列が空または空白だけのときなど、何も描いていないラベルは、その間に始まった transition を保留し、それぞれをラベルが描かれた時点に始まったものとして、各自の `delay` の後に再生します。レイヤーのイベントもその時点から数えます。
 
 - **開始**: 1 回の `evaluate()` 呼び出しの transition は、すべて呼び出しが反映された時点に `delay` を足した時刻に始まります。負の `delay` を指定すると、補間は途中から始まります。
 - **変わらない値**: すでに向かっている値と同じ値に評価されたプロパティは何も始めません。そのため `layer.forceUpdate()` は、値の変わらない地物の実行中の transition に影響しません。

@@ -460,6 +460,45 @@ describe("FeatureEvaluator", () => {
       expect(read(mesh, 0, "opacityTiming")).toEqual([0, 300, 0]);
     });
 
+    it("blends the emissive of a feature without one while a show transition hides it", () => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      class EmissiveMesh extends TransitionMesh {
+        _getBatchTextureSupport(): BatchTextureSupport {
+          return {
+            scalars: ["height", "extrudedHeight"],
+            vec3s: ["color", "emissive"],
+            transitions: ["color", "show", "opacity", "emissive"],
+          };
+        }
+      }
+      const mesh = new EmissiveMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 1 ? { emissive: blue } : { show: true },
+      );
+
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 0
+          ? {
+              show: false,
+              emissive: blue,
+              transition: {
+                show: { duration: 300 },
+                emissive: { duration: 300 },
+              },
+            }
+          : {},
+      );
+
+      expect(read(mesh, 0, "emissiveTiming")).toEqual([0, 300, 0]);
+    });
+
     it("gives show and opacity a timing each", () => {
       const mesh = createMesh();
       const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);

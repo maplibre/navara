@@ -114,6 +114,106 @@ describe("InstancedSpriteMesh transitions", () => {
     expect(material.userData.defines.USE_BATCH_TRANSITION_COLOR).toBe(true);
   });
 
+  it("starts the emissive of an evaluated feature without one from the material's", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const mesh = await createSprite({
+      emissiveColor: 0x0000ff,
+      emissiveIntensity: 2,
+    });
+    const material = mesh.material as ShaderMaterial;
+    const evaluator = new FeatureEvaluator(handler, "layer", 0n, mesh);
+    // Feature 1's emissive turns the per-feature emissive on for the mesh.
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 1 ? { emissive: red } : { color: red },
+    );
+
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 0
+        ? {
+            emissive: red,
+            emissiveIntensity: 3,
+            transition: {
+              emissive: { duration: 300 },
+              emissiveIntensity: { duration: 300 },
+            },
+          }
+        : {},
+    );
+
+    expect(readRow(material, 0, "emissiveFrom")).toEqual([0, 0, 1]);
+    const slot = getBatchTextureLayout(material)?.getScalarSlot(
+      "emissiveIntensityFrom",
+    );
+    invariant(slot);
+    const data = getBatchDataTexture(material)?.image.data as Float32Array;
+    expect(data[batchBaseIndex(BATCH_LENGTH, 1, 0, slot.row) + slot.comp]).toBe(
+      2,
+    );
+  });
+
+  it("starts an emissive color alone from the material's color times its intensity", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const mesh = await createSprite({
+      emissiveColor: 0x0000ff,
+      emissiveIntensity: 2,
+    });
+    const material = mesh.material as ShaderMaterial;
+    const evaluator = new FeatureEvaluator(handler, "layer", 0n, mesh);
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 1 ? { emissive: red } : { color: red },
+    );
+
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 0
+        ? { emissive: red, transition: { emissive: { duration: 300 } } }
+        : {},
+    );
+
+    // Folded with the intensity of 1 it now has, the blend starts from the
+    // material's blue × 2.
+    expect(readRow(material, 0, "emissiveFrom")).toEqual([0, 0, 2]);
+    expect(readBatchScalar(material, 0, "emissiveIntensity")).toBe(1);
+  });
+
+  it("starts an evaluated feature without an emissive from the material's, not `enter`", async () => {
+    vi.spyOn(performance, "now").mockReturnValue(0);
+    const mesh = await createSprite({
+      emissiveColor: 0x0000ff,
+      emissiveIntensity: 2,
+    });
+    const material = mesh.material as ShaderMaterial;
+    const evaluator = new FeatureEvaluator(handler, "layer", 0n, mesh);
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 1 ? { emissive: red } : { color: red },
+    );
+
+    evaluator.evaluate(({ batchId }) =>
+      batchId === 0
+        ? {
+            emissive: red,
+            emissiveIntensity: 3,
+            transition: {
+              emissive: {
+                duration: 300,
+                enter: new Color().setRGB(0, 1, 0),
+              },
+              emissiveIntensity: { duration: 300, enter: 0 },
+            },
+          }
+        : {},
+    );
+
+    expect(readRow(material, 0, "emissiveFrom")).toEqual([0, 0, 1]);
+    const slot = getBatchTextureLayout(material)?.getScalarSlot(
+      "emissiveIntensityFrom",
+    );
+    invariant(slot);
+    const data = getBatchDataTexture(material)?.image.data as Float32Array;
+    expect(data[batchBaseIndex(BATCH_LENGTH, 1, 0, slot.row) + slot.comp]).toBe(
+      2,
+    );
+  });
+
   it("binds the transition clock in the sprite program", async () => {
     const mesh = await createSprite();
     const material = mesh.material as ShaderMaterial;
