@@ -26,6 +26,7 @@ import {
 } from "../batchTexture";
 import type { CustomObject3DEventMap } from "../object3DEvent";
 
+import type { BatchTransitionTarget } from "./batchTransitionTarget";
 import { PickableMesh } from "./pickableMesh";
 
 export type BatchedFeatureAttributes<
@@ -41,7 +42,7 @@ export class BatchedFeatureMesh<
   E extends CustomObject3DEventMap = CustomObject3DEventMap,
 >
   extends Mesh<Buf, M, E>
-  implements PickableMesh
+  implements PickableMesh, BatchTransitionTarget
 {
   batchLength?: number;
   /** Told when the transitions of this mesh start running and when they end. */
@@ -138,11 +139,7 @@ export class BatchedFeatureMesh<
     return wrote;
   }
 
-  /**
-   * Writes into `out` the value of `key` the layer draws a feature with when
-   * no evaluation set it, as the batch data texture stores it: where a
-   * transition starts when the feature enters.
-   */
+  /** See {@link BatchTransitionTarget._layerTransitionValue}. */
   _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
     batchTransitionDefault(key, out);
   }

@@ -16,7 +16,7 @@ export type Easing = (typeof EASINGS)[number];
 
 /**
  * The curve at index `id` of {@link EASINGS} at `t`, which is in 0..1. Any
- * other id is linear. `nvrEase` in `batch_texture_pars_vertex.glsl` computes
+ * other id is linear. `nvrEase` in `batch_texture_pars.glsl` computes
  * the same curves.
  */
 export function easeById(id: number, t: number): number {

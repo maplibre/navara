@@ -1,5 +1,6 @@
 export {
   batchTransitionDefault,
+  canBlendBatchTransition,
   flushBatchTextureUpdates,
   getBatchDataTexture,
   hasBatchReceived,

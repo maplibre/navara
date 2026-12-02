@@ -47,7 +47,7 @@
     "@navaramap/three-default-descs": "workspace:*",
     "@navaramap/three-default-plugin": "workspace:*",
     "@types/geojson": "7946.0.16",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/three": "0.187.0",
     "postprocessing": "6.39.6",
     "three": "0.187.0"

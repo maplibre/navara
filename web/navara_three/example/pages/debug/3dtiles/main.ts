@@ -26,6 +26,12 @@ const basemap = await tilejson.addSource({
 view.addLayer({ type: "raster", source: basemap });
 
 const query = new URLSearchParams(location.search);
+/**
+ * `opacity` fades the picked feature to 0.3 and `hide` fades it out
+ * (`show: false` with `opacity: 0`); both need `?transparent=1`. `show`
+ * hides it with no fade.
+ */
+const HIGHLIGHTS = ["emissive", "color", "opacity", "hide", "show"] as const;
 const params = {
   dataset: query.get("ds") ?? `${DATASETS[0].group}/${DATASETS[0].name}`,
   url: query.get("url") ?? "",
@@ -34,6 +40,10 @@ const params = {
   features: 0,
   tileset: "",
   picked: "",
+  /** How the picked feature is highlighted. */
+  highlight: HIGHLIGHTS.find((h) => h === query.get("highlight")) ?? "emissive",
+  /** Milliseconds the highlight blends over; 0 applies it at once. */
+  transition: Number(query.get("transition") ?? 0),
 };
 
 // Kept across dataset switches.
@@ -41,7 +51,7 @@ const material = {
   pointSize: 4,
   color: 0xffffff,
   opacity: 1,
-  transparent: false,
+  transparent: query.get("transparent") === "1",
   depthWrite: true,
 };
 const modelProps = () => ({
@@ -49,9 +59,10 @@ const modelProps = () => ({
   color: new Color().setHex(material.color),
 });
 
-// Emissive, so the highlight does not hide the feature's own color.
+// Emissive by default, so the highlight does not hide the feature's own color.
 const HIGHLIGHT = new Color().setHex(0x00ffff);
 const NONE = new Color().setHex(0x000000);
+const WHITE = new Color().setHex(0xffffff);
 let pickedBatchId: number | undefined;
 
 let source: ReturnType<typeof view.addSource> | undefined;
@@ -111,7 +122,11 @@ function frameTileset(tileset: TilesetJson) {
   });
 }
 
+/** The last loaded tileset, reloaded when the highlight mode changes. */
+let loaded: { url: string; note: string } | undefined;
+
 async function load(url: string, note = "") {
+  loaded = { url, note };
   layer?.delete();
   source?.delete();
   params.note = note;
@@ -134,9 +149,38 @@ async function load(url: string, note = "") {
   layer.on("featureUpdated", ({ evaluator }) => {
     evaluator.evaluate(({ batchId }) => {
       const picked = batchId === pickedBatchId;
+      const timing =
+        params.transition > 0 ? { duration: params.transition } : undefined;
+      switch (params.highlight) {
+        case "color":
+          return {
+            color: picked ? HIGHLIGHT : WHITE,
+            transition: timing && { color: timing },
+          };
+        case "opacity":
+          return {
+            opacity: picked ? 0.3 : 1,
+            transition: timing && { opacity: timing },
+          };
+        case "hide":
+          return {
+            show: !picked,
+            opacity: picked ? 0 : 1,
+            transition: timing && { show: timing, opacity: timing },
+          };
+        case "show":
+          return {
+            show: !picked,
+            transition: timing && { show: timing },
+          };
+      }
       return {
         emissive: picked ? HIGHLIGHT : NONE,
         emissiveIntensity: picked ? 0.6 : 0,
+        transition: timing && {
+          emissive: timing,
+          emissiveIntensity: timing,
+        },
       };
     });
   });
@@ -183,6 +227,20 @@ pane.addBinding(params, "picked", {
   multiline: true,
   rows: 10,
   label: "clicked",
+});
+pane
+  .addBinding(params, "highlight", {
+    options: Object.fromEntries(HIGHLIGHTS.map((h) => [h, h])),
+  })
+  // A reload, so no value of the other mode stays on the features.
+  .on("change", () => {
+    if (loaded) void load(loaded.url, loaded.note);
+  });
+pane.addBinding(params, "transition", {
+  min: 0,
+  max: 3000,
+  step: 50,
+  label: "transition ms",
 });
 const materialFolder = pane.addFolder({ title: "Material" });
 materialFolder.addBinding(material, "pointSize", { min: 1, max: 20, step: 1 });

@@ -179,7 +179,7 @@ evaluate(
 | `outlineBlur` | `number` | アウトラインをぼかす幅、1/64 em 単位（テキスト地物用）または画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineBlur`（[テキスト](../../../three/material/text-material/#outlineblur)、[ビルボード](../../../three/material/billboard-material/#outlineblur)）を上書きします |
 | `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
 | `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用） |
-| `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン地物用）。[`Transition`](#transition-type) を参照 |
+| `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン/モデルの地物用）。[`Transition`](#transition-type) を参照 |
 
 :::note
 評価されたスタイルはレイヤーのデフォルトスタイルを上書きします。
@@ -479,9 +479,21 @@ type EvaluatedTransition = {
 };
 ```
 
-`transition` は、戻り値のプロパティのうち新しい値へ移るものに、プロパティごとのタイミングを指定します。タイミングのないプロパティは即座に反映されます。
+`transition` は、戻り値のプロパティのうち新しい値へ移るものに、プロパティごとのタイミングを指定します。タイミングのないプロパティと、地物が補間できないプロパティは即座に反映されます。
 
-- **対応する地物**: ポリゴンとポリラインです。ポイント、ビルボード、テキスト、3D Tiles モデルでは値が即座に反映されます。
+| プロパティ          | ポリゴン | ポリライン | 3D Tiles と glTF モデル | ポイント、ビルボード、テキスト |
+| ------------------- | -------- | ---------- | ----------------------- | ------------------------------ |
+| `color`             | ✅       | ✅         | ✅                      | ❌                             |
+| `opacity`           | ✅       | ✅         | ✅                      | ❌                             |
+| `show`              | ✅       | ✅         | ✅                      | ❌                             |
+| `height`            | ✅       | ✅         | ❌                      | ❌                             |
+| `extrudedHeight`    | ✅       | ❌         | ❌                      | ❌                             |
+| `width`             | ❌       | ✅         | ❌                      | ❌                             |
+| `emissive`          | ✅       | ❌         | ✅                      | ❌                             |
+| `emissiveIntensity` | ✅       | ❌         | ✅                      | ❌                             |
+
+モデルで補間されるのは、頂点ごと（`_BATCHID`、glTF の頂点の feature ID）または feature ID テクスチャ（`EXT_mesh_features`）で地物を識別するメッシュです。地物 ID を持たないメッシュの値は即座に反映されます。
+
 - **開始**: 1 回の `evaluate()` 呼び出しの transition は、すべて呼び出しが反映された時点に `delay` を足した時刻に始まります。負の `delay` を指定すると、補間は途中から始まります。
 - **変わらない値**: すでに向かっている値と同じ値に評価されたプロパティは何も始めません。そのため `layer.forceUpdate()` は、値の変わらない地物の実行中の transition に影響しません。
 - **割り込み**: 補間の途中で再び変わったプロパティは、その途中の値から始まります。
@@ -491,7 +503,7 @@ type EvaluatedTransition = {
 - **`show`**: 補間の間、地物は表示されたままです。表示に変わるときは補間の開始時に表示され、非表示に変わるときは補間の終了時に非表示になります。
 - **`width`**: 両方の幅が指定されているときに補間されます。マテリアルの幅への変更、またはマテリアルの幅からの変更は、補間の開始時に切り替わります。
 - **ドレープしたレイヤー**: `clampToGround` で描画するレイヤーは、transition の実行中、毎フレーム地物を地形のテクスチャに描き直します。
-- **イベント**: レイヤーは、最初の transition が `delay` の後に補間を始めると [`transitionStart`](../desc-types/#transitionstart) を、最後の 1 つが終わると [`transitionEnd`](../desc-types/#transitionend) を発火します。その間ビューは毎フレーム描画し、transition が `delay` を待っている間は描画しません。
+- **イベント**: レイヤーは、最初の transition が `delay` の後に補間を始めると [`transitionStart`](../desc-types/#transitionstart) を、最後の 1 つが終わると [`transitionEnd`](../desc-types/#transitionend) を発火します。その間ビューは毎フレーム描画し、transition が `delay` を待っている間は描画しません。モデルの地物は glTF マテリアルごとに別々に補間されるため、マテリアルごとの transition が時間的に重ならないときは、別々のタイルと同じく、それぞれについてイベントの組が発火します。
 
 曲線は関数 `ease(easing, t)` としても使えます。`t` は線形の進み具合（0〜1 にクランプ）です。独自のタイムラインを一時停止するアプリケーションは、これで transition が表示している値を計算します。
 

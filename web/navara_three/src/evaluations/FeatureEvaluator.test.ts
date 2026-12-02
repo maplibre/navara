@@ -656,6 +656,50 @@ describe("FeatureEvaluator", () => {
         getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming"),
       ).toBeUndefined();
     });
+
+    it("tells the mesh about a first color that equals the backfill", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ opacity: 0.8 }));
+      const needsUpdate = vi.spyOn(mesh, "needsUpdate");
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(1, 1, 1),
+        transition: { color: { duration: 300 } },
+      }));
+
+      expect(mesh.material.userData.defines.USE_BATCH_COLOR).toBe(true);
+      expect(needsUpdate).toHaveBeenCalled();
+    });
+
+    // user: transition-blends-or-applies-at-once
+    it("applies at once a property the mesh cannot blend", () => {
+      class ColorOnlyMesh extends TransitionMesh {
+        _getBatchTextureSupport(): BatchTextureSupport {
+          return {
+            scalars: ["height"],
+            vec3s: ["color"],
+            transitions: ["color"],
+          };
+        }
+      }
+      const mesh = new ColorOnlyMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ height: 1 }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "height")).toEqual([2]);
+    });
   });
   describe("batched line styles", () => {
     it("writes `blur` to the lineBlur slot, next to `width`", () => {
