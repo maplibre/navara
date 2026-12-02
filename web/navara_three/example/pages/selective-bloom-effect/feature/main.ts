@@ -9,6 +9,13 @@ import {
   TILES_3D_DATASETS,
 } from "../../../helpers/constants";
 
+/**
+ * `?layerEmissive=1` gives the label layer an emissive of its own and only
+ * TOKYO one per feature: the other labels keep the layer's glow.
+ */
+const layerEmissive =
+  new URLSearchParams(location.search).get("layerEmissive") === "1";
+
 const run = async () => {
   const view = new ThreeView<DefaultDescriptions>({
     debug: true,
@@ -126,14 +133,20 @@ const run = async () => {
       outlineColor: new Color().setStyle("#000000"),
       outlineWidth: 4,
       effectIds: [bloomEffect.id],
+      ...(layerEmissive && {
+        emissiveColor: new Color().setStyle("#ff8a3d"),
+        emissiveIntensity: 0.8,
+      }),
     },
   });
   textLayer.on("featureUpdated", ({ evaluator }) => {
     evaluator.evaluate(
       ({ properties }) => {
         const glow = (properties?.["glow"] as number) ?? 0;
+        const text = (properties?.["name"] as string) ?? "";
+        if (layerEmissive && text !== "TOKYO") return { text };
         return {
-          text: (properties?.["name"] as string) ?? "",
+          text,
           emissive: new Color().setStyle("#7fd0ff"),
           emissiveIntensity: glow,
         };
