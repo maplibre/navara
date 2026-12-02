@@ -1296,6 +1296,13 @@
         "applies": "reload"
       },
       {
+        "name": "dither",
+        "kind": "boolean",
+        "doc": "Fade instances in and out with a dither pattern as they thin out with distance or switch between levels of detail and the impostor. `false` switches them at once instead: they pop, but none shows half drawn. Defaults to `true`.",
+        "default": true,
+        "applies": "live"
+      },
+      {
         "name": "clampToGround",
         "kind": "boolean",
         "default": true,
@@ -1423,6 +1430,13 @@
         "doc": "Draw far instances as a baked image of the model (an impostor) instead of its triangles. Read when a tile is built. Defaults to `false` (`true` for trees).",
         "default": true,
         "applies": "reload"
+      },
+      {
+        "name": "dither",
+        "kind": "boolean",
+        "doc": "Fade instances in and out with a dither pattern as they thin out with distance or switch between levels of detail and the impostor. `false` switches them at once instead: they pop, but none shows half drawn. Defaults to `true`.",
+        "default": true,
+        "applies": "live"
       },
       {
         "name": "clampToGround",

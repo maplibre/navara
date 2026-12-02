@@ -635,6 +635,11 @@ pub struct ScatterMaterial {
     /// forest seen to the horizon. Read when a tile is built. Default
     /// `false`.
     pub impostor: bool,
+    /// Instances fade in and out with a dither pattern as they thin out with
+    /// distance or switch between levels of detail and the impostor. `false`
+    /// switches them at once instead: they pop, but none shows half drawn.
+    /// Default `true`.
+    pub dither: bool,
     pub clamp_to_ground: bool,
     /// Tint multiplied into the model's colors. Default white.
     pub color: u32,
@@ -666,6 +671,7 @@ impl Default for ScatterMaterial {
             height: 0.0,
             wind: 0.0,
             impostor: false,
+            dither: true,
             clamp_to_ground: true,
             color: 0xffffff,
             cast_shadow: false,

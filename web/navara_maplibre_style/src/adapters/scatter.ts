@@ -38,6 +38,7 @@ const NUMBER_FIELDS = [
 ] as const;
 const BOOLEAN_FIELDS = [
   "impostor",
+  "dither",
   "clampToGround",
   "castShadow",
   "receiveShadow",

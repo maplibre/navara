@@ -37,6 +37,7 @@ export default {
     lampHeading: "The lamps' heading from the street's direction",
     noimpostor: "Draw far street lamps in full",
     depth: "log for the logarithmic depth buffer",
+    nodither: "Trees switch level and thin out at once, without dithering",
   },
   evidenceFor: [],
 } satisfies DevPageMeta;

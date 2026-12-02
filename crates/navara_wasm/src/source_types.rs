@@ -1577,6 +1577,18 @@ mod tests {
         assert!(m.impostor);
     }
 
+    #[test]
+    fn dither_is_on_until_an_update_turns_it_off() {
+        let first = vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None);
+        assert!(only_scatter(&first).dither);
+        let off =
+            vector_desc(r#"{"trees": {"dither": false}}"#).appearances(Some(&geojson_desc(first)));
+        assert!(!only_scatter(&off).dither);
+        let kept =
+            vector_desc(r#"{"trees": {"density": 50}}"#).appearances(Some(&geojson_desc(off)));
+        assert!(!only_scatter(&kept).dither);
+    }
+
     // An update that leaves out `spacing`, `heading` or `size` keeps them;
     // one that sets them to `null` clears them.
     #[test]

@@ -39,7 +39,7 @@ Each instance has a position, a heading and a height of its own that stay the sa
 
 A tile draws at most [`maxPerTile`](#maxpertile) instances: an even share of the instances of the finer tiles, so zooming in only adds instances. A layer whose only material is `scatter` (or `trees`), on a `vector-tile` source with a URL, keeps loading finer tiles past the source's `maxZoom` until it draws every instance (zoom 17 at 300 per hectare). A layer that mixes `scatter` with other materials, or a PMTiles source, stops at `maxZoom`.
 
-Instances thin out with distance: each one dithers out once the instances of its level come closer than 8 pixels on screen. Without an [`impostor`](#impostor), an instance shorter than 2 pixels on screen also fades out. An instance out of view casts its shadow only while it is at least 2 pixels tall and close enough to the view for its shadow to fall in it (within 6 times its height, the shadow of a sun 10° above the horizon).
+Instances thin out with distance: each one dithers out once the instances of its level come closer than 8 pixels on screen (or disappears at once, with [`dither`](#dither) `false`). Without an [`impostor`](#impostor), an instance shorter than 2 pixels on screen also fades out. An instance out of view casts its shadow only while it is at least 2 pixels tall and close enough to the view for its shadow to fall in it (within 6 times its height, the shadow of a sun 10° above the horizon).
 
 Polygons have no filter of their own. To place instances in some polygons only, use a source layer that holds only them, list the property values each model is placed in with [`modelProperty`](#modelproperty), or hide the others with `show` from a [feature evaluator](../../../three/api/feature-evaluator/). A polygon whose value matches no model is skipped before its instances are placed; a polygon hidden with `show` still has its instances built.
 
@@ -80,7 +80,7 @@ Along a line, [`heading`](#heading) is measured from the line's direction. A row
 
 A model file can hold levels of detail as `MSFT_lod`, finest first. A level of `T` triangles finer than the coarsest is drawn only for instances at least `√(T / 0.25)` pixels tall on screen, so a detailed level costs nothing for small instances. The [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes such a file from a detailed model.
 
-With [`impostor`](#impostor), instances under 64 pixels tall are drawn as impostors, and taller ones as the model's coarsest level, however many triangles it has: a flat image of the model, seen from the direction closest to the camera's, lit by the model's normals. The images are made from the finest level when the model loads, two textures of 1024 × 1024 pixels per model. They use each part's base color, color texture, vertex colors and alpha test, and the parts' roughness and metalness averaged over their surfaces, so a model whose look depends on other material features differs as an impostor. Neighboring levels and the impostor dither over each other across 1.5 times the switch height.
+With [`impostor`](#impostor), instances under 64 pixels tall are drawn as impostors, and taller ones as the model's coarsest level, however many triangles it has: a flat image of the model, seen from the direction closest to the camera's, lit by the model's normals. The images are made from the finest level when the model loads, two textures of 1024 × 1024 pixels per model. They use each part's base color, color texture, vertex colors and alpha test, and the parts' roughness and metalness averaged over their surfaces, so a model whose look depends on other material features differs as an impostor. Neighboring levels and the impostor dither over each other across 1.5 times the switch height, or switch at once halfway through it with [`dither`](#dither) `false`.
 
 A detailed model without levels of detail draws all its triangles for every instance on screen. Turn on `impostor` for such a model when many instances are in view: a 5,000-triangle model at 3 per hectare over a city view drew 16 million triangles without impostors and 0.4 million with them.
 
@@ -160,6 +160,25 @@ Shadows come from the coarsest level and the impostor only.
   scatter: {
     url,
     density: 5
+  }
+}
+```
+
+### dither
+
+**Type:** `boolean | undefined`
+
+**Description:** Whether instances fade in and out with a dither pattern: as they thin out with distance, and as they switch between levels of detail and the impostor. With `false`, each of these switches at once, halfway through the range it would fade over: instances pop in and out, but none is drawn half faded. Applies at once.
+
+**Default:** `true`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    dither: false
   }
 }
 ```

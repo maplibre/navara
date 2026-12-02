@@ -34,6 +34,7 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   &lampHeading=0 (the lamps' heading from the street's direction)
 //   &noimpostor (draw far street lamps in full instead of as impostors)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
+//   &nodither (trees switch level and thin out at once, without dithering)
 // Trees are read from public/glTF/trees/<name>.glb (see its README); a name
 // with a slash is a path under public/, e.g. tmp-forest-models/fir in &models
 // for a model kept out of the repository.
@@ -145,6 +146,7 @@ const treesOf = (models: TreeModel[]) => ({
   modelProperty: params.get("modelProperty") ?? "subclass",
   density: 300,
   wind: Number(params.get("wind") ?? 0.03),
+  dither: !params.has("nodither"),
   castShadow: !params.has("noshadow"),
   receiveShadow: true,
 });

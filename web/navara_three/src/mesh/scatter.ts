@@ -265,6 +265,8 @@ type ScatterUniforms = {
   time: { value: number | null | undefined };
   /** Sway of an instance top, as a fraction of the instance's height. */
   wind: { value: number };
+  /** 1 to dither fades and hand-overs, 0 to switch at once halfway. */
+  dither: { value: number };
   /** The model's height in model units. */
   modelHeight: { value: number };
   /** Instance height on screen (CSS pixels) below which far forests thin out
@@ -281,6 +283,9 @@ type ScatterUniforms = {
  *   drawn in full until the ground under it is half its `instanceFadeMpp` meters
  *   per pixel, gone past it, and dithered (no blending, so it stays in the
  *   G-buffer) in between. An instance faded out is moved off screen.
+ * - Dither: without it (`dither` 0) every fade and hand-over switches at once
+ *   halfway through its range instead: instances pop, but none shows half
+ *   drawn.
  * - Levels: `edges` are the instance heights on screen (CSS pixels) where this
  *   representation takes over from the next coarser one (`x`, 0 for none)
  *   and hands over to the next finer one (`y`, 0 for none), each over
@@ -315,6 +320,7 @@ function applyScatterShader(
       nvrScatterScreenHeight: tree.screenHeight,
       nvrScatterTime: tree.time,
       nvrScatterWind: tree.wind,
+      nvrScatterDither: tree.dither,
       nvrScatterModelHeight: tree.modelHeight,
       nvrScatterThinBelow: tree.thinBelow,
       nvrScatterEdges: edges,
@@ -336,6 +342,7 @@ function applyScatterShader(
 uniform float nvrScatterScreenHeight;
 uniform float nvrScatterTime;
 uniform float nvrScatterWind;
+uniform float nvrScatterDither;
 uniform float nvrScatterModelHeight;
 uniform float nvrScatterThinBelow;
 uniform vec2 nvrScatterEdges;
@@ -354,6 +361,11 @@ ${IMPOSTOR_GLSL}`
 }
 /** The range of the dither noise this fragment keeps. */
 out vec2 nvrScatterKeep;
+/** 0 at a, 1 at b: a smooth ramp to dither over, or a step halfway between
+ * without dithering. */
+float nvrScatterRamp(float a, float b, float x) {
+  return nvrScatterDither > 0.5 ? smoothstep(a, b, x) : step(0.5 * (a + b), x);
+}
 void main() {`,
     );
     if (impostor) {
@@ -400,7 +412,7 @@ ${shadowOf ? "  mat4 nvrScatterMainModelView = nvrScatterMainFromShadow * modelV
   float mpp = depth * 2.0 / (${projection11} * max(nvrScatterScreenHeight, 1.0));
   // The instance's up axis in the tile's frame, its length the instance's scale.
   vec3 up = instanceMatrix[1].xyz;
-  float fade = 1.0 - smoothstep(0.5 * instanceFadeMpp, instanceFadeMpp, mpp);
+  float fade = 1.0 - nvrScatterRamp(0.5 * instanceFadeMpp, instanceFadeMpp, mpp);
   float scale2 = dot(up, up);
   float instanceHeight = sqrt(scale2) * nvrScatterModelHeight;
   float pixels = depth > 0.0 ? instanceHeight / mpp : -1.0;
@@ -411,11 +423,11 @@ ${shadowOf ? "  mat4 nvrScatterMainModelView = nvrScatterMainFromShadow * modelV
     float sine = max(abs(dot(normalize(foot - eye), normalize(up))), ${MIN_SINE.toFixed(3)});
     float spacing = ${SPACING_PER_FADE_MPP.toFixed(1)} * instanceFadeMpp;
     float least = instanceHeight / sqrt(${LAYERS.toFixed(1)} * sine);
-    float small = 1.0 - smoothstep(0.667 * nvrScatterThinBelow, nvrScatterThinBelow, pixels);
-    fade *= mix(1.0, smoothstep(0.7 * least, least, spacing), small);
+    float small = 1.0 - nvrScatterRamp(0.667 * nvrScatterThinBelow, nvrScatterThinBelow, pixels);
+    fade *= mix(1.0, nvrScatterRamp(0.7 * least, least, spacing), small);
   }
-  float rise = nvrScatterEdges.x > 0.0 ? smoothstep(nvrScatterEdges.x, ${HANDOVER.toFixed(1)} * nvrScatterEdges.x, pixels) : 1.0;
-  float fall = nvrScatterEdges.y > 0.0 ? smoothstep(nvrScatterEdges.y, ${HANDOVER.toFixed(1)} * nvrScatterEdges.y, pixels) : 0.0;
+  float rise = nvrScatterEdges.x > 0.0 ? nvrScatterRamp(nvrScatterEdges.x, ${HANDOVER.toFixed(1)} * nvrScatterEdges.x, pixels) : 1.0;
+  float fall = nvrScatterEdges.y > 0.0 ? nvrScatterRamp(nvrScatterEdges.y, ${HANDOVER.toFixed(1)} * nvrScatterEdges.y, pixels) : 0.0;
   nvrScatterKeep = vec2(fade * fall, fade * rise);
 ${
   impostor
@@ -738,6 +750,7 @@ class ScatterMaterials extends ModelMesh {
       screenHeight: ctx.uniforms.screenHeightPx,
       time: ctx.uniforms.time,
       wind: { value: material.wind ?? 0 },
+      dither: { value: material.dither === false ? 0 : 1 },
       modelHeight: { value: model.height },
       thinBelow: { value: THIN_BELOW },
     };
@@ -809,6 +822,7 @@ class ScatterMaterials extends ModelMesh {
   /** Applies the layer's changed material. */
   update(material: NavaraScatterMaterial) {
     this.uniforms.wind.value = material.wind ?? 0;
+    this.uniforms.dither.value = material.dither === false ? 0 : 1;
     this._update(modelMaterial(material), true);
   }
 }

@@ -564,6 +564,11 @@ pub struct ScatterMaterial {
     /// instead of its triangles. Read when a tile is built. Defaults to
     /// `false` (`true` for trees).
     pub impostor: Option<bool>,
+    /// Fade instances in and out with a dither pattern as they thin out with
+    /// distance or switch between levels of detail and the impostor. `false`
+    /// switches them at once instead: they pop, but none shows half drawn.
+    /// Defaults to `true`.
+    pub dither: Option<bool>,
     #[wasm_bindgen(js_name = clampToGround)]
     #[serde(rename = "clampToGround")]
     pub clamp_to_ground: Option<bool>,
@@ -615,6 +620,7 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
             height: Some(value.height),
             wind: Some(value.wind),
             impostor: Some(value.impostor),
+            dither: Some(value.dither),
             clamp_to_ground: Some(value.clamp_to_ground),
             color: Some(value.color),
             cast_shadow: Some(value.cast_shadow),
@@ -691,6 +697,7 @@ impl ScatterMaterial {
             height: self.height.unwrap_or(other.height),
             wind: self.wind.unwrap_or(other.wind),
             impostor: self.impostor.unwrap_or(other.impostor),
+            dither: self.dither.unwrap_or(other.dither),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
             color: self.color.unwrap_or(other.color),
             cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),
