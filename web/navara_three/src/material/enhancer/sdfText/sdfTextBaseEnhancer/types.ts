@@ -216,6 +216,7 @@ export type SdfTextBaseRefs = {
   /** Shared batch data texture ref (per-feature style); growth swaps its
    *  `.value` in place. */
   batchDataTexture?: UniformValue<DataTexture | null>;
+  nvr_transitionTime?: UniformValue<number>;
 };
 
 export type SdfTextBaseUniforms = Partial<SdfTextBaseRefs>;
@@ -279,5 +280,7 @@ export type SdfTextBaseMutates = Mutates<
      * batchTexture core, whose `.value` is swapped on growth).
      */
     setBatchDataTexture: (texture: UniformValue<DataTexture | null>) => void;
+    /** Set the transition clock ref of the batch texture. */
+    setBatchTransitionTime: (time: UniformValue<number>) => void;
   }
 >;

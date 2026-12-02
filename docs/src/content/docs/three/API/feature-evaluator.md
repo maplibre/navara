@@ -177,8 +177,8 @@ The callback function can return an object containing the following properties:
 | `outlineOpacity` | `number` | Outline or SDF halo opacity, range 0.0-1.0 (for text/billboard features). Overrides the material's `outlineOpacity` ([text](../../../three/material/text-material/#outlineopacity), [billboard](../../../three/material/billboard-material/#outlineopacity)) |
 | `outlineWidth` | `number` | Outline thickness in 1/64 em (for text features), or SDF halo width in screen pixels (for billboard features). Overrides the material's `outlineWidth` ([text](../../../three/material/text-material/#outlinewidth), [billboard](../../../three/material/billboard-material/#outlinewidth)) |
 | `outlineBlur` | `number` | Width over which the outline fades out, in 1/64 em (for text features) or screen pixels (for billboard features). Overrides the material's `outlineBlur` ([text](../../../three/material/text-material/#outlineblur), [billboard](../../../three/material/billboard-material/#outlineblur)) |
-| `emissive` | `Color` | Emissive color (for batched polygons/3D Tiles models/points/billboards/text, ignored on models without batch/feature ids). Pairs with `emissiveIntensity` and drives selective bloom. On text only the glyph fill glows, while the outline and background stay dark |
-| `emissiveIntensity` | `number` | Emissive intensity multiplier (for batched polygons/3D Tiles models/points/billboards/text) |
+| `emissive` | `Color` | Emissive color (for batched polygons/3D Tiles models/points/billboards/text, ignored on models without batch/feature ids). Pairs with `emissiveIntensity` and drives selective bloom. A feature given neither keeps the layer material's emissive; one given only `emissive` glows at intensity 1. On text only the glyph fill glows, while the outline and background stay dark |
+| `emissiveIntensity` | `number` | Emissive intensity multiplier (for batched polygons/3D Tiles models/points/billboards/text). A feature given only `emissiveIntensity` multiplies black, so `0` takes it out of the bloom |
 | `transition` | `EvaluatedTransition` | The timing of each property of the same result that moves to its new value (for polygon, polyline and model features). See [`Transition`](#transition-type) |
 
 :::note
@@ -499,16 +499,16 @@ type EvaluatedTransition = {
 
 | Property            | Polygons | Polylines | 3D Tiles and glTF models | Points and billboards | Text |
 | ------------------- | -------- | --------- | ------------------------ | --------------------- | ---- |
-| `color`             | ✅       | ✅        | ✅                       | ✅                    | ❌   |
-| `opacity`           | ✅       | ✅        | ✅                       | ✅                    | ❌   |
+| `color`             | ✅       | ✅        | ✅                       | ✅                    | ✅   |
+| `opacity`           | ✅       | ✅        | ✅                       | ✅                    | ✅   |
 | `show`              | ✅       | ✅        | ✅                       | ❌                    | ❌   |
 | `height`            | ✅       | ✅        | ❌                       | ❌                    | ❌   |
 | `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                    | ❌   |
 | `width`             | ❌       | ✅        | ❌                       | ❌                    | ❌   |
-| `emissive`          | ✅       | ❌        | ✅                       | ✅                    | ❌   |
-| `emissiveIntensity` | ✅       | ❌        | ✅                       | ✅                    | ❌   |
+| `emissive`          | ✅       | ❌        | ✅                       | ✅                    | ✅   |
+| `emissiveIntensity` | ✅       | ❌        | ✅                       | ✅                    | ✅   |
 
-A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once. Points and billboards place and declutter themselves from `show`, `size`, `height` and their other layout values, so those apply at once; to fade one in or out, give `opacity` a timing. Their material draws its emissive as the feature's color plus the emissive color, times the intensity, so an entering `emissive` starts from the emissive color and intensity alone. The values of text apply at once.
+A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once. Points and billboards place and declutter themselves from `show`, `size`, `height` and their other layout values, so those apply at once; to fade one in or out, give `opacity` a timing. Their material draws its emissive as the feature's color plus the emissive color, times the intensity, so an entering `emissive` starts from the emissive color and intensity alone. A feature that has no `emissive` or `emissiveIntensity` of its own draws the layer's, so its `emissive` moves from the layer's emissive color (times the layer's intensity when the result gives no `emissiveIntensity`) and its `emissiveIntensity` from the layer's intensity. Given only `emissiveIntensity`, it multiplies black. The bloom of a polygon or a model also adds the feature's color times the layer's intensity, which the start value leaves out. Text blends the same values, and applies its `show`, `text`, `size` and other layout values at once for the same reason. A label that draws nothing, while its font loads or while its text is empty or only whitespace, holds the transitions started meanwhile and plays each as if it were started when the label draws, after its own `delay`; the layer's events count them from then.
 
 - **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
 - **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.

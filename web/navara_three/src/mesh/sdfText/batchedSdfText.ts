@@ -17,15 +17,20 @@ import {
 import invariant from "tiny-invariant";
 
 import {
+  batchTransitionDefault,
+  getBatchTransitionTimeUniform,
   hasBatchScalarSlot,
+  holdBatchTransition,
   readBatchScalar,
   registerBatchedMaterial,
+  releaseBatchTransition,
   TEXT_BATCH_SUPPORT,
   unpackOrientation,
   updateBatchAttribute,
   type BatchAttributeDefaults,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
 } from "../../batchTexture";
 import {
   DECLUTTER_FADE_MS,
@@ -50,6 +55,10 @@ import {
 } from "../../material/orientation";
 import type { Anchor, Overlap, TextAlign, VariableAnchor } from "../../type";
 import { buildBatchIndexMap } from "../batchIndexMap";
+import {
+  createBatchTransitionTarget,
+  type BatchTransitionTarget,
+} from "../batchTransitionTarget";
 import { GEOMETRY_TYPES } from "../constants";
 import { InstancedMesh, type InstancedMeshOptions } from "../instanced";
 import type { PickableMesh } from "../pickableMesh";
@@ -242,6 +251,10 @@ type LabelRecord = {
   anchor: Float64Array;
 };
 
+/** Whether a label draws glyphs: shown, and its text has some (not blank). */
+const isDrawn = (record: LabelRecord): boolean =>
+  record.show && record.run !== null;
+
 /**
  * Every text label in a tile-layer, drawn in a single call.
  *
@@ -387,6 +400,21 @@ export class BatchedSdfTextMesh
   private readonly _pairGroup: number;
   /** Skips the per-frame fade walk entirely once everything has settled. */
   private _declutterAnimating = false;
+
+  /** Where the evaluator starts transitions; set by `_setupMaterial`. */
+  private _transitions!: BatchTransitionTarget;
+  /** Told when the transitions of this mesh start running and when they end. */
+  _onTransitionChange?: (running: boolean) => void;
+  /**
+   * The delay of each transition of a feature asked while none of its labels
+   * drew, by key. They are held until a label draws.
+   */
+  private _waitingTransitions = new Map<
+    number,
+    Map<BatchTransitionKey, number>
+  >();
+  /** Features with held transitions a label of which has started to draw. */
+  private _drawnWaiting = new Set<number>();
 
   private _enhancer: MaterialEnhancer<
     ShaderMaterial,
@@ -541,6 +569,46 @@ export class BatchedSdfTextMesh
       this.ctx.viewContext.getRenderer(),
     );
     this._enhancer.mutates().setBatchDataTexture(batchUniform);
+    const batchTransitionTime = getBatchTransitionTimeUniform(mat);
+    invariant(batchTransitionTime);
+    this._enhancer.mutates().setBatchTransitionTime(batchTransitionTime);
+    const target = createBatchTransitionTarget(
+      mat,
+      (key, out) => this._layerTransitionValue(key, out),
+      (running) => this._onTransitionChange?.(running),
+    );
+    this._transitions = {
+      ...target,
+      _updateBatchTransition: (batchId, key, to, start, timing, now) => {
+        // Labels keep their color and opacity, which later writes of the
+        // label (a new label, a material change) write through.
+        if (
+          (key === "color" || key === "opacity") &&
+          !this._setLabelStyle(batchId, key, to)
+        ) {
+          return false;
+        }
+        if (
+          !target._updateBatchTransition(batchId, key, to, start, timing, now)
+        ) {
+          return false;
+        }
+        if (!this._isFeatureDrawn(batchId)) {
+          let waiting = this._waitingTransitions.get(batchId);
+          if (!waiting) {
+            waiting = new Map();
+            this._waitingTransitions.set(batchId, waiting);
+          }
+          waiting.set(
+            key,
+            Number.isFinite(timing.start) ? timing.start - now : 0,
+          );
+          holdBatchTransition(mat, batchId, key);
+        }
+        return true;
+      },
+      _isShown: (batchIndex) => this._isFeatureShown(batchIndex),
+    };
 
     // One closure for the whole batch, where there used to be one per label.
     const state = this._enhancer.states();
@@ -559,6 +627,9 @@ export class BatchedSdfTextMesh
       // Keep atlas-size uniforms in sync with the (possibly resized) shared
       // DataTexture so glyph pixel rects always normalize to the right UV.
       mutates.updateAtlasSizes();
+      if (this._drawnWaiting.size > 0) {
+        this._releaseDrawnTransitions(performance.now());
+      }
     };
   }
 
@@ -1120,13 +1191,130 @@ export class BatchedSdfTextMesh
   }
 
   private _writeStyle(record: LabelRecord): void {
+    this._writeColor(record);
+    this._writeOpacity(record);
+  }
+
+  private _writeColor(record: LabelRecord): void {
     _tmpColor.setHex(record.colorHex);
     this._updateBatchAttribute(
       record.batchIndex,
       "color",
       _tmpColor.toArray(_tmpColorArray),
     );
+  }
+
+  private _writeOpacity(record: LabelRecord): void {
     this._updateBatchAttribute(record.batchIndex, "opacity", record.opacity);
+  }
+
+  /**
+   * Whether a label of the feature is shown, or would be when created: show
+   * lives on the labels, not in the batch data texture.
+   */
+  private _isFeatureShown(batchIndex: number): boolean {
+    for (const instanceIndex of this._instancesOfBatchIndex(batchIndex)) {
+      const record = this._labelByInstance[instanceIndex];
+      const shown = record
+        ? record.requestedShow
+        : !this._hiddenBeforeLabel.has(instanceIndex) &&
+          (this._material.show ?? true);
+      if (shown) return true;
+    }
+    return false;
+  }
+
+  /** Whether a label of the feature draws its glyphs. */
+  private _isFeatureDrawn(batchIndex: number): boolean {
+    for (const instanceIndex of this._instancesOfBatchIndex(batchIndex)) {
+      const record = this._labelByInstance[instanceIndex];
+      if (record && isDrawn(record)) return true;
+    }
+    return false;
+  }
+
+  /**
+   * Marks the held transitions of the feature of `record`, which has just
+   * started to draw, to start on the frame that draws it.
+   */
+  private _startWaitingTransitions(record: LabelRecord): void {
+    if (this._waitingTransitions.has(record.batchIndex)) {
+      this._drawnWaiting.add(record.batchIndex);
+    }
+  }
+
+  /**
+   * Starts at `now`, after their delays, the held transitions of the features
+   * that still draw since `_startWaitingTransitions` marked them: one time for
+   * every label a frame first draws.
+   */
+  private _releaseDrawnTransitions(now: number): void {
+    for (const batchIndex of this._drawnWaiting) {
+      const waiting = this._waitingTransitions.get(batchIndex);
+      if (!waiting || !this._isFeatureDrawn(batchIndex)) continue;
+      this._waitingTransitions.delete(batchIndex);
+      for (const [key, delay] of waiting) {
+        releaseBatchTransition(
+          this.material as ShaderMaterial,
+          batchIndex,
+          key,
+          now + delay,
+          now,
+        );
+      }
+    }
+    this._drawnWaiting.clear();
+  }
+
+  /** Where the evaluator starts transitions. */
+  _transitionTarget(): BatchTransitionTarget {
+    return this._transitions;
+  }
+
+  /**
+   * Records the target of a color or opacity transition on the labels of
+   * `batchIndex`, creating them as a plain write would. Returns whether the
+   * feature has a label.
+   */
+  private _setLabelStyle(
+    batchIndex: number,
+    key: "color" | "opacity",
+    to: ArrayLike<number | undefined>,
+  ): boolean {
+    let labeled = false;
+    for (const instanceIndex of this._instancesOfBatchIndex(batchIndex)) {
+      const record = this._ensureLabel(instanceIndex);
+      if (!record) continue;
+      labeled = true;
+      if (key === "color") {
+        record.colorHex = _tmpColor
+          .setRGB(to[0] ?? 0, to[1] ?? 0, to[2] ?? 0)
+          .getHex();
+      } else {
+        record.opacity = clamp01(to[0] ?? 1);
+      }
+    }
+    return labeled;
+  }
+
+  /** The value of `key` the material draws a feature with without batch values. */
+  private _layerTransitionValue(key: BatchTransitionKey, out: number[]) {
+    switch (key) {
+      case "color":
+        _tmpColor.setHex(this._material.color ?? 0xffffff).toArray(out);
+        return;
+      case "opacity":
+        out[0] = clamp01(this._material.opacity ?? 1);
+        return;
+      case "emissive":
+        _tmpColor.setHex(this._enhancer.states().emissiveColor).toArray(out);
+        return;
+      case "emissiveIntensity":
+        out[0] = this._enhancer.states().emissiveIntensity;
+        return;
+      default:
+        batchTransitionDefault(key, out);
+    }
   }
 
   /** A batch nobody outlines allocates no slots. */
@@ -1459,16 +1647,20 @@ export class BatchedSdfTextMesh
    */
   private _recomputeShow(record: LabelRecord): void {
     const next = record.requestedShow && !!record.text;
-    if (record.show === next) return;
-    record.show = next;
-    // A hidden label is not placed, so by the time it shows again its last
-    // decision is stale: it waits to be judged, as a new label does.
-    if (!next && this._isAlongLine(record)) {
-      this._labelData.setComponent(record.slot, LabelRow.PATH, 3, 1);
-      if (this._lineRejected) this._lineRejected[record.slot] = 1;
+    if (record.show !== next) {
+      record.show = next;
+      // A hidden label is not placed, so by the time it shows again its last
+      // decision is stale: it waits to be judged, as a new label does.
+      if (!next && this._isAlongLine(record)) {
+        this._labelData.setComponent(record.slot, LabelRow.PATH, 3, 1);
+        if (this._lineRejected) this._lineRejected[record.slot] = 1;
+      }
+      this._writeShow(record);
+      this._syncGlyphRefs(record);
     }
-    this._writeShow(record);
-    this._syncGlyphRefs(record);
+    // Also after a layout: a shown label of blank text draws once its text
+    // has glyphs.
+    if (isDrawn(record)) this._startWaitingTransitions(record);
   }
 
   /**
@@ -2286,7 +2478,7 @@ export class BatchedSdfTextMesh
       const record = this._ensureLabel(instanceIndex);
       if (!record) continue;
       record.colorHex = color.getHex();
-      this._writeStyle(record);
+      this._writeColor(record);
     }
   }
 
@@ -2510,7 +2702,7 @@ export class BatchedSdfTextMesh
       const record = this._ensureLabel(instanceIndex);
       if (!record) continue;
       record.opacity = clamp01(opacity);
-      this._writeStyle(record);
+      this._writeOpacity(record);
     }
   }
 
