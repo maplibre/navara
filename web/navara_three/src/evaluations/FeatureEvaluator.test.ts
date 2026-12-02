@@ -363,6 +363,7 @@ describe("FeatureEvaluator", () => {
   });
 
   describe("transitions", () => {
+    const blue = new Color().setRGB(0, 0, 1);
     class TransitionMesh extends BatchedFeatureMesh<
       BufferGeometry,
       MeshBasicMaterial
@@ -655,6 +656,20 @@ describe("FeatureEvaluator", () => {
       expect(
         getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming"),
       ).toBeUndefined();
+    });
+
+    it("enters a feature whose earlier values the mesh rejected", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      // The mesh has no emissive receiver.
+      evaluator.evaluate(() => ({ emissive: new Color().setRGB(1, 0, 0) }));
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(1, 0, 0),
+        transition: { color: { duration: 300, enter: blue } },
+      }));
+
+      expect(read(mesh, 0, "colorFrom")).toEqual([0, 0, 1]);
     });
 
     it("tells the mesh about a first color that equals the backfill", () => {

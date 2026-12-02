@@ -11,6 +11,8 @@ export default {
     "crates/navara_feature_component/src/geometry_builder.rs",
     "web/navara_three/src/mesh/sdfText/linePlacement.ts",
     "web/navara_three/src/event/feature.ts",
+    "web/navara_three/src/mesh/sprite/**",
+    "web/navara_three/src/mesh/sdfText/batchedSdfText.ts",
     "crates/navara_geometry/**",
     "crates/navara_geojson/**",
     "crates/navara_feature_component/**",
@@ -19,6 +21,13 @@ export default {
   ],
   lookFor:
     'The vector-layer `geometryTypes` option on inline GeoJSON (direct and clamped/tiled paths) and PLATEAU MVT: each pane combination rebuilds the layer, derived boundary lines and points take the fill\'s evaluated color, a click highlights every representation of the picked feature, the `stack` layer on the same source still gets its own features, and text/billboard `placement: "line"` anchors follow the lines.',
-  params: {},
+  params: {
+    text: "`1` to start with the text representation on",
+    billboard: "`1` to start with the billboard representation on",
+    transition:
+      "milliseconds the click highlight blends over (default 0: at once)",
+    highlight:
+      "`opacity` to fade the picked feature to 0.2 instead of coloring it",
+  },
   evidenceFor: [801, 824],
 } satisfies DevPageMeta;

@@ -95,8 +95,9 @@ export type BatchTextureState = {
   /** Keys whose transition slots are allocated. */
   transitions: Set<BatchTransitionKey>;
   /**
-   * One bit per batch that a write has given a value of any attribute, kept
-   * when the mesh type can blend transitions: a batch without it enters.
+   * One bit per batch that an evaluation has written a value of any attribute
+   * to (`writeEvaluatedBatchValues`), kept when the mesh type can blend
+   * transitions: a batch without it enters.
    */
   received?: Uint8Array;
   /**

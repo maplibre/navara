@@ -325,9 +325,13 @@ relocates:
 
 The timing backfills `(ENDED, 0, 0)`, a start before any clock value, so
 every feature shows its target. On a mesh type that can blend,
-`BatchTextureState.received` keeps one bit per feature that any write
-(`writeBatchAttribute`) has given a value of any attribute; a feature
-without it enters.
+`BatchTextureState.received` keeps one bit per feature that an evaluation
+has written a value of any attribute to; a feature without it enters.
+`FeatureEvaluator` runs each evaluation inside `writeEvaluatedBatchValues`,
+and only writes landing there set the bit. A write outside it sets nothing,
+since sprites and text write their material's values through to every
+feature (a material change, label creation) and those features have not been
+evaluated; a value the mesh type rejects sets nothing either.
 
 Allocating a key's slots adds it to `BatchTextureState.transitions`, which
 stamps `USE_BATCH_TRANSITION_<KEY>` on every attached material, like the
@@ -357,7 +361,10 @@ where `start` is `{ from, restart, enter, entering, hidden }`:
   `mesh/batchTransitionTarget.ts`): the value the layer draws a feature with,
   which for `color` and `emissive` is the layer material's rather than the
   backfill. On a model, `color` is the layer's `color` tint and `emissive`
-  the mesh material's emissive and intensity. `FeatureEvaluator` sets `entering` for a hidden
+  the mesh material's emissive and intensity. On sprites, it is the
+  material's color, opacity, emissive color and intensity; the sprite shader
+  draws the material's emissive as `(color + emissive) × intensity`, so an
+  entering feature's emissive starts without the `color` term. `FeatureEvaluator` sets `entering` for a hidden
   feature that is shown, and for every feature of a set on its first whole
   evaluation after `featureVisibilityChanged` shows the set again
   (`_markEntering`).
@@ -404,9 +411,9 @@ render the same blend.
 
 `nvr_transitionTime` is a `{ value }` ref on the `BatchTextureState`
 (`getBatchTransitionTimeUniform`), shared by every attached material. The
-polygon, polyline and model enhancers take it as their `batchTransitionTime`
-prop, passed once when the mesh registers its material, and the polygon
-outline binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
+polygon, polyline, model and sprite enhancers take it as their
+`batchTransitionTime` prop, passed once when the mesh registers its material,
+and the polygon outline binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
 the `performance.now()` clock (the main loop's frame time). Start times count
 from the same epoch, which keeps them small enough for float32: the epoch is
 set by the state's first transition and moved to `now` when a transition
@@ -435,7 +442,9 @@ throws so the disposal completes).
 `BatchedFeatureMesh` forwards `start` and `end` to `_onTransitionChange`,
 which `Layer` sets through its feature evaluators to emit `transitionStart`
 and `transitionEnd` when its first feature set starts moving and its last one
-stops. A feature set unregistered while it moves counts as stopped. A
+stops. A feature set unregistered while it moves counts as stopped.
+`InstancedSpriteMesh` reports through `createBatchTransitionTarget`
+(`mesh/batchTransitionTarget.ts`). A
 `ModelMesh` has one state per glTF material (the feature ID texture clones of
 one material share it) and reports running while any of them runs, so
 states whose transitions do not overlap in time report apart, like separate

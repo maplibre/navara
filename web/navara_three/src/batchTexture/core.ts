@@ -787,7 +787,9 @@ function writeBatchAttribute(
   const number = value as number;
   const vec3 = value as number[];
   const flag = value as boolean;
-  if (state.transitionKeys.size !== 0) markReceived(state, batchId);
+  if (evaluating > 0 && state.transitionKeys.size !== 0) {
+    markReceived(state, batchId);
+  }
 
   switch (attribute) {
     case "color": {
@@ -971,7 +973,7 @@ function markReceived(state: BatchTextureState, batchId: number): void {
   bits[batchId >> 3] |= 1 << (batchId & 7);
 }
 
-/** Whether a write has given one batch a value of any attribute. */
+/** Whether an evaluation has given one batch a value. */
 function hasReceived(state: BatchTextureState, batchId: number): boolean {
   const bits = state.received;
   return (
@@ -987,7 +989,25 @@ export function canBlendBatchTransition(
   return getBatchTextureState(material)?.transitionKeys.has(key) ?? false;
 }
 
-/** Whether a write has given one batch a value of any attribute. */
+/** How many `writeEvaluatedBatchValues` calls are running. */
+let evaluating = 0;
+
+/**
+ * Runs `write`, whose writes store evaluated values: each batch a write lands
+ * on no longer enters. Writes outside it mark nothing, so a mesh writing its
+ * material's values through to every batch leaves its unevaluated features
+ * entering, and a value the mesh type rejects marks nothing either.
+ */
+export function writeEvaluatedBatchValues(write: () => void): void {
+  evaluating++;
+  try {
+    write();
+  } finally {
+    evaluating--;
+  }
+}
+
+/** Whether an evaluation has given one batch a value. */
 export function hasBatchReceived(material: Material, batchId: number): boolean {
   const state = getBatchTextureState(material);
   return state !== undefined && hasReceived(state, batchId);
