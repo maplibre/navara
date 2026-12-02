@@ -13,6 +13,7 @@ export default {
     "web/navara_three/src/event/feature.ts",
     "web/navara_three/src/mesh/sprite/**",
     "web/navara_three/src/mesh/sdfText/batchedSdfText.ts",
+    "web/navara_three/src/batchTexture/core.ts",
     "crates/navara_geometry/**",
     "crates/navara_geojson/**",
     "crates/navara_feature_component/**",
@@ -28,6 +29,8 @@ export default {
       "milliseconds the click highlight blends over (default 0: at once)",
     highlight:
       "`opacity` to fade the picked feature to 0.2 instead of coloring it",
+    fadeIn:
+      "`1`, with `highlight=opacity`, to fade each feature in from 0 over `transition` as it enters (labels from when they first draw)",
   },
   evidenceFor: [801, 824],
 } satisfies DevPageMeta;

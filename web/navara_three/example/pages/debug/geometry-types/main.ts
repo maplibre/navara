@@ -287,6 +287,8 @@ const state = {
   transition: Number(query.get("transition") ?? 0),
   /** `opacity` fades the picked feature to 0.2 instead of coloring it. */
   highlight: query.get("highlight") === "opacity" ? "opacity" : "color",
+  /** With the `opacity` highlight, fades each feature in from 0 as it enters. */
+  fadeIn: query.get("fadeIn") === "1",
 };
 
 const geometryTypes = (m: {
@@ -487,7 +489,9 @@ const attachEvaluator = (
             color: new Color().setStyle(paletteColor(info)),
             opacity: isPickedFeature(info) ? 0.2 : 1,
             ...text,
-            transition: timing && { opacity: timing },
+            transition: timing && {
+              opacity: state.fadeIn ? { ...timing, enter: 0 } : timing,
+            },
           };
         }
         return {
