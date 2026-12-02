@@ -19,5 +19,5 @@ export default {
     delay:
       "Milliseconds between starting the zoom and the color update (default 100)",
   },
-  evidenceFor: [],
+  evidenceFor: [1072],
 } satisfies DevPageMeta;
