@@ -92,6 +92,38 @@ describe("JsStyleEngine", () => {
     });
   });
 
+  describe("global state", () => {
+    const stateEngine = new JsStyleEngine();
+    stateEngine.setGlobalState({ size: 4, kinds: ["park", "forest"] });
+    const radiusSpec = { type: "number" as const };
+
+    it("reads the global state in a value function", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["*", 2, ["global-state", "size"]],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(8);
+    });
+
+    it("reads the global state in a filter", () => {
+      const filter = stateEngine.createFilter(
+        ["in", ["get", "kind"], ["global-state", "kinds"]],
+        "circle",
+        "Point",
+      );
+      expect(filter({ properties: { kind: "forest" } })).toBe(true);
+      expect(filter({ properties: { kind: "water" } })).toBe(false);
+    });
+
+    it("reads an undeclared key as null", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["coalesce", ["global-state", "missing"], 3],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(3);
+    });
+  });
+
   describe("getPaintSpec", () => {
     it("should return spec for valid property", () => {
       const spec = engine.getPaintSpec("fill", "fill-color");

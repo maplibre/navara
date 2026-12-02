@@ -136,12 +136,19 @@ type LayerValueFn = ReturnType<StyleEngine["createValueFn"]>;
 /**
  * Compiled layer-level property functions. Zoom-following layers evaluate the
  * same property on every zoom change, and compiling an expression is the
- * costly part. A function depends only on the layer's expression and spec,
- * so it is kept for the lifetime of the layer object. Not keyed by engine: the
- * plugin uses a single engine, so a layer is never evaluated by two.
+ * costly part. A function depends on the layer's expression and spec and on
+ * the engine's global state, so it is kept per engine for the lifetime of the
+ * layer object: plugins built from one style object share its layers.
  */
-const layerValueFns = new WeakMap<StyleLayer, Map<string, LayerValueFn>>();
+const layerValueFns = new WeakMap<
+  StyleEngine,
+  WeakMap<StyleLayer, Map<string, LayerValueFn>>
+>();
 
+/**
+ * The cached function for a layer property. One that fails to compile warns
+ * once and evaluates to the spec default.
+ */
 function layerValueFn(
   engine: StyleEngine,
   styleLayer: StyleLayer,
@@ -150,13 +157,24 @@ function layerValueFn(
   expr: ValueExpression,
   spec: Parameters<StyleEngine["createValueFn"]>[1],
 ): LayerValueFn {
-  let byKey = layerValueFns.get(styleLayer);
-  if (!byKey) layerValueFns.set(styleLayer, (byKey = new Map()));
+  let byLayer = layerValueFns.get(engine);
+  if (!byLayer) layerValueFns.set(engine, (byLayer = new WeakMap()));
+  let byKey = byLayer.get(styleLayer);
+  if (!byKey) byLayer.set(styleLayer, (byKey = new Map()));
 
   const cacheKey = `${kind}:${key}`;
   let fn = byKey.get(cacheKey);
   if (!fn) {
-    fn = engine.createValueFn(expr, spec);
+    try {
+      fn = engine.createValueFn(expr, spec);
+    } catch (err) {
+      console.warn(
+        `Failed to evaluate ${key} for layer "${styleLayer.id}":`,
+        err,
+      );
+      const fallback = spec.default as ReturnType<LayerValueFn>;
+      fn = () => fallback;
+    }
     byKey.set(cacheKey, fn);
   }
   return fn;
@@ -185,29 +203,37 @@ function evaluateLayerProperty(
   const expr = values?.[key] ?? (spec.default as ValueExpression | undefined);
   if (expr === undefined) return undefined;
 
-  try {
-    return layerValueFn(
-      engine,
-      styleLayer,
-      kind,
-      key,
-      expr,
-      spec,
-    )({
-      properties: undefined,
-      zoom,
-    });
-  } catch (err) {
-    console.warn(
-      `Failed to evaluate ${key} for layer "${styleLayer.id}":`,
-      err,
-    );
-    return spec.default;
-  }
+  return layerValueFn(
+    engine,
+    styleLayer,
+    kind,
+    key,
+    expr,
+    spec,
+  )({
+    properties: undefined,
+    zoom,
+  });
 }
 
 function finiteOr(value: unknown, fallback: number): number {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
+}
+
+/**
+ * Whether a layer is shown: its `visibility` is not `"none"`. Only an
+ * expression (reading `global-state`) goes through the engine, so a constant
+ * also hides layer types the engine has no layout spec for.
+ */
+export function isLayerVisible(
+  styleLayer: StyleLayer,
+  engine: StyleEngine,
+): boolean {
+  const visibility: unknown = styleLayer.layout?.visibility;
+  if (!Array.isArray(visibility)) return visibility !== "none";
+  return (
+    evaluateLayerProperty(engine, styleLayer, "layout", "visibility") !== "none"
+  );
 }
 
 export type SymbolPlacement = "point" | "line" | "line-center";

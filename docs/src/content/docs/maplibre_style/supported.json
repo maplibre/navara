@@ -985,7 +985,7 @@
       "status": "⚠️"
     },
     "state": {
-      "status": "❌"
+      "status": "⚠️ Defaults only; no API to change the state"
     },
     "light": {
       "status": "❌"
@@ -1080,7 +1080,7 @@
     "status": "✅"
   },
   "state": {
-    "status": "❌"
+    "status": "⚠️ Defaults only; no API to change the state"
   },
   "types": {
     "color": {

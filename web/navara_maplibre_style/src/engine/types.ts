@@ -12,6 +12,7 @@ import type {
   TerrainSpecification,
   FontFacesSpecification,
   SpriteSpecification,
+  StateSpecification,
 } from "@maplibre/maplibre-gl-style-spec";
 
 /**
@@ -26,6 +27,7 @@ export type ParsedStyle = {
   sprite?: SpriteSpecification; // Icon sheets that icon-image names refer to
   glyphs?: string; // URL template for font glyphs (not supported, use font-faces instead)
   "font-faces"?: FontFacesSpecification; // Font face definitions
+  state?: StateSpecification; // Defaults read by ["global-state", key]
   metadata?: Record<string, unknown>; // Custom metadata
   // Camera initialization properties
   center?: [number, number]; // [lng, lat] in degrees

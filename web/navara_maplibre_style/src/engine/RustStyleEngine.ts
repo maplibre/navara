@@ -25,6 +25,12 @@ import type {
 } from "./types";
 
 export class RustStyleEngine implements StyleEngine {
+  private globalState: Record<string, unknown> = {};
+
+  setGlobalState(state: Record<string, unknown>): void {
+    this.globalState = state;
+  }
+
   createFilter(
     expr: FilterExpression,
     _layerType: LayerType,
@@ -35,7 +41,7 @@ export class RustStyleEngine implements StyleEngine {
       return () => true;
     }
     // Compile filter in WASM
-    const compiled = new CompiledFilter(expr);
+    const compiled = new CompiledFilter(expr, this.globalState);
 
     // Return evaluation function
     return (ctx: FeatureContext) => {
@@ -98,7 +104,7 @@ export class RustStyleEngine implements StyleEngine {
     let requiredProps: string[] | undefined;
     try {
       // Pass expected type for validation (matches JsStyleEngine behavior)
-      compiled = new CompiledExpression(expr, spec.type);
+      compiled = new CompiledExpression(expr, spec.type, this.globalState);
       requiredProps = compiled.getRequiredProperties() as string[] | undefined;
     } catch (e) {
       // If compilation fails and this looks like a literal array (paths, font names, etc.),

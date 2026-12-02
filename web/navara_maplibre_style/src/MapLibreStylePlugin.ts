@@ -31,6 +31,7 @@ import {
   colorReliefLayerFollowsZoom,
   getSymbolPlacement,
   hillshadeLayerFollowsZoom,
+  isLayerVisible,
   rasterLayerFollowsZoomRange,
   symbolLayerFollowsZoom,
   toLayerDescription,
@@ -386,6 +387,14 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     try {
       // Parse and validate the merged style
       this.parsedStyle = validateAndMigrateStyle(styleData);
+      this.engine.setGlobalState(
+        Object.fromEntries(
+          Object.entries(this.parsedStyle.state ?? {}).map(([key, schema]) => [
+            key,
+            schema.default ?? null,
+          ]),
+        ),
+      );
 
       // Check if style uses glyphs (not supported)
       const hasFontFaces = this.parsedStyle["font-faces"];
@@ -806,9 +815,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       throw new Error("Style not parsed yet");
     }
 
-    // Check visibility (layout property supported by all layer types)
     // Skip layers with visibility: "none"
-    if (styleLayer.layout?.visibility === "none") {
+    if (!isLayerVisible(styleLayer, this.engine)) {
       return;
     }
 

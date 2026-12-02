@@ -20,6 +20,13 @@ import type {
 
 export type StyleEngine = {
   /**
+   * Set the `{ key: value }` map that `["global-state", key]` reads, as
+   * maplibre-gl-js builds it from the style's root `state` defaults. Applies
+   * to filters and value functions created afterwards.
+   */
+  setGlobalState(state: Record<string, unknown>): void;
+
+  /**
    * Turn a filter expression into a boolean predicate function.
    *
    * @param expr - MapLibre filter expression (e.g., ["==", "type", "park"])

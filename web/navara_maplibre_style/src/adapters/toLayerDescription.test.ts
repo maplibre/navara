@@ -16,6 +16,7 @@ import {
   colorReliefLayerFollowsZoom,
   getSymbolPlacement,
   hillshadeLayerFollowsZoom,
+  isLayerVisible,
   rasterLayerFollowsZoomRange,
   symbolLayerFollowsZoom,
   toLayerDescription,
@@ -1399,5 +1400,53 @@ describe("toLayerDescription", () => {
         getSymbolPlacement(symbolLayer({ "symbol-placement": "line" })),
       ).toBe("point");
     });
+  });
+});
+
+describe("isLayerVisible", () => {
+  const layer = (type: string, visibility?: unknown) =>
+    ({
+      id: "l",
+      type,
+      source: "s",
+      ...(visibility !== undefined && { layout: { visibility } }),
+    }) as StyleLayer;
+  const engineWithState = (state: Record<string, unknown>) => {
+    const engine = new JsStyleEngine();
+    engine.setGlobalState(state);
+    return engine;
+  };
+
+  it("reads a constant, also for a layer type without a layout spec", () => {
+    const engine = new JsStyleEngine();
+    expect(isLayerVisible(layer("fill"), engine)).toBe(true);
+    expect(isLayerVisible(layer("fill", "visible"), engine)).toBe(true);
+    expect(isLayerVisible(layer("fill", "none"), engine)).toBe(false);
+    expect(isLayerVisible(layer("heatmap", "none"), engine)).toBe(false);
+  });
+
+  it("evaluates an expression with the engine's global state", () => {
+    const shared = layer("fill", ["global-state", "mode"]);
+    // Plugins built from one style object share its layers; each reads the
+    // state of its own engine.
+    expect(isLayerVisible(shared, engineWithState({ mode: "none" }))).toBe(
+      false,
+    );
+    expect(isLayerVisible(shared, engineWithState({ mode: "visible" }))).toBe(
+      true,
+    );
+    // An undeclared key reads as null and takes the default, "visible".
+    expect(isLayerVisible(shared, engineWithState({}))).toBe(true);
+  });
+
+  it("warns once for an expression that fails to compile", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const engine = new JsStyleEngine();
+    const broken = layer("fill", ["unknown-operator"]);
+
+    expect(isLayerVisible(broken, engine)).toBe(true);
+    expect(isLayerVisible(broken, engine)).toBe(true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    warn.mockRestore();
   });
 });
