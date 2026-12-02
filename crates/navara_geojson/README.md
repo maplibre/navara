@@ -48,7 +48,7 @@ All systems run in the `Update` schedule, chained in `VectorTileSet::Prepare` or
 | 2 | `parse_geojson` | When fetch completes, parses the response bytes into a `GeoJson` struct and stores it in `GeoJsonLayer.data` |
 | 3 | `construct_feature` | For layers with `Added` or `Changed` GeoJSON data, calls `geometry::construct_geometry()` to build and spawn batched feature entities |
 | 4 | `setup_tiled_geojson` | For layers with `clamp_to_ground` or `tiled` polygon/polyline appearances, sets up tiled rendering via `navara_geojson_vt` |
-| 5 | `update_geo_json_layer` | Applies appearance changes to existing rendered features |
+| 5 | `update_geo_json_layer` | Applies appearance changes to the layer's features, including those not transferred to a `RenderableFeature` yet (`UntransferredFeatureMaterials`), and to the layer and its tile source for the features built later (e.g. once the fetch lands) |
 | 6 | `delete_geo_json_layer` | Removes all entities and resources for deleted layers |
 
 ## GeometryBuilder & GeometryGroups
