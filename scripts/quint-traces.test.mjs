@@ -1,3 +1,40 @@
+// node --test scripts/quint-traces.test.mjs
+//
+// Faults planted by hand in quint-traces.mjs, each with the test that caught it
+// (run on a copy outside the repository with
+// `--test-skip-pattern="finds the quint this repository pins"`):
+//   sets left unsorted: "converts ITF values to plain JSON"
+//   unsafe integers accepted: "rejects what JSON cannot hold exactly"
+//   `#unserializable` accepted: "rejects what JSON cannot hold exactly"
+//   a variant without value kept as an object: "converts ITF values to plain JSON"
+//   `None` picks kept: "keeps the picks made and the variables changed"
+//   every variable written on every step: "keeps the picks made and the variables changed"
+//   no bare action step: "keeps the picks made and the variables changed"
+//   an ambiguous variable accepted: "fails on a variable that is missing or ambiguous"
+//   an empty action name accepted: "fails on a trace without action names"
+//   a trace without states accepted: "fails on a trace without action names"
+//   a violation ignored: "writes nothing when the model violates an invariant"
+//   every exit 1 taken for a violation: "reports any other failing run as a tool error"
+//   a signal or other non-zero exit ignored: "reports any other failing run as a tool error"
+//   a missing trace ignored: "reports any other failing run as a tool error"
+//   a run without observation counts accepted: "fails on a run that prints no observation counts"
+//   a zero observation count dropped: "reads every count, zero included"
+//   observations not written: "writes a header with the model hash, then one trace per line"
+//   colour left on: "runs quint with colour turned off"
+//   the given quint command ignored: "runs the installed CLI at the pinned version"
+//   quint not listed in package.json accepted: "asks for pnpm install when quint is missing or another version"
+//   another installed version accepted: "asks for pnpm install when quint is missing or another version"
+//   the header's version not the installed one: "writes a header with the model hash, then one trace per line"
+//   `--backend=typescript` not passed: "writes a header with the model hash, then one trace per line"
+//   the backend not in the header: "writes a header with the model hash, then one trace per line"
+//   the hash, seed or max steps not passed: "writes a header with the model hash, then one trace per line"
+//   no final newline: "writes a header with the model hash, then one trace per line"
+//   CRLF hashed as is: "hashes the model the same with CRLF and LF line ends"
+//   a missing output directory not created: "creates an output directory that does not exist yet"
+//   each instance written before the next one ran: "writes no instance when a later one fails"
+//   `--traces 0`, a missing `--main` or two model files accepted: "rejects incomplete or unknown options"
+//   a usage error exiting 1: "exits 2 on a usage error"
+
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -312,20 +349,3 @@ describe("runQuint", () => {
     }
   });
 });
-
-// Faults planted by hand in quint-traces.mjs, each seen failing this file
-// (run outside the repository with `--test-skip-pattern="finds the quint
-// this repository pins"`): sets left unsorted; unsafe integers or
-// `#unserializable` accepted; a variant without value kept as an object;
-// `None` picks kept; every variable written on every step; no bare action
-// step; an ambiguous, missing-action or empty trace accepted; a violation
-// ignored, or every exit 1 taken for one; a signal or quint error or a
-// missing trace ignored; a run without observation counts accepted; colour
-// left on; the given quint command ignored; quint not listed in package.json
-// or installed at another version accepted; the header's quint version not
-// the installed one; the typescript backend not passed or not in the header;
-// a missing output directory not created; each instance written before the
-// next one ran; CRLF
-// hashed as is; the hash, seed, max steps or observations (zero counts
-// included) not passed through; `--traces 0`, a missing `--main` or two
-// model files accepted; a usage error exiting 1; no final newline.

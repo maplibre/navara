@@ -34,125 +34,195 @@ pub(super) struct TraceFile {
     pub(super) traces: Vec<Vec<Step>>,
 }
 
-fn field<'a>(header: &'a Value, name: &str) -> &'a Value {
+fn field<'a>(header: &'a Value, name: &str) -> Result<&'a Value, String> {
     header
         .get(name)
-        .unwrap_or_else(|| panic!("the trace header has no `{name}`"))
+        .ok_or_else(|| format!("the header has no `{name}`"))
 }
 
-fn string(value: &Value) -> String {
-    value.as_str().expect("a string").to_string()
+fn string(value: &Value) -> Result<String, String> {
+    value
+        .as_str()
+        .map(str::to_string)
+        .ok_or_else(|| format!("{value} is not a string"))
 }
 
-fn parse_header(line: &str) -> Header {
-    let header: Value = serde_json::from_str(line).expect("the header is JSON");
-    Header {
-        model: string(field(&header, "model")),
-        sha256: string(field(&header, "sha256")),
-        quint: string(field(&header, "quint")),
-        backend: string(field(&header, "backend")),
-        main: string(field(&header, "main")),
-        seed: string(field(&header, "seed")),
-        traces: field(&header, "traces").as_u64().unwrap() as usize,
-        steps: field(&header, "steps").as_u64().unwrap() as usize,
-        vars: field(&header, "vars")
+fn count(value: &Value) -> Result<usize, String> {
+    value
+        .as_u64()
+        .map(|n| n as usize)
+        .ok_or_else(|| format!("{value} is not a count"))
+}
+
+fn parse_header(line: &str) -> Result<Header, String> {
+    let header: Value =
+        serde_json::from_str(line).map_err(|e| format!("the header is not JSON: {e}"))?;
+    let strings = |name: &str| -> Result<Vec<String>, String> {
+        field(&header, name)?
             .as_array()
-            .unwrap()
+            .ok_or_else(|| format!("the header's `{name}` is not an array"))?
             .iter()
             .map(string)
-            .collect(),
-        observations: field(&header, "observations")
-            .as_object()
-            .unwrap()
-            .iter()
-            .map(|(k, v)| (k.clone(), v.as_u64().unwrap()))
-            .collect(),
+            .collect()
+    };
+    let mut observations = BTreeMap::new();
+    for (k, v) in field(&header, "observations")?
+        .as_object()
+        .ok_or("the header's `observations` is not an object")?
+    {
+        observations.insert(k.clone(), count(v)? as u64);
     }
+    Ok(Header {
+        model: string(field(&header, "model")?)?,
+        sha256: string(field(&header, "sha256")?)?,
+        quint: string(field(&header, "quint")?)?,
+        backend: string(field(&header, "backend")?)?,
+        main: string(field(&header, "main")?)?,
+        seed: string(field(&header, "seed")?)?,
+        traces: count(field(&header, "traces")?)?,
+        steps: count(field(&header, "steps")?)?,
+        vars: strings("vars")?,
+        observations,
+    })
 }
 
-fn parse_step(value: Value) -> Step {
-    let object = |v: Option<&Value>| {
-        v.map(|v| v.as_object().unwrap().clone())
-            .unwrap_or_default()
+fn parse_step(value: Value) -> Result<Step, String> {
+    let object = |v: Option<&Value>| -> Result<Map<String, Value>, String> {
+        match v {
+            None => Ok(Map::new()),
+            Some(Value::Object(o)) => Ok(o.clone()),
+            Some(other) => Err(format!("{other} is not an object")),
+        }
     };
     match value {
-        Value::String(action) => Step {
+        Value::String(action) => Ok(Step {
             action,
             picks: Map::new(),
             vars: Map::new(),
-        },
-        Value::Array(parts) => Step {
-            action: string(&parts[0]),
-            picks: object(parts.get(1)),
-            vars: object(parts.get(2)),
-        },
-        other => panic!("a step is a string or an array: {other}"),
+        }),
+        Value::Array(parts) if !parts.is_empty() => Ok(Step {
+            action: string(&parts[0])?,
+            picks: object(parts.get(1))?,
+            vars: object(parts.get(2))?,
+        }),
+        other => Err(format!("a step is a string or an array: {other}")),
     }
 }
 
 impl TraceFile {
-    pub(super) fn read(path: &Path) -> Self {
-        let text = std::fs::read_to_string(path)
-            .unwrap_or_else(|e| panic!("cannot read {}: {e}", path.display()));
-        let mut lines = text.lines();
-        let header = parse_header(lines.next().expect("a header line"));
-        let traces: Vec<Vec<Step>> = lines
-            .map(|line| {
-                let steps: Vec<Value> = serde_json::from_str(line).expect("a trace is JSON");
-                steps.into_iter().map(parse_step).collect()
-            })
-            .collect();
-        assert_eq!(
-            traces.len(),
-            header.traces,
-            "{}: the header announces {} traces",
-            path.display(),
-            header.traces
-        );
-        for (t, trace) in traces.iter().enumerate() {
-            // `init` and then `steps` steps.
-            assert!(
-                trace.len() == header.steps + 1,
-                "{}: trace {} has {} steps, the header announces `init` and {}",
+    /// Reads the trace file of the instance `main`; every failure names the
+    /// file and the command that regenerates it.
+    pub(super) fn read(path: &Path, main: &str, origin: &Origin) -> Result<Self, String> {
+        let mut header = None;
+        Self::parse(path, &mut header).map_err(|what| {
+            format!(
+                "{}: {what}: regenerate it with\n  {}",
                 path.display(),
-                t + 1,
-                trace.len(),
-                header.steps
+                regenerate_command(origin, header.as_ref(), main)
+            )
+        })
+    }
+
+    fn parse(path: &Path, parsed_header: &mut Option<Header>) -> Result<Self, String> {
+        let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read it: {e}"))?;
+        let mut lines = text.lines();
+        let header = parse_header(lines.next().ok_or("the file is empty")?)?;
+        let (expected_traces, steps) = (header.traces, header.steps);
+        *parsed_header = Some(header);
+        let mut traces = vec![];
+        for (t, line) in lines.enumerate() {
+            let values: Vec<Value> = serde_json::from_str(line)
+                .map_err(|e| format!("trace {} is not a JSON array: {e}", t + 1))?;
+            // `init` and then `steps` steps.
+            if values.len() != steps + 1 {
+                return Err(format!(
+                    "trace {} has {} steps, the header announces `init` and {steps}",
+                    t + 1,
+                    values.len()
+                ));
+            }
+            traces.push(
+                values
+                    .into_iter()
+                    .map(parse_step)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("trace {}: {e}", t + 1))?,
             );
         }
-        Self { header, traces }
+        if traces.len() != expected_traces {
+            return Err(format!(
+                "it holds {} traces, the header announces {expected_traces}",
+                traces.len()
+            ));
+        }
+        Ok(Self {
+            header: parsed_header.take().unwrap(),
+            traces,
+        })
     }
 }
 
 /// The Quint backend `scripts/quint-traces.mjs` runs.
 const BACKEND: &str = "typescript";
 
+/// The settings the committed trace files are generated with.
+pub(super) struct Settings {
+    pub(super) model: String,
+    pub(super) vars: Vec<String>,
+    pub(super) seed: String,
+    pub(super) traces: usize,
+    pub(super) steps: usize,
+}
+
 /// Where a trace file came from, which decides the command that regenerates
 /// it.
 pub(super) enum Origin {
     /// Committed beside the model: regenerate every committed instance in
-    /// place.
-    Committed { instances: Vec<String> },
+    /// place, with the committed settings.
+    Committed {
+        instances: Vec<String>,
+        settings: Settings,
+    },
     /// Generated into another directory (a deep run): regenerate that file
-    /// there.
-    Elsewhere { dir: PathBuf },
+    /// there, with its own settings when its header is readable.
+    Elsewhere { dir: PathBuf, settings: Settings },
 }
 
-/// The command that regenerates the trace files of `origin` with the
-/// settings of `header`.
-pub(super) fn regenerate_command(header: &Header, origin: &Origin) -> String {
-    let (mains, out_dir) = match origin {
-        Origin::Committed { instances } => (instances.join(","), String::new()),
-        Origin::Elsewhere { dir } => (header.main.clone(), format!(" --out-dir {}", dir.display())),
+/// The command that regenerates the trace files of `origin`; `header` is
+/// the file's header when it could be read, `main` its instance.
+pub(super) fn regenerate_command(origin: &Origin, header: Option<&Header>, main: &str) -> String {
+    let command = |model: &str, mains: &str, vars: &[String], seed: &str, traces, steps| {
+        format!(
+            "node scripts/quint-traces.mjs {model} --main {mains} --vars {} --seed {seed} --traces {traces} --steps {steps}",
+            vars.join(",")
+        )
     };
-    format!(
-        "node scripts/quint-traces.mjs {} --main {mains} --vars {} --seed {} --traces {} --steps {}{out_dir}",
-        header.model,
-        header.vars.join(","),
-        header.seed,
-        header.traces,
-        header.steps
-    )
+    match (origin, header) {
+        (
+            Origin::Committed {
+                instances,
+                settings: s,
+            },
+            _,
+        ) => command(
+            &s.model,
+            &instances.join(","),
+            &s.vars,
+            &s.seed,
+            s.traces,
+            s.steps,
+        ),
+        (Origin::Elsewhere { dir, .. }, Some(h)) => format!(
+            "{} --out-dir {}",
+            command(&h.model, main, &h.vars, &h.seed, h.traces, h.steps),
+            dir.display()
+        ),
+        (Origin::Elsewhere { dir, settings: s }, None) => format!(
+            "{} --out-dir {}",
+            command(&s.model, main, &s.vars, "<its seed>", s.traces, s.steps),
+            dir.display()
+        ),
+    }
 }
 
 /// The model's hash, the same for a CRLF checkout (`scripts/quint-traces.mjs`
@@ -192,13 +262,24 @@ pub(super) fn check_stale(
             "were generated on Quint's `{}` backend, the script runs `{BACKEND}`",
             header.backend
         )
+    } else if let Origin::Committed { settings: s, .. } = origin
+        && (header.model != s.model
+            || header.vars != s.vars
+            || header.seed != s.seed
+            || header.traces != s.traces
+            || header.steps != s.steps)
+    {
+        format!(
+            "were generated with other settings than the committed ones (seed {}, {} traces of {} steps)",
+            header.seed, header.traces, header.steps
+        )
     } else {
         return Ok(());
     };
     Err(format!(
         "the traces of `{}` {why}: regenerate them with\n  {}",
         header.main,
-        regenerate_command(header, origin)
+        regenerate_command(origin, Some(header), &header.main)
     ))
 }
 
@@ -290,9 +371,20 @@ mod tests {
         }
     }
 
+    fn settings() -> Settings {
+        Settings {
+            model: "m.qnt".to_string(),
+            vars: vec!["a".to_string(), "b".to_string()],
+            seed: "7".to_string(),
+            traces: 3,
+            steps: 4,
+        }
+    }
+
     fn committed() -> Origin {
         Origin::Committed {
             instances: vec!["inst".to_string(), "other".to_string()],
+            settings: settings(),
         }
     }
 
@@ -349,6 +441,7 @@ mod tests {
         let header = header(sha256_hex(b"model"), "0.34.0");
         let deep = Origin::Elsewhere {
             dir: PathBuf::from("/tmp/deep"),
+            settings: settings(),
         };
         let err = check_stale(&header, b"model changed", "0.34.0", &deep).unwrap_err();
         assert!(
@@ -376,27 +469,91 @@ mod tests {
         assert!(err.contains("`rust` backend"), "{err}");
     }
 
-    /// A trace cut short but still valid JSON is rejected, not replayed
-    /// in part.
+    /// The committed command reproduces the committed files only when they
+    /// were generated with the committed settings.
     #[test]
-    #[should_panic(expected = "trace 2 has 2 steps")]
-    fn a_truncated_trace_is_rejected() {
-        let dir = std::env::temp_dir().join(format!("handover-trace-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("truncated.jsonl");
-        std::fs::write(
-            &path,
-            concat!(
-                r#"{"model":"m.qnt","sha256":"x","quint":"0.34.0","backend":"typescript","#,
-                r#""main":"inst","seed":"7","traces":2,"steps":2,"vars":[],"observations":{}}"#,
-                "\n",
-                r#"[["init",{"l":1}],"pass","pass"]"#,
-                "\n",
-                r#"[["init",{"l":1}],"pass"]"#,
-                "\n",
+    fn the_check_fails_on_committed_traces_with_other_settings() {
+        let mut other_seed = header(sha256_hex(b"model"), "0.34.0");
+        other_seed.seed = "1796180000".to_string();
+        let err = check_stale(&other_seed, b"model", "0.34.0", &committed()).unwrap_err();
+        assert!(
+            err.contains("other settings than the committed ones"),
+            "{err}"
+        );
+        let deep = Origin::Elsewhere {
+            dir: PathBuf::from("/tmp/deep"),
+            settings: settings(),
+        };
+        assert_eq!(check_stale(&other_seed, b"model", "0.34.0", &deep), Ok(()));
+    }
+
+    /// A directory removed when the test ends, also when it fails.
+    struct TempDir(PathBuf);
+
+    impl TempDir {
+        fn new(name: &str) -> Self {
+            let dir =
+                std::env::temp_dir().join(format!("handover-trace-{}-{name}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+
+        fn write(&self, name: &str, text: &str) -> PathBuf {
+            let path = self.0.join(name);
+            std::fs::write(&path, text).unwrap();
+            path
+        }
+    }
+
+    impl Drop for TempDir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    const HEADER: &str = concat!(
+        r#"{"model":"m.qnt","sha256":"x","quint":"0.34.0","backend":"typescript","#,
+        r#""main":"inst","seed":"7","traces":2,"steps":2,"vars":["a"],"observations":{}}"#,
+    );
+    const TRACE: &str = r#"[["init",{"l":1}],"pass","pass"]"#;
+
+    /// Why reading `path` fails.
+    fn read_failure(path: &Path, origin: &Origin) -> String {
+        match TraceFile::read(path, "inst", origin) {
+            Ok(_) => panic!("{} reads", path.display()),
+            Err(e) => e,
+        }
+    }
+
+    /// Each way a trace file can be broken names the file and the command
+    /// that regenerates it.
+    #[test]
+    fn a_broken_trace_file_names_itself_and_the_regeneration_command() {
+        let dir = TempDir::new("broken");
+        let cases = [
+            ("empty", String::new()),
+            ("cut", format!("{HEADER}\n{TRACE}\n{}\n", &TRACE[..20])),
+            ("fewer", format!("{HEADER}\n{TRACE}\n")),
+            // A trace cut short but still valid JSON is rejected, not
+            // replayed in part.
+            (
+                "truncated",
+                format!("{HEADER}\n{TRACE}\n[[\"init\",{{\"l\":1}}],\"pass\"]\n"),
             ),
-        )
-        .unwrap();
-        TraceFile::read(&path);
+        ];
+        let deep = Origin::Elsewhere {
+            dir: dir.0.clone(),
+            settings: settings(),
+        };
+        for (name, text) in cases {
+            let path = dir.write(&format!("handover.{name}.jsonl"), &text);
+            let err = read_failure(&path, &deep);
+            assert!(
+                err.contains(&path.display().to_string())
+                    && err.contains("node scripts/quint-traces.mjs")
+                    && err.contains(&format!("--out-dir {}", dir.0.display())),
+                "{name}: {err}"
+            );
+        }
     }
 }

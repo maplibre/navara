@@ -43,7 +43,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use scene::{TILES, Tiles, level_max_sse, model_id};
-use trace::{Origin, Step, TraceFile, check_stale};
+use trace::{Origin, Settings, Step, TraceFile, check_stale, regenerate_command};
 
 const DIR: &str = "src/tile/handover_model_tests";
 
@@ -177,33 +177,56 @@ fn read_model() -> Vec<u8> {
     std::fs::read(committed_dir().join("handover.qnt")).expect("the model")
 }
 
-/// The committed trace files, and the instances they hold.
-fn committed_trace_files() -> Vec<(PathBuf, String)> {
-    let mut files = vec![];
-    for entry in std::fs::read_dir(committed_dir()).unwrap() {
-        let path = entry.unwrap().path();
-        let name = path.file_name().unwrap().to_str().unwrap();
-        if let Some(main) = name
-            .strip_prefix("handover.")
-            .and_then(|n| n.strip_suffix(".jsonl"))
-        {
-            files.push((path.clone(), main.to_string()));
-        }
+/// The settings the committed trace files are generated with: the model's
+/// header comment gives the same command.
+fn committed_settings() -> Settings {
+    Settings {
+        model: format!("crates/navara_vector_tile/{DIR}/handover.qnt"),
+        vars: vec!["level".to_string(), "drawn".to_string()],
+        seed: "7".to_string(),
+        traces: 300,
+        steps: 30,
     }
-    files.sort();
-    assert!(
-        !files.is_empty(),
-        "no trace file in {}",
-        committed_dir().display()
-    );
-    files
 }
 
-fn committed_instances() -> Vec<String> {
-    committed_trace_files()
-        .into_iter()
-        .map(|(_, m)| m)
-        .collect()
+/// Every instance `OBSERVATIONS` lists, regenerated together.
+fn committed_origin() -> Origin {
+    Origin::Committed {
+        instances: OBSERVATIONS.iter().map(|(m, _)| m.to_string()).collect(),
+        settings: committed_settings(),
+    }
+}
+
+/// The trace file in `dir` of every instance `OBSERVATIONS` lists. Fails on
+/// a missing one, and on a trace file of an instance it does not list.
+fn committed_files(dir: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+    let regenerate = || regenerate_command(&committed_origin(), None, "");
+    let mut files = vec![];
+    for (main, _) in OBSERVATIONS {
+        let path = dir.join(format!("handover.{main}.jsonl"));
+        if !path.is_file() {
+            return Err(format!(
+                "{} is missing: regenerate the trace files with\n  {}",
+                path.display(),
+                regenerate()
+            ));
+        }
+        files.push((path, main.to_string()));
+    }
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))? {
+        let path = entry.map_err(|e| e.to_string())?.path();
+        let name = path.file_name().unwrap().to_string_lossy().to_string();
+        if name.starts_with("handover.")
+            && name.ends_with(".jsonl")
+            && !files.iter().any(|(p, _)| *p == path)
+        {
+            return Err(format!(
+                "{} holds an instance `OBSERVATIONS` does not list",
+                path.display()
+            ));
+        }
+    }
+    Ok(files)
 }
 
 fn repo_root() -> PathBuf {
@@ -259,14 +282,15 @@ fn trace_path(main: &str) -> (PathBuf, Origin) {
     let (dir, origin) = match std::env::var_os("NAVARA_HANDOVER_TRACES_DIR") {
         Some(dir) => {
             let dir = repo_root().join(dir);
-            (dir.clone(), Origin::Elsewhere { dir })
+            (
+                dir.clone(),
+                Origin::Elsewhere {
+                    dir,
+                    settings: committed_settings(),
+                },
+            )
         }
-        None => (
-            committed_dir(),
-            Origin::Committed {
-                instances: committed_instances(),
-            },
-        ),
+        None => (committed_dir(), committed_origin()),
     };
     (dir.join(format!("handover.{main}.jsonl")), origin)
 }
@@ -274,7 +298,7 @@ fn trace_path(main: &str) -> (PathBuf, Origin) {
 /// Replays every trace of the model instance `main`.
 fn replay(main: &str) {
     let (path, origin) = trace_path(main);
-    let file = TraceFile::read(&path);
+    let file = TraceFile::read(&path, main, &origin).unwrap_or_else(|e| panic!("{e}"));
     let header = &file.header;
     assert_eq!(header.main, main, "{}", path.display());
     for var in ["level", "drawn"] {
@@ -334,11 +358,12 @@ fn replay(main: &str) {
 fn every_committed_trace_file_matches_the_model() {
     let model = read_model();
     let pinned = pinned_quint();
-    let origin = Origin::Committed {
-        instances: committed_instances(),
-    };
-    for (path, main) in committed_trace_files() {
-        let header = TraceFile::read(&path).header;
+    let origin = committed_origin();
+    let files = committed_files(&committed_dir()).unwrap_or_else(|e| panic!("{e}"));
+    for (path, main) in files {
+        let header = TraceFile::read(&path, &main, &origin)
+            .unwrap_or_else(|e| panic!("{e}"))
+            .header;
         assert_eq!(header.main, main, "{}", path.display());
         if let Err(e) = check_stale(&header, &model, &pinned, &origin) {
             panic!("{e}");
@@ -347,6 +372,27 @@ fn every_committed_trace_file_matches_the_model() {
             panic!("{}: {e}", path.display());
         }
     }
+}
+
+/// A deleted trace file of an instance fails, and the command regenerates
+/// every instance.
+#[test]
+fn a_missing_trace_file_fails_the_check() {
+    let dir = std::env::temp_dir().join(format!("handover-missing-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("handover.belowRoot.jsonl"), "").unwrap();
+    let missing = committed_files(&dir);
+    std::fs::write(dir.join("handover.allLevels.jsonl"), "").unwrap();
+    std::fs::write(dir.join("handover.newInstance.jsonl"), "").unwrap();
+    let unlisted = committed_files(&dir);
+    std::fs::remove_dir_all(&dir).unwrap();
+    let err = missing.err().unwrap_or_default();
+    assert!(
+        err.contains("handover.allLevels.jsonl") && err.contains("--main allLevels,belowRoot"),
+        "{err}"
+    );
+    let err = unlisted.err().unwrap_or_default();
+    assert!(err.contains("handover.newInstance.jsonl"), "{err}");
 }
 
 #[test]

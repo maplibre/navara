@@ -289,6 +289,24 @@ impl Tiles {
     }
 }
 
+/// Whether two errors agree within a relative tolerance of 1e-9: far above
+/// the rounding of the trigonometry (about 1e-16) and far below the factor
+/// between two levels' errors (about 2).
+fn nearly_equal(a: f64, b: f64) -> bool {
+    (a - b).abs() <= 1e-9 * a.abs().max(b.abs())
+}
+
+/// The two z2 tiles are mirror images, so their errors agree up to the last
+/// bits of the trigonometry (`cos(90°)` is about 6e-17, not 0), which libm
+/// versions may round differently.
+#[test]
+fn the_errors_of_mirror_tiles_compare_within_rounding() {
+    let sse = 7.25_f64;
+    assert!(nearly_equal(sse, sse.next_up()));
+    assert!(nearly_equal(sse, sse.next_down().next_down()));
+    assert!(!nearly_equal(sse, sse * 1.001));
+}
+
 /// The max SSE selecting each level: between that level's error and the
 /// coarser one's, measured once on a probe app.
 pub(super) fn level_max_sse() -> &'static [f64; 3] {
@@ -301,7 +319,7 @@ pub(super) fn level_max_sse() -> &'static [f64; 3] {
             "the view must hold the model's tiles and no other"
         );
         assert!(
-            sse[2] == sse[3] && sse[2] < sse[1] && sse[1] < sse[0],
+            nearly_equal(sse[2], sse[3]) && sse[2] < sse[1] && sse[1] < sse[0],
             "{sse:?}"
         );
         [sse[0] * 2., (sse[0] + sse[1]) / 2., (sse[1] + sse[2]) / 2.]
