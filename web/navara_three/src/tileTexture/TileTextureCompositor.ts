@@ -55,6 +55,7 @@ import type {
   CompositeGlobals,
   CompositeOutputs,
   DirtyReason,
+  DrapeBakedMesh,
 } from "./types";
 
 const PREV_CLEAR_COLOR = new Color();
@@ -380,12 +381,16 @@ export class TileTextureCompositor {
    * Sources overlap, though: a vector tile carries a buffer of its
    * neighbors' features past its edge, and a coarser ancestor backing one
    * region spans finer sources too. Drawing both copies would blend a
-   * translucent layer twice along every tile seam and draw the clip edges of
-   * polygon outlines inside the neighbor, so when a source's frame covers only
-   * part of the target, or the layer has a `transparent` mesh, each source
-   * first claims its own tile frame in the stencil, minus what earlier
-   * sources claimed, and draws only there.
-   * Finer sources go first, so an ancestor fills only the gaps. A
+   * translucent layer twice along every tile seam, so in a layer with a
+   * `transparent` mesh each source first claims its own tile frame in the
+   * stencil, minus what earlier sources claimed, and draws only there. An
+   * opaque layer clips the same way, but only its polygon outlines
+   * (`DrapeBakedMesh.drapeClipsToTile`) and only where a source's tile covers
+   * part of the target: an outline's clip edge would show inside the
+   * neighbor, while a line reaching over the edge from the neighbor's buffer
+   * must be drawn. Finer sources go first, so an ancestor fills only the
+   * gaps. A pick bake has no stencil: each source whose tile covers part of
+   * the target draws inside its tile through the scissor, coarser first. A
    * source whose scene hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
    * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
@@ -444,22 +449,29 @@ export class TileTextureCompositor {
         }
         if (!sources.length) return null;
 
-        // What a source draws past its own frame (its clip buffer) shows in
-        // the target when the frame covers only part of it: a polygon
-        // outline along the clip edge, and a translucent layer blended twice
-        // where sources overlap. Only the MSAA target has a stencil buffer;
-        // pick bakes draw unclipped.
+        // What a source draws past its own tile (its clip buffer) lands on
+        // its neighbour's texels. A translucent layer would blend there
+        // twice, so all its meshes are clipped to their tile; in an opaque
+        // layer the copies match, except a polygon outline along the clip
+        // edge, which shows only where a source's tile covers part of the
+        // target. Lines stay unclipped, so a cap or side reaching over the
+        // edge from a neighbour's buffer is drawn. Only the MSAA target has
+        // a stencil buffer; a pick bake keeps each source to its tile with
+        // the scissor instead.
+        const transparent = sources.some((s) => s.scene.hasTransparentMesh);
+        const pastItsTile = sources.some(framesPastItsTile);
         const clip =
           antialias &&
-          sources.some(
-            (s) => s.scene.hasTransparentMesh || framesPastItsTile(s),
-          );
-        if (clip) {
-          // A finer source frames the terrain tile with a larger `uvScale`.
-          sources.sort(
-            (a, b) => b.uvScale[0] * b.uvScale[1] - a.uvScale[0] * a.uvScale[1],
-          );
-        }
+          (transparent ||
+            (pastItsTile && sources.some((s) => s.scene.hasTileClippedMesh)));
+        // A finer source frames the terrain tile with a larger `uvScale`. A
+        // clipped bake draws it first, so an ancestor fills only the texels
+        // it left; an unclipped one draws it last, over the ancestor.
+        const area = (s: { uvScale: [number, number] }) =>
+          s.uvScale[0] * s.uvScale[1];
+        if (clip) sources.sort((a, b) => area(b) - area(a));
+        else if (!antialias && pastItsTile)
+          sources.sort((a, b) => area(a) - area(b));
 
         // The framed camera works for both paths: it draws each source into
         // its sub-rect of whichever target is bound (the MSAA intermediate or
@@ -468,15 +480,18 @@ export class TileTextureCompositor {
           sources.forEach((s, i) => {
             const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
             if (!clip) {
+              const scissored = !antialias && framesPastItsTile(s);
+              if (scissored) this.scissorToSourceTile(s);
               this.renderer.render(s.scene, camera);
+              if (scissored) this.scissorToSourceTile(null);
               return;
             }
             const ref = FIRST_SOURCE_STENCIL_REF - i;
             this.stencilClaimMaterial.stencilRef = ref;
             this.renderer.render(this.stencilClaimScene, camera);
-            setStencilRef(s.scene, ref);
+            setStencilRef(s.scene, ref, transparent);
             this.renderer.render(s.scene, camera);
-            setStencilRef(s.scene, null);
+            setStencilRef(s.scene, null, true);
           });
         };
       },
@@ -645,6 +660,35 @@ export class TileTextureCompositor {
     this.msaaResolveMaterial.uniforms.map.value = texture;
     this.quadMesh.material = this.msaaResolveMaterial;
     this.renderer.render(this.quadScene, this.quadCamera);
+  }
+
+  /**
+   * Limit the draws into the bound render target to the texels a source's
+   * tile covers, or lift the limit with `null`. The window `uvOffset` /
+   * `uvScale` maps the target onto the source's UV, so the tile's `[0, 1]`
+   * lands on `(0 − uvOffset) / uvScale … (1 − uvOffset) / uvScale` of the
+   * target; edges round to the nearest texel, so neighbouring tiles share
+   * their edge without a gap.
+   */
+  private scissorToSourceTile(
+    source: { uvOffset: [number, number]; uvScale: [number, number] } | null,
+  ): void {
+    const target = this.renderer.getRenderTarget();
+    if (!target) return;
+    if (source) {
+      const [ox, oy] = source.uvOffset;
+      const [sx, sy] = source.uvScale;
+      const edge = (uv: number, offset: number, scale: number, size: number) =>
+        Math.round(Math.min(Math.max((uv - offset) / scale, 0), 1) * size);
+      const x0 = edge(0, ox, sx, target.width);
+      const x1 = edge(1, ox, sx, target.width);
+      const y0 = edge(0, oy, sy, target.height);
+      const y1 = edge(1, oy, sy, target.height);
+      target.scissor.set(x0, y0, x1 - x0, y1 - y0);
+    }
+    target.scissorTest = source !== null;
+    // three applies a target's scissor when the target is bound.
+    this.renderer.setRenderTarget(target);
   }
 
   /**
@@ -906,6 +950,10 @@ export class TileTextureCompositor {
   }
 }
 
+/** How far past `[0, 1]` a window may reach and still count as inside: the
+ * affines come from f32 math in Rust. */
+const FRAME_EPSILON = 1e-5;
+
 /** Whether the target shows more than the source tile: its window into the
  * source, `uvOffset`/`uvScale` in the source's UV, reaches past `[0, 1]`. */
 function framesPastItsTile({
@@ -915,15 +963,22 @@ function framesPastItsTile({
   uvOffset: [number, number];
   uvScale: [number, number];
 }): boolean {
-  return ox < 0 || oy < 0 || ox + sx > 1 || oy + sy > 1;
+  return (
+    ox < -FRAME_EPSILON ||
+    oy < -FRAME_EPSILON ||
+    ox + sx > 1 + FRAME_EPSILON ||
+    oy + sy > 1 + FRAME_EPSILON
+  );
 }
 
 /** Clip a vector scene's draws to the texels whose stencil equals `ref`, or
- * lift the clip with `null`. */
-const setStencilRef = (scene: Object3D, ref: number | null) => {
+ * lift the clip with `null`: every mesh with `all`, else only the meshes that
+ * must stay inside their tile (`DrapeBakedMesh.drapeClipsToTile`). */
+const setStencilRef = (scene: Object3D, ref: number | null, all: boolean) => {
   scene.traverse((object) => {
     const material = (object as Partial<Mesh>).material;
     if (!material) return;
+    if (!all && !(object as Partial<DrapeBakedMesh>).drapeClipsToTile) return;
     for (const m of Array.isArray(material) ? material : [material]) {
       m.stencilWrite = ref !== null;
       if (ref === null) continue;

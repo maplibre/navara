@@ -1,0 +1,113 @@
+/**
+ * `?case=row-edge`: caps of draped lines ending just south of a WebMercator
+ * tile row edge (the red line) on Geographic (quantized-mesh) terrain, where
+ * one terrain tile drapes the vector tiles on both sides of the edge.
+ *
+ * Each column is a 100 px line with round caps running north and ending 15,
+ * 25 and 35 px south of the edge, so its cap (50 px) reaches over it. The
+ * west group's layer also has a non-draped tiled polygon appearance and keeps
+ * the 1/64 clip buffer, so the tile north of the edge holds none of these
+ * ends: only the tile south of it draws their caps, and they must not be cut
+ * at the edge. The east group's layer drapes only, with the 1/4 buffer.
+ */
+import ThreeView, { Color } from "@navaramap/three";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+
+import { TERRAIN_DATASETS } from "../../../helpers/constants";
+
+const view = new ThreeView<DefaultDescriptions>();
+view.addPlugin(new DefaultPlugin());
+await view.init();
+
+const terrain = view.addSource({
+  type: "quantized-mesh",
+  url: TERRAIN_DATASETS.reearthQuantizedMesh.url,
+  maxZoom: 18,
+});
+view.addLayer({ type: "terrain", source: terrain });
+view.globe.color = new Color().setStyle("#ffffff");
+
+// The north edge of WebMercator z12 row 1616, an edge down to z8.
+const ROW = 1616;
+const edgeLat =
+  (Math.atan(Math.sinh(Math.PI * (1 - (2 * ROW) / 4096))) * 180) / Math.PI;
+const lng0 = 139.7;
+const HEIGHT = 12_000;
+const FOV = 50;
+const metersPerPx =
+  (2 * HEIGHT * Math.tan(((FOV / 2) * Math.PI) / 180)) /
+  view.canvas.clientHeight;
+const latPerPx = metersPerPx / 111_320;
+const lngPerPx = latPerPx / Math.cos((edgeLat * Math.PI) / 180);
+
+view.setCamera({
+  lng: lng0,
+  lat: edgeLat,
+  height: HEIGHT,
+  heading: 0,
+  pitch: -90,
+  roll: 0,
+  fov: FOV,
+});
+
+/** Distances of the line ends south of the edge, in px. */
+const DISTANCES = [15, 25, 35];
+/** Lines 200 px long, one column per distance from `x` px east of center. */
+const lines = (x: number): GeoJSON.FeatureCollection => ({
+  type: "FeatureCollection",
+  features: DISTANCES.map((d, i) => ({
+    type: "Feature",
+    properties: { d },
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [lng0 + (x + i * 140) * lngPerPx, edgeLat - (d + 200) * latPerPx],
+        [lng0 + (x + i * 140) * lngPerPx, edgeLat - d * latPerPx],
+      ],
+    },
+  })),
+});
+const polyline = {
+  color: new Color().setStyle("#000000"),
+  width: 100,
+  cap: "round" as const,
+  clampToGround: true,
+};
+view.addLayer({
+  type: "vector",
+  source: view.addSource({ type: "geojson", data: lines(-560) }),
+  polyline,
+  polygon: { tiled: true, clampToGround: false, color: new Color(0xff00ff) },
+});
+view.addLayer({
+  type: "vector",
+  source: view.addSource({ type: "geojson", data: lines(140) }),
+  polyline,
+});
+
+const edge = view.addSource({
+  type: "geojson",
+  data: {
+    type: "Feature",
+    properties: {},
+    geometry: {
+      type: "LineString",
+      coordinates: [
+        [lng0 - 700 * lngPerPx, edgeLat],
+        [lng0 + 700 * lngPerPx, edgeLat],
+      ],
+    },
+  },
+});
+view.addLayer({
+  type: "vector",
+  source: edge,
+  polyline: {
+    color: new Color().setStyle("#ff0000"),
+    width: 1,
+    clampToGround: true,
+  },
+});

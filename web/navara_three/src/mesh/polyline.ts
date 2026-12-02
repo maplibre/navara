@@ -739,6 +739,9 @@ export class PolylineMesh
     // stable drape source — the vector twin of a loaded raster texture.
     const shown = material.show ?? true;
     this.visible = enhancer.states().isTexturized ? shown : shown && active;
+    this.drapeClipsToTile =
+      enhancer.states().isTexturized &&
+      !!material.geometryTypes?.includes("polygon");
     this._layerColor = material.color ?? 0xffffff;
     this._layerHeight = material.height ?? 0;
     this.castShadow = !!material.castShadow;
@@ -819,6 +822,10 @@ export class PolylineMesh
 
   /** See {@link DrapeBakedMesh}. A draped line's width follows the zoom. */
   readonly drapeZoomDependent = true;
+
+  /** See {@link DrapeBakedMesh}. A polygon's outline runs along the edges
+   * where the tile clip cut its rings. */
+  drapeClipsToTile = false;
 
   get emissiveColor(): number {
     return this.getEnhancer().states().emissiveColor;

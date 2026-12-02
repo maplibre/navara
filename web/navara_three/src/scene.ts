@@ -38,6 +38,7 @@ export class TileScene extends Scene {
   private meshFlagsRevision = -1;
   private transparent = false;
   private zoomDependent = false;
+  private tileClipped = false;
 
   constructor(layerId: string, layerIndex: number) {
     super();
@@ -66,11 +67,22 @@ export class TileScene extends Scene {
     return this.zoomDependent;
   }
 
+  /**
+   * Whether a visible mesh of this scene must stay inside its tile in the
+   * bake (see {@link DrapeBakedMesh}), scanned like
+   * {@link hasTransparentMesh}.
+   */
+  get hasTileClippedMesh(): boolean {
+    this.scanMeshFlags();
+    return this.tileClipped;
+  }
+
   private scanMeshFlags() {
     if (this.meshFlagsRevision === this.revision) return;
     this.meshFlagsRevision = this.revision;
     this.transparent = false;
     this.zoomDependent = false;
+    this.tileClipped = false;
     for (const object of this.children) {
       if (!object.visible) continue;
       const mesh = object as Mesh<BufferGeometry, Material> &
@@ -80,6 +92,7 @@ export class TileScene extends Scene {
         mesh.material.opacity < 1 ||
         !!mesh.material.userData.defines?.USE_BATCH_SHOW_OPACITY;
       this.zoomDependent ||= !!mesh.drapeZoomDependent;
+      this.tileClipped ||= !!mesh.drapeClipsToTile;
     }
   }
 }

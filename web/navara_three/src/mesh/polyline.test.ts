@@ -143,6 +143,23 @@ describe("PolylineMesh per-feature blur", () => {
   });
 });
 
+describe("PolylineMesh drape clip", () => {
+  it("keeps a draped polygon outline inside its tile, not a line", () => {
+    const { mesh } = drapedPolyline();
+    const material = (geometryTypes: string[]) =>
+      ({
+        geometryTypes,
+        width: 6,
+        maxWidth: 1000,
+      }) as unknown as PolylineMaterial;
+
+    mesh._update(material(["line"]), true);
+    expect(mesh.drapeClipsToTile).toBe(false);
+    mesh._update(material(["polygon"]), true);
+    expect(mesh.drapeClipsToTile).toBe(true);
+  });
+});
+
 describe("PolylineMesh gradient", () => {
   const materialWithGradient = (
     gradient: { progress: number; color: number; opacity?: number }[],

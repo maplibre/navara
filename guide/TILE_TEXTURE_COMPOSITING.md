@@ -159,26 +159,35 @@ slot:
     `NormalBlending + transparent: false` to no blending), a sub-1
     per-feature opacity would land STRAIGHT in the target and the divide
     would brighten it by 1/α.
-  - **A translucent layer's sources draw only inside the texels they
-    claimed.** Sources overlap: an MVT tile carries its neighbors' features
+  - **Sources draw only inside the texels they claimed where a copy would
+    differ.** Sources overlap: a vector tile carries its neighbors' features
     in a buffer past its edge, and a coarser ancestor backing one region
     spans the finer sources too. Drawn twice, a translucent layer blends
-    twice along every tile seam; an opaque duplicate only covers an identical
-    texel. So in a layer with a `transparent` mesh
-    (`TileScene.hasTransparentMesh`, read from `DrapeBakedMesh.drapeTransparent`
-    since the bake material itself always blends, and cached until the
-    scene's `revision` moves), each source first draws a color-less quad over its own
-    `[-1, 1]` square that writes its stencil ref where no earlier source
-    wrote one, then draws its scene with the stencil test equal to that ref. Sources go finest
-    first with descending refs, so an ancestor fills only what the finer
-    sources left. A blend mode cannot replace this: it sees only the color
-    already in the target, not which source drew it, and an ancestor's
-    simplified outline doesn't match the finer copy anyway.
+    twice along every tile seam, and a polygon outline runs along the edge
+    where the tile clip cut its ring, inside the neighbor's square. So in a
+    layer with a `transparent` mesh (`TileScene.hasTransparentMesh`, read
+    from `DrapeBakedMesh.drapeTransparent` since the bake material itself
+    always blends), every mesh is clipped; in an opaque layer only the meshes
+    with `DrapeBakedMesh.drapeClipsToTile` (`TileScene.hasTileClippedMesh`:
+    a draped polyline with `geometryTypes` holding `"polygon"`), and only
+    when a source's square covers part of the target (Geographic terrain).
+    An opaque line stays unclipped: its copies match, and a cap or side
+    reaching over the edge from the neighbor's buffer must be drawn. The
+    flags are cached until the scene's `revision` moves. Each clipped source
+    first draws a color-less quad over its own `[-1, 1]` square that writes
+    its stencil ref where no earlier source wrote one, then draws its scene
+    with the stencil test equal to that ref. Sources go finest first with
+    descending refs, so an ancestor fills only what the finer sources left.
+    A blend mode cannot replace this: it sees only the color already in the
+    target, not which source drew it, and an ancestor's simplified outline
+    doesn't match the finer copy anyway.
   - **Pick bakes bypass MSAA** (`antialias: false`, driven by
     `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
-    exist. They render straight into the slot RT, hard-edged, and unclipped
-    since that RT has no stencil.
+    exist. They render straight into the slot RT, hard-edged. That RT has no
+    stencil, so a source whose square covers part of the target draws
+    through the scissor set to its square, coarser sources first, so a
+    buffer copy never leaves ids on a neighbor's texels.
 
   Do NOT batch a slot's sources into a single `render()` by reparenting their
   scenes under one wrapper: `TileScene`s live as children of their
