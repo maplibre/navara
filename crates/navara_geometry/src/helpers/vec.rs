@@ -1,3 +1,4 @@
+use approx::relative_eq;
 use navara_core::{Ellipsoid, LLE, Meters, xyz_to_vec3};
 use navara_math::{EPSILON10, Vec3};
 use radians::Radians;
@@ -5,11 +6,10 @@ use radians::Radians;
 /// Whether two positions are one, as Cesium's `Cartesian3.equalsEpsilon` with
 /// `EPSILON10` as both the relative and the absolute epsilon of each component.
 fn equals_epsilon10(a: Vec3, b: Vec3) -> bool {
-    let equal = |l: f64, r: f64| {
-        let diff = (l - r).abs();
-        diff <= EPSILON10 || diff <= EPSILON10 * l.abs().max(r.abs())
-    };
-    equal(a.x, b.x) && equal(a.y, b.y) && equal(a.z, b.z)
+    a.to_array()
+        .into_iter()
+        .zip(b.to_array())
+        .all(|(l, r)| relative_eq!(l, r, epsilon = EPSILON10, max_relative = EPSILON10))
 }
 
 /// The positions without each one equal to the last one kept, and with

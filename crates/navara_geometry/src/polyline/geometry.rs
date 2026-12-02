@@ -165,12 +165,26 @@ pub fn create_polyline_geometry(
         CRS::ESPG { code: _code } => unimplemented!(),
     };
 
+    // Only a polygon ring joins at its repeated vertex. An open polyline that
+    // happens to return to its start keeps both caps, and a ring left open by
+    // tile clipping has no repeated vertex to join.
+    let xy = |c: &LLE<f64, Radians>| (c.lng.val(), c.lat.val());
+    let closing_vertex = (options.ring
+        && cartographics.len() > 3
+        && ring_endpoints_coincide(
+            xy(&cartographics[0]),
+            xy(&cartographics[cartographics.len() - 1]),
+        ))
+    .then(|| cartographics.pop())
+    .flatten();
+
     // A step that leaves the wall's bottom in place would make a zero-length
     // segment: one only in height (the wall is built at fixed heights), or
     // between two coordinates of one point (a longitude of ±180°, a pole).
+    let bottom = |c: &LLE<f64, Radians>| get_position(ellipsoid, c, WALL_INITIAL_MIN_HEIGHT);
     let mut previous_bottom: Option<Vec3> = None;
     cartographics.retain(|cartographic| {
-        let bottom = get_position(ellipsoid, cartographic, WALL_INITIAL_MIN_HEIGHT);
+        let bottom = bottom(cartographic);
         let keep = previous_bottom
             .is_none_or(|previous| previous.distance(bottom) > MIN_SEGMENT_LENGTH_METERS);
         if keep {
@@ -178,19 +192,19 @@ pub fn create_polyline_geometry(
         }
         keep
     });
-    // Only a polygon ring joins at its repeated vertex. An open polyline that
-    // happens to return to its start keeps both caps, and a ring left open by
-    // tile clipping has no repeated vertex to join.
-    let closed_ring = options.ring
-        && cartographics.len() > 3
-        && cartographics
-            .first()
-            .zip(cartographics.last())
-            .is_some_and(|(first, last)| {
-                (first.lng.val() - last.lng.val()).abs() <= 1e-9
-                    && (first.lat.val() - last.lat.val()).abs() <= 1e-9
-                    && (first.height.val() - last.height.val()).abs() <= 1e-9
-            });
+    // The closing vertex stays, so the ring ends where it starts; the vertices
+    // before it that its step would leave in place go instead.
+    if let Some(closing_vertex) = closing_vertex {
+        let closing_bottom = bottom(&closing_vertex);
+        while cartographics
+            .last()
+            .is_some_and(|c| bottom(c).distance(closing_bottom) <= MIN_SEGMENT_LENGTH_METERS)
+        {
+            cartographics.pop();
+        }
+        cartographics.push(closing_vertex);
+    }
+    let closed_ring = closing_vertex.is_some() && cartographics.len() > 3;
     let cartographics_length = cartographics.len();
 
     if cartographics_length < 2 {
@@ -1156,10 +1170,10 @@ mod test {
 
     #[test]
     fn line_keeps_vertices_a_third_of_a_meter_apart() {
-        // standard: Cesium GroundPolylineGeometry (drops only a position within CesiumMath.EPSILON10 of the one before it)
+        // standard: Cesium GroundPolylineGeometry removes a position equal to the one before it (Cartographic.equalsEpsilon, 1e-10 rad); a volume line drops a position whose wall bottom lies within 1 mm of the one before it, a superset of that
         // ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L591
-        // A longitude on the f32 grid near 139.7°E (steps of 2.4e-7 rad) and
-        // one 5.8e-8 rad (0.3 m at 35.6°N) east of it cast to the same f32.
+        // Two positions 0.3 m apart along a parallel (5.8e-8 rad at 35.6°N)
+        // are two segment ends.
         let lng = f64::from(139.7_f64.to_radians() as f32);
         let lat = 35.6_f64.to_radians();
         let at = |lng: f64, lat: f64| LLE::<f64, radians::Radians>::from_float(lng, lat, 0.);
@@ -2068,6 +2082,49 @@ mod test {
         assert_eq!(table(true), [-1., -2., -3., -4.]);
         // The same positions as an open line have two ends.
         assert_eq!(table(false), [0., 1., 2., 3.]);
+    }
+
+    #[test]
+    fn ring_stays_closed_when_its_closing_vertex_repeats_the_one_before_in_height_only() {
+        // user: a ring that repeats its first vertex is joined at that seam (PolylineGeometryOptions::ring)
+        use crate::polyline::LINE_SEGMENT_TEXELS;
+
+        // The vertex before the closing one is the first vertex 5 m up: the
+        // wall bottoms of the two coincide, so the closing vertex is dropped
+        // as a zero-length step.
+        let corners = [
+            (0.0, 0.0, 0.),
+            (0.1, 0.0, 0.),
+            (0.1, 0.1, 0.),
+            (0.0, 0.1, 0.),
+            (0.0, 0.0, 5.),
+            (0.0, 0.0, 0.),
+        ];
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions: corners
+                    .iter()
+                    .map(|&(lng, lat, height)| {
+                        LLE::<f64, Degrees>::from_float(lng, lat, height).rad()
+                    })
+                    .collect(),
+                granularity: 0.0,
+                use_rte: true,
+                ring: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let marks: Vec<f32> = geometry
+            .attributes
+            .line_segments
+            .unwrap()
+            .data
+            .chunks(LINE_SEGMENT_TEXELS * 4)
+            .map(|entry| entry[11])
+            .collect();
+        assert_eq!(marks, [-1., -2., -3., -4.]);
     }
 
     /// `(line length, end mask)` carried by each vertex of a flat polyline.

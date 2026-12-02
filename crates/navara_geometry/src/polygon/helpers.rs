@@ -658,12 +658,35 @@ mod test {
     }
 
     #[test]
+    fn hole_without_area_leaves_the_outer_area() {
+        // user: bad-data-never-crashes
+        // A hole that runs back and forth along one segment keeps all four
+        // vertices: none is equal to the one before it.
+        let outer = [
+            (139.70, 35.60),
+            (139.74, 35.60),
+            (139.74, 35.64),
+            (139.70, 35.64),
+            (139.70, 35.60),
+        ]
+        .map(|(lng, lat)| ecef(lng, lat));
+        let hole = [
+            (139.71, 35.61),
+            (139.72, 35.62),
+            (139.71, 35.61),
+            (139.72, 35.62),
+        ]
+        .map(|(lng, lat)| ecef(lng, lat))
+        .to_vec();
+        assert_area(triangulated_and_enclosed_area(&outer, &[hole]));
+    }
+
+    #[test]
     fn ring_keeps_vertices_a_third_of_a_meter_apart() {
         // standard: Cesium Cartesian3.equalsEpsilon with CesiumMath.EPSILON10 (relative, then absolute)
         // ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Source/Core/Cartesian3.js#L779
-        // On the equator at 45°E, x and y are past 2^22 m, where f32 steps
-        // are 0.5 m: a vertex 0.3 m east of one on that grid casts to the
-        // same f32 coordinates.
+        // Two ring vertices 0.3 m apart, each with a vertex 100 m north of
+        // it: all four stay ring vertices.
         let snap = |v: f64| (v * 2.).round() / 2.;
         let p = ecef(45., 0.);
         let a = Vec3::new(snap(p.x), snap(p.y), 0.);
