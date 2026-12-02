@@ -258,34 +258,42 @@ impl GeoJsonVt {
     ///
     /// Returns:
     /// - [`PredictState::Matched`] — the tile already exists in the index.
-    /// - [`PredictState::Intersected`] — the tile doesn't exist yet, but an ancestor's
-    ///   feature bounding box overlaps this tile's extent, so a [`get_tile`](Self::get_tile)
+    /// - [`PredictState::Intersected`] — the tile doesn't exist yet, but the nearest
+    ///   existing ancestor's feature bounding box overlaps this tile's extent, so a
+    ///   [`get_tile`](Self::get_tile)
     ///   call would likely produce data.
-    /// - [`PredictState::NotFound`] — no ancestor features overlap this region.
+    /// - [`PredictState::NotFound`] — the nearest existing ancestor's features do not
+    ///   overlap this region, or that ancestor was split and its child toward this
+    ///   tile got no features.
     pub fn predict(&self, z: u32, x: u32, y: u32) -> PredictState {
-        // 1. Tile exists → Matched
-        if let Some(key) = self.key(z, x, y)
-            && self.tiles.contains_key(&key)
-        {
+        let Some(key) = self.key(z, x, y) else {
+            return PredictState::NotFound;
+        };
+        if self.tiles.contains_key(&key) {
             return PredictState::Matched;
         }
 
-        // 2. Walk up to find nearest ancestor tile
+        // The nearest existing ancestor decides, as in `get_tile`.
         let mut z0 = z;
         let mut x0 = x;
         let mut y0 = y;
         while z0 > 0 {
+            let child_bit = quadrant_bit(x0, y0);
             z0 -= 1;
             x0 >>= 1;
             y0 >>= 1;
-            if let Some(ancestor_key) = self.key(x0, y0, z0)
-                && let Some(ancestor_tile) = self.tiles.get(&ancestor_key)
-            {
-                if self.intersect_with_ancestor(ancestor_tile, z, x, y) {
-                    return PredictState::Intersected;
-                }
+            let ancestor_key = tile_key(x0, y0, z0);
+            let Some(ancestor_tile) = self.tiles.get(&ancestor_key) else {
+                continue;
+            };
+            let empty_child = self
+                .split_quadrants
+                .get(&ancestor_key)
+                .is_some_and(|quadrants| quadrants & child_bit == 0);
+            if empty_child || !self.intersect_with_ancestor(ancestor_tile, z, x, y) {
                 return PredictState::NotFound;
             }
+            return PredictState::Intersected;
         }
         PredictState::NotFound
     }
@@ -352,7 +360,7 @@ fn tile_geographic_bbox(z: u32, x: u32, y: u32) -> BBox {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::drill_down_tests::l_line;
+    use crate::drill_down_tests::{l_line, tile_lng_lat};
 
     fn sample_feature_collection() -> GeoJson {
         serde_json::from_str(
@@ -834,6 +842,76 @@ mod tests {
     /// inside the bounding box of `l_line(z, x, y)`.
     fn under_empty_quarter(z: u32, x: u32, y: u32) -> (u32, u32, u32) {
         (z + 3, (x << 3) + 4, (y << 3) + 3)
+    }
+
+    /// `predict` answers as `get_tile` would: the nearest existing ancestor
+    /// decides, and a split one's empty child has no data.
+    #[test]
+    fn test_predict_follows_the_nearest_existing_ancestor() {
+        let (pre_indexed, drilled) = ((2, 1, 1), (9, 300, 200));
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [
+                l_line(pre_indexed.0, pre_indexed.1, pre_indexed.2),
+                l_line(drilled.0, drilled.1, drilled.2),
+            ],
+        }))
+        .unwrap();
+        let opts = Options {
+            index_max_zoom: 2,
+            index_max_points: 0,
+            ..Default::default()
+        };
+        let mut vt = GeoJsonVt::new(&geojson, opts);
+        let bottom_left = |(z, x, y): (u32, u32, u32)| (z + 1, 2 * x, 2 * y + 1);
+        for tile in [pre_indexed, drilled] {
+            let (z, x, y) = bottom_left(tile);
+            assert!(vt.get_tile(z, x, y).is_some());
+        }
+
+        for (z, x, y) in [pre_indexed, drilled].map(|(z, x, y)| under_empty_quarter(z, x, y)) {
+            assert_eq!(vt.predict(z, x, y), PredictState::NotFound, "z{z}/{x}/{y}");
+            assert!(vt.get_tile(z, x, y).is_none());
+        }
+        // On the bottom edge of the L in the drilled tile's bottom-right
+        // quarter, which was not drilled.
+        let (z, x, y) = drilled;
+        let (z, x, y) = (z + 3, (x << 3) + 5, (y << 3) + 6);
+        assert_eq!(vt.predict(z, x, y), PredictState::Intersected);
+        assert!(vt.get_tile(z, x, y).is_some());
+    }
+
+    /// With features in two distant tiles, `predict` reads the tile above the
+    /// requested one, not an unrelated tile elsewhere.
+    #[test]
+    fn test_predict_reads_the_ancestor_not_another_tile() {
+        // z5/6/3 lies under z4/3/1. A walk that swaps the coordinates of z4/3/1
+        // reads z3/1/4, which holds the other point.
+        let (target, elsewhere) = ((5, 6, 3), (3, 1, 4));
+        let point = |tile| {
+            serde_json::json!({
+                "type": "Feature",
+                "properties": {},
+                "geometry": { "type": "Point", "coordinates": tile_lng_lat(tile, 0.5, 0.5) },
+            })
+        };
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [point(target), point(elsewhere)],
+        }))
+        .unwrap();
+        let opts = Options {
+            index_max_zoom: 4,
+            index_max_points: 0,
+            ..Default::default()
+        };
+        let mut vt = GeoJsonVt::new(&geojson, opts);
+        let (z, x, y) = elsewhere;
+        assert!(vt.has_tile(z, x, y), "the tile a swapped walk reads exists");
+        let (z, x, y) = target;
+        assert!(!vt.has_tile(z, x, y));
+        assert_eq!(vt.predict(z, x, y), PredictState::Intersected);
+        assert!(vt.get_tile(z, x, y).is_some());
     }
 
     /// standard: geojson-vt getTile, the first existing ancestor decides: one

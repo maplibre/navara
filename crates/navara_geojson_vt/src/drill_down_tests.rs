@@ -1,7 +1,8 @@
 //! user: optimization-preserves-result — drill-down caches tiles, and
 //! `remove_tile` evicts them in any order (`GeoJsonTileSource::evict_tile`);
 //! whatever was requested and evicted before, `get_tile` returns what a fresh
-//! index returns for the same tile.
+//! index returns for the same tile, and `predict` never says `NotFound` for a
+//! tile that has data.
 
 use std::cell::{Cell, RefCell};
 
@@ -10,7 +11,7 @@ use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestCaseError, TestRunner};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::{GeoJsonVt, Options, WalkCounts};
+use crate::{GeoJsonVt, Options, PredictState, WalkCounts};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`.
 const PR_SEED: u64 = 1;
@@ -47,19 +48,23 @@ fn anchors() -> Vec<[f64; 2]> {
     anchors
 }
 
+/// The longitude and latitude of the point at `(fx, fy)` of tile `z/x/y`, as
+/// fractions of its size.
+pub(crate) fn tile_lng_lat((z, x, y): Coords, fx: f64, fy: f64) -> [f64; 2] {
+    let size = 1.0 / f64::from(1u32 << z);
+    let (mx, my) = ((f64::from(x) + fx) * size, (f64::from(y) + fy) * size);
+    let lat = (std::f64::consts::PI * (1.0 - 2.0 * my))
+        .sinh()
+        .atan()
+        .to_degrees();
+    [mx * 360.0 - 180.0, lat]
+}
+
 /// An L-shaped line through the centers of the top-left, bottom-left and
 /// bottom-right quarters of tile `z/x/y`: the top-right quarter gets no
 /// feature, but lies partly inside the line's bounding box.
 pub(crate) fn l_line(z: u32, x: u32, y: u32) -> serde_json::Value {
-    let size = 1.0 / f64::from(1u32 << z);
-    let lng_lat = |fx: f64, fy: f64| {
-        let (mx, my) = ((f64::from(x) + fx) * size, (f64::from(y) + fy) * size);
-        let lat = (std::f64::consts::PI * (1.0 - 2.0 * my))
-            .sinh()
-            .atan()
-            .to_degrees();
-        [mx * 360.0 - 180.0, lat]
-    };
+    let lng_lat = |fx: f64, fy: f64| tile_lng_lat((z, x, y), fx, fy);
     serde_json::json!({
         "type": "Feature",
         "properties": {},
@@ -70,7 +75,7 @@ pub(crate) fn l_line(z: u32, x: u32, y: u32) -> serde_json::Value {
     })
 }
 
-type Coords = (u32, u32, u32);
+pub(crate) type Coords = (u32, u32, u32);
 
 #[derive(Debug, Clone)]
 enum Action {
@@ -275,6 +280,7 @@ fn run(
             Action::GetEvicted(_) | Action::EmptyQuarter(..) => {}
             Action::Get(c) => {
                 let (z, x, y) = c;
+                let predicted = vt.predict(z, x, y);
                 let walks = vt.walks;
                 let got = features(&mut vt, c);
                 reach.add(walks, vt.walks);
@@ -286,6 +292,17 @@ fn run(
                     return Err(format!(
                         "step {step}: z{z}/{x}/{y} is {got:?}, a fresh index has {want:?}; \
                          actions: {actions:?}"
+                    ));
+                }
+                // `predict` never rules out a tile that has data.
+                if predicted == PredictState::NotFound
+                    && want.is_some()
+                    && !(only_in_buffer(&mut GeoJsonVt::new(geojson, options()), c)
+                        && !unmasked(BUFFER_ONLY_TILE))
+                {
+                    return Err(format!(
+                        "step {step}: predict says z{z}/{x}/{y} has no data, a fresh index has \
+                         {want:?}; actions: {actions:?}"
                     ));
                 }
             }
