@@ -9,6 +9,7 @@ allowBuilds:
   canvas: true
   esbuild: true
   msw: false
+  protobufjs: false
   sharp: true
   unrs-resolver: false
   workerd: true

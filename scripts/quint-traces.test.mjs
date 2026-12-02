@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
@@ -11,6 +11,7 @@ import {
   compactTrace,
   fromItf,
   generate,
+  installedQuint,
   main,
   parseCli,
   parseObservations,
@@ -147,7 +148,7 @@ describe("generate", () => {
       }
       return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
-    return { run, calls };
+    return { version: "0.0.0-fake", run, calls };
   }
 
   const options = (outDir, mains = ["inst"]) => ({
@@ -163,7 +164,7 @@ describe("generate", () => {
   it("writes a header with the model hash, then one trace per line", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
     const fake = fakeQuint({ count: 2 });
-    const [{ path }] = generate(options(outDir), fake.run);
+    const [{ path }] = generate(options(outDir), fake);
     assert.equal(path, join(outDir, "m.inst.jsonl"));
     const lines = readFileSync(path, "utf8").split("\n");
     assert.equal(lines.at(-1), "", "the file ends with a newline");
@@ -174,7 +175,7 @@ describe("generate", () => {
       {
         model: undefined,
         sha256: undefined,
-        quint: "0.34.0",
+        quint: "0.0.0-fake",
         main: "inst",
         seed: "11",
         traces: 2,
@@ -194,7 +195,7 @@ describe("generate", () => {
   it("writes nothing when the model violates an invariant", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
     const fake = fakeQuint({ count: 2, status: 1, stdout: VIOLATION });
-    assert.throws(() => generate(options(outDir), fake.run), ViolationError);
+    assert.throws(() => generate(options(outDir), fake), ViolationError);
     assert.deepEqual(readdirSync(outDir), []);
   });
 
@@ -209,9 +210,9 @@ describe("generate", () => {
       // Killed by a signal.
       fakeQuint({ count: 2, status: null }),
     ]) {
-      assert.throws(() => generate(options(outDir), fake.run), (e) => e instanceof ToolError);
+      assert.throws(() => generate(options(outDir), fake), (e) => e instanceof ToolError);
     }
-    assert.throws(() => generate(options(outDir), fakeQuint({ count: 1 }).run), /wrote 1 traces, expected 2/);
+    assert.throws(() => generate(options(outDir), fakeQuint({ count: 1 })), /wrote 1 traces, expected 2/);
     assert.deepEqual(readdirSync(outDir), []);
   });
 
@@ -219,7 +220,7 @@ describe("generate", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
     const coloured = "\u001b[33mx\u001b[39m was observed in \u001b[32m1\u001b[39m trace(s)";
     for (const stdout of ["", coloured]) {
-      assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, stdout }).run), /no observation counts/);
+      assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, stdout })), /no observation counts/);
     }
     assert.deepEqual(readdirSync(outDir), []);
   });
@@ -227,7 +228,7 @@ describe("generate", () => {
   it("writes no instance when a later one fails", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
     const fake = fakeQuint({ count: 2, byMain: { second: { status: 1, stdout: VIOLATION } } });
-    assert.throws(() => generate(options(outDir, ["first", "second"]), fake.run), ViolationError);
+    assert.throws(() => generate(options(outDir, ["first", "second"]), fake), ViolationError);
     assert.equal(fake.calls.length, 2);
     assert.deepEqual(readdirSync(outDir), []);
   });
@@ -239,11 +240,52 @@ describe("generate", () => {
     writeFileSync(lf, "module m {}\n// a\n");
     const hashOf = (path) => {
       const outDir = mkdtempSync(join(tmp, "out-"));
-      const [{ path: out }] = generate({ ...options(outDir), model: path }, fakeQuint({ count: 2 }).run);
+      const [{ path: out }] = generate({ ...options(outDir), model: path }, fakeQuint({ count: 2 }));
       return JSON.parse(readFileSync(out, "utf8").split("\n")[0]).sha256;
     };
     assert.equal(hashOf(crlf), hashOf(lf));
     assert.equal(hashOf(lf), sha256(Buffer.from("module m {}\n// a\n")));
+  });
+});
+
+describe("installedQuint", () => {
+  /** A repository root that pins `pinned` and has `installed` in node_modules. */
+  function root({ pinned, installed }) {
+    const dir = mkdtempSync(join(tmp, "root-"));
+    const devDependencies = pinned ? { "@informalsystems/quint": pinned } : {};
+    writeFileSync(join(dir, "package.json"), JSON.stringify({ devDependencies }));
+    if (installed) {
+      const pkg = join(dir, "node_modules", "@informalsystems", "quint");
+      mkdirSync(join(pkg, "dist"), { recursive: true });
+      writeFileSync(
+        join(pkg, "package.json"),
+        JSON.stringify({ name: "@informalsystems/quint", version: installed, bin: { quint: "dist/cli.js" } }),
+      );
+      writeFileSync(join(pkg, "dist", "cli.js"), "console.log(`quint ${process.argv.slice(2).join(' ')}`);\n");
+    }
+    return dir;
+  }
+
+  it("runs the installed CLI at the pinned version", () => {
+    const quint = installedQuint(root({ pinned: "0.34.0", installed: "0.34.0" }));
+    assert.equal(quint.version, "0.34.0");
+    assert.deepEqual(quint.run(["run", "m.qnt"]), { status: 0, stdout: "quint run m.qnt\n", stderr: "" });
+  });
+
+  it("asks for pnpm install when quint is missing or another version", () => {
+    assert.throws(() => installedQuint(root({ pinned: "0.34.0" })), /not installed: run `pnpm install`/);
+    assert.throws(
+      () => installedQuint(root({ pinned: "0.34.0", installed: "0.33.0" })),
+      /0\.33\.0 is installed, package\.json pins 0\.34\.0: run `pnpm install`/,
+    );
+    assert.throws(() => installedQuint(root({ installed: "0.34.0" })), /does not list/);
+  });
+
+  it("finds the quint this repository pins", () => {
+    const pinned = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).devDependencies[
+      "@informalsystems/quint"
+    ];
+    assert.equal(installedQuint().version, pinned);
   });
 });
 
@@ -264,14 +306,17 @@ describe("runQuint", () => {
   });
 });
 
-// Faults planted by hand in quint-traces.mjs, each seen failing this file:
-// sets left unsorted; unsafe integers or `#unserializable` accepted; a
-// variant without value kept as an object; `None` picks kept; every variable
-// written on every step; no bare action step; an ambiguous, missing-action or
-// empty trace accepted; a violation ignored, or every exit 1 taken for one; a
-// signal or quint error or a missing trace ignored; a run without
-// observation counts accepted; colour left on; the quint command ignored;
-// each instance written before the next one ran; CRLF hashed as is; the hash,
-// seed, max steps or observations (zero counts included) not passed through;
-// `--traces 0`, a missing `--main` or two model files accepted; a usage error
-// exiting 1; no final newline.
+// Faults planted by hand in quint-traces.mjs, each seen failing this file
+// (run outside the repository with `--test-skip-pattern="finds the quint
+// this repository pins"`): sets left unsorted; unsafe integers or
+// `#unserializable` accepted; a variant without value kept as an object;
+// `None` picks kept; every variable written on every step; no bare action
+// step; an ambiguous, missing-action or empty trace accepted; a violation
+// ignored, or every exit 1 taken for one; a signal or quint error or a
+// missing trace ignored; a run without observation counts accepted; colour
+// left on; the given quint command ignored; quint not listed in package.json
+// or installed at another version accepted; the header's quint version not
+// the installed one; each instance written before the next one ran; CRLF
+// hashed as is; the hash, seed, max steps or observations (zero counts
+// included) not passed through; `--traces 0`, a missing `--main` or two
+// model files accepted; a usage error exiting 1; no final newline.

@@ -15,18 +15,23 @@
 //
 // Usage: node scripts/quint-traces.mjs <model.qnt> --main <instance>[,<instance>]
 //          --vars <var>[,<var>] [--seed 7] [--traces 300] [--steps 30] [--out-dir <dir>]
-// Exit: 0 written, 1 the model violates an invariant, 2 usage error or a run
-//       that fails otherwise or prints no observation counts (the model's
-//       reachability probes). Nothing is written unless every instance ran.
+// Quint is the `@informalsystems/quint` the root package.json pins, installed
+// by `pnpm install`; its version goes into the header.
+//
+// Exit: 0 written, 1 the model violates an invariant, 2 usage error, Quint
+//       missing or not the pinned version, or a run that fails otherwise or
+//       prints no observation counts (the model's reachability probes).
+//       Nothing is written unless every instance ran.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-export const QUINT_VERSION = "0.34.0";
+const QUINT_PACKAGE = "@informalsystems/quint";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const USAGE =
   "Usage: node scripts/quint-traces.mjs <model.qnt> --main <instance>[,<instance>] " +
@@ -172,14 +177,11 @@ function readItfDir(dir) {
     .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")));
 }
 
-const QUINT_COMMAND = ["npx", "-y", `@informalsystems/quint@${QUINT_VERSION}`];
-
 /**
- * Runs the pinned Quint CLI (`command` replaces it in tests) without colour,
- * which would break the parsing of its output; returns its exit status and
- * output.
+ * Runs `command` (Quint's CLI) without colour, which would break the parsing
+ * of its output; returns its exit status and output.
  */
-export function runQuint(args, command = QUINT_COMMAND) {
+export function runQuint(args, command) {
   const result = spawnSync(command[0], [...command.slice(1), ...args], {
     encoding: "utf8",
     maxBuffer: 1 << 28,
@@ -190,17 +192,40 @@ export function runQuint(args, command = QUINT_COMMAND) {
 }
 
 /**
- * Generates the trace file of each instance and writes them all once every
- * run succeeded. `run` runs Quint with the given arguments (tests pass a
- * fake). Returns the written paths.
+ * The Quint installed under `root`: its version and a `run(args)` that runs
+ * its CLI. Fails unless it is installed at the version `root`'s package.json
+ * pins.
  */
-export function generate(options, run = runQuint) {
+export function installedQuint(root = REPO_ROOT) {
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  const pinned = manifest.devDependencies?.[QUINT_PACKAGE];
+  if (!pinned) throw new ToolError(`${join(root, "package.json")} does not list ${QUINT_PACKAGE}`);
+  let packageJson;
+  try {
+    packageJson = createRequire(join(root, "package.json")).resolve(`${QUINT_PACKAGE}/package.json`);
+  } catch {
+    throw new ToolError(`${QUINT_PACKAGE} is not installed: run \`pnpm install\``);
+  }
+  const { version, bin } = JSON.parse(readFileSync(packageJson, "utf8"));
+  if (version !== pinned) {
+    throw new ToolError(`${QUINT_PACKAGE} ${version} is installed, package.json pins ${pinned}: run \`pnpm install\``);
+  }
+  const cli = join(dirname(packageJson), typeof bin === "string" ? bin : bin.quint);
+  return { version, run: (args) => runQuint(args, [process.execPath, cli]) };
+}
+
+/**
+ * Generates the trace file of each instance and writes them all once every
+ * run succeeded. `quint` is `installedQuint()` (tests pass a fake). Returns
+ * the written paths.
+ */
+export function generate(options, quint = installedQuint()) {
   const hash = modelHash(readFileSync(options.model));
   const files = [];
   for (const main of options.mains) {
     const dir = mkdtempSync(join(tmpdir(), "quint-traces-"));
     try {
-      const { status, stdout, stderr } = run([
+      const { status, stdout, stderr } = quint.run([
         "run",
         options.model,
         `--main=${main}`,
@@ -223,7 +248,7 @@ export function generate(options, run = runQuint) {
       const header = {
         model: relative(REPO_ROOT, options.model),
         sha256: hash,
-        quint: QUINT_VERSION,
+        quint: quint.version,
         main,
         seed: options.seed,
         traces: options.traces,
