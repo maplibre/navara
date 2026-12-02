@@ -450,6 +450,7 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
 
 /// The root loads under drawn tiles and is then selected: it takes over only
 /// once its features are built.
+// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
     use Action::*;
@@ -464,6 +465,7 @@ fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
 
 /// As above on a clamp-to-ground layer, whose root may stand in for the
 /// selected tiles under it.
+// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
     use Action::*;
@@ -495,6 +497,7 @@ fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
 /// The root is loaded under drawn tiles and selected, and its features are
 /// constructed but not yet reported rendered: nothing of it is on screen, so
 /// the tiles drawn under it stay until the report.
+// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_while_the_root_is_constructed_but_not_rendered() {
     let mut explorer = Explorer::with_variant(2, false, Variant::default(), KnownBugs::NONE);
