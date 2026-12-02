@@ -279,6 +279,60 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `LineGradientStop[]`
+
+**Description:** `color` の代わりに、線の長さに沿って色を変えます。MapLibre Style Spec の `line-gradient` プロパティに従います。各ストップは、線に沿った `progress` における色と不透明度を指定します。`progress` は最初の位置で `0`、最後の位置で `1` で、[`lineLength`](#linelength) で測ります。2 つのストップの間では色と不透明度が線形に変化します。最初のストップより前と最後のストップより後ではそのストップの値のままなので、キャップは端の色になります。同じ `progress` の 2 つのストップは色を急に切り替えます。
+
+ストップの不透明度は `opacity` に乗算され、`1` 未満のストップがあると `transparent` なしでも線がブレンドされます。MapLibre と同じく、グラデーションは `dashArray` のパターンにも色を付けます。各ダッシュは線上の位置の色になります。不透明度が `0` になる部分では線は何も描かず、背後のものも隠しませんが、ピックはされます。`ring` では、継ぎ目で `progress` が `1` から `0` に戻ります。MapLibre と同じく、グラデーションは線全体にわたる256色のランプ（ストップが近接する場合は最大4096色）から描画されるため、ストップの位置はランプの1色分の精度で線上に置かれます。50 km の線ではおよそ 12 m です。ストップは `progress` の昇順で指定し、`[]` でグラデーションを外します。
+
+ここでの `progress` は [`lineLength`](#linelength) によりメートルで測ります。[`polyline` レイヤーマテリアルの `gradient`](../../../three/material/polyline-material/#gradient) は MapLibre と同じく Web メルカトル上の長さで測るため、長い線、特に南北に延びる線では同じストップが別の位置に来ることがあります。
+
+メートル単位の距離にストップを置くには、下の 2 つ目の例のように、その距離を [`lineLength`](#linelength) で割ります。長さが変わってもストップの `progress` はそのままなので、長さを変えうる変更のたびにそのストップを計算し直します。長さを変えうる変更は、`update()` での新しい位置と、変換の変更です。変換の変更には、`heightReference: "terrain"` の `geodetic` 配置の下の地形の高さの変化も含みます。
+
+| フィールド | 型                    | 説明                                                    |
+| ---------- | --------------------- | ------------------------------------------------------- |
+| `progress` | `number`              | 線に沿ったストップの位置。`0` から `1`                  |
+| `color`    | `Color`               | ストップでの線の色                                      |
+| `opacity`  | `number \| undefined` | ストップでの線の不透明度。`0` から `1` で、既定値は `1` |
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const pink = new Color().setHex(0xff4f9a);
+
+{
+  polyline: {
+    width: 10,
+    // 線の最初の 2 % でフェードインし、最後の 2 % でフェードアウトする
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: 0.02, color: pink },
+      { progress: 0.98, color: pink },
+      { progress: 1, color: pink, opacity: 0 },
+    ],
+  }
+}
+```
+
+```typescript
+// 新しい位置の後、線の最初の 40 m でフェードインする
+line.update({ polyline: { positions } });
+line.update({
+  polyline: {
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: Math.min(40 / line.ref.lineLength, 1), color: pink },
+    ],
+  },
+});
+```
+
 ### opacity
 
 **Type:** `number`
@@ -428,7 +482,7 @@ import { Color } from "@navaramap/three";
 }
 ```
 
-[`PolylineMaterial`](../../../three/material/polyline-material/) のレイヤー専用オプション `tiled`、`geodesic`、`geometryTypes`、`show`、`lit` は使えません。`show` と `lit` の代わりにメッシュ設定の `visible` と `lit` を使ってください。
+[`PolylineMaterial`](../../../three/material/polyline-material/) のレイヤー専用オプション `tiled`、`geodesic`、`geometryTypes`、`show`、`lit` は使えません。`gradient` は `Color` のストップを取り、progress は [`lineLength`](#linelength) で測ります。`show` と `lit` の代わりにメッシュ設定の `visible` と `lit` を使ってください。
 
 ## メソッドとアクセサ
 
@@ -457,7 +511,11 @@ const source = view.addSource({
 view.addLayer({
   type: "vector",
   source,
-  polyline: { color: new Color().setHex(0xff6b2c), width: 4, clampToGround: true },
+  polyline: {
+    color: new Color().setHex(0xff6b2c),
+    width: 4,
+    clampToGround: true,
+  },
 });
 line.delete();
 ```
@@ -467,6 +525,12 @@ line.delete();
 **Type:** `number | undefined`
 
 **Description:** `pickable` が `true` のときに割り当てられるバッチ ID です。ピックされたフィーチャーと比較して、どの線がクリックされたかを判定します。[ピッキング](../mesh-desc-base#ピッキング)を参照してください。
+
+### lineLength :since[0.3.2]
+
+**Type:** `number`
+
+**Description:** 線の長さ（メートル）で、[`gradient`](#gradient) の `progress` はこの長さで測ります。楕円体上の高さ 0 に置いた位置どうしを結ぶ直線区間の長さの合計で、約 10 km より長い区間は測地線に沿って分割してから測ります。そのため、位置の高さも地形も含みません。新しい位置や変換の変更で変わり（[`gradient`](#gradient) を参照）、空の線では `0` です。
 
 ## Usage Examples
 

@@ -60,6 +60,13 @@ pub struct PolylineGeometryAttributes {
     /// of the line itself and bit 1 for the last one; a tile clip end and a
     /// closed ring's seam have none.
     pub line_distance_and_ends: Option<FloatAttribute>,
+    /// Where each vertex lies along the whole line, as a fraction of its
+    /// length (a gradient's progress). Flat polylines: one value per vertex.
+    /// Volume polylines: the progress at the segment's start and at its end,
+    /// on each of the segment's vertices, so the fragment interpolates by its
+    /// own place along the segment. `None` when the line's progress is
+    /// unknown.
+    pub line_progress: Option<FloatAttribute>,
 }
 
 impl PolylineGeometryAttributes {
@@ -110,6 +117,7 @@ impl Default for PolylineGeometryAttributes {
             batch_index: None,
             line_segments: None,
             line_distance_and_ends: None,
+            line_progress: None,
         }
     }
 }
@@ -149,6 +157,7 @@ fn encode_f64_to_high_low(
 }
 
 // Ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L1055
+#[allow(clippy::too_many_arguments)]
 pub(super) fn generate_geometry_attributes(
     bottom_positions_array: Vec<f64>,
     top_positions_array: Vec<f64>,
@@ -159,7 +168,10 @@ pub(super) fn generate_geometry_attributes(
     // Whether the wall closes back on its first vertex, so the segment before
     // the first one is the last.
     closed_ring: bool,
-) -> (PolylineGeometryAttributes, Vec<u32>) {
+    // The progress along the whole line at each wall vertex, when the line has
+    // one.
+    wall_progress: Option<Vec<f64>>,
+) -> (PolylineGeometryAttributes, Vec<u32>, f64) {
     let segment_count = bottom_positions_array.len() / 3 - 1;
     let vertex_count = segment_count * 8;
     let array_size_vec3 = vertex_count * 3;
@@ -195,6 +207,9 @@ pub(super) fn generate_geometry_attributes(
     } else {
         None
     };
+    let mut line_progress = wall_progress
+        .as_ref()
+        .map(|_| Vec::with_capacity(vertex_count * 2));
     let mut start_normal_and_length_high = vec![0.; array_size_vec4];
     let mut end_normal_and_segment_length = vec![0.; array_size_vec4];
     let mut right_normal_and_line_length = vec![0.; array_size_vec4];
@@ -360,6 +375,16 @@ pub(super) fn generate_geometry_attributes(
             right_normal_and_line_length[w_index] = length_so_far_low as f32;
         }
 
+        if let (Some(progress), Some(wall_progress)) = (line_progress.as_mut(), &wall_progress) {
+            let segment_progress = [
+                wall_progress[segment] as f32,
+                wall_progress[segment + 1] as f32,
+            ];
+            for _ in 0..8 {
+                progress.extend_from_slice(&segment_progress);
+            }
+        }
+
         if let Some(ref mut f64_positions) = positions_f64 {
             // 8 vertices per segment (repeated positions for each corner)
             // Use adjusted coordinates so that the wall is collapsed when clampToGround=false
@@ -476,9 +501,10 @@ pub(super) fn generate_geometry_attributes(
         batch_index: None,
         line_segments: line_segments.map(|table| FloatAttribute::new(table, 4)),
         line_distance_and_ends: None,
+        line_progress: line_progress.map(|progress| FloatAttribute::new(progress, 2)),
     };
 
     // TODO: Bounding sphere
 
-    (attributes, indices)
+    (attributes, indices, length_so_far)
 }

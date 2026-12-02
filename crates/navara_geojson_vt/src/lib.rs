@@ -33,6 +33,9 @@ pub struct Options {
     pub buffer: u32,
     /// Simplification tolerance.
     pub tolerance: f64,
+    /// Whether to measure where each output line lies on the line it was cut
+    /// from ([`types::TileLine::progress`]), as geojson-vt's `lineMetrics`.
+    pub line_metrics: bool,
 }
 
 impl Default for Options {
@@ -44,6 +47,7 @@ impl Default for Options {
             extent: 4096,
             buffer: 64,
             tolerance: 2.0,
+            line_metrics: false,
         }
     }
 }
@@ -748,5 +752,141 @@ mod tests {
             PredictState::Intersected,
             "predict should find pre-indexed ancestor after full eviction"
         );
+    }
+
+    /// Web Mercator in [0,1] space, computed here apart from `convert`.
+    fn mercator(lng: f64, lat: f64) -> [f64; 2] {
+        let sin = lat.to_radians().sin();
+        [
+            lng / 360.0 + 0.5,
+            0.5 - 0.25 * ((1.0 + sin) / (1.0 - sin)).ln() / std::f64::consts::PI,
+        ]
+    }
+
+    /// The progress along `line` (lng/lat) of a point on it (in [0,1] Mercator
+    /// space), by length in Mercator space.
+    fn progress_on(line: &[[f64; 2]], point: [f64; 2]) -> f64 {
+        let projected: Vec<[f64; 2]> = line.iter().map(|p| mercator(p[0], p[1])).collect();
+        let segment_length = |a: [f64; 2], b: [f64; 2]| (b[0] - a[0]).hypot(b[1] - a[1]);
+        let total: f64 = projected
+            .windows(2)
+            .map(|w| segment_length(w[0], w[1]))
+            .sum();
+        let mut so_far = 0.0;
+        let mut best = (f64::INFINITY, 0.0);
+        for w in projected.windows(2) {
+            let (a, b) = (w[0], w[1]);
+            let length = segment_length(a, b);
+            let t = (((point[0] - a[0]) * (b[0] - a[0]) + (point[1] - a[1]) * (b[1] - a[1]))
+                / (length * length))
+                .clamp(0.0, 1.0);
+            let on = [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+            let off = segment_length(on, point);
+            if off < best.0 {
+                best = (off, (so_far + t * length) / total);
+            }
+            so_far += length;
+        }
+        assert!(best.0 < 1e-9, "the point is {} off the line", best.0);
+        best.1
+    }
+
+    #[test]
+    fn test_line_pieces_know_their_progress_on_the_whole_line() {
+        // A zigzag over many tiles, with enough points that simplification
+        // drops some at low zooms.
+        let line: Vec<[f64; 2]> = (0..=200)
+            .map(|i| {
+                let lng = -150.0 + 1.5 * i as f64;
+                [lng, if i % 2 == 0 { 10.0 } else { 10.02 }]
+            })
+            .collect();
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "LineString", "coordinates": line },
+        }))
+        .unwrap();
+
+        let options = Options {
+            line_metrics: true,
+            ..Options::default()
+        };
+        for z in [0u32, 2, 4] {
+            let mut vt = GeoJsonVt::new(&geojson, options.clone());
+            let z2 = f64::from(1u32 << z);
+            let mut pieces = 0;
+            let mut simplified = false;
+            for x in 0..(1u32 << z) {
+                for y in 0..(1u32 << z) {
+                    let Some(tile) = vt.get_tile(z, x, y) else {
+                        continue;
+                    };
+                    let extent = 4096.0;
+                    for feature in &tile.features {
+                        let types::TileGeometry::Lines(lines) = &feature.geometry else {
+                            panic!("expected lines");
+                        };
+                        for tile_line in lines {
+                            pieces += 1;
+                            simplified |= tile_line.points.len() < line.len();
+                            let world = |p: [f64; 2]| {
+                                [
+                                    (p[0] / extent + f64::from(x)) / z2,
+                                    (p[1] / extent + f64::from(y)) / z2,
+                                ]
+                            };
+                            let first = world(tile_line.points[0]);
+                            let last = world(*tile_line.points.last().unwrap());
+                            let expected = [progress_on(&line, first), progress_on(&line, last)];
+                            let progress = tile_line.progress.expect("lineMetrics measures it");
+                            for (got, want) in progress.iter().zip(expected) {
+                                assert!(
+                                    (got - want).abs() < 1e-9,
+                                    "z{z}/{x}/{y}: progress {:?}, expected {expected:?}",
+                                    tile_line.progress
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            // The line spans most of the world, so most columns clip a piece.
+            assert!(pieces >= (1 << z) / 2, "z{z}: only {pieces} pieces");
+            assert!(
+                z > 0 || simplified,
+                "z0 should simplify the zigzag, or the test checks nothing past the clip ends"
+            );
+        }
+    }
+
+    /// Without `line_metrics`, as geojson-vt, no line measures its progress.
+    #[test]
+    fn test_lines_have_no_progress_without_line_metrics() {
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "LineString", "coordinates": [[-150.0, 10.0], [150.0, 10.0]] },
+        }))
+        .unwrap();
+        let mut vt = GeoJsonVt::new(&geojson, Options::default());
+        let mut lines = 0;
+        for x in 0..4 {
+            for y in 0..4 {
+                let Some(tile) = vt.get_tile(2, x, y) else {
+                    continue;
+                };
+                for feature in &tile.features {
+                    let types::TileGeometry::Lines(tile_lines) = &feature.geometry else {
+                        panic!("expected lines");
+                    };
+                    for tile_line in tile_lines {
+                        lines += 1;
+                        assert_eq!(tile_line.progress, None);
+                    }
+                }
+            }
+        }
+        assert!(lines > 0, "no line reached a tile");
     }
 }

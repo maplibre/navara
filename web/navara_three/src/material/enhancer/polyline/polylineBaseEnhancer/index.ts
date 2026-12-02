@@ -47,6 +47,7 @@ export function createPolylineBaseEnhancer(
   let state: PolylineBaseState | null = null;
   // Internal mutates object (refs are hidden inside)
   let mutates: PolylineBaseMutates | null = null;
+  let disposesWithMaterial = false;
 
   return {
     material,
@@ -86,6 +87,11 @@ export function createPolylineBaseEnhancer(
         lineDashSegments: props.lineDashSegments,
       });
       updateMaterialProps(material, mergedProps, state);
+      // The ramp texture lives as long as the material.
+      if (!disposesWithMaterial) {
+        disposesWithMaterial = true;
+        material.addEventListener("dispose", () => mutates?.dispose());
+      }
     },
 
     update: (props: PolylineBaseProps): void => {
@@ -97,6 +103,7 @@ export function createPolylineBaseEnhancer(
       const prevUseGroundNormals = state.useGroundNormals;
       const prevDashed = state.dashRow !== SOLID_DASH_ROW;
       const prevBlurred = state.blur > 0;
+      const prevGradient = state.gradient !== null;
 
       state = updateState(props, state);
       mutates.update(state);
@@ -107,7 +114,8 @@ export function createPolylineBaseEnhancer(
         state.groundCulling !== prevGroundCulling ||
         state.useGroundNormals !== prevUseGroundNormals ||
         (state.dashRow !== SOLID_DASH_ROW) !== prevDashed ||
-        state.blur > 0 !== prevBlurred
+        state.blur > 0 !== prevBlurred ||
+        (state.gradient !== null) !== prevGradient
       ) {
         material.needsUpdate = true;
       }
@@ -142,6 +150,7 @@ export function createPolylineBaseEnhancer(
         useRTE: state.useRTE,
         dashed: state.dashRow !== SOLID_DASH_ROW,
         blurred: state.blur > 0,
+        gradient: state.gradient !== null,
         // Custom defines that may influence shader variants
         userDataDefines: material.userData?.defines ?? undefined,
       });
@@ -153,6 +162,18 @@ export function createPolylineBaseEnhancer(
 export type { PolylineBaseMutates, PolylineBaseProps, PolylineBaseState };
 
 export { clampLineBlur, drawsTranslucent } from "./state";
+
+export {
+  bakeLineGradientRamp,
+  LINE_GRADIENT_RAMP_WIDTH,
+  lineGradientRampWidth,
+  MAX_LINE_GRADIENT_RAMP_WIDTH,
+  packLineGradient,
+  packLineGradientHex,
+  type LineGradientStop,
+  type PackedLineGradient,
+  type PackedLineGradientStop,
+} from "./gradient";
 
 // Re-export SupportedMaterial for use by composing enhancers
 export type { SupportedMaterial } from "./material";

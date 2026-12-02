@@ -24,7 +24,7 @@ fn add_boundary_runs(builder: &mut GeometryBuilder, converter: &PosConverter, ri
     for run in runs {
         let projected = converter.project_points(run.iter().map(|&i| ring[i]));
         if !projected.is_empty() {
-            builder.add_polyline(projected, CRS::Geographic, PolylineFlags::RING);
+            builder.add_polyline(projected, CRS::Geographic, PolylineFlags::RING, None);
         }
     }
 }
@@ -63,6 +63,7 @@ pub(crate) fn construct_geojson_tile_geometry(
     extent: u32,
     layer_id: &str,
     appearances: &[Appearance],
+    line_metrics: bool,
     tile_info: Option<(
         TileHandle,
         navara_core::Extent<navara_math::FloatType, navara_core::Radians>,
@@ -103,7 +104,7 @@ pub(crate) fn construct_geojson_tile_geometry(
         extent,
     );
 
-    let mut builder = GeometryBuilder::new(batch_table, layer_id);
+    let mut builder = GeometryBuilder::new(batch_table, layer_id, line_metrics);
 
     for feature in &tile.features {
         let props_map = match feature.properties.as_ref() {
@@ -172,11 +173,21 @@ pub(crate) fn construct_geojson_tile_geometry(
                             // closed polylines; the bake clips the tile-buffer
                             // zone, so clip edges never show.
                             close_flat_ring(&mut outer_ring);
-                            builder.add_polyline(outer_ring, CRS::Geographic, PolylineFlags::RING);
+                            builder.add_polyline(
+                                outer_ring,
+                                CRS::Geographic,
+                                PolylineFlags::RING,
+                                None,
+                            );
                             for hole in holes {
                                 let mut ring = hole.outer_ring;
                                 close_flat_ring(&mut ring);
-                                builder.add_polyline(ring, CRS::Geographic, PolylineFlags::RING);
+                                builder.add_polyline(
+                                    ring,
+                                    CRS::Geographic,
+                                    PolylineFlags::RING,
+                                    None,
+                                );
                             }
                         } else {
                             // Non-draped boundaries render as real geometry,
@@ -205,7 +216,7 @@ pub(crate) fn construct_geojson_tile_geometry(
                         ring: false,
                         ends: Some((line.has_start, line.has_end)),
                     };
-                    builder.add_polyline(projected, CRS::Geographic, flags);
+                    builder.add_polyline(projected, CRS::Geographic, flags, line.progress);
                 }
             }
             _ => {}
@@ -291,6 +302,7 @@ mod test {
                     .map(|points| TileLine {
                         points,
                         start: 0.0,
+                        progress: None,
                         has_start: true,
                         has_end: true,
                     })
@@ -339,6 +351,7 @@ mod test {
         tile: VtTile,
         extent: u32,
         appearances: Vec<Appearance>,
+        line_metrics: bool,
     }
 
     #[derive(Resource, Default)]
@@ -363,12 +376,17 @@ mod test {
             input.extent,
             "test_layer",
             &input.appearances,
+            input.line_metrics,
             None,
             &order,
         );
     }
 
     fn run_construct(tile: VtTile, appearances: Vec<Appearance>) -> App {
+        run_construct_with(tile, appearances, false)
+    }
+
+    fn run_construct_with(tile: VtTile, appearances: Vec<Appearance>, line_metrics: bool) -> App {
         let mut app = App::new();
         app.init_resource::<BufferStore>();
         app.init_resource::<BatchTable>();
@@ -377,6 +395,7 @@ mod test {
             tile,
             extent: 4096,
             appearances,
+            line_metrics,
         });
         app.add_systems(Update, test_system);
         app.update();
@@ -593,6 +612,7 @@ mod test {
             tile,
             extent: 4096,
             appearances: polygon_appearances(),
+            line_metrics: false,
         });
 
         app.add_systems(
@@ -616,6 +636,7 @@ mod test {
                     input.extent,
                     "test_layer",
                     &input.appearances,
+                    input.line_metrics,
                     Some((tile_handle, tile_extent)),
                     &order,
                 );
@@ -906,6 +927,7 @@ mod test {
         let line = TileLine {
             points: vec![[0.0, 2048.0], [2048.0, 2048.0], [2048.0, 0.0]],
             start: 1024.0,
+            progress: Some([0.25, 1.0]),
             has_start: false,
             has_end: true,
         };
@@ -917,18 +939,22 @@ mod test {
 
     #[test]
     fn flat_line_carries_which_of_its_ends_the_clip_cut() {
-        let line = |has_start, has_end| TileLine {
+        let line = |has_start, has_end, progress| TileLine {
             points: vec![[0.0, 2048.0], [2048.0, 2048.0]],
             start: 0.0,
+            progress,
             has_start,
             has_end,
         };
         let tile = make_tile(vec![TileFeature {
-            geometry: TileGeometry::Lines(vec![line(false, true), line(true, false)]),
+            geometry: TileGeometry::Lines(vec![
+                line(false, true, Some([0.5, 1.0])),
+                line(true, false, Some([0.0, 0.5])),
+            ]),
             properties: Arc::new(serde_json::json!({})),
             id: None,
         }]);
-        let mut app = run_construct(tile, polyline_appearances());
+        let mut app = run_construct_with(tile, polyline_appearances(), true);
 
         let geom = app
             .world_mut()
@@ -937,8 +963,10 @@ mod test {
             .unwrap()
             .clone();
         let mut buf = app.world_mut().resource_mut::<BufferStore>();
-        let flags: Vec<_> = geom
-            .take_from_buf(&mut buf)
+        let taken = geom.take_from_buf(&mut buf);
+        // Each line keeps its progress next to its flags.
+        assert_eq!(taken.line_progress, [0.5, 1.0, 0.0, 0.5]);
+        let flags: Vec<_> = taken
             .line_flags
             .into_iter()
             .map(PolylineFlags::from_byte)
@@ -956,6 +984,33 @@ mod test {
                 },
             ]
         );
+    }
+
+    /// A source without `lineMetrics` keeps no progress for its lines.
+    #[test]
+    fn lines_keep_no_progress_without_line_metrics() {
+        let tile = make_tile(vec![TileFeature {
+            geometry: TileGeometry::Lines(vec![TileLine {
+                points: vec![[0.0, 2048.0], [2048.0, 2048.0]],
+                start: 0.0,
+                progress: None,
+                has_start: true,
+                has_end: true,
+            }]),
+            properties: Arc::new(serde_json::json!({})),
+            id: None,
+        }]);
+        let mut app = run_construct(tile, polyline_appearances());
+        let geom = app
+            .world_mut()
+            .query_filtered::<&BatchedPolylineGeometry, With<PolylineMarker>>()
+            .single(app.world())
+            .unwrap()
+            .clone();
+        let mut buf = app.world_mut().resource_mut::<BufferStore>();
+        let taken = geom.take_from_buf(&mut buf);
+        assert_eq!(taken.points_sizes.len(), 1);
+        assert!(taken.line_progress.is_empty());
     }
 
     #[test]

@@ -146,6 +146,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "mesh/instanced": {
     waitTime: 15000,
   },
+  // Drives the car into the hairpins near the camera, where it reads as a car.
+  "mesh/route-gradient": {
+    waitTime: 25000,
+  },
   "mesh/smoothline": {
     waitTime: 15000,
   },

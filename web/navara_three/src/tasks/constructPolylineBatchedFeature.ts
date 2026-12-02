@@ -22,6 +22,7 @@ export function constructPolylineBatchedFeature(
         transferableBatchedFeatureLike.batch_ids.buffer,
         transferableBatchedFeatureLike.batch_indices.buffer,
         transferableBatchedFeatureLike.line_flags.buffer,
+        transferableBatchedFeatureLike.line_progress.buffer,
       ],
     },
   );

@@ -56,6 +56,20 @@ order.
 - Also in `fill-extrusion-opacity/*`: a 75% black extrusion over white is ≈137
   in Navara and 64 in MapLibre. Those cases still differ by about 66%, since
   the extrusion's sides are shaded differently too (see "Lighting").
+- Also in `line-gradient/color-interpolation-transparent` and
+  `line-gradient/translucent`: gradients that fade a dark color in from
+  transparent show lighter than MapLibre's.
+
+### At most five draped line layers show per tile
+
+Verified: the page logs `[TileMesh] Exceeded maximum MVT texture slots: 6
+layers requested, but only 5 slots available`, and the layers past the fifth
+are not drawn.
+
+- `line-gradient/color-interpolation-rgb-hcl-lab` (9 line layers): the rows
+  drawn match MapLibre's colors to within 2 of 255 at the center of each line
+  (`(95, 61, 122)` against `(94, 59, 122)`), the rest are missing.
+- `line-gradient/color-interpolation-transparent` (9 line layers).
 
 ### Draped features inherit a translucent background's opacity
 
@@ -129,7 +143,10 @@ only means both images are mostly background.
   sides of the square in `extent/65536-line-overzoomed` are about 7.6 px wide
   instead of 10.
 - **Soft edges in small canvases.** Draped fills and lines have blurred edges
-  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`).
+  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`) and in the
+  100 px z2 line-gradient fixtures (`line-gradient/gradient`,
+  `line-layer-opacity/line-gradient`, rendered with
+  `RENDER_INCLUDE_UNSUPPORTED=1`).
 - **Draping blur at z0.** Small polygons are rounded at z0
   (`projection/globe/antimeridian-overdraw/geojson-z0`).
 - **Vector tile zoom.** Navara picks vector tiles by screen-space error and

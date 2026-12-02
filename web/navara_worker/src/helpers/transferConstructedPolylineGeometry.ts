@@ -25,6 +25,7 @@ export function transferConstructedPolylineGeometry(
       like.indices.buffer,
       like.line_segments?.buffer,
       like.line_distance_and_ends?.buffer,
+      like.line_progress?.buffer,
     ].filter(isNotNullish),
   };
 }
