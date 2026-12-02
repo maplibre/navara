@@ -4,7 +4,15 @@
  * of docs/src/content/docs/three/Layer/vector-layer.md (`?m=snippet` runs the
  * recipe's code as written).
  *
- * ?src=mvt|geojson   OpenFreeMap buildings or two touching GeoJSON blocks; default mvt
+ * ?src=mvt|geojson|edge   OpenFreeMap buildings, two touching GeoJSON blocks,
+ *                         or a GeoJSON rectangle across a vector tile row edge;
+ *                         default mvt
+ * ?terrain=quantized-mesh  Geographic (EPSG:4326) terrain instead of the
+ *                         WebMercator ellipsoid: a terrain tile drapes several
+ *                         vector tiles, and the clip edge of a ring in each
+ *                         one's buffer must not show inside the other
+ * ?fill=0            no fill: an outline drawn where it must not shows on
+ *                    the globe instead of under a fill
  * ?outline=0         no outline
  * ?w=<px>            outline width; default 1.5
  */
@@ -15,12 +23,19 @@ import {
 } from "@navaramap/three-default-plugin";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
 
-import { OPEN_FREE_MAP_TILEJSON } from "../../../helpers/constants";
+import {
+  OPEN_FREE_MAP_TILEJSON,
+  TERRAIN_DATASETS,
+} from "../../../helpers/constants";
 
 const q = new URLSearchParams(location.search);
 const SRC = q.get("src") ?? "mvt";
 const OUTLINE = q.get("outline") !== "0";
+const FILL = q.get("fill") !== "0";
 const WIDTH = Number(q.get("w") ?? 1.5);
+// The edge rectangle straddles lat 0.3516, a row edge of the z11 and finer
+// WebMercator tiles, which a Geographic terrain tile there spans.
+const EDGE = SRC === "edge";
 
 const view = new ThreeView<DefaultDescriptions>();
 view.addPlugin(new DefaultPlugin());
@@ -31,15 +46,24 @@ await view.init();
 view.addLight({ ambient: {} });
 
 view.setCamera({
-  lng: Number(q.get("lng") ?? 139.7622),
-  lat: Number(q.get("lat") ?? 35.6745),
-  height: Number(q.get("h") ?? 600),
-  heading: Number(q.get("hd") ?? 30),
-  pitch: Number(q.get("p") ?? -60),
+  lng: Number(q.get("lng") ?? (EDGE ? 0 : 139.7622)),
+  lat: Number(q.get("lat") ?? (EDGE ? 0.35 : 35.6745)),
+  height: Number(q.get("h") ?? (EDGE ? 12_000 : 600)),
+  heading: Number(q.get("hd") ?? (EDGE ? 0 : 30)),
+  pitch: Number(q.get("p") ?? (EDGE ? -90 : -60)),
   roll: 0,
 });
 
-view.addLayer({ type: "terrain", ellipsoid: {} });
+if (q.get("terrain") === "quantized-mesh") {
+  const terrain = view.addSource({
+    type: "quantized-mesh",
+    url: TERRAIN_DATASETS.reearthQuantizedMesh.url,
+    maxZoom: 18,
+  });
+  view.addLayer({ type: "terrain", source: terrain });
+} else {
+  view.addLayer({ type: "terrain", ellipsoid: {} });
+}
 view.globe.color = new Color().setStyle("#c9ccd1");
 
 const tiles =
@@ -48,16 +72,18 @@ const tiles =
         type: "vector-tile",
         url: OPEN_FREE_MAP_TILEJSON,
       })
-    : view.addSource({ type: "geojson", data: blocks() });
+    : view.addSource({ type: "geojson", data: EDGE ? edge() : blocks() });
 
 view.addLayer({
   type: "vector",
   source: tiles,
   sourceLayers: SRC === "mvt" ? ["building"] : undefined,
-  polygon: {
-    color: new Color().setStyle("#8a93a6"),
-    clampToGround: true,
-  },
+  ...(FILL && {
+    polygon: {
+      color: new Color().setStyle("#8a93a6"),
+      clampToGround: true,
+    },
+  }),
   ...(OUTLINE && {
     polyline: {
       color: new Color().setStyle("#f4f7ff"),
@@ -69,6 +95,27 @@ view.addLayer({
 });
 
 (window as unknown as { __view: unknown }).__view = view;
+
+/** A rectangle across the tile row edge at lat 0.3516. */
+function edge(): GeoJSON.Feature {
+  const [west, east, south, north] = [-0.05, 0.05, 0.33, 0.37];
+  return {
+    type: "Feature",
+    properties: {},
+    geometry: {
+      type: "Polygon",
+      coordinates: [
+        [
+          [west, south],
+          [east, south],
+          [east, north],
+          [west, north],
+          [west, south],
+        ],
+      ],
+    },
+  };
+}
 
 /** Two touching blocks, the second with a hole. */
 function blocks(): GeoJSON.FeatureCollection {

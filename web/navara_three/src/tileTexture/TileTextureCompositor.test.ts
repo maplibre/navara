@@ -309,16 +309,77 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
 
     // Both sources framed into their halves of the MSAA target, which was
     // cleared exactly once so the second source mosaics with the first
-    // instead of wiping it, then one resolve copy. autoClear restored. An
-    // opaque layer draws its overlaps unclipped: a duplicate covers an
-    // identical texel.
-    expect(calls.length).toBe(3);
+    // instead of wiping it, then one resolve copy. autoClear restored.
+    const draws = calls.filter((c) => !c.claim);
+    expect(draws.length).toBe(3);
     expect(renderer.clear).toHaveBeenCalledTimes(1);
-    expect(calls[0].camera).toEqual({ left: -1, right: 0, bottom: -1, top: 1 });
-    expect(calls[1].camera).toEqual({ left: 0, right: 1, bottom: -1, top: 1 });
-    expect(calls[0].target).toBe(calls[1].target);
-    expect(calls.map((c) => c.stencilRef)).toEqual([null, null, null]);
+    expect(draws[0].camera).toEqual({ left: -1, right: 0, bottom: -1, top: 1 });
+    expect(draws[1].camera).toEqual({ left: 0, right: 1, bottom: -1, top: 1 });
+    expect(draws[0].target).toBe(draws[1].target);
     expect(renderer.autoClear).toBe(true);
+  });
+
+  it("clips each source of an opaque layer whose frame covers part of the target", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    // A clipped ring's outline runs along the clip edge in the buffer, which
+    // lies inside the neighbouring source's frame: only the stencil keeps it
+    // out.
+    texturizedScenes.add(1n, "layer-a", mesh(), 0);
+    texturizedScenes.add(2n, "layer-a", mesh(), 0);
+    const calls = recordRenders(renderer);
+
+    // Tile 1 fills the west half of the target, tile 2 the east half.
+    compositor.renderVectorScenes(
+      [
+        {
+          layerId: "layer-a",
+          sources: [
+            { tileHandle: 1n, uvOffset: [0, 0], uvScale: [2, 1] },
+            { tileHandle: 2n, uvOffset: [-1, 0], uvScale: [2, 1] },
+          ],
+        },
+      ],
+      [fakeRT() as never],
+    );
+
+    expect(
+      calls.slice(0, 4).map(({ claim, stencilRef }) => ({ claim, stencilRef })),
+    ).toEqual([
+      { claim: true, stencilRef: 0xff },
+      { claim: false, stencilRef: 0xff },
+      { claim: true, stencilRef: 0xfe },
+      { claim: false, stencilRef: 0xfe },
+    ]);
+  });
+
+  it("draws an opaque layer unclipped where the target lies inside the source's frame", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", mesh(), 0);
+    const calls = recordRenders(renderer);
+
+    // The same tile, and the NE quadrant of an ancestor.
+    for (const [uvOffset, uvScale] of [
+      [
+        [0, 0],
+        [1, 1],
+      ],
+      [
+        [0.5, 0.5],
+        [0.5, 0.5],
+      ],
+    ] as [number, number][][]) {
+      compositor.renderVectorScenes(
+        [
+          {
+            layerId: "layer-a",
+            sources: [{ tileHandle: 1n, uvOffset, uvScale }],
+          },
+        ],
+        [fakeRT() as never],
+      );
+    }
+
+    expect(calls.map((c) => c.stencilRef)).toEqual([null, null, null, null]);
   });
 
   it("clips each source of a transparent layer to the texels it claimed in the stencil", () => {

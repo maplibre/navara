@@ -377,13 +377,15 @@ export class TileTextureCompositor {
    *
    * The mosaic target is cleared once, then each source is drawn additively
    * (autoClear off) so the sources mosaic instead of overwriting one another.
-   * Sources overlap, though: an MVT tile carries a buffer of its neighbors'
-   * features past its edge, and a coarser ancestor backing one region spans
-   * finer sources too. Drawing both copies would blend a translucent layer
-   * twice along every tile seam, so for a layer with a `transparent` mesh
-   * each source first claims its own tile frame in the stencil, minus what
-   * earlier sources claimed, and draws only there. Finer sources go first, so
-   * an ancestor fills only the gaps. A
+   * Sources overlap, though: a vector tile carries a buffer of its
+   * neighbors' features past its edge, and a coarser ancestor backing one
+   * region spans finer sources too. Drawing both copies would blend a
+   * translucent layer twice along every tile seam and draw the clip edges of
+   * polygon outlines inside the neighbor, so when a source's frame covers only
+   * part of the target, or the layer has a `transparent` mesh, each source
+   * first claims its own tile frame in the stencil, minus what earlier
+   * sources claimed, and draws only there.
+   * Finer sources go first, so an ancestor fills only the gaps. A
    * source whose scene hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
    * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
@@ -442,11 +444,16 @@ export class TileTextureCompositor {
         }
         if (!sources.length) return null;
 
-        // An opaque layer draws a duplicate over an identical texel, so only
-        // a translucent one is clipped. Only the MSAA target has a stencil
-        // buffer; pick bakes draw unclipped, which only repeats the same ids.
+        // What a source draws past its own frame (its clip buffer) shows in
+        // the target when the frame covers only part of it: a polygon
+        // outline along the clip edge, and a translucent layer blended twice
+        // where sources overlap. Only the MSAA target has a stencil buffer;
+        // pick bakes draw unclipped.
         const clip =
-          antialias && sources.some((s) => s.scene.hasTransparentMesh);
+          antialias &&
+          sources.some(
+            (s) => s.scene.hasTransparentMesh || framesPastItsTile(s),
+          );
         if (clip) {
           // A finer source frames the terrain tile with a larger `uvScale`.
           sources.sort(
@@ -897,6 +904,18 @@ export class TileTextureCompositor {
     this.demNoDataTexture?.dispose();
     this.demNoDataTexture = null;
   }
+}
+
+/** Whether the target shows more than the source tile: its window into the
+ * source, `uvOffset`/`uvScale` in the source's UV, reaches past `[0, 1]`. */
+function framesPastItsTile({
+  uvOffset: [ox, oy],
+  uvScale: [sx, sy],
+}: {
+  uvOffset: [number, number];
+  uvScale: [number, number];
+}): boolean {
+  return ox < 0 || oy < 0 || ox + sx > 1 || oy + sy > 1;
 }
 
 /** Clip a vector scene's draws to the texels whose stencil equals `ref`, or
