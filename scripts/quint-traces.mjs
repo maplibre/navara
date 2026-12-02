@@ -16,7 +16,9 @@
 // Usage: node scripts/quint-traces.mjs <model.qnt> --main <instance>[,<instance>]
 //          --vars <var>[,<var>] [--seed 7] [--traces 300] [--steps 30] [--out-dir <dir>]
 // Quint is the `@informalsystems/quint` the root package.json pins, installed
-// by `pnpm install`; its version goes into the header.
+// by `pnpm install`. It runs on its `typescript` backend: the default `rust`
+// backend downloads an evaluator binary at run time, outside the lockfile.
+// The version and the backend go into the header.
 //
 // Exit: 0 written, 1 the model violates an invariant, 2 usage error, Quint
 //       missing or not the pinned version, or a run that fails otherwise or
@@ -32,6 +34,7 @@ import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 const QUINT_PACKAGE = "@informalsystems/quint";
+const BACKEND = "typescript";
 const REPO_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const USAGE =
   "Usage: node scripts/quint-traces.mjs <model.qnt> --main <instance>[,<instance>] " +
@@ -228,6 +231,7 @@ export function generate(options, quint = installedQuint()) {
       const { status, stdout, stderr } = quint.run([
         "run",
         options.model,
+        `--backend=${BACKEND}`,
         `--main=${main}`,
         `--seed=${options.seed}`,
         `--max-samples=${options.traces}`,
@@ -249,6 +253,7 @@ export function generate(options, quint = installedQuint()) {
         model: relative(REPO_ROOT, options.model),
         sha256: hash,
         quint: quint.version,
+        backend: BACKEND,
         main,
         seed: options.seed,
         traces: options.traces,

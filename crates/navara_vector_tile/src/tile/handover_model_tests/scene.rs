@@ -53,6 +53,10 @@ pub(super) fn model_id((x, y, z): Coords) -> i64 {
 pub(super) struct Tiles {
     app: App,
     scene: Scene,
+    /// The features `construct` made, with the tile each belongs to. The
+    /// drawn tiles are read from these, not from the cache, so features of
+    /// an entity that left the cache still count.
+    builds: Vec<(Entity, Coords)>,
 }
 
 impl Tiles {
@@ -85,7 +89,11 @@ impl Tiles {
             .entity_mut(scene.occluder)
             .insert(EllipsoidalOccluder::new(&position, WGS84_64));
         app.add_systems(Update, clear_caches.after(update_tiles));
-        let mut tiles = Self { app, scene };
+        let mut tiles = Self {
+            app,
+            scene,
+            builds: vec![],
+        };
         tiles.mock().pending.extend(TILES);
         tiles
     }
@@ -139,32 +147,20 @@ impl Tiles {
         renderables
     }
 
-    /// The tiles whose features are active and reported rendered.
-    pub(super) fn drawn(&self) -> BTreeSet<i64> {
+    /// The tiles whose features are active and reported rendered. Fails
+    /// when two builds of one tile are drawn at once.
+    pub(super) fn drawn(&self) -> Result<BTreeSet<i64>, String> {
         let world = self.app.world();
-        let qt = world
-            .get::<VectorTileQuadtree>(self.scene.quadtree)
-            .unwrap();
         let mut drawn = BTreeSet::new();
-        for entity in world
-            .get::<TileCacheManager>(self.scene.tile_cache_manager)
-            .unwrap()
-            .rendered_tile_caches
-            .values()
-        {
-            let Some(tile) = world.get::<RenderedTile>(*entity) else {
-                continue;
-            };
-            let is_drawn = self.renderables(*entity).iter().any(|r| {
-                let feature = world.get::<RenderableFeature>(*r).unwrap();
-                feature.is_active() && feature.is_rendered()
-            });
-            if is_drawn {
-                let c = qt.qt.get(tile.tile_handle).unwrap().coords;
-                drawn.insert(model_id((c.x, c.y, c.z)));
+        for (renderable, c) in &self.builds {
+            let is_drawn = world
+                .get::<RenderableFeature>(*renderable)
+                .is_some_and(|f| f.is_active() && f.is_rendered());
+            if is_drawn && !drawn.insert(model_id(*c)) {
+                return Err(format!("two builds of {c:?} are drawn"));
             }
         }
-        drawn
+        Ok(drawn)
     }
 
     /// The data of a requested tile arrives.
@@ -209,6 +205,7 @@ impl Tiles {
             ))
             .id();
         world.get_mut::<RenderedTile>(tile).unwrap().feature_ids = Some(vec![feature]);
+        self.builds.push((renderable, c));
         Ok(())
     }
 
@@ -230,6 +227,24 @@ impl Tiles {
             }
         }
         Ok(())
+    }
+
+    /// Drops the cache entry of a drawn tile, leaving its entity and
+    /// features as they are.
+    pub(super) fn forget_rendered_tile(&mut self, c: Coords) {
+        let handle = {
+            let world = self.app.world();
+            let qt = world
+                .get::<VectorTileQuadtree>(self.scene.quadtree)
+                .unwrap();
+            qt.qt.leaf(c).unwrap().handle()
+        };
+        self.app
+            .world_mut()
+            .get_mut::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .rendered_tile_caches
+            .remove(&handle);
     }
 
     /// Delivers, builds and reports everything requested, as a settled

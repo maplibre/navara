@@ -37,15 +37,38 @@
 mod scene;
 mod trace;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
 use scene::{TILES, Tiles, level_max_sse, model_id};
-use trace::{Step, TraceFile, check_model_hash};
+use trace::{Origin, Step, TraceFile, check_stale};
 
 const DIR: &str = "src/tile/handover_model_tests";
+
+/// Per instance, every observation of the model and whether its traces must
+/// reach it. An observation missing here fails the check, so adding one to
+/// the model forces a decision.
+const OBSERVATIONS: [(&str, &[(&str, bool)]); 2] = [
+    (
+        "allLevels",
+        &[
+            ("rootHeldUnbuilt", true),
+            ("zoomOutHeld", true),
+            ("zoomInHeld", true),
+        ],
+    ),
+    (
+        "belowRoot",
+        &[
+            // The root is never selected there.
+            ("rootHeldUnbuilt", false),
+            ("zoomOutHeld", true),
+            ("zoomInHeld", true),
+        ],
+    ),
+];
 
 /// Where a trace replay went another way than the model: the trace's index,
 /// the step, and what differs.
@@ -131,7 +154,7 @@ fn replay_trace(steps: &[Step]) -> Result<(), (usize, String)> {
         assert_eq!(level, model_level, "the driver sets the model's level");
         // After every step, not only after a pass: a tile drawn before the
         // pass that may draw it is a divergence too.
-        let drawn = tiles.as_ref().unwrap().drawn();
+        let drawn = tiles.as_ref().unwrap().drawn().map_err(|e| (i, e))?;
         if drawn != model_drawn {
             return Err((
                 i,
@@ -183,22 +206,74 @@ fn committed_instances() -> Vec<String> {
         .collect()
 }
 
+fn repo_root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+}
+
+/// The Quint version the root package.json pins.
+fn pinned_quint() -> String {
+    let path = repo_root().join("package.json");
+    let manifest: Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).expect("the root package.json"))
+            .expect("package.json is JSON");
+    manifest["devDependencies"]["@informalsystems/quint"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{} pins no @informalsystems/quint", path.display()))
+        .to_string()
+}
+
+/// Fails unless `observations` holds exactly the observations `OBSERVATIONS`
+/// lists for `main`, each one it requires reached.
+fn check_observations(main: &str, observations: &BTreeMap<String, u64>) -> Result<(), String> {
+    let Some((_, expected)) = OBSERVATIONS.iter().find(|(m, _)| *m == main) else {
+        return Err(format!(
+            "`OBSERVATIONS` does not list the instance `{main}`"
+        ));
+    };
+    for name in observations.keys() {
+        if !expected.iter().any(|(e, _)| e == name) {
+            return Err(format!(
+                "`{main}` has the observation `{name}`, which `OBSERVATIONS` does not list: \
+                 decide whether its traces must reach it"
+            ));
+        }
+    }
+    for (name, required) in *expected {
+        match observations.get(*name) {
+            None => return Err(format!("`{main}` has no observation `{name}`")),
+            Some(0) if *required => {
+                return Err(format!(
+                    "no trace of `{main}` reaches `{name}`, so the replay checks nothing there"
+                ));
+            }
+            Some(_) => {}
+        }
+    }
+    Ok(())
+}
+
 /// `NAVARA_HANDOVER_TRACES_DIR` when set (relative to the repository root,
 /// as the script's `--out-dir` is when run from there), else the committed
 /// files.
-fn trace_path(main: &str) -> PathBuf {
-    let dir = std::env::var_os("NAVARA_HANDOVER_TRACES_DIR").map_or_else(committed_dir, |dir| {
-        Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../..")
-            .join(dir)
-    });
-    dir.join(format!("handover.{main}.jsonl"))
+fn trace_path(main: &str) -> (PathBuf, Origin) {
+    let (dir, origin) = match std::env::var_os("NAVARA_HANDOVER_TRACES_DIR") {
+        Some(dir) => {
+            let dir = repo_root().join(dir);
+            (dir.clone(), Origin::Elsewhere { dir })
+        }
+        None => (
+            committed_dir(),
+            Origin::Committed {
+                instances: committed_instances(),
+            },
+        ),
+    };
+    (dir.join(format!("handover.{main}.jsonl")), origin)
 }
 
-/// Replays every trace of the model instance `main`; `observed` are the
-/// model's observations the traces must reach.
-fn replay(main: &str, observed: &[&str]) {
-    let path = trace_path(main);
+/// Replays every trace of the model instance `main`.
+fn replay(main: &str) {
+    let (path, origin) = trace_path(main);
     let file = TraceFile::read(&path);
     let header = &file.header;
     assert_eq!(header.main, main, "{}", path.display());
@@ -208,15 +283,11 @@ fn replay(main: &str, observed: &[&str]) {
             "the traces record `{var}`"
         );
     }
-    if let Err(e) = check_model_hash(header, &read_model(), &committed_instances()) {
+    if let Err(e) = check_stale(header, &read_model(), &pinned_quint(), &origin) {
         panic!("{e}");
     }
-    for name in observed {
-        let count = header.observations.get(*name).copied().unwrap_or(0);
-        assert!(
-            count > 0,
-            "no trace reaches `{name}`, so the replay checks nothing there"
-        );
+    if let Err(e) = check_observations(main, &header.observations) {
+        panic!("{e}");
     }
 
     let mut divergences = vec![];
@@ -262,14 +333,48 @@ fn replay(main: &str, observed: &[&str]) {
 #[test]
 fn every_committed_trace_file_matches_the_model() {
     let model = read_model();
-    let instances = committed_instances();
+    let pinned = pinned_quint();
+    let origin = Origin::Committed {
+        instances: committed_instances(),
+    };
     for (path, main) in committed_trace_files() {
         let header = TraceFile::read(&path).header;
         assert_eq!(header.main, main, "{}", path.display());
-        if let Err(e) = check_model_hash(&header, &model, &instances) {
+        if let Err(e) = check_stale(&header, &model, &pinned, &origin) {
             panic!("{e}");
         }
+        if let Err(e) = check_observations(&main, &header.observations) {
+            panic!("{}: {e}", path.display());
+        }
     }
+}
+
+#[test]
+fn the_observation_check_asks_for_a_decision_on_each_probe() {
+    let counts = |entries: &[(&str, u64)]| -> BTreeMap<String, u64> {
+        entries.iter().map(|(k, v)| (k.to_string(), *v)).collect()
+    };
+    let below = [
+        ("rootHeldUnbuilt", 0),
+        ("zoomOutHeld", 5),
+        ("zoomInHeld", 5),
+    ];
+    assert_eq!(check_observations("belowRoot", &counts(&below)), Ok(()));
+    // Required everywhere else.
+    assert!(check_observations("allLevels", &counts(&below)).is_err());
+    let zero_zoom_in = [
+        ("rootHeldUnbuilt", 0),
+        ("zoomOutHeld", 5),
+        ("zoomInHeld", 0),
+    ];
+    assert!(check_observations("belowRoot", &counts(&zero_zoom_in)).is_err());
+    let missing = [("rootHeldUnbuilt", 0), ("zoomOutHeld", 5)];
+    assert!(check_observations("belowRoot", &counts(&missing)).is_err());
+    let mut unlisted = counts(&below);
+    unlisted.insert("newProbe".to_string(), 3);
+    let err = check_observations("belowRoot", &unlisted).unwrap_err();
+    assert!(err.contains("`newProbe`"), "{err}");
+    assert!(check_observations("otherInstance", &counts(&below)).is_err());
 }
 
 #[test]
@@ -287,22 +392,39 @@ fn the_view_holds_the_model_tiles_and_each_level_selects_its_cut() {
             .filter(|c| c.2 == level)
             .map(model_id)
             .collect();
-        assert_eq!(tiles.drawn(), expected, "level {level} (max SSE {max_sse})");
+        assert_eq!(
+            tiles.drawn().unwrap(),
+            expected,
+            "level {level} (max SSE {max_sse})"
+        );
     }
+}
+
+/// The oracle counts a tile whose entity left the cache but whose features
+/// are still active and reported.
+#[test]
+fn the_drawn_tiles_include_a_tile_no_longer_cached() {
+    let mut tiles = Tiles::new();
+    tiles.set_level(2);
+    for _ in 0..4 {
+        tiles.pass().unwrap();
+        tiles.settle_frontend();
+    }
+    tiles.pass().unwrap();
+    assert_eq!(tiles.drawn().unwrap(), BTreeSet::from([2, 3]));
+    tiles.forget_rendered_tile(TILES[2]);
+    assert_eq!(tiles.drawn().unwrap(), BTreeSet::from([2, 3]));
 }
 
 #[test]
 #[ignore = "bug: the root takes over before it is built (maplibre/navara#1069)"]
 fn handover_matches_the_model() {
-    replay(
-        "allLevels",
-        &["rootHeldUnbuilt", "zoomOutHeld", "zoomInHeld"],
-    );
+    replay("allLevels");
 }
 
 /// Without selecting the root, so the root's hand-over cannot mask a
 /// divergence elsewhere.
 #[test]
 fn handover_below_the_root_matches_the_model() {
-    replay("belowRoot", &["zoomOutHeld", "zoomInHeld"]);
+    replay("belowRoot");
 }

@@ -176,6 +176,7 @@ describe("generate", () => {
         model: undefined,
         sha256: undefined,
         quint: "0.0.0-fake",
+        backend: "typescript",
         main: "inst",
         seed: "11",
         traces: 2,
@@ -187,7 +188,7 @@ describe("generate", () => {
     assert.deepEqual(JSON.parse(lines[1]), compactTrace(ITF, ["level", "drawn"]));
     assert.equal(lines.length, 4);
     const args = fake.calls[0];
-    for (const arg of ["--main=inst", "--seed=11", "--max-samples=2", "--n-traces=2", "--max-steps=4", "--mbt"]) {
+    for (const arg of ["--backend=typescript", "--main=inst", "--seed=11", "--max-samples=2", "--n-traces=2", "--max-steps=4", "--mbt"]) {
       assert.ok(args.includes(arg), arg);
     }
   });
@@ -322,7 +323,9 @@ describe("runQuint", () => {
 // missing trace ignored; a run without observation counts accepted; colour
 // left on; the given quint command ignored; quint not listed in package.json
 // or installed at another version accepted; the header's quint version not
-// the installed one; each instance written before the next one ran; CRLF
+// the installed one; the typescript backend not passed or not in the header;
+// a missing output directory not created; each instance written before the
+// next one ran; CRLF
 // hashed as is; the hash, seed, max steps or observations (zero counts
 // included) not passed through; `--traces 0`, a missing `--main` or two
 // model files accepted; a usage error exiting 1; no final newline.
