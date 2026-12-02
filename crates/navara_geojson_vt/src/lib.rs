@@ -1,5 +1,7 @@
 pub(crate) mod clip;
 pub(crate) mod convert;
+#[cfg(test)]
+mod drill_down_tests;
 pub(crate) mod simplify;
 pub(crate) mod split;
 pub(crate) mod tile;
@@ -68,6 +70,24 @@ pub struct GeoJsonVt {
     /// How many times `get_tile` split a source.
     #[cfg(test)]
     drills: usize,
+    #[cfg(test)]
+    walks: WalkCounts,
+}
+
+/// How often each branch of the walk in `get_tile` was taken.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+struct WalkCounts {
+    /// Calls that ended at a split ancestor whose child toward the tile got no
+    /// features, the ancestor being pre-indexed (`z <= index_max_zoom`).
+    empty_child_pre_indexed: usize,
+    /// The same, the ancestor being a drilled tile.
+    empty_child_drilled: usize,
+    /// Calls whose walk went on past a split ancestor whose child toward the
+    /// tile was evicted, the first such ancestor being pre-indexed.
+    evicted_child_pre_indexed: usize,
+    /// The same, the ancestor being a drilled tile.
+    evicted_child_drilled: usize,
 }
 
 pub type TileKey = QuadLeafHandle;
@@ -112,6 +132,8 @@ impl GeoJsonVt {
             options,
             #[cfg(test)]
             drills: 0,
+            #[cfg(test)]
+            walks: WalkCounts::default(),
         }
     }
 
@@ -142,6 +164,8 @@ impl GeoJsonVt {
         let mut z0 = z;
         let mut x0 = x;
         let mut y0 = y;
+        #[cfg(test)]
+        let mut past_evicted = false;
         let parent_key = loop {
             if z0 == 0 {
                 return None;
@@ -162,7 +186,22 @@ impl GeoJsonVt {
                 .get(&ancestor_key)
                 .is_some_and(|quadrants| quadrants & child_bit == 0)
             {
+                #[cfg(test)]
+                if z0 <= self.options.index_max_zoom {
+                    self.walks.empty_child_pre_indexed += 1;
+                } else {
+                    self.walks.empty_child_drilled += 1;
+                }
                 return None;
+            }
+            #[cfg(test)]
+            if !past_evicted && self.split_quadrants.contains_key(&ancestor_key) {
+                past_evicted = true;
+                if z0 <= self.options.index_max_zoom {
+                    self.walks.evicted_child_pre_indexed += 1;
+                } else {
+                    self.walks.evicted_child_drilled += 1;
+                }
             }
             if self.sources.contains_key(&ancestor_key) {
                 break ancestor_key;
@@ -313,6 +352,7 @@ fn tile_geographic_bbox(z: u32, x: u32, y: u32) -> BBox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drill_down_tests::l_line;
 
     fn sample_feature_collection() -> GeoJson {
         serde_json::from_str(
@@ -788,29 +828,6 @@ mod tests {
             PredictState::Intersected,
             "predict should find pre-indexed ancestor after full eviction"
         );
-    }
-
-    /// An L-shaped line through the centers of the top-left, bottom-left and
-    /// bottom-right quarters of tile `z/x/y`: the top-right quarter gets no
-    /// feature, but lies partly inside the line's bounding box.
-    fn l_line(z: u32, x: u32, y: u32) -> serde_json::Value {
-        let size = 1.0 / f64::from(1u32 << z);
-        let lng_lat = |fx: f64, fy: f64| {
-            let (mx, my) = ((f64::from(x) + fx) * size, (f64::from(y) + fy) * size);
-            let lat = (std::f64::consts::PI * (1.0 - 2.0 * my))
-                .sinh()
-                .atan()
-                .to_degrees();
-            [mx * 360.0 - 180.0, lat]
-        };
-        serde_json::json!({
-            "type": "Feature",
-            "properties": {},
-            "geometry": {
-                "type": "LineString",
-                "coordinates": [lng_lat(0.25, 0.25), lng_lat(0.25, 0.75), lng_lat(0.75, 0.75)],
-            },
-        })
     }
 
     /// The tile three zooms below `z/x/y` in its top-right quarter that lies

@@ -6,10 +6,11 @@
 use std::cell::{Cell, RefCell};
 
 use geojson_lib::GeoJson;
-use navara_geojson_vt::{GeoJsonVt, Options};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestCaseError, TestRunner};
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::{GeoJsonVt, Options, WalkCounts};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`.
 const PR_SEED: u64 = 1;
@@ -18,15 +19,56 @@ const MAX_ACTIONS: usize = 32;
 const INDEX_MAX_ZOOM: u32 = 2;
 const MAX_ZOOM: u32 = 12;
 
-/// Where requests land: on the features, and in the empty areas between them.
-const ANCHORS: [[f64; 2]; 6] = [
-    [139.0, 35.0],
-    [139.9, 35.8],
-    [139.22, 35.35],
-    [139.61, 35.31],
-    [139.45, 35.45],
-    [139.75, 35.1],
-];
+/// Tiles that hold an `l_line`, one pre-indexed and one drilled: their
+/// top-right quarters are empty but inside the line's bounding box.
+const L_TILES: [Coords; 2] = [(INDEX_MAX_ZOOM, 1, 1), (6, 40, 20)];
+
+/// Where requests land, in [0,1] Mercator space: on the features, and in the
+/// empty areas between them.
+fn anchors() -> Vec<[f64; 2]> {
+    let mut anchors: Vec<[f64; 2]> = [
+        [139.0, 35.0],
+        [139.9, 35.8],
+        [139.22, 35.35],
+        [139.61, 35.31],
+        [139.45, 35.45],
+        [139.75, 35.1],
+    ]
+    .into_iter()
+    .map(mercator)
+    .collect();
+    // The corners of each L, and its empty quarter inside its bounding box.
+    for (z, x, y) in L_TILES {
+        let size = 1.0 / f64::from(1u32 << z);
+        for (fx, fy) in [(0.25, 0.25), (0.25, 0.75), (0.75, 0.75), (0.6, 0.4)] {
+            anchors.push([(f64::from(x) + fx) * size, (f64::from(y) + fy) * size]);
+        }
+    }
+    anchors
+}
+
+/// An L-shaped line through the centers of the top-left, bottom-left and
+/// bottom-right quarters of tile `z/x/y`: the top-right quarter gets no
+/// feature, but lies partly inside the line's bounding box.
+pub(crate) fn l_line(z: u32, x: u32, y: u32) -> serde_json::Value {
+    let size = 1.0 / f64::from(1u32 << z);
+    let lng_lat = |fx: f64, fy: f64| {
+        let (mx, my) = ((f64::from(x) + fx) * size, (f64::from(y) + fy) * size);
+        let lat = (std::f64::consts::PI * (1.0 - 2.0 * my))
+            .sinh()
+            .atan()
+            .to_degrees();
+        [mx * 360.0 - 180.0, lat]
+    };
+    serde_json::json!({
+        "type": "Feature",
+        "properties": {},
+        "geometry": {
+            "type": "LineString",
+            "coordinates": [lng_lat(0.25, 0.25), lng_lat(0.25, 0.75), lng_lat(0.75, 0.75)],
+        },
+    })
+}
 
 type Coords = (u32, u32, u32);
 
@@ -35,6 +77,10 @@ enum Action {
     Get(Coords),
     /// Gets the n-th tile evicted so far, so that evicted areas are drilled again.
     GetEvicted(usize),
+    /// Gets a tile three zooms below the n-th `L_TILES` tile on its line, which
+    /// splits that tile, then a tile 1 to 4 zooms below it in its empty
+    /// quarter, inside the line's bounding box.
+    EmptyQuarter(usize, u32),
     /// Evicts the n-th drilled tile in the index.
     Evict(usize),
     /// Evicts the n-th drilled tile and every drilled ancestor of it, as the
@@ -66,6 +112,8 @@ fn geojson() -> GeoJson {
               "geometry": { "type": "Polygon",
                             "coordinates": [[[139.6, 35.3], [139.62, 35.3], [139.62, 35.32],
                                              [139.6, 35.32], [139.6, 35.3]]] } },
+            l_line(L_TILES[0].0, L_TILES[0].1, L_TILES[0].2),
+            l_line(L_TILES[1].0, L_TILES[1].1, L_TILES[1].2),
         ],
     }))
     .unwrap()
@@ -82,15 +130,16 @@ fn mercator([lng, lat]: [f64; 2]) -> [f64; 2] {
 
 /// A tile up to two tiles away from an anchor, past `max_zoom` included.
 fn coords() -> impl Strategy<Value = Coords> {
+    let anchors = anchors();
     (
         INDEX_MAX_ZOOM + 1..=MAX_ZOOM + 1,
-        0..ANCHORS.len(),
+        0..anchors.len(),
         -2i64..=2,
         -2i64..=2,
     )
-        .prop_map(|(z, anchor, dx, dy)| {
+        .prop_map(move |(z, anchor, dx, dy)| {
             let z2 = 1i64 << z;
-            let [mx, my] = mercator(ANCHORS[anchor]);
+            let [mx, my] = anchors[anchor];
             let at = |m: f64, d: i64| ((m * z2 as f64) as i64 + d).clamp(0, z2 - 1) as u32;
             (z, at(mx, dx), at(my, dy))
         })
@@ -100,6 +149,7 @@ fn action() -> impl Strategy<Value = Action> {
     prop_oneof![
         5 => coords().prop_map(Action::Get),
         2 => any::<usize>().prop_map(Action::GetEvicted),
+        1 => (any::<usize>(), 1..=4u32).prop_map(|(n, dz)| Action::EmptyQuarter(n, dz)),
         2 => any::<usize>().prop_map(Action::Evict),
         1 => any::<usize>().prop_map(Action::EvictPath),
     ]
@@ -137,45 +187,43 @@ fn unmasked(bug: &str) -> bool {
         .any(|name| name == "all" || name == bug)
 }
 
-/// The nearest ancestor of `c` the index holds.
-fn first_existing_ancestor(vt: &GeoJsonVt, (mut z, mut x, mut y): Coords) -> Option<u32> {
-    while z > 0 {
-        (z, x, y) = (z - 1, x >> 1, y >> 1);
-        if vt.has_tile(z, x, y) {
-            return Some(z);
-        }
-    }
-    None
-}
-
-/// States the cases must reach, or the property passes without testing the
-/// paths that skip or redo a split.
+/// The branches of the walk in `get_tile` the cases must take, or the
+/// property passes without testing the paths that skip or redo a split.
 #[derive(Default)]
 struct Reach {
-    /// No data, and the nearest tile above was drilled (split on demand).
-    empty_under_drilled: bool,
-    /// No data, and the nearest tile above is pre-indexed.
-    empty_under_pre_indexed: bool,
-    /// An evicted tile drilled again from a drilled tile above it.
-    redrill_under_drilled: bool,
-    /// An evicted tile drilled again from a pre-indexed tile.
-    redrill_from_pre_indexed: bool,
+    /// An empty child of a drilled tile ended the walk.
+    empty_child_drilled: bool,
+    /// An empty child of a pre-indexed tile ended the walk.
+    empty_child_pre_indexed: bool,
+    /// The walk went on past an evicted child of a drilled tile.
+    evicted_child_drilled: bool,
+    /// The walk went on past an evicted child of a pre-indexed tile.
+    evicted_child_pre_indexed: bool,
 }
 
 impl Reach {
     const NAMES: [&str; 4] = [
-        "empty_under_drilled",
-        "empty_under_pre_indexed",
-        "redrill_under_drilled",
-        "redrill_from_pre_indexed",
+        "empty_child_drilled",
+        "empty_child_pre_indexed",
+        "evicted_child_drilled",
+        "evicted_child_pre_indexed",
     ];
+
+    fn add(&mut self, before: WalkCounts, after: WalkCounts) {
+        self.empty_child_drilled |= after.empty_child_drilled > before.empty_child_drilled;
+        self.empty_child_pre_indexed |=
+            after.empty_child_pre_indexed > before.empty_child_pre_indexed;
+        self.evicted_child_drilled |= after.evicted_child_drilled > before.evicted_child_drilled;
+        self.evicted_child_pre_indexed |=
+            after.evicted_child_pre_indexed > before.evicted_child_pre_indexed;
+    }
 
     fn flags(&self) -> [bool; 4] {
         [
-            self.empty_under_drilled,
-            self.empty_under_pre_indexed,
-            self.redrill_under_drilled,
-            self.redrill_from_pre_indexed,
+            self.empty_child_drilled,
+            self.empty_child_pre_indexed,
+            self.evicted_child_drilled,
+            self.evicted_child_pre_indexed,
         ]
     }
 }
@@ -202,22 +250,34 @@ fn run(
         evicted.insert((z, x, y));
         assert!(vt.remove_tile(vt.key(z, x, y).unwrap()));
     };
-    for (step, action) in actions.iter().enumerate() {
-        let action = match *action {
+    let steps = actions.iter().flat_map(|action| match *action {
+        Action::EmptyQuarter(n, dz) => {
+            let (z, x, y) = L_TILES[n % L_TILES.len()];
+            // The L's bottom-left corner, then the point (0.6, 0.4) of the tile.
+            let at = |f: f64, c: u32| ((f64::from(c) + f) * f64::from(1u32 << dz)) as u32;
+            vec![
+                Action::Get((z + 3, (x << 3) + 2, (y << 3) + 6)),
+                Action::Get((z + dz, at(0.6, x), at(0.4, y))),
+            ]
+        }
+        ref action => vec![action.clone()],
+    });
+    for (step, action) in steps.enumerate() {
+        let action = match action {
             Action::GetEvicted(n) if !evicted.is_empty() => {
                 let mut tiles: Vec<Coords> = evicted.iter().copied().collect();
                 tiles.sort_unstable();
                 Action::Get(tiles[n % tiles.len()])
             }
-            ref action => action.clone(),
+            action => action,
         };
         match action {
-            Action::GetEvicted(_) => {}
+            Action::GetEvicted(_) | Action::EmptyQuarter(..) => {}
             Action::Get(c) => {
                 let (z, x, y) = c;
-                let was_absent = !vt.has_tile(z, x, y);
-                let above = first_existing_ancestor(&vt, c);
+                let walks = vt.walks;
                 let got = features(&mut vt, c);
+                reach.add(walks, vt.walks);
                 let want = expected
                     .entry(c)
                     .or_insert_with(|| features(&mut GeoJsonVt::new(geojson, options()), c));
@@ -227,22 +287,6 @@ fn run(
                         "step {step}: z{z}/{x}/{y} is {got:?}, a fresh index has {want:?}; \
                          actions: {actions:?}"
                     ));
-                }
-                let drilled_above = above.is_some_and(|a| a > INDEX_MAX_ZOOM);
-                let redrill = was_absent && got.is_some() && evicted.contains(&c);
-                if got.is_none() && above.is_some() {
-                    if drilled_above {
-                        reach.empty_under_drilled = true;
-                    } else {
-                        reach.empty_under_pre_indexed = true;
-                    }
-                }
-                if redrill {
-                    if drilled_above {
-                        reach.redrill_under_drilled = true;
-                    } else {
-                        reach.redrill_from_pre_indexed = true;
-                    }
                 }
             }
             Action::Evict(n) => {
@@ -326,10 +370,11 @@ fn drilled_tiles_equal_a_fresh_index_after_any_evictions() {
 #[ignore = "bug: get_tile's bounding-box check skips a tile whose features lie only in its buffer (BufferOnlyTile)"]
 fn buffer_only_tile_does_not_depend_on_what_was_drilled_before() {
     let geojson = geojson();
-    // z9/455/201 holds the point at (139.9, 35.8) only in its buffer.
+    // The point at (139.9, 35.8) lies in z9/454/201 next to its east edge,
+    // so z9/455/201 holds it only in its buffer.
     let buffer_only = (9, 455, 201);
     let mut drilled = GeoJsonVt::new(&geojson, options());
-    assert!(drilled.get_tile(12, 3634, 1615).is_some());
+    assert!(drilled.get_tile(9, 454, 201).is_some());
     assert!(only_in_buffer(&mut drilled, buffer_only));
     let mut fresh = GeoJsonVt::new(&geojson, options());
     assert_eq!(
