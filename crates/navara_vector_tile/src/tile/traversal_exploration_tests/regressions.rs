@@ -7,7 +7,7 @@ use crate::tile::system::keep_drawn_descendants_tests::{
 use super::expectation::{ROOT, ancestors_and_self};
 use super::exploration::{run, run_variant};
 use super::explorer::{Explorer, Variant};
-use super::known_bugs::KnownBugs;
+use super::known_bugs::{KnownBug, KnownBugs};
 use super::steps::Action;
 
 /// The pass that first draws the tiles is followed by a zoom-out that
@@ -544,7 +544,7 @@ fn it_should_keep_the_rules_on_zoom_outs_over_tiles_that_failed() {
 /// Tiles fail for good under a tile without data, the view turns, and the
 /// max SSE changes, on a clamp-to-ground layer with a memory budget. The
 /// actions also reproduce `BudgetDropsDrawnTiles` and
-/// `StartsUnderAbsentBelowFailed`, so the known bugs stay masked.
+/// `StartsUnderAbsentBelowFailed`, so those two stay masked.
 #[test]
 fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_without_data() {
     use Action::*;
@@ -564,7 +564,11 @@ fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_with
         FailUnderAbsentAndTurn(1),
         SetMaxSse(154),
     ];
-    run_variant(3, true, variant, KnownBugs::all_masked(), &actions).unwrap();
+    let masked = KnownBugs::only(&[
+        KnownBug::BudgetDropsDrawnTiles,
+        KnownBug::StartsUnderAbsentBelowFailed,
+    ]);
+    run_variant(3, true, variant, masked, &actions).unwrap();
 }
 
 /// Tiles fail for good under a tile without data twice, with a zoom-out and

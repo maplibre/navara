@@ -55,6 +55,15 @@ impl KnownBugs {
         KnownBugs(u8::MAX)
     }
 
+    /// Only the known bugs listed.
+    pub(super) fn only(bugs: &[KnownBug]) -> Self {
+        let mut masked = KnownBugs::NONE;
+        for bug in bugs {
+            masked.0 |= 1 << *bug as u8;
+        }
+        masked
+    }
+
     /// Every known bug but `bug`.
     pub(super) fn all_but(bug: KnownBug) -> Self {
         KnownBugs(!(1 << bug as u8))
