@@ -514,6 +514,7 @@ mod test {
                 )),
                 crs: None,
                 tiled: false,
+                line_metrics: false,
             }),
         );
         let layer = world
