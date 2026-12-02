@@ -499,16 +499,16 @@ type EvaluatedTransition = {
 
 | Property            | Polygons | Polylines | 3D Tiles and glTF models | Points and billboards | Text |
 | ------------------- | -------- | --------- | ------------------------ | --------------------- | ---- |
-| `color`             | ✅       | ✅        | ✅                       | ✅                    | ❌   |
-| `opacity`           | ✅       | ✅        | ✅                       | ✅                    | ❌   |
+| `color`             | ✅       | ✅        | ✅                       | ✅                    | ✅   |
+| `opacity`           | ✅       | ✅        | ✅                       | ✅                    | ✅   |
 | `show`              | ✅       | ✅        | ✅                       | ❌                    | ❌   |
 | `height`            | ✅       | ✅        | ❌                       | ❌                    | ❌   |
 | `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                    | ❌   |
 | `width`             | ❌       | ✅        | ❌                       | ❌                    | ❌   |
-| `emissive`          | ✅       | ❌        | ✅                       | ✅                    | ❌   |
-| `emissiveIntensity` | ✅       | ❌        | ✅                       | ✅                    | ❌   |
+| `emissive`          | ✅       | ❌        | ✅                       | ✅                    | ✅   |
+| `emissiveIntensity` | ✅       | ❌        | ✅                       | ✅                    | ✅   |
 
-A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once. Points and billboards place and declutter themselves from `show`, `size`, `height` and their other layout values, so those apply at once; to fade one in or out, give `opacity` a timing. Their material draws its emissive as the feature's color plus the emissive color, times the intensity, so an entering `emissive` starts from the emissive color and intensity alone. The values of text apply at once.
+A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once. Points and billboards place and declutter themselves from `show`, `size`, `height` and their other layout values, so those apply at once; to fade one in or out, give `opacity` a timing. Their material draws its emissive as the feature's color plus the emissive color, times the intensity, so an entering `emissive` starts from the emissive color and intensity alone. Text blends the same values, and applies its `show`, `text`, `size` and other layout values at once for the same reason. A label that draws nothing, while its font loads or while its text is empty or only whitespace, holds the transitions started meanwhile and plays each as if it were started when the label draws, after its own `delay`; the layer's events count them from then.
 
 - **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
 - **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.

@@ -1017,6 +1017,12 @@ export function hasBatchReceived(material: Material, batchId: number): boolean {
 const ENDED = -3e38;
 
 /**
+ * Stored start of a timing held until its mesh draws the feature: after any
+ * clock value, so the shaders show its start value, and skipped by the span.
+ */
+const HELD = 3e38;
+
+/**
  * How far the clock may run from the epoch before the next transition moves
  * the epoch, in milliseconds. float32 keeps start times this
  * far apart to well under a millisecond.
@@ -1381,6 +1387,7 @@ function updateTransitionSpan(state: BatchTextureState, time: number): void {
     invariant(row != null);
     for (let batchId = 0; batchId < state.batchLength; batchId++) {
       const index = texelIndex(state, batchId, row);
+      if (data[index] === Math.fround(HELD)) continue;
       // Also skips ENDED, and a transition that ended by itself, which keeps
       // its timing.
       const ends = data[index] + data[index + 1];
@@ -1411,7 +1418,12 @@ function updateEpoch(state: BatchTextureState, now: number): void {
     invariant(row != null);
     for (let batchId = 0; batchId < state.batchLength; batchId++) {
       const index = texelIndex(state, batchId, row);
-      if (data[index] !== Math.fround(ENDED)) data[index] -= shift;
+      if (
+        data[index] !== Math.fround(ENDED) &&
+        data[index] !== Math.fround(HELD)
+      ) {
+        data[index] -= shift;
+      }
     }
     markRowDirty(state, row);
   }
@@ -1547,6 +1559,68 @@ export function updateBatchTransition(
   state.transitionTime.value = now - state.epoch;
   runningStates.add(state);
   return true;
+}
+
+/**
+ * Hold the transition of one batch's `key` until {@link releaseBatchTransition}:
+ * the shaders show its start value, and it neither runs nor counts towards
+ * the span the listener hears about. For a mesh that draws a feature only once
+ * the CPU has prepared it. A transition that has ended holds nothing.
+ * @internal
+ */
+export function holdBatchTransition(
+  material: Material,
+  batchId: number,
+  key: BatchTransitionKey,
+): void {
+  const state = getBatchTextureState(material);
+  if (!state || !state.transitions.has(key)) return;
+  if (batchId < 0 || batchId >= state.batchLength) return;
+  const { data } = textureData(state);
+  const row = state.layout.getVec3Row(TIMING_KEY[key]);
+  invariant(row != null);
+  const base = texelIndex(state, batchId, row);
+  if (data[base] === Math.fround(ENDED)) return;
+  writeTiming(state, data, batchId, row, HELD, data[base + 1], data[base + 2]);
+  // The next tick leaves it out of the span, once for every hold since.
+  if (runningStates.has(state)) staleEnds.add(state);
+}
+
+/**
+ * Start a transition {@link holdBatchTransition} holds at `start`. One that a
+ * write has ended or replaced since is left as it is.
+ * @internal
+ */
+export function releaseBatchTransition(
+  material: Material,
+  batchId: number,
+  key: BatchTransitionKey,
+  start: number,
+  now: number,
+): void {
+  const state = getBatchTextureState(material);
+  if (!state || !state.transitions.has(key)) return;
+  if (batchId < 0 || batchId >= state.batchLength) return;
+  const { data } = textureData(state);
+  const row = state.layout.getVec3Row(TIMING_KEY[key]);
+  invariant(row != null);
+  const base = texelIndex(state, batchId, row);
+  if (data[base] !== Math.fround(HELD)) return;
+  updateEpoch(state, now);
+  const duration = data[base + 1];
+  writeTiming(
+    state,
+    data,
+    batchId,
+    row,
+    start - state.epoch,
+    duration,
+    data[base + 2],
+  );
+  state.transitionStart = Math.min(state.transitionStart, start);
+  state.transitionEnd = Math.max(state.transitionEnd, start + duration);
+  state.transitionTime.value = now - state.epoch;
+  runningStates.add(state);
 }
 
 /** Whether `material` has the define that reads the target of `key`. */

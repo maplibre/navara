@@ -714,13 +714,14 @@ export class FeatureEvaluator {
     entering: boolean,
   ) {
     const obj = this.obj;
-    // Sprites take what they cannot blend through their setters.
-    const sprite =
-      result.transition && obj instanceof InstancedSpriteMesh
+    // Sprites and text take what they cannot blend through their setters.
+    const spriteOrText =
+      result.transition &&
+      (obj instanceof InstancedSpriteMesh || obj instanceof BatchedSdfTextMesh)
         ? obj._transitionTarget()
         : undefined;
-    const evaluated: Partial<EvaluatedValue> = sprite
-      ? this.applyTransitions(sprite, batchIndex, result, now, entering)
+    const evaluated: Partial<EvaluatedValue> = spriteOrText
+      ? this.applyTransitions(spriteOrText, batchIndex, result, now, entering)
       : result;
 
     // Sprites apply by batch index: a feature can own several instances
@@ -958,10 +959,15 @@ export class FeatureEvaluator {
     entering: boolean,
   ): Partial<EvaluatedValue> {
     const { material } = target;
-    const shown = isBatchShown(material, batchIndex, now);
+    const shown = target._isShown
+      ? target._isShown(batchIndex)
+      : isBatchShown(material, batchIndex, now);
+    // A mesh that keeps visibility itself shows no show transition.
     const show =
       evaluated.show ??
-      (readBatchShowOpacity(material, batchIndex)?.show ?? 1) > 0;
+      (target._isShown
+        ? shown
+        : (readBatchShowOpacity(material, batchIndex)?.show ?? 1) > 0);
     // A feature that is hidden and stays hidden takes its values at once, so
     // it shows no leftover transition when it is shown again.
     if (!show && !shown) return evaluated;
@@ -1132,7 +1138,8 @@ export class FeatureEvaluator {
     if (
       this.obj instanceof BatchedFeatureMesh ||
       this.obj instanceof ModelMesh ||
-      this.obj instanceof InstancedSpriteMesh
+      this.obj instanceof InstancedSpriteMesh ||
+      this.obj instanceof BatchedSdfTextMesh
     ) {
       this.obj._onTransitionChange = callback;
     }
