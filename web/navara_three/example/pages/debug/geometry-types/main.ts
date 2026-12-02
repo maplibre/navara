@@ -214,6 +214,8 @@ view.attribution?.add([
 
 // ── Pane state → layer descriptors ──────────────────────────────────────────
 
+const query = new URLSearchParams(location.search);
+
 const state = {
   point: {
     enabled: true,
@@ -239,7 +241,7 @@ const state = {
   // Placement on derived geometry. `placement` and `spacing` resolve when the
   // features are built, so like `geometryTypes` they need a rebuild.
   text: {
-    enabled: false,
+    enabled: query.get("text") === "1",
     fromPoint: true,
     fromLine: true,
     fromPolygon: true,
@@ -253,7 +255,7 @@ const state = {
     declutter: false,
   },
   billboard: {
-    enabled: false,
+    enabled: query.get("billboard") === "1",
     fromPoint: true,
     fromLine: true,
     fromPolygon: true,
@@ -281,6 +283,12 @@ const state = {
   },
   // Per-feature coloring via FeatureEvaluator; overrides the material colors.
   evaluate: false,
+  /** Milliseconds the highlight blends over; 0 applies it at once. */
+  transition: Number(query.get("transition") ?? 0),
+  /** `opacity` fades the picked feature to 0.2 instead of coloring it. */
+  highlight: query.get("highlight") === "opacity" ? "opacity" : "color",
+  /** With the `opacity` highlight, fades each feature in from 0 as it enters. */
+  fadeIn: query.get("fadeIn") === "1",
 };
 
 const geometryTypes = (m: {
@@ -472,12 +480,28 @@ const attachEvaluator = (
 ) => {
   layer.on("featureUpdated", ({ evaluator }) => {
     evaluator.evaluate(
-      (info) => ({
-        color: new Color().setStyle(
-          isPickedFeature(info) ? PICK_HIGHLIGHT : paletteColor(info),
-        ),
-        ...(info.meshGeomType === "text" && { text: labelFor(info) }),
-      }),
+      (info) => {
+        const timing =
+          state.transition > 0 ? { duration: state.transition } : undefined;
+        const text = info.meshGeomType === "text" && { text: labelFor(info) };
+        if (state.highlight === "opacity") {
+          return {
+            color: new Color().setStyle(paletteColor(info)),
+            opacity: isPickedFeature(info) ? 0.2 : 1,
+            ...text,
+            transition: timing && {
+              opacity: state.fadeIn ? { ...timing, enter: 0 } : timing,
+            },
+          };
+        }
+        return {
+          color: new Color().setStyle(
+            isPickedFeature(info) ? PICK_HIGHLIGHT : paletteColor(info),
+          ),
+          ...text,
+          transition: timing && { color: timing },
+        };
+      },
       { filters },
     );
   });
@@ -623,6 +647,12 @@ stackFolder.addBinding(state.stack, "color");
 
 const evaluationFolder = pane.addFolder({ title: "feature evaluation" });
 evaluationFolder.addBinding(state, "evaluate");
+evaluationFolder.addBinding(state, "transition", {
+  min: 0,
+  max: 3000,
+  step: 50,
+  label: "transition ms",
+});
 
 const pickingFolder = pane.addFolder({ title: "picking" });
 const pickedBinding = pickingFolder.addBinding(picked, "label", {

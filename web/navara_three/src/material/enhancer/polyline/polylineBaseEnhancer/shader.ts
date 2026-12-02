@@ -90,6 +90,11 @@ export const transformShader = (
   } else {
     delete shader.defines.NVR_LINE_BLUR;
   }
+  if (state.gradient) {
+    shader.defines.NVR_LINE_GRADIENT = true;
+  } else {
+    delete shader.defines.NVR_LINE_GRADIENT;
+  }
 
   if (material.userData.defines) {
     Object.assign(shader.defines, material.userData.defines);

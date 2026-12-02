@@ -204,6 +204,10 @@ export function createPaintEvaluators(
 
   // Create evaluator for each paint property
   for (const [key, value] of Object.entries(styleLayer.paint)) {
+    // A layer-level ramp over `["line-progress"]`, not a per-feature value
+    // (see lineGradient.ts).
+    if (key === "line-gradient") continue;
+
     const spec = engine.getPaintSpec(styleLayer.type, key);
     if (!spec) {
       console.warn(`Unknown paint property for ${styleLayer.type}: ${key}`);

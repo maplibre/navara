@@ -21,6 +21,8 @@ import {
 import invariant from "tiny-invariant";
 
 import {
+  batchTransitionDefault,
+  getBatchTransitionTimeUniform,
   hasBatchScalarSlot,
   readBatchScalar,
   readBatchShowOpacity,
@@ -32,6 +34,7 @@ import {
   type BatchAttributeDefaults,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
 } from "../../batchTexture";
 import {
   DECLUTTER_FADE_MS,
@@ -55,6 +58,10 @@ import { resolveOrientation } from "../../material/orientation";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
 import type { Anchor, Overlap } from "../../type";
 import { buildBatchIndexMap } from "../batchIndexMap";
+import {
+  createBatchTransitionTarget,
+  type BatchTransitionTarget,
+} from "../batchTransitionTarget";
 import { GEOMETRY_TYPES, type GeometryType } from "../constants";
 import { PickableMesh } from "../pickableMesh";
 
@@ -219,6 +226,7 @@ const _tmpSize = new Vector2();
 /** Reusable scratch for per-feature style writes. */
 const _tmpColorArray: [number, number, number] = [0, 0, 0];
 const _tmpOutlineColor = new Color();
+const _scratchLayerColor = new Color();
 
 // Coupled with crates/navara_feature/src/geometry/point.rs::pixel_to_world
 export class InstancedSpriteMesh
@@ -291,6 +299,12 @@ export class InstancedSpriteMesh
   private _enhancedMaterial?: ReturnType<
     typeof createInstancedSpriteMaterialEnhancer
   >;
+  /** Where the evaluator starts transitions, once the material exists. */
+  private _transitions?: BatchTransitionTarget;
+  /** The material's color, kept after batch colors stop the uniform's updates. */
+  private _layerColor = 0xffffff;
+  /** Told when the transitions of this mesh start running and when they end. */
+  _onTransitionChange?: (running: boolean) => void;
   /** Per-instance world anchors in ECEF meters (f64, 3 per instance), kept in
    *  sync with the position attributes for the declutter pass. */
   private _anchors: Float64Array | null = null;
@@ -732,6 +746,7 @@ export class InstancedSpriteMesh
   }
 
   async _init(m: NavaraPointMesh | NavaraBillboardMesh) {
+    this._layerColor = m.material.color ?? 0xffffff;
     const positionsInfo = this.extractPositions(m);
     if (positionsInfo === null) {
       console.warn("No position data found for InstancedSpriteMesh");
@@ -755,6 +770,7 @@ export class InstancedSpriteMesh
   }
 
   async _update(m: NavaraPointMesh | NavaraBillboardMesh) {
+    this._layerColor = m.material.color ?? 0xffffff;
     const enhancer = this.getEnhancer();
     const material = this.material as ShaderMaterial;
 
@@ -796,7 +812,7 @@ export class InstancedSpriteMesh
         transparent: m.material.transparent ?? true,
         depthTest: m.material.depthTest ?? true,
         backfaceCulling: m.material.backfaceCulling ?? false,
-        color: batchColorEnabled ? undefined : (m.material.color ?? 0xffffff),
+        color: batchColorEnabled ? undefined : this._layerColor,
         opacity: m.material.opacity ?? 1.0,
         addHeight: m.material.height ?? 0.0,
         effectIdsMask:
@@ -1022,7 +1038,7 @@ export class InstancedSpriteMesh
         transparent: m.material.transparent ?? true,
         depthTest: m.material.depthTest ?? true,
         backfaceCulling: m.material.backfaceCulling ?? false,
-        color: m.material.color ?? 0xffffff,
+        color: this._layerColor,
         opacity: m.material.opacity ?? 1.0,
         addHeight: m.material.height ?? 0.0,
         effectIdsMask:
@@ -1081,7 +1097,16 @@ export class InstancedSpriteMesh
       { ...this._getBatchTextureSupport(), batchLength: this._batchLength },
       this.ctx.viewContext.getRenderer(),
     );
-    enhancer.update({ base: { batchDataTexture: batchUniform } });
+    const batchTransitionTime = getBatchTransitionTimeUniform(material);
+    invariant(batchTransitionTime);
+    enhancer.update({
+      base: { batchDataTexture: batchUniform, batchTransitionTime },
+    });
+    this._transitions = createBatchTransitionTarget(
+      material,
+      (key, out) => this._layerTransitionValue(key, out),
+      (running) => this._onTransitionChange?.(running),
+    );
 
     // Handle billboard texture
     if (m instanceof NavaraBillboardMesh) {
@@ -1392,6 +1417,36 @@ export class InstancedSpriteMesh
 
   _getBatchTextureSupport(): BatchTextureSupport {
     return SPRITE_BATCH_SUPPORT;
+  }
+
+  /** Where the evaluator starts transitions; none before the material exists. */
+  _transitionTarget(): BatchTransitionTarget | undefined {
+    return this._transitions;
+  }
+
+  /** The value of `key` the material draws a feature with without batch values. */
+  private _layerTransitionValue(key: BatchTransitionKey, out: number[]) {
+    const state = this._enhancedMaterial?.states();
+    invariant(state);
+    switch (key) {
+      case "color":
+        _scratchLayerColor.setHex(this._layerColor).toArray(out);
+        return;
+      case "opacity":
+        // As the uniform clamps it.
+        out[0] = Number.isFinite(state.opacity)
+          ? Math.min(Math.max(state.opacity, 0), 1)
+          : 1;
+        return;
+      case "emissive":
+        _scratchLayerColor.setHex(state.emissiveColor).toArray(out);
+        return;
+      case "emissiveIntensity":
+        out[0] = state.emissiveIntensity;
+        return;
+      default:
+        batchTransitionDefault(key, out);
+    }
   }
 
   /**

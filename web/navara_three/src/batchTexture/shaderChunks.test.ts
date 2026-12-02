@@ -1,5 +1,8 @@
+import batchEmissiveFragment from "@shaders/glsl/chunks/batch_emissive_fragment.glsl";
+import batchTexturePars from "@shaders/glsl/chunks/batch_texture_pars.glsl";
 import batchTextureVertex from "@shaders/glsl/chunks/batch_texture_vertex.glsl";
 import featureIdTextureFragment from "@shaders/glsl/chunks/feature_id_texture_fragment.glsl";
+import gbufferParsFragment from "@shaders/glsl/chunks/gbuffer_pars_fragment.glsl";
 import { describe, expect, it } from "vitest";
 
 // A value both stages can read blends in one function of
@@ -24,4 +27,30 @@ describe("batch texture chunks", () => {
       );
     },
   );
+});
+
+// A feature without an emissive of its own keeps the material's, in the lit
+// pass and in the effect buffer alike.
+describe("batch emissive of a feature without one", () => {
+  it("marks it with a negative red", () => {
+    expect(batchTexturePars).toMatch(
+      /if \(intensity < 0\.0\) return vec3\(-1\.0\);/,
+    );
+  });
+
+  it("keeps the material's emissive for it in both passes", () => {
+    const fallbacks = gbufferParsFragment.match(
+      /#define NVR_BATCH_EMISSIVE_OR\(fallback\) .*/g,
+    );
+    expect(fallbacks).toEqual([
+      "#define NVR_BATCH_EMISSIVE_OR(fallback) (nvr_vEmissive.r < 0.0 ? (fallback) : max(nvr_vEmissive, vec3(0.0)))",
+      "#define NVR_BATCH_EMISSIVE_OR(fallback) (nvr_vEmissive.r < 0.0 ? (fallback) : max(nvr_vEmissive, vec3(0.0)))",
+      "#define NVR_BATCH_EMISSIVE_OR(fallback) (fallback)",
+    ]);
+    // A feature ID texel outside every feature keeps it too.
+    expect(gbufferParsFragment).toContain("vec3 nvr_vEmissive = vec3(-1.0);");
+    expect(batchEmissiveFragment).toContain(
+      "if (nvr_vEmissive.r >= 0.0) totalEmissiveRadiance = max(nvr_vEmissive, vec3(0.0));",
+    );
+  });
 });

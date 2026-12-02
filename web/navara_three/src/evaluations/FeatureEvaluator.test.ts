@@ -363,6 +363,7 @@ describe("FeatureEvaluator", () => {
   });
 
   describe("transitions", () => {
+    const blue = new Color().setRGB(0, 0, 1);
     class TransitionMesh extends BatchedFeatureMesh<
       BufferGeometry,
       MeshBasicMaterial
@@ -457,6 +458,45 @@ describe("FeatureEvaluator", () => {
 
       expect(read(mesh, 0, "opacityFrom")).toEqual([0]);
       expect(read(mesh, 0, "opacityTiming")).toEqual([0, 300, 0]);
+    });
+
+    it("blends the emissive of a feature without one while a show transition hides it", () => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      class EmissiveMesh extends TransitionMesh {
+        _getBatchTextureSupport(): BatchTextureSupport {
+          return {
+            scalars: ["height", "extrudedHeight"],
+            vec3s: ["color", "emissive"],
+            transitions: ["color", "show", "opacity", "emissive"],
+          };
+        }
+      }
+      const mesh = new EmissiveMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 1 ? { emissive: blue } : { show: true },
+      );
+
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 0
+          ? {
+              show: false,
+              emissive: blue,
+              transition: {
+                show: { duration: 300 },
+                emissive: { duration: 300 },
+              },
+            }
+          : {},
+      );
+
+      expect(read(mesh, 0, "emissiveTiming")).toEqual([0, 300, 0]);
     });
 
     it("gives show and opacity a timing each", () => {
@@ -655,6 +695,20 @@ describe("FeatureEvaluator", () => {
       expect(
         getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming"),
       ).toBeUndefined();
+    });
+
+    it("enters a feature whose earlier values the mesh rejected", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      // The mesh has no emissive receiver.
+      evaluator.evaluate(() => ({ emissive: new Color().setRGB(1, 0, 0) }));
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(1, 0, 0),
+        transition: { color: { duration: 300, enter: blue } },
+      }));
+
+      expect(read(mesh, 0, "colorFrom")).toEqual([0, 0, 1]);
     });
 
     it("tells the mesh about a first color that equals the backfill", () => {

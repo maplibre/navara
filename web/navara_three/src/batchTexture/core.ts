@@ -295,7 +295,14 @@ function vec3Default(key: BatchVec3Key): readonly number[] {
   return key === "color" ? [1, 1, 1] : [0, 0, 0];
 }
 
+/** Intensity of a feature given an emissive color but no intensity. */
 const EMISSIVE_INTENSITY_DEFAULT = 1;
+
+/**
+ * Stored intensity of a feature with no emissive of its own: the shaders draw
+ * the material's emissive for it (`nvr_batchEmissive`).
+ */
+const EMISSIVE_UNSET = -1;
 
 /**
  * Row index of a vec3 attribute, allocating it on first use. Allocation fills
@@ -329,13 +336,23 @@ function ensureAttributeRow(state: BatchTextureState, key: BatchVec3Key) {
   return ensureVec3Row(state, key, vec3Default(key));
 }
 
+/** Whether one batch has no emissive of its own (see {@link EMISSIVE_UNSET}). */
+function isEmissiveUnset(
+  state: BatchTextureState,
+  batchId: number,
+  intensity: BatchSlot,
+): boolean {
+  const { data } = textureData(state);
+  return data[texelIndex(state, batchId, intensity.row) + intensity.comp] < 0;
+}
+
 /**
  * Slots for emissive styling. The vec3 row and the intensity scalar are
  * allocated together — the shader folds them into one varying
  * (`emissive × intensity`) in the vertex stage, so both must hold valid
  * per-feature values as soon as either attribute is written. The defaults
- * (black, 1) keep untouched features dark while giving emissive-only styling
- * an identity intensity multiplier.
+ * (black, {@link EMISSIVE_UNSET}) keep the material's emissive for untouched
+ * features.
  */
 function ensureEmissiveSlots(state: BatchTextureState): {
   row: number;
@@ -344,7 +361,7 @@ function ensureEmissiveSlots(state: BatchTextureState): {
   const row = ensureAttributeRow(state, "emissive");
   const intensity =
     state.layout.getScalarSlot("emissiveIntensity") ??
-    allocateScalarSlot(state, "emissiveIntensity", EMISSIVE_INTENSITY_DEFAULT);
+    allocateScalarSlot(state, "emissiveIntensity", EMISSIVE_UNSET);
   return { row, intensity };
 }
 
@@ -677,6 +694,10 @@ type Encode<T> = (value: T, current: number, arg: number) => number;
 const finiteOr: Encode<number> = (value, _current, fallback) =>
   Number.isFinite(value) ? value : fallback;
 
+/** The value clamped at 0, or `arg` when it is not finite. */
+const nonNegativeOr: Encode<number> = (value, _current, fallback) =>
+  Number.isFinite(value) ? Math.max(value, 0) : fallback;
+
 /** Element `arg` of the value, 0 when it is not finite. */
 const elementOrZero: Encode<number[]> = (value, _current, index) =>
   Number.isFinite(value[index]) ? value[index] : 0;
@@ -787,7 +808,9 @@ function writeBatchAttribute(
   const number = value as number;
   const vec3 = value as number[];
   const flag = value as boolean;
-  if (state.transitionKeys.size !== 0) markReceived(state, batchId);
+  if (evaluating > 0 && state.transitionKeys.size !== 0) {
+    markReceived(state, batchId);
+  }
 
   switch (attribute) {
     case "color": {
@@ -825,17 +848,28 @@ function writeBatchAttribute(
       return;
     }
     case "emissive": {
-      const { row } = ensureEmissiveSlots(state);
+      const { row, intensity } = ensureEmissiveSlots(state);
       enableDefine(material, "USE_BATCH_EMISSIVE");
       // The black fallback matters: a NaN texel would poison the HDR emissive
       // G-buffer and grow through the bloom mip chain.
       writeVec3(state, batchId, row, BLACK, vec3);
+      if (isEmissiveUnset(state, batchId, intensity)) {
+        writeSlot(
+          state,
+          batchId,
+          intensity,
+          finiteOr,
+          1,
+          EMISSIVE_INTENSITY_DEFAULT,
+        );
+      }
       return;
     }
     case "emissiveIntensity": {
       const { intensity } = ensureEmissiveSlots(state);
       enableDefine(material, "USE_BATCH_EMISSIVE");
-      writeSlot(state, batchId, intensity, finiteOr, 1, number);
+      // Not negative, which marks a feature without an emissive of its own.
+      writeSlot(state, batchId, intensity, nonNegativeOr, 1, number);
       return;
     }
     case "flatFacing":
@@ -971,7 +1005,7 @@ function markReceived(state: BatchTextureState, batchId: number): void {
   bits[batchId >> 3] |= 1 << (batchId & 7);
 }
 
-/** Whether a write has given one batch a value of any attribute. */
+/** Whether an evaluation has given one batch a value. */
 function hasReceived(state: BatchTextureState, batchId: number): boolean {
   const bits = state.received;
   return (
@@ -987,7 +1021,41 @@ export function canBlendBatchTransition(
   return getBatchTextureState(material)?.transitionKeys.has(key) ?? false;
 }
 
-/** Whether a write has given one batch a value of any attribute. */
+/** How many `writeEvaluatedBatchValues` calls are running. */
+let evaluating = 0;
+
+/**
+ * Runs `write`, whose writes store evaluated values: each batch a write lands
+ * on no longer enters. Writes outside it mark nothing, so a mesh writing its
+ * material's values through to every batch leaves its unevaluated features
+ * entering, and a value the mesh type rejects marks nothing either.
+ */
+export function writeEvaluatedBatchValues(write: () => void): void {
+  evaluating++;
+  try {
+    write();
+  } finally {
+    evaluating--;
+  }
+}
+
+/**
+ * Whether one batch has an emissive of its own. One without draws the
+ * material's emissive, which the texture does not hold.
+ * @internal
+ */
+export function hasOwnBatchEmissive(
+  material: Material,
+  batchId: number,
+): boolean {
+  const state = getBatchTextureState(material);
+  const intensity = state?.layout.getScalarSlot("emissiveIntensity");
+  if (!state || !intensity || !state.uniform.value) return false;
+  if (batchId < 0 || batchId >= state.batchLength) return false;
+  return !isEmissiveUnset(state, batchId, intensity);
+}
+
+/** Whether an evaluation has given one batch a value. */
 export function hasBatchReceived(material: Material, batchId: number): boolean {
   const state = getBatchTextureState(material);
   return state !== undefined && hasReceived(state, batchId);
@@ -995,6 +1063,12 @@ export function hasBatchReceived(material: Material, batchId: number): boolean {
 
 /** Stored start of a timing that has ended: before any clock value. */
 const ENDED = -3e38;
+
+/**
+ * Stored start of a timing held until its mesh draws the feature: after any
+ * clock value, so the shaders show its start value, and skipped by the span.
+ */
+const HELD = 3e38;
 
 /**
  * How far the clock may run from the epoch before the next transition moves
@@ -1073,7 +1147,9 @@ export type BatchTransitionStart = {
 
 /**
  * Writes into `out` the value of `key` a feature no write has set is drawn
- * with, as the batch data texture stores it; a feature counts as shown.
+ * with, as the batch data texture stores it; a feature counts as shown. For
+ * the emissive keys, which a feature without a value of its own draws from
+ * the material, it is black at intensity 1.
  * @internal
  */
 export function batchTransitionDefault(
@@ -1361,6 +1437,7 @@ function updateTransitionSpan(state: BatchTextureState, time: number): void {
     invariant(row != null);
     for (let batchId = 0; batchId < state.batchLength; batchId++) {
       const index = texelIndex(state, batchId, row);
+      if (data[index] === Math.fround(HELD)) continue;
       // Also skips ENDED, and a transition that ended by itself, which keeps
       // its timing.
       const ends = data[index] + data[index + 1];
@@ -1391,7 +1468,12 @@ function updateEpoch(state: BatchTextureState, now: number): void {
     invariant(row != null);
     for (let batchId = 0; batchId < state.batchLength; batchId++) {
       const index = texelIndex(state, batchId, row);
-      if (data[index] !== Math.fround(ENDED)) data[index] -= shift;
+      if (
+        data[index] !== Math.fround(ENDED) &&
+        data[index] !== Math.fround(HELD)
+      ) {
+        data[index] -= shift;
+      }
     }
     markRowDirty(state, row);
   }
@@ -1527,6 +1609,68 @@ export function updateBatchTransition(
   state.transitionTime.value = now - state.epoch;
   runningStates.add(state);
   return true;
+}
+
+/**
+ * Hold the transition of one batch's `key` until {@link releaseBatchTransition}:
+ * the shaders show its start value, and it neither runs nor counts towards
+ * the span the listener hears about. For a mesh that draws a feature only once
+ * the CPU has prepared it. A transition that has ended holds nothing.
+ * @internal
+ */
+export function holdBatchTransition(
+  material: Material,
+  batchId: number,
+  key: BatchTransitionKey,
+): void {
+  const state = getBatchTextureState(material);
+  if (!state || !state.transitions.has(key)) return;
+  if (batchId < 0 || batchId >= state.batchLength) return;
+  const { data } = textureData(state);
+  const row = state.layout.getVec3Row(TIMING_KEY[key]);
+  invariant(row != null);
+  const base = texelIndex(state, batchId, row);
+  if (data[base] === Math.fround(ENDED)) return;
+  writeTiming(state, data, batchId, row, HELD, data[base + 1], data[base + 2]);
+  // The next tick leaves it out of the span, once for every hold since.
+  if (runningStates.has(state)) staleEnds.add(state);
+}
+
+/**
+ * Start a transition {@link holdBatchTransition} holds at `start`. One that a
+ * write has ended or replaced since is left as it is.
+ * @internal
+ */
+export function releaseBatchTransition(
+  material: Material,
+  batchId: number,
+  key: BatchTransitionKey,
+  start: number,
+  now: number,
+): void {
+  const state = getBatchTextureState(material);
+  if (!state || !state.transitions.has(key)) return;
+  if (batchId < 0 || batchId >= state.batchLength) return;
+  const { data } = textureData(state);
+  const row = state.layout.getVec3Row(TIMING_KEY[key]);
+  invariant(row != null);
+  const base = texelIndex(state, batchId, row);
+  if (data[base] !== Math.fround(HELD)) return;
+  updateEpoch(state, now);
+  const duration = data[base + 1];
+  writeTiming(
+    state,
+    data,
+    batchId,
+    row,
+    start - state.epoch,
+    duration,
+    data[base + 2],
+  );
+  state.transitionStart = Math.min(state.transitionStart, start);
+  state.transitionEnd = Math.max(state.transitionEnd, start + duration);
+  state.transitionTime.value = now - state.epoch;
+  runningStates.add(state);
 }
 
 /** Whether `material` has the define that reads the target of `key`. */

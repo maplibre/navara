@@ -134,6 +134,30 @@ describe("createPaintEvaluators", () => {
     expect(evaluators).toEqual({});
   });
 
+  it("leaves line-gradient to the layer: it has no per-feature value", () => {
+    const layer = {
+      id: "test",
+      type: "line",
+      source: "test",
+      paint: {
+        "line-color": "#ff0000",
+        "line-gradient": [
+          "interpolate",
+          ["linear"],
+          ["line-progress"],
+          0,
+          "red",
+          1,
+          "blue",
+        ],
+      },
+    } as StyleLayer;
+
+    const evaluators = createPaintEvaluators(layer, engine, "LineString");
+
+    expect(Object.keys(evaluators)).toEqual(["line-color"]);
+  });
+
   it("should create evaluators for fill paint properties", () => {
     const layer: StyleLayer = {
       id: "test",

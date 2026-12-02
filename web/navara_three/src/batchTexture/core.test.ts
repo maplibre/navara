@@ -1,10 +1,11 @@
-import { MeshBasicMaterial, type WebGLRenderer } from "three";
+import { type Material, MeshBasicMaterial, type WebGLRenderer } from "three";
 import invariant from "tiny-invariant";
 import { describe, expect, test, vi } from "vitest";
 
 import {
   flushBatchTextureUpdates,
   getBatchDataTexture,
+  hasOwnBatchEmissive,
   isBatchShown,
   packOrientation,
   packShowOpacity,
@@ -18,6 +19,7 @@ import {
   unpackShowOpacity,
   updateBatchAttribute,
   updateBatchTransition,
+  writeEvaluatedBatchValues,
   type BatchTransitionStart,
 } from "./core";
 import { EASINGS, ease } from "./easing";
@@ -30,6 +32,19 @@ import {
   setBatchTextureRenderer,
 } from "./material";
 import { mockRenderer, setupBatchMaterial } from "./test-utils";
+import type { BatchedAttributeName } from "./types";
+
+/** A value an evaluation gave the feature, as `FeatureEvaluator` writes it. */
+const evaluated = (
+  material: Material,
+  batchId: number,
+  attribute: BatchedAttributeName,
+  value: number | number[] | boolean,
+) => {
+  writeEvaluatedBatchValues(() =>
+    updateBatchAttribute(material, batchId, attribute, value),
+  );
+};
 
 describe("packShowOpacity / unpackShowOpacity", () => {
   test("round-trip preserves show and opacity at full float precision", () => {
@@ -355,13 +370,14 @@ describe("emissive", () => {
     expect(defines.USE_BATCH_EMISSIVE).toBe(true);
 
     const data = texture.image.data as Float32Array;
-    // Untouched batch 3 reads the fixed defaults (black, intensity 1).
+    // Untouched batch 3 reads black with a negative intensity: no value of
+    // its own, so the shaders draw the material's emissive.
     const untouched = batchBaseIndex(4, 1, 3, 0);
     expect(data[untouched]).toBe(0);
     expect(data[untouched + 1]).toBe(0);
     expect(data[untouched + 2]).toBe(0);
-    expect(data[untouched + 3]).toBe(1);
-    // Written batch 1: new rgb, default intensity preserved.
+    expect(data[untouched + 3]).toBeLessThan(0);
+    // Written batch 1: new rgb at intensity 1.
     const written = batchBaseIndex(4, 1, 1, 0);
     expect(data[written]).toBe(1);
     expect(data[written + 3]).toBe(1);
@@ -936,6 +952,28 @@ describe("transitions", () => {
     return [data[batchBaseIndex(width, groups, id, slot.row) + slot.comp]];
   };
 
+  test("tells which features have an emissive of their own", () => {
+    const { material } = setupBatchMaterial(3, [], ["color", "emissive"]);
+    expect(hasOwnBatchEmissive(material, 0)).toBe(false);
+
+    evaluated(material, 0, "emissive", [1, 0, 0]);
+    evaluated(material, 1, "emissiveIntensity", 0);
+
+    expect(hasOwnBatchEmissive(material, 0)).toBe(true);
+    expect(read(material, 0, "emissiveIntensity")).toEqual([1]);
+    expect(hasOwnBatchEmissive(material, 1)).toBe(true);
+    expect(hasOwnBatchEmissive(material, 2)).toBe(false);
+  });
+
+  test("keeps a negative emissive intensity from reading as none of its own", () => {
+    const { material } = setupBatchMaterial(1, [], ["color", "emissive"]);
+
+    evaluated(material, 0, "emissiveIntensity", -0.5);
+
+    expect(hasOwnBatchEmissive(material, 0)).toBe(true);
+    expect(read(material, 0, "emissiveIntensity")).toEqual([0]);
+  });
+
   test("starts from the value written before and stores the timing from the epoch", () => {
     const { material } = setupTransitions(2);
     updateBatchAttribute(material, 0, "extrudedHeight", 2);
@@ -975,7 +1013,9 @@ describe("transitions", () => {
         now,
       );
 
-    expect(start(10, 0)).toBe(true);
+    let started = false;
+    writeEvaluatedBatchValues(() => (started = start(10, 0)));
+    expect(started).toBe(true);
     expect(read(material, 0, "heightFrom")).toEqual([3]);
     expect(read(material, 0, "heightTiming")[1]).toBe(1000);
 
@@ -986,7 +1026,7 @@ describe("transitions", () => {
 
   test("a feature given a value of another attribute does not enter", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "show", true);
+    evaluated(material, 0, "show", true);
 
     expect(
       updateBatchTransition(
@@ -1002,9 +1042,27 @@ describe("transitions", () => {
     expect(read(material, 0, "heightFrom")).toEqual([0]);
   });
 
-  test("a feature no write has given a value enters, whatever other features received", () => {
+  test("a write alone leaves the feature entering", () => {
+    const { material } = setupTransitions(1);
+    // A mesh writing its material's value through to every feature.
+    updateBatchAttribute(material, 0, "height", 2);
+
+    updateBatchTransition(
+      material,
+      0,
+      "height",
+      [5],
+      startOf(undefined, false, [3]),
+      timing(0, 1000),
+      0,
+    );
+
+    expect(read(material, 0, "heightFrom")).toEqual([3]);
+  });
+
+  test("a feature no evaluation has given a value enters, whatever other features received", () => {
     const { material } = setupTransitions(2);
-    updateBatchAttribute(material, 0, "height", 5);
+    evaluated(material, 0, "height", 5);
     const start = (batchId: number) =>
       updateBatchTransition(
         material,
@@ -1040,7 +1098,7 @@ describe("transitions", () => {
 
   test("an entering feature starts from `enter` even towards its target", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "height", 10);
+    evaluated(material, 0, "height", 10);
     const start = (entering: boolean) =>
       updateBatchTransition(
         material,
@@ -1092,7 +1150,7 @@ describe("transitions", () => {
 
   test("starts nothing towards the value it already moves to, unless restarted", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "height", 0);
+    evaluated(material, 0, "height", 0);
     const start = (from: number[] | undefined) =>
       updateBatchTransition(
         material,
@@ -1158,7 +1216,7 @@ describe("transitions", () => {
 
   test("shows a feature for the whole blend between shown and hidden", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "show", true);
+    evaluated(material, 0, "show", true);
     // Fading out: shown with a falling opacity until the end.
     const fade = (show: number, opacity: number, now: number) => {
       for (const [key, to] of [
@@ -1186,7 +1244,7 @@ describe("transitions", () => {
 
   test("show and opacity keep each other's target and timing", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "opacity", 0.5);
+    evaluated(material, 0, "opacity", 0.5);
     updateBatchTransition(
       material,
       0,
@@ -1215,7 +1273,7 @@ describe("transitions", () => {
 
   test("a value without a timing ends only its own key's transition", () => {
     const { material } = setupTransitions(1);
-    updateBatchAttribute(material, 0, "show", true);
+    evaluated(material, 0, "show", true);
     for (const key of ["show", "opacity"] as const) {
       updateBatchTransition(
         material,
@@ -1829,7 +1887,7 @@ describe("isBatchShown", () => {
 
   test("keeps a fading feature shown until its transition ends", () => {
     const { material } = setupBatchMaterial(1, [], ["color"], true);
-    updateBatchAttribute(material, 0, "show", true);
+    evaluated(material, 0, "show", true);
     updateBatchTransition(
       material,
       0,

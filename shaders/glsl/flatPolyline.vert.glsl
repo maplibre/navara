@@ -57,6 +57,12 @@ out vec2 nvr_vLineDashDistance;
 flat out vec2 nvr_vLineDashUnit;
 #endif
 
+#ifdef NVR_LINE_GRADIENT
+// The vertex's progress along the whole line.
+in float nvr_lineProgress;
+out float nvr_vLineProgress;
+#endif
+
 void main() {
     #include <begin_vertex>
     #include <color_vertex>
@@ -70,6 +76,9 @@ void main() {
     #include chunks/batch_texture_vertex;
 
     nvr_vBatchId = attrBatchId;
+    #ifdef NVR_LINE_GRADIENT
+        nvr_vLineProgress = nvr_lineProgress;
+    #endif
 
     // Miter joint: normal direction and signed miter length are packed in the attribute
     vec2 miterNormal = right_normal_and_line_length.xy;

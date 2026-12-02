@@ -279,6 +279,60 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `LineGradientStop[]`
+
+**Description:** Colors the line along its length instead of with `color`, following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last, measured by [`lineLength`](#linelength). Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values, so the caps take the color of their end. Two stops at the same progress make a hard change.
+
+A stop's opacity multiplies `opacity`, and a stop below `1` makes the line blend without `transparent`. As in MapLibre, the gradient also colors a `dashArray` pattern: each dash takes the color at its place on the line. Where the opacity reaches `0`, the line draws nothing and hides nothing behind it, but it still picks. With `ring`, the progress jumps from `1` back to `0` at the seam. As in MapLibre, the gradient is drawn from a ramp of 256 colors over the whole line, or up to 4096 when stops lie close together, so a stop lands on the line to within one color of the ramp: within about 12 m on a 50 km line. The stops must be in ascending `progress`, and `[]` removes the gradient.
+
+The `progress` here is measured in meters by [`lineLength`](#linelength). The [`gradient` of a `polyline` layer material](../../../three/material/polyline-material/#gradient) measures it as MapLibre does, by length in Web Mercator, so the same stops can fall at other places on a long line, most of all one running north and south.
+
+To place a stop at a distance in meters, divide the distance by [`lineLength`](#linelength), as in the second example below. The stops keep their progress when the length changes, so recompute such a stop after each change that can change it: new positions in `update()`, and a change of the transform, including the terrain height under a `geodetic` placement with `heightReference: "terrain"`.
+
+| Field      | Type                  | Description                                                       |
+| ---------- | --------------------- | ----------------------------------------------------------------- |
+| `progress` | `number`              | Where the stop lies along the line, from `0` to `1`               |
+| `color`    | `Color`               | Color of the line at the stop                                     |
+| `opacity`  | `number \| undefined` | Opacity of the line at the stop, from `0` to `1`. Defaults to `1` |
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+const pink = new Color().setHex(0xff4f9a);
+
+{
+  polyline: {
+    width: 10,
+    // Fades in over the first 2 % of the line and out over the last 2 %
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: 0.02, color: pink },
+      { progress: 0.98, color: pink },
+      { progress: 1, color: pink, opacity: 0 },
+    ],
+  }
+}
+```
+
+```typescript
+// Fade the line in over its first 40 m, after new positions
+line.update({ polyline: { positions } });
+line.update({
+  polyline: {
+    gradient: [
+      { progress: 0, color: pink, opacity: 0 },
+      { progress: Math.min(40 / line.ref.lineLength, 1), color: pink },
+    ],
+  },
+});
+```
+
 ### opacity
 
 **Type:** `number`
@@ -428,7 +482,7 @@ import { Color } from "@navaramap/three";
 }
 ```
 
-The layer-only options `tiled`, `geodesic`, `geometryTypes`, `show` and `lit` of [`PolylineMaterial`](../../../three/material/polyline-material/) are not available. Use the mesh config's `visible` and `lit` instead of `show` and `lit`.
+The layer-only options `tiled`, `geodesic`, `geometryTypes`, `show` and `lit` of [`PolylineMaterial`](../../../three/material/polyline-material/) are not available, and `gradient` takes `Color` stops whose progress is measured by [`lineLength`](#linelength). Use the mesh config's `visible` and `lit` instead of `show` and `lit`.
 
 ## Methods and Accessors
 
@@ -457,7 +511,11 @@ const source = view.addSource({
 view.addLayer({
   type: "vector",
   source,
-  polyline: { color: new Color().setHex(0xff6b2c), width: 4, clampToGround: true },
+  polyline: {
+    color: new Color().setHex(0xff6b2c),
+    width: 4,
+    clampToGround: true,
+  },
 });
 line.delete();
 ```
@@ -467,6 +525,12 @@ line.delete();
 **Type:** `number | undefined`
 
 **Description:** The batch ID assigned when `pickable` is `true`. Compare it with the picked feature to tell which line was clicked. See [Picking](../mesh-desc-base#picking).
+
+### lineLength :since[0.3.2]
+
+**Type:** `number`
+
+**Description:** Length of the line in meters, which the [`gradient`](#gradient) progress is measured by. It is the sum of the straight segments between the positions placed on the ellipsoid at height 0, after a segment longer than about 10 km is split along the geodesic, so neither the positions' heights nor the terrain count. New positions and a change of the transform change it (see [`gradient`](#gradient)), and it is `0` for an empty line.
 
 ## Usage Examples
 

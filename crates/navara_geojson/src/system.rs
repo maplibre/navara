@@ -1,14 +1,15 @@
 use bevy_ecs::{
-    change_detection::DetectChangesMut,
+    change_detection::{DetectChanges, DetectChangesMut},
     entity::Entity,
     query::{Added, Changed, Or, Without},
     system::{Commands, Query, Res, ResMut},
+    world::Ref,
 };
 
 use navara_component::{Deleted, Priority};
 
 use navara_feature_component::{
-    batch::{BatchTable, BatchedFeature},
+    batch::{BatchTable, BatchedFeature, UntransferredFeatureMaterials},
     id::FeatureId,
     polygon::UpdatePolygon,
     render::RenderableFeature,
@@ -59,6 +60,7 @@ pub fn construct_feature(
                 geo_data,
                 &layer.appearances,
                 layer.layer_id.as_str(),
+                s.line_metrics,
             );
         }
     }
@@ -67,13 +69,29 @@ pub fn construct_feature(
 pub fn update_geo_json_layer(
     mut commands: Commands,
     layer_store: Res<LayerStore>,
-    updated: Query<(Entity, &UpdateGeoJsonLayerMarker)>,
+    updated: Query<(Entity, Ref<UpdateGeoJsonLayerMarker>)>,
     mut features: Query<&mut RenderableFeature>,
-    layers: Query<(&GeoJsonLayer, Option<&LayerResources>)>,
+    mut untransferred: UntransferredFeatureMaterials,
+    mut layers: Query<(&mut GeoJsonLayer, Option<&LayerResources>)>,
     mut tile_sources: Query<&mut TileSource>,
 ) {
     for (e, u) in &updated {
         let layer_id = u.layer_id.clone();
+        // The features built or transferred on a later frame take this
+        // appearance, so the retries below need not repeat it.
+        if u.is_added() {
+            untransferred.update(&layer_id, &u.appearance);
+            for (mut layer, _) in &mut layers {
+                if layer.layer_id == layer_id {
+                    // Features not built yet (the fetch is in flight) are
+                    // built from these. Changing them must not rebuild the
+                    // features already built.
+                    for appearance in &mut layer.bypass_change_detection().appearances {
+                        appearance.set(&u.appearance);
+                    }
+                }
+            }
+        }
         let mut all_rendered = true;
         if let Some(ids) = layer_store.get(&layer_id) {
             for id in ids {
@@ -366,6 +384,173 @@ mod test {
             !app.world().entity(tiled_feature).contains::<Deleted>(),
             "tile-derived feature is owned by LayerResources::destroy() and must not be double-processed"
         );
+    }
+
+    const OLD: u32 = 0x0000ff;
+    const NEW: u32 = 0x00ff00;
+
+    fn polyline(color: u32) -> navara_material::PolylineMaterial {
+        navara_material::PolylineMaterial {
+            color,
+            clamp_to_ground: false,
+            ..Default::default()
+        }
+    }
+
+    /// A feature not transferred to a `RenderableFeature` yet is not in the
+    /// `LayerStore`; it is transferred with its `BatchedFeature`'s material,
+    /// on a later frame (a polyline or polygon waits for its tessellation in a
+    /// worker task) or on the next frame (a text built in this frame).
+    #[test]
+    fn update_reaches_features_whose_worker_task_is_in_flight() {
+        use navara_feature_component::polygon::PolygonMarker;
+        use navara_feature_component::polyline::PolylineMarker;
+        use navara_feature_component::text::TextMarker;
+        use navara_material::{PolygonMaterial, PolylineMaterial, TextMaterial};
+
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.add_systems(Update, update_geo_json_layer);
+
+        let world = app.world_mut();
+        world.spawn(make_layer("layer"));
+        let task = world.spawn_empty().id();
+        let batched_polyline = |world: &mut bevy_ecs::world::World, layer: &str| {
+            world
+                .spawn((
+                    PolylineMarker,
+                    LayerId(layer.to_string()),
+                    FeatureId::default(),
+                    polyline(OLD),
+                    BatchedFeature {
+                        construct_polygon_feature: None,
+                        construct_polyline_feature: Some(task),
+                        default_active: true,
+                    },
+                ))
+                .id()
+        };
+        let polyline_entity = batched_polyline(world, "layer");
+        let other_layer = batched_polyline(world, "other");
+        let polygon = world
+            .spawn((
+                PolygonMarker,
+                LayerId("layer".to_string()),
+                FeatureId::default(),
+                PolygonMaterial {
+                    color: OLD,
+                    ..Default::default()
+                },
+                BatchedFeature {
+                    construct_polygon_feature: Some(task),
+                    construct_polyline_feature: None,
+                    default_active: true,
+                },
+            ))
+            .id();
+        let text = world
+            .spawn((
+                TextMarker,
+                LayerId("layer".to_string()),
+                FeatureId::default(),
+                TextMaterial {
+                    color: OLD,
+                    ..Default::default()
+                },
+                BatchedFeature::default(),
+            ))
+            .id();
+        world.spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polyline(polyline(NEW)),
+        });
+        world.spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polygon(PolygonMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+        world.spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Text(TextMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+
+        app.update();
+
+        let world = app.world();
+        let color = |e| world.get::<PolylineMaterial>(e).unwrap().color;
+        assert_eq!(color(polyline_entity), NEW);
+        assert_eq!(color(other_layer), OLD);
+        assert_eq!(world.get::<PolygonMaterial>(polygon).unwrap().color, NEW);
+        assert_eq!(world.get::<TextMaterial>(text).unwrap().color, NEW);
+    }
+
+    /// An update made while the layer's GeoJSON is being fetched reaches the
+    /// features built once the fetch lands.
+    #[test]
+    fn update_reaches_features_built_after_the_fetch() {
+        use bevy_ecs::schedule::IntoScheduleConfigs;
+        use navara_material::PolylineMaterial;
+        use navara_source::GeoJsonSource;
+
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.init_resource::<SourceStore>();
+        app.init_resource::<BatchTable>();
+        app.init_resource::<BufferStore>();
+        app.add_systems(Update, (construct_feature, update_geo_json_layer).chain());
+
+        let world = app.world_mut();
+        world.resource_mut::<SourceStore>().add(
+            "source".to_string(),
+            Source::GeoJson(GeoJsonSource {
+                source_id: "source".to_string(),
+                data: Some(GeoJsonData::Url(
+                    "https://example.com/a.geojson".to_string(),
+                )),
+                crs: None,
+                tiled: false,
+                line_metrics: false,
+            }),
+        );
+        let layer = world
+            .spawn(GeoJsonLayer {
+                source_id: Some("source".to_string()),
+                appearances: vec![Appearance::Polyline(polyline(OLD))],
+                ..make_layer("layer")
+            })
+            .id();
+        world.spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polyline(polyline(NEW)),
+        });
+        app.update();
+
+        // The fetch lands: `parse_geojson` writes the document to the source
+        // and marks the layer changed.
+        let geojson = GeoJson::from_reader(
+            br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"LineString","coordinates":[[0,0],[1,1]]}}]}"#
+                .as_slice(),
+        )
+        .unwrap();
+        let world = app.world_mut();
+        world
+            .resource_mut::<SourceStore>()
+            .set_geojson_data("source", geojson);
+        world.get_mut::<GeoJsonLayer>(layer).unwrap().set_changed();
+        app.update();
+
+        let world = app.world_mut();
+        let colors: Vec<u32> = world
+            .query_filtered::<&PolylineMaterial, bevy_ecs::query::With<BatchedFeature>>()
+            .iter(world)
+            .map(|m| m.color)
+            .collect();
+        assert_eq!(colors, vec![NEW]);
     }
 
     #[test]

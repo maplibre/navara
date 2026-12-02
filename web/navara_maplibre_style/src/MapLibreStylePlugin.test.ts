@@ -255,6 +255,45 @@ describe("MapLibreStylePlugin", () => {
         }),
       );
     });
+
+    // standard: MapLibre Style Spec sources geojson lineMetrics (default false)
+    // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-lineMetrics
+    it("passes a geojson source's lineMetrics, off unless the style sets it", async () => {
+      const data: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: [],
+      };
+      const style: StyleSpecification = {
+        version: 8,
+        sources: {
+          measured: { type: "geojson", data, lineMetrics: true },
+          plain: { type: "geojson", data },
+          remote: {
+            type: "geojson",
+            data: "https://example.com/lines.geojson",
+            lineMetrics: true,
+          },
+        },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      const added = vi
+        .mocked(view.addSource)
+        .mock.calls.map(([source]) => source);
+      expect(added).toEqual([
+        { type: "geojson", data, lineMetrics: true },
+        { type: "geojson", data, lineMetrics: false },
+        {
+          type: "geojson",
+          url: "https://example.com/lines.geojson",
+          lineMetrics: true,
+        },
+      ]);
+    });
   });
 
   describe("Background Layer", () => {

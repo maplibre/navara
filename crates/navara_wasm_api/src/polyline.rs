@@ -47,12 +47,18 @@ fn build_polyline(
         // No tile center to be relative to, so RTE.
         true,
         ring,
+        // A mesh's gradient runs over its own length, which `lineLength`
+        // reports.
+        navara_geometry::LineProgress::Length,
     )?;
 
-    Some(ConstructedPolylineGeometry::new(
-        Some((&extent).into()),
-        PolylineGeometry::new(geometry.attributes.into(), geometry.indices),
-    ))
+    Some(
+        ConstructedPolylineGeometry::new(
+            Some((&extent).into()),
+            PolylineGeometry::new(geometry.attributes.into(), geometry.indices),
+        )
+        .with_line_length(geometry.line_length),
+    )
 }
 
 /// `[min, max]` height a clamp-to-ground polyline volume over the extent (radians)

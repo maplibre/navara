@@ -88,6 +88,8 @@ mod test {
                 indices: buf.new_u32(vec![0]),
                 line_segments: None,
                 line_distance_and_ends: None,
+                line_progress: None,
+                line_progress_range: None,
             },
         }
     }

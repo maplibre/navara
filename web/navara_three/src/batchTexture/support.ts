@@ -83,9 +83,13 @@ export const SPRITE_BATCH_SUPPORT: BatchTextureSupport = {
     "offsetY",
   ],
   vec3s: ["color", "emissive", "outlineColor"],
+  // Only what the shaders alone read: the CPU reads show, height, size and
+  // the placement keys back for declutter and placement.
+  transitions: ["color", "opacity", "emissive", "emissiveIntensity"],
 };
 
 export const TEXT_BATCH_SUPPORT: BatchTextureSupport = {
   scalars: ["height", "size", "rotation", "orientation"],
   vec3s: ["color", "emissive", "outlineColor"],
+  transitions: ["color", "opacity", "emissive", "emissiveIntensity"],
 };
