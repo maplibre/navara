@@ -10,11 +10,12 @@ A Rust port of [maplibre/geojson-vt](https://github.com/maplibre/geojson-vt) —
 
 ## Cache Strategy
 
-Tiles are cached in two internal `HashMap`s — one for generated tile data (`tiles`) and one for source features used to drill down further (`sources`).
+Tiles are cached in internal `HashMap`s: generated tile data (`tiles`), source features used to drill down further (`sources`), and the children each split tile got (`split_quadrants`).
 
 - **Pre-indexed tiles** (z <= `index_max_zoom`) are created once during construction and are **never evicted**. They serve as the foundation for on-demand drill-down.
 - **Drill-down tiles** (z > `index_max_zoom`) are generated on demand and cached for reuse. These tiles can be evicted via `remove_tile()` to reclaim memory — for example, when tiles leave the viewport.
 - **Re-drilling**: Because pre-indexed sources are always preserved, evicted drill-down tiles can be transparently regenerated on the next `get_tile()` call with no data loss.
+- **Empty areas**: A request under a split tile's child that got no features returns `None` without splitting, as in geojson-vt. A missing child that got features was evicted, so the request drills it again.
 
 ## Not Supported
 
