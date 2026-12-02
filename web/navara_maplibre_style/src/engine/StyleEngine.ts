@@ -22,7 +22,8 @@ export type StyleEngine = {
   /**
    * Set the `{ key: value }` map that `["global-state", key]` reads, as
    * maplibre-gl-js builds it from the style's root `state` defaults. Applies
-   * to filters and value functions created afterwards.
+   * to filters and value functions created afterwards; the map is copied, so
+   * later changes to the given object do not reach them.
    */
   setGlobalState(state: Record<string, unknown>): void;
 

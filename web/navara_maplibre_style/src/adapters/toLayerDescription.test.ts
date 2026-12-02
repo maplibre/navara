@@ -18,6 +18,7 @@ import {
   hillshadeLayerFollowsZoom,
   isLayerVisible,
   rasterLayerFollowsZoomRange,
+  resolveTextFont,
   symbolLayerFollowsZoom,
   toLayerDescription,
 } from "./toLayerDescription";
@@ -1448,5 +1449,38 @@ describe("isLayerVisible", () => {
     expect(isLayerVisible(broken, engine)).toBe(true);
     expect(warn).toHaveBeenCalledTimes(1);
     warn.mockRestore();
+  });
+});
+
+describe("resolveTextFont", () => {
+  const engine = new JsStyleEngine();
+  engine.setGlobalState({ font: "noto" });
+  const symbol = (textFont: unknown) =>
+    ({
+      id: "s",
+      type: "symbol",
+      source: "s",
+      layout: { "text-font": textFont },
+    }) as StyleLayer;
+
+  it("evaluates an expression that reads neither the feature nor the zoom", () => {
+    const textFont = [
+      "match",
+      ["global-state", "font"],
+      "noto",
+      ["literal", ["Noto Sans"]],
+      ["literal", ["Open Sans"]],
+    ];
+    expect(resolveTextFont(symbol(textFont), engine)).toEqual(["Noto Sans"]);
+  });
+
+  it("returns a font list or an expression that reads the feature or the zoom as written", () => {
+    for (const textFont of [
+      ["Open Sans"],
+      ["case", ["get", "bold"], ["literal", ["A"]], ["literal", ["B"]]],
+      ["step", ["zoom"], ["literal", ["A"]], 10, ["literal", ["B"]]],
+    ]) {
+      expect(resolveTextFont(symbol(textFont), engine)).toBe(textFont);
+    }
   });
 });

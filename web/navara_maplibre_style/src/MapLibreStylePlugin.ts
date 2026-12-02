@@ -33,6 +33,7 @@ import {
   hillshadeLayerFollowsZoom,
   isLayerVisible,
   rasterLayerFollowsZoomRange,
+  resolveTextFont,
   symbolLayerFollowsZoom,
   toLayerDescription,
 } from "./adapters/toLayerDescription";
@@ -135,6 +136,11 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * Style engine for evaluating MapLibre expressions.
    */
   private readonly engine = new RustStyleEngine();
+  /**
+   * The `{ key: value }` map `["global-state", key]` reads: the defaults of
+   * the style's root `state`.
+   */
+  private globalState: Record<string, unknown> = {};
   /**
    * Last camera zoom level. Used to detect zoom changes that require feature re-evaluation.
    * undefined when not yet initialized.
@@ -264,10 +270,10 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     }
 
     // For symbol layers, try to use text-font property
-    if (styleLayer.type === "symbol" && styleLayer.layout?.["text-font"]) {
-      const textFont = styleLayer.layout["text-font"];
-
-      // text-font can be a string (constant), array (for fallback), or expression
+    const textFont = resolveTextFont(styleLayer, this.engine);
+    if (textFont) {
+      // text-font can be a string (constant), array (for fallback), or an
+      // expression that reads the feature or the zoom
       if (typeof textFont === "string") {
         // Single font name - use it if available
         if (fontFaces[textFont]) {
@@ -287,9 +293,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
           }
         }
       }
-      // Note: text-font can also be an expression (e.g., ["case", ...]),
-      // but we don't evaluate it here since font selection is done at layer
-      // construction time, not per-feature. Fall back to first configured font.
+      // A layer has a single font, chosen when it is built, so an expression
+      // that reads the feature or the zoom falls back to the first font.
     }
 
     // Fall back to first available font
@@ -387,14 +392,13 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     try {
       // Parse and validate the merged style
       this.parsedStyle = validateAndMigrateStyle(styleData);
-      this.engine.setGlobalState(
-        Object.fromEntries(
-          Object.entries(this.parsedStyle.state ?? {}).map(([key, schema]) => [
-            key,
-            schema.default ?? null,
-          ]),
-        ),
+      this.globalState = Object.fromEntries(
+        Object.entries(this.parsedStyle.state ?? {}).map(([key, schema]) => [
+          key,
+          schema.default ?? null,
+        ]),
       );
+      this.engine.setGlobalState(this.globalState);
 
       // Check if style uses glyphs (not supported)
       const hasFontFaces = this.parsedStyle["font-faces"];
@@ -880,6 +884,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       const gradient = toLineGradient(
         styleLayer,
         this.parsedStyle?.sources[styleLayer.source],
+        this.globalState,
       );
       if (gradient) layerDesc.polyline.gradient = gradient;
     }

@@ -2032,4 +2032,62 @@ describe("MapLibreStylePlugin", () => {
       expect(view.addLayer).toHaveBeenCalledTimes(2);
     });
   });
+
+  describe("text-font", () => {
+    const fontOf = async (textFont: unknown) => {
+      const plugin = new MapLibreStylePlugin({
+        version: 8,
+        state: { font: { default: "second" } },
+        "font-faces": {
+          First: "https://example.com/first.woff2",
+          Second: "https://example.com/second.woff2",
+        },
+        sources: {
+          test: {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          },
+        },
+        layers: [
+          {
+            id: "labels",
+            type: "symbol",
+            source: "test",
+            layout: {
+              "text-field": "{name}",
+              "text-font": textFont as string[],
+            },
+          },
+        ],
+      } as StyleSpecification);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+      return (view.addLayer as any).mock.calls[0][0].text.font;
+    };
+
+    it("uses the first available font of a text-font chosen by the global state", async () => {
+      // MapLibre requires the outputs of a text-font expression to be
+      // literals; maplibre-expr also requires them to have the same length.
+      expect(
+        await fontOf([
+          "match",
+          ["global-state", "font"],
+          "second",
+          ["literal", ["Missing", "Second"]],
+          ["literal", ["Missing", "First"]],
+        ]),
+      ).toBe("Second");
+    });
+
+    it("falls back to the first font for a text-font that reads the feature", async () => {
+      expect(
+        await fontOf([
+          "case",
+          ["get", "bold"],
+          ["literal", ["Second"]],
+          ["literal", ["Second"]],
+        ]),
+      ).toBe("First");
+    });
+  });
 });

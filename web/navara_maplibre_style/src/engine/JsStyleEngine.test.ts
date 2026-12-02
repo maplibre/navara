@@ -115,6 +115,18 @@ describe("JsStyleEngine", () => {
       expect(filter({ properties: { kind: "water" } })).toBe(false);
     });
 
+    it("copies the global state it is given", () => {
+      const state = { size: 4 };
+      const copyingEngine = new JsStyleEngine();
+      copyingEngine.setGlobalState(state);
+      state.size = 10;
+      const radius = copyingEngine.createValueFn<number>(
+        ["global-state", "size"],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(4);
+    });
+
     it("reads an undeclared key as null", () => {
       const radius = stateEngine.createValueFn<number>(
         ["coalesce", ["global-state", "missing"], 3],

@@ -34,7 +34,7 @@ export class JsStyleEngine implements StyleEngine {
   private globalState: Record<string, unknown> = {};
 
   setGlobalState(state: Record<string, unknown>): void {
-    this.globalState = state;
+    this.globalState = { ...state };
   }
 
   createFilter(

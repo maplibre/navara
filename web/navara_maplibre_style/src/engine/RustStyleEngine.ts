@@ -28,7 +28,7 @@ export class RustStyleEngine implements StyleEngine {
   private globalState: Record<string, unknown> = {};
 
   setGlobalState(state: Record<string, unknown>): void {
-    this.globalState = state;
+    this.globalState = { ...state };
   }
 
   createFilter(

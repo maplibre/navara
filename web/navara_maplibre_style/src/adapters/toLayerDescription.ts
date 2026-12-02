@@ -2,6 +2,7 @@
  * Converts MapLibre Style layer to Navara layer description.
  */
 
+import { expression } from "@maplibre/maplibre-gl-style-spec";
 import {
   type Color,
   type LayerDescription,
@@ -20,6 +21,7 @@ import {
   type ValueExpression,
 } from "../engine/types";
 import {
+  expressionReadsFeature,
   expressionUsesGeometryType,
   expressionUsesZoom,
 } from "../utils/expressionHelpers";
@@ -28,6 +30,8 @@ import { hasZoomRange, inZoomRange } from "../utils/zoomRange";
 import { parseColorReliefStops, toColorReliefRamp } from "./colorRelief";
 import { CONSTRUCTION_ZOOM, resolveSymbolOrientation } from "./symbolAlignment";
 import { lineCapOf, toNavaraColor } from "./toEvaluatedValue";
+
+const { isExpression } = expression;
 
 type TextDescription = NonNullable<VectorLayer["text"]>;
 type BillboardDescription = NonNullable<VectorLayer["billboard"]>;
@@ -234,6 +238,28 @@ export function isLayerVisible(
   return (
     evaluateLayerProperty(engine, styleLayer, "layout", "visibility") !== "none"
   );
+}
+
+/**
+ * A symbol layer's `text-font`, with an expression evaluated once for the
+ * layer, e.g. one reading `global-state`. An expression that reads the feature
+ * or the zoom is returned as written: a layer has a single font.
+ */
+export function resolveTextFont(
+  styleLayer: StyleLayer,
+  engine: StyleEngine,
+): unknown {
+  if (styleLayer.type !== "symbol") return undefined;
+  const textFont: unknown = styleLayer.layout?.["text-font"];
+  if (
+    !Array.isArray(textFont) ||
+    !isExpression(textFont) ||
+    expressionReadsFeature(textFont) ||
+    expressionUsesZoom(textFont)
+  ) {
+    return textFont;
+  }
+  return evaluateLayerProperty(engine, styleLayer, "layout", "text-font");
 }
 
 export type SymbolPlacement = "point" | "line" | "line-center";
