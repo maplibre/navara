@@ -162,8 +162,7 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   where a vector tile of level `z` spans `512 · 2^(zoom − z)` pixels, so the
   buffer is `128 · 2^(zoom − z)` pixels, and a line up to twice that wide,
   256 px when the tile's level is the zoom, never has a cap cut. A vector
-  tile does not
-  say which ends are cuts, so the MVT parser infers them
+  tile does not say which ends are cuts, so the MVT parser infers them
   (`is_own_line_end`). It assumes a tiler clips all lines of a tile layer on
   one rectangle, their buffer past the tile's square, so the farthest any
   line coordinate of the layer lies outside the square marks that
