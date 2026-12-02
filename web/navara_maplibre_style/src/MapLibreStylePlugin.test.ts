@@ -2,7 +2,7 @@ import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
+import { v8, type StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { initSync } from "@navaramap/engine";
 import type ThreeView from "@navaramap/three";
 import { Color, type ViewContext } from "@navaramap/three";
@@ -285,13 +285,13 @@ describe("MapLibreStylePlugin", () => {
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
       expect(added).toEqual([
-        { type: "geojson", data, lineMetrics: true },
-        { type: "geojson", data, lineMetrics: false },
-        {
+        expect.objectContaining({ type: "geojson", data, lineMetrics: true }),
+        expect.objectContaining({ type: "geojson", data, lineMetrics: false }),
+        expect.objectContaining({
           type: "geojson",
           url: "https://example.com/lines.geojson",
           lineMetrics: true,
-        },
+        }),
       ]);
     });
   });
@@ -299,7 +299,7 @@ describe("MapLibreStylePlugin", () => {
   describe("GeoJSON source maxzoom", () => {
     // standard: MapLibre Style Spec sources geojson maxzoom (default 18)
     // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
-    it("passes a geojson source's maxzoom, leaving the default to the engine", async () => {
+    it("passes a geojson source's maxzoom, or the spec's default", async () => {
       const data: GeoJSON.FeatureCollection = {
         type: "FeatureCollection",
         features: [],
@@ -307,7 +307,7 @@ describe("MapLibreStylePlugin", () => {
       const style: StyleSpecification = {
         version: 8,
         sources: {
-          detailed: { type: "geojson", data, maxzoom: 14 },
+          detailed: { type: "geojson", data, maxzoom: 14.5 },
           plain: { type: "geojson", data },
           remote: {
             type: "geojson",
@@ -322,12 +322,13 @@ describe("MapLibreStylePlugin", () => {
       const view = createMockView();
       await plugin.init(view, mockViewContext);
 
+      const specDefault = v8.source_geojson.maxzoom.default;
       const added = vi
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
       expect(added).toEqual([
-        { type: "geojson", data, lineMetrics: false, maxZoom: 14 },
-        { type: "geojson", data, lineMetrics: false, maxZoom: undefined },
+        { type: "geojson", data, lineMetrics: false, maxZoom: 14.5 },
+        { type: "geojson", data, lineMetrics: false, maxZoom: specDefault },
         {
           type: "geojson",
           url: "https://example.com/lines.geojson",

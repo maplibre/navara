@@ -504,7 +504,7 @@
           "status": "✅"
         },
         "maxzoom": {
-          "status": "✅"
+          "status": "⚠️ Read by fill and line layers only; a low value does not coarsen shapes"
         },
         "attribution": {
           "status": "❌"

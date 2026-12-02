@@ -72,13 +72,14 @@ pub struct GeoJsonSourceDescription {
     #[wasm_bindgen(js_name = lineMetrics)]
     #[serde(rename = "lineMetrics")]
     pub line_metrics: Option<bool>,
-    /// Highest zoom level at which lines and polygons drawn as tiles
-    /// (`clampToGround` or `tiled`) keep their full detail (MapLibre's
-    /// `maxzoom`). Deeper levels draw from the tiles of this level. Values
-    /// above 24 count as 24. Defaults to 18.
+    /// Zoom level down to which lines and polygons drawn as tiles (a
+    /// `polygon` or `polyline` with `clampToGround` or `tiled`) are split into
+    /// tiles, as MapLibre's `maxzoom`. Closer in, the tiles of this level are
+    /// drawn. It sets how many tiles are built and how large they are, not
+    /// the detail drawn. Rounded down and clamped to 0..=24. Defaults to 18.
     #[wasm_bindgen(js_name = maxZoom)]
     #[serde(rename = "maxZoom")]
-    pub max_zoom: Option<usize>,
+    pub max_zoom: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -572,6 +573,8 @@ fn geojson_source(
             .unwrap_or(false),
         max_zoom: desc
             .max_zoom
+            .filter(|z| !z.is_nan())
+            .map(|z| z.floor().clamp(0., GeoJsonSource::MAX_ZOOM_LIMIT as f64) as usize)
             .or(old.map(|o| o.max_zoom))
             .unwrap_or(DEFAULT_GEOJSON_MAX_ZOOM),
     }
@@ -930,7 +933,7 @@ impl From<&GeoJsonSource> for GeoJsonSourceDescription {
             data: JsValue::UNDEFINED,
             tiled: Some(s.tiled),
             line_metrics: Some(s.line_metrics),
-            max_zoom: Some(s.max_zoom),
+            max_zoom: Some(s.max_zoom as f64),
         }
     }
 }
@@ -1110,6 +1113,33 @@ mod tests {
         let other_field = geojson(r#"{"lineMetrics": true}"#, Some(&set));
         assert_eq!(other_field.max_zoom, 14);
         assert!(other_field.line_metrics);
+    }
+
+    /// A fraction or an out-of-range number from a style still adds the
+    /// source: rounded down and clamped to geojson-vt's range 0-24
+    /// (https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/geojsonvt.ts#L48),
+    /// which it would reject (user: bad-data-never-crashes).
+    #[test]
+    fn geojson_max_zoom_is_rounded_down_and_clamped_once() {
+        for (json, expected) in [
+            (r#"{"maxZoom": 14.5}"#, 14),
+            (r#"{"maxZoom": -3}"#, 0),
+            (r#"{"maxZoom": 30}"#, 24),
+            (r#"{"maxZoom": 1e300}"#, 24),
+        ] {
+            let source = geojson(json, None);
+            assert_eq!(source.max_zoom, expected, "{json}");
+            let readback = GeoJsonSourceDescription::from(&source).max_zoom;
+            assert_eq!(readback, Some(expected as f64), "{json}");
+        }
+
+        let mut desc: GeoJsonSourceDescription = serde_json::from_str("{}").unwrap();
+        desc.max_zoom = Some(f64::NAN);
+        let old = geojson(r#"{"maxZoom": 14}"#, None);
+        assert_eq!(
+            geojson_source("source", desc, None, Some(&old)).max_zoom,
+            14
+        );
     }
 
     // The reported bug: change point size, then height. The height-only update

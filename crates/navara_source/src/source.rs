@@ -227,11 +227,16 @@ pub struct GeoJsonSource {
     /// (MapLibre's `lineMetrics`), which a polyline `gradient` reads. Read
     /// when a layer is built; off, no progress is computed or kept.
     pub line_metrics: bool,
-    /// Highest zoom level at which tiled lines and polygons keep their full
-    /// detail (MapLibre's `maxzoom`): the GeoJSON-VT index simplifies for it
-    /// and traversal draws deeper levels from its tiles. Read when a layer is
-    /// built.
+    /// Zoom level at which the tiled index of a layer stops splitting tiles
+    /// (MapLibre's `maxzoom`): traversal draws deeper levels from its tiles.
+    /// At most [`Self::MAX_ZOOM_LIMIT`]. Read when a layer is built.
     pub max_zoom: usize,
+}
+
+impl GeoJsonSource {
+    /// The deepest `max_zoom`: geojson-vt accepts `maxZoom` up to 24, the
+    /// level traversal overscales to.
+    pub const MAX_ZOOM_LIMIT: usize = 24;
 }
 
 /// Mapbox Vector Tile (MVT) source. This describes only the tileset; which

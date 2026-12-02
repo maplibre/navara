@@ -97,6 +97,9 @@ function serializeMaterials(layerDesc: LayerDescription): string {
   return "";
 }
 
+/** MapLibre's default `maxzoom` of a `geojson` source. */
+const GEOJSON_MAXZOOM_DEFAULT = 18;
+
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private sources: Map<string, Source> = new Map<string, Source>();
   private layers: Layer[] = [];
@@ -703,7 +706,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
-      const maxZoom = sourceSpec.maxzoom;
+      // The engine rounds a fraction down and clamps to 0-24.
+      const maxZoom = sourceSpec.maxzoom ?? GEOJSON_MAXZOOM_DEFAULT;
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
