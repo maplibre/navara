@@ -24,7 +24,7 @@
 //       Nothing is written unless every instance ran.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, extname, join, relative, resolve } from "node:path";
@@ -268,6 +268,7 @@ export function generate(options, quint = installedQuint()) {
       rmSync(dir, { recursive: true, force: true });
     }
   }
+  mkdirSync(options.outDir, { recursive: true });
   for (const { path, text } of files) writeFileSync(path, text);
   return files.map(({ path, observations }) => ({ path, observations }));
 }

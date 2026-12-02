@@ -233,6 +233,12 @@ describe("generate", () => {
     assert.deepEqual(readdirSync(outDir), []);
   });
 
+  it("creates an output directory that does not exist yet", () => {
+    const outDir = join(mkdtempSync(join(tmp, "out-")), "nested", "dir");
+    const [{ path }] = generate(options(outDir), fakeQuint({ count: 2 }));
+    assert.ok(readFileSync(path, "utf8").length > 0);
+  });
+
   it("hashes the model the same with CRLF and LF line ends", () => {
     const crlf = join(tmp, "crlf.qnt");
     writeFileSync(crlf, "module m {}\r\n// a\r\n");
