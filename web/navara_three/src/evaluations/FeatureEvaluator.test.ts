@@ -1,10 +1,30 @@
-import { BufferAttribute, BufferGeometry, Object3D } from "three";
+import {
+  BufferAttribute,
+  BufferGeometry,
+  MeshBasicMaterial,
+  Object3D,
+} from "three";
+import invariant from "tiny-invariant";
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+import {
+  batchBaseIndex,
+  getBatchDataTexture,
+  getBatchTextureLayout,
+  readBatchShowOpacity,
+  tickBatchTransitions,
+  type BatchTextureSupport,
+} from "../batchTexture";
+import { mockRenderer } from "../batchTexture/test-utils";
+import { Color } from "../Color";
 import type { FeatureHandler } from "../event/context";
 import { BatchedFeatureMesh } from "../mesh";
 
-import { FeatureEvaluator, type GeometryType } from "./FeatureEvaluator";
+import {
+  FeatureEvaluator,
+  type FeatureInfo,
+  type GeometryType,
+} from "./FeatureEvaluator";
 
 // Mock worker module to avoid os.cpus() error in test environment
 vi.mock("@navaramap/worker", () => ({}));
@@ -244,6 +264,495 @@ describe("FeatureEvaluator", () => {
       expect(filteredIds).toEqual([1, undefined]);
       expect(handler.readAllBatchedProperties).toHaveBeenCalledTimes(1);
       expect(handler.readFilteredBatchedProperties).toHaveBeenCalledTimes(1);
+    });
+
+    it("passes a restricted evaluation the info a whole one passes", () => {
+      for (const filters of [undefined, ["$id"]]) {
+        const evaluator = new FeatureEvaluator(
+          idHandler(),
+          "test-layer",
+          0n,
+          new Object3D(),
+        );
+        const whole: FeatureInfo[] = [];
+        evaluator.evaluate(
+          (info) => {
+            whole.push(info);
+            return {};
+          },
+          { filters },
+        );
+        evaluator._restrictTo([0, 1]);
+
+        const restricted: FeatureInfo[] = [];
+        evaluator.evaluate(
+          (info) => {
+            restricted.push(info);
+            return {};
+          },
+          { filters },
+        );
+
+        expect(restricted).toEqual(whole);
+      }
+    });
+  });
+
+  describe("restricted evaluation", () => {
+    /** An evaluator over three features with batch ids 10, 11 and 12. */
+    const threeFeatures = () => {
+      const handler = {
+        readFilteredBatchedProperties: vi.fn((_, __, callback) => {
+          for (let i = 0; i < 3; i++) callback(i, 10 + i, [i]);
+        }),
+      } as unknown as FeatureHandler;
+      return {
+        handler,
+        evaluator: new FeatureEvaluator(handler, "l", 0n, new Object3D()),
+      };
+    };
+
+    it("calls back only for the restricted features, from the cached properties", () => {
+      const { handler, evaluator } = threeFeatures();
+      evaluator.evaluate(() => ({}), { filters: ["v"] });
+      evaluator._restrictTo(evaluator._batchIndicesOf(new Set([12, 99])));
+
+      const seen: unknown[] = [];
+      evaluator.evaluate(
+        ({ batchId, properties }) => {
+          seen.push([batchId, properties?.["v"]]);
+          return {};
+        },
+        { filters: ["v"] },
+      );
+
+      expect(seen).toEqual([[12, 2]]);
+      expect(handler.readFilteredBatchedProperties).toHaveBeenCalledOnce();
+    });
+
+    it("evaluates every feature when the properties it reads are not cached", () => {
+      const { evaluator } = threeFeatures();
+      evaluator.evaluate(() => ({}), { filters: ["v"] });
+      evaluator._restrictTo([0]);
+
+      const seen: number[] = [];
+      evaluator.evaluate(
+        ({ batchId }) => {
+          seen.push(batchId);
+          return {};
+        },
+        { filters: ["w"] },
+      );
+
+      expect(seen).toEqual([10, 11, 12]);
+    });
+
+    it("finds every feature sharing a batch id", () => {
+      const handler = {
+        readFilteredBatchedProperties: vi.fn((_, __, callback) => {
+          for (const [index, batchId] of [7, 8, 7].entries()) {
+            callback(index, batchId, [index]);
+          }
+        }),
+      } as unknown as FeatureHandler;
+      const evaluator = new FeatureEvaluator(handler, "l", 0n, new Object3D());
+      evaluator.evaluate(() => ({}), { filters: ["v"] });
+
+      expect(evaluator._batchIndicesOf(new Set([7, 99]))).toEqual([0, 2]);
+    });
+  });
+
+  describe("transitions", () => {
+    const blue = new Color().setRGB(0, 0, 1);
+    class TransitionMesh extends BatchedFeatureMesh<
+      BufferGeometry,
+      MeshBasicMaterial
+    > {
+      _getBatchTextureSupport(): BatchTextureSupport {
+        return {
+          scalars: ["height", "extrudedHeight"],
+          vec3s: ["color"],
+          transitions: ["color", "height", "extrudedHeight", "show", "opacity"],
+        };
+      }
+    }
+
+    const createMesh = () => {
+      const mesh = new TransitionMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      return mesh;
+    };
+
+    /** The stored components of a slot or vec3 row of batch `id`. */
+    const read = (mesh: TransitionMesh, id: number, key: string) => {
+      const texture = getBatchDataTexture(mesh.material);
+      const layout = getBatchTextureLayout(mesh.material);
+      invariant(texture && layout);
+      const data = texture.image.data as Float32Array;
+      const row = layout.getVec3Row(key as never);
+      if (row != null) {
+        const base = batchBaseIndex(2, 1, id, row);
+        return [...data.subarray(base, base + 3)];
+      }
+      const slot = layout.getScalarSlot(key as never);
+      invariant(slot);
+      return [data[batchBaseIndex(2, 1, id, slot.row) + slot.comp]];
+    };
+
+    beforeEach(() => {
+      mockHandler = {
+        readAllBatchedProperties: vi.fn((_, callback) => {
+          callback(0, 0, {});
+          callback(1, 1, {});
+        }),
+      } as unknown as FeatureHandler;
+    });
+
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
+
+    it("starts every transition of an evaluation at one moment, plus its delay", () => {
+      vi.spyOn(performance, "now").mockReturnValue(1000);
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+
+      evaluator.evaluate(({ batchId }) => ({
+        height: 3,
+        extrudedHeight: 10 + batchId,
+        transition: {
+          extrudedHeight: {
+            duration: 500,
+            delay: batchId * 100,
+            easing: "cubic-out",
+            from: 0,
+          },
+        },
+      }));
+
+      expect(read(mesh, 0, "height")).toEqual([3]);
+      expect(read(mesh, 1, "extrudedHeight")).toEqual([11]);
+      expect(read(mesh, 1, "extrudedHeightFrom")).toEqual([0]);
+      // The epoch is the moment of the evaluation.
+      expect(read(mesh, 0, "extrudedHeightTiming")).toEqual([0, 500, 5]);
+      expect(read(mesh, 1, "extrudedHeightTiming")).toEqual([100, 500, 5]);
+    });
+
+    it("enters every property of a feature's first evaluation", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(0, 0, 1),
+        opacity: 1,
+        transition: {
+          color: { duration: 300 },
+          opacity: { duration: 300, enter: 0 },
+        },
+      }));
+
+      expect(read(mesh, 0, "opacityFrom")).toEqual([0]);
+      expect(read(mesh, 0, "opacityTiming")).toEqual([0, 300, 0]);
+    });
+
+    it("blends the emissive of a feature without one while a show transition hides it", () => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      class EmissiveMesh extends TransitionMesh {
+        _getBatchTextureSupport(): BatchTextureSupport {
+          return {
+            scalars: ["height", "extrudedHeight"],
+            vec3s: ["color", "emissive"],
+            transitions: ["color", "show", "opacity", "emissive"],
+          };
+        }
+      }
+      const mesh = new EmissiveMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 1 ? { emissive: blue } : { show: true },
+      );
+
+      evaluator.evaluate(({ batchId }) =>
+        batchId === 0
+          ? {
+              show: false,
+              emissive: blue,
+              transition: {
+                show: { duration: 300 },
+                emissive: { duration: 300 },
+              },
+            }
+          : {},
+      );
+
+      expect(read(mesh, 0, "emissiveTiming")).toEqual([0, 300, 0]);
+    });
+
+    it("gives show and opacity a timing each", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ show: true, opacity: 1 }));
+
+      evaluator.evaluate(() => ({
+        show: false,
+        opacity: 0,
+        transition: { show: { duration: 100 }, opacity: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "showTiming")[1]).toBe(100);
+      expect(read(mesh, 0, "opacityTiming")[1]).toBe(300);
+      expect(readBatchShowOpacity(mesh.material, 0)).toEqual({
+        show: 0,
+        opacity: 0,
+      });
+    });
+
+    it("applies an opacity without a timing at once next to a moving show", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ show: true, opacity: 1 }));
+
+      evaluator.evaluate(() => ({
+        show: false,
+        opacity: 0.5,
+        transition: { show: { duration: 100 } },
+      }));
+
+      expect(read(mesh, 0, "showTiming")[1]).toBe(100);
+      expect(
+        getBatchTextureLayout(mesh.material)?.getVec3Row("opacityTiming"),
+      ).toBeUndefined();
+      expect(readBatchShowOpacity(mesh.material, 0)?.opacity).toBe(0.5);
+    });
+
+    it("applies the values of a feature that stays hidden at once", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ show: false, height: 1 }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "height")).toEqual([2]);
+      expect(
+        getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming"),
+      ).toBeUndefined();
+    });
+
+    it("tells the layer when its transitions start and end", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      const onChange = vi.fn();
+      evaluator._onTransitionChange(onChange);
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      evaluator.evaluate(() => ({ height: 1 }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300 } },
+      }));
+      const renderer = mockRenderer();
+      tickBatchTransitions(renderer, 100);
+      tickBatchTransitions(renderer, 300);
+
+      expect(onChange.mock.calls).toEqual([[true], [false]]);
+    });
+
+    it("tells the layer that its transitions start when the delay has passed", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      const onChange = vi.fn();
+      evaluator._onTransitionChange(onChange);
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      evaluator.evaluate(() => ({ height: 1 }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300, delay: 500 } },
+      }));
+      const renderer = mockRenderer();
+      tickBatchTransitions(renderer, 100);
+      expect(onChange).not.toHaveBeenCalled();
+      tickBatchTransitions(renderer, 500);
+
+      expect(onChange.mock.calls).toEqual([[true]]);
+    });
+
+    it("enters a feature's first value from the layer's value, or from `enter`", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+
+      evaluator.evaluate(({ batchId }) => ({
+        extrudedHeight: 10,
+        transition: {
+          extrudedHeight: {
+            duration: 300,
+            enter: batchId === 0 ? undefined : 4,
+          },
+        },
+      }));
+
+      expect(read(mesh, 0, "extrudedHeightFrom")).toEqual([0]);
+      expect(read(mesh, 1, "extrudedHeightFrom")).toEqual([4]);
+      expect(read(mesh, 0, "extrudedHeightTiming")[1]).toBe(300);
+    });
+
+    it("enters a hidden feature that is shown", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ show: false, extrudedHeight: 10 }));
+
+      evaluator.evaluate(() => ({
+        show: true,
+        extrudedHeight: 10,
+        transition: { extrudedHeight: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "extrudedHeightFrom")).toEqual([0]);
+      expect(read(mesh, 0, "extrudedHeightTiming")[1]).toBe(300);
+    });
+
+    it("enters the features of a set shown again on its next evaluation only", () => {
+      const now = vi.spyOn(performance, "now").mockReturnValue(0);
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      const rise = () =>
+        evaluator.evaluate(() => ({
+          extrudedHeight: 10,
+          transition: { extrudedHeight: { duration: 300 } },
+        }));
+      evaluator.evaluate(() => ({ extrudedHeight: 10 }));
+
+      evaluator._markEntering();
+      rise();
+      now.mockReturnValue(100);
+      rise();
+
+      expect(read(mesh, 0, "extrudedHeightFrom")).toEqual([0]);
+      expect(read(mesh, 0, "extrudedHeightTiming")).toEqual([0, 300, 0]);
+    });
+
+    it("does not enter the features of a set shown again on a restricted evaluation", () => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ extrudedHeight: 10 }));
+
+      evaluator._markEntering();
+      evaluator._restrictTo([0]);
+      evaluator.evaluate(() => ({
+        extrudedHeight: 10,
+        transition: { extrudedHeight: { duration: 300 } },
+      }));
+      evaluator._restrictTo(undefined);
+
+      expect(read(mesh, 0, "extrudedHeightTiming")[1]).not.toBe(300);
+    });
+
+    it("applies every value of a feature entering hidden at once", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+
+      evaluator.evaluate(() => ({
+        show: false,
+        extrudedHeight: 10,
+        transition: { extrudedHeight: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "extrudedHeight")).toEqual([10]);
+      expect(read(mesh, 0, "extrudedHeightTiming")[1]).toBe(0);
+    });
+
+    it("applies at once a property the transition does not name", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({
+        height: 1,
+        color: new Color().setRGB(1, 1, 1),
+      }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        color: new Color().setRGB(1, 0, 0),
+        transition: { color: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "height")).toEqual([2]);
+      expect(read(mesh, 0, "colorTiming")[1]).toBe(300);
+      expect(
+        getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming"),
+      ).toBeUndefined();
+    });
+
+    it("enters a feature whose earlier values the mesh rejected", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      // The mesh has no emissive receiver.
+      evaluator.evaluate(() => ({ emissive: new Color().setRGB(1, 0, 0) }));
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(1, 0, 0),
+        transition: { color: { duration: 300, enter: blue } },
+      }));
+
+      expect(read(mesh, 0, "colorFrom")).toEqual([0, 0, 1]);
+    });
+
+    it("tells the mesh about a first color that equals the backfill", () => {
+      const mesh = createMesh();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ opacity: 0.8 }));
+      const needsUpdate = vi.spyOn(mesh, "needsUpdate");
+
+      evaluator.evaluate(() => ({
+        color: new Color().setRGB(1, 1, 1),
+        transition: { color: { duration: 300 } },
+      }));
+
+      expect(mesh.material.userData.defines.USE_BATCH_COLOR).toBe(true);
+      expect(needsUpdate).toHaveBeenCalled();
+    });
+
+    // user: transition-blends-or-applies-at-once
+    it("applies at once a property the mesh cannot blend", () => {
+      class ColorOnlyMesh extends TransitionMesh {
+        _getBatchTextureSupport(): BatchTextureSupport {
+          return {
+            scalars: ["height"],
+            vec3s: ["color"],
+            transitions: ["color"],
+          };
+        }
+      }
+      const mesh = new ColorOnlyMesh(
+        new BufferGeometry(),
+        new MeshBasicMaterial(),
+      );
+      mesh.batchLength = 2;
+      mesh._setBatchIndex(new Float32Array([0, 1]), 1);
+      mesh._initBatchedMaterial();
+      const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ height: 1 }));
+
+      evaluator.evaluate(() => ({
+        height: 2,
+        transition: { height: { duration: 300 } },
+      }));
+
+      expect(read(mesh, 0, "height")).toEqual([2]);
     });
   });
   describe("batched line styles", () => {

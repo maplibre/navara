@@ -7,6 +7,7 @@ import {
   Color,
   type Anchor,
   type GeometryType,
+  type LineCap,
   type TextAlign,
   type VariableAnchor,
 } from "@navaramap/three";
@@ -39,6 +40,7 @@ type EvaluatedResult = {
   width?: number;
   /** Pixels, like MapLibre's `line-blur`. */
   blur?: number;
+  cap?: LineCap;
   size?: number;
   letterSpacing?: number;
   height?: number;
@@ -62,6 +64,29 @@ type EvaluatedResult = {
   outlineWidth?: number;
   outlineBlur?: number;
 };
+
+/**
+ * A MapLibre `line-cap` value as Navara's cap, which has the same names. A
+ * value that is not a cap is butt, the spec default.
+ */
+function toLineCap(value: unknown): LineCap {
+  return value === "round" || value === "square" ? value : "butt";
+}
+
+/**
+ * How a line layer applies its `line-cap`: a constant is the layer material's
+ * cap (toLayerDescription), and an expression is evaluated per feature
+ * (createLayoutEvaluators). Undefined when the style does not set it, which
+ * leaves the material's default, butt.
+ */
+export function lineCapOf(
+  styleLayer: StyleLayer,
+): { constant: LineCap } | { expression: ValueExpression } | undefined {
+  const value = styleLayer.layout?.["line-cap"];
+  if (value === undefined || value === null) return undefined;
+  if (typeof value === "string") return { constant: toLineCap(value) };
+  return { expression: value as ValueExpression };
+}
 
 /** Navara's outline unit: pixels of text drawn 64 pixels tall. */
 const OUTLINE_UNITS_PER_EM = 64;
@@ -179,6 +204,10 @@ export function createPaintEvaluators(
 
   // Create evaluator for each paint property
   for (const [key, value] of Object.entries(styleLayer.paint)) {
+    // A layer-level ramp over `["line-progress"]`, not a per-feature value
+    // (see lineGradient.ts).
+    if (key === "line-gradient") continue;
+
     const spec = engine.getPaintSpec(styleLayer.type, key);
     if (!spec) {
       console.warn(`Unknown paint property for ${styleLayer.type}: ${key}`);
@@ -204,7 +233,7 @@ export function createPaintEvaluators(
 }
 
 /**
- * Create evaluator functions for a symbol layer's layout properties.
+ * Create evaluator functions for a symbol or line layer's layout properties.
  *
  * Uses the style engine's getLayoutSpec() to retrieve official MapLibre Style Spec
  * defaults and types, preventing drift from hardcoded values.
@@ -224,7 +253,7 @@ export function createLayoutEvaluators(
 ) {
   const evaluators: Record<string, (ctx: EvaluationContext) => unknown> = {};
 
-  if (styleLayer.type !== "symbol") {
+  if (styleLayer.type !== "symbol" && styleLayer.type !== "line") {
     return evaluators;
   }
 
@@ -251,6 +280,19 @@ export function createLayoutEvaluators(
       return () => spec.default;
     }
   };
+
+  if (styleLayer.type === "line") {
+    const lineCap = lineCapOf(styleLayer);
+    const spec = engine.getLayoutSpec("line", "line-cap");
+    if (spec && lineCap && "expression" in lineCap) {
+      evaluators["line-cap"] = createWrappedEvaluator(
+        "line-cap",
+        lineCap.expression,
+        spec,
+      );
+    }
+    return evaluators;
+  }
 
   // Curated list of symbol layout properties we support
   // These get evaluators even if not specified in style (using spec.default)
@@ -387,6 +429,7 @@ function toExtrusionCap(value: unknown): number {
 function processLineLayer(
   result: EvaluatedResult,
   paintValues: Record<string, unknown>,
+  layoutValues: Record<string, unknown> | undefined,
   styleLayer: StyleLayer,
 ): void {
   applyColorAndOpacity(
@@ -405,30 +448,61 @@ function processLineLayer(
   if (
     typeof lineBlur === "number" &&
     Number.isFinite(lineBlur) &&
-    (lineBlur !== 0 || lineBlurCanChange(styleLayer))
+    (lineBlur !== 0 || lineValueCanChange(styleLayer, "line-blur"))
   ) {
     result.blur = lineBlur;
   }
+
+  // Evaluated only for an expression (lineCapOf). A feature left unwritten
+  // draws a butt cap: the material's, which such a layer leaves unset, or the
+  // solid row once another feature has written its own.
+  if (layoutValues && "line-cap" in layoutValues) {
+    const lineCap = toLineCap(layoutValues["line-cap"]);
+    if (lineCap !== "butt" || lineValueCanChange(styleLayer, "line-cap")) {
+      result.cap = lineCap;
+    }
+  }
 }
 
-const lineBlurCanChangeByLayer = new WeakMap<StyleLayer, boolean>();
+const LINE_VALUE_SECTIONS = {
+  "line-blur": "paint",
+  "line-cap": "layout",
+} as const;
+
+type LineValueKey = keyof typeof LINE_VALUE_SECTIONS;
+
+const lineValuesCanChangeByLayer = new WeakMap<
+  StyleLayer,
+  Record<LineValueKey, boolean>
+>();
 
 /**
- * Whether the layer's `line-blur` can change for the same feature over time,
- * with zoom or global or feature state. A feature keeps the last blur written
- * for it, so only such a layer has to write a blur of 0; any other feature at
- * 0 is left unwritten and draws the material's blur, 0 here, without a
- * per-feature slot or shader variant.
+ * Whether the layer's `line-blur` or `line-cap` can change for the same
+ * feature over time, with zoom or global or feature state. A feature keeps
+ * the last value written for it, so only such a layer has to write the
+ * material's value (a blur of 0, a butt cap); any other feature at that value
+ * is left unwritten and draws the material's, without a per-feature slot or
+ * shader variant.
  */
-function lineBlurCanChange(styleLayer: StyleLayer): boolean {
-  let canChange = lineBlurCanChangeByLayer.get(styleLayer);
+function lineValueCanChange(
+  styleLayer: StyleLayer,
+  key: LineValueKey,
+): boolean {
+  let canChange = lineValuesCanChangeByLayer.get(styleLayer);
   if (canChange === undefined) {
-    const paint = styleLayer.paint as Record<string, unknown> | undefined;
-    const expr = paint?.["line-blur"];
-    canChange = expressionUsesZoom(expr) || expressionUsesState(expr);
-    lineBlurCanChangeByLayer.set(styleLayer, canChange);
+    const exprCanChange = (k: LineValueKey) => {
+      const section = styleLayer[LINE_VALUE_SECTIONS[k]] as
+        Record<string, unknown> | undefined;
+      const expr = section?.[k];
+      return expressionUsesZoom(expr) || expressionUsesState(expr);
+    };
+    canChange = {
+      "line-blur": exprCanChange("line-blur"),
+      "line-cap": exprCanChange("line-cap"),
+    };
+    lineValuesCanChangeByLayer.set(styleLayer, canChange);
   }
-  return canChange;
+  return canChange[key];
 }
 
 /**
@@ -756,7 +830,7 @@ function processSymbolLayer(
  *
  * @param styleLayer - MapLibre layer definition
  * @param paintValues - Evaluated paint property values
- * @param layoutValues - Evaluated layout property values (for symbol layers)
+ * @param layoutValues - Evaluated layout property values (for symbol and line layers)
  * @param meshGeomType - Mesh geometry type (e.g., "billboard", "text"). Not GeoJSON geometry type.
  * @param warnedLayers - Set to track layers that have warned (prevents log spam, optional)
  * @param sprite - The style's `sprite`, whose icons `icon-image` names refer
@@ -782,7 +856,7 @@ export function toEvaluatedValue(
       processFillExtrusionLayer(result, paintValues);
       break;
     case "line":
-      processLineLayer(result, paintValues, styleLayer);
+      processLineLayer(result, paintValues, layoutValues, styleLayer);
       break;
     case "circle":
       processCircleLayer(result, paintValues);

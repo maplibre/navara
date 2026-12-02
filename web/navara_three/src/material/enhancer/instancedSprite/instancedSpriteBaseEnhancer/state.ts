@@ -6,7 +6,10 @@ import type {
 } from "./types";
 
 export const DEFAULT_BASE_PROPS: Required<
-  Omit<InstancedSpriteBaseProps, "texture" | "rtcCenter" | "batchDataTexture">
+  Omit<
+    InstancedSpriteBaseProps,
+    "texture" | "rtcCenter" | "batchDataTexture" | "batchTransitionTime"
+  >
 > = {
   useRTE: false,
   billboard: false,

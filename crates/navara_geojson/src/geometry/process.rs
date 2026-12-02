@@ -5,7 +5,7 @@ use navara_buffer_store::BufferStore;
 use navara_core::{CRS, WGS84_64};
 use navara_feature_component::batch::BatchTable;
 use navara_geometry::{
-    Hierarchy, WindingOrder, close_flat_ring, open_ring_len, pole_of_inaccessibility,
+    Hierarchy, PolylineFlags, WindingOrder, close_flat_ring, open_ring_len, pole_of_inaccessibility,
 };
 use navara_material::{Appearance, Placement, SourceGeometryType};
 use navara_math::Vec3;
@@ -68,8 +68,9 @@ pub fn construct_geometry(
     geojson: &GeoJson,
     appearances: &[Appearance],
     layer_id: &str,
+    line_metrics: bool,
 ) -> Vec<Entity> {
-    let mut builder = GeometryBuilder::new(batch_table, layer_id);
+    let mut builder = GeometryBuilder::new(batch_table, layer_id, line_metrics);
 
     match geojson {
         GeoJson::FeatureCollection(features) => {
@@ -413,6 +414,10 @@ fn add_line_anchors(
     }
 }
 
+/// The progress range of a line this path keeps whole: from its start to its
+/// end.
+const WHOLE_LINE: Option<[f64; 2]> = Some([0.0, 1.0]);
+
 /// Accumulate polyline geometry into the builder.
 ///
 /// `geometry_types` opts the polyline appearance into deriving a closed
@@ -426,20 +431,35 @@ fn accumulate_polyline(
         GeometryValue::LineString { coordinates: f }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
-            builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false);
+            builder.add_polyline(
+                multi_flat_coords(f),
+                CRS::Geographic,
+                PolylineFlags::default(),
+                WHOLE_LINE,
+            );
         }
         GeometryValue::MultiLineString { coordinates: fs }
             if geometry_types.contains(&SourceGeometryType::Line) =>
         {
             for f in fs {
-                builder.add_polyline(multi_flat_coords(f), CRS::Geographic, false);
+                builder.add_polyline(
+                    multi_flat_coords(f),
+                    CRS::Geographic,
+                    PolylineFlags::default(),
+                    WHOLE_LINE,
+                );
             }
         }
         GeometryValue::Polygon { coordinates: rings }
             if geometry_types.contains(&SourceGeometryType::Polygon) =>
         {
             for ring in rings {
-                builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true);
+                builder.add_polyline(
+                    closed_ring_coords(ring),
+                    CRS::Geographic,
+                    PolylineFlags::RING,
+                    None,
+                );
             }
         }
         GeometryValue::MultiPolygon { coordinates: fs }
@@ -447,7 +467,12 @@ fn accumulate_polyline(
         {
             for rings in fs {
                 for ring in rings {
-                    builder.add_polyline(closed_ring_coords(ring), CRS::Geographic, true);
+                    builder.add_polyline(
+                        closed_ring_coords(ring),
+                        CRS::Geographic,
+                        PolylineFlags::RING,
+                        None,
+                    );
                 }
             }
         }
@@ -505,6 +530,7 @@ mod test {
     struct TestInput {
         geojson: GeoJson,
         appearances: Vec<Appearance>,
+        line_metrics: bool,
     }
 
     fn test_construct_system(
@@ -520,10 +546,15 @@ mod test {
             &input.geojson,
             &input.appearances,
             "test_layer",
+            input.line_metrics,
         );
     }
 
     fn run_construct(json: &str, appearances: Vec<Appearance>) -> App {
+        run_construct_with(json, appearances, false)
+    }
+
+    fn run_construct_with(json: &str, appearances: Vec<Appearance>, line_metrics: bool) -> App {
         let mut app = App::new();
         app.init_resource::<BufferStore>();
         app.init_resource::<BatchTable>();
@@ -532,6 +563,7 @@ mod test {
         app.insert_resource(TestInput {
             geojson,
             appearances,
+            line_metrics,
         });
         app.add_systems(Update, test_construct_system);
         app.update();
@@ -822,6 +854,52 @@ mod test {
         assert_eq!(geoms.len(), 1);
         let buf = app.world().resource::<BufferStore>();
         assert_eq!(geoms[0].feature_count(buf), 2);
+    }
+
+    /// A line keeps its progress (the whole line, 0 to 1) only when the
+    /// source has `lineMetrics`; a polygon outline beside it has an unknown
+    /// one.
+    #[test]
+    fn polylines_keep_progress_only_with_line_metrics() {
+        let json = r#"{
+    "type": "FeatureCollection",
+    "features": [
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "LineString", "coordinates": [[139.75, 35.68], [139.76, 35.69]] }
+        },
+        {
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+                "type": "Polygon",
+                "coordinates": [[[139.0, 35.0], [139.1, 35.0], [139.1, 35.1], [139.0, 35.0]]]
+            }
+        }
+    ]
+}"#;
+        let appearance = || {
+            vec![Appearance::Polyline(PolylineMaterial {
+                clamp_to_ground: false,
+                tiled: false,
+                geometry_types: vec![SourceGeometryType::Line, SourceGeometryType::Polygon],
+                ..Default::default()
+            })]
+        };
+        for (line_metrics, expected) in [(false, vec![]), (true, vec![0., 1., -1., -1.])] {
+            let mut app = run_construct_with(json, appearance(), line_metrics);
+            let geom = app
+                .world_mut()
+                .query_filtered::<&BatchedPolylineGeometry, With<PolylineMarker>>()
+                .single(app.world())
+                .unwrap()
+                .clone();
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            let taken = geom.take_from_buf(&mut buf);
+            assert_eq!(taken.points_sizes.len(), 2, "lineMetrics {line_metrics}");
+            assert_eq!(taken.line_progress, expected, "lineMetrics {line_metrics}");
+        }
     }
 
     #[test]
@@ -1165,6 +1243,7 @@ mod test {
             &input.geojson,
             &input.appearances,
             "test_layer",
+            input.line_metrics,
         );
     }
 
@@ -1200,6 +1279,7 @@ mod test {
         app.insert_resource(TestInput {
             geojson,
             appearances: vec![Appearance::Point(PointMaterial::default())],
+            line_metrics: false,
         });
         app.add_systems(Update, test_construct_with_output_system);
         app.update();
@@ -1864,7 +1944,7 @@ mod test {
         };
         let kind = GeometryAppearanceKind::Text;
         let mut batch_table = BatchTable::default();
-        let mut builder = GeometryBuilder::new(&mut batch_table, "l");
+        let mut builder = GeometryBuilder::new(&mut batch_table, "l", false);
         builder.begin_feature(&None);
         builder.add_point(kind, Vec3::new(1.0, 1.0, 0.0), CRS::Geographic, 0.0);
         let line: Vec<Position> = [[0.0, 0.0, 0.0], [0.01, 0.0, 0.0]]
@@ -1908,7 +1988,7 @@ mod test {
         use navara_feature_component::geometry_builder::AccumulatedGeometry;
         let line: Vec<Position> = line.iter().map(|p| Position::from(*p)).collect();
         let mut batch_table = BatchTable::default();
-        let mut builder = GeometryBuilder::new(&mut batch_table, "l");
+        let mut builder = GeometryBuilder::new(&mut batch_table, "l", false);
         builder.begin_feature(&None);
         add_line_anchors(&mut builder, &line, kind, 0.0, placement, spacing_px);
         match builder.groups.groups.pop().map(|g| g.accumulated) {

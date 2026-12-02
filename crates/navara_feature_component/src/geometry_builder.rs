@@ -3,7 +3,7 @@ use bevy_ecs::system::Commands;
 use bevy_log::warn;
 use navara_buffer_store::BufferStore;
 use navara_core::CRS;
-use navara_geometry::{Hierarchy, WindingOrder};
+use navara_geometry::{Hierarchy, PolylineFlags, WindingOrder};
 use navara_layer::LayerId;
 use navara_material::Appearance;
 use navara_math::{Transform, Vec3};
@@ -111,11 +111,18 @@ pub struct GeometryGroup {
 /// ```
 pub struct GeometryGroups {
     pub groups: Vec<GeometryGroup>,
+    /// Whether polylines keep the progress [`Self::track_polyline`] is given
+    /// (a GeoJSON source's `lineMetrics`). Off, they keep none, and their
+    /// batch carries no progress at all.
+    pub line_metrics: bool,
 }
 
 impl GeometryGroups {
     pub fn new() -> Self {
-        Self { groups: Vec::new() }
+        Self {
+            groups: Vec::new(),
+            line_metrics: false,
+        }
     }
 
     /// Check if a kind has already been registered.
@@ -242,8 +249,11 @@ impl GeometryGroups {
     }
 
     /// Accumulate polyline geometry without spawning a child entity.
-    /// `ring` marks a polygon ring, whose repeated first vertex is a seam to
-    /// join rather than two ends to cap.
+    /// `flags` tell whether it is a polygon ring and which of its ends are its
+    /// own. `progress` is where the first and last point lie on the whole line
+    /// the polyline was cut from, as fractions of its length; `None` for a
+    /// polygon outline, which has none. It is kept only with
+    /// [`Self::line_metrics`].
     /// Returns `(batch_index, commit_batch_id)`.
     pub fn track_polyline(
         &mut self,
@@ -251,8 +261,10 @@ impl GeometryGroups {
         points: Vec<f64>,
         crs: CRS,
         global_batch_id: u32,
-        ring: bool,
+        flags: PolylineFlags,
+        progress: Option<[f64; 2]>,
     ) -> (u32, Option<u32>) {
+        let line_metrics = self.line_metrics;
         let group = self.groups.iter_mut().find(|g| g.kind == kind).unwrap();
 
         let commit_batch_id = if !group.committed {
@@ -281,7 +293,10 @@ impl GeometryGroups {
         acc.points_sizes.push(points.len() as u32);
         acc.points.extend(points);
         acc.batch_indices.push(batch_index);
-        acc.ring_flags.push(ring as u8);
+        acc.line_flags.push(flags.to_byte());
+        if line_metrics {
+            acc.push_line_progress(progress);
+        }
 
         (batch_index, commit_batch_id)
     }
@@ -761,6 +776,7 @@ mod test {
     #[test]
     fn track_polyline_accumulates_flat_arrays() {
         let mut groups = GeometryGroups::new();
+        groups.line_metrics = true;
         groups.register_kind(GeometryAppearanceKind::Polyline, 5);
 
         groups.begin_feature();
@@ -770,7 +786,8 @@ mod test {
             line1,
             CRS::Geographic,
             50,
-            false,
+            PolylineFlags::default(),
+            None,
         );
         assert_eq!(idx0, 0);
 
@@ -781,7 +798,8 @@ mod test {
             line2,
             CRS::Geographic,
             51,
-            true,
+            PolylineFlags::RING,
+            Some([0.25, 0.5]),
         );
         assert_eq!(idx1, 1);
 
@@ -790,8 +808,36 @@ mod test {
                 assert_eq!(acc.points.len(), 15); // 6 + 9
                 assert_eq!(acc.points_sizes, vec![6, 9]);
                 assert_eq!(acc.batch_indices, vec![0, 1]);
-                // The ring intent rides along per polyline.
-                assert_eq!(acc.ring_flags, vec![0, 1]);
+                // The flags ride along per polyline.
+                assert_eq!(acc.line_flags, vec![0, 1]);
+                // The first line has no progress, the second has.
+                assert_eq!(acc.line_progress, vec![-1., -1., 0.25, 0.5]);
+            }
+            _ => panic!("expected Polylines"),
+        }
+    }
+
+    /// Without `line_metrics` (the default, and every vector tile) the batch
+    /// keeps no progress, not even the unknown marker of an outline.
+    #[test]
+    fn track_polyline_keeps_no_progress_without_line_metrics() {
+        let mut groups = GeometryGroups::new();
+        groups.register_kind(GeometryAppearanceKind::Polyline, 5);
+        groups.begin_feature();
+        for progress in [Some([0.0, 1.0]), None] {
+            groups.track_polyline(
+                GeometryAppearanceKind::Polyline,
+                vec![0., 0., 0., 1., 1., 0.],
+                CRS::Geographic,
+                50,
+                PolylineFlags::default(),
+                progress,
+            );
+        }
+        match &groups.groups[0].accumulated {
+            AccumulatedGeometry::Polylines(acc) => {
+                assert_eq!(acc.points_sizes.len(), 2);
+                assert!(acc.line_progress.is_empty());
             }
             _ => panic!("expected Polylines"),
         }

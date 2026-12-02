@@ -244,9 +244,10 @@ fn collect_from_subtree(
 
 /// The tile's recorded drape source (`ready_parent_tile_handle`) and that source tile's
 /// coordinates, if it is still bakeable. A fresh traverse only ever records tiles that
-/// record THEMSELVES as their source (their features are active), so a pointer to a tile
-/// that no longer does is stale (the tile deactivated or was evicted and re-created on a
-/// path the traverse skipped this frame) — rejected so the caller climbs on instead of
+/// record THEMSELVES as their source (their scene is built; a built tile hidden on a
+/// hand-over keeps that record until it is evicted), so a pointer to a tile that no longer
+/// does is stale (the tile was taken back where nothing is drawn, or evicted and re-created
+/// on a path the traverse skipped this frame) — rejected so the caller climbs on instead of
 /// draping a scene the web side no longer holds.
 fn source_of(qt: &VectorTileQuadtree, handle: TileHandle) -> Option<(TileHandle, TileXYZ)> {
     let src = qt.qt.get(handle)?.ready_parent_tile_handle?;

@@ -1,13 +1,25 @@
-use bevy_ecs::{component::Component, entity::Entity, prelude::Resource, system::Commands};
+use bevy_ecs::{
+    component::Component,
+    entity::Entity,
+    prelude::Resource,
+    query::{With, Without},
+    system::{Commands, Query, SystemParam},
+};
 
 use navara_buffer_store::{BufferStore, Handle};
 use navara_component::Deleted;
+use navara_layer::LayerId;
+use navara_material::{
+    Appearance, BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
+};
 
 pub use navara_parser::cesium3dtiles::property_table::{PropertyColumnData, PropertyTableData};
 use navara_parser::{b3dm::BatchTable as B3dmBatchTable, mvt::MvtLayerData};
 use navara_property::PropertyValue;
 use rustc_hash::FxHashMap;
 
+use crate::batched_geometry::BatchedPointGeometry;
+use crate::id::FeatureId;
 use crate::unique_id::{UniqueFeatureId, UniqueGlobalBatchId, UniqueId};
 
 #[derive(Component, Debug, Default)]
@@ -27,6 +39,115 @@ impl BatchedFeature {
         }
         if let Some(e) = self.construct_polygon_feature {
             let _ = commands.get_entity(e).as_mut().map(|e| e.insert(Deleted));
+        }
+    }
+}
+
+/// The materials of the batched features not transferred to a
+/// `RenderableFeature` yet, which the transfer takes when it runs: a polyline
+/// or polygon waits for its tessellation in a worker task, and a point,
+/// billboard or text built in the frame of a layer update is transferred on
+/// the next frame. A layer update has to reach these too, since the
+/// `LayerStore` lists only transferred features.
+#[allow(clippy::type_complexity)]
+#[derive(SystemParam)]
+pub struct UntransferredFeatureMaterials<'w, 's> {
+    points: Query<
+        'w,
+        's,
+        (
+            &'static LayerId,
+            &'static FeatureId,
+            &'static mut PointMaterial,
+            &'static mut BatchedPointGeometry,
+        ),
+        With<BatchedFeature>,
+    >,
+    billboards: Query<
+        'w,
+        's,
+        (
+            &'static LayerId,
+            &'static FeatureId,
+            &'static mut BillboardMaterial,
+            &'static mut BatchedPointGeometry,
+        ),
+        (With<BatchedFeature>, Without<PointMaterial>),
+    >,
+    texts: Query<
+        'w,
+        's,
+        (
+            &'static LayerId,
+            &'static FeatureId,
+            &'static mut TextMaterial,
+        ),
+        With<BatchedFeature>,
+    >,
+    polylines: Query<
+        'w,
+        's,
+        (
+            &'static LayerId,
+            &'static FeatureId,
+            &'static mut PolylineMaterial,
+        ),
+        With<BatchedFeature>,
+    >,
+    polygons: Query<
+        'w,
+        's,
+        (
+            &'static LayerId,
+            &'static FeatureId,
+            &'static mut PolygonMaterial,
+        ),
+        With<BatchedFeature>,
+    >,
+}
+
+impl UntransferredFeatureMaterials<'_, '_> {
+    /// Applies the updated `appearance` of the layer `layer_id`.
+    pub fn update(&mut self, layer_id: &str, appearance: &Appearance) {
+        let untransferred =
+            |id: &LayerId, feature: &FeatureId| feature.0.is_none() && id.0 == layer_id;
+        match appearance {
+            Appearance::Point(from) => {
+                for (id, feature, mut material, mut geometry) in &mut self.points {
+                    if untransferred(id, feature) {
+                        material.update(from, &mut geometry.transform);
+                    }
+                }
+            }
+            Appearance::Billboard(from) => {
+                for (id, feature, mut material, mut geometry) in &mut self.billboards {
+                    if untransferred(id, feature) {
+                        material.update(from, &mut geometry.transform);
+                    }
+                }
+            }
+            Appearance::Text(from) => {
+                for (id, feature, mut material) in &mut self.texts {
+                    if untransferred(id, feature) {
+                        material.update(from);
+                    }
+                }
+            }
+            Appearance::Polyline(from) => {
+                for (id, feature, mut material) in &mut self.polylines {
+                    if untransferred(id, feature) {
+                        material.update(from);
+                    }
+                }
+            }
+            Appearance::Polygon(from) => {
+                for (id, feature, mut material) in &mut self.polygons {
+                    if untransferred(id, feature) {
+                        material.update(from);
+                    }
+                }
+            }
+            _ => {}
         }
     }
 }

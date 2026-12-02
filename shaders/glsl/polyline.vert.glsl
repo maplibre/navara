@@ -59,16 +59,33 @@ flat out float nvr_vLineBlur;
 #endif
 
 #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
-uniform float uLineDashRow;
-// Height range of the terrain under a ground line; minMaxHeightAndWidth also
-// covers the volume's allowance for the curvature.
-uniform vec2 nvr_uGroundHeightRange;
+    #define NVR_USE_LINE_DASH
+#endif
+#if defined(NVR_USE_LINE_DASH) || defined(NVR_LINE_GRADIENT)
+    // A dash pattern or a gradient reads the segment's place along the line.
+    #define NVR_USE_LINE_LENGTH
+#endif
+#ifdef NVR_USE_LINE_LENGTH
 // x: segment length, y/z: high/low part of the length so far along the line
-// at the segment start (meters), w: atlas row of the dash pattern.
+// at the segment start (meters), w: atlas row of the dash pattern (the solid
+// row 0 without one).
 flat out vec4 nvr_vLineDash;
 // Converts a distance from the start (x) / end (y) plane into a distance
 // along the segment: the planes are miter planes, not perpendicular to it.
 flat out vec2 nvr_vLineDashPlaneScale;
+#endif
+
+#ifdef NVR_LINE_GRADIENT
+// The progress along the whole line at the segment's start (x) and end (y).
+in vec2 nvr_lineProgress;
+flat out vec2 nvr_vLineProgress;
+#endif
+
+#ifdef NVR_USE_LINE_DASH
+uniform float uLineDashRow;
+// Height range of the terrain under a ground line; minMaxHeightAndWidth also
+// covers the volume's allowance for the curvature.
+uniform vec2 nvr_uGroundHeightRange;
 // This segment's entry in the line's segment table (the geometry's
 // line_segments).
 flat out float nvr_vLineDashSegment;
@@ -119,15 +136,20 @@ void main() {
         nvr_vLineBlur = batchLineBlur >= 0.0 ? batchLineBlur : uLineBlur;
     #endif
 
-    #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
+    #ifdef NVR_USE_LINE_LENGTH
         nvr_vLineDash.x = abs(end_normal_and_segment_length.w);
         nvr_vLineDash.y = start_normal_and_length_high.w;
         nvr_vLineDash.z = right_normal_and_line_length.w;
-        #ifdef USE_BATCH_LINE_DASH
+        #if defined(USE_BATCH_LINE_DASH)
             nvr_vLineDash.w = nvr_batchLineDash;
-        #else
+        #elif defined(NVR_LINE_DASH)
             nvr_vLineDash.w = uLineDashRow;
+        #else
+            nvr_vLineDash.w = 0.0;
         #endif
+    #endif
+    #ifdef NVR_LINE_GRADIENT
+        nvr_vLineProgress = nvr_lineProgress;
     #endif
 
     vec3 ecStart;
@@ -183,11 +205,13 @@ void main() {
     #endif
     v_rightPlaneEC.w = -dot(v_rightPlaneEC.xyz, ecStart);
 
-    #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
+    #ifdef NVR_USE_LINE_LENGTH
         nvr_vLineDashPlaneScale = vec2(
             1.0 / dot(startPlaneEC.xyz, forwardDirectionEC),
             -1.0 / dot(endPlaneEC.xyz, forwardDirectionEC)
         );
+    #endif
+    #ifdef NVR_USE_LINE_DASH
         // The geometry emits eight vertices per segment.
         nvr_vLineDashSegment = float(gl_VertexID / 8);
         #ifdef NVR_GROUND_POLYLINE

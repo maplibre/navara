@@ -15,6 +15,7 @@ use navara_memory::SseDegrade;
 
 use navara_layer::TerrainLayer;
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
+use navara_quadtree::ancestor_coords;
 use navara_tile_component::{
     TerrainExaggeration, TerrainTileQuadtree, Tile, TileHandle, VectorTile, VectorTileQuadtree,
     terrain_height_for_tile,
@@ -40,8 +41,10 @@ use super::render::RenderedTile;
 //    If it isn't on screen, it is neither requested nor drawn while a child is loading: each ready child is
 //    drawn on its own and the missing children's area stays empty until they load.
 // 8. If all children is rendered, use children.
-// 9. If no child in view has data (each is past `max_zoom`, failed or culled), this tile is the finest data
-//    there, so it is requested and drawn like a leaf.
+// 9. If no child in view has data (each is past `max_zoom`, failed, absent at the source or culled), this
+//    tile is the finest data there, so it is requested and drawn like a leaf. A tile the source has no data
+//    for (`ReadyState::Absent`) is never requested; the tiles drawn under it stay drawn only while an ancestor
+//    that is the finest data loads to replace them.
 // 10. If the tile is overscaled, it's leaf is marked just in quadtree, but it isn't actually rendered. It reuses a parent tile.
 
 /// How far above its terrain the features of a non-texturized tile are at least assumed to reach
@@ -82,6 +85,8 @@ pub fn traverse_tile(
     source: &mut dyn crate::source::VectorTileSource,
     buf: &mut BufferStore,
     data_manager: &mut DataManager,
+    // The parent's node in `activations`; `None` for the root.
+    parent_node: Option<NodeId>,
 ) -> TraversalResult {
     let tile = qt.qt.get_mut(handle).unwrap();
     tile.is_rendered = false;
@@ -115,6 +120,26 @@ pub fn traverse_tile(
         return TraversalResult::NoData;
     }
 
+    let is_overscaled = ready_parent_tile_handle.is_some()
+        && tile.coords.z > traversal_config.detail_max_zoom()
+        && tile.coords.z <= traversal_config.overscaled_max_zoom;
+
+    // Before the culling: a culled child past `max_zoom` would read as hidden
+    // in view, and its parent would draw nothing there.
+    if tile.coords.z > traversal_config.detail_max_zoom() && !is_overscaled {
+        // Record the inherited drape source even on this early exit: the vector
+        // draping resolve reads the field, and a node that never records one (e.g.
+        // past `overscaled_max_zoom` on deeply subdivided/upsampled terrain) would
+        // otherwise sit in the quadtree with a stale value forever.
+        let drape_source = if source.should_upscale(tile) {
+            ready_parent_tile_handle
+        } else {
+            None
+        };
+        record_drape_source(tile, tc, handle, drape_source);
+        return TraversalResult::NotFound;
+    }
+
     // Borrow the terrain elevation so the SSE matches the terrain's subdivision
     // depth instead of treating the tile as flat at sea level.
     let (max_height, min_height) =
@@ -138,27 +163,12 @@ pub fn traverse_tile(
         false
     };
 
-    let is_overscaled = ready_parent_tile_handle.is_some()
-        && tile.coords.z > traversal_config.detail_max_zoom()
-        && tile.coords.z <= traversal_config.overscaled_max_zoom;
-
-    if tile.coords.z > traversal_config.detail_max_zoom() && !is_overscaled {
-        // Record the inherited drape source even on this early exit: the vector
-        // draping resolve reads the field, and a node that never records one (e.g.
-        // past `overscaled_max_zoom` on deeply subdivided/upsampled terrain) would
-        // otherwise sit in the quadtree with a stale value forever.
-        let drape_source = if source.should_upscale(tile) {
-            ready_parent_tile_handle
-        } else {
-            None
-        };
-        record_drape_source(tile, tc, drape_source);
-        return TraversalResult::NotFound;
-    }
-
     let ready_state = source.ready_state(tile, data_requesters);
     let is_tile_ready = matches!(ready_state, ReadyState::Success);
     let is_tile_failed = matches!(ready_state, ReadyState::Failed);
+    // The source has no data here: the tile is never fetched, and nothing
+    // drawn under it is kept for it.
+    let is_tile_absent = matches!(ready_state, ReadyState::Absent);
 
     let activation = get_renderable_feature_activation_state(
         tc,
@@ -167,8 +177,11 @@ pub fn traverse_tile(
         features,
         renderable_features,
     );
-    let is_activated = activation.is_some_and(|state| state.all_active);
-    // On screen. An empty tile reads as all active, but draws nothing.
+    // An empty tile reads as all active, but it is never on screen: it
+    // neither takes over from the tiles under it as one already drawn nor
+    // counts as drawn.
+    let is_activated = activation.is_some_and(|state| state.all_active && !state.is_empty);
+    // On screen.
     let is_drawn = activation.is_some_and(|state| state.any_active);
 
     let is_rendered_last_frame = is_activated;
@@ -224,10 +237,7 @@ pub fn traverse_tile(
     } else {
         inherited_drape_source
     };
-    record_drape_source(tile, tc, drape_source);
-
-    let were_children_rendered = tile.were_children_rendered;
-    tile.were_children_rendered = false;
+    record_drape_source(tile, tc, handle, drape_source);
 
     // Clamp LOD selection to the source's data-available floor: a tile below
     // `min_zoom` never counts as a leaf, so dynamic-SSE relaxation can coarsen
@@ -236,6 +246,10 @@ pub fn traverse_tile(
     // features vanish.
     let meets_error = sse <= degrade.effective_max_sse(max_sse, distance_from_camera);
     let meets_sse = coords_z >= traversal_config.min_zoom && meets_error;
+
+    // Set again by `PendingActivations::apply` while a tile under this one is
+    // drawn.
+    let were_children_rendered = std::mem::take(&mut tile.were_children_rendered);
 
     // The descent toward `min_zoom` ends once the traversal's budget is
     // spent. The tile has no data to show, so it is left out like a culled
@@ -271,7 +285,7 @@ pub fn traverse_tile(
         // A tile that isn't loaded and keeps its children drawn is requested
         // once, below, after its children.
         let is_requested_below = were_children_rendered && !is_renderable;
-        if !meets_sse_ancestors && !is_requested_below {
+        if !meets_sse_ancestors && !is_requested_below && !is_tile_absent {
             request_tile_data(
                 command,
                 source,
@@ -289,7 +303,9 @@ pub fn traverse_tile(
             // A failed request is never retried: report it as such, or the
             // parent waits on this tile forever and never hands over to its
             // other children.
-            return if is_tile_failed {
+            return if is_tile_absent && !meets_sse_ancestors {
+                TraversalResult::Absent
+            } else if is_tile_failed || is_tile_absent {
                 TraversalResult::NoData
             } else {
                 TraversalResult::NotFound
@@ -297,8 +313,34 @@ pub fn traverse_tile(
         }
     }
 
-    // A frustum-culled (texturized) tile is drawn without descending.
+    // A frustum-culled (texturized) tile is drawn without descending. The
+    // tiles drawn under it are queued as if it had: they are taken back once
+    // an ancestor draws this tile, and stay drawn and flagged until then.
+    if is_culled_by_frustum && (were_children_rendered || was_descended_last_pass(qt, tc, handle)) {
+        let node = activations.enter(handle, parent_node);
+        let horizon = Horizon {
+            ellipsoid,
+            occluder,
+            terrain_tile_qt,
+            terrain_exaggeration,
+        };
+        queue_drawn_descendants(
+            qt,
+            tc,
+            &horizon,
+            handle,
+            node,
+            activations,
+            rendered_tiles,
+            features,
+            renderable_features,
+        );
+    }
+
+    // No child in view has data, so this tile is the finest data there.
+    let mut is_finest_data = false;
     if !is_culled_by_frustum && let Some(children) = VectorTile::traversable_children(qt, handle) {
+        let node = activations.enter(handle, parent_node);
         let mut any_children_rendered = false;
 
         // Tile has several states to switch LOD smoothly.
@@ -308,7 +350,6 @@ pub fn traverse_tile(
         // 4. When the selected tile is activated, the tile will be visible.
         let mut are_all_children_rendered = true;
         let mut are_all_children_mesh_prepared = true;
-        let mut are_all_children_activated = true;
 
         let mut rendered_children_indices = vec![];
         let mut hidden_children_indices = vec![];
@@ -319,8 +360,14 @@ pub fn traverse_tile(
         let mut ready_children = vec![false; children.len()];
         // Children on screen.
         let mut drawn_children = vec![false; children.len()];
-        // Whether a child is past `max_zoom` or failed, and whether one is
-        // neither that nor culled: drawn, ready or loading.
+        // Bit `i`: child `i` is selected, or the finest data, where the
+        // source has no data (`TraversalResult::Absent`).
+        let mut absent_children = 0u8;
+        // Children hidden with what is drawn under them, being culled.
+        let mut culled_children = vec![false; children.len()];
+        // Whether a child is past `max_zoom`, failed or has no data at the
+        // source, and whether one is neither that nor culled: drawn, ready or
+        // loading.
         let mut any_child_without_data = false;
         let mut any_child_with_data = false;
 
@@ -363,11 +410,52 @@ pub fn traverse_tile(
                 source,
                 buf,
                 data_manager,
+                Some(node),
             );
             queued_descendants.push(queued_start..activations.mark());
 
+            // A child that left the view in this pass is hidden with what is
+            // drawn under it. One the `min_zoom` descent budget leaves out is
+            // in view (visited in this pass), so it is not. The child keeps
+            // its own flag: back in view while it loads, its pooled children
+            // fill its area again.
+            if matches!(traversal_result, TraversalResult::Culled)
+                && qt.qt.get(*child).unwrap().visited_at == tc.previous_pass_frame
+            {
+                culled_children[i] = true;
+                write_activation(
+                    tc,
+                    child,
+                    rendered_tiles,
+                    features,
+                    renderable_features,
+                    false,
+                );
+                hide_descendants(
+                    qt,
+                    tc,
+                    *child,
+                    rendered_tiles,
+                    features,
+                    renderable_features,
+                );
+            }
+
             match traversal_result {
-                TraversalResult::NoData => any_child_without_data = true,
+                TraversalResult::NoData => {
+                    any_child_without_data = true;
+                    // Failed, or past `max_zoom`: what is drawn under it is
+                    // kept for it, unless this tile meets the error or is
+                    // under one that does (then that tile is the selection).
+                    if !meets_sse && !meets_sse_ancestors {
+                        activations.keep(queued_start..activations.mark());
+                    }
+                }
+                TraversalResult::Absent => {
+                    any_child_without_data = true;
+                    absent_children |= 1 << i;
+                    activations.mark_under_absent(queued_start..activations.mark());
+                }
                 TraversalResult::Culled => {}
                 _ => any_child_with_data = true,
             }
@@ -378,12 +466,14 @@ pub fn traverse_tile(
             ) {
                 are_all_children_rendered = false;
                 are_all_children_mesh_prepared = false;
-                are_all_children_activated = false;
             }
 
             if matches!(
                 traversal_result,
-                TraversalResult::NotFound | TraversalResult::Culled | TraversalResult::NoData
+                TraversalResult::NotFound
+                    | TraversalResult::Culled
+                    | TraversalResult::NoData
+                    | TraversalResult::Absent
             ) {
                 hidden_children_indices.push(i);
             }
@@ -415,7 +505,6 @@ pub fn traverse_tile(
                 if !ready_children[i] {
                     are_all_children_mesh_prepared = false;
                     are_all_children_rendered = false;
-                    are_all_children_activated = false;
                 }
 
                 let activation = get_renderable_feature_activation_state(
@@ -425,10 +514,6 @@ pub fn traverse_tile(
                     features,
                     renderable_features,
                 );
-                // If tile's mesh isn't ready, render the parent tile.
-                if !activation.is_some_and(|state| state.all_active) {
-                    are_all_children_activated = false;
-                }
                 drawn_children[i] = activation.is_some_and(|state| state.any_active);
             }
 
@@ -454,8 +539,35 @@ pub fn traverse_tile(
             }
         }
 
-        // No child in view has data, so this tile is the finest data there.
-        let is_finest_data = any_child_without_data && !any_child_with_data;
+        is_finest_data = any_child_without_data && !any_child_with_data;
+        // A child with data is drawn here, so neither this tile nor one
+        // above it stands in for the children the source has no data for:
+        // nothing is drawn for them, and the tiles drawn under them are
+        // taken back now, except those kept for a tile that failed.
+        if !is_finest_data {
+            // Reversed, so taking from a child's run leaves the earlier runs
+            // in place; the later ones move back.
+            for i in (0..children.len()).rev() {
+                if absent_children & (1 << i) == 0 {
+                    continue;
+                }
+                let run = queued_descendants[i].clone();
+                let taken = take_back(
+                    qt,
+                    tc,
+                    activations,
+                    run.clone(),
+                    TakeBack::NoData { under: children[i] },
+                    rendered_tiles,
+                    features,
+                    renderable_features,
+                );
+                queued_descendants[i] = run.start..run.end - taken;
+                for later in &mut queued_descendants[i + 1..] {
+                    *later = later.start - taken..later.end - taken;
+                }
+            }
+        }
         // While a child is missing and this tile isn't on screen, each ready
         // child is drawn on its own instead of this tile, and the missing
         // children's area stays empty until they load. Falling back to this
@@ -484,12 +596,6 @@ pub fn traverse_tile(
             let draws_children_alone =
                 is_child_missing && (leaves_missing_children_empty || has_drawn_descendants);
 
-            let tile = qt.qt.get_mut(handle).unwrap();
-            // The kept tiles are visited on a zoom-out like a complete group,
-            // or the cache would drop them before this tile is ready.
-            tile.were_children_rendered =
-                (are_all_children_activated && !hide_children) || has_drawn_descendants;
-
             if !meets_sse && !meets_sse_ancestors {
                 for (i, child) in children.iter().enumerate() {
                     // If this child is not renderable, skip rendering this child.
@@ -515,6 +621,10 @@ pub fn traverse_tile(
             // earlier children's runs in place.
             for (i, child) in children.iter().enumerate().rev() {
                 let tile = qt.qt.get_mut(*child).unwrap();
+                if culled_children[i] {
+                    tile.is_rendered = false;
+                    continue;
+                }
                 tile.is_rendered = are_all_children_mesh_prepared;
 
                 // If this child is not renderable, skip rendering this child.
@@ -539,20 +649,17 @@ pub fn traverse_tile(
                     are_all_children_mesh_prepared && !hide_children
                 };
                 if draws_child {
-                    for descendant in activations.activate(
-                        *child,
-                        drawn_children[i],
+                    take_back(
+                        qt,
+                        tc,
+                        activations,
                         queued_descendants[i].clone(),
-                    ) {
-                        write_activation(
-                            tc,
-                            &descendant,
-                            rendered_tiles,
-                            features,
-                            renderable_features,
-                            false,
-                        );
-                    }
+                        TakeBack::HandOver,
+                        rendered_tiles,
+                        features,
+                        renderable_features,
+                    );
+                    activations.queue(*child, Some(node), drawn_children[i]);
                 } else {
                     write_activation(
                         tc,
@@ -594,6 +701,22 @@ pub fn traverse_tile(
 
     if is_tile_failed {
         return TraversalResult::NoData;
+    }
+
+    // Selected where the source has no data, or the finest data where no
+    // tile is drawn: an ancestor that is the finest data may stand in. At
+    // `max_zoom` there is no finer data.
+    let is_selected = meets_sse || is_culled_by_frustum || coords_z >= traversal_config.max_zoom;
+    if !meets_sse_ancestors
+        && (is_tile_absent && is_selected
+            || is_finest_data && (is_tile_absent || coords_z < traversal_config.min_zoom))
+    {
+        return TraversalResult::Absent;
+    }
+    // Under a selected tile, or above tiles with data, it waits like a
+    // loading one.
+    if is_tile_absent {
+        return TraversalResult::NotFound;
     }
 
     if !is_renderable {
@@ -706,53 +829,202 @@ pub fn activate_if_changed(mut feature: Mut<RenderableFeature>, active: bool) {
 /// decides whether to hand over to it. A parent that falls back to drawing
 /// itself (a sibling is not ready) must not leave those descendants active
 /// beside it. The traversal is post-order, so everything a child's subtree
-/// queues sits in one contiguous run, which [`Self::activate`] drops.
+/// queues sits in one contiguous run, which [`Self::take_back`] drops.
 #[derive(Default)]
-pub struct PendingActivations(Vec<QueuedTile>);
+pub struct PendingActivations {
+    queued: Vec<QueuedTile>,
+    /// The tiles taken back with [`TakeBack::NoData`]: nothing is drawn under
+    /// them but the kept tiles.
+    no_data: Vec<TileHandle>,
+    /// The tiles the traversal descended through, each with its parent's
+    /// node, so [`Self::apply`] reaches the ancestors of a queued tile.
+    nodes: Vec<Node>,
+}
+
+/// A tile's index in [`PendingActivations`]'s descended tiles.
+pub type NodeId = usize;
+
+struct Node {
+    handle: TileHandle,
+    parent: Option<NodeId>,
+    /// Whether [`PendingActivations::apply`] set its flag.
+    is_marked: bool,
+}
 
 /// A tile queued active, and whether it was on screen when it was queued. A
 /// queued tile is not written until [`PendingActivations::apply`], so that
 /// stays true while it is queued.
 struct QueuedTile {
     handle: TileHandle,
+    parent: Option<NodeId>,
     drawn: bool,
+    /// Kept for a tile above it that failed for good.
+    kept: bool,
+    /// Under a tile with no data at the source (`TraversalResult::Absent`).
+    under_absent: bool,
 }
 
 impl PendingActivations {
-    /// Where the tiles queued from now on start.
-    pub fn mark(&self) -> usize {
-        self.0.len()
+    /// Records that the traversal descends through `handle`, under
+    /// `parent`, and returns its node for its children.
+    pub fn enter(&mut self, handle: TileHandle, parent: Option<NodeId>) -> NodeId {
+        self.nodes.push(Node {
+            handle,
+            parent,
+            is_marked: false,
+        });
+        self.nodes.len() - 1
     }
 
-    /// Queues `handle` active (`drawn`: whether it is on screen now) and takes
-    /// back the tiles queued under it (`descendants`, a run between two
-    /// [`Self::mark`]s), to deactivate.
-    pub fn activate(
+    /// Where the tiles queued from now on start.
+    pub fn mark(&self) -> usize {
+        self.queued.len()
+    }
+
+    /// Queues `handle` (under the node `parent`) active; `drawn`: whether it
+    /// is on screen now.
+    pub fn queue(&mut self, handle: TileHandle, parent: Option<NodeId>, drawn: bool) {
+        self.queued.push(QueuedTile {
+            handle,
+            parent,
+            drawn,
+            kept: false,
+            under_absent: false,
+        });
+    }
+
+    /// Marks the tiles queued in `run` (between two [`Self::mark`]s) as kept
+    /// for a tile above them that failed for good.
+    pub fn keep(&mut self, run: Range<usize>) {
+        for tile in &mut self.queued[run] {
+            tile.kept = true;
+        }
+    }
+
+    /// Marks the tiles queued in `run` (between two [`Self::mark`]s) as
+    /// under a tile with no data at the source.
+    pub fn mark_under_absent(&mut self, run: Range<usize>) {
+        for tile in &mut self.queued[run] {
+            tile.under_absent = true;
+        }
+    }
+
+    /// Takes back the tiles queued in `run` (between two [`Self::mark`]s),
+    /// to deactivate, calling `taken` for each (with whether it was marked
+    /// by [`Self::mark_under_absent`]), and returns how many there were. With
+    /// `leave_kept`, the tiles marked by [`Self::keep`] stay queued, at the
+    /// start of `run`.
+    pub fn take_back(
         &mut self,
-        handle: TileHandle,
-        drawn: bool,
-        descendants: Range<usize>,
-    ) -> impl Iterator<Item = TileHandle> + '_ {
-        self.0.push(QueuedTile { handle, drawn });
-        self.0.drain(descendants).map(|tile| tile.handle)
+        run: Range<usize>,
+        leave_kept: bool,
+        mut taken: impl FnMut(TileHandle, bool),
+    ) -> usize {
+        let mut kept_end = run.start;
+        for i in run.clone() {
+            let tile = &self.queued[i];
+            if leave_kept && tile.kept {
+                self.queued.swap(kept_end, i);
+                kept_end += 1;
+            } else {
+                taken(tile.handle, tile.under_absent);
+            }
+        }
+        self.queued.drain(kept_end..run.end);
+        run.end - kept_end
+    }
+
+    /// Once the traversal is done, a rendered tile stops recording itself as
+    /// a drape source when a tile in [`Self::no_data`] is at or above it and
+    /// no tile still queued (drawn) is. The drape resolve looks for finer
+    /// sources under a tile without a scene, so their records would drape
+    /// their scenes where nothing is drawn. The rendered tiles are the ones
+    /// that can record themselves, and the resolve finds a tile by its
+    /// coordinates, so they are looked at by theirs.
+    pub fn drop_drape_sources_where_nothing_is_drawn(
+        &self,
+        qt: &mut VectorTileQuadtree,
+        tc: &mut TileCacheManager,
+    ) {
+        if self.no_data.is_empty() {
+            return;
+        }
+        let coords = |handle: &TileHandle| {
+            qt.qt.get(*handle).map(|tile| {
+                let c = tile.coords;
+                (c.x, c.y, c.z)
+            })
+        };
+        let mut scratch = std::mem::take(&mut tc.drape_drop_scratch);
+        scratch
+            .no_data
+            .extend(self.no_data.iter().filter_map(coords));
+        scratch
+            .drawn
+            .extend(self.queued.iter().filter_map(|tile| coords(&tile.handle)));
+        let min_z = scratch
+            .no_data
+            .iter()
+            .map(|c| c.2)
+            .min()
+            .unwrap_or(usize::MAX);
+        for &handle in tc.rendered_tile_caches.keys() {
+            let Some(tile) = qt.qt.get(handle) else {
+                continue;
+            };
+            let (x, y, z) = (tile.coords.x, tile.coords.y, tile.coords.z);
+            if z < min_z || tile.ready_parent_tile_handle != Some(handle) {
+                continue;
+            }
+            let mut is_under_no_data = false;
+            for zoom in (0..=z).rev() {
+                // Above every no-data tile, only a drawn one could change
+                // the answer, and it would only keep the record.
+                if zoom < min_z && !is_under_no_data {
+                    break;
+                }
+                let c = ancestor_coords((x, y, z), zoom);
+                if scratch.drawn.contains(&c) {
+                    is_under_no_data = false;
+                    break;
+                }
+                is_under_no_data |= zoom >= min_z && scratch.no_data.contains(&c);
+            }
+            if is_under_no_data {
+                scratch.dropped.push(handle);
+            }
+        }
+        for handle in scratch.dropped.drain(..) {
+            record_drape_source(qt.qt.get_mut(handle).unwrap(), tc, handle, None);
+        }
+        scratch.no_data.clear();
+        scratch.drawn.clear();
+        tc.drape_drop_scratch = scratch;
     }
 
     /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
     /// screen.
     pub fn any_drawn(&self, range: Range<usize>) -> bool {
-        self.0[range].iter().any(|tile| tile.drawn)
+        self.queued[range].iter().any(|tile| tile.drawn)
     }
 
-    /// Writes the tiles still queued: no ancestor took over from them.
+    /// Writes the tiles still queued: no ancestor took over from them. Every
+    /// tile above one that is built records that tiles under it are drawn
+    /// ([`VectorTile::were_children_rendered`]), so the next pass keeps
+    /// visiting them on a zoom-out, or the cache would drop them before the
+    /// tile replacing them is ready, and hides them when that tile takes
+    /// over.
     pub fn apply(
-        self,
+        mut self,
+        qt: &mut VectorTileQuadtree,
         tc: &mut TileCacheManager,
         rendered_tiles: &Query<&RenderedTile>,
         features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
         renderable_features: &mut Query<&mut RenderableFeature>,
     ) {
-        for tile in self.0 {
-            write_activation(
+        let mut marked = vec![];
+        for tile in &self.queued {
+            let state = write_activation(
                 tc,
                 &tile.handle,
                 rendered_tiles,
@@ -760,7 +1032,215 @@ impl PendingActivations {
                 renderable_features,
                 true,
             );
+            // A tile with no features draws nothing to keep.
+            if state.is_some_and(|state| !state.is_empty) {
+                marked.push(tile.parent);
+            }
         }
+        // Every node was descended through in this pass, which cleared its
+        // flag: a marked node has its ancestors marked too.
+        for mut node in marked {
+            while let Some(id) = node {
+                let entry = &mut self.nodes[id];
+                if entry.is_marked {
+                    break;
+                }
+                entry.is_marked = true;
+                qt.qt
+                    .get_mut(entry.handle)
+                    .expect("a tile the traversal descended through")
+                    .were_children_rendered = true;
+                node = entry.parent;
+            }
+        }
+    }
+}
+
+/// Why the traversal takes tiles back from [`PendingActivations`].
+#[derive(Clone)]
+pub(crate) enum TakeBack {
+    /// A tile above them is drawn in their place.
+    HandOver,
+    /// Nothing is drawn under `under`: the source has no data there, and
+    /// its parent draws its other children instead of standing in for it.
+    /// The tiles kept for a tile that failed for good stay queued.
+    NoData { under: TileHandle },
+}
+
+/// Takes back and hides the tiles queued in `run` (between two
+/// [`PendingActivations::mark`]s), and returns how many it took back. A
+/// built scene stays a drape source, as `bakeable` in [`traverse_tile`]
+/// relies on. On [`TakeBack::HandOver`], the queued tiles under one with no
+/// data at the source stop being drape sources so the tile standing in for
+/// it is draped; built scenes hidden or pooled there earlier, including
+/// those taken back on [`TakeBack::NoData`] in the same pass, keep their
+/// record until evicted, and the drape shows the finest of them, as
+/// anywhere else. On [`TakeBack::NoData`], `under` and the tiles under it
+/// stop being drape sources once the traversal is done, but the kept ones
+/// and those with a tile still queued at or above them
+/// ([`PendingActivations::drop_drape_sources_where_nothing_is_drawn`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_back(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    activations: &mut PendingActivations,
+    run: Range<usize>,
+    reason: TakeBack,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) -> usize {
+    let no_data = matches!(reason, TakeBack::NoData { .. });
+    let taken = activations.take_back(run, no_data, |handle, under_absent| {
+        tc.kept_off_view.remove(&handle);
+        write_activation(
+            tc,
+            &handle,
+            rendered_tiles,
+            features,
+            renderable_features,
+            false,
+        );
+        if !no_data
+            && under_absent
+            && let Some(tile) = qt.qt.get_mut(handle)
+        {
+            record_drape_source(tile, tc, handle, None);
+        }
+    });
+    if let TakeBack::NoData { under } = reason {
+        activations.no_data.push(under);
+    }
+    taken
+}
+
+/// Whether the traversal descended through the tile in the last pass: a
+/// child of it was reached then.
+fn was_descended_last_pass(
+    qt: &VectorTileQuadtree,
+    tc: &TileCacheManager,
+    handle: TileHandle,
+) -> bool {
+    qt.qt.get(handle).unwrap().children.iter().any(|child| {
+        qt.qt
+            .get(*child)
+            .is_some_and(|child| child.visited_at == tc.previous_pass_frame)
+    })
+}
+
+/// What [`queue_drawn_descendants`] tests the tiles it reaches against.
+struct Horizon<'a> {
+    ellipsoid: &'a Ellipsoid<FloatType>,
+    occluder: &'a EllipsoidalOccluder,
+    terrain_tile_qt: &'a TerrainTileQuadtree,
+    terrain_exaggeration: &'a TerrainExaggeration,
+}
+
+/// Queues active every tile drawn under `handle` (whose node is `node`), as
+/// a traversal through them would: it goes down through the flagged tiles,
+/// recording them as nodes and clearing their flags (which
+/// [`PendingActivations::apply`] sets again while tiles under them stay
+/// drawn), and stops at the drawn ones. Both are stamped visited so the
+/// cache keeps them, and the drawn ones are recorded as kept outside the
+/// view, which the memory budget evicts after the pooled tiles. A tile behind the horizon is
+/// hidden with what is under it instead.
+#[allow(clippy::too_many_arguments)]
+fn queue_drawn_descendants(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    horizon: &Horizon,
+    handle: TileHandle,
+    node: NodeId,
+    activations: &mut PendingActivations,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) {
+    let child_count = qt.qt.get(handle).unwrap().children.len();
+    for i in 0..child_count {
+        let child = qt.qt.get(handle).unwrap().children[i];
+        let Some(tile) = qt.qt.get_mut(child) else {
+            continue;
+        };
+        // As `begin_traverse_tile` sets a tile up for the horizon test.
+        let (max_height, min_height) = terrain_height_for_tile(
+            horizon.terrain_tile_qt,
+            horizon.terrain_exaggeration,
+            tile.coords,
+        );
+        tile.update_heights(max_height, min_height);
+        tile.update_tile_occludee_point(horizon.ellipsoid, horizon.occluder);
+        if tile.is_occluded_by_horizon(horizon.occluder) {
+            tile.were_children_rendered = false;
+            write_activation(
+                tc,
+                &child,
+                rendered_tiles,
+                features,
+                renderable_features,
+                false,
+            );
+            hide_descendants(qt, tc, child, rendered_tiles, features, renderable_features);
+            continue;
+        }
+        let is_drawn = get_renderable_feature_activation_state(
+            tc,
+            &child,
+            rendered_tiles,
+            features,
+            renderable_features,
+        )
+        .is_some_and(|state| state.any_active);
+        if is_drawn {
+            // Nothing is drawn under a drawn tile.
+            tile.were_children_rendered = false;
+            tile.visited_at = tc.last_rendered_frame;
+            tc.kept_off_view.insert(child);
+            activations.queue(child, Some(node), true);
+        } else if std::mem::take(&mut tile.were_children_rendered) {
+            tile.visited_at = tc.last_rendered_frame;
+            let child_node = activations.enter(child, Some(node));
+            queue_drawn_descendants(
+                qt,
+                tc,
+                horizon,
+                child,
+                child_node,
+                activations,
+                rendered_tiles,
+                features,
+                renderable_features,
+            );
+        }
+    }
+}
+
+/// Deactivates every tile under `handle` still in the quadtree, whatever
+/// their flags say, and clears their flags: nothing stays drawn under it.
+fn hide_descendants(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    handle: TileHandle,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) {
+    let child_count = qt.qt.get(handle).unwrap().children.len();
+    for i in 0..child_count {
+        let child = qt.qt.get(handle).unwrap().children[i];
+        let Some(tile) = qt.qt.get_mut(child) else {
+            continue;
+        };
+        tile.were_children_rendered = false;
+        write_activation(
+            tc,
+            &child,
+            rendered_tiles,
+            features,
+            renderable_features,
+            false,
+        );
+        hide_descendants(qt, tc, child, rendered_tiles, features, renderable_features);
     }
 }
 
@@ -948,16 +1428,20 @@ pub fn spawn_tile_entity(
     tc.rendered_tile_caches.insert(tile_handle, e.id());
 }
 
-/// Record `tile`'s drape source, flagging `tc` when it changed: the drape
-/// source hand-over re-resolves the shown terrain tiles only then.
+/// Records `tile`'s (`handle`'s) drape source, keeping the record it had
+/// when the traversal started in `tc`: [`TileCacheManager::take_drape_sources_changed`]
+/// compares the two once the traversal ends.
 fn record_drape_source(
     tile: &mut VectorTile,
     tc: &mut TileCacheManager,
+    handle: TileHandle,
     drape_source: Option<TileHandle>,
 ) {
     if tile.ready_parent_tile_handle != drape_source {
+        tc.drape_sources_before
+            .entry(handle)
+            .or_insert(tile.ready_parent_tile_handle);
         tile.ready_parent_tile_handle = drape_source;
-        tc.drape_sources_changed = true;
     }
 }
 
@@ -974,7 +1458,7 @@ fn begin_traverse_tile(
 }
 
 /// `aabb` extended by `height` along the up direction at its center.
-fn raise_aabb(aabb: &Aabb, height: FloatType) -> Aabb {
+pub(crate) fn raise_aabb(aabb: &Aabb, height: FloatType) -> Aabb {
     let up = aabb.center.normalize() * height;
     let min = aabb.min().min(aabb.min() + up);
     let max = aabb.max().max(aabb.max() + up);
@@ -995,7 +1479,16 @@ pub enum TraversalResult {
     NotFound,
     /// Nothing is drawn for this tile and nothing waits for it: it is past
     /// `max_zoom`, or its request failed (a failed request is not retried).
+    /// The tiles drawn under a failed one stay drawn.
     NoData,
+    /// Nothing is drawn for this tile and nothing waits for it, like
+    /// [`Self::NoData`]: it is selected where the source has no data
+    /// (`ReadyState::Absent`), or it is the finest data where no tile is
+    /// drawn (absent too, or below `min_zoom`). The tiles drawn under it are
+    /// not kept for it: an ancestor that is the finest data stands in for
+    /// them, or they are taken back where a tile with data is drawn beside
+    /// it, or at the root.
+    Absent,
     Overscaled,
 }
 
@@ -1003,6 +1496,7 @@ pub enum TraversalResult {
 mod test {
     use super::*;
     use navara_feature_component::render::PolygonRenderInformation;
+    use navara_quadtree::Coords;
 
     fn point(active: bool) -> RenderableFeature {
         RenderableFeature::Point {
@@ -1087,35 +1581,45 @@ mod test {
     /// queued the grandchildren under it: activating the parent drops them,
     /// and a sibling queued before keeps its target.
     fn queued(handles: &[TileHandle]) -> PendingActivations {
-        PendingActivations(
-            handles
+        PendingActivations {
+            queued: handles
                 .iter()
                 .map(|&handle| QueuedTile {
                     handle,
+                    parent: None,
                     drawn: false,
+                    kept: false,
+                    under_absent: false,
                 })
                 .collect(),
-        )
+            no_data: vec![],
+            nodes: vec![],
+        }
     }
 
     fn handles(pending: &PendingActivations) -> Vec<TileHandle> {
-        pending.0.iter().map(|tile| tile.handle).collect()
+        pending.queued.iter().map(|tile| tile.handle).collect()
+    }
+
+    fn take_back(pending: &mut PendingActivations, run: Range<usize>) -> Vec<TileHandle> {
+        let mut taken = vec![];
+        pending.take_back(run, false, |handle, _| taken.push(handle));
+        taken
     }
 
     #[test]
     fn it_should_drop_the_descendants_of_an_activated_tile() {
         let mut pending = PendingActivations::default();
-        assert_eq!(pending.activate(1, false, 0..0).count(), 0);
+        pending.queue(1, None, false);
 
         let start = pending.mark();
         for grandchild in 10..14 {
-            let at = pending.mark();
-            assert_eq!(pending.activate(grandchild, false, at..at).count(), 0);
+            pending.queue(grandchild, None, false);
         }
         let end = pending.mark();
 
-        let dropped: Vec<TileHandle> = pending.activate(2, false, start..end).collect();
-        assert_eq!(dropped, vec![10, 11, 12, 13]);
+        assert_eq!(take_back(&mut pending, start..end), vec![10, 11, 12, 13]);
+        pending.queue(2, None, false);
         assert_eq!(handles(&pending), vec![1, 2]);
     }
 
@@ -1125,15 +1629,14 @@ mod test {
     fn it_should_tell_whether_a_tile_queued_in_a_run_is_drawn() {
         let mut pending = PendingActivations::default();
         let start = pending.mark();
-        let at = pending.mark();
-        assert_eq!(pending.activate(10, true, at..at).count(), 0);
-        let at = pending.mark();
-        assert_eq!(pending.activate(11, false, at..at).count(), 0);
+        pending.queue(10, None, true);
+        pending.queue(11, None, false);
         assert!(pending.any_drawn(start..pending.mark()));
         assert!(!pending.any_drawn(1..2));
 
         let end = pending.mark();
-        assert_eq!(pending.activate(1, false, start..end).count(), 2);
+        assert_eq!(take_back(&mut pending, start..end).len(), 2);
+        pending.queue(1, None, false);
         assert!(!pending.any_drawn(0..pending.mark()));
     }
 
@@ -1145,26 +1648,145 @@ mod test {
         let mut pending = queued(&[10, 11, 12]);
         let (first, second) = (0..2, 2..3);
 
-        let dropped: Vec<TileHandle> = pending.activate(2, false, second).collect();
-        assert_eq!(dropped, vec![12]);
+        assert_eq!(take_back(&mut pending, second), vec![12]);
+        pending.queue(2, None, false);
         assert_eq!(handles(&pending), vec![10, 11, 2]);
 
-        let dropped: Vec<TileHandle> = pending.activate(1, false, first).collect();
-        assert_eq!(dropped, vec![10, 11]);
+        assert_eq!(take_back(&mut pending, first), vec![10, 11]);
+        pending.queue(1, None, false);
         assert_eq!(handles(&pending), vec![2, 1]);
     }
 
+    /// Taking back for a tile without data leaves the tiles kept for a tile
+    /// that failed for good queued, at the start of the run.
     #[test]
-    fn it_should_flag_only_a_changed_drape_source() {
-        let mut tile = VectorTile::new(navara_core::TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+    fn it_should_leave_the_kept_tiles_queued_when_asked() {
+        let mut pending = queued(&[10, 11, 12, 13]);
+        pending.keep(1..2);
+        pending.keep(3..4);
+
+        let mut taken = vec![];
+        assert_eq!(pending.take_back(0..4, true, |h, _| taken.push(h)), 2);
+        assert_eq!(taken, vec![10, 12]);
+        assert_eq!(handles(&pending), vec![11, 13]);
+    }
+
+    /// Runs [`PendingActivations::drop_drape_sources_where_nothing_is_drawn`]
+    /// over built tiles at `built` that record themselves, with the tiles at
+    /// `queued` still queued and those at `no_data` taken back with
+    /// [`TakeBack::NoData`]. The tiles at `created_then_removed` are created
+    /// and removed from the quadtree first. Returns the tiles that still
+    /// record themselves.
+    fn self_sources_after_the_drop(
+        built: &[Coords<usize>],
+        queued_at: &[Coords<usize>],
+        no_data: &[Coords<usize>],
+        created_then_removed: &[Coords<usize>],
+    ) -> Vec<Coords<usize>> {
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        let init = |(x, y, z)| VectorTile::new(navara_core::TileXYZ { x, y, z }, 0., 0.);
+        qt.qt.initialize_zero(&init);
+        let handle = |qt: &mut VectorTileQuadtree, c: Coords<usize>| match qt.qt.leaf(c) {
+            Some(leaf) => leaf.handle(),
+            None => qt.qt.initialize_leaf(c, &init).unwrap(),
+        };
+        for &c in created_then_removed {
+            let h = handle(&mut qt, c);
+            qt.qt.remove(h);
+        }
+        let mut tc = TileCacheManager::default();
+        let built: Vec<(Coords<usize>, TileHandle)> =
+            built.iter().map(|&c| (c, handle(&mut qt, c))).collect();
+        for &(_, h) in &built {
+            qt.qt.get_mut(h).unwrap().ready_parent_tile_handle = Some(h);
+            tc.rendered_tile_caches.insert(h, Entity::PLACEHOLDER);
+        }
+        let queued_handles: Vec<TileHandle> =
+            queued_at.iter().map(|&c| handle(&mut qt, c)).collect();
+        let mut pending = queued(&queued_handles);
+        for &c in no_data {
+            pending.no_data.push(handle(&mut qt, c));
+        }
+
+        pending.drop_drape_sources_where_nothing_is_drawn(&mut qt, &mut tc);
+
+        built
+            .into_iter()
+            .filter(|(_, h)| qt.qt.get(*h).unwrap().ready_parent_tile_handle == Some(*h))
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    /// Nothing is drawn under the root but `(0, 0, 1)`, kept: it and the
+    /// built tile under it stay drape sources, the root and `(1, 0, 1)` do
+    /// not.
+    #[test]
+    fn it_should_keep_the_drape_sources_at_or_under_a_kept_tile() {
+        assert_eq!(
+            self_sources_after_the_drop(
+                &[(0, 0, 0), (0, 0, 1), (0, 0, 2), (1, 0, 1)],
+                &[(0, 0, 1)],
+                &[(0, 0, 0)],
+                &[],
+            ),
+            vec![(0, 0, 1), (0, 0, 2)]
+        );
+    }
+
+    /// `(0, 0, 1)` was taken back for no data, then the root took over and
+    /// is drawn: the built tiles under it keep draping.
+    #[test]
+    fn it_should_keep_the_drape_sources_under_a_tile_without_data_with_a_tile_drawn_above() {
+        assert_eq!(
+            self_sources_after_the_drop(&[(0, 0, 1), (0, 0, 2)], &[(0, 0, 0)], &[(0, 0, 1)], &[],),
+            vec![(0, 0, 1), (0, 0, 2)]
+        );
+    }
+
+    /// Tiles without data under one without data: everything under either
+    /// stops being a drape source, a tile beside them does not.
+    #[test]
+    fn it_should_drop_the_drape_sources_under_nested_tiles_without_data() {
+        assert_eq!(
+            self_sources_after_the_drop(
+                &[(0, 0, 2), (0, 0, 3), (1, 1, 1)],
+                &[],
+                &[(0, 0, 1), (0, 0, 2)],
+                &[],
+            ),
+            vec![(1, 1, 1)]
+        );
+    }
+
+    /// The node of `(0, 1, 1)` was created and then removed: the built tile
+    /// under it is found by its coordinates and stops being a drape source.
+    #[test]
+    fn it_should_drop_the_drape_source_under_a_removed_node() {
+        assert_eq!(
+            self_sources_after_the_drop(&[(0, 2, 2)], &[], &[(0, 0, 0)], &[(0, 1, 1)]),
+            vec![]
+        );
+    }
+
+    #[test]
+    fn it_should_flag_only_a_drape_source_that_changed_over_the_traversal() {
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        qt.qt.initialize_zero(&|(x, y, z)| {
+            VectorTile::new(navara_core::TileXYZ { x, y, z }, 0., 0.)
+        });
+        let handle = qt.qt.zero().unwrap().handle();
         let mut tc = TileCacheManager::default();
 
-        record_drape_source(&mut tile, &mut tc, None);
-        assert!(!tc.drape_sources_changed);
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, None);
+        assert!(!tc.take_drape_sources_changed(&qt));
 
-        record_drape_source(&mut tile, &mut tc, Some(1));
-        assert!(tc.drape_sources_changed);
-        assert_eq!(tile.ready_parent_tile_handle, Some(1));
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, Some(1));
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, None);
+        assert!(!tc.take_drape_sources_changed(&qt));
+
+        record_drape_source(qt.qt.get_mut(handle).unwrap(), &mut tc, handle, Some(1));
+        assert!(tc.take_drape_sources_changed(&qt));
+        assert_eq!(qt.qt.get(handle).unwrap().ready_parent_tile_handle, Some(1));
     }
 
     /// The camera stands 10 m above the equator at lng 0° and looks north,

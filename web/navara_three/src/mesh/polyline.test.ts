@@ -1,4 +1,5 @@
 import type { PolylineMaterial } from "@navaramap/engine";
+import { BufferAttribute, DataTexture } from "three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -139,5 +140,164 @@ describe("PolylineMesh per-feature blur", () => {
     mesh._updateBatchAttribute(0, "lineBlur", -1);
 
     expect(readBatchScalar(mesh.material, 0, "lineBlur")).toBe(0);
+  });
+});
+
+describe("PolylineMesh gradient", () => {
+  const materialWithGradient = (
+    gradient: { progress: number; color: number; opacity?: number }[],
+  ) =>
+    ({
+      gradient,
+      width: 6,
+      maxWidth: 1000,
+    }) as unknown as PolylineMaterial;
+  const stops = [
+    { progress: 0, color: 0xff0000, opacity: 0 },
+    { progress: 1, color: 0x0000ff },
+  ];
+
+  /** A draped mesh whose geometry came with `line_progress`, as `initGeometry` keeps it. */
+  const withLineProgress = (values = [0, 0.5, 1]) => {
+    const { mesh, enhancer } = drapedPolyline();
+    const progress = new BufferAttribute(new Float32Array(values), 1);
+    Object.assign(mesh, {
+      _pendingLineProgress: progress,
+      _hasLineProgress: true,
+    });
+    return { mesh, enhancer, progress };
+  };
+
+  it("attaches the progress and packs the stops once the material has a gradient", () => {
+    const { mesh, enhancer, progress } = withLineProgress();
+    mesh._update(materialWithGradient([]), true);
+    expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
+
+    mesh._update(materialWithGradient(stops), true);
+    const packed = enhancer.states().gradient;
+    expect(packed?.stops.map((s) => s.opacity)).toEqual([0, 1]);
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBe(progress);
+    // A blended stop makes the drape bake blend.
+    expect(mesh.drapeTransparent).toBe(true);
+
+    // The same stops in another material object keep the packed gradient.
+    mesh._update(materialWithGradient(stops.map((s) => ({ ...s }))), true);
+    expect(enhancer.states().gradient).toBe(packed);
+
+    mesh._update(materialWithGradient([]), true);
+    expect(enhancer.states().gradient).toBeNull();
+  });
+
+  // A vector tile, or a `geojson` source without `lineMetrics`, sends no
+  // `line_progress`. The warning is once per page, so the module is loaded
+  // afresh for this test alone.
+  it("draws the color with a warning when the source did not measure progress", async () => {
+    vi.resetModules();
+    const { PolylineMesh: FreshPolylineMesh } = await import("./polyline");
+    const { createPolylineMaterialEnhancer: freshEnhancer } =
+      await import("../material/enhancer");
+    const fresh = () => {
+      const mesh = new FreshPolylineMesh({
+        viewContext: {},
+      } as unknown as PolylineMesh["ctx"]);
+      const enhancer = freshEnhancer(mesh.material);
+      enhancer.mount({ base: { isTexturized: true } });
+      Object.assign(mesh, { _enhancedMaterial: enhancer });
+      return { mesh, enhancer };
+    };
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { mesh, enhancer } = fresh();
+    mesh._update(materialWithGradient(stops), true);
+    expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
+    // Once per page, not per tile.
+    mesh._update(materialWithGradient(stops), true);
+    fresh().mesh._update(materialWithGradient(stops), true);
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(String(warn.mock.calls[0][0])).toContain("lineMetrics: true");
+  });
+});
+
+describe("PolylineMesh gradient range and clones", () => {
+  const stops = [
+    { progress: 0, color: 0xff0000 },
+    { progress: 1, color: 0x0000ff },
+  ];
+  const material = {
+    gradient: stops,
+    width: 6,
+    maxWidth: 1000,
+  } as unknown as PolylineMaterial;
+
+  /**
+   * A draped mesh whose geometry went through `initGeometry`: one flat
+   * segment with `line_progress`, and the range the worker measured.
+   */
+  const built = (
+    lineProgress: number[],
+    lineProgressRange: number[] | undefined,
+  ) => {
+    const { mesh, enhancer } = drapedPolyline();
+    Object.assign(mesh.ctx.viewContext, {
+      releaseLineDash: vi.fn(),
+      removeShadowMaterial: vi.fn(),
+    });
+    const arrays = new Map<number, Float32Array | Uint32Array>([
+      [1, new Float32Array([0, 0, 0, 1, 0, 0])],
+      [2, new Float32Array(8)],
+      [3, new Uint32Array([0, 1])],
+      [4, new Float32Array(lineProgress)],
+    ]);
+    const take = (handle: number) => arrays.get(handle);
+    Object.assign(mesh.ctx, { buf: { removeF32: take, removeU32: take } });
+    const result = (
+      mesh as unknown as {
+        initGeometry: (m: unknown) => { success: boolean };
+      }
+    ).initGeometry({
+      geometry: {
+        position: { data: 1, size: 3 },
+        right_normal_and_line_length: { data: 2, size: 4 },
+        indices: 3,
+        line_progress: { data: 4, size: 1 },
+        line_progress_range:
+          lineProgressRange && new Float32Array(lineProgressRange),
+      },
+    });
+    expect(result.success).toBe(true);
+    return { mesh, enhancer };
+  };
+
+  it("takes the range the worker measured and attaches nothing without a gradient", () => {
+    // Values outside the range show it is not measured from them.
+    const { mesh, enhancer } = built([0, 1], [0.25, 0.5]);
+    mesh._update(
+      { ...material, gradient: [] } as unknown as PolylineMaterial,
+      true,
+    );
+    expect(enhancer.states().gradient).toBeNull();
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeUndefined();
+
+    mesh._update(material, true);
+    expect(enhancer.states().gradientRange).toEqual([0.25, 0.5]);
+    expect(mesh.geometry.getAttribute("nvr_lineProgress")).toBeDefined();
+  });
+
+  it("bakes over [0, 1] when no line of the batch has a known progress", () => {
+    const { mesh, enhancer } = built([-1, -1], undefined);
+    mesh._update(material, true);
+    expect(enhancer.states().gradientRange).toEqual([0, 1]);
+  });
+
+  it("keeps the shared ramp when a clone is disposed", () => {
+    const { mesh } = built([0, 1], [0, 1]);
+    mesh._update(material, true);
+    const dispose = vi.spyOn(DataTexture.prototype, "dispose");
+    mesh.clone().dispose();
+    expect(dispose).not.toHaveBeenCalled();
+    // It goes with the material, which the removal disposes.
+    mesh.material.dispose();
+    expect(dispose).toHaveBeenCalledOnce();
   });
 });

@@ -21,6 +21,7 @@ import ThreeView, {
 } from "@navaramap/three";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
 
+import { toLineGradient } from "./adapters/lineGradient";
 import { toScatterLayerDescription } from "./adapters/scatter";
 import {
   createLayoutEvaluators,
@@ -700,11 +701,21 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     sourceSpec: ParsedStyle["sources"][string],
   ): Promise<void> {
     if (sourceSpec.type === "geojson") {
-      // Handle both inline GeoJSON data and URL-based sources
+      // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
+      // keeps the progress a `line-gradient` reads.
+      const lineMetrics = sourceSpec.lineMetrics === true;
       const source =
         typeof sourceSpec.data === "string"
-          ? view.addSource({ type: "geojson", url: sourceSpec.data })
-          : view.addSource({ type: "geojson", data: sourceSpec.data });
+          ? view.addSource({
+              type: "geojson",
+              url: sourceSpec.data,
+              lineMetrics,
+            })
+          : view.addSource({
+              type: "geojson",
+              data: sourceSpec.data,
+              lineMetrics,
+            });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {
       // Raster tile source (e.g., satellite imagery, basemaps)
@@ -854,6 +865,16 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // Skip unsupported layers (toLayerDescription returns null for unsupported types)
     if (!layerDesc) {
       return;
+    }
+
+    // A gradient depends on the layer's source, which the description does
+    // not see.
+    if (layerDesc.type === "vector" && layerDesc.polyline) {
+      const gradient = toLineGradient(
+        styleLayer,
+        this.parsedStyle?.sources[styleLayer.source],
+      );
+      if (gradient) layerDesc.polyline.gradient = gradient;
     }
 
     // Add layer
@@ -1046,15 +1067,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       featureGeometryType,
     );
 
-    // Create layout property evaluators (for symbol layers)
-    const layoutEvaluators =
-      styleLayer.type === "symbol"
-        ? createLayoutEvaluators(styleLayer, this.engine, featureGeometryType)
-        : {};
+    // Create layout property evaluators (for symbol and line layers)
+    const layoutEvaluators = createLayoutEvaluators(
+      styleLayer,
+      this.engine,
+      featureGeometryType,
+    );
+    const hasLayoutEvaluators = Object.keys(layoutEvaluators).length > 0;
 
     /**
-     * Evaluate layout properties for symbol layers based on meshGeometryType.
-     * Performance: Only evaluates properties needed for the current rendering mode.
+     * Evaluate layout properties for symbol and line layers. For symbol
+     * layers, only the properties needed for the current rendering mode
+     * (meshGeometryType) are evaluated.
      */
     const evaluateLayoutProperties = (
       ctx: {
@@ -1063,7 +1087,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       },
       meshGeometryType: string | undefined,
     ): Record<string, unknown> | undefined => {
-      if (styleLayer.type !== "symbol") {
+      if (!hasLayoutEvaluators) {
         return undefined;
       }
 
@@ -1160,7 +1184,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
             }
           }
 
-          // Evaluate layout properties (only for symbol layers)
+          // Evaluate layout properties (for symbol and line layers)
           const layoutValues = evaluateLayoutProperties(ctx, meshGeometryType);
 
           // Convert to Navara's EvaluatedValue format

@@ -1,4 +1,4 @@
-import type { BatchScalarSlotKey, BatchSlot, BatchVec3Key } from "./types";
+import type { BatchScalarSlotKey, BatchSlot, BatchVec3RowKey } from "./types";
 
 // Batch data texture layout (RGBA float, one texel = 4 full-precision scalars):
 // slots are assigned per attribute by BatchTextureLayout and stamped as
@@ -26,19 +26,19 @@ export const MAX_BATCH_TEXTURE_WIDTH = 4096;
 export class BatchTextureLayout {
   /** Number of allocated attribute rows. */
   rows = 0;
-  private vec3Rows = new Map<BatchVec3Key, number>();
+  private vec3Rows = new Map<BatchVec3RowKey, number>();
   private scalarSlots = new Map<BatchScalarSlotKey, BatchSlot>();
   private freeComps: BatchSlot[] = [];
 
-  getVec3Row(key: BatchVec3Key): number | undefined {
+  getVec3Row(key: BatchVec3RowKey): number | undefined {
     return this.vec3Rows.get(key);
   }
 
-  get vec3s(): ReadonlyMap<BatchVec3Key, number> {
+  get vec3s(): ReadonlyMap<BatchVec3RowKey, number> {
     return this.vec3Rows;
   }
 
-  allocateVec3(key: BatchVec3Key): number {
+  allocateVec3(key: BatchVec3RowKey): number {
     const existing = this.vec3Rows.get(key);
     if (existing != null) return existing;
     const row = this.rows++;

@@ -258,7 +258,11 @@ which, and shaders see three's `USE_REVERSED_DEPTH_BUFFER` /
   (`nvr_viewDistanceAtDepth`, `nvr_depthAtViewDistance`); never compare a
   depth with 1.0 or take NDC z as `2 * depth - 1`. Effect shaders loaded
   `?raw` through takram's `resolveIncludes` include the convention chunk as
-  `nvr/depthConvention`. Label depths (SDF text, sprites) go through
+  `nvr/depthConvention`. A fullscreen effect turns a depth-copy sample into
+  an eye-space position with `chunks/view_position_from_depth`
+  (`nvr_eyeDistanceFromDepth`, `nvr_viewPositionAtEyeDistance`), prepended
+  after three's `<packing>` and takram's depth chunk (`reverseLogDepth`).
+  Label depths (SDF text, sprites) go through
   `chunks/label_depth_pars_fragment` (`nvr_fromLogDepth`).
 - The reversed sky test is `depth <= 0.0`, with no margin: a reversed depth
   falls toward 0 like near / distance, so a fixed margin such as 2^-23 would
@@ -295,7 +299,8 @@ attachment, A is the blend factor, not a data channel:
   for diffuse). When adding a normal write, always route the alpha through
   `GBUFFER_NORMAL_ALPHA()`, never a raw constant 0.0. The one deliberate
   A = 0 is `GBUFFER_WRITE_NORMAL_KEEP`: a blended fragment too faint to stand
-  for a surface (a blurred polyline's outer edge) keeps the normal behind it,
+  for a surface (a blurred polyline's outer edge, or a stretch of a polyline
+  gradient below half opacity) keeps the normal behind it,
   as it keeps the effect ids and shadow with their `_ZERO` writes.
 
 All G-buffer writes go through the `GBUFFER_WRITE_*` macros from the pars

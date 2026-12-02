@@ -66,17 +66,18 @@ impl App {
     /// 2. ModelGeometry → content: `construct_system` records the link in
     ///    [`ModelContentIndex`] (removed on the content's destroy path).
     ///
-    /// **Billboards and scatters** — the report is what the feature's JS mesh
-    /// allocates: a billboard's texture atlas (CPU pixel buffer + GPU texture,
-    /// allocated and grown lazily as images load), a tile's scatter instances
-    /// (their matrices on the GPU); it is *folded into* the owning vector
+    /// **Vector tile features (points, billboards, text, polylines,
+    /// polygons, scatters)** — the report is what the feature's JS mesh
+    /// allocates and grows lazily: its batch data texture, plus a billboard's
+    /// image atlas (CPU copy + GPU texture each) and a tile's scatter
+    /// instances (their matrices on the GPU). It is *folded into* the owning vector
     /// tile's cost next to the geometry term, replacing this feature's
-    /// previous atlas report (`0` clears it — the mesh was disposed):
+    /// previous report (`0` clears it — the mesh was disposed):
     /// 1. RenderableFeature → batched feature: `transfer_batched_mesh` embeds
     ///    the batched feature entity in the variant's `feature_id`.
     /// 2. Batched feature → tile: the [`OwningVectorTile`] component inserted
     ///    at tile finalize points back at the `RenderedTile` entity, whose
-    ///    [`VectorTileGpuCost`] carries the per-feature atlas terms.
+    ///    [`VectorTileGpuCost`] carries the per-feature terms.
     pub fn report_feature_gpu_bytes(&mut self, feature_bits: u64, gpu_bytes: u64) {
         let renderable_feature = Entity::from_bits(feature_bits);
         let world = self.app.world_mut();
@@ -101,16 +102,19 @@ impl App {
                     gpu_est: gpu_bytes,
                 });
             }
-            // Hop 1: the `Billboard` and `Scatter` variants carry the batched
-            // feature entity.
+            // Hop 1: these variants carry the batched feature entity.
             Some(
-                RenderableFeature::Billboard { feature_id, .. }
+                RenderableFeature::Point { feature_id, .. }
+                | RenderableFeature::Billboard { feature_id, .. }
+                | RenderableFeature::Text { feature_id, .. }
+                | RenderableFeature::Polyline { feature_id, .. }
+                | RenderableFeature::Polygon { feature_id, .. }
                 | RenderableFeature::Scatter { feature_id, .. },
             ) => {
                 let batched_feature = *feature_id;
 
                 // Hop 2: batched feature → owning rendered tile. Non-tiled
-                // billboards (no `OwningVectorTile`) are a no-op — they are
+                // features (no `OwningVectorTile`) are a no-op — they are
                 // user-managed layers outside the tile budget's reach.
                 let Some(tile) = world
                     .get::<OwningVectorTile>(batched_feature)
@@ -121,7 +125,7 @@ impl App {
                 let Some(mut gpu_cost) = world.get_mut::<VectorTileGpuCost>(tile) else {
                     return;
                 };
-                gpu_cost.set_frontend_bytes(batched_feature, gpu_bytes);
+                gpu_cost.set_js_measured(batched_feature, gpu_bytes);
                 let gpu_est = gpu_cost.total();
                 // Preserve cpu; re-inserting TileCost auto-corrects the ledger.
                 let cpu = world.get::<TileCost>(tile).map(|t| t.cpu).unwrap_or(0);
@@ -537,7 +541,7 @@ mod report_feature_gpu_bytes_tests {
 }
 
 #[cfg(test)]
-mod report_billboard_atlas_bytes_tests {
+mod report_vector_feature_bytes_tests {
     use super::*;
     use bevy_ecs::entity::Entity;
 
@@ -647,6 +651,70 @@ mod report_billboard_atlas_bytes_tests {
         let renderable = spawn_billboard_renderable(app.app.world_mut(), batched_feature);
         app.report_feature_gpu_bytes(renderable.to_bits(), 500);
         assert_eq!(app.app.world().resource::<MemoryLedger>().gpu_bytes_est, 0);
+    }
+
+    #[test]
+    fn despawned_feature_drops_its_term_from_a_live_tile() {
+        // One layer of a multi-layer source is removed: its features despawn
+        // while the tile stays, and their JS `0` report arrives too late to
+        // resolve the despawned feature.
+        let mut app = App::new();
+        app.update(0.);
+        let (tile, batched_feature, renderable) = spawn_tile_with_feature(&mut app, 1000);
+        app.report_feature_gpu_bytes(renderable.to_bits(), 500);
+        assert_eq!(
+            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
+            1500
+        );
+
+        let world = app.app.world_mut();
+        world.despawn(renderable);
+        world.despawn(batched_feature);
+        world.flush();
+        app.report_feature_gpu_bytes(renderable.to_bits(), 0);
+
+        let cost = app.app.world().get::<TileCost>(tile).copied().unwrap();
+        assert_eq!(cost.gpu_est, 1000);
+        assert_eq!(
+            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
+            1000
+        );
+    }
+
+    #[test]
+    fn folds_polygon_batch_texture_into_owning_tile() {
+        let mut app = App::new();
+        app.update(0.);
+        let (tile, batched_feature, _) = spawn_tile_with_feature(&mut app, 1000);
+        let polygon = app
+            .app
+            .world_mut()
+            .spawn(RenderableFeature::Polygon {
+                coordinates: navara_math::Vec3::ZERO,
+                crs: navara_core::CRS::Geocentric,
+                active: true,
+                material: navara_material::PolygonMaterial::default(),
+                geometry: Default::default(),
+                outline_geometry: None,
+                transform: navara_math::Transform::default(),
+                feature_id: batched_feature,
+                render_info: Default::default(),
+                extent: None,
+                bounding_sphere: None,
+                feature_batch_id: 0,
+                batch_length: 0,
+            })
+            .id();
+
+        app.report_feature_gpu_bytes(polygon.to_bits(), 400);
+        let cost = app.app.world().get::<TileCost>(tile).copied().unwrap();
+        assert_eq!(cost.gpu_est, 1400);
+
+        app.report_feature_gpu_bytes(polygon.to_bits(), 0);
+        assert_eq!(
+            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
+            1000
+        );
     }
 }
 

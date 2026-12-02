@@ -1,12 +1,17 @@
 import type { Material, WebGLRenderer } from "three";
 
+import type { BatchTransitionListener } from "./core";
 import { BatchTextureLayout, MAX_BATCH_TEXTURE_WIDTH } from "./layout";
+import { receivesTransition } from "./support";
 import type {
   BatchScalarKey,
   BatchScalarSlotKey,
   BatchTextureConfig,
   BatchTextureUniform,
+  BatchTransitionKey,
+  BatchTransitionTimeUniform,
   BatchVec3Key,
+  BatchVec3RowKey,
 } from "./types";
 
 /** GLSL define suffix per scalar slot key (e.g. USE_BATCH_HEIGHT / BATCHED_TEXTURE_COMP_HEIGHT). */
@@ -28,13 +33,44 @@ export const SCALAR_DEFINE_SUFFIX: Record<BatchScalarSlotKey, string> = {
   outlineWidth: "OUTLINE_WIDTH",
   outlineBlur: "OUTLINE_BLUR",
   pickId: "PICK_ID",
+  emissiveIntensityFrom: "EMISSIVE_INTENSITY_FROM",
+  heightFrom: "HEIGHT_FROM",
+  extrudedHeightFrom: "EXTRUDED_HEIGHT_FROM",
+  lineWidthFrom: "LINE_WIDTH_FROM",
+  showFrom: "SHOW_FROM",
+  opacityFrom: "OPACITY_FROM",
 };
 
-/** GLSL define suffix per vec3 key (e.g. USE_BATCH_COLOR / BATCHED_TEXTURE_ROW_COLOR). */
-export const VEC3_DEFINE_SUFFIX: Record<BatchVec3Key, string> = {
+/**
+ * GLSL define suffix per transition key (e.g. USE_BATCH_TRANSITION_COLOR /
+ * BATCHED_TEXTURE_ROW_COLOR_TIMING).
+ */
+export const TRANSITION_DEFINE_SUFFIX: Record<BatchTransitionKey, string> = {
+  color: "COLOR",
+  emissive: "EMISSIVE",
+  emissiveIntensity: "EMISSIVE_INTENSITY",
+  height: "HEIGHT",
+  extrudedHeight: "EXTRUDED_HEIGHT",
+  lineWidth: "LINE_WIDTH",
+  show: "SHOW",
+  opacity: "OPACITY",
+};
+
+/** GLSL define suffix per vec3 row key (e.g. USE_BATCH_COLOR / BATCHED_TEXTURE_ROW_COLOR). */
+export const VEC3_DEFINE_SUFFIX: Record<BatchVec3RowKey, string> = {
   color: "COLOR",
   emissive: "EMISSIVE",
   outlineColor: "OUTLINE_COLOR",
+  colorFrom: "COLOR_FROM",
+  emissiveFrom: "EMISSIVE_FROM",
+  colorTiming: "COLOR_TIMING",
+  emissiveTiming: "EMISSIVE_TIMING",
+  emissiveIntensityTiming: "EMISSIVE_INTENSITY_TIMING",
+  heightTiming: "HEIGHT_TIMING",
+  extrudedHeightTiming: "EXTRUDED_HEIGHT_TIMING",
+  lineWidthTiming: "LINE_WIDTH_TIMING",
+  showTiming: "SHOW_TIMING",
+  opacityTiming: "OPACITY_TIMING",
 };
 
 /**
@@ -54,6 +90,36 @@ export type BatchTextureState = {
   batchLength: number;
   width: number;
   groups: number;
+  /** Capability gate for transitions; empty when the mesh type blends none. */
+  transitionKeys: ReadonlySet<BatchTransitionKey>;
+  /** Keys whose transition slots are allocated. */
+  transitions: Set<BatchTransitionKey>;
+  /**
+   * One bit per batch that an evaluation has written a value of any attribute
+   * to (`writeEvaluatedBatchValues`), kept when the mesh type can blend
+   * transitions: a batch without it enters.
+   */
+  received?: Uint8Array;
+  /**
+   * Time the stored transition start times count from, in milliseconds on the
+   * `performance.now()` clock. Keeps them small enough for float32.
+   */
+  epoch: number;
+  /**
+   * Earliest start of a transition written since the state last stopped, on
+   * the same clock as `epoch`. Infinity while none is pending.
+   */
+  transitionStart: number;
+  /** Latest end of a transition written, on the same clock as `epoch`. */
+  transitionEnd: number;
+  /** `now - epoch`, the clock the shaders compare start times with. */
+  transitionTime: BatchTransitionTimeUniform;
+  /** Told when this state's transitions start, run and end. */
+  transitionListener?: BatchTransitionListener;
+  /** Whether the view's frames have ticked a transition that has not ended. */
+  transitionTicked: boolean;
+  /** Told the texture's bytes (CPU copy and GPU texture) whenever they change. */
+  bytesListener?: (bytes: number) => void;
   materials: Set<Material>;
   /**
    * Renderer of the view owning this state's meshes. The flush queues are
@@ -98,6 +164,12 @@ export function getBatchTextureUniform(
   return getBatchTextureState(material)?.uniform;
 }
 
+export function getBatchTransitionTimeUniform(
+  material: Material,
+): BatchTransitionTimeUniform | undefined {
+  return getBatchTextureState(material)?.transitionTime;
+}
+
 /**
  * Bind the material's batch texture state to the renderer of the view that
  * owns it, so `flushBatchTextureUpdates` only uploads its own view's
@@ -126,6 +198,7 @@ function releaseBatchMaterial(material: Material): void {
   if (state.materials.size === 0) {
     state.uniform.value?.dispose();
     state.uniform.value = null;
+    state.bytesListener?.(0);
   }
 }
 
@@ -143,6 +216,15 @@ function ensureState(
       batchLength: 0,
       width: 0,
       groups: 0,
+      transitionKeys: new Set(
+        config.transitions?.filter((key) => receivesTransition(config, key)),
+      ),
+      transitions: new Set(),
+      epoch: 0,
+      transitionStart: Infinity,
+      transitionEnd: -Infinity,
+      transitionTime: { value: 0 },
+      transitionTicked: false,
       materials: new Set([material]),
     };
     states.set(material, state);
@@ -287,6 +369,14 @@ export function stampLayoutDefines(state: BatchTextureState): void {
     }
     if (state.uniform.value) {
       changed = setDefine(material, "USE_BATCH_TEXTURE", true) || changed;
+    }
+    for (const key of state.transitions) {
+      changed =
+        setDefine(
+          material,
+          `USE_BATCH_TRANSITION_${TRANSITION_DEFINE_SUFFIX[key]}`,
+          true,
+        ) || changed;
     }
     if (changed) material.needsUpdate = true;
   }

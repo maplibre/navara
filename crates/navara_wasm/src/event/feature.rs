@@ -392,9 +392,14 @@ impl ReturnedTransferablePolylineBatchedFeature {
         self.transferable.transfer_points_sizes()
     }
 
-    #[wasm_bindgen(js_name = "transferRingFlags")]
-    pub fn transfer_ring_flags(&mut self) -> js_sys::Uint8Array {
-        self.transferable.transfer_ring_flags()
+    #[wasm_bindgen(js_name = "transferLineFlags")]
+    pub fn transfer_line_flags(&mut self) -> js_sys::Uint8Array {
+        self.transferable.transfer_line_flags()
+    }
+
+    #[wasm_bindgen(js_name = "transferLineProgress")]
+    pub fn transfer_line_progress(&mut self) -> js_sys::Float32Array {
+        self.transferable.transfer_line_progress()
     }
 
     pub fn crs(&self) -> CRS {

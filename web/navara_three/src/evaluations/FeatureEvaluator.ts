@@ -14,8 +14,19 @@ import { BufferGeometry, Mesh, Object3D } from "three";
 import type { Material, NormalBufferAttributes } from "three";
 
 import {
+  canBlendBatchTransition,
+  hasBatchReceived,
   hasFeatureIdTexture,
+  hasOwnBatchEmissive,
+  isBatchShown,
+  readBatchShowOpacity,
+  writeEvaluatedBatchValues,
   type BatchedAttributeName,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
+  type Easing,
 } from "../batchTexture";
 import { Color } from "../Color";
 import type { FeatureHandler } from "../event/context";
@@ -33,6 +44,7 @@ import {
   type GeometryType,
   VALID_GEOMETRY_TYPES,
 } from "../mesh";
+import type { BatchTransitionTarget } from "../mesh/batchTransitionTarget";
 import type { Anchor, TextAlign, VariableAnchor } from "../type";
 
 type AvailableMaterialProperty = ExtractProperties<
@@ -173,6 +185,95 @@ export type EvaluatedValue = {
   [K in EvaluatableMaterialPropertyKey]: EvaluatedMaterialProperty[K];
 };
 
+/** How a property moves from the value a feature shows to a new one. */
+export type Transition = {
+  /** Milliseconds the blend takes. */
+  duration: number;
+  /**
+   * Milliseconds from the evaluation to the start of the blend. A negative
+   * delay starts the blend part way through. Defaults to 0.
+   */
+  delay?: number;
+  /** Curve mapping the linear progress to the blend. Defaults to `"linear"`. */
+  easing?: Easing;
+};
+
+/** Properties that can transition. Applied to polygons and polylines only. */
+export type TransitionableProperty =
+  | "color"
+  | "opacity"
+  | "show"
+  | "height"
+  | "extrudedHeight"
+  | "width"
+  | "emissive"
+  | "emissiveIntensity";
+
+/** The timing of one property, and optionally the values it starts from. */
+export type PropertyTransition<K extends TransitionableProperty> =
+  Transition & {
+    /**
+     * The value the blend starts from when the feature enters: when it
+     * receives its first value of any property, when its `show` turns true,
+     * and when its feature set is shown again, as a tile is after the tiles
+     * of another zoom level hid it. Defaults to the value the layer draws
+     * the feature with.
+     */
+    enter?: EvaluatedValue[K];
+    /**
+     * The value the blend starts from on every evaluation, in place of the
+     * value the feature shows, even when the new value is the one the
+     * property already moves to. Meant for timelines: computing `delay` from
+     * the timeline's time keeps every evaluation on the same blend.
+     */
+    from?: EvaluatedValue[K];
+  };
+
+/** The timing of each property of a result that transitions. */
+export type EvaluatedTransition = {
+  [K in TransitionableProperty]?: PropertyTransition<K>;
+};
+
+/**
+ * What the evaluate callback returns: the properties to override, and
+ * optionally how they move to their new values.
+ */
+export type EvaluatedResult = Partial<EvaluatedValue> & {
+  /**
+   * How the properties returned in this result move to their new values. A
+   * property without one applies at once, and so does every property of a
+   * feature that is hidden and stays hidden.
+   */
+  transition?: EvaluatedTransition;
+};
+
+/** Scalar properties that can transition, with the stored key of each. */
+const SCALAR_TRANSITIONS = [
+  ["emissiveIntensity", "emissiveIntensity"],
+  ["height", "height"],
+  ["extrudedHeight", "extrudedHeight"],
+  ["width", "lineWidth"],
+  ["opacity", "opacity"],
+] as const;
+
+// Values of the transition being started; nothing keeps them past a call.
+const layerValue = [0, 0, 0];
+const scratchTo = [0, 0, 0];
+const scratchFrom = [0, 0, 0];
+const scratchEnter = [0, 0, 0];
+const batchStart: BatchTransitionStart = {
+  from: undefined,
+  restart: false,
+  enter: layerValue,
+  entering: false,
+  hidden: false,
+};
+const batchTiming: BatchTransitionTiming = {
+  start: 0,
+  duration: 0,
+  easing: "linear",
+};
+
 /**
  * Re-export GeometryType from mesh constants for convenience.
  * Geometry type for feature evaluation context.
@@ -207,9 +308,7 @@ export type FeatureInfo = {
 /**
  * Callback function type for feature evaluator operations.
  */
-export type FeatureEvaluatorCallback = (
-  info: FeatureInfo,
-) => Partial<EvaluatedValue>;
+export type FeatureEvaluatorCallback = (info: FeatureInfo) => EvaluatedResult;
 
 /**
  * Provides access to feature data and allows dynamic styling of features based on their properties.
@@ -281,6 +380,12 @@ export class FeatureEvaluator {
   private batchIds: number[] = [];
   /** Top-level feature ids (GeoJSON or MVT) by batch index, for cached reads. */
   private featureIds: (string | number | undefined)[] = [];
+  /** Batch indices by batch id, built from `batchIds` on first use. */
+  private indicesByBatchId?: Map<number, number[]>;
+  /** The batch indices `evaluate()` is limited to, set while the layer re-evaluates only some features. */
+  private only?: readonly number[];
+  /** Whether the features enter on the next evaluation. */
+  private entering = false;
 
   /**
    * The underlying Three.js object representing this feature.
@@ -395,6 +500,7 @@ export class FeatureEvaluator {
           this.cachedBatchedProperties?.set(batchIdx, properties);
           this.batchIds[batchIdx] = batchId;
           this.featureIds[batchIdx] = featureId;
+          this.indicesByBatchId = undefined;
           f(
             {
               layerId: this.layerId,
@@ -465,6 +571,7 @@ export class FeatureEvaluator {
           this.cachedFilteredProperties?.set(batchIndex, properties);
           this.batchIds[batchIndex] = batchId;
           this.featureIds[batchIndex] = featureId;
+          this.indicesByBatchId = undefined;
           f(
             {
               layerId: this.layerId,
@@ -553,12 +660,40 @@ export class FeatureEvaluator {
       filters?: string[];
     },
   ) {
+    // Every transition of one evaluation starts at the same moment.
+    let now = 0;
+    let entering = false;
     const evaluate = (info: FeatureInfo, batchIndex: number) => {
       const evaluated = f(info);
-      this.applyEvaluatedValues(batchIndex, evaluated);
+      this.applyEvaluatedValues(batchIndex, evaluated, now, entering);
     };
+    const only = this.only;
     const evaluateAll = () => {
-      if (options?.filters) {
+      // The writes of this pass give their features values.
+      writeEvaluatedBatchValues(evaluateFeatures);
+    };
+    const evaluateFeatures = () => {
+      now = performance.now();
+      // The set enters on its next whole evaluation only.
+      entering = !only && this.entering;
+      if (!only) this.entering = false;
+      // Without cached properties to read them from, every feature evaluates.
+      const cached = only && this.cachedProperties(options?.filters);
+      if (only && cached) {
+        const meshGeomType = this.determineGeometryType(this.obj);
+        for (const batchIndex of only) {
+          evaluate(
+            {
+              layerId: this.layerId,
+              batchId: this.batchIds[batchIndex],
+              properties: cached.get(batchIndex),
+              featureId: this.featureIds[batchIndex],
+              meshGeomType,
+            },
+            batchIndex,
+          );
+        }
+      } else if (options?.filters) {
         this.readFilteredFeatureProperties(options.filters, evaluate);
       } else {
         this.readFeatureProperties(evaluate);
@@ -575,9 +710,20 @@ export class FeatureEvaluator {
 
   private applyEvaluatedValues(
     batchIndex: number,
-    evaluated: Partial<EvaluatedValue>,
+    result: EvaluatedResult,
+    now: number,
+    entering: boolean,
   ) {
     const obj = this.obj;
+    // Sprites and text take what they cannot blend through their setters.
+    const spriteOrText =
+      result.transition &&
+      (obj instanceof InstancedSpriteMesh || obj instanceof BatchedSdfTextMesh)
+        ? obj._transitionTarget()
+        : undefined;
+    const evaluated: Partial<EvaluatedValue> = spriteOrText
+      ? this.applyTransitions(spriteOrText, batchIndex, result, now, entering)
+      : result;
 
     // Sprites apply by batch index: a feature can own several instances
     // (MultiPoint, points derived from line/polygon vertices), so a
@@ -774,7 +920,14 @@ export class FeatureEvaluator {
 
     if (obj instanceof BatchedFeatureMesh) {
       obj._initBatchDataTexture();
-      this.apply(obj, undefined, batchIndex, evaluated);
+      this.apply(
+        obj,
+        undefined,
+        batchIndex,
+        result.transition
+          ? this.applyTransitions(obj, batchIndex, result, now, entering)
+          : result,
+      );
       return;
     }
 
@@ -782,8 +935,258 @@ export class FeatureEvaluator {
       obj.traverse((m) => {
         if (!(m instanceof Mesh)) return;
         obj._initBatchDataTexture(m);
-        this.apply(m, obj, batchIndex, evaluated);
+        const target = result.transition && obj._transitionTarget(m);
+        this.apply(
+          m,
+          obj,
+          batchIndex,
+          target
+            ? this.applyTransitions(target, batchIndex, result, now, entering)
+            : result,
+        );
       });
+    }
+  }
+
+  /**
+   * Starts the transitions of a result and returns the values left to apply
+   * at once.
+   */
+  private applyTransitions(
+    target: BatchTransitionTarget,
+    batchIndex: number,
+    evaluated: EvaluatedResult,
+    now: number,
+    entering: boolean,
+  ): Partial<EvaluatedValue> {
+    const { material } = target;
+    const shown = target._isShown
+      ? target._isShown(batchIndex)
+      : isBatchShown(material, batchIndex, now);
+    // A mesh that keeps visibility itself shows no show transition.
+    const show =
+      evaluated.show ??
+      (target._isShown
+        ? shown
+        : (readBatchShowOpacity(material, batchIndex)?.show ?? 1) > 0);
+    // A feature that is hidden and stays hidden takes its values at once, so
+    // it shows no leftover transition when it is shown again.
+    if (!show && !shown) return evaluated;
+
+    const { transition } = evaluated;
+    const rest: Partial<EvaluatedValue> = { ...evaluated };
+    // Read before the first key writes: a feature receiving its first values
+    // enters for every key of the result. A hidden feature that is shown
+    // enters too.
+    batchStart.entering =
+      entering || !shown || !hasBatchReceived(material, batchIndex);
+    // A feature without an emissive of its own draws the material's, which
+    // the texture does not hold.
+    const ownEmissive = hasOwnBatchEmissive(material, batchIndex);
+    batchStart.hidden = !show;
+
+    for (const property of ["color", "emissive"] as const) {
+      const value = evaluated[property];
+      const t = transition?.[property];
+      // A key the mesh cannot blend applies at once.
+      if (value == null || !t || !canBlendBatchTransition(material, property))
+        continue;
+      rest[property] = undefined;
+      let from = t.from?.raw.toArray(scratchFrom);
+      let enter = t.enter?.raw.toArray(scratchEnter);
+      // It moves from the material's emissive: as its `enter` default when
+      // it enters, otherwise as `from`, whatever `enter` the timing gives.
+      if (property === "emissive" && !ownEmissive) {
+        if (batchStart.entering) {
+          enter ??= this.layerEmissive(target, evaluated, scratchEnter);
+        } else {
+          from ??= this.layerEmissive(target, evaluated, scratchFrom);
+        }
+      }
+      this.beginTransition(
+        target,
+        batchIndex,
+        property,
+        value.raw.toArray(scratchTo),
+        t,
+        now,
+        from,
+        enter,
+      );
+    }
+    for (const [property, key] of SCALAR_TRANSITIONS) {
+      const value = evaluated[property];
+      const t = transition?.[property];
+      if (value == null || !t || !canBlendBatchTransition(material, key))
+        continue;
+      rest[property] = undefined;
+      scratchTo[0] = value;
+      if (t.from != null) scratchFrom[0] = t.from;
+      if (t.enter != null) scratchEnter[0] = t.enter;
+      let from = t.from == null ? undefined : scratchFrom;
+      if (
+        key === "emissiveIntensity" &&
+        !ownEmissive &&
+        !batchStart.entering &&
+        !from
+      ) {
+        // It moves from the material's emissive, whatever `enter` the timing
+        // gives.
+        target._layerTransitionValue(key, scratchFrom);
+        from = scratchFrom;
+      }
+      this.beginTransition(
+        target,
+        batchIndex,
+        key,
+        scratchTo,
+        t,
+        now,
+        from,
+        t.enter == null ? undefined : scratchEnter,
+      );
+    }
+
+    const showTiming = evaluated.show != null ? transition?.show : undefined;
+    if (
+      evaluated.show != null &&
+      showTiming &&
+      canBlendBatchTransition(material, "show")
+    ) {
+      rest.show = undefined;
+      scratchTo[0] = +evaluated.show;
+      if (showTiming.from != null) scratchFrom[0] = +showTiming.from;
+      if (showTiming.enter != null) scratchEnter[0] = +showTiming.enter;
+      this.beginTransition(
+        target,
+        batchIndex,
+        "show",
+        scratchTo,
+        showTiming,
+        now,
+        showTiming.from == null ? undefined : scratchFrom,
+        showTiming.enter == null ? undefined : scratchEnter,
+      );
+    }
+    return rest;
+  }
+
+  /**
+   * The emissive color a feature without one of its own is drawn with, into
+   * `out`: the layer's, times the layer's intensity when the result gives no
+   * intensity, since its emissive then folds with intensity 1.
+   */
+  private layerEmissive(
+    target: BatchTransitionTarget,
+    evaluated: EvaluatedResult,
+    out: number[],
+  ): number[] {
+    target._layerTransitionValue("emissive", out);
+    if (evaluated.emissiveIntensity == null) {
+      target._layerTransitionValue("emissiveIntensity", layerValue);
+      for (let i = 0; i < 3; i++) out[i] *= layerValue[0];
+    }
+    return out;
+  }
+
+  /**
+   * Starts one key's transition with the timing `t`. `enter` defaults to the
+   * value the layer draws the feature with; `restart` to whether `from` is
+   * given.
+   */
+  private beginTransition(
+    target: BatchTransitionTarget,
+    batchIndex: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    t: Transition,
+    now: number,
+    from: BatchTransitionValue | undefined,
+    enter: number[] | undefined,
+    restart = from !== undefined,
+  ) {
+    batchStart.from = from;
+    batchStart.restart = restart;
+    if (enter) batchStart.enter = enter;
+    else {
+      target._layerTransitionValue(key, layerValue);
+      batchStart.enter = layerValue;
+    }
+    batchTiming.start = now + (t.delay ?? 0);
+    batchTiming.duration = t.duration;
+    batchTiming.easing = t.easing ?? "linear";
+    target._updateBatchTransition(
+      batchIndex,
+      key,
+      to,
+      batchStart,
+      batchTiming,
+      now,
+    );
+  }
+
+  /** The properties a read of `filters` cached, if any. */
+  private cachedProperties(filters: string[] | undefined) {
+    if (!filters) return this.cachedBatchedProperties;
+    return this.filterCacheKey === filters.join("|")
+      ? this.cachedFilteredProperties
+      : undefined;
+  }
+
+  /**
+   * The batch indices of the features with these batch ids.
+   * @internal Used by Layer
+   */
+  _batchIndicesOf(batchIds: ReadonlySet<number>): number[] {
+    let byBatchId = this.indicesByBatchId;
+    if (!byBatchId) {
+      byBatchId = new Map();
+      for (let i = 0; i < this.batchIds.length; i++) {
+        const batchId = this.batchIds[i];
+        if (batchId === undefined) continue;
+        const indices = byBatchId.get(batchId);
+        if (indices) indices.push(i);
+        else byBatchId.set(batchId, [i]);
+      }
+      this.indicesByBatchId = byBatchId;
+    }
+    const indices: number[] = [];
+    for (const batchId of batchIds) {
+      const found = byBatchId.get(batchId);
+      if (found) indices.push(...found);
+    }
+    return indices.sort((a, b) => a - b);
+  }
+
+  /**
+   * Makes the features enter on the next evaluation of the whole set.
+   * @internal Used when the feature set is shown again
+   */
+  _markEntering() {
+    this.entering = true;
+  }
+
+  /**
+   * Limits `evaluate()` to these batch indices, or lifts the limit.
+   * @internal Used by Layer
+   */
+  _restrictTo(batchIndices: readonly number[] | undefined) {
+    this.only = batchIndices;
+  }
+
+  /**
+   * Tells `callback` when the transitions of this feature set start running
+   * and when they end.
+   * @internal Used by Layer
+   */
+  _onTransitionChange(callback: (running: boolean) => void) {
+    if (
+      this.obj instanceof BatchedFeatureMesh ||
+      this.obj instanceof ModelMesh ||
+      this.obj instanceof InstancedSpriteMesh ||
+      this.obj instanceof BatchedSdfTextMesh
+    ) {
+      this.obj._onTransitionChange = callback;
     }
   }
 

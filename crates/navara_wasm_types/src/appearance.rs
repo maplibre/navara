@@ -1666,6 +1666,56 @@ impl TextMaterial {
     }
 }
 
+/// A stop of a polyline's `gradient`, as MapLibre's `line-gradient` takes it
+/// over `["line-progress"]`.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct PolylineGradientStop {
+    /// Where the stop lies along the line, from `0` at its first position to
+    /// `1` at its last, by length in Web Mercator.
+    pub progress: f32,
+    /// Color of the line at the stop.
+    pub color: u32,
+    /// Opacity of the line at the stop, from `0` to `1`. Defaults to `1`.
+    pub opacity: Option<f32>,
+}
+
+impl From<&PolylineGradientStop> for navara_material::LineGradientStop {
+    fn from(stop: &PolylineGradientStop) -> Self {
+        navara_material::LineGradientStop {
+            progress: stop.progress,
+            color: stop.color,
+            opacity: stop.opacity.unwrap_or(1.),
+        }
+    }
+}
+
+impl From<&navara_material::LineGradientStop> for PolylineGradientStop {
+    fn from(stop: &navara_material::LineGradientStop) -> Self {
+        PolylineGradientStop {
+            progress: stop.progress,
+            color: stop.color,
+            opacity: Some(stop.opacity),
+        }
+    }
+}
+
+fn parse_gradient(
+    value: &Option<Vec<PolylineGradientStop>>,
+) -> Option<Vec<navara_material::LineGradientStop>> {
+    value
+        .as_ref()
+        .map(|stops| stops.iter().map(Into::into).collect())
+}
+
+fn gradient_stops(
+    value: &Option<Vec<navara_material::LineGradientStop>>,
+) -> Option<Vec<PolylineGradientStop>> {
+    value
+        .as_ref()
+        .map(|stops| stops.iter().map(Into::into).collect())
+}
+
 #[wasm_bindgen]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PolylineMaterial {
@@ -1690,6 +1740,15 @@ pub struct PolylineMaterial {
     /// Softens the line's edge: its opacity fades out toward the edge over
     /// `blur` pixels. Defaults to `0`, a hard edge.
     pub blur: Option<f32>,
+    /// Colors the line along its length instead of with `color`, as
+    /// MapLibre's `line-gradient`: stops of a progress from `0` at the line's
+    /// first position to `1` at its last, by length in Web Mercator over the
+    /// whole line (a `geojson` source with `lineMetrics: true` only, where a
+    /// polygon outline takes the color at progress `0`; lines and outlines of
+    /// other sources draw `color`).
+    /// Linear between two stops, clamped outside them. `[]` removes it.
+    #[wasm_bindgen(getter_with_clone)]
+    pub gradient: Option<Vec<PolylineGradientStop>>,
     /// Alternating dash and gap lengths, in multiples of the line width,
     /// repeated along the line. The pattern's period is the sum of the
     /// entries, so an odd-length array ends in a dash that runs into the first
@@ -1791,6 +1850,7 @@ impl PolylineMaterial {
             width,
             max_width,
             blur: None,
+            gradient: None,
             dash_array: None,
             cap: None,
             geometry_types: None,
@@ -1819,6 +1879,7 @@ impl PolylineMaterial {
             width: self.width.unwrap_or(other.width),
             max_width: self.max_width.unwrap_or(other.max_width),
             blur: self.blur.unwrap_or(other.blur),
+            gradient: parse_gradient(&self.gradient).or_else(|| other.gradient.clone()),
             dash_array: self.dash_array.clone().or_else(|| other.dash_array.clone()),
             cap: parse_line_cap(&self.cap).unwrap_or(other.cap),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
@@ -1854,6 +1915,7 @@ impl From<PolylineMaterial> for navara_material::PolylineMaterial {
             width: val.width.unwrap_or(default.width),
             max_width: val.max_width.unwrap_or(default.max_width),
             blur: val.blur.unwrap_or(default.blur),
+            gradient: parse_gradient(&val.gradient).or(default.gradient),
             cap: parse_line_cap(&val.cap).unwrap_or(default.cap),
             dash_array: val.dash_array.or(default.dash_array),
             clamp_to_ground: val.clamp_to_ground.unwrap_or(default.clamp_to_ground),
@@ -1883,6 +1945,7 @@ impl<'a> From<&'a navara_material::PolylineMaterial> for PolylineMaterial {
             width: Some(value.width),
             max_width: Some(value.max_width),
             blur: Some(value.blur),
+            gradient: gradient_stops(&value.gradient),
             dash_array: value.dash_array.clone(),
             cap: Some(value.cap.as_str().to_string()),
             clamp_to_ground: Some(value.clamp_to_ground),
@@ -1912,6 +1975,7 @@ impl From<navara_material::PolylineMaterial> for PolylineMaterial {
             width: Some(value.width),
             max_width: Some(value.max_width),
             blur: Some(value.blur),
+            gradient: gradient_stops(&value.gradient),
             cap: Some(value.cap.as_str().to_string()),
             dash_array: value.dash_array,
             clamp_to_ground: Some(value.clamp_to_ground),
@@ -3690,6 +3754,50 @@ mod test {
 
         assert_eq!(patch(r#"{ "color": 255 }"#).merge(&blurred).blur, 6.0);
         assert_eq!(patch(r#"{ "blur": 0 }"#).merge(&blurred).blur, 0.0);
+    }
+
+    /// `gradient` defaults to none, takes an opacity of 1 when a stop leaves
+    /// it out, survives both conversions, and a patch without it keeps the
+    /// current one while `[]` removes it.
+    #[test]
+    fn polyline_gradient_defaults_converts_and_merges() {
+        let patch = |json: &str| serde_json::from_str::<PolylineMaterial>(json).unwrap();
+        assert_eq!(navara_material::PolylineMaterial::default().gradient, None);
+
+        let graded = navara_material::PolylineMaterial::from(patch(
+            r#"{ "gradient": [{ "progress": 0, "color": 255, "opacity": 0 }, { "progress": 1, "color": 65280 }] }"#,
+        ));
+        let stops = vec![
+            navara_material::LineGradientStop {
+                progress: 0.,
+                color: 255,
+                opacity: 0.,
+            },
+            navara_material::LineGradientStop {
+                progress: 1.,
+                color: 65280,
+                opacity: 1.,
+            },
+        ];
+        assert_eq!(graded.gradient, Some(stops.clone()));
+        let js = PolylineMaterial::from(&graded);
+        assert_eq!(
+            serde_json::to_value(&js).unwrap()["gradient"][1],
+            serde_json::json!({ "progress": 1.0, "color": 65280, "opacity": 1.0 })
+        );
+        assert_eq!(
+            navara_material::PolylineMaterial::from(js).gradient,
+            Some(stops.clone())
+        );
+
+        assert_eq!(
+            patch(r#"{ "color": 255 }"#).merge(&graded).gradient,
+            Some(stops)
+        );
+        assert_eq!(
+            patch(r#"{ "gradient": [] }"#).merge(&graded).gradient,
+            Some(vec![])
+        );
     }
 
     /// An update that shows the outline asks for its geometry, as an add does;

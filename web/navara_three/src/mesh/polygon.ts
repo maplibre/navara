@@ -5,6 +5,7 @@ import {
 import {
   BufferAttribute,
   BufferGeometry,
+  Color as ThreeColor,
   MeshBasicMaterial,
   MeshLambertMaterial,
   Sphere,
@@ -16,10 +17,15 @@ import invariant from "tiny-invariant";
 
 import { PolygonOutlineMesh } from "..";
 import {
+  getBatchTransitionTimeUniform,
   registerBatchedMaterial,
   type BatchedAttributeName,
   POLYGON_BATCH_SUPPORT,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
 import { applyLitOption, createShadowDepthMaterial } from "../material";
@@ -53,6 +59,10 @@ type Attributes = BatchedFeatureAttributes<{
   attrBatchId: BufferAttribute;
 }>;
 
+const layerColor = new ThreeColor();
+/** Heights a transition writes; nothing keeps them past a call. */
+const rangeValues: (number | undefined)[] = [0, 0, 0];
+
 export class PolygonMesh
   extends BatchedFeatureMesh<BufferGeometry<Attributes>, MeshLambertMaterial>
   implements DrapeBakedMesh
@@ -77,6 +87,11 @@ export class PolygonMesh
   private _maxBatchHeight = 0;
   /** Running max of per-feature batch extruded height values */
   private _maxBatchExtrudedHeight = 0;
+
+  // The layer's values, where a transition starts when a feature enters.
+  private _layerColor = 0xffffff;
+  private _layerEmissive = 0;
+  private _layerEmissiveIntensity = 0;
 
   readonly ctx: EventContext;
   /** Layer ID for SelectiveEffect handling */
@@ -374,6 +389,9 @@ export class PolygonMesh
     this.ctx.viewContext.applyShadowMaterial(material);
 
     this._initBatchedMaterial();
+    enhancer.update({
+      base: { batchTransitionTime: getBatchTransitionTimeUniform(material) },
+    });
 
     this._update(meshMaterial, mesh.active, isTexturized);
   }
@@ -397,6 +415,9 @@ export class PolygonMesh
     // PolylineMesh._update).
     const shown = (material.show ?? true) && (material.surfaceShow ?? true);
     this.visible = isTexturized ? shown : shown && active;
+    this._layerColor = material.color ?? 0xffffff;
+    this._layerEmissive = material.emissiveColor ?? 0;
+    this._layerEmissiveIntensity = material.emissiveIntensity ?? 0;
     if (this._debugBoundingSphereMesh) {
       this._debugBoundingSphereMesh.visible = this.visible;
     }
@@ -564,7 +585,63 @@ export class PolygonMesh
     // Write the texture first: a rejected write must not stamp any define —
     // the shaders have no safety net for an unwritten receiver.
     if (!super._updateBatchAttribute(batchId, attribute, value)) return false;
+    const height = value as number;
+    this._onBatchAttributeWritten(attribute, height, height);
+    return true;
+  }
 
+  _updateBatchTransition(
+    batchId: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    start: BatchTransitionStart,
+    timing: BatchTransitionTiming,
+    now: number,
+  ): boolean {
+    if (!super._updateBatchTransition(batchId, key, to, start, timing, now)) {
+      return false;
+    }
+    // A value shown before the transition lies in the range written so far,
+    // and the transition skips a start that is not finite.
+    let min = NaN;
+    let max = NaN;
+    rangeValues[0] = to[0];
+    rangeValues[1] = start.from?.[0];
+    rangeValues[2] = start.enter[0];
+    for (const value of rangeValues) {
+      if (value === undefined || !Number.isFinite(value)) continue;
+      if (!(value >= min)) min = value;
+      if (!(value <= max)) max = value;
+    }
+    this._onBatchAttributeWritten(key, min, max);
+    return true;
+  }
+
+  _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
+    switch (key) {
+      case "color":
+        layerColor.setHex(this._layerColor).toArray(out);
+        return;
+      case "emissive":
+        layerColor.setHex(this._layerEmissive).toArray(out);
+        return;
+      case "emissiveIntensity":
+        out[0] = this._layerEmissiveIntensity;
+        return;
+      default:
+        super._layerTransitionValue(key, out);
+    }
+  }
+
+  /**
+   * `min` and `max` are the range of the values written, read for the height
+   * attributes only. A NaN bound leaves the range as it is.
+   */
+  private _onBatchAttributeWritten(
+    attribute: BatchedAttributeName,
+    min: number,
+    max: number,
+  ) {
     switch (attribute) {
       case "color": {
         // When batch color is first used, set material.color to white
@@ -584,22 +661,19 @@ export class PolygonMesh
       }
       case "height": {
         this.outline?.enableBatchHeight();
-        const h = value as number;
-        if (h > this._maxBatchHeight) this._maxBatchHeight = h;
-        if (h < this._minBatchHeight) this._minBatchHeight = h;
+        if (max > this._maxBatchHeight) this._maxBatchHeight = max;
+        if (min < this._minBatchHeight) this._minBatchHeight = min;
         this._recalculateBoundingSphere();
         break;
       }
       case "extrudedHeight": {
         this.outline?.enableBatchExtrudedHeight();
-        const eh = value as number;
-        if (eh > this._maxBatchExtrudedHeight)
-          this._maxBatchExtrudedHeight = eh;
+        if (max > this._maxBatchExtrudedHeight)
+          this._maxBatchExtrudedHeight = max;
         this._recalculateBoundingSphere();
         break;
       }
     }
-    return true;
   }
 
   _getBatchTextureSupport(): BatchTextureSupport {

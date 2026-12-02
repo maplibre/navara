@@ -64,6 +64,12 @@ pub struct GeoJsonSourceDescription {
     pub data: JsValue,
     /// Whether to build a tiled spatial index (GeoJSON-VT) for large datasets.
     pub tiled: Option<bool>,
+    /// Whether to measure where each point of a line lies along the whole
+    /// line (MapLibre's `lineMetrics`). A polyline `gradient` needs it. Off by
+    /// default, so lines without a gradient do not compute or keep it.
+    #[wasm_bindgen(js_name = lineMetrics)]
+    #[serde(rename = "lineMetrics")]
+    pub line_metrics: Option<bool>,
 }
 
 #[wasm_bindgen]
@@ -620,6 +626,10 @@ impl SourceDescription {
                     data,
                     crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
                     tiled: desc.tiled.or(old.map(|o| o.tiled)).unwrap_or(false),
+                    line_metrics: desc
+                        .line_metrics
+                        .or(old.map(|o| o.line_metrics))
+                        .unwrap_or(false),
                 }))
             }
             "vector-tile" => {
@@ -924,6 +934,7 @@ impl From<&GeoJsonSource> for GeoJsonSourceDescription {
             },
             data: JsValue::UNDEFINED,
             tiled: Some(s.tiled),
+            line_metrics: Some(s.line_metrics),
         }
     }
 }

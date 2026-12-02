@@ -13,6 +13,8 @@ import {
 } from "../../../helpers/constants";
 import { addDateControl } from "../../../helpers/control";
 
+const q = new URLSearchParams(location.search);
+
 // Dash and gap lengths in line widths. A zero-length dash is a dot once the
 // cap is round.
 const DASH_ARRAYS: Record<string, number[]> = {
@@ -37,11 +39,11 @@ const run = async () => {
   defaultPlugin.addDefaultPhotorealScene();
 
   view.setCamera({
-    lng: 138.733,
-    lat: 35.23,
-    height: 1500000,
-    heading: -10,
-    pitch: -78,
+    lng: Number(q.get("lng") ?? 138.733),
+    lat: Number(q.get("lat") ?? 35.23),
+    height: Number(q.get("h") ?? 1500000),
+    heading: Number(q.get("hd") ?? -10),
+    pitch: Number(q.get("p") ?? -78),
     roll: 0,
   });
 
@@ -78,9 +80,10 @@ const run = async () => {
   let updatedFeatures = new Set<bigint>();
 
   const params = {
-    width: 10,
+    width: Number(q.get("width") ?? 10),
     maxWidth: 1000000,
-    dash: "dotted",
+    dash:
+      Object.keys(DASH_ARRAYS).find((key) => key === q.get("dash")) ?? "dotted",
     cap: "round" as LineCap,
     clampToGround: true,
   };

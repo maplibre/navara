@@ -5,7 +5,7 @@ use rustc_hash::FxHashMap;
 use navara_core::{Ellipsoid, EllipsoidTangentPlane};
 use navara_math::{EPSILON10, EqualEpsilon, FloatType, Vec2, Vec3, chord_length};
 
-use crate::helpers::vec::{unique_with_delta_e, unpack_flatten_vec3};
+use crate::helpers::vec::{remove_adjacent_duplicates, unpack_flatten_vec3};
 
 use super::{ExtrusionBase, HierarchyDVec3, PolygonResource, WindingOrder, types::Polygon};
 
@@ -36,7 +36,7 @@ where
     while let Some(outer_node) = queue.pop_front() {
         let outer_ring = &outer_node.outer_ring;
 
-        let outer_ring = unique_with_delta_e(outer_ring, 9);
+        let outer_ring = remove_adjacent_duplicates(outer_ring, true);
         if outer_ring.len() < 3 {
             continue;
         }
@@ -48,7 +48,7 @@ where
 
         if let Some(holes_src) = &outer_node.holes {
             for hole_src in holes_src {
-                let hole_dst: Vec<_> = unique_with_delta_e(&hole_src.outer_ring, 9);
+                let hole_dst = remove_adjacent_duplicates(&hole_src.outer_ring, true);
                 if hole_dst.len() > 2 {
                     let index = positions.len() as u32;
                     hole_indices.push(index);
@@ -424,12 +424,20 @@ fn subdivide_line(p0: Vec3, p1: Vec3, min_distance: f64) -> Vec<f64> {
 
 #[cfg(test)]
 mod test {
+    use std::f64::consts::FRAC_1_SQRT_2;
+
     use navara_core::{CRS, WGS84_64};
-    use navara_math::{RADIANS_PER_DEGREE, Vec3};
+    use navara_math::{RADIANS_PER_DEGREE, Vec2, Vec3};
 
-    use crate::polygon::{ExtrusionBase, helpers::calculate_wall_indices};
+    use crate::polygon::{
+        ExtrusionBase, HierarchyDVec3, PolygonResource, WindingOrder,
+        helpers::calculate_wall_indices,
+    };
 
-    use super::{compute_subdivision, scale_to_geodetic_height_extruded};
+    use super::{
+        compute_subdivision, polygons_from_hierarchy, project_to_2d,
+        scale_to_geodetic_height_extruded,
+    };
 
     /// The caps of one position 30 m above the ellipsoid, as (top, bottom)
     /// heights above it.
@@ -538,6 +546,165 @@ mod test {
         assert_eq!(subdivision.1[9], 0);
         assert_eq!(subdivision.1[10], 1);
         assert_eq!(subdivision.1[11], 2);
+    }
+
+    fn ecef(lng: f64, lat: f64) -> Vec3 {
+        CRS::Geographic.to_vec3(WGS84_64, Vec3::new(lng, lat, 0.0), 0.0)
+    }
+
+    /// Twice the signed area of a ring given without its closing vertex.
+    fn shoelace(ring: &[Vec2]) -> f64 {
+        (0..ring.len())
+            .map(|i| {
+                let (a, b) = (ring[i], ring[(i + 1) % ring.len()]);
+                a.x * b.y - b.x * a.y
+            })
+            .sum()
+    }
+
+    /// The area earcut covers in the tangent plane for the rings
+    /// `polygons_from_hierarchy` keeps, and the area the input rings enclose
+    /// on that plane (the outer ring's minus the holes').
+    fn triangulated_and_enclosed_area(outer: &[Vec3], holes: &[Vec<Vec3>]) -> (f64, f64) {
+        let mut hierarchy = HierarchyDVec3 {
+            outer_ring: outer.to_vec(),
+            holes: (!holes.is_empty()).then(|| {
+                holes
+                    .iter()
+                    .map(|hole| HierarchyDVec3 {
+                        outer_ring: hole.clone(),
+                        holes: None,
+                        expected_winding_order: WindingOrder::Unknown,
+                    })
+                    .collect()
+            }),
+            expected_winding_order: WindingOrder::Unknown,
+        };
+        hierarchy.align_winding_order_on_globe();
+        let project = project_to_2d(WGS84_64, &hierarchy.outer_ring);
+        let open = |ring: &[Vec3]| ring[..ring.len() - 1].to_vec();
+        let enclosed = (shoelace(&project(&open(outer))).abs()
+            - holes
+                .iter()
+                .map(|hole| shoelace(&project(&open(hole))).abs())
+                .sum::<f64>())
+            / 2.;
+
+        let (polygons, _) =
+            polygons_from_hierarchy(&hierarchy, project_to_2d(WGS84_64, &hierarchy.outer_ring));
+        assert_eq!(polygons.len(), 1);
+        let polygon = &polygons[0];
+        let indices = PolygonResource::new().earcut(polygon);
+        let triangulated = indices
+            .chunks(3)
+            .map(|t| {
+                let [a, b, c] = [0, 1, 2].map(|i| polygon.positions_2d[t[i]]);
+                ((b - a).perp_dot(c - a) / 2.).abs()
+            })
+            .sum();
+        (triangulated, enclosed)
+    }
+
+    fn assert_area((triangulated, enclosed): (f64, f64)) {
+        assert!(
+            (triangulated - enclosed).abs() <= enclosed * 1e-9,
+            "triangulated {triangulated} m², the ring encloses {enclosed} m²"
+        );
+    }
+
+    /// Two triangles meeting at their apex, drawn as one closed ring that
+    /// passes through the apex twice, as a ring clipped along a tile edge can.
+    fn hourglass(lng: f64, lat: f64, size: f64) -> Vec<Vec3> {
+        [
+            (0., 0.),
+            (2., 0.),
+            (1., 1.),
+            (2., 2.),
+            (0., 2.),
+            (1., 1.),
+            (0., 0.),
+        ]
+        .iter()
+        .map(|&(x, y)| ecef(lng + x * size, lat + y * size))
+        .collect()
+    }
+
+    #[test]
+    fn ring_through_one_vertex_twice_triangulates_to_its_area() {
+        // standard: Cesium PolygonGeometryLibrary.polygonsFromHierarchy (arrayRemoveDuplicates removes adjacent duplicates only)
+        // ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Source/Core/arrayRemoveDuplicates.js
+        assert_area(triangulated_and_enclosed_area(
+            &hourglass(139.70, 35.60, 0.01),
+            &[],
+        ));
+    }
+
+    #[test]
+    fn hole_through_one_vertex_twice_triangulates_to_its_area() {
+        // standard: Cesium PolygonGeometryLibrary.polygonsFromHierarchy (holes go through arrayRemoveDuplicates too)
+        // ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Source/Core/PolygonGeometryLibrary.js#L839
+        let outer = [
+            (139.70, 35.60),
+            (139.74, 35.60),
+            (139.74, 35.64),
+            (139.70, 35.64),
+            (139.70, 35.60),
+        ]
+        .map(|(lng, lat)| ecef(lng, lat));
+        assert_area(triangulated_and_enclosed_area(
+            &outer,
+            &[hourglass(139.71, 35.61, 0.005)],
+        ));
+    }
+
+    #[test]
+    fn hole_without_area_leaves_the_outer_area() {
+        // user: bad-data-never-crashes
+        // A hole that runs back and forth along one segment keeps all four
+        // vertices: none is equal to the one before it.
+        let outer = [
+            (139.70, 35.60),
+            (139.74, 35.60),
+            (139.74, 35.64),
+            (139.70, 35.64),
+            (139.70, 35.60),
+        ]
+        .map(|(lng, lat)| ecef(lng, lat));
+        let hole = [
+            (139.71, 35.61),
+            (139.72, 35.62),
+            (139.71, 35.61),
+            (139.72, 35.62),
+        ]
+        .map(|(lng, lat)| ecef(lng, lat))
+        .to_vec();
+        assert_area(triangulated_and_enclosed_area(&outer, &[hole]));
+    }
+
+    #[test]
+    fn ring_keeps_vertices_a_third_of_a_meter_apart() {
+        // standard: Cesium Cartesian3.equalsEpsilon with CesiumMath.EPSILON10 (relative, then absolute)
+        // ref: https://github.com/CesiumGS/cesium/blob/6c2e520420b95bcb6c8eba0f02c76347cee1dd4b/packages/engine/Source/Core/Cartesian3.js#L779
+        // Two ring vertices 0.3 m apart, each with a vertex 100 m north of
+        // it: all four stay ring vertices.
+        let snap = |v: f64| (v * 2.).round() / 2.;
+        let p = ecef(45., 0.);
+        let a = Vec3::new(snap(p.x), snap(p.y), 0.);
+        let east = Vec3::new(-FRAC_1_SQRT_2, FRAC_1_SQRT_2, 0.);
+        let north = Vec3::Z;
+        let b = a + east * 0.3;
+        assert!((a.distance(b) - 0.3).abs() < 1e-9);
+        let ring = [a, b, b + north * 100., a + north * 100.];
+        let (polygons, _) = polygons_from_hierarchy(
+            &HierarchyDVec3 {
+                outer_ring: ring.to_vec(),
+                holes: None,
+                expected_winding_order: WindingOrder::CounterClockwise,
+            },
+            project_to_2d(WGS84_64, &ring),
+        );
+        let kept: Vec<_> = polygons.into_iter().map(|p| p.positions).collect();
+        assert_eq!(kept, vec![ring.to_vec()]);
     }
 
     #[test]

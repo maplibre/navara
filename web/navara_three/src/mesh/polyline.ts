@@ -5,6 +5,7 @@ import {
 import {
   BufferAttribute,
   BufferGeometry,
+  Color as ThreeColor,
   type DataTexture,
   Matrix4,
   ShaderMaterial,
@@ -13,10 +14,15 @@ import {
 import invariant from "tiny-invariant";
 
 import {
+  getBatchTransitionTimeUniform,
   registerBatchedMaterial,
   POLYLINE_BATCH_SUPPORT,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
 import {
@@ -29,6 +35,8 @@ import { createPolylineMaterialEnhancer } from "../material/enhancer";
 import {
   clampLineBlur,
   drawsTranslucent,
+  packLineGradientHex,
+  type PackedLineGradient,
 } from "../material/enhancer/polyline/polylineBaseEnhancer";
 import type { DrapeBakedMesh } from "../tileTexture/types";
 
@@ -56,6 +64,50 @@ const PICKING_COORD_SENTINEL = new Vector2(-1, -1);
  */
 const MIN_PICK_WIDTH = 10;
 
+/** Whether the warning about a gradient on lines without progress was shown. */
+let warnedGradientWithoutProgress = false;
+
+type MaterialGradient = PolylineMaterial["gradient"];
+
+/**
+ * Packed gradients by their stops, shared by the tile meshes of a layer so
+ * each new tile does not validate and convert the same stops again. The
+ * oldest is dropped past {@link PACKED_GRADIENT_CACHE_SIZE}.
+ */
+const packedGradients = new Map<string, PackedLineGradient | null>();
+const PACKED_GRADIENT_CACHE_SIZE = 32;
+
+function packMaterialGradient(
+  stops: NonNullable<MaterialGradient>,
+): PackedLineGradient | null {
+  const key = JSON.stringify(
+    stops.map((stop) => [stop.progress, stop.color, stop.opacity ?? 1]),
+  );
+  let packed = packedGradients.get(key);
+  if (packed === undefined) {
+    packed = packLineGradientHex(stops) ?? null;
+    if (packedGradients.size >= PACKED_GRADIENT_CACHE_SIZE) {
+      const oldest = packedGradients.keys().next().value;
+      if (oldest !== undefined) packedGradients.delete(oldest);
+    }
+    packedGradients.set(key, packed);
+  }
+  return packed;
+}
+
+function sameGradient(a: MaterialGradient, b: MaterialGradient): boolean {
+  if (!a?.length || !b?.length) return !a?.length === !b?.length;
+  return (
+    a.length === b.length &&
+    a.every(
+      (stop, i) =>
+        stop.progress === b[i].progress &&
+        stop.color === b[i].color &&
+        (stop.opacity ?? 1) === (b[i].opacity ?? 1),
+    )
+  );
+}
+
 type Attributes = BatchedFeatureAttributes<{
   position: BufferAttribute;
   // RTE mode attributes (only present when useRTE=true)
@@ -73,6 +125,8 @@ type Attributes = BatchedFeatureAttributes<{
   end_normal_and_segment_length?: BufferAttribute;
   // Flat polylines: distance along the original line and the line's own ends
   line_distance_and_ends?: BufferAttribute;
+  // Progress along the whole line, for a gradient
+  nvr_lineProgress?: BufferAttribute;
   // Always present
   right_normal_and_line_length: BufferAttribute;
   attrBatchId: BufferAttribute;
@@ -97,6 +151,7 @@ function sameDashArray(
   return true;
 }
 
+const layerColor = new ThreeColor();
 export class PolylineMesh
   extends BatchedFeatureMesh<BufferGeometry<Attributes>, ShaderMaterial>
   implements DrapeBakedMesh
@@ -106,6 +161,10 @@ export class PolylineMesh
   private _enhancedMaterial?: ReturnType<typeof createPolylineMaterialEnhancer>;
   /** Flag indicating geometry initialization failed - mesh should never be visible */
   private _geometryInitFailed = false;
+
+  // The layer's values, where a transition starts when a feature enters.
+  private _layerColor = 0xffffff;
+  private _layerHeight = 0;
   /** Material dash pattern, completing a per-feature one that sets only half. */
   private _dashArray?: number[];
   private _cap: LineCap = "butt";
@@ -122,6 +181,24 @@ export class PolylineMesh
    * may be drawn so that a line never dashed never uploads it.
    */
   private _pendingLineDistanceAndEnds?: BufferAttribute;
+  /**
+   * The geometry's `line_progress`, kept off the geometry until the line has
+   * a gradient, so a line never given one does not upload it. Its array stays
+   * in memory until then: only the worker can rebuild it. Absent when the
+   * source does not measure where its lines lie on the whole line (a vector
+   * tile, or a `geojson` source without `lineMetrics`); polygon outlines of a
+   * source that does carry negative values.
+   */
+  private _pendingLineProgress?: BufferAttribute;
+  private _hasLineProgress = false;
+  /**
+   * The progress range the geometry's lines cover, for the gradient's ramp,
+   * as the worker measured it.
+   */
+  private _lineProgressRange: [number, number] = [0, 1];
+  /** The material's gradient stops the enhancer holds, as last packed. */
+  private _gradientStops: MaterialGradient = undefined;
+  private _packedGradient: PackedLineGradient | null = null;
 
   constructor(ctx: EventContext) {
     super(new BufferGeometry<Attributes>(), new ShaderMaterial());
@@ -192,6 +269,9 @@ export class PolylineMesh
       : undefined;
     const lineDistanceAndEnds = g.line_distance_and_ends
       ? buf.removeF32(g.line_distance_and_ends.data)
+      : undefined;
+    const lineProgress = g.line_progress
+      ? buf.removeF32(g.line_progress.data)
       : undefined;
 
     if (!position || !right_normal_and_line_length || !indices) {
@@ -287,6 +367,15 @@ export class PolylineMesh
         g.line_distance_and_ends.size,
       );
     }
+    if (lineProgress && g.line_progress) {
+      this._pendingLineProgress = new BufferAttribute(
+        lineProgress,
+        g.line_progress.size,
+      );
+      this._hasLineProgress = true;
+      const range = g.line_progress_range;
+      if (range) this._lineProgressRange = [range[0], range[1]];
+    }
 
     if (batchIds) {
       geometry.setAttribute(
@@ -362,6 +451,10 @@ export class PolylineMesh
         width: meshMaterial.width,
         maxWidth: meshMaterial.maxWidth,
         blur: meshMaterial.blur,
+        gradient: this._gradientFor(meshMaterial.gradient),
+        gradientRange: this._lineProgressRange,
+        gradientMaxWidth:
+          this.ctx.viewContext.getRenderer().capabilities.maxTextureSize,
         lineDashAtlas: this.ctx.viewContext.getLineDashAtlasUniform(),
         lineDashSegments: this._lineSegmentTexture,
         isTexturized,
@@ -415,6 +508,11 @@ export class PolylineMesh
     this.ctx.viewContext.applyShadowMaterial(this.material);
 
     this._initBatchedMaterial();
+    enhancer.update({
+      base: {
+        batchTransitionTime: getBatchTransitionTimeUniform(this.material),
+      },
+    });
 
     this._update(meshMaterial, mesh.active);
   }
@@ -448,7 +546,42 @@ export class PolylineMesh
     // Write the texture first: a rejected write must not stamp any define —
     // the shaders have no safety net for an unwritten receiver.
     if (!super._updateBatchAttribute(batchId, attribute, value)) return false;
+    this._onBatchAttributeWritten(attribute, value);
+    return true;
+  }
 
+  _updateBatchTransition(
+    batchId: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    start: BatchTransitionStart,
+    timing: BatchTransitionTiming,
+    now: number,
+  ): boolean {
+    if (!super._updateBatchTransition(batchId, key, to, start, timing, now)) {
+      return false;
+    }
+    if (key === "color") this._onBatchAttributeWritten(key);
+    return true;
+  }
+
+  _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
+    switch (key) {
+      case "color":
+        layerColor.setHex(this._layerColor).toArray(out);
+        return;
+      case "height":
+        out[0] = this._layerHeight;
+        return;
+      default:
+        super._layerTransitionValue(key, out);
+    }
+  }
+
+  private _onBatchAttributeWritten(
+    attribute: BatchedAttributeName,
+    value?: number | number[] | boolean,
+  ) {
     if (attribute === "color") {
       // When batch color is first used, set material.color to white
       // (multiplier identity: white * batch color = batch color).
@@ -468,7 +601,6 @@ export class PolylineMesh
     ) {
       this.getEnhancer().update({ base: { batchBlurEnabled: true } });
     }
-    return true;
   }
 
   /**
@@ -542,6 +674,39 @@ export class PolylineMesh
     viewContext.releaseLineDash(previousRow);
   }
 
+  /**
+   * The packed gradient of the material's `gradient`, repacked only when its
+   * stops change; `null` without one. A line whose source does not measure
+   * its progress (a vector tile, or a `geojson` source without
+   * `lineMetrics`) draws `color`, with a warning.
+   */
+  private _gradientFor(stops: MaterialGradient): PackedLineGradient | null {
+    if (!sameGradient(stops, this._gradientStops)) {
+      this._gradientStops = stops;
+      this._packedGradient = stops?.length ? packMaterialGradient(stops) : null;
+    }
+    if (!this._packedGradient) return null;
+    if (!this._hasLineProgress) {
+      if (!warnedGradientWithoutProgress) {
+        warnedGradientWithoutProgress = true;
+        console.warn(
+          "polyline: `gradient` needs a `geojson` source with `lineMetrics: true`, which measures where each line lies on the whole line; other lines draw with `color`.",
+        );
+      }
+      return null;
+    }
+    this._attachLineProgress();
+    return this._packedGradient;
+  }
+
+  private _attachLineProgress(): void {
+    const attribute = this._pendingLineProgress;
+    if (!attribute) return;
+    this._pendingLineProgress = undefined;
+    this.geometry.setAttribute("nvr_lineProgress", attribute);
+    releaseAttributeAfterUpload(attribute);
+  }
+
   private _attachLineDistanceAndEnds(): void {
     const attribute = this._pendingLineDistanceAndEnds;
     if (!attribute) return;
@@ -570,6 +735,8 @@ export class PolylineMesh
     // stable drape source — the vector twin of a loaded raster texture.
     const shown = material.show ?? true;
     this.visible = enhancer.states().isTexturized ? shown : shown && active;
+    this._layerColor = material.color ?? 0xffffff;
+    this._layerHeight = material.height ?? 0;
     this.castShadow = !!material.castShadow;
     this.receiveShadow = !!material.receiveShadow;
     applyLitOption(this.material, material.lit);
@@ -597,6 +764,8 @@ export class PolylineMesh
         width: material.width,
         maxWidth: material.maxWidth,
         blur: material.blur,
+        gradient: this._gradientFor(material.gradient),
+        gradientRange: this._lineProgressRange,
         dashRow: this._dashRow,
         transparent: material.transparent,
         opacity: material.opacity,
@@ -643,6 +812,9 @@ export class PolylineMesh
     const state = this._enhancedMaterial?.states();
     return !!state && drawsTranslucent(state);
   }
+
+  /** See {@link DrapeBakedMesh}. A draped line's width follows the zoom. */
+  readonly drapeZoomDependent = true;
 
   get emissiveColor(): number {
     return this.getEnhancer().states().emissiveColor;
@@ -696,11 +868,17 @@ export class PolylineMesh
     cloned.material = this.material;
     cloned._enhancedMaterial = this._enhancedMaterial;
     cloned._pendingLineDistanceAndEnds = this._pendingLineDistanceAndEnds;
+    cloned._pendingLineProgress = this._pendingLineProgress;
+    cloned._hasLineProgress = this._hasLineProgress;
+    cloned._lineProgressRange = this._lineProgressRange;
+    cloned._gradientStops = this._gradientStops;
+    cloned._packedGradient = this._packedGradient;
     return cloned;
   }
 
   dispose() {
     this._lineSegmentTexture.value?.dispose();
+    // The gradient's ramp goes with the material, which clones share.
     const { viewContext } = this.ctx;
     viewContext.releaseLineDash(this._dashRow);
     this._dashRow = SOLID_DASH_ROW;

@@ -360,12 +360,14 @@ pub(crate) fn build_accumulated_geometry(
             points,
             points_sizes,
             batch_indices,
-            ring_flags,
+            line_flags,
         } => AccumulatedGeometry::Polylines(PolylineGeometryAccumulator {
             points,
             points_sizes,
             batch_indices,
-            ring_flags,
+            line_flags,
+            // A vector tile does not say where its lines lie on the whole line.
+            line_progress: Vec::new(),
             crs: CRS::Geographic,
         }),
         ParsedGeometry::Polygons {
@@ -418,6 +420,8 @@ pub(crate) fn spawn_finalized_group(
             current_batch_index: 0,
             accumulated,
         }],
+        // A vector tile does not say where its lines lie on the whole line.
+        line_metrics: false,
     };
 
     let entities = groups.finalize(commands, buf, appearances, layer_id, false);

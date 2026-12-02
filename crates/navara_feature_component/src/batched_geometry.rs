@@ -161,12 +161,21 @@ pub struct PolylineGeometryAccumulator {
     pub points: Vec<f64>,
     pub points_sizes: Vec<u32>,
     pub batch_indices: Vec<u32>,
-    /// Per polyline, whether it is a polygon ring (1) or an open line (0).
-    /// A ring's repeated first vertex is a seam to join; an open line keeps its
-    /// end caps even when its endpoints coincide.
-    pub ring_flags: Vec<u8>,
+    /// Per polyline, its [`navara_geometry::PolylineFlags`] byte.
+    pub line_flags: Vec<u8>,
+    /// Per polyline, two entries: where its first and last position lie on the
+    /// whole line it was cut from, as fractions of that line's length, or
+    /// [`LINE_PROGRESS_UNKNOWN`] for both on a polygon outline, which has no
+    /// progress (MapLibre draws it at progress 0). Empty when the source does
+    /// not measure progress at all (a vector tile, or a GeoJSON source without
+    /// `lineMetrics`).
+    pub line_progress: Vec<f32>,
     pub crs: CRS,
 }
+
+/// A [`PolylineGeometryAccumulator::line_progress`] entry of a polyline whose
+/// progress along its whole line is unknown.
+pub const LINE_PROGRESS_UNKNOWN: f32 = -1.;
 
 impl PolylineGeometryAccumulator {
     pub fn new(crs: CRS) -> Self {
@@ -174,9 +183,19 @@ impl PolylineGeometryAccumulator {
             points: Vec::new(),
             points_sizes: Vec::new(),
             batch_indices: Vec::new(),
-            ring_flags: Vec::new(),
+            line_flags: Vec::new(),
+            line_progress: Vec::new(),
             crs,
         }
+    }
+
+    /// Records the progress range of the polyline just tracked, `None` for one
+    /// without progress (a polygon outline).
+    pub fn push_line_progress(&mut self, progress: Option<[f64; 2]>) {
+        let [start, end] = progress.map_or([LINE_PROGRESS_UNKNOWN; 2], |[start, end]| {
+            [start as f32, end as f32]
+        });
+        self.line_progress.extend([start, end]);
     }
 
     /// Convert to a handle-based component, storing Vec data in BufferStore.
@@ -185,7 +204,8 @@ impl PolylineGeometryAccumulator {
             points: buf.new_f64(self.points),
             points_sizes: buf.new_u32(self.points_sizes),
             batch_indices: buf.new_u32(self.batch_indices),
-            ring_flags: buf.new_u8(self.ring_flags),
+            line_flags: buf.new_u8(self.line_flags),
+            line_progress: buf.new_f32(self.line_progress),
             crs: self.crs,
         }
     }
@@ -344,7 +364,9 @@ pub struct TakenPolylineGeometry {
     pub points: Vec<f64>,
     pub points_sizes: Vec<u32>,
     pub batch_indices: Vec<u32>,
-    pub ring_flags: Vec<u8>,
+    pub line_flags: Vec<u8>,
+    /// See [`PolylineGeometryAccumulator::line_progress`].
+    pub line_progress: Vec<f32>,
 }
 
 /// Pre-accumulated polyline geometry for all features in a batch.
@@ -356,7 +378,8 @@ pub struct BatchedPolylineGeometry {
     points: Handle,
     points_sizes: Handle,
     batch_indices: Handle,
-    ring_flags: Handle,
+    line_flags: Handle,
+    line_progress: Handle,
     pub crs: CRS,
 }
 
@@ -383,7 +406,8 @@ impl BatchedPolylineGeometry {
             points: buf.remove_f64(&self.points).unwrap_or_default(),
             points_sizes: buf.remove_u32(&self.points_sizes).unwrap_or_default(),
             batch_indices: buf.remove_u32(&self.batch_indices).unwrap_or_default(),
-            ring_flags: buf.remove_u8(&self.ring_flags).unwrap_or_default(),
+            line_flags: buf.remove_u8(&self.line_flags).unwrap_or_default(),
+            line_progress: buf.remove_f32(&self.line_progress).unwrap_or_default(),
         }
     }
 
@@ -392,7 +416,8 @@ impl BatchedPolylineGeometry {
         buf.remove(&self.points);
         buf.remove(&self.points_sizes);
         buf.remove(&self.batch_indices);
-        buf.remove(&self.ring_flags);
+        buf.remove(&self.line_flags);
+        buf.remove(&self.line_progress);
     }
 }
 
@@ -645,12 +670,26 @@ mod tests {
         assert!(buf.is_empty());
     }
 
+    /// One pair per line, unknown for a line without progress.
+    #[test]
+    fn polyline_line_progress_is_kept_per_line() {
+        let mut acc = PolylineGeometryAccumulator::new(CRS::Geographic);
+        acc.points_sizes.push(6);
+        acc.push_line_progress(None);
+        assert_eq!(acc.line_progress, vec![-1., -1.]);
+        acc.points_sizes.push(6);
+        acc.push_line_progress(Some([0.5, 0.75]));
+        acc.points_sizes.push(6);
+        acc.push_line_progress(None);
+        assert_eq!(acc.line_progress, vec![-1., -1., 0.5, 0.75, -1., -1.]);
+    }
+
     #[test]
     fn polyline_remove_from_buf_cleans_up() {
         let mut buf = BufferStore::new();
         let acc = PolylineGeometryAccumulator::new(CRS::Geographic);
         let geom = acc.into_component(&mut buf);
-        assert_eq!(buf.len(), 4);
+        assert_eq!(buf.len(), 5);
         geom.remove_from_buf(&mut buf);
         assert!(buf.is_empty());
     }

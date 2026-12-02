@@ -84,6 +84,19 @@ function rasterMaxSse(style: StyleSpecification): number | undefined {
 }
 
 /**
+ * MapLibre loads a vector source at tile level `floor(zoom)`, and the fixtures
+ * ship only that level. Navara's vector error is a tile's on-screen width over
+ * 256 px, 2 for a tile at the map zoom, and a layer drawing only symbols,
+ * points or circles allows twice `maxSse` (`SYMBOL_SSE_SCALE`). With the
+ * default of 2 such a layer stops a level early, where every request fails,
+ * and a failed tile is not refined, so nothing draws. Keeping the doubled
+ * budget under 4 (a tile one level coarser) selects `floor(zoom)`, with a
+ * margin for the relaxation LOD fog adds. Geometry layers that are not draped
+ * then want a level past the source's `maxzoom` and fall back to it.
+ */
+const VECTOR_TILE_MAX_SSE = 1.75;
+
+/**
  * Takes the style itself (the spec reads it from disk) or, for manual runs in
  * the dev server, a case id (a directory under render/tests/) without `#`.
  */
@@ -124,6 +137,14 @@ async function run(input: object | string) {
       lodFog: { enabled: false },
     }),
   });
+  // The plugin adds the style's sources itself, so set this on the way in.
+  const addSource = view.addSource.bind(view);
+  view.addSource = ((desc) =>
+    addSource(
+      desc.type === "vector-tile"
+        ? { ...desc, maxSse: VECTOR_TILE_MAX_SSE }
+        : desc,
+    )) as typeof view.addSource;
   view.on("postRender", () => {
     state.lastRender = performance.now();
   });

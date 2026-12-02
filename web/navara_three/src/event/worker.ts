@@ -854,6 +854,9 @@ async function processConstructPolylineBatchedFeature(
             bufHandler.adoptF32(result.line_distance_and_ends),
           )
         : undefined;
+      const lineProgress = result.line_progress
+        ? registered.register(bufHandler.adoptF32(result.line_progress))
+        : undefined;
       if (
         !batchId ||
         !batchIndex ||
@@ -949,6 +952,15 @@ async function processConstructPolylineBatchedFeature(
           : undefined,
         lineDistanceAndEnds
           ? new TransferableFloatAttribute(lineDistanceAndEnds, 4)
+          : undefined,
+        lineProgress
+          ? new TransferableFloatAttribute(
+              lineProgress,
+              result.line_progress_size ?? 1,
+            )
+          : undefined,
+        lineProgress && result.line_progress_range
+          ? new Float32Array(result.line_progress_range)
           : undefined,
       );
 

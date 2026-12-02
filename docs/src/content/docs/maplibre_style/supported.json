@@ -105,7 +105,7 @@
           "status": "❌"
         },
         "line-gradient": {
-          "status": "❌"
+          "status": "✅"
         },
         "line-layer-opacity": {
           "status": "❌"
@@ -122,7 +122,7 @@
       },
       "layout": {
         "line-cap": {
-          "status": "❌"
+          "status": "✅"
         },
         "line-join": {
           "status": "❌"
@@ -534,7 +534,7 @@
           "status": "❌"
         },
         "lineMetrics": {
-          "status": "❌"
+          "status": "✅"
         },
         "generateId": {
           "status": "❌"
@@ -926,7 +926,7 @@
       "status": "❌"
     },
     "line-progress": {
-      "status": "❌"
+      "status": "✅"
     },
     "accumulated": {
       "status": "❌"

@@ -52,6 +52,16 @@ export {
 // Development-only tools (tweakpane panels); see the README.
 export * from "./devtools";
 export {
+  CZMLPlugin,
+  CZMLDocument,
+  type CZMLBounds,
+  type CZMLClock,
+  type CZMLLoadOptions,
+  type CZMLPacket,
+  type CZMLPlayOptions,
+} from "./CZMLPlugin";
+
+export {
   StreetLightsPlugin,
   isRoadClass,
   type StreetLightsConfig,

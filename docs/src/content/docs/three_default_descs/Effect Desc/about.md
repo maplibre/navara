@@ -32,6 +32,7 @@ The following EffectDescriptor types are available in navara_three:
 | [SSAOEffectDesc](../ssao-effect-desc) | An effect that applies screen-space ambient occlusion |
 | [SSREffectDesc](../ssr-effect-desc) | An effect that generates real-time screen-space reflections |
 | [ToneMappingEffectDesc](../tone-mapping-effect-desc) | An effect that performs HDR to LDR color adjustment |
+| [UnderwaterFogEffectDesc](../underwater-fog-effect-desc) | An effect that fogs the view with the water under its surface :since[0.3.2] |
 
 ## Basic Usage
 

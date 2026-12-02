@@ -55,6 +55,16 @@ export type PolylineGeometryData = {
   indices: Uint32Array;
   /** One entry of three RGBA texels per segment, for a dash pattern. */
   lineSegments: Float32Array;
+  /**
+   * Per vertex, the progress along the line (its length so far over
+   * `lineLength`) at the vertex's segment's start and end, for a gradient.
+   */
+  lineProgress: Float32Array;
+  /**
+   * The line's length in meters, measured like the lengths so far in the
+   * attributes: where its last segment ends.
+   */
+  lineLength: number;
   extent: GeographicExtent;
 };
 
@@ -180,6 +190,8 @@ export function buildPolylineGeometry(
     const startNormalAndLengthHigh = built.start_normal_and_length_high();
     const endNormal = built.end_normal_and_segment_length();
     const lineSegments = built.line_segments();
+    const lineProgress = built.line_progress();
+    const lineLength = built.lineLength;
     const extent = built.extent;
     if (
       !positionHigh ||
@@ -191,6 +203,8 @@ export function buildPolylineGeometry(
       !startNormalAndLengthHigh ||
       !endNormal ||
       !lineSegments ||
+      !lineProgress ||
+      lineLength === undefined ||
       !extent
     ) {
       throw new Error("buildPolylineGeometry: incomplete RTE geometry");
@@ -209,6 +223,8 @@ export function buildPolylineGeometry(
       rightNormalAndLineLength: built.right_normal_and_line_length(),
       indices: built.indices(),
       lineSegments,
+      lineProgress,
+      lineLength,
       extent: toDegrees(extent),
     };
   } finally {
@@ -236,10 +252,10 @@ function groundVolume(
 }
 
 /**
- * `[bottom, top]` offsets by which the shader raises the caps of an unclamped
- * polygon built by {@link buildPolygonGeometry}, by the vector layer's rule.
- * An unset `height` or `extrudedHeight` reads as 0.
- * @internal For `PolygonMeshDesc`.
+ * `[bottom, top]` offsets in meters by which the shader raises the bottom and
+ * the top cap of an unclamped polygon built by {@link buildPolygonGeometry}
+ * along its extrusion direction. An unset `height` or `extrudedHeight` reads
+ * as 0.
  */
 export function polygonCapOffsets(
   material: Pick<

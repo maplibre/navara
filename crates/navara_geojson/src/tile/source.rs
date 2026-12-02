@@ -25,6 +25,8 @@ pub(crate) struct GeoJsonTileSource {
     pub extent: u32,
     pub layer_id: String,
     pub appearances: Vec<Appearance>,
+    /// The source's `lineMetrics`: whether lines keep their progress.
+    pub line_metrics: bool,
     pub prepared: FxHashSet<TileKey>,
 }
 
@@ -96,6 +98,7 @@ impl VectorTileSource for GeoJsonTileSource {
             self.extent,
             &self.layer_id,
             &self.appearances,
+            self.line_metrics,
             Some((tile_handle, tile.extent)),
             order,
         )
@@ -123,7 +126,7 @@ impl VectorTileSource for GeoJsonTileSource {
             ReadyState::Success
         } else if self.prepared.contains(&key) {
             // prepare_tile was called but no tile was generated — area has no features.
-            ReadyState::Failed
+            ReadyState::Absent
         } else {
             // Not yet prepared (or was evicted). Return Pending so the traversal
             // calls prepare_tile() instead of treating the tile as permanently failed.

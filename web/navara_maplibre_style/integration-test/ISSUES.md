@@ -56,6 +56,20 @@ order.
 - Also in `fill-extrusion-opacity/*`: a 75% black extrusion over white is ≈137
   in Navara and 64 in MapLibre. Those cases still differ by about 66%, since
   the extrusion's sides are shaded differently too (see "Lighting").
+- Also in `line-gradient/color-interpolation-transparent` and
+  `line-gradient/translucent`: gradients that fade a dark color in from
+  transparent show lighter than MapLibre's.
+
+### At most five draped line layers show per tile
+
+Verified: the page logs `[TileMesh] Exceeded maximum MVT texture slots: 6
+layers requested, but only 5 slots available`, and the layers past the fifth
+are not drawn.
+
+- `line-gradient/color-interpolation-rgb-hcl-lab` (9 line layers): the rows
+  drawn match MapLibre's colors to within 2 of 255 at the center of each line
+  (`(95, 61, 122)` against `(94, 59, 122)`), the rest are missing.
+- `line-gradient/color-interpolation-transparent` (9 line layers).
 
 ### Draped features inherit a translucent background's opacity
 
@@ -92,24 +106,6 @@ only means both images are mostly background.
 - Cases: `text-anchor/*`, `text-offset/*`, `text-variable-anchor/*`,
   `text-variable-anchor-offset/*`, `text-radial-offset/basic`.
 
-### Vector-tile symbol layers draw no icons
-
-Every case that draws `icon-image` from a vector tile source is blank, while
-the same style from a GeoJSON source draws (`icon-image/property-function`,
-`sprites/array-multiple`).
-
-- Verified: the layer's billboard description is built correctly, but the
-  plugin's evaluator never runs for these features (`featureCreated` does not
-  fire, not even before the filter). A variant with no `sprite` and an image
-  URL as `icon-image` is blank too, so sprites are not the cause. The cause is
-  not found.
-- Cases: `icon-offset/*`, `icon-translate/*`, `icon-translate-anchor/*`,
-  `icon-pixelratio-mismatch/default`, `symbol-placement/*`,
-  `symbol-spacing/*`, `linear-filter-opacity-edge/literal`,
-  `visibility/icon/visible`, `visibility/symbol/visible`. A low `diffRatio`
-  here only means both images are mostly background.
-- `visibility/*/none` match because both images are blank.
-
 ## Style parsing and evaluation
 
 ### `within` always evaluates to false
@@ -136,11 +132,21 @@ the same style from a GeoJSON source draws (`icon-image/property-function`,
   does not match it: MapLibre anchors the light to the viewport (azimuth
   210°).
 - **Globe vs. Web Mercator.** Navara always renders a globe. At low zoom,
-  straight lines bow (`line-opacity/*`, `regressions/mapbox-gl-native#7714`) and
+  straight lines bow and shorten (`line-opacity/*`, `line-cap/property-function`,
+  `regressions/mapbox-gl-native#7714`) and
   the globe's limb is visible inside 256 px canvases at z0
-  (`sparse-tileset/*`, `line-join/default`).
+  (`sparse-tileset/*`, `line-join/default`). Near the limb, lines and their
+  caps are foreshortened along the line: in `line-cap/property-function` the
+  round and square caps reach about 2 px past the line's end instead of 5.
+  A line keeps the width on the ground its `line-width` has at the center of
+  the view, so away from the center the globe draws it narrower: at z2 the
+  sides of the square in `extent/65536-line-overzoomed` are about 7.6 px wide
+  instead of 10.
 - **Soft edges in small canvases.** Draped fills and lines have blurred edges
-  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`).
+  in 64 px fixtures (`fill-color/*`, `line-layer-opacity/default`) and in the
+  100 px z2 line-gradient fixtures (`line-gradient/gradient`,
+  `line-layer-opacity/line-gradient`, rendered with
+  `RENDER_INCLUDE_UNSUPPORTED=1`).
 - **Draping blur at z0.** Small polygons are rounded at z0
   (`projection/globe/antimeridian-overdraw/geojson-z0`).
 - **Vector tile zoom.** Navara picks vector tiles by screen-space error and

@@ -153,6 +153,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "mesh/instanced": {
     waitTime: 15000,
   },
+  // Drives the car into the hairpins near the camera, where it reads as a car.
+  "mesh/route-gradient": {
+    waitTime: 25000,
+  },
   "mesh/smoothline": {
     waitTime: 15000,
   },
@@ -166,6 +170,16 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   },
   "plugin/person-view": {
     waitTime: 15000,
+  },
+  "evaluator/animation": {
+    // Playback reaches the building boom of the 1900s about 10 s after the
+    // buildings load.
+    waitTime: 4500,
+  },
+  "evaluator/czml": {
+    // The playback holds the last sample from 17 to 21 s after the scene-loaded
+    // signal, and waitForWebGL already waits about 5 s after that signal.
+    waitTime: 13500,
   },
   "effect/selective-bloom": {
     waitTime: 8000,
@@ -182,6 +196,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   },
   "effect/fog-light": {
     waitTime: 10000,
+  },
+  "effect/underwater-fog": {
+    // A PLATEAU tileset, terrain and a glTF model.
+    waitTime: 20000,
   },
   "effect/ssr": {
     waitTime: 60000,

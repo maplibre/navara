@@ -83,6 +83,9 @@ export function createInstancedSpriteBaseEnhancer(
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
       }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
+      }
 
       updateMaterialProps(material, mergedProps);
     },
@@ -98,6 +101,9 @@ export function createInstancedSpriteBaseEnhancer(
       }
       if (props.batchDataTexture) {
         mutates.setBatchDataTexture(props.batchDataTexture);
+      }
+      if (props.batchTransitionTime) {
+        mutates.setBatchTransitionTime(props.batchTransitionTime);
       }
 
       updateMaterialProps(material, props);

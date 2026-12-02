@@ -278,6 +278,17 @@ impl RenderableFeature {
     }
 }
 
+/// `[min, max]` of the known (non-negative) values of a `line_progress`;
+/// `None` when every value is unknown.
+fn known_progress_range(progress: &[f32]) -> Option<[f32; 2]> {
+    progress
+        .iter()
+        .filter(|&&value| value >= 0.)
+        .fold(None, |range: Option<[f32; 2]>, &value| {
+            Some(range.map_or([value, value], |[lo, hi]| [lo.min(value), hi.max(value)]))
+        })
+}
+
 #[derive(Component, Clone, Debug, Default, PartialEq)]
 pub struct TransferablePolylineGeometry {
     pub position: TransferableFloatAttribute,
@@ -297,6 +308,10 @@ pub struct TransferablePolylineGeometry {
     pub indices: Handle,
     pub line_segments: Option<TransferableFloatAttribute>,
     pub line_distance_and_ends: Option<TransferableFloatAttribute>,
+    pub line_progress: Option<TransferableFloatAttribute>,
+    /// `[min, max]` of the known values of `line_progress`, the range a
+    /// gradient's ramp is baked over; `None` when none is known.
+    pub line_progress_range: Option<[f32; 2]>,
 }
 
 impl TransferablePolylineGeometry {
@@ -411,6 +426,18 @@ impl TransferablePolylineGeometry {
                     size: attr.size,
                 }
             }),
+            line_progress_range: geo
+                .attributes
+                .line_progress
+                .as_ref()
+                .and_then(|attr| known_progress_range(&attr.data)),
+            line_progress: geo
+                .attributes
+                .line_progress
+                .map(|attr| TransferableFloatAttribute {
+                    data: buf.new_f32(attr.data),
+                    size: attr.size,
+                }),
         }
     }
 
@@ -474,6 +501,9 @@ impl TransferablePolylineGeometry {
         }
         if let Some(line_distance_and_ends) = &self.line_distance_and_ends {
             buf.remove(&line_distance_and_ends.data);
+        }
+        if let Some(line_progress) = &self.line_progress {
+            buf.remove(&line_progress.data);
         }
         buf.remove(&self.indices);
         removed_batch_ids
@@ -892,5 +922,20 @@ impl TransferableModelGeometry {
         }
 
         buf.remove(&ids.data);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::known_progress_range;
+
+    #[test]
+    fn known_progress_range_skips_unknown_values() {
+        assert_eq!(
+            known_progress_range(&[-1., -1., 0.5, 0.25, 0.375]),
+            Some([0.25, 0.5])
+        );
+        assert_eq!(known_progress_range(&[-1., -1.]), None);
+        assert_eq!(known_progress_range(&[]), None);
     }
 }

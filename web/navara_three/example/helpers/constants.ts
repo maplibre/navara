@@ -314,6 +314,13 @@ export const TILES_3D_DATASETS = {
     attributionUrl:
       "https://www.geospatial.jp/ckan/dataset/plateau-13104-shinjuku-ku-2023",
   },
+  plateauShibuya: {
+    url: "https://assets.cms.plateau.reearth.io/assets/4c/92c509-8082-47cb-9c0c-cab712d49dbd/13113_shibuya-ku_pref_2025_citygml_1_op_bldg_3dtiles_13113_shibuya-ku_lod2_no_texture/tileset.json",
+    attribution:
+      "3D City Model (Project PLATEAU) Shibuya Ward (FY2025) - MLIT PLATEAU",
+    attributionUrl:
+      "https://www.geospatial.jp/ckan/dataset/plateau-13113-shibuya-ku-2025",
+  },
   plateauAjigasawa: {
     url: "https://assets.cms.plateau.reearth.io/assets/89/c2aabc-6010-4c01-97e2-ce0fd8838fb3/02321_ajigasawa-machi_city_2025_citygml_1_op_bldg_3dtiles_lod1/tileset.json",
     attribution:
@@ -422,6 +429,33 @@ export const GEOJSON_DATASETS = {
 } satisfies Record<string, Dataset>;
 
 /**
+ * CZML datasets: shapes that stay in place while their style changes over
+ * time.
+ */
+export const CZML_DATASETS = {
+  // 64 grid cells around Tokyo Station; height and color sampled 45 times.
+  plateauStrandedCommuters: {
+    url: "https://assets.cms.plateau.reearth.io/assets/e0/05f43e-924a-41ed-9d35-9c663de4f08d/uc_pv1_kitaku_konnan/czml/kitaku_konnan/13100_tokyo/tokyo.czml",
+    attribution:
+      "Stranded commuters around Tokyo Station, March 2011 - MLIT PLATEAU",
+  },
+  // 2,205 street segments in Nishi-Shinjuku; color sampled every 30 minutes.
+  plateauPedestrianVolume: {
+    url: "https://assets.cms.plateau.reearth.io/assets/ef/e65f73-bc22-4041-96d7-27f43d58dcd1/%E5%B9%B3%E6%97%A5-%E5%B9%B3%E5%B8%B8%E6%99%82-%E9%80%9A%E8%A1%8C%E9%87%8F.czml",
+    attribution:
+      "Weekday pedestrian traffic volume in Nishi-Shinjuku - MLIT PLATEAU",
+  },
+  // One extruded polygon per 2° grid cell of the NASA GISTEMP v4 surface
+  // temperature anomaly; height and color sampled every 5 years. Built by
+  // scripts/build-gistemp-czml.ts.
+  gistempWarming: {
+    url: "https://assets.cms.reearth.io/assets/60/686cad-dfdd-4d55-9933-7c94b63be264/gistemp-warming.czml",
+    attribution: "Surface temperature anomaly: NASA GISS/GISTEMP v4",
+    attributionUrl: "https://data.giss.nasa.gov/gistemp/",
+  },
+} satisfies Record<string, Dataset>;
+
+/**
  * Local asset datasets
  */
 export const LOCAL_DATASETS = {
@@ -440,6 +474,15 @@ export const LOCAL_DATASETS = {
       "Processed and created from the National Land Numerical Information (inter-airport flow volume data) - MLIT",
     attributionUrl:
       "https://nlftp.mlit.go.jp/ksj/gml/datalist/KsjTmplt-S10b-2014.html",
+  },
+  // Manhattan buildings south of Central Park with the year built (`year`)
+  // and the roof height in meters (`height`); built by
+  // scripts/build-manhattan-buildings.ts.
+  manhattanBuildings: {
+    url: "https://assets.cms.reearth.io/assets/33/e481c9-c7f8-44f6-acc3-dc31e350a7ca/manhattan-buildings.geojson",
+    attribution:
+      "Processed and created from Building Footprints - NYC Open Data",
+    attributionUrl: "https://data.cityofnewyork.us/d/5zhs-2jue",
   },
   // PLATEAU time-series flood simulation (Arakawa, breach point BP002) as
   // per-cell MVT; built by scripts/build-flood-pmtiles.ts from

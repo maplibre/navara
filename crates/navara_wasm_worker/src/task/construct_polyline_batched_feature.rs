@@ -2,7 +2,7 @@ use navara_core::{Extent, Radians};
 use navara_feature_component::polyline::{
     construct_flat_polyline_feature, construct_polyline_feature,
 };
-use navara_geometry::{FloatAttribute, PolylineGeometryAttributes};
+use navara_geometry::{FloatAttribute, LineProgress, PolylineGeometryAttributes};
 use navara_wasm_types::{
     PolylineMaterial,
     polyline::{ConstructedPolylineGeometry, PolylineGeometry, TransferablePolylineBatchedFeature},
@@ -30,18 +30,25 @@ fn construct_polyline(
     let crs: navara_core::CRS = (&features.crs).into();
 
     let mut combined_attributes = PolylineGeometryAttributes::with_batch_id_and_rte();
+    let mut line_progress = LineProgressCombiner::new(features.has_line_progress());
     let mut indices = vec![];
     let mut index_offset = 0;
 
     let mut combined_extent: Option<Extent<f64, Radians>> = None;
 
     for idx in 0..features.length {
-        let (geometry, batch_index, batch_id, ring) = features.to_transferable_by_index(idx);
+        let progress = features.line_progress(idx);
+        let (geometry, batch_index, batch_id, flags) = features.to_transferable_by_index(idx);
 
         // TODO: Support RTC for MVT without clamp_to_ground.
-        let Some((extent, mut constructed_geometry)) =
-            construct_polyline_feature(&material, geometry, &crs, true, ring)
-        else {
+        let Some((extent, mut constructed_geometry)) = construct_polyline_feature(
+            &material,
+            geometry,
+            &crs,
+            true,
+            flags.ring,
+            progress.map_or(LineProgress::None, LineProgress::Mercator),
+        ) else {
             continue;
         };
 
@@ -158,6 +165,12 @@ fn construct_polyline(
         ) {
             combined.data.append(&mut geo.data);
         }
+        line_progress.append(
+            constructed_geometry.attributes.line_progress.take(),
+            progress,
+            position_length,
+            2,
+        );
 
         if index_offset == 0 {
             indices.append(&mut constructed_geometry.indices);
@@ -170,10 +183,15 @@ fn construct_polyline(
         index_offset += position_length as u32;
     }
 
-    Some(ConstructedPolylineGeometry::new(
-        Some((&combined_extent?).into()),
-        PolylineGeometry::new(combined_attributes.into(), indices),
-    ))
+    let (progress, progress_range) = line_progress.finish(2);
+    combined_attributes.line_progress = progress;
+    Some(
+        ConstructedPolylineGeometry::new(
+            Some((&combined_extent?).into()),
+            PolylineGeometry::new(combined_attributes.into(), indices),
+        )
+        .with_line_progress_range(progress_range),
+    )
 }
 
 fn construct_flat_polyline(
@@ -186,14 +204,16 @@ fn construct_flat_polyline(
         line_distance_and_ends: Some(FloatAttribute::new(vec![], 4)),
         ..PolylineGeometryAttributes::with_batch_id()
     };
+    let mut line_progress = LineProgressCombiner::new(features.has_line_progress());
     let mut indices = vec![];
     let mut index_offset = 0;
 
     for idx in 0..features.length {
-        let (geometry, batch_index, batch_id, ring) = features.to_transferable_by_index(idx);
+        let progress = features.line_progress(idx);
+        let (geometry, batch_index, batch_id, flags) = features.to_transferable_by_index(idx);
 
         let Some(mut constructed_geometry) =
-            construct_flat_polyline_feature(geometry, &material, ring)
+            construct_flat_polyline_feature(geometry, &material, flags, progress)
         else {
             continue;
         };
@@ -249,6 +269,12 @@ fn construct_flat_polyline(
         ) {
             combined.data.append(&mut src.data);
         }
+        line_progress.append(
+            constructed_geometry.attributes.line_progress.take(),
+            progress,
+            position_length,
+            1,
+        );
 
         let mut batch_ids = vec![];
         let mut batch_indices = vec![];
@@ -280,9 +306,126 @@ fn construct_flat_polyline(
         index_offset += position_length as u32;
     }
 
+    let (progress, progress_range) = line_progress.finish(1);
+    combined_attributes.line_progress = progress;
     // Flat polylines don't have extent since they're in flat coordinates
-    Some(ConstructedPolylineGeometry::new(
-        None,
-        PolylineGeometry::new(combined_attributes.into(), indices),
-    ))
+    Some(
+        ConstructedPolylineGeometry::new(
+            None,
+            PolylineGeometry::new(combined_attributes.into(), indices),
+        )
+        .with_line_progress_range(progress_range),
+    )
+}
+
+/// Concatenates the `line_progress` of a batch's lines. A line without one (a
+/// polygon outline) takes `LINE_PROGRESS_UNKNOWN` on its vertices, which the
+/// shaders draw with the gradient's color at progress 0, as MapLibre does. A
+/// batch from a source that measures no progress (a vector tile, or a
+/// `geojson` source without `lineMetrics`) keeps no attribute, and its lines
+/// draw without a gradient. It also keeps the range the batch's known
+/// progress covers, from each line's ends, for the gradient's ramp.
+struct LineProgressCombiner {
+    data: Vec<f32>,
+    known: bool,
+    range: Option<[f32; 2]>,
+}
+
+impl LineProgressCombiner {
+    /// `known`: the source measured its lines' progress.
+    fn new(known: bool) -> Self {
+        Self {
+            data: Vec::new(),
+            known,
+            range: None,
+        }
+    }
+
+    /// `progress` is the line's built attribute and `ends` where its first
+    /// and last position lie on the whole line, when known.
+    fn append(
+        &mut self,
+        progress: Option<FloatAttribute>,
+        ends: Option<[f64; 2]>,
+        vertex_count: usize,
+        size: usize,
+    ) {
+        match progress {
+            Some(mut progress) => {
+                self.known = true;
+                self.data.append(&mut progress.data);
+                if let Some([start, end]) = ends {
+                    let [lo, hi] = self.range.get_or_insert([f32::INFINITY, f32::NEG_INFINITY]);
+                    *lo = lo.min(start as f32);
+                    *hi = hi.max(end as f32);
+                }
+            }
+            None => self.data.extend(std::iter::repeat_n(
+                navara_feature_component::batched_geometry::LINE_PROGRESS_UNKNOWN,
+                vertex_count * size,
+            )),
+        }
+    }
+
+    /// The batch's `line_progress` and the range its known values cover;
+    /// neither for a source that measures no progress, and no range for a
+    /// batch of polygon outlines only.
+    fn finish(self, size: usize) -> (Option<FloatAttribute>, Option<[f32; 2]>) {
+        if !self.known {
+            return (None, None);
+        }
+        (Some(FloatAttribute::new(self.data, size as u8)), self.range)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn line_progress_fills_lines_without_one() {
+        let mut combiner = LineProgressCombiner::new(true);
+        combiner.append(None, None, 2, 1);
+        combiner.append(
+            Some(FloatAttribute::new(vec![0.25, 0.5], 1)),
+            Some([0.25, 0.5]),
+            2,
+            1,
+        );
+        let (combined, range) = combiner.finish(1);
+        let combined = combined.unwrap();
+        assert_eq!(combined.data, vec![-1., -1., 0.25, 0.5]);
+        assert_eq!(combined.size, 1);
+        // The outline's unknown progress stays out of the range.
+        assert_eq!(range, Some([0.25, 0.5]));
+    }
+
+    /// The range spans every line's ends, in any order.
+    #[test]
+    fn line_progress_range_spans_the_lines() {
+        let mut combiner = LineProgressCombiner::new(true);
+        for ends in [[0.5, 0.75], [0.125, 0.25], [0.25, 0.5]] {
+            let values = vec![ends[0] as f32, ends[1] as f32];
+            combiner.append(Some(FloatAttribute::new(values, 1)), Some(ends), 2, 1);
+        }
+        assert_eq!(combiner.finish(1).1, Some([0.125, 0.75]));
+    }
+
+    /// Polygon outlines of a source that measures progress keep the
+    /// attribute, so they draw the gradient's start, with no range.
+    #[test]
+    fn a_batch_of_outlines_keeps_unknown_progress() {
+        let mut combiner = LineProgressCombiner::new(true);
+        combiner.append(None, None, 2, 2);
+        let (combined, range) = combiner.finish(2);
+        assert_eq!(combined.unwrap().data, vec![-1.; 4]);
+        assert_eq!(range, None);
+    }
+
+    #[test]
+    fn a_batch_without_measured_progress_has_no_attribute() {
+        let mut combiner = LineProgressCombiner::new(false);
+        combiner.append(None, None, 3, 2);
+        assert_eq!(combiner.finish(2), (None, None));
+    }
 }

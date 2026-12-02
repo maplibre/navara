@@ -1,7 +1,7 @@
 #![doc = include_str!("../README.md")]
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
-use bevy_ecs::schedule::IntoScheduleConfigs;
+use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
 use bevy_ecs::system::{Res, ResMut};
 use navara_feature_component::batch::{BatchTable, FeatureBatchIdMap};
 use navara_geometry::PolygonResource;
@@ -25,6 +25,15 @@ mod polyline;
 mod scatter;
 mod text;
 
+/// The systems that transfer batched points, billboards, texts, polylines and
+/// polygons to `RenderableFeature`s.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FeatureTransferSet;
+
+/// The system that applies `UpdatePolygon` to polygon features.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct UpdatePolygonSet;
+
 pub struct FeaturePlugin;
 
 impl Plugin for FeaturePlugin {
@@ -44,7 +53,7 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    point::system::transfer_batched_mesh,
+                    point::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     point::system::update_height_by_terrain_for_batched.after(TileSet),
                     point::system::remove_batched_feature,
                 )
@@ -53,7 +62,7 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    billboard::system::transfer_batched_mesh,
+                    billboard::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     billboard::system::update_height_by_terrain_for_batched.after(TileSet),
                     billboard::system::remove_batched_feature,
                 )
@@ -62,7 +71,7 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    scatter::system::transfer_batched_mesh,
+                    scatter::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     scatter::system::update_height_by_terrain_for_batched.after(TileSet),
                     scatter::system::remove_batched_feature,
                 )
@@ -71,7 +80,7 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    text::system::transfer_batched_mesh,
+                    text::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     text::system::update_height_by_terrain_for_batched.after(TileSet),
                     text::system::remove_batched_feature,
                 )
@@ -88,7 +97,7 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    polyline::system::transfer_batched_mesh,
+                    polyline::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     polyline::system::update_height_by_terrain.after(TileSet),
                     polyline::system::remove_batched_feature,
                 )
@@ -97,8 +106,8 @@ impl Plugin for FeaturePlugin {
             .add_systems(
                 Update,
                 (
-                    polygon::system::transfer_batched_mesh,
-                    polygon::system::update_polygon,
+                    polygon::system::transfer_batched_mesh.in_set(FeatureTransferSet),
+                    polygon::system::update_polygon.in_set(UpdatePolygonSet),
                     polygon::system::update_height_by_terrain.after(TileSet),
                     polygon::system::remove_batched_feature,
                 )

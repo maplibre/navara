@@ -1,5 +1,5 @@
 use navara_core::{CRS, EncodedVec3, WGS84_64};
-use navara_geometry::{Hierarchy, WindingOrder};
+use navara_geometry::{Hierarchy, PolylineFlags, WindingOrder};
 use navara_math::Vec3;
 use navara_parser::line_placement::AlongLine;
 
@@ -29,9 +29,18 @@ pub(crate) struct GeometryBuilder<'a> {
 }
 
 impl<'a> GeometryBuilder<'a> {
-    pub(crate) fn new(batch_table: &'a mut BatchTable, layer_id: &'a str) -> Self {
+    /// `line_metrics` is the source's `lineMetrics`: whether polylines keep
+    /// their progress along the whole line.
+    pub(crate) fn new(
+        batch_table: &'a mut BatchTable,
+        layer_id: &'a str,
+        line_metrics: bool,
+    ) -> Self {
         Self {
-            groups: GeometryGroups::new(),
+            groups: GeometryGroups {
+                line_metrics,
+                ..GeometryGroups::new()
+            },
             batch_table,
             layer_id,
             pending_properties: None,
@@ -122,16 +131,24 @@ impl<'a> GeometryBuilder<'a> {
         batch_index
     }
 
-    /// Accumulate polyline geometry without spawning a child entity. `ring`
-    /// marks a polygon boundary, whose repeated first vertex is a seam to join
-    /// rather than two ends to cap.
-    pub(crate) fn add_polyline(&mut self, points: Vec<f64>, crs: CRS, ring: bool) -> u32 {
+    /// Accumulate polyline geometry without spawning a child entity. `flags`
+    /// tell whether it is a polygon boundary and which of its ends are its own.
+    /// `progress` is where the first and last point lie on the whole line, as
+    /// fractions of its length in Web Mercator (MapLibre's `line-progress`);
+    /// `None` for a polygon boundary. Kept only with `line_metrics`.
+    pub(crate) fn add_polyline(
+        &mut self,
+        points: Vec<f64>,
+        crs: CRS,
+        flags: PolylineFlags,
+        progress: Option<[f64; 2]>,
+    ) -> u32 {
         let kind = GeometryAppearanceKind::Polyline;
         self.ensure_kind(kind);
         let global_batch_id = self.batch_table.gen_global_batch_id().unwrap_or(0);
         let (batch_index, commit_batch_id) =
             self.groups
-                .track_polyline(kind, points, crs, global_batch_id, ring);
+                .track_polyline(kind, points, crs, global_batch_id, flags, progress);
         self.maybe_commit_props(commit_batch_id);
         batch_index
     }
@@ -183,7 +200,7 @@ mod test {
                   mut batch_table: ResMut<BatchTable>,
                   mut out: ResMut<BuilderTestOutput>| {
                 let setup_fn = setup.lock().unwrap().take().unwrap();
-                let mut builder = GeometryBuilder::new(&mut batch_table, "test_layer");
+                let mut builder = GeometryBuilder::new(&mut batch_table, "test_layer", false);
                 setup_fn(&mut commands, &mut builder);
                 out.groups = std::mem::take(&mut builder.groups.groups);
             },

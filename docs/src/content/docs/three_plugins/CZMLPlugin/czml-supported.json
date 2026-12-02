@@ -1,0 +1,427 @@
+{
+  "packet": {
+    "id": {
+      "status": "✅"
+    },
+    "delete": {
+      "status": "❌"
+    },
+    "name": {
+      "status": "⚠️ Read from the document packet only"
+    },
+    "parent": {
+      "status": "❌"
+    },
+    "description": {
+      "status": "❌"
+    },
+    "clock": {
+      "status": "⚠️"
+    },
+    "version": {
+      "status": "⚠️ Not checked"
+    },
+    "availability": {
+      "status": "⚠️ One interval only; a packet with several is not shown"
+    },
+    "properties": {
+      "status": "❌"
+    },
+    "position": {
+      "status": "⚠️ Constant cartographicDegrees or cartographicRadians only; places the label, point or billboard"
+    },
+    "orientation": {
+      "status": "❌"
+    },
+    "viewFrom": {
+      "status": "❌"
+    }
+  },
+  "clock": {
+    "interval": {
+      "status": "✅"
+    },
+    "currentTime": {
+      "status": "✅"
+    },
+    "multiplier": {
+      "status": "✅"
+    },
+    "range": {
+      "status": "✅"
+    },
+    "step": {
+      "status": "❌"
+    }
+  },
+  "graphics": {
+    "polygon": {
+      "status": "⚠️",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "positions": {
+          "status": "⚠️ Constant cartographicDegrees or cartographicRadians only"
+        },
+        "holes": {
+          "status": "⚠️ Constant cartographicDegrees or cartographicRadians only"
+        },
+        "arcType": {
+          "status": "❌"
+        },
+        "height": {
+          "status": "⚠️ Constant 0 only; ignored with perPositionHeight"
+        },
+        "heightReference": {
+          "status": "❌"
+        },
+        "extrudedHeight": {
+          "status": "⚠️ Measured from the ellipsoid; with perPositionHeight, the flat bottom"
+        },
+        "extrudedHeightReference": {
+          "status": "❌"
+        },
+        "stRotation": {
+          "status": "❌"
+        },
+        "granularity": {
+          "status": "❌"
+        },
+        "fill": {
+          "status": "⚠️ Constant only; a polygon with an outline and no fill is left out"
+        },
+        "material": {
+          "status": "⚠️ solidColor only"
+        },
+        "outline": {
+          "status": "❌"
+        },
+        "outlineColor": {
+          "status": "❌"
+        },
+        "outlineWidth": {
+          "status": "❌"
+        },
+        "perPositionHeight": {
+          "status": "⚠️ Constant only"
+        },
+        "closeTop": {
+          "status": "❌"
+        },
+        "closeBottom": {
+          "status": "❌"
+        },
+        "shadows": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        },
+        "classificationType": {
+          "status": "❌"
+        },
+        "zIndex": {
+          "status": "❌"
+        }
+      }
+    },
+    "polyline": {
+      "status": "⚠️",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "positions": {
+          "status": "⚠️ Constant cartographicDegrees or cartographicRadians only"
+        },
+        "arcType": {
+          "status": "❌"
+        },
+        "width": {
+          "status": "⚠️ Constant only; in texels of the surface tile with clampToGround"
+        },
+        "granularity": {
+          "status": "❌"
+        },
+        "material": {
+          "status": "⚠️ solidColor only"
+        },
+        "followSurface": {
+          "status": "❌"
+        },
+        "shadows": {
+          "status": "❌"
+        },
+        "depthFailMaterial": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        },
+        "clampToGround": {
+          "status": "⚠️ Constant only; needs a raster or terrain layer to drape on"
+        },
+        "classificationType": {
+          "status": "❌"
+        },
+        "zIndex": {
+          "status": "❌"
+        }
+      }
+    },
+    "label": {
+      "status": "⚠️",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "text": {
+          "status": "⚠️ Constant only"
+        },
+        "font": {
+          "status": "⚠️ Size in px or pt and the first family, which must be registered"
+        },
+        "style": {
+          "status": "❌"
+        },
+        "scale": {
+          "status": "❌"
+        },
+        "showBackground": {
+          "status": "⚠️ Constant only"
+        },
+        "backgroundColor": {
+          "status": "⚠️ Constant only; alpha is ignored"
+        },
+        "backgroundPadding": {
+          "status": "❌"
+        },
+        "pixelOffset": {
+          "status": "⚠️ Constant only"
+        },
+        "eyeOffset": {
+          "status": "❌"
+        },
+        "horizontalOrigin": {
+          "status": "⚠️ Constant only"
+        },
+        "verticalOrigin": {
+          "status": "⚠️ Constant only; BASELINE is placed as BOTTOM"
+        },
+        "heightReference": {
+          "status": "❌"
+        },
+        "fillColor": {
+          "status": "⚠️ Constant only"
+        },
+        "outlineColor": {
+          "status": "❌"
+        },
+        "outlineWidth": {
+          "status": "❌"
+        },
+        "translucencyByDistance": {
+          "status": "❌"
+        },
+        "pixelOffsetScaleByDistance": {
+          "status": "❌"
+        },
+        "scaleByDistance": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        },
+        "disableDepthTestDistance": {
+          "status": "❌"
+        }
+      }
+    },
+    "point": {
+      "status": "⚠️",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "pixelSize": {
+          "status": "⚠️ Constant only"
+        },
+        "heightReference": {
+          "status": "❌"
+        },
+        "color": {
+          "status": "⚠️ Constant only"
+        },
+        "outlineColor": {
+          "status": "❌"
+        },
+        "outlineWidth": {
+          "status": "❌"
+        },
+        "scaleByDistance": {
+          "status": "❌"
+        },
+        "translucencyByDistance": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        },
+        "disableDepthTestDistance": {
+          "status": "❌"
+        }
+      }
+    },
+    "billboard": {
+      "status": "⚠️",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "image": {
+          "status": "⚠️ Constant URI only; a relative URI is resolved against the document URL"
+        },
+        "scale": {
+          "status": "⚠️ Constant only"
+        },
+        "pixelOffset": {
+          "status": "⚠️ Constant only; not with sizeInMeters"
+        },
+        "eyeOffset": {
+          "status": "❌"
+        },
+        "horizontalOrigin": {
+          "status": "⚠️ Constant only"
+        },
+        "verticalOrigin": {
+          "status": "⚠️ Constant only; BASELINE is placed as BOTTOM"
+        },
+        "heightReference": {
+          "status": "❌"
+        },
+        "color": {
+          "status": "⚠️ Constant only"
+        },
+        "rotation": {
+          "status": "⚠️ Constant only"
+        },
+        "alignedAxis": {
+          "status": "❌"
+        },
+        "sizeInMeters": {
+          "status": "⚠️ Constant only"
+        },
+        "width": {
+          "status": "❌"
+        },
+        "height": {
+          "status": "❌"
+        },
+        "scaleByDistance": {
+          "status": "❌"
+        },
+        "translucencyByDistance": {
+          "status": "❌"
+        },
+        "pixelOffsetScaleByDistance": {
+          "status": "❌"
+        },
+        "imageSubRegion": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        },
+        "disableDepthTestDistance": {
+          "status": "❌"
+        }
+      }
+    },
+    "box": {
+      "status": "❌"
+    },
+    "corridor": {
+      "status": "❌"
+    },
+    "cylinder": {
+      "status": "❌"
+    },
+    "ellipse": {
+      "status": "❌"
+    },
+    "ellipsoid": {
+      "status": "❌"
+    },
+    "model": {
+      "status": "❌"
+    },
+    "path": {
+      "status": "❌"
+    },
+    "polylineVolume": {
+      "status": "❌"
+    },
+    "rectangle": {
+      "status": "❌"
+    },
+    "tileset": {
+      "status": "❌"
+    },
+    "wall": {
+      "status": "❌"
+    }
+  },
+  "material": {
+    "solidColor": {
+      "status": "⚠️ color as rgba or rgbaf only"
+    },
+    "image": {
+      "status": "❌"
+    },
+    "grid": {
+      "status": "❌"
+    },
+    "stripe": {
+      "status": "❌"
+    },
+    "checkerboard": {
+      "status": "❌"
+    },
+    "polylineOutline": {
+      "status": "❌"
+    },
+    "polylineArrow": {
+      "status": "❌"
+    },
+    "polylineDash": {
+      "status": "❌"
+    },
+    "polylineGlow": {
+      "status": "❌"
+    }
+  },
+  "interpolation": {
+    "epoch": {
+      "status": "✅"
+    },
+    "interpolationAlgorithm": {
+      "status": "⚠️ LINEAR only"
+    },
+    "interpolationDegree": {
+      "status": "❌"
+    },
+    "forwardExtrapolationType": {
+      "status": "❌"
+    },
+    "forwardExtrapolationDuration": {
+      "status": "❌"
+    },
+    "backwardExtrapolationType": {
+      "status": "❌"
+    },
+    "backwardExtrapolationDuration": {
+      "status": "❌"
+    }
+  }
+}

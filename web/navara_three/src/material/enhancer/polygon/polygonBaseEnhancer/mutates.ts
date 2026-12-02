@@ -91,11 +91,17 @@ export const createBaseMutates = (useRTE: boolean): PolygonBaseMutates => {
       if (refs.batchDataTexture) {
         uniforms.batchDataTexture = refs.batchDataTexture;
       }
+      if (refs.nvr_transitionTime) {
+        uniforms.nvr_transitionTime = refs.nvr_transitionTime;
+      }
 
       uniforms.uIsTexturized = refs.uIsTexturized;
     },
     setBatchDataTexture: (texture: UniformValue<Texture | null>): void => {
       refs.batchDataTexture = texture;
+    },
+    setBatchTransitionTime: (time: UniformValue<number>): void => {
+      refs.nvr_transitionTime = time;
     },
     updateRteUniforms: (
       modelViewMatrixRTE: Matrix4,

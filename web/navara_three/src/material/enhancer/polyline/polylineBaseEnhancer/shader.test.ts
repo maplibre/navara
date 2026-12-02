@@ -2,16 +2,14 @@ import FlatPolylineFragShader from "@shaders/glsl/flatPolyline.frag.glsl";
 import FlatPolylineVertShader from "@shaders/glsl/flatPolyline.vert.glsl";
 import PolylineFragShader from "@shaders/glsl/polyline.frag.glsl";
 import PolylineVertShader from "@shaders/glsl/polyline.vert.glsl";
+import { ShaderMaterial } from "three";
 import { describe, it, expect } from "vitest";
 
 import { createPolylineBaseEnhancer, type SupportedMaterial } from ".";
 
 describe("polylineBaseEnhancer shader selection", () => {
   it("should use FlatPolyline shaders when isTexturized is true", () => {
-    const material = {
-      type: "ShaderMaterial",
-      userData: {},
-    } as unknown as SupportedMaterial;
+    const material: SupportedMaterial = new ShaderMaterial();
 
     const enhancer = createPolylineBaseEnhancer(material);
 
@@ -37,10 +35,7 @@ describe("polylineBaseEnhancer shader selection", () => {
   });
 
   it("should use PolylineFragShader when isTexturized is false", () => {
-    const material = {
-      type: "ShaderMaterial",
-      userData: {},
-    } as unknown as SupportedMaterial;
+    const material: SupportedMaterial = new ShaderMaterial();
 
     const enhancer = createPolylineBaseEnhancer(material);
 

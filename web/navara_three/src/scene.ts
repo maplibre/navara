@@ -34,8 +34,10 @@ export class TileScene extends Scene {
   layerIndex: number;
   removed = false;
   revision = 0;
-  private transparentRevision = -1;
+  // `revision` the mesh flags below were last scanned at.
+  private meshFlagsRevision = -1;
   private transparent = false;
+  private zoomDependent = false;
 
   constructor(layerId: string, layerIndex: number) {
     super();
@@ -51,20 +53,34 @@ export class TileScene extends Scene {
    * meshes are scanned again only after one.
    */
   get hasTransparentMesh(): boolean {
-    if (this.transparentRevision !== this.revision) {
-      this.transparentRevision = this.revision;
-      this.transparent = this.children.some((object) => {
-        if (!object.visible) return false;
-        const mesh = object as Mesh<BufferGeometry, Material> &
-          Partial<DrapeBakedMesh>;
-        return (
-          !!mesh.drapeTransparent ||
-          mesh.material.opacity < 1 ||
-          !!mesh.material.userData.defines?.USE_BATCH_SHOW_OPACITY
-        );
-      });
-    }
+    this.scanMeshFlags();
     return this.transparent;
+  }
+
+  /**
+   * Whether a visible mesh of this scene bakes differently at another zoom
+   * (see {@link DrapeBakedMesh}), scanned like {@link hasTransparentMesh}.
+   */
+  get hasZoomDependentMesh(): boolean {
+    this.scanMeshFlags();
+    return this.zoomDependent;
+  }
+
+  private scanMeshFlags() {
+    if (this.meshFlagsRevision === this.revision) return;
+    this.meshFlagsRevision = this.revision;
+    this.transparent = false;
+    this.zoomDependent = false;
+    for (const object of this.children) {
+      if (!object.visible) continue;
+      const mesh = object as Mesh<BufferGeometry, Material> &
+        Partial<DrapeBakedMesh>;
+      this.transparent ||=
+        !!mesh.drapeTransparent ||
+        mesh.material.opacity < 1 ||
+        !!mesh.material.userData.defines?.USE_BATCH_SHOW_OPACITY;
+      this.zoomDependent ||= !!mesh.drapeZoomDependent;
+    }
   }
 }
 

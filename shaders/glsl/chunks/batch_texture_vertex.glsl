@@ -13,7 +13,7 @@
   float batchId = NVR_BATCH_ID_EXPR;
 
   #if defined(USE_BATCH_COLOR) && defined(USE_COLOR)
-    vColor.rgb = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_COLOR).rgb;
+    vColor.rgb = nvr_batchColorAt(batchId);
   #endif
 
   #ifdef USE_BATCH_SHOW_OPACITY
@@ -36,14 +36,39 @@
 
   #ifdef USE_BATCH_HEIGHT
     addHeight = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_HEIGHT)[BATCHED_TEXTURE_COMP_HEIGHT];
+    #ifdef USE_BATCH_TRANSITION_HEIGHT
+      addHeight = mix(
+        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_HEIGHT_FROM)[BATCHED_TEXTURE_COMP_HEIGHT_FROM],
+        addHeight,
+        nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_HEIGHT_TIMING).xyz)
+      );
+    #endif
   #endif
 
   #ifdef USE_BATCH_EXTRUDED_HEIGHT
     addExtrudedHeight = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EXTRUDED_HEIGHT)[BATCHED_TEXTURE_COMP_EXTRUDED_HEIGHT];
+    #ifdef USE_BATCH_TRANSITION_EXTRUDED_HEIGHT
+      addExtrudedHeight = mix(
+        getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EXTRUDED_HEIGHT_FROM)[BATCHED_TEXTURE_COMP_EXTRUDED_HEIGHT_FROM],
+        addExtrudedHeight,
+        nvrTransitionBlend(getBatchTexel(batchId, BATCHED_TEXTURE_ROW_EXTRUDED_HEIGHT_TIMING).xyz)
+      );
+    #endif
   #endif
 
   #ifdef USE_BATCH_LINE_WIDTH
     batchLineWidth = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_LINE_WIDTH)[BATCHED_TEXTURE_COMP_LINE_WIDTH];
+    #ifdef USE_BATCH_TRANSITION_LINE_WIDTH
+    {
+      vec3 nvr_timing = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_LINE_WIDTH_TIMING).xyz;
+      float nvr_linear = nvrTransitionLinear(nvr_timing);
+      float nvr_from = getBatchTexel(batchId, BATCHED_TEXTURE_ROW_LINE_WIDTH_FROM)[BATCHED_TEXTURE_COMP_LINE_WIDTH_FROM];
+      // A negative width stands for the material's, which cannot be blended.
+      batchLineWidth = nvr_from < 0.0 || batchLineWidth < 0.0
+        ? (nvr_linear > 0.0 ? batchLineWidth : nvr_from)
+        : mix(nvr_from, batchLineWidth, nvrEase(nvr_timing.z, nvr_linear));
+    }
+    #endif
   #endif
 
   #ifdef USE_BATCH_LINE_BLUR

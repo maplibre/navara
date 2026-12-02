@@ -10,7 +10,10 @@ use bevy_ecs::{
 use navara_component::Deleted;
 use navara_core::is_pmtiles_url;
 use navara_feature_component::{
-    batch::BatchedFeature, id::FeatureId, polygon::UpdatePolygon, render::RenderableFeature,
+    batch::{BatchedFeature, UntransferredFeatureMaterials},
+    id::FeatureId,
+    polygon::UpdatePolygon,
+    render::RenderableFeature,
 };
 use navara_layer::{DeleteMvtLayerMarker, LayerId, LayerStore, MvtLayer, UpdateMvtLayerMarker};
 use navara_material::Appearance;
@@ -162,19 +165,23 @@ fn retain_layers_except(tile_source: &mut TileSource, layer_id: &str) {
     });
 }
 
-/// Apply an appearance update to the matching layer inside the source.
-fn set_layer_appearances(tile_source: &mut TileSource, layer_id: &str, appearance: &Appearance) {
+/// Apply an appearance update to the matching layer inside the source, and
+/// return its updated appearances.
+fn set_layer_appearances(
+    tile_source: &mut TileSource,
+    layer_id: &str,
+    appearance: &Appearance,
+) -> Option<Arc<Vec<Appearance>>> {
     with_source_layers(tile_source, |layers| {
-        for owned in layers {
-            if owned.layer_id == layer_id {
-                // Copy-on-write: in-flight parse tasks keep their snapshot of
-                // the previous appearances; only the source's copy is updated.
-                for a in Arc::make_mut(&mut owned.appearances) {
-                    a.set(appearance);
-                }
-            }
+        let owned = layers.iter_mut().find(|l| l.layer_id == layer_id)?;
+        // Copy-on-write: the parses in flight share the previous appearances
+        // until the caller hands them the updated ones.
+        for a in Arc::make_mut(&mut owned.appearances) {
+            a.set(appearance);
         }
-    });
+        Some(Arc::clone(&owned.appearances))
+    })
+    .flatten()
 }
 
 fn owned_layer_info(layer: &MvtLayer) -> OwnedMatchedLayerInfo {
@@ -242,6 +249,10 @@ pub fn update_mvt_layer(
     mut layer_store: ResMut<LayerStore>,
     updated: Query<(Entity, &UpdateMvtLayerMarker)>,
     mut features: Query<&mut RenderableFeature, Without<Deleted>>,
+    mut untransferred: UntransferredFeatureMaterials,
+    #[cfg(feature = "delegated_worker")] mut parsing: Query<
+        &mut crate::geometry::MvtParseFinalizeContext,
+    >,
     mut tile_sources: Query<&mut TileSource>,
     source_store: Res<navara_source::SourceStore>,
     mut qts: Query<&mut VectorTileQuadtree>,
@@ -254,6 +265,8 @@ pub fn update_mvt_layer(
 ) {
     for (e, u) in &updated {
         let layer_id = u.layer_id.clone();
+
+        untransferred.update(&layer_id, &u.appearance);
 
         for (layer_entity, mut layer, layer_res) in &mut layers {
             if layer.layer_id != layer_id {
@@ -304,11 +317,24 @@ pub fn update_mvt_layer(
                 continue;
             }
 
-            // Sync updated appearances to the source's layers for newly loaded tiles
+            // Sync updated appearances to the source's layers for newly loaded
+            // tiles, and to the tiles whose parse is in flight: they are
+            // finalized with the appearances taken when the parse was spawned.
             if let Some(layer_res) = layer_res
                 && let Ok(mut tile_source) = tile_sources.get_mut(layer_res.source)
+                && let Some(updated) =
+                    set_layer_appearances(&mut tile_source, &layer_id, &u.appearance)
             {
-                set_layer_appearances(&mut tile_source, &layer_id, &u.appearance);
+                #[cfg(feature = "delegated_worker")]
+                for mut parse in &mut parsing {
+                    for (id, appearances) in &mut parse.appearances {
+                        if *id == layer_id {
+                            *appearances = Arc::clone(&updated);
+                        }
+                    }
+                }
+                #[cfg(not(feature = "delegated_worker"))]
+                let _ = updated;
             }
         }
 
@@ -437,5 +463,173 @@ pub fn delete_mvt_layer(
         }
 
         commands.entity(e).despawn();
+    }
+}
+
+#[cfg(all(test, feature = "delegated_worker"))]
+mod test {
+    use bevy_app::{App, Update};
+    use navara_component::OrderByDistance;
+    use navara_feature_component::polygon::PolygonMarker;
+    use navara_feature_component::polyline::PolylineMarker;
+    use navara_material::{PolygonMaterial, PolylineMaterial};
+
+    use super::*;
+    use crate::geometry::MvtParseFinalizeContext;
+
+    const OLD: u32 = 0x0000ff;
+    const NEW: u32 = 0x00ff00;
+
+    fn polyline(color: u32) -> Appearance {
+        Appearance::Polyline(PolylineMaterial {
+            color,
+            ..Default::default()
+        })
+    }
+
+    fn polygon(color: u32) -> Appearance {
+        Appearance::Polygon(PolygonMaterial {
+            color,
+            ..Default::default()
+        })
+    }
+
+    /// An update must reach the features of the tiles still being built: those
+    /// whose tessellation runs in a worker task (not in the `LayerStore` yet)
+    /// and those of a tile whose parse is in flight (finalized from the
+    /// appearances the parse holds).
+    #[test]
+    fn update_reaches_features_whose_worker_task_is_in_flight() {
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        // Read when an update changes the layer's tile depth (a rebuild).
+        app.init_resource::<navara_source::SourceStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
+        app.add_systems(Update, update_mvt_layer);
+
+        let world = app.world_mut();
+        let task = world.spawn_empty().id();
+        let batched_polyline = world
+            .spawn((
+                PolylineMarker,
+                LayerId("layer".to_string()),
+                FeatureId::default(),
+                PolylineMaterial {
+                    color: OLD,
+                    ..Default::default()
+                },
+                BatchedFeature {
+                    construct_polygon_feature: None,
+                    construct_polyline_feature: Some(task),
+                    default_active: false,
+                },
+            ))
+            .id();
+        let batched_polygon = world
+            .spawn((
+                PolygonMarker,
+                LayerId("layer".to_string()),
+                FeatureId::default(),
+                PolygonMaterial {
+                    color: OLD,
+                    ..Default::default()
+                },
+                BatchedFeature {
+                    construct_polygon_feature: Some(task),
+                    construct_polyline_feature: None,
+                    default_active: false,
+                },
+            ))
+            .id();
+        let layer_appearances = Arc::new(vec![polyline(OLD), polygon(OLD)]);
+        let other_appearances = Arc::new(vec![polyline(OLD)]);
+        let source = world
+            .spawn(TileSource(Box::new(MvtSource {
+                url: String::new(),
+                layers: vec![
+                    OwnedMatchedLayerInfo {
+                        layer_id: "layer".to_string(),
+                        appearances: Arc::clone(&layer_appearances),
+                        limit_layers: None,
+                    },
+                    OwnedMatchedLayerInfo {
+                        layer_id: "other".to_string(),
+                        appearances: Arc::clone(&other_appearances),
+                        limit_layers: None,
+                    },
+                ],
+                max_zoom: 14,
+            })))
+            .id();
+        let quadtree = world.spawn_empty().id();
+        let tile_cache_manager = world.spawn_empty().id();
+        world.spawn((
+            MvtLayer {
+                layer_id: "layer".to_string(),
+                source_id: None,
+                source_layers: None,
+                appearances: vec![polyline(OLD), polygon(OLD)],
+                crs: None,
+            },
+            LayerResources {
+                layer_id: "layer".to_string(),
+                source,
+                quadtree,
+                tile_cache_manager,
+            },
+        ));
+        let rendered_tile = world.spawn_empty().id();
+        let parse = world
+            .spawn(MvtParseFinalizeContext {
+                rendered_tile,
+                tile_handle: 0,
+                tile_extent: None,
+                order: OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+                appearances: vec![
+                    ("layer".to_string(), layer_appearances),
+                    ("other".to_string(), other_appearances),
+                ],
+                pbf_handle: 0,
+                shared_pbf: false,
+            })
+            .id();
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: polyline(NEW),
+        });
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: polygon(NEW),
+        });
+
+        app.update();
+
+        let world = app.world_mut();
+        let mut tile_source = world.get_mut::<TileSource>(source).unwrap();
+        let source_appearances =
+            Arc::clone(&tile_source.downcast_mut::<MvtSource>().unwrap().layers[0].appearances);
+        assert_eq!(*source_appearances, vec![polyline(NEW), polygon(NEW)]);
+        let world = app.world();
+        assert_eq!(
+            world
+                .get::<PolylineMaterial>(batched_polyline)
+                .unwrap()
+                .color,
+            NEW
+        );
+        assert_eq!(
+            world.get::<PolygonMaterial>(batched_polygon).unwrap().color,
+            NEW
+        );
+        let appearances = &world
+            .get::<MvtParseFinalizeContext>(parse)
+            .unwrap()
+            .appearances;
+        // The parse takes the source's updated appearances, not a copy.
+        assert!(Arc::ptr_eq(&appearances[0].1, &source_appearances));
+        assert_eq!(*appearances[1].1, vec![polyline(OLD)]);
     }
 }

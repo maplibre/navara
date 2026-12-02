@@ -187,6 +187,22 @@ export type TranslateAnchor = "map" | "viewport";
 export type ExtrusionBase = "position" | "ellipsoid";
 
 /**
+ * A stop of a `polyline` layer material's `gradient`, as MapLibre's
+ * `line-gradient` takes it over `["line-progress"]`.
+ */
+type PolylineGradientStopDescription = {
+  /**
+   * Where the stop lies along the line, from `0` at its first position to `1`
+   * at its last, by length in Web Mercator over the whole line.
+   */
+  progress: number;
+  /** Color of the line at the stop. */
+  color: number;
+  /** Opacity of the line at the stop, from `0` to `1`. Defaults to `1`. */
+  opacity?: number;
+};
+
+/**
  * Helper type to narrow the material fields that wasm-bindgen generates as
  * bare `string`s to their literal unions, and its typed arrays to the plain
  * arrays the layer description accepts. One recursive pass covers them all.
@@ -216,10 +232,13 @@ type ConvertStringUnionFields<T> = {
                         ? BillboardSprite | Extract<T[K], undefined>
                         : K extends "dashArray" | "declutterPadding" | "offsets"
                           ? number[] | Extract<T[K], undefined>
-                          : T[K] extends object | undefined
-                            ? | ConvertStringUnionFields<T[K]>
+                          : K extends "gradient"
+                            ? | PolylineGradientStopDescription[]
                               | Extract<T[K], undefined>
-                            : T[K];
+                            : T[K] extends object | undefined
+                              ? | ConvertStringUnionFields<T[K]>
+                                | Extract<T[K], undefined>
+                              : T[K];
 };
 
 /**

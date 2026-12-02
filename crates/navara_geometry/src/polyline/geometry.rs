@@ -2,7 +2,7 @@ use navara_core::{CRS, Ellipsoid, LLE};
 use navara_math::Vec3;
 use radians::Radians;
 
-use crate::helpers::vec::{append_flatten_vec3, get_position, unique_with_delta_e};
+use crate::helpers::vec::{append_flatten_vec3, get_position};
 use crate::ring::ring_endpoints_coincide;
 
 use super::{
@@ -15,6 +15,13 @@ use super::{
 pub struct PolylineGeometry {
     pub attributes: PolylineGeometryAttributes,
     pub indices: Vec<u32>,
+    /// A volume line's length from its first position to its last, in meters,
+    /// measured like the lengths so far of its segments: the sum of the
+    /// straight segments between the positions placed on the ellipsoid at
+    /// height 0 (the wall bottom), after a segment longer than the granularity
+    /// is split along the geodesic. Neither the positions' heights nor the
+    /// terrain count. `None` for a flat line.
+    pub line_length: Option<f64>,
 }
 
 pub const DEFAULT_POLYLINE_GRANULARITY_METERS: f64 = 9999.;
@@ -23,6 +30,21 @@ pub const DEFAULT_POLYLINE_GRANULARITY_METERS: f64 = 9999.;
 /// the one before it is dropped. Below it, the segment's direction and the
 /// shaders' divisions by its length are noise.
 const MIN_SEGMENT_LENGTH_METERS: f64 = 1e-3;
+
+/// What a volume polyline's progress along its line (a gradient's `0` to `1`)
+/// is measured on.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub enum LineProgress {
+    /// The line has no progress.
+    #[default]
+    None,
+    /// Its own length, as [`PolylineGeometry::line_length`] measures it.
+    Length,
+    /// Its length in Web Mercator, as MapLibre's `line-progress`: the
+    /// positions are the part of a whole line between these two fractions of
+    /// that line's length, and the progress runs between them.
+    Mercator([f64; 2]),
+}
 
 pub struct PolylineGeometryOptions {
     pub positions: Vec<LLE<f64, Radians>>,
@@ -37,6 +59,8 @@ pub struct PolylineGeometryOptions {
     /// that is not actually closed (a boundary run split at a tile clip edge)
     /// still gets caps.
     pub ring: bool,
+    /// What the line's progress along it is measured on.
+    pub progress: LineProgress,
 }
 
 impl Default for PolylineGeometryOptions {
@@ -48,7 +72,82 @@ impl Default for PolylineGeometryOptions {
             clamp_to_ground: false,
             use_rte: false,
             ring: false,
+            progress: LineProgress::None,
         }
+    }
+}
+
+/// Spreads `range` over a line's vertices by their cumulative `lengths`, which
+/// start at zero: the first vertex takes `range[0]` and the last `range[1]`.
+fn spread_progress(lengths: &[f64], range: [f64; 2]) -> Vec<f64> {
+    let total = lengths.last().copied().unwrap_or(0.);
+    lengths
+        .iter()
+        .map(|length| {
+            let t = if total > 0. { length / total } else { 0. };
+            range[0] + (range[1] - range[0]) * t
+        })
+        .collect()
+}
+
+/// Web Mercator in `[0, 1]` space of a latitude and longitude in radians, with
+/// the latitude clamped where Web Mercator ends.
+fn web_mercator(lat: f64, lng: f64) -> (f64, f64) {
+    const MAX_LATITUDE: f64 = 85.051_128_779_806_59_f64 * std::f64::consts::PI / 180.;
+    let lat = lat.clamp(-MAX_LATITUDE, MAX_LATITUDE);
+    let tau = std::f64::consts::TAU;
+    (
+        lng / tau,
+        (std::f64::consts::FRAC_PI_4 + lat / 2.).tan().ln() / tau,
+    )
+}
+
+/// The progress at each wall vertex of a volume line: its length so far,
+/// measured as `progress` says, over the line's.
+fn wall_progress(
+    progress: LineProgress,
+    bottom_positions: &[f64],
+    cartographics: &[f64],
+) -> Option<Vec<f64>> {
+    let cumulative = |points: Vec<(f64, f64, f64)>| {
+        let mut so_far = 0.;
+        let mut lengths = Vec::with_capacity(points.len());
+        for (i, p) in points.iter().enumerate() {
+            if i > 0 {
+                let q = points[i - 1];
+                so_far += ((p.0 - q.0).powi(2) + (p.1 - q.1).powi(2) + (p.2 - q.2).powi(2)).sqrt();
+            }
+            lengths.push(so_far);
+        }
+        lengths
+    };
+    match progress {
+        LineProgress::None => None,
+        LineProgress::Length => Some(spread_progress(
+            &cumulative(
+                bottom_positions
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|p| (p[0], p[1], p[2]))
+                    .collect(),
+            ),
+            [0., 1.],
+        )),
+        LineProgress::Mercator(range) => Some(spread_progress(
+            &cumulative(
+                cartographics
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
+                    .map(|c| {
+                        let (x, y) = web_mercator(c[0], c[1]);
+                        (x, y, 0.)
+                    })
+                    .collect(),
+            ),
+            range,
+        )),
     }
 }
 
@@ -58,36 +157,34 @@ pub fn create_polyline_geometry(
     options: PolylineGeometryOptions,
 ) -> Option<PolylineGeometry> {
     let granularity = options.granularity;
-    let crs = &options.crs;
-    let positions = &options.positions;
-    let cartographics = match crs {
-        CRS::Geographic => positions,
+    let mut cartographics = match options.crs {
+        CRS::Geographic => options.positions,
 
         // TODO: Convert it to geographic coordinates system
         CRS::Geocentric => unimplemented!(),
         CRS::ESPG { code: _code } => unimplemented!(),
     };
 
-    // `unique_with_delta_e` filters duplicates globally, so it also strips a
-    // repeated first vertex, which would drop a real segment. Detect the repeat
-    // first and restore it after filtering — this is about not losing data, so
-    // it applies to every polyline, ring or not.
-    let is_closed_ring = cartographics.len() > 3
-        && cartographics
-            .first()
-            .zip(cartographics.last())
-            .is_some_and(|(first, last)| {
-                (first.lng.val() - last.lng.val()).abs() <= 1e-9
-                    && (first.lat.val() - last.lat.val()).abs() <= 1e-9
-                    && (first.height.val() - last.height.val()).abs() <= 1e-9
-            });
-    let mut cartographics = unique_with_delta_e(cartographics, 9);
+    // Only a polygon ring joins at its repeated vertex. An open polyline that
+    // happens to return to its start keeps both caps, and a ring left open by
+    // tile clipping has no repeated vertex to join.
+    let xy = |c: &LLE<f64, Radians>| (c.lng.val(), c.lat.val());
+    let closing_vertex = (options.ring
+        && cartographics.len() > 3
+        && ring_endpoints_coincide(
+            xy(&cartographics[0]),
+            xy(&cartographics[cartographics.len() - 1]),
+        ))
+    .then(|| cartographics.pop())
+    .flatten();
+
     // A step that leaves the wall's bottom in place would make a zero-length
     // segment: one only in height (the wall is built at fixed heights), or
     // between two coordinates of one point (a longitude of ±180°, a pole).
+    let bottom = |c: &LLE<f64, Radians>| get_position(ellipsoid, c, WALL_INITIAL_MIN_HEIGHT);
     let mut previous_bottom: Option<Vec3> = None;
     cartographics.retain(|cartographic| {
-        let bottom = get_position(ellipsoid, cartographic, WALL_INITIAL_MIN_HEIGHT);
+        let bottom = bottom(cartographic);
         let keep = previous_bottom
             .is_none_or(|previous| previous.distance(bottom) > MIN_SEGMENT_LENGTH_METERS);
         if keep {
@@ -95,14 +192,19 @@ pub fn create_polyline_geometry(
         }
         keep
     });
-    let restored_closing_vertex = is_closed_ring && cartographics.len() >= 3;
-    if restored_closing_vertex {
-        cartographics.push(cartographics[0]);
+    // The closing vertex stays, so the ring ends where it starts; the vertices
+    // before it that its step would leave in place go instead.
+    if let Some(closing_vertex) = closing_vertex {
+        let closing_bottom = bottom(&closing_vertex);
+        while cartographics
+            .last()
+            .is_some_and(|c| bottom(c).distance(closing_bottom) <= MIN_SEGMENT_LENGTH_METERS)
+        {
+            cartographics.pop();
+        }
+        cartographics.push(closing_vertex);
     }
-    // Only a polygon ring joins at its repeated vertex. An open polyline that
-    // happens to return to its start keeps both caps, and a ring left open by
-    // tile clipping has no repeated vertex to join.
-    let closed_ring = options.ring && restored_closing_vertex;
+    let closed_ring = closing_vertex.is_some() && cartographics.len() > 3;
     let cartographics_length = cartographics.len();
 
     if cartographics_length < 2 {
@@ -235,7 +337,12 @@ pub fn create_polyline_geometry(
         end_cartographic.lng.val(),
     ]);
 
-    let (attributes, indices) = generate_geometry_attributes(
+    let wall_progress = wall_progress(
+        options.progress,
+        &bottom_positions_array,
+        &cartographics_array,
+    );
+    let (attributes, indices, line_length) = generate_geometry_attributes(
         bottom_positions_array,
         top_positions_array,
         normals_array,
@@ -243,11 +350,13 @@ pub fn create_polyline_geometry(
         options.clamp_to_ground,
         options.use_rte,
         closed_ring,
+        wall_progress,
     );
 
     Some(PolylineGeometry {
         attributes,
         indices,
+        line_length: Some(line_length),
     })
 }
 
@@ -409,15 +518,6 @@ fn duplicate_vertex_at_distance(
     index
 }
 
-/// `1` when a flat line's end point `position` is an end of the line itself,
-/// `0` when a tile clip cut the line there. A tile clips its lines on or
-/// outside its own square, `[-1, 1]` in the flat positions' units, so only an
-/// end strictly inside that square is the line's own. An end of the line that
-/// lies outside the square is drawn by the tile it lies in.
-fn flat_line_end_mask(position: navara_math::Vec3) -> u32 {
-    (position.x.abs() < 1. && position.y.abs() < 1.) as u32
-}
-
 /// Compute the 90-degree-counterclockwise perpendicular ("left normal") of
 /// a 2D unit direction vector `(dx, dy)`.
 #[inline]
@@ -436,6 +536,15 @@ pub struct FlatPolylineGeometryOptions {
     /// Whether these positions are a polygon ring; see
     /// [`PolylineGeometryOptions::ring`].
     pub ring: bool,
+    /// Whether the first and last positions are ends of the line itself or
+    /// points where a tile clip cut it; see [`crate::PolylineFlags::ends`].
+    /// A closed ring has no ends.
+    pub ends: (bool, bool),
+    /// The fractions of the whole line's length at which these positions start
+    /// and end, as [`LineProgress::Mercator`]; `None` when unknown. The
+    /// positions' units are Web Mercator's, so the progress runs between them
+    /// by the positions' own length.
+    pub progress: Option<[f64; 2]>,
 }
 
 impl Default for FlatPolylineGeometryOptions {
@@ -444,6 +553,8 @@ impl Default for FlatPolylineGeometryOptions {
             positions: vec![],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         }
     }
 }
@@ -754,10 +865,13 @@ pub fn create_flat_polyline_geometry(
         (line_start / FLAT_LINE_DISTANCE_HIGH_STEP).floor() * FLAT_LINE_DISTANCE_HIGH_STEP;
     let line_start_low = (line_start - line_start_high) as f32;
     let line_length = distances[n - 1];
-    let line_ends = if closed {
-        0
-    } else {
-        flat_line_end_mask(positions[0]) | flat_line_end_mask(positions[n - 1]) << 1
+    // Every tile that holds an end of the line, its own or one in its clip
+    // buffer, caps it; the bake keeps only the part inside the tile. An end
+    // outside a tile by more than the buffer but by less than half the line
+    // width has its cap cut at that tile's edge, as the line's sides are.
+    let line_ends = match options.ends {
+        _ if closed => 0,
+        (start, end) => start as u32 | (end as u32) << 1,
     };
     let mut line_distance_and_ends = Vec::with_capacity(vertex_count as usize * 4);
     for vertex in 0..vertex_count as usize {
@@ -768,6 +882,24 @@ pub fn create_flat_polyline_geometry(
             line_ends as f32,
         ]);
     }
+
+    // Every vertex's distance along the line, cap and seam copies included,
+    // spread over the range.
+    let line_progress = options.progress.map(|[start, end]| {
+        let length = f64::from(line_length);
+        let progress = (0..vertex_count as usize)
+            .map(|vertex| {
+                let distance = f64::from(right_normal_and_tex_y[vertex * 4 + 2]);
+                let t = if length > 0. {
+                    (distance / length).clamp(0., 1.)
+                } else {
+                    0.
+                };
+                (start + (end - start) * t) as f32
+            })
+            .collect();
+        crate::FloatAttribute::new(progress, 1)
+    });
 
     Some(PolylineGeometry {
         attributes: PolylineGeometryAttributes {
@@ -787,8 +919,10 @@ pub fn create_flat_polyline_geometry(
             batch_index: None,
             line_segments: None,
             line_distance_and_ends: Some(crate::FloatAttribute::new(line_distance_and_ends, 4)),
+            line_progress,
         },
         indices,
+        line_length: None,
     })
 }
 
@@ -798,8 +932,8 @@ mod test {
     use radians::Degrees;
 
     use super::{
-        FlatPolylineGeometryOptions, PolylineGeometryOptions, create_flat_polyline_geometry,
-        create_polyline_geometry, perp,
+        FlatPolylineGeometryOptions, LineProgress, PolylineGeometryOptions,
+        create_flat_polyline_geometry, create_polyline_geometry, perp, web_mercator,
     };
 
     #[test]
@@ -887,8 +1021,7 @@ mod test {
         };
         let open = square(false);
         let closed = square(true);
-        // The global duplicate filter must not strip the ring-closing vertex:
-        // a closed ring renders one more segment than the open path.
+        // A closed ring renders one more segment than the open path.
         assert!(
             closed.attributes.position.data.len() > open.attributes.position.data.len(),
             "closing segment was dropped"
@@ -987,6 +1120,57 @@ mod test {
         }
     }
 
+    /// Segments in a volume line's segment table.
+    fn volume_segment_count(positions: Vec<navara_core::LLE<f64, radians::Radians>>) -> usize {
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions,
+                granularity: 0.0,
+                use_rte: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        geometry.attributes.line_segments.unwrap().data.len()
+            / (crate::polyline::LINE_SEGMENT_TEXELS * 4)
+    }
+
+    #[test]
+    fn line_through_one_vertex_twice_keeps_every_vertex() {
+        // standard: Cesium GroundPolylineGeometry (arrayRemoveDuplicates removes adjacent duplicates only)
+        // ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L591
+        let figure_eight = [
+            (0.0, 0.0),
+            (0.1, 0.1),
+            (0.2, 0.0),
+            (0.2, 0.2),
+            (0.1, 0.1),
+            (0.0, 0.2),
+        ];
+        let positions = figure_eight
+            .iter()
+            .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
+            .collect();
+        assert_eq!(volume_segment_count(positions), 5);
+    }
+
+    #[test]
+    fn line_keeps_vertices_a_third_of_a_meter_apart() {
+        // standard: Cesium GroundPolylineGeometry removes a position equal to the one before it (Cartographic.equalsEpsilon, 1e-10 rad); a volume line drops a position whose wall bottom lies within 1 mm of the one before it, a superset of that
+        // ref: https://github.com/CesiumGS/cesium/blob/165e0fb4fcc9a448b15de6a2df46db23c71fffda/packages/engine/Source/Core/GroundPolylineGeometry.js#L591
+        // Two positions 0.3 m apart along a parallel (5.8e-8 rad at 35.6°N)
+        // are two segment ends.
+        let lng = f64::from(139.7_f64.to_radians() as f32);
+        let lat = 35.6_f64.to_radians();
+        let at = |lng: f64, lat: f64| LLE::<f64, radians::Radians>::from_float(lng, lat, 0.);
+        let a = at(lng, lat);
+        let b = at(lng + 5.8e-8, lat);
+        let bottom = |p| crate::helpers::vec::get_position(WGS84_64, &p, 0.);
+        assert!((bottom(a).distance(bottom(b)) - 0.3).abs() < 0.01);
+        assert_eq!(volume_segment_count(vec![a, b, at(lng, lat + 1e-5)]), 2);
+    }
+
     #[test]
     fn it_computes_flat_polyline_geometry() {
         use navara_math::Vec3;
@@ -996,6 +1180,8 @@ mod test {
             positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1012,6 +1198,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1032,6 +1220,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1057,6 +1247,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1194,6 +1386,8 @@ mod test {
                 positions,
                 width: 1.0,
                 ring: true,
+                ends: (true, true),
+                progress: None,
             })
             .unwrap()
         };
@@ -1238,6 +1432,8 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1269,6 +1465,146 @@ mod test {
         );
     }
 
+    /// A flat line's progress runs from the start to the end of its range by
+    /// its own length, which is Web Mercator's: (0,0) → (3,0) → (3,1) is three
+    /// quarters along at its corner. The corner's vertices take that progress,
+    /// and the bevel adds none of its own.
+    #[test]
+    fn flat_polyline_spreads_its_progress_range_by_length() {
+        use navara_math::Vec3;
+
+        let geometry = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
+            positions: vec![
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(3.0, 0.0, 0.0),
+                Vec3::new(3.0, 1.0, 0.0),
+            ],
+            width: 0.1,
+            ring: false,
+            ends: (true, true),
+            progress: Some([0.2, 0.6]),
+        })
+        .unwrap();
+
+        let progress = geometry.attributes.line_progress.unwrap();
+        assert_eq!(progress.size, 1);
+        let distances = &geometry.attributes.right_normal_and_line_length.data;
+        assert_eq!(progress.data.len(), distances.len() / 4);
+        for (vertex, &p) in progress.data.iter().enumerate() {
+            let expected = 0.2 + 0.4 * distances[vertex * 4 + 2] / 4.0;
+            assert!(
+                (p - expected).abs() < 1e-6,
+                "vertex {vertex}: {p} != {expected}"
+            );
+        }
+        assert!(progress.data.contains(&0.2));
+        assert!(progress.data.iter().any(|&p| (p - 0.5).abs() < 1e-6));
+        assert!(progress.data.contains(&0.6));
+    }
+
+    #[test]
+    fn flat_polyline_without_a_range_has_no_progress() {
+        use navara_math::Vec3;
+
+        let geometry = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
+            positions: vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+            ..Default::default()
+        })
+        .unwrap();
+        assert!(geometry.attributes.line_progress.is_none());
+    }
+
+    /// Each segment's eight vertices carry the progress at its start and end.
+    /// By length, that is the length so far over the line's length; the first
+    /// segment of two equal ones runs from 0 to 0.5.
+    #[test]
+    fn volume_polyline_progress_by_length() {
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions: vec![
+                    LLE::<f64, Degrees>::from_float(0.00, 0., 0.).rad(),
+                    LLE::<f64, Degrees>::from_float(0.01, 0., 0.).rad(),
+                    LLE::<f64, Degrees>::from_float(0.02, 0., 0.).rad(),
+                ],
+                progress: LineProgress::Length,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let progress = geometry.attributes.line_progress.unwrap();
+        assert_eq!(progress.size, 2);
+        assert_eq!(progress.data.len(), 2 * 8 * 2);
+        let segments: Vec<[f32; 2]> = progress
+            .data
+            .as_chunks::<16>()
+            .0
+            .iter()
+            .map(|segment| {
+                // Every vertex of the segment carries the same pair.
+                assert!(
+                    segment
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .all(|v| v[..] == segment[..2])
+                );
+                [segment[0], segment[1]]
+            })
+            .collect();
+        assert_eq!(segments[0][0], 0.0);
+        assert!((segments[0][1] - 0.5).abs() < 1e-6);
+        assert_eq!(segments[0][1], segments[1][0]);
+        assert_eq!(segments[1][1], 1.0);
+    }
+
+    /// By Web Mercator length, as MapLibre measures `line-progress`, a line
+    /// north along a meridian to 60°N, then 1° east, turns at a different
+    /// progress than by meters: Web Mercator stretches the first part and keeps
+    /// the second at a full degree of longitude. The progress spreads over the
+    /// given range.
+    #[test]
+    fn volume_polyline_progress_by_web_mercator_length() {
+        let positions = vec![
+            LLE::<f64, Degrees>::from_float(0., 0., 0.).rad(),
+            LLE::<f64, Degrees>::from_float(0., 60., 0.).rad(),
+            LLE::<f64, Degrees>::from_float(1., 60., 0.).rad(),
+        ];
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions,
+                // No splitting, so the corner is a wall vertex of its own.
+                granularity: 1e9,
+                progress: LineProgress::Mercator([0.5, 1.0]),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+
+        let (x0, y0) = web_mercator(0., 0.);
+        let (x1, y1) = web_mercator(60f64.to_radians(), 0.);
+        let (x2, y2) = web_mercator(60f64.to_radians(), 1f64.to_radians());
+        let first = (x1 - x0).hypot(y1 - y0);
+        let second = (x2 - x1).hypot(y2 - y1);
+        let corner = 0.5 + 0.5 * first / (first + second);
+
+        let progress = geometry.attributes.line_progress.unwrap().data;
+        assert_eq!(progress[0], 0.5);
+        assert!(
+            (f64::from(progress[1]) - corner).abs() < 1e-6,
+            "{} != {corner}",
+            progress[1]
+        );
+        assert_eq!(progress[16], progress[1]);
+        assert_eq!(progress[17], 1.0);
+        // By meters (60° of a meridian, then a degree of a parallel at 60°)
+        // the corner would lie elsewhere.
+        let meters_corner = 0.5 + 0.5 * 60. / (60. + 60f64.to_radians().cos());
+        assert!((corner - meters_corner).abs() > 1e-3);
+    }
+
     #[test]
     fn flat_polyline_bevel_at_sharp_angle() {
         use navara_math::Vec3;
@@ -1283,6 +1619,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1407,6 +1745,8 @@ mod test {
             positions: vec![Vec3::new(0.0, 0.0, 2.75), Vec3::new(3.0, 0.0, 5.75)],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1436,6 +1776,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
 
@@ -1475,6 +1817,8 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
         let distances = flat_distances(&geometry);
@@ -1631,6 +1975,72 @@ mod test {
     }
 
     #[test]
+    fn volume_line_length_ends_its_last_segment() {
+        use crate::polyline::LINE_SEGMENT_TEXELS;
+
+        // A gradient's progress is the length so far over the line's length:
+        // 0 where the first segment starts, 1 where the last one ends.
+        let corners = [(0.0, 0.0), (0.1, 0.0), (0.1, 0.1), (0.0, 0.1), (0.0, 0.0)];
+        for ring in [false, true] {
+            let geometry = create_polyline_geometry(
+                WGS84_64,
+                PolylineGeometryOptions {
+                    positions: corners
+                        .iter()
+                        .map(|&(lng, lat)| LLE::<f64, Degrees>::from_float(lng, lat, 0.).rad())
+                        .collect(),
+                    granularity: 0.0,
+                    use_rte: true,
+                    ring,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let table = geometry
+                .attributes
+                .line_segments
+                .as_ref()
+                .unwrap()
+                .data
+                .clone();
+            let starts: Vec<(f64, f64)> = table
+                .chunks(LINE_SEGMENT_TEXELS * 4)
+                .map(|entry| {
+                    let length = (entry[8] as f64)
+                        .hypot(entry[9] as f64)
+                        .hypot(entry[10] as f64);
+                    (entry[3] as f64 + entry[7] as f64, length)
+                })
+                .collect();
+            assert_eq!(starts.len(), 4);
+            assert_eq!(starts[0].0, 0.0);
+            let (last_start, last_length) = starts[3];
+            let line_length = geometry.line_length.unwrap();
+            assert!(
+                (line_length - (last_start + last_length)).abs() < 1e-2,
+                "ring {ring}: length {line_length} but the last segment ends at {}",
+                last_start + last_length
+            );
+            // Four sides of 0.1 degrees near the equator.
+            assert!((line_length - 4.0 * 11_100.0).abs() < 200.0);
+        }
+
+        // A flat line's positions are in tile units, not meters.
+        let flat = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
+            positions: vec![
+                navara_math::Vec3::new(0.0, 0.0, 0.0),
+                navara_math::Vec3::new(0.5, 0.0, 0.0),
+            ],
+            width: 1.0,
+            ring: false,
+            ends: (true, true),
+            progress: None,
+        })
+        .unwrap();
+        assert_eq!(flat.line_length, None);
+    }
+
+    #[test]
     fn rte_closed_ring_marks_its_segments() {
         use crate::polyline::LINE_SEGMENT_TEXELS;
 
@@ -1659,6 +2069,49 @@ mod test {
         assert_eq!(table(true), [-1., -2., -3., -4.]);
         // The same positions as an open line have two ends.
         assert_eq!(table(false), [0., 1., 2., 3.]);
+    }
+
+    #[test]
+    fn ring_stays_closed_when_its_closing_vertex_repeats_the_one_before_in_height_only() {
+        // user: a ring that repeats its first vertex is joined at that seam (PolylineGeometryOptions::ring)
+        use crate::polyline::LINE_SEGMENT_TEXELS;
+
+        // The vertex before the closing one is the first vertex 5 m up: the
+        // wall bottoms of the two coincide, so the closing vertex is dropped
+        // as a zero-length step.
+        let corners = [
+            (0.0, 0.0, 0.),
+            (0.1, 0.0, 0.),
+            (0.1, 0.1, 0.),
+            (0.0, 0.1, 0.),
+            (0.0, 0.0, 5.),
+            (0.0, 0.0, 0.),
+        ];
+        let geometry = create_polyline_geometry(
+            WGS84_64,
+            PolylineGeometryOptions {
+                positions: corners
+                    .iter()
+                    .map(|&(lng, lat, height)| {
+                        LLE::<f64, Degrees>::from_float(lng, lat, height).rad()
+                    })
+                    .collect(),
+                granularity: 0.0,
+                use_rte: true,
+                ring: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let marks: Vec<f32> = geometry
+            .attributes
+            .line_segments
+            .unwrap()
+            .data
+            .chunks(LINE_SEGMENT_TEXELS * 4)
+            .map(|entry| entry[11])
+            .collect();
+        assert_eq!(marks, [-1., -2., -3., -4.]);
     }
 
     /// `(line length, end mask)` carried by each vertex of a flat polyline.
@@ -1701,6 +2154,8 @@ mod test {
             ],
             width: 1.0,
             ring: false,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
         assert!(flat_positions_lie_in_the_plane(&geometry));
@@ -1710,31 +2165,49 @@ mod test {
     }
 
     #[test]
-    fn flat_polyline_has_no_end_where_a_tile_clipped_it() {
+    fn flat_polyline_takes_its_ends_from_the_clip() {
         use navara_math::Vec3;
 
-        let ends = |positions: Vec<Vec3>| {
+        let ends = |positions: Vec<Vec3>, ends| {
             let geometry = create_flat_polyline_geometry(FlatPolylineGeometryOptions {
                 positions,
                 width: 1.0,
                 ring: false,
+                ends,
+                progress: None,
             })
             .unwrap();
             flat_line_ends(&geometry)[0].1
         };
-        // Clipped in the tile's buffer at the start.
+        // An end of the line on the tile's edge, or in its buffer, is its own.
         assert_eq!(
-            ends(vec![Vec3::new(-1.0625, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)]),
+            ends(
+                vec![Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.03, 0.0, 0.0)],
+                (true, true)
+            ),
+            3.0
+        );
+        // A cut inside the square is not, though no clip cuts there.
+        assert_eq!(
+            ends(
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)],
+                (false, true)
+            ),
             2.0
         );
-        // Clipped on the tile's edge at the end.
         assert_eq!(
-            ends(vec![Vec3::new(0.5, 0.0, 0.0), Vec3::new(0.5, 1.0, 0.0)]),
+            ends(
+                vec![Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.5, 0.0, 0.0)],
+                (true, false)
+            ),
             1.0
         );
         // Clipped at both.
         assert_eq!(
-            ends(vec![Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)]),
+            ends(
+                vec![Vec3::new(-1.0, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0)],
+                (false, false)
+            ),
             0.0
         );
     }
@@ -1752,6 +2225,8 @@ mod test {
             ],
             width: 1.0,
             ring: true,
+            ends: (true, true),
+            progress: None,
         })
         .unwrap();
         assert!(flat_positions_lie_in_the_plane(&geometry));

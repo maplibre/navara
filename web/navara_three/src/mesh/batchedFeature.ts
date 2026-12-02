@@ -12,13 +12,21 @@ import invariant from "tiny-invariant";
 
 import {
   BATCHED_ATTRIBUTE_NAMES,
+  batchTransitionDefault,
   initBatchedMaterial,
+  setBatchTransitionListener,
   updateBatchAttribute,
+  updateBatchTransition,
   type BatchedAttributeName,
   type BatchTextureSupport,
+  type BatchTransitionKey,
+  type BatchTransitionStart,
+  type BatchTransitionTiming,
+  type BatchTransitionValue,
 } from "../batchTexture";
 import type { CustomObject3DEventMap } from "../object3DEvent";
 
+import type { BatchTransitionTarget } from "./batchTransitionTarget";
 import { PickableMesh } from "./pickableMesh";
 
 export type BatchedFeatureAttributes<
@@ -34,9 +42,11 @@ export class BatchedFeatureMesh<
   E extends CustomObject3DEventMap = CustomObject3DEventMap,
 >
   extends Mesh<Buf, M, E>
-  implements PickableMesh
+  implements PickableMesh, BatchTransitionTarget
 {
   batchLength?: number;
+  /** Told when the transitions of this mesh start running and when they end. */
+  _onTransitionChange?: (running: boolean) => void;
   static _isBatchedAttributeName(v: string): v is BatchedAttributeName {
     return BATCHED_ATTRIBUTE_NAMES.includes(v as BatchedAttributeName);
   }
@@ -68,6 +78,13 @@ export class BatchedFeatureMesh<
       ...this._getBatchTextureSupport(),
       batchLength: 0,
     });
+    // A draped mesh re-bakes its tiles on `needsUpdate`, so a running
+    // transition has to dispatch it on every frame.
+    setBatchTransitionListener(this.material, {
+      start: () => this._onTransitionChange?.(true),
+      frame: () => this.needsUpdate(),
+      end: () => this._onTransitionChange?.(false),
+    });
   }
 
   _initBatchDataTexture(): void {
@@ -94,6 +111,37 @@ export class BatchedFeatureMesh<
 
     if (wrote) this.needsUpdate();
     return wrote;
+  }
+
+  /**
+   * Starts a transition of one batch (see {@link updateBatchTransition}).
+   * Returns whether anything was written.
+   */
+  _updateBatchTransition(
+    batchId: number,
+    key: BatchTransitionKey,
+    to: BatchTransitionValue,
+    start: BatchTransitionStart,
+    timing: BatchTransitionTiming,
+    now: number,
+  ): boolean {
+    const wrote = updateBatchTransition(
+      this.material,
+      batchId,
+      key,
+      to,
+      start,
+      timing,
+      now,
+    );
+
+    if (wrote) this.needsUpdate();
+    return wrote;
+  }
+
+  /** See {@link BatchTransitionTarget._layerTransitionValue}. */
+  _layerTransitionValue(key: BatchTransitionKey, out: number[]): void {
+    batchTransitionDefault(key, out);
   }
 
   needsUpdate() {

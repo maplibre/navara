@@ -15,8 +15,13 @@ in vec4 right_normal_and_line_length;
 uniform vec3 minMaxHeightAndWidth;
 // Drape render-target side length in texels (TileTextureCompositor.size).
 uniform float uDrapeRtSize;
+// Drape texels per pixel of line width on the terrain tile being baked: the
+// width is in pixels at the view's zoom (see drapeLineScale.ts).
+uniform float uDrapeTexelsPerPixel;
 
 flat out float nvr_vBatchId;
+// Opacity of a line thinner than one drape texel, drawn one texel wide.
+flat out float nvr_vLineWidthFade;
 
 #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
 #include chunks/line_blur_antialias;
@@ -52,6 +57,12 @@ out vec2 nvr_vLineDashDistance;
 flat out vec2 nvr_vLineDashUnit;
 #endif
 
+#ifdef NVR_LINE_GRADIENT
+// The vertex's progress along the whole line.
+in float nvr_lineProgress;
+out float nvr_vLineProgress;
+#endif
+
 void main() {
     #include <begin_vertex>
     #include <color_vertex>
@@ -65,12 +76,15 @@ void main() {
     #include chunks/batch_texture_vertex;
 
     nvr_vBatchId = attrBatchId;
+    #ifdef NVR_LINE_GRADIENT
+        nvr_vLineProgress = nvr_lineProgress;
+    #endif
 
     // Miter joint: normal direction and signed miter length are packed in the attribute
     vec2 miterNormal = right_normal_and_line_length.xy;
     float miterLength = right_normal_and_line_length.w; // signed: +/- for left/right, scaled for miter
 
-    // Line width in normalized coordinates (width is in pixels, need to scale)
+    // Line width in drape texels from the width in pixels.
     // Use batchLineWidth when >= 0.0, otherwise fall back to default width.
     // Negative batchLineWidth indicates "use default width from minMaxHeightAndWidth.z"
     #ifdef USE_BATCH_LINE_WIDTH
@@ -78,6 +92,14 @@ void main() {
     #else
         float baseWidth = minMaxHeightAndWidth.z;
     #endif
+    baseWidth *= uDrapeTexelsPerPixel;
+    // A line thinner than a texel would miss most coverage samples: draw it
+    // one texel wide and fade it by its width.
+    nvr_vLineWidthFade = 1.0;
+    if (baseWidth > 0.0 && baseWidth < 1.0) {
+        nvr_vLineWidthFade = baseWidth;
+        baseWidth = 1.0;
+    }
     #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
         // Negative batchLineBlur follows the material's blur.
         #ifdef USE_BATCH_LINE_BLUR
@@ -85,7 +107,8 @@ void main() {
         #else
             float nvr_blur = uLineBlur;
         #endif
-        // The drape's pixel is a texel, as width maps one pixel to one, so
+        nvr_blur *= uDrapeTexelsPerPixel;
+        // The antialiasing pixel is a drape texel, the bake's own pixel, so
         // a bake does not depend on the view's pixel ratio.
         float nvr_antialias = nvr_lineBlurAntialias(nvr_blur, baseWidth, 1.0);
         float nvr_drawnWidth = baseWidth + nvr_antialias;
@@ -135,9 +158,9 @@ void main() {
         nvr_vLineDashCoord = vec2(nvr_distance * nvr_toTexels, sign(miterLength) * 0.5 * nvr_drawnWidth);
         nvr_vLineDashDistance = line_distance_and_ends.xy;
         // The pattern's unit is the line width rounded up to a power of two of
-        // the position's units. A drape level has half the texel size of the
-        // one above, so the unit halves with it, and the periods of the finer
-        // level keep every boundary of the coarser one.
+        // the position's units. Every drape level draws a line at one width
+        // on the ground, so the levels take one unit and continue one
+        // pattern.
         nvr_vLineDashUnit = vec2(ceil(log2(baseWidth / nvr_toTexels)), nvr_toTexels);
         // A round or square cap pushes the vertices at the line's own ends, at
         // distance zero and at its length, half a line width out along it.

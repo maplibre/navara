@@ -103,6 +103,30 @@ The shaders need each fragment's distance along the line. The geometry builders
   `−(n + 1)`, which tells its seam from two ends. From it a fragment finds
   its line's first segment and binary-searches the lengths so far, which
   increase along the line, for the segment holding any length.
+- **Gradients read a progress baked into the geometry.** The geometry
+  builders write `line_progress` (`nvr_lineProgress`): per vertex on the
+  flat path, and per segment (the progress at its start and end, on each of
+  its eight vertices) on the volume path, where the fragment interpolates by
+  its distance along the segment. A `PolylineMeshDesc` measures it by its
+  own length (`LineProgress::Length`, the length `lineLength` reports). A
+  layer line measures it as MapLibre's `line-progress`
+  (`LineProgress::Mercator`), and only for a `geojson` source with
+  `lineMetrics` (`GeoJsonSource::line_metrics`, read when the layer is
+  built): the GeoJSON tiler records where each piece it
+  clips out of a line starts and ends on the whole line, as fractions of its
+  Web Mercator length taken before simplification (`TileLine::progress`); the
+  range travels to the builder per line as `line_progress`, beside the line's
+  `PolylineFlags`, and the builder spreads it over the piece by its own length. A polygon
+  outline has no progress: its vertices carry `-1`, which the shaders draw
+  with the gradient's color at progress 0 (`nvr_uLineGradientStart`), as
+  MapLibre does. Vector tiles and `geojson` sources without `lineMetrics`
+  build, send and keep no progress (`GeometryGroups::line_metrics` off, an
+  empty `line_progress`) and draw without a gradient, with one warning.
+  The stops are baked into a ramp texture over the progress range the
+  mesh's lines cover (`bakeLineGradientRamp`; the worker returns the range,
+  `line_progress_range`, from each line's ends), as MapLibre bakes one per
+  tile's piece of a line, widened up to 4096 texels (and the device's
+  texture size) so that close stops keep about four texels apart.
 - **Upload on first dash.** A line that is never dashed never uploads its
   dash data. The flat mesh keeps `line_distance_and_ends` off the geometry
   until it registers a pattern other than the solid row, or any per-feature
@@ -118,10 +142,33 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   square (the display bake clips it in the stencil), so a cap at a clip end
   would draw over the neighbor's line. Every vertex of a
   flat line therefore carries the line's length and which of its ends are its
-  own, in `line_distance_and_ends.zw`. A tile clips its lines on or outside
-  its own square, `[-1, 1]` in the positions' units, so only an end strictly
-  inside the square is the line's own; an own end outside it is drawn by the
-  tile it lies in, and a closed ring has none.
+  own, in `line_distance_and_ends.zw`; a closed ring has none. A GeoJSON
+  source knows them: its clip (`navara_geojson_vt`) marks the points it cuts,
+  and the flags travel to the builder as `PolylineFlags`. Every tile holding
+  an own end, inside its square or in its clip buffer, caps it, and the bake
+  keeps the part inside the tile, so an end on or near a tile edge gets its
+  whole cap. The buffer is 64/4096 of the vector tile by default
+  (`GeoJsonVtOptions`). A tile's clip holds no end lying outside the tile by
+  more than the buffer, so such an end closer to the edge than half the line
+  width, the cap's reach, has its cap cut there, like the sides of a line
+  running along the edge; an end on the edge or within the buffer gets its
+  whole cap at any width. A draped line is drawn at its width in pixels at
+  the view's quantized zoom (`drapeLineScale.ts`), where a vector tile of
+  level `z` spans `512 · 2^(zoom − z)` pixels, so the buffer is
+  `8 · 2^(zoom − z)` pixels, and a line up to twice that wide, 16 px when
+  the tile's level is the zoom, never has a cap cut. A vector tile does not
+  say which ends are cuts, so the MVT parser infers them
+  (`is_own_line_end`). It assumes a tiler clips all lines of a tile layer on
+  one rectangle, their buffer past the tile's square, so the farthest any
+  line coordinate of the layer lies outside the square marks that
+  rectangle, and an end on it is a cut. Points and polygons are left out, as
+  a tiler may give them a larger buffer (Planetiler sets one per feature).
+  Where lines of one layer have different buffers, the cut points of those
+  with the smaller one get caps, hidden wherever the bake clips the source to
+  its tile. Every other end is the line's own, in the buffer or on the edge
+  too. An own end lying exactly on the rectangle is taken as a cut, and so
+  is, in a layer whose lines the clip cut nowhere, an end lying as far out
+  as the farthest line coordinate.
 - **Flat: drawing the cap.** For a round or square cap, the vertex shader
   pushes the vertices at an own end half a line width out, extending the
   distance along the line with them, and the fragment shader cuts the cap
@@ -219,11 +266,10 @@ line.
 The flat path therefore lays the pattern out along the original line
 (`line_distance_and_ends.xy`), from its start, in a unit of the line width
 rounded up to a power of two of the position's units (`nvr_vLineDashUnit`).
-A drape level has
-half the texel size of the one above, so the unit halves with it: the periods
-of a finer bake keep every boundary of a coarser one, and the dashes of two
-tiles at different levels line up, one size apart, without a cut at the tile
-edge. The phase uses the same integer reduction as the volume path, with
+Every drape level draws a line at one width on the ground, its width in
+pixels at the view's quantized zoom (`drapeLineScale.ts`), so every level
+takes the same unit and the dashes of two tiles at different levels line up
+without a cut at the tile edge. The phase uses the same integer reduction as the volume path, with
 `FLAT_LINE_DISTANCE_HIGH_STEP` as the step.
 
 ## Constraints

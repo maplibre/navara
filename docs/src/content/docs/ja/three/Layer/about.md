@@ -57,6 +57,30 @@ layer.update({ type: "raster", source: imagery, raster: { opacity: 0.5 } });
 layer.delete();
 ```
 
+## Transition :since[0.3.2]
+
+`vector` レイヤーの [`evaluate()`](../../../three/api/feature-evaluator/#transition-type) コールバックが値と一緒に `transition` を返すと、地物は新しい値へ即座にではなく指定した時間をかけて移ります。補間は GPU で行われるので、どれだけ長く続いても評価は 1 回で済みます。transition に対応するのはポリゴンとポリラインです。
+
+```typescript
+let selectedId: string | undefined;
+
+view.on("featureClick", (info) => {
+  selectedId = info?.properties?.["id"] as string;
+  layer.forceUpdate();
+});
+
+// クリックしたポリゴンが立ち上がり、前にクリックしたポリゴンは元の高さに戻る
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
+    }),
+    { filters: ["id"] },
+  );
+});
+```
+
 ## 関連リソース
 
 - [About Source](../../../three/source/about/): データ側

@@ -39,6 +39,8 @@ export type PolygonBaseProps = {
 
   // Batch texture
   batchDataTexture?: UniformValue<Texture | null>;
+  /** Transition clock of the batch texture, bound as `nvr_transitionTime`. */
+  batchTransitionTime?: UniformValue<number>;
 
   // When batchColorEnabled is true, material.color is set to white and actual colors come from batch texture
   batchColorEnabled?: boolean;
@@ -92,6 +94,7 @@ export type PolygonBaseRefs = {
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
+  nvr_transitionTime?: UniformValue<number>;
 
   // RTE uniforms (only present if useRTE is true)
   modelViewMatrixRTE?: UniformValue<Matrix4>;
@@ -132,5 +135,7 @@ export type PolygonBaseMutates = Mutates<
      * This is needed because batchDataTexture is an external ref passed via props.
      */
     setBatchDataTexture: (texture: UniformValue<Texture | null>) => void;
+    /** Set the transition clock ref, an external ref like the batch data texture. */
+    setBatchTransitionTime: (time: UniformValue<number>) => void;
   }
 >;

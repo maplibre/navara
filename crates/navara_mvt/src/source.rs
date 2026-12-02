@@ -23,8 +23,9 @@ use crate::geometry::construct_geometry_multi_layer;
 pub struct OwnedMatchedLayerInfo {
     pub layer_id: String,
     /// `Arc`-shared so every in-flight parse task snapshots the appearances by
-    /// reference instead of cloning them per tile; appearance updates
-    /// copy-on-write via `Arc::make_mut`, leaving in-flight snapshots intact.
+    /// reference instead of cloning them per tile; an appearance update
+    /// copies them on write (`Arc::make_mut`) and hands the parses in flight
+    /// the updated `Arc`.
     pub appearances: Arc<Vec<Appearance>>,
     pub limit_layers: Option<Vec<String>>,
 }

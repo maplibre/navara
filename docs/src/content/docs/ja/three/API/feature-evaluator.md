@@ -48,10 +48,20 @@ type FeatureInfo = {
 ### FeatureEvaluatorCallback
 
 ```typescript
-type FeatureEvaluatorCallback = (
-  info: FeatureInfo,
-) => Partial<EvaluatedValue>;
+type FeatureEvaluatorCallback = (info: FeatureInfo) => EvaluatedResult;
 ```
+
+### EvaluatedResult :since[0.3.2]
+
+コールバックの戻り値です。上書きする [`EvaluatedValue`](#evaluatedvalue-type) のプロパティと、必要に応じてそれらが新しい値へ移る方法を返します。
+
+```typescript
+type EvaluatedResult = Partial<EvaluatedValue> & {
+  transition?: EvaluatedTransition;
+};
+```
+
+`transition` については [`Transition`](#transition-type) を参照してください。
 
 ## Methods
 
@@ -167,8 +177,9 @@ evaluate(
 | `outlineOpacity` | `number` | アウトラインまたは SDF ハローの不透明度、範囲 0.0-1.0（テキスト/ビルボード地物用）。マテリアルの `outlineOpacity`（[テキスト](../../../three/material/text-material/#outlineopacity)、[ビルボード](../../../three/material/billboard-material/#outlineopacity)）を上書きします |
 | `outlineWidth` | `number` | アウトラインの太さ、1/64 em 単位（テキスト地物用）、または SDF ハローの幅、画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineWidth`（[テキスト](../../../three/material/text-material/#outlinewidth)、[ビルボード](../../../three/material/billboard-material/#outlinewidth)）を上書きします |
 | `outlineBlur` | `number` | アウトラインをぼかす幅、1/64 em 単位（テキスト地物用）または画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineBlur`（[テキスト](../../../three/material/text-material/#outlineblur)、[ビルボード](../../../three/material/billboard-material/#outlineblur)）を上書きします |
-| `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
-| `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用） |
+| `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。どちらも与えられていない地物はレイヤーのマテリアルの発光のままで、`emissive` だけを与えた地物は強度 1 で発光します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
+| `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用）。`emissiveIntensity` だけを与えた地物は黒に掛かるので、`0` で Bloom から外れます |
+| `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン/モデルの地物用）。[`Transition`](#transition-type) を参照 |
 
 :::note
 評価されたスタイルはレイヤーのデフォルトスタイルを上書きします。
@@ -300,6 +311,26 @@ layer.on("featureUpdated", ({ evaluator }) => {
 });
 ```
 
+```typescript
+// クリックした建物を 300 ms かけて立ち上げる
+let selectedId: string | undefined;
+
+view.on("featureClick", (info) => {
+  selectedId = info?.properties?.["id"] as string;
+  layer.forceUpdate();
+});
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["id"] === selectedId ? 200 : 50,
+      transition: { extrudedHeight: { duration: 300, easing: "cubic-out" } },
+    }),
+    { filters: ["id"] },
+  );
+});
+```
+
 ## EvaluatedValue Type
 
 `evaluate()` コールバックから返すことができる型の定義：
@@ -404,3 +435,171 @@ type EvaluatedValue = {
 :::tip[推奨]
 `evaluate()` は変更したいプロパティのみを返してください。すべてのプロパティはオプショナルです。
 :::
+
+## Transition Type :since[0.3.2]
+
+`evaluate()` コールバックから返したプロパティが、地物の表示している値から新しい値へどう移るかを表します。2 つの値は GPU で補間されるので、動く地物がいくつあっても、実行中の transition に評価のコストはかかりません。
+
+```typescript
+type Transition = {
+  /** 補間にかける時間（ミリ秒） */
+  duration: number;
+  /** 評価から補間の開始までの時間（ミリ秒）。デフォルト 0 */
+  delay?: number;
+  /** 補間の曲線。デフォルト "linear" */
+  easing?:
+    | "linear"
+    | "quad-in"
+    | "quad-out"
+    | "quad-in-out"
+    | "cubic-in"
+    | "cubic-out"
+    | "cubic-in-out";
+};
+
+type TransitionableProperty =
+  | "color"
+  | "opacity"
+  | "show"
+  | "height"
+  | "extrudedHeight"
+  | "width"
+  | "emissive"
+  | "emissiveIntensity";
+
+type PropertyTransition<K extends TransitionableProperty> = Transition & {
+  /** 地物が現れるときの補間の開始値。既定値はレイヤーが地物を描く値 */
+  enter?: EvaluatedValue[K];
+  /** 評価のたびに使う補間の開始値 */
+  from?: EvaluatedValue[K];
+};
+
+type EvaluatedTransition = {
+  [K in TransitionableProperty]?: PropertyTransition<K>;
+};
+```
+
+`transition` は、戻り値のプロパティのうち新しい値へ移るものに、プロパティごとのタイミングを指定します。タイミングのないプロパティと、地物が補間できないプロパティは即座に反映されます。
+
+| プロパティ          | ポリゴン | ポリライン | 3D Tiles と glTF モデル | ポイント、ビルボード | テキスト |
+| ------------------- | -------- | ---------- | ----------------------- | -------------------- | -------- |
+| `color`             | ✅       | ✅         | ✅                      | ✅                   | ✅       |
+| `opacity`           | ✅       | ✅         | ✅                      | ✅                   | ✅       |
+| `show`              | ✅       | ✅         | ✅                      | ❌                   | ❌       |
+| `height`            | ✅       | ✅         | ❌                      | ❌                   | ❌       |
+| `extrudedHeight`    | ✅       | ❌         | ❌                      | ❌                   | ❌       |
+| `width`             | ❌       | ✅         | ❌                      | ❌                   | ❌       |
+| `emissive`          | ✅       | ❌         | ✅                      | ✅                   | ✅       |
+| `emissiveIntensity` | ✅       | ❌         | ✅                      | ✅                   | ✅       |
+
+モデルで補間されるのは、頂点ごと（`_BATCHID`、glTF の頂点の feature ID）または feature ID テクスチャ（`EXT_mesh_features`）で地物を識別するメッシュです。地物 ID を持たないメッシュの値は即座に反映されます。ポイントとビルボードは `show`、`size`、`height` などの配置に関わる値から配置とデクラッタを決めるため、これらの値は即座に反映されます。フェードイン・フェードアウトには `opacity` にタイミングを指定します。これらのマテリアルは発光を「地物の色 + 発光色」に強度を掛けて描くため、入場する `emissive` は地物の色を含まない発光色と強度から始まります。`emissive` も `emissiveIntensity` も持たない地物はレイヤーの発光で描かれるため、その `emissive` はレイヤーの発光色（結果に `emissiveIntensity` がなければレイヤーの強度を掛けた値）から、`emissiveIntensity` はレイヤーの強度から補間されます。`emissiveIntensity` だけを与えた場合は黒に掛かります。ポリゴンとモデルの Bloom は地物の色にレイヤーの強度を掛けた項も加えますが、開始値にはこの項が含まれません。テキストも同じ値を補間し、同じ理由で `show`、`text`、`size` などの配置に関わる値は即座に反映されます。フォントの読み込み中や、文字列が空または空白だけのときなど、何も描いていないラベルは、その間に始まった transition を保留し、それぞれをラベルが描かれた時点に始まったものとして、各自の `delay` の後に再生します。レイヤーのイベントもその時点から数えます。
+
+- **開始**: 1 回の `evaluate()` 呼び出しの transition は、すべて呼び出しが反映された時点に `delay` を足した時刻に始まります。負の `delay` を指定すると、補間は途中から始まります。
+- **変わらない値**: すでに向かっている値と同じ値に評価されたプロパティは何も始めません。そのため `layer.forceUpdate()` は、値の変わらない地物の実行中の transition に影響しません。
+- **割り込み**: 補間の途中で再び変わったプロパティは、その途中の値から始まります。
+- **現れる地物**: 地物は、いずれかのプロパティの最初の値を受け取るとき、`show` が true に変わるとき、別のズームレベルのタイルに隠されていたタイルが再び表示されるときに現れます。このとき timing を持つプロパティは `enter` の値から移ります。`enter` の既定値は、レイヤーがその地物を描く値です。`extrudedHeight` に timing を付けると、建物はタイルが現れたときにレイヤーの `extrudedHeight` から立ち上がります。`enter` の値が新しい値と同じプロパティと、非表示のまま現れる地物の値は、即座に反映されます。
+- **非表示の地物**: 非表示のまま変わらない地物の値はすべて即座に反映されます。そのため、再び表示した地物が、非表示の間に始まった transition を再生することはありません。表示するときにフェードインさせるには、`opacity` の `enter` に 0 を指定します。
+- **`from`**: 評価のたびに使う開始値を指定します。表示している値や `enter` の値の代わりに使われ、新しい値がすでに向かっている値と同じでも transition が始まります。独自のタイムラインを持つアプリケーション向けです。`delay` をタイムラインの時刻から計算すれば、シークの後も含めて、評価のたびに transition がタイムライン上の位置に置かれます。
+- **`show`**: 補間の間、地物は表示されたままです。表示に変わるときは補間の開始時に表示され、非表示に変わるときは補間の終了時に非表示になります。
+- **`width`**: 両方の幅が指定されているときに補間されます。マテリアルの幅への変更、またはマテリアルの幅からの変更は、補間の開始時に切り替わります。
+- **ドレープしたレイヤー**: `clampToGround` で描画するレイヤーは、transition の実行中、毎フレーム地物を地形のテクスチャに描き直します。
+- **イベント**: レイヤーは、最初の transition が `delay` の後に補間を始めると [`transitionStart`](../desc-types/#transitionstart) を、最後の 1 つが終わると [`transitionEnd`](../desc-types/#transitionend) を発火します。その間ビューは毎フレーム描画し、transition が `delay` を待っている間は描画しません。モデルの地物は glTF マテリアルごとに別々に補間されるため、マテリアルごとの transition が時間的に重ならないときは、別々のタイルと同じく、それぞれについてイベントの組が発火します。
+
+曲線は関数 `ease(easing, t)` としても使えます。`t` は線形の進み具合（0〜1 にクランプ）です。独自のタイムラインを一時停止するアプリケーションは、これで transition が表示している値を計算します。
+
+**例:**
+
+```typescript
+// タイルが現れたときに、各建物をレイヤーの extrudedHeight から立ち上げる
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => ({
+      extrudedHeight: properties?.["height"] as number,
+      transition: { extrudedHeight: { duration: 1000, easing: "cubic-out" } },
+    }),
+    { filters: ["height"] },
+  );
+});
+```
+
+```typescript
+// 地物が現れたときにフェードインし、カテゴリーを非表示にしたらフェードアウトし、
+// 表示に戻したら再びフェードインする
+const hidden = new Set<string>();
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  evaluator.evaluate(
+    ({ properties }) => {
+      const visible = !hidden.has(properties?.["category"] as string);
+      return {
+        show: visible,
+        opacity: visible ? 1 : 0,
+        transition: {
+          show: { duration: 250, easing: "quad-out" },
+          opacity: { duration: 250, easing: "quad-out", enter: 0 },
+        },
+      };
+    },
+    { filters: ["category"] },
+  );
+});
+```
+
+```typescript
+import { ease } from "@navaramap/three";
+
+// アプリケーションが持つタイムライン上で、各建物を建築年に立ち上げる
+const FIRST_YEAR = 1900;
+const MS_PER_YEAR = 100;
+const RISE_MS = 1000;
+let playing = true;
+let startedAt = performance.now();
+let pausedAt = 0;
+// タイムライン上の経過時間（ミリ秒）
+const timelineNow = () => (playing ? performance.now() - startedAt : pausedAt);
+
+layer.on("featureUpdated", ({ evaluator }) => {
+  const now = timelineNow();
+  evaluator.evaluate(
+    ({ properties }) => {
+      const height = properties?.["height"] as number;
+      const year = properties?.["year"] as number;
+      // 建物が立ち上がり始めるまでの時間（ミリ秒）
+      const delay = (year - FIRST_YEAR) * MS_PER_YEAR - RISE_MS - now;
+      if (!playing) {
+        // transition が今表示している値で止める
+        return {
+          show: delay <= 0,
+          extrudedHeight: height * ease("quad-out", -delay / RISE_MS),
+        };
+      }
+      return {
+        show: true,
+        extrudedHeight: height,
+        transition: {
+          show: { duration: RISE_MS, delay, from: false },
+          extrudedHeight: {
+            duration: RISE_MS,
+            delay,
+            easing: "quad-out",
+            from: 0,
+          },
+        },
+      };
+    },
+    { filters: ["year", "height"] },
+  );
+});
+
+const pause = () => {
+  pausedAt = timelineNow();
+  playing = false;
+  layer.forceUpdate();
+};
+
+const resume = () => {
+  startedAt = performance.now() - pausedAt;
+  playing = true;
+  layer.forceUpdate();
+};
+```
