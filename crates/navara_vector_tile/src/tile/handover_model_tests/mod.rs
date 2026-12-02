@@ -3,8 +3,8 @@
 //! `clear_caches` systems, comparing after every step the tiles drawn
 //! (features active and reported rendered) with the model's `drawn`.
 //!
-//! user: drawn-area-kept-until-replaced, handover-needs-constructed
-//! (skills/navara-engine-dev/references/user-spec.md): the model states them
+//! user: drawn-area-kept-until-replaced, handover-needs-constructed: the
+//! model states them
 //! as its invariant `drawnAreaKeptUntilReplaced`, which every committed trace
 //! satisfies, so a replay that matches the model's `drawn` keeps them too.
 //!
