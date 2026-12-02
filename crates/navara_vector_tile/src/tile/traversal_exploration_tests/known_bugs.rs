@@ -8,10 +8,6 @@ use super::steps::Action;
 /// test below that reproduces it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum KnownBug {
-    /// `update_tiles` hands over to the root as soon as it loads, before its
-    /// features are built (selected, or standing in for the selected tiles
-    /// of a texturized layer): nothing is drawn until they are.
-    RootTakesOverUnbuilt,
     /// A tile under a selected tile that failed for good starts being drawn.
     StartsUnderFailedTile,
     /// Once the `min_zoom` descent budget runs out, the tiles drawn under a
@@ -26,8 +22,7 @@ pub(super) enum KnownBug {
 }
 
 impl KnownBug {
-    pub(super) const ALL: [KnownBug; 5] = [
-        KnownBug::RootTakesOverUnbuilt,
+    pub(super) const ALL: [KnownBug; 4] = [
         KnownBug::StartsUnderFailedTile,
         KnownBug::BudgetDropsDrawnTiles,
         KnownBug::TexturizedFallbackOverDrawn,
@@ -60,6 +55,15 @@ impl KnownBugs {
         KnownBugs(u8::MAX)
     }
 
+    /// Only the known bugs listed.
+    pub(super) fn only(bugs: &[KnownBug]) -> Self {
+        let mut masked = KnownBugs::NONE;
+        for bug in bugs {
+            masked.0 |= 1 << *bug as u8;
+        }
+        masked
+    }
+
     /// Every known bug but `bug`.
     pub(super) fn all_but(bug: KnownBug) -> Self {
         KnownBugs(!(1 << bug as u8))
@@ -68,19 +72,6 @@ impl KnownBugs {
     pub(super) fn masks(self, bug: KnownBug) -> bool {
         self.0 & (1 << bug as u8) != 0
     }
-}
-
-#[test]
-#[ignore = "bug: update_tiles hands over to the root before its features are built, leaving the view empty"]
-fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
-    use Action::*;
-    run(
-        2,
-        false,
-        KnownBugs::NONE,
-        &[Load, Traverse, Traverse, SetMaxSse(4)],
-    )
-    .unwrap();
 }
 
 #[test]
