@@ -12,4 +12,5 @@ rustc-hash.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
+proptest.workspace = true
 serde.workspace = true
