@@ -14,6 +14,7 @@ import {
   main,
   parseCli,
   parseObservations,
+  runQuint,
   sha256,
 } from "./quint-traces.mjs";
 
@@ -127,24 +128,31 @@ describe("parseCli", () => {
 describe("generate", () => {
   const model = join(tmp, "m.qnt");
   writeFileSync(model, "module m {}\n");
+  const OBSERVED = "x was observed in 1 trace(s) out of 2 explored";
+  const VIOLATION = "[violation] Found an issue (27ms at 926 traces/second).\n" + OBSERVED;
 
-  /** A fake `quint run` that writes `count` copies of ITF and exits with `status`. */
-  function fakeQuint({ count, status = 0, stdout = "" }) {
+  /**
+   * A fake `quint run` that writes `count` copies of ITF and exits with
+   * `status`; `byMain` overrides these per `--main`.
+   */
+  function fakeQuint({ count, status = 0, stdout = OBSERVED, stderr = "", byMain = {} }) {
     const calls = [];
     const run = (args) => {
       calls.push(args);
+      const main = args.find((a) => a.startsWith("--main=")).slice("--main=".length);
+      const r = { count, status, stdout, stderr, ...byMain[main] };
       const out = args.find((a) => a.startsWith("--out-itf=")).slice("--out-itf=".length);
-      for (let i = 0; i < count; i++) {
+      for (let i = 0; i < r.count; i++) {
         writeFileSync(out.replace("{seq}", String(i)), JSON.stringify(ITF));
       }
-      return { status, stdout, stderr: "" };
+      return { status: r.status, stdout: r.stdout, stderr: r.stderr };
     };
     return { run, calls };
   }
 
-  const options = (outDir) => ({
+  const options = (outDir, mains = ["inst"]) => ({
     model,
-    mains: ["inst"],
+    mains,
     vars: ["level", "drawn"],
     seed: "11",
     traces: 2,
@@ -154,7 +162,7 @@ describe("generate", () => {
 
   it("writes a header with the model hash, then one trace per line", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
-    const fake = fakeQuint({ count: 2, stdout: "x was observed in 1 trace(s) out of 2 explored" });
+    const fake = fakeQuint({ count: 2 });
     const [{ path }] = generate(options(outDir), fake.run);
     assert.equal(path, join(outDir, "m.inst.jsonl"));
     const lines = readFileSync(path, "utf8").split("\n");
@@ -185,17 +193,74 @@ describe("generate", () => {
 
   it("writes nothing when the model violates an invariant", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
-    assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, status: 1 }).run), ViolationError);
+    const fake = fakeQuint({ count: 2, status: 1, stdout: VIOLATION });
+    assert.throws(() => generate(options(outDir), fake.run), ViolationError);
     assert.deepEqual(readdirSync(outDir), []);
   });
 
-  it("fails on a quint error or a missing trace", () => {
+  it("reports any other failing run as a tool error", () => {
     const outDir = mkdtempSync(join(tmp, "out-"));
-    assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, status: 2 }).run), ToolError);
-    // Killed by a signal.
-    assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, status: null }).run), ToolError);
+    // quint exits 1 for a missing main module or a parse error too.
+    const missingMain = { stdout: "", stderr: "error: [QNT405] Main module inst not found\n" };
+    for (const fake of [
+      fakeQuint({ count: 0, status: 1, ...missingMain }),
+      fakeQuint({ count: 0, status: 1, stdout: "", stderr: "Error [QNT000]: mismatched input" }),
+      fakeQuint({ count: 2, status: 2 }),
+      // Killed by a signal.
+      fakeQuint({ count: 2, status: null }),
+    ]) {
+      assert.throws(() => generate(options(outDir), fake.run), (e) => e instanceof ToolError);
+    }
     assert.throws(() => generate(options(outDir), fakeQuint({ count: 1 }).run), /wrote 1 traces, expected 2/);
     assert.deepEqual(readdirSync(outDir), []);
+  });
+
+  it("fails on a run that prints no observation counts", () => {
+    const outDir = mkdtempSync(join(tmp, "out-"));
+    const coloured = "\u001b[33mx\u001b[39m was observed in \u001b[32m1\u001b[39m trace(s)";
+    for (const stdout of ["", coloured]) {
+      assert.throws(() => generate(options(outDir), fakeQuint({ count: 2, stdout }).run), /no observation counts/);
+    }
+    assert.deepEqual(readdirSync(outDir), []);
+  });
+
+  it("writes no instance when a later one fails", () => {
+    const outDir = mkdtempSync(join(tmp, "out-"));
+    const fake = fakeQuint({ count: 2, byMain: { second: { status: 1, stdout: VIOLATION } } });
+    assert.throws(() => generate(options(outDir, ["first", "second"]), fake.run), ViolationError);
+    assert.equal(fake.calls.length, 2);
+    assert.deepEqual(readdirSync(outDir), []);
+  });
+
+  it("hashes the model the same with CRLF and LF line ends", () => {
+    const crlf = join(tmp, "crlf.qnt");
+    writeFileSync(crlf, "module m {}\r\n// a\r\n");
+    const lf = join(tmp, "lf.qnt");
+    writeFileSync(lf, "module m {}\n// a\n");
+    const hashOf = (path) => {
+      const outDir = mkdtempSync(join(tmp, "out-"));
+      const [{ path: out }] = generate({ ...options(outDir), model: path }, fakeQuint({ count: 2 }).run);
+      return JSON.parse(readFileSync(out, "utf8").split("\n")[0]).sha256;
+    };
+    assert.equal(hashOf(crlf), hashOf(lf));
+    assert.equal(hashOf(lf), sha256(Buffer.from("module m {}\n// a\n")));
+  });
+});
+
+describe("runQuint", () => {
+  it("runs quint with colour turned off", () => {
+    const fake = join(tmp, "fake-quint.mjs");
+    writeFileSync(fake, "console.log(`${process.env.FORCE_COLOR} ${process.env.NO_COLOR} ${process.argv[2]}`);\n");
+    const saved = process.env.FORCE_COLOR;
+    process.env.FORCE_COLOR = "1";
+    try {
+      const { status, stdout } = runQuint(["run"], [process.execPath, fake]);
+      assert.equal(status, 0);
+      assert.equal(stdout, "0 1 run\n");
+    } finally {
+      if (saved === undefined) delete process.env.FORCE_COLOR;
+      else process.env.FORCE_COLOR = saved;
+    }
   });
 });
 
@@ -203,7 +268,10 @@ describe("generate", () => {
 // sets left unsorted; unsafe integers or `#unserializable` accepted; a
 // variant without value kept as an object; `None` picks kept; every variable
 // written on every step; no bare action step; an ambiguous, missing-action or
-// empty trace accepted; a violation (exit 1), a signal or quint error, or a
-// missing trace ignored; the hash, seed, max steps or observations (zero
-// counts included) not passed through; `--traces 0`, a missing `--main` or
-// two model files accepted; a usage error exiting 1; no final newline.
+// empty trace accepted; a violation ignored, or every exit 1 taken for one; a
+// signal or quint error or a missing trace ignored; a run without
+// observation counts accepted; colour left on; the quint command ignored;
+// each instance written before the next one ran; CRLF hashed as is; the hash,
+// seed, max steps or observations (zero counts included) not passed through;
+// `--traces 0`, a missing `--main` or two model files accepted; a usage error
+// exiting 1; no final newline.

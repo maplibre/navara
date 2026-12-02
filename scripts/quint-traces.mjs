@@ -2,7 +2,8 @@
 // runs `quint run --mbt --out-itf` for each instance and writes one compact
 // JSONL file per instance, `<out-dir>/<model stem>.<instance>.jsonl`.
 //
-// The first line is a header: the model's SHA-256 and the settings used. Each
+// The first line is a header: the SHA-256 of the model (CRLF line ends read
+// as LF) and the settings used. Each
 // further line is one trace, an array of steps `[action, picks, vars]`: the
 // action taken, its nondeterministic picks (`None` picks left out), and the
 // listed state variables whose value changed in that step (all of them in
@@ -14,8 +15,9 @@
 //
 // Usage: node scripts/quint-traces.mjs <model.qnt> --main <instance>[,<instance>]
 //          --vars <var>[,<var>] [--seed 7] [--traces 300] [--steps 30] [--out-dir <dir>]
-// Exit: 0 written, 1 the model violates an invariant (nothing written),
-//       2 usage error or a run or output that yields no traces.
+// Exit: 0 written, 1 the model violates an invariant, 2 usage error or a run
+//       that fails otherwise or prints no observation counts (the model's
+//       reachability probes). Nothing is written unless every instance ran.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
@@ -156,6 +158,11 @@ export function sha256(bytes) {
   return createHash("sha256").update(bytes).digest("hex");
 }
 
+/** The model's hash, the same for a CRLF checkout. */
+export function modelHash(bytes) {
+  return sha256(Buffer.from(bytes.toString("utf8").replaceAll("\r\n", "\n")));
+}
+
 /** The ITF files `quint run` wrote, in trace order. */
 function readItfDir(dir) {
   const seq = (f) => Number(/_(\d+)\.itf\.json$/.exec(f)[1]);
@@ -165,23 +172,31 @@ function readItfDir(dir) {
     .map((f) => JSON.parse(readFileSync(join(dir, f), "utf8")));
 }
 
-/** Runs the pinned Quint CLI; returns its exit status and output. */
-export function runQuint(args) {
-  const result = spawnSync("npx", ["-y", `@informalsystems/quint@${QUINT_VERSION}`, ...args], {
+const QUINT_COMMAND = ["npx", "-y", `@informalsystems/quint@${QUINT_VERSION}`];
+
+/**
+ * Runs the pinned Quint CLI (`command` replaces it in tests) without colour,
+ * which would break the parsing of its output; returns its exit status and
+ * output.
+ */
+export function runQuint(args, command = QUINT_COMMAND) {
+  const result = spawnSync(command[0], [...command.slice(1), ...args], {
     encoding: "utf8",
     maxBuffer: 1 << 28,
+    env: { ...process.env, FORCE_COLOR: "0", NO_COLOR: "1" },
   });
   if (result.error) throw new ToolError(`cannot run quint: ${result.error.message}`);
   return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
 /**
- * Generates and writes the trace file of each instance. `run` runs Quint
- * with the given arguments (tests pass a fake). Returns the written paths.
+ * Generates the trace file of each instance and writes them all once every
+ * run succeeded. `run` runs Quint with the given arguments (tests pass a
+ * fake). Returns the written paths.
  */
 export function generate(options, run = runQuint) {
-  const modelBytes = readFileSync(options.model);
-  const written = [];
+  const hash = modelHash(readFileSync(options.model));
+  const files = [];
   for (const main of options.mains) {
     const dir = mkdtempSync(join(tmpdir(), "quint-traces-"));
     try {
@@ -196,15 +211,18 @@ export function generate(options, run = runQuint) {
         "--mbt",
         `--out-itf=${join(dir, "trace_{seq}.itf.json")}`,
       ]);
-      if (status === 1) throw new ViolationError(`${main}: the model violates an invariant\n${stdout}${stderr}`);
-      if (status !== 0) throw new ToolError(`${main}: quint exited with ${status}\n${stdout}${stderr}`);
+      const output = `${stdout}${stderr}`;
+      if (status === 1 && /^\[violation\]/m.test(output)) {
+        throw new ViolationError(`${main}: the model violates an invariant\n${output}`);
+      }
+      if (status !== 0) throw new ToolError(`${main}: quint exited with ${status}\n${output}`);
       const traces = readItfDir(dir);
       if (traces.length !== options.traces) {
         throw new ToolError(`${main}: quint wrote ${traces.length} traces, expected ${options.traces}`);
       }
       const header = {
         model: relative(REPO_ROOT, options.model),
-        sha256: sha256(modelBytes),
+        sha256: hash,
         quint: QUINT_VERSION,
         main,
         seed: options.seed,
@@ -213,16 +231,20 @@ export function generate(options, run = runQuint) {
         vars: options.vars,
         observations: parseObservations(stdout),
       };
+      if (Object.keys(header.observations).length === 0) {
+        throw new ToolError(`${main}: quint printed no observation counts\n${output}`);
+      }
       const lines = [header, ...traces.map((t) => compactTrace(t, options.vars))];
       const stem = basename(options.model, extname(options.model));
       const path = join(options.outDir, `${stem}.${main}.jsonl`);
-      writeFileSync(path, lines.map((l) => `${JSON.stringify(l)}\n`).join(""));
-      written.push({ path, observations: header.observations });
+      const text = lines.map((l) => `${JSON.stringify(l)}\n`).join("");
+      files.push({ path, text, observations: header.observations });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
   }
-  return written;
+  for (const { path, text } of files) writeFileSync(path, text);
+  return files.map(({ path, observations }) => ({ path, observations }));
 }
 
 export function main(argv) {
