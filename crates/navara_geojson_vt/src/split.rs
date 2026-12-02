@@ -24,11 +24,14 @@ pub fn tile_key(x: u32, y: u32, z: u32) -> QuadLeafHandle {
 /// - the tile is not an ancestor of the target
 ///
 /// Leaf tiles store their source features in `sources` for on-demand drill-down.
+/// Each tile split into its children records in `split_quadrants` which
+/// children got features ([`quadrant_bit`]).
 #[allow(clippy::too_many_arguments)]
 pub fn split_tile(
     features: Vec<Arc<InternalFeature>>,
     tiles: &mut FxHashMap<QuadLeafHandle, Tile>,
     sources: &mut FxHashMap<QuadLeafHandle, Vec<Arc<InternalFeature>>>,
+    split_quadrants: &mut FxHashMap<QuadLeafHandle, u8>,
     options: &Options,
     z: u32,
     x: u32,
@@ -99,19 +102,25 @@ pub fn split_tile(
             buf,
         );
 
-        if !tl.is_empty() {
-            stack.push((tl, z + 1, 2 * x, 2 * y));
+        let mut quadrants = 0;
+        for (features, cx, cy) in [
+            (tl, 2 * x, 2 * y),
+            (bl, 2 * x, 2 * y + 1),
+            (tr, 2 * x + 1, 2 * y),
+            (br, 2 * x + 1, 2 * y + 1),
+        ] {
+            if !features.is_empty() {
+                quadrants |= quadrant_bit(cx, cy);
+                stack.push((features, z + 1, cx, cy));
+            }
         }
-        if !bl.is_empty() {
-            stack.push((bl, z + 1, 2 * x, 2 * y + 1));
-        }
-        if !tr.is_empty() {
-            stack.push((tr, z + 1, 2 * x + 1, 2 * y));
-        }
-        if !br.is_empty() {
-            stack.push((br, z + 1, 2 * x + 1, 2 * y + 1));
-        }
+        split_quadrants.insert(key, quadrants);
     }
+}
+
+/// The bit of `split_quadrants` for the child tile at `(x, y)`.
+pub fn quadrant_bit(x: u32, y: u32) -> u8 {
+    1 << ((x & 1) | ((y & 1) << 1))
 }
 
 #[cfg(test)]
@@ -150,7 +159,17 @@ mod tests {
             ..Default::default()
         };
 
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut FxHashMap::default(),
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
 
         // At indexMaxZoom=0, the z=0 tile should exist
         assert!(tiles.contains_key(&tile_key(0, 0, 0)));
@@ -173,7 +192,17 @@ mod tests {
             ..Default::default()
         };
 
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut FxHashMap::default(),
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
 
         // x = project_x(45) = 45/360 + 0.5 = 0.625 -> in tile x=1
         // y = project_y(45) ≈ 0.36 -> in tile y=0
@@ -195,7 +224,17 @@ mod tests {
             ..Default::default()
         };
 
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut FxHashMap::default(),
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
         assert_eq!(tiles.len(), 1);
         assert!(sources.contains_key(&tile_key(0, 0, 0)));
 
@@ -207,6 +246,7 @@ mod tests {
             source,
             &mut tiles,
             &mut sources,
+            &mut FxHashMap::default(),
             &options,
             0,
             0,
@@ -248,7 +288,17 @@ mod tests {
             ..Default::default()
         };
 
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut FxHashMap::default(),
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
         let source = sources.remove(&tile_key(0, 0, 0)).unwrap();
 
         // Target z2/2/2: ancestor path is z0/0/0 -> z1/1/1 -> z2/2/2
@@ -257,6 +307,7 @@ mod tests {
             source,
             &mut tiles,
             &mut sources,
+            &mut FxHashMap::default(),
             &options,
             0,
             0,
@@ -302,7 +353,17 @@ mod tests {
             ..Default::default()
         };
 
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut FxHashMap::default(),
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
 
         // Should have tiles at zoom level 3
         let has_z3 = tiles.values().any(|t| t.z == 3);
