@@ -53,8 +53,6 @@ pub(super) fn model_id((x, y, z): Coords) -> i64 {
 pub(super) struct Tiles {
     app: App,
     scene: Scene,
-    /// The drawn tiles after the last pass: the rule holds per pass.
-    pub(super) drawn_after_pass: BTreeSet<i64>,
 }
 
 impl Tiles {
@@ -87,11 +85,7 @@ impl Tiles {
             .entity_mut(scene.occluder)
             .insert(EllipsoidalOccluder::new(&position, WGS84_64));
         app.add_systems(Update, clear_caches.after(update_tiles));
-        let mut tiles = Self {
-            app,
-            scene,
-            drawn_after_pass: BTreeSet::new(),
-        };
+        let mut tiles = Self { app, scene };
         tiles.mock().pending.extend(TILES);
         tiles
     }
@@ -117,7 +111,6 @@ impl Tiles {
         if self.mock().evictions > 0 {
             return Err("a tile was evicted; the model evicts nothing".to_string());
         }
-        self.drawn_after_pass = self.drawn();
         Ok(())
     }
 

@@ -109,12 +109,13 @@ impl TraceFile {
     }
 }
 
-/// The command that regenerates the trace file of `header`'s instance.
-pub(super) fn regenerate_command(header: &Header) -> String {
+/// The command that regenerates the trace files of the instances `mains`
+/// with the settings of `header`.
+pub(super) fn regenerate_command(header: &Header, mains: &[String]) -> String {
     format!(
         "node scripts/quint-traces.mjs {} --main {} --vars {} --seed {} --traces {} --steps {}",
         header.model,
-        header.main,
+        mains.join(","),
         header.vars.join(","),
         header.seed,
         header.traces,
@@ -122,9 +123,26 @@ pub(super) fn regenerate_command(header: &Header) -> String {
     )
 }
 
-/// Fails when the traces were generated from another version of the model.
-pub(super) fn check_model_hash(header: &Header, model: &[u8]) -> Result<(), String> {
-    let actual = sha256_hex(model);
+/// The model's hash, the same for a CRLF checkout (`scripts/quint-traces.mjs`
+/// hashes it the same way).
+pub(super) fn model_hash(model: &[u8]) -> String {
+    let mut lf = Vec::with_capacity(model.len());
+    for (i, byte) in model.iter().enumerate() {
+        if !(*byte == b'\r' && model.get(i + 1) == Some(&b'\n')) {
+            lf.push(*byte);
+        }
+    }
+    sha256_hex(&lf)
+}
+
+/// Fails when the traces were generated from another version of the model;
+/// the message regenerates the trace files of every instance in `mains`.
+pub(super) fn check_model_hash(
+    header: &Header,
+    model: &[u8],
+    mains: &[String],
+) -> Result<(), String> {
+    let actual = model_hash(model);
     if actual == header.sha256 {
         return Ok(());
     }
@@ -134,7 +152,7 @@ pub(super) fn check_model_hash(header: &Header, model: &[u8]) -> Result<(), Stri
         header.main,
         header.model,
         header.sha256,
-        regenerate_command(header)
+        regenerate_command(header, mains)
     ))
 }
 
@@ -230,6 +248,28 @@ mod tests {
         );
     }
 
+    /// A CRLF checkout (`core.autocrlf=true`) hashes like the LF file the
+    /// traces were generated from.
+    #[test]
+    fn the_hash_check_reads_crlf_as_lf() {
+        let header = Header {
+            model: "m.qnt".to_string(),
+            sha256: sha256_hex(b"module m {}\n// a\n"),
+            main: "inst".to_string(),
+            seed: "7".to_string(),
+            traces: 1,
+            steps: 1,
+            vars: vec![],
+            observations: BTreeMap::new(),
+        };
+        assert_eq!(
+            check_model_hash(&header, b"module m {}\r\n// a\r\n", &[]),
+            Ok(())
+        );
+        // A lone CR is kept.
+        assert!(check_model_hash(&header, b"module m {}\r// a\n", &[]).is_err());
+    }
+
     #[test]
     fn the_hash_check_names_the_regeneration_command() {
         let header = Header {
@@ -242,11 +282,12 @@ mod tests {
             vars: vec!["a".to_string(), "b".to_string()],
             observations: BTreeMap::new(),
         };
-        assert_eq!(check_model_hash(&header, b"model"), Ok(()));
-        let err = check_model_hash(&header, b"model changed").unwrap_err();
+        let mains = ["inst".to_string(), "other".to_string()];
+        assert_eq!(check_model_hash(&header, b"model", &mains), Ok(()));
+        let err = check_model_hash(&header, b"model changed", &mains).unwrap_err();
         assert!(
             err.contains(
-                "node scripts/quint-traces.mjs m.qnt --main inst --vars a,b --seed 7 --traces 3 --steps 4"
+                "node scripts/quint-traces.mjs m.qnt --main inst,other --vars a,b --seed 7 --traces 3 --steps 4"
             ),
             "{err}"
         );

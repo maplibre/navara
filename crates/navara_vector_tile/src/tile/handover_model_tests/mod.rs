@@ -10,8 +10,8 @@
 //!
 //! The traces are committed, one file per model instance
 //! (`handover.<instance>.jsonl`), so the test needs neither Node nor Quint.
-//! A test fails when its file was generated from another version of
-//! `handover.qnt`, and names the command that regenerates it
+//! A test fails when a committed file was generated from another version of
+//! `handover.qnt`, and names the command that regenerates them
 //! (`scripts/quint-traces.mjs`).
 //!
 //! The model's selection is a level cut. The scene realizes it with one fixed
@@ -21,19 +21,24 @@
 //! get cancelled, the source has data for every tile, and nothing is evicted
 //! (the budget is never exceeded).
 //!
-//! A deep run replays traces generated elsewhere, from a new seed:
+//! A deep run replays traces generated elsewhere, from a new seed, run from
+//! the repository root (a relative `NAVARA_HANDOVER_TRACES_DIR` is read
+//! from there too). Until maplibre/navara#1069 lands, replay `belowRoot`
+//! only (`allLevels` fails on the root's hand-over):
 //!
 //! ```sh
 //! node scripts/quint-traces.mjs crates/navara_vector_tile/src/tile/handover_model_tests/handover.qnt \
-//!   --main allLevels,belowRoot --vars level,drawn --seed $(date +%s) --traces 3000 --out-dir <dir>
-//! NAVARA_HANDOVER_TRACES_DIR=<dir> cargo test -p navara_vector_tile handover_model_tests -- --include-ignored
+//!   --main allLevels,belowRoot --vars level,drawn --seed $(date +%s) --traces 3000 --out-dir target/handover-traces
+//! NAVARA_HANDOVER_TRACES_DIR=target/handover-traces cargo test -p navara_vector_tile handover_below_the_root
+//! # once maplibre/navara#1069 lands, both instances:
+//! NAVARA_HANDOVER_TRACES_DIR=target/handover-traces cargo test -p navara_vector_tile handover_model_tests -- --include-ignored
 //! ```
 
 mod scene;
 mod trace;
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
@@ -42,11 +47,11 @@ use trace::{Step, TraceFile, check_model_hash};
 
 const DIR: &str = "src/tile/handover_model_tests";
 
-/// Where a trace replay went another way than the model.
+/// Where a trace replay went another way than the model: the trace's index,
+/// the step, and what differs.
 struct Divergence {
     trace: usize,
     step: usize,
-    prefix: Vec<String>,
     what: String,
 }
 
@@ -124,14 +129,16 @@ fn replay_trace(steps: &[Step]) -> Result<(), (usize, String)> {
             model_drawn = ids(d);
         }
         assert_eq!(level, model_level, "the driver sets the model's level");
-        let drawn = &tiles.as_ref().unwrap().drawn_after_pass;
-        if *drawn != model_drawn {
+        // After every step, not only after a pass: a tile drawn before the
+        // pass that may draw it is a divergence too.
+        let drawn = tiles.as_ref().unwrap().drawn();
+        if drawn != model_drawn {
             return Err((
                 i,
                 format!(
                     "drawn: the model {}, the implementation {}",
                     show(&model_drawn),
-                    show(drawn)
+                    show(&drawn)
                 ),
             ));
         }
@@ -139,11 +146,52 @@ fn replay_trace(steps: &[Step]) -> Result<(), (usize, String)> {
     Ok(())
 }
 
-fn trace_path(main: &str) -> PathBuf {
-    let dir = std::env::var_os("NAVARA_HANDOVER_TRACES_DIR").map_or_else(
-        || PathBuf::from(env!("CARGO_MANIFEST_DIR")).join(DIR),
-        PathBuf::from,
+fn committed_dir() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join(DIR)
+}
+
+fn read_model() -> Vec<u8> {
+    std::fs::read(committed_dir().join("handover.qnt")).expect("the model")
+}
+
+/// The committed trace files, and the instances they hold.
+fn committed_trace_files() -> Vec<(PathBuf, String)> {
+    let mut files = vec![];
+    for entry in std::fs::read_dir(committed_dir()).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_str().unwrap();
+        if let Some(main) = name
+            .strip_prefix("handover.")
+            .and_then(|n| n.strip_suffix(".jsonl"))
+        {
+            files.push((path.clone(), main.to_string()));
+        }
+    }
+    files.sort();
+    assert!(
+        !files.is_empty(),
+        "no trace file in {}",
+        committed_dir().display()
     );
+    files
+}
+
+fn committed_instances() -> Vec<String> {
+    committed_trace_files()
+        .into_iter()
+        .map(|(_, m)| m)
+        .collect()
+}
+
+/// `NAVARA_HANDOVER_TRACES_DIR` when set (relative to the repository root,
+/// as the script's `--out-dir` is when run from there), else the committed
+/// files.
+fn trace_path(main: &str) -> PathBuf {
+    let dir = std::env::var_os("NAVARA_HANDOVER_TRACES_DIR").map_or_else(committed_dir, |dir| {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(dir)
+    });
     dir.join(format!("handover.{main}.jsonl"))
 }
 
@@ -160,13 +208,7 @@ fn replay(main: &str, observed: &[&str]) {
             "the traces record `{var}`"
         );
     }
-    let model = std::fs::read(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-            .join(DIR)
-            .join("handover.qnt"),
-    )
-    .expect("the model");
-    if let Err(e) = check_model_hash(header, &model) {
+    if let Err(e) = check_model_hash(header, &read_model(), &committed_instances()) {
         panic!("{e}");
     }
     for name in observed {
@@ -183,9 +225,8 @@ fn replay(main: &str, observed: &[&str]) {
         steps += trace.len();
         if let Err((step, what)) = replay_trace(trace) {
             divergences.push(Divergence {
-                trace: t + 1,
+                trace: t,
                 step,
-                prefix: trace[..=step].iter().map(describe).collect(),
                 what,
             });
         }
@@ -197,18 +238,37 @@ fn replay(main: &str, observed: &[&str]) {
         path.display()
     );
     if let Some(first) = divergences.iter().min_by_key(|d| d.step) {
+        let prefix: Vec<String> = file.traces[first.trace][..=first.step]
+            .iter()
+            .map(describe)
+            .collect();
         panic!(
             "{} of {} traces of `{main}` diverge from the model. The shortest: trace {} \
              (line {} of {}), step {}:\n  {}\n{}",
             divergences.len(),
             file.traces.len(),
-            first.trace,
             first.trace + 1,
+            first.trace + 2,
             path.display(),
             first.step,
-            first.prefix.join(" "),
+            prefix.join(" "),
             first.what
         );
+    }
+}
+
+/// Every committed trace file was generated from the model on disk, also
+/// while its replay is ignored.
+#[test]
+fn every_committed_trace_file_matches_the_model() {
+    let model = read_model();
+    let instances = committed_instances();
+    for (path, main) in committed_trace_files() {
+        let header = TraceFile::read(&path).header;
+        assert_eq!(header.main, main, "{}", path.display());
+        if let Err(e) = check_model_hash(&header, &model, &instances) {
+            panic!("{e}");
+        }
     }
 }
 

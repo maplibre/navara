@@ -1,6 +1,9 @@
-// Hand-over of drawn vector tiles, written from the rule
-// `drawn-area-kept-until-replaced` (skills/navara-engine-dev/references/user-spec.md)
-// and the design, not from the traversal's branches.
+// Hand-over of drawn vector tiles, written from the rules
+// `drawn-area-kept-until-replaced` and `handover-needs-constructed` and the
+// design, not from the traversal's branches. One exception: where the rules
+// leave a choice open, `joinsDrawnSiblings` fixes the one the implementation
+// makes. The replay compares `drawn` for equality, so a change to that
+// behaviour changes that definition too.
 //
 // The view is fixed and sees one branch of a quadtree with max_zoom 2: the
 // root, one z1 tile and two z2 tiles under it. The selection is a level cut
@@ -136,7 +139,6 @@ module vector_tile_handover {
   pure def pathTo(leaf: int): Set[int] = ancestors(leaf).union(Set(leaf))
 
   // user: drawn-area-kept-until-replaced, handover-needs-constructed
-  // (skills/navara-engine-dev/references/user-spec.md)
   // In every pass, an area drawn before it stays drawn; a tile starts being
   // drawn only when it or a tile above it is selected, and it is constructed
   // and reported rendered; no tile is drawn with a drawn ancestor. Failed
