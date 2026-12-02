@@ -57,11 +57,15 @@ pub fn construct_flat_polyline_feature(
         positions.push(Vec3::new(coords[i], coords[i + 1], coords[i + 2]));
     }
 
+    debug_assert!(
+        flags.ring || flags.ends.is_some(),
+        "a tiled line knows which of its ends are its own"
+    );
     create_flat_polyline_geometry(FlatPolylineGeometryOptions {
         positions,
         width: material.width,
         ring: flags.ring,
-        ends: flags.ends,
+        ends: flags.ends.unwrap_or_default(),
         progress,
     })
 }

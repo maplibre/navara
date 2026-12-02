@@ -12,8 +12,8 @@ use geozero::GeomProcessor;
 use geozero::mvt::{Message, Tile as MvtTile, process_geom, tile};
 use navara_core::{CRS, TileXYZ, WGS84_64};
 use navara_geometry::{
-    Hierarchy, WindingOrder, is_closed_flat_ring, open_ring_len, pole_of_inaccessibility,
-    tile_ring_boundary_runs,
+    Hierarchy, PolylineFlags, WindingOrder, is_closed_flat_ring, open_ring_len,
+    pole_of_inaccessibility, tile_ring_boundary_runs,
 };
 use navara_math::{FloatType, Vec3};
 
@@ -52,10 +52,11 @@ pub enum ParsedGeometry {
         points: Vec<f64>,
         points_sizes: Vec<u32>,
         batch_indices: Vec<u32>,
-        /// Per polyline, whether it is a polygon ring (1) or an open line (0).
-        /// A ring's repeated first vertex is a seam the renderer joins; an open
-        /// line keeps its end caps even when its endpoints coincide.
-        ring_flags: Vec<u8>,
+        /// Per polyline, its [`PolylineFlags`] byte. A ring's repeated first
+        /// vertex is a seam the renderer joins; an open line keeps its end caps
+        /// even when its endpoints coincide, and knows which of its ends are
+        /// its own rather than cut by the tiler's clip ([`is_own_line_end`]).
+        line_flags: Vec<u8>,
     },
     Polygons {
         outer_rings: Vec<f64>,
@@ -164,7 +165,10 @@ enum GeomBuf {
         points: Vec<f64>,
         points_sizes: Vec<u32>,
         batch_indices: Vec<u32>,
-        ring_flags: Vec<u8>,
+        /// Per polyline, `None` for a polygon ring, and for an open line how
+        /// far its first and last points lie outside the tile's square. Its
+        /// flags wait for the whole MVT layer's clip rectangle.
+        end_overshoots: Vec<Option<[f64; 2]>>,
     },
     Polygons {
         outer_rings: Vec<f64>,
@@ -196,7 +200,7 @@ impl GeomBuf {
                 points: Vec::new(),
                 points_sizes: Vec::new(),
                 batch_indices: Vec::new(),
-                ring_flags: Vec::new(),
+                end_overshoots: Vec::new(),
             },
             LayerParseKind::Polygon => GeomBuf::Polygons {
                 outer_rings: Vec::new(),
@@ -211,7 +215,9 @@ impl GeomBuf {
         }
     }
 
-    fn into_parsed(self) -> ParsedGeometry {
+    /// `clip_overshoot` is the whole MVT layer's largest overshoot past the
+    /// tile's square ([`MvtFeatureProcessor::clip_overshoot`]).
+    fn into_parsed(self, clip_overshoot: f64) -> ParsedGeometry {
         match self {
             GeomBuf::Points {
                 coords,
@@ -234,12 +240,27 @@ impl GeomBuf {
                 points,
                 points_sizes,
                 batch_indices,
-                ring_flags,
+                end_overshoots,
             } => ParsedGeometry::Polylines {
                 points,
                 points_sizes,
                 batch_indices,
-                ring_flags,
+                line_flags: end_overshoots
+                    .into_iter()
+                    .map(|ends| {
+                        match ends {
+                            None => PolylineFlags::RING,
+                            Some([start, end]) => PolylineFlags {
+                                ring: false,
+                                ends: Some((
+                                    is_own_line_end(start, clip_overshoot),
+                                    is_own_line_end(end, clip_overshoot),
+                                )),
+                            },
+                        }
+                        .to_byte()
+                    })
+                    .collect(),
             },
             GeomBuf::Polygons {
                 outer_rings,
@@ -402,6 +423,25 @@ const TILE_SIZE_PX: f64 = 512.0;
 /// doubles the anchor count.
 const FINER_LEVELS: i32 = 2;
 
+/// How far `(x, y)` lies outside the tile's square `[0, extent]²`, in extent
+/// units along the axis it is farthest out; negative inside the square.
+fn overshoot((x, y): (f64, f64), extent: f64) -> f64 {
+    (-x).max(-y).max(x - extent).max(y - extent)
+}
+
+/// Whether a line end lying `overshoot` past the tile's square is an end of the
+/// line itself rather than a point where the tiler's clip cut it. A vector tile
+/// does not say which, but a tiler clips every feature of a layer on one
+/// rectangle, its buffer past the square, so the farthest any coordinate of the
+/// layer lies out, `clip_overshoot`, is that buffer once the clip cut anything,
+/// and a cut lies on the rectangle. An end inside it is the line's own, also in
+/// the buffer or on the tile's edge; an end of the line lying exactly on the
+/// rectangle is taken as a cut. MVT coordinates are integers, so "on" is
+/// exact.
+fn is_own_line_end(overshoot: f64, clip_overshoot: f64) -> bool {
+    overshoot < clip_overshoot
+}
+
 /// Vertex buffers for a single projection mode, shared by every layer using it.
 #[derive(Default)]
 struct RingBufs {
@@ -440,6 +480,14 @@ struct MvtFeatureProcessor<'a> {
     /// Raw rings of the current polygon (outer first), kept until the polygon
     /// ends when an emitter labels it once at its pole of inaccessibility.
     polygon_rings: Vec<Vec<(f64, f64)>>,
+    /// The farthest any coordinate of the MVT layer walked so far lies outside
+    /// the tile's square ([`overshoot`]), at least zero: the layer's clip
+    /// rectangle once the walk ends ([`is_own_line_end`]).
+    clip_overshoot: f64,
+    /// [`overshoot`] of the current linestring's first and last vertices.
+    line_end_overshoots: [f64; 2],
+    /// Whether the current linestring has had its first vertex.
+    line_started: bool,
 
     // --- Dispatch tables, derived from the configs once per MVT sublayer. ---
     /// Every layer's point emitters as `(layer index, emitter)` pairs.
@@ -552,6 +600,9 @@ impl<'a> MvtFeatureProcessor<'a> {
             in_polygon: false,
             raw_ring: Vec::new(),
             polygon_rings: Vec::new(),
+            clip_overshoot: 0.0,
+            line_end_overshoots: [0.0; 2],
+            line_started: false,
             emitters,
             line_consumers,
             polygon_consumers,
@@ -827,10 +878,11 @@ impl<'a> MvtFeatureProcessor<'a> {
         }
     }
 
-    /// Push one polyline into layer `index`'s polyline group. `ring` marks a
-    /// polygon boundary, whose repeated first vertex is a seam to join rather
-    /// than two ends to cap.
-    fn push_polyline(&mut self, index: usize, points: Vec<f64>, ring: bool) {
+    /// Push one polyline into layer `index`'s polyline group. `end_overshoots`
+    /// is `None` for a polygon boundary, whose repeated first vertex is a seam
+    /// to join rather than two ends to cap, and how far an open line's ends lie
+    /// outside the tile's square otherwise.
+    fn push_polyline(&mut self, index: usize, points: Vec<f64>, end_overshoots: Option<[f64; 2]>) {
         if points.is_empty() {
             return;
         }
@@ -839,13 +891,13 @@ impl<'a> MvtFeatureProcessor<'a> {
             points: p,
             points_sizes,
             batch_indices,
-            ring_flags,
+            end_overshoots: ends,
         } = &mut self.layers[index].groups[group_index].geom
         {
             points_sizes.push(points.len() as u32);
             p.extend(points);
             batch_indices.push(batch_index);
-            ring_flags.push(ring as u8);
+            ends.push(end_overshoots);
         }
     }
 
@@ -862,7 +914,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 } else {
                     self.rings[projection].projected.clone()
                 };
-                self.push_polyline(index, points, false);
+                self.push_polyline(index, points, Some(self.line_end_overshoots));
             }
         }
     }
@@ -904,7 +956,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 for &i in run {
                     points.extend_from_slice(&self.rings[projection].projected[i * 3..i * 3 + 3]);
                 }
-                self.push_polyline(index, points, true);
+                self.push_polyline(index, points, None);
             }
             return;
         }
@@ -918,7 +970,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             points,
             points_sizes,
             batch_indices,
-            ring_flags,
+            end_overshoots,
         } = &mut layers[index].groups[group_index].geom
         {
             let projected = &rings[projection].projected;
@@ -929,7 +981,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 points.extend_from_slice(&projected[..3]);
             }
             batch_indices.push(batch_index);
-            ring_flags.push(1);
+            end_overshoots.push(None);
         }
     }
 
@@ -1014,9 +1066,16 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
         _tm: Option<u64>,
         _idx: usize,
     ) -> geozero::error::Result<()> {
+        let overshoot = overshoot((x, y), self.converter.extent());
+        self.clip_overshoot = self.clip_overshoot.max(overshoot);
         if self.in_point {
             self.emit_points(x, y, PointSource::Points);
         } else {
+            if !self.line_started {
+                self.line_end_overshoots[0] = overshoot;
+                self.line_started = true;
+            }
+            self.line_end_overshoots[1] = overshoot;
             if self.projection_used[GEOGRAPHIC] {
                 let (gx, gy) = self.converter.project_point(x, y);
                 self.rings[GEOGRAPHIC]
@@ -1074,6 +1133,7 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
             }
         }
         self.raw_ring.clear();
+        self.line_started = false;
         Ok(())
     }
 
@@ -1218,9 +1278,10 @@ fn parse_layer(
         let _ = process_geom(feature, &mut processor);
     }
 
+    let clip_overshoot = processor.clip_overshoot;
     for layer in processor.layers {
         for group in layer.groups {
-            let geometry = group.geom.into_parsed();
+            let geometry = group.geom.into_parsed(clip_overshoot);
             if geometry.item_count() == 0 {
                 continue;
             }
@@ -1532,16 +1593,260 @@ mod test {
                 points,
                 points_sizes,
                 batch_indices,
-                ring_flags,
                 ..
             } => {
                 assert_eq!(points_sizes, &vec![6, 9]); // 2 pts * 3, 3 pts * 3
                 assert_eq!(points.len(), 15);
                 assert_eq!(batch_indices, &vec![0, 1]);
-                // Native linestrings are open: the geometry keeps their caps.
-                assert_eq!(ring_flags, &vec![0, 0]);
             }
             _ => panic!("expected polylines"),
+        }
+        // Native linestrings are open. With nothing outside the tile, the
+        // start on its edge is a clip point.
+        assert_eq!(
+            polyline_flags(&groups),
+            [open_line(false, true), open_line(true, true)]
+        );
+    }
+
+    /// The flags of every polyline of the only group.
+    fn polyline_flags(groups: &[ParsedLayerGroup]) -> Vec<PolylineFlags> {
+        match &groups[0].geometry {
+            ParsedGeometry::Polylines { line_flags, .. } => line_flags
+                .iter()
+                .map(|&byte| PolylineFlags::from_byte(byte))
+                .collect(),
+            _ => panic!("expected polylines"),
+        }
+    }
+
+    fn open_line(start: bool, end: bool) -> PolylineFlags {
+        PolylineFlags {
+            ring: false,
+            ends: Some((start, end)),
+        }
+    }
+
+    fn flat_polyline_config() -> LayerParseConfig {
+        LayerParseConfig {
+            flat: true,
+            ..polyline_config()
+        }
+    }
+
+    /// user: drape-line-caps-whole. A tiler clips a layer's lines on one
+    /// rectangle, its buffer past the tile's square: an end on that rectangle
+    /// is a clip point, and every other end is the line's own, also in the
+    /// buffer or on the tile's edge.
+    #[test]
+    fn line_ends_off_the_clip_rectangle_are_the_lines_own() {
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![
+                // Clipped 64 units west of the tile, at the buffer.
+                linestring_feature(&[(-64, 100), (200, 100)], vec![]),
+                // Ends in the buffer and on the tile's edges.
+                linestring_feature(&[(-20, 300), (200, 300)], vec![]),
+                linestring_feature(&[(0, 500), (4096, 500)], vec![]),
+                // Clipped south of the tile, at the buffer.
+                linestring_feature(&[(1000, 1000), (2000, 4160)], vec![]),
+            ],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+        assert_eq!(
+            polyline_flags(&groups),
+            [
+                open_line(false, true),
+                open_line(true, true),
+                open_line(true, true),
+                open_line(true, false),
+            ]
+        );
+    }
+
+    /// user: drape-line-caps-whole. Without a buffer the clip rectangle is
+    /// the tile's square, so an end on its edge is a clip point.
+    #[test]
+    fn without_a_buffer_an_end_on_the_tile_edge_is_a_clip_point() {
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![
+                linestring_feature(&[(0, 100), (200, 100)], vec![]),
+                linestring_feature(&[(1000, 2000), (1000, 4096)], vec![]),
+                linestring_feature(&[(100, 200), (300, 400)], vec![]),
+            ],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+        assert_eq!(
+            polyline_flags(&groups),
+            [
+                open_line(false, true),
+                open_line(true, false),
+                open_line(true, true),
+            ]
+        );
+    }
+
+    /// user: drape-line-caps-whole. The clip rectangle is the layer's, so a
+    /// line that lies in the buffer without reaching the rectangle keeps its
+    /// own ends where another feature of the layer, a polygon here, was
+    /// clipped further out.
+    #[test]
+    fn the_clip_rectangle_spans_every_feature_of_the_layer() {
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![
+                linestring_feature(&[(-30, 100), (-30, 200)], vec![]),
+                polygon_feature(&[(-64, 300), (100, 300), (100, 400), (-64, 400)], vec![]),
+            ],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+        assert_eq!(polyline_flags(&groups), [open_line(true, true)]);
+    }
+
+    /// A piece of a line left by [`clip_line`], with whether the clip cut it
+    /// at its first and last points.
+    struct ClippedLine {
+        points: Vec<(i32, i32)>,
+        cut: (bool, bool),
+    }
+
+    /// Clips `line` to the square `[lo, hi]²` as a tiler clips a tile's lines
+    /// to its buffer: each run inside becomes a piece, and a point where a
+    /// segment crosses the square's boundary lies on it, rounded to the
+    /// integer grid.
+    fn clip_line(line: &[(i32, i32)], lo: i32, hi: i32) -> Vec<ClippedLine> {
+        let (lo, hi) = (f64::from(lo), f64::from(hi));
+        let at = |(x0, y0): (i32, i32), (x1, y1): (i32, i32), t: f64| {
+            let lerp = |a: i32, b: i32| (f64::from(a) + t * f64::from(b - a)).round() as i32;
+            (lerp(x0, x1), lerp(y0, y1))
+        };
+        let mut pieces = Vec::new();
+        let mut piece: Option<ClippedLine> = None;
+        for segment in line.windows(2) {
+            let (p0, p1) = (segment[0], segment[1]);
+            // Liang-Barsky: the parameter range of the segment inside the square.
+            let (mut t0, mut t1) = (0.0f64, 1.0f64);
+            let dx = f64::from(p1.0 - p0.0);
+            let dy = f64::from(p1.1 - p0.1);
+            let mut inside = true;
+            for (p, q) in [
+                (-dx, f64::from(p0.0) - lo),
+                (dx, hi - f64::from(p0.0)),
+                (-dy, f64::from(p0.1) - lo),
+                (dy, hi - f64::from(p0.1)),
+            ] {
+                if p == 0.0 {
+                    inside &= q >= 0.0;
+                } else if p < 0.0 {
+                    t0 = t0.max(q / p);
+                } else {
+                    t1 = t1.min(q / p);
+                }
+            }
+            if !inside || t0 > t1 {
+                pieces.extend(piece.take());
+                continue;
+            }
+            let current = piece.get_or_insert_with(|| ClippedLine {
+                points: vec![if t0 > 0.0 { at(p0, p1, t0) } else { p0 }],
+                cut: (t0 > 0.0, false),
+            });
+            current
+                .points
+                .push(if t1 < 1.0 { at(p0, p1, t1) } else { p1 });
+            if t1 < 1.0 {
+                current.cut.1 = true;
+                pieces.extend(piece.take());
+            }
+        }
+        pieces.extend(piece);
+        pieces.retain(|piece| piece.points.len() >= 2);
+        pieces
+    }
+
+    mod clip_rectangle_props {
+        //! user: drape-line-caps-whole. Lines clipped by a test-side clipper
+        //! at a random buffer: every end the clip made is a clip point, and
+        //! every end of the line itself is the line's own unless it lies on
+        //! the clip rectangle.
+
+        use proptest::prelude::*;
+        use proptest::test_runner::RngSeed;
+
+        use super::*;
+
+        /// The seed of PR runs; a deep run sets `PROPTEST_RNG_SEED`.
+        const PR_SEED: u64 = 7;
+        const EXTENT: i32 = 4096;
+
+        fn config() -> ProptestConfig {
+            let mut config = ProptestConfig::default();
+            if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+                config.rng_seed = RngSeed::Fixed(PR_SEED);
+            }
+            config
+        }
+
+        fn point() -> impl Strategy<Value = (i32, i32)> {
+            (-1000..EXTENT + 1000, -1000..EXTENT + 1000)
+        }
+
+        /// A buffer and the lines to clip with it. The first line crosses the
+        /// tile's west edge, so the clip cuts at least one end on the
+        /// rectangle; the second ends in the buffer band west of the tile.
+        fn case() -> impl Strategy<Value = (i32, Vec<Vec<(i32, i32)>>)> {
+            (1..=256i32).prop_flat_map(|buffer| {
+                (
+                    Just(buffer),
+                    0..EXTENT,
+                    (0..EXTENT, 0..buffer, 0..EXTENT),
+                    prop::collection::vec(prop::collection::vec(point(), 2..6), 0..6),
+                )
+                    .prop_map(
+                        |(buffer, crossing_y, (from_y, reach, to_y), random)| {
+                            let mut lines = vec![
+                                vec![(-3000, crossing_y), (EXTENT / 2, crossing_y)],
+                                vec![(EXTENT / 2, from_y), (-reach, to_y)],
+                            ];
+                            lines.extend(random);
+                            (buffer, lines)
+                        },
+                    )
+            })
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            #[test]
+            fn clip_points_are_never_own_ends((buffer, lines) in case()) {
+                let pieces: Vec<ClippedLine> = lines
+                    .iter()
+                    .flat_map(|line| clip_line(line, -buffer, EXTENT + buffer))
+                    .collect();
+                let features = pieces
+                    .iter()
+                    .map(|piece| linestring_feature(&piece.points, vec![]))
+                    .collect();
+                let bin = encode_tile(vec![make_layer("l", features)]);
+                let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+
+                let on_rectangle = |&(x, y): &(i32, i32)| {
+                    x == -buffer || y == -buffer || x == EXTENT + buffer || y == EXTENT + buffer
+                };
+                let expected: Vec<PolylineFlags> = pieces
+                    .iter()
+                    .map(|piece| {
+                        let own = |cut: bool, end| !cut && !on_rectangle(end);
+                        open_line(
+                            own(piece.cut.0, &piece.points[0]),
+                            own(piece.cut.1, piece.points.last().unwrap()),
+                        )
+                    })
+                    .collect();
+                prop_assert_eq!(polyline_flags(&groups), expected);
+            }
         }
     }
 
@@ -1651,7 +1956,7 @@ mod test {
                 points,
                 points_sizes,
                 batch_indices,
-                ring_flags,
+                line_flags,
                 ..
             } => {
                 // 4 ring vertices + closing vertex, 3 components each.
@@ -1661,7 +1966,7 @@ mod test {
                 assert_eq!(points[..3], points[points.len() - 3..]);
                 // Marked a ring, so that repeat is a seam to join rather than
                 // two coincident end caps.
-                assert_eq!(ring_flags, &vec![1]);
+                assert_eq!(line_flags, &vec![1]);
             }
             _ => panic!("expected polylines"),
         }
@@ -1823,12 +2128,12 @@ mod test {
             ParsedGeometry::Polylines {
                 points,
                 points_sizes,
-                ring_flags,
+                line_flags,
                 ..
             } => {
                 assert_eq!(points_sizes, &vec![15]);
                 assert_eq!(points[..3], points[points.len() - 3..]);
-                assert_eq!(ring_flags, &vec![1]);
+                assert_eq!(line_flags, &vec![1]);
             }
             _ => panic!("expected polylines"),
         }
