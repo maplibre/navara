@@ -364,12 +364,28 @@ where `start` is `{ from, restart, enter, entering, hidden }`:
   the mesh material's emissive and intensity. On sprites, it is the
   material's color, opacity, emissive color and intensity; the sprite shader
   draws the material's emissive as `(color + emissive) × intensity`, so an
-  entering feature's emissive starts without the `color` term. `FeatureEvaluator` sets `entering` for a hidden
+  entering feature's emissive starts without the `color` term. On text, it
+  is the material's text color, opacity, emissive color and intensity.
+  `FeatureEvaluator` sets `entering` for a hidden
   feature that is shown, and for every feature of a set on its first whole
   evaluation after `featureVisibilityChanged` shows the set again
   (`_markEntering`).
 - The target goes through `writeBatchAttribute`, so its slot, define and
   side effects (batch color white-out) are those of a plain write.
+- A label draws only once its glyphs are laid out, which waits for font
+  preparation, and draws nothing while its text is empty or lays out no
+  glyph (only whitespace); it draws once it is shown and owns glyph slots.
+  `BatchedSdfTextMesh` holds a transition started while none of the
+  feature's labels draws (`holdBatchTransition`): its timing start becomes
+  `HELD`, after any clock value, so the shaders show its start value and the
+  span and listener skip it; a hold only marks the state for the next tick
+  to recompute its span. The mesh keeps the transition's delay per feature
+  and key. When one of the feature's labels starts to draw, the next
+  `onBeforeRender` of the mesh calls `releaseBatchTransition` for each held
+  one, at one time for every label that frame first draws plus its delay. A
+  write that ends or replaces a held transition leaves nothing to release. Its labels keep their visibility
+  outside the batch data texture, so its target answers `_isShown` from the
+  labels' requested `show`.
 - Before a state's first transition, `transitionsFit` checks the texture
   height against `maxTextureSize` with every row the mesh type can allocate
   (`maxAttributeRows`), so a later key always fits. A state that does not fit
@@ -412,7 +428,8 @@ render the same blend.
 `nvr_transitionTime` is a `{ value }` ref on the `BatchTextureState`
 (`getBatchTransitionTimeUniform`), shared by every attached material. The
 polygon, polyline, model and sprite enhancers take it as their
-`batchTransitionTime` prop, passed once when the mesh registers its material,
+`batchTransitionTime` prop, passed once when the mesh registers its material
+(the text enhancer through `setBatchTransitionTime`),
 and the polygon outline binds it in its own `onBeforeCompile`. Its value is `now - epoch` in ms on
 the `performance.now()` clock (the main loop's frame time). Start times count
 from the same epoch, which keeps them small enough for float32: the epoch is
@@ -443,8 +460,8 @@ throws so the disposal completes).
 which `Layer` sets through its feature evaluators to emit `transitionStart`
 and `transitionEnd` when its first feature set starts moving and its last one
 stops. A feature set unregistered while it moves counts as stopped.
-`InstancedSpriteMesh` reports through `createBatchTransitionTarget`
-(`mesh/batchTransitionTarget.ts`). A
+`InstancedSpriteMesh` and `BatchedSdfTextMesh` report through
+`createBatchTransitionTarget` (`mesh/batchTransitionTarget.ts`). A
 `ModelMesh` has one state per glTF material (the feature ID texture clones of
 one material share it) and reports running while any of them runs, so
 states whose transitions do not overlap in time report apart, like separate

@@ -33,6 +33,11 @@ export type BatchTransitionTarget = {
    * transition starts when the feature enters.
    */
   _layerTransitionValue(key: BatchTransitionKey, out: number[]): void;
+  /**
+   * Whether the feature is shown now, for a mesh that keeps its visibility
+   * outside the batch data texture. Without it, the texture's `show` decides.
+   */
+  _isShown?(batchId: number): boolean;
 };
 
 /**
