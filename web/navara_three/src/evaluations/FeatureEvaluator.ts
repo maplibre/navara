@@ -17,6 +17,7 @@ import {
   canBlendBatchTransition,
   hasBatchReceived,
   hasFeatureIdTexture,
+  hasOwnBatchEmissive,
   isBatchShown,
   readBatchShowOpacity,
   writeEvaluatedBatchValues,
@@ -979,6 +980,9 @@ export class FeatureEvaluator {
     // enters too.
     batchStart.entering =
       entering || !shown || !hasBatchReceived(material, batchIndex);
+    // A feature without an emissive of its own draws the material's, which
+    // the texture does not hold.
+    const ownEmissive = hasOwnBatchEmissive(material, batchIndex);
     batchStart.hidden = !show;
 
     for (const property of ["color", "emissive"] as const) {
@@ -988,6 +992,17 @@ export class FeatureEvaluator {
       if (value == null || !t || !canBlendBatchTransition(material, property))
         continue;
       rest[property] = undefined;
+      let from = t.from?.raw.toArray(scratchFrom);
+      let enter = t.enter?.raw.toArray(scratchEnter);
+      // It moves from the material's emissive: as its `enter` default when
+      // it enters, otherwise as `from`, whatever `enter` the timing gives.
+      if (property === "emissive" && !ownEmissive) {
+        if (batchStart.entering) {
+          enter ??= this.layerEmissive(target, evaluated, scratchEnter);
+        } else {
+          from ??= this.layerEmissive(target, evaluated, scratchFrom);
+        }
+      }
       this.beginTransition(
         target,
         batchIndex,
@@ -995,8 +1010,8 @@ export class FeatureEvaluator {
         value.raw.toArray(scratchTo),
         t,
         now,
-        t.from?.raw.toArray(scratchFrom),
-        t.enter?.raw.toArray(scratchEnter),
+        from,
+        enter,
       );
     }
     for (const [property, key] of SCALAR_TRANSITIONS) {
@@ -1008,6 +1023,18 @@ export class FeatureEvaluator {
       scratchTo[0] = value;
       if (t.from != null) scratchFrom[0] = t.from;
       if (t.enter != null) scratchEnter[0] = t.enter;
+      let from = t.from == null ? undefined : scratchFrom;
+      if (
+        key === "emissiveIntensity" &&
+        !ownEmissive &&
+        !batchStart.entering &&
+        !from
+      ) {
+        // It moves from the material's emissive, whatever `enter` the timing
+        // gives.
+        target._layerTransitionValue(key, scratchFrom);
+        from = scratchFrom;
+      }
       this.beginTransition(
         target,
         batchIndex,
@@ -1015,7 +1042,7 @@ export class FeatureEvaluator {
         scratchTo,
         t,
         now,
-        t.from == null ? undefined : scratchFrom,
+        from,
         t.enter == null ? undefined : scratchEnter,
       );
     }
@@ -1042,6 +1069,24 @@ export class FeatureEvaluator {
       );
     }
     return rest;
+  }
+
+  /**
+   * The emissive color a feature without one of its own is drawn with, into
+   * `out`: the layer's, times the layer's intensity when the result gives no
+   * intensity, since its emissive then folds with intensity 1.
+   */
+  private layerEmissive(
+    target: BatchTransitionTarget,
+    evaluated: EvaluatedResult,
+    out: number[],
+  ): number[] {
+    target._layerTransitionValue("emissive", out);
+    if (evaluated.emissiveIntensity == null) {
+      target._layerTransitionValue("emissiveIntensity", layerValue);
+      for (let i = 0; i < 3; i++) out[i] *= layerValue[0];
+    }
+    return out;
   }
 
   /**

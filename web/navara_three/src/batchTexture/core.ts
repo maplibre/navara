@@ -295,7 +295,14 @@ function vec3Default(key: BatchVec3Key): readonly number[] {
   return key === "color" ? [1, 1, 1] : [0, 0, 0];
 }
 
+/** Intensity of a feature given an emissive color but no intensity. */
 const EMISSIVE_INTENSITY_DEFAULT = 1;
+
+/**
+ * Stored intensity of a feature with no emissive of its own: the shaders draw
+ * the material's emissive for it (`nvr_batchEmissive`).
+ */
+const EMISSIVE_UNSET = -1;
 
 /**
  * Row index of a vec3 attribute, allocating it on first use. Allocation fills
@@ -329,13 +336,23 @@ function ensureAttributeRow(state: BatchTextureState, key: BatchVec3Key) {
   return ensureVec3Row(state, key, vec3Default(key));
 }
 
+/** Whether one batch has no emissive of its own (see {@link EMISSIVE_UNSET}). */
+function isEmissiveUnset(
+  state: BatchTextureState,
+  batchId: number,
+  intensity: BatchSlot,
+): boolean {
+  const { data } = textureData(state);
+  return data[texelIndex(state, batchId, intensity.row) + intensity.comp] < 0;
+}
+
 /**
  * Slots for emissive styling. The vec3 row and the intensity scalar are
  * allocated together — the shader folds them into one varying
  * (`emissive × intensity`) in the vertex stage, so both must hold valid
  * per-feature values as soon as either attribute is written. The defaults
- * (black, 1) keep untouched features dark while giving emissive-only styling
- * an identity intensity multiplier.
+ * (black, {@link EMISSIVE_UNSET}) keep the material's emissive for untouched
+ * features.
  */
 function ensureEmissiveSlots(state: BatchTextureState): {
   row: number;
@@ -344,7 +361,7 @@ function ensureEmissiveSlots(state: BatchTextureState): {
   const row = ensureAttributeRow(state, "emissive");
   const intensity =
     state.layout.getScalarSlot("emissiveIntensity") ??
-    allocateScalarSlot(state, "emissiveIntensity", EMISSIVE_INTENSITY_DEFAULT);
+    allocateScalarSlot(state, "emissiveIntensity", EMISSIVE_UNSET);
   return { row, intensity };
 }
 
@@ -677,6 +694,10 @@ type Encode<T> = (value: T, current: number, arg: number) => number;
 const finiteOr: Encode<number> = (value, _current, fallback) =>
   Number.isFinite(value) ? value : fallback;
 
+/** The value clamped at 0, or `arg` when it is not finite. */
+const nonNegativeOr: Encode<number> = (value, _current, fallback) =>
+  Number.isFinite(value) ? Math.max(value, 0) : fallback;
+
 /** Element `arg` of the value, 0 when it is not finite. */
 const elementOrZero: Encode<number[]> = (value, _current, index) =>
   Number.isFinite(value[index]) ? value[index] : 0;
@@ -827,17 +848,28 @@ function writeBatchAttribute(
       return;
     }
     case "emissive": {
-      const { row } = ensureEmissiveSlots(state);
+      const { row, intensity } = ensureEmissiveSlots(state);
       enableDefine(material, "USE_BATCH_EMISSIVE");
       // The black fallback matters: a NaN texel would poison the HDR emissive
       // G-buffer and grow through the bloom mip chain.
       writeVec3(state, batchId, row, BLACK, vec3);
+      if (isEmissiveUnset(state, batchId, intensity)) {
+        writeSlot(
+          state,
+          batchId,
+          intensity,
+          finiteOr,
+          1,
+          EMISSIVE_INTENSITY_DEFAULT,
+        );
+      }
       return;
     }
     case "emissiveIntensity": {
       const { intensity } = ensureEmissiveSlots(state);
       enableDefine(material, "USE_BATCH_EMISSIVE");
-      writeSlot(state, batchId, intensity, finiteOr, 1, number);
+      // Not negative, which marks a feature without an emissive of its own.
+      writeSlot(state, batchId, intensity, nonNegativeOr, 1, number);
       return;
     }
     case "flatFacing":
@@ -1007,6 +1039,22 @@ export function writeEvaluatedBatchValues(write: () => void): void {
   }
 }
 
+/**
+ * Whether one batch has an emissive of its own. One without draws the
+ * material's emissive, which the texture does not hold.
+ * @internal
+ */
+export function hasOwnBatchEmissive(
+  material: Material,
+  batchId: number,
+): boolean {
+  const state = getBatchTextureState(material);
+  const intensity = state?.layout.getScalarSlot("emissiveIntensity");
+  if (!state || !intensity || !state.uniform.value) return false;
+  if (batchId < 0 || batchId >= state.batchLength) return false;
+  return !isEmissiveUnset(state, batchId, intensity);
+}
+
 /** Whether an evaluation has given one batch a value. */
 export function hasBatchReceived(material: Material, batchId: number): boolean {
   const state = getBatchTextureState(material);
@@ -1099,7 +1147,9 @@ export type BatchTransitionStart = {
 
 /**
  * Writes into `out` the value of `key` a feature no write has set is drawn
- * with, as the batch data texture stores it; a feature counts as shown.
+ * with, as the batch data texture stores it; a feature counts as shown. For
+ * the emissive keys, which a feature without a value of its own draws from
+ * the material, it is black at intensity 1.
  * @internal
  */
 export function batchTransitionDefault(

@@ -167,12 +167,22 @@ New attributes reuse one of these patterns rather than inventing new ones:
   allocated together on the first write of either, so the fold never mixes a
   written value with an uninitialized one. `emissive` (vec3) +
   `emissiveIntensity` (scalar) fold to `nvr_vEmissive = rgb × intensity` in
-  the vertex stage; the pair backfills `(black, 1)` — dark, with intensity
-  kept a usable identity multiplier. A sprite's `offset` is two scalars,
-  `offsetX` + `offsetY`, written together as one public attribute. Text's
-  `outline` is likewise one attribute: a vec3 color plus opacity, width and
-  blur scalars, backfilled `(black, 1, 0, 0)`, which draws no outline. A
-  sprite's SDF halo uses the same slots, backfilled with its material's halo.
+  the vertex stage; the pair backfills `(black, -1)`. A negative intensity
+  marks a feature without an emissive of its own: `nvr_batchEmissive`
+  returns a negative red, for which `NVR_BATCH_EMISSIVE_OR` and
+  `batch_emissive_fragment.glsl` keep the material's emissive, so features
+  left out keep the layer's glow (a feature ID texel outside every feature
+  too). Writing `emissive` to such a feature also writes intensity 1;
+  writing only `emissiveIntensity` keeps the black, and a negative intensity
+  is written as 0. `FeatureEvaluator` starts the emissive keys of a feature
+  without one (`hasOwnBatchEmissive`, read before the result writes) from
+  the layer's values, as `from` unless the feature enters: the color times
+  the layer's intensity when the result gives no intensity. A sprite's
+  `offset` is two scalars, `offsetX` + `offsetY`, written together as one
+  public attribute. Text's `outline` is likewise one attribute: a vec3 color
+  plus opacity, width and blur scalars, backfilled `(black, 1, 0, 0)`, which
+  draws no outline. A sprite's SDF halo uses the same slots, backfilled with
+  its material's halo.
 - **Sentinels**: A reserved out-of-range value can mean "fall back to the
   material default" when 0 is a legal styled value (e.g. `lineWidth < 0`,
   `size < 0`).
