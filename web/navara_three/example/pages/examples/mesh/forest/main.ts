@@ -69,6 +69,8 @@ view.addLayer({
       { url: `${ASSETS}glTF/trees/toon_pine.glb`, values: ["wood"], size: 18 },
       { url: `${ASSETS}glTF/trees/toon_round.glb`, values: ["wood"] },
     ],
+    // Trees switch level at once, never drawn half faded.
+    dither: false,
   },
 });
 
