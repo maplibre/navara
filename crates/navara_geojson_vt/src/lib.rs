@@ -13,7 +13,7 @@ use navara_quadtree::{QuadLeafHandle, decode_quadleaf_handle, encode_quadleaf_ha
 use rustc_hash::FxHashMap;
 
 use crate::convert::convert;
-use crate::split::{split_tile, tile_key};
+use crate::split::{quadrant_bit, split_tile, tile_key};
 use crate::types::{BBox, Tile};
 use crate::wrap::wrap;
 
@@ -60,7 +60,14 @@ pub struct GeoJsonVt {
     tiles: FxHashMap<navara_quadtree::QuadLeafHandle, Tile>,
     /// Source features stored at leaf tiles for on-demand drill-down.
     sources: FxHashMap<navara_quadtree::QuadLeafHandle, Vec<Arc<types::InternalFeature>>>,
+    /// For each tile split into its children, the children that got features
+    /// ([`quadrant_bit`]). Splitting is deterministic, so the bits stay true
+    /// after the children are evicted.
+    split_quadrants: FxHashMap<navara_quadtree::QuadLeafHandle, u8>,
     options: Options,
+    /// How many times `get_tile` split a source.
+    #[cfg(test)]
+    drills: usize,
 }
 
 pub type TileKey = QuadLeafHandle;
@@ -85,12 +92,26 @@ impl GeoJsonVt {
         // Split features into tiles up to index_max_zoom
         let mut tiles = FxHashMap::default();
         let mut sources = FxHashMap::default();
-        split_tile(features, &mut tiles, &mut sources, &options, 0, 0, 0, None);
+        let mut split_quadrants = FxHashMap::default();
+        split_tile(
+            features,
+            &mut tiles,
+            &mut sources,
+            &mut split_quadrants,
+            &options,
+            0,
+            0,
+            0,
+            None,
+        );
 
         Self {
             tiles,
             sources,
+            split_quadrants,
             options,
+            #[cfg(test)]
+            drills: 0,
         }
     }
 
@@ -105,6 +126,11 @@ impl GeoJsonVt {
     /// For zoom levels up to `index_max_zoom`, returns the pre-indexed tile.
     /// For higher zoom levels, drills down from the nearest ancestor tile
     /// that has stored source features.
+    ///
+    /// Returns `None` without splitting when an ancestor was split and the
+    /// child toward this tile got no features, as geojson-vt does. A missing
+    /// child that got features was evicted by [`remove_tile`](Self::remove_tile),
+    /// so the walk goes on up to an ancestor with source features.
     pub fn get_tile(&mut self, z: u32, x: u32, y: u32) -> Option<&Tile> {
         let key = self.key(z, x, y)?;
 
@@ -113,40 +139,49 @@ impl GeoJsonVt {
             return self.tiles.get(&key);
         }
 
-        // Walk up to find the nearest ancestor with source features
         let mut z0 = z;
         let mut x0 = x;
         let mut y0 = y;
-        let mut parent_key = None;
-
-        while z0 > 0 {
+        let parent_key = loop {
+            if z0 == 0 {
+                return None;
+            }
+            let child_bit = quadrant_bit(x0, y0);
             z0 -= 1;
             x0 >>= 1;
             y0 >>= 1;
             let ancestor_key = tile_key(x0, y0, z0);
-            if let Some(ancestor_tile) = self.tiles.get(&ancestor_key) {
-                if !self.intersect_with_ancestor(ancestor_tile, z, x, y) {
-                    return None;
-                }
-                // Only stop if this ancestor also has source features.
-                // Intermediate ancestors from a prior drill-down may have tiles
-                // but no sources (consumed by split_tile and never restored).
-                if self.sources.contains_key(&ancestor_key) {
-                    parent_key = Some(ancestor_key);
-                    break;
-                }
+            let Some(ancestor_tile) = self.tiles.get(&ancestor_key) else {
+                continue;
+            };
+            if !self.intersect_with_ancestor(ancestor_tile, z, x, y) {
+                return None;
             }
-        }
+            if self
+                .split_quadrants
+                .get(&ancestor_key)
+                .is_some_and(|quadrants| quadrants & child_bit == 0)
+            {
+                return None;
+            }
+            if self.sources.contains_key(&ancestor_key) {
+                break ancestor_key;
+            }
+        };
 
-        let parent_key = parent_key?;
         let is_pre_indexed = z0 <= self.options.index_max_zoom;
         let source = self.sources.remove(&parent_key)?;
 
+        #[cfg(test)]
+        {
+            self.drills += 1;
+        }
         let mut split = |source| {
             split_tile(
                 source,
                 &mut self.tiles,
                 &mut self.sources,
+                &mut self.split_quadrants,
                 &self.options,
                 z0,
                 x0,
@@ -248,6 +283,7 @@ impl GeoJsonVt {
         if z <= self.options.index_max_zoom {
             return false;
         }
+        self.split_quadrants.remove(&key);
         let a = self.tiles.remove(&key).is_some();
         let b = self.sources.remove(&key).is_some();
         a || b
@@ -752,6 +788,91 @@ mod tests {
             PredictState::Intersected,
             "predict should find pre-indexed ancestor after full eviction"
         );
+    }
+
+    /// An L-shaped line through the centers of the top-left, bottom-left and
+    /// bottom-right quarters of tile `z/x/y`: the top-right quarter gets no
+    /// feature, but lies partly inside the line's bounding box.
+    fn l_line(z: u32, x: u32, y: u32) -> serde_json::Value {
+        let size = 1.0 / f64::from(1u32 << z);
+        let lng_lat = |fx: f64, fy: f64| {
+            let (mx, my) = ((f64::from(x) + fx) * size, (f64::from(y) + fy) * size);
+            let lat = (std::f64::consts::PI * (1.0 - 2.0 * my))
+                .sinh()
+                .atan()
+                .to_degrees();
+            [mx * 360.0 - 180.0, lat]
+        };
+        serde_json::json!({
+            "type": "Feature",
+            "properties": {},
+            "geometry": {
+                "type": "LineString",
+                "coordinates": [lng_lat(0.25, 0.25), lng_lat(0.25, 0.75), lng_lat(0.75, 0.75)],
+            },
+        })
+    }
+
+    /// The tile three zooms below `z/x/y` in its top-right quarter that lies
+    /// inside the bounding box of `l_line(z, x, y)`.
+    fn under_empty_quarter(z: u32, x: u32, y: u32) -> (u32, u32, u32) {
+        (z + 3, (x << 3) + 4, (y << 3) + 3)
+    }
+
+    /// standard: geojson-vt getTile, the first existing ancestor decides: one
+    /// split without a source means the area is empty, and nothing is split.
+    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
+    #[test]
+    fn test_empty_area_under_split_tile_is_not_split_again() {
+        // One L inside a z2 tile (pre-indexed), one inside a z9 tile (drilled).
+        let (pre_indexed, drilled) = ((2, 1, 1), (9, 300, 200));
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "FeatureCollection",
+            "features": [
+                l_line(pre_indexed.0, pre_indexed.1, pre_indexed.2),
+                l_line(drilled.0, drilled.1, drilled.2),
+            ],
+        }))
+        .unwrap();
+        let opts = Options {
+            index_max_zoom: 2,
+            index_max_points: 0,
+            ..Default::default()
+        };
+        let mut vt = GeoJsonVt::new(&geojson, opts);
+
+        // Split both tiles by drilling into their bottom-left quarters.
+        let bottom_left = |(z, x, y): (u32, u32, u32)| (z + 1, 2 * x, 2 * y + 1);
+        let (z, x, y) = bottom_left(pre_indexed);
+        assert!(vt.get_tile(z, x, y).is_some());
+        let leaf = bottom_left(drilled);
+        let (z, x, y) = leaf;
+        let original = format!("{:?}", vt.get_tile(z, x, y).expect("on the line").features);
+
+        let tiles = vt.tile_count();
+        let drills = vt.drills;
+        for _ in 0..2 {
+            for (z, x, y) in [pre_indexed, drilled].map(|(z, x, y)| under_empty_quarter(z, x, y)) {
+                assert!(vt.get_tile(z, x, y).is_none(), "z{z}/{x}/{y} has no data");
+            }
+        }
+        assert_eq!(vt.drills, drills, "an empty area must not be split again");
+        assert_eq!(vt.tile_count(), tiles);
+
+        // Evicting the leaf and the tile split above it keeps the area re-drillable.
+        for (z, x, y) in [leaf, drilled] {
+            let key = vt.key(z, x, y).unwrap();
+            assert!(vt.remove_tile(key));
+            assert!(
+                !vt.split_quadrants.contains_key(&key),
+                "evicted with its tile"
+            );
+        }
+        let (z, x, y) = leaf;
+        let redrilled = vt.get_tile(z, x, y).expect("re-drilled after eviction");
+        assert_eq!(format!("{:?}", redrilled.features), original);
+        let (z, x, y) = under_empty_quarter(drilled.0, drilled.1, drilled.2);
+        assert!(vt.get_tile(z, x, y).is_none());
     }
 
     /// Web Mercator in [0,1] space, computed here apart from `convert`.
