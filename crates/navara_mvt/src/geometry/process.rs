@@ -283,13 +283,12 @@ pub(crate) fn build_accumulated_geometry(
             points,
             points_sizes,
             batch_indices,
-            ring_flags,
+            line_flags,
         } => AccumulatedGeometry::Polylines(PolylineGeometryAccumulator {
             points,
             points_sizes,
             batch_indices,
-            // A vector tile tells only which lines are rings.
-            line_flags: ring_flags,
+            line_flags,
             // A vector tile does not say where its lines lie on the whole line.
             line_progress: Vec::new(),
             crs: CRS::Geographic,

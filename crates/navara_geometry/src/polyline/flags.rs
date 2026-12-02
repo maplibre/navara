@@ -6,9 +6,10 @@ pub struct PolylineFlags {
     /// than two ends to cap.
     pub ring: bool,
     /// Whether the line's first and last points are ends of the line itself
-    /// (`true`) or points where a tile clip cut it (`false`). `None` when the
-    /// source does not tell (a vector tile), so the geometry guesses from
-    /// where the points lie in the tile.
+    /// (`true`) or points where a tile clip cut it (`false`). A GeoJSON
+    /// source's clip marks its cuts; for a vector tile the MVT parser infers
+    /// them from the tile layer's clip rectangle. `None` for a polygon ring and
+    /// for a line that is not tiled, whose geometry does not read them.
     pub ends: Option<(bool, bool)>,
 }
 
@@ -69,7 +70,7 @@ mod tests {
 
     #[test]
     fn a_ring_flag_alone_leaves_the_ends_unknown() {
-        // Vector tiles write only the ring bit.
+        // A polygon ring writes only the ring bit.
         assert_eq!(PolylineFlags::from_byte(1), PolylineFlags::RING);
         assert_eq!(PolylineFlags::from_byte(0), PolylineFlags::default());
     }

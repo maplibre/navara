@@ -2287,6 +2287,7 @@ dependencies = [
  "navara_pnts",
  "navara_property",
  "pmtiles",
+ "proptest",
  "serde",
  "serde_json",
 ]
