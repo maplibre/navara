@@ -497,18 +497,18 @@ type EvaluatedTransition = {
 
 `transition` gives a timing to each property of the result that moves to its new value. A property without a timing applies at once, and so does a property the feature cannot blend:
 
-| Property            | Polygons | Polylines | 3D Tiles and glTF models | Points, billboards, text |
-| ------------------- | -------- | --------- | ------------------------ | ------------------------ |
-| `color`             | ✅       | ✅        | ✅                       | ❌                       |
-| `opacity`           | ✅       | ✅        | ✅                       | ❌                       |
-| `show`              | ✅       | ✅        | ✅                       | ❌                       |
-| `height`            | ✅       | ✅        | ❌                       | ❌                       |
-| `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                       |
-| `width`             | ❌       | ✅        | ❌                       | ❌                       |
-| `emissive`          | ✅       | ❌        | ✅                       | ❌                       |
-| `emissiveIntensity` | ✅       | ❌        | ✅                       | ❌                       |
+| Property            | Polygons | Polylines | 3D Tiles and glTF models | Points and billboards | Text |
+| ------------------- | -------- | --------- | ------------------------ | --------------------- | ---- |
+| `color`             | ✅       | ✅        | ✅                       | ✅                    | ❌   |
+| `opacity`           | ✅       | ✅        | ✅                       | ✅                    | ❌   |
+| `show`              | ✅       | ✅        | ✅                       | ❌                    | ❌   |
+| `height`            | ✅       | ✅        | ❌                       | ❌                    | ❌   |
+| `extrudedHeight`    | ✅       | ❌        | ❌                       | ❌                    | ❌   |
+| `width`             | ❌       | ✅        | ❌                       | ❌                    | ❌   |
+| `emissive`          | ✅       | ❌        | ✅                       | ✅                    | ❌   |
+| `emissiveIntensity` | ✅       | ❌        | ✅                       | ✅                    | ❌   |
 
-A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once.
+A model blends the meshes whose features are identified per vertex (`_BATCHID`, glTF vertex feature IDs) or by a feature ID texture (`EXT_mesh_features`); the values of a mesh without feature IDs apply at once. Points and billboards place and declutter themselves from `show`, `size`, `height` and their other layout values, so those apply at once; to fade one in or out, give `opacity` a timing. Their material draws its emissive as the feature's color plus the emissive color, times the intensity, so an entering `emissive` starts from the emissive color and intensity alone. The values of text apply at once.
 
 - **Start**: every transition of one `evaluate()` call starts at the moment the call is applied, plus its `delay`. A negative `delay` starts the blend part way through.
 - **Unchanged values**: a property evaluated to the value it already moves to starts nothing, so `layer.forceUpdate()` leaves the running transitions of unchanged features alone.

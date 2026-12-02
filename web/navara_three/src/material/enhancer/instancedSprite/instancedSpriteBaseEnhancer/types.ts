@@ -77,6 +77,8 @@ export type InstancedSpriteBaseProps = {
   texture?: UniformValue<Texture | null>;
   /** Shared batch data texture ref; growth swaps its `.value` in place. */
   batchDataTexture?: UniformValue<Texture | null>;
+  /** Transition clock of the batch texture, bound as `nvr_transitionTime`. */
+  batchTransitionTime?: UniformValue<number>;
   /** Billboard atlas dimensions in pixels; normalizes instanceUvRect in the shader. */
   atlasSize?: [number, number];
   fovRad?: number;
@@ -176,6 +178,7 @@ export type InstancedSpriteBaseRefs = {
 
   // Shared batch data texture ref (set once per-feature styling starts)
   batchDataTexture?: UniformValue<Texture | null>;
+  nvr_transitionTime?: UniformValue<number>;
 };
 
 export type InstancedSpriteBaseUniforms = Partial<InstancedSpriteBaseRefs>;
@@ -231,5 +234,7 @@ export type InstancedSpriteBaseMutates = Mutates<
      * batchTexture core, whose `.value` is swapped on growth).
      */
     setBatchDataTexture: (texture: UniformValue<Texture | null>) => void;
+    /** Set the transition clock ref of the batch texture. */
+    setBatchTransitionTime: (time: UniformValue<number>) => void;
   }
 >;

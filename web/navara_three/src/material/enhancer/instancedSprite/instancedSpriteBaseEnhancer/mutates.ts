@@ -151,6 +151,9 @@ export const createBaseMutates = (
       if (refs.batchDataTexture) {
         uniforms.batchDataTexture = refs.batchDataTexture;
       }
+      if (refs.nvr_transitionTime) {
+        uniforms.nvr_transitionTime = refs.nvr_transitionTime;
+      }
     },
 
     updateRteUniforms: (
@@ -203,6 +206,10 @@ export const createBaseMutates = (
     setBatchDataTexture: (texture: UniformValue<Texture | null>) => {
       // Keep the shared ref itself: batch texture growth swaps its `.value`.
       refs.batchDataTexture = texture;
+    },
+
+    setBatchTransitionTime: (time: UniformValue<number>) => {
+      refs.nvr_transitionTime = time;
     },
   };
 };

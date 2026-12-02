@@ -18,6 +18,7 @@ export {
   unpackShowOpacity,
   updateBatchAttribute,
   updateBatchTransition,
+  writeEvaluatedBatchValues,
   type BatchTransitionListener,
   type BatchTransitionStart,
   type BatchTransitionTiming,

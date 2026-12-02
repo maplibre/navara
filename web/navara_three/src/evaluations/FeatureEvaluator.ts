@@ -19,6 +19,7 @@ import {
   hasFeatureIdTexture,
   isBatchShown,
   readBatchShowOpacity,
+  writeEvaluatedBatchValues,
   type BatchedAttributeName,
   type BatchTransitionKey,
   type BatchTransitionStart,
@@ -667,6 +668,10 @@ export class FeatureEvaluator {
     };
     const only = this.only;
     const evaluateAll = () => {
+      // The writes of this pass give their features values.
+      writeEvaluatedBatchValues(evaluateFeatures);
+    };
+    const evaluateFeatures = () => {
       now = performance.now();
       // The set enters on its next whole evaluation only.
       entering = !only && this.entering;
@@ -704,11 +709,19 @@ export class FeatureEvaluator {
 
   private applyEvaluatedValues(
     batchIndex: number,
-    evaluated: EvaluatedResult,
+    result: EvaluatedResult,
     now: number,
     entering: boolean,
   ) {
     const obj = this.obj;
+    // Sprites take what they cannot blend through their setters.
+    const sprite =
+      result.transition && obj instanceof InstancedSpriteMesh
+        ? obj._transitionTarget()
+        : undefined;
+    const evaluated: Partial<EvaluatedValue> = sprite
+      ? this.applyTransitions(sprite, batchIndex, result, now, entering)
+      : result;
 
     // Sprites apply by batch index: a feature can own several instances
     // (MultiPoint, points derived from line/polygon vertices), so a
@@ -909,9 +922,9 @@ export class FeatureEvaluator {
         obj,
         undefined,
         batchIndex,
-        evaluated.transition
-          ? this.applyTransitions(obj, batchIndex, evaluated, now, entering)
-          : evaluated,
+        result.transition
+          ? this.applyTransitions(obj, batchIndex, result, now, entering)
+          : result,
       );
       return;
     }
@@ -920,20 +933,14 @@ export class FeatureEvaluator {
       obj.traverse((m) => {
         if (!(m instanceof Mesh)) return;
         obj._initBatchDataTexture(m);
-        const target = evaluated.transition && obj._transitionTarget(m);
+        const target = result.transition && obj._transitionTarget(m);
         this.apply(
           m,
           obj,
           batchIndex,
           target
-            ? this.applyTransitions(
-                target,
-                batchIndex,
-                evaluated,
-                now,
-                entering,
-              )
-            : evaluated,
+            ? this.applyTransitions(target, batchIndex, result, now, entering)
+            : result,
         );
       });
     }
@@ -1124,7 +1131,8 @@ export class FeatureEvaluator {
   _onTransitionChange(callback: (running: boolean) => void) {
     if (
       this.obj instanceof BatchedFeatureMesh ||
-      this.obj instanceof ModelMesh
+      this.obj instanceof ModelMesh ||
+      this.obj instanceof InstancedSpriteMesh
     ) {
       this.obj._onTransitionChange = callback;
     }
