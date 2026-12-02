@@ -392,10 +392,10 @@ export class PolylineMesh
     // geometry.computeVertexNormals();
 
     // The renderer lazily calls computeBoundingSphere(), which reads
-    // position.array, for every polyline: non-RTE ones through frustum culling
-    // (RTE disables it below), and ALL of them through depth sorting —
-    // renderer.sortObjects reads geometry.boundingSphere even when
-    // frustumCulled is false. Compute it eagerly so that read happens before
+    // position.array, for every polyline: through frustum culling where it is
+    // on (RTE and draped lines turn it off below), and ALL of them through
+    // depth sorting — renderer.sortObjects reads geometry.boundingSphere even
+    // when frustumCulled is false. Compute it eagerly so that read happens before
     // we drop the CPU arrays. In RTE mode `position` still holds the f32
     // world-space coordinates, so the resulting sphere is valid.
     geometry.computeBoundingSphere();
@@ -433,6 +433,10 @@ export class PolylineMesh
 
     // Disable lighting for texturized rendering - the texture will be applied to the lit tile
     this.material.lights = !isTexturized;
+    // The vertex shader draws a draped line's width and caps past its
+    // positions: a line lying in the tile's clip buffer reaches into the bake
+    // while the bounding sphere of its positions lies outside the bake camera.
+    if (isTexturized) this.frustumCulled = false;
     this.material.vertexColors = false;
 
     // Ignored if it is cloned.

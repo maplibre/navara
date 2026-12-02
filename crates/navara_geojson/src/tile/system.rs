@@ -32,6 +32,26 @@ fn tiled_geodesic(appearances: &[Appearance]) -> Option<bool> {
         .reduce(|a, b| a || b)
 }
 
+/// The index's clip buffer, in tile units. A layer that only drapes takes
+/// MapLibre's GeoJSON default, 1/4 of a tile (128 px of a 512 px tile): a
+/// line end within it of a tile edge is in the clip of the tile across the
+/// edge, which draws the part of its cap reaching over the edge. Each tile of
+/// a non-draped appearance draws its whole clip, buffer included, where its
+/// neighbour draws too, so such a layer keeps the narrow default.
+fn clip_buffer(appearances: &[Appearance]) -> u32 {
+    let options = GeoJsonVtOptions::default();
+    let tiled_in_3d = appearances.iter().any(|a| match a {
+        Appearance::Polygon(p) => p.tiled && !p.clamp_to_ground,
+        Appearance::Polyline(p) => p.tiled && !p.clamp_to_ground,
+        _ => false,
+    });
+    if tiled_in_3d {
+        options.buffer
+    } else {
+        options.extent / 4
+    }
+}
+
 /// Sets up tiled rendering for GeoJSON layers with clamped polygon appearances.
 ///
 /// When a GeoJsonLayer with `clamp_to_ground` polygon is added, this system:
@@ -78,6 +98,7 @@ pub fn setup_tiled_geojson(
             index_max_points: 0,
             tolerance: if has_polyline { 1.0 } else { 2.0 },
             line_metrics,
+            buffer: clip_buffer(&layer.appearances),
             ..Default::default()
         };
         let max_zoom = opts.max_zoom;
@@ -145,7 +166,11 @@ pub fn setup_tiled_geojson(
 
 #[cfg(test)]
 mod test {
+    use bevy_ecs::system::RunSystemOnce;
+    use navara_geojson_vt::types::TileGeometry;
     use navara_material::{PolygonMaterial, PolylineMaterial};
+    use navara_parser::geojson::GeoJson;
+    use navara_source::GeoJsonSource;
 
     use super::*;
 
@@ -178,5 +203,105 @@ mod test {
         // A non-tiled appearance does not count.
         let untiled = [polygon(true, false), polyline(false, true)];
         assert_eq!(tiled_geodesic(&untiled), Some(false));
+    }
+
+    /// A polyline that takes the tiled path without draping.
+    fn tiled_polyline() -> Appearance {
+        Appearance::Polyline(PolylineMaterial {
+            clamp_to_ground: false,
+            tiled: true,
+            ..Default::default()
+        })
+    }
+
+    /// `(has_start, has_end)` of each line in tile `z/x/y` of the index that
+    /// `setup_tiled_geojson` builds for a layer of `appearances` over one line.
+    fn tiled_line_ends(
+        appearances: Vec<Appearance>,
+        coordinates: serde_json::Value,
+        (z, x, y): (u32, u32, u32),
+    ) -> Vec<(bool, bool)> {
+        let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+            "type": "Feature",
+            "properties": {},
+            "geometry": { "type": "LineString", "coordinates": coordinates }
+        }))
+        .unwrap();
+        let mut sources = SourceStore::new();
+        sources.add(
+            "lines".into(),
+            Source::GeoJson(GeoJsonSource {
+                source_id: "lines".into(),
+                data: Some(GeoJsonData::GeoJson(geojson)),
+                crs: None,
+                tiled: false,
+                line_metrics: false,
+            }),
+        );
+        let mut world = World::new();
+        world.insert_resource(sources);
+        world.init_resource::<VectorTileSourceCache>();
+        world.spawn(GeoJsonLayer {
+            layer_id: "lines".into(),
+            source_id: Some("lines".into()),
+            appearances,
+            crs: None,
+            dynamic_sse_scale: None,
+        });
+        world.run_system_once(setup_tiled_geojson).unwrap();
+
+        let mut sources = world.query::<&mut TileSource>();
+        let mut source = sources.single_mut(&mut world).unwrap();
+        let source = source.downcast_mut::<GeoJsonTileSource>().unwrap();
+        let Some(tile) = source.vt.get_tile(z, x, y) else {
+            return vec![];
+        };
+        tile.features
+            .iter()
+            .flat_map(|feature| match &feature.geometry {
+                TileGeometry::Lines(lines) => lines
+                    .iter()
+                    .map(|line| (line.has_start, line.has_end))
+                    .collect(),
+                _ => vec![],
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_draped_line_end_within_a_quarter_tile_is_in_the_neighbours_clip() {
+        // Each line ends 1/18 of a tile east of the edge between tiles x - 1
+        // and x, beyond 1/64 of a tile and within 1/4, and starts farther
+        // than 1/4 of a tile from that edge. The tile west of the edge
+        // holds the end, marked as the line's own, so it draws the part of the
+        // cap that reaches over the edge. z8 is split on demand, past the
+        // pre-indexed levels.
+        let cases = [
+            (serde_json::json!([[90.0, 10.0], [10.0, 10.0]]), (1, 0, 0)),
+            (
+                serde_json::json!([[0.5, 0.5], [0.078125, 0.5]]),
+                (8, 127, 127),
+            ),
+        ];
+        for (coordinates, tile) in cases {
+            let draped = vec![polygon(true, false), polyline(true, false)];
+            assert_eq!(
+                tiled_line_ends(draped, coordinates.clone(), tile),
+                [(false, true)],
+                "{tile:?}"
+            );
+            // A tile of non-draped geometry keeps its whole clip, so the
+            // neighbours would draw a wide buffer twice.
+            for appearances in [
+                vec![tiled_polyline()],
+                vec![polyline(true, false), tiled_polyline()],
+            ] {
+                assert_eq!(
+                    tiled_line_ends(appearances, coordinates.clone(), tile),
+                    [],
+                    "{tile:?}"
+                );
+            }
+        }
     }
 }

@@ -147,16 +147,20 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   and the flags travel to the builder as `PolylineFlags`. Every tile holding
   an own end, inside its square or in its clip buffer, caps it, and the bake
   keeps the part inside the tile, so an end on or near a tile edge gets its
-  whole cap. The buffer is 64/4096 of the vector tile by default
-  (`GeoJsonVtOptions`). A tile's clip holds no end lying outside the tile by
-  more than the buffer, so such an end closer to the edge than half the line
-  width, the cap's reach, has its cap cut there, like the sides of a line
-  running along the edge; an end on the edge or within the buffer gets its
-  whole cap at any width. A draped line is drawn at its width in pixels at
-  the view's quantized zoom (`drapeLineScale.ts`), where a vector tile of
-  level `z` spans `512 · 2^(zoom − z)` pixels, so the buffer is
-  `8 · 2^(zoom − z)` pixels, and a line up to twice that wide, 16 px when
-  the tile's level is the zoom, never has a cap cut. A vector tile does not
+  whole cap. The buffer is 1/4 of the vector tile, MapLibre's GeoJSON
+  default, for a layer whose tiled appearances all drape; a layer with a
+  non-draped tiled appearance keeps 1/64, since each of its tiles draws its
+  buffer where the neighbour draws too (`clip_buffer` in
+  `navara_geojson/src/tile/system.rs`). A tile's clip holds no end lying
+  outside the tile by more than the buffer, so such an end closer to the
+  edge than half the line width, the cap's reach, has its cap cut there,
+  like the sides of a line running along the edge; an end on the edge or
+  within the buffer gets its whole cap at any width. A draped line is drawn
+  at its width in pixels at the view's quantized zoom (`drapeLineScale.ts`),
+  where a vector tile of level `z` spans `512 · 2^(zoom − z)` pixels, so the
+  buffer is `128 · 2^(zoom − z)` pixels, and a line up to twice that wide,
+  256 px when the tile's level is the zoom, never has a cap cut. A vector
+  tile does not
   say which ends are cuts, so the MVT parser infers them
   (`is_own_line_end`). It assumes a tiler clips all lines of a tile layer on
   one rectangle, their buffer past the tile's square, so the farthest any
