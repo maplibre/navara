@@ -215,8 +215,8 @@ impl GeomBuf {
         }
     }
 
-    /// `clip_overshoot` is the whole MVT layer's largest overshoot past the
-    /// tile's square ([`MvtFeatureProcessor::clip_overshoot`]).
+    /// `clip_overshoot` is the largest overshoot past the tile's square of the
+    /// whole MVT layer's lines ([`MvtFeatureProcessor::clip_overshoot`]).
     fn into_parsed(self, clip_overshoot: f64) -> ParsedGeometry {
         match self {
             GeomBuf::Points {
@@ -431,13 +431,15 @@ fn overshoot((x, y): (f64, f64), extent: f64) -> f64 {
 
 /// Whether a line end lying `overshoot` past the tile's square is an end of the
 /// line itself rather than a point where the tiler's clip cut it. A vector tile
-/// does not say which, but a tiler clips every feature of a layer on one
-/// rectangle, its buffer past the square, so the farthest any coordinate of the
-/// layer lies out, `clip_overshoot`, is that buffer once the clip cut anything,
-/// and a cut lies on the rectangle. An end inside it is the line's own, also in
-/// the buffer or on the tile's edge; an end of the line lying exactly on the
-/// rectangle is taken as a cut. MVT coordinates are integers, so "on" is
-/// exact.
+/// does not say which, but a tiler clips the lines of a layer on one
+/// rectangle, their buffer past the square, so the farthest any line
+/// coordinate of the layer lies out, `clip_overshoot`, is that buffer once the
+/// clip cut a line, and a cut lies on the rectangle. Points and polygons are
+/// left out: a tiler may give them a larger buffer (Planetiler sets one per
+/// feature). An end inside the rectangle is the line's own, also in the buffer
+/// or on the tile's edge. An end of the line lying exactly on the rectangle is
+/// taken as a cut, and so is the farthest end out of a layer whose lines the
+/// clip cut nowhere. MVT coordinates are integers, so "on" is exact.
 fn is_own_line_end(overshoot: f64, clip_overshoot: f64) -> bool {
     overshoot < clip_overshoot
 }
@@ -480,9 +482,9 @@ struct MvtFeatureProcessor<'a> {
     /// Raw rings of the current polygon (outer first), kept until the polygon
     /// ends when an emitter labels it once at its pole of inaccessibility.
     polygon_rings: Vec<Vec<(f64, f64)>>,
-    /// The farthest any coordinate of the MVT layer walked so far lies outside
-    /// the tile's square ([`overshoot`]), at least zero: the layer's clip
-    /// rectangle once the walk ends ([`is_own_line_end`]).
+    /// The farthest any line coordinate of the MVT layer walked so far lies
+    /// outside the tile's square ([`overshoot`]), at least zero: the clip
+    /// rectangle of the layer's lines once the walk ends ([`is_own_line_end`]).
     clip_overshoot: f64,
     /// [`overshoot`] of the current linestring's first and last vertices.
     line_end_overshoots: [f64; 2],
@@ -1066,16 +1068,18 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
         _tm: Option<u64>,
         _idx: usize,
     ) -> geozero::error::Result<()> {
-        let overshoot = overshoot((x, y), self.converter.extent());
-        self.clip_overshoot = self.clip_overshoot.max(overshoot);
         if self.in_point {
             self.emit_points(x, y, PointSource::Points);
         } else {
-            if !self.line_started {
-                self.line_end_overshoots[0] = overshoot;
-                self.line_started = true;
+            if !self.in_polygon {
+                let overshoot = overshoot((x, y), self.converter.extent());
+                self.clip_overshoot = self.clip_overshoot.max(overshoot);
+                if !self.line_started {
+                    self.line_end_overshoots[0] = overshoot;
+                    self.line_started = true;
+                }
+                self.line_end_overshoots[1] = overshoot;
             }
-            self.line_end_overshoots[1] = overshoot;
             if self.projection_used[GEOGRAPHIC] {
                 let (gx, gy) = self.converter.project_point(x, y);
                 self.rings[GEOGRAPHIC]
@@ -1687,21 +1691,42 @@ mod test {
         );
     }
 
-    /// user: drape-line-caps-whole. The clip rectangle is the layer's, so a
-    /// line that lies in the buffer without reaching the rectangle keeps its
-    /// own ends where another feature of the layer, a polygon here, was
-    /// clipped further out.
+    /// user: drape-line-caps-whole. A tiler may give a layer's points and
+    /// polygons a larger buffer than its lines (Planetiler sets one per
+    /// feature), so only the lines mark the clip rectangle: a line cut at its
+    /// buffer stays a clip point beside a point lying further out.
     #[test]
-    fn the_clip_rectangle_spans_every_feature_of_the_layer() {
+    fn points_and_polygons_further_out_leave_line_clip_points_uncapped() {
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![
+                linestring_feature(&[(-64, 200), (200, 200)], vec![]),
+                point_feature(-1024, 100, vec![]),
+                polygon_feature(&[(-512, 300), (100, 300), (100, 400), (-512, 400)], vec![]),
+            ],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+        assert_eq!(polyline_flags(&groups), [open_line(false, true)]);
+    }
+
+    /// user: drape-line-caps-whole. With no line cut, the farthest line end
+    /// out marks the rectangle and is taken as a cut, whatever lies further
+    /// out among the layer's polygons.
+    #[test]
+    fn a_layer_with_no_line_cut_takes_its_farthest_line_end_as_a_cut() {
         let bin = encode_tile(vec![make_layer(
             "l",
             vec![
                 linestring_feature(&[(-30, 100), (-30, 200)], vec![]),
+                linestring_feature(&[(-10, 300), (200, 300)], vec![]),
                 polygon_feature(&[(-64, 300), (100, 300), (100, 400), (-64, 400)], vec![]),
             ],
         )]);
         let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
-        assert_eq!(polyline_flags(&groups), [open_line(true, true)]);
+        assert_eq!(
+            polyline_flags(&groups),
+            [open_line(false, false), open_line(true, true)]
+        );
     }
 
     /// A piece of a line left by [`clip_line`], with whether the clip cut it
@@ -1767,9 +1792,10 @@ mod test {
 
     mod clip_rectangle_props {
         //! user: drape-line-caps-whole. Lines clipped by a test-side clipper
-        //! at a random buffer: every end the clip made is a clip point, and
-        //! every end of the line itself is the line's own unless it lies on
-        //! the clip rectangle.
+        //! at a random buffer, in layers where the clip cut a line and in
+        //! layers where it cut none, beside a point or polygon lying further
+        //! out than the lines' buffer. The clipper's own record of what it cut
+        //! is the oracle.
 
         use proptest::prelude::*;
         use proptest::test_runner::RngSeed;
@@ -1792,25 +1818,61 @@ mod test {
             (-1000..EXTENT + 1000, -1000..EXTENT + 1000)
         }
 
-        /// A buffer and the lines to clip with it. The first line crosses the
-        /// tile's west edge, so the clip cuts at least one end on the
-        /// rectangle; the second ends in the buffer band west of the tile.
-        fn case() -> impl Strategy<Value = (i32, Vec<Vec<(i32, i32)>>)> {
-            (1..=256i32).prop_flat_map(|buffer| {
+        fn overshoot_of((x, y): (i32, i32)) -> i32 {
+            (-x).max(-y).max(x - EXTENT).max(y - EXTENT)
+        }
+
+        /// A point or a polygon further out than the lines' buffer.
+        #[derive(Debug, Clone)]
+        enum Other {
+            Point { reach: i32, y: i32 },
+            Polygon { reach: i32, y: i32 },
+        }
+
+        #[derive(Debug, Clone)]
+        struct Case {
+            buffer: i32,
+            lines: Vec<Vec<(i32, i32)>>,
+            other: Option<Other>,
+        }
+
+        /// With `cut`, the first line crosses the tile's west edge, so the
+        /// clip cuts at least one end; without it every line is moved inside
+        /// the buffer, so the clip cuts nothing. The second line ends in the
+        /// buffer band west of the tile.
+        fn case() -> impl Strategy<Value = Case> {
+            (1..=256i32, any::<bool>()).prop_flat_map(|(buffer, cut)| {
+                let other = prop_oneof![
+                    Just(None),
+                    (1..2000i32, 0..EXTENT).prop_map(|(reach, y)| Some(Other::Point { reach, y })),
+                    (1..2000i32, 0..EXTENT - 100)
+                        .prop_map(|(reach, y)| Some(Other::Polygon { reach, y })),
+                ];
                 (
-                    Just(buffer),
                     0..EXTENT,
                     (0..EXTENT, 0..buffer, 0..EXTENT),
                     prop::collection::vec(prop::collection::vec(point(), 2..6), 0..6),
+                    other,
                 )
                     .prop_map(
-                        |(buffer, crossing_y, (from_y, reach, to_y), random)| {
-                            let mut lines = vec![
-                                vec![(-3000, crossing_y), (EXTENT / 2, crossing_y)],
-                                vec![(EXTENT / 2, from_y), (-reach, to_y)],
-                            ];
-                            lines.extend(random);
-                            (buffer, lines)
+                        move |(crossing_y, (from_y, reach, to_y), random, other)| {
+                            let mut lines = vec![vec![(EXTENT / 2, from_y), (-reach, to_y)]];
+                            if cut {
+                                lines.push(vec![(-3000, crossing_y), (EXTENT / 2, crossing_y)]);
+                                lines.extend(random);
+                            } else {
+                                let inside = |v: i32| v.clamp(-buffer, EXTENT + buffer);
+                                lines.extend(random.into_iter().map(|line| {
+                                    line.into_iter()
+                                        .map(|(x, y)| (inside(x), inside(y)))
+                                        .collect()
+                                }));
+                            }
+                            Case {
+                                buffer,
+                                lines,
+                                other,
+                            }
                         },
                     )
             })
@@ -1820,32 +1882,66 @@ mod test {
             #![proptest_config(config())]
 
             #[test]
-            fn clip_points_are_never_own_ends((buffer, lines) in case()) {
+            fn clip_points_are_never_own_ends(case in case()) {
+                let Case { buffer, lines, other } = case;
                 let pieces: Vec<ClippedLine> = lines
                     .iter()
                     .flat_map(|line| clip_line(line, -buffer, EXTENT + buffer))
                     .collect();
-                let features = pieces
+                let mut features: Vec<tile::Feature> = pieces
                     .iter()
                     .map(|piece| linestring_feature(&piece.points, vec![]))
                     .collect();
+                match other {
+                    Some(Other::Point { reach, y }) => {
+                        features.push(point_feature(-buffer - reach, y, vec![]));
+                    }
+                    Some(Other::Polygon { reach, y }) => {
+                        let x = -buffer - reach;
+                        features.push(polygon_feature(
+                            &[(x, y), (100, y), (100, y + 100), (x, y + 100)],
+                            vec![],
+                        ));
+                    }
+                    None => {}
+                }
                 let bin = encode_tile(vec![make_layer("l", features)]);
                 let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[flat_polyline_config()]);
+                let flags = polyline_flags(&groups);
+                prop_assert_eq!(flags.len(), pieces.len());
 
-                let on_rectangle = |&(x, y): &(i32, i32)| {
-                    x == -buffer || y == -buffer || x == EXTENT + buffer || y == EXTENT + buffer
+                // The documented limitation: an own end where the lines' clip
+                // rectangle lies reads as a cut. That is the buffer when the
+                // clip cut a line, and the farthest line coordinate out when
+                // it cut none.
+                let any_cut = pieces.iter().any(|piece| piece.cut.0 || piece.cut.1);
+                let rectangle = if any_cut {
+                    buffer
+                } else {
+                    pieces
+                        .iter()
+                        .flat_map(|piece| piece.points.iter().copied())
+                        .map(overshoot_of)
+                        .max()
+                        .unwrap_or(0)
+                        .max(0)
                 };
-                let expected: Vec<PolylineFlags> = pieces
-                    .iter()
-                    .map(|piece| {
-                        let own = |cut: bool, end| !cut && !on_rectangle(end);
-                        open_line(
-                            own(piece.cut.0, &piece.points[0]),
-                            own(piece.cut.1, piece.points.last().unwrap()),
-                        )
-                    })
-                    .collect();
-                prop_assert_eq!(polyline_flags(&groups), expected);
+                for (piece, flags) in pieces.iter().zip(&flags) {
+                    let (own_start, own_end) = flags.ends.unwrap();
+                    let ends = [
+                        (piece.cut.0, piece.points[0], own_start),
+                        (piece.cut.1, *piece.points.last().unwrap(), own_end),
+                    ];
+                    for (cut, end, own) in ends {
+                        if cut {
+                            prop_assert!(!own, "the clip cut {:?}, read as an own end", end);
+                        } else if overshoot_of(end) != rectangle {
+                            prop_assert!(own, "{:?} is the line's own end, read as a cut", end);
+                        } else {
+                            prop_assert!(!own, "{:?} lies on the clip rectangle", end);
+                        }
+                    }
+                }
             }
         }
     }

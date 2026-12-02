@@ -158,12 +158,14 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   `8 · 2^(zoom − z)` pixels, and a line up to twice that wide, 16 px when
   the tile's level is the zoom, never has a cap cut. A vector tile does not
   say which ends are cuts, so the MVT parser infers them
-  (`is_own_line_end`): a tiler clips every feature of a tile layer on one
-  rectangle, its buffer past the tile's square, so the farthest any
+  (`is_own_line_end`): a tiler clips the lines of a tile layer on one
+  rectangle, their buffer past the tile's square, so the farthest any line
   coordinate of the layer lies outside the square marks that rectangle, and
-  an end on it is a cut. Every other end is the line's own, in the buffer or
-  on the edge too. An own end lying exactly on the rectangle, or the
-  farthest end out of a layer the clip cut nothing in, is taken as a cut.
+  an end on it is a cut. Points and polygons are left out, as a tiler may
+  give them a larger buffer (Planetiler sets one per feature). Every other
+  end is the line's own, in the buffer or on the edge too. An own end lying
+  exactly on the rectangle, or the farthest end out of a layer whose lines
+  the clip cut nowhere, is taken as a cut.
 - **Flat: drawing the cap.** For a round or square cap, the vertex shader
   pushes the vertices at an own end half a line width out, extending the
   distance along the line with them, and the fragment shader cuts the cap
