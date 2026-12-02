@@ -24,19 +24,25 @@ overrides:
   cross-spawn@>=7.0.0 <7.1.0: 7.1.2
   defu@<6.1.5: 6.1.7
   devalue@>=5.1.0 <5.9.3: 5.9.4
+  eslint-plugin-import-x@<4.18.1: 4.18.1
   express-rate-limit@>=8.2.0 <8.2.2: 8.6.2
-  fast-uri@<3.1.2: 4.1.5
-  fast-uri@>=4.0.0 <4.1.4: 4.1.5
+  fast-uri@<3.1.2: 4.2.4
+  fast-uri@>=4.0.0 <4.2.3: 4.2.4
   flatted@<3.4.2: 3.4.4
-  ip-address@<=10.3.0: 10.5.0
+  ip-address@<10.7.4: 10.7.7
   js-yaml@>=4.0.0 <4.3.2: 4.3.2
-  minimatch@>=9.0.0 <9.0.7: 10.2.6
+  katex@>=0.11.0 <0.18.2: 0.19.1
+  mermaid@>=11.0.0-alpha.1 <11.16.1: 11.17.2
+  minimatch@>=7.0.0 <11.0.8: 11.0.10
   nanoid@<3.3.18: 3.3.18
   path-to-regexp@>=8.0.0 <8.4.0: 8.4.2
   picomatch@<2.3.2: 4.0.7
   picomatch@>=4.0.0 <4.0.4: 4.0.7
+  postcss-selector-parser@<6.1.5: 6.1.6
   sharp@<0.35.5: 0.35.5
   smol-toml@<1.7.1: 1.9.1
   systeminformation@<5.33.16: 5.33.23
+  terser@>=5.0.0 <5.51.3: 5.51.4
   undici@>=7.0.0 <7.30.1: 7.30.1
   uuid@<11.1.1: 14.0.2
+  ws@>=8.0.0 <8.23.0: 8.23.1
