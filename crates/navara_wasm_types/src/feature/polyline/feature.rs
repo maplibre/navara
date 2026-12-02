@@ -3,8 +3,8 @@ use navara_geometry::PolylineFlags;
 use wasm_bindgen::prelude::*;
 
 use crate::{
-    CRS, copy_f64_array, copy_u8_array, copy_u32_array, transfer_f64_array, transfer_u8_array,
-    transfer_u32_array,
+    CRS, copy_f32_array, copy_f64_array, copy_u8_array, copy_u32_array, transfer_f32_array,
+    transfer_f64_array, transfer_u8_array, transfer_u32_array,
 };
 
 /// To transfer the batched feature efficiently, the all feature's properties are managed as one-dimensional array.
@@ -17,6 +17,11 @@ pub struct TransferablePolylineBatchedFeature {
     batch_indices: Vec<u32>,
     /// Per polyline, its [`PolylineFlags`] byte.
     line_flags: Vec<u8>,
+    /// Per polyline, where its first and last position lie on the whole line
+    /// it was cut from, as fractions of that line's length; negative for a
+    /// line without progress (a polygon outline). Empty when the source does
+    /// not measure progress (a vector tile).
+    line_progress: Vec<f32>,
 
     #[wasm_bindgen(getter_with_clone)]
     pub crs: CRS,
@@ -39,6 +44,7 @@ impl TransferablePolylineBatchedFeature {
             batch_ids: vec![],
             batch_indices: vec![],
             line_flags: vec![],
+            line_progress: vec![],
             crs,
             length,
             cur_idx: 0,
@@ -67,6 +73,11 @@ impl TransferablePolylineBatchedFeature {
         self.line_flags = transfer_u8_array(byte_length, f)
     }
 
+    #[wasm_bindgen(js_name = "setLineProgress")]
+    pub fn set_line_progress(&mut self, byte_length: usize, f: &js_sys::Function) {
+        self.line_progress = transfer_f32_array(byte_length, f)
+    }
+
     #[wasm_bindgen(js_name = "transferBatchIds")]
     pub fn transfer_batch_ids(&mut self) -> js_sys::Uint32Array {
         copy_u32_array(&self.batch_ids)
@@ -90,6 +101,11 @@ impl TransferablePolylineBatchedFeature {
     #[wasm_bindgen(js_name = "transferLineFlags")]
     pub fn transfer_line_flags(&mut self) -> js_sys::Uint8Array {
         copy_u8_array(&self.line_flags)
+    }
+
+    #[wasm_bindgen(js_name = "transferLineProgress")]
+    pub fn transfer_line_progress(&mut self) -> js_sys::Float32Array {
+        copy_f32_array(&self.line_progress)
     }
 }
 
@@ -150,6 +166,7 @@ impl TransferablePolylineBatchedFeature {
             points_sizes: geom.points_sizes,
             batch_indices: geom.batch_indices,
             line_flags: geom.line_flags,
+            line_progress: geom.line_progress,
             length,
             ..Default::default()
         }
@@ -161,6 +178,20 @@ impl TransferablePolylineBatchedFeature {
         self.line_flags.push(flags.to_byte());
 
         self.batch_indices.push(batch_index.0);
+    }
+
+    /// Whether the source measured the progress of its lines (a GeoJSON
+    /// source does, a vector tile does not).
+    pub fn has_line_progress(&self) -> bool {
+        !self.line_progress.is_empty()
+    }
+
+    /// Where polyline `idx` starts and ends on the whole line it was cut from,
+    /// as fractions of that line's length, when it has a progress.
+    pub fn line_progress(&self, idx: usize) -> Option<[f64; 2]> {
+        let start = *self.line_progress.get(idx * 2)?;
+        let end = *self.line_progress.get(idx * 2 + 1)?;
+        (start >= 0. && end >= 0.).then_some([f64::from(start), f64::from(end)])
     }
 
     pub fn add_batch_id(&mut self, batch_id: &mut Vec<u32>) {
@@ -227,11 +258,22 @@ mod test {
         t.add(&mut vec![4., 4., 4., 5., 5., 5.], BatchIndex(1), clipped);
         t.add_batch_id(&mut vec![100, 101, 102]);
 
+        assert_eq!(t.line_progress(0), None);
         let items: Vec<_> = t.map(|(_, idx, id, flags)| (idx.0, id.0, flags)).collect();
         assert_eq!(
             items,
             vec![(0, 100.0, line), (0, 101.0, ring), (1, 102.0, clipped)]
         );
+    }
+
+    /// Negative entries mark a polyline whose progress is unknown.
+    #[test]
+    fn line_progress_is_read_per_polyline() {
+        let mut t = TransferablePolylineBatchedFeature::empty(2);
+        t.line_progress = vec![-1., -1., 0.25, 0.5];
+        assert_eq!(t.line_progress(0), None);
+        assert_eq!(t.line_progress(1), Some([0.25, 0.5]));
+        assert_eq!(t.line_progress(2), None);
     }
 
     #[test]

@@ -25,6 +25,12 @@ in vec3 vNormal;
 #if defined(NVR_LINE_DASH) || defined(USE_BATCH_LINE_DASH)
     #define NVR_USE_LINE_DASH
 #endif
+#if defined(NVR_USE_LINE_DASH) || defined(NVR_LINE_GRADIENT)
+    // A dash pattern or a gradient reads the fragment's place along the line.
+    #define NVR_USE_LINE_LENGTH
+    flat in vec4 nvr_vLineDash;
+    flat in vec2 nvr_vLineDashPlaneScale;
+#endif
 
 #if defined(NVR_LINE_BLUR) || defined(USE_BATCH_LINE_BLUR)
     #define NVR_USE_LINE_BLUR
@@ -34,6 +40,17 @@ in vec3 vNormal;
     #else
         uniform float uLineBlur;
     #endif
+#endif
+
+#ifdef NVR_LINE_GRADIENT
+    #include chunks/line_gradient_pars_fragment;
+    // The progress along the whole line at the segment's start (x) and end (y).
+    flat in vec2 nvr_vLineProgress;
+#endif
+
+#if defined(NVR_USE_LINE_BLUR) || defined(NVR_LINE_GRADIENT)
+    // The line's opacity fades: toward a blurred edge, or along a gradient.
+    #define NVR_USE_LINE_FADE
 #endif
 
 #if defined(NVR_GROUND_POLYLINE) || defined(NVR_USE_LINE_DASH) || defined(NVR_USE_LINE_BLUR)
@@ -69,8 +86,6 @@ in vec3 vNormal;
 
 #ifdef NVR_USE_LINE_DASH
     #include chunks/line_dash_pars_fragment;
-    flat in vec4 nvr_vLineDash;
-    flat in vec2 nvr_vLineDashPlaneScale;
     flat in float nvr_vLineDashSegment;
     flat in vec2 nvr_vLineDashLift;
     uniform sampler2D tLineDashSegments;
@@ -307,6 +322,15 @@ void main() {
     #include <logdepthbuf_fragment>
 #endif
 
+#ifdef NVR_USE_LINE_LENGTH
+    // Both planes face into the segment, so the distances to them along the
+    // segment split it at the fragment. Past a plane, in a cap at the line's
+    // own end, the distance along the segment runs past it too.
+    float nvrSegmentFromStart = nvr_vLineDashPlaneScale.x * nvrFromStart;
+    float nvrSegmentToEnd = nvr_vLineDashPlaneScale.y * nvrToEnd;
+    float nvrAlongSegment = nvr_vLineDash.x * nvrSegmentFromStart / (nvrSegmentFromStart + nvrSegmentToEnd);
+#endif
+
 #ifdef NVR_USE_LINE_BLUR
     float nvrBeyondLineEnd = 0.0;
     bool nvrRoundCap = false;
@@ -316,10 +340,7 @@ void main() {
         int nvrCapRow = int(nvr_vLineDash.w + 0.5);
         if (nvrCapRow > 0) {
             nvrRoundCap = nvr_lineDashRound(nvrCapRow);
-            nvrBeyondLineEnd = max(
-                -nvr_vLineDashPlaneScale.x * nvrFromStart,
-                -nvr_vLineDashPlaneScale.y * nvrToEnd
-            );
+            nvrBeyondLineEnd = max(-nvrSegmentFromStart, -nvrSegmentToEnd);
         }
     #endif
     // How far inside the line's cut the fragment lies, in pixels, so that the
@@ -355,23 +376,48 @@ void main() {
     // there: the pixel reaches where the line has half of its own peak
     // coverage, (half width + antialiasing / 2) / (blur + antialiasing) when
     // that is below 1.
-    bool nvrLineCovers = nvrBlurPixels <= 0.0
+    bool nvrLineBlurCovers = nvrBlurPixels <= 0.0
         || nvrEdgePixels >= 0.5 * min(nvrHalfWidthPixels, nvrBlurFade) - 0.5;
+#endif
+
+#ifdef NVR_LINE_GRADIENT
+    // The fragment's progress along the line: the segment's, at the
+    // fragment's place along it. Past the line's ends, in a cap, it clamps, so
+    // the cap takes the end's color.
+    vec4 nvrGradientColor = nvr_lineGradientColor(
+        nvr_vLineProgress.x + (nvr_vLineProgress.y - nvr_vLineProgress.x) * nvrAlongSegment / nvr_vLineDash.x
+    );
+    // Where the gradient fades the line out, it draws nothing, as a dash gap:
+    // no color, and no depth to hide what lies behind. It still picks.
+    if (nvrGradientColor.a < NVR_LINE_GRADIENT_HIDDEN_ALPHA && nvr_uPickable <= 0.0) {
+        discard;
+    }
+#endif
+
+#ifdef NVR_USE_LINE_FADE
+    // What is left of the line's opacity, and whether the fragment stands for
+    // the line's surface in the G-buffer.
+    float nvrLineFade = 1.0;
+    bool nvrLineCovers = true;
+    #ifdef NVR_USE_LINE_BLUR
+        nvrLineFade *= nvrLineBlurAlpha;
+        nvrLineCovers = nvrLineBlurCovers;
+    #endif
+    #ifdef NVR_LINE_GRADIENT
+        nvrLineFade *= nvrGradientColor.a;
+        // Below half its opacity, a stretch of the gradient is too faint to
+        // stand for a surface, as a blurred edge is.
+        nvrLineCovers = nvrLineCovers && nvrGradientColor.a >= 0.5;
+    #endif
 #endif
 
 #ifdef NVR_USE_LINE_DASH
     // Row 0 is a solid line. Gaps stay pickable.
     int nvr_lineDashRow = int(nvr_vLineDash.w + 0.5);
     if (nvr_lineDashRow > 0 && nvr_uPickable <= 0.0) {
-        // Both planes face into the segment, so the distances to them along
-        // the segment split it at the fragment.
-        float nvr_fromStart = nvr_vLineDashPlaneScale.x
-            * nvr_planeDistance(v_startPlaneNormalEcAndHalfWidth.xyz, v_startPlaneOffsetEc, positionEc);
-        float nvr_toEnd = nvr_vLineDashPlaneScale.y
-            * nvr_planeDistance(v_endPlaneNormalEc, v_endPlaneOffsetEc, positionEc);
         // A square cap past the line's end takes the pattern at the end; a
         // round one shows the round dashes reaching past the end.
-        float nvr_alongSegment = nvr_vLineDash.x * nvr_fromStart / (nvr_fromStart + nvr_toEnd);
+        float nvr_alongSegment = nvrAlongSegment;
         if (!nvr_lineDashRound(nvr_lineDashRow)) {
             nvr_alongSegment = clamp(nvr_alongSegment, 0.0, nvr_vLineDash.x);
         }
@@ -471,19 +517,28 @@ void main() {
     }
 #endif
 
+#ifdef NVR_LINE_GRADIENT
+    // The gradient replaces `color`, as MapLibre's line-gradient replaces
+    // line-color.
+    vec4 diffuseColor = vec4(sRGBTransferEOTF(vec4(nvrGradientColor.rgb, 1.0)).rgb, uOpacity);
+#else
     vec4 diffuseColor = vec4(color, uOpacity);
+#endif
     #include <clipping_planes_fragment>
 
     ReflectedLight reflectedLight = ReflectedLight( vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ), vec3( 0.0 ) );
 	vec3 totalEmissiveRadiance = vec3(0.);
 
+#ifndef NVR_LINE_GRADIENT
+    // A feature's own color; a gradient replaces it as it replaces `color`.
     #include <color_fragment>
+#endif
 
 #ifdef USE_BATCH_SHOW_OPACITY
     diffuseColor.a *= nvr_vOpacity;
 #endif
-#ifdef NVR_USE_LINE_BLUR
-    diffuseColor.a *= nvrLineBlurAlpha;
+#ifdef NVR_USE_LINE_FADE
+    diffuseColor.a *= nvrLineFade;
 #endif
 
     #include <specularmap_fragment>
@@ -514,9 +569,9 @@ void main() {
     }
 
     #ifndef USE_SHADOWMAP_DEPTH
-    #ifdef NVR_USE_LINE_BLUR
-    // A blurred edge stands for the surface only where the line covers the
-    // pixel; elsewhere A = 0 keeps the normal, effect and shadow of what lies
+    #ifdef NVR_USE_LINE_FADE
+    // A faded line stands for the surface only where it covers the pixel;
+    // elsewhere A = 0 keeps the normal, effect and shadow of what lies
     // behind. Effect ids are a bitmask that cannot blend, so this is a cut.
     if (nvrLineCovers) {
     #endif
@@ -525,9 +580,9 @@ void main() {
     #else
         GBUFFER_WRITE_NORMAL(vNormal, 0.0, 1.0)
     #endif
-        #if defined(USE_SELECTIVE_EFFECT) && defined(NVR_USE_LINE_BLUR)
-            // The emissive fades with the edge.
-            GBUFFER_WRITE_EFFECT(uEffectIdsMask, (diffuseColor.rgb + uEmissiveColor) * uEmissiveIntensity * nvrLineBlurAlpha)
+        #if defined(USE_SELECTIVE_EFFECT) && defined(NVR_USE_LINE_FADE)
+            // The emissive fades with the edge and the gradient.
+            GBUFFER_WRITE_EFFECT(uEffectIdsMask, (diffuseColor.rgb + uEmissiveColor) * uEmissiveIntensity * nvrLineFade)
         #elif defined(USE_SELECTIVE_EFFECT)
             GBUFFER_WRITE_EFFECT(uEffectIdsMask, (diffuseColor.rgb + uEmissiveColor) * uEmissiveIntensity)
         #else
@@ -536,7 +591,7 @@ void main() {
 
         // Polyline runs the lit pipeline (CSM accumulates nvr_shadowMask).
         GBUFFER_WRITE_SHADOW
-    #ifdef NVR_USE_LINE_BLUR
+    #ifdef NVR_USE_LINE_FADE
     } else {
         GBUFFER_WRITE_NORMAL_KEEP
         GBUFFER_WRITE_EFFECT_ZERO

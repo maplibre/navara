@@ -239,6 +239,42 @@ The option applies to the whole layer: its tiled `polygon` and `polyline` share 
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `{ progress: number; color: Color; opacity?: number }[] | undefined`
+
+**Description:** Colors each line along its length instead of with [`color`](#color), following the `line-gradient` property of the MapLibre Style Spec. Each stop gives a color and an opacity at a `progress` along the line, from `0` at its first position to `1` at its last. Between two stops the color and opacity change linearly. Before the first stop and after the last they keep that stop's values. Two stops at the same progress make a hard change. A stop's opacity multiplies the line's opacity. The gradient is the same for every line of the layer and replaces a feature's own `color` too.
+
+The progress is measured as MapLibre measures `line-progress`: by length in Web Mercator over the whole line of the source, so the pieces a line is cut into for tiles continue one gradient. Only a `geojson` source with [`lineMetrics: true`](../../../three/source/geojson-source/) measures it. Lines of a `geojson` source without it, or of a `vector-tile` source, draw with `color`, and a warning is logged. On a source with `lineMetrics`, polygon outlines drawn through [`geometryTypes`](#geometrytypes) have no progress and take the gradient's color at progress `0`, as in MapLibre; on any other source they draw with `color` like its lines. The [`gradient` of `PolylineMeshDesc`](../../../three_default_descs/mesh-desc/polyline-mesh-desc/#gradient) measures the progress in meters instead.
+
+As in MapLibre, the gradient is drawn from a ramp of 256 colors over the part of the line a tile holds. Stops close together take up to 4096 colors, so that they keep their places on a long line. The stops must be in ascending `progress`, with progress and opacity between `0` and `1`; `addLayer()` and `update()` throw otherwise. `[]` removes the gradient.
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+view.addLayer({
+  type: "vector",
+  source: view.addSource({
+    type: "geojson",
+    url: "https://example.com/route.geojson",
+    // The gradient reads where each point lies along its line.
+    lineMetrics: true,
+  }),
+  polyline: {
+    width: 6,
+    // Blue at the start of each line, red at its end
+    gradient: [
+      { progress: 0, color: new Color().setStyle("#2979ff") },
+      { progress: 1, color: new Color().setStyle("#d50000") }
+    ]
+  }
+});
+```
+
 ### height
 
 **Type:** `number | undefined`

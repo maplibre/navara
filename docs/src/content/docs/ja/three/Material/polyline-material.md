@@ -239,6 +239,42 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### gradient :since[0.3.2]
+
+**Type:** `{ progress: number; color: Color; opacity?: number }[] | undefined`
+
+**Description:** MapLibre Style Spec の `line-gradient` プロパティにならい、[`color`](#color) の代わりに各ラインを長さ方向に色付けします。各ストップは、ライン上の `progress`（最初の位置で `0`、最後の位置で `1`）における色と不透明度を指定します。2つのストップの間では色と不透明度が線形に変化し、最初のストップより前と最後のストップより後ではそのストップの値を保ちます。同じ progress に2つのストップを置くと、そこで色が切り替わります。ストップの不透明度はラインの不透明度に掛け合わされます。グラデーションはレイヤーのすべてのラインに共通で、フィーチャーごとの `color` も置き換えます。
+
+progress は MapLibre が `line-progress` を測るのと同じく、ソースのライン全体の Web メルカトル上の長さで測ります。そのため、タイルごとに分割されたラインの各部分は1つのグラデーションとしてつながります。progress を測れるのは [`lineMetrics: true`](../../../three/source/geojson-source/) を指定した `geojson` ソースだけです。`lineMetrics` のない `geojson` ソースや `vector-tile` ソースのラインは `color` で描画され、警告がログに出ます。`lineMetrics` を指定したソースでは、[`geometryTypes`](#geometrytypes) で描画するポリゴンの輪郭には progress がなく、MapLibre と同じくグラデーションの progress `0` の色になります。それ以外のソースでは、輪郭もラインと同じく `color` で描画されます。[`PolylineMeshDesc` の `gradient`](../../../three_default_descs/mesh-desc/polyline-mesh-desc/#gradient) は progress をメートルで測ります。
+
+MapLibre と同じく、グラデーションはタイルが持つラインの範囲にわたる256色のランプから描画されます。近接したストップは、長いラインの上でも位置を保てるよう最大4096色を使います。ストップは `progress` の昇順で、progress と不透明度は `0` から `1` の範囲である必要があり、そうでない場合 `addLayer()` と `update()` は例外を投げます。`[]` でグラデーションを解除します。
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+import { Color } from "@navaramap/three";
+
+view.addLayer({
+  type: "vector",
+  source: view.addSource({
+    type: "geojson",
+    url: "https://example.com/route.geojson",
+    // gradient は各点がライン上のどこにあるかを読み取ります
+    lineMetrics: true,
+  }),
+  polyline: {
+    width: 6,
+    // 各ラインの始点で青、終点で赤
+    gradient: [
+      { progress: 0, color: new Color().setStyle("#2979ff") },
+      { progress: 1, color: new Color().setStyle("#d50000") }
+    ]
+  }
+});
+```
+
 ### height
 
 **Type:** `number | undefined`

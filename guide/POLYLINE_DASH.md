@@ -103,6 +103,30 @@ The shaders need each fragment's distance along the line. The geometry builders
   `−(n + 1)`, which tells its seam from two ends. From it a fragment finds
   its line's first segment and binary-searches the lengths so far, which
   increase along the line, for the segment holding any length.
+- **Gradients read a progress baked into the geometry.** The geometry
+  builders write `line_progress` (`nvr_lineProgress`): per vertex on the
+  flat path, and per segment (the progress at its start and end, on each of
+  its eight vertices) on the volume path, where the fragment interpolates by
+  its distance along the segment. A `PolylineMeshDesc` measures it by its
+  own length (`LineProgress::Length`, the length `lineLength` reports). A
+  layer line measures it as MapLibre's `line-progress`
+  (`LineProgress::Mercator`), and only for a `geojson` source with
+  `lineMetrics` (`GeoJsonSource::line_metrics`, read when the layer is
+  built): the GeoJSON tiler records where each piece it
+  clips out of a line starts and ends on the whole line, as fractions of its
+  Web Mercator length taken before simplification (`TileLine::progress`); the
+  range travels to the builder per line as `line_progress`, beside the line's
+  `PolylineFlags`, and the builder spreads it over the piece by its own length. A polygon
+  outline has no progress: its vertices carry `-1`, which the shaders draw
+  with the gradient's color at progress 0 (`nvr_uLineGradientStart`), as
+  MapLibre does. Vector tiles and `geojson` sources without `lineMetrics`
+  build, send and keep no progress (`GeometryGroups::line_metrics` off, an
+  empty `line_progress`) and draw without a gradient, with one warning.
+  The stops are baked into a ramp texture over the progress range the
+  mesh's lines cover (`bakeLineGradientRamp`; the worker returns the range,
+  `line_progress_range`, from each line's ends), as MapLibre bakes one per
+  tile's piece of a line, widened up to 4096 texels (and the device's
+  texture size) so that close stops keep about four texels apart.
 - **Upload on first dash.** A line that is never dashed never uploads its
   dash data. The flat mesh keeps `line_distance_and_ends` off the geometry
   until it registers a pattern other than the solid row, or any per-feature

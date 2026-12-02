@@ -16,6 +16,7 @@ sidebar:
 | `data`   | `FeatureCollection \| Feature \| Geometry`    | —          | インラインの GeoJSON データ。`url` が指定されていない場合に使用されます。 |
 | `crs`    | `string`                                      | —          | データの座標参照系。                                                       |
 | `tiled`  | `boolean`                                     | `false`    | 大規模データセット向けにタイル化された空間インデックス（GeoJSON-VT）を構築します。 |
+| `lineMetrics` :since[0.3.2] | `boolean`                      | `false`    | ラインの各点がライン全体のどこにあるかを測ります。ポリラインの [`gradient`](../../../three/material/polyline-material/#gradient) に必要です。指定しない場合、ラインは gradient ではなく `color` で描画されます。すべてのラインの処理とメモリが増えるため、gradient を持つレイヤーがない Source では指定しないでください。 |
 
 ## 使用例
 
@@ -40,6 +41,31 @@ const pins = view.addSource({
   },
 });
 view.addLayer({ type: "vector", source: pins, point: { color: 0xff0000, size: 8 } });
+```
+
+### ラインに沿ったグラデーション :since[0.3.2]
+
+ポリラインの [`gradient`](../../../three/material/polyline-material/#gradient) には、Source の `lineMetrics: true` が必要です。Source はレイヤーを構築するときにこの値を読み取ります。[`update()`](../../../three/source/about/#update) で値を変えると、レイヤーが読み込み直されます。
+
+```typescript
+import ThreeView, { Color } from "@navaramap/three";
+
+const route = view.addSource({
+  type: "geojson",
+  url: "https://example.com/route.geojson",
+  lineMetrics: true,
+});
+view.addLayer({
+  type: "vector",
+  source: route,
+  polyline: {
+    width: 6,
+    gradient: [
+      { progress: 0, color: new Color().setStyle("#2979ff") },
+      { progress: 1, color: new Color().setStyle("#d50000") },
+    ],
+  },
+});
 ```
 
 ## 関連リソース

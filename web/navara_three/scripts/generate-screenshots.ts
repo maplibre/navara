@@ -146,6 +146,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "mesh/instanced": {
     waitTime: 15000,
   },
+  // Drives the car into the hairpins near the camera, where it reads as a car.
+  "mesh/route-gradient": {
+    waitTime: 25000,
+  },
   "mesh/smoothline": {
     waitTime: 15000,
   },
@@ -185,6 +189,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   },
   "effect/fog-light": {
     waitTime: 10000,
+  },
+  "effect/underwater-fog": {
+    // A PLATEAU tileset, terrain and a glTF model.
+    waitTime: 20000,
   },
   "effect/ssr": {
     waitTime: 60000,

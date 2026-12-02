@@ -1,9 +1,32 @@
-import { ShaderMaterial, type WebGLProgramParametersWithUniforms } from "three";
-import { beforeEach, describe, expect, it } from "vitest";
+import {
+  LinearFilter,
+  NearestFilter,
+  NoColorSpace,
+  ShaderMaterial,
+  type DataTexture,
+  type WebGLProgramParametersWithUniforms,
+} from "three";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { Color } from "../../../../Color";
+
+import { bakeLineGradientRamp, packLineGradient } from "./gradient";
 import type { PolylineBaseProps } from "./types";
 
 import { createPolylineBaseEnhancer } from "./index";
+
+/** A gradient of `opacities.length` stops evenly along the line. */
+const gradientOf = (...opacities: number[]) => {
+  const packed = packLineGradient(
+    opacities.map((opacity, index) => ({
+      progress: index / Math.max(opacities.length - 1, 1),
+      color: new Color(0xff4f9a),
+      opacity,
+    })),
+  );
+  if (!packed) throw new Error("no gradient");
+  return packed;
+};
 
 describe("polylineBaseEnhancer", () => {
   let enhancer: ReturnType<typeof createPolylineBaseEnhancer>;
@@ -175,6 +198,70 @@ describe("polylineBaseEnhancer", () => {
       enhancer.transformShader(shader);
       expect(defines).not.toHaveProperty("NVR_LINE_BLUR");
     });
+
+    it("defines the gradient path and binds its ramp only while the line has a gradient", () => {
+      const gradient = gradientOf(0, 1, 1);
+      enhancer.mount({ gradient });
+      const defines: Record<string, unknown> = {};
+      const shader = {
+        uniforms: {},
+        vertexShader: "",
+        fragmentShader: "",
+        defines,
+      } as WebGLProgramParametersWithUniforms;
+
+      enhancer.transformShader(shader);
+      expect(defines.NVR_LINE_GRADIENT).toBe(true);
+      const ramp = shader.uniforms.nvr_tLineGradient.value as DataTexture;
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(bakeLineGradientRamp(gradient)),
+      );
+      // A ramp that changes between stops is filtered, as MapLibre filters
+      // an `interpolate` expression's.
+      expect(ramp.magFilter).toBe(LinearFilter);
+      expect(ramp.minFilter).toBe(LinearFilter);
+      expect(ramp.colorSpace).toBe(NoColorSpace);
+
+      // New stops reuse the texture; steps are sampled without filtering.
+      const step = packLineGradient([
+        { progress: 0, color: new Color(0xff0000) },
+        { progress: 0.5, color: new Color(0xff0000) },
+        { progress: 0.5, color: new Color(0x0000ff) },
+      ]);
+      enhancer.update({ gradient: step });
+      expect(shader.uniforms.nvr_tLineGradient.value).toBe(ramp);
+      expect(ramp.magFilter).toBe(NearestFilter);
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(step ? bakeLineGradientRamp(step) : []),
+      );
+
+      // A geometry covering part of the line bakes the ramp over that part.
+      enhancer.update({ gradientRange: [0.25, 0.75] });
+      expect(Array.from(ramp.image.data ?? [])).toEqual(
+        Array.from(step ? bakeLineGradientRamp(step, [0.25, 0.75]) : []),
+      );
+      expect(shader.uniforms.nvr_uLineGradientRange.value).toEqual([0.25, 2]);
+
+      enhancer.update({ gradient: null });
+      enhancer.transformShader(shader);
+      expect(defines).not.toHaveProperty("NVR_LINE_GRADIENT");
+    });
+
+    it("frees the ramp with the material", () => {
+      enhancer.mount({ gradient: gradientOf(0, 1) });
+      const shader = {
+        uniforms: {},
+        vertexShader: "",
+        fragmentShader: "",
+        defines: {},
+      } as WebGLProgramParametersWithUniforms;
+      enhancer.transformShader(shader);
+      const ramp = shader.uniforms.nvr_tLineGradient.value as DataTexture;
+      const dispose = vi.spyOn(ramp, "dispose");
+      enhancer.material.dispose();
+      expect(dispose).toHaveBeenCalledOnce();
+      expect(shader.uniforms.nvr_tLineGradient.value).toBeNull();
+    });
   });
 
   describe("blending", () => {
@@ -196,6 +283,17 @@ describe("polylineBaseEnhancer", () => {
       enhancer.update({ blur: 2 });
       enhancer.update({ blur: 0 });
       expect(enhancer.material.transparent).toBe(true);
+    });
+
+    it("blends while the gradient has a translucent stop, and restores its own setting", () => {
+      enhancer.mount({ gradient: gradientOf(1, 1) });
+      expect(enhancer.material.transparent).toBe(false);
+
+      enhancer.update({ gradient: gradientOf(0, 1) });
+      expect(enhancer.material.transparent).toBe(true);
+
+      enhancer.update({ gradient: null });
+      expect(enhancer.material.transparent).toBe(false);
     });
 
     it("blends once a feature has its own blur", () => {
@@ -254,6 +352,30 @@ describe("polylineBaseEnhancer", () => {
     });
   });
 
+  describe("update gradient", () => {
+    it("recompiles when a gradient is set or cleared, not when its stops change", () => {
+      enhancer.mount({ transparent: true });
+      const version = () => enhancer.material.version;
+
+      let before = version();
+      enhancer.update({ gradient: gradientOf(0, 1) });
+      expect(version()).toBeGreaterThan(before);
+
+      before = version();
+      const stops = gradientOf(0, 1, 0);
+      enhancer.update({ gradient: stops });
+      expect(version()).toBe(before);
+      expect(enhancer.states().gradient).toBe(stops);
+
+      // Other props leave the gradient as it is.
+      enhancer.update({ width: 4 });
+      expect(enhancer.states().gradient).toBe(stops);
+
+      enhancer.update({ gradient: null });
+      expect(version()).toBeGreaterThan(before);
+    });
+  });
+
   describe("programCacheKey", () => {
     it("should return cache key based on shader-affecting state", () => {
       enhancer.mount({
@@ -271,6 +393,7 @@ describe("polylineBaseEnhancer", () => {
         useRTE: true,
         dashed: false,
         blurred: false,
+        gradient: false,
       });
     });
 

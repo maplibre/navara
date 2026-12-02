@@ -6,11 +6,30 @@ use crate::{ExtentRadianF32, FloatAttribute, UintAttribute, copy_u32_array};
 pub struct ConstructedPolylineGeometry {
     extent: Option<ExtentRadianF32>,
     geometry: PolylineGeometry,
+    line_length: Option<f64>,
+    line_progress_range: Option<[f32; 2]>,
 }
 
 impl ConstructedPolylineGeometry {
     pub fn new(extent: Option<ExtentRadianF32>, geometry: PolylineGeometry) -> Self {
-        Self { extent, geometry }
+        Self {
+            extent,
+            geometry,
+            line_length: None,
+            line_progress_range: None,
+        }
+    }
+
+    /// Sets the range of the known values of the geometry's `line_progress`.
+    pub fn with_line_progress_range(mut self, range: Option<[f32; 2]>) -> Self {
+        self.line_progress_range = range;
+        self
+    }
+
+    /// Sets the length of the geometry's single line, in meters.
+    pub fn with_line_length(mut self, line_length: Option<f64>) -> Self {
+        self.line_length = line_length;
+        self
     }
 }
 
@@ -19,6 +38,23 @@ impl ConstructedPolylineGeometry {
     #[wasm_bindgen(getter)]
     pub fn extent(&self) -> Option<ExtentRadianF32> {
         self.extent
+    }
+
+    /// The length of the geometry's volume line in meters, as
+    /// `navara_geometry::PolylineGeometry::line_length` measures it.
+    /// `undefined` unless the geometry was built with one (`with_line_length`):
+    /// for a flat line and for a batched geometry of several lines.
+    #[wasm_bindgen(getter, js_name = lineLength)]
+    pub fn line_length(&self) -> Option<f64> {
+        self.line_length
+    }
+
+    /// `[min, max]` of the known (non-negative) values of `line_progress`,
+    /// the range a gradient's ramp is baked over. `undefined` without
+    /// `line_progress`, or when no value is known (polygon outlines only).
+    #[wasm_bindgen(getter, js_name = lineProgressRange)]
+    pub fn line_progress_range(&self) -> Option<Vec<f32>> {
+        self.line_progress_range.map(|range| range.to_vec())
     }
 }
 
@@ -116,6 +152,12 @@ impl ConstructedPolylineGeometry {
     }
     pub fn line_distance_and_ends(&mut self) -> Option<js_sys::Float32Array> {
         self.geometry.line_distance_and_ends()
+    }
+    pub fn line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.geometry.line_progress()
+    }
+    pub fn line_progress_size(&mut self) -> Option<u8> {
+        self.geometry.line_progress_size()
     }
 }
 
@@ -231,6 +273,12 @@ impl PolylineGeometry {
     pub fn line_distance_and_ends(&mut self) -> Option<js_sys::Float32Array> {
         self.attributes.transfer_line_distance_and_ends()
     }
+    pub fn line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.attributes.transfer_line_progress()
+    }
+    pub fn line_progress_size(&mut self) -> Option<u8> {
+        self.attributes.line_progress.as_ref().map(|attr| attr.size)
+    }
 }
 
 #[wasm_bindgen]
@@ -252,6 +300,7 @@ pub struct PolylineGeometryAttributes {
     batch_index: Option<UintAttribute>,
     line_segments: Option<FloatAttribute>,
     line_distance_and_ends: Option<FloatAttribute>,
+    line_progress: Option<FloatAttribute>,
 }
 
 #[wasm_bindgen]
@@ -370,6 +419,9 @@ impl PolylineGeometryAttributes {
             .as_mut()
             .map(|attr| attr.transfer_data())
     }
+    pub fn transfer_line_progress(&mut self) -> Option<js_sys::Float32Array> {
+        self.line_progress.as_mut().map(|attr| attr.transfer_data())
+    }
 }
 
 impl From<PolylineGeometryAttributes> for navara_geometry::PolylineGeometryAttributes {
@@ -391,6 +443,7 @@ impl From<PolylineGeometryAttributes> for navara_geometry::PolylineGeometryAttri
             batch_index: val.batch_index.map(|v| v.into()),
             line_segments: val.line_segments.map(|v| v.into()),
             line_distance_and_ends: val.line_distance_and_ends.map(|v| v.into()),
+            line_progress: val.line_progress.map(|v| v.into()),
         }
     }
 }
@@ -413,6 +466,7 @@ impl From<navara_geometry::PolylineGeometryAttributes> for PolylineGeometryAttri
             batch_index: val.batch_index.map(|v| v.into()),
             line_segments: val.line_segments.map(|v| v.into()),
             line_distance_and_ends: val.line_distance_and_ends.map(|v| v.into()),
+            line_progress: val.line_progress.map(|v| v.into()),
         }
     }
 }

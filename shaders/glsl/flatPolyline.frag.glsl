@@ -33,13 +33,26 @@ in vec2 nvr_vLineDashDistance;
 flat in vec2 nvr_vLineDashUnit;
 #endif
 
+#ifdef NVR_LINE_GRADIENT
+#include chunks/line_gradient_pars_fragment;
+in float nvr_vLineProgress;
+#endif
+
 void main() {
     #include chunks/show_fragment;
 
+#ifdef NVR_LINE_GRADIENT
+    // The gradient replaces `color` and a feature's own color, as MapLibre's
+    // line-gradient replaces line-color.
+    vec4 nvrGradientColor = nvr_lineGradientColor(nvr_vLineProgress);
+    vec4 diffuseColor = vec4(sRGBTransferEOTF(vec4(nvrGradientColor.rgb, 1.0)).rgb, nvrGradientColor.a);
+    #include <clipping_planes_fragment>
+#else
     vec4 diffuseColor = vec4(color, 1.0);
     #include <clipping_planes_fragment>
 
     #include <color_fragment>
+#endif
 
 #ifdef USE_BATCH_SHOW_OPACITY
     diffuseColor.a *= nvr_vOpacity;

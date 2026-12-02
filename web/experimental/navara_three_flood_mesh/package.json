@@ -81,7 +81,7 @@
     "@navaramap/three-default-plugin": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",
     "@types/earcut": "3.2.4",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "@types/three": "0.187.0",
     "h5wasm": "0.10.3",
     "postprocessing": "6.39.6",

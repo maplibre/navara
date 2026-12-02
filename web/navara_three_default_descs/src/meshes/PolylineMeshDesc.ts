@@ -4,14 +4,17 @@ import {
   buildPolylineGeometry,
   polylineGroundVolume,
   createPolylineMaterialEnhancer,
+  packLineGradient,
   SOLID_DASH_ROW,
   setupRTECallback,
   createLineSegmentTextureReleasedOnUpload,
   type CustomObject3DEventMap,
   type GBufferName,
   type GeographicExtent,
+  type LineGradientStop,
   type MeshConfigWithSelectiveEffect,
   type MeshUpdateWithSelectiveEffect,
+  type PackedLineGradient,
   type PassKey,
   type PolylineGeometryMaterial,
   type VectorLayer,
@@ -49,7 +52,14 @@ type PolylineMeshEventMap = Object3DEventMap & CustomObject3DEventMap;
  */
 export type PolylineMeshStyle = Omit<
   NonNullable<VectorLayer["polyline"]>,
-  "tiled" | "geodesic" | "geometryTypes" | "show" | "lit" | "__internal__"
+  | "tiled"
+  | "geodesic"
+  | "geometryTypes"
+  | "show"
+  | "lit"
+  | "__internal__"
+  // The mesh takes its own, by `lineLength`.
+  | "gradient"
 >;
 
 type Description = {
@@ -57,6 +67,19 @@ type Description = {
     PositionSource & {
       /** Join a repeated first position as a seam instead of two end caps. */
       ring?: boolean;
+      /**
+       * Colors the line along its length instead of with `color`, like
+       * MapLibre's `line-gradient`: stops of a `progress` from `0` at the
+       * first position to `1` at the last, by
+       * {@link PolylineMeshDesc.lineLength}, each with a color and an
+       * opacity. Linear between two stops, clamped before the first and
+       * after the last; a stop's opacity multiplies `opacity`. Stops in
+       * ascending progress; `[]` removes the gradient. Throws on other
+       * stops. As in MapLibre, drawn from a ramp of 256 colors, or up to
+       * 4096 (and the device's texture size) when stops lie close together,
+       * and also colors a `dashArray` pattern.
+       */
+      gradient?: LineGradientStop[];
       /**
        * Light a `clampToGround` line with the terrain normal instead of the
        * volume's.
@@ -84,6 +107,9 @@ type BuiltLine =
       geometry: BufferGeometry;
       extent: GeographicExtent;
       lineSegments: Float32Array;
+      lineLength: number;
+      /** The progress a gradient reads (`nvr_lineProgress`). */
+      lineProgress: Float32Array;
     }
   | { empty: true; geometry: BufferGeometry };
 
@@ -94,7 +120,12 @@ type BuiltLine =
 const GEOMETRY_KEYS = ["clampToGround", "height", "ring"] as const;
 
 /** Style keys the geometry builder does not read. */
-const NON_GEOMETRY_KEYS = [...POSITION_KEYS, "ring", "useGroundNormals"];
+const NON_GEOMETRY_KEYS = [
+  ...POSITION_KEYS,
+  "ring",
+  "useGroundNormals",
+  "gradient",
+];
 
 /**
  * A ground line is culled against the camera's globe depth, which is invalid
@@ -141,6 +172,15 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
   private enhancer?: ReturnType<typeof createPolylineMaterialEnhancer>;
   /** The dash atlas row this mesh holds. */
   private dashRow = SOLID_DASH_ROW;
+  /** The current line's length in meters; 0 while empty. */
+  private builtLineLength = 0;
+  /** The style's gradient, packed for the material. */
+  private gradient: PackedLineGradient | undefined;
+  /**
+   * The current line's progress, which goes on the geometry only once the
+   * line has a gradient, so a line without one uploads none.
+   */
+  private lineProgress?: Float32Array;
   /** The current geometry's segment table. */
   private readonly lineSegments: { value: DataTexture | null } = {
     value: null,
@@ -183,6 +223,25 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     return this.pickBatchId;
   }
 
+  /**
+   * The line's length in meters, as `gradient` measures its progress: the
+   * straight segments between its positions placed on the ellipsoid at
+   * height 0, a segment longer than about 10 km split along the geodesic.
+   * Neither the positions' heights nor the terrain count. `0` for an empty
+   * line.
+   *
+   * A distance `d` meters from the first position lies at progress
+   * `d / lineLength`, e.g. to fade the line in over its first 40 m. The
+   * stops keep their progress when the length changes, so recompute stops
+   * set in meters after each change that can change it: new positions
+   * through `update()`, and a change of the transform (`geodetic`,
+   * `position`, `rotation`, `scale`, or the terrain height under a
+   * `geodetic` placement with `heightReference: "terrain"`).
+   */
+  get lineLength(): number {
+    return this.builtLineLength;
+  }
+
   private get style(): NonNullable<Description["polyline"]> {
     const style = this.config.polyline;
     if (!style) {
@@ -198,6 +257,9 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
 
   createMesh(): PolylineMeshInstance {
     const style = this.style;
+    // Before anything starts watching the ground, so a rejected gradient
+    // leaves nothing behind.
+    this.gradient = packLineGradient(style.gradient ?? []);
 
     this.pickBatchId = this.config.pickable
       ? this.ctx.genGlobalBatchId()
@@ -292,6 +354,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       width: style.width,
       maxWidth: style.maxWidth,
       blur: style.blur,
+      gradient: this.gradient ?? null,
+      gradientMaxWidth: this.ctx.getRenderer().capabilities.maxTextureSize,
       dashRow: this.lineDashRow(style),
       // A clamped volume must enclose the ground, so it is never offset.
       addHeight: isClampedToGround(style) ? 0 : (style.height ?? 0),
@@ -384,19 +448,40 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
     this.adoptLine(built);
   }
 
-  /** Takes the segment table and ground extent of the new geometry. */
+  /**
+   * Takes the segment table, length, progress and ground extent of the new
+   * geometry.
+   */
   private adoptLine(built: BuiltLine): void {
     this.empty = built.empty;
+    this.builtLineLength = built.empty ? 0 : built.lineLength;
+    this.lineProgress = built.empty ? undefined : built.lineProgress;
     this.lineSegments.value?.dispose();
     if (built.empty) {
       this.lineSegments.value = null;
       this.ground.watch(undefined);
       return;
     }
+    this.attachLineProgress(built.geometry);
     this.lineSegments.value = createLineSegmentTextureReleasedOnUpload(
       built.lineSegments,
     );
     this.ground.watch(isClampedToGround(this.style) ? built.extent : undefined);
+  }
+
+  /** Puts the line's progress on `geometry` once the line has a gradient. */
+  private attachLineProgress(geometry: BufferGeometry): void {
+    if (
+      !this.gradient ||
+      !this.lineProgress ||
+      geometry.getAttribute("nvr_lineProgress")
+    ) {
+      return;
+    }
+    geometry.setAttribute(
+      "nvr_lineProgress",
+      new BufferAttribute(this.lineProgress, 2),
+    );
   }
 
   /** Builds from `style` without touching the descriptor's state. */
@@ -467,6 +552,8 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
       geometry,
       extent: built.extent,
       lineSegments: built.lineSegments,
+      lineLength: built.lineLength,
+      lineProgress: built.lineProgress,
     };
   }
 
@@ -489,17 +576,23 @@ export class PolylineMeshDesc extends MeshDescWithSelectiveEffect<
         }
       }
       Object.assign(next, patch);
-      // Build before committing anything, so a throwing patch leaves the
-      // descriptor as it was.
+      // Build and pack before committing anything, so a throwing patch
+      // leaves the descriptor as it was.
+      const gradient =
+        patch.gradient !== undefined
+          ? packLineGradient(patch.gradient)
+          : this.gradient;
       const built = geometryChanged
         ? this.buildGeometry(next, this.bakedTransform)
         : undefined;
 
       Object.assign(style, next);
+      this.gradient = gradient;
       const clamped = isClampedToGround(style);
 
       // `clampToGround` is a geometry key, so a toggle always rebuilds.
       if (built) this.replaceGeometry(built);
+      else this.attachLineProgress(this._instance.geometry);
 
       if (this.shadesWithGroundNormals() !== shadedWithGroundNormals) {
         this.ctx.emit("gbufferRequirementsChanged");

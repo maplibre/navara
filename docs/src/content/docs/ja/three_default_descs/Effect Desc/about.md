@@ -32,6 +32,7 @@ navara_threeでは、以下のEffectDescタイプが利用可能です:
 | [SSAOEffectDesc](../ssao-effect-desc) | スクリーンスペースアンビエントオクルージョンを適用するエフェクト |
 | [SSREffectDesc](../ssr-effect-desc) | リアルタイムスクリーンスペース反射を生成するエフェクト |
 | [ToneMappingEffectDesc](../tone-mapping-effect-desc) | HDRからLDRへの色調整を行うエフェクト |
+| [UnderwaterFogEffectDesc](../underwater-fog-effect-desc) | 水面の下で視界を水で曇らせるエフェクト :since[0.3.2] |
 
 ## 基本的な使い方
 

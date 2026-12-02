@@ -223,6 +223,10 @@ pub struct GeoJsonSource {
     pub crs: Option<CRS>,
     /// Whether to build a tiled spatial index (GeoJSON-VT) for large datasets.
     pub tiled: bool,
+    /// Whether lines keep where each vertex lies along the whole line
+    /// (MapLibre's `lineMetrics`), which a polyline `gradient` reads. Read
+    /// when a layer is built; off, no progress is computed or kept.
+    pub line_metrics: bool,
 }
 
 /// Mapbox Vector Tile (MVT) source. This describes only the tileset; which

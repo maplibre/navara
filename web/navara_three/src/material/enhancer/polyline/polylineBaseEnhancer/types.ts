@@ -1,7 +1,16 @@
-import type { Color, Matrix4, Texture, Vector2, Vector3 } from "three";
+import type {
+  Color,
+  DataTexture,
+  Matrix4,
+  Texture,
+  Vector2,
+  Vector3,
+} from "three";
 
 import type { UniformValue } from "../../../types";
 import type { Mutates } from "../../MaterialEnhancer";
+
+import type { PackedLineGradient } from "./gradient";
 
 /**
  * Props for the polyline base enhancer.
@@ -28,6 +37,23 @@ export type PolylineBaseProps = {
   maxWidth?: number;
   /** Softens the line's edge over this many pixels; `0` draws a hard edge. */
   blur?: number;
+  /**
+   * Colors the line along its length instead of with `color`
+   * (`packLineGradient`); `null` removes it. Needs the geometry's
+   * `nvr_lineProgress` attribute (the Rust geometry's `line_progress`).
+   */
+  gradient?: PackedLineGradient | null;
+  /**
+   * The progress range the geometry's lines cover, which the gradient's ramp
+   * is baked over (MapLibre bakes one per tile's piece of a line). Defaults
+   * to `[0, 1]`.
+   */
+  gradientRange?: [number, number];
+  /**
+   * The widest ramp texture the device takes (its `MAX_TEXTURE_SIZE`).
+   * Defaults to `MAX_LINE_GRADIENT_RAMP_WIDTH`.
+   */
+  gradientMaxWidth?: number;
 
   /**
    * Row of the line's dash pattern in `lineDashAtlas` (`LineDashAtlas.register`);
@@ -120,9 +146,15 @@ export type PolylineBaseState = Readonly<{
   width: number;
   maxWidth: number;
   blur: number;
+  gradient: PackedLineGradient | null;
+  gradientRange: [number, number];
+  gradientMaxWidth: number;
   dashRow: number;
   color: number;
-  /** The requested `transparent`; a blurred line blends regardless. */
+  /**
+   * The requested `transparent`; a blurred line, or one whose gradient has a
+   * translucent stop, blends regardless.
+   */
   transparent: boolean;
   opacity: number;
   // Batch texture state - when true, material.color is white and colors come from batch texture
@@ -156,6 +188,15 @@ export type PolylineBaseRefs = {
   uDrapeTexelsPerPixel?: UniformValue<number>;
   uLineDashRow: UniformValue<number>;
   uLineBlur: UniformValue<number>;
+  /** The gradient's ramp; `null` until the line has a gradient. */
+  nvr_tLineGradient: UniformValue<DataTexture | null>;
+  /** The ramp's progress range: its start and 1 / its length. */
+  nvr_uLineGradientRange: UniformValue<[number, number]>;
+  /**
+   * The gradient's straight-alpha sRGB color at progress 0, for lines
+   * without progress (polygon outlines), which the ramp may not cover.
+   */
+  nvr_uLineGradientStart: UniformValue<[number, number, number, number]>;
 
   // Optional uniforms
   batchDataTexture?: UniformValue<Texture | null>;
@@ -223,6 +264,8 @@ export type PolylineBaseMutates = Mutates<
      * This is needed to update the picking coordinate uniform.
      */
     setPickingCoord: (coord: Vector2) => void;
+    /** Frees the gradient's ramp texture. */
+    dispose: () => void;
     /**
      * Set external uniform references shared across materials.
      * These are typically passed from CommonUniforms and should be set once during mount.

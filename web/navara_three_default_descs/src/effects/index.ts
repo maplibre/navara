@@ -10,6 +10,7 @@ export * from "./rainDropEffect";
 export * from "./ssao";
 export * from "./ssr";
 export * from "./toneMapping";
+export * from "./underwaterFog";
 
 // Effect descriptor declarations
 export {
@@ -87,5 +88,10 @@ export {
   type ToneMappingConfig,
   type ToneMappingUpdate,
 } from "./ToneMappingEffectDesc";
+export {
+  UnderwaterFogEffectDesc,
+  type UnderwaterFogConfig,
+  type UnderwaterFogUpdate,
+} from "./UnderwaterFogEffectDesc";
 
 export { ToneMappingMode } from "postprocessing";

@@ -981,6 +981,18 @@ impl TextMaterial {
     }
 }
 
+/// A stop of a polyline's gradient, as MapLibre's `line-gradient` takes it
+/// over `["line-progress"]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineGradientStop {
+    /// Where the stop lies along the line, from `0` at its start to `1` at its
+    /// end, by length.
+    pub progress: f32,
+    /// sRGB color, `0xRRGGBB`.
+    pub color: u32,
+    pub opacity: f32,
+}
+
 #[derive(Debug, Clone, PartialEq, Component)]
 pub struct PolylineMaterial {
     pub show: bool,
@@ -996,6 +1008,9 @@ pub struct PolylineMaterial {
     /// Softens the line's edge: its opacity fades out toward the edge over
     /// `blur` pixels. `0` draws a hard edge.
     pub blur: f32,
+    /// Colors the line along its length instead of with `color`. `None` and
+    /// an empty list draw `color`.
+    pub gradient: Option<Vec<LineGradientStop>>,
     /// Alternating dash and gap lengths in line widths, repeated along the
     /// line. `None` draws a solid line.
     pub dash_array: Option<Vec<f32>>,
@@ -1039,6 +1054,7 @@ impl Default for PolylineMaterial {
             width: 1.,
             max_width: 10000.,
             blur: 0.,
+            gradient: None,
             dash_array: None,
             cap: LineCap::Butt,
             clamp_to_ground: true,
