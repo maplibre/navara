@@ -4,7 +4,7 @@ use crate::tile::system::keep_drawn_descendants_tests::{
     Coords, look_with_fov, traversal_config, traverse,
 };
 
-use super::expectation::ancestors_and_self;
+use super::expectation::{ROOT, ancestors_and_self};
 use super::exploration::{run, run_variant};
 use super::explorer::{Explorer, Variant};
 use super::known_bugs::KnownBugs;
@@ -488,6 +488,110 @@ fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
             deliver: false,
         },
         ZoomOut,
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// The root is loaded under drawn tiles and selected, and its features are
+/// constructed but not yet reported rendered: nothing of it is on screen, so
+/// the tiles drawn under it stay until the report.
+#[test]
+fn it_should_keep_the_drawn_tiles_while_the_root_is_constructed_but_not_rendered() {
+    let mut explorer = Explorer::with_variant(2, false, Variant::default(), KnownBugs::NONE);
+    explorer.apply(&Action::Load).unwrap();
+    let i = explorer.max_sse_choices.len() - 1;
+    explorer.max_sse_choice = i;
+    explorer.set_max_sse(explorer.max_sse_choices[i]);
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.outstanding().contains(&ROOT));
+    explorer.deliver(ROOT);
+    explorer.traverse_and_check().unwrap();
+    let (_, root) = explorer
+        .unbuilt()
+        .into_iter()
+        .find(|(c, _)| *c == ROOT)
+        .unwrap();
+    let drawn = explorer.drawn_tiles();
+    assert!(!drawn.is_empty() && !drawn.contains(&ROOT));
+    explorer.construct(root);
+    explorer.traverse_and_check().unwrap();
+    assert_eq!(explorer.drawn_tiles(), drawn);
+    for (_, renderable) in explorer.unreported() {
+        explorer.report(renderable);
+    }
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.drawn_tiles().contains(&ROOT));
+    explorer.check_settled().unwrap();
+}
+
+/// Two zoom-outs, each failing the coarser tile with the most drawn tiles
+/// under it for good, then another zoom-out, over a source without data for
+/// some tiles.
+#[test]
+fn it_should_keep_the_rules_on_zoom_outs_over_tiles_that_failed() {
+    use Action::*;
+    let variant = Variant {
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Tiles fail for good under a tile without data, the view turns, and the
+/// max SSE changes, on a clamp-to-ground layer with a memory budget. The
+/// actions also reproduce `BudgetDropsDrawnTiles` and
+/// `StartsUnderAbsentBelowFailed`, so the known bugs stay masked.
+#[test]
+fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_without_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        min_zoom_budget: true,
+        empty_tiles: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 5,
+            narrow: true,
+        },
+        Turn(3),
+        FailUnderAbsentAndTurn(1),
+        SetMaxSse(154),
+    ];
+    run_variant(3, true, variant, KnownBugs::all_masked(), &actions).unwrap();
+}
+
+/// Tiles fail for good under a tile without data twice, with a zoom-out and
+/// glances between, then the max SSE changes, on a clamp-to-ground layer over
+/// a tight budget.
+#[test]
+fn it_should_keep_the_rules_when_tiles_fail_under_one_without_data_twice() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        tight_budget: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        Look {
+            lng: 2,
+            narrow: true,
+        },
+        FailUnderAbsentAndTurn(1),
+        ZoomOut,
+        HoldAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        FailUnderAbsentAndTurn(1),
+        SetMaxSse(237),
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }

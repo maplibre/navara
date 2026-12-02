@@ -77,8 +77,10 @@ pub(super) enum Action {
     /// that left the frustum drawn, then eviction is needed.
     GlanceOverBudget(u8),
     /// [`Action::Load`], then the coarsest max SSE, so that the root is
-    /// selected over the drawn tiles; a pass with the root's data delivered
-    /// and its features not built yet, then a pass with them built.
+    /// selected over the drawn tiles. When the root is not loaded yet and the
+    /// load gate is open, a pass follows with its data delivered and its
+    /// features not built, then one with them built; otherwise the step is a
+    /// plain zoom-out followed by two passes.
     ZoomOutToRoot,
     /// With a tight budget, the application sets the budget to
     /// `(6 + n % 5) / 8` of the memory the tiles in use take (outside the
