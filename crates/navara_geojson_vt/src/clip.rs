@@ -1008,13 +1008,7 @@ mod tests {
         };
         let ends = |has_start, has_end| {
             // Cuts the start; the end lies inside.
-            let clipped = clip(
-                &[feature(has_start, has_end)],
-                0.25,
-                1.0,
-                0,
-                intersect_x,
-            );
+            let clipped = clip(&[feature(has_start, has_end)], 0.25, 1.0, 0, intersect_x);
             match &clipped[0].geometry {
                 InternalGeometry::MultiLineString(rings) => piece_ends(rings),
                 _ => panic!("Expected MultiLineString"),
