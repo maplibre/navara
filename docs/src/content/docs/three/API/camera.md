@@ -187,9 +187,9 @@ type CameraOptions = {
 | `minimumZoomDistance` | `number` | ~6,356,752 | Minimum distance from the Earth's center (meters) that zooming and moving can bring the camera to. When [`exaggeration`](../../../three/material/terrain-material/#exaggeration) moves sea level below the ellipsoid, the limit is lowered by the same amount so the camera can reach the sunken terrain. |
 | `maximumZoomDistance` | `number` | ~63,567,523 | Maximum distance from the Earth's center (meters) that zooming and moving can bring the camera to |
 | `spinSpeed` | `number` | `2.0` | Multiplier for mouse drag rotation speed |
-| `zoomSpeed` | `number` | `0.6` | Multiplier for scroll wheel zoom speed |
+| `zoomSpeed` | `number` | `0.6` | Multiplier for scroll wheel and pinch zoom speed. Outside follow mode, one input moves the camera at most half way to the surface at the center of the view (straight down when the view misses the globe), and zooming out at most doubles that distance. From below the ellipsoid, a zoom-out brings the camera back above it. |
 | `spinDuration` | `number` | `500` | Spin inertia duration after releasing mouse drag (ms) |
-| `zoomDuration` | `number` | `100` | Zoom inertia duration after scroll wheel input (ms) |
+| `zoomDuration` | `number` | `100` | Time over which one scroll wheel or pinch input moves the camera (ms). It does not change how far the camera moves. `0` or less moves it at once. |
 | `translateDuration` | `number` | `500` | Translation inertia duration (ms) |
 | `enableSpin` | `boolean` | `true` | Whether drag/swipe rotation is enabled |
 | `enableZoom` | `boolean` | `true` | Whether scroll wheel and pinch/spread zoom are enabled |

@@ -232,6 +232,12 @@ impl CameraController {
         let radius = to.length();
         radius <= self.minimum_camera_radius() && radius < from.length()
     }
+
+    /// [`Self::zoom_duration`], or the smallest positive duration when it is
+    /// not positive, so such a zoom input moves the camera in its first frame.
+    pub fn zoom_inertia_duration(&self) -> f32 {
+        self.zoom_duration.max(f32::MIN_POSITIVE)
+    }
 }
 
 impl Default for CameraController {
@@ -268,8 +274,12 @@ pub struct CameraInertia {
     pub spin_time: f32,
     pub translate: Vec3,
     pub translate_time: f32,
+    /// Distance the current zoom input moves the camera back along its view
+    /// ray over the inertia (negative: forward).
     pub zoom: FloatType,
     pub zoom_time: f32,
+    /// Eased progress of [`Self::zoom`] already applied, from 0 to 1.
+    pub zoom_progress: FloatType,
     pub pan: Vec3,
 }
 
@@ -282,6 +292,7 @@ impl Default for CameraInertia {
             translate_time: 500.,
             zoom: 0.,
             zoom_time: 100.,
+            zoom_progress: 1.,
             pan: Vec3::ZERO,
         }
     }
@@ -298,6 +309,7 @@ impl CameraInertia {
     pub fn zoom(&mut self, v: f64) {
         self.zoom = v;
         self.zoom_time = 0.;
+        self.zoom_progress = 0.;
         self.spin = Vec3::ZERO;
         self.translate = Vec3::ZERO;
     }
@@ -316,7 +328,7 @@ impl CameraInertia {
 
         self.spin_time = controller.spin_duration;
         self.translate_time = controller.translate_duration;
-        self.zoom_time = controller.zoom_duration;
+        self.zoom_time = controller.zoom_inertia_duration();
     }
 }
 
