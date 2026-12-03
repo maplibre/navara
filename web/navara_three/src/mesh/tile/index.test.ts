@@ -1,14 +1,20 @@
+import type { Globe } from "@navaramap/core";
 import {
   Box3,
   BoxGeometry,
   Color,
   DataTexture,
+  Group,
   Mesh,
   MeshBasicMaterial,
+  PerspectiveCamera,
   Scene,
+  WebGLRenderTarget,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
+import { resolveGBufferOptions } from "../../material/gbufferLayout";
+import { CustomRenderPass } from "../../passes/CustomRenderPass";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 import type { CompositeLayer } from "../../tileTexture/types";
@@ -836,23 +842,47 @@ describe("TileMesh scene placement", () => {
   }
 
   // user: render-cost-follows-drawn
-  it("leaves hidden tiles out of the render's matrix update", () => {
-    const scenes = { globe: new Scene() };
+  it("leaves hidden tiles out of the render's define stamping and matrix update", () => {
+    const scenes: Scenes = {
+      light: new Group(),
+      mrt: new Scene(),
+      globe: new Scene(),
+      draped: new Scene(),
+      opaque: new Scene(),
+      transparent: new Scene(),
+      skyEnvMap: new Scene(),
+    };
     const tiles = Array.from({ length: 1001 }, () => shownTile(scenes));
     for (const tile of tiles.slice(1)) tile._update(changed(false));
-    let updates = 0;
+    let stamped = 0;
+    let updated = 0;
     for (const tile of tiles) {
+      const material = tile.material;
+      Object.defineProperty(tile, "material", {
+        get: () => {
+          stamped++;
+          return material;
+        },
+      });
       const update = tile.updateMatrixWorld.bind(tile);
       tile.updateMatrixWorld = (force) => {
-        updates++;
+        updated++;
         update(force);
       };
     }
+    const pass = new CustomRenderPass(
+      scenes,
+      new PerspectiveCamera(),
+      new WebGLRenderTarget(1, 1),
+      {} as Globe,
+      { buffers: resolveGBufferOptions({ shadow: true }) },
+    );
 
+    pass["stampGBufferDefines"]();
     // What three's `renderer.render` does to the scene it draws.
     scenes.globe.updateMatrixWorld();
 
-    expect(updates).toBe(1);
+    expect({ stamped, updated }).toEqual({ stamped: 1, updated: 1 });
   });
 
   it("keeps a hidden tile under the globe scene, out of what it draws", () => {
@@ -870,6 +900,39 @@ describe("TileMesh scene placement", () => {
     expect(tile.visible).toBe(false);
   });
 
+  // Its first update can come after the render of the frame that built it
+  // (once `_init` settles), and a pick render can draw it before the next one:
+  // that render must have stamped it.
+  it("keeps a new tile hidden in the globe scene until its first update", async () => {
+    const scenes = { globe: new Scene() };
+    const { tile, ctx } = makeTile({ scenes });
+    Object.assign(ctx, {
+      meshes: new Map(),
+      uniforms: { terrainExaggeration: { value: [1, 0] } },
+    });
+    Object.assign(tile, {
+      installGeometry: () => new Box3(),
+      initMaterial: () => new MeshBasicMaterial(),
+      setUniforms: vi.fn(),
+      setupTextureFragments: vi.fn(),
+      setupTextures: vi.fn(),
+    });
+
+    const createMesh = tile["createMesh"].bind(tile) as unknown as (
+      ...args: unknown[]
+    ) => Promise<void>;
+    await createMesh(
+      "tile",
+      { render_order: 0 },
+      { texture_fragments: () => [] },
+      undefined,
+      {},
+    );
+
+    expect(tile.parent).toBe(scenes.globe);
+    expect(tile.visible).toBe(false);
+  });
+
   it("puts a tile shown again back in the globe scene", () => {
     const scenes = { globe: new Scene() };
     const tile = shownTile(scenes);
@@ -879,19 +942,6 @@ describe("TileMesh scene placement", () => {
 
     expect(tile.parent).toBe(scenes.globe);
     expect(tile.visible).toBe(true);
-  });
-
-  // Picking can draw a tile between the update that shows it and the next
-  // render, which is the first to update its matrices otherwise.
-  it("gives a tile shown again its world matrix before the next render", () => {
-    const scenes = { globe: new Scene() };
-    const tile = shownTile(scenes);
-    tile.position.set(1, 2, 3);
-    tile._update(changed(false));
-
-    tile._update(changed(true));
-
-    expect(tile.matrixWorld.elements.slice(12, 15)).toEqual([1, 2, 3]);
   });
 });
 

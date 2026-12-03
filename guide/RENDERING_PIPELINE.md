@@ -78,13 +78,17 @@ MRT pass's transparent content. Placement is re-evaluated on the
 (cheap path for meshes that don't need it); be aware their pixels contribute
 nothing to any G-buffer attachment.
 
-A terrain tile that is not shown (an ancestor hidden behind its children, a
+A terrain tile an update hides (an ancestor hidden behind its children, a
 tile in the retention pool) moves into the globe scene's `HiddenTileGroup`
-(`src/scene.ts`). The group is invisible and skips three's matrix update, so
-neither the passes nor `updateMatrixWorld` walk the hidden tiles, and the
-per-frame cost of the globe follows the shown tiles however many the memory
-budget retains; `traverse` still reaches them. A tile shown again moves back
-and updates its own matrices.
+(`src/scene.ts`); a new tile waits hidden in the globe scene itself until its
+first update. The group is invisible and skips three's matrix update, so the
+define stamping (section 5), `updateMatrixWorld` and three's render lists
+leave the hidden tiles out, however many the memory budget retains; `traverse`
+still reaches them. Two costs still grow with the pool: moving a tile out of
+the group searches its children (`Object3D.remove`), and
+`releaseDrapeGpuMemoryUnlessDrawn` runs on every tile after each render. A tile
+moves back during the update, so the render of the same frame stamps it and
+updates its matrices before anything draws it.
 
 ## 3. `CustomRenderPass` — the MRT pass
 
@@ -97,7 +101,7 @@ Per frame, in order:
    regular draw here.
 2. **G-buffer defines stamping** — see section 5. Runs every frame; the
    per-material work is `WeakSet`-gated, so the steady-state cost is the
-   traversal of the visible objects alone.
+   scene traversal alone.
 3. **Globe** — rendered into `gbufferRenderTarget` (with the `light` group
    temporarily attached). Globe-only normal and depth are then copied out
    (`globeNormalCopyPass`, `globeDepthCopyPass`) for effects that need
@@ -338,7 +342,7 @@ material first visited in `opaque` still receives the G-buffer defines when it
 later moves to `mrt`. The reverse move (a mesh re-routed to `opaque` once its
 last selective effect is gone) is reconciled by the forward traversal: a
 material that carries G-buffer defines but was not met in any G-buffer scene
-during the same traversal has them cleared. A material drawn in both scene
+during the same traversal has them cleared. A material shared by both scene
 sets keeps them — the G-buffer needs the outputs, the forward pass merely
 discards them.
 
@@ -356,12 +360,10 @@ glTF populating its group after load), swapped in place on a mesh
 (`mesh.material = ...`), or added in the same frame another mesh was removed —
 and it may compile to an already-cached program, so the program count does not
 move either. The per-material work is `WeakSet`-gated, so the steady-state
-cost is the traversal alone. It visits what the frame can draw
-(`traverseVisible`, which skips a hidden object and everything under it, as
-three's render does): a hidden mesh is stamped by the first frame that shows
-it, before its first draw, and hidden meshes add nothing to the cost. A
-material shared by a hidden G-buffer mesh and a shown forward one therefore
-has its G-buffer defines cleared until the G-buffer mesh is shown again.
+cost is the traversal alone. Hidden objects are stamped too: three can show
+one after the stamping (a `THREE.LOD` switches levels inside the render), and
+a pick render can draw one shown between two renders. The one exception is the globe scene's `HiddenTileGroup`
+(section 2), whose terrain tiles the traversal leaves out.
 
 ## 6. Material patching
 

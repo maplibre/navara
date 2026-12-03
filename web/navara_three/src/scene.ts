@@ -30,12 +30,11 @@ export type Scenes = {
 };
 
 /**
- * Holds the globe scene's terrain tiles that are not shown: ancestors hidden
+ * Holds the globe scene's terrain tiles an update hid: ancestors hidden
  * behind their children and the tiles of the retention pool, thousands of
- * them under a memory budget. Nothing under it is drawn, so the render passes
- * and three's matrix update skip it whole, and their per-frame cost follows
- * the shown tiles. It stays in the globe scene, where `traverse` still
- * reaches the hidden tiles.
+ * them under a memory budget. Nothing under it is drawn, so the define
+ * stamping, three's matrix update and its render lists skip it whole. It
+ * stays in the globe scene, where `traverse` still reaches the hidden tiles.
  */
 export class HiddenTileGroup extends Group {
   constructor() {
@@ -43,8 +42,8 @@ export class HiddenTileGroup extends Group {
     this.visible = false;
   }
 
-  // Its transform is the identity and nothing under it is drawn. A tile
-  // leaving it updates its own matrices (`TileMesh.setShown`).
+  // Its transform is the identity and nothing under it is drawn; the render
+  // that follows a tile's move back to the globe scene updates its matrices.
   override updateMatrixWorld(): void {}
 }
 
