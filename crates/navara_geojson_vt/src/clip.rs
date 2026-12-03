@@ -1382,9 +1382,10 @@ mod tests {
         assert!(br.is_empty());
     }
 
-    /// standard: geojson-vt keeps a point within one buffer of a tile
-    /// (`clipPoints` tests the clip range, buffer included).
-    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L73-L85
+    /// standard: geojson-vt keeps a point, and each point of a MultiPoint,
+    /// within one buffer of a tile: it tests the clip range, buffer included.
+    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L42-L45
+    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L82
     #[test]
     fn quadrants_keep_points_within_one_buffer() {
         let buf = 0.02;
@@ -1402,6 +1403,21 @@ mod tests {
         let within = make_point_feature(0.51, 0.2);
         let [tl, _, tr, _] = clip_to_quadrants(&[within], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
         assert_eq!((tl.len(), tr.len()), (1, 1));
+        // A MultiPoint keeps in the left halves only its point within one buffer.
+        let multi = make_feature(
+            InternalGeometry::MultiPoint(vec![0.51, 0.2, 0.0, 0.53, 0.2, 0.0]),
+            BBox {
+                min_x: 0.51,
+                min_y: 0.2,
+                max_x: 0.53,
+                max_y: 0.2,
+            },
+        );
+        let [tl, _, _, _] = clip_to_quadrants(&[multi], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        match &tl[0].geometry {
+            InternalGeometry::MultiPoint(coords) => assert_eq!(coords, &[0.51, 0.2, 0.0]),
+            _ => panic!("Expected MultiPoint"),
+        }
     }
 
     #[test]
