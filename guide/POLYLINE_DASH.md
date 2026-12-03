@@ -155,28 +155,28 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   of its tiles draws its buffer where the neighbour draws too, and so does a
   layer of draped fills, which gain nothing from it (`clip_buffer` in
   `navara_geojson/src/tile/system.rs`). The source's `buffer` (MapLibre's
-  unit, pixels of a 512-pixel tile) sets it for every layer instead. An
-  update that changes the buffer builds the layer's index again. A tile's clip holds no end lying
-  outside the tile by more than the buffer, so such an end closer to the
-  edge than half the line width, the cap's reach, has its cap cut there,
-  like the sides of a line running along the edge; an end on the edge or
-  within the buffer gets its whole cap at any width. A draped line is drawn
-  at its width in pixels at the view's quantized zoom (`drapeLineScale.ts`),
-  where a vector tile of level `z` spans `512 · 2^(zoom − z)` pixels, so the
-  buffer is `128 · 2^(zoom − z)` pixels, and a line up to twice that wide,
-  256 px when the tile's level is the zoom, never has a cap cut. A vector
-  tile does not say which ends are cuts, so the MVT parser infers them
-  (`is_own_line_end`). It assumes a tiler clips all lines of a tile layer on
-  one rectangle, their buffer past the tile's square, so the farthest any
-  line coordinate of the layer lies outside the square marks that
-  rectangle, and an end on it is a cut. Points and polygons are left out, as
-  a tiler may give them a larger buffer (Planetiler sets one per feature).
-  Where lines of one layer have different buffers, the cut points of those
-  with the smaller one get caps, hidden wherever the bake clips the source to
-  its tile. Every other end is the line's own, in the buffer or on the edge
-  too. An own end lying exactly on the rectangle is taken as a cut, and so
-  is, in a layer whose lines the clip cut nowhere, an end lying as far out
-  as the farthest line coordinate.
+  unit, pixels of a 512-pixel tile) sets it instead for a layer whose tiled
+  appearances all drape. An update that changes the buffer builds the layer's
+  index again. A tile's clip holds no end lying outside the tile by more than
+  the buffer, so such an end closer to the edge than half the line width, the
+  cap's reach, has its cap cut there, like the sides of a line running along
+  the edge; an end on the edge or within the buffer gets its whole cap at any
+  width. A draped line is drawn at its width in pixels at the view's quantized
+  zoom (`drapeLineScale.ts`), where a vector tile of level `z` spans
+  `512 · 2^(zoom − z)` pixels, so the buffer is `128 · 2^(zoom − z)` pixels,
+  and a line up to twice that wide, 256 px when the tile's level is the zoom,
+  never has a cap cut. A vector tile does not say which ends are cuts, so the
+  MVT parser infers them (`is_own_line_end`). It assumes a tiler clips all
+  lines of a tile layer on one rectangle, their buffer past the tile's square,
+  so the farthest any line coordinate of the layer lies outside the square
+  marks that rectangle, and an end on it is a cut. Points and polygons are
+  left out, as a tiler may give them a larger buffer (Planetiler sets one per
+  feature). Where lines of one layer have different buffers, the cut points of
+  those with the smaller one get caps, hidden wherever the bake clips the
+  source to its tile. Every other end is the line's own, in the buffer or on
+  the edge too. An own end lying exactly on the rectangle is taken as a cut,
+  and so is, in a layer whose lines the clip cut nowhere, an end lying as far
+  out as the farthest line coordinate.
 - **Flat: drawing the cap.** For a round or square cap, the vertex shader
   pushes the vertices at an own end half a line width out, extending the
   distance along the line with them, and the fragment shader cuts the cap

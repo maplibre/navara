@@ -3,7 +3,7 @@ use navara_feature_component::{batch::BatchedFeature, id::FeatureId};
 use navara_geojson_vt::{GeoJsonVt, Options as GeoJsonVtOptions};
 use navara_layer::{GeoJsonLayer, LayerId};
 use navara_material::Appearance;
-use navara_source::{GeoJsonData, Source, SourceStore};
+use navara_source::{GeoJsonData, GeoJsonSource, Source, SourceStore};
 use navara_tile_component::VectorTileQuadtree;
 use navara_vector_tile::{
     LayerResources, RenderedTile, SourceId, TileCacheManager, TileSource, TraversalConfig,
@@ -33,27 +33,31 @@ fn tiled_geodesic(appearances: &[Appearance]) -> Option<bool> {
         .reduce(|a, b| a || b)
 }
 
+/// Whether a polygon or polyline appearance draws tiles in 3D (`tiled`
+/// without `clamp_to_ground`). Each such tile draws its whole clip, buffer
+/// included, where its neighbour draws too.
+fn draws_3d_tiles(appearances: &[Appearance]) -> bool {
+    appearances.iter().any(|a| match a {
+        Appearance::Polygon(p) => p.tiled && !p.clamp_to_ground,
+        Appearance::Polyline(p) => p.tiled && !p.clamp_to_ground,
+        _ => false,
+    })
+}
+
 /// The index's clip buffer, in tile units. A layer that drapes lines (a
-/// clamped polyline appearance, which also draws polygon outlines) and has no
-/// non-draped tiled appearance takes MapLibre's GeoJSON default, 1/4 of a tile
-/// (128 px of a 512 px tile): a line end within it of a tile edge is in the
-/// clip of the tile across the edge, which draws the part of its cap reaching
-/// over the edge. A draped fill ends at its polygon's edge and gains nothing
-/// from it, and each tile of a non-draped appearance draws its whole clip,
-/// buffer included, where its neighbour draws too, so other layers keep the
-/// narrow default.
+/// clamped polyline appearance, which also draws polygon outlines) and draws
+/// no tiles in 3D ([`draws_3d_tiles`]) takes MapLibre's GeoJSON default, 1/4
+/// of a tile (128 px of a 512 px tile): a line end within it of a tile edge
+/// is in the clip of the tile across the edge, which draws the part of its
+/// cap reaching over the edge. A draped fill ends at its polygon's edge and
+/// gains nothing from it, and a wide buffer would be drawn twice where tiles
+/// are drawn in 3D, so other layers keep the narrow default.
 pub(crate) fn clip_buffer(appearances: &[Appearance]) -> u32 {
     let options = GeoJsonVtOptions::default();
-    let mut drapes_lines = false;
-    for appearance in appearances {
-        match appearance {
-            Appearance::Polygon(p) if p.tiled && !p.clamp_to_ground => return options.buffer,
-            Appearance::Polyline(p) if p.tiled && !p.clamp_to_ground => return options.buffer,
-            Appearance::Polyline(p) if p.clamp_to_ground => drapes_lines = true,
-            _ => {}
-        }
-    }
-    if drapes_lines {
+    let drapes_lines = appearances
+        .iter()
+        .any(|a| matches!(a, Appearance::Polyline(p) if p.clamp_to_ground));
+    if drapes_lines && !draws_3d_tiles(appearances) {
         options.extent / 4
     } else {
         options.buffer
@@ -61,13 +65,23 @@ pub(crate) fn clip_buffer(appearances: &[Appearance]) -> u32 {
 }
 
 /// The clip buffer of a layer's index, in tile units: the source's `buffer`
-/// (pixels of a 512-pixel tile) when it sets one, [`clip_buffer`] otherwise.
+/// (pixels of a 512-pixel tile, clamped to `0..=`[`GeoJsonSource::MAX_BUFFER`]
+/// with NaN read as 0) when it sets one and the layer draws no tiles in 3D,
+/// [`clip_buffer`] otherwise. A layer that draws tiles in 3D keeps the narrow
+/// default whatever the source sets, as a wide buffer would be drawn twice.
 fn index_buffer(source_buffer: Option<f64>, appearances: &[Appearance]) -> u32 {
-    let extent = f64::from(GeoJsonVtOptions::default().extent);
-    source_buffer.map_or_else(
-        || clip_buffer(appearances),
-        |px| (px / 512. * extent).round() as u32,
-    )
+    match source_buffer {
+        Some(px) if !draws_3d_tiles(appearances) => {
+            let px = if px.is_nan() {
+                0.
+            } else {
+                px.clamp(0., GeoJsonSource::MAX_BUFFER)
+            };
+            let extent = f64::from(GeoJsonVtOptions::default().extent);
+            (px / 512. * extent).round() as u32
+        }
+        _ => clip_buffer(appearances),
+    }
 }
 
 /// The `buffer` of the `geojson` source `layer` reads, if it sets one.
@@ -205,12 +219,11 @@ pub fn setup_tiled_geojson(
     }
 }
 
-/// Takes down a tiled layer's index when an update changes the clip buffer
-/// it takes ([`index_buffer`]: the source's `buffer`, or the one its
-/// appearances choose), so that [`setup_tiled_geojson`] builds it again:
-/// tiles built later follow the update, and a buffer chosen for draped lines
-/// would be drawn twice where a non-draped appearance draws its neighbouring
-/// tiles.
+/// Takes down a tiled layer's index when an update to the layer or its
+/// source changes the clip buffer it takes ([`index_buffer`]), so that
+/// [`setup_tiled_geojson`] builds it again: tiles built later follow the
+/// update, and a buffer chosen for draped lines would be drawn twice where a
+/// non-draped appearance draws its neighbouring tiles.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn retile_geojson_on_buffer_change(
     mut commands: Commands,
@@ -489,7 +502,7 @@ mod test {
     /// standard: MapLibre Style Spec sources geojson buffer
     /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
     #[test]
-    fn a_source_buffer_sets_the_clip_of_every_layer() {
+    fn a_source_buffer_sets_the_clip_of_a_layer_that_draws_no_tiles_in_3d() {
         // The end lies 1/18 of a tile east of the edge between z1 tiles 0 and 1.
         let line = || serde_json::json!([[90.0, 10.0], [10.0, 10.0]]);
         let built = |buffer, appearances| {
@@ -503,13 +516,48 @@ mod test {
         };
         // 8 px of a 512 px tile is 64 of 4096: a draped line gets no wider clip.
         assert_eq!(built(Some(8.), vec![polyline(true, false)]), (64, vec![]));
-        // 128 px is 1/4 of a tile, even for a polyline drawn in 3D.
+        // 128 px is 1/4 of a tile, for a draped fill too.
         assert_eq!(
-            built(Some(128.), vec![tiled_polyline()]),
+            built(Some(128.), vec![polygon(true, false)]),
             (1024, vec![(false, true)])
         );
+        // 512 px is a whole tile, the most it takes.
+        assert_eq!(built(Some(512.), vec![polyline(true, false)]).0, 4096);
         // 0 keeps nothing past the tile.
         assert_eq!(built(Some(0.), vec![polyline(true, false)]), (0, vec![]));
+        // A layer that draws tiles in 3D keeps the narrow default: each of its
+        // tiles draws its whole clip where its neighbour draws too.
+        for appearances in [
+            vec![tiled_polyline()],
+            vec![polyline(true, false), tiled_polyline()],
+        ] {
+            assert_eq!(built(Some(128.), appearances), (64, vec![]));
+        }
+    }
+
+    #[test]
+    fn a_source_buffer_is_clamped_to_the_range_it_takes() {
+        let draped = || vec![polyline(true, false)];
+        for (px, buffer) in [
+            (-3., 0),
+            (f64::NAN, 0),
+            (f64::NEG_INFINITY, 0),
+            (600., 4096),
+            (f64::INFINITY, 4096),
+            (10.125, 81),
+        ] {
+            assert_eq!(index_buffer(Some(px), &draped()), buffer, "{px}");
+        }
+        assert_eq!(index_buffer(None, &draped()), 1024);
+        // Neither draws tiles in 3D with more than the narrow default.
+        let tiled_polygon = Appearance::Polygon(PolygonMaterial {
+            clamp_to_ground: false,
+            tiled: true,
+            ..Default::default()
+        });
+        for appearance in [tiled_polyline(), tiled_polygon] {
+            assert_eq!(index_buffer(Some(600.), &[appearance]), 64);
+        }
     }
 
     #[test]

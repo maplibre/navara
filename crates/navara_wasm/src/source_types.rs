@@ -73,8 +73,10 @@ pub struct GeoJsonSourceDescription {
     /// Buffer around each tile of lines and polygons drawn as tiles (a
     /// `polygon` or `polyline` with `clampToGround` or `tiled`), in pixels of
     /// a 512-pixel tile, as MapLibre's `buffer`. Clamped to 0..=512 and
-    /// rounded to 1/8 pixel. Without it, a layer that drapes lines takes 128,
-    /// others 8.
+    /// rounded to 1/8 pixel. A layer that also draws `tiled` geometry without
+    /// `clampToGround` keeps 8 whatever this is. Without it, a layer that
+    /// drapes lines takes 128 and others take 8. An update that omits it, or
+    /// passes null or NaN, keeps the old value.
     pub buffer: Option<f64>,
 }
 

@@ -229,7 +229,8 @@ pub struct GeoJsonSource {
     pub line_metrics: bool,
     /// Buffer around each tile of a layer's tiled index, in pixels of a
     /// 512-pixel tile (MapLibre's `buffer`), at most [`Self::MAX_BUFFER`].
-    /// `None` lets each layer choose its own. Read when a layer is built.
+    /// A layer that draws tiles in 3D ignores it. `None` lets each layer
+    /// choose its own. Read when a layer is built.
     pub buffer: Option<f64>,
 }
 
