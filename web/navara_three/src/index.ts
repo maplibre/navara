@@ -815,6 +815,8 @@ export default class ThreeView<
   /** Pending `flyTo` promises keyed by flight id, settled by
    *  `camera_flight_ended` events from the engine. */
   private _pendingFlights = new Map<number, (completed: boolean) => void>();
+  /** Whether `cameraFollow` or `cameraFreeLook` drives the camera. */
+  private _cameraFollowing = false;
   /** {@link observeTerrainHeightRange} callbacks by observer entity bits. */
   private _terrainHeightRangeObservers = new Map<
     TerrainHeightRangeUpdatedEvent["bits"],
@@ -1947,6 +1949,10 @@ export default class ThreeView<
         this._renderer.domElement,
         () => terrainDistance.get(),
         () => this._camera._isZoomEnabled(),
+        () =>
+          this._camera._isZoomEnabled() &&
+          this._pendingFlights.size === 0 &&
+          !this._cameraFollowing,
       );
       this._pickHelper = new PickHelper(
         this._renderer.domElement,
@@ -3474,6 +3480,7 @@ export default class ThreeView<
    * @param offset - Offset from the target in East-North-Up (ENU) coordinates (meters)
    */
   cameraFollow(enabled: boolean, target?: LatLngHeight, offset?: Vector3) {
+    this._cameraFollowing = enabled;
     const targetArray = target
       ? new Float64Array([target.lng, target.lat, target.height])
       : undefined;
@@ -3492,6 +3499,7 @@ export default class ThreeView<
    * @param target - Target geodetic position the camera is locked to (lng/lat degrees, height meters)
    */
   cameraFreeLook(enabled: boolean, target?: LatLngHeight) {
+    this._cameraFollowing = enabled;
     const targetArray = target
       ? new Float64Array([target.lng, target.lat, target.height])
       : undefined;

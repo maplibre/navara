@@ -946,9 +946,10 @@ fn zoom_step(delta: f64, zoom_speed: f64, distance: f64) -> f64 {
 #[derive(Clone, Copy)]
 enum SurfaceDistance {
     /// To the surface ahead along the view ray, or straight down when the ray
-    /// misses the globe; for a camera below the surface that does not look
-    /// down, its depth.
+    /// misses the globe.
     Ahead(f64),
+    /// The depth of a camera below the surface that does not look down.
+    Depth(f64),
     /// From below the surface, back along the view ray to where the ray comes
     /// out through it: the distance its mirror image above would look at.
     Behind(f64),
@@ -957,7 +958,7 @@ enum SurfaceDistance {
 impl SurfaceDistance {
     fn meters(self) -> f64 {
         match self {
-            Self::Ahead(distance) | Self::Behind(distance) => distance,
+            Self::Ahead(distance) | Self::Depth(distance) | Self::Behind(distance) => distance,
         }
     }
 }
@@ -986,7 +987,7 @@ fn surface_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Surface
         };
         return match ray_ellipsoid_intersect(&behind, ellipsoid) {
             Some(exit) if exit <= MAX_EXIT_PER_DEPTH * depth => SurfaceDistance::Behind(exit),
-            _ => SurfaceDistance::Ahead(depth),
+            _ => SurfaceDistance::Depth(depth),
         };
     }
 
@@ -2388,24 +2389,47 @@ mod test {
     }
 
     /// A camera left below the floor can still zoom away from the globe
-    /// center: zooming in while it looks up, zooming out while it looks down.
+    /// center: zooming in while it looks up, by steps that each end below the
+    /// floor, and zooming out while it looks down.
     ///
     /// user: zoom-never-passes-the-surface
     #[test]
     fn a_camera_below_the_floor_can_zoom_up() {
-        for (pitch, delta_y) in [(20., -100.), (-41., 100.)] {
+        for (pitch, delta_y) in [(20., -10.), (-41., 100.)] {
+            // About 800 m below the floor of radius WGS84_B at this latitude.
             let mut rig = ZoomRig::under_tokyo_bay(15_000., pitch);
             let floor = rig.controller().minimum_camera_radius();
-            let (before, after) = rig.wheel(delta_y, 60.);
+            let before = rig.camera().translation.length();
+            assert!(before < floor, "the camera is not below the floor");
+            rig.send_wheel(delta_y);
+            rig.frame(1000. / 60.);
+            let first = rig.camera().translation.length();
             assert!(
-                before.translation.length() < floor,
-                "the camera is not below the floor"
+                first > before + 10.,
+                "pitch {pitch}, deltaY {delta_y}: the first frame moved the camera up {} m",
+                first - before
             );
-            assert!(
-                after.translation.length() > before.translation.length(),
-                "pitch {pitch}, deltaY {delta_y}: the camera did not move up"
-            );
+            if delta_y < 0. {
+                assert!(
+                    first < floor,
+                    "the first frame already left the floor behind"
+                );
+            }
         }
+    }
+
+    /// The near-plane clearance applies to a surface ahead of a camera above
+    /// it, not to the depth of a camera below the surface: from 0.5 m below,
+    /// looking up, a zoom-in still moves the camera.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_zoom_in_from_just_below_the_surface_moves() {
+        let mut rig = ZoomRig::under_tokyo_bay(0.5, 20.);
+        let (before, after) = rig.wheel(-100., 60.);
+        let moved = moved_forward(&before, &after);
+        // About 28% of the depth.
+        assert!(moved > 0.05, "a zoom-in from 0.5 m below moved {moved} m");
     }
 
     /// A zoom stops at `maximum_zoom_distance` whichever way the camera

@@ -8,6 +8,9 @@ export function registerInputEvents(
   element: HTMLElement,
   getTerrainDistance?: () => TerrainDistanceSample,
   isZoomEnabled?: () => boolean,
+  /** Whether a wheel event zooms with the terrain distance now: zoom is
+   * enabled and no flight or follow mode moves the camera. */
+  wheelZooms?: () => boolean,
 ): () => void {
   let mouseEvent:
     | {
@@ -19,10 +22,11 @@ export function registerInputEvents(
   // The distance to the surface at the center of the view, sent with the
   // events that start a gesture or zoom.
   const terrainDistance = () => {
-    const sample = getTerrainDistance?.();
+    if (!getTerrainDistance) return {};
+    const sample = getTerrainDistance();
     return {
-      terrain_distance: sample?.distance ?? undefined,
-      terrain_distance_current: sample?.current ?? false,
+      terrain_distance: sample.distance ?? undefined,
+      terrain_distance_current: sample.current,
     };
   };
 
@@ -116,7 +120,9 @@ export function registerInputEvents(
       type: "wheel",
       x: event.deltaX,
       y: event.deltaY,
-      ...terrainDistance(),
+      // Measuring may block on a GPU readback: skip it when the wheel does
+      // not zoom with it.
+      ...((wheelZooms?.() ?? true) ? terrainDistance() : {}),
     });
   };
 
