@@ -4,17 +4,16 @@ use crate::types::{BBox, InternalFeature, InternalGeometry, Ring};
 
 /// Clips features to an axis-aligned bounding box.
 ///
-/// - `k1`, `k2`: clipping range along the specified axis
+/// - `k1`, `k2`: clipping range along the specified axis, a tile's buffer
+///   included; every geometry type keeps only what lies inside it
 /// - `axis`: 0 for x-axis, 1 for y-axis
 /// - `intersect`: function that computes the intersection point
-/// - `buffer`: padding in normalized coordinates for points/lines
 pub fn clip(
     features: &[Arc<InternalFeature>],
     k1: f64,
     k2: f64,
     axis: usize,
     intersect: fn(&[f64], &[f64], f64) -> f64,
-    buffer: f64,
 ) -> Vec<Arc<InternalFeature>> {
     let mut clipped = Vec::with_capacity(features.len());
 
@@ -31,13 +30,13 @@ pub fn clip(
         };
 
         // Trivial reject using half-open interval [k1, k2):
-        // - `a >= k2 + buffer`: feature starts at or past the end boundary
-        // - `b < k1 - buffer`: feature ends strictly before the start boundary
-        if a >= k2 + buffer || b < k1 - buffer {
+        // - `a >= k2`: feature starts at or past the end boundary
+        // - `b < k1`: feature ends strictly before the start boundary
+        if a >= k2 || b < k1 {
             continue;
         }
 
-        // Trivial accept: entirely inside [k1, k2) without buffer
+        // Trivial accept: entirely inside [k1, k2)
         if a >= k1 && b < k2 {
             clipped.push(Arc::clone(feature));
             continue;
@@ -45,10 +44,10 @@ pub fn clip(
 
         match &feature.geometry {
             InternalGeometry::Point(coords) => {
-                clip_point(coords, k1, k2, axis, buffer, feature, &mut clipped);
+                clip_point(coords, k1, k2, axis, feature, &mut clipped);
             }
             InternalGeometry::MultiPoint(coords) => {
-                clip_multi_point(coords, k1, k2, axis, buffer, feature, &mut clipped);
+                clip_multi_point(coords, k1, k2, axis, feature, &mut clipped);
             }
             InternalGeometry::LineString(ring) => {
                 let mut new_rings = Vec::new();
@@ -147,12 +146,11 @@ fn clip_point(
     k1: f64,
     k2: f64,
     axis: usize,
-    buffer: f64,
     feature: &Arc<InternalFeature>,
     clipped: &mut Vec<Arc<InternalFeature>>,
 ) {
     let v = coords[axis];
-    if v >= k1 - buffer && v <= k2 + buffer {
+    if v >= k1 && v <= k2 {
         clipped.push(Arc::clone(feature));
     }
 }
@@ -162,7 +160,6 @@ fn clip_multi_point(
     k1: f64,
     k2: f64,
     axis: usize,
-    buffer: f64,
     feature: &Arc<InternalFeature>,
     clipped: &mut Vec<Arc<InternalFeature>>,
 ) {
@@ -172,7 +169,7 @@ fn clip_multi_point(
     let n = coords.len() / 3;
     for i in 0..n {
         let v = coords[i * 3 + axis];
-        if v >= k1 - buffer && v <= k2 + buffer {
+        if v >= k1 && v <= k2 {
             let x = coords[i * 3];
             let y = coords[i * 3 + 1];
             let z = coords[i * 3 + 2];
@@ -561,12 +558,12 @@ pub fn clip_to_quadrants(
         let a_x = feature.bbox.min_x;
         let b_x = feature.bbox.max_x;
 
-        // Left half: clip range [x_min - buf, x_mid + buf] with buffer=buf
-        let left_reject = a_x >= x_mid + 2.0 * buf || b_x < x_min - 2.0 * buf;
+        // Left half: clip range [x_min - buf, x_mid + buf]
+        let left_reject = a_x >= x_mid + buf || b_x < x_min - buf;
         let left_accept = !left_reject && a_x >= x_min - buf && b_x < x_mid + buf;
 
-        // Right half: clip range [x_mid - buf, x_max + buf] with buffer=buf
-        let right_reject = a_x >= x_max + 2.0 * buf || b_x < x_mid - 2.0 * buf;
+        // Right half: clip range [x_mid - buf, x_max + buf]
+        let right_reject = a_x >= x_max + buf || b_x < x_mid - buf;
         let right_accept = !right_reject && a_x >= x_mid - buf && b_x < x_max + buf;
 
         if !left_reject {
@@ -579,7 +576,6 @@ pub fn clip_to_quadrants(
                     x_mid + buf,
                     0,
                     intersect_x,
-                    buf,
                 );
                 for f in &clipped {
                     distribute_y_feature(f, y_min, y_mid, y_max, buf, &mut tl, &mut bl);
@@ -597,7 +593,6 @@ pub fn clip_to_quadrants(
                     x_max + buf,
                     0,
                     intersect_x,
-                    buf,
                 );
                 for f in &clipped {
                     distribute_y_feature(f, y_min, y_mid, y_max, buf, &mut tr, &mut br);
@@ -621,12 +616,12 @@ fn distribute_y_feature(
     let a_y = feature.bbox.min_y;
     let b_y = feature.bbox.max_y;
 
-    // Top half: clip range [y_min - buf, y_mid + buf] with buffer=buf
-    let top_reject = a_y >= y_mid + 2.0 * buf || b_y < y_min - 2.0 * buf;
+    // Top half: clip range [y_min - buf, y_mid + buf]
+    let top_reject = a_y >= y_mid + buf || b_y < y_min - buf;
     let top_accept = !top_reject && a_y >= y_min - buf && b_y < y_mid + buf;
 
-    // Bottom half: clip range [y_mid - buf, y_max + buf] with buffer=buf
-    let bottom_reject = a_y >= y_max + 2.0 * buf || b_y < y_mid - 2.0 * buf;
+    // Bottom half: clip range [y_mid - buf, y_max + buf]
+    let bottom_reject = a_y >= y_max + buf || b_y < y_mid - buf;
     let bottom_accept = !bottom_reject && a_y >= y_mid - buf && b_y < y_max + buf;
 
     if !top_reject {
@@ -639,7 +634,6 @@ fn distribute_y_feature(
                 y_mid + buf,
                 1,
                 intersect_y,
-                buf,
             ));
         }
     }
@@ -654,7 +648,6 @@ fn distribute_y_feature(
                 y_max + buf,
                 1,
                 intersect_y,
-                buf,
             ));
         }
     }
@@ -687,7 +680,7 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x);
         assert!(result.is_empty());
     }
 
@@ -703,36 +696,26 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x);
         assert_eq!(result.len(), 1);
     }
 
     #[test]
-    fn test_point_clipping_with_buffer() {
-        let feature = make_feature(
-            InternalGeometry::Point([0.49, 0.5, 0.0]),
-            BBox {
-                min_x: 0.49,
-                min_y: 0.5,
-                max_x: 0.49,
-                max_y: 0.5,
-            },
-        );
-
-        // Without buffer: rejected
-        let result = clip(
-            std::slice::from_ref(&feature),
-            0.5,
-            1.0,
-            0,
-            intersect_x,
-            0.0,
-        );
-        assert!(result.is_empty());
-
-        // With buffer: accepted
-        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x, 0.02);
-        assert_eq!(result.len(), 1);
+    fn test_point_clipping_keeps_the_range_only() {
+        let feature = |x: f64| {
+            make_feature(
+                InternalGeometry::Point([x, 0.5, 0.0]),
+                BBox {
+                    min_x: x,
+                    min_y: 0.5,
+                    max_x: x,
+                    max_y: 0.5,
+                },
+            )
+        };
+        // The range holds the tile's buffer already; nothing past it is kept.
+        assert!(clip(&[feature(0.49)], 0.5, 1.0, 0, intersect_x).is_empty());
+        assert_eq!(clip(&[feature(0.5)], 0.5, 1.0, 0, intersect_x).len(), 1);
     }
 
     #[test]
@@ -761,7 +744,7 @@ mod tests {
         );
 
         // Clip to x=[0.5, 1.0] - should get right half
-        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x);
         assert_eq!(result.len(), 1);
 
         match &result[0].geometry {
@@ -1031,7 +1014,6 @@ mod tests {
                 1.0,
                 0,
                 intersect_x,
-                0.0,
             );
             match &clipped[0].geometry {
                 InternalGeometry::MultiLineString(rings) => piece_ends(rings),
@@ -1165,7 +1147,7 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.3, 0.7, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.3, 0.7, 0, intersect_x);
         assert_eq!(result.len(), 1);
         match &result[0].geometry {
             InternalGeometry::MultiPoint(coords) => {
@@ -1197,7 +1179,7 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.25, 0.75, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.25, 0.75, 0, intersect_x);
         assert_eq!(result.len(), 1);
         match &result[0].geometry {
             InternalGeometry::LineString(_) | InternalGeometry::MultiLineString(_) => {}
@@ -1238,7 +1220,7 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.25, 0.75, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.25, 0.75, 0, intersect_x);
         assert_eq!(result.len(), 1);
         match &result[0].geometry {
             InternalGeometry::MultiLineString(rings) => {
@@ -1406,6 +1388,28 @@ mod tests {
         assert!(br.is_empty());
     }
 
+    /// standard: geojson-vt keeps a point within one buffer of a tile
+    /// (`clipPoints` tests the clip range, buffer included).
+    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L73-L85
+    #[test]
+    fn quadrants_keep_points_within_one_buffer() {
+        let buf = 0.02;
+        // 1.5 buffers past the vertical middle: in the right halves only.
+        let past_x = make_point_feature(0.53, 0.2);
+        let [tl, _, tr, _] = clip_to_quadrants(&[past_x], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        assert!(tl.is_empty(), "past the left half's buffer");
+        assert_eq!(tr.len(), 1);
+        // 1.5 buffers past the horizontal middle: in the bottom halves only.
+        let past_y = make_point_feature(0.2, 0.53);
+        let [tl, bl, _, _] = clip_to_quadrants(&[past_y], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        assert!(tl.is_empty(), "past the top half's buffer");
+        assert_eq!(bl.len(), 1);
+        // Half a buffer past the middle: in both halves.
+        let within = make_point_feature(0.51, 0.2);
+        let [tl, _, tr, _] = clip_to_quadrants(&[within], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        assert_eq!((tl.len(), tr.len()), (1, 1));
+    }
+
     #[test]
     fn quadrants_line_straddling_x() {
         // Horizontal line from x=0.2 to x=0.8 at y=0.3
@@ -1490,7 +1494,7 @@ mod tests {
             },
         );
 
-        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x, 0.0);
+        let result = clip(&[feature], 0.5, 1.0, 0, intersect_x);
         assert_eq!(result.len(), 1);
         match &result[0].geometry {
             InternalGeometry::Polygon(rings) => {

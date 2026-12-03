@@ -29,7 +29,7 @@ const L_TILES: [Coords; 2] = [(INDEX_MAX_ZOOM, 1, 1), (6, 40, 20)];
 fn anchors() -> Vec<[f64; 2]> {
     let mut anchors: Vec<[f64; 2]> = [
         [139.0, 35.0],
-        [139.9, 35.8],
+        [139.915, 35.8],
         [139.22, 35.35],
         [139.61, 35.31],
         [139.45, 35.45],
@@ -109,7 +109,7 @@ fn geojson() -> GeoJson {
             { "type": "Feature", "properties": { "n": 0 },
               "geometry": { "type": "Point", "coordinates": [139.0, 35.0] } },
             { "type": "Feature", "properties": { "n": 1 },
-              "geometry": { "type": "Point", "coordinates": [139.9, 35.8] } },
+              "geometry": { "type": "Point", "coordinates": [139.915, 35.8] } },
             { "type": "Feature", "properties": { "n": 2 },
               "geometry": { "type": "LineString",
                             "coordinates": [[139.2, 35.2], [139.23, 35.33], [139.25, 35.5]] } },
@@ -361,13 +361,16 @@ fn drilled_tiles_equal_a_fresh_index_after_any_evictions() {
     );
 }
 
-/// standard: geojson-vt getTile drills a tile with only buffer features like
-/// any other. ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
+/// standard: geojson-vt keeps one buffer around each tile it splits, and
+/// getTile drills a tile whose features lie only in that buffer like any
+/// other, so the tile does not depend on what was drilled before.
+/// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
+/// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L215-L235
 #[test]
 fn buffer_only_tile_does_not_depend_on_what_was_drilled_before() {
     let geojson = geojson();
-    // The point at (139.9, 35.8) lies in z9/454/201 next to its east edge,
-    // so z9/455/201 holds it only in its buffer.
+    // The point at (139.915, 35.8) lies in z9/454/201, 0.6 of a buffer from
+    // its east edge, so z9/455/201 holds it only in its buffer.
     let buffer_only = (9, 455, 201);
     let mut drilled = GeoJsonVt::new(&geojson, options());
     assert!(drilled.get_tile(9, 454, 201).is_some());

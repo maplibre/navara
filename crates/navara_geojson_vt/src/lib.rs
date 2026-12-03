@@ -259,11 +259,10 @@ impl GeoJsonVt {
     /// Returns:
     /// - [`PredictState::Matched`] — the tile already exists in the index.
     /// - [`PredictState::Intersected`] — the tile doesn't exist yet, but the nearest
-    ///   existing ancestor's feature bounding box overlaps this tile's extent, so a
-    ///   [`get_tile`](Self::get_tile)
-    ///   call would likely produce data.
+    ///   existing ancestor's feature bounding box overlaps this tile's extent or its
+    ///   buffer, so a [`get_tile`](Self::get_tile) call would likely produce data.
     /// - [`PredictState::NotFound`] — the nearest existing ancestor's features do not
-    ///   overlap this region, or that ancestor was split and its child toward this
+    ///   overlap the tile or its buffer, or that ancestor was split and its child toward this
     ///   tile got no features.
     pub fn predict(&self, z: u32, x: u32, y: u32) -> PredictState {
         let Some(key) = self.key(z, x, y) else {
@@ -300,10 +299,8 @@ impl GeoJsonVt {
 
     fn intersect_with_ancestor(&self, ancestor_tile: &Tile, z: u32, x: u32, y: u32) -> bool {
         if let Some(ref features_bbox) = ancestor_tile.features_bbox {
-            // A clip keeps points up to two buffers out: `clip_point` widens
-            // the clip range, buffer included, by the buffer again.
-            let reach = 2.0 * self.options.buffer as f64 / self.options.extent as f64;
-            let tile_bbox = tile_clip_bbox(z, x, y, reach);
+            let buffer = self.options.buffer as f64 / self.options.extent as f64;
+            let tile_bbox = tile_clip_bbox(z, x, y, buffer);
             if features_bbox.intersects(&tile_bbox) {
                 return true;
             }
@@ -344,22 +341,23 @@ impl GeoJsonVt {
 pub enum PredictState {
     /// Tile exists in the index.
     Matched,
-    /// Tile doesn't exist, but ancestor features intersect this tile's extent.
+    /// Tile doesn't exist, but ancestor features intersect this tile's extent
+    /// or its buffer.
     Intersected,
     /// No data overlaps this tile region.
     NotFound,
 }
 
-/// The area the clip of tile `z/x/y` keeps, `reach` of a tile past each
-/// edge, in [0,1] space: a feature lying only in the buffer still belongs to
-/// the tile.
-fn tile_clip_bbox(z: u32, x: u32, y: u32, reach: f64) -> BBox {
+/// The area the clip of tile `z/x/y` keeps, in [0,1] space: the tile and
+/// its buffer, `buffer` of a tile past each edge. A feature lying only in the
+/// buffer belongs to the tile.
+fn tile_clip_bbox(z: u32, x: u32, y: u32, buffer: f64) -> BBox {
     let z2 = (1u64 << z) as f64;
     BBox {
-        min_x: (x as f64 - reach) / z2,
-        min_y: (y as f64 - reach) / z2,
-        max_x: ((x + 1) as f64 + reach) / z2,
-        max_y: ((y + 1) as f64 + reach) / z2,
+        min_x: (x as f64 - buffer) / z2,
+        min_y: (y as f64 - buffer) / z2,
+        max_x: ((x + 1) as f64 + buffer) / z2,
+        max_y: ((y + 1) as f64 + buffer) / z2,
     }
 }
 
