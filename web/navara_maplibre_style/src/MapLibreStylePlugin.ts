@@ -4,7 +4,12 @@
  * This plugin translates declarative MapLibre Style specifications into Navara layer
  * operations and feature evaluators.
  */
-import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
+import {
+  migrate,
+  v8,
+  validateStyleMin,
+  type StyleSpecification,
+} from "@maplibre/maplibre-gl-style-spec";
 import { Plugin } from "@navaramap/core";
 import ThreeView, {
   Color,
@@ -25,6 +30,8 @@ import { toLineGradient } from "./adapters/lineGradient";
 import {
   createLayoutEvaluators,
   createPaintEvaluators,
+  markLineValuesChangeable,
+  memoByZoom,
   toEvaluatedValue,
 } from "./adapters/toEvaluatedValue";
 import {
@@ -40,16 +47,80 @@ import {
 import { BackgroundHandler } from "./BackgroundHandler";
 import { RustStyleEngine } from "./engine/RustStyleEngine";
 import { validateAndMigrateStyle } from "./engine/styleEngineUtils";
-import type { ParsedStyle, StyleLayer } from "./engine/types";
+import type {
+  EvaluationContext,
+  ParsedStyle,
+  PropertySpec,
+  StyleLayer,
+} from "./engine/types";
 import { convertFontFacesToFontFamilies } from "./fontHelper";
+import {
+  BLENDED_PAINT_PROPERTIES,
+  featureTransition,
+  resolveTransition,
+  runningTransitions,
+  startPaintTransition,
+  type PaintTransition,
+  type PaintValueFn,
+} from "./transitions";
 import {
   zoomToCameraDistance,
   maplibrePitchToNavaraPitch,
   MAPLIBRE_TILE_SIZE,
 } from "./utils/cameraHelpers";
-import { expressionUsesZoom } from "./utils/expressionHelpers";
+import {
+  expressionUsesFeatureData,
+  expressionUsesZoom,
+} from "./utils/expressionHelpers";
 import { toMapLibreGeoJsonId } from "./utils/featureId";
 import { hasZoomRange, inZoomRange } from "./utils/zoomRange";
+
+/** What rebuilding the description of a style layer's Navara layer needs. */
+type StyleLayerEntry = {
+  layer: Layer;
+  source: Source;
+  fontFamily: string | undefined;
+  rank: number;
+  /** The description last applied to `layer`. */
+  description: LayerDescription;
+  /** Applies an opaque description once the layer's transitions end. */
+  opaqueTimer?: ReturnType<typeof setTimeout>;
+};
+
+/** What evaluating the features of a fill, line, circle or symbol layer reads. */
+type FeatureLayerState = {
+  layer: Layer;
+  styleLayer: StyleLayer;
+  featureGeometryType: string;
+  paintEvaluators: Record<string, PaintValueFn>;
+  /** Running transitions by paint property. */
+  transitions: Map<string, PaintTransition>;
+};
+
+const TRANSITION_SUFFIX = "-transition";
+
+/** `value` with `null` read as unset, as `setPaintProperty` takes it. */
+function unsetIfNull<T>(value: T | null | undefined): T | undefined {
+  return value === null ? undefined : value;
+}
+
+/**
+ * Whether two style values are the same JSON. Values from a style or from
+ * `setPaintProperty` are JSON (expressions, colors as strings).
+ */
+function sameStyleValue(a: unknown, b: unknown): boolean {
+  return JSON.stringify(a) === JSON.stringify(b);
+}
+
+/**
+ * A layer description without its source (which JSON cannot compare), with
+ * colors as hex: `Color` keeps its value in a private field.
+ */
+function serializeLayerDescription(layerDesc: LayerDescription): string {
+  return JSON.stringify({ ...layerDesc, source: undefined }, (_key, value) =>
+    value instanceof Color ? value.toHex() : value,
+  );
+}
 
 /**
  * Options for MapLibreStylePlugin constructor.
@@ -190,6 +261,10 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * Background layer handler for evaluating and applying background colors.
    */
   private backgroundHandler?: BackgroundHandler;
+  /** The Navara layer of each style layer that has one, by style layer id. */
+  private styleLayerEntries = new Map<string, StyleLayerEntry>();
+  /** By style layer id. */
+  private featureLayers = new Map<string, FeatureLayerState>();
 
   /**
    * Create a new MapLibre Style plugin.
@@ -318,6 +393,19 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   }
 
   /**
+   * Whether a layer-level property of the layer follows zoom, so its
+   * description is rebuilt as the zoom changes.
+   */
+  private static layerFollowsZoom(styleLayer: StyleLayer): boolean {
+    return (
+      symbolLayerFollowsZoom(styleLayer) ||
+      colorReliefLayerFollowsZoom(styleLayer) ||
+      hillshadeLayerFollowsZoom(styleLayer) ||
+      rasterLayerFollowsZoomRange(styleLayer)
+    );
+  }
+
+  /**
    * Check if a layer has any zoom-dependent expressions in filter, paint, or layout.
    */
   private static layerUsesZoom(layer: StyleLayer): boolean {
@@ -391,7 +479,9 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
 
     try {
       // Parse and validate the merged style
-      this.parsedStyle = validateAndMigrateStyle(styleData);
+      const validated = validateAndMigrateStyle(styleData);
+      // setPaintProperty replaces layers in this array; the caller's stays.
+      this.parsedStyle = { ...validated, layers: [...validated.layers] };
       this.globalState = Object.fromEntries(
         Object.entries(this.parsedStyle.state ?? {}).map(([key, schema]) => [
           key,
@@ -667,6 +757,15 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
         for (const layer of this.zoomDependentLayers) {
           layer.forceUpdate();
         }
+        // and on layers whose running transitions start from such a value
+        const now = performance.now();
+        for (const state of this.featureLayers.values()) {
+          if (this.zoomDependentLayers.has(state.layer)) continue;
+          const running = runningTransitions(state.transitions, now);
+          if (running.some(([, t]) => t.fromFollowsZoom)) {
+            state.layer.forceUpdate();
+          }
+        }
       }
     };
 
@@ -701,6 +800,9 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       if (materials === entry.appliedMaterials) continue;
       entry.appliedMaterials = materials;
       layer.update(layerDesc);
+      const applied = this.styleLayerEntries.get(entry.styleLayer.id);
+      if (!applied) throw new Error(`No entry for "${entry.styleLayer.id}"`);
+      applied.description = layerDesc;
     }
   }
 
@@ -863,14 +965,12 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // Create layer description
     // Get font family name from layer's text-font or fall back to first available font
     const fontFamily = this.getFontFamilyForLayer(styleLayer);
-    const layerDesc = toLayerDescription(
-      source,
+    const layerDesc = this.buildLayerDescription(
       styleLayer,
+      source,
       fontFamily,
-      this.engine,
-      view.getZoomLevel(MAPLIBRE_TILE_SIZE),
       rank,
-      this.parsedStyle?.sprite,
+      view.getZoomLevel(MAPLIBRE_TILE_SIZE),
     );
 
     // Skip unsupported layers (toLayerDescription returns null for unsupported types)
@@ -878,27 +978,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       return;
     }
 
-    // A gradient depends on the layer's source, which the description does
-    // not see.
-    if (layerDesc.type === "vector" && layerDesc.polyline) {
-      const gradient = toLineGradient(
-        styleLayer,
-        this.parsedStyle?.sources[styleLayer.source],
-        this.globalState,
-      );
-      if (gradient) layerDesc.polyline.gradient = gradient;
-    }
-
     // Add layer
     const layer = view.addLayer(layerDesc);
     this.layers.push(layer);
+    this.styleLayerEntries.set(styleLayer.id, {
+      layer,
+      source,
+      fontFamily,
+      rank,
+      description: layerDesc,
+    });
 
-    if (
-      symbolLayerFollowsZoom(styleLayer) ||
-      colorReliefLayerFollowsZoom(styleLayer) ||
-      hillshadeLayerFollowsZoom(styleLayer) ||
-      rasterLayerFollowsZoomRange(styleLayer)
-    ) {
+    if (MapLibreStylePlugin.layerFollowsZoom(styleLayer)) {
       this.zoomFollowingLayers.set(layer, {
         styleLayer,
         source,
@@ -920,18 +1011,61 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     }
   }
 
+  /** The description of a style layer's Navara layer at `zoom`. */
+  private buildLayerDescription(
+    styleLayer: StyleLayer,
+    source: Source,
+    fontFamily: string | undefined,
+    rank: number,
+    zoom: number | undefined,
+  ): LayerDescription | null {
+    const layerDesc = toLayerDescription(
+      source,
+      styleLayer,
+      fontFamily,
+      this.engine,
+      zoom,
+      rank,
+      this.parsedStyle?.sprite,
+    );
+    // A gradient depends on the layer's source, which the description does
+    // not see.
+    if (
+      layerDesc?.type === "vector" &&
+      layerDesc.polyline &&
+      "source" in styleLayer
+    ) {
+      const gradient = toLineGradient(
+        styleLayer,
+        this.parsedStyle?.sources[styleLayer.source],
+        this.globalState,
+      );
+      if (gradient) layerDesc.polyline.gradient = gradient;
+    }
+    return layerDesc;
+  }
+
   /**
-   * Set up feature evaluation callbacks for a layer.
-   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   * Track `layer` for re-evaluation on zoom changes: every step when an
+   * expression of the style layer reads the zoom, only when the zoom crosses
+   * the range when only `minzoom`/`maxzoom` depend on it.
    */
-  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
-    // Zoom expressions need re-evaluation at every zoom step; minzoom/maxzoom
-    // alone only when the zoom crosses the range
+  private classifyZoomDependency(layer: Layer, styleLayer: StyleLayer): void {
+    this.zoomDependentLayers.delete(layer);
+    this.zoomRangeLayers.delete(layer);
     if (MapLibreStylePlugin.layerUsesZoom(styleLayer)) {
       this.zoomDependentLayers.add(layer);
     } else if (hasZoomRange(styleLayer)) {
       this.zoomRangeLayers.set(layer, styleLayer);
     }
+  }
+
+  /**
+   * Set up feature evaluation callbacks for a layer.
+   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   */
+  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
+    this.classifyZoomDependency(layer, styleLayer);
 
     // MapLibre keeps a GeoJSON feature id only as an integer (see
     // toMapLibreGeoJsonId); vector tile ids are integers already.
@@ -989,12 +1123,19 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       return baseFilterFn(ctx);
     };
 
-    // Create paint property evaluators
-    const paintEvaluators = createPaintEvaluators(
+    // Paint evaluators and the style layer are replaced by setPaintProperty.
+    const state: FeatureLayerState = {
+      layer,
       styleLayer,
-      this.engine,
       featureGeometryType,
-    );
+      paintEvaluators: createPaintEvaluators(
+        styleLayer,
+        this.engine,
+        featureGeometryType,
+      ),
+      transitions: new Map(),
+    };
+    this.featureLayers.set(styleLayer.id, state);
 
     // Create layout property evaluators (for symbol and line layers)
     const layoutEvaluators = createLayoutEvaluators(
@@ -1084,6 +1225,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Get camera zoom once before evaluate to avoid recursive WASM borrowing
       // Use MapLibre tile size (512px) to match background layer zoom calculations
       const cameraZoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0;
+      const now = performance.now();
+      const running = runningTransitions(state.transitions, now);
 
       evaluator.evaluate(
         ({
@@ -1107,7 +1250,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
 
           // Evaluate all paint properties
           const paintValues: Record<string, unknown> = {};
-          for (const [key, evalFn] of Object.entries(paintEvaluators)) {
+          for (const [key, evalFn] of Object.entries(state.paintEvaluators)) {
             try {
               paintValues[key] = evalFn(ctx);
             } catch (_err) {
@@ -1121,14 +1264,26 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
           // Convert to Navara's EvaluatedValue format
           // meshGeometryType is the Navara mesh type ("billboard" | "text" | "polygon" | ...)
           // used to determine which properties to apply when both icon and text are present
-          return toEvaluatedValue(
-            styleLayer,
+          const toResult = (values: Record<string, unknown>) =>
+            toEvaluatedValue(
+              state.styleLayer,
+              values,
+              layoutValues,
+              meshGeometryType,
+              this.warnedLayers,
+              this.parsedStyle?.sprite,
+            );
+          const result = toResult(paintValues);
+          if (running.length === 0 || result.show === false) return result;
+          const transition = featureTransition(
+            running,
+            ctx,
             paintValues,
-            layoutValues,
-            meshGeometryType,
-            this.warnedLayers,
-            this.parsedStyle?.sprite,
+            result,
+            toResult,
+            now,
           );
+          return transition ? { ...result, transition } : result;
         },
       );
     };
@@ -1136,6 +1291,272 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     // Register for both featureCreated and featureUpdated events
     layer.on("featureCreated", evaluateFeature);
     layer.on("featureUpdated", evaluateFeature);
+  }
+
+  /**
+   * Set a paint property of a style layer, as MapLibre's
+   * `map.setPaintProperty` does. A changed value of a property in
+   * BLENDED_PAINT_PROPERTIES (the fill, extrusion, line, circle, text and
+   * icon colors and opacities, `line-width`, `fill-extrusion-base` and
+   * `-height`) blends from the value shown over the property's
+   * `<name>-transition`, defaulting to the style's root `transition`
+   * (300 ms), unless the old or the new value reads feature data; other
+   * changes apply at once. A `<name>-transition`
+   * name sets the timing of the property's later changes. `null` or
+   * `undefined` resets the property to its default. A new value on a fill,
+   * fill-extrusion, line, circle or symbol layer re-evaluates every loaded
+   * feature of the layer once.
+   *
+   * @param layerId - The `id` of the style layer
+   * @param name - A paint property of the layer's type, or its `-transition`
+   * @param value - A value or expression, as in a style
+   */
+  setPaintProperty(layerId: string, name: string, value: unknown): void {
+    const style = this.parsedStyle;
+    if (!style) {
+      console.warn(
+        `setPaintProperty("${layerId}", "${name}"): the style is not loaded.`,
+      );
+      return;
+    }
+    const index = style.layers.findIndex((l) => l.id === layerId);
+    if (index < 0) {
+      console.warn(`Cannot style non-existing layer "${layerId}".`);
+      return;
+    }
+    const styleLayer = style.layers[index];
+    const paint = (styleLayer.paint ?? {}) as Record<string, unknown>;
+    const isTransition = name.endsWith(TRANSITION_SUFFIX);
+    const property = isTransition
+      ? name.slice(0, -TRANSITION_SUFFIX.length)
+      : name;
+    const spec = this.engine.getPaintSpec(styleLayer.type, property) as
+      (PropertySpec & { transition?: boolean }) | undefined;
+    if (!spec || (isTransition && !spec.transition)) {
+      console.warn(
+        `Layer "${layerId}": "${name}" is not a paint property of a ${styleLayer.type} layer.`,
+      );
+      return;
+    }
+    const given = unsetIfNull(value);
+    const next =
+      given === undefined
+        ? undefined
+        : this.migratePaintValue(styleLayer, name, given);
+    if (next === null || sameStyleValue(paint[name], next)) return;
+
+    const nextLayer = {
+      ...styleLayer,
+      paint: { ...paint, [name]: next },
+    } as StyleLayer;
+    style.layers[index] = nextLayer;
+    if (isTransition) return;
+    if (nextLayer.type === "line") markLineValuesChangeable(nextLayer);
+
+    if (styleLayer.type === "background" && this.view) {
+      this.backgroundHandler?.refreshLayers();
+      this.backgroundHandler?.apply(
+        this.view,
+        this.view.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0,
+      );
+      return;
+    }
+
+    const entry = this.styleLayerEntries.get(layerId);
+    if (!entry) return;
+    const zoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE);
+
+    const before = entry.description;
+    clearTimeout(entry.opaqueTimer);
+    entry.opaqueTimer = undefined;
+    let after = this.buildLayerDescription(
+      nextLayer,
+      entry.source,
+      entry.fontFamily,
+      entry.rank,
+      zoom,
+    );
+    // An opacity blending back to 1 still draws translucent frames: the
+    // opaque description waits for the layer's transitions to end.
+    let opaque: LayerDescription | undefined;
+    if (
+      before.type === "vector" &&
+      after?.type === "vector" &&
+      before.polygon?.transparent &&
+      after.polygon &&
+      !after.polygon.transparent
+    ) {
+      opaque = after;
+      after = {
+        ...after,
+        polygon: {
+          ...after.polygon,
+          transparent: true,
+          depthPrePass: before.polygon.depthPrePass,
+        },
+      };
+    }
+    if (
+      after &&
+      serializeLayerDescription(before) !== serializeLayerDescription(after)
+    ) {
+      entry.layer.update(after);
+      entry.description = after;
+    }
+    if (after && MapLibreStylePlugin.layerFollowsZoom(nextLayer)) {
+      this.zoomFollowingLayers.set(entry.layer, {
+        source: entry.source,
+        fontFamily: entry.fontFamily,
+        rank: entry.rank,
+        styleLayer: nextLayer,
+        appliedMaterials: serializeMaterials(after),
+      });
+    } else {
+      this.zoomFollowingLayers.delete(entry.layer);
+    }
+    if (this.zoomRangeLayers.has(entry.layer)) {
+      this.zoomRangeLayers.set(entry.layer, nextLayer);
+    }
+
+    const state = this.featureLayers.get(layerId);
+    if (!state) return;
+    this.classifyZoomDependency(state.layer, nextLayer);
+    this.startTransition(state, nextLayer, property, spec, paint[property]);
+    if (opaque) this.applyWhenTransitionsEnd(entry, state, opaque);
+    state.styleLayer = nextLayer;
+    state.paintEvaluators = createPaintEvaluators(
+      nextLayer,
+      this.engine,
+      state.featureGeometryType,
+    );
+    state.layer.forceUpdate();
+  }
+
+  /**
+   * Apply `description` to the layer once none of its transitions runs, now
+   * when none does.
+   */
+  private applyWhenTransitionsEnd(
+    entry: StyleLayerEntry,
+    state: FeatureLayerState,
+    description: LayerDescription,
+  ): void {
+    const now = performance.now();
+    const running = runningTransitions(state.transitions, now);
+    if (running.length === 0) {
+      entry.layer.update(description);
+      entry.description = description;
+      return;
+    }
+    const end = Math.max(...running.map(([, t]) => t.end));
+    entry.opaqueTimer = setTimeout(() => {
+      entry.opaqueTimer = undefined;
+      this.applyWhenTransitionsEnd(entry, state, description);
+    }, end - now);
+  }
+
+  /**
+   * A paint value given to setPaintProperty with legacy functions migrated
+   * to expressions, or null after warning when it is not valid for the
+   * property.
+   */
+  private migratePaintValue(
+    styleLayer: StyleLayer,
+    name: string,
+    value: unknown,
+  ): unknown {
+    const layer = {
+      id: styleLayer.id,
+      type: styleLayer.type,
+      ...("source" in styleLayer && { source: styleLayer.source }),
+      paint: { [name]: value },
+    };
+    let migrated: unknown;
+    let errors: string[];
+    try {
+      migrated = (
+        migrate({
+          version: 8,
+          sources: this.parsedStyle?.sources ?? {},
+          layers: [layer],
+        } as StyleSpecification).layers[0] as {
+          paint: Record<string, unknown>;
+        }
+      ).paint[name];
+      errors = validateStyleMin
+        .paintProperty({
+          key: `layers.${styleLayer.id}.paint.${name}`,
+          layerType: styleLayer.type,
+          objectKey: name,
+          value: migrated,
+          styleSpec: v8,
+          style: (this.parsedStyle ?? {}) as StyleSpecification,
+        })
+        .map((e: { message: string }) => e.message);
+    } catch (err) {
+      errors = [String(err)];
+    }
+    if (errors.length > 0) {
+      console.warn(
+        `Layer "${styleLayer.id}": invalid value for "${name}": ${errors.join(", ")}`,
+      );
+      return null;
+    }
+    return structuredClone(migrated);
+  }
+
+  /**
+   * Start, replace or end the transition of `property` for a change from
+   * `oldValue` to its value in `nextLayer`. A change to or from a value that
+   * reads feature data applies at once.
+   */
+  private startTransition(
+    state: FeatureLayerState,
+    nextLayer: StyleLayer,
+    property: string,
+    spec: PropertySpec & { transition?: boolean },
+    oldValue: unknown,
+  ): void {
+    const nextPaint = (nextLayer.paint ?? {}) as Record<string, unknown>;
+    const oldExpr = oldValue ?? spec.default;
+    const nextExpr = nextPaint[property] ?? spec.default;
+    const now = performance.now();
+    const previous = state.transitions.get(property);
+    state.transitions.delete(property);
+    if (
+      !BLENDED_PAINT_PROPERTIES.has(property) ||
+      expressionUsesFeatureData(oldExpr) ||
+      expressionUsesFeatureData(nextExpr)
+    ) {
+      return;
+    }
+    const constant = (expr: unknown): PaintValueFn => {
+      try {
+        const fn = this.engine.createValueFn(
+          expr as Parameters<RustStyleEngine["createValueFn"]>[0],
+          spec,
+          state.featureGeometryType,
+        );
+        return memoByZoom((ctx: EvaluationContext) => fn(ctx));
+      } catch {
+        return () => spec.default;
+      }
+    };
+    const transition = startPaintTransition(
+      previous,
+      {
+        value: state.paintEvaluators[property] ?? constant(oldExpr),
+        followsZoom: expressionUsesZoom(oldExpr),
+      },
+      constant(nextExpr),
+      resolveTransition(
+        this.parsedStyle?.transition,
+        nextPaint[`${property}${TRANSITION_SUFFIX}`] as
+          { duration?: number; delay?: number } | undefined,
+      ),
+      now,
+    );
+    if (transition) state.transitions.set(property, transition);
   }
 
   /**
@@ -1237,6 +1658,11 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     this.zoomDependentLayers.clear();
     this.zoomRangeLayers.clear();
     this.zoomFollowingLayers.clear();
+    for (const entry of this.styleLayerEntries.values()) {
+      clearTimeout(entry.opaqueTimer);
+    }
+    this.styleLayerEntries.clear();
+    this.featureLayers.clear();
     this.backgroundHandler?.clearCache();
     this.backgroundHandler = undefined;
     this.parsedStyle = null;
