@@ -1,10 +1,12 @@
 import type { Core } from "@navaramap/engine";
 
+import type { TerrainDistanceSample } from "./pick/terrainDistance";
+
 // TODO: Need to think about how to propagate these event to worker.
 export function registerInputEvents(
   core: Core,
   element: HTMLElement,
-  getTerrainDistance?: () => number | null,
+  getTerrainDistance?: () => TerrainDistanceSample,
   isZoomEnabled?: () => boolean,
 ): () => void {
   let mouseEvent:
@@ -14,7 +16,15 @@ export function registerInputEvents(
       }
     | undefined;
 
-  let lastTerrainDistance: number | undefined;
+  // The distance to the surface at the center of the view, sent with the
+  // events that start a gesture or zoom.
+  const terrainDistance = () => {
+    const sample = getTerrainDistance?.();
+    return {
+      terrain_distance: sample?.distance ?? undefined,
+      terrain_distance_current: sample?.current ?? false,
+    };
+  };
 
   // Mousedown and mousemove must share the same coordinate space: the engine
   // re-anchors its cursor position from the mousedown coordinates so the first
@@ -36,12 +46,10 @@ export function registerInputEvents(
       type: "mousedown",
       button: event.button,
     };
-    const terrainDistance = getTerrainDistance?.() ?? undefined;
-    lastTerrainDistance = terrainDistance;
     core.input({
       ...mouseEvent,
       ...normalizePosition(event),
-      terrain_distance: terrainDistance,
+      ...terrainDistance(),
     });
   };
   const mouseup = () => {
@@ -62,14 +70,14 @@ export function registerInputEvents(
   const touchstart = (event: TouchEvent) => {
     event.preventDefault();
 
-    lastTerrainDistance = getTerrainDistance?.() ?? undefined;
+    const distance = terrainDistance();
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchstart",
         x: touch.clientX,
         y: touch.clientY,
         id: touch.identifier,
-        terrain_distance: lastTerrainDistance,
+        ...distance,
       });
     }
   };
@@ -104,12 +112,11 @@ export function registerInputEvents(
     // The wheel zooms the map, so keep the page from scrolling with it.
     if (isZoomEnabled?.() ?? true) event.preventDefault();
 
-    lastTerrainDistance = getTerrainDistance?.() ?? undefined;
     core.input({
       type: "wheel",
       x: event.deltaX,
       y: event.deltaY,
-      terrain_distance: lastTerrainDistance,
+      ...terrainDistance(),
     });
   };
 

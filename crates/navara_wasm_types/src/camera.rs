@@ -224,8 +224,9 @@ pub struct CameraControlUpdateEvent {
     /// Multiplier for scroll wheel and pinch zoom speed. Outside follow mode,
     /// one input moves the camera at most half way to the surface at the
     /// center of the view (straight down when the view misses the globe), and
-    /// zooming out at most doubles that distance. From below the ellipsoid, a
-    /// zoom-out brings the camera back above it.
+    /// zooming out at most doubles that distance. Zooming in stops at the near
+    /// plane distance from that surface. A camera below the ellipsoid that
+    /// looks down comes back above it with one zoom-out.
     ///
     /// Default: `0.6`
     #[wasm_bindgen(js_name = zoomSpeed)]

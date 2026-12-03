@@ -232,6 +232,7 @@ pub fn update(
             &transform,
             &mut orbit,
             &controller,
+            frustum,
             &mut inertia,
             &mut mw,
             &touch_control,
@@ -256,7 +257,13 @@ pub fn update(
         );
 
         // Apply inertia
-        apply_inertia(&mut orbit, &mut inertia, &controller, &transform, duration);
+        apply_inertia(
+            &mut orbit,
+            &mut inertia,
+            &mut controller,
+            &transform,
+            duration,
+        );
 
         // Only commit when camera actually needs update (from inertia/controls) or newly added.
         // Do NOT commit on window resize, as that would reset roll via look_to().
@@ -840,6 +847,7 @@ fn handle_zoom(
     transform: &Transform,
     orbit: &mut Orbit,
     controller: &CameraController,
+    frustum: &CameraFrustum,
     inertia: &mut CameraInertia,
     mw: &mut MessageReader<MouseWheel>,
     touch_control: &Option<TouchControl>,
@@ -869,11 +877,18 @@ fn handle_zoom(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
-    let surface = match controller.terrain_distance(transform) {
+    let surface = match controller.terrain_hit_distance {
         Some(distance) => SurfaceDistance::Ahead(distance.max(0.)),
         None => surface_distance(transform, WGS84_64),
     };
-    let mut step = zoom_step(zoom as f64, controller.zoom_speed, surface.meters());
+    let zoom = zoom as f64;
+    let mut distance = surface.meters();
+    if let SurfaceDistance::Ahead(_) = surface
+        && zoom * controller.zoom_speed < 0.
+    {
+        distance = (distance - zoom_in_clearance(frustum)).max(0.);
+    }
+    let mut step = zoom_step(zoom, controller.zoom_speed, distance);
     // A zoom-out from under the surface first passes it, to as far above it
     // as the camera was below.
     if let SurfaceDistance::Behind(distance) = surface
@@ -887,6 +902,12 @@ fn handle_zoom(
     }
 
     inertia.zoom(step);
+}
+
+/// How near to the surface ahead a zoom-in may bring the camera: the near
+/// plane, so the surface at the center of the view is never clipped.
+fn zoom_in_clearance(frustum: &CameraFrustum) -> f64 {
+    frustum.near
 }
 
 /// Largest fraction of the distance to the surface that one zoom input moves
@@ -992,7 +1013,7 @@ fn surface_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Surface
 fn apply_inertia(
     orbit: &mut Orbit,
     inertia: &mut CameraInertia,
-    controller: &CameraController,
+    controller: &mut CameraController,
     transform: &Transform,
     duration: f32,
 ) {
@@ -1048,7 +1069,7 @@ fn apply_spin(
 fn apply_zoom(
     orbit: &mut Orbit,
     inertia: &mut CameraInertia,
-    controller: &CameraController,
+    controller: &mut CameraController,
     duration: f32,
 ) {
     let zoom_duration = controller.zoom_inertia_duration();
@@ -1072,6 +1093,11 @@ fn apply_zoom(
         return;
     }
     orbit.local_position = next;
+    // The surface the distance was measured to stays on the view ray the
+    // camera moves along.
+    if let Some(distance) = controller.terrain_hit_distance.as_mut() {
+        *distance += step;
+    }
 }
 
 fn needs_update(inertia: &CameraInertia, controller: &CameraController) -> bool {
@@ -1407,7 +1433,7 @@ pub fn update_frustum(
 
 #[cfg(test)]
 mod test {
-    use bevy_ecs::world::Mut;
+    use bevy_ecs::{schedule::IntoScheduleConfigs, world::Mut};
 
     use super::*;
     use crate::CameraFrustum;
@@ -1418,7 +1444,7 @@ mod test {
     fn zoom_reaches_terrain_sunk_below_the_minimum_distance() {
         let start = navara_core::WGS84_B_64 + 100.;
         let zoom_in = |surface_floor: f64| {
-            let controller = CameraController {
+            let mut controller = CameraController {
                 surface_floor,
                 ..Default::default()
             };
@@ -1430,7 +1456,7 @@ mod test {
             let mut inertia = CameraInertia::default();
             inertia.zoom(-1000.);
             let duration = controller.zoom_duration;
-            apply_zoom(&mut orbit, &mut inertia, &controller, duration);
+            apply_zoom(&mut orbit, &mut inertia, &mut controller, duration);
             orbit.local_position.x
         };
 
@@ -1750,7 +1776,7 @@ mod test {
             .add_message::<TouchControl>()
             .add_message::<CameraEvent>()
             .add_systems(bevy_app::Startup, startup)
-            .add_systems(bevy_app::Update, update);
+            .add_systems(bevy_app::Update, (update, update_frustum).chain());
             let mut rig = Self { app, now: 0. };
             rig.frame(1000. / 60.);
             rig.app.world_mut().write_message(camera);
@@ -1779,11 +1805,24 @@ mod test {
                 .expect("one camera")
         }
 
-        /// The distance the frontend sends with the next wheel event or touch
-        /// start.
-        fn set_terrain_distance(&mut self, distance: Option<f64>) {
+        /// The distance the frontend sends with the next wheel event, mouse
+        /// down or touch start; `current` when measured at the present pose.
+        fn set_terrain_distance(&mut self, distance: Option<f64>, current: bool) {
             let camera = self.camera();
-            self.controller().set_terrain_distance(distance, &camera);
+            self.controller()
+                .set_terrain_distance(distance, current, &camera);
+        }
+
+        fn near(&mut self) -> f64 {
+            let mut frustums = self.app.world_mut().query::<&CameraFrustum>();
+            frustums.single(self.app.world()).expect("one camera").near
+        }
+
+        fn touch(&mut self, gesture: navara_input::TouchGesture, delta: navara_math::Vec2) {
+            self.app
+                .world_mut()
+                .write_message(TouchControl { gesture, delta });
+            self.frame(1000. / 60.);
         }
 
         fn statuses(&mut self) -> Vec<CameraStatusType> {
@@ -1882,7 +1921,7 @@ mod test {
         for delta_y in [-1000., -10_000.] {
             let mut rig = ZoomRig::over_tokyo_bay(9500.);
             let terrain = 0.6 * distance_along_view(&rig.camera());
-            rig.set_terrain_distance(Some(terrain));
+            rig.set_terrain_distance(Some(terrain), true);
             let (before, after) = rig.wheel(delta_y, 60.);
             let moved = moved_forward(&before, &after);
             assert!(
@@ -2044,7 +2083,7 @@ mod test {
     fn a_long_pinch_never_reaches_the_surface() {
         let mut rig = ZoomRig::over_tokyo_bay(9500.);
         let start = distance_along_view(&rig.camera());
-        rig.set_terrain_distance(Some(start));
+        rig.set_terrain_distance(Some(start), true);
         for frame in 1..=1200 {
             rig.app.world_mut().write_message(TouchControl {
                 gesture: navara_input::TouchGesture::Spread,
@@ -2136,7 +2175,7 @@ mod test {
                         Some(lag) => measured[measured.len().saturating_sub(1 + lag)],
                         None => measured[0],
                     };
-                    rig.set_terrain_distance(Some(sample));
+                    rig.set_terrain_distance(Some(sample), lag == Some(0));
                     rig.send_wheel(-100.);
                     rig.frame(1000. / fps);
                     let camera = rig.camera();
@@ -2151,15 +2190,17 @@ mod test {
         }
     }
 
-    /// The terrain point measured before a drag or a translation no longer
-    /// lies on the view ray, so the next measured distance counts in full.
+    /// After a tiny drag (a hundred-thousandth of the canvas height, which
+    /// moves the camera about a meter) or a translation, the point the kept
+    /// distance reached is off the view ray, so an older sample counts in full
+    /// instead of being bounded by the kept distance.
     ///
     /// user: zoom-never-passes-the-surface
     #[test]
-    fn the_measured_terrain_point_is_dropped_when_the_camera_turns_or_moves() {
+    fn an_older_sample_counts_in_full_once_the_camera_turned_or_moved() {
         let turns: [fn(&mut ZoomRig); 2] = [
             |rig| {
-                rig.drag(20.);
+                rig.drag(1e-5);
                 rig.app
                     .world_mut()
                     .resource_mut::<ButtonInput<MouseButton>>()
@@ -2172,23 +2213,154 @@ mod test {
                 });
             },
         ];
-        for turn in turns {
+        for (index, turn) in turns.into_iter().enumerate() {
             let mut rig = ZoomRig::over_tokyo_bay(9500.);
             // A hill in front of the surface, which the camera zooms toward.
             let hill = 0.5 * distance_along_view(&rig.camera());
-            rig.set_terrain_distance(Some(hill));
+            rig.set_terrain_distance(Some(hill), true);
             rig.wheel(-100., 60.);
+            let before_turn = rig.camera().translation;
             turn(&mut rig);
             for _ in 0..60 {
                 rig.frame(1000. / 60.);
             }
+            let turned = (rig.camera().translation - before_turn).length();
             let ground = distance_along_view(&rig.camera());
-            rig.set_terrain_distance(Some(ground));
+            let near = rig.near();
+            rig.set_terrain_distance(Some(ground), false);
             let (before, after) = rig.wheel(-100., 60.);
-            let fraction = moved_forward(&before, &after) / ground;
+            let fraction = moved_forward(&before, &after) / (ground - near);
             assert!(
                 (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
-                "moved {fraction} of a distance measured after the camera moved"
+                "move {index} ({turned} m): moved {fraction} of an older sample"
+            );
+        }
+    }
+
+    /// A surface that recedes (an object leaves the center of the view) is
+    /// followed: a sample measured at the present pose replaces the kept one.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_current_sample_beyond_the_kept_distance_is_followed() {
+        let mut rig = ZoomRig::over_tokyo_bay(9500.);
+        let start = distance_along_view(&rig.camera());
+        rig.set_terrain_distance(Some(0.5 * start), true);
+        for _ in 0..120 {
+            let ground = distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(ground), true);
+            rig.send_wheel(-100.);
+            rig.frame(1000. / 60.);
+        }
+        let left = distance_along_view(&rig.camera());
+        assert!(left < 0.01 * start, "zoom stopped {left} m from the ground");
+    }
+
+    /// A pinch with a rotate frame in it keeps the distance it zooms with,
+    /// and never reaches the surface.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_pinch_with_a_rotate_frame_never_reaches_the_surface() {
+        use navara_input::TouchGesture::{Rotate, Spread};
+        let mut rig = ZoomRig::over_tokyo_bay(9500.);
+        let start = distance_along_view(&rig.camera());
+        rig.set_terrain_distance(Some(start), true);
+        for frame in 0..1260 {
+            if frame == 60 {
+                rig.touch(Rotate, navara_math::Vec2::new(0.01, 0.));
+            } else {
+                rig.touch(Spread, navara_math::Vec2::splat(-3.));
+            }
+            let camera = rig.camera();
+            let (ahead, _) = line_ellipsoid_roots(camera.translation, camera.forward());
+            assert!(
+                ahead > 0.,
+                "frame {frame}: the camera went through the surface"
+            );
+        }
+    }
+
+    /// A drag followed at once by a zoom. The frontend measures again once
+    /// the camera turned, so the zoom gets a sample of the present pose: a
+    /// wheel input and a long pinch on it stay above the surface. A sample
+    /// measured before the drag, sent as older, still keeps one wheel input
+    /// above it.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_zoom_right_after_a_drag_stays_above_the_surface() {
+        for delta in [[0f32, 0.04], [0., -0.04], [0.04, 0.]] {
+            for (pinch, measured_again) in [(false, true), (true, true), (false, false)] {
+                let mut rig = ZoomRig::over_tokyo_bay(9500.);
+                let measured = distance_along_view(&rig.camera());
+                rig.set_terrain_distance(Some(measured), true);
+                rig.app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+                for _ in 0..4 {
+                    rig.app.world_mut().write_message(MouseMotion {
+                        delta: delta.into(),
+                    });
+                    rig.frame(1000. / 60.);
+                }
+                rig.app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .release(MouseButton::Left);
+                for _ in 0..6 {
+                    rig.frame(1000. / 60.);
+                }
+                if measured_again {
+                    let present = distance_along_view(&rig.camera());
+                    rig.set_terrain_distance(Some(present), true);
+                } else {
+                    rig.set_terrain_distance(Some(measured), false);
+                }
+                let frames = if pinch {
+                    1200
+                } else {
+                    rig.send_wheel(-1000.);
+                    30
+                };
+                for frame in 0..frames {
+                    if pinch {
+                        rig.touch(
+                            navara_input::TouchGesture::Spread,
+                            navara_math::Vec2::splat(-3.),
+                        );
+                    } else {
+                        rig.frame(1000. / 60.);
+                    }
+                    let camera = rig.camera();
+                    let (ahead, _) = line_ellipsoid_roots(camera.translation, camera.forward());
+                    assert!(
+                        ahead > 0.,
+                        "drag {delta:?}, pinch {pinch}, measured again {measured_again}: frame {frame} passed the surface"
+                    );
+                }
+            }
+        }
+    }
+
+    /// A zoom-in keeps the camera at least the near plane away from the
+    /// surface at the center of the view, so the center is never clipped.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn zoom_in_stops_at_the_near_plane() {
+        let mut rig = ZoomRig::over_tokyo_bay(9500.);
+        let near = rig.near();
+        for input in 1..=200 {
+            let ground = distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(ground), true);
+            rig.send_wheel(-1000.);
+            rig.frame(1000. / 60.);
+            let left = distance_along_view(&rig.camera());
+            assert!(
+                left >= near - 1e-6,
+                "input {input}: {left} m from the surface"
             );
         }
     }
@@ -2240,9 +2412,9 @@ mod test {
     /// looks, and still moves a camera beyond it back toward the globe.
     #[test]
     fn zoom_stops_at_the_maximum_distance_in_either_direction() {
-        let controller = CameraController::default();
-        let max = controller.maximum_zoom_distance;
+        let max = CameraController::default().maximum_zoom_distance;
         let zoom = |start: f64, local_forward: Vec3, zoom: f64| {
+            let mut controller = CameraController::default();
             let mut orbit = Orbit {
                 local_position: Vec3::new(start, 0., 0.),
                 local_forward,
@@ -2250,12 +2422,8 @@ mod test {
             };
             let mut inertia = CameraInertia::default();
             inertia.zoom(zoom);
-            apply_zoom(
-                &mut orbit,
-                &mut inertia,
-                &controller,
-                controller.zoom_duration,
-            );
+            let duration = controller.zoom_duration;
+            apply_zoom(&mut orbit, &mut inertia, &mut controller, duration);
             orbit.local_position.x
         };
         // Looking away from the globe, a zoom-in moves the camera out.

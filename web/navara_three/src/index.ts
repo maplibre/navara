@@ -159,7 +159,10 @@ import {
   TAP_PIXEL_TOLERANCE,
 } from "./pick/pickHelper";
 import { TerrainPicker } from "./pick/pickTerrain";
-import { TerrainDistanceCache } from "./pick/terrainDistance";
+import {
+  cameraMoveBetween,
+  TerrainDistanceCache,
+} from "./pick/terrainDistance";
 import { AttributionPlugin, type AttributionPluginOptions } from "./plugins";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "./scene";
 import { ShadowMapViewers } from "./ShadowMapViewers";
@@ -1918,10 +1921,15 @@ export default class ThreeView<
       // Input deltas are scaled by the distance to whatever is under the
       // screen center; served from a cache so wheel bursts don't each block
       // on a GPU readback.
-      const terrainDistance = new TerrainDistanceCache<Vector3>(
-        () => this.pickDepthPosition(...this._viewportCenter()) ?? null,
+      const terrainDistance = new TerrainDistanceCache(
+        () => {
+          const pos = this.pickDepthPosition(...this._viewportCenter());
+          return pos ? this._camera.raw.position.distanceTo(pos) : null;
+        },
         async () => {
           const [x, y] = this._viewportCenter();
+          // Measured from where the camera was when the depth was read.
+          const from = this._camera.raw.position.clone();
           const pos = await this._terrainPicker.pickAsync(
             x,
             y,
@@ -1929,9 +1937,10 @@ export default class ThreeView<
             this.depthTexture,
             this._camera.raw,
           );
-          return pos ?? null;
+          return pos ? from.distanceTo(pos) : null;
         },
-        (pos) => this._camera.raw.position.distanceTo(pos),
+        () => this._camera.raw.matrixWorld.clone(),
+        (pose) => cameraMoveBetween(pose, this._camera.raw.matrixWorld),
       );
       this._eventDisposer = registerInputEvents(
         this._core,

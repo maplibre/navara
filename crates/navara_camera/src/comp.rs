@@ -215,11 +215,11 @@ pub struct CameraController {
     pub follow_target_cur: Option<Vec3>,
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
-    /// Distance from the camera to the surface at the center of the view,
-    /// as the frontend last measured it (see [`Self::set_terrain_distance`]).
+    /// Distance from the camera to the surface at the center of the view:
+    /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
+    /// along with each zoom step since.
     pub terrain_hit_distance: Option<f64>,
-    /// The point [`Self::terrain_hit_distance`] reaches along the view ray it
-    /// was measured on.
+    /// The point the last sample reached along the view ray it was taken on.
     pub terrain_hit_point: Option<Vec3>,
 }
 
@@ -245,29 +245,24 @@ impl CameraController {
     }
 
     /// Takes a distance the frontend measured to the surface at the center of
-    /// the view. A sample can be some frames old, from before the camera
-    /// zoomed toward the surface: while the point measured before still lies
-    /// on the view ray, the nearer of the two counts.
-    pub fn set_terrain_distance(&mut self, sample: Option<f64>, camera: &Transform) {
-        let distance = match (sample, self.tracked_terrain_distance(camera)) {
-            (Some(sample), Some(tracked)) => Some(sample.min(tracked)),
-            (sample, tracked) => sample.or(tracked),
+    /// the view (`None`: nothing there). A `current` sample, measured at the
+    /// camera's present pose, replaces what was kept. An older one, measured
+    /// before the camera's last moves, is bounded by the distance kept since
+    /// while the point that distance reaches still lies on the view ray (only
+    /// zoom and orbiting that point moved the camera): during a zoom toward
+    /// the surface an older sample is too far.
+    pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
+        let distance = match (current, sample, self.tracked_terrain_distance(camera)) {
+            (true, sample, _) => sample,
+            (false, Some(sample), Some(tracked)) => Some(sample.min(tracked)),
+            (false, sample, tracked) => sample.or(tracked),
         };
         self.terrain_hit_distance = distance;
         self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
     }
 
-    /// Distance to the surface ahead that zoom scales with: to the measured
-    /// point while it lies on the view ray (zoom moves the camera along the
-    /// ray), otherwise the distance as measured.
-    pub fn terrain_distance(&self, camera: &Transform) -> Option<f64> {
-        self.tracked_terrain_distance(camera)
-            .or(self.terrain_hit_distance)
-    }
-
     /// Distance along the view ray to [`Self::terrain_hit_point`], when the
-    /// point lies on the ray ahead: the camera moved only along the ray since
-    /// the point was measured.
+    /// point lies on the ray ahead.
     fn tracked_terrain_distance(&self, camera: &Transform) -> Option<f64> {
         let to_point = self.terrain_hit_point? - camera.translation;
         let forward = camera.forward();

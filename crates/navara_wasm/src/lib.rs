@@ -177,7 +177,10 @@ impl Core {
             input.r#type,
             InputType::MouseDown | InputType::Wheel | InputType::TouchStart
         ) {
-            self.app.set_terrain_pick_distance(input.terrain_distance);
+            self.app.set_terrain_pick_distance(
+                input.terrain_distance,
+                input.terrain_distance_current.unwrap_or(false),
+            );
         }
 
         // Re-anchor the cursor position on mousedown: while the window is
