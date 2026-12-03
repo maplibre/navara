@@ -175,6 +175,26 @@ describe("toLineGradient", () => {
     ]);
   });
 
+  it("reads the global state", () => {
+    const stops = toLineGradient(
+      lineLayer([
+        "interpolate",
+        ["linear"],
+        ["line-progress"],
+        0,
+        "red",
+        1,
+        ["global-state", "end"],
+      ]),
+      GEOJSON,
+      { end: "blue" },
+    );
+    expect(stops?.map((s) => [s.progress, hexOf(s), s.opacity])).toEqual([
+      [0, 0xff0000, 1],
+      [1, 0x0000ff, 1],
+    ]);
+  });
+
   it("takes a step at each of its inputs, as a pair of stops", () => {
     const expression = [
       "step",

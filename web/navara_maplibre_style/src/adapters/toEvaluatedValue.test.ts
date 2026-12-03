@@ -234,6 +234,27 @@ describe("createPaintEvaluators", () => {
     expect(color.g).toBeCloseTo(0, 2);
     expect(color.b).toBeCloseTo(0, 2);
   });
+
+  // standard: MapLibre Style Spec root transition (`*-transition` of a transitionable property)
+  // ref: https://maplibre.org/maplibre-style-spec/transition/
+  it("takes a property's -transition as its timing, not as a paint property", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const layer = {
+      id: "test",
+      type: "fill",
+      source: "test",
+      paint: {
+        "fill-color": "#ff0000",
+        "fill-color-transition": { duration: 500 },
+      },
+    } as StyleLayer;
+
+    const evaluators = createPaintEvaluators(layer, engine, "Polygon");
+
+    expect(Object.keys(evaluators)).toEqual(["fill-color"]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
 });
 
 describe("toEvaluatedValue", () => {

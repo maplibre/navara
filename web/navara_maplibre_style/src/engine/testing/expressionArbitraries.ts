@@ -61,6 +61,32 @@ export const propertiesArb: fc.Arbitrary<Record<string, unknown>> = fc.record(
   { requiredKeys: [] },
 );
 
+/**
+ * The global state: always non-empty, typed values most of the time and
+ * mistyped ones otherwise. `GLOBAL_STATE_KEYS` also names `gz`, which the state
+ * never declares.
+ */
+export const globalStateArb: fc.Arbitrary<Record<string, unknown>> = fc.record({
+  gn: fc.oneof(
+    { weight: 4, arbitrary: smallNumber },
+    fc.constantFrom("2", null, true),
+  ),
+  gs: fc.oneof(
+    { weight: 4, arbitrary: fc.constantFrom(...STRINGS) },
+    smallNumber,
+  ),
+  gb: fc.oneof(
+    { weight: 4, arbitrary: fc.boolean() },
+    fc.constantFrom(0, "true"),
+  ),
+  gc: fc.oneof(
+    { weight: 4, arbitrary: fc.constantFrom(...COLORS) },
+    fc.constantFrom("nope", 3),
+  ),
+});
+
+const GLOBAL_STATE_KEYS = ["gn", "gs", "gb", "gc", "gz"] as const;
+
 export const zoomArb = fc.oneof(
   fc.integer({ min: 0, max: 22 }),
   fc.integer({ min: 0, max: 2200 }).map((z) => z / 100),
@@ -79,11 +105,19 @@ const stopInputs = fc
 /**
  * Typed expression grammar. `dynamicGet` adds property access by a computed
  * name and `["properties"]`, which MapLibre resolves at evaluation time.
+ * `globalState` adds reads of `globalStateArb`'s keys (and of the undeclared
+ * `gz`), asserted to the type they stand for as `get` is.
  * Shapes covered by an `it.fails` marker in RustStyleEngine.differential.test.ts
  * are not generated.
  */
-export function expressionArbs(options: { dynamicGet?: boolean } = {}) {
-  const { dynamicGet = true } = options;
+export function expressionArbs(
+  options: { dynamicGet?: boolean; globalState?: boolean } = {},
+) {
+  const { dynamicGet = true, globalState = false } = options;
+  const fromState = (assertion: string, fallback: unknown) =>
+    fc
+      .constantFrom(...GLOBAL_STATE_KEYS)
+      .map((k) => [assertion, ["global-state", k], fallback]);
   // "a single-stop interpolate ignores its input"
   const curveStops = stopInputs.filter((s) => s.length > 1);
   // "an interpolate with a get output inside + compiles"
@@ -109,6 +143,7 @@ export function expressionArbs(options: { dynamicGet?: boolean } = {}) {
         smallNumber,
         getNumber,
         getNumber.map((g) => ["number", g, -1]),
+        ...(globalState ? [fromState("number", -1)] : []),
         fc
           .constantFrom(...NUMBER_KEYS)
           .map((k) => ["number", ["get", k, ["properties"]], -1]),
@@ -171,6 +206,7 @@ export function expressionArbs(options: { dynamicGet?: boolean } = {}) {
         { depthSize: "small", withCrossShrink: true },
         fc.constantFrom(...STRINGS),
         getString.map((g) => ["string", g, "?"]),
+        ...(globalState ? [fromState("string", "?")] : []),
         fc.oneof(num, bool, color).map((v) => ["to-string", v]),
         fc.tuple(str, str).map(([a, b]) => ["concat", a, b]),
         fc
@@ -188,6 +224,7 @@ export function expressionArbs(options: { dynamicGet?: boolean } = {}) {
         fc.constantFrom("n1", "s1", "b1", "zz").map((k) => ["has", k]),
         fc.constantFrom("n1", "zz").map((k) => ["has", k, ["properties"]]),
         fc.constant(["boolean", ["get", "b1"], false]),
+        ...(globalState ? [fromState("boolean", false)] : []),
         fc
           .tuple(fc.constantFrom("==", "!=", "<", "<=", ">", ">="), num, num)
           .map(([op, a, b]) => [op, a, b]),
@@ -205,6 +242,7 @@ export function expressionArbs(options: { dynamicGet?: boolean } = {}) {
         { depthSize: "small", withCrossShrink: true },
         fc.constantFrom(...COLORS),
         fc.constant(["to-color", ["get", "c1"], "black"]),
+        ...(globalState ? [fromState("to-color", "black")] : []),
         fc
           .tuple(
             fc.integer({ min: 0, max: 255 }),

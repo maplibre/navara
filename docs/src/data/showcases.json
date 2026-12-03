@@ -1,5 +1,384 @@
 [
   {
+    "title": "Bivariate Weather Rasters",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/29/",
+    "image": "showcases/30daymapchallenge2026-day29.avif",
+    "attributions": [
+      {
+        "text": "Forecast: ECMWF open data (IFS), CC BY 4.0",
+        "href": "https://www.ecmwf.int/en/forecasts/datasets/open-data"
+      },
+      {
+        "text": "Borders: Natural Earth",
+        "href": "https://www.naturalearthdata.com/"
+      }
+    ]
+  },
+  {
+    "title": "The World Wears Your Mood",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/28/",
+    "image": "showcases/30daymapchallenge2026-day28.avif",
+    "attributions": [
+      {
+        "text": "Map data: Natural Earth",
+        "href": "https://www.naturalearthdata.com/"
+      }
+    ]
+  },
+  {
+    "title": "The Sea Typhoon Champi Stirred",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/26/",
+    "image": "showcases/30daymapchallenge2026-day26.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Waves: ECMWF open data (IFS), CC BY 4.0",
+        "href": "https://www.ecmwf.int/en/forecasts/datasets/open-data"
+      },
+      {
+        "text": "Sea surface temperature: NOAA OISST v2.1",
+        "href": "https://www.ncei.noaa.gov/products/optimum-interpolation-sst"
+      },
+      {
+        "text": "Track: IBTrACS v04r01",
+        "href": "https://www.ncei.noaa.gov/products/international-best-track-archive"
+      },
+      {
+        "text": "Minimap: Himawari-9 (JMA) via NOAA open data on AWS",
+        "href": "https://registry.opendata.aws/noaa-himawari/"
+      },
+      { "text": "Terrain: Mapterhorn", "href": "https://mapterhorn.com/" }
+    ]
+  },
+  {
+    "title": "No, It’s a Toy",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/25/",
+    "image": "showcases/30daymapchallenge2026-day25.avif",
+    "attributions": [
+      {
+        "text": "Park: © OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Where the Bikes Went, Probably",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/24/",
+    "image": "showcases/30daymapchallenge2026-day24.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Station counts: HELLO CYCLING (GBFS); rides guessed from them",
+        "href": "https://www.hellocycling.jp/"
+      },
+      {
+        "text": "Rain: JMA AMeDAS Chiba",
+        "href": "https://www.data.jma.go.jp/stats/etrn/"
+      }
+    ]
+  },
+  {
+    "title": "A Taste of Autumn",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/23/",
+    "image": "showcases/30daymapchallenge2026-day23.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Harvest: 農林水産省 作物統計（令和7年産）",
+        "href": "https://www.maff.go.jp/j/tokei/kouhyou/sakumotu/sakkyou_kazyu/index.html"
+      },
+      {
+        "text": "Prefectures: © Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      }
+    ]
+  },
+  {
+    "title": "A Year of OSM Edits",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/21/",
+    "image": "showcases/30daymapchallenge2026-day21.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Edits: © OpenStreetMap contributors (replication diffs)",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "HELLO CYCLING in H3",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/20/",
+    "image": "showcases/30daymapchallenge2026-day20.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Stations: HELLO CYCLING (GBFS)",
+        "href": "https://www.hellocycling.jp/"
+      },
+      { "text": "Cells: H3", "href": "https://h3geo.org/" }
+    ]
+  },
+  {
+    "title": "Freshly Toasted Earth",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/19/",
+    "image": "showcases/30daymapchallenge2026-day19.avif",
+    "attributions": [
+      {
+        "text": "Land: © Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      { "text": "Natural Earth", "href": "https://www.naturalearthdata.com/" }
+    ]
+  },
+  {
+    "title": "Day 18: NULL",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/18/",
+    "image": "showcases/30daymapchallenge2026-day18.avif",
+    "attributions": [
+      {
+        "text": "出典：国土地理院",
+        "href": "https://maps.gsi.go.jp/development/ichiran.html"
+      },
+      {
+        "text": "Track: © Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Shadows of Kanto and Fuji",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/17/",
+    "image": "showcases/30daymapchallenge2026-day17.avif",
+    "attributions": [
+      {
+        "text": "Elevation: © Mapterhorn",
+        "href": "https://mapterhorn.com/attribution"
+      }
+    ]
+  },
+  {
+    "title": "Where Are You From?",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/16/",
+    "image": "showcases/30daymapchallenge2026-day16.avif",
+    "attributions": [
+      {
+        "text": "OpenStreetMap Japan",
+        "href": "https://tile.openstreetmap.jp/"
+      },
+      { "text": "© OpenMapTiles", "href": "https://www.openmaptiles.org/" },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Harajuku Through the Looking-Glass",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/15/",
+    "image": "showcases/30daymapchallenge2026-day15.avif",
+    "attributions": [
+      {
+        "text": "© Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "© OpenStreetMap contributors and others",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Mt. FUJI at 1:1",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/14/",
+    "image": "showcases/30daymapchallenge2026-day14.avif",
+    "attributions": [
+      {
+        "text": "出典：国土地理院",
+        "href": "https://maps.gsi.go.jp/development/ichiran.html"
+      },
+      {
+        "text": "Ortho & DEM: VIRTUAL SHIZUOKA (Shizuoka Prefecture, CC BY 4.0)",
+        "href": "https://github.com/aigidjp/opendata_virtualshizuoka"
+      }
+    ]
+  },
+  {
+    "title": "Shibuya Coffee Crawl",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/13/",
+    "image": "showcases/30daymapchallenge2026-day13.avif",
+    "attributions": [
+      {
+        "text": "© Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Power of the Waves",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/12/",
+    "image": "showcases/30daymapchallenge2026-day12.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Waves: ECMWF open data (IFS wave model, 2026-11-12 00:00 UTC), CC BY 4.0",
+        "href": "https://www.ecmwf.int/en/forecasts/datasets/open-data"
+      }
+    ]
+  },
+  {
+    "title": "Flash to Bang",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/navara/thunder/",
+    "image": "showcases/30daymapchallenge2026-day11.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Tokyo, Day and Night",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/9/",
+    "image": "showcases/30daymapchallenge2026-day09.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "People: MLIT people-flow open data (Agoop), weekdays in December 2021",
+        "href": "https://www.geospatial.jp/ckan/dataset/mlit-1km-fromto"
+      }
+    ]
+  },
+  {
+    "title": "HELLO CYCLING Stations",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/4/",
+    "image": "showcases/30daymapchallenge2026-day04.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Stations: HELLO CYCLING (GBFS)",
+        "href": "https://www.hellocycling.jp/"
+      }
+    ]
+  },
+  {
+    "title": "Chiba-kun",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/3/",
+    "image": "showcases/30daymapchallenge2026-day03.avif",
+    "attributions": [
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      { "text": "チーバくん © 千葉県" },
+      {
+        "text": "© Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      }
+    ]
+  },
+  {
+    "title": "Day 2: Lines",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/2/",
+    "image": "showcases/30daymapchallenge2026-day02.avif",
+    "attributions": [
+      {
+        "text": "© Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
+    "title": "Points of TOTTORI",
+    "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/1/",
+    "image": "showcases/30daymapchallenge2026-day01.avif",
+    "attributions": [
+      {
+        "text": "© Overture Maps Foundation",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "© OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      }
+    ]
+  },
+  {
     "title": "Glittering Skytree with PLATEAU",
     "href": "https://humo-tech.github.io/30DayMapChallenge2026/navara/skytree/",
     "image": "showcases/skytree.avif",

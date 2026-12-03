@@ -1,24 +1,43 @@
+import { Matrix4, Quaternion, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import {
+  cameraMoveBetween,
   TERRAIN_DISTANCE_MAX_AGE_MS,
   TerrainDistanceCache,
 } from "./terrainDistance";
 
 function setup() {
   let now = 0;
+  // The camera pose, as a number that grows whenever the camera moves, and
+  // the pose of the last move that was not a zoom.
+  let pose = 0;
+  let turnedAt = 0;
   const pending: ((d: number | null) => void)[] = [];
   const pickSync = vi.fn(() => 100);
   const pickAsync = vi.fn(
     () => new Promise<number | null>((resolve) => pending.push(resolve)),
   );
-  const cache = new TerrainDistanceCache(pickSync, pickAsync, () => now);
+  const cache = new TerrainDistanceCache(
+    pickSync,
+    pickAsync,
+    () => pose,
+    (p) => (p === pose ? "none" : p < turnedAt ? "other" : "zoom"),
+    () => now,
+  );
   return {
     cache,
     pickSync,
     pickAsync,
     advance: (ms: number) => {
       now += ms;
+    },
+    zoomCamera: () => {
+      pose += 1;
+    },
+    turnCamera: () => {
+      pose += 1;
+      turnedAt = pose;
     },
     resolveAll: async (d: number | null) => {
       for (const r of pending.splice(0)) r(d);
@@ -30,7 +49,7 @@ function setup() {
 describe("TerrainDistanceCache", () => {
   it("samples synchronously on the first read", () => {
     const { cache, pickSync, pickAsync } = setup();
-    expect(cache.get()).toBe(100);
+    expect(cache.get()).toEqual({ distance: 100, current: true });
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).not.toHaveBeenCalled();
   });
@@ -40,7 +59,7 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     for (let i = 0; i < 10; i++) {
       advance(5);
-      expect(cache.get()).toBe(100);
+      expect(cache.get().distance).toBe(100);
     }
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).toHaveBeenCalledTimes(1);
@@ -53,7 +72,7 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     await resolveAll(80);
     advance(5);
-    expect(cache.get()).toBe(80);
+    expect(cache.get().distance).toBe(80);
     expect(pickAsync).toHaveBeenCalledTimes(2);
   });
 
@@ -63,7 +82,7 @@ describe("TerrainDistanceCache", () => {
     advance(5);
     cache.get();
     advance(TERRAIN_DISTANCE_MAX_AGE_MS);
-    expect(cache.get()).toBe(100);
+    expect(cache.get().distance).toBe(100);
     expect(pickSync).toHaveBeenCalledTimes(1);
   });
 
@@ -75,15 +94,59 @@ describe("TerrainDistanceCache", () => {
     await resolveAll(80);
     pickSync.mockReturnValue(30);
     advance(TERRAIN_DISTANCE_MAX_AGE_MS + 1);
-    expect(cache.get()).toBe(30);
+    expect(cache.get().distance).toBe(30);
     expect(pickSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("serves a sample taken before the camera zoomed as it was measured, not current", async () => {
+    const { cache, advance, zoomCamera, resolveAll } = setup();
+    cache.get();
+    zoomCamera();
+    advance(5);
+    expect(cache.get()).toEqual({ distance: 100, current: false });
+    // The readback was requested after the zoom; another zoom follows
+    // before it lands.
+    zoomCamera();
+    await resolveAll(80);
+    advance(5);
+    expect(cache.get()).toEqual({ distance: 80, current: false });
+    // The camera stays put until the next readback lands.
+    await resolveAll(60);
+    advance(5);
+    expect(cache.get()).toEqual({ distance: 60, current: true });
+  });
+
+  it("measures again, blocking, once the camera turned since the sample", async () => {
+    const { cache, pickSync, advance, zoomCamera, turnCamera, resolveAll } =
+      setup();
+    cache.get();
+    zoomCamera();
+    advance(5);
+    cache.get();
+    turnCamera();
+    advance(5);
+    pickSync.mockReturnValue(70);
+    expect(cache.get()).toEqual({ distance: 70, current: true });
+    expect(pickSync).toHaveBeenCalledTimes(2);
+    // A readback requested before the turn lands later; the next read
+    // measures again instead of serving it.
+    await resolveAll(80);
+    advance(5);
+    pickSync.mockReturnValue(65);
+    expect(cache.get()).toEqual({ distance: 65, current: true });
   });
 
   it("recovers from a failed refresh", async () => {
     let now = 0;
     const pickSync = vi.fn(() => 100);
     const pickAsync = vi.fn(() => Promise.reject(new Error("disposed")));
-    const cache = new TerrainDistanceCache(pickSync, pickAsync, () => now);
+    const cache = new TerrainDistanceCache(
+      pickSync,
+      pickAsync,
+      () => 0,
+      () => "none",
+      () => now,
+    );
     cache.get();
     now += 5;
     cache.get();
@@ -92,5 +155,41 @@ describe("TerrainDistanceCache", () => {
     now += 5;
     cache.get();
     expect(pickAsync).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("cameraMoveBetween", () => {
+  const pose = (position: Vector3, quaternion = new Quaternion()) =>
+    new Matrix4().compose(position, quaternion, new Vector3(1, 1, 1));
+  const looking = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.7);
+  const from = pose(new Vector3(1000, 2000, 3000), looking);
+  // The camera looks down its -Z axis.
+  const forward = new Vector3(0, 0, -1).applyQuaternion(looking);
+
+  it("tells a camera that did not move", () => {
+    expect(cameraMoveBetween(from, from.clone())).toBe("none");
+  });
+
+  it("tells a move along the view direction, either way, as a zoom", () => {
+    for (const step of [-500, 0.001, 2000]) {
+      const to = pose(
+        new Vector3(1000, 2000, 3000).addScaledVector(forward, step),
+        looking,
+      );
+      expect(cameraMoveBetween(from, to)).toBe("zoom");
+    }
+  });
+
+  it("tells a turn or a sideways move from a zoom", () => {
+    const turned = new Quaternion()
+      .setFromAxisAngle(new Vector3(0, 1, 0), 1e-4)
+      .multiply(looking);
+    expect(
+      cameraMoveBetween(from, pose(new Vector3(1000, 2000, 3000), turned)),
+    ).toBe("other");
+    const sideways = new Vector3(1000, 2000, 3000)
+      .addScaledVector(forward, 500)
+      .add(new Vector3(0.01, 0, 0));
+    expect(cameraMoveBetween(from, pose(sideways, looking))).toBe("other");
   });
 });

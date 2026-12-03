@@ -6,6 +6,7 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct CompiledExpression {
     expr: Expr,
+    global_state: BTreeMap<String, Value>,
 }
 
 #[wasm_bindgen]
@@ -15,6 +16,9 @@ impl CompiledExpression {
     /// # Arguments
     /// * `expr_json` - Expression array (e.g., ["get", "name"])
     /// * `expected_type` - Optional expected type string: "color", "number", "boolean", "string", "array"
+    /// * `array_item_type` - For "array", the spec's `value`: "string", "enum", "number", ...
+    /// * `array_length` - For "array", the spec's `length`, when it has a fixed one
+    /// * `global_state` - Optional `{ key: value }` read by `["global-state", key]`
     ///
     /// Type checking ensures expressions return the correct type for their property,
     /// matching JsStyleEngine's behavior with createExpression(expr, spec).
@@ -22,6 +26,9 @@ impl CompiledExpression {
     pub fn new(
         expr_json: JsValue,
         expected_type: Option<String>,
+        array_item_type: Option<String>,
+        array_length: Option<usize>,
+        global_state: Option<JsValue>,
     ) -> Result<CompiledExpression, JsValue> {
         // 1. Deserialize JSON to serde_json::Value
         let json: JsonValue = serde_wasm_bindgen::from_value(expr_json)
@@ -31,22 +38,20 @@ impl CompiledExpression {
         let expr = parse(&json).map_err(|e| JsValue::from_str(&format!("Parse error: {:?}", e)))?;
 
         // 3. Map expected type string to maplibre-expr Type
-        let expected = expected_type.as_ref().and_then(|t| match t.as_str() {
-            "color" => Some(Type::Color),
-            "number" => Some(Type::Number),
-            "boolean" => Some(Type::Boolean),
-            "string" => Some(Type::String),
-            // "array" => Type::Array requires element type parameter, but MapLibre style specs
-            // only specify "array" without element type info. Skip type checking for generic arrays.
-            "array" => None,
-            _ => None,
-        });
+        let expected = expected_type_of(
+            expected_type.as_deref(),
+            array_item_type.as_deref(),
+            array_length,
+        );
 
         // 4. Type-check expression with expected type
         let expr = typecheck(&expr, expected.as_ref(), false)
             .map_err(|e| JsValue::from_str(&format!("Type error: {:?}", e)))?;
 
-        Ok(CompiledExpression { expr })
+        Ok(CompiledExpression {
+            expr,
+            global_state: global_state_map(global_state)?,
+        })
     }
 
     /// Evaluate expression with given context
@@ -68,7 +73,7 @@ impl CompiledExpression {
     /// Unsupported types return `null` with a console warning.
     #[wasm_bindgen]
     pub fn evaluate(
-        &self,
+        &mut self,
         properties_json: JsValue,
         zoom: f64,
         geometry_type: Option<String>,
@@ -90,11 +95,13 @@ impl CompiledExpression {
             state: BTreeMap::new(), // Interactive states (hover/selected) set by renderer
             geometry: Vec::new(),   // Coordinates for geometric expressions (distance, area)
         };
-        let context = expression_context(zoom, feature, elevation);
+        let global_state = std::mem::take(&mut self.global_state);
+        let context = expression_context(zoom, feature, elevation, global_state);
 
         // 4. Evaluate expression
-        let result = evaluate(&self.expr, &context)
-            .map_err(|e| JsValue::from_str(&format!("Eval error: {:?}", e)))?;
+        let result = evaluate(&self.expr, &context);
+        self.global_state = context.global_state;
+        let result = result.map_err(|e| JsValue::from_str(&format!("Eval error: {:?}", e)))?;
 
         // 5. Convert result to JsValue
         value_to_jsvalue(&result)
@@ -119,14 +126,19 @@ impl CompiledExpression {
 #[wasm_bindgen]
 pub struct CompiledFilter {
     expr: Expr,
+    global_state: BTreeMap<String, Value>,
 }
 
 #[wasm_bindgen]
 impl CompiledFilter {
     /// Compile a MapLibre filter from JSON
     /// filter_json: Filter expression (e.g., ["==", ["get", "type"], "park"])
+    /// global_state: Optional `{ key: value }` read by `["global-state", key]`
     #[wasm_bindgen(constructor)]
-    pub fn new(filter_json: JsValue) -> Result<CompiledFilter, JsValue> {
+    pub fn new(
+        filter_json: JsValue,
+        global_state: Option<JsValue>,
+    ) -> Result<CompiledFilter, JsValue> {
         // Parse and type-check filter expression
         let json: JsonValue = serde_wasm_bindgen::from_value(filter_json)
             .map_err(|e| JsValue::from_str(&format!("Invalid JSON: {}", e)))?;
@@ -137,7 +149,10 @@ impl CompiledFilter {
         let expr = typecheck(&expr, Some(&Type::Boolean), false)
             .map_err(|e| JsValue::from_str(&format!("Type error: {:?}", e)))?;
 
-        Ok(CompiledFilter { expr })
+        Ok(CompiledFilter {
+            expr,
+            global_state: global_state_map(global_state)?,
+        })
     }
 
     /// Test if feature matches filter
@@ -149,7 +164,7 @@ impl CompiledFilter {
     /// * `feature_id` - Optional top-level feature id (`string | number`) for `["id"]` / `$id`
     #[wasm_bindgen]
     pub fn test(
-        &self,
+        &mut self,
         properties_json: JsValue,
         zoom: f64,
         geometry_type: Option<String>,
@@ -169,12 +184,12 @@ impl CompiledFilter {
             state: BTreeMap::new(), // Interactive states not used in filters
             geometry: Vec::new(),   // Coordinates not used in property filters
         };
-        let context = EvaluationContext::new()
-            .with_zoom(zoom)
-            .with_feature(feature);
+        let global_state = std::mem::take(&mut self.global_state);
+        let context = expression_context(zoom, feature, None, global_state);
 
-        let result = evaluate(&self.expr, &context)
-            .map_err(|e| JsValue::from_str(&format!("Eval error: {:?}", e)))?;
+        let result = evaluate(&self.expr, &context);
+        self.global_state = context.global_state;
+        let result = result.map_err(|e| JsValue::from_str(&format!("Eval error: {:?}", e)))?;
 
         // Convert result to boolean
         match result {
@@ -198,12 +213,56 @@ fn feature_id_value(id: Option<&JsValue>) -> Option<Value> {
 
 /// Evaluation context for a compiled expression; `elevation` feeds
 /// `["elevation"]` (maplibre-expr has no builder for it).
-fn expression_context(zoom: f64, feature: Feature, elevation: Option<f64>) -> EvaluationContext {
+fn expression_context(
+    zoom: f64,
+    feature: Feature,
+    elevation: Option<f64>,
+    global_state: BTreeMap<String, Value>,
+) -> EvaluationContext {
     let mut context = EvaluationContext::new()
         .with_zoom(zoom)
-        .with_feature(feature);
+        .with_feature(feature)
+        .with_global_state(global_state);
     context.elevation = elevation;
     context
+}
+
+/// The type a property's expression must have, as the style spec's
+/// `getExpectedType` gives it. An "array" is `array<item, length>`, where the
+/// item is the spec's `value` (an `enum` is a string; anything unknown is
+/// `value`) and the length is only set for a fixed-length array.
+fn expected_type_of(
+    expected_type: Option<&str>,
+    array_item_type: Option<&str>,
+    array_length: Option<usize>,
+) -> Option<Type> {
+    match expected_type? {
+        "color" => Some(Type::Color),
+        "number" => Some(Type::Number),
+        "boolean" => Some(Type::Boolean),
+        "string" => Some(Type::String),
+        "array" => {
+            let item = match array_item_type {
+                Some("string" | "enum") => Type::String,
+                Some("number") => Type::Number,
+                Some("boolean") => Type::Boolean,
+                Some("color") => Type::Color,
+                _ => Type::Value,
+            };
+            Some(Type::Array(Box::new(item), array_length))
+        }
+        _ => None,
+    }
+}
+
+/// The `{ key: value }` global state from JS; empty when not given.
+fn global_state_map(global_state: Option<JsValue>) -> Result<BTreeMap<String, Value>, JsValue> {
+    let Some(global_state) = global_state else {
+        return Ok(BTreeMap::new());
+    };
+    let json: JsonValue = serde_wasm_bindgen::from_value(global_state)
+        .map_err(|e| JsValue::from_str(&format!("Invalid global state: {}", e)))?;
+    json_to_value_map(&json)
 }
 
 fn json_to_value_map(json: &JsonValue) -> Result<BTreeMap<String, Value>, JsValue> {
@@ -519,9 +578,71 @@ mod tests {
             geometry: Vec::new(),
         };
 
-        let context = super::expression_context(0.0, feature, Some(100.0));
+        let context = super::expression_context(0.0, feature, Some(100.0), BTreeMap::new());
         let result = evaluate(&expr, &context).expect("Failed to evaluate");
         assert!(matches!(result, Value::Number(n) if (n - 328.0).abs() < 1e-9));
+    }
+
+    fn typechecks(expr_json: JsonValue, expected: Option<Type>) -> bool {
+        let expr = parse(&expr_json).expect("Failed to parse");
+        typecheck(&expr, expected.as_ref(), false).is_ok()
+    }
+
+    #[test]
+    fn test_array_property_is_typed_by_its_item_and_length() {
+        // `text-font`: array<string>, so lists of different lengths are fine.
+        let text_font = expected_type_of(Some("array"), Some("string"), None);
+        assert!(typechecks(
+            json!([
+                "match",
+                ["get", "w"],
+                "bold",
+                ["literal", ["A"]],
+                ["literal", ["B", "C"]]
+            ]),
+            text_font.clone(),
+        ));
+        // ... but not of numbers.
+        assert!(!typechecks(json!(["literal", [1, 2]]), text_font));
+
+        // `text-variable-anchor`: an `enum` item is a string.
+        assert!(typechecks(
+            json!(["literal", ["top", "bottom"]]),
+            expected_type_of(Some("array"), Some("enum"), None),
+        ));
+
+        // `text-offset`: array<number, 2>.
+        let offset = expected_type_of(Some("array"), Some("number"), Some(2));
+        assert!(typechecks(json!(["literal", [0, 1]]), offset.clone()));
+        assert!(!typechecks(json!(["literal", [0, 1, 2]]), offset));
+    }
+
+    #[test]
+    fn test_expected_type_of_scalars_and_unknown() {
+        assert!(matches!(
+            expected_type_of(Some("color"), None, None),
+            Some(Type::Color)
+        ));
+        assert!(expected_type_of(Some("padding"), None, None).is_none());
+        assert!(expected_type_of(None, None, None).is_none());
+    }
+
+    #[test]
+    fn test_global_state_is_passed_to_the_context() {
+        let expr_json = json!(["coalesce", ["global-state", "color"], "red"]);
+        let expr = parse(&expr_json).expect("Failed to parse");
+        let expr = typecheck(&expr, None, false).expect("Failed to typecheck");
+        let mut state = BTreeMap::new();
+        state.insert("color".to_string(), Value::String("cyan".to_string()));
+
+        let context = super::expression_context(0.0, Feature::default(), None, state);
+        let result = evaluate(&expr, &context).expect("Failed to evaluate");
+        assert!(matches!(result, Value::String(s) if s == "cyan"));
+
+        // An undeclared key reads as null.
+        let context = super::expression_context(0.0, Feature::default(), None, BTreeMap::new());
+        let result = evaluate(&expr, &context).expect("Failed to evaluate");
+        assert!(matches!(result, Value::String(s) if s == "red"));
     }
 
     #[test]
