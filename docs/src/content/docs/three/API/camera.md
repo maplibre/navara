@@ -185,7 +185,7 @@ type CameraOptions = {
 | Option | Type | Default | Description |
 |---|---|---|---|
 | `autoAdjustNearFar` | `boolean` | `true` | Automatically adjust near/far clipping planes based on camera altitude |
-| `minimumZoomDistance` | `number` | ~6,356,752 | Minimum distance from the Earth's center (meters) that zooming and moving can bring the camera to. When [`exaggeration`](../../../three/material/terrain-material/#exaggeration) moves sea level below the ellipsoid, the limit is lowered by the same amount so the camera can reach the sunken terrain. |
+| `minimumZoomDistance` | `number` | ~6,356,752 | Minimum distance from the Earth's center (meters) that zooming, moving and tilting can bring the camera to. When [`exaggeration`](../../../three/material/terrain-material/#exaggeration) moves sea level below the ellipsoid, the limit is lowered by the same amount so the camera can reach the sunken terrain. |
 | `maximumZoomDistance` | `number` | ~63,567,523 | Maximum distance from the Earth's center (meters) that zooming and moving can bring the camera to |
 | `spinSpeed` | `number` | `2.0` | Multiplier for mouse drag rotation speed |
 | `zoomSpeed` | `number` | `0.6` | Multiplier for scroll wheel and pinch zoom speed. Outside follow mode, one input moves the camera at most half way to the surface at the center of the view (straight down when the view misses the globe), and zooming out at most doubles that distance. Zooming in stops at the near plane distance from that surface. A camera below the ellipsoid that looks down comes back above it with one zoom-out. `enableUndergroundZoom` changes this near the surface and below it. |

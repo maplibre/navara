@@ -197,7 +197,7 @@ pub struct CameraController {
     pub enable_look: bool,
     pub enable_translate: bool,
     pub auto_adjust_near_far: bool,
-    /// Distance from the globe center below which zoom and translate stop,
+    /// Distance from the globe center below which zoom, translate and tilt stop,
     /// lowered by [`Self::surface_floor`].
     pub minimum_zoom_distance: FloatType,
     pub maximum_zoom_distance: FloatType,
