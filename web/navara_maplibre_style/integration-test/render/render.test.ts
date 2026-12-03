@@ -121,6 +121,7 @@ for (const id of listCaseIds()) {
     try {
       await page.goto("/lib/test-page.html");
       await page.evaluate((s) => window.harness.run(s), style);
+      await playOperations(page, network, meta.operations ?? []);
       const { png, status } = await captureStableFrame(page, network);
       if (status === "busy") {
         result.console.push(
@@ -196,6 +197,35 @@ function readablePath(url: string): string {
 }
 
 type NetworkActivity = { inflight: number; lastActivity: number };
+
+/**
+ * Plays the operations classify.ts accepts. A `wait` without a duration waits
+ * until the view is quiet; maplibre-gl-js advances a fake clock by a given
+ * duration, so the harness waits that long in real time.
+ */
+async function playOperations(
+  page: Page,
+  network: NetworkActivity,
+  operations: [string, ...unknown[]][],
+): Promise<void> {
+  for (const [op, ...args] of operations) {
+    if (op === "setPaintProperty") {
+      await page.evaluate(
+        ([layerId, name, value]) =>
+          window.harness.setPaintProperty(
+            layerId as string,
+            name as string,
+            value,
+          ),
+        args,
+      );
+    } else if (typeof args[0] === "number") {
+      await page.waitForTimeout(args[0]);
+    } else {
+      await waitForQuiet(page, network, Date.now() + CAPTURE_TIMEOUT_MS);
+    }
+  }
+}
 
 /**
  * Waits until no request is in flight, the view has gone idle at least once,

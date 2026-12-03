@@ -171,7 +171,13 @@ function cacheByZoom<T>(
   expr: unknown,
   evalFn: (ctx: EvaluationContext) => T,
 ): (ctx: EvaluationContext) => T {
-  if (expressionUsesFeatureData(expr)) return evalFn;
+  return expressionUsesFeatureData(expr) ? evalFn : memoByZoom(evalFn);
+}
+
+/** `evalFn`, evaluated once per zoom: for values that read no feature data. */
+export function memoByZoom<T>(
+  evalFn: (ctx: EvaluationContext) => T,
+): (ctx: EvaluationContext) => T {
   let cachedZoom: number | undefined;
   let cachedValue: T;
   return (ctx) => {
@@ -207,6 +213,8 @@ export function createPaintEvaluators(
     // A layer-level ramp over `["line-progress"]`, not a per-feature value
     // (see lineGradient.ts).
     if (key === "line-gradient") continue;
+    // The timing of a property's changes (MapLibreStylePlugin.setPaintProperty).
+    if (key.endsWith("-transition")) continue;
 
     const spec = engine.getPaintSpec(styleLayer.type, key);
     if (!spec) {
@@ -475,6 +483,18 @@ const lineValuesCanChangeByLayer = new WeakMap<
   StyleLayer,
   Record<LineValueKey, boolean>
 >();
+
+/**
+ * Mark the layer's `line-blur` and `line-cap` as able to change, for a layer
+ * whose values are changed at runtime: a feature then gets its value written
+ * even when it is the material's.
+ */
+export function markLineValuesChangeable(styleLayer: StyleLayer): void {
+  lineValuesCanChangeByLayer.set(styleLayer, {
+    "line-blur": true,
+    "line-cap": true,
+  });
+}
 
 /**
  * Whether the layer's `line-blur` or `line-cap` can change for the same

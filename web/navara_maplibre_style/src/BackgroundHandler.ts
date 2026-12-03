@@ -1,6 +1,7 @@
 import ThreeView, { Color } from "@navaramap/three";
 
 import { toNavaraColor } from "./adapters/toEvaluatedValue";
+import { isLayerVisible } from "./adapters/toLayerDescription";
 import type { StyleEngine } from "./engine/StyleEngine";
 import type {
   EvaluationContext,
@@ -31,15 +32,15 @@ export class BackgroundHandler {
 
   /**
    * Precomputed flag: whether background needs re-evaluation on zoom changes.
-   * Computed once at construction to avoid repeated layer traversal.
+   * Computed by refreshLayers() to avoid repeated layer traversal.
    */
-  private readonly hasZoomDependency: boolean;
+  private hasZoomDependency = false;
 
   /**
    * Precomputed list of background layers in reverse draw order (last to first).
    * Cached to avoid scanning all layers on every apply() call.
    */
-  private readonly backgroundLayers: StyleLayer[];
+  private backgroundLayers: StyleLayer[] = [];
 
   /**
    * Cached parsed default background color from spec.
@@ -63,10 +64,7 @@ export class BackgroundHandler {
     private readonly engine: StyleEngine,
     private readonly parsedStyle: ParsedStyle,
   ) {
-    // Precompute background layers (in reverse order for efficient lookup)
-    this.backgroundLayers = this.parsedStyle.layers
-      .filter((layer) => layer.type === "background")
-      .reverse();
+    this.refreshLayers();
     // Get and parse spec default for background-color
     const bgColorSpec = this.engine.getPaintSpec(
       "background",
@@ -83,7 +81,17 @@ export class BackgroundHandler {
       const fallbackColor = new Color().setRGB(0, 0, 0);
       this.defaultColor = { color: fallbackColor, alpha: 1.0 };
     }
+  }
 
+  /**
+   * Re-read the background layers from the style, after one of them was
+   * replaced.
+   */
+  refreshLayers(): void {
+    // In reverse order for efficient lookup
+    this.backgroundLayers = this.parsedStyle.layers
+      .filter((layer) => layer.type === "background")
+      .reverse();
     this.hasZoomDependency = this.computeZoomDependency();
   }
 
@@ -97,7 +105,6 @@ export class BackgroundHandler {
 
   /**
    * Compute whether background needs re-evaluation on zoom changes.
-   * Called once at construction time.
    * Returns true if:
    * - Any background layer uses zoom expressions in paint properties, OR
    * - Any background layer has zoom constraints (minzoom/maxzoom affects which layer applies or if default background is used)
@@ -177,9 +184,7 @@ export class BackgroundHandler {
     // Use precomputed backgroundLayers (already in reverse order) to avoid scanning all layers
     let backgroundLayer: StyleLayer | undefined;
     for (const layer of this.backgroundLayers) {
-      // Check visibility (from layout property)
-      const visibility = layer.layout?.visibility;
-      if (visibility === "none") continue;
+      if (!isLayerVisible(layer, this.engine)) continue;
 
       // Check zoom constraints (minzoom/maxzoom)
       if (layer.minzoom !== undefined && zoom < layer.minzoom) continue;

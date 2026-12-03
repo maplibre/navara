@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 
 import {
+  expressionReadsFeature,
   expressionUsesFeatureData,
   expressionUsesGeometryType,
   expressionUsesState,
@@ -199,5 +200,18 @@ describe("expressionUsesZoom", () => {
       };
       expect(expressionUsesZoom(noZoom)).toBe(false);
     });
+  });
+});
+
+describe("expressionReadsFeature", () => {
+  it("is false for global state, unlike expressionUsesFeatureData", () => {
+    const expr = ["coalesce", ["global-state", "fonts"], ["literal", ["A"]]];
+    expect(expressionReadsFeature(expr)).toBe(false);
+    expect(expressionUsesFeatureData(expr)).toBe(true);
+  });
+
+  it("is true for feature data and feature state", () => {
+    expect(expressionReadsFeature(["get", "name"])).toBe(true);
+    expect(expressionReadsFeature(["feature-state", "hover"])).toBe(true);
   });
 });

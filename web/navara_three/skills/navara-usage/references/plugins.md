@@ -43,7 +43,7 @@ CZML documents whose shapes stay in place while their style or visibility change
 
 ### `MapLibreStylePlugin` — `@navaramap/maplibre-style`
 
-Render a MapLibre style JSON: `new MapLibreStylePlugin(styleJson)`
+Render a MapLibre style JSON: `new MapLibreStylePlugin(styleJson)`. After `init()`, `plugin.setPaintProperty(layerId, name, value)` changes a paint value as `map.setPaintProperty` does: colors, opacities, `line-width` and `fill-extrusion-base`/`-height` blend on the GPU over the property's `-transition` or the root `transition` (300 ms default); other properties, raster/background/hillshade/color-relief layers and changes to or from a value that reads feature data apply at once. Each call re-evaluates the layer's loaded features once. Members: https://navara.world/docs/maplibre_style/maplibre-style-plugin/
 
 ### `DevtoolsPlugin` — `@navaramap/three-plugins`
 
