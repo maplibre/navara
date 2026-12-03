@@ -227,6 +227,15 @@ pub struct GeoJsonSource {
     /// (MapLibre's `lineMetrics`), which a polyline `gradient` reads. Read
     /// when a layer is built; off, no progress is computed or kept.
     pub line_metrics: bool,
+    /// Buffer around each tile of a layer's tiled index, in pixels of a
+    /// 512-pixel tile (MapLibre's `buffer`), at most [`Self::MAX_BUFFER`].
+    /// `None` lets each layer choose its own. Read when a layer is built.
+    pub buffer: Option<f64>,
+}
+
+impl GeoJsonSource {
+    /// The widest `buffer`: MapLibre's limit, as wide as the tile itself.
+    pub const MAX_BUFFER: f64 = 512.;
 }
 
 /// Mapbox Vector Tile (MVT) source. This describes only the tileset; which

@@ -60,6 +60,28 @@ pub(crate) fn clip_buffer(appearances: &[Appearance]) -> u32 {
     }
 }
 
+/// The clip buffer of a layer's index, in tile units: the source's `buffer`
+/// (pixels of a 512-pixel tile) when it sets one, [`clip_buffer`] otherwise.
+fn index_buffer(source_buffer: Option<f64>, appearances: &[Appearance]) -> u32 {
+    let extent = f64::from(GeoJsonVtOptions::default().extent);
+    source_buffer.map_or_else(
+        || clip_buffer(appearances),
+        |px| (px / 512. * extent).round() as u32,
+    )
+}
+
+/// The `buffer` of the `geojson` source `layer` reads, if it sets one.
+fn source_buffer(layer: &GeoJsonLayer, source_store: &SourceStore) -> Option<f64> {
+    match layer
+        .source_id
+        .as_deref()
+        .and_then(|id| source_store.get(id))
+    {
+        Some(Source::GeoJson(s)) => s.buffer,
+        _ => None,
+    }
+}
+
 /// Marks a tiled layer whose index [`retile_geojson_on_buffer_change`] took
 /// down, for [`setup_tiled_geojson`] to build again.
 #[derive(Component)]
@@ -88,13 +110,13 @@ pub fn setup_tiled_geojson(
 
         // Read the inline GeoJSON live from the source; skip until a URL source
         // has been fetched and cached onto the source.
-        let (geojson, line_metrics) = match layer
+        let (geojson, line_metrics, source_buffer) = match layer
             .source_id
             .as_deref()
             .and_then(|id| source_store.get(id))
         {
             Some(Source::GeoJson(s)) => match &s.data {
-                Some(GeoJsonData::GeoJson(g)) => (g, s.line_metrics),
+                Some(GeoJsonData::GeoJson(g)) => (g, s.line_metrics, s.buffer),
                 _ => continue,
             },
             _ => continue,
@@ -114,7 +136,7 @@ pub fn setup_tiled_geojson(
             index_max_points: 0,
             tolerance: if has_polyline { 1.0 } else { 2.0 },
             line_metrics,
-            buffer: clip_buffer(&layer.appearances),
+            buffer: index_buffer(source_buffer, &layer.appearances),
             ..Default::default()
         };
         let max_zoom = opts.max_zoom;
@@ -184,10 +206,11 @@ pub fn setup_tiled_geojson(
 }
 
 /// Takes down a tiled layer's index when an update changes the clip buffer
-/// its appearances take ([`clip_buffer`]), so that [`setup_tiled_geojson`]
-/// builds it again: tiles built later follow the updated appearances, and a
-/// buffer chosen for draped lines would be drawn twice where a non-draped
-/// appearance draws its neighbouring tiles.
+/// it takes ([`index_buffer`]: the source's `buffer`, or the one its
+/// appearances choose), so that [`setup_tiled_geojson`] builds it again:
+/// tiles built later follow the update, and a buffer chosen for draped lines
+/// would be drawn twice where a non-draped appearance draws its neighbouring
+/// tiles.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn retile_geojson_on_buffer_change(
     mut commands: Commands,
@@ -200,6 +223,7 @@ pub fn retile_geojson_on_buffer_change(
     mut rendered_tiles: Query<&mut RenderedTile>,
     mut sources: Query<&mut VectorTileSourceResources>,
     mut source_cache: ResMut<VectorTileSourceCache>,
+    source_store: Res<SourceStore>,
 ) {
     for (layer_entity, layer, resources) in &layers {
         let Ok(mut tile_source) = tile_sources.get_mut(resources.source) else {
@@ -208,7 +232,7 @@ pub fn retile_geojson_on_buffer_change(
         let Some(source) = tile_source.downcast_mut::<GeoJsonTileSource>() else {
             continue;
         };
-        if source.buffer == clip_buffer(&layer.appearances) {
+        if source.buffer == index_buffer(source_buffer(layer, &source_store), &layer.appearances) {
             continue;
         }
         resources.destroy(
@@ -282,6 +306,11 @@ mod test {
 
     /// A source store holding one GeoJSON line, the source `lines`.
     fn line_source(coordinates: serde_json::Value) -> SourceStore {
+        line_source_with_buffer(coordinates, None)
+    }
+
+    /// [`line_source`] with the source's `buffer`.
+    fn line_source_with_buffer(coordinates: serde_json::Value, buffer: Option<f64>) -> SourceStore {
         let geojson: GeoJson = serde_json::from_value(serde_json::json!({
             "type": "Feature",
             "properties": {},
@@ -297,6 +326,7 @@ mod test {
                 crs: None,
                 tiled: false,
                 line_metrics: false,
+                buffer,
             }),
         );
         sources
@@ -454,5 +484,65 @@ mod test {
         assert_eq!(buffer, 64);
         assert_ne!(rebuilt, built);
         assert_eq!(line_ends(app.world_mut(), (1, 0, 0)), []);
+    }
+
+    /// standard: MapLibre Style Spec sources geojson buffer
+    /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
+    #[test]
+    fn a_source_buffer_sets_the_clip_of_every_layer() {
+        // The end lies 1/18 of a tile east of the edge between z1 tiles 0 and 1.
+        let line = || serde_json::json!([[90.0, 10.0], [10.0, 10.0]]);
+        let built = |buffer, appearances| {
+            let mut world = World::new();
+            world.insert_resource(line_source_with_buffer(line(), buffer));
+            world.init_resource::<VectorTileSourceCache>();
+            world.spawn(lines_layer(appearances));
+            world.run_system_once(setup_tiled_geojson).unwrap();
+            let ends = line_ends(&mut world, (1, 0, 0));
+            (buffer_and_source(&mut world).0, ends)
+        };
+        // 8 px of a 512 px tile is 64 of 4096: a draped line gets no wider clip.
+        assert_eq!(built(Some(8.), vec![polyline(true, false)]), (64, vec![]));
+        // 128 px is 1/4 of a tile, even for a polyline drawn in 3D.
+        assert_eq!(
+            built(Some(128.), vec![tiled_polyline()]),
+            (1024, vec![(false, true)])
+        );
+        // 0 keeps nothing past the tile.
+        assert_eq!(built(Some(0.), vec![polyline(true, false)]), (0, vec![]));
+    }
+
+    #[test]
+    fn a_source_buffer_update_rebuilds_the_index() {
+        use bevy_app::{App, Update};
+
+        use crate::tile::retile_geojson_on_buffer_change;
+
+        let line = || serde_json::json!([[90.0, 10.0], [10.0, 10.0]]);
+        let mut app = App::new();
+        app.init_resource::<VectorTileSourceCache>();
+        app.insert_resource(line_source(line()));
+        app.add_systems(
+            Update,
+            (setup_tiled_geojson, retile_geojson_on_buffer_change).chain(),
+        );
+        app.world_mut()
+            .spawn(lines_layer(vec![polyline(true, false)]));
+        app.update();
+        let (buffer, built) = buffer_and_source(app.world_mut());
+        assert_eq!(buffer, 1024);
+
+        let source = line_source_with_buffer(line(), Some(8.))
+            .get("lines")
+            .unwrap()
+            .clone();
+        app.world_mut()
+            .resource_mut::<SourceStore>()
+            .update("lines".into(), source);
+        app.update();
+        app.update();
+        let (buffer, rebuilt) = buffer_and_source(app.world_mut());
+        assert_eq!(buffer, 64);
+        assert_ne!(rebuilt, built);
     }
 }

@@ -2,7 +2,7 @@ import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
+import { v8, type StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { initSync } from "@navaramap/engine";
 import type ThreeView from "@navaramap/three";
 import { Color, type ViewContext } from "@navaramap/three";
@@ -285,12 +285,55 @@ describe("MapLibreStylePlugin", () => {
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
       expect(added).toEqual([
-        { type: "geojson", data, lineMetrics: true },
-        { type: "geojson", data, lineMetrics: false },
-        {
+        expect.objectContaining({ type: "geojson", data, lineMetrics: true }),
+        expect.objectContaining({ type: "geojson", data, lineMetrics: false }),
+        expect.objectContaining({
           type: "geojson",
           url: "https://example.com/lines.geojson",
           lineMetrics: true,
+        }),
+      ]);
+    });
+  });
+
+  describe("GeoJSON source buffer", () => {
+    // standard: MapLibre Style Spec sources geojson buffer (default 128)
+    // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
+    it("passes a geojson source's buffer, or the spec's default", async () => {
+      const data: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: [],
+      };
+      const style: StyleSpecification = {
+        version: 8,
+        sources: {
+          thin: { type: "geojson", data, buffer: 16 },
+          plain: { type: "geojson", data },
+          remote: {
+            type: "geojson",
+            data: "https://example.com/lines.geojson",
+            buffer: 0,
+          },
+        },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      const specDefault = v8.source_geojson.buffer.default;
+      const added = vi
+        .mocked(view.addSource)
+        .mock.calls.map(([source]) => source);
+      expect(added).toEqual([
+        { type: "geojson", data, lineMetrics: false, buffer: 16 },
+        { type: "geojson", data, lineMetrics: false, buffer: specDefault },
+        {
+          type: "geojson",
+          url: "https://example.com/lines.geojson",
+          lineMetrics: false,
+          buffer: 0,
         },
       ]);
     });

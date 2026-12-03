@@ -154,8 +154,9 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   drape; a layer with a non-draped tiled appearance keeps 1/64, since each
   of its tiles draws its buffer where the neighbour draws too, and so does a
   layer of draped fills, which gain nothing from it (`clip_buffer` in
-  `navara_geojson/src/tile/system.rs`; an update that changes the buffer
-  builds the layer's index again). A tile's clip holds no end lying
+  `navara_geojson/src/tile/system.rs`). The source's `buffer` (MapLibre's
+  unit, pixels of a 512-pixel tile) sets it for every layer instead. An
+  update that changes the buffer builds the layer's index again. A tile's clip holds no end lying
   outside the tile by more than the buffer, so such an end closer to the
   edge than half the line width, the cap's reach, has its cap cut there,
   like the sides of a line running along the edge; an end on the edge or

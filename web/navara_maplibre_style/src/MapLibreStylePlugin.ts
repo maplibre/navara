@@ -97,6 +97,9 @@ function serializeMaterials(layerDesc: LayerDescription): string {
   return "";
 }
 
+/** MapLibre's default `buffer` of a `geojson` source. */
+const GEOJSON_BUFFER_DEFAULT = 128;
+
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private sources: Map<string, Source> = new Map<string, Source>();
   private layers: Layer[] = [];
@@ -703,17 +706,21 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
+      // The engine clamps it to 0-512.
+      const buffer = sourceSpec.buffer ?? GEOJSON_BUFFER_DEFAULT;
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
               type: "geojson",
               url: sourceSpec.data,
               lineMetrics,
+              buffer,
             })
           : view.addSource({
               type: "geojson",
               data: sourceSpec.data,
               lineMetrics,
+              buffer,
             });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {
