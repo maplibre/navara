@@ -159,6 +159,11 @@ every frame:
   per tile), not every entry.
 - Every destroy path drops the tile's pool entry, so no pass has to look for
   entries whose tile is gone.
+- A pooled vector tile's features are `Dormant`: the per-frame feature
+  systems and the feature event commit skip them, and every change they still
+  take (the deactivation that pools them, a layer update, a construction that
+  lands) reaches the frontend through `DormantAfterCommit`
+  ([`navara_feature` README](../crates/navara_feature/README.md#features-of-pooled-tiles-dormant)).
 
 The pool itself is walked only once usage is over the budget, to pick the
 eviction candidates.

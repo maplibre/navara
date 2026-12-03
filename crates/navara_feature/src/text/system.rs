@@ -9,7 +9,7 @@ use navara_window::Window;
 use navara_buffer_store::BufferStore;
 use navara_component::Deleted;
 use navara_feature_component::{
-    BatchedFeatureMarker,
+    BatchedFeatureMarker, Dormant,
     batch::{BatchTable, BatchedFeature, FeatureBatchId, FeatureBatchIdMap, GlobalBatchIds},
     batched_geometry::BatchedPointGeometry,
     id::FeatureId,
@@ -114,7 +114,7 @@ pub fn update_height_by_terrain_for_batched(
     mut buf: ResMut<BufferStore>,
     mut renderable_features: Query<
         (&TextMarker, &mut RenderableFeature),
-        With<BatchedFeatureMarker>,
+        (With<BatchedFeatureMarker>, Without<Dormant>),
     >,
     batched_features: Query<
         (&BatchedPointGeometry, Option<&TileExtent>),

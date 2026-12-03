@@ -10,6 +10,7 @@ use navara_buffer_store::BufferStore;
 use navara_camera::CameraFrustum;
 use navara_core::{TileXYZ, WGS84_64};
 use navara_feature_component::{
+    Dormant, DormantAfterCommit,
     id::FeatureId,
     render::{PointRenderInformation, RenderableFeature},
 };
@@ -277,6 +278,10 @@ pub(super) struct Explorer {
     /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, since they were
     /// last destroyed.
     pub(super) started_under_absent_below_failed: BTreeSet<Coords>,
+    /// Rendered tiles whose features were built while the tile sat in the
+    /// retention pool, as a worker parse that lands late builds them: they
+    /// stay awake until the tile is pooled again.
+    pub(super) built_while_pooled: BTreeSet<Entity>,
 }
 
 impl Explorer {
@@ -356,6 +361,7 @@ impl Explorer {
             ever_drawn_off_view: BTreeSet::new(),
             ever_kept_under_failed: BTreeSet::new(),
             started_under_absent_below_failed: BTreeSet::new(),
+            built_while_pooled: BTreeSet::new(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
@@ -608,6 +614,15 @@ impl Explorer {
             .unwrap()
             .0;
         let world = self.app.world_mut();
+        let handle = world.get::<RenderedTile>(tile).unwrap().tile_handle;
+        if world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .retained
+            .contains_key(&handle)
+        {
+            self.built_while_pooled.insert(tile);
+        }
         world
             .entity_mut(tile)
             .insert(TileCost { cpu: 0, gpu_est: 1 });
@@ -886,6 +901,15 @@ impl Explorer {
                 self.started_under_absent_below_failed.insert(c);
             }
         }
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        self.built_while_pooled.retain(|tile| {
+            world
+                .get::<RenderedTile>(*tile)
+                .is_some_and(|t| tc.retained.contains_key(&t.tile_handle))
+        });
         let result = self.check_traversal(
             &before,
             &after,
@@ -1120,9 +1144,34 @@ impl Explorer {
         let qt = world
             .get::<VectorTileQuadtree>(self.scene.quadtree)
             .unwrap();
-        for handle in tc.rendered_tile_caches.keys() {
+        let sleeps = |e: Entity| {
+            world.get::<Dormant>(e).is_some() || world.get::<DormantAfterCommit>(e).is_some()
+        };
+        for (handle, tile) in &tc.rendered_tile_caches {
             let active = tc.active_handles.contains(handle);
-            if active == tc.retained.contains_key(handle) {
+            let pooled = tc.retained.contains_key(handle);
+            // The features of a tile in view are awake, or the feature
+            // systems and the event commit would skip them; those of a
+            // pooled tile sleep.
+            let features = world
+                .get::<RenderedTile>(*tile)
+                .and_then(|t| t.feature_ids.clone())
+                .unwrap_or_default();
+            for feature in features {
+                let renderable = world.get::<FeatureId>(feature).and_then(|id| id.0);
+                for e in std::iter::once(feature).chain(renderable) {
+                    if sleeps(e) != pooled && !(pooled && self.built_while_pooled.contains(tile)) {
+                        let c = qt.qt.get(*handle).unwrap().coords;
+                        return Err(format!(
+                            "per-frame-cost-follows-active-tiles: a feature of {} {:?} {}",
+                            if pooled { "pooled" } else { "visited" },
+                            (c.x, c.y, c.z),
+                            if pooled { "is awake" } else { "sleeps" }
+                        ));
+                    }
+                }
+            }
+            if active == pooled {
                 let c = qt.qt.get(*handle).unwrap().coords;
                 return Err(format!(
                     "per-frame-cost-follows-active-tiles: rendered {:?} is {}",

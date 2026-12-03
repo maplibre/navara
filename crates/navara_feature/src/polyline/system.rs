@@ -8,6 +8,7 @@ use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance};
 use navara_core::CRS;
 use navara_feature_component::{
+    Dormant, DormantAfterCommit,
     batch::{BatchTable, BatchedFeature, FeatureBatchId, FeatureBatchIdMap, GlobalBatchIds},
     id::FeatureId,
     render::{PolylineRenderInformation, RenderableFeature},
@@ -29,30 +30,45 @@ use navara_worker::{
     },
 };
 
-#[allow(clippy::type_complexity)]
+/// The components of a polyline's batched feature that its transfer reads.
+type PolylineBatchedFeatureData = (
+    Entity,
+    &'static LayerId,
+    &'static PolylineMaterial,
+    &'static mut BatchedFeature,
+    &'static FeatureBatchId,
+    &'static GlobalBatchIds,
+    Option<&'static mut FeatureId>,
+    Option<&'static OverscaledTileHandle>,
+    Option<&'static TileExtent>,
+    Option<&'static OrderByDistance>,
+);
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn transfer_batched_mesh(
     mut commands: Commands,
     mut feature_batch_id_map: ResMut<FeatureBatchIdMap>,
     mut batched_features: Query<
-        (
-            Entity,
-            &LayerId,
-            &PolylineMaterial,
-            &mut BatchedFeature,
-            &FeatureBatchId,
-            &GlobalBatchIds,
-            Option<&mut FeatureId>,
-            Option<&OverscaledTileHandle>,
-            Option<&TileExtent>,
-            Option<&OrderByDistance>,
-        ),
-        (With<PolylineMarker>, Without<Deleted>),
+        PolylineBatchedFeatureData,
+        (With<PolylineMarker>, Without<Deleted>, Without<Dormant>),
+    >,
+    mut dormant_features: Query<
+        PolylineBatchedFeatureData,
+        (With<PolylineMarker>, Without<Deleted>, With<Dormant>),
     >,
     mut layer_store: ResMut<LayerStore>,
     construct_polyline_feature_tasks: Query<
         (Entity, &ConstructPolylineBatchedFeatureResult),
         Without<Deleted>,
     >,
+    landed: Query<
+        (Entity, &ConstructPolylineBatchedFeatureParameters),
+        (
+            With<ConstructPolylineBatchedFeatureResult>,
+            Without<Deleted>,
+        ),
+    >,
+    #[cfg(test)] mut visits: Option<ResMut<crate::FeatureVisits>>,
 ) {
     for (
         batched_feature_entity,
@@ -67,16 +83,21 @@ pub fn transfer_batched_mesh(
         order,
     ) in &mut batched_features
     {
-        let needs_update = batched_feature.is_added()
-            || batched_feature.construct_polyline_feature.is_some_and(|c| {
-                construct_polyline_feature_tasks.contains(c)
-                    && feature_id.as_ref().is_none_or(|f| f.0.is_none())
-            });
+        #[cfg(test)]
+        if let Some(visits) = visits.as_mut() {
+            visits.polyline_transfer += 1;
+        }
+        // Keyed on the missing task, not on the frame the feature was added:
+        // a feature pooled in that frame starts once its tile is in view.
+        let needs_update = batched_feature.construct_polyline_feature.is_none_or(|c| {
+            construct_polyline_feature_tasks.contains(c)
+                && feature_id.as_ref().is_none_or(|f| f.0.is_none())
+        });
         if !needs_update {
             continue;
         }
 
-        if batched_feature.construct_polyline_feature.is_none() {
+        let Some(task_entity) = batched_feature.construct_polyline_feature else {
             let order = order.cloned().unwrap_or(OrderByDistance {
                 sse: 0.,
                 distance: 0.,
@@ -97,63 +118,128 @@ pub fn transfer_batched_mesh(
                 .id();
             batched_feature.construct_polyline_feature = Some(task_entity);
             continue;
-        }
+        };
 
-        let (task_entity, ConstructPolylineBatchedFeatureResult { extent, geometry }) =
-            construct_polyline_feature_tasks
-                .get(batched_feature.construct_polyline_feature.unwrap())
-                .unwrap();
-
-        let mut material = material.clone();
-        material.internal = Some(PolylineInternalMaterial {
-            min_max_heights: vec![0., 0.],
-        });
-
-        let clamp_to_ground = material.clamp_to_ground;
-        let mut entity_cmd = commands.spawn((
-            PolylineMarker,
-            layer_id.clone(),
-            RenderableFeature::Polyline {
-                // TODO: Calculate coordinate to update transform
-                coordinates: Vec3::new(0., 0., 0.),
-                crs: CRS::Geocentric,
-                material,
-                geometry: geometry.clone(),
-                extent: *extent,
-                transform: Transform::default(),
-                feature_id: batched_feature_entity,
-                render_info: PolylineRenderInformation {
-                    should_recalculate_height: true,
-                    is_rendered: false,
-                    should_be_texturized: clamp_to_ground && tile_coordinates.is_some(),
-                },
-                active: batched_feature.default_active,
-                feature_batch_id: feature_batch_id.0,
-                batch_length: global_batch_ids.batch_length,
-            },
-        ));
-
-        if let Some(coords) = tile_coordinates {
-            entity_cmd.insert(coords.clone());
-        }
-
-        let entity = entity_cmd.id();
-
+        let entity = spawn_renderable(
+            &mut commands,
+            batched_feature_entity,
+            layer_id,
+            material,
+            &batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            tile_coordinates,
+            construct_polyline_feature_tasks.get(task_entity).unwrap(),
+        );
         if let Some(mut feature_id) = feature_id {
             feature_id.0 = Some(entity);
         }
-
         layer_store.add(layer_id.0.clone(), entity);
-
         feature_batch_id_map.add(entity, global_batch_ids.clone());
-
-        // The result's geometry handles now live in the spawned feature, so
-        // mark the task consumed or its `on_remove` hook would free live
-        // buffers when the worker plugin despawns it.
-        commands
-            .entity(task_entity)
-            .insert((Deleted, WorkerTaskResultConsumed));
     }
+
+    // A construction that lands while its tile is pooled is handed over at
+    // once; the feature it makes sleeps with the tile once its add is out.
+    for (task_entity, parameters) in &landed {
+        let Ok((
+            batched_feature_entity,
+            layer_id,
+            material,
+            batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            feature_id,
+            tile_coordinates,
+            _,
+            _,
+        )) = dormant_features.get_mut(parameters.batched_feature)
+        else {
+            continue;
+        };
+        if batched_feature.construct_polyline_feature != Some(task_entity)
+            || feature_id.as_ref().is_some_and(|f| f.0.is_some())
+        {
+            continue;
+        }
+        let entity = spawn_renderable(
+            &mut commands,
+            batched_feature_entity,
+            layer_id,
+            material,
+            &batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            tile_coordinates,
+            construct_polyline_feature_tasks.get(task_entity).unwrap(),
+        );
+        commands.entity(entity).insert(DormantAfterCommit);
+        if let Some(mut feature_id) = feature_id {
+            feature_id.0 = Some(entity);
+        }
+        layer_store.add(layer_id.0.clone(), entity);
+        feature_batch_id_map.add(entity, global_batch_ids.clone());
+    }
+}
+
+/// Spawns the `RenderableFeature` of a constructed polyline and marks its task
+/// consumed. Returns the feature.
+#[allow(clippy::too_many_arguments)]
+fn spawn_renderable(
+    commands: &mut Commands,
+    batched_feature_entity: Entity,
+    layer_id: &LayerId,
+    material: &PolylineMaterial,
+    batched_feature: &BatchedFeature,
+    feature_batch_id: &FeatureBatchId,
+    global_batch_ids: &GlobalBatchIds,
+    tile_coordinates: Option<&OverscaledTileHandle>,
+    (task_entity, ConstructPolylineBatchedFeatureResult { extent, geometry }): (
+        Entity,
+        &ConstructPolylineBatchedFeatureResult,
+    ),
+) -> Entity {
+    let mut material = material.clone();
+    material.internal = Some(PolylineInternalMaterial {
+        min_max_heights: vec![0., 0.],
+    });
+
+    let clamp_to_ground = material.clamp_to_ground;
+    let mut entity_cmd = commands.spawn((
+        PolylineMarker,
+        layer_id.clone(),
+        RenderableFeature::Polyline {
+            // TODO: Calculate coordinate to update transform
+            coordinates: Vec3::new(0., 0., 0.),
+            crs: CRS::Geocentric,
+            material,
+            geometry: geometry.clone(),
+            extent: *extent,
+            transform: Transform::default(),
+            feature_id: batched_feature_entity,
+            render_info: PolylineRenderInformation {
+                should_recalculate_height: true,
+                is_rendered: false,
+                should_be_texturized: clamp_to_ground && tile_coordinates.is_some(),
+            },
+            active: batched_feature.default_active,
+            feature_batch_id: feature_batch_id.0,
+            batch_length: global_batch_ids.batch_length,
+        },
+    ));
+
+    if let Some(coords) = tile_coordinates {
+        entity_cmd.insert(coords.clone());
+    }
+
+    let entity = entity_cmd.id();
+
+    // The result's geometry handles now live in the spawned feature, so
+    // mark the task consumed or its `on_remove` hook would free live
+    // buffers when the worker plugin despawns it.
+    commands
+        .entity(task_entity)
+        .insert((Deleted, WorkerTaskResultConsumed));
+    entity
 }
 
 // TODO: This system is executed whenever a tile is added.
@@ -162,13 +248,18 @@ pub fn transfer_batched_mesh(
 #[allow(clippy::too_many_arguments)]
 pub fn update_height_by_terrain(
     qt: Res<TerrainTileQuadtree>,
-    mut renderable_features: Query<(&PolylineMarker, &mut RenderableFeature)>,
+    mut renderable_features: Query<(&PolylineMarker, &mut RenderableFeature), Without<Dormant>>,
     tile_meshes: Query<&TileMeshMarker, Added<TileMeshMarker>>,
     exaggeration: Res<TerrainExaggeration>,
+    #[cfg(test)] mut visits: Option<ResMut<crate::FeatureVisits>>,
 ) {
     let is_terrain_unchanged = tile_meshes.is_empty() && !exaggeration.is_changed();
 
     for (_, mut feature) in &mut renderable_features {
+        #[cfg(test)]
+        if let Some(visits) = visits.as_mut() {
+            visits.polyline_height += 1;
+        }
         match feature.as_ref() {
             RenderableFeature::Polyline {
                 render_info,

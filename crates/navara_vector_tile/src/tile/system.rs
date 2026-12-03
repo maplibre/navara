@@ -3,7 +3,8 @@ use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance, Rendered};
 use navara_core::{TileXYZ, WGS84_64};
 use navara_feature_component::{
-    batch::BatchTable, batch::BatchedFeature, id::FeatureId, render::RenderableFeature,
+    Dormant, DormantAfterCommit, batch::BatchTable, batch::BatchedFeature, id::FeatureId,
+    render::RenderableFeature,
 };
 use navara_fog::{DynamicSse, Fog};
 use navara_frame::FrameManager;
@@ -542,23 +543,55 @@ pub fn reload_source_tiles(
     }
 }
 
-/// Toggles the `RenderableFeature.active` flag for every feature of a
-/// rendered tile. Used to hide retained tiles without despawning them.
-fn set_rendered_tile_features_active(
+/// Hides the features of a tile entering the retention pool and has them turn
+/// [`Dormant`] once this frame's feature events are out
+/// ([`DormantAfterCommit`]), so the per-frame feature systems skip them while
+/// the tile is pooled.
+fn pool_rendered_tile_features(
+    commands: &mut Commands,
     rendered_tile: &RenderedTile,
     features: &Query<(&FeatureId, &LayerId)>,
     renderable_features: &mut Query<&mut RenderableFeature>,
-    active: bool,
 ) {
     let Some(feature_ids) = rendered_tile.feature_ids.as_ref() else {
         return;
     };
     for feature_entity in feature_ids {
+        commands
+            .entity(*feature_entity)
+            .try_insert(DormantAfterCommit);
         if let Ok((feature_id, _)) = features.get(*feature_entity)
             && let Some(renderable_entity) = feature_id.0
-            && let Ok(renderable) = renderable_features.get_mut(renderable_entity)
         {
-            activate_if_changed(renderable, active);
+            if let Ok(renderable) = renderable_features.get_mut(renderable_entity) {
+                activate_if_changed(renderable, false);
+            }
+            commands
+                .entity(renderable_entity)
+                .try_insert(DormantAfterCommit);
+        }
+    }
+}
+
+/// Wakes the features of a pooled tile the traversal reached again.
+fn wake_rendered_tile_features(
+    commands: &mut Commands,
+    rendered_tile: &RenderedTile,
+    features: &Query<(&FeatureId, &LayerId)>,
+) {
+    let Some(feature_ids) = rendered_tile.feature_ids.as_ref() else {
+        return;
+    };
+    for feature_entity in feature_ids {
+        commands
+            .entity(*feature_entity)
+            .try_remove::<(Dormant, DormantAfterCommit)>();
+        if let Ok((feature_id, _)) = features.get(*feature_entity)
+            && let Some(renderable_entity) = feature_id.0
+        {
+            commands
+                .entity(renderable_entity)
+                .try_remove::<(Dormant, DormantAfterCommit)>();
         }
     }
 }
@@ -635,6 +668,14 @@ pub fn clear_caches(
             }
         }
 
+        for handle in std::mem::take(&mut tc.woken) {
+            if let Some(entity) = tc.rendered_tile_caches.get(&handle)
+                && let Ok(rendered_tile) = rendered_tiles.get(*entity)
+            {
+                wake_rendered_tile_features(&mut commands, rendered_tile, &features);
+            }
+        }
+
         if !tc.is_updated_in_this_frame {
             continue;
         }
@@ -695,11 +736,11 @@ pub fn clear_caches(
                 // Retain: hide the tile's features but keep the entity, the
                 // quadtree node, and the data requester alive so a revisit
                 // reactivates it without refetching.
-                set_rendered_tile_features_active(
+                pool_rendered_tile_features(
+                    &mut commands,
                     &rendered_tile,
                     &features,
                     &mut renderable_features,
-                    false,
                 );
                 let cost = tile_costs.get(entity).copied().unwrap_or_default();
                 tc.retained.insert(

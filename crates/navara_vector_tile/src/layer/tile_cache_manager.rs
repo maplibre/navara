@@ -21,6 +21,9 @@ pub struct TileCacheManager {
     /// destroyed. `clear_caches` walks these instead of every rendered tile,
     /// so its cost follows the view, not the retention pool.
     pub active_handles: FxHashSet<TileHandle>,
+    /// Pooled tiles the traversal reached again; `clear_caches` wakes their
+    /// [`Dormant`](navara_feature_component::Dormant) features.
+    pub woken: Vec<TileHandle>,
     pub last_rendered_frame: usize,
     /// The frame of the traversal before the latest one: a tile it reached
     /// (`visited_at`) and the latest one culls has just left the view.
@@ -75,7 +78,9 @@ impl TileCacheManager {
     /// evicted.
     pub fn visit(&mut self, handle: TileHandle) {
         self.active_handles.insert(handle);
-        self.retained.remove(&handle);
+        if self.retained.remove(&handle).is_some() {
+            self.woken.push(handle);
+        }
     }
 
     /// Whether the traversal that just ended left a tile's drape source

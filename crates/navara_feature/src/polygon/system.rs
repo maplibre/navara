@@ -1,14 +1,15 @@
 use bevy_ecs::{
-    change_detection::DetectChanges,
     entity::Entity,
-    query::{Added, With, Without},
+    query::{Added, Has, With, Without},
     system::{Commands, Query, ResMut},
 };
 use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance};
 use navara_core::{Aabb, BoundingSphere, CRS, WGS84_64};
 use navara_feature_component::{
+    Dormant, DormantAfterCommit,
     batch::{BatchTable, FeatureBatchId, FeatureBatchIdMap, GlobalBatchIds},
+    emit_dormant_change,
     polygon::{PolygonMarker, UpdatePolygon},
 };
 use navara_geometry::polygon_cap_offsets;
@@ -30,30 +31,42 @@ use navara_worker::{
     },
 };
 
-#[allow(clippy::type_complexity)]
+/// The components of a polygon's batched feature that its transfer reads.
+type PolygonBatchedFeatureData = (
+    Entity,
+    &'static LayerId,
+    &'static PolygonMaterial,
+    &'static mut BatchedFeature,
+    &'static FeatureBatchId,
+    &'static GlobalBatchIds,
+    Option<&'static mut FeatureId>,
+    Option<&'static OverscaledTileHandle>,
+    Option<&'static TileExtent>,
+    Option<&'static OrderByDistance>,
+);
+
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn transfer_batched_mesh(
     mut commands: Commands,
     mut feature_batch_id_map: ResMut<FeatureBatchIdMap>,
     mut batched_features: Query<
-        (
-            Entity,
-            &LayerId,
-            &PolygonMaterial,
-            &mut BatchedFeature,
-            &FeatureBatchId,
-            &GlobalBatchIds,
-            Option<&mut FeatureId>,
-            Option<&OverscaledTileHandle>,
-            Option<&TileExtent>,
-            Option<&OrderByDistance>,
-        ),
-        (With<PolygonMarker>, Without<Deleted>),
+        PolygonBatchedFeatureData,
+        (With<PolygonMarker>, Without<Deleted>, Without<Dormant>),
+    >,
+    mut dormant_features: Query<
+        PolygonBatchedFeatureData,
+        (With<PolygonMarker>, Without<Deleted>, With<Dormant>),
     >,
     mut layer_store: ResMut<LayerStore>,
     construct_polygon_feature_tasks: Query<
         (Entity, &ConstructPolygonBatchedFeatureResult),
         Without<Deleted>,
     >,
+    landed: Query<
+        (Entity, &ConstructPolygonBatchedFeatureParameters),
+        (With<ConstructPolygonBatchedFeatureResult>, Without<Deleted>),
+    >,
+    #[cfg(test)] mut visits: Option<ResMut<crate::FeatureVisits>>,
 ) {
     for (
         batched_feature_entity,
@@ -68,18 +81,23 @@ pub fn transfer_batched_mesh(
         order,
     ) in &mut batched_features
     {
-        let needs_update = batched_feature.is_added()
-            || batched_feature
-                .construct_polygon_feature
-                .is_some_and(|c: Entity| {
-                    construct_polygon_feature_tasks.contains(c)
-                        && feature_id.as_ref().is_none_or(|f| f.0.is_none())
-                });
+        #[cfg(test)]
+        if let Some(visits) = visits.as_mut() {
+            visits.polygon_transfer += 1;
+        }
+        // Keyed on the missing task, not on the frame the feature was added:
+        // a feature pooled in that frame starts once its tile is in view.
+        let needs_update = batched_feature
+            .construct_polygon_feature
+            .is_none_or(|c: Entity| {
+                construct_polygon_feature_tasks.contains(c)
+                    && feature_id.as_ref().is_none_or(|f| f.0.is_none())
+            });
         if !needs_update {
             continue;
         }
 
-        if batched_feature.construct_polygon_feature.is_none() {
+        let Some(task_entity) = batched_feature.construct_polygon_feature else {
             let order = order.cloned().unwrap_or(OrderByDistance {
                 sse: 0.,
                 distance: 0.,
@@ -100,101 +118,167 @@ pub fn transfer_batched_mesh(
                 .id();
             batched_feature.construct_polygon_feature = Some(task_entity);
             continue;
-        }
-
-        let (
-            task_entity,
-            ConstructPolygonBatchedFeatureResult {
-                extent,
-                geometry,
-                outline_geometry,
-                rtc_translation,
-            },
-        ) = construct_polygon_feature_tasks
-            .get(batched_feature.construct_polygon_feature.unwrap())
-            .unwrap();
-
-        let mut material = material.clone();
-        material.internal = Some(PolygonInternalMaterial {
-            min_max_heights: vec![0., 0.],
-        });
-
-        let (distance_to_center_from_ellipsoid_surface, bounding_sphere) = match extent {
-            Some(extent) => {
-                let aabb = Aabb::from_extent_f64(*extent, 0., 0.);
-                let distance = WGS84_64
-                    .scale_to_geodetic_surface(aabb.center)
-                    .map(|surface_point| -aabb.center.distance(surface_point));
-                let sphere = get_bounding_sphere(&aabb);
-                (distance, Some(sphere))
-            }
-            None => (None, None),
         };
 
-        // Use RTC translation for coordinates if available
-        // This positions the mesh at the tile center in world space
-        let translation = rtc_translation.unwrap_or(Vec3::new(0., 0., 0.));
-
-        let clamp_to_ground = material.clamp_to_ground;
-        let mut entity_cmd = commands.spawn((
-            PolygonMarker,
-            layer_id.clone(),
-            RenderableFeature::Polygon {
-                // TODO: Calculate coordinate to update transform
-                coordinates: Vec3::new(0., 0., 0.),
-                crs: CRS::Geocentric,
-                material,
-                geometry: geometry.clone(),
-                outline_geometry: outline_geometry.clone(),
-                transform: Transform::from_translation(translation),
-                feature_id: batched_feature_entity,
-                render_info: PolygonRenderInformation {
-                    should_recalculate_height: true,
-                    distance_to_center_from_ellipsoid_surface,
-                    is_rendered: false,
-                    should_be_texturized: clamp_to_ground && tile_coordinates.is_some(),
-                },
-                extent: *extent,
-                bounding_sphere,
-                active: batched_feature.default_active,
-                feature_batch_id: feature_batch_id.0,
-                batch_length: global_batch_ids.batch_length,
-            },
-        ));
-
-        if let Some(coords) = tile_coordinates {
-            entity_cmd.insert(coords.clone());
-        }
-
-        let entity = entity_cmd.id();
-
+        let entity = spawn_renderable(
+            &mut commands,
+            batched_feature_entity,
+            layer_id,
+            material,
+            &batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            tile_coordinates,
+            construct_polygon_feature_tasks.get(task_entity).unwrap(),
+        );
         if let Some(mut feature_id) = feature_id {
             feature_id.0 = Some(entity);
         }
-
         layer_store.add(layer_id.0.clone(), entity);
-
         feature_batch_id_map.add(entity, global_batch_ids.clone());
-
-        // The result's geometry handles now live in the spawned feature, so
-        // mark the task consumed or its `on_remove` hook would free live
-        // buffers when the worker plugin despawns it.
-        commands
-            .entity(task_entity)
-            .insert((Deleted, WorkerTaskResultConsumed));
     }
+
+    // A construction that lands while its tile is pooled is handed over at
+    // once; the feature it makes sleeps with the tile once its add is out.
+    for (task_entity, parameters) in &landed {
+        let Ok((
+            batched_feature_entity,
+            layer_id,
+            material,
+            batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            feature_id,
+            tile_coordinates,
+            _,
+            _,
+        )) = dormant_features.get_mut(parameters.batched_feature)
+        else {
+            continue;
+        };
+        if batched_feature.construct_polygon_feature != Some(task_entity)
+            || feature_id.as_ref().is_some_and(|f| f.0.is_some())
+        {
+            continue;
+        }
+        let entity = spawn_renderable(
+            &mut commands,
+            batched_feature_entity,
+            layer_id,
+            material,
+            &batched_feature,
+            feature_batch_id,
+            global_batch_ids,
+            tile_coordinates,
+            construct_polygon_feature_tasks.get(task_entity).unwrap(),
+        );
+        commands.entity(entity).insert(DormantAfterCommit);
+        if let Some(mut feature_id) = feature_id {
+            feature_id.0 = Some(entity);
+        }
+        layer_store.add(layer_id.0.clone(), entity);
+        feature_batch_id_map.add(entity, global_batch_ids.clone());
+    }
+}
+
+/// Spawns the `RenderableFeature` of a constructed polygon and marks its task
+/// consumed. Returns the feature.
+#[allow(clippy::too_many_arguments)]
+fn spawn_renderable(
+    commands: &mut Commands,
+    batched_feature_entity: Entity,
+    layer_id: &LayerId,
+    material: &PolygonMaterial,
+    batched_feature: &BatchedFeature,
+    feature_batch_id: &FeatureBatchId,
+    global_batch_ids: &GlobalBatchIds,
+    tile_coordinates: Option<&OverscaledTileHandle>,
+    (
+        task_entity,
+        ConstructPolygonBatchedFeatureResult {
+            extent,
+            geometry,
+            outline_geometry,
+            rtc_translation,
+        },
+    ): (Entity, &ConstructPolygonBatchedFeatureResult),
+) -> Entity {
+    let mut material = material.clone();
+    material.internal = Some(PolygonInternalMaterial {
+        min_max_heights: vec![0., 0.],
+    });
+
+    let (distance_to_center_from_ellipsoid_surface, bounding_sphere) = match extent {
+        Some(extent) => {
+            let aabb = Aabb::from_extent_f64(*extent, 0., 0.);
+            let distance = WGS84_64
+                .scale_to_geodetic_surface(aabb.center)
+                .map(|surface_point| -aabb.center.distance(surface_point));
+            let sphere = get_bounding_sphere(&aabb);
+            (distance, Some(sphere))
+        }
+        None => (None, None),
+    };
+
+    // Use RTC translation for coordinates if available
+    // This positions the mesh at the tile center in world space
+    let translation = rtc_translation.unwrap_or(Vec3::new(0., 0., 0.));
+
+    let clamp_to_ground = material.clamp_to_ground;
+    let mut entity_cmd = commands.spawn((
+        PolygonMarker,
+        layer_id.clone(),
+        RenderableFeature::Polygon {
+            // TODO: Calculate coordinate to update transform
+            coordinates: Vec3::new(0., 0., 0.),
+            crs: CRS::Geocentric,
+            material,
+            geometry: geometry.clone(),
+            outline_geometry: outline_geometry.clone(),
+            transform: Transform::from_translation(translation),
+            feature_id: batched_feature_entity,
+            render_info: PolygonRenderInformation {
+                should_recalculate_height: true,
+                distance_to_center_from_ellipsoid_surface,
+                is_rendered: false,
+                should_be_texturized: clamp_to_ground && tile_coordinates.is_some(),
+            },
+            extent: *extent,
+            bounding_sphere,
+            active: batched_feature.default_active,
+            feature_batch_id: feature_batch_id.0,
+            batch_length: global_batch_ids.batch_length,
+        },
+    ));
+
+    if let Some(coords) = tile_coordinates {
+        entity_cmd.insert(coords.clone());
+    }
+
+    let entity = entity_cmd.id();
+
+    // The result's geometry handles now live in the spawned feature, so
+    // mark the task consumed or its `on_remove` hook would free live
+    // buffers when the worker plugin despawns it.
+    commands
+        .entity(task_entity)
+        .insert((Deleted, WorkerTaskResultConsumed));
+    entity
 }
 
 pub fn update_polygon(
     mut commands: Commands,
     updated_polygons: Query<(Entity, &UpdatePolygon), Added<UpdatePolygon>>,
-    mut features: Query<&mut RenderableFeature>,
+    mut features: Query<(&mut RenderableFeature, Has<Dormant>)>,
 ) {
     for (e, updated) in &updated_polygons {
-        let mut f = match features.get_mut(updated.feature_id) {
+        let (mut f, dormant) = match features.get_mut(updated.feature_id) {
             Ok(f) => f,
             Err(_) => continue,
         };
+        if dormant {
+            emit_dormant_change(&mut commands, updated.feature_id);
+        }
         let f = f.as_mut();
 
         if let RenderableFeature::Polygon {
@@ -223,9 +307,14 @@ pub fn update_polygon(
 
 #[allow(clippy::too_many_arguments)]
 pub fn update_height_by_terrain(
-    mut renderable_features: Query<(&PolygonMarker, &mut RenderableFeature)>,
+    mut renderable_features: Query<(&PolygonMarker, &mut RenderableFeature), Without<Dormant>>,
+    #[cfg(test)] mut visits: Option<ResMut<crate::FeatureVisits>>,
 ) {
     for (_, mut feature) in &mut renderable_features {
+        #[cfg(test)]
+        if let Some(visits) = visits.as_mut() {
+            visits.polygon_height += 1;
+        }
         match feature.as_ref() {
             RenderableFeature::Polygon {
                 render_info,

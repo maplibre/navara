@@ -209,4 +209,271 @@ mod test {
         };
         assert_eq!(material.color, NEW);
     }
+
+    /// What the frontend draws of each feature, as the feature events last
+    /// carried it: its activation, unless it is drawn regardless of it (a
+    /// draped feature, whose flips are never sent), and its color.
+    type FrontendFeatures =
+        std::collections::BTreeMap<bevy_ecs::entity::Entity, (Option<bool>, u32)>;
+
+    fn feature_state(feature: &RenderableFeature) -> (Option<bool>, u32) {
+        let active = (!feature.is_drawn_regardless_of_activation()).then(|| feature.is_active());
+        match feature {
+            RenderableFeature::Polygon { material, .. } => (active, material.color),
+            RenderableFeature::Polyline { material, .. } => (active, material.color),
+            _ => unreachable!(),
+        }
+    }
+
+    /// Applies the frame's feature events to `frontend`, reading each
+    /// feature as its event hands it over.
+    fn receive(app: &mut crate::App, frontend: &mut FrontendFeatures) {
+        let world = app.app.world();
+        let events = world.resource::<navara_event_store::EventStore>();
+        for e in events
+            .renderable_feature_added
+            .iter()
+            .chain(&events.renderable_feature_changed)
+        {
+            frontend.insert(
+                *e,
+                feature_state(world.get::<RenderableFeature>(*e).unwrap()),
+            );
+        }
+    }
+
+    fn assert_in_step(
+        app: &crate::App,
+        frontend: &FrontendFeatures,
+        features: &[bevy_ecs::entity::Entity],
+        step: &str,
+    ) {
+        for e in features {
+            let state = feature_state(app.app.world().get::<RenderableFeature>(*e).unwrap());
+            assert_eq!(
+                frontend.get(e),
+                Some(&state),
+                "{step}: the frontend lags {e:?}"
+            );
+        }
+    }
+
+    fn sleeps(app: &crate::App, e: bevy_ecs::entity::Entity) -> bool {
+        app.app
+            .world()
+            .entity(e)
+            .contains::<navara_feature_component::Dormant>()
+    }
+
+    /// A vector tile's features keep the frontend in step while the tile
+    /// enters the retention pool, takes a layer update there, and comes back
+    /// into view, though the feature systems and the event commit skip them
+    /// while pooled (`per-frame-cost-follows-active-tiles`). One feature is
+    /// draped (its pooled tile may still back the drape), one is not.
+    #[test]
+    fn the_frontend_follows_the_features_of_a_pooled_tile() {
+        use navara_feature_component::{
+            batch::BatchedFeature, id::FeatureId, polygon::PolygonMarker, polyline::PolylineMarker,
+        };
+        use navara_layer::LayerId;
+        use navara_material::PolylineMaterial;
+        use navara_tile_component::{VectorTile, VectorTileQuadtree};
+        use navara_vector_tile::{
+            LayerResources, RenderedTile, TileCacheManager, VectorTileFeatureMarker,
+        };
+
+        const OLD: u32 = 0x0000ff;
+        const NEW: u32 = 0x00ff00;
+        let mut app = crate::App::new();
+        app.update(0.);
+        let world = app.app.world_mut();
+        world
+            .resource_mut::<navara_memory::MemoryLedger>()
+            .budget_bytes = Some(u64::MAX);
+
+        let mut qt = VectorTileQuadtree::new_with_linear_qt();
+        qt.qt.initialize_zero(&|(x, y, z)| {
+            VectorTile::new(navara_core::TileXYZ { x, y, z }, 0., 0.)
+        });
+        let handle = qt.qt.zero().unwrap().handle();
+        let quadtree = world.spawn(qt).id();
+        // A worker task that never lands: the features are built already.
+        let task = world.spawn_empty().id();
+        let mut feature_ids = vec![];
+        let mut renderables = vec![];
+        for draped_polygon in [true, false] {
+            let batched = world
+                .spawn((
+                    LayerId("layer".to_string()),
+                    BatchedFeature {
+                        construct_polygon_feature: draped_polygon.then_some(task),
+                        construct_polyline_feature: (!draped_polygon).then_some(task),
+                        default_active: false,
+                    },
+                    VectorTileFeatureMarker,
+                ))
+                .id();
+            let mut renderable = if draped_polygon {
+                world.spawn((
+                    PolygonMarker,
+                    RenderableFeature::Polygon {
+                        coordinates: navara_math::Vec3::ZERO,
+                        crs: navara_core::CRS::Geocentric,
+                        active: true,
+                        material: PolygonMaterial {
+                            color: OLD,
+                            ..Default::default()
+                        },
+                        geometry: Default::default(),
+                        outline_geometry: None,
+                        transform: navara_math::Transform::default(),
+                        feature_id: batched,
+                        render_info: navara_feature_component::render::PolygonRenderInformation {
+                            should_be_texturized: true,
+                            ..Default::default()
+                        },
+                        extent: None,
+                        bounding_sphere: None,
+                        feature_batch_id: 0,
+                        batch_length: 0,
+                    },
+                ))
+            } else {
+                world.spawn((
+                    PolylineMarker,
+                    RenderableFeature::Polyline {
+                        coordinates: navara_math::Vec3::ZERO,
+                        crs: navara_core::CRS::Geocentric,
+                        active: true,
+                        material: PolylineMaterial {
+                            color: OLD,
+                            internal: Some(navara_material::PolylineInternalMaterial {
+                                min_max_heights: vec![0., 0.],
+                            }),
+                            ..Default::default()
+                        },
+                        geometry: Default::default(),
+                        transform: navara_math::Transform::default(),
+                        feature_id: batched,
+                        render_info: Default::default(),
+                        extent: Default::default(),
+                        feature_batch_id: 0,
+                        batch_length: 0,
+                    },
+                ))
+            };
+            let renderable = renderable.insert(LayerId("layer".to_string())).id();
+            world
+                .entity_mut(batched)
+                .insert(FeatureId(Some(renderable)));
+            world
+                .resource_mut::<LayerStore>()
+                .add("layer".to_string(), renderable);
+            feature_ids.push(batched);
+            renderables.push(renderable);
+        }
+        let rendered_tile = world
+            .spawn(RenderedTile {
+                tile_handle: handle,
+                feature_ids: Some(feature_ids.clone()),
+            })
+            .id();
+        let mut tc = TileCacheManager::default();
+        tc.rendered_tile_caches.insert(handle, rendered_tile);
+        tc.active_handles.insert(handle);
+        let tile_cache_manager = world.spawn(tc).id();
+        let source = world.spawn_empty().id();
+        world.spawn(LayerResources {
+            layer_id: "layer".to_string(),
+            source,
+            quadtree,
+            tile_cache_manager,
+        });
+        let mut frontend = FrontendFeatures::new();
+
+        app.update(0.);
+        receive(&mut app, &mut frontend);
+        assert_in_step(&app, &frontend, &renderables, "drawn");
+
+        // The traversal last reached the tile long ago: it enters the pool.
+        {
+            let world = app.app.world_mut();
+            let mut tc = world
+                .get_mut::<TileCacheManager>(tile_cache_manager)
+                .unwrap();
+            tc.last_rendered_frame = 100;
+            tc.is_updated_in_this_frame = true;
+        }
+        app.update(0.);
+        receive(&mut app, &mut frontend);
+        assert_in_step(&app, &frontend, &renderables, "pooled");
+        assert!(
+            renderables
+                .iter()
+                .chain(&feature_ids)
+                .all(|e| sleeps(&app, *e))
+        );
+
+        // A layer update while it is pooled: its drape may bake it.
+        let world = app.app.world_mut();
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polygon(PolygonMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polyline(PolylineMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+        app.update(0.);
+        receive(&mut app, &mut frontend);
+        assert!(renderables.iter().all(|e| {
+            feature_state(app.app.world().get::<RenderableFeature>(*e).unwrap()).1 == NEW
+        }));
+        assert_in_step(&app, &frontend, &renderables, "updated while pooled");
+        assert!(
+            renderables
+                .iter()
+                .chain(&feature_ids)
+                .all(|e| sleeps(&app, *e))
+        );
+
+        // The traversal reaches the tile again and draws it.
+        {
+            let world = app.app.world_mut();
+            world
+                .get_mut::<VectorTileQuadtree>(quadtree)
+                .unwrap()
+                .qt
+                .get_mut(handle)
+                .unwrap()
+                .visited_at = 200;
+            let mut tc = world
+                .get_mut::<TileCacheManager>(tile_cache_manager)
+                .unwrap();
+            tc.last_rendered_frame = 200;
+            tc.is_updated_in_this_frame = true;
+            tc.visit(handle);
+            for e in &renderables {
+                world
+                    .get_mut::<RenderableFeature>(*e)
+                    .unwrap()
+                    .activate(true);
+            }
+        }
+        app.update(0.);
+        receive(&mut app, &mut frontend);
+        assert_in_step(&app, &frontend, &renderables, "in view again");
+        assert!(
+            !renderables
+                .iter()
+                .chain(&feature_ids)
+                .any(|e| sleeps(&app, *e))
+        );
+    }
 }

@@ -1,7 +1,7 @@
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     entity::Entity,
-    query::{Added, Changed, Or, Without},
+    query::{Added, Changed, Has, Or, Without},
     system::{Commands, Query, Res, ResMut},
     world::Ref,
 };
@@ -9,7 +9,9 @@ use bevy_ecs::{
 use navara_component::{Deleted, Priority};
 
 use navara_feature_component::{
+    Dormant,
     batch::{BatchTable, BatchedFeature, UntransferredFeatureMaterials},
+    emit_dormant_change,
     id::FeatureId,
     polygon::UpdatePolygon,
     render::RenderableFeature,
@@ -70,7 +72,7 @@ pub fn update_geo_json_layer(
     mut commands: Commands,
     layer_store: Res<LayerStore>,
     updated: Query<(Entity, Ref<UpdateGeoJsonLayerMarker>)>,
-    mut features: Query<&mut RenderableFeature>,
+    mut features: Query<(&mut RenderableFeature, Has<Dormant>)>,
     mut untransferred: UntransferredFeatureMaterials,
     mut layers: Query<(&mut GeoJsonLayer, Option<&LayerResources>)>,
     mut tile_sources: Query<&mut TileSource>,
@@ -95,7 +97,7 @@ pub fn update_geo_json_layer(
         let mut all_rendered = true;
         if let Some(ids) = layer_store.get(&layer_id) {
             for id in ids {
-                let mut f = match features.get_mut(*id) {
+                let (mut f, dormant) = match features.get_mut(*id) {
                     Ok(f) => f,
                     Err(_) => continue,
                 };
@@ -103,6 +105,10 @@ pub fn update_geo_json_layer(
                 if !f.is_rendered() {
                     all_rendered = false;
                     continue;
+                }
+                // Polygons take the update through `UpdatePolygon`.
+                if dormant && !matches!(*f, RenderableFeature::Polygon { .. }) {
+                    emit_dormant_change(&mut commands, *id);
                 }
 
                 match &mut *f {

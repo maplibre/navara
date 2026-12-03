@@ -3,14 +3,16 @@ use std::sync::Arc;
 
 use bevy_ecs::{
     entity::Entity,
-    query::{Added, Without},
+    query::{Added, Has, Without},
     system::{Commands, Query, Res, ResMut},
 };
 
 use navara_component::Deleted;
 use navara_core::is_pmtiles_url;
 use navara_feature_component::{
+    Dormant,
     batch::{BatchedFeature, UntransferredFeatureMaterials},
+    emit_dormant_change,
     id::FeatureId,
     polygon::UpdatePolygon,
     render::RenderableFeature,
@@ -247,7 +249,7 @@ pub fn update_mvt_layer(
     mut layers: Query<(&mut MvtLayer, Option<&LayerResources>)>,
     layer_store: Res<LayerStore>,
     updated: Query<(Entity, &UpdateMvtLayerMarker)>,
-    mut features: Query<&mut RenderableFeature, Without<Deleted>>,
+    mut features: Query<(&mut RenderableFeature, Has<Dormant>), Without<Deleted>>,
     mut untransferred: UntransferredFeatureMaterials,
     #[cfg(feature = "delegated_worker")] mut parsing: Query<
         &mut crate::geometry::MvtParseFinalizeContext,
@@ -289,12 +291,23 @@ pub fn update_mvt_layer(
             }
         }
 
+        // Polygons take the update through `UpdatePolygon`.
+        let changes_features = matches!(
+            u.appearance,
+            Appearance::Point(_)
+                | Appearance::Billboard(_)
+                | Appearance::Text(_)
+                | Appearance::Polyline(_)
+        );
         if let Some(ids) = layer_store.get(&layer_id) {
             for id in ids {
-                let mut f = match features.get_mut(*id) {
+                let (mut f, dormant) = match features.get_mut(*id) {
                     Ok(f) => f,
                     Err(_) => continue,
                 };
+                if dormant && changes_features {
+                    emit_dormant_change(&mut commands, *id);
+                }
 
                 match &u.appearance {
                     Appearance::Point(pt) => {
