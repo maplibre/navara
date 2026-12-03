@@ -449,6 +449,12 @@ mod tests {
         assert_eq!(parser.feature_count(), 3);
     }
 
+    /// A count read from data is bounded by the input bytes that back it
+    /// before it sizes an allocation or takes IDs from a shared space: wasm32
+    /// aborts on a failed allocation, and the 24-bit pick ID space is shared
+    /// by the session. TS that sizes a buffer from a count Rust passes on
+    /// relies on the same bound, and a constant cap bounds a count only where
+    /// filling the cap is harmless.
     // user: allocation-bounded-by-input
     #[test]
     fn test_feature_count_is_bounded_by_property_table_bytes() {

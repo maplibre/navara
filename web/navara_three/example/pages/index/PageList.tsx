@@ -1,4 +1,5 @@
 import { withBase } from "../../helpers/base";
+import { toDashUrlName, toScreenshotKey } from "../../pageNames";
 
 type PageListProps = {
   pages: PageInfo[];
@@ -8,11 +9,8 @@ export const PageList = ({ pages }: PageListProps) => {
   return (
     <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-x-5 gap-y-8">
       {pages.map((page) => {
-        // Convert nested path to URL-safe format: "styling/geojson-billboard" -> "styling-geojson-billboard".
-        // A trailing "/index" collapses to its parent so "dev/index" -> "dev" (kept in sync with vite.config.example.ts).
-        const urlName = page.name.replace(/\/index$/, "").replace(/\//g, "-");
-        const href = withBase(urlName);
-        const src = withBase(`screenshots/${urlName}.avif`);
+        const href = withBase(toDashUrlName(page.name));
+        const src = withBase(`screenshots/${toScreenshotKey(page.name)}.avif`);
         const title = page.displayName.replace(/-/g, " ");
         return (
           <a

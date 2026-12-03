@@ -176,7 +176,7 @@ jobs:
       - name: Install Tools (wasm-bindgen-cli, cargo-make)
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
-          tool: wasm-bindgen-cli@0.2.126, cargo-make
+          tool: wasm-bindgen-cli@0.2.126, cargo-make@0.37.24
 
       # The bindgen tasks silently skip wasm-opt when it is missing, which is
       # fine for CI tests but not for release artifacts. Install binaryen and

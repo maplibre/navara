@@ -1794,6 +1794,12 @@ mod test {
     }
 
     mod clip_rectangle_props {
+        //! A draped line gets the whole cap of each of its own ends; only an
+        //! end where the tiler's clip cut the line goes without one. In a
+        //! vector tile an end is a cut when it lies on the clip rectangle of
+        //! the tile layer's lines (the farthest any line coordinate of the
+        //! layer lies outside the tile); every other end, also one in the
+        //! buffer or on the tile's edge, is the line's own.
         //! user: drape-line-caps-whole. Lines clipped by a test-side clipper
         //! at a random buffer, in layers where the clip cut a line and in
         //! layers where it cut none, beside a point or polygon lying further
