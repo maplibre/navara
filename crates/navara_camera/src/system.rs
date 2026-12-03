@@ -891,16 +891,12 @@ fn handle_zoom(
     };
     let zoom = zoom as f64;
     let zoom_in = zoom * controller.zoom_speed < 0.;
-    // Underground zoom passes the surface the camera moves toward: the
-    // distance counts as at least its minimum, so the near-plane clearance
-    // stops nothing. A zoom away from the surface ahead, or along a view ray
-    // that misses the globe, keeps the distance, so it never sinks below.
-    let toward_surface = match surface {
-        SurfaceDistance::Ahead(_) => zoom_in,
-        SurfaceDistance::Down(_) => false,
-        SurfaceDistance::Depth(_) | SurfaceDistance::Behind(_) => true,
-    };
-    let least = if controller.enable_underground_zoom && toward_surface {
+    // Underground zoom passes the surface: the distance counts as at least
+    // its minimum, so the near-plane clearance stops nothing. Along a view
+    // ray that misses the globe, the distance straight down is kept, so a
+    // zoom-out looking up never sinks below the surface.
+    let floored = !matches!(surface, SurfaceDistance::Down(_));
+    let least = if controller.enable_underground_zoom && floored {
         UNDERGROUND_ZOOM_MIN_DISTANCE
     } else {
         0.
@@ -2770,65 +2766,62 @@ mod test {
         }
     }
 
-    /// Within 10 m of the surface, one input toward it, from above or below,
-    /// moves the camera as far as it would 10 m away: 2.86 m for +-100, at
-    /// most 5 m in and 10 m out. A zoom-out from above, away from the
-    /// surface, still scales with the distance to it.
+    /// Within 10 m of the surface, above or below it, one input moves the
+    /// camera as far as it would 10 m away: 2.86 m for +-100, at most 5 m in
+    /// and 10 m out.
     ///
     /// user: underground-zoom-option
     #[test]
     fn underground_zoom_steps_as_from_ten_meters_near_the_surface() {
-        // Above, a zoom-in scales with the distance less the near plane, a
-        // zoom-out with the distance itself.
-        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
-        let ahead = distance_along_view(&rig.camera());
-        assert!(ahead < UNDERGROUND_MIN_DISTANCE);
-        let (before, after) = rig.wheel(-100., 60.);
-        assert_notch(
-            moved_forward(&before, &after),
-            ahead,
-            "5 m above, deltaY -100",
-        );
-        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
-        let (before, after) = rig.wheel(100., 60.);
-        let moved = -moved_forward(&before, &after);
-        let expected = ZOOM_REFERENCE_FRACTION * ahead;
-        assert!(
-            (moved - expected).abs() < 1e-6,
-            "5 m above, deltaY 100: moved {moved} m, expected {expected} m"
-        );
-        for (delta_y, limit) in [(-1e7, 5.), (1e7, ahead)] {
-            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
-            let (before, after) = rig.wheel(delta_y, 60.);
-            let moved = moved_forward(&before, &after).abs();
-            assert!(
-                moved <= limit + 1e-6 && moved >= 0.99 * limit,
-                "5 m above, deltaY {delta_y}: moved {moved} m"
-            );
+        type Start = fn() -> ZoomRig;
+        let starts: [(&str, Start); 2] = [
+            ("5 m above", || ZoomRig::over_tokyo_bay(5.)),
+            ("3 m below", || ZoomRig::under_tokyo_bay(3., -41.)),
+        ];
+        for (name, start) in starts {
+            for delta_y in [-100., 100.] {
+                let mut rig = with_underground_zoom(start());
+                let distance = notch_distance(&mut rig);
+                assert!(distance < UNDERGROUND_MIN_DISTANCE);
+                let (before, after) = rig.wheel(delta_y, 60.);
+                assert_notch(
+                    moved_forward(&before, &after).abs(),
+                    distance,
+                    &format!("{name}, deltaY {delta_y}"),
+                );
+            }
+            for (delta_y, limit) in [(-1e7, 5.), (1e7, 10.)] {
+                let mut rig = with_underground_zoom(start());
+                let (before, after) = rig.wheel(delta_y, 60.);
+                let moved = moved_forward(&before, &after).abs();
+                assert!(
+                    moved <= limit + 1e-6 && moved >= 0.99 * limit,
+                    "{name}, deltaY {delta_y}: moved {moved} m"
+                );
+            }
         }
+    }
 
-        // Below, both ways move toward or away from the surface behind as
-        // from 10 m.
-        for delta_y in [-100., 100.] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(3., -41.));
-            let behind = distance_behind(&rig.camera());
-            assert!(behind < UNDERGROUND_MIN_DISTANCE);
-            let (before, after) = rig.wheel(delta_y, 60.);
-            assert_notch(
-                moved_forward(&before, &after).abs(),
-                behind,
-                &format!("3 m below, deltaY {delta_y}"),
-            );
+    /// With underground zoom, backing away from a model the camera stopped
+    /// right in front of moves 2.86 m a notch of +100 until it is 10 m away,
+    /// so 4 notches leave the model 11.6 m ahead (without the floor, 0.2 m
+    /// would take 16 notches).
+    ///
+    /// user: underground-zoom-option
+    #[test]
+    fn underground_zoom_backs_away_from_a_model_close_ahead() {
+        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(100.));
+        let model = 0.2;
+        rig.set_terrain_distance(Some(model), true);
+        let start = rig.camera();
+        for _ in 0..4 {
+            rig.wheel(100., 60.);
         }
-        for (delta_y, limit) in [(-1e7, 5.), (1e7, 10.)] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(3., -41.));
-            let (before, after) = rig.wheel(delta_y, 60.);
-            let moved = moved_forward(&before, &after).abs();
-            assert!(
-                moved <= limit + 1e-6 && moved >= 0.99 * limit,
-                "3 m below, deltaY {delta_y}: moved {moved} m"
-            );
-        }
+        let away = model - moved_forward(&start, &rig.camera());
+        assert!(
+            (away - (model + 4. * ZOOM_REFERENCE_FRACTION * UNDERGROUND_MIN_DISTANCE)).abs() < 1e-6,
+            "4 notches left the model {away} m ahead"
+        );
     }
 
     /// Below the surface, a zoom-in scales with a model measured ahead, else
