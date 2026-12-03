@@ -38,6 +38,25 @@ const addMesh = (scene: Scene): MeshStandardMaterial => {
   return material;
 };
 
+/**
+ * A renderer whose every method is a no-op, except `render`, which reports
+ * each scene it is asked to draw. Shadows are off.
+ */
+const createRenderer = (onRender: (scene: Object3D) => void): WebGLRenderer =>
+  new Proxy(
+    {
+      shadowMap: { enabled: false },
+      getClearColor: (color: unknown) => color,
+      getClearAlpha: () => 1,
+      getRenderTarget: () => null,
+      render: (scene: Object3D) => onRender(scene),
+    },
+    {
+      get: (target, key) =>
+        key in target ? target[key as keyof typeof target] : () => undefined,
+    },
+  ) as unknown as WebGLRenderer;
+
 const createPass = (scenes: Scenes, lit: boolean) =>
   new CustomRenderPass(
     scenes,
@@ -203,6 +222,66 @@ describe("stampGBufferDefines", () => {
     pass["stampGBufferDefines"]();
 
     expect(replaced.defines?.[USE_GBUFFER_SHADOW_DEFINE]).toBe(1);
+  });
+
+  // user: render-cost-follows-drawn
+  it("visits only the objects that can be drawn", () => {
+    const scenes = createScenes();
+    let visits = 0;
+    const countedMesh = (visible: boolean) => {
+      const material = new MeshStandardMaterial();
+      const mesh = new Mesh(undefined, material);
+      Object.defineProperty(mesh, "material", {
+        get: () => {
+          visits++;
+          return material;
+        },
+      });
+      mesh.visible = visible;
+      return mesh;
+    };
+    scenes.globe.add(countedMesh(true));
+    const hiddenIn = [
+      scenes.globe,
+      scenes.mrt,
+      scenes.draped,
+      scenes.opaque,
+      scenes.transparent,
+    ];
+    for (let i = 0; i < 1000; i++) {
+      hiddenIn[i % hiddenIn.length].add(countedMesh(false));
+    }
+    // A shown mesh under a hidden parent is not drawn either.
+    const hiddenParent = new Group();
+    hiddenParent.visible = false;
+    hiddenParent.add(countedMesh(true));
+    scenes.globe.add(hiddenParent);
+
+    createPass(scenes, true)["stampGBufferDefines"]();
+
+    expect(visits).toBe(1);
+  });
+
+  it("stamps a hidden mesh that is shown before its first draw", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const mesh = new Mesh(undefined, material);
+    mesh.visible = false;
+    scenes.globe.add(mesh);
+    const pass = createPass(scenes, true);
+    const stampedAtGlobeDraw: unknown[] = [];
+    const renderer = createRenderer((scene) => {
+      if (scene === scenes.globe && mesh.visible) {
+        stampedAtGlobeDraw.push(material.defines?.[USE_GBUFFER_SHADOW_DEFINE]);
+      }
+    });
+    const inputBuffer = new WebGLRenderTarget(1, 1);
+    pass.render(renderer, inputBuffer, null);
+
+    mesh.visible = true;
+    pass.render(renderer, inputBuffer, null);
+
+    expect(stampedAtGlobeDraw).toEqual([1]);
   });
 
   it("restamps every material after setLit", () => {

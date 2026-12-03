@@ -59,6 +59,7 @@ import {
 } from "../../material";
 import { deriveCompositeFeatures } from "../../material/enhancer/tileComposite";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
+import { hiddenTileGroup } from "../../scene";
 import type { TextureOptions } from "../../textures";
 import {
   atlasUniforms,
@@ -552,7 +553,6 @@ export class TileMesh
     globe: Globe,
   ) {
     const {
-      scenes,
       meshes,
       loadedTexs,
       textureOptions,
@@ -584,11 +584,24 @@ export class TileMesh
     this.receiveShadow = !!mat.receiveShadow;
     applyLitOption(this.material, mat.lit);
 
-    this.visible = false;
     this.renderOrder = mesh.render_order;
     if (transform) setTransform(this, transform);
-    scenes.globe.add(this);
+    this.setShown(false);
     meshes.set(id, this);
+  }
+
+  /**
+   * A shown tile sits in the globe scene, a hidden one in the scene's
+   * `HiddenTileGroup`, which the per-frame walks of the render skip.
+   */
+  private setShown(shown: boolean) {
+    this.visible = shown;
+    const globe = this.ctx.scenes.globe;
+    const parent = shown ? globe : hiddenTileGroup(globe);
+    if (this.parent === parent) return;
+    parent.add(this);
+    // Picking can draw the tile before the next render updates its matrices.
+    if (shown) this.updateMatrixWorld();
   }
 
   // Watermask: 1 byte = uniform, 65536 bytes = 256x256 grid. Stored for
@@ -1122,7 +1135,7 @@ ${generateTileCommonInjection(maxTextures)}
 
     const maxTextures = textureOptions.maxTextures;
 
-    this.visible = active && changedMaterial.showMesh;
+    this.setShown(active && changedMaterial.showMesh);
 
     if (active) {
       this.ensureCorrectMaterialType(changedMaterial, globe);

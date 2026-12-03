@@ -5,10 +5,11 @@ import {
   DataTexture,
   Mesh,
   MeshBasicMaterial,
+  Scene,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
-import { TexturizedSceneByTileCoordinates } from "../../scene";
+import { TexturizedSceneByTileCoordinates, type Scenes } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 import type { CompositeLayer } from "../../tileTexture/types";
 
@@ -62,11 +63,14 @@ function makeTile({
   atlasAllocated = false,
   level = 0,
   geographic = false,
+  scenes,
 }: {
   atlasSize?: number;
   atlasAllocated?: boolean;
   level?: number;
   geographic?: boolean;
+  /** The view's scenes, for tests that place the tile in them. */
+  scenes?: Pick<Scenes, "globe">;
 } = {}) {
   const texturizedScenes = new TexturizedSceneByTileCoordinates(
     createMockRenderer(),
@@ -106,6 +110,7 @@ function makeTile({
   const reportDrapeGpuBytes = vi.fn();
 
   const ctx = {
+    scenes,
     texturizedSceneByTileCoordinates: texturizedScenes,
     tileTextureCompositor: compositor,
     textureOptions: { maxTextures: 4, additionalTexturesInUse: {} },
@@ -803,6 +808,90 @@ describe("TileMesh shadow casting", () => {
 
     tile["_onAfterShadow"]();
     expect(tile.geometry.drawRange).toEqual({ start: 0, count: Infinity });
+  });
+});
+
+describe("TileMesh scene placement", () => {
+  /** A `mesh_updated` event that shows (`active`) or hides the tile. */
+  const changed = (active: boolean) =>
+    ({
+      globe: { color: 0xffffff, transparent: false, opacity: 1 },
+      material: { showMesh: true, texture_fragments: () => [] },
+      mesh: { active, fill_quadrants: 0 },
+    }) as unknown as Parameters<TileMesh["_update"]>[0];
+
+  /** A tile drawn in the globe scene. Showing a tile also rebinds its
+   * material and textures, which these tests leave out. */
+  function shownTile(scenes: Pick<Scenes, "globe">): TileMesh {
+    const { tile } = makeTile({ scenes });
+    Object.assign(tile, {
+      ensureCorrectMaterialType: vi.fn(),
+      setupTextureFragments: vi.fn(),
+      setUniforms: vi.fn(),
+      setupTextures: vi.fn(),
+    });
+    scenes.globe.add(tile);
+    tile._update(changed(true));
+    return tile;
+  }
+
+  // user: render-cost-follows-drawn
+  it("leaves hidden tiles out of the render's matrix update", () => {
+    const scenes = { globe: new Scene() };
+    const tiles = Array.from({ length: 1001 }, () => shownTile(scenes));
+    for (const tile of tiles.slice(1)) tile._update(changed(false));
+    let updates = 0;
+    for (const tile of tiles) {
+      const update = tile.updateMatrixWorld.bind(tile);
+      tile.updateMatrixWorld = (force) => {
+        updates++;
+        update(force);
+      };
+    }
+
+    // What three's `renderer.render` does to the scene it draws.
+    scenes.globe.updateMatrixWorld();
+
+    expect(updates).toBe(1);
+  });
+
+  it("keeps a hidden tile under the globe scene, out of what it draws", () => {
+    const scenes = { globe: new Scene() };
+    const tile = shownTile(scenes);
+
+    tile._update(changed(false));
+
+    const all: unknown[] = [];
+    const drawn: unknown[] = [];
+    scenes.globe.traverse((o) => all.push(o));
+    scenes.globe.traverseVisible((o) => drawn.push(o));
+    expect(all).toContain(tile);
+    expect(drawn).not.toContain(tile);
+    expect(tile.visible).toBe(false);
+  });
+
+  it("puts a tile shown again back in the globe scene", () => {
+    const scenes = { globe: new Scene() };
+    const tile = shownTile(scenes);
+    tile._update(changed(false));
+
+    tile._update(changed(true));
+
+    expect(tile.parent).toBe(scenes.globe);
+    expect(tile.visible).toBe(true);
+  });
+
+  // Picking can draw a tile between the update that shows it and the next
+  // render, which is the first to update its matrices otherwise.
+  it("gives a tile shown again its world matrix before the next render", () => {
+    const scenes = { globe: new Scene() };
+    const tile = shownTile(scenes);
+    tile.position.set(1, 2, 3);
+    tile._update(changed(false));
+
+    tile._update(changed(true));
+
+    expect(tile.matrixWorld.elements.slice(12, 15)).toEqual([1, 2, 3]);
   });
 });
 

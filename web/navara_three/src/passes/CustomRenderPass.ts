@@ -267,37 +267,40 @@ export class CustomRenderPass extends RenderPass {
   // ShaderMaterials), so they are stamped here rather than per-desc. `lit` is
   // a lighting define, not a G-buffer one, hence the forward scenes too.
   //
-  // Runs every frame. A material can appear without any scene-level signal:
-  // added inside a group that is already in the scene (a glTF populating its
-  // group after load), swapped in place on a mesh (`mesh.material = ...`), or
-  // added in the same frame another mesh was removed. It may also compile to
-  // a program that is already cached, so the program count does not change
-  // either. An unstamped material declares no G-buffer outputs and renders
-  // without normal / effect-id / emissive data. The per-material work is
-  // WeakSet-gated, so the per-frame cost is the traversal alone.
+  // Runs every frame, before the first draw. A material can appear without
+  // any scene-level signal: added inside a group that is already in the scene
+  // (a glTF populating its group after load), swapped in place on a mesh
+  // (`mesh.material = ...`), or added in the same frame another mesh was
+  // removed. It may also compile to a program that is already cached, so the
+  // program count does not change either. An unstamped material declares no
+  // G-buffer outputs and renders without normal / effect-id / emissive data.
+  // The per-material work is WeakSet-gated, so the per-frame cost is the
+  // traversal alone. The traversal visits only what this frame can draw, as
+  // three does: a hidden object is stamped by the frame that shows it, and
+  // hidden ones (a tile retention pool holds thousands) cost nothing.
   //
   // A mesh can also leave the G-buffer scenes (its last selective effect
   // removed, see MeshDescWithSelectiveEffect.getPassKey); its material must
   // then stop declaring outputs the forward target has no attachments for.
   // G-buffer scenes are traversed first so a material shared by both sets
-  // keeps its outputs: the G-buffer needs them, the forward pass discards
-  // them.
+  // keeps its outputs while it is drawn in both: the G-buffer needs them, the
+  // forward pass discards them.
   private stampGBufferDefines(): void {
     this.gbufferVisited.clear();
     for (const scene of this.gbufferScenes) {
-      scene.traverse((object) => {
+      scene.traverseVisible((object) => {
         this.forEachMaterial(object, (m) => this.stampGBufferDefine(m));
       });
     }
     for (const scene of this.forwardScenes) {
-      scene.traverse((object) => {
+      scene.traverseVisible((object) => {
         this.forEachMaterial(object, (m) => this.stampForwardDefines(m));
       });
     }
     this.gbufferVisited.clear();
     // Drape shading is opted into here rather than per-desc, so a mesh moved
     // into the draped scene picks it up wherever it came from.
-    this._scenes.draped.traverse((object) => {
+    this._scenes.draped.traverseVisible((object) => {
       this.forEachMaterial(object, (m) =>
         setupMaterialForDrape(
           m,
