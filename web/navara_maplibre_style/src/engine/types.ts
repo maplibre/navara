@@ -353,6 +353,10 @@ export type PropertySpec = {
     | "resolvedImage"
     | "padding"
     | "variableAnchorOffsetCollection";
+  /** For an `array`: the type of its items (`string`, `enum`, `number`, ...). */
+  value?: string;
+  /** For an `array`: its length, when fixed. */
+  length?: number;
   default?: unknown;
   minimum?: number;
   maximum?: number;

@@ -2066,15 +2066,14 @@ describe("MapLibreStylePlugin", () => {
     };
 
     it("uses the first available font of a text-font chosen by the global state", async () => {
-      // MapLibre requires the outputs of a text-font expression to be
-      // literals; maplibre-expr also requires them to have the same length.
+      // MapLibre requires the outputs of a text-font expression to be literals.
       expect(
         await fontOf([
           "match",
           ["global-state", "font"],
           "second",
           ["literal", ["Missing", "Second"]],
-          ["literal", ["Missing", "First"]],
+          ["literal", ["First"]],
         ]),
       ).toBe("Second");
     });

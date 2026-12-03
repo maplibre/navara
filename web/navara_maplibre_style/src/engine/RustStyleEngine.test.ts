@@ -150,6 +150,31 @@ describe("RustStyleEngine", () => {
       expect(filter({ properties: { kind: "water" } })).toBe(false);
     });
 
+    it("compiles expressions that do not read the state beside ones that do", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["+", ["get", "n"], 1],
+        radiusSpec,
+      );
+      expect(radius({ properties: { n: 2 } })).toBe(3);
+
+      const filter = stateEngine.createFilter(
+        [
+          "all",
+          ["==", ["get", "kind"], "park"],
+          ["in", "park", ["global-state", "kinds"]],
+        ],
+        "circle",
+        "Point",
+      );
+      expect(filter({ properties: { kind: "park" } })).toBe(true);
+      const plainFilter = stateEngine.createFilter(
+        ["==", ["get", "kind"], "park"],
+        "circle",
+        "Point",
+      );
+      expect(plainFilter({ properties: { kind: "park" } })).toBe(true);
+    });
+
     it("copies the global state it is given", () => {
       const state = { size: 4 };
       const copyingEngine = new RustStyleEngine();

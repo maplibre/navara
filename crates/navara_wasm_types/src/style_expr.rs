@@ -16,6 +16,8 @@ impl CompiledExpression {
     /// # Arguments
     /// * `expr_json` - Expression array (e.g., ["get", "name"])
     /// * `expected_type` - Optional expected type string: "color", "number", "boolean", "string", "array"
+    /// * `array_item_type` - For "array", the spec's `value`: "string", "enum", "number", ...
+    /// * `array_length` - For "array", the spec's `length`, when it has a fixed one
     /// * `global_state` - Optional `{ key: value }` read by `["global-state", key]`
     ///
     /// Type checking ensures expressions return the correct type for their property,
@@ -24,6 +26,8 @@ impl CompiledExpression {
     pub fn new(
         expr_json: JsValue,
         expected_type: Option<String>,
+        array_item_type: Option<String>,
+        array_length: Option<usize>,
         global_state: Option<JsValue>,
     ) -> Result<CompiledExpression, JsValue> {
         // 1. Deserialize JSON to serde_json::Value
@@ -34,16 +38,11 @@ impl CompiledExpression {
         let expr = parse(&json).map_err(|e| JsValue::from_str(&format!("Parse error: {:?}", e)))?;
 
         // 3. Map expected type string to maplibre-expr Type
-        let expected = expected_type.as_ref().and_then(|t| match t.as_str() {
-            "color" => Some(Type::Color),
-            "number" => Some(Type::Number),
-            "boolean" => Some(Type::Boolean),
-            "string" => Some(Type::String),
-            // "array" => Type::Array requires element type parameter, but MapLibre style specs
-            // only specify "array" without element type info. Skip type checking for generic arrays.
-            "array" => None,
-            _ => None,
-        });
+        let expected = expected_type_of(
+            expected_type.as_deref(),
+            array_item_type.as_deref(),
+            array_length,
+        );
 
         // 4. Type-check expression with expected type
         let expr = typecheck(&expr, expected.as_ref(), false)
@@ -226,6 +225,34 @@ fn expression_context(
         .with_global_state(global_state);
     context.elevation = elevation;
     context
+}
+
+/// The type a property's expression must have, as the style spec's
+/// `getExpectedType` gives it. An "array" is `array<item, length>`, where the
+/// item is the spec's `value` (an `enum` is a string; anything unknown is
+/// `value`) and the length is only set for a fixed-length array.
+fn expected_type_of(
+    expected_type: Option<&str>,
+    array_item_type: Option<&str>,
+    array_length: Option<usize>,
+) -> Option<Type> {
+    match expected_type? {
+        "color" => Some(Type::Color),
+        "number" => Some(Type::Number),
+        "boolean" => Some(Type::Boolean),
+        "string" => Some(Type::String),
+        "array" => {
+            let item = match array_item_type {
+                Some("string" | "enum") => Type::String,
+                Some("number") => Type::Number,
+                Some("boolean") => Type::Boolean,
+                Some("color") => Type::Color,
+                _ => Type::Value,
+            };
+            Some(Type::Array(Box::new(item), array_length))
+        }
+        _ => None,
+    }
 }
 
 /// The `{ key: value }` global state from JS; empty when not given.
@@ -554,6 +581,50 @@ mod tests {
         let context = super::expression_context(0.0, feature, Some(100.0), BTreeMap::new());
         let result = evaluate(&expr, &context).expect("Failed to evaluate");
         assert!(matches!(result, Value::Number(n) if (n - 328.0).abs() < 1e-9));
+    }
+
+    fn typechecks(expr_json: JsonValue, expected: Option<Type>) -> bool {
+        let expr = parse(&expr_json).expect("Failed to parse");
+        typecheck(&expr, expected.as_ref(), false).is_ok()
+    }
+
+    #[test]
+    fn test_array_property_is_typed_by_its_item_and_length() {
+        // `text-font`: array<string>, so lists of different lengths are fine.
+        let text_font = expected_type_of(Some("array"), Some("string"), None);
+        assert!(typechecks(
+            json!([
+                "match",
+                ["get", "w"],
+                "bold",
+                ["literal", ["A"]],
+                ["literal", ["B", "C"]]
+            ]),
+            text_font.clone(),
+        ));
+        // ... but not of numbers.
+        assert!(!typechecks(json!(["literal", [1, 2]]), text_font));
+
+        // `text-variable-anchor`: an `enum` item is a string.
+        assert!(typechecks(
+            json!(["literal", ["top", "bottom"]]),
+            expected_type_of(Some("array"), Some("enum"), None),
+        ));
+
+        // `text-offset`: array<number, 2>.
+        let offset = expected_type_of(Some("array"), Some("number"), Some(2));
+        assert!(typechecks(json!(["literal", [0, 1]]), offset.clone()));
+        assert!(!typechecks(json!(["literal", [0, 1, 2]]), offset));
+    }
+
+    #[test]
+    fn test_expected_type_of_scalars_and_unknown() {
+        assert!(matches!(
+            expected_type_of(Some("color"), None, None),
+            Some(Type::Color)
+        ));
+        assert!(expected_type_of(Some("padding"), None, None).is_none());
+        assert!(expected_type_of(None, None, None).is_none());
     }
 
     #[test]

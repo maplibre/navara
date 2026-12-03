@@ -395,7 +395,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       this.globalState = Object.fromEntries(
         Object.entries(this.parsedStyle.state ?? {}).map(([key, schema]) => [
           key,
-          schema.default ?? null,
+          schema?.default ?? null,
         ]),
       );
       this.engine.setGlobalState(this.globalState);
