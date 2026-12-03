@@ -498,7 +498,7 @@
   },
   "source": {
     "geojson": {
-      "status": "⚠️ Only data, buffer and lineMetrics are applied; other options are ignored",
+      "status": "⚠️ Only data, buffer and lineMetrics are applied; other options are ignored. Without buffer, line layers take 128 and other layers 8",
       "properties": {
         "data": {
           "status": "✅"
