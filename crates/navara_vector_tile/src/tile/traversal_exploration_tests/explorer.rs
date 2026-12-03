@@ -1109,6 +1109,32 @@ impl Explorer {
                 ));
             }
         }
+        // `clear_caches` walks only the tiles the traversal visited, not the
+        // pool (`per-frame-cost-follows-active-tiles`): a rendered tile in
+        // neither would never leave the view, and one in both would be pooled
+        // twice.
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let qt = world
+            .get::<VectorTileQuadtree>(self.scene.quadtree)
+            .unwrap();
+        for handle in tc.rendered_tile_caches.keys() {
+            let active = tc.active_handles.contains(handle);
+            if active == tc.retained.contains_key(handle) {
+                let c = qt.qt.get(*handle).unwrap().coords;
+                return Err(format!(
+                    "per-frame-cost-follows-active-tiles: rendered {:?} is {}",
+                    (c.x, c.y, c.z),
+                    if active {
+                        "both visited and pooled"
+                    } else {
+                        "neither visited nor pooled"
+                    }
+                ));
+            }
+        }
         Ok(())
     }
 

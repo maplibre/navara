@@ -1594,6 +1594,8 @@ pub fn sync_terrain_layer_changes(
         commands.entity(rendered_tile_entity).despawn();
         tc.rendered_tile_caches.remove(&handle);
         tc.requested_tile_caches.remove(&handle);
+        tc.retained.remove(&handle);
+        tc.active_handles.remove(&handle);
 
         // Drop pending terrain-mesh worker tasks tied to this tile.
         rendered_tile.destroy(&mut commands);
@@ -2028,6 +2030,7 @@ fn destroy_terrain_tile(
     tc.rendered_tile_caches.remove(&rendered_tile.tile_handle);
     tc.requested_tile_caches.remove(&rendered_tile.tile_handle);
     tc.retained.remove(&rendered_tile.tile_handle);
+    tc.active_handles.remove(&rendered_tile.tile_handle);
 
     rendered_tile.destroy(commands);
     qt.qt
@@ -2126,7 +2129,7 @@ pub fn clear_caches(
     mut qt: ResMut<TerrainTileQuadtree>,
     mut terrain_qt: ResMut<TerrainInformationQuadtree>,
     mut buf: ResMut<BufferStore>,
-    mut rendered_tiles: Query<(Entity, &mut RenderedTile, &OrderByDistance)>,
+    mut rendered_tiles: Query<&mut RenderedTile>,
     tile_costs: Query<&TileCost>,
     mut meshes: Query<&mut Mesh, (With<TileMeshMarker>, Without<Deleted>)>,
 ) {
@@ -2149,7 +2152,7 @@ pub fn clear_caches(
                 tc.retained.remove(&handle);
                 continue;
             };
-            let Ok((_, mut rendered_tile, _)) = rendered_tiles.get_mut(entity) else {
+            let Ok(mut rendered_tile) = rendered_tiles.get_mut(entity) else {
                 tc.retained.remove(&handle);
                 continue;
             };
@@ -2172,47 +2175,69 @@ pub fn clear_caches(
     }
     tc.is_updated_in_this_frame = false;
 
-    for (rendered_tile_entity_id, mut rendered_tile, _) in
-        rendered_tiles.iter_mut().sort::<&OrderByDistance>().rev()
+    // Only the tiles the traversal visited can have left the view since: the
+    // pooled ones are not walked. A tile leaves once the previous traversal
+    // missed it too, so one that flickers out for a single frame stays (the
+    // one-frame revisit grace).
+    #[cfg(test)]
     {
-        let visited_at = {
-            let tile = qt.qt.get(rendered_tile.tile_handle).unwrap();
-            tile.visited_at
-        };
+        let n = tc.active_handles.len();
+        tc.examined.clear_caches += n;
+    }
+    let last_rendered_frame = tc.last_rendered_frame;
+    let stale: Vec<TileHandle> = tc
+        .active_handles
+        .iter()
+        .copied()
+        .filter(|handle| {
+            qt.qt.get(*handle).is_none_or(|tile| {
+                navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame)
+            })
+        })
+        .collect();
 
-        if tc.last_rendered_frame <= visited_at + 1 {
-            continue;
-        }
-
-        if !tc
+    for handle in stale {
+        tc.active_handles.remove(&handle);
+        let Some(rendered_tile_entity) = tc
             .rendered_tile_caches
-            .contains_key(&rendered_tile.tile_handle)
-        {
+            .get(&handle)
+            .map(|cache| cache.rendered_tile_entity)
+        else {
+            // A requested tile that was never rendered: drop its node.
+            if tc.requested_tile_caches.remove(&handle) {
+                qt.qt
+                    .remove(handle)
+                    .unwrap()
+                    .destroy(&mut commands, &mut buf);
+            }
             continue;
-        }
+        };
 
         if ledger.enabled() {
             // Retain: hide the mesh but keep the entity, the quadtree nodes,
             // and the terrain data alive so a revisit reactivates the tile
             // without refetching.
-            if !tc.retained.contains_key(&rendered_tile.tile_handle) {
-                tc.activate_rendered_tile(&rendered_tile.tile_handle, &mut meshes, false);
-                let cost = tc
-                    .rendered_tile_caches
-                    .get(&rendered_tile.tile_handle)
-                    .and_then(|cache| cache.mesh_entity)
-                    .and_then(|e| tile_costs.get(e).ok())
-                    .copied()
-                    .unwrap_or_default();
-                let retained_at = tc.last_rendered_frame;
-                tc.retained.insert(
-                    rendered_tile.tile_handle,
-                    RetainedEntry { retained_at, cost },
-                );
-            }
+            tc.activate_rendered_tile(&handle, &mut meshes, false);
+            let cost = tc
+                .rendered_tile_caches
+                .get(&handle)
+                .and_then(|cache| cache.mesh_entity)
+                .and_then(|e| tile_costs.get(e).ok())
+                .copied()
+                .unwrap_or_default();
+            tc.retained.insert(
+                handle,
+                RetainedEntry {
+                    retained_at: last_rendered_frame,
+                    cost,
+                },
+            );
             continue;
         }
 
+        let Ok(mut rendered_tile) = rendered_tiles.get_mut(rendered_tile_entity) else {
+            continue;
+        };
         destroy_terrain_tile(
             &mut commands,
             &mut tc,
@@ -2220,43 +2245,9 @@ pub fn clear_caches(
             &mut terrain_qt,
             &mut buf,
             &meshes,
-            rendered_tile_entity_id,
+            rendered_tile_entity,
             &mut rendered_tile,
         );
-    }
-
-    let mut removed_handles = vec![];
-    for handle in tc.requested_tile_caches.iter() {
-        let tile_handle = *handle;
-
-        // Retained tiles keep their `requested_tile_caches` entry; their
-        // quadtree node must stay alive until eviction. Rendered tiles are
-        // handled (retained or destroyed) by the loop above.
-        if tc.retained.contains_key(&tile_handle)
-            || tc.rendered_tile_caches.contains_key(&tile_handle)
-        {
-            continue;
-        }
-
-        let visited_at = {
-            let tile = qt.qt.get(tile_handle).unwrap();
-            tile.visited_at
-        };
-
-        if tc.last_rendered_frame <= visited_at + 1 {
-            continue;
-        }
-
-        qt.qt
-            .remove(tile_handle)
-            .unwrap()
-            .destroy(&mut commands, &mut buf);
-
-        removed_handles.push(tile_handle);
-    }
-
-    for removed in removed_handles {
-        tc.requested_tile_caches.remove(&removed);
     }
 }
 
@@ -2275,30 +2266,31 @@ pub fn enforce_memory_budget(
     mut rendered_tiles: Query<(Entity, &mut RenderedTile, &OrderByDistance)>,
     meshes: Query<&mut Mesh, (With<TileMeshMarker>, Without<Deleted>)>,
     tile_costs: Query<&TileCost>,
+    changed_costs: Query<(Entity, &TileMeshMarker, &TileCost), Changed<TileCost>>,
 ) {
-    // Purge entries that were revisited (traversal reactivated them) or
-    // whose tile no longer exists. `survives_purge` shares the one-frame
-    // revisit grace with the other layer caches (see `navara_memory::eviction`).
-    let last_rendered_frame = tc.last_rendered_frame;
-    let rendered_tile_caches = std::mem::take(&mut tc.rendered_tile_caches);
-    tc.retained.retain(|handle, entry| {
-        let Some(tile) = qt.qt.get(*handle) else {
-            return false;
-        };
-        let Some(cache) = rendered_tile_caches.get(handle) else {
-            return false;
-        };
-        if !navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame) {
-            return false;
+    // A pooled tile's cost keeps changing (it frees its drape memory once it
+    // is no longer drawn), so its entry follows the mesh's `TileCost`. Only
+    // the costs that changed are looked at: a revisited tile left the pool
+    // where the traversal reached it (`TileCacheManager::visit`), and every
+    // destroy path drops its tile's entry.
+    for (entity, marker, cost) in &changed_costs {
+        if tc
+            .rendered_tile_caches
+            .get(&marker.handle)
+            .and_then(|cache| cache.mesh_entity)
+            != Some(entity)
+        {
+            continue;
         }
-        // A pooled tile's cost keeps changing (it frees its drape memory once
-        // it is no longer drawn), so the entry follows the mesh's `TileCost`.
-        if let Some(cost) = cache.mesh_entity.and_then(|e| tile_costs.get(e).ok()) {
+        #[cfg(test)]
+        {
+            tc.examined.purge += 1;
+        }
+        if let Some(entry) = tc.retained.get_mut(&marker.handle) {
             entry.cost = *cost;
         }
-        true
-    });
-    tc.rendered_tile_caches = rendered_tile_caches;
+    }
+    let last_rendered_frame = tc.last_rendered_frame;
 
     if ledger.budget_bytes.is_none() {
         return;
@@ -2508,6 +2500,7 @@ mod memory_budget_tests {
                 prefetched: false,
             },
         );
+        tc.active_handles.insert(handle);
         tc.last_rendered_frame = 2;
         tc.is_updated_in_this_frame = true;
         app.insert_resource(tc);

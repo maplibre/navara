@@ -138,10 +138,30 @@ same `RetainedEntry { retained_at, cost }`:
 
 With the budget disabled these systems destroy unvisited tiles exactly as
 before; with it enabled they *deactivate* into the pool instead (the entity and
-its buffers stay alive, rendering stops). A pooled tile that is visited again
-is simply purged from the pool and reactivated — no refetch, no re-decode.
-`eviction::survives_purge` gives this a one-frame grace so a tile that flickers
-out of the traversal for a single frame survives an immediate pan-back.
+its buffers stay alive, rendering stops). A drawn tile is pooled only past the
+one-frame revisit grace (`eviction::survives_purge`: it missed the latest
+traversal and the one before), so a tile that flickers out of the traversal
+for a single frame stays drawn.
+
+The pool holds thousands of tiles after a long session, so the terrain and
+vector cache passes (`clear_caches`, `enforce_memory_budget`) do not walk it
+every frame:
+
+- The traversal records each tile it visits in the cache's `active_handles`
+  (`TileCacheManager::visit`), and `clear_caches` walks only those (raster's
+  `clear_raster_caches` does the same).
+- A pooled tile the traversal reaches again leaves the pool right there and is
+  reactivated — no refetch, no re-decode — so eviction never takes it.
+- A pool entry's cost follows its tile's `TileCost`, which keeps changing while
+  pooled (a terrain tile frees its drape memory once it is no longer drawn; a
+  vector tile's features report growth): `enforce_memory_budget` updates the
+  entries whose `TileCost` changed (`Changed<TileCost>`, a change-tick check
+  per tile), not every entry.
+- Every destroy path drops the tile's pool entry, so no pass has to look for
+  entries whose tile is gone.
+
+The pool itself is walked only once usage is over the budget, to pick the
+eviction candidates.
 
 ## Eviction
 

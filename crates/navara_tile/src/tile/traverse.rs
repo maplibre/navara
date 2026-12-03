@@ -149,6 +149,7 @@ pub fn traverse_terrain(
                 .take()
                 .filter(|_| tile.visited_at == previous_traversal_frame);
             begin_traverse_terrain(ellipsoid, occluder, exaggeration, frame, tile);
+            tc.visit(handle);
             since
         }
         None => unreachable!(),
@@ -3455,5 +3456,206 @@ mod tests {
         for e in child_meshes {
             assert!(mesh_active(&app, e), "child mesh stays active while culled");
         }
+    }
+
+    // ----- per-frame cost of the retention pool ------------------------------
+
+    /// Tiles of a past view in the retention pool.
+    const POOLED: usize = 2000;
+
+    /// [`POOLED`] tiles far from the view, pooled as `clear_caches` leaves
+    /// them: rendered, still requested, their mesh hidden, last visited two
+    /// frames ago or earlier. Returns their meshes.
+    fn pool_past_view(app: &mut App) -> Vec<Entity> {
+        // Frames 1 and 2 pass, so a tile visited at frame 0 is past the
+        // one-frame revisit grace.
+        app.update();
+        app.update();
+        let mut meshes = Vec::with_capacity(POOLED);
+        for i in 0..POOLED {
+            // z12 tiles near lng -180°: behind the horizon of `test_camera`.
+            let coords = (i % 64, 2048 + i / 64, 12);
+            let handle = app
+                .world_mut()
+                .resource_mut::<TerrainTileQuadtree>()
+                .qt
+                .initialize_leaf(coords, &new_tile)
+                .unwrap();
+            let cost = navara_memory::TileCost { cpu: 0, gpu_est: 1 };
+            let mesh_entity = app
+                .world_mut()
+                .spawn((
+                    TileMeshMarker {
+                        handle,
+                        ready_parent_tile_handle: None,
+                    },
+                    Mesh {
+                        fill_quadrants: 0,
+                        vertices: 0,
+                        uvs: 0,
+                        indices: 0,
+                        active: false,
+                        render_order: 0,
+                        aabb: Aabb::default(),
+                        normals: None,
+                        skirt_vertices: None,
+                        skirt_uvs: None,
+                        skirt_indices: None,
+                        skirt_normals: None,
+                        heights: None,
+                        skirt_heights: None,
+                        min_height: 0.,
+                        max_height: 0.,
+                        watermask: None,
+                    },
+                    cost,
+                ))
+                .id();
+            let rendered_tile_entity = app
+                .world_mut()
+                .spawn((
+                    RenderedTile {
+                        tile_handle: handle,
+                        ..Default::default()
+                    },
+                    OrderByDistance {
+                        sse: 0.,
+                        distance: 0.,
+                    },
+                ))
+                .id();
+            let mut tc = app.world_mut().resource_mut::<TileCacheManager>();
+            tc.rendered_tile_caches.insert(
+                handle,
+                RenderedTileCache {
+                    mesh_entity: Some(mesh_entity),
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    rendered_tile_entity,
+                    mesh_prepared: true,
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+            tc.requested_tile_caches.insert(handle);
+            tc.retained.insert(
+                handle,
+                navara_memory::RetainedEntry {
+                    retained_at: 0,
+                    cost,
+                },
+            );
+            meshes.push(mesh_entity);
+        }
+        meshes
+    }
+
+    fn reset_examined(app: &mut App) {
+        app.world_mut().resource_mut::<TileCacheManager>().examined = Default::default();
+    }
+
+    /// The per-frame cache passes cost what is in view, not what the retention
+    /// pool holds (`user: per-frame-cost-follows-active-tiles`): the view is
+    /// the root alone, under a memory budget it never exceeds.
+    #[test]
+    fn cache_passes_examine_the_tiles_in_view_and_the_changed_pool_entries_only() {
+        let (mut app, root) = terrain_app_with_root();
+        app.insert_resource(TargetHandle(root));
+        spawn_layer(&mut app, raster_layer("a", 0, 20), Order(0));
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: Some(u64::MAX),
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.init_resource::<navara_memory::SsePressure>();
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                |mut tc: ResMut<TileCacheManager>| tc.is_updated_in_this_frame = true,
+                crate::tile::system::clear_caches,
+                crate::tile::system::enforce_memory_budget,
+            )
+                .chain(),
+        );
+        let meshes = pool_past_view(&mut app);
+        // The first purge sees every pooled cost as new.
+        for _ in 0..3 {
+            app.update();
+        }
+
+        reset_examined(&mut app);
+        app.update();
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.retained.len(), POOLED, "precondition: the pool stays");
+        assert!(
+            tc.examined.clear_caches <= 1,
+            "clear_caches examined {} tiles with the root alone in view",
+            tc.examined.clear_caches
+        );
+        assert_eq!(
+            tc.examined.purge, 0,
+            "the purge examined pool entries whose cost did not change"
+        );
+
+        // A pooled tile's cost changes (its drape memory is freed): its entry
+        // is the only one the purge examines, and it takes the new cost.
+        app.world_mut()
+            .entity_mut(meshes[7])
+            .insert(navara_memory::TileCost {
+                cpu: 0,
+                gpu_est: 40,
+            });
+        reset_examined(&mut app);
+        app.update();
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.examined.purge, 1);
+        let handle = app.world().get::<TileMeshMarker>(meshes[7]).unwrap().handle;
+        assert_eq!(tc.retained[&handle].cost.gpu_est, 40);
+    }
+
+    /// A pooled tile the traversal reaches again leaves the pool in that pass:
+    /// it is in view, so eviction must not take it.
+    #[test]
+    fn a_pooled_tile_in_view_leaves_the_pool_when_the_traversal_reaches_it() {
+        let (mut app, root) = terrain_app_with_root();
+        app.insert_resource(TargetHandle(root));
+        spawn_layer(&mut app, raster_layer("a", 0, 20), Order(0));
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: Some(u64::MAX),
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.init_resource::<navara_memory::SsePressure>();
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                crate::tile::system::clear_caches,
+                crate::tile::system::enforce_memory_budget,
+            )
+                .chain(),
+        );
+        pool_past_view(&mut app);
+        app.world_mut()
+            .resource_mut::<TileCacheManager>()
+            .retained
+            .insert(
+                root,
+                navara_memory::RetainedEntry {
+                    retained_at: 0,
+                    cost: Default::default(),
+                },
+            );
+
+        app.update();
+
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(!tc.retained.contains_key(&root));
+        assert_eq!(tc.retained.len(), POOLED);
     }
 }

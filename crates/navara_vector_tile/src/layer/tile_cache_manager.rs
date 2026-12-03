@@ -15,8 +15,12 @@ pub struct TileCacheManager {
     pub wanted_data: FxHashMap<TileHandle, Priority>,
     /// Tiles that left the view but are kept alive (deactivated) until the
     /// memory budget forces eviction. Keys are also present in
-    /// `rendered_tile_caches`.
+    /// `rendered_tile_caches`, and never in `active_handles`.
     pub retained: FxHashMap<TileHandle, RetainedEntry>,
+    /// The tiles a traversal visited since they were last pooled or
+    /// destroyed. `clear_caches` walks these instead of every rendered tile,
+    /// so its cost follows the view, not the retention pool.
+    pub active_handles: FxHashSet<TileHandle>,
     pub last_rendered_frame: usize,
     /// The frame of the traversal before the latest one: a tile it reached
     /// (`visited_at`) and the latest one culls has just left the view.
@@ -38,6 +42,18 @@ pub struct TileCacheManager {
     /// How far above its terrain a tile's AABB is raised for frustum culling,
     /// in meters. Set by `update_tiles` before each traversal.
     pub feature_height_margin: f64,
+    #[cfg(test)]
+    pub(crate) examined: PassVisits,
+}
+
+/// How many tiles or pool entries the per-frame cache passes examined.
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct PassVisits {
+    /// Tiles `clear_caches` examined.
+    pub(crate) clear_caches: usize,
+    /// Pool entries `enforce_memory_budget` examined before deciding to evict.
+    pub(crate) purge: usize,
 }
 
 /// The coordinates of the tiles taken back for no data and of the tiles
@@ -52,6 +68,14 @@ pub struct DrapeDropScratch {
 impl TileCacheManager {
     pub fn has_same_rendered_tile(&self, handle: &TileHandle, target: &Entity) -> bool {
         self.rendered_tile_caches.get(handle) == Some(target)
+    }
+
+    /// Records that the traversal stamps `handle` visited. A pooled tile
+    /// leaves the pool: it is in view again, so it is reactivated, never
+    /// evicted.
+    pub fn visit(&mut self, handle: TileHandle) {
+        self.active_handles.insert(handle);
+        self.retained.remove(&handle);
     }
 
     /// Whether the traversal that just ended left a tile's drape source
