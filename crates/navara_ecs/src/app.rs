@@ -81,6 +81,11 @@ impl bevy_app::Plugin for Plugin {
         // spawned by command: applying it after the update lands it in the
         // same frame as the other features' materials.
         app.configure_sets(Update, UpdatePolygonSet.after(VectorTileSet::Prepare));
+        // The features of a pooled tile the traversal reaches again wake in
+        // `clear_caches` (`VectorTileSet::Process`) by command: the
+        // `emit_dormant_change` of an `UpdatePolygon` applied after the wake
+        // would put a feature in view back to sleep.
+        app.configure_sets(Update, UpdatePolygonSet.before(VectorTileSet::Process));
 
         // The deferred-eviction credit (`pending_evicted_gpu_bytes`) must be
         // cleared only AFTER the previous frame's evicted meshes are despawned
@@ -161,6 +166,13 @@ mod test {
         let schedule = update_schedule(&mut app);
         assert_runs_before(schedule, FeatureTransferSet, VectorTileSet::Prepare);
         assert_runs_before(schedule, VectorTileSet::Prepare, UpdatePolygonSet);
+    }
+
+    #[test]
+    fn polygon_updates_apply_before_the_tile_cache_passes() {
+        let mut app = crate::App::new();
+        let schedule = update_schedule(&mut app);
+        assert_runs_before(schedule, UpdatePolygonSet, VectorTileSet::Process);
     }
 
     /// A polygon takes a layer update in the frame of the update, as the other
@@ -272,6 +284,21 @@ mod test {
     /// draped (its pooled tile may still back the drape), one is not.
     #[test]
     fn the_frontend_follows_the_features_of_a_pooled_tile() {
+        follow_a_pooled_tile(LayerKind::Mvt);
+    }
+
+    /// The same for a tiled GeoJSON layer, whose update takes another path.
+    #[test]
+    fn the_frontend_follows_the_features_of_a_pooled_geojson_tile() {
+        follow_a_pooled_tile(LayerKind::GeoJson);
+    }
+
+    enum LayerKind {
+        Mvt,
+        GeoJson,
+    }
+
+    fn follow_a_pooled_tile(kind: LayerKind) {
         use navara_feature_component::{
             batch::BatchedFeature, id::FeatureId, polygon::PolygonMarker, polyline::PolylineMarker,
         };
@@ -330,6 +357,7 @@ mod test {
                         feature_id: batched,
                         render_info: navara_feature_component::render::PolygonRenderInformation {
                             should_be_texturized: true,
+                            is_rendered: true,
                             ..Default::default()
                         },
                         extent: None,
@@ -355,7 +383,10 @@ mod test {
                         geometry: Default::default(),
                         transform: navara_math::Transform::default(),
                         feature_id: batched,
-                        render_info: Default::default(),
+                        render_info: navara_feature_component::render::PolylineRenderInformation {
+                            is_rendered: true,
+                            ..Default::default()
+                        },
                         extent: Default::default(),
                         feature_batch_id: 0,
                         batch_length: 0,
@@ -416,20 +447,28 @@ mod test {
 
         // A layer update while it is pooled: its drape may bake it.
         let world = app.app.world_mut();
-        world.spawn(UpdateMvtLayerMarker {
-            layer_id: "layer".to_string(),
-            appearance: Appearance::Polygon(PolygonMaterial {
+        for appearance in [
+            Appearance::Polygon(PolygonMaterial {
                 color: NEW,
                 ..Default::default()
             }),
-        });
-        world.spawn(UpdateMvtLayerMarker {
-            layer_id: "layer".to_string(),
-            appearance: Appearance::Polyline(PolylineMaterial {
+            Appearance::Polyline(PolylineMaterial {
                 color: NEW,
                 ..Default::default()
             }),
-        });
+        ] {
+            let layer_id = "layer".to_string();
+            match kind {
+                LayerKind::Mvt => world.spawn(UpdateMvtLayerMarker {
+                    layer_id,
+                    appearance,
+                }),
+                LayerKind::GeoJson => world.spawn(navara_layer::UpdateGeoJsonLayerMarker {
+                    layer_id,
+                    appearance,
+                }),
+            };
+        }
         app.update(0.);
         receive(&mut app, &mut frontend);
         assert!(renderables.iter().all(|e| {

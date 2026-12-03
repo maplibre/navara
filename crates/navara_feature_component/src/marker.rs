@@ -27,6 +27,6 @@ pub struct DormantAfterCommit;
 pub fn emit_dormant_change(commands: &mut Commands, feature: Entity) {
     commands
         .entity(feature)
-        .remove::<Dormant>()
-        .insert(DormantAfterCommit);
+        .try_remove::<Dormant>()
+        .try_insert(DormantAfterCommit);
 }

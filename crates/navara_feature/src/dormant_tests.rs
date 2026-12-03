@@ -24,6 +24,9 @@ use navara_tile_component::{TerrainExaggeration, TerrainTileQuadtree};
 use navara_worker::construct_polygon_batched_feature::{
     ConstructPolygonBatchedFeatureParameters, ConstructPolygonBatchedFeatureResult,
 };
+use navara_worker::construct_polyline_batched_feature::{
+    ConstructPolylineBatchedFeatureParameters, ConstructPolylineBatchedFeatureResult,
+};
 
 use crate::{FeatureVisits, event::commit, polygon, polyline};
 
@@ -307,6 +310,53 @@ fn a_construction_landing_for_a_dormant_feature_is_transferred() {
         .get_mut::<BatchedFeature>(batched)
         .unwrap()
         .construct_polygon_feature = Some(task);
+
+    app.update();
+
+    let renderable = app
+        .world()
+        .get::<FeatureId>(batched)
+        .unwrap()
+        .0
+        .expect("the landed construction is transferred while the tile is pooled");
+    assert_eq!(take_emitted(&mut app).added, vec![renderable]);
+    assert!(app.world().entity(renderable).contains::<Dormant>());
+}
+
+/// The polyline twin of
+/// [`a_construction_landing_for_a_dormant_feature_is_transferred`].
+#[test]
+fn a_construction_landing_for_a_dormant_polyline_is_transferred() {
+    let mut app = feature_app();
+    app.add_systems(Update, polyline::system::transfer_batched_mesh);
+    app.add_systems(PostUpdate, commit);
+    let batched = app
+        .world_mut()
+        .spawn((
+            PolylineMarker,
+            PolylineMaterial::default(),
+            batched_feature(),
+            Dormant,
+        ))
+        .id();
+    let task = app
+        .world_mut()
+        .spawn((
+            ConstructPolylineBatchedFeatureParameters {
+                batched_feature: batched,
+                flat: false,
+                tile_extent: None,
+            },
+            ConstructPolylineBatchedFeatureResult {
+                extent: Default::default(),
+                geometry: Default::default(),
+            },
+        ))
+        .id();
+    app.world_mut()
+        .get_mut::<BatchedFeature>(batched)
+        .unwrap()
+        .construct_polyline_feature = Some(task);
 
     app.update();
 
