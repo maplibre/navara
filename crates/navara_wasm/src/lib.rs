@@ -173,11 +173,15 @@ impl Core {
             return;
         };
 
+        // The frontend attaches a sample (with `terrain_distance_current`) to
+        // the events that start a gesture or zoom, unless it cannot apply.
         if matches!(
             input.r#type,
             InputType::MouseDown | InputType::Wheel | InputType::TouchStart
-        ) {
-            self.app.set_terrain_pick_distance(input.terrain_distance);
+        ) && let Some(current) = input.terrain_distance_current
+        {
+            self.app
+                .set_terrain_pick_distance(input.terrain_distance, current);
         }
 
         // Re-anchor the cursor position on mousedown: while the window is

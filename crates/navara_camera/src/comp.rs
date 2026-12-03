@@ -215,7 +215,12 @@ pub struct CameraController {
     pub follow_target_cur: Option<Vec3>,
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
+    /// Distance from the camera to the surface at the center of the view:
+    /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
+    /// along with each zoom step since.
     pub terrain_hit_distance: Option<f64>,
+    /// The point the last sample reached along the view ray it was taken on.
+    pub terrain_hit_point: Option<Vec3>,
 }
 
 impl CameraController {
@@ -232,7 +237,46 @@ impl CameraController {
         let radius = to.length();
         radius <= self.minimum_camera_radius() && radius < from.length()
     }
+
+    /// [`Self::zoom_duration`], or the smallest positive duration when it is
+    /// not positive, so such a zoom input moves the camera in its first frame.
+    pub fn zoom_inertia_duration(&self) -> f32 {
+        self.zoom_duration.max(f32::MIN_POSITIVE)
+    }
+
+    /// Takes a distance the frontend measured to the surface at the center of
+    /// the view (`None`: nothing there). A `current` sample, measured at the
+    /// camera's present pose, replaces what was kept. An older one, measured
+    /// before the camera's last moves, is bounded by the distance kept since
+    /// while the point that distance reaches still lies on the view ray (only
+    /// zoom and orbiting that point moved the camera): during a zoom toward
+    /// the surface an older sample is too far.
+    pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
+        let distance = match (current, sample, self.tracked_terrain_distance(camera)) {
+            (true, sample, _) => sample,
+            (false, Some(sample), Some(tracked)) => Some(sample.min(tracked)),
+            (false, sample, tracked) => sample.or(tracked),
+        };
+        self.terrain_hit_distance = distance;
+        self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
+    }
+
+    /// Distance along the view ray to [`Self::terrain_hit_point`], when the
+    /// point lies on the ray ahead.
+    fn tracked_terrain_distance(&self, camera: &Transform) -> Option<f64> {
+        let to_point = self.terrain_hit_point? - camera.translation;
+        let forward = camera.forward();
+        let along = to_point.dot(forward);
+        let off = (to_point - forward * along).length();
+        (along > 0. && off <= ON_VIEW_RAY * along.max(1.)).then_some(along)
+    }
 }
+
+/// A measured point counts as on the view ray within this fraction of its
+/// distance from it (or this many meters, nearer than 1 m), far above the
+/// rounding a zoom along the ray leaves and far below any rotation or
+/// translation of the camera.
+const ON_VIEW_RAY: FloatType = 1e-6;
 
 impl Default for CameraController {
     fn default() -> Self {
@@ -258,6 +302,7 @@ impl Default for CameraController {
             follow_target_pre: None,
             follow_offset: None,
             terrain_hit_distance: None,
+            terrain_hit_point: None,
         }
     }
 }
@@ -268,8 +313,12 @@ pub struct CameraInertia {
     pub spin_time: f32,
     pub translate: Vec3,
     pub translate_time: f32,
+    /// Distance the current zoom input moves the camera back along its view
+    /// ray over the inertia (negative: forward).
     pub zoom: FloatType,
     pub zoom_time: f32,
+    /// Eased progress of [`Self::zoom`] already applied, from 0 to 1.
+    pub zoom_progress: FloatType,
     pub pan: Vec3,
 }
 
@@ -282,6 +331,7 @@ impl Default for CameraInertia {
             translate_time: 500.,
             zoom: 0.,
             zoom_time: 100.,
+            zoom_progress: 1.,
             pan: Vec3::ZERO,
         }
     }
@@ -298,6 +348,7 @@ impl CameraInertia {
     pub fn zoom(&mut self, v: f64) {
         self.zoom = v;
         self.zoom_time = 0.;
+        self.zoom_progress = 0.;
         self.spin = Vec3::ZERO;
         self.translate = Vec3::ZERO;
     }
@@ -316,7 +367,7 @@ impl CameraInertia {
 
         self.spin_time = controller.spin_duration;
         self.translate_time = controller.translate_duration;
-        self.zoom_time = controller.zoom_duration;
+        self.zoom_time = controller.zoom_inertia_duration();
     }
 }
 
