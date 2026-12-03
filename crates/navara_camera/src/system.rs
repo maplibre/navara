@@ -538,11 +538,10 @@ fn is_camera_moving(inertia: &CameraInertia, controller: &CameraController) -> b
 
 pub(crate) fn commit(transform: &mut Transform, orbit: &mut Orbit) {
     let quat = orbit.horizon_quat * orbit.vertical_quat;
-    let rotated_local_position = quat * orbit.local_position;
     let rotated_local_up = quat * orbit.local_up;
     let rotated_local_forward = quat * orbit.local_forward;
 
-    let world_position = orbit.pivot + (orbit.world_quat * rotated_local_position);
+    let world_position = orbit.world_position();
     let world_up = orbit.world_quat * rotated_local_up;
     let world_forward = orbit.world_quat * rotated_local_forward;
 
@@ -732,11 +731,17 @@ fn get_tilt_quat_by_ray(
     frustum: &CameraFrustum,
     ellipsoid: Ellipsoid<f64>,
     terrain_hit_distance: Option<f64>,
+    kept: &mut Option<f64>,
 ) -> (Vec3, Quat) {
     let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
     let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-    let t = terrain_hit_distance.or_else(|| pivot_distance(transform, &ray, ellipsoid));
-    let center = if let Some(t) = t {
+    // A drag turns around the point it took at its start, which stays on the
+    // view ray at that distance: measured again, from below the surface (or
+    // once the drag took the camera there) it would move.
+    if kept.is_none() {
+        *kept = terrain_hit_distance.or_else(|| pivot_distance(transform, &ray, ellipsoid));
+    }
+    let center = if let Some(t) = *kept {
         ray.get_point(t)
     } else {
         // If no intersection found, find the intersection point from the camera forward and the distance from the surface.
@@ -788,6 +793,8 @@ fn handle_tilt(
         || (((!is_ctrl || !mb.pressed(MouseButton::Left)) && !mb.pressed(MouseButton::Right))
             && !touch_tilt)
     {
+        // No drag: the next one takes its own pivot.
+        orbit.tilt_pivot_distance = None;
         return;
     }
 
@@ -805,6 +812,7 @@ fn handle_tilt(
         frustum,
         ellipsoid,
         controller.terrain_hit_distance,
+        &mut orbit.tilt_pivot_distance,
     );
 
     orbit.set_quat(transform, enu_quat, center, true);
@@ -1057,7 +1065,15 @@ fn apply_inertia(
     transform: &Transform,
     duration: f32,
 ) {
+    let turned = (orbit.horizon_quat, orbit.vertical_quat);
     apply_spin(orbit, inertia, controller, transform);
+    // A tilt turns the camera around a point other than the globe center, so
+    // it can take the camera below the floor, which it stops at as zoom does.
+    if orbit.is_tilting
+        && controller.sinks_below_floor(transform.translation, orbit.world_position())
+    {
+        (orbit.horizon_quat, orbit.vertical_quat) = turned;
+    }
     apply_zoom(orbit, inertia, controller, duration);
 }
 
@@ -1292,7 +1308,8 @@ pub(crate) fn apply_camera_change(
     transform.translation = world_position;
     transform.look_to(world_forward, world_up);
 
-    let (center, enu_quat) = get_tilt_quat_by_ray(window, transform, frustum, WGS84_64, None);
+    let (center, enu_quat) =
+        get_tilt_quat_by_ray(window, transform, frustum, WGS84_64, None, &mut None);
 
     // Update orbit state with new quaternion
     orbit.set_quat(transform, enu_quat, center, true);
@@ -2150,31 +2167,102 @@ mod test {
         );
     }
 
-    /// A small tilt from below the ellipsoid moves the camera about as far as
-    /// the same tilt from its mirror image above, and looking level by less
-    /// than twice its depth: it turns around the point at the distance zoom
-    /// scales with, not where the view ray leaves the globe on its far side.
-    /// That point is measured again on each frame of the drag, from below at
-    /// the distance back to the surface, which a tilt changes: over several
-    /// frames the two differ by up to a third.
+    /// A tilt drag turns the camera around the point it took at its start,
+    /// above the ellipsoid or below it, either way and over many frames: the
+    /// camera stays at the same distance from that point. Below the
+    /// ellipsoid the point is at the distance zoom scales with, not where the
+    /// view ray leaves the globe on its far side, so a drag toward straight
+    /// down moves the camera as far as from its mirror image above.
     ///
     /// user: below-surface-mirrors-above
     #[test]
-    fn a_tilt_from_below_the_surface_moves_like_its_mirror_above() {
+    fn a_tilt_from_below_the_surface_turns_around_a_fixed_point() {
         for depth in [30., 2000.] {
-            for (frames, tolerance) in [(1, 0.05), (3, 0.4)] {
-                let above = ZoomRig::over_tokyo_bay(depth).tilt(5., frames);
-                let below = ZoomRig::under_tokyo_bay(depth, -41.).tilt(5., frames);
-                assert!(
-                    above > 0. && (below / above - 1.).abs() < tolerance,
-                    "{depth} m, {frames} frames: a tilt moved the camera {below} m from below, {above} m from above"
-                );
+            type Start = fn(f64) -> ZoomRig;
+            type Measure = fn(&Transform) -> f64;
+            let starts: [(&str, Start, Measure); 2] = [
+                ("above", ZoomRig::over_tokyo_bay, distance_along_view),
+                (
+                    "below",
+                    |d| ZoomRig::under_tokyo_bay(d, -41.),
+                    distance_behind,
+                ),
+            ];
+            for (name, start, pivot_distance) in starts {
+                for dy in [5., -5.] {
+                    let mut rig = start(depth);
+                    let camera = rig.camera();
+                    let radius = pivot_distance(&camera);
+                    let pivot = camera.translation + camera.forward() * radius;
+                    rig.app
+                        .world_mut()
+                        .resource_mut::<ButtonInput<MouseButton>>()
+                        .press(MouseButton::Right);
+                    for frame in 1..=60 {
+                        rig.app.world_mut().write_message(MouseMotion {
+                            delta: [0., dy].into(),
+                        });
+                        rig.frame(1000. / 60.);
+                        let off = (rig.camera().translation - pivot).length() / radius - 1.;
+                        assert!(
+                            off.abs() < 1e-6,
+                            "{depth} m {name}, dy {dy}, frame {frame}: {off} of the radius off the pivot sphere"
+                        );
+                    }
+                }
             }
-            // Looking level, it turns around the point at its depth.
-            let level = ZoomRig::under_tokyo_bay(depth, 0.).tilt(5., 3);
+            let above = ZoomRig::over_tokyo_bay(depth).tilt(5., 60);
+            let below = ZoomRig::under_tokyo_bay(depth, -41.).tilt(5., 60);
             assert!(
-                level > 0. && level < 2. * depth,
-                "{depth} m: a tilt looking level moved the camera {level} m"
+                above > 0. && (below / above - 1.).abs() < 0.01,
+                "{depth} m: a tilt moved the camera {below} m from below, {above} m from above"
+            );
+        }
+    }
+
+    /// A tilt drag after a zoom turns around the point at its own distance,
+    /// not at the distance the drag before it kept.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_new_tilt_drag_takes_its_own_pivot() {
+        let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
+        rig.tilt(5., 10);
+        rig.wheel(-100., 60.);
+        let camera = rig.camera();
+        let radius = distance_behind(&camera);
+        let pivot = camera.translation + camera.forward() * radius;
+        let moved = rig.tilt(-5., 10);
+        let off = (rig.camera().translation - pivot).length() / radius - 1.;
+        assert!(
+            moved > 0. && off.abs() < 1e-6,
+            "moved {moved} m, {off} of the radius off the new pivot sphere"
+        );
+    }
+
+    /// A tilt stops at `minimumZoomDistance` as zoom does: with the floor
+    /// 100 m below a camera 2,000 m below the ellipsoid, a drag toward level
+    /// never takes the camera under it.
+    #[test]
+    fn a_tilt_stops_at_the_minimum_distance() {
+        let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
+        let radius = rig.camera().translation.length();
+        rig.controller().minimum_zoom_distance = radius - 100.;
+        let floor = rig.controller().minimum_camera_radius();
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        for frame in 1..=60 {
+            rig.app.world_mut().write_message(MouseMotion {
+                delta: [0., -5.].into(),
+            });
+            rig.frame(1000. / 60.);
+            let radius = rig.camera().translation.length();
+            assert!(
+                radius >= floor,
+                "frame {frame}: {} m below the floor",
+                floor - radius
             );
         }
     }

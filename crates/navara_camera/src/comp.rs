@@ -392,6 +392,9 @@ pub struct Orbit {
     pub fixed_rotation_axis: Option<Vec3>,
     pub fixed_rotation_pivot: Option<Vec3>,
     pub is_tilting: bool,
+    /// Distance along the view ray to the point the tilt drag in progress
+    /// turns around, taken when the drag started.
+    pub tilt_pivot_distance: Option<FloatType>,
 }
 
 impl Default for Orbit {
@@ -414,6 +417,7 @@ impl Default for Orbit {
             fixed_rotation_axis: None,
             fixed_rotation_pivot: None,
             is_tilting: false,
+            tilt_pivot_distance: None,
         }
     }
 }
@@ -424,6 +428,12 @@ impl Orbit {
             Some(d) => d,
             None => self.world_quat,
         }
+    }
+
+    /// Where [`crate::system::commit`] puts the camera.
+    pub fn world_position(&self) -> Vec3 {
+        let quat = self.horizon_quat * self.vertical_quat;
+        self.pivot + self.world_quat * (quat * self.local_position)
     }
 
     pub fn set_quat(&mut self, transform: &Transform, world: Quat, center: Vec3, tilt: bool) {
