@@ -1,6 +1,7 @@
 import ThreeView, { Color } from "@navaramap/three";
 
 import { toNavaraColor } from "./adapters/toEvaluatedValue";
+import { isLayerVisible } from "./adapters/toLayerDescription";
 import type { StyleEngine } from "./engine/StyleEngine";
 import type {
   EvaluationContext,
@@ -177,9 +178,7 @@ export class BackgroundHandler {
     // Use precomputed backgroundLayers (already in reverse order) to avoid scanning all layers
     let backgroundLayer: StyleLayer | undefined;
     for (const layer of this.backgroundLayers) {
-      // Check visibility (from layout property)
-      const visibility = layer.layout?.visibility;
-      if (visibility === "none") continue;
+      if (!isLayerVisible(layer, this.engine)) continue;
 
       // Check zoom constraints (minzoom/maxzoom)
       if (layer.minzoom !== undefined && zoom < layer.minzoom) continue;

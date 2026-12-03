@@ -512,6 +512,37 @@ describe("MapLibreStylePlugin", () => {
       expect(view.globe.opacity).toBe(0.7);
     });
 
+    it("should skip background layers whose visibility reads a global state of none", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        state: {
+          shown: { default: "visible" },
+          hidden: { default: "none" },
+        },
+        sources: {},
+        layers: [
+          {
+            id: "shown-background",
+            type: "background",
+            layout: { visibility: ["global-state", "shown"] },
+            paint: { "background-opacity": 0.7 },
+          },
+          {
+            id: "hidden-background",
+            type: "background",
+            layout: { visibility: ["global-state", "hidden"] },
+            paint: { "background-opacity": 0.5 },
+          },
+        ],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      expect(view.globe.opacity).toBe(0.7);
+    });
+
     it("should extract alpha from rgba() color strings", async () => {
       const style: StyleSpecification = {
         version: 8,
@@ -1952,6 +1983,110 @@ describe("MapLibreStylePlugin", () => {
       // Should add only 2 layers: visible-layer and default-visibility-layer
       // hidden-layer (visibility: "none") should be skipped entirely
       expect(view.addLayer).toHaveBeenCalledTimes(2);
+    });
+
+    it("should skip layers whose visibility reads a global state of none", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        state: {
+          shown: { default: "visible" },
+          hidden: { default: "none" },
+        },
+        sources: {
+          "vector-source": {
+            type: "vector",
+            tiles: ["https://example.com/{z}/{x}/{y}.mvt"],
+          },
+        },
+        layers: [
+          {
+            id: "shown-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer1",
+            layout: { visibility: ["global-state", "shown"] },
+          },
+          {
+            id: "hidden-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer2",
+            layout: { visibility: ["global-state", "hidden"] },
+          },
+          {
+            id: "undeclared-state-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer3",
+            // An undeclared key reads as null, so the layer takes the
+            // default visibility, "visible".
+            layout: { visibility: ["global-state", "missing"] },
+          },
+        ],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      expect(view.addLayer).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("text-font", () => {
+    const fontOf = async (textFont: unknown) => {
+      const plugin = new MapLibreStylePlugin({
+        version: 8,
+        state: { font: { default: "second" } },
+        "font-faces": {
+          First: "https://example.com/first.woff2",
+          Second: "https://example.com/second.woff2",
+        },
+        sources: {
+          test: {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          },
+        },
+        layers: [
+          {
+            id: "labels",
+            type: "symbol",
+            source: "test",
+            layout: {
+              "text-field": "{name}",
+              "text-font": textFont as string[],
+            },
+          },
+        ],
+      } as StyleSpecification);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+      return (view.addLayer as any).mock.calls[0][0].text.font;
+    };
+
+    it("uses the first available font of a text-font chosen by the global state", async () => {
+      // MapLibre requires the outputs of a text-font expression to be literals.
+      expect(
+        await fontOf([
+          "match",
+          ["global-state", "font"],
+          "second",
+          ["literal", ["Missing", "Second"]],
+          ["literal", ["First"]],
+        ]),
+      ).toBe("Second");
+    });
+
+    it("falls back to the first font for a text-font that reads the feature", async () => {
+      expect(
+        await fontOf([
+          "case",
+          ["get", "bold"],
+          ["literal", ["Second"]],
+          ["literal", ["Second"]],
+        ]),
+      ).toBe("First");
     });
   });
 });
