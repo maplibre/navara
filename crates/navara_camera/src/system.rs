@@ -882,16 +882,24 @@ fn handle_zoom(
         None => surface_distance(transform, WGS84_64),
     };
     let zoom = zoom as f64;
-    // Underground zoom passes the surface: the distance counts as at least
-    // its minimum, so the near-plane clearance stops nothing.
-    let least = if controller.enable_underground_zoom {
+    let zoom_in = zoom * controller.zoom_speed < 0.;
+    // Underground zoom passes the surface the camera moves toward: the
+    // distance counts as at least its minimum, so the near-plane clearance
+    // stops nothing. A zoom away from the surface ahead, or along a view ray
+    // that misses the globe, keeps the distance, so it never sinks below.
+    let toward_surface = match surface {
+        SurfaceDistance::Ahead(_) => zoom_in,
+        SurfaceDistance::Down(_) => false,
+        SurfaceDistance::Depth(_) | SurfaceDistance::Behind(_) => true,
+    };
+    let least = if controller.enable_underground_zoom && toward_surface {
         UNDERGROUND_ZOOM_MIN_DISTANCE
     } else {
         0.
     };
     let mut distance = surface.meters();
-    if let SurfaceDistance::Ahead(_) = surface
-        && zoom * controller.zoom_speed < 0.
+    if let SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) = surface
+        && zoom_in
     {
         distance -= zoom_in_clearance(frustum);
     }
@@ -959,9 +967,10 @@ fn zoom_step(delta: f64, zoom_speed: f64, distance: f64) -> f64 {
 /// rotation scale with.
 #[derive(Clone, Copy)]
 enum SurfaceDistance {
-    /// To the surface ahead along the view ray, or straight down when the ray
-    /// misses the globe.
+    /// To the surface ahead along the view ray.
     Ahead(f64),
+    /// Straight down to the surface, when the view ray misses the globe.
+    Down(f64),
     /// The depth of a camera below the surface that does not look down.
     Depth(f64),
     /// From below the surface, back along the view ray to where the ray comes
@@ -972,7 +981,10 @@ enum SurfaceDistance {
 impl SurfaceDistance {
     fn meters(self) -> f64 {
         match self {
-            Self::Ahead(distance) | Self::Depth(distance) | Self::Behind(distance) => distance,
+            Self::Ahead(distance)
+            | Self::Down(distance)
+            | Self::Depth(distance)
+            | Self::Behind(distance) => distance,
         }
     }
 }
@@ -984,7 +996,9 @@ impl SurfaceDistance {
 fn pivot_distance(transform: &Transform, ray: &Ray, ellipsoid: Ellipsoid<f64>) -> Option<f64> {
     match surface_distance(transform, ellipsoid) {
         SurfaceDistance::Behind(distance) | SurfaceDistance::Depth(distance) => Some(distance),
-        SurfaceDistance::Ahead(_) => ray_ellipsoid_intersect(ray, ellipsoid),
+        SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) => {
+            ray_ellipsoid_intersect(ray, ellipsoid)
+        }
     }
 }
 
@@ -1033,7 +1047,7 @@ fn surface_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Surface
         direction: -camera_pos.normalize(),
     };
 
-    SurfaceDistance::Ahead(ray_ellipsoid_intersect(&ray, ellipsoid).unwrap_or(0.))
+    SurfaceDistance::Down(ray_ellipsoid_intersect(&ray, ellipsoid).unwrap_or(0.))
 }
 
 fn apply_inertia(
@@ -2668,39 +2682,64 @@ mod test {
         }
     }
 
-    /// Within 10 m of the surface, above or below it, one input moves the
-    /// camera as far as it would 10 m away: 2.86 m for +-100, at most 5 m in
-    /// and 10 m out.
+    /// Within 10 m of the surface, one input toward it, from above or below,
+    /// moves the camera as far as it would 10 m away: 2.86 m for +-100, at
+    /// most 5 m in and 10 m out. A zoom-out from above, away from the
+    /// surface, still scales with the distance to it.
     ///
     /// user: underground-zoom-option
     #[test]
     fn underground_zoom_steps_as_from_ten_meters_near_the_surface() {
-        type Start = fn() -> ZoomRig;
-        let starts: [(&str, Start); 2] = [
-            ("5 m above", || ZoomRig::over_tokyo_bay(5.)),
-            ("3 m below", || ZoomRig::under_tokyo_bay(3., -41.)),
-        ];
-        for (name, start) in starts {
-            for delta_y in [-100., 100.] {
-                let mut rig = with_underground_zoom(start());
-                let distance = notch_distance(&mut rig);
-                assert!(distance < UNDERGROUND_MIN_DISTANCE);
-                let (before, after) = rig.wheel(delta_y, 60.);
-                assert_notch(
-                    moved_forward(&before, &after).abs(),
-                    distance,
-                    &format!("{name}, deltaY {delta_y}"),
-                );
-            }
-            for (delta_y, limit) in [(-1e7, 5.), (1e7, 10.)] {
-                let mut rig = with_underground_zoom(start());
-                let (before, after) = rig.wheel(delta_y, 60.);
-                let moved = moved_forward(&before, &after).abs();
-                assert!(
-                    moved <= limit + 1e-6 && moved >= 0.99 * limit,
-                    "{name}, deltaY {delta_y}: moved {moved} m"
-                );
-            }
+        // Above, a zoom-in scales with the distance less the near plane, a
+        // zoom-out with the distance itself.
+        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
+        let ahead = distance_along_view(&rig.camera());
+        assert!(ahead < UNDERGROUND_MIN_DISTANCE);
+        let (before, after) = rig.wheel(-100., 60.);
+        assert_notch(
+            moved_forward(&before, &after),
+            ahead,
+            "5 m above, deltaY -100",
+        );
+        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
+        let (before, after) = rig.wheel(100., 60.);
+        let moved = -moved_forward(&before, &after);
+        let expected = ZOOM_REFERENCE_FRACTION * ahead;
+        assert!(
+            (moved - expected).abs() < 1e-6,
+            "5 m above, deltaY 100: moved {moved} m, expected {expected} m"
+        );
+        for (delta_y, limit) in [(-1e7, 5.), (1e7, ahead)] {
+            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
+            let (before, after) = rig.wheel(delta_y, 60.);
+            let moved = moved_forward(&before, &after).abs();
+            assert!(
+                moved <= limit + 1e-6 && moved >= 0.99 * limit,
+                "5 m above, deltaY {delta_y}: moved {moved} m"
+            );
+        }
+
+        // Below, both ways move toward or away from the surface behind as
+        // from 10 m.
+        for delta_y in [-100., 100.] {
+            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(3., -41.));
+            let behind = distance_behind(&rig.camera());
+            assert!(behind < UNDERGROUND_MIN_DISTANCE);
+            let (before, after) = rig.wheel(delta_y, 60.);
+            assert_notch(
+                moved_forward(&before, &after).abs(),
+                behind,
+                &format!("3 m below, deltaY {delta_y}"),
+            );
+        }
+        for (delta_y, limit) in [(-1e7, 5.), (1e7, 10.)] {
+            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(3., -41.));
+            let (before, after) = rig.wheel(delta_y, 60.);
+            let moved = moved_forward(&before, &after).abs();
+            assert!(
+                moved <= limit + 1e-6 && moved >= 0.99 * limit,
+                "3 m below, deltaY {delta_y}: moved {moved} m"
+            );
         }
     }
 
@@ -2829,6 +2868,36 @@ mod test {
                 moved_forward(&before, &after),
                 ground,
                 &format!("served {served}, past the model"),
+            );
+        }
+    }
+
+    /// With underground zoom, a zoom-out that moves the camera away from the
+    /// surface keeps the distance as it is: looking up from 5 m above (the
+    /// view ray misses the globe), notches of +100 lower the camera by less
+    /// each time and never take it below the surface.
+    ///
+    /// user: underground-zoom-option
+    #[test]
+    fn underground_zoom_out_looking_up_stays_above() {
+        let mut rig = with_underground_zoom(ZoomRig::with_camera(CameraEvent::Change {
+            position: Some(Vec3::new(139.841, 35.5718, 5.)),
+            orientation: Some(CameraOrientation {
+                heading: Some(-70.),
+                pitch: Some(20.),
+                roll: Some(0.),
+            }),
+            distance: None,
+        }));
+        for notch in 1..=20 {
+            let (before, after) = rig.wheel(100., 60.);
+            assert!(
+                moved_forward(&before, &after) < 0.,
+                "notch {notch} did not move back"
+            );
+            assert!(
+                above_ellipsoid(after.translation),
+                "notch {notch} took the camera below the surface"
             );
         }
     }

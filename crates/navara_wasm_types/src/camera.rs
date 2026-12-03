@@ -266,10 +266,10 @@ pub struct CameraControlUpdateEvent {
     pub enable_tilt: Option<bool>,
     /// Whether scroll wheel and pinch zoom can take the camera through the
     /// surface at the center of the view and below it, down to
-    /// `minimumZoomDistance`. Within about 10 m of a surface, one input then
-    /// moves the camera as far as it would 10 m away, so it passes terrain
-    /// and models instead of stopping at the near plane distance, and a
-    /// zoom-out from below moves back the same way.
+    /// `minimumZoomDistance`. Within about 10 m of a surface, an input toward
+    /// it then moves the camera as far as it would 10 m away, so it passes
+    /// terrain and models instead of stopping at the near plane distance, and
+    /// a zoom-out from below moves back the same way.
     ///
     /// Default: `false`
     #[wasm_bindgen(js_name = enableUndergroundZoom)]
