@@ -1379,9 +1379,9 @@ impl App {
 
     pub fn set_terrain_pick_distance(&mut self, distance: Option<f64>) {
         let world = self.app.world_mut();
-        let mut query = world.query::<(&CameraMarker, &mut CameraController)>();
-        for (_, mut controller) in query.iter_mut(world) {
-            controller.terrain_hit_distance = distance;
+        let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
+        for (_, transform, mut controller) in query.iter_mut(world) {
+            controller.set_terrain_distance(distance, transform);
         }
     }
 

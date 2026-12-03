@@ -1703,10 +1703,6 @@ export default class ThreeView<
     return [rect.left + rect.width / 2, rect.top + rect.height / 2];
   }
 
-  private _distanceFromCamera(pos: Nullable<Vector3>): number | null {
-    return pos ? this._camera.raw.position.distanceTo(pos) : null;
-  }
-
   private get globeDepthTexture() {
     return this.renderPass.globeDepthCopyPass.texture;
   }
@@ -1922,11 +1918,8 @@ export default class ThreeView<
       // Input deltas are scaled by the distance to whatever is under the
       // screen center; served from a cache so wheel bursts don't each block
       // on a GPU readback.
-      const terrainDistance = new TerrainDistanceCache(
-        () =>
-          this._distanceFromCamera(
-            this.pickDepthPosition(...this._viewportCenter()),
-          ),
+      const terrainDistance = new TerrainDistanceCache<Vector3>(
+        () => this.pickDepthPosition(...this._viewportCenter()) ?? null,
         async () => {
           const [x, y] = this._viewportCenter();
           const pos = await this._terrainPicker.pickAsync(
@@ -1936,8 +1929,9 @@ export default class ThreeView<
             this.depthTexture,
             this._camera.raw,
           );
-          return this._distanceFromCamera(pos);
+          return pos ?? null;
         },
+        (pos) => this._camera.raw.position.distanceTo(pos),
       );
       this._eventDisposer = registerInputEvents(
         this._core,

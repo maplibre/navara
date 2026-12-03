@@ -256,13 +256,7 @@ pub fn update(
         );
 
         // Apply inertia
-        apply_inertia(
-            &mut orbit,
-            &mut inertia,
-            &mut controller,
-            &transform,
-            duration,
-        );
+        apply_inertia(&mut orbit, &mut inertia, &controller, &transform, duration);
 
         // Only commit when camera actually needs update (from inertia/controls) or newly added.
         // Do NOT commit on window resize, as that would reset roll via look_to().
@@ -875,7 +869,7 @@ fn handle_zoom(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
-    let surface = match controller.terrain_hit_distance {
+    let surface = match controller.terrain_distance(transform) {
         Some(distance) => SurfaceDistance::Ahead(distance.max(0.)),
         None => surface_distance(transform, WGS84_64),
     };
@@ -998,7 +992,7 @@ fn surface_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Surface
 fn apply_inertia(
     orbit: &mut Orbit,
     inertia: &mut CameraInertia,
-    controller: &mut CameraController,
+    controller: &CameraController,
     transform: &Transform,
     duration: f32,
 ) {
@@ -1054,7 +1048,7 @@ fn apply_spin(
 fn apply_zoom(
     orbit: &mut Orbit,
     inertia: &mut CameraInertia,
-    controller: &mut CameraController,
+    controller: &CameraController,
     duration: f32,
 ) {
     let zoom_duration = controller.zoom_inertia_duration();
@@ -1075,11 +1069,6 @@ fn apply_zoom(
         return;
     }
     orbit.local_position = next;
-    // The terrain point the frontend measured stays on the view ray the
-    // camera moves along, until the next input measures it again.
-    if let Some(distance) = controller.terrain_hit_distance.as_mut() {
-        *distance += step;
-    }
 }
 
 fn needs_update(inertia: &CameraInertia, controller: &CameraController) -> bool {
@@ -1426,7 +1415,7 @@ mod test {
     fn zoom_reaches_terrain_sunk_below_the_minimum_distance() {
         let start = navara_core::WGS84_B_64 + 100.;
         let zoom_in = |surface_floor: f64| {
-            let mut controller = CameraController {
+            let controller = CameraController {
                 surface_floor,
                 ..Default::default()
             };
@@ -1438,7 +1427,7 @@ mod test {
             let mut inertia = CameraInertia::default();
             inertia.zoom(-1000.);
             let duration = controller.zoom_duration;
-            apply_zoom(&mut orbit, &mut inertia, &mut controller, duration);
+            apply_zoom(&mut orbit, &mut inertia, &controller, duration);
             orbit.local_position.x
         };
 
@@ -1790,7 +1779,8 @@ mod test {
         /// The distance the frontend sends with the next wheel event or touch
         /// start.
         fn set_terrain_distance(&mut self, distance: Option<f64>) {
-            self.controller().terrain_hit_distance = distance;
+            let camera = self.camera();
+            self.controller().set_terrain_distance(distance, &camera);
         }
 
         fn statuses(&mut self) -> Vec<CameraStatusType> {
@@ -2123,6 +2113,80 @@ mod test {
             rig.frame(1000. / 60.);
             assert_eq!(rig.camera().translation, after.translation);
             assert!(rig.statuses().is_empty(), "zoomDuration {zoom_duration}");
+        }
+    }
+
+    /// Sixty wheel inputs, one per frame, each carrying a terrain distance
+    /// the frontend measured 0 to 3 frames before it (or only once, before
+    /// the first input), never take the camera through the surface at the
+    /// center of the view.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_wheel_stream_with_old_terrain_samples_never_reaches_the_surface() {
+        for fps in [30., 60., 120., 144.] {
+            for lag in [Some(0), Some(1), Some(2), Some(3), None] {
+                let mut rig = ZoomRig::over_tokyo_bay(9500.);
+                let mut measured = vec![distance_along_view(&rig.camera())];
+                for frame in 1..=60 {
+                    let sample = match lag {
+                        Some(lag) => measured[measured.len().saturating_sub(1 + lag)],
+                        None => measured[0],
+                    };
+                    rig.set_terrain_distance(Some(sample));
+                    rig.send_wheel(-100.);
+                    rig.frame(1000. / fps);
+                    let camera = rig.camera();
+                    let (ahead, _) = line_ellipsoid_roots(camera.translation, camera.forward());
+                    assert!(
+                        ahead > 0.,
+                        "{fps} fps, samples {lag:?} frames old: frame {frame} passed the surface"
+                    );
+                    measured.push(ahead);
+                }
+            }
+        }
+    }
+
+    /// The terrain point measured before a drag or a translation no longer
+    /// lies on the view ray, so the next measured distance counts in full.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn the_measured_terrain_point_is_dropped_when_the_camera_turns_or_moves() {
+        let turns: [fn(&mut ZoomRig); 2] = [
+            |rig| {
+                rig.drag(20.);
+                rig.app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .release(MouseButton::Left);
+            },
+            |rig| {
+                rig.app.world_mut().write_message(CameraEvent::Translate {
+                    amount: 500.,
+                    direction: CamDirType::Standard(CameraDirection::Right),
+                });
+            },
+        ];
+        for turn in turns {
+            let mut rig = ZoomRig::over_tokyo_bay(9500.);
+            // A hill in front of the surface, which the camera zooms toward.
+            let hill = 0.5 * distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(hill));
+            rig.wheel(-100., 60.);
+            turn(&mut rig);
+            for _ in 0..60 {
+                rig.frame(1000. / 60.);
+            }
+            let ground = distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(ground));
+            let (before, after) = rig.wheel(-100., 60.);
+            let fraction = moved_forward(&before, &after) / ground;
+            assert!(
+                (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
+                "moved {fraction} of a distance measured after the camera moved"
+            );
         }
     }
 }

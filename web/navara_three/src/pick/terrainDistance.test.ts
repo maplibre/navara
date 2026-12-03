@@ -12,7 +12,12 @@ function setup() {
   const pickAsync = vi.fn(
     () => new Promise<number | null>((resolve) => pending.push(resolve)),
   );
-  const cache = new TerrainDistanceCache(pickSync, pickAsync, () => now);
+  const cache = new TerrainDistanceCache(
+    pickSync,
+    pickAsync,
+    (d) => d,
+    () => now,
+  );
   return {
     cache,
     pickSync,
@@ -79,11 +84,34 @@ describe("TerrainDistanceCache", () => {
     expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
+  it("measures the kept surface point from the camera when read", () => {
+    // A zoom moves the camera toward the point between two readbacks.
+    let now = 0;
+    let camera = 0;
+    const cache = new TerrainDistanceCache(
+      () => ({ x: 1000 }),
+      () => new Promise<{ x: number }>(() => {}),
+      (point) => Math.abs(point.x - camera),
+      () => now,
+    );
+    expect(cache.get()).toBe(1000);
+    for (const position of [300, 510, 755]) {
+      now += 16;
+      camera = position;
+      expect(cache.get()).toBe(1000 - position);
+    }
+  });
+
   it("recovers from a failed refresh", async () => {
     let now = 0;
     const pickSync = vi.fn(() => 100);
     const pickAsync = vi.fn(() => Promise.reject(new Error("disposed")));
-    const cache = new TerrainDistanceCache(pickSync, pickAsync, () => now);
+    const cache = new TerrainDistanceCache(
+      pickSync,
+      pickAsync,
+      (d) => d,
+      () => now,
+    );
     cache.get();
     now += 5;
     cache.get();

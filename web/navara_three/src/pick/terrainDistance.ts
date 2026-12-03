@@ -9,21 +9,24 @@ export const TERRAIN_DISTANCE_MAX_AGE_MS = 250;
  * Camera-to-surface distance for the input handlers, served from a cache
  * that refreshes without blocking the CPU.
  *
- * The distance only scales input deltas (zoom step, rotate ratio), so a
- * sample a frame or two old is as good as an exact one. High-rate events
- * (wheel, one per few ms) therefore read the cached value and kick an async
- * readback when none is in flight; only a gesture starting after
+ * High-rate events (wheel, one per few ms) read the cached sample and kick
+ * an async readback when none is in flight; only a gesture starting after
  * {@link TERRAIN_DISTANCE_MAX_AGE_MS} of no sampling pays for a blocking
- * readback, once, so its first delta is scaled correctly too.
+ * readback, once, so its first delta is scaled correctly too. The cache keeps
+ * the surface point a readback found and measures it from the camera when
+ * read: a zoom moves the camera several frames toward the point before the
+ * next readback lands, and a distance kept from the readback would carry the
+ * next steps past the surface.
  */
-export class TerrainDistanceCache {
-  private distance: number | null = null;
+export class TerrainDistanceCache<T> {
+  private sample: T | null = null;
   private sampledAt = -Infinity;
   private refreshing = false;
 
   constructor(
-    private readonly pickSync: () => number | null,
-    private readonly pickAsync: () => Promise<number | null>,
+    private readonly pickSync: () => T | null,
+    private readonly pickAsync: () => Promise<T | null>,
+    private readonly distanceTo: (sample: T) => number,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
@@ -35,21 +38,21 @@ export class TerrainDistanceCache {
       !this.refreshing &&
       now - this.sampledAt > TERRAIN_DISTANCE_MAX_AGE_MS
     ) {
-      this.distance = this.pickSync();
+      this.sample = this.pickSync();
       this.sampledAt = now;
     } else {
       this.refresh();
     }
-    return this.distance;
+    return this.sample === null ? null : this.distanceTo(this.sample);
   }
 
   private refresh() {
     if (this.refreshing) return;
     this.refreshing = true;
     this.pickAsync().then(
-      (distance) => {
+      (sample) => {
         this.refreshing = false;
-        this.distance = distance;
+        this.sample = sample;
         this.sampledAt = this.now();
       },
       () => {
