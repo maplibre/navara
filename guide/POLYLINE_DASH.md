@@ -145,9 +145,11 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   own, in `line_distance_and_ends.zw`; a closed ring has none. A GeoJSON
   source knows them: its clip (`navara_geojson_vt`) marks the points it cuts,
   and the flags travel to the builder as `PolylineFlags`. Every tile holding
-  an own end, inside its square or in its clip buffer, caps it, and the bake
-  keeps the part inside the tile, so an end on or near a tile edge gets its
-  whole cap. The buffer is 1/4 of the vector tile, MapLibre's GeoJSON
+  an own end, inside its square or in its clip buffer, caps it, so an end on
+  or near a tile edge gets its whole cap: where the bake keeps each source
+  inside its tile (a translucent layer, the pick bake), the tile across the
+  edge draws the part past it; an opaque line's copies cover the same
+  texels. The buffer is 1/4 of the vector tile, MapLibre's GeoJSON
   default, for a layer that drapes lines and whose tiled appearances all
   drape; a layer with a non-draped tiled appearance keeps 1/64, since each
   of its tiles draws its buffer where the neighbour draws too, and so does a
