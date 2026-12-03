@@ -613,7 +613,7 @@ fn get_fixed_rotation_axis_and_pivot(
         // Calculate new fixed axis and pivot based on screen center intersection
         let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
         let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-        if let Some(t) = ray_ellipsoid_intersect(&ray, WGS84_64) {
+        if let Some(t) = pivot_distance(transform, &ray, WGS84_64) {
             let hit = ray.get_point(t);
             let n_xyz = WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(hit));
             let n = xyz_to_vec3(n_xyz).normalize_or_zero();
@@ -735,7 +735,7 @@ fn get_tilt_quat_by_ray(
 ) -> (Vec3, Quat) {
     let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
     let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-    let t = terrain_hit_distance.or_else(|| ray_ellipsoid_intersect(&ray, ellipsoid));
+    let t = terrain_hit_distance.or_else(|| pivot_distance(transform, &ray, ellipsoid));
     let center = if let Some(t) = t {
         ray.get_point(t)
     } else {
@@ -974,6 +974,17 @@ impl SurfaceDistance {
         match self {
             Self::Ahead(distance) | Self::Depth(distance) | Self::Behind(distance) => distance,
         }
+    }
+}
+
+/// Distance along the view `ray` of the camera at `transform` to the point
+/// tilt and rotation turn around: where the ray meets the ellipsoid, or from
+/// below it, where the ray meets it again only on the far side of the globe,
+/// the distance zoom scales with.
+fn pivot_distance(transform: &Transform, ray: &Ray, ellipsoid: Ellipsoid<f64>) -> Option<f64> {
+    match surface_distance(transform, ellipsoid) {
+        SurfaceDistance::Behind(distance) | SurfaceDistance::Depth(distance) => Some(distance),
+        SurfaceDistance::Ahead(_) => ray_ellipsoid_intersect(ray, ellipsoid),
     }
 }
 
@@ -1886,6 +1897,42 @@ mod test {
             let mut inertias = self.app.world_mut().query::<&CameraInertia>();
             inertias.single(self.app.world()).expect("one camera").spin
         }
+
+        /// Tilts with a right-button drag of `dy` pixels a frame for `frames`
+        /// frames, lets the inertia end and returns how far the camera moved.
+        fn tilt(&mut self, dy: f32, frames: usize) -> f64 {
+            let before = self.camera().translation;
+            self.app
+                .world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Right);
+            for _ in 0..frames {
+                self.app.world_mut().write_message(MouseMotion {
+                    delta: [0., dy].into(),
+                });
+                self.frame(1000. / 60.);
+            }
+            self.app
+                .world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Right);
+            // The default 500 ms spin inertia.
+            for _ in 0..40 {
+                self.frame(1000. / 60.);
+            }
+            (self.camera().translation - before).length()
+        }
+
+        /// Rotates the camera around the point at the center of the view
+        /// (`rotateAroundAxis` without an axis) and returns how far it moved.
+        fn rotate_around_center(&mut self, angle: f64) -> f64 {
+            let before = self.camera().translation;
+            self.app
+                .world_mut()
+                .write_message(CameraEvent::RotateAroundAxis { axis: None, angle });
+            self.frame(1000. / 60.);
+            (self.camera().translation - before).length()
+        }
     }
 
     /// Whether `point` lies outside the WGS84 ellipsoid.
@@ -2087,6 +2134,51 @@ mod test {
             above != 0. && (below / above - 1.).abs() < 0.01,
             "a drag turns the camera {below} rad from below, {above} rad from above"
         );
+    }
+
+    /// A small tilt from below the ellipsoid moves the camera about as far as
+    /// the same tilt from its mirror image above, and looking level by less
+    /// than twice its depth: it turns around the point at the distance zoom
+    /// scales with, not where the view ray leaves the globe on its far side.
+    /// That point is measured again on each frame of the drag, from below at
+    /// the distance back to the surface, which a tilt changes: over several
+    /// frames the two differ by up to a third.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_tilt_from_below_the_surface_moves_like_its_mirror_above() {
+        for depth in [30., 2000.] {
+            for (frames, tolerance) in [(1, 0.05), (3, 0.4)] {
+                let above = ZoomRig::over_tokyo_bay(depth).tilt(5., frames);
+                let below = ZoomRig::under_tokyo_bay(depth, -41.).tilt(5., frames);
+                assert!(
+                    above > 0. && (below / above - 1.).abs() < tolerance,
+                    "{depth} m, {frames} frames: a tilt moved the camera {below} m from below, {above} m from above"
+                );
+            }
+            // Looking level, it turns around the point at its depth.
+            let level = ZoomRig::under_tokyo_bay(depth, 0.).tilt(5., 3);
+            assert!(
+                level > 0. && level < 2. * depth,
+                "{depth} m: a tilt looking level moved the camera {level} m"
+            );
+        }
+    }
+
+    /// `rotateAroundAxis` without an axis turns a camera below the ellipsoid
+    /// around the same point as its mirror image above.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_rotation_from_below_the_surface_moves_like_its_mirror_above() {
+        for depth in [30., 2000.] {
+            let above = ZoomRig::over_tokyo_bay(depth).rotate_around_center(0.01);
+            let below = ZoomRig::under_tokyo_bay(depth, -41.).rotate_around_center(0.01);
+            assert!(
+                above > 0. && (below / above - 1.).abs() < 0.05,
+                "{depth} m: a rotation moved the camera {below} m from below, {above} m from above"
+            );
+        }
     }
 
     /// A pinch frame after frame, with the terrain distance measured once at
