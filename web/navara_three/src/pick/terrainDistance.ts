@@ -21,9 +21,11 @@ export type TerrainDistanceSample = {
 
 /**
  * How the camera moved since a pose: not at all, only along its view
- * direction (a zoom), or otherwise.
+ * direction (a zoom, `forward` meters toward what it looked at, negative
+ * when it moved back), or otherwise.
  */
-export type CameraMove = "none" | "zoom" | "other";
+export type CameraMove =
+  { kind: "none" } | { kind: "zoom"; forward: number } | { kind: "other" };
 
 /**
  * How the camera moved from the world matrix `from` to `to`. A zoom keeps
@@ -33,16 +35,18 @@ export type CameraMove = "none" | "zoom" | "other";
 export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
   const a = from.elements;
   const b = to.elements;
-  if (a.every((v, i) => v === b[i])) return "none";
+  if (a.every((v, i) => v === b[i])) return { kind: "none" };
   for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) {
-    if (Math.abs(a[i] - b[i]) > 1e-9) return "other";
+    if (Math.abs(a[i] - b[i]) > 1e-9) return { kind: "other" };
   }
   const [dx, dy, dz] = [b[12] - a[12], b[13] - a[13], b[14] - a[14]];
   const along = -(dx * a[8] + dy * a[9] + dz * a[10]);
   const off = Math.sqrt(
     Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
   );
-  return off <= 1e-6 * Math.max(Math.abs(along), 1) ? "zoom" : "other";
+  return off <= 1e-6 * Math.max(Math.abs(along), 1)
+    ? { kind: "zoom", forward: along }
+    : { kind: "other" };
 }
 
 /**
@@ -55,9 +59,10 @@ export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
  * readback, once, so its first delta is scaled correctly too. A sample is
  * the distance from the camera pose it was measured at. It is served as is
  * while the camera has not moved or has only zoomed since (the engine bounds
- * such a sample by the distance it tracked); once the camera turned or moved
- * sideways the sample measured another view ray, so it is measured again,
- * blocking.
+ * such a sample by the distance it tracked), and as no distance once a zoom
+ * carried the camera past the surface it measured; once the camera turned or
+ * moved sideways the sample measured another view ray, so it is measured
+ * again, blocking.
  */
 export class TerrainDistanceCache<Pose> {
   private sample: { distance: number | null; pose: Pose } | null = null;
@@ -78,7 +83,7 @@ export class TerrainDistanceCache<Pose> {
     // than a blocking sample would be, so it doesn't trigger one.
     if (
       !this.sample ||
-      this.cameraMoveSince(this.sample.pose) === "other" ||
+      this.cameraMoveSince(this.sample.pose).kind === "other" ||
       (!this.refreshing && now - this.sampledAt > TERRAIN_DISTANCE_MAX_AGE_MS)
     ) {
       this.sample = { distance: this.pickSync(), pose: this.cameraPose() };
@@ -86,9 +91,13 @@ export class TerrainDistanceCache<Pose> {
     } else {
       this.refresh();
     }
+    const { distance } = this.sample;
+    const move = this.cameraMoveSince(this.sample.pose);
+    const passed =
+      move.kind === "zoom" && distance !== null && move.forward >= distance;
     return {
-      distance: this.sample.distance,
-      current: this.cameraMoveSince(this.sample.pose) === "none",
+      distance: passed ? null : distance,
+      current: move.kind === "none",
     };
   }
 

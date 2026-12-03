@@ -2697,13 +2697,15 @@ mod test {
 
     /// Once a zoom carries the camera past the surface the frontend
     /// measured, that distance no longer counts: the next input scales with
-    /// the ellipsoid ahead, whether the frontend measures again from each
-    /// pose (a wheel) or only once before the first input (a pinch).
+    /// the ellipsoid ahead. The frontend measures once before the first input
+    /// (a pinch), or serves that measurement with each wheel input as not
+    /// current while the camera is in front of it and no distance once the
+    /// camera passed it (`TerrainDistanceCache`).
     ///
     /// user: underground-zoom-option
     #[test]
     fn underground_zoom_drops_a_measured_surface_it_passed() {
-        for resample in [true, false] {
+        for served in [false, true] {
             let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(100.));
             // A model 13 m ahead, passed on the 5th notch (13 m less the near
             // plane shrinks to 9.6 m, then by 2.86 m a notch: 6.7, 3.9, 1.0,
@@ -2711,10 +2713,13 @@ mod test {
             let model = 13.;
             rig.set_terrain_distance(Some(model), true);
             let start = rig.camera();
-            for _ in 1..=5 {
-                if resample {
-                    let left = model - moved_forward(&start, &rig.camera());
-                    rig.set_terrain_distance((left > 0.).then_some(left), true);
+            let serve = |rig: &mut ZoomRig| {
+                let ahead = moved_forward(&start, &rig.camera()) < model;
+                rig.set_terrain_distance(ahead.then_some(model), false);
+            };
+            for notch in 1..=5 {
+                if served && notch > 1 {
+                    serve(&mut rig);
                 }
                 rig.wheel(-100., 60.);
             }
@@ -2723,15 +2728,15 @@ mod test {
                 moved_forward(&start, &before) > model,
                 "the model is not passed"
             );
-            if resample {
-                rig.set_terrain_distance(None, true);
+            if served {
+                serve(&mut rig);
             }
             let ground = notch_distance(&mut rig);
             let (_, after) = rig.wheel(-100., 60.);
             assert_notch(
                 moved_forward(&before, &after),
                 ground,
-                &format!("resample {resample}, past the model"),
+                &format!("served {served}, past the model"),
             );
         }
     }
