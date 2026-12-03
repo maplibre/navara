@@ -128,6 +128,20 @@ export async function run() {
   const pane = new Pane();
 
   addCameraControl(view, pane);
+  pane
+    .addButton({
+      title: "Underground mall view",
+    })
+    .on("click", () => {
+      view.setCamera({
+        lng: 139.76547,
+        lat: 35.67894,
+        height: 46,
+        heading: 64.3,
+        pitch: -8,
+        roll: 0,
+      });
+    });
   addDateControl(view, pane);
   addGlobeControl(view, pane);
 
