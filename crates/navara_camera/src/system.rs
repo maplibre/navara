@@ -1060,12 +1060,15 @@ fn apply_zoom(
     let progress = (ease_out_circ(t) as f64).max(inertia.zoom_progress);
     let step = inertia.zoom * (progress - inertia.zoom_progress);
     inertia.zoom_progress = progress;
+    // The zoom's pivot is the globe center, so these lengths are radii. A
+    // step's sign says nothing about them: a camera that looks up rises when
+    // zooming in and sinks when zooming out.
     let next = orbit.local_position - orbit.local_forward * step;
-    let length = next.length();
-    if length >= controller.maximum_zoom_distance && step > 0. {
+    let (from, to) = (orbit.local_position, next);
+    if to.length() >= controller.maximum_zoom_distance && to.length() > from.length() {
         return;
     }
-    if length <= controller.minimum_camera_radius() && step < 0. {
+    if controller.sinks_below_floor(from, to) {
         return;
     }
     orbit.local_position = next;
@@ -2188,5 +2191,79 @@ mod test {
                 "moved {fraction} of a distance measured after the camera moved"
             );
         }
+    }
+
+    /// A camera just above the floor that looks up and zooms out backs down
+    /// toward it, and never ends below it.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_zoom_out_looking_up_never_sinks_below_the_floor() {
+        // About 200 m above the floor of radius WGS84_B at this latitude.
+        let mut rig = ZoomRig::under_tokyo_bay(14_000., 20.);
+        let floor = rig.controller().minimum_camera_radius();
+        assert!(rig.camera().translation.length() > floor);
+        rig.send_wheel(10_000.);
+        for frame in 0..30 {
+            rig.frame(1000. / 60.);
+            let radius = rig.camera().translation.length();
+            assert!(
+                radius > floor,
+                "frame {frame}: {} m below the floor",
+                floor - radius
+            );
+        }
+    }
+
+    /// A camera left below the floor can still zoom away from the globe
+    /// center: zooming in while it looks up, zooming out while it looks down.
+    ///
+    /// user: zoom-never-passes-the-surface
+    #[test]
+    fn a_camera_below_the_floor_can_zoom_up() {
+        for (pitch, delta_y) in [(20., -100.), (-41., 100.)] {
+            let mut rig = ZoomRig::under_tokyo_bay(15_000., pitch);
+            let floor = rig.controller().minimum_camera_radius();
+            let (before, after) = rig.wheel(delta_y, 60.);
+            assert!(
+                before.translation.length() < floor,
+                "the camera is not below the floor"
+            );
+            assert!(
+                after.translation.length() > before.translation.length(),
+                "pitch {pitch}, deltaY {delta_y}: the camera did not move up"
+            );
+        }
+    }
+
+    /// A zoom stops at `maximum_zoom_distance` whichever way the camera
+    /// looks, and still moves a camera beyond it back toward the globe.
+    #[test]
+    fn zoom_stops_at_the_maximum_distance_in_either_direction() {
+        let controller = CameraController::default();
+        let max = controller.maximum_zoom_distance;
+        let zoom = |start: f64, local_forward: Vec3, zoom: f64| {
+            let mut orbit = Orbit {
+                local_position: Vec3::new(start, 0., 0.),
+                local_forward,
+                ..Default::default()
+            };
+            let mut inertia = CameraInertia::default();
+            inertia.zoom(zoom);
+            apply_zoom(
+                &mut orbit,
+                &mut inertia,
+                &controller,
+                controller.zoom_duration,
+            );
+            orbit.local_position.x
+        };
+        // Looking away from the globe, a zoom-in moves the camera out.
+        assert_eq!(zoom(max - 100., Vec3::X, -1000.), max - 100.);
+        // Looking at the globe, a zoom-out moves it out.
+        assert_eq!(zoom(max - 100., Vec3::NEG_X, 1000.), max - 100.);
+        // Beyond the maximum, a zoom-in toward the globe still moves it back.
+        assert_eq!(zoom(max + 100., Vec3::NEG_X, -1000.), max - 900.);
+        assert_eq!(zoom(max + 2000., Vec3::NEG_X, -1000.), max + 1000.);
     }
 }
