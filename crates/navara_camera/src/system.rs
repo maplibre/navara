@@ -33,7 +33,7 @@ use crate::{
 };
 
 use super::{CameraFrustum, CameraMarker, Orbit};
-use navara_input::TouchControl;
+use navara_input::{TouchControl, TouchList};
 
 pub fn startup(mut commands: Commands) {
     let orbit = Orbit::default();
@@ -85,7 +85,9 @@ pub fn update(
     keys: Res<ButtonInput<KeyCode>>,
     frame: Res<FrameManager>,
     mut fit_targets: ResMut<FitBoundsTargets>,
+    touches: Option<Res<TouchList>>,
 ) {
+    let fingers_held = touches.is_some_and(|touches| touches.touches.len() >= 2);
     let updated_at = frame.updated_at();
     let last_updated_at = frame.last_updated_at();
     let duration = ((updated_at - last_updated_at) as f32).min(FRAME_JUMP_LIMIT);
@@ -249,6 +251,7 @@ pub fn update(
             &mb,
             &mut mm,
             &touch_control,
+            fingers_held,
             is_ctrl,
             &transform,
             frustum,
@@ -279,6 +282,7 @@ pub fn update(
 
             orbit.fixed_rotation_axis = None;
             orbit.fixed_rotation_pivot = None;
+            orbit.tilt_pivot_distance = None;
         }
 
         after_inertia(&mut inertia, duration, &mut controller, &mut cam_st);
@@ -774,6 +778,7 @@ fn handle_tilt(
     mb: &Res<ButtonInput<MouseButton>>,
     mm: &mut MessageReader<MouseMotion>,
     touch_control: &Option<TouchControl>,
+    fingers_held: bool,
     is_ctrl: bool,
     transform: &Transform,
     frustum: &CameraFrustum,
@@ -789,16 +794,15 @@ fn handle_tilt(
         )
     });
 
-    if !controller.enable_tilt
-        || (((!is_ctrl || !mb.pressed(MouseButton::Left)) && !mb.pressed(MouseButton::Right))
-            && !touch_tilt)
-    {
-        // No drag: the next one takes its own pivot.
+    let mouse_held = (is_ctrl && mb.pressed(MouseButton::Left)) || mb.pressed(MouseButton::Right);
+    // A drag or a two-finger gesture goes on through frames that bring no
+    // movement (touch gestures come only past a threshold); once it ends,
+    // the next one takes its own pivot.
+    if !mouse_held && !fingers_held {
         orbit.tilt_pivot_distance = None;
-        return;
     }
 
-    if mm.is_empty() && !touch_tilt {
+    if !controller.enable_tilt || ((!mouse_held || mm.is_empty()) && !touch_tilt) {
         return;
     }
 
@@ -1145,12 +1149,12 @@ fn apply_zoom(
         return;
     }
     orbit.local_position = next;
-    // The surface the distance was measured to stays on the view ray the
-    // camera moves along, until an underground zoom passes it.
-    if let Some(distance) = controller.terrain_hit_distance {
-        let left = distance + step;
-        controller.terrain_hit_distance = (left >= 0.).then_some(left);
-    }
+    // The surface the distance was measured to, and the point a tilt gesture
+    // in progress turns around, stay on the view ray the camera moves along,
+    // until an underground zoom passes them.
+    let left = |distance: f64| Some(distance + step).filter(|left| *left >= 0.);
+    controller.terrain_hit_distance = controller.terrain_hit_distance.and_then(left);
+    orbit.tilt_pivot_distance = orbit.tilt_pivot_distance.and_then(left);
 }
 
 fn needs_update(inertia: &CameraInertia, controller: &CameraController) -> bool {
@@ -2234,6 +2238,139 @@ mod test {
             moved > 0. && off.abs() < 1e-6,
             "moved {moved} m, {off} of the radius off the new pivot sphere"
         );
+    }
+
+    /// How far `point` lies off the view ray of `camera`, as a fraction of
+    /// its distance along the ray.
+    fn off_view_ray(camera: &Transform, point: Vec3) -> f64 {
+        let to_point = point - camera.translation;
+        let along = to_point.dot(camera.forward());
+        (to_point - camera.forward() * along).length() / along
+    }
+
+    /// A two-finger tilt turns around the point it took at its start through
+    /// frames that bring no gesture (touch gestures come only past a
+    /// threshold) and through a pinch frame, which zooms along the view ray:
+    /// that point stays on the view ray.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_touch_tilt_keeps_its_pivot_through_frames_without_a_gesture() {
+        for depth in [30., 2000.] {
+            let mut rig = ZoomRig::under_tokyo_bay(depth, -41.);
+            rig.app.add_plugins(navara_input::InputPlugin);
+            let camera = rig.camera();
+            let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+            let pitch = get_pitch(&camera);
+            let mut fingers = [Vec2::new(600., 400.), Vec2::new(700., 400.)];
+            let touch = |rig: &mut ZoomRig, state, fingers: &[Vec2; 2]| {
+                for (id, position) in fingers.iter().enumerate() {
+                    rig.app.world_mut().write_message(navara_input::TouchInput {
+                        state,
+                        position: *position,
+                        id: id as i32,
+                    });
+                }
+            };
+            touch(&mut rig, navara_input::TouchState::Start, &fingers);
+            rig.frame(1000. / 60.);
+            for frame in 1..=30 {
+                if frame == 15 {
+                    // Fingers apart: a spread, which zooms in.
+                    fingers[0].x -= 10.;
+                    fingers[1].x += 10.;
+                    touch(&mut rig, navara_input::TouchState::Move, &fingers);
+                } else if frame % 2 == 0 {
+                    for finger in &mut fingers {
+                        finger.y -= 20.;
+                    }
+                    touch(&mut rig, navara_input::TouchState::Move, &fingers);
+                }
+                rig.frame(1000. / 60.);
+                let off = off_view_ray(&rig.camera(), pivot);
+                assert!(
+                    off.abs() < 1e-6,
+                    "{depth} m, frame {frame}: the pivot is {off} of its distance off the view ray"
+                );
+            }
+            let turned = get_pitch(&rig.camera()) - pitch;
+            assert!(
+                turned.abs() > 1.,
+                "{depth} m: the tilt turned the camera {turned} deg"
+            );
+        }
+    }
+
+    /// A wheel notch during a held tilt drag zooms along the view ray, and
+    /// the drag keeps turning around the same point.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_zoom_during_a_tilt_drag_keeps_its_pivot() {
+        let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
+        let camera = rig.camera();
+        let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+        let start = camera.translation;
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        for frame in 1..=40 {
+            if frame == 10 {
+                rig.send_wheel(-100.);
+            } else if !(10..=30).contains(&frame) {
+                rig.app.world_mut().write_message(MouseMotion {
+                    delta: [0., -5.].into(),
+                });
+            }
+            rig.frame(1000. / 60.);
+            let off = off_view_ray(&rig.camera(), pivot);
+            assert!(
+                off.abs() < 1e-6,
+                "frame {frame}: the pivot is {off} of its distance off the view ray"
+            );
+        }
+        assert!((rig.camera().translation - start).length() > 100.);
+    }
+
+    /// A translation during a held tilt drag moves the camera off the point
+    /// the drag kept, so the drag goes on around the point measured from
+    /// where the camera ends.
+    ///
+    /// user: below-surface-mirrors-above
+    #[test]
+    fn a_translation_during_a_tilt_drag_takes_a_new_pivot() {
+        let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        for _ in 0..5 {
+            rig.app.world_mut().write_message(MouseMotion {
+                delta: [0., -5.].into(),
+            });
+            rig.frame(1000. / 60.);
+        }
+        rig.app.world_mut().write_message(CameraEvent::Translate {
+            amount: 500.,
+            direction: CamDirType::Standard(CameraDirection::Forward),
+        });
+        for _ in 0..40 {
+            rig.frame(1000. / 60.);
+        }
+        let camera = rig.camera();
+        let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+        for frame in 1..=10 {
+            rig.app.world_mut().write_message(MouseMotion {
+                delta: [0., -5.].into(),
+            });
+            rig.frame(1000. / 60.);
+            let off = off_view_ray(&rig.camera(), pivot);
+            assert!(
+                off.abs() < 1e-6,
+                "frame {frame}: the new pivot is {off} of its distance off the view ray"
+            );
+        }
     }
 
     /// A tilt stops at `minimumZoomDistance` as zoom does: with the floor
