@@ -13,6 +13,7 @@ import type {
   FontFacesSpecification,
   SpriteSpecification,
   StateSpecification,
+  TransitionSpecification,
 } from "@maplibre/maplibre-gl-style-spec";
 
 /**
@@ -29,6 +30,8 @@ export type ParsedStyle = {
   "font-faces"?: FontFacesSpecification; // Font face definitions
   state?: StateSpecification; // Defaults read by ["global-state", key]
   metadata?: Record<string, unknown>; // Custom metadata
+  /** Default timing of paint transitions */
+  transition?: TransitionSpecification;
   // Camera initialization properties
   center?: [number, number]; // [lng, lat] in degrees
   zoom?: number; // Web Mercator zoom level

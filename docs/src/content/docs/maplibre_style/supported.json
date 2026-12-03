@@ -1009,7 +1009,7 @@
       "status": "✅"
     },
     "transition": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     }
   },
   "light": {
@@ -1064,10 +1064,10 @@
   },
   "transition": {
     "duration": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     },
     "delay": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     }
   },
   "sprite": {

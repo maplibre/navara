@@ -165,6 +165,39 @@ const plugin = new MapLibreStylePlugin(styleJson, {
 
 ## Methods
 
+### setPaintProperty() :since[0.3.2]
+
+```typescript
+setPaintProperty(layerId: string, name: string, value: unknown): void
+```
+
+Sets a paint property of a style layer, as MapLibre's `map.setPaintProperty` does. `value` is a value or an expression, as in a style; `null` or `undefined` resets the property to its default. A name ending in `-transition`, such as `fill-color-transition`, sets the timing of the property's later changes. A value equal to the current one changes nothing. A missing layer, a property the layer type does not have or an invalid value logs a warning and changes nothing.
+
+A new value of these properties blends from the value the layer shows to the new one, over the property's `-transition`, or else the style's root `transition` (300 ms with no delay by default), along the `cubic-in-out` curve. Features that appear while it blends, in new tiles or after a zoom, show the value of the same moment.
+
+| Layer            | Properties that blend                                                                                     |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `fill`           | `fill-color`, `fill-opacity`                                                                              |
+| `fill-extrusion` | `fill-extrusion-color`, `fill-extrusion-opacity`, `fill-extrusion-base`, `fill-extrusion-height`          |
+| `line`           | `line-color`, `line-opacity`, `line-width`                                                                |
+| `circle`         | `circle-color`, `circle-opacity`                                                                          |
+| `symbol`         | `text-color`, `text-opacity`, `icon-color`, `icon-opacity`                                                |
+
+Every other paint property, every property of a `raster`, `background`, `hillshade` or `color-relief` layer, and a change to or from a value that reads feature data (`["get", ...]`, `["id"]`, ...) apply at once. A new value on a `fill`, `fill-extrusion`, `line`, `circle` or `symbol` layer re-evaluates every loaded feature of the layer once.
+
+Where the blend differs from maplibre-gl-js:
+
+- A change made while the same property blends starts from the value shown at that moment; maplibre-gl-js starts it from the earlier blend, which keeps moving.
+- A change from a value that reads feature data applies at once; maplibre-gl-js keeps showing the old value until the transition would end.
+- Colors blend in linear RGB; maplibre-gl-js blends sRGB values, so a color half way through a blend is lighter than in maplibre-gl-js.
+- A change takes the `-transition` set before it. maplibre-gl-js also takes one set after it, before the next frame.
+- A color's alpha and its layer's opacity property make one opacity: when both change at once with different timings, the opacity follows the timing that ends last.
+
+```typescript
+plugin.setPaintProperty("water", "fill-color-transition", { duration: 1000 });
+plugin.setPaintProperty("water", "fill-color", "#3366ff");
+```
+
 ### dispose()
 
 ```typescript

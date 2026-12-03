@@ -41,8 +41,8 @@ type TestMetadata = Record<string, unknown> & {
   threshold?: number;
   operations?: [string, ...unknown[]][];
 };
-/** The harness renders the initial style only. */
-const HARNESS_OPERATIONS = new Set(["wait", "idle"]);
+/** Operations render.test.ts plays before it captures. */
+const HARNESS_OPERATIONS = new Set(["wait", "idle", "setPaintProperty"]);
 /**
  * Options whose expected images Navara cannot match: overlays MapLibre draws
  * on top of the map, and MapLibre rendering settings.
@@ -94,6 +94,9 @@ export function classifyStyle(
   for (const [op] of test.operations ?? []) {
     if (!HARNESS_OPERATIONS.has(op)) reasons.add(`operation: ${op}`);
   }
+  const layerTypes = new Map(
+    (style.layers ?? []).map((layer) => [layer.id, layer.type]),
+  );
 
   for (const [key, value] of Object.entries(style)) {
     const section = support[key];
@@ -160,6 +163,28 @@ export function classifyStyle(
     }
   };
 
+  // A `<name>-transition` is judged by its property and the `transition`
+  // rows, which cover the root and the per-property timing alike.
+  function checkLayerProperty(
+    type: string,
+    section: "paint" | "layout",
+    prop: string,
+    value: unknown,
+  ) {
+    features.add(prop);
+    const layerSupport = child(support.layer, type);
+    const isTransition = prop.endsWith("-transition");
+    const name = isTransition ? prop.slice(0, -"-transition".length) : prop;
+    if (
+      isSupported(layerSupport) &&
+      (!isSupported(child(child(layerSupport, section), name)) ||
+        (isTransition && !isSupported(child(support.transition, "duration"))))
+    ) {
+      reasons.add(`${type} ${section}: ${prop}`);
+    }
+    checkExpression(value);
+  }
+
   for (const layer of style.layers ?? []) {
     features.add(layer.type);
     const layerSupport = child(support.layer, layer.type);
@@ -171,17 +196,16 @@ export function classifyStyle(
     }
     for (const section of ["paint", "layout"] as const) {
       for (const [prop, value] of Object.entries(layer[section] ?? {})) {
-        features.add(prop);
-        if (
-          layerSupported &&
-          !isSupported(child(child(layerSupport, section), prop))
-        ) {
-          reasons.add(`${layer.type} ${section}: ${prop}`);
-        }
-        checkExpression(value);
+        checkLayerProperty(layer.type, section, prop, value);
       }
     }
     checkExpression(layer.filter);
+  }
+
+  for (const [op, layerId, prop, value] of test.operations ?? []) {
+    if (op !== "setPaintProperty") continue;
+    const type = layerTypes.get(String(layerId));
+    if (type) checkLayerProperty(type, "paint", String(prop), value);
   }
 
   return {
