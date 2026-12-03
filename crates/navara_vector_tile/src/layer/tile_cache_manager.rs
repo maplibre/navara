@@ -19,7 +19,9 @@ pub struct TileCacheManager {
     pub retained: FxHashMap<TileHandle, RetainedEntry>,
     /// The tiles a traversal visited since they were last pooled or
     /// destroyed. `clear_caches` walks these instead of every rendered tile,
-    /// so its cost follows the view, not the retention pool.
+    /// so its cost follows the view, not the retention pool: one the traversal
+    /// no longer reaches is pooled or destroyed if drawn, and its node dropped
+    /// if only requested.
     pub active_handles: FxHashSet<TileHandle>,
     /// Pooled tiles the traversal reached again; `clear_caches` wakes their
     /// [`Dormant`](navara_feature_component::Dormant) features.

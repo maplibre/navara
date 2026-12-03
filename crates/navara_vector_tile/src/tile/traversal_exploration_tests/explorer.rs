@@ -1147,6 +1147,17 @@ impl Explorer {
         let sleeps = |e: Entity| {
             world.get::<Dormant>(e).is_some() || world.get::<DormantAfterCommit>(e).is_some()
         };
+        // A pool entry is a cached tile (`retained ⊆ rendered_tile_caches`),
+        // and the loop below keeps it out of the visited tiles.
+        if let Some(handle) = tc
+            .retained
+            .keys()
+            .find(|handle| !tc.rendered_tile_caches.contains_key(*handle))
+        {
+            return Err(format!(
+                "per-frame-cost-follows-active-tiles: pool entry {handle} has no cached tile"
+            ));
+        }
         for (handle, tile) in &tc.rendered_tile_caches {
             let active = tc.active_handles.contains(handle);
             let pooled = tc.retained.contains_key(handle);

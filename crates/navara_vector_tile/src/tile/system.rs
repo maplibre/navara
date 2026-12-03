@@ -699,7 +699,7 @@ pub fn clear_caches(
                     // immediate pan-back never refetches. Without one there is
                     // no pool, so no grace.
                     if ledger.enabled() && tc.rendered_tile_caches.contains_key(handle) {
-                        navara_memory::eviction::survives_purge(
+                        navara_memory::eviction::is_past_revisit_grace(
                             tile.visited_at,
                             last_rendered_frame,
                         )
@@ -728,6 +728,10 @@ pub fn clear_caches(
                 }
                 continue;
             };
+            debug_assert!(
+                qt.qt.get(handle).is_some() && rendered_tiles.contains(entity),
+                "a cached tile keeps its node and its RenderedTile until it is destroyed"
+            );
             let Ok(mut rendered_tile) = rendered_tiles.get_mut(entity) else {
                 continue;
             };
@@ -1010,7 +1014,7 @@ pub fn enforce_memory_budget(
 mod memory_budget_tests {
     use super::*;
     use crate::source::{ReadyState, VectorTileSource};
-    use bevy_app::{App, Update};
+    use bevy_app::{App, PreUpdate, Update};
     use navara_component::Priority;
     use navara_frame::FramePlugin;
     use navara_memory::MIN_RETAIN_FRAMES;
@@ -1386,6 +1390,87 @@ mod memory_budget_tests {
         assert_eq!(app.world().resource::<MemoryLedger>().gpu_bytes_est, 0);
     }
 
+    /// The pool entries carry their tiles' live costs while those change in
+    /// the pool (the features' JS reports), as the full rescan of the pool
+    /// every frame did, across sources: eviction then credits what each tile
+    /// really frees and brings the pooled bytes to the hysteresis target.
+    #[test]
+    fn pooled_costs_follow_the_live_costs_and_eviction_reaches_the_target() {
+        const TILES: usize = 20;
+        const BUDGET: u64 = 1500;
+        let mut app = new_app(Some(BUDGET));
+        app.add_systems(PreUpdate, navara_memory::reset_pending_evicted_gpu_bytes);
+        app.add_systems(Update, enforce_memory_budget);
+        let mut tiles = vec![];
+        for i in 0..TILES {
+            let tile = setup(&mut app, 100);
+            let mut tc = app
+                .world_mut()
+                .get_mut::<TileCacheManager>(tile.tile_cache_manager)
+                .unwrap();
+            tc.active_handles.clear();
+            tc.retained.insert(
+                tile.handle,
+                RetainedEntry {
+                    retained_at: i,
+                    cost: TileCost {
+                        cpu: 0,
+                        gpu_est: 100,
+                    },
+                },
+            );
+            tiles.push(tile);
+        }
+
+        let mut evicted = 0;
+        // Per frame: evictions so far and pooled bytes, to compare runs.
+        let mut trace = vec![];
+        for frame in 0..60 {
+            // A pooled tile's cost changes every frame.
+            let tile = tiles[frame * 7 % TILES].rendered_tile_entity;
+            if let Ok(mut entity) = app.world_mut().get_entity_mut(tile) {
+                entity.insert(TileCost {
+                    cpu: 0,
+                    gpu_est: 20 + (frame as u64 * 37) % 200,
+                });
+            }
+            app.update();
+
+            let world = app.world();
+            let now = world.resource::<FrameManager>().rendered_frame();
+            let mut pooled = 0;
+            let mut evictable = false;
+            for tile in &tiles {
+                let tc = world
+                    .get::<TileCacheManager>(tile.tile_cache_manager)
+                    .unwrap();
+                let Some(entry) = tc.retained.get(&tile.handle) else {
+                    continue;
+                };
+                let live = world.get::<TileCost>(tile.rendered_tile_entity).unwrap();
+                assert_eq!(entry.cost.gpu_est, live.gpu_est, "frame {frame}");
+                pooled += live.gpu_est;
+                evictable |= navara_memory::eviction::is_evictable(entry.retained_at, now);
+            }
+            let ledger = world.resource::<MemoryLedger>();
+            // Over the budget, eviction stops at the target, or once nothing
+            // is left to evict.
+            let limit = if ledger.evicted_count > evicted {
+                ledger.evict_target()
+            } else {
+                BUDGET
+            };
+            assert!(
+                pooled <= limit || !evictable,
+                "frame {frame}: {pooled} bytes pooled, limit {limit}"
+            );
+            evicted = ledger.evicted_count;
+            trace.push((evicted, pooled));
+        }
+        eprintln!("pool trace: {trace:?}");
+        assert!(evicted > 0, "precondition: the budget evicted");
+    }
+
     #[test]
     fn enforce_memory_budget_evicts_oldest_down_to_target() {
         // Two retained tiles of 100 GPU bytes each; budget 150 forces one
@@ -1445,8 +1530,12 @@ mod memory_budget_tests {
         assert_eq!(ledger.gpu_bytes_est, 100);
     }
 
+    /// Eviction takes pooled tiles (and tiles kept only for an area outside
+    /// the view) alone: a tile that left the pool when the traversal reached
+    /// it again stays, however far over the budget. That it leaves the pool
+    /// is `a_pooled_tile_in_view_leaves_the_pool_when_the_traversal_reaches_it`.
     #[test]
-    fn enforce_memory_budget_purges_revisited_entries() {
+    fn enforce_memory_budget_keeps_a_revisited_tile_over_budget() {
         let mut app = new_app(Some(0));
         let setup = setup(&mut app, 100);
         {
@@ -2600,7 +2689,7 @@ pub(crate) mod keep_drawn_descendants_tests {
 /// pool holds (`user: per-frame-cost-follows-active-tiles`).
 #[cfg(test)]
 mod pool_cost_tests {
-    use super::keep_drawn_descendants_tests::{Scene, setup, traverse};
+    use super::keep_drawn_descendants_tests::{MockSource, Scene, look_with_fov, setup, traverse};
     use super::*;
     use bevy_app::{App, Update};
 
@@ -2682,6 +2771,17 @@ mod pool_cost_tests {
             pooled.push(entity);
         }
         (app, scene, pooled)
+    }
+
+    fn mock<'a>(app: &'a mut App, scene: &Scene) -> &'a mut MockSource {
+        app.world_mut()
+            .get_mut::<TileSource>(scene.source)
+            .unwrap()
+            .into_inner()
+            .0
+            .as_any_mut()
+            .downcast_mut::<MockSource>()
+            .unwrap()
     }
 
     fn tile_cache_manager<'a>(app: &'a App, scene: &Scene) -> &'a TileCacheManager {
@@ -2771,5 +2871,64 @@ mod pool_cost_tests {
         assert!(!tc.retained.contains_key(&handle));
         assert_eq!(tc.retained.len(), POOLED);
         assert_eq!(tc.rendered_tile_caches.get(&handle), Some(&entity));
+    }
+
+    /// A tile the traversal requested but never drew drops its node and its
+    /// request once the view leaves it, with or without a budget: otherwise
+    /// its requester, fetch and reservation would stay.
+    #[test]
+    fn a_requested_tile_the_view_leaves_drops_its_node() {
+        for budget in [Some(u64::MAX), None] {
+            let (mut app, scene) = setup();
+            app.init_resource::<LayerStore>();
+            app.insert_resource(MemoryLedger {
+                budget_bytes: budget,
+                ..Default::default()
+            });
+            app.world_mut().spawn(LayerResources {
+                layer_id: "test".to_string(),
+                source: scene.source,
+                quadtree: scene.quadtree,
+                tile_cache_manager: scene.tile_cache_manager,
+            });
+            app.add_systems(Update, clear_caches.after(update_tiles));
+            // Nothing loads: every selected tile stays requested.
+            mock(&mut app, &scene).loaded = Some(Default::default());
+            traverse(&mut app, &scene);
+            let in_view = (2, 1, 2);
+            let handle = app
+                .world()
+                .get::<VectorTileQuadtree>(scene.quadtree)
+                .unwrap()
+                .qt
+                .leaf(in_view)
+                .unwrap()
+                .handle();
+            assert!(
+                tile_cache_manager(&app, &scene)
+                    .requested_tile_caches
+                    .contains_key(&handle),
+                "precondition: the tile in view is requested"
+            );
+
+            // The view turns to the other side of the globe.
+            look_with_fov(&mut app, &scene, 180., 90.);
+            for _ in 0..3 {
+                traverse(&mut app, &scene);
+            }
+
+            let tc = tile_cache_manager(&app, &scene);
+            assert!(
+                !tc.requested_tile_caches.contains_key(&handle),
+                "{budget:?}"
+            );
+            // Its request is cancelled with its node (the traversal seeds a
+            // fresh node when it subdivides the parent, so the node itself is
+            // not checked).
+            assert!(
+                mock(&mut app, &scene).cancelled.contains(&in_view),
+                "{budget:?}"
+            );
+        }
     }
 }

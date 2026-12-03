@@ -10,11 +10,13 @@ use crate::MIN_RETAIN_FRAMES;
 
 /// Whether a tile last visited at `visited_at` is past the one-frame revisit
 /// grace, given the frame of the latest traversal: it missed that traversal
-/// and the one before. Terrain and vector `clear_caches` pool a drawn tile
-/// only then, so a tile that flickers out of the traversal for a single frame
-/// stays drawn, and an immediate pan-back reactivates it without a refetch.
+/// and the one before. Only then do terrain `clear_caches` pool or destroy a
+/// drawn tile and drop a requested one, and vector `clear_caches` pool a drawn
+/// tile under a budget, so a tile that flickers out of the traversal for a
+/// single frame stays, and an immediate pan-back finds it without a refetch.
+/// The terrain eviction of prefetched meshes spares a tile within it.
 #[inline]
-pub fn survives_purge(visited_at: usize, last_rendered_frame: usize) -> bool {
+pub fn is_past_revisit_grace(visited_at: usize, last_rendered_frame: usize) -> bool {
     visited_at + 1 < last_rendered_frame
 }
 
@@ -107,11 +109,12 @@ mod tests {
     }
 
     #[test]
-    fn survives_purge_has_a_one_frame_grace() {
-        // visited_at == last-1 survives (the +1 grace); older does not.
-        assert!(survives_purge(8, 10)); // 8 + 1 < 10
-        assert!(!survives_purge(9, 10)); // 9 + 1 == 10, not < 10
-        assert!(!survives_purge(10, 10));
+    fn is_past_revisit_grace_after_one_missed_traversal_frame() {
+        // Missed the latest traversal and the one before; one missed frame
+        // (visited_at == last - 1) is within the grace.
+        assert!(is_past_revisit_grace(8, 10)); // 8 + 1 < 10
+        assert!(!is_past_revisit_grace(9, 10)); // 9 + 1 == 10, not < 10
+        assert!(!is_past_revisit_grace(10, 10));
     }
 
     #[test]

@@ -2191,7 +2191,7 @@ pub fn clear_caches(
         .copied()
         .filter(|handle| {
             qt.qt.get(*handle).is_none_or(|tile| {
-                navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame)
+                navara_memory::eviction::is_past_revisit_grace(tile.visited_at, last_rendered_frame)
             })
         })
         .collect();
@@ -2207,11 +2207,15 @@ pub fn clear_caches(
             if tc.requested_tile_caches.remove(&handle) {
                 qt.qt
                     .remove(handle)
-                    .unwrap()
+                    .expect("a requested tile keeps its node until it is dropped")
                     .destroy(&mut commands, &mut buf);
             }
             continue;
         };
+        debug_assert!(
+            qt.qt.get(handle).is_some() && rendered_tiles.contains(rendered_tile_entity),
+            "a cached tile keeps its node and its RenderedTile until it is destroyed"
+        );
 
         if ledger.enabled() {
             // Retain: hide the mesh but keep the entity, the quadtree nodes,
@@ -2330,7 +2334,8 @@ pub fn enforce_memory_budget(
             // (a hidden group member, or an ancestor whose subtree is shown)
             // even while its own mesh is hidden. Only a prefetch that the
             // traversal has stopped touching is speculative.
-            if !navara_memory::eviction::survives_purge(tile.visited_at, last_rendered_frame) {
+            if !navara_memory::eviction::is_past_revisit_grace(tile.visited_at, last_rendered_frame)
+            {
                 return None;
             }
             let gpu_est = cache
@@ -3041,6 +3046,142 @@ mod memory_budget_tests {
     /// FIX 4: disabling the budget at runtime must drain the terrain retention
     /// pool immediately, even on an idle frame (`is_updated_in_this_frame ==
     /// false`), mirroring `clear_raster_caches`.
+    /// The pool entries carry their tiles' live costs while those change in
+    /// the pool (a JS drape report, a geometry swapped in place), as the
+    /// full rescan of the pool every frame did: eviction then credits what
+    /// each tile really frees and brings the pooled bytes to the hysteresis
+    /// target, no further and no less.
+    #[test]
+    fn pooled_costs_follow_the_live_costs_and_eviction_reaches_the_target() {
+        const TILES: usize = 40;
+        const BUDGET: u64 = 3000;
+        let mut app = new_app(Some(BUDGET));
+        // As `remove_removed_mesh` and `MemoryPlugin` do at the frame start.
+        app.add_systems(
+            bevy_app::PreUpdate,
+            (
+                |mut commands: Commands,
+                 deleted: Query<Entity, (With<TileMeshMarker>, With<Deleted>)>| {
+                    for e in &deleted {
+                        commands.entity(e).despawn();
+                    }
+                },
+                navara_memory::reset_pending_evicted_gpu_bytes,
+            )
+                .chain(),
+        );
+        app.add_systems(Update, enforce_memory_budget);
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        let mut tc = TileCacheManager::default();
+        let mut meshes = vec![];
+        for i in 0..TILES {
+            let handle = qt
+                .qt
+                .initialize_leaf((i, 0, 6), &|(x, y, z)| {
+                    TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+                })
+                .unwrap();
+            let cost = TileCost {
+                cpu: 0,
+                gpu_est: 100,
+            };
+            let mesh_entity = app
+                .world_mut()
+                .spawn((
+                    TileMeshMarker {
+                        handle,
+                        ready_parent_tile_handle: None,
+                    },
+                    cost,
+                ))
+                .id();
+            let rendered_tile_entity = app
+                .world_mut()
+                .spawn((
+                    RenderedTile {
+                        tile_handle: handle,
+                        ..Default::default()
+                    },
+                    OrderByDistance {
+                        sse: 0.,
+                        distance: i as f64,
+                    },
+                ))
+                .id();
+            tc.rendered_tile_caches.insert(
+                handle,
+                RenderedTileCache {
+                    mesh_entity: Some(mesh_entity),
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    rendered_tile_entity,
+                    mesh_prepared: true,
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+            tc.retained.insert(
+                handle,
+                RetainedEntry {
+                    retained_at: i,
+                    cost,
+                },
+            );
+            meshes.push(mesh_entity);
+        }
+        tc.last_rendered_frame = 100;
+        app.insert_resource(qt);
+        app.insert_resource(tc);
+
+        let mut evicted = 0;
+        // Per frame: evictions so far and pooled bytes, to compare runs.
+        let mut trace = vec![];
+        for frame in 0..60 {
+            // A pooled tile's cost changes every frame.
+            let mesh = meshes[frame * 7 % TILES];
+            if let Ok(mut entity) = app.world_mut().get_entity_mut(mesh)
+                && !entity.contains::<Deleted>()
+            {
+                entity.insert(TileCost {
+                    cpu: 0,
+                    gpu_est: 20 + (frame as u64 * 37) % 200,
+                });
+            }
+            app.update();
+
+            let world = app.world();
+            let tc = world.resource::<TileCacheManager>();
+            let mut pooled = 0;
+            for (handle, entry) in &tc.retained {
+                let mesh = tc.rendered_tile_caches[handle].mesh_entity.unwrap();
+                let live = world.get::<TileCost>(mesh).unwrap();
+                assert_eq!(entry.cost.gpu_est, live.gpu_est, "frame {frame}");
+                pooled += live.gpu_est;
+            }
+            let now = world.resource::<FrameManager>().rendered_frame();
+            let evictable = tc
+                .retained
+                .values()
+                .any(|entry| navara_memory::eviction::is_evictable(entry.retained_at, now));
+            let ledger = world.resource::<MemoryLedger>();
+            // Over the budget, eviction stops at the target, or once nothing
+            // is left to evict.
+            let limit = if ledger.evicted_count > evicted {
+                ledger.evict_target()
+            } else {
+                BUDGET
+            };
+            assert!(
+                pooled <= limit || !evictable,
+                "frame {frame}: {pooled} bytes pooled, limit {limit}"
+            );
+            evicted = ledger.evicted_count;
+            trace.push((evicted, pooled));
+        }
+        eprintln!("pool trace: {trace:?}");
+        assert!(evicted > 0, "precondition: the budget evicted");
+    }
+
     #[test]
     fn clear_caches_drains_retention_pool_when_budget_disabled() {
         let mut app = new_app(None); // budget disabled
@@ -3470,6 +3611,79 @@ mod delete_layer_tests {
 
         // Old mesh entity marked for removal.
         assert!(app.world().get::<Deleted>(mesh_entity).is_some());
+    }
+
+    /// The reset drops the pool entries and the visited records of the tiles
+    /// it tears down: nothing walks them afterwards, so an entry left behind
+    /// would count as evictable memory that does not exist.
+    #[test]
+    fn sync_terrain_layer_changes_drops_the_pooled_and_visited_tiles_it_resets() {
+        use crate::tile::tile_cache_manager::RenderedTileCache;
+
+        let mut app = App::new();
+        app.insert_resource(BufferStore::default());
+        app.init_resource::<crate::raster::RasterResolveRevision>();
+        app.insert_resource(navara_globe::Globe::default());
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        qt.qt
+            .initialize_zero(&|(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let pooled = qt.qt.zero().unwrap().handle();
+        let visited = qt
+            .qt
+            .initialize_children((0, 0, 0), &|(x, y, z)| {
+                TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+            })
+            .unwrap()[0];
+        app.insert_resource(qt);
+        app.insert_resource(TerrainInformationQuadtree::new_with_linear_qt());
+        let mut tc = TileCacheManager::default();
+        for handle in [pooled, visited] {
+            let rendered_tile_entity = app
+                .world_mut()
+                .spawn(RenderedTile {
+                    tile_handle: handle,
+                    ..Default::default()
+                })
+                .id();
+            tc.rendered_tile_caches.insert(
+                handle,
+                RenderedTileCache {
+                    rendered_tile_entity,
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    mesh_entity: None,
+                    mesh_prepared: true,
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+        }
+        tc.retained.insert(
+            pooled,
+            RetainedEntry {
+                retained_at: 0,
+                cost: TileCost { cpu: 0, gpu_est: 1 },
+            },
+        );
+        tc.active_handles.insert(visited);
+        app.insert_resource(tc);
+        app.world_mut().spawn(TerrainLayer {
+            layer_id: "t".into(),
+            source_id: None,
+            terrain_type: navara_layer::TerrainDataType::Ellipsoid,
+            appearance: None,
+        });
+        app.world_mut().spawn(DeleteTerrainLayerMarker {
+            layer_id: "t".to_string(),
+            reset: false,
+        });
+
+        app.add_systems(Update, sync_terrain_layer_changes);
+        app.update();
+
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(tc.retained.is_empty());
+        assert!(!tc.active_handles.contains(&visited));
     }
 
     /// Adding (or re-adding) a terrain layer while flat tiles are already

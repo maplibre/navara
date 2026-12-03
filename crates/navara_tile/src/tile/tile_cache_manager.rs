@@ -57,7 +57,9 @@ pub struct TileCacheManager {
     pub retained: FxHashMap<TileHandle, RetainedEntry>,
     /// The tiles a traversal visited since they were last pooled or
     /// destroyed. `clear_caches` walks these instead of every rendered tile,
-    /// so its cost follows the view, not the retention pool.
+    /// so its cost follows the view, not the retention pool: one the traversal
+    /// no longer reaches is pooled or destroyed if drawn, and its node dropped
+    /// if only requested.
     pub active_handles: FxHashSet<TileHandle>,
     pub last_rendered_frame: usize,
     /// Frame of the terrain traversal before the one in `last_rendered_frame`.
