@@ -21,7 +21,8 @@
     "build:iife": "pnpm -C web/navara_three run build:iife",
     "build:example": "pnpm build && pnpm -r run build:example",
     "build:integration": "pnpm integration-tests -r run build",
-    "test": "pnpm --filter './web/**' -r run test",
+    "test": "pnpm --filter './web/**' -r run test && pnpm test:scripts",
+    "test:scripts": "node --test 'scripts/*.test.mjs'",
     "test:maplibre": "pnpm -C web/navara_maplibre_style/integration-test test:maplibre",
     "format": "pnpm --filter './web/**' -r run format",
     "format:check": "pnpm --filter './web/**' -r run format:check",
@@ -43,6 +44,7 @@
     "tiny-invariant": "1.3.3"
   },
   "devDependencies": {
+    "@informalsystems/quint": "0.34.0",
     "@microsoft/api-extractor": "7.60.1",
     "@navaramap/engine": "workspace:*",
     "@navaramap/engine-api": "workspace:*",

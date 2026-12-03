@@ -78,8 +78,9 @@
 //!
 //! # Retiring a known bug
 //!
-//! Fix the bug, then in the same change remove its `#[ignore]` in
-//! [`known_bugs`], its [`known_bugs::KnownBug`] variant and every mask that reads it.
+//! Fix the bug, then in the same change move its test from [`known_bugs`]
+//! to [`regressions`] without the `#[ignore]`, and remove its
+//! [`known_bugs::KnownBug`] variant and every mask that reads it.
 
 mod expectation;
 mod exploration;

@@ -212,11 +212,8 @@ impl TransferablePolylineBatchedFeature {
 
         let batch_id = BatchId(self.batch_ids[idx] as f32);
 
-        // An older producer may not carry the flags; treat those as open lines.
-        let flags = self
-            .line_flags
-            .get(idx)
-            .map_or_else(PolylineFlags::default, |&f| PolylineFlags::from_byte(f));
+        // Every producer writes one flags byte per polyline.
+        let flags = PolylineFlags::from_byte(self.line_flags[idx]);
 
         (points, BatchIndex(batch_index as u32), batch_id, flags)
     }
@@ -318,7 +315,7 @@ mod test {
             features.push(feature);
             batch_ids.push(batch_id.0);
             batch_idxs.push(batch_index.0);
-            // `new` has no flags, so every item is an open line.
+            // `new` marks every item as an open line that is not tiled.
             assert_eq!(flags, PolylineFlags::default());
         }
 

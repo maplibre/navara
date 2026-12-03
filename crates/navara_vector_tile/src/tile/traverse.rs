@@ -491,13 +491,13 @@ pub fn traverse_tile(
             }
 
             if matches!(traversal_result, TraversalResult::TileRendered) {
-                ready_children[i] = are_all_features_rendered(get_renderable_feature(
+                ready_children[i] = are_all_renderable_features_rendered(
                     tc,
                     child,
                     rendered_tiles,
                     features,
                     renderable_features,
-                ));
+                );
                 if !ready_children[i] {
                     are_all_children_mesh_prepared = false;
                     are_all_children_rendered = false;
@@ -639,33 +639,20 @@ pub fn traverse_tile(
                     continue;
                 }
 
-                let draws_child = if draws_children_alone {
-                    ready_children[i]
-                } else {
-                    are_all_children_mesh_prepared && !hide_children
-                };
-                if draws_child {
-                    take_back(
-                        qt,
-                        tc,
-                        activations,
-                        queued_descendants[i].clone(),
-                        TakeBack::HandOver,
-                        rendered_tiles,
-                        features,
-                        renderable_features,
-                    );
-                    activations.queue(*child, Some(node), drawn_children[i]);
-                } else {
-                    write_activation(
-                        tc,
-                        child,
-                        rendered_tiles,
-                        features,
-                        renderable_features,
-                        false,
-                    );
-                }
+                take_over_once_built(
+                    qt,
+                    tc,
+                    activations,
+                    *child,
+                    Some(node),
+                    drawn_children[i],
+                    queued_descendants[i].clone(),
+                    draws_children_alone || are_all_children_mesh_prepared && !hide_children,
+                    ready_children[i],
+                    rendered_tiles,
+                    features,
+                    renderable_features,
+                );
             }
 
             if !meets_sse && !meets_sse_ancestors {
@@ -1239,6 +1226,51 @@ fn hide_descendants(
     }
 }
 
+/// Draws `handle` (under the node `parent`; `drawn`: whether it is on
+/// screen now) in place of the tiles queued under it in `run` when the
+/// traversal `wants` it drawn and its features are built (`is_built`,
+/// [`are_all_renderable_features_rendered`]). Until they are, it stays
+/// inactive while it builds and the tiles under it stay queued. Every tile
+/// takes over from the tiles under it this way, the root included.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn take_over_once_built(
+    qt: &mut VectorTileQuadtree,
+    tc: &mut TileCacheManager,
+    activations: &mut PendingActivations,
+    handle: TileHandle,
+    parent: Option<NodeId>,
+    drawn: bool,
+    run: Range<usize>,
+    wants: bool,
+    is_built: bool,
+    rendered_tiles: &Query<&RenderedTile>,
+    features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
+    renderable_features: &mut Query<&mut RenderableFeature>,
+) {
+    if wants && is_built {
+        take_back(
+            qt,
+            tc,
+            activations,
+            run,
+            TakeBack::HandOver,
+            rendered_tiles,
+            features,
+            renderable_features,
+        );
+        activations.queue(handle, parent, drawn);
+    } else {
+        write_activation(
+            tc,
+            &handle,
+            rendered_tiles,
+            features,
+            renderable_features,
+            false,
+        );
+    }
+}
+
 /// Writes `active` to the tile's features when it changes their state,
 /// flagging `tc` for another pass, because the parents' decisions read it.
 /// Returns the state before the write.
@@ -1359,7 +1391,7 @@ fn get_renderable_feature_activation_state(
     })
 }
 
-pub fn are_all_features_rendered(renderable_features: Option<Vec<&RenderableFeature>>) -> bool {
+fn are_all_features_rendered(renderable_features: Option<Vec<&RenderableFeature>>) -> bool {
     renderable_features
         .map(|rs| rs.iter().all(|r| r.is_rendered()))
         .unwrap_or(false)
