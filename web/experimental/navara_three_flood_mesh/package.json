@@ -80,6 +80,7 @@
     "@navaramap/three-default-descs": "workspace:*",
     "@navaramap/three-default-plugin": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",
+    "@navaramap/three-testing": "workspace:*",
     "@types/earcut": "3.2.4",
     "@types/node": "26.6.11",
     "@types/three": "0.187.0",

@@ -62,6 +62,11 @@ pub(super) enum Action {
     /// [`Action::ZoomOut`], then the coarser tile with the most drawn tiles
     /// under it fails for good.
     ZoomOutAndFail,
+    /// [`Action::ZoomOut`], then the camera turns away (by `steps * 11.25°`,
+    /// or behind the horizon for 0) for a pass, the coarser tile with the
+    /// most drawn tiles under it fails for good, and the camera turns back:
+    /// that tile is selected once the tiles under it are hidden or pooled.
+    ZoomOutAndFailAway(u8),
     /// [`Action::LoadSelected`], then the children of the coarsest tile in
     /// view the source has no data for, with drawn tiles under them and none
     /// of them loaded, are selected, and those the source has data for fail
@@ -109,6 +114,7 @@ pub(super) fn action() -> impl Strategy<Value = Action> {
         3 => (1..4u8, any::<bool>())
             .prop_map(|(steps, deliver)| Action::LoadSelectedAndGlance { steps, deliver }),
         1 => Just(Action::ZoomOutAndFail),
+        2 => (0..4u8).prop_map(Action::ZoomOutAndFailAway),
         6 => (1..8u8).prop_map(Action::FailUnderAbsentAndTurn),
         2 => (1..4u8).prop_map(Action::GlanceOverBudget),
         2 => any::<u8>().prop_map(Action::SetBudget),
@@ -178,18 +184,30 @@ impl Explorer {
             }
             Action::ZoomOutAndFail => {
                 let i = self.zoom_out()?;
-                let drawn = self.drawn.clone();
-                let c = self.outstanding().into_iter().max_by_key(|c| {
-                    drawn
-                        .iter()
-                        .filter(|d| ancestors_and_self(**d).skip(1).any(|a| a == *c))
-                        .count()
-                });
+                let c = self.outstanding_over_most_drawn();
                 if let Some(c) = c {
                     self.reach.failed_in_view |= self.is_in_view(c);
                     self.mock().failed.insert(c);
                 }
                 format!("ZoomOutAndFail(to {i}, {})", picked(c))
+            }
+            Action::ZoomOutAndFailAway(steps) => {
+                let i = self.zoom_out()?;
+                let c = self.outstanding_over_most_drawn();
+                let (lng, narrow) = self.camera;
+                let turn = if steps == 0 {
+                    180.
+                } else {
+                    steps as f64 * 11.25
+                };
+                self.look(lng + turn, narrow);
+                self.traverse_and_check()?;
+                if let Some(c) = c {
+                    self.mock().failed.insert(c);
+                }
+                self.look(lng, narrow);
+                self.traverse_and_check()?;
+                format!("ZoomOutAndFailAway({steps}, to {i}, {})", picked(c))
             }
             Action::FailUnderAbsentAndTurn(steps) => {
                 self.load_selected()?;
@@ -308,6 +326,17 @@ impl Explorer {
         self.traverse_and_check()?;
         self.build_everything();
         self.traverse_and_check()
+    }
+
+    /// The outstanding request with the most drawn tiles under it.
+    pub(super) fn outstanding_over_most_drawn(&mut self) -> Option<Coords> {
+        let drawn = self.drawn.clone();
+        self.outstanding().into_iter().max_by_key(|c| {
+            drawn
+                .iter()
+                .filter(|d| ancestors_and_self(**d).skip(1).any(|a| a == *c))
+                .count()
+        })
     }
 
     pub(super) fn zoom_out(&mut self) -> Result<usize, String> {

@@ -1,14 +1,21 @@
 name: Tests
 
+# Docs-only changes skip these jobs, except the docs package's manifest:
+# its dependencies go through check-deps (lint) like every other package's.
+# Later patterns win.
 on:
   pull_request:
-    paths-ignore:
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!docs/**'
+      - 'docs/package.json'
   push:
     branches:
       - main
-    paths-ignore:
-      - 'docs/**'
+    paths:
+      - '**'
+      - '!docs/**'
+      - 'docs/package.json'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
@@ -26,6 +33,10 @@ jobs:
         with:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The lint step's change checks (check-deps, check-harness) need the
+          # merge base with main.
+          fetch-depth: 0
 
       - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
         with:
@@ -53,7 +64,7 @@ jobs:
       - name: Install Tools (wasm-bindgen-cli, cargo-make)
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
-          tool: wasm-bindgen-cli@0.2.126, cargo-make
+          tool: wasm-bindgen-cli@0.2.126, cargo-make@0.37.24
 
       - name: Prepare
         run: cargo make prepare-ci

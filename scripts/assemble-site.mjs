@@ -14,6 +14,9 @@
 //
 // The relocated LP keeps working at the site root because base "/docs" makes
 // every _astro asset URL root-absolute (/docs/_astro/...).
+//
+// test: none, it needs the full docs and examples builds and throws when a
+// page or file it moves is missing; check it with `pnpm build:site`.
 import {
   cpSync,
   existsSync,
@@ -60,7 +63,11 @@ const SITE_PAGES = [
   ["showcases", "showcases"],
 ];
 const lpLocales = readdirSync(resolve(out, "docs"), { withFileTypes: true })
-  .filter((e) => e.isDirectory() && existsSync(resolve(out, "docs", e.name, "lp/index.html")))
+  .filter(
+    (e) =>
+      e.isDirectory() &&
+      existsSync(resolve(out, "docs", e.name, "lp/index.html")),
+  )
   .map((e) => e.name)
   .sort();
 for (const [name, dest] of SITE_PAGES) {
@@ -73,7 +80,8 @@ for (const [name, dest] of SITE_PAGES) {
     ]),
   ]) {
     const src = resolve(out, from);
-    if (!existsSync(src)) throw new Error(`Site page not found in docs build: ${from}`);
+    if (!existsSync(src))
+      throw new Error(`Site page not found in docs build: ${from}`);
     mkdirSync(dirname(resolve(out, to)), { recursive: true });
     renameSync(src, resolve(out, to));
     rmSync(dirname(src), { recursive: true });
@@ -84,7 +92,8 @@ for (const [name, dest] of SITE_PAGES) {
 // (referenced as https://navara.world/og.jpg).
 for (const file of ["favicon.png", "og.jpg"]) {
   const src = resolve(out, "docs", file);
-  if (!existsSync(src)) throw new Error(`Expected file missing in docs build: ${file}`);
+  if (!existsSync(src))
+    throw new Error(`Expected file missing in docs build: ${file}`);
   cpSync(src, resolve(out, file));
 }
 

@@ -12,10 +12,10 @@ description: >
 
 ## Flow
 
-1. Check the branch is committed and pushed (`git status`, `git ls-remote origin <branch>`). Commit only if the user asks. If `git commit` fails at signing (e.g. `1Password: agent returned an error`), retry once, then ask the user to unlock or approve it; never pass `--no-gpg-sign` or change the signing config.
+1. Check the branch is committed and pushed (`git status`, `git ls-remote origin <branch>`). Commit only if the user asks, or the brief of a delegated task says to. If `git commit` fails at signing (e.g. `1Password: agent returned an error`), retry once, then ask the user to unlock or approve it; never pass `--no-gpg-sign` or change the signing config.
 2. Write the description in English from `.github/pull_request_template.md` (rules below).
 3. Capture the screenshots (see below).
-4. Open the PR as a **draft**.
+4. Open the PR as a **draft**, once the change has its navara-code-review report (the rounds run and a verdict per finding); without one, run that review first.
 5. Show the user the URL and a summary of the description. Run `gh pr ready <n> --repo maplibre/navara` only after they approve.
 
 ## Commit messages
@@ -46,7 +46,8 @@ Describe the final diff, not the conversation; the reviewer never saw the chat. 
 - **Screenshots:** images or videos that show the change at a glance. They are the reviewer's evidence of what changed and that it works, so a fix gets them as well as a feature.
   - Use a video when the change is about motion or interaction: picking, hover, animation, camera movement, loading over time. Use images for a static result.
   - Add a before/after only when "before" shows something. When "before" rendered nothing, say so in one line instead.
-  - A fix too small to see from the page's default view: frame the view where it shows (move the camera close to the error, mark the expected position), or show the page's own readout of the fixed value (a pick result, a value in the debug pane).
+  - A fix too small to see from the page's default view: frame the view where it shows (move the camera close to the error, mark the expected position), or show the page's own readout of the fixed value (a pick result, a value in the debug pane). A change only to what an API returns is shown the same way; test output does not replace the shot.
+  - Take "before" on the unfixed code, ideally before the fix is written. To retake it later, use a worktree at the base (`git worktree add --detach <dir> <base>`; without `--detach` it fails when `<base>` is a branch checked out elsewhere) prepared as navara-verify `references/iteration.md` "A fresh worktree" says, so that a Rust fix is shown with the base's WASM. Never revert the fix in place (moving files aside, checking out the base over it): staged changes and the ignored WASM survive it, and a restore that fails leaves the source at the base.
   - A fix for a crash or an error: "before" is what the page shows of it (the missing result, the error in the page or console), "after" is the working result.
   - Capture on a page and dataset in the repository, so that the reviewer can reproduce the shot. When the page cannot show the change, add a debug page or a dataset to its list in the same PR.
   - Write "No visual change" only when no page can show the change (build, CI or docs-only changes).
@@ -59,7 +60,7 @@ Describe the final diff, not the conversation; the reviewer never saw the chat. 
 
 ## Screenshots
 
-Run the example dev server: `pnpm dev` (in `web/navara_three`, which runs `vite -c vite.config.example.ts --host`). Pages are served under `/examples/`, so the dev pages are at `/examples/<dir>-<name>`; for example `/examples/debug-3dtiles?ds=<group>/<name>`.
+Run the example dev server: `pnpm dev` (in `web/navara_three`, which runs `vite -c vite.config.example.ts` on localhost). Pages are served under `/examples/`, so the dev pages are at `/examples/<dir>-<name>`; for example `/examples/debug-3dtiles?ds=<group>/<name>`.
 
 Capture with Playwright, using the installed Chrome. Its bundled browsers are usually not downloaded.
 

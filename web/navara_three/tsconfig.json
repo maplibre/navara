@@ -16,6 +16,7 @@
       "@navaramap/worker": ["../navara_worker/src"],
       "@navaramap/three-csm": ["../navara_three_csm/src"],
       "@navaramap/three-react": ["../navara_three_react/src"],
+      "@navaramap/three-testing": ["../experimental/navara_three_testing/src"],
       "@shaders/*": ["../../shaders"],
       "@/components/*": ["./example/components/*"],
       "@/lib/*": ["./example/lib/*"],
@@ -29,7 +30,9 @@
     "example-pages.ts",
     "scripts/devPages.ts",
     "scripts/devPages.test.ts",
-    "scripts/pages-for.ts"
+    "scripts/pages-for.ts",
+    "scripts/check-screenshots.ts",
+    "scripts/check-screenshots.test.ts"
   ],
   "exclude": ["./dist", "./node_modules"]
 }

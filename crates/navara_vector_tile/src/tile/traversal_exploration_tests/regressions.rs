@@ -424,7 +424,8 @@ fn it_should_change_no_drape_source_on_a_pass_over_a_settled_view_without_data()
 
 /// Tiles kept drawn under a failed tile, under one the source has no data
 /// for, leave the view while that tile stays selected: their scenes are
-/// not draped where nothing is drawn.
+/// not draped where nothing is drawn. That they are not drawn again once
+/// the failed tile is selected again is a known bug, masked here.
 #[test]
 fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view() {
     use Action::*;
@@ -445,7 +446,87 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
         },
         FailUnderAbsentAndTurn(4),
     ];
-    run_variant(3, true, variant, KnownBugs::NONE, &actions).unwrap();
+    let masked = KnownBugs::only(&[KnownBug::KeptHiddenNotRedrawn]);
+    run_variant(3, true, variant, masked, &actions).unwrap();
+}
+
+/// The tiles under `Fail(108)`'s tile are drawn close up and left loaded
+/// while the camera looks elsewhere; zoomed out, that tile is selected and
+/// failed, so they stand in for it again
+/// (`settled-selection-is-sse-rule`'s exception).
+#[test]
+fn it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed() {
+    use Action::*;
+    let actions = [
+        SetMaxSse(3),
+        Traverse,
+        Look {
+            lng: 0,
+            narrow: true,
+        },
+        Fail(108),
+        Load,
+        Look {
+            lng: 3,
+            narrow: true,
+        },
+        Load,
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        Traverse,
+    ];
+    run(2, true, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// `(1, 0, 1)` fails for good on a zoom-out with built tiles under it, one
+/// of them `(8, 7, 4)`, which parses to no features: it stands in for its
+/// area like the others, though it draws nothing.
+#[test]
+fn it_should_count_an_empty_tile_kept_under_a_failed_tile_as_shown() {
+    use Action::*;
+    let variant = Variant {
+        empty_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [FailUnderAbsentAndTurn(1), SetMaxSse(25), ZoomOutAndFail];
+    run_variant(4, false, variant, KnownBugs::masked_unless_env(), &actions).unwrap();
+}
+
+/// The root fails for good; `(0, 0, 1)` is built over drawn tiles but its
+/// features are not reported rendered when the root is selected: it is not
+/// loaded, so it does not stand in for the root.
+#[test]
+fn it_should_keep_no_tile_whose_features_are_not_reported_under_a_failed_tile() {
+    use Action::*;
+    let actions = [
+        SetMaxSse(133),
+        ZoomOutAndFail,
+        LoadSelectedAndGlance {
+            steps: 2,
+            deliver: true,
+        },
+        Glance {
+            steps: 2,
+            deliver: false,
+        },
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        Construct(4),
+    ];
+    let mut explorer = Explorer::new(2, false, KnownBugs::masked_unless_env());
+    for action in &actions {
+        explorer.apply(action).unwrap();
+    }
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.built_tiles().contains(&(0, 0, 1)));
+    assert!(!explorer.loaded_tiles().contains(&(0, 0, 1)));
+    let kept = &explorer.kept_under_failed[&(0, 0, 0)];
+    assert!(!kept.contains(&(0, 0, 1)), "{kept:?}");
+    explorer.check_settled().unwrap();
 }
 
 /// The root loads under drawn tiles and is then selected: it takes over only

@@ -105,7 +105,22 @@ const run = async () => {
 run();
 ```
 
-### Step 4: Start the Dev Server
+### Step 4: Create `meta.ts`
+
+Every page outside the curated gallery (`pages/examples/`) has a `meta.ts` beside `main.ts` that says what the page exercises; `scripts/devPages.test.ts` fails for a page without one, or for a `covers` glob that matches no file. The type and the meaning of each field are in `example/helpers/devPageMeta.ts`; `pages/debug/3dtiles/meta.ts` is a full example. The import below is for a categorized page; an uncategorized one imports `../../helpers/devPageMeta`.
+
+```typescript
+import type { DevPageMeta } from "../../../helpers/devPageMeta";
+
+export default {
+  covers: ["web/navara_three/src/<the code the page exercises>/**"],
+  lookFor: "What to check on the page, in one or two sentences.",
+  params: {},
+  evidenceFor: [],
+} satisfies DevPageMeta;
+```
+
+### Step 5: Start the Dev Server
 
 ```bash
 cargo make dev
@@ -118,7 +133,9 @@ Your example is now available at:
 - Categorized: `http://localhost:5173/examples/<category>-<example-name>`
 - Uncategorized: `http://localhost:5173/examples/<example-name>`
 
-### Step 5: Generate Screenshot (Optional)
+### Step 6: Generate Screenshot
+
+Every page the gallery or the dev index (`/dev`) shows as a card needs its screenshot, dev and debug pages included; `pnpm check:screenshots` (part of `cargo make lint`) fails without it. See [Updating screenshots](#updating-screenshots).
 
 ```bash
 pnpm navara_three screenshots <category>-<example-name>
@@ -228,7 +245,7 @@ addFieldsToFolder(folder, params, [
 
 ## Updating screenshots
 
-The index page shows a card grid using screenshots from `example/public/screenshots/<page>.png`. After adding or changing an example, generate or refresh its thumbnail:
+The gallery index and the dev index (`/dev`) show a card grid using screenshots from `example/public/screenshots/<page>.avif`. After adding or changing an example, generate or refresh its thumbnail:
 
 1. Keep the dev server running (in another terminal): `cargo make dev`.
 2. From root, run one of:
@@ -243,6 +260,7 @@ Notes:
 - On first use, you may need Playwright browsers installed:
   - `pnpm exec playwright install`
 - Output files are saved to `web/navara_three/example/public/screenshots/` and are picked up by the index automatically.
+- `pnpm check:screenshots` lists each card without a screenshot and each screenshot no card shows, with the command that fixes it.
 
 ## Structure & Conventions
 
