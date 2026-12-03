@@ -111,7 +111,7 @@ pub struct FrustumEvent {
     pub far: Option<FloatType>,  // far clipping plane distance
 }
 
-#[derive(Message)]
+#[derive(Message, Default)]
 pub struct CameraControlUpdateEvent {
     pub auto_adjust_near_far: Option<bool>,
     pub minimum_zoom_distance: Option<FloatType>,
@@ -124,4 +124,5 @@ pub struct CameraControlUpdateEvent {
     pub enable_spin: Option<bool>,
     pub enable_zoom: Option<bool>,
     pub enable_tilt: Option<bool>,
+    pub enable_underground_zoom: Option<bool>,
 }

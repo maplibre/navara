@@ -178,6 +178,7 @@ type CameraOptions = {
   enableSpin?: boolean;
   enableZoom?: boolean;
   enableTilt?: boolean;
+  enableUndergroundZoom?: boolean;
 };
 ```
 
@@ -187,13 +188,14 @@ type CameraOptions = {
 | `minimumZoomDistance` | `number` | ~6,356,752 | Minimum distance from the Earth's center (meters) that zooming and moving can bring the camera to. When [`exaggeration`](../../../three/material/terrain-material/#exaggeration) moves sea level below the ellipsoid, the limit is lowered by the same amount so the camera can reach the sunken terrain. |
 | `maximumZoomDistance` | `number` | ~63,567,523 | Maximum distance from the Earth's center (meters) that zooming and moving can bring the camera to |
 | `spinSpeed` | `number` | `2.0` | Multiplier for mouse drag rotation speed |
-| `zoomSpeed` | `number` | `0.6` | Multiplier for scroll wheel and pinch zoom speed. Outside follow mode, one input moves the camera at most half way to the surface at the center of the view (straight down when the view misses the globe), and zooming out at most doubles that distance. Zooming in stops at the near plane distance from that surface. A camera below the ellipsoid that looks down comes back above it with one zoom-out. |
+| `zoomSpeed` | `number` | `0.6` | Multiplier for scroll wheel and pinch zoom speed. Outside follow mode, one input moves the camera at most half way to the surface at the center of the view (straight down when the view misses the globe), and zooming out at most doubles that distance. Zooming in stops at the near plane distance from that surface. A camera below the ellipsoid that looks down comes back above it with one zoom-out. `enableUndergroundZoom` changes this near the surface and below it. |
 | `spinDuration` | `number` | `500` | Spin inertia duration after releasing mouse drag (ms) |
 | `zoomDuration` | `number` | `100` | Time over which one scroll wheel or pinch input moves the camera (ms). It does not change how far the camera moves. `0` or less moves it at once. |
 | `translateDuration` | `number` | `500` | Translation inertia duration (ms) |
 | `enableSpin` | `boolean` | `true` | Whether drag/swipe rotation is enabled |
 | `enableZoom` | `boolean` | `true` | Whether scroll wheel and pinch/spread zoom are enabled |
 | `enableTilt` | `boolean` | `true` | Whether tilt interactions (Ctrl+left drag, right-click drag, double-swipe, or rotate gestures) are enabled |
+| `enableUndergroundZoom` :since[0.3.2] | `boolean` | `false` | Whether scroll wheel and pinch zoom can take the camera through the surface at the center of the view and below it. Within about 10 m of the surface, one input moves the camera as far as it would from 10 m away, so the camera passes terrain and models instead of stopping at the near plane distance, and a zoom-out from below moves back the same way. Below the terrain, the distance to a model ahead or to the ellipsoid sets the step, so under terrain far above the ellipsoid (mountains) the step grows once the camera is through. The camera stops at `minimumZoomDistance`, by default about 14 km below the ellipsoid at latitude 35° and less toward the poles: lower it to go deeper. To show models below the terrain, also set [`hideUnderground`](../globe/#hideunderground) to `false`. |
 
 **Example:**
 
@@ -217,6 +219,12 @@ view.camera.options = {
 view.camera.options = {
   maximumZoomDistance: 6_378_137 + 500_000,
 };
+
+// Zoom below the ground to look at underground models
+view.camera.options = {
+  enableUndergroundZoom: true,
+};
+view.globe.hideUnderground = false;
 ```
 
 ## Events

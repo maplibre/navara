@@ -223,6 +223,9 @@ export class ThreeViewCamera extends EventHandler<CameraEvent> {
     if (options.enableTilt !== undefined) {
       event.enableTilt = options.enableTilt;
     }
+    if (options.enableUndergroundZoom !== undefined) {
+      event.enableUndergroundZoom = options.enableUndergroundZoom;
+    }
     if (!this._core) return;
     this._core.setCameraControl(event);
     if (options.enableZoom !== undefined) {

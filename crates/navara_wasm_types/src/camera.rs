@@ -227,6 +227,7 @@ pub struct CameraControlUpdateEvent {
     /// zooming out at most doubles that distance. Zooming in stops at the near
     /// plane distance from that surface. A camera below the ellipsoid that
     /// looks down comes back above it with one zoom-out.
+    /// `enableUndergroundZoom` changes this near the surface and below it.
     ///
     /// Default: `0.6`
     #[wasm_bindgen(js_name = zoomSpeed)]
@@ -263,6 +264,16 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = enableTilt)]
     pub enable_tilt: Option<bool>,
+    /// Whether scroll wheel and pinch zoom can take the camera through the
+    /// surface at the center of the view and below it, down to
+    /// `minimumZoomDistance`. Within about 10 m of a surface, one input then
+    /// moves the camera as far as it would 10 m away, so it passes terrain
+    /// and models instead of stopping at the near plane distance, and a
+    /// zoom-out from below moves back the same way.
+    ///
+    /// Default: `false`
+    #[wasm_bindgen(js_name = enableUndergroundZoom)]
+    pub enable_underground_zoom: Option<bool>,
 }
 
 #[wasm_bindgen]
@@ -287,6 +298,7 @@ impl From<CameraControlUpdateEvent> for navara_camera::CameraControlUpdateEvent 
             enable_spin: e.enable_spin,
             enable_zoom: e.enable_zoom,
             enable_tilt: e.enable_tilt,
+            enable_underground_zoom: e.enable_underground_zoom,
         }
     }
 }

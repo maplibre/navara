@@ -207,6 +207,9 @@ pub struct CameraController {
     pub surface_floor: FloatType,
     pub spin_speed: FloatType,
     pub zoom_speed: FloatType,
+    /// Whether wheel and pinch zoom can take the camera through the surface
+    /// at the center of the view, down to [`Self::minimum_camera_radius`].
+    pub enable_underground_zoom: bool,
     pub spin_duration: f32,
     pub zoom_duration: f32,
     pub translate_duration: f32,
@@ -293,6 +296,7 @@ impl Default for CameraController {
             surface_floor: 0.,
             spin_speed: 2.0,
             zoom_speed: 0.6,
+            enable_underground_zoom: false,
             spin_duration: 500.,
             zoom_duration: 100.,
             translate_duration: 500.,

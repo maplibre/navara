@@ -151,6 +151,7 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
   const PARAMS = {
     color: "#" + colorValue.toString(16).padStart(6, "0"),
     hideUnderground: globe.hideUnderground,
+    enableUndergroundZoom: false,
     transparent: true,
     opacity: 0.5,
     wireframe: globe.wireframe,
@@ -177,6 +178,12 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
         if (globe) {
           globe.hideUnderground = v.value;
         }
+      },
+    },
+    {
+      name: "enableUndergroundZoom",
+      onChange: (v) => {
+        view.camera.options = { enableUndergroundZoom: v.value };
       },
     },
     {
