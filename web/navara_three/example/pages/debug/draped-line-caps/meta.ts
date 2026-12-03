@@ -15,5 +15,5 @@ export default {
   params: {
     case: "row-edge: 100 px lines ending 15, 25 and 35 px south of a WebMercator row edge on Geographic (quantized-mesh) terrain; west group from a layer keeping the 1/64 buffer, east group with the 1/4 buffer, each in the middle of its own z12 tile column. Every cap is round and whole across the red line, and every line has both sides whole.",
   },
-  evidenceFor: [],
+  evidenceFor: [1084],
 } satisfies DevPageMeta;

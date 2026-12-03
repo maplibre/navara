@@ -25,5 +25,5 @@ export default {
     hd: "camera heading (deg)",
     p: "camera pitch (deg)",
   },
-  evidenceFor: [1008],
+  evidenceFor: [1008, 1084],
 } satisfies DevPageMeta;
