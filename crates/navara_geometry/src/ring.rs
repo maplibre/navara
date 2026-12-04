@@ -168,6 +168,10 @@ mod test {
         let wall = [(-9., 611.), (0., 612.), (0., 636.), (-9., 636.)];
         let runs = draped_ring_boundary_runs(wall, 4096.);
         assert_eq!(runs, vec![vec![0, 1, 2, 3]]);
+        // The same past the east side: its west wall, on the side, stays.
+        let wall = [(4096., 611.), (4105., 612.), (4105., 636.), (4096., 636.)];
+        let runs = draped_ring_boundary_runs(wall, 4096.);
+        assert_eq!(runs, vec![vec![2, 3, 0, 1]]);
 
         // Clip edges past the far sides, on both axes.
         let corner = [
@@ -180,6 +184,14 @@ mod test {
             draped_ring_boundary_runs(corner, 4096.),
             vec![vec![3, 0, 1]]
         );
+    }
+
+    /// A ring of fewer than two vertices has no edge; two make one closed run.
+    #[test]
+    fn ring_runs_of_short_rings() {
+        assert_eq!(ring_runs(0, |_, _| false), Vec::<Vec<usize>>::new());
+        assert_eq!(ring_runs(1, |_, _| false), Vec::<Vec<usize>>::new());
+        assert_eq!(ring_runs(2, |_, _| false), vec![vec![0, 1, 0]]);
     }
 
     /// A 3D layer's ring loses every edge past one side of the tile; an
