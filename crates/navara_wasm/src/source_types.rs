@@ -1066,7 +1066,7 @@ mod tests {
     /// standard: MapLibre Style Spec sources geojson buffer (0-512 pixels of
     /// a 512-pixel tile) ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
     /// A value out of range, a fraction finer than the index keeps, or NaN
-    /// still adds the source (user: bad-data-never-crashes).
+    /// still adds the source.
     #[test]
     fn geojson_buffer_is_clamped_rounded_and_kept_by_a_partial_update() {
         for (value, expected) in [
