@@ -188,10 +188,9 @@ describe("featureHover / featureEnter / featureLeave", () => {
 
 describe("the frame loop", () => {
   it("picks the hover before it resizes, updates the camera and renders", () => {
-    // user: pick-returns-drawn-surface — `pickDepthPosition` in a hover
-    // listener reads the depth and the camera of the frame on screen. A
-    // resize replaces the depth copy and the camera's aspect, so it comes
-    // after the pick too.
+    // `pickDepthPosition` in a hover listener reads the depth and the camera
+    // of the frame on screen. A resize replaces the depth copy and the
+    // camera's aspect, so it comes after the pick too.
     const order: string[] = [];
     let loop: ((time: number) => void) | undefined;
     const view = Object.assign(Object.create(ThreeView.prototype) as object, {

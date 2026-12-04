@@ -455,7 +455,6 @@ mod tests {
     /// by the session. TS that sizes a buffer from a count Rust passes on
     /// relies on the same bound, and a constant cap bounds a count only where
     /// filling the cap is harmless.
-    // user: allocation-bounded-by-input
     #[test]
     fn test_feature_count_is_bounded_by_property_table_bytes() {
         let binary = [0u8; 8];
@@ -476,7 +475,6 @@ mod tests {
         assert_eq!(parser.feature_count(), 64);
     }
 
-    // user: allocation-bounded-by-input
     #[test]
     fn test_feature_count_ignores_buffer_views_outside_the_binary() {
         let parser = make_parser_from_json(texture_ids_with_table(

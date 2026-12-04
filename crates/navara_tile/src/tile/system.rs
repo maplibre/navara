@@ -5412,11 +5412,11 @@ mod draped_slot_tests {
         assert_eq!(material(&app, mesh_entity).opacities, vec![0.1, 0.2, 0.4]);
     }
 
-    /// user: raster-material-scopes-drape-slots — a layer's `raster` material
-    /// sets the slot of its imagery, elevation heatmap or hillshade alike:
-    /// `opacity` and `color` come from it (the frontend applies `color` to
-    /// imagery only), a hidden layer takes no slot whatever it draws, and an
-    /// `opacity` update reaches the slot on the next run.
+    /// A layer's `raster` material sets the slot of its imagery, elevation
+    /// heatmap or hillshade alike: `opacity` and `color` come from it (the
+    /// frontend applies `color` to imagery only), a hidden layer takes no slot
+    /// whatever it draws, and an `opacity` update reaches the slot on the next
+    /// run.
     #[test]
     fn raster_material_sets_every_slot_kind() {
         let mut app = App::new();

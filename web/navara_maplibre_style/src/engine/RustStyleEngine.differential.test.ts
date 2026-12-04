@@ -452,7 +452,6 @@ describe("property access by a computed name", () => {
     );
   });
 
-  // user: optimization-preserves-result
   it.each([
     ["number", NUMBER_SPEC, expressionArbs({ dynamicGet: true }).num],
     ["color", COLOR_SPEC, expressionArbs({ dynamicGet: true }).color],
@@ -476,7 +475,6 @@ describe("property access by a computed name", () => {
     },
   );
 
-  // user: optimization-preserves-result
   it("an expression with only literal names gets only those properties", () => {
     const expr = [
       "+",
