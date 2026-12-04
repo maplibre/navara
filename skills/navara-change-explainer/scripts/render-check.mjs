@@ -44,14 +44,17 @@ async function check() {
     new URL("../../../web/navara_three/package.json", import.meta.url),
   );
   const { chromium } = require("playwright");
-  // The installed Chrome, as Playwright's bundled browsers are often missing.
+  // The installed Chrome, as Playwright's bundled browsers are often missing;
+  // Playwright's own Chromium when Chrome is not there or fails to launch.
   const chrome = requireTool("chrome", {
     install:
       "install Google Chrome; without it, Playwright's Chromium (pnpm -C web/navara_three exec playwright install chromium)",
     optional: true,
     paths: chromePaths(),
   });
-  const browser = await chromium.launch(chrome ? { channel: "chrome" } : {});
+  const browser = chrome
+    ? await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch())
+    : await chromium.launch();
   try {
     const page = await browser.newPage({
       viewport: { width: 1000, height: 900 },
