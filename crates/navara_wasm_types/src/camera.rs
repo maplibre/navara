@@ -303,3 +303,22 @@ impl From<CameraControlUpdateEvent> for navara_camera::CameraControlUpdateEvent 
         }
     }
 }
+
+#[cfg(test)]
+mod test {
+    use super::CameraControlUpdateEvent;
+
+    /// `enableUndergroundZoom` set from JS reaches the camera event as set,
+    /// and an unset one stays unset.
+    #[test]
+    fn camera_control_update_carries_underground_zoom() {
+        for enabled in [Some(true), Some(false), None] {
+            let event = CameraControlUpdateEvent {
+                enable_underground_zoom: enabled,
+                ..Default::default()
+            };
+            let event = navara_camera::CameraControlUpdateEvent::from(event);
+            assert_eq!(event.enable_underground_zoom, enabled);
+        }
+    }
+}

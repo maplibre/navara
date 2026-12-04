@@ -2228,6 +2228,53 @@ mod test {
         );
     }
 
+    /// Ctrl with the left button held tilts the camera; Ctrl alone, with the
+    /// mouse moving and no button held, leaves the camera where it is.
+    #[test]
+    fn ctrl_tilts_only_with_the_left_button() {
+        let mut rig = ZoomRig::over_tokyo_bay(9500.);
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<KeyCode>>()
+            .press(KeyCode::ControlLeft);
+        let mouse = |rig: &mut ZoomRig, left: bool| {
+            if left {
+                rig.app
+                    .world_mut()
+                    .resource_mut::<ButtonInput<MouseButton>>()
+                    .press(MouseButton::Left);
+            }
+            for _ in 0..10 {
+                rig.app.world_mut().write_message(MouseMotion {
+                    delta: [0., 5.].into(),
+                });
+                rig.frame(1000. / 60.);
+            }
+            rig.app
+                .world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .release(MouseButton::Left);
+            // The default 500 ms spin inertia.
+            for _ in 0..40 {
+                rig.frame(1000. / 60.);
+            }
+            rig.camera()
+        };
+        let start = rig.camera();
+        let unheld = mouse(&mut rig, false);
+        assert!(
+            unheld.translation == start.translation && unheld.rotation == start.rotation,
+            "Ctrl alone moved the camera {} m",
+            (unheld.translation - start.translation).length()
+        );
+        let tilted = mouse(&mut rig, true);
+        let pitch = get_pitch(&tilted) - get_pitch(&start);
+        assert!(
+            pitch.abs() > 1e-3,
+            "Ctrl with the left button tilted {pitch}"
+        );
+    }
+
     /// How far `point` lies off the view ray of `camera`, as a fraction of
     /// its distance along the ray.
     fn off_view_ray(camera: &Transform, point: Vec3) -> f64 {
@@ -2670,6 +2717,31 @@ mod test {
                 "input {input}: {left} m from the surface"
             );
         }
+    }
+
+    /// A slow pinch, whose deltas are smaller than the zoom speed, stops at
+    /// the near plane as a fast one does.
+    #[test]
+    fn a_slow_pinch_stops_at_the_near_plane() {
+        let mut rig = ZoomRig::over_tokyo_bay(2.);
+        let near = rig.near();
+        let start = distance_along_view(&rig.camera());
+        rig.set_terrain_distance(Some(start), true);
+        let delta: f64 = -0.5;
+        assert!(delta.abs() < rig.controller().zoom_speed);
+        for frame in 1..=1200 {
+            rig.touch(
+                navara_input::TouchGesture::Spread,
+                navara_math::Vec2::splat(delta),
+            );
+            let left = distance_along_view(&rig.camera());
+            assert!(
+                left >= near - 1e-6,
+                "frame {frame}: {left} m from the surface"
+            );
+        }
+        let left = distance_along_view(&rig.camera());
+        assert!(left < (start + near) / 2., "{left} m of {start} m left");
     }
 
     /// A camera just above the floor that looks up and zooms out backs down
