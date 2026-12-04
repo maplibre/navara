@@ -16,11 +16,20 @@
 //            command>` for each tool that is missing or of another version,
 //            <file>:<line> being where its version is written
 //   install  runs `cargo install --locked <crate>@<version>` for each tool
-//            check would print, then checks them again
+//            check would print that cargo's copy can fix, then checks them
+//            again
 //
-// The installed version is the first x.y.z the binary prints for `--version`
-// (`cargo <sub> --version` for a `cargo-<sub>` crate), or for a binary that
-// prints none, the version `cargo install --list` records.
+// The tool checked is the binary that runs: for a `cargo-<sub>` crate the
+// one cargo finds (its bin directory first unless PATH names it), else the
+// first on PATH. Its version is the x.y.z after its name on a line of its
+// own `--version` stdout, run directly rather than through the `cargo` proxy,
+// which may install a toolchain first. A binary that prints none is taken at
+// the version `cargo install --list` records, when it is cargo's own copy.
+// When another binary runs ahead of where cargo installs, check names it and
+// the PATH fix, and install leaves it: a `cargo install` would not change
+// what runs. Cargo installs into $CARGO_INSTALL_ROOT/bin, else
+// $CARGO_HOME/bin, else ~/.cargo/bin. Cargo.lock is read only when
+// wasm-bindgen-cli is among the tools.
 //
 // A tool that neither Cargo.toml nor package.json can hold is declared where
 // it is used: requireTool() below in a Node script, `require_tool` of
@@ -33,6 +42,7 @@
 // `cargo install`.
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, existsSync, readFileSync, realpathSync } from "node:fs";
+import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -41,7 +51,6 @@ const USAGE = "usage: tools.mjs list|check|install [<crate>...]";
 export const TABLE_NAME = "[workspace.metadata.tools]";
 const TABLE = ["workspace", "metadata", "tools"];
 const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
-const PRINTED_VERSION = /\b(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\b/;
 // The tool whose version a crate in Cargo.lock decides.
 const BINDGEN = { name: "wasm-bindgen-cli", bin: "wasm-bindgen", crate: "wasm-bindgen" };
 
@@ -161,11 +170,21 @@ function tableTools(root) {
   return table.tools.map((t) => ({ name: t.name, version: t.version, bin: t.name, at: `Cargo.toml:${t.line}` }));
 }
 
-/** Every tool: the table's, then wasm-bindgen-cli. */
-export function cargoTools(root = ROOT) {
-  const tools = tableTools(root);
-  const lock = lockedVersion(readText(root, "Cargo.lock"), BINDGEN.crate);
-  tools.push({ name: BINDGEN.name, version: lock.version, bin: BINDGEN.bin, at: `Cargo.lock:${lock.line}` });
+/**
+ * The named tools, or every tool: the table's, then wasm-bindgen-cli, for
+ * which alone Cargo.lock is read.
+ */
+export function cargoTools(root = ROOT, names = []) {
+  const table = tableTools(root);
+  const known = [...table.map((t) => t.name), BINDGEN.name];
+  const unknown = names.filter((n) => !known.includes(n));
+  if (unknown.length)
+    throw new ToolsError(`not in ${TABLE_NAME} or Cargo.lock: ${unknown.join(", ")} (the tools: ${known.join(", ")})`);
+  const tools = names.length ? table.filter((t) => names.includes(t.name)) : table;
+  if (names.length === 0 || names.includes(BINDGEN.name)) {
+    const lock = lockedVersion(readText(root, "Cargo.lock"), BINDGEN.crate);
+    tools.push({ name: BINDGEN.name, version: lock.version, bin: BINDGEN.bin, at: `Cargo.lock:${lock.line}` });
+  }
   return tools;
 }
 
@@ -187,34 +206,65 @@ function installedByCargo() {
   return out;
 }
 
-/** The installed version of a tool, null when it is missing, "unknown" when nothing tells. */
-function installedVersion(tool, cargoList) {
+const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
+/** Where `cargo install` puts binaries. */
+const cargoBin = () => resolve(process.env.CARGO_INSTALL_ROOT || process.env.CARGO_HOME || join(homedir(), ".cargo"), "bin");
+/** The directories a tool's binary is looked up in, in order: PATH, with
+ * cargo's bin first for a cargo subcommand when PATH does not name it. */
+function searchDirs(tool) {
+  const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => resolve(d));
+  if (/^cargo-/.test(tool.bin) && !dirs.includes(cargoBin())) dirs.unshift(cargoBin());
+  return dirs;
+}
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/**
+ * The binary that runs for a tool (`path`, null when none is found), its
+ * version (null without a binary, "unknown" when nothing tells), and
+ * whether a copy `cargo install` puts in its bin would be the one found.
+ */
+function inspect(tool, cargoList) {
+  const own = cargoBin();
+  const dirs = searchDirs(tool);
+  const path = dirs.map((d) => join(d, exe(tool.bin))).find(executable) ?? null;
+  const cargoRuns = dirs.find((d) => d === own || executable(join(d, exe(tool.bin)))) === own;
+  if (!path) return { path, version: null, cargoRuns };
   const sub = /^cargo-(.+)$/.exec(tool.bin)?.[1];
-  const [command, args] = sub ? ["cargo", [sub, "--version"]] : [tool.bin, ["--version"]];
-  const r = spawnSync(command, args, { encoding: "utf8", timeout: 30_000 });
-  if (r.error?.code === "ENOENT") return null;
-  if (sub && r.status !== 0 && /no such command/.test(r.stderr ?? "")) return null;
-  const printed = PRINTED_VERSION.exec(`${r.stdout ?? ""}\n${r.stderr ?? ""}`)?.[1];
-  return printed ?? cargoList().get(tool.name) ?? "unknown";
+  const r = spawnSync(path, sub ? [sub, "--version"] : ["--version"], { encoding: "utf8", timeout: 30_000 });
+  const ownLine = new RegExp(`^${escapeRegExp(tool.bin)}\\S* v?(\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?)(?=\\s|$)`, "m");
+  const printed = ownLine.exec(r.stdout ?? "")?.[1];
+  const recorded = dirname(path) === own ? cargoList().get(tool.name) : undefined;
+  return { path, version: printed ?? recorded ?? "unknown", cargoRuns };
 }
 
 const installCommand = (t) => `cargo install --locked ${t.name}@${t.version}`;
 
-/** The tools that are missing or of another version, each with its finding. */
+/**
+ * The tools that are missing or of another version, each with its finding
+ * and whether `cargo install` fixes it.
+ */
 function mismatched(tools) {
   let list;
   const cargoList = () => (list ??= installedByCargo());
   const out = [];
   for (const t of tools) {
-    const installed = installedVersion(t, cargoList);
-    if (installed === t.version) continue;
+    const { path, version, cargoRuns } = inspect(t, cargoList);
+    if (version === t.version) continue;
+    const want = `tools ${t.at} ${t.name}@${t.version}`;
+    if (!cargoRuns) {
+      const finding = path
+        ? `${want} is wanted, ${path} runs (${version === "unknown" ? "its version cannot be read" : version}) before cargo's copy: put ${cargoBin()} before ${dirname(path)} on PATH, or remove ${path}`
+        : `${want} is not installed where PATH finds it: cargo installs into ${cargoBin()}, which is not on PATH: add it to PATH`;
+      out.push({ tool: t, finding, fixable: false });
+      continue;
+    }
     const state =
-      installed === null
+      version === null
         ? "is not installed"
-        : installed === "unknown"
+        : version === "unknown"
           ? "is installed, but its version cannot be read"
-          : `is wanted, ${installed} is installed`;
-    out.push({ tool: t, finding: `tools ${t.at} ${t.name}@${t.version} ${state}: ${installCommand(t)}` });
+          : `is wanted, ${version} is installed`;
+    out.push({ tool: t, finding: `${want} ${state}: ${installCommand(t)}`, fixable: true });
   }
   return out;
 }
@@ -227,7 +277,9 @@ function check(tools) {
 }
 
 function install(tools) {
-  for (const { tool } of mismatched(tools)) {
+  // Where another binary runs ahead of cargo's copy, installing changes nothing.
+  for (const { tool, fixable } of mismatched(tools)) {
+    if (!fixable) continue;
     console.error(`tools: ${installCommand(tool)}`);
     const r = spawnSync("cargo", ["install", "--locked", `${tool.name}@${tool.version}`], { stdio: "inherit" });
     if (r.status !== 0) throw new ToolsError(`${installCommand(tool)} failed (${r.error?.message ?? `exit ${r.status}`})`);
@@ -248,8 +300,9 @@ const executable = (path) => {
 
 /**
  * Declares a tool that neither Cargo.toml nor package.json can hold, where it
- * is used, and returns its path: the first of `paths` that exists, else
- * `name` on PATH. A missing required tool prints `<name> is missing:
+ * is used, and returns its path: the first of `paths` it may execute when
+ * `paths` is given (an application outside PATH, found only where its
+ * launcher looks), else `name` on PATH. A missing required tool prints `<name> is missing:
  * <install>` and exits 2; a missing optional one returns null, so the caller
  * keeps its skip. `name` is a string literal: check-deps reads it.
  */
@@ -259,7 +312,7 @@ export function requireTool(name, { install: hint, optional = false, paths = [] 
     .split(delimiter)
     .filter(Boolean)
     .flatMap((dir) => (process.platform === "win32" ? [join(dir, `${name}.exe`), join(dir, name)] : [join(dir, name)]));
-  const found = [...paths, ...onPath].find(executable);
+  const found = (paths.length ? paths : onPath).find(executable);
   if (found) return found;
   if (optional) return null;
   console.error(`${name} is missing: ${hint}`);
@@ -288,11 +341,7 @@ export function main(argv, root = ROOT) {
   if (!["list", "check", "install"].includes(command)) throw new ToolsError(USAGE);
   const option = names.find((n) => n.startsWith("-"));
   if (option) throw new ToolsError(`unknown option ${option}\n${USAGE}`);
-  const all = cargoTools(root);
-  const unknown = names.filter((n) => !all.some((t) => t.name === n));
-  if (unknown.length)
-    throw new ToolsError(`not in ${TABLE_NAME} or Cargo.lock: ${unknown.join(", ")} (the tools: ${all.map((t) => t.name).join(", ")})`);
-  const tools = names.length ? all.filter((t) => names.includes(t.name)) : all;
+  const tools = cargoTools(root, names);
   if (command === "list") {
     console.log(tools.map((t) => `${t.name}@${t.version}`).join(", "));
     return 0;

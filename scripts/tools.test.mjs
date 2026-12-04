@@ -78,32 +78,37 @@ const lock = (...versions) =>
     "",
   ].join("\n");
 
-// A tool binary: `<name> <version>` for --version. A cargo subcommand prints
-// it only when called as cargo calls it (`cargo-<sub> <sub> --version`); a
-// silent one prints no version.
-function toolScript(name, version, silent) {
+// A tool binary. It prints `<name> <version>` for --version: a cargo
+// subcommand only when called as cargo calls it (`cargo-<sub> <sub>
+// --version`), a silent one never, after `prefix` when one is given.
+function toolScript(name, version, { silent = false, prefix = null } = {}) {
   const sub = /^cargo-(.+)$/.exec(name)?.[1] ?? null;
   return `#!/usr/bin/env node
 const a = process.argv.slice(2);
 if (${silent ? "true" : "false"}) { console.error("error: Unrecognized option"); process.exit(1); }
 if (${JSON.stringify(sub)} !== null && a[0] !== ${JSON.stringify(sub)}) { console.error("Command does not match spec"); process.exit(1); }
+if (${JSON.stringify(prefix)} !== null) console.log(${JSON.stringify(prefix)});
 console.log(${JSON.stringify(`${name} ${version}`)});
 `;
 }
 
-// cargo: `install --list` from cargo-list.json, `install --locked <c>@<v>`
-// writes the tool (unless FAKE_INSTALL_FAIL or FAKE_INSTALL_NOOP names it),
-// `<sub> ...` runs bin/cargo-<sub> like cargo does. Every call is logged.
+// cargo: `install --list` reports cargo-list.json; `install --locked <c>@<v>`
+// writes the tool into $CARGO_HOME/bin and records it (unless
+// FAKE_INSTALL_FAIL or FAKE_INSTALL_NOOP names it); `<sub> ...` runs
+// cargo-<sub> from $CARGO_HOME/bin or PATH as cargo does, after the line a
+// rustup proxy prints on stderr while it installs a toolchain. Every call is
+// logged.
 const FAKE_CARGO = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const { spawnSync } = require("node:child_process");
 ${toolScript.toString()}
 const args = process.argv.slice(2);
-const bin = __dirname;
-const listFile = path.join(bin, "..", "cargo-list.json");
+const root = path.join(__dirname, "..");
+const home = path.join(process.env.CARGO_HOME, "bin");
+const listFile = path.join(root, "cargo-list.json");
 const list = fs.existsSync(listFile) ? JSON.parse(fs.readFileSync(listFile, "utf8")) : {};
-fs.appendFileSync(path.join(bin, "..", "cargo.log"), JSON.stringify(args) + "\\n");
+fs.appendFileSync(path.join(root, "cargo.log"), JSON.stringify(args) + "\\n");
 if (args[0] === "install" && args[1] === "--list") {
   for (const [n, v] of Object.entries(list)) console.log(n + " v" + v + ":\\n    " + n);
   process.exit(0);
@@ -112,15 +117,19 @@ if (args[0] === "install") {
   const [name, version] = args.at(-1).split("@");
   if (process.env.FAKE_INSTALL_FAIL === name) { console.error("error: could not compile"); process.exit(101); }
   if (process.env.FAKE_INSTALL_NOOP === name) process.exit(0);
-  const file = path.join(bin, name === "wasm-bindgen-cli" ? "wasm-bindgen" : name);
-  fs.writeFileSync(file, toolScript(name, version, false));
+  fs.mkdirSync(home, { recursive: true });
+  const file = path.join(home, name === "wasm-bindgen-cli" ? "wasm-bindgen" : name);
+  fs.writeFileSync(file, toolScript(name, version));
   fs.chmodSync(file, 0o755);
   list[name] = version;
   fs.writeFileSync(listFile, JSON.stringify(list));
   process.exit(0);
 }
-const sub = path.join(bin, "cargo-" + args[0]);
-if (!fs.existsSync(sub)) { console.error("error: no such command: \`" + args[0] + "\`"); process.exit(101); }
+console.error("info: syncing channel updates for '1.99.1-aarch64-apple-darwin'");
+const dirs = process.env.PATH.split(path.delimiter);
+if (!dirs.includes(home)) dirs.unshift(home);
+const sub = dirs.map((d) => path.join(d, "cargo-" + args[0])).find((f) => fs.existsSync(f));
+if (!sub) { console.error("error: no such command: \`" + args[0] + "\`"); process.exit(101); }
 const r = spawnSync(sub, args, { encoding: "utf8" });
 process.stdout.write(r.stdout);
 process.stderr.write(r.stderr);
@@ -128,11 +137,15 @@ process.exit(r.status);
 `;
 
 /**
- * A checkout with tools.mjs, `files` over Cargo.toml and Cargo.lock, and a
- * bin directory holding node, the fake cargo and `tools` (name: version, or
- * { version, silent }); `cargoList` is what `cargo install --list` reports.
+ * A checkout with tools.mjs, `files` over Cargo.toml and Cargo.lock, a bin
+ * directory holding node and the fake cargo, and a cargo home. `tools` maps a
+ * binary to its version, or to `{ version, silent, prefix, at, record }`:
+ * `at: "cargo"` (the default) puts it in the cargo home's bin and records it
+ * for `cargo install --list` (at `record` when given, not at all when null), `at: "path"` in bin.
+ * PATH is bin, then the cargo home's bin; `cargoFirst` turns that round and
+ * `cargoOffPath` leaves the cargo home's bin out.
  */
-function checkout(t, { files = {}, tools = {}, cargoList = {} } = {}) {
+function checkout(t, { files = {}, tools = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "tools-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const write = (path, text, mode) => {
@@ -145,19 +158,25 @@ function checkout(t, { files = {}, tools = {}, cargoList = {} } = {}) {
   mkdirSync(join(root, "scripts"));
   copyFileSync(join(HERE, "tools.mjs"), join(root, "scripts/tools.mjs"));
   mkdirSync(join(root, "bin"));
+  mkdirSync(join(root, "cargo-home/bin"), { recursive: true });
   symlinkSync(process.execPath, join(root, "bin/node"));
   write("bin/cargo", FAKE_CARGO, 0o755);
+  const list = {};
   for (const [name, v] of Object.entries(tools)) {
-    const { version, silent } = typeof v === "string" ? { version: v } : v;
-    write(`bin/${name}`, toolScript(name, version, silent), 0o755);
+    const { version, at = "cargo", record, ...options } = typeof v === "string" ? { version: v } : v;
+    write(`${at === "cargo" ? "cargo-home/bin" : "bin"}/${name}`, toolScript(name, version, options), 0o755);
+    if (at === "cargo" && record !== null) list[name === "wasm-bindgen" ? "wasm-bindgen-cli" : name] = record ?? version;
   }
-  write("cargo-list.json", JSON.stringify(cargoList));
-  const run = (args, env = {}) => {
+  write("cargo-list.json", JSON.stringify(list));
+  const run = (args, { env = {}, cargoFirst = false, cargoOffPath = false } = {}) => {
     rmSync(join(root, "cargo.log"), { force: true });
+    const dirs = [join(root, "bin"), join(root, "cargo-home/bin")];
+    if (cargoFirst) dirs.reverse();
+    if (cargoOffPath) dirs.splice(dirs.indexOf(join(root, "cargo-home/bin")), 1);
     const r = spawnSync(process.execPath, [join(root, "scripts/tools.mjs"), ...args], {
       cwd: root,
       encoding: "utf8",
-      env: { HOME: root, PATH: join(root, "bin"), ...env },
+      env: { HOME: root, CARGO_HOME: join(root, "cargo-home"), PATH: dirs.join(":"), ...env },
     });
     let calls = [];
     try {
@@ -171,6 +190,7 @@ function checkout(t, { files = {}, tools = {}, cargoList = {} } = {}) {
 }
 
 const ALL = { "cargo-mk": "1.0.0", plain: "2.0.0", silent: { version: "3.0.0", silent: true }, "wasm-bindgen": "0.2.127" };
+const installs = (calls) => calls.filter((c) => c[0] === "install" && c[1] !== "--list").map((c) => c[2]);
 
 // --- the table and Cargo.lock ---------------------------------------------------------
 
@@ -249,6 +269,17 @@ test("list prints the install-action form: the table's tools in order, then wasm
   assert.deepEqual(named.calls, []);
 });
 
+test("a command without wasm-bindgen-cli does not read Cargo.lock", (t) => {
+  const { run } = checkout(t, { files: { "Cargo.lock": lock("0.2.1", "0.2.2") }, tools: ALL });
+  const listed = run(["list", "plain", "cargo-mk"]);
+  assert.equal(listed.status, 0, listed.err);
+  assert.equal(listed.out, "cargo-mk@1.0.0, plain@2.0.0\n");
+  assert.equal(run(["check", "plain"]).status, 0);
+  const all = run(["list"]);
+  assert.equal(all.status, 2);
+  assert.match(all.err, /Cargo\.lock holds 2 versions of wasm-bindgen/);
+});
+
 test("exits 2 on a usage error: no command, another command, an option, an unknown tool", (t) => {
   const { run } = checkout(t);
   for (const [args, pattern] of [
@@ -267,13 +298,14 @@ test("exits 2 on a usage error: no command, another command, an option, an unkno
 
 // --- check -----------------------------------------------------------------------------
 
-test("check exits 0 when every tool matches, asking cargo for its subcommands", (t) => {
-  const { run } = checkout(t, { tools: ALL, cargoList: { silent: "3.0.0" } });
+test("check exits 0 when every tool matches, running each binary itself rather than through cargo", (t) => {
+  const { run } = checkout(t, { tools: ALL });
   const r = run(["check"]);
   assert.equal(r.status, 0, r.out + r.err);
   assert.equal(r.out, "");
   assert.match(r.err, /^tools: 4 checked, 0 missing or of another version$/m);
-  assert.deepEqual(r.calls.filter((c) => c[0] === "mk"), [["mk", "--version"]]);
+  // `cargo <sub>` can start a rustup toolchain install: only cargo's record is asked for.
+  assert.deepEqual(r.calls, [["install", "--list"]]);
 });
 
 test("check names each missing or mismatched tool where its version is written, with the install command", (t) => {
@@ -292,19 +324,71 @@ test("check names each missing or mismatched tool where its version is written, 
   assert.equal(named.out.trim().split("\n").length, 1);
 });
 
-test("a binary that prints no version is taken at the version cargo install recorded, or reported", (t) => {
+test("the version is the tool's own line on stdout, not another x.y.z it or rustup prints", (t) => {
   const { run } = checkout(t, {
-    tools: { ...ALL, plain: { version: "2.0.0", silent: true } },
-    cargoList: { "cargo-mk": "0.9.0", plain: "1.0.0", silent: "3.0.0" },
+    tools: {
+      ...ALL,
+      plain: { version: "2.0.0", prefix: "info: built with 9.9.9" },
+      // Silent, so a version on stderr (rustup's 1.99.1) would be the only one.
+      "cargo-mk": { version: "1.0.0", silent: true },
+    },
   });
   const r = run(["check"]);
+  assert.equal(r.status, 0, r.out + r.err);
+});
+
+test("cargo's record stands for a binary that prints no version only when that binary is cargo's", (t) => {
+  const { root, write, run } = checkout(t, {
+    tools: {
+      ...ALL,
+      plain: { version: "2.0.0", silent: true, record: "1.0.0" },
+      "wasm-bindgen": { version: "0.2.127", silent: true, record: null },
+    },
+  });
+  // A silent binary ahead of cargo's own copy, which cargo recorded at 3.0.0.
+  write("bin/silent", toolScript("silent", "3.0.0", { silent: true }), 0o755);
+  const bin = join(root, "bin");
+  const r = run(["check"]);
   assert.equal(r.status, 1, r.out + r.err);
-  // A version the binary prints wins over cargo's record (cargo-mk's 0.9.0).
-  assert.equal(r.out, "tools Cargo.toml:6 plain@2.0.0 is wanted, 1.0.0 is installed: cargo install --locked plain@2.0.0\n");
-  const { run: run2 } = checkout(t, { tools: ALL });
-  const unknown = run2(["check", "silent"]);
-  assert.equal(unknown.status, 1);
-  assert.equal(unknown.out, "tools Cargo.toml:7 silent@3.0.0 is installed, but its version cannot be read: cargo install --locked silent@3.0.0\n");
+  assert.deepEqual(r.out.trim().split("\n"), [
+    "tools Cargo.toml:6 plain@2.0.0 is wanted, 1.0.0 is installed: cargo install --locked plain@2.0.0",
+    `tools Cargo.toml:7 silent@3.0.0 is wanted, ${join(bin, "silent")} runs (its version cannot be read) before cargo's copy: put ${join(root, "cargo-home/bin")} before ${bin} on PATH, or remove ${join(bin, "silent")}`,
+    "tools Cargo.lock:9 wasm-bindgen-cli@0.2.127 is installed, but its version cannot be read: cargo install --locked wasm-bindgen-cli@0.2.127",
+  ]);
+});
+
+test("a binary that runs ahead of cargo's on PATH is named with the fix, and install leaves it", (t) => {
+  const { root, run } = checkout(t, {
+    tools: { ...ALL, plain: { version: "1.0.0", at: "path" }, "cargo-mk": { version: "0.9.0", at: "path" } },
+  });
+  const bin = join(root, "bin");
+  const cargoBin = join(root, "cargo-home/bin");
+  const fix = (name) => `put ${cargoBin} before ${bin} on PATH, or remove ${join(bin, name)}`;
+  const r = run(["check"]);
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(r.out.trim().split("\n"), [
+    `tools Cargo.toml:5 cargo-mk@1.0.0 is wanted, ${join(bin, "cargo-mk")} runs (0.9.0) before cargo's copy: ${fix("cargo-mk")}`,
+    `tools Cargo.toml:6 plain@2.0.0 is wanted, ${join(bin, "plain")} runs (1.0.0) before cargo's copy: ${fix("plain")}`,
+  ]);
+  const installed = run(["install"]);
+  assert.equal(installed.status, 1, installed.out + installed.err);
+  assert.deepEqual(installs(installed.calls), []);
+  // With cargo's bin first, its copy would run: install puts it there.
+  const first = run(["install"], { cargoFirst: true });
+  assert.equal(first.status, 0, first.out + first.err);
+  assert.deepEqual(installs(first.calls), ["cargo-mk@1.0.0", "plain@2.0.0"]);
+});
+
+test("a tool cargo would install off PATH is reported, not installed", (t) => {
+  const { root, run } = checkout(t, { tools: { ...ALL, plain: { version: "2.0.0", at: "path" } } });
+  const r = run(["install", "plain", "silent"], { cargoOffPath: true });
+  assert.equal(r.status, 1, r.out + r.err);
+  // plain runs from bin at the right version; silent is cargo's but cannot run.
+  assert.equal(
+    r.out,
+    `tools Cargo.toml:7 silent@3.0.0 is not installed where PATH finds it: cargo installs into ${join(root, "cargo-home/bin")}, which is not on PATH: add it to PATH\n`,
+  );
+  assert.deepEqual(installs(r.calls), []);
 });
 
 // --- install ---------------------------------------------------------------------------
@@ -313,25 +397,21 @@ test("install runs cargo install for the missing or mismatched tools only, then 
   const { run } = checkout(t, { tools: { "cargo-mk": "1.0.0", plain: "1.0.0" } });
   const named = run(["install", "plain", "cargo-mk"]);
   assert.equal(named.status, 0, named.out + named.err);
-  assert.deepEqual(named.calls.filter((c) => c[0] === "install" && c[1] !== "--list"), [["install", "--locked", "plain@2.0.0"]]);
+  assert.deepEqual(installs(named.calls), ["plain@2.0.0"]);
   assert.match(named.err, /^tools: 2 checked, 0 missing or of another version$/m);
   const all = run(["install"]);
   assert.equal(all.status, 0, all.out + all.err);
-  assert.deepEqual(
-    all.calls.filter((c) => c[0] === "install" && c[1] !== "--list").map((c) => c[2]),
-    ["silent@3.0.0", "wasm-bindgen-cli@0.2.127"],
-  );
-  // Installed by cargo, so cargo's record gives silent's version.
-  assert.deepEqual(run(["install"]).calls.filter((c) => c[0] === "install" && c[1] !== "--list"), []);
+  assert.deepEqual(installs(all.calls), ["silent@3.0.0", "wasm-bindgen-cli@0.2.127"]);
+  assert.deepEqual(installs(run(["install"]).calls), []);
 });
 
 test("a failed cargo install exits 2 at once; one that leaves another version exits 1", (t) => {
   const { run } = checkout(t);
-  const failed = run(["install"], { FAKE_INSTALL_FAIL: "cargo-mk" });
+  const failed = run(["install"], { env: { FAKE_INSTALL_FAIL: "cargo-mk" } });
   assert.equal(failed.status, 2, failed.out + failed.err);
   assert.match(failed.err, /^tools: cargo install --locked cargo-mk@1\.0\.0 failed \(exit 101\)$/m);
-  assert.deepEqual(failed.calls.filter((c) => c[0] === "install" && c[1] !== "--list").map((c) => c[2]), ["cargo-mk@1.0.0"]);
-  const kept = run(["install", "plain"], { FAKE_INSTALL_NOOP: "plain" });
+  assert.deepEqual(installs(failed.calls), ["cargo-mk@1.0.0"]);
+  const kept = run(["install", "plain"], { env: { FAKE_INSTALL_NOOP: "plain" } });
   assert.equal(kept.status, 1, kept.out + kept.err);
   assert.match(kept.out, /^tools Cargo\.toml:6 plain@2\.0\.0 is not installed/m);
 });
@@ -366,20 +446,22 @@ test("requireTool returns the tool's path, exits 2 with the hint for a missing r
   assert.match(noHint.err, /ffmpeg: requireTool needs an install hint/);
 });
 
-test("requireTool tries `paths` before PATH, and only files it may execute", (t) => {
+test("requireTool with `paths` looks only there, not on PATH, and takes only files it may execute", (t) => {
   const files = { "app/chrome": "#!/bin/sh\n", "more/plain-file": "not executable\n" };
   const r = requireIn(
     t,
     [
       'import { chmodSync } from "node:fs";',
       'chmodSync("app/chrome", 0o755);',
+      // cargo is on PATH, and a bare name there is not what the launcher runs.
       'console.log(requireTool("cargo", { install: "x", paths: ["app/missing", "app/chrome"] }));',
+      'console.log(requireTool("cargo", { install: "x", optional: true, paths: ["app/missing"] }));',
       'console.log(requireTool("plain-file", { install: "x", optional: true }));',
     ].join("\n"),
     { files },
   );
   assert.equal(r.status, 0, r.err);
-  assert.deepEqual(r.out.trim().split("\n"), ["app/chrome", "null"]);
+  assert.deepEqual(r.out.trim().split("\n"), ["app/chrome", "null", "null"]);
 });
 
 test("chromePaths names where Playwright's chrome channel looks", () => {
