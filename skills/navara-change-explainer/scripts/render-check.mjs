@@ -7,8 +7,9 @@
 // with 1 when a diagram fails to parse, 2 on a usage or tool error: an
 // unknown option, a page without a `pre.mermaid`, or a `--section` that
 // matches nothing.
-import { readFileSync } from "node:fs";
+import { readFileSync, realpathSync } from "node:fs";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
 import { chromePaths, requireTool } from "../../../scripts/tools.mjs";
@@ -16,45 +17,30 @@ import { chromePaths, requireTool } from "../../../scripts/tools.mjs";
 const USAGE =
   "usage: render-check.mjs <page.html> [--section <selector>] [--out <png>]";
 
-let values;
-let positionals;
-try {
-  ({ values, positionals } = parseArgs({
-    allowPositionals: true,
-    options: {
-      section: { type: "string" },
-      out: { type: "string", default: "render-check.png" },
-    },
-  }));
-} catch (error) {
-  console.error(`${error.message}\n${USAGE}`);
-  process.exit(2);
+/**
+ * The browser for the check: the installed Chrome when `chrome` (its path,
+ * or null) names one, as Playwright's bundled browsers are often missing;
+ * Playwright's own Chromium when there is none or it fails to launch.
+ */
+export async function launchBrowser(chromium, chrome) {
+  if (!chrome) return chromium.launch();
+  return chromium.launch({ channel: "chrome" }).catch(() => chromium.launch());
 }
-if (positionals.length !== 1) {
-  console.error(USAGE);
-  process.exit(2);
-}
-const [file] = positionals;
-const { section, out } = values;
 
 /** Renders the page and returns the exit code. */
-async function check() {
+async function check(file, section, out) {
   const html = readFileSync(file, "utf8");
   const require = createRequire(
     new URL("../../../web/navara_three/package.json", import.meta.url),
   );
   const { chromium } = require("playwright");
-  // The installed Chrome, as Playwright's bundled browsers are often missing;
-  // Playwright's own Chromium when Chrome is not there or fails to launch.
   const chrome = requireTool("chrome", {
     install:
       "install Google Chrome; without it, Playwright's Chromium (pnpm -C web/navara_three exec playwright install chromium)",
     optional: true,
     paths: chromePaths(),
   });
-  const browser = chrome
-    ? await chromium.launch({ channel: "chrome" }).catch(() => chromium.launch())
-    : await chromium.launch();
+  const browser = await launchBrowser(chromium, chrome);
   try {
     const page = await browser.newPage({
       viewport: { width: 1000, height: 900 },
@@ -99,10 +85,44 @@ async function check() {
   }
 }
 
-check().then(
-  (code) => process.exit(code),
-  (error) => {
-    console.error(error);
-    process.exit(2);
-  },
-);
+/** Runs the command line; returns the exit code. */
+async function main(argv) {
+  let parsed;
+  try {
+    parsed = parseArgs({
+      args: argv,
+      allowPositionals: true,
+      options: {
+        section: { type: "string" },
+        out: { type: "string", default: "render-check.png" },
+      },
+    });
+  } catch (error) {
+    console.error(`${error.message}\n${USAGE}`);
+    return 2;
+  }
+  const { values, positionals } = parsed;
+  if (positionals.length !== 1) {
+    console.error(USAGE);
+    return 2;
+  }
+  return check(positionals[0], values.section, values.out);
+}
+
+// node runs the module at its real path; argv[1] keeps the path as typed,
+// which may pass through a symbolic link.
+const startedAsScript = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
+  } catch {
+    return false;
+  }
+})();
+if (startedAsScript)
+  main(process.argv.slice(2)).then(
+    (code) => process.exit(code),
+    (error) => {
+      console.error(error);
+      process.exit(2);
+    },
+  );
