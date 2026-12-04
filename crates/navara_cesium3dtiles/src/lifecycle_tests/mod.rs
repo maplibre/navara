@@ -14,8 +14,9 @@
 //!   holds no tile, model, fetch, pool entry, nested tileset, layer store
 //!   entry or buffer.
 //! - Once settled, every visible area is drawn by one level: no drawn tile
-//!   under a drawn REPLACE ancestor, and no model stays active over a hidden
-//!   content. Frames before it settles may break it.
+//!   under a drawn REPLACE ancestor. Frames before it settles may break it.
+//! - After every frame, no model stays active over a hidden content for more
+//!   than one frame.
 //! - The settled drawn tiles equal the selection of [`expectation`], which
 //!   knows only the tileset, the camera spot, the tiles whose request failed
 //!   for good and the tiles loaded (their model reported rendered) under a

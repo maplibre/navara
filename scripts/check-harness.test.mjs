@@ -127,8 +127,9 @@
 //                                              test-floor does not count its
 //                                              own test ...
 //   run under --all (no base to compare with)  test-floor is skipped under --all
-// user-label (15 faults, each caught by a run of this file)
-//   no finding made, any `user:` taken as a label, the `and` / `or`
+// user-label (17 faults, each caught by a run of this file)
+//   no finding made, any `user:` taken as a label, `ref:` and `standard:`
+//     or any word tag taken as a label, the `and` / `or`
 //     alternative or the list-dash alternative dropped, `and` / `or` read
 //     inside a word, a hyphen or a space taken as a mark, a name without a
 //     hyphen taken, the `u` flag dropped, every line of a changed file read,
@@ -1228,8 +1229,8 @@ test("user-label rejects a `user:` label on a line the change adds, not prose, a
         "  // user: optimization-preserves-result", // 2
         'const s = "check with the user: tile-404 https://t.test/{z}.pbf";',
         "// Ask the user: tile-404 may be a typo.",
-        "// standard: 3d-tiles batch-table",
-        "// ref: https://example.com/a-b",
+        "// standard: maplibre-style-spec layers",
+        "// ref: some-kebab-name",
         "// a superuser: root-only, an end-user: power-user",
         "function greet(user: string, { user: name }: Opts) {}",
         "// a `user:` tag, `user: <rule>`",

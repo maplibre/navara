@@ -1060,7 +1060,7 @@ impl Explorer {
         let previous = std::mem::replace(&mut self.ghosts, ghosts);
         if let Some(e) = previous.intersection(&self.ghosts).next() {
             return Err(format!(
-                "drawn twice once settled: the model {e:?} stays active over a hidden content"
+                "model left active over hidden content: the model {e:?} stays active over a hidden content"
             ));
         }
         Ok(())
