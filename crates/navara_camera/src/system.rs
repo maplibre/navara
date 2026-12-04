@@ -2260,6 +2260,38 @@ mod test {
         }
     }
 
+    /// The frontend measured something half way to the ground, and a
+    /// translation forward took the camera past it. That sample, sent again
+    /// as older with each wheel input, bounds no zoom: each input scales with
+    /// the ground ahead and stays above it.
+    #[test]
+    fn a_sample_the_camera_passed_bounds_no_zoom() {
+        let mut rig = ZoomRig::over_tokyo_bay(500.);
+        let ground = distance_along_view(&rig.camera());
+        let nearer = 0.5 * ground;
+        rig.set_terrain_distance(Some(nearer), true);
+        rig.app.world_mut().write_message(CameraEvent::Translate {
+            amount: 95.,
+            direction: CamDirType::Standard(CameraDirection::Forward),
+        });
+        for _ in 0..40 {
+            rig.frame(1000. / 60.);
+        }
+        let left = distance_along_view(&rig.camera());
+        assert!(
+            ground - left > nearer && left < nearer / 2.,
+            "the translation left {left} m of {ground} m"
+        );
+        for input in 0..2 {
+            rig.set_terrain_distance(Some(nearer), false);
+            let (_, after) = rig.wheel(-10_000., 60.);
+            assert!(
+                above_ellipsoid(after.translation),
+                "wheel input {input} took the camera through the surface"
+            );
+        }
+    }
+
     /// A drag followed at once by a zoom. The frontend measures again once
     /// the camera turned, so the zoom gets a sample of the present pose: a
     /// wheel input and a long pinch on it stay above the surface. A sample

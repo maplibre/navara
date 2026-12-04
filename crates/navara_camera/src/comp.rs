@@ -249,33 +249,59 @@ impl CameraController {
     /// camera's present pose, replaces what was kept. An older one, measured
     /// before the camera's last moves, is bounded by the distance kept since
     /// while the point that distance reaches still lies on the view ray (only
-    /// zoom and orbiting that point moved the camera): during a zoom toward
-    /// the surface an older sample is too far.
+    /// moves along the ray and orbiting that point moved the camera): during
+    /// a zoom toward the surface an older sample is too far. Once the camera
+    /// passed that point, an older sample says nothing of the surface ahead
+    /// and none is kept; the point stays, so later older samples count for
+    /// nothing either.
     pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
-        let distance = match (current, sample, self.tracked_terrain_distance(camera)) {
+        let kept = self
+            .terrain_hit_point
+            .map(|point| from_view_ray(point, camera));
+        let distance = match (current, sample, kept) {
             (true, sample, _) => sample,
-            (false, Some(sample), Some(tracked)) => Some(sample.min(tracked)),
-            (false, sample, tracked) => sample.or(tracked),
+            (false, _, Some(FromViewRay::Behind)) => {
+                self.terrain_hit_distance = None;
+                return;
+            }
+            (false, Some(sample), Some(FromViewRay::Ahead(along))) => Some(sample.min(along)),
+            (false, None, Some(FromViewRay::Ahead(along))) => Some(along),
+            (false, sample, _) => sample,
         };
         self.terrain_hit_distance = distance;
         self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
     }
+}
 
-    /// Distance along the view ray to [`Self::terrain_hit_point`], when the
-    /// point lies on the ray ahead.
-    fn tracked_terrain_distance(&self, camera: &Transform) -> Option<f64> {
-        let to_point = self.terrain_hit_point? - camera.translation;
-        let forward = camera.forward();
-        let along = to_point.dot(forward);
-        let off = (to_point - forward * along).length();
-        (along > 0. && off <= ON_VIEW_RAY * along.max(1.)).then_some(along)
+/// Where a point lies from a camera's view ray.
+enum FromViewRay {
+    /// On the ray, this far ahead.
+    Ahead(f64),
+    /// In front of the camera, off the ray.
+    Off,
+    /// Level with or behind the camera.
+    Behind,
+}
+
+fn from_view_ray(point: Vec3, camera: &Transform) -> FromViewRay {
+    let to_point = point - camera.translation;
+    let forward = camera.forward();
+    let along = to_point.dot(forward);
+    if along <= 0. {
+        return FromViewRay::Behind;
+    }
+    let off = (to_point - forward * along).length();
+    if off <= ON_VIEW_RAY * along.max(1.) {
+        FromViewRay::Ahead(along)
+    } else {
+        FromViewRay::Off
     }
 }
 
 /// A measured point counts as on the view ray within this fraction of its
 /// distance from it (or this many meters, nearer than 1 m), far above the
-/// rounding a zoom along the ray leaves and far below any rotation or
-/// translation of the camera.
+/// rounding a move along the ray leaves and far below any rotation or
+/// sideways translation of the camera.
 const ON_VIEW_RAY: FloatType = 1e-6;
 
 impl Default for CameraController {
