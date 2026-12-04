@@ -177,7 +177,7 @@ const ALL = { "cargo-mk": "1.0.0", plain: "2.0.0", silent: { version: "3.0.0", s
 test("the table is read in every form of TOML that writes it", () => {
   const { tools, unreadable, present } = readToolTable(
     [
-      "﻿[workspace]",
+      "\uFEFF[workspace]",
       'members = ["crates/*"] # [workspace.metadata.tools] in a comment',
       "[ workspace . metadata . tools ]",
       '"quoted" = "2.0.0"  # after the value', // 4
