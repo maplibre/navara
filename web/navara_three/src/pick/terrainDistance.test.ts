@@ -141,7 +141,7 @@ describe("TerrainDistanceCache", () => {
     expect(cache.get()).toEqual({ distance: 65, current: true });
   });
 
-  it("serves a sample the camera zoomed past as no distance", () => {
+  it("serves a sample as the distance left after a zoom, and as no distance once passed", () => {
     // The camera looks down its -Z axis from the origin; the surface was
     // measured 100 m ahead. With underground zoom it passes that surface.
     const camera = new Matrix4();
@@ -154,12 +154,16 @@ describe("TerrainDistanceCache", () => {
     );
     expect(cache.get()).toEqual({ distance: 100, current: true });
     camera.makeTranslation(0, 0, -60);
-    expect(cache.get()).toEqual({ distance: 100, current: false });
+    expect(cache.get()).toEqual({ distance: 40, current: false });
+    // At the surface, not past it, as the engine counts it.
+    camera.makeTranslation(0, 0, -100);
+    expect(cache.get()).toEqual({ distance: 0, current: false });
     camera.makeTranslation(0, 0, -110);
     expect(cache.get()).toEqual({ distance: null, current: false });
-    // Zooming back out in front of the surface serves it again.
-    camera.makeTranslation(0, 0, -40);
-    expect(cache.get()).toEqual({ distance: 100, current: false });
+    // Zooming back out in front of the surface serves it again, from where
+    // the camera is.
+    camera.makeTranslation(0, 0, 40);
+    expect(cache.get()).toEqual({ distance: 140, current: false });
   });
 
   it("recovers from a failed refresh", async () => {

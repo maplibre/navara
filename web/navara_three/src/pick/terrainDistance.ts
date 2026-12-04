@@ -57,12 +57,12 @@ export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
  * an async readback when none is in flight; only a gesture starting after
  * {@link TERRAIN_DISTANCE_MAX_AGE_MS} of no sampling pays for a blocking
  * readback, once, so its first delta is scaled correctly too. A sample is
- * the distance from the camera pose it was measured at. It is served as is
- * while the camera has not moved or has only zoomed since (the engine bounds
- * such a sample by the distance it tracked), and as no distance once a zoom
- * carried the camera past the surface it measured; once the camera turned or
- * moved sideways the sample measured another view ray, so it is measured
- * again, blocking.
+ * the distance from the camera pose it was measured at. While the camera has
+ * not moved or has only zoomed since, it is served as the distance left from
+ * where the camera is (the engine bounds such a sample by the distance it
+ * tracked), and as no distance once a zoom carried the camera past the
+ * surface it measured; once the camera turned or moved sideways the sample
+ * measured another view ray, so it is measured again, blocking.
  */
 export class TerrainDistanceCache<Pose> {
   private sample: { distance: number | null; pose: Pose } | null = null;
@@ -93,10 +93,13 @@ export class TerrainDistanceCache<Pose> {
     }
     const { distance } = this.sample;
     const move = this.cameraMoveSince(this.sample.pose);
-    const passed =
-      move.kind === "zoom" && distance !== null && move.forward >= distance;
+    // A zoom moved the camera along the view ray toward the measured point.
+    const left =
+      move.kind === "zoom" && distance !== null
+        ? distance - move.forward
+        : distance;
     return {
-      distance: passed ? null : distance,
+      distance: left !== null && left < 0 ? null : left,
       current: move.kind === "none",
     };
   }

@@ -270,7 +270,8 @@ pub struct CameraControlUpdateEvent {
     /// ray, ahead of the camera or behind it, one input then moves the camera
     /// as far as it would 10 m away, so it passes terrain and models instead
     /// of stopping at the near plane distance, and a zoom-out from below moves
-    /// back the same way.
+    /// back the same way. Looking above the horizon, a zoom-in near the
+    /// surface below the camera also moves as far as from 10 m above it.
     ///
     /// Default: `false`
     #[wasm_bindgen(js_name = enableUndergroundZoom)]

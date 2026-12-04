@@ -169,8 +169,6 @@ mod test {
 
     /// `enableUndergroundZoom` reaches the camera controller, and an update
     /// that leaves it out keeps it.
-    ///
-    /// user: underground-zoom-option
     #[test]
     fn camera_control_update_sets_underground_zoom() {
         let mut app = App::new();

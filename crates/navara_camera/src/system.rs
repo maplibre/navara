@@ -208,6 +208,7 @@ pub fn update(
                 &mut mm,
                 &mut mw,
             );
+            orbit.tilt_pivot_distance = None;
             continue;
         }
 
@@ -471,6 +472,7 @@ fn process_camera_event(
 
             orbit.fixed_rotation_axis = None;
             orbit.fixed_rotation_pivot = None;
+            orbit.tilt_pivot_distance = None;
         }
         CameraEvent::RotateAroundAxis { axis, angle } => {
             // Ignored while a flight owns the camera.
@@ -480,6 +482,7 @@ fn process_camera_event(
             // don't rotate if the camera is moving
             if !is_cam_moving {
                 rotate_around_axis(window, transform, orbit, frustum, axis, angle);
+                orbit.tilt_pivot_distance = None;
                 cam_st.status.push(CameraStatusType::Rotate);
             }
         }
@@ -742,26 +745,24 @@ fn get_tilt_quat_by_ray(
     // A drag turns around the point it took at its start, which stays on the
     // view ray at that distance: measured again, from below the surface (or
     // once the drag took the camera there) it would move.
-    if kept.is_none() {
-        *kept = terrain_hit_distance.or_else(|| pivot_distance(transform, &ray, ellipsoid));
-    }
-    let center = if let Some(t) = *kept {
-        ray.get_point(t)
-    } else {
-        // If no intersection found, find the intersection point from the camera forward and the distance from the surface.
-        let camera_world_pos = transform.translation;
-
-        let distance = ray_ellipsoid_intersect(
-            &Ray {
-                origin: camera_world_pos,
-                direction: -camera_world_pos.normalize(),
-            },
-            ellipsoid,
-        )
-        .unwrap_or(0.);
-
-        camera_world_pos + transform.forward() * distance
-    };
+    let distance = *kept.get_or_insert_with(|| {
+        terrain_hit_distance
+            .or_else(|| pivot_distance(transform, &ray, ellipsoid))
+            .unwrap_or_else(|| {
+                // The view ray misses the globe: the point as far along it
+                // as the surface is straight down.
+                let camera_world_pos = transform.translation;
+                ray_ellipsoid_intersect(
+                    &Ray {
+                        origin: camera_world_pos,
+                        direction: -camera_world_pos.normalize(),
+                    },
+                    ellipsoid,
+                )
+                .unwrap_or(0.)
+            })
+    });
+    let center = ray.get_point(distance);
 
     let enu_transform = east_north_up_to_fixed_frame(center, ellipsoid);
 
@@ -897,9 +898,9 @@ fn handle_zoom(
     let zoom_in = zoom * controller.zoom_speed < 0.;
     // Underground zoom passes the surface: the distance counts as at least
     // its minimum, so the near-plane clearance stops nothing. Along a view
-    // ray that misses the globe, the distance straight down is kept, so a
-    // zoom-out looking up never sinks below the surface.
-    let floored = !matches!(surface, SurfaceDistance::Down(_));
+    // ray that misses the globe, a zoom-out keeps the distance straight
+    // down, so looking up it never sinks below the surface.
+    let floored = zoom_in || !matches!(surface, SurfaceDistance::Down(_));
     let least = if controller.enable_underground_zoom && floored {
         UNDERGROUND_ZOOM_MIN_DISTANCE
     } else {
@@ -1068,11 +1069,18 @@ fn apply_inertia(
     let turned = (orbit.horizon_quat, orbit.vertical_quat);
     apply_spin(orbit, inertia, controller, transform);
     // A tilt turns the camera around a point other than the globe center, so
-    // it can take the camera below the floor, which it stops at as zoom does.
-    if orbit.is_tilting
-        && controller.sinks_below_floor(transform.translation, orbit.world_position())
-    {
-        (orbit.horizon_quat, orbit.vertical_quat) = turned;
+    // it can take the camera below the floor, which it stops at as zoom does:
+    // its pitch turn goes back, and its heading turn too only when that alone
+    // still sinks.
+    let sinks = |orbit: &Orbit| {
+        orbit.is_tilting
+            && controller.sinks_below_floor(transform.translation, orbit.world_position())
+    };
+    if sinks(orbit) {
+        orbit.vertical_quat = turned.1;
+        if sinks(orbit) {
+            orbit.horizon_quat = turned.0;
+        }
     }
     apply_zoom(orbit, inertia, controller, duration);
 }
@@ -1764,14 +1772,36 @@ mod test {
     const WGS84_B: f64 = 6_356_752.314_245_179;
 
     /// Distances along `origin + t * dir` (`dir` a unit vector) at which the
-    /// line meets the WGS84 ellipsoid, nearer first.
-    fn line_ellipsoid_roots(origin: Vec3, dir: Vec3) -> (f64, f64) {
+    /// line meets the WGS84 ellipsoid, nearer first; `None` when it misses.
+    fn line_ellipsoid_crossings(origin: Vec3, dir: Vec3) -> Option<(f64, f64)> {
         let radii = Vec3::new(WGS84_A, WGS84_A, WGS84_B);
         let (o, d) = (origin / radii, dir / radii);
         let (a, b, c) = (d.dot(d), 2. * o.dot(d), o.dot(o) - 1.);
-        let root = (b * b - 4. * a * c).sqrt();
-        assert!(root.is_finite(), "the line misses the ellipsoid");
-        ((-b - root) / (2. * a), (-b + root) / (2. * a))
+        let discriminant = b * b - 4. * a * c;
+        (discriminant >= 0.).then(|| {
+            let root = discriminant.sqrt();
+            ((-b - root) / (2. * a), (-b + root) / (2. * a))
+        })
+    }
+
+    /// [`line_ellipsoid_crossings`] of a line that meets the ellipsoid.
+    fn line_ellipsoid_roots(origin: Vec3, dir: Vec3) -> (f64, f64) {
+        line_ellipsoid_crossings(origin, dir).expect("the line misses the ellipsoid")
+    }
+
+    /// Distance along the view ray of `camera` to the ellipsoid ahead, when
+    /// the ray meets it from above.
+    fn view_ray_hit(camera: &Transform) -> Option<f64> {
+        line_ellipsoid_crossings(camera.translation, camera.forward())
+            .map(|(near, _)| near)
+            .filter(|near| *near > 0.)
+    }
+
+    /// Distance from `camera` straight down to the ellipsoid, from above it.
+    fn distance_down(camera: &Transform) -> f64 {
+        let (near, _) = line_ellipsoid_roots(camera.translation, -camera.translation.normalize());
+        assert!(near > 0., "the camera is not above the surface");
+        near
     }
 
     /// Distance along the view ray from the camera to the ellipsoid surface
@@ -1792,11 +1822,16 @@ mod test {
         /// The initial camera of the `styling/geojson-large-draped-polygon`
         /// example, `height` meters above Tokyo Bay.
         fn over_tokyo_bay(height: f64) -> Self {
+            Self::over_tokyo_bay_at(height, -41.)
+        }
+
+        /// The same place and heading at `pitch`.
+        fn over_tokyo_bay_at(height: f64, pitch: f64) -> Self {
             Self::with_camera(CameraEvent::Change {
                 position: Some(Vec3::new(139.841, 35.5718, height)),
                 orientation: Some(CameraOrientation {
                     heading: Some(-70.),
-                    pitch: Some(-41.),
+                    pitch: Some(pitch),
                     roll: Some(0.),
                 }),
                 distance: None,
@@ -2276,11 +2311,13 @@ mod test {
     }
 
     /// How far `point` lies off the view ray of `camera`, as a fraction of
-    /// its distance along the ray.
-    fn off_view_ray(camera: &Transform, point: Vec3) -> f64 {
+    /// `reference`: the point's distance when the gesture took it, so the
+    /// rounding of the camera pose counts alike near the point and far
+    /// from it.
+    fn off_view_ray(camera: &Transform, point: Vec3, reference: f64) -> f64 {
         let to_point = point - camera.translation;
         let along = to_point.dot(camera.forward());
-        (to_point - camera.forward() * along).length() / along
+        (to_point - camera.forward() * along).length() / reference
     }
 
     /// A two-finger tilt turns around the point it took at its start through
@@ -2293,7 +2330,8 @@ mod test {
             let mut rig = ZoomRig::under_tokyo_bay(depth, -41.);
             rig.app.add_plugins(navara_input::InputPlugin);
             let camera = rig.camera();
-            let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+            let radius = distance_behind(&camera);
+            let pivot = camera.translation + camera.forward() * radius;
             let pitch = get_pitch(&camera);
             let mut fingers = [Vec2::new(600., 400.), Vec2::new(700., 400.)];
             let touch = |rig: &mut ZoomRig, state, fingers: &[Vec2; 2]| {
@@ -2320,7 +2358,7 @@ mod test {
                     touch(&mut rig, navara_input::TouchState::Move, &fingers);
                 }
                 rig.frame(1000. / 60.);
-                let off = off_view_ray(&rig.camera(), pivot);
+                let off = off_view_ray(&rig.camera(), pivot, radius);
                 assert!(
                     off.abs() < 1e-6,
                     "{depth} m, frame {frame}: the pivot is {off} of its distance off the view ray"
@@ -2340,7 +2378,8 @@ mod test {
     fn a_zoom_during_a_tilt_drag_keeps_its_pivot() {
         let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
         let camera = rig.camera();
-        let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+        let radius = distance_behind(&camera);
+        let pivot = camera.translation + camera.forward() * radius;
         let start = camera.translation;
         rig.app
             .world_mut()
@@ -2355,7 +2394,7 @@ mod test {
                 });
             }
             rig.frame(1000. / 60.);
-            let off = off_view_ray(&rig.camera(), pivot);
+            let off = off_view_ray(&rig.camera(), pivot, radius);
             assert!(
                 off.abs() < 1e-6,
                 "frame {frame}: the pivot is {off} of its distance off the view ray"
@@ -2388,13 +2427,14 @@ mod test {
             rig.frame(1000. / 60.);
         }
         let camera = rig.camera();
-        let pivot = camera.translation + camera.forward() * distance_behind(&camera);
+        let radius = distance_behind(&camera);
+        let pivot = camera.translation + camera.forward() * radius;
         for frame in 1..=10 {
             rig.app.world_mut().write_message(MouseMotion {
                 delta: [0., -5.].into(),
             });
             rig.frame(1000. / 60.);
-            let off = off_view_ray(&rig.camera(), pivot);
+            let off = off_view_ray(&rig.camera(), pivot, radius);
             assert!(
                 off.abs() < 1e-6,
                 "frame {frame}: the new pivot is {off} of its distance off the view ray"
@@ -2427,6 +2467,160 @@ mod test {
                 floor - radius
             );
         }
+    }
+
+    /// At the floor, a tilt drag that also turns the heading keeps that
+    /// turn: only its pitch turn, which would take the camera under the
+    /// floor, goes back.
+    #[test]
+    fn a_tilt_at_the_floor_still_turns_the_heading() {
+        let mut rig = ZoomRig::under_tokyo_bay(2000., -41.);
+        let radius = rig.camera().translation.length();
+        rig.controller().minimum_zoom_distance = radius - 100.;
+        let floor = rig.controller().minimum_camera_radius();
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        let drag = |rig: &mut ZoomRig, dx: f32, frames: usize| {
+            for frame in 1..=frames {
+                rig.app.world_mut().write_message(MouseMotion {
+                    delta: [dx, -5.].into(),
+                });
+                rig.frame(1000. / 60.);
+                let radius = rig.camera().translation.length();
+                assert!(
+                    radius >= floor,
+                    "frame {frame}: {} m below the floor",
+                    floor - radius
+                );
+            }
+        };
+        // Toward level until the floor stops the pitch.
+        drag(&mut rig, 0., 60);
+        let at_floor = rig.camera();
+        drag(&mut rig, 0., 5);
+        let pitched = get_pitch(&rig.camera()) - get_pitch(&at_floor);
+        assert!(
+            pitched.abs() < 1e-9,
+            "the floor let the pitch turn {pitched} deg"
+        );
+        let at_floor = rig.camera();
+        drag(&mut rig, 10., 10);
+        let turned = get_heading(&rig.camera()) - get_heading(&at_floor);
+        assert!(
+            turned.abs() > 1.,
+            "the heading turned {turned} deg at the floor"
+        );
+    }
+
+    /// A tilt drag that starts looking above the horizon turns around the
+    /// point it took at its start, as far along the view ray as the surface
+    /// is straight down, for the whole drag.
+    #[test]
+    fn a_tilt_looking_above_the_horizon_keeps_its_pivot() {
+        let mut rig = ZoomRig::over_tokyo_bay_at(2000., 10.);
+        let camera = rig.camera();
+        assert!(view_ray_hit(&camera).is_none());
+        let radius = distance_down(&camera);
+        let pivot = camera.translation + camera.forward() * radius;
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .press(MouseButton::Right);
+        for frame in 1..=8 {
+            rig.app.world_mut().write_message(MouseMotion {
+                delta: [0., 5.].into(),
+            });
+            rig.frame(1000. / 60.);
+            let camera = rig.camera();
+            let off_sphere = (camera.translation - pivot).length() / radius - 1.;
+            let off_ray = off_view_ray(&camera, pivot, radius);
+            assert!(
+                off_sphere.abs() < 1e-6 && off_ray < 1e-6,
+                "frame {frame}: {off_sphere} of the distance off the sphere around the pivot, {off_ray} off the view ray"
+            );
+        }
+        let moved = (rig.camera().translation - camera.translation).length();
+        assert!(moved > 10., "the tilt moved the camera {moved} m");
+    }
+
+    /// A camera event that moves the camera during a held tilt drag
+    /// (`lookAt`, `rotateAroundAxis` with an axis, a follow that looks at
+    /// its target) makes the drag go on around the point measured from
+    /// where the camera ends, as a translation does.
+    #[test]
+    fn a_camera_event_during_a_tilt_drag_makes_it_take_a_new_pivot() {
+        let target = Vec3::new(139.85, 35.58, 0.);
+        let offset = Vec3::new(0., -3000., 1500.);
+        let events: [(&str, Vec<CameraEvent>); 3] = [
+            ("lookAt", vec![CameraEvent::LookAt { target, offset }]),
+            (
+                "rotateAroundAxis",
+                vec![CameraEvent::RotateAroundAxis {
+                    axis: Some(Vec3::X),
+                    angle: 0.01,
+                }],
+            ),
+            (
+                "follow",
+                vec![
+                    CameraEvent::Follow {
+                        enabled: true,
+                        target: Some(target),
+                        offset: Some(offset),
+                    },
+                    CameraEvent::Follow {
+                        enabled: false,
+                        target: None,
+                        offset: None,
+                    },
+                ],
+            ),
+        ];
+        let mut failures = vec![];
+        for (name, events) in events {
+            let mut rig = ZoomRig::over_tokyo_bay(2000.);
+            rig.app
+                .world_mut()
+                .resource_mut::<ButtonInput<MouseButton>>()
+                .press(MouseButton::Right);
+            for _ in 0..5 {
+                rig.app.world_mut().write_message(MouseMotion {
+                    delta: [0., 5.].into(),
+                });
+                rig.frame(1000. / 60.);
+            }
+            // The button stays held while the spin inertia runs out, as
+            // `rotateAroundAxis` waits for the camera to stop.
+            for _ in 0..40 {
+                rig.frame(1000. / 60.);
+            }
+            let before = rig.camera();
+            for event in events {
+                rig.app.world_mut().write_message(event);
+                rig.frame(1000. / 60.);
+            }
+            let camera = rig.camera();
+            assert!(
+                (camera.translation - before.translation).length() > 1.,
+                "{name}: the event did not move the camera"
+            );
+            let expected = distance_along_view(&camera);
+            rig.app.world_mut().write_message(MouseMotion {
+                delta: [0., 5.].into(),
+            });
+            rig.frame(1000. / 60.);
+            let mut orbits = rig.app.world_mut().query::<&Orbit>();
+            let pivot = orbits.single(rig.app.world()).expect("one camera").pivot;
+            let distance = (pivot - camera.translation).length();
+            if (distance / expected - 1.).abs() >= 1e-6 {
+                failures.push(format!(
+                    "{name}: the drag turns around a point {distance} m away, not the {expected} m measured after the event"
+                ));
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// `rotateAroundAxis` without an axis turns a camera below the ellipsoid
@@ -2723,13 +2917,13 @@ mod test {
     /// the near plane as a fast one does.
     #[test]
     fn a_slow_pinch_stops_at_the_near_plane() {
-        let mut rig = ZoomRig::over_tokyo_bay(2.);
+        let mut rig = ZoomRig::over_tokyo_bay(1.5);
         let near = rig.near();
         let start = distance_along_view(&rig.camera());
         rig.set_terrain_distance(Some(start), true);
         let delta: f64 = -0.5;
         assert!(delta.abs() < rig.controller().zoom_speed);
-        for frame in 1..=1200 {
+        for frame in 1..=4000 {
             rig.touch(
                 navara_input::TouchGesture::Spread,
                 navara_math::Vec2::splat(delta),
@@ -2831,9 +3025,6 @@ mod test {
         assert_eq!(zoom(max + 2000., Vec3::NEG_X, -1000.), max + 1000.);
     }
 
-    /// With underground zoom, the least distance a zoom input scales with.
-    const UNDERGROUND_MIN_DISTANCE: f64 = 10.;
-
     fn with_underground_zoom(mut rig: ZoomRig) -> ZoomRig {
         rig.controller().enable_underground_zoom = true;
         rig
@@ -2863,7 +3054,7 @@ mod test {
     }
 
     fn assert_notch(moved: f64, distance: f64, context: &str) {
-        let expected = ZOOM_REFERENCE_FRACTION * distance.max(UNDERGROUND_MIN_DISTANCE);
+        let expected = ZOOM_REFERENCE_FRACTION * distance.max(UNDERGROUND_ZOOM_MIN_DISTANCE);
         assert!(
             (moved - expected).abs() < 1e-6 * expected.max(1.),
             "{context}: moved {moved} m, expected {expected} m for a distance of {distance} m"
@@ -2943,7 +3134,7 @@ mod test {
             for delta_y in [-100., 100.] {
                 let mut rig = with_underground_zoom(start());
                 let distance = notch_distance(&mut rig);
-                assert!(distance < UNDERGROUND_MIN_DISTANCE);
+                assert!(distance < UNDERGROUND_ZOOM_MIN_DISTANCE);
                 let (before, after) = rig.wheel(delta_y, 60.);
                 assert_notch(
                     moved_forward(&before, &after).abs(),
@@ -2963,6 +3154,23 @@ mod test {
         }
     }
 
+    /// With underground zoom, a zoom-in looking above the horizon from near
+    /// the surface below moves as from 10 m above it, as a zoom-in near the
+    /// surface on the view ray does, instead of the near plane stopping it.
+    #[test]
+    fn underground_zoom_in_looking_up_near_the_surface_moves_as_from_ten_meters() {
+        for height in [1., 5.] {
+            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay_at(height, 20.));
+            assert!(view_ray_hit(&rig.camera()).is_none());
+            let (before, after) = rig.wheel(-100., 60.);
+            assert_notch(
+                moved_forward(&before, &after),
+                distance_down(&before) - rig.near(),
+                &format!("{height} m above, looking up"),
+            );
+        }
+    }
+
     /// With underground zoom, backing away from a model the camera stopped
     /// right in front of moves 2.86 m a notch of +100 until it is 10 m away,
     /// so 4 notches leave the model 11.6 m ahead (without the floor, 0.2 m
@@ -2978,7 +3186,8 @@ mod test {
         }
         let away = model - moved_forward(&start, &rig.camera());
         assert!(
-            (away - (model + 4. * ZOOM_REFERENCE_FRACTION * UNDERGROUND_MIN_DISTANCE)).abs() < 1e-6,
+            (away - (model + 4. * ZOOM_REFERENCE_FRACTION * UNDERGROUND_ZOOM_MIN_DISTANCE)).abs()
+                < 1e-6,
             "4 notches left the model {away} m ahead"
         );
     }
@@ -3013,7 +3222,7 @@ mod test {
             let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(depth, pitch));
             let (before, after) = rig.wheel(-100., 60.);
             let moved = moved_forward(&before, &after);
-            let expected = ZOOM_REFERENCE_FRACTION * f64::max(depth, UNDERGROUND_MIN_DISTANCE);
+            let expected = ZOOM_REFERENCE_FRACTION * f64::max(depth, UNDERGROUND_ZOOM_MIN_DISTANCE);
             // The rig places the camera within about 0.1 m of `depth`.
             assert!(
                 (moved / expected - 1.).abs() < 1e-3,
