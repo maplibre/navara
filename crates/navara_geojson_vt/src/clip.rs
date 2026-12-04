@@ -1382,6 +1382,20 @@ mod tests {
         assert!(br.is_empty());
     }
 
+    /// standard: geojson-vt clips to `[k1, k2)`: a point exactly one buffer
+    /// above a half's top edge is in that half.
+    /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L42-L45
+    #[test]
+    fn quadrants_keep_a_point_exactly_one_buffer_above_a_half() {
+        let buf = 0.015625;
+        let above_top = make_point_feature(0.2, -buf);
+        let [tl, bl, _, _] = clip_to_quadrants(&[above_top], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        assert_eq!((tl.len(), bl.len()), (1, 0));
+        let above_bottom = make_point_feature(0.2, 0.5 - buf);
+        let [tl, bl, _, _] = clip_to_quadrants(&[above_bottom], 0.0, 0.5, 1.0, 0.0, 0.5, 1.0, buf);
+        assert_eq!((tl.len(), bl.len()), (1, 1));
+    }
+
     /// standard: geojson-vt keeps a point, and each point of a MultiPoint,
     /// within one buffer of a tile: it tests the clip range, buffer included.
     /// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts#L42-L45

@@ -558,6 +558,12 @@ mod test {
         for appearance in [tiled_polyline(), tiled_polygon] {
             assert_eq!(index_buffer(Some(600.), &[appearance]), 64);
         }
+        // A polygon or polyline drawn in 3D without tiles draws no tiles.
+        for appearance in [polygon(false, false), polyline(false, false)] {
+            let layer = [polyline(true, false), appearance];
+            assert_eq!(index_buffer(None, &layer), 1024);
+            assert_eq!(index_buffer(Some(128.), &layer), 1024);
+        }
     }
 
     #[test]

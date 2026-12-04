@@ -885,6 +885,31 @@ mod tests {
         assert!(vt.get_tile(z, x, y).is_some());
     }
 
+    /// A tile's clip area ends one buffer past its east and south edges: a
+    /// feature further out in the ancestor predicts nothing there.
+    #[test]
+    fn test_predict_finds_nothing_past_the_buffer_east_or_south() {
+        let target = (8, 100, 100);
+        for (neighbour, name) in [((8, 101, 100), "east"), ((8, 100, 101), "south")] {
+            let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+                "type": "Feature",
+                "properties": {},
+                "geometry": { "type": "Point", "coordinates": tile_lng_lat(neighbour, 0.5, 0.5) },
+            }))
+            .unwrap();
+            let opts = Options {
+                index_max_zoom: 2,
+                index_max_points: 0,
+                ..Default::default()
+            };
+            let vt = GeoJsonVt::new(&geojson, opts);
+            let (z, x, y) = neighbour;
+            assert_eq!(vt.predict(z, x, y), PredictState::Intersected, "{name}");
+            let (z, x, y) = target;
+            assert_eq!(vt.predict(z, x, y), PredictState::NotFound, "{name}");
+        }
+    }
+
     /// With features in two distant tiles, `predict` reads the tile above the
     /// requested one, not an unrelated tile elsewhere.
     #[test]
