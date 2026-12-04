@@ -76,7 +76,6 @@ const readRow = (material: ShaderMaterial, id: number, key: string) => {
 
 const red = new Color().setRGB(1, 0, 0);
 
-// user: transition-blends-or-applies-at-once
 describe("InstancedSpriteMesh transitions", () => {
   afterEach(() => {
     vi.restoreAllMocks();

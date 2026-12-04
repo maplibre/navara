@@ -732,7 +732,6 @@ describe("FeatureEvaluator", () => {
       expect(needsUpdate).toHaveBeenCalled();
     });
 
-    // user: transition-blends-or-applies-at-once
     it("applies at once a property the mesh cannot blend", () => {
       class ColorOnlyMesh extends TransitionMesh {
         _getBatchTextureSupport(): BatchTextureSupport {

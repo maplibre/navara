@@ -841,7 +841,6 @@ describe("TileMesh scene placement", () => {
     return tile;
   }
 
-  // user: render-cost-follows-drawn
   it("leaves hidden tiles out of the render's define stamping and matrix update", () => {
     const scenes: Scenes = {
       light: new Group(),
@@ -1007,9 +1006,8 @@ describe("TileMesh geometry replacement", () => {
 });
 
 describe("TileMesh composite layers", () => {
-  // user: raster-material-scopes-drape-slots — `raster.opacity` reaches the
-  // imagery, elevation heatmap and hillshade slots; `raster.color` only the
-  // imagery.
+  // `raster.opacity` reaches the imagery, elevation heatmap and hillshade
+  // slots; `raster.color` only the imagery.
   it("gives every slot kind its layer's raster opacity", () => {
     const { tile } = makeTile();
     const texture = new DataTexture();

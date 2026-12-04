@@ -126,7 +126,6 @@ const featureIdTexture = (): FeatureIdTextureSource => {
   return { ...sampling, texture: new Texture() };
 };
 
-// user: transition-blends-or-applies-at-once
 describe("ModelMesh transitions", () => {
   beforeAll(() => {
     overrideMaterialsForMRT();
@@ -156,7 +155,6 @@ describe("ModelMesh transitions", () => {
     }
   });
 
-  // user: feature-results-stay-per-feature
   it("enters a feature of each mesh on that mesh's first value, from the layer's color", () => {
     vi.spyOn(performance, "now").mockReturnValue(0);
     const meshes = [batchedMesh(), batchedMesh()];
@@ -300,7 +298,6 @@ describe("ModelMesh transitions", () => {
     }
   });
 
-  // user: optimization-preserves-result
   it("allocates no transition rows for results without a transition", () => {
     const mesh = batchedMesh();
     const model = createModel([mesh]);
@@ -346,7 +343,6 @@ describe("ModelMesh transitions", () => {
       expect(material.userData.defines.USE_BATCH_TRANSITION_OPACITY).toBe(true);
     });
 
-    // user: feature-results-stay-per-feature
     it("styles every mesh of one glTF material when its first values blend", () => {
       vi.spyOn(performance, "now").mockReturnValue(0);
       const shared = new MeshStandardMaterial();
