@@ -1116,9 +1116,9 @@ mod tests {
     }
 
     /// A fraction or an out-of-range number from a style still adds the
-    /// source: rounded down and clamped to geojson-vt's range 0-24
-    /// (https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/geojsonvt.ts#L48),
-    /// which it would reject (user: bad-data-never-crashes).
+    /// source, rounded down and clamped once to geojson-vt's range 0-24,
+    /// where geojson-vt rejects it
+    /// (https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/geojsonvt.ts#L48).
     #[test]
     fn geojson_max_zoom_is_rounded_down_and_clamped_once() {
         for (json, expected) in [
@@ -1140,6 +1140,51 @@ mod tests {
             geojson_source("source", desc, None, Some(&old)).max_zoom,
             14
         );
+    }
+
+    mod max_zoom_property {
+        use proptest::prelude::*;
+        use proptest::test_runner::RngSeed;
+
+        use super::*;
+
+        const PR_SEED: u64 = 0x6a50_6d61_787a;
+
+        fn config() -> ProptestConfig {
+            let mut config = ProptestConfig::default();
+            if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+                config.rng_seed = RngSeed::Fixed(PR_SEED);
+            }
+            config
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// Any number given as a geojson `maxZoom`, NaN and infinities
+            /// included, stores a zoom within 0-24 without panicking: a
+            /// number in range is rounded down, and NaN keeps the previous
+            /// value.
+            #[test]
+            fn any_max_zoom_stores_a_zoom_within_range(value in prop_oneof![
+                any::<u64>().prop_map(f64::from_bits),
+                -50.0f64..50.0,
+                Just(f64::NAN),
+                Just(f64::INFINITY),
+                Just(f64::NEG_INFINITY),
+            ]) {
+                let old = geojson(r#"{"maxZoom": 14}"#, None);
+                let mut desc: GeoJsonSourceDescription = serde_json::from_str("{}").unwrap();
+                desc.max_zoom = Some(value);
+                let stored = geojson_source("source", desc, None, Some(&old)).max_zoom;
+                prop_assert!(stored <= 24);
+                if value.is_nan() {
+                    prop_assert_eq!(stored, 14);
+                } else if (0.0..=24.0).contains(&value) {
+                    prop_assert_eq!(stored as f64, value.floor());
+                }
+            }
+        }
     }
 
     // The reported bug: change point size, then height. The height-only update

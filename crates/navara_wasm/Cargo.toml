@@ -50,6 +50,7 @@ getrandom.workspace = true
 [dev-dependencies]
 wasm-bindgen-test.workspace = true
 serde_json.workspace = true
+proptest.workspace = true
 
 [package.metadata.wasm-pack.profile.profiling]
 wasm-opt = false

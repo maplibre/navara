@@ -2489,6 +2489,7 @@ dependencies = [
  "navara_wasm_types",
  "navara_wasm_utils",
  "navara_worker",
+ "proptest",
  "rand",
  "serde",
  "serde-wasm-bindgen",
