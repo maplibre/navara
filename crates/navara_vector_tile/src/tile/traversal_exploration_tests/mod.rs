@@ -62,6 +62,14 @@
 //!   gate is closed) and no evictable pooled tile is left, the tiles kept
 //!   only for an area outside the view go in that pass, unless usage is down
 //!   to the target.
+//! - `visited-or-pooled` and `pooled-features-sleep`: after every pass, each
+//!   pool entry is a cached tile, and a rendered tile is either visited since
+//!   it was last pooled (`TileCacheManager::active_handles`, the tiles
+//!   `clear_caches` walks) or pooled, never both or neither; the features of
+//!   a visited tile are awake and those of a pooled tile are `Dormant`, so
+//!   the feature systems skip exactly the features of pooled tiles. Features
+//!   built while their tile was pooled (a parse that lands late) stay awake
+//!   until the tile is pooled again.
 //! - `draws-only-selected` and `requests-only-selected`: after a camera
 //!   move, the tiles the SSE rule selects are requested and drawn directly,
 //!   and no ancestor is loaded to fill in while they load; drawn tiles may

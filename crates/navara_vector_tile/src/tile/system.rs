@@ -2686,7 +2686,7 @@ pub(crate) mod keep_drawn_descendants_tests {
 }
 
 /// The per-frame cache passes cost what is in view, not what the retention
-/// pool holds (`user: per-frame-cost-follows-active-tiles`).
+/// pool holds.
 #[cfg(test)]
 mod pool_cost_tests {
     use super::keep_drawn_descendants_tests::{MockSource, Scene, look_with_fov, setup, traverse};

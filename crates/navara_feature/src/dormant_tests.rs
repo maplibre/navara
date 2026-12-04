@@ -1,7 +1,6 @@
 //! The feature systems and the event commit cost what is in view: they skip
 //! the features of tiles in the retention pool ([`Dormant`]), while every
-//! change such a feature takes still reaches the frontend
-//! (`user: per-frame-cost-follows-active-tiles`).
+//! change such a feature takes still reaches the frontend.
 
 use bevy_app::{App, PostUpdate, Update};
 use bevy_ecs::prelude::*;

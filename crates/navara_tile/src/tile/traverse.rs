@@ -3564,8 +3564,8 @@ mod tests {
     }
 
     /// The per-frame cache passes cost what is in view, not what the retention
-    /// pool holds (`user: per-frame-cost-follows-active-tiles`): the view is
-    /// the root alone, under a memory budget it never exceeds.
+    /// pool holds: the view is the root alone, under a memory budget it never
+    /// exceeds.
     #[test]
     fn cache_passes_examine_the_tiles_in_view_and_the_changed_pool_entries_only() {
         let (mut app, root) = terrain_app_with_root();

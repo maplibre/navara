@@ -1276,10 +1276,9 @@ impl Explorer {
                 ));
             }
         }
-        // `clear_caches` walks only the tiles the traversal visited, not the
-        // pool (`per-frame-cost-follows-active-tiles`): a rendered tile in
-        // neither would never leave the view, and one in both would be pooled
-        // twice.
+        // `visited-or-pooled`: `clear_caches` walks only the tiles the
+        // traversal visited, not the pool, so a rendered tile in neither would
+        // never leave the view, and one in both would be pooled twice.
         let world = self.app.world();
         let tc = world
             .get::<TileCacheManager>(self.scene.tile_cache_manager)
@@ -1298,7 +1297,7 @@ impl Explorer {
             .find(|handle| !tc.rendered_tile_caches.contains_key(*handle))
         {
             return Err(format!(
-                "per-frame-cost-follows-active-tiles: pool entry {handle} has no cached tile"
+                "visited-or-pooled: pool entry {handle} has no cached tile"
             ));
         }
         for (handle, tile) in &tc.rendered_tile_caches {
@@ -1317,7 +1316,7 @@ impl Explorer {
                     if sleeps(e) != pooled && !(pooled && self.built_while_pooled.contains(tile)) {
                         let c = qt.qt.get(*handle).unwrap().coords;
                         return Err(format!(
-                            "per-frame-cost-follows-active-tiles: a feature of {} {:?} {}",
+                            "pooled-features-sleep: a feature of {} {:?} {}",
                             if pooled { "pooled" } else { "visited" },
                             (c.x, c.y, c.z),
                             if pooled { "is awake" } else { "sleeps" }
@@ -1328,7 +1327,7 @@ impl Explorer {
             if active == pooled {
                 let c = qt.qt.get(*handle).unwrap().coords;
                 return Err(format!(
-                    "per-frame-cost-follows-active-tiles: rendered {:?} is {}",
+                    "visited-or-pooled: rendered {:?} is {}",
                     (c.x, c.y, c.z),
                     if active {
                         "both visited and pooled"

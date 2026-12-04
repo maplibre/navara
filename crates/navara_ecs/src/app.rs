@@ -280,8 +280,8 @@ mod test {
     /// A vector tile's features keep the frontend in step while the tile
     /// enters the retention pool, takes a layer update there, and comes back
     /// into view, though the feature systems and the event commit skip them
-    /// while pooled (`per-frame-cost-follows-active-tiles`). One feature is
-    /// draped (its pooled tile may still back the drape), one is not.
+    /// while pooled. One feature is draped (its pooled tile may still back the
+    /// drape), one is not.
     #[test]
     fn the_frontend_follows_the_features_of_a_pooled_tile() {
         follow_a_pooled_tile(LayerKind::Mvt);
