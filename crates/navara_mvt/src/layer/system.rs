@@ -692,6 +692,9 @@ mod dormant_update_test {
     fn an_update_wakes_only_the_dormant_features_for_the_commit() {
         let mut app = App::new();
         app.init_resource::<LayerStore>();
+        // Read when an update changes the layer's tile depth (a rebuild).
+        app.init_resource::<navara_source::SourceStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
         app.add_systems(Update, update_mvt_layer);
 
         let world = app.world_mut();
