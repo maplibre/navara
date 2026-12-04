@@ -62,7 +62,9 @@ pub fn tile_ring_boundary_runs<I>(ring: I, extent: f64) -> Vec<Vec<usize>>
 where
     I: IntoIterator<Item = (f64, f64)>,
 {
-    ring_runs_without(ring, |a, b| {
+    let ring: Vec<(f64, f64)> = ring.into_iter().collect();
+    ring_runs(ring.len(), |i, j| {
+        let (a, b) = (ring[i], ring[j]);
         (a.0 <= 0. && b.0 <= 0.)
             || (a.0 >= extent && b.0 >= extent)
             || (a.1 <= 0. && b.1 <= 0.)
@@ -70,50 +72,38 @@ where
     })
 }
 
-/// Split a tile-space polygon ring of a draped layer into the vertex-index
-/// runs worth drawing as boundary polylines, dropping only the edges the
-/// tile clip cut along its clip rectangle: edges parallel to an axis at or
-/// past `lo` or `hi` on the other one (`-buffer` and `extent + buffer` when
-/// the buffer is known). Unlike [`tile_ring_boundary_runs`], a real edge in
-/// the buffer stays: the bake of a terrain tile draws only the vector tiles
-/// over it, so the part of its stroke reaching into the tile must come from
-/// this tile's copy.
-pub fn draped_ring_boundary_runs<I>(ring: I, lo: f64, hi: f64) -> Vec<Vec<usize>>
+/// Split a vector tile's polygon ring of a draped layer into the
+/// vertex-index runs worth drawing as boundary polylines, dropping only the
+/// edges the tiler's clip cut along its clip rectangle: the tiler's buffer
+/// is not known, so an edge parallel to an axis strictly past a side of the
+/// tile on the other one. Unlike [`tile_ring_boundary_runs`], an edge on a
+/// side stays, being the polygon's own when the tiler clipped with a buffer,
+/// and so does one in the buffer that is not parallel to an axis: the bake
+/// of a terrain tile draws only the vector tiles over it, so the part of its
+/// stroke reaching into the tile must come from this tile's copy.
+pub fn draped_ring_boundary_runs<I>(ring: I, extent: f64) -> Vec<Vec<usize>>
 where
     I: IntoIterator<Item = (f64, f64)>,
 {
-    let on_clip = |v: f64| v <= lo || v >= hi;
-    ring_runs_without(ring, |a, b| {
-        (a.0 == b.0 && on_clip(a.0)) || (a.1 == b.1 && on_clip(a.1))
+    let ring: Vec<(f64, f64)> = ring.into_iter().collect();
+    let past = |v: f64| v < 0. || v > extent;
+    ring_runs(ring.len(), |i, j| {
+        let (a, b) = (ring[i], ring[j]);
+        (a.0 == b.0 && past(a.0)) || (a.1 == b.1 && past(a.1))
     })
 }
 
-/// The vertex-index runs of a ring without the edges `cut` drops: one closed
-/// run (its first index repeated at the end) when it drops none, else the
-/// open runs between dropped edges.
-fn ring_runs_without<I>(ring: I, cut: impl Fn((f64, f64), (f64, f64)) -> bool) -> Vec<Vec<usize>>
-where
-    I: IntoIterator<Item = (f64, f64)>,
-{
-    let clip_edge = cut;
-    // Single pass over the vertices: kept[i] records whether edge i
-    // (vertex i → i + 1, the last edge wrapping back to vertex 0) survives.
-    let mut vertices = ring.into_iter();
-    let Some(first) = vertices.next() else {
-        return Vec::new();
-    };
-    let mut kept = Vec::with_capacity(vertices.size_hint().0 + 1);
-    let mut prev = first;
-    for v in vertices {
-        kept.push(!clip_edge(prev, v));
-        prev = v;
-    }
-    if kept.is_empty() {
+/// The vertex-index runs of a ring of `n` vertices without the edges
+/// `dropped` names (edge `i` runs from vertex `i` to vertex `j`, the next
+/// one, the last wrapping back to 0): one closed run (its first index
+/// repeated at the end) when it drops none, else the open runs between
+/// dropped edges.
+pub fn ring_runs(n: usize, dropped: impl Fn(usize, usize) -> bool) -> Vec<Vec<usize>> {
+    if n < 2 {
         // A single vertex has no edges.
         return Vec::new();
     }
-    kept.push(!clip_edge(prev, first));
-    let n = kept.len();
+    let kept: Vec<bool> = (0..n).map(|i| !dropped(i, (i + 1) % n)).collect();
 
     let Some(first_dropped) = kept.iter().position(|&k| !k) else {
         let mut run: Vec<usize> = (0..n).collect();
@@ -146,12 +136,13 @@ where
 mod test {
     use super::*;
 
-    /// A draped ring loses only the edges along its clip rectangle, not a
-    /// real edge in the buffer, which may reach into the tile.
+    /// A vector tile's draped ring loses only the edges parallel to an axis
+    /// strictly past a side, where the tiler's clip lies, not a real edge in
+    /// the buffer, which may reach into the tile, nor one on a side.
     #[test]
-    fn draped_runs_drop_only_the_edges_along_the_clip_rectangle() {
-        // A square clipped at x = -64 (the clip line of a 64 buffer), with a
-        // real slanted edge in the buffer between (-64, 20) and (-30, 10).
+    fn draped_runs_drop_only_the_edges_past_the_sides() {
+        // A square clipped at x = -64 (a tiler's 64 buffer), with a real
+        // slanted edge in the buffer between (-64, 20) and (-30, 10).
         let ring = [
             (-30., 10.),
             (100., 10.),
@@ -159,15 +150,24 @@ mod test {
             (-64., 100.),
             (-64., 20.),
         ];
-        let runs = draped_ring_boundary_runs(ring, -64., 4096. + 64.);
-        assert_eq!(runs, vec![vec![4, 0, 1, 2, 3]]);
+        assert_eq!(
+            draped_ring_boundary_runs(ring, 4096.),
+            vec![vec![4, 0, 1, 2, 3]]
+        );
         // The same edges for a 3D layer: everything left of the tile goes.
         assert_eq!(tile_ring_boundary_runs(ring, 4096.), vec![vec![0, 1, 2, 3]]);
 
-        // A ring inside the clip rectangle is one closed run.
+        // A ring inside the tile, its sides on the tile's, is one closed run.
         let inside = [(0., 0.), (100., 0.), (100., 100.), (0., 100.)];
-        let runs = draped_ring_boundary_runs(inside, -64., 4096. + 64.);
+        let runs = draped_ring_boundary_runs(inside, 4096.);
         assert_eq!(runs, vec![vec![0, 1, 2, 3, 0]]);
+
+        // A building 9 units wide in the buffer: its east wall on the west
+        // side of the tile is the polygon's and stays, its west wall past the
+        // side goes, as the tile there draws it.
+        let wall = [(-9., 611.), (0., 612.), (0., 636.), (-9., 636.)];
+        let runs = draped_ring_boundary_runs(wall, 4096.);
+        assert_eq!(runs, vec![vec![0, 1, 2, 3]]);
 
         // Clip edges past the far sides, on both axes.
         let corner = [
@@ -176,8 +176,10 @@ mod test {
             (4160., 4160.),
             (4000., 4160.),
         ];
-        let runs = draped_ring_boundary_runs(corner, -64., 4096. + 64.);
-        assert_eq!(runs, vec![vec![3, 0, 1]]);
+        assert_eq!(
+            draped_ring_boundary_runs(corner, 4096.),
+            vec![vec![3, 0, 1]]
+        );
     }
 
     /// A 3D layer's ring loses every edge past one side of the tile; an

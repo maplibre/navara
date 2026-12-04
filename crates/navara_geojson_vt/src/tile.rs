@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
 use crate::Options;
+use crate::clip::CLIP_Z;
 use crate::types::{
     BBox, InternalFeature, InternalGeometry, Ring, Tile, TileFeature, TileGeometry, TileLine,
+    TileRing,
 };
 
 /// Creates an output Tile from internal features.
@@ -165,7 +167,7 @@ fn transform_geometry(
             }
         }
         InternalGeometry::Polygon(rings) => {
-            let mut polygon_rings: Vec<Vec<[f64; 2]>> = Vec::with_capacity(rings.len());
+            let mut polygon_rings: Vec<TileRing> = Vec::with_capacity(rings.len());
             for (i, ring) in rings.iter().enumerate() {
                 add_line(
                     &mut polygon_rings,
@@ -193,9 +195,9 @@ fn transform_geometry(
             // read `polygon[0]` as the outer ring and `polygon[1..]` as holes,
             // so flattening every member's rings into one polygon would turn
             // the 2nd..Nth outer rings into holes of the 1st.
-            let mut all_polygons: Vec<Vec<Vec<[f64; 2]>>> = Vec::with_capacity(polygons.len());
+            let mut all_polygons: Vec<Vec<TileRing>> = Vec::with_capacity(polygons.len());
             for rings in polygons {
-                let mut polygon_rings: Vec<Vec<[f64; 2]>> = Vec::with_capacity(rings.len());
+                let mut polygon_rings: Vec<TileRing> = Vec::with_capacity(rings.len());
                 for (i, ring) in rings.iter().enumerate() {
                     add_line(
                         &mut polygon_rings,
@@ -256,7 +258,7 @@ fn add_tile_line(
         num_points,
         num_simplified,
     );
-    if let Some(points) = lines.pop() {
+    if let Some(TileRing { points, .. }) = lines.pop() {
         result.push(TileLine {
             points,
             // The scale `transform_point` gives a distance in [0,1] space.
@@ -292,7 +294,7 @@ fn line_progress(ring: &Ring) -> [f64; 2] {
 /// rewinds polygon rings, and transforms to tile space.
 #[allow(clippy::too_many_arguments)]
 fn add_line(
-    result: &mut Vec<Vec<[f64; 2]>>,
+    result: &mut Vec<TileRing>,
     ring: &Ring,
     z2: f64,
     tile_x: f64,
@@ -315,6 +317,8 @@ fn add_line(
 
     // Filter points by importance and transform to tile space
     let mut pts: Vec<[f64; 2]> = Vec::with_capacity(n);
+    // Whether the edge arriving at each kept point runs along a clip line.
+    let mut arrives_along_clip = Vec::with_capacity(if is_polygon { n } else { 0 });
     for i in 0..n {
         let z_importance = ring.coords[i * 3 + 2];
         if tolerance == 0.0 || z_importance > sq_tolerance {
@@ -322,6 +326,9 @@ fn add_line(
             let x = ring.coords[i * 3];
             let y = ring.coords[i * 3 + 1];
             pts.push(transform_point(x, y, z2, tile_x, tile_y, extent));
+            if is_polygon {
+                arrives_along_clip.push(z_importance == CLIP_Z);
+            }
         }
         *num_points += 1;
     }
@@ -330,11 +337,18 @@ fn add_line(
         return;
     }
 
+    // The edge from point `i` arrives at the next one.
+    let m = arrives_along_clip.len();
+    let clip_edges = (0..m).map(|i| arrives_along_clip[(i + 1) % m]).collect();
+    let mut ring = TileRing {
+        points: pts,
+        clip_edges,
+    };
     if is_polygon {
-        rewind(&mut pts, is_outer);
+        rewind(&mut ring, is_outer);
     }
 
-    result.push(pts);
+    result.push(ring);
 }
 
 /// Transforms a point from [0,1] space to tile-local extent space.
@@ -344,7 +358,8 @@ fn transform_point(x: f64, y: f64, z2: f64, tile_x: f64, tile_y: f64, extent: f6
 
 /// Rewinds a polygon ring to ensure correct winding order.
 /// Outer rings should be clockwise (area < 0), inner rings counter-clockwise (area > 0).
-fn rewind(ring: &mut [[f64; 2]], clockwise: bool) {
+fn rewind(tile_ring: &mut TileRing, clockwise: bool) {
+    let ring = &mut tile_ring.points;
     let len = ring.len();
     if len < 2 {
         return;
@@ -363,8 +378,13 @@ fn rewind(ring: &mut [[f64; 2]], clockwise: bool) {
         return; // Already correct winding
     }
 
-    // Reverse the ring
+    // Reverse the ring: the edge from new point `i` is the one from old
+    // point `len - 2 - i`, and the closing edge stays the closing edge.
     ring.reverse();
+    let edges = &mut tile_ring.clip_edges;
+    if edges.len() == len {
+        edges[..len - 1].reverse();
+    }
 }
 
 #[cfg(test)]
@@ -507,7 +527,7 @@ mod tests {
             TileGeometry::Polygons(polygons) => {
                 assert_eq!(polygons.len(), 1);
                 assert_eq!(polygons[0].len(), 1); // one ring
-                assert_eq!(polygons[0][0].len(), 5); // 5 points
+                assert_eq!(polygons[0][0].points.len(), 5); // 5 points
             }
             _ => panic!("Expected Polygons geometry"),
         }

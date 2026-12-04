@@ -1,5 +1,7 @@
 mod densify;
 mod geometry;
+#[cfg(test)]
+mod ring_runs_tests;
 pub(crate) mod source;
 mod system;
 

@@ -15,8 +15,12 @@ use navara_geometry::DEFAULT_POLYLINE_GRANULARITY_METERS;
 use super::densify::densify_geojson;
 use super::source::GeoJsonTileSource;
 
+/// A layer drawn through a tiled index, built with this clip buffer, in tile
+/// units ([`index_buffer`]).
 #[derive(Component)]
-pub(crate) struct Tiled;
+pub(crate) struct Tiled {
+    buffer: u32,
+}
 
 /// `None` when no polygon or polyline appearance takes the tiled path,
 /// otherwise whether any tiled one is geodesic. One index serves every
@@ -198,7 +202,6 @@ pub fn setup_tiled_geojson(
                     layer_id: layer.layer_id.clone(),
                     appearances: layer.appearances.clone(),
                     line_metrics,
-                    buffer,
                     prepared: Default::default(),
                 })),
             ))
@@ -214,7 +217,7 @@ pub fn setup_tiled_geojson(
                 quadtree,
                 tile_cache_manager,
             })
-            .insert(Tiled)
+            .insert(Tiled { buffer })
             .remove::<Retile>();
     }
 }
@@ -223,12 +226,14 @@ pub fn setup_tiled_geojson(
 /// source changes the clip buffer it takes ([`index_buffer`]), so that
 /// [`setup_tiled_geojson`] builds it again: tiles built later follow the
 /// update, and a buffer chosen for draped lines would be drawn twice where a
-/// non-draped appearance draws its neighbouring tiles.
+/// non-draped appearance draws its neighbouring tiles. An update that leaves
+/// no appearance on the tiled path changes a field read only when the layer
+/// is built, and [`setup_tiled_geojson`] would build nothing: the index
+/// stays.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn retile_geojson_on_buffer_change(
     mut commands: Commands,
-    layers: Query<(Entity, &GeoJsonLayer, &LayerResources), With<Tiled>>,
-    mut tile_sources: Query<&mut TileSource>,
+    layers: Query<(Entity, &GeoJsonLayer, &LayerResources, &Tiled)>,
     mut qts: Query<&mut VectorTileQuadtree>,
     tc: Query<&TileCacheManager>,
     feature_ids: Query<(&FeatureId, &LayerId)>,
@@ -238,14 +243,10 @@ pub fn retile_geojson_on_buffer_change(
     mut source_cache: ResMut<VectorTileSourceCache>,
     source_store: Res<SourceStore>,
 ) {
-    for (layer_entity, layer, resources) in &layers {
-        let Ok(mut tile_source) = tile_sources.get_mut(resources.source) else {
-            continue;
-        };
-        let Some(source) = tile_source.downcast_mut::<GeoJsonTileSource>() else {
-            continue;
-        };
-        if source.buffer == index_buffer(source_buffer(layer, &source_store), &layer.appearances) {
+    for (layer_entity, layer, resources, tiled) in &layers {
+        if tiled_geodesic(&layer.appearances).is_none()
+            || tiled.buffer == index_buffer(source_buffer(layer, &source_store), &layer.appearances)
+        {
             continue;
         }
         resources.destroy(
@@ -438,10 +439,9 @@ mod test {
     /// The clip buffer of the world's one tiled GeoJSON index, and the entity
     /// holding it.
     fn buffer_and_source(world: &mut World) -> (u32, Entity) {
-        let mut sources = world.query::<(Entity, &mut TileSource)>();
-        let (entity, mut source) = sources.single_mut(world).unwrap();
-        let buffer = source.downcast_mut::<GeoJsonTileSource>().unwrap().buffer;
-        (buffer, entity)
+        let buffer = world.query::<&Tiled>().single(world).unwrap().buffer;
+        let mut sources = world.query_filtered::<Entity, With<TileSource>>();
+        (buffer, sources.single(world).unwrap())
     }
 
     #[test]
@@ -497,6 +497,44 @@ mod test {
         assert_eq!(buffer, 64);
         assert_ne!(rebuilt, built);
         assert_eq!(line_ends(app.world_mut(), (1, 0, 0)), []);
+    }
+
+    /// An update that leaves no appearance on the tiled path changes a
+    /// field read only when the layer is built: the index it was built with
+    /// stays, where taking it down would leave the layer blank.
+    #[test]
+    fn an_update_that_leaves_the_layer_untiled_keeps_the_index() {
+        use bevy_app::{App, Update};
+        use navara_layer::{LayerStore, UpdateGeoJsonLayerMarker};
+
+        use crate::system::update_geo_json_layer;
+        use crate::tile::retile_geojson_on_buffer_change;
+
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.init_resource::<VectorTileSourceCache>();
+        app.insert_resource(line_source(serde_json::json!([[90.0, 10.0], [10.0, 10.0]])));
+        app.add_systems(
+            Update,
+            (
+                setup_tiled_geojson,
+                update_geo_json_layer,
+                retile_geojson_on_buffer_change,
+            )
+                .chain(),
+        );
+        app.world_mut()
+            .spawn(lines_layer(vec![polyline(true, false)]));
+        app.update();
+        let built = buffer_and_source(app.world_mut());
+
+        app.world_mut().spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "lines".into(),
+            appearance: polyline(false, false),
+        });
+        app.update();
+        app.update();
+        assert_eq!(buffer_and_source(app.world_mut()), built);
     }
 
     /// standard: MapLibre Style Spec sources geojson buffer

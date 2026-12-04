@@ -944,11 +944,8 @@ impl<'a> MvtFeatureProcessor<'a> {
     }
 
     /// The current ring's vertex runs for draped consumers, without the edges
-    /// the tile clip cut along the clip rectangle (see
-    /// [`draped_ring_boundary_runs`]). A bake then draws an opaque layer's
-    /// sources unclipped where they overlap. The tiler's buffer is not known,
-    /// so the rectangle is taken at the tile's sides: a clip edge lies on or
-    /// past them.
+    /// the tiler's clip cut (see [`draped_ring_boundary_runs`]). A bake then
+    /// draws an opaque layer's sources unclipped where they overlap.
     fn draped_ring_runs(&self) -> Vec<Vec<usize>> {
         if !self.derive_boundary_runs || self.rings[FLAT].projected.is_empty() {
             return Vec::new();
@@ -956,7 +953,7 @@ impl<'a> MvtFeatureProcessor<'a> {
         debug_assert_eq!(self.raw_ring.len() * 3, self.rings[FLAT].projected.len());
         let n = open_ring_len(&self.raw_ring, |p| *p);
         let extent = self.converter.extent();
-        draped_ring_boundary_runs(self.raw_ring[..n].iter().copied(), 0., extent)
+        draped_ring_boundary_runs(self.raw_ring[..n].iter().copied(), extent)
     }
 
     /// Accumulate the current projected ring's boundary polylines for layer
@@ -2239,6 +2236,35 @@ mod test {
                 // (-64, 20) → (-30, 10) → (100, 10) → (100, 100) → (-64, 100).
                 assert_eq!(points_sizes, &vec![15]);
                 assert_ne!(points[..3], points[points.len() - 3..]);
+                let cut = PolylineFlags {
+                    ring: false,
+                    ends: Some((false, false)),
+                };
+                assert_eq!(line_flags, &vec![cut.to_byte()]);
+            }
+            _ => panic!("expected polylines"),
+        }
+
+        // A building in the buffer whose east wall lies on the tile's west
+        // side keeps the wall: it is the polygon's, and the tile west of this
+        // one, which draws the rest of the building, cuts it there. Only the
+        // west wall, past the side, goes.
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(-9, 611), (0, 612), (0, 636), (-9, 636)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config.clone()]);
+        match &groups[0].geometry {
+            ParsedGeometry::Polylines {
+                points_sizes,
+                line_flags,
+                ..
+            } => {
+                // (-9, 611) → (0, 612) → (0, 636) → (-9, 636).
+                assert_eq!(points_sizes, &vec![12]);
                 let cut = PolylineFlags {
                     ring: false,
                     ends: Some((false, false)),

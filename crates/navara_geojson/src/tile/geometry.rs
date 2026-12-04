@@ -4,10 +4,9 @@ use navara_component::OrderByDistance;
 use navara_core::CRS;
 use navara_core::TileXYZ;
 use navara_feature_component::batch::BatchTable;
-use navara_geojson_vt::types::{TileGeometry, TileLine};
+use navara_geojson_vt::types::{TileGeometry, TileLine, TileRing};
 use navara_geometry::{
-    Hierarchy, PolylineFlags, WindingOrder, draped_ring_boundary_runs, open_ring_len,
-    tile_ring_boundary_runs,
+    Hierarchy, PolylineFlags, WindingOrder, open_ring_len, ring_runs, tile_ring_boundary_runs,
 };
 use navara_material::{Appearance, SourceGeometryType};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
@@ -30,25 +29,28 @@ fn add_boundary_runs(builder: &mut GeometryBuilder, converter: &PosConverter, ri
     }
 }
 
-/// Emit one raw tile-space ring of a draped layer as polylines, without the
-/// edges the tile clip cut along its clip rectangle, `buffer` past the tile
-/// (see [`draped_ring_boundary_runs`]): a bake then draws the layer's
-/// sources unclipped where they overlap. A run cut at both ends has no own
-/// end to cap.
+/// The vertex runs of a draped ring's boundary polylines: its edges but the
+/// ones the tile clip drew along its clip line ([`TileRing::clip_edges`]).
+/// A bake then draws the layer's sources unclipped where they overlap. Unlike
+/// a 3D boundary's, an edge of the polygon in the buffer stays: the bake of a
+/// terrain tile draws only the vector tiles over it, so the part of its
+/// stroke reaching into the tile must come from this tile's copy.
+pub(crate) fn draped_ring_runs(ring: &TileRing) -> Vec<Vec<usize>> {
+    let n = open_ring_len(&ring.points, |p| (p[0], p[1]));
+    ring_runs(n, |i, _| ring.clip_edges[i])
+}
+
+/// Emit one tile ring of a draped layer as polylines along
+/// [`draped_ring_runs`]. A run cut at both ends has no own end to cap.
 fn add_draped_boundary_runs(
     builder: &mut GeometryBuilder,
     converter: &PosConverter,
-    ring: &[[f64; 2]],
-    buffer: f64,
+    ring: &TileRing,
 ) {
-    let ring = &ring[..open_ring_len(ring, |p| (p[0], p[1]))];
-    let extent = converter.extent();
-    let runs =
-        draped_ring_boundary_runs(ring.iter().map(|p| (p[0], p[1])), -buffer, extent + buffer);
-    for run in runs {
+    for run in draped_ring_runs(ring) {
         // A run holds two vertices or more, so only a whole ring closes.
         let closed = run.first() == run.last();
-        let projected = converter.project_points_on_center(run.iter().map(|&i| ring[i]));
+        let projected = converter.project_points_on_center(run.iter().map(|&i| ring.points[i]));
         if projected.is_empty() {
             continue;
         }
@@ -96,7 +98,6 @@ pub(crate) fn construct_geojson_tile_geometry(
     buf: &mut BufferStore,
     tile: &navara_geojson_vt::types::Tile,
     extent: u32,
-    buffer: u32,
     layer_id: &str,
     appearances: &[Appearance],
     line_metrics: bool,
@@ -153,45 +154,37 @@ pub(crate) fn construct_geojson_tile_geometry(
         match &feature.geometry {
             TileGeometry::Polygons(polygons) if has_polygon || polyline_from_polygons => {
                 for polygon in polygons {
-                    if polygon.is_empty() {
-                        continue;
-                    }
-
-                    let mut outer_ring = if !flat {
-                        converter.project_points(&polygon[0])
-                    } else {
-                        converter.project_points_on_center(&polygon[0])
-                    };
-
-                    let holes: Vec<Hierarchy> = polygon[1..]
-                        .iter()
-                        .map(|ring| Hierarchy {
-                            outer_ring: if !flat {
-                                converter.project_points(ring)
-                            } else {
-                                converter.project_points_on_center(ring)
-                            },
-                            holes: None,
-                            expected_winding_order: if flat {
-                                WindingOrder::Clockwise
-                            } else {
-                                WindingOrder::CounterClockwise
-                            },
-                        })
-                        .collect();
-
-                    if outer_ring.is_empty() {
+                    if polygon.first().is_none_or(|outer| outer.points.is_empty()) {
                         continue;
                     }
 
                     if has_polygon {
+                        let project = |ring: &TileRing| {
+                            if flat {
+                                converter.project_points_on_center(&ring.points)
+                            } else {
+                                converter.project_points(&ring.points)
+                            }
+                        };
+                        let holes: Vec<Hierarchy> = polygon[1..]
+                            .iter()
+                            .map(|ring| Hierarchy {
+                                outer_ring: project(ring),
+                                holes: None,
+                                expected_winding_order: if flat {
+                                    WindingOrder::Clockwise
+                                } else {
+                                    WindingOrder::CounterClockwise
+                                },
+                            })
+                            .collect();
                         let winding_order = if flat {
                             WindingOrder::CounterClockwise
                         } else {
                             WindingOrder::Clockwise
                         };
                         builder.add_polygon(
-                            std::mem::take(&mut outer_ring),
+                            project(&polygon[0]),
                             &holes,
                             winding_order,
                             CRS::Geographic,
@@ -205,16 +198,11 @@ pub(crate) fn construct_geojson_tile_geometry(
                     if polyline_from_polygons {
                         for ring in polygon {
                             if flat {
-                                add_draped_boundary_runs(
-                                    &mut builder,
-                                    &converter,
-                                    ring,
-                                    f64::from(buffer),
-                                );
+                                add_draped_boundary_runs(&mut builder, &converter, ring);
                             } else {
                                 // Non-draped boundaries render as real
                                 // geometry, so every tile-clip edge goes.
-                                add_boundary_runs(&mut builder, &converter, ring);
+                                add_boundary_runs(&mut builder, &converter, &ring.points);
                             }
                         }
                     }
@@ -290,7 +278,9 @@ mod test {
 
     fn polygon_feature(coords: Vec<Vec<[f64; 2]>>) -> TileFeature {
         TileFeature {
-            geometry: TileGeometry::Polygons(vec![coords]),
+            geometry: TileGeometry::Polygons(vec![
+                coords.into_iter().map(TileRing::from).collect(),
+            ]),
             properties: Arc::new(serde_json::json!({})),
             id: None,
         }
@@ -301,7 +291,9 @@ mod test {
         props: serde_json::Value,
     ) -> TileFeature {
         TileFeature {
-            geometry: TileGeometry::Polygons(vec![coords]),
+            geometry: TileGeometry::Polygons(vec![
+                coords.into_iter().map(TileRing::from).collect(),
+            ]),
             properties: Arc::new(props),
             id: None,
         }
@@ -395,7 +387,6 @@ mod test {
             &mut buf,
             &input.tile,
             input.extent,
-            64,
             "test_layer",
             &input.appearances,
             input.line_metrics,
@@ -656,7 +647,6 @@ mod test {
                     &mut buf,
                     &input.tile,
                     input.extent,
-                    64,
                     "test_layer",
                     &input.appearances,
                     input.line_metrics,
@@ -732,7 +722,10 @@ mod test {
         ];
         // Create a feature with two separate polygon rings
         let feature = TileFeature {
-            geometry: TileGeometry::Polygons(vec![vec![poly1_outer], vec![poly2_outer]]),
+            geometry: TileGeometry::Polygons(vec![
+                vec![poly1_outer.into()],
+                vec![poly2_outer.into()],
+            ]),
             properties: Arc::new(serde_json::json!({})),
             id: None,
         };
@@ -904,44 +897,72 @@ mod test {
         assert_ne!(points[..3], points[points.len() - 3..]);
     }
 
-    /// A draped boundary drops the edges the clip cut along its rectangle,
-    /// one buffer (64 here) past the tile, and keeps every other edge, also
-    /// one in the buffer: a bake draws an opaque layer's overlapping sources
-    /// unclipped, where a clip edge would show inside the neighbouring tile.
+    /// A ring the clip cut: `clip_edges` lists the points whose edge to the
+    /// next one the clip drew.
+    fn clipped_ring(points: Vec<[f64; 2]>, clip_edges: &[usize]) -> TileRing {
+        let clip_edges = (0..points.len()).map(|i| clip_edges.contains(&i)).collect();
+        TileRing { points, clip_edges }
+    }
+
+    /// A draped boundary drops the edges the clip drew along its clip line,
+    /// one buffer (64 here) past the tile, and keeps every other edge: one in
+    /// the buffer, and one of the polygon on the clip line. A bake draws an
+    /// opaque layer's overlapping sources unclipped, where a clip edge would
+    /// show inside the neighbouring tile.
     #[test]
     fn draped_boundary_drops_the_clip_edges_at_the_buffer() {
-        let outer = vec![
-            [-30.0, 10.0],
-            [100.0, 10.0],
-            [100.0, 100.0],
-            [-64.0, 100.0],
-            [-64.0, 20.0],
-            [-30.0, 10.0],
-        ];
+        let outer = clipped_ring(
+            vec![
+                [-30.0, 10.0],
+                [100.0, 10.0],
+                [100.0, 100.0],
+                [-64.0, 100.0],
+                [-64.0, 20.0],
+                [-30.0, 10.0],
+            ],
+            &[3],
+        );
         // A real edge in the buffer, parallel to the tile edge but short of
         // the clip line.
-        let inner = vec![
+        let inner = TileRing::from(vec![
             [-40.0, 200.0],
             [100.0, 200.0],
             [100.0, 300.0],
             [-40.0, 300.0],
             [-40.0, 200.0],
-        ];
+        ]);
         // Clipped past the east side at x = 4096 + 64, with a real edge in the
         // buffer, parallel to the tile edge, at x = 4100.
-        let east = vec![
-            [4000.0, 500.0],
-            [4100.0, 500.0],
-            [4100.0, 550.0],
-            [4160.0, 550.0],
-            [4160.0, 700.0],
-            [4000.0, 700.0],
-            [4000.0, 500.0],
-        ];
+        let east = clipped_ring(
+            vec![
+                [4000.0, 500.0],
+                [4100.0, 500.0],
+                [4100.0, 550.0],
+                [4160.0, 550.0],
+                [4160.0, 700.0],
+                [4000.0, 700.0],
+                [4000.0, 500.0],
+            ],
+            &[3],
+        );
+        // The polygon's own edge on the clip line, between its points.
+        let on_line = TileRing::from(vec![
+            [-64.0, 400.0],
+            [100.0, 400.0],
+            [100.0, 450.0],
+            [-64.0, 450.0],
+            [-64.0, 400.0],
+        ]);
+        let feature = |ring: TileRing| TileFeature {
+            geometry: TileGeometry::Polygons(vec![vec![ring]]),
+            properties: Arc::new(serde_json::json!({})),
+            id: None,
+        };
         let tile = make_tile(vec![
-            polygon_feature(vec![outer]),
-            polygon_feature(vec![inner]),
-            polygon_feature(vec![east]),
+            feature(outer),
+            feature(inner),
+            feature(east),
+            feature(on_line),
         ]);
         let mut app = run_construct(tile, boundary_polyline_appearances());
 
@@ -954,8 +975,9 @@ mod test {
         let mut buf = app.world_mut().resource_mut::<BufferStore>();
         let taken = geom.take_from_buf(&mut buf);
         // An open run over the five real vertices, cut at both ends, the
-        // whole second ring, closed, and an open run over the east ring's six.
-        assert_eq!(taken.points_sizes, [15, 15, 18]);
+        // whole second ring, closed, an open run over the east ring's six,
+        // and the whole ring on the clip line, closed.
+        assert_eq!(taken.points_sizes, [15, 15, 18, 15]);
         let flags: Vec<_> = taken
             .line_flags
             .into_iter()
@@ -965,7 +987,7 @@ mod test {
             ring: false,
             ends: Some((false, false)),
         };
-        assert_eq!(flags, [cut, PolylineFlags::RING, cut]);
+        assert_eq!(flags, [cut, PolylineFlags::RING, cut, PolylineFlags::RING]);
     }
 
     #[test]

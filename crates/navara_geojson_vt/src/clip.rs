@@ -360,6 +360,15 @@ fn clip_line(
     }
 }
 
+/// The importance a polygon clip gives a point it makes where it cuts a
+/// ring, when the edge arriving at the point is the polygon's: above every
+/// simplification importance (at most 1), so the point always stays.
+pub(crate) const CUT_Z: f64 = 2.0;
+/// [`CUT_Z`] for a point the edge arriving at it reaches along the clip
+/// line: the tile marks that edge as the clip's
+/// ([`crate::types::TileRing::clip_edges`]).
+pub(crate) const CLIP_Z: f64 = 3.0;
+
 /// Compute an interpolated intersection point along the segment a→b.
 /// The `boundary` value is placed on the clipping axis; other coordinates are interpolated.
 /// z-coordinate is always set to 1.0 (intersection points are always important for
@@ -465,11 +474,18 @@ fn clip_ring_against_boundary(
         let b_inside = is_inside(bk);
 
         if a_inside != b_inside {
-            // Edge crosses boundary - add intersection
+            // Edge crosses boundary - add intersection. Entering, the edge
+            // arriving at it runs along the boundary from where the ring
+            // left; leaving, it is a part of the edge arriving at `a`.
             let a_pt = &[ax, ay, az];
             let b_pt = &[bx, by, bz];
             let t = intersect(a_pt, b_pt, boundary);
-            let (ix, iy, iz) = interp_point(a_pt, b_pt, t, axis, boundary);
+            let (ix, iy, _) = interp_point(a_pt, b_pt, t, axis, boundary);
+            let iz = if a_inside || az == CLIP_Z {
+                CLIP_Z
+            } else {
+                CUT_Z
+            };
             result.extend_from_slice(&[ix, iy, iz]);
         }
 
@@ -1491,7 +1507,9 @@ mod tests {
 
     #[test]
     fn clip_polygon_z_at_intersections() {
-        // Polygon with z-values, check that intersection points get z=1.0
+        // Polygon with z-values: the points the clip makes get `CUT_Z`, or
+        // `CLIP_Z` when the edge arriving at them runs along the clip line,
+        // which keeps them through simplification and marks that edge.
         let ring = Ring {
             #[rustfmt::skip]
             coords: vec![
@@ -1522,16 +1540,23 @@ mod tests {
         assert_eq!(result.len(), 1);
         match &result[0].geometry {
             InternalGeometry::Polygon(rings) => {
-                // Intersection points should have z=1.0
-                let n = rings[0].coords.len() / 3;
-                let mut has_z_one = false;
-                for i in 0..n {
-                    let z = rings[0].coords[i * 3 + 2];
-                    if (z - 1.0).abs() < 1e-10 {
-                        has_z_one = true;
-                    }
+                // The square cut at x = 0.5, counterclockwise: the ring
+                // leaves the range at (0.5, 1) along the polygon's top edge
+                // and comes back at (0.5, 0) along the clip line.
+                let points: Vec<_> = rings[0]
+                    .coords
+                    .chunks(3)
+                    .map(|p| (p[0], p[1], p[2]))
+                    .collect();
+                for (x, y, z) in points {
+                    let expected = match (x, y) {
+                        (0.5, 1.0) => CUT_Z,
+                        (0.5, _) => CLIP_Z,
+                        (1.0, 0.0) => 20.0,
+                        _ => 30.0,
+                    };
+                    assert_eq!(z, expected, "({x}, {y})");
                 }
-                assert!(has_z_one, "Expected z=1.0 at intersection points");
             }
             _ => panic!("Expected Polygon"),
         }
