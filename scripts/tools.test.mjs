@@ -63,7 +63,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
-import { chromePaths, lockedVersion, readToolTable } from "./tools.mjs";
+import { chromePaths, lockedVersion, readToolchain, readToolTable } from "./tools.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
@@ -524,4 +524,52 @@ test("importing tools.mjs does not read argv[1] as a path that must exist", () =
   });
   assert.equal(r.status, 0, r.stderr);
   assert.equal(r.stdout, "imported\n");
+});
+
+// --- the toolchain ----------------------------------------------------------------------
+
+// Every legal spelling of rust-toolchain.toml's keys reads the same toolchain,
+// and every other content exits 2: none reads as absent or as another value.
+test("the toolchain is read in every spelling TOML allows, and anything else fails", (t) => {
+  const FULL = { channel: "1.99.1", targets: ["wasm32-unknown-unknown"], components: ["rustfmt", "clippy"] };
+  const reads = [
+    ["the plain form", '[toolchain]\nchannel = "1.99.1"\ntargets = ["wasm32-unknown-unknown"]\ncomponents = ["rustfmt", "clippy"]\n', FULL],
+    ["indented keys and a tab before =", '[toolchain]\n  channel\t= "1.99.1"\n  targets =\t["wasm32-unknown-unknown"]\n\tcomponents = ["rustfmt", "clippy"]\n', FULL],
+    ["single quotes", "[toolchain]\nchannel = '1.99.1'\ntargets = ['wasm32-unknown-unknown']\ncomponents = ['rustfmt', \"clippy\"]\n", FULL],
+    ["an array across lines with comments", '[toolchain]\nchannel = "1.99.1" # pinned\ntargets = [\n  "wasm32-unknown-unknown", # wasm\n]\ncomponents = [ # for CI\n  "rustfmt",\n  "clippy",\n]\n', FULL],
+    ["dotted keys at the top level", 'toolchain.channel = "1.99.1"\ntoolchain.targets = ["wasm32-unknown-unknown"]\ntoolchain . components = ["rustfmt","clippy",]\n', FULL],
+    ["quoted keys and a spaced header", '[ toolchain ]\n"channel" = "1.99.1"\n\'targets\' = ["wasm32-unknown-unknown"]\n"components" = ["rustfmt", "clippy"]\n', FULL],
+    ["only the channel", '\uFEFF[toolchain]\r\nchannel = "1.99.1"\r\n', { channel: "1.99.1", targets: [], components: [] }],
+    ["empty lists", '[toolchain]\nchannel = "1.99.1"\ntargets = []\ncomponents = [ ]\n', { channel: "1.99.1", targets: [], components: [] }],
+  ];
+  for (const [what, text, want] of reads) assert.deepEqual(readToolchain(text), want, what);
+  const fails = [
+    ["an inline table", 'toolchain = { channel = "1.99.1" }\n', /rust-toolchain\.toml:1: toolchain is not toolchain\.channel/],
+    ["another key", '[toolchain]\nchannel = "1.99.1"\nprofile = "minimal"\n', /:3: toolchain\.profile is not/],
+    ["a key outside the table", 'channel = "1.99.1"\n', /:1: channel is not/],
+    ["another table", '[toolchain]\nchannel = "1.99.1"\n[toolchain.extra]\n', /:3: only a \[toolchain\] table is read/],
+    ["an array of tables", '[[toolchain]]\nchannel = "1.99.1"\n', /:1: only a \[toolchain\] table is read/],
+    ["a channel that is not exact", '[toolchain]\nchannel = "stable"\n', /channel is "stable", not an exact version/],
+    ["no channel", '[toolchain]\ntargets = ["wasm32-unknown-unknown"]\n', /channel is missing/],
+    ["an empty file", "", /channel is missing/],
+    ["a list where a string goes", '[toolchain]\nchannel = ["1.99.1"]\n', /:2: channel is not a string/],
+    ["a string where a list goes", '[toolchain]\nchannel = "1.99.1"\ntargets = "wasm32-unknown-unknown"\n', /:3: targets is not a list of strings/],
+    ["a list item that is not a string", '[toolchain]\nchannel = "1.99.1"\ncomponents = ["rustfmt", 1]\n', /:3: components is not a list of strings/],
+    ["an escape in a string", '[toolchain]\nchannel = "1.99\\u002e1"\n', /:2: channel is not a string/],
+    ["a list left open", '[toolchain]\nchannel = "1.99.1"\ncomponents = [\n  "rustfmt",\n', /:3: components is not a list of strings/],
+    ["a key given twice", '[toolchain]\nchannel = "1.99.1"\nchannel = "1.99.2"\n', /:3: channel is given twice/],
+    ["a line that is no key", '[toolchain]\nchannel = "1.99.1"\nrustfmt\n', /:3: not a key = value line/],
+  ];
+  for (const [what, text, pattern] of fails) assert.throws(() => readToolchain(text), pattern, what);
+  // The command prints the lines a workflow appends to $GITHUB_OUTPUT.
+  const { run } = checkout(t, { files: { "rust-toolchain.toml": reads[3][1] } });
+  const r = run(["toolchain"]);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.out, "channel=1.99.1\ntargets=wasm32-unknown-unknown\ncomponents=rustfmt,clippy\n");
+  const { run: runBad } = checkout(t, { files: { "rust-toolchain.toml": fails[1][1] } });
+  const bad = runBad(["toolchain"]);
+  assert.equal(bad.status, 2);
+  assert.equal(bad.out, "");
+  assert.match(bad.err, /^tools: cannot read rust-toolchain\.toml:3: /m);
+  assert.equal(run(["toolchain", "extra"]).status, 2);
 });

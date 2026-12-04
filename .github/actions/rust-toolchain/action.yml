@@ -1,34 +1,23 @@
 name: Rust toolchain
 description: Installs the toolchain, targets and components that rust-toolchain.toml names.
 
+inputs:
+  toolchain-only:
+    description: Install only the toolchain, without the targets and components.
+    required: false
+    default: "false"
+
 runs:
   using: composite
   steps:
-    # Each key is on one line, as rust-toolchain.toml writes them.
+    # scripts/tools.mjs reads the file (and exits 2 on anything it cannot read).
     - name: Read rust-toolchain.toml
       id: file
       shell: bash
-      run: |
-        value() { sed -nE "s/^$1 *= *([^#]*).*/\1/p" rust-toolchain.toml | sed -E 's/[]["[:space:]]//g'; }
-        channel=$(value channel)
-        if [[ ! $channel =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-          echo "::error file=rust-toolchain.toml::no channel = \"x.y.z\" read from rust-toolchain.toml (got \"$channel\")"
-          exit 1
-        fi
-        for key in targets components; do
-          if grep -qE "^$key *=" rust-toolchain.toml && [ -z "$(value "$key")" ]; then
-            echo "::error file=rust-toolchain.toml::no $key read from rust-toolchain.toml: write it on one line, $key = [\"…\"]"
-            exit 1
-          fi
-        done
-        {
-          echo "channel=$channel"
-          echo "targets=$(value targets)"
-          echo "components=$(value components)"
-        } >> "$GITHUB_OUTPUT"
+      run: node scripts/tools.mjs toolchain >> "$GITHUB_OUTPUT"
 
     - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
       with:
         toolchain: ${{ steps.file.outputs.channel }}
-        targets: ${{ steps.file.outputs.targets }}
-        components: ${{ steps.file.outputs.components }}
+        targets: ${{ inputs.toolchain-only != 'true' && steps.file.outputs.targets || '' }}
+        components: ${{ inputs.toolchain-only != 'true' && steps.file.outputs.components || '' }}

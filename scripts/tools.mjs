@@ -8,6 +8,7 @@
 //   node scripts/tools.mjs list [<crate>...]
 //   node scripts/tools.mjs check [<crate>...]
 //   node scripts/tools.mjs install [<crate>...]
+//   node scripts/tools.mjs toolchain
 //
 // Each command takes every tool, or the ones named.
 //   list     prints `<crate>@<version>, ...` on one line, the form of
@@ -18,6 +19,10 @@
 //   install  runs `cargo install --locked <crate>@<version>` for each tool
 //            check would print that cargo's copy can fix, then checks them
 //            again
+//   toolchain prints `channel=`, `targets=` and `components=` lines (lists
+//            comma-separated) from rust-toolchain.toml, for a workflow's
+//            $GITHUB_OUTPUT; anything in the file besides those three keys
+//            of [toolchain], or a value of another type, exits 2
 //
 // The tool checked is the binary that runs: for a `cargo-<sub>` crate, which
 // runs as `cargo <sub>`, the one cargo finds (PATH, with $CARGO_HOME/bin
@@ -51,7 +56,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const USAGE = "usage: tools.mjs list|check|install [<crate>...]";
+const USAGE = "usage: tools.mjs list|check|install [<crate>...] | toolchain";
 export const TABLE_NAME = "[workspace.metadata.tools]";
 const TABLE = ["workspace", "metadata", "tools"];
 const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
@@ -131,6 +136,68 @@ export function readToolTable(text) {
       tools.push({ name: path[3], version: value[1], line: i + 1 });
     });
   return { tools, unreadable, present };
+}
+
+// --- the toolchain ----------------------------------------------------------------------
+
+/** A TOML string, basic without escapes or literal, or an array of them; null for anything else. */
+function tomlValue(text) {
+  const string = /^"([^"\\]*)"$|^'([^']*)'$/.exec(text);
+  if (string) return string[1] ?? string[2];
+  const array = /^\[([\s\S]*)\]$/.exec(text);
+  if (!array) return null;
+  const items = array[1].split(",").map((i) => i.trim());
+  if (items.at(-1) === "") items.pop();
+  const out = [];
+  for (const item of items) {
+    const value = /^"([^"\\]*)"$|^'([^']*)'$/.exec(item);
+    if (!value) return null;
+    out.push(value[1] ?? value[2]);
+  }
+  return out;
+}
+
+/**
+ * The toolchain a rust-toolchain.toml text names: `channel` (an exact
+ * x.y.z), `targets` and `components` (lists of names, empty when absent).
+ * Each key is read in any spelling TOML allows for it (indented, quoted,
+ * dotted, across lines, with comments); a key or table besides these, a
+ * value of another type, or a key given twice throws, naming the line.
+ */
+export function readToolchain(text) {
+  const keys = new Map();
+  const bad = (line, why) => {
+    throw new ToolsError(`cannot read rust-toolchain.toml:${line}: ${why}`);
+  };
+  let section = [];
+  const lines = text.replace(/^\uFEFF/, "").split(/\r?\n/);
+  for (let i = 0; i < lines.length; i++) {
+    const line = stripComment(lines[i]).trim();
+    if (line === "") continue;
+    if (line.startsWith("[")) {
+      const header = /^\[\s*([^[\]]+?)\s*\]$/.exec(line);
+      section = header ? keySegments(header[1]) : null;
+      if (!section || section.join(".") !== "toolchain") bad(i + 1, "only a [toolchain] table is read");
+      continue;
+    }
+    const kv = KEY.exec(line);
+    if (!kv) bad(i + 1, "not a key = value line");
+    const path = [...section, ...keySegments(kv[1])];
+    if (path.length !== 2 || path[0] !== "toolchain" || !["channel", "targets", "components"].includes(path[1]))
+      bad(i + 1, `${path.join(".")} is not toolchain.channel, .targets or .components`);
+    if (keys.has(path[1])) bad(i + 1, `${path[1]} is given twice`);
+    // An array may run across lines until its brackets close.
+    let raw = kv[2].trim();
+    const start = i + 1;
+    while (raw.startsWith("[") && !/\]$/.test(raw) && i + 1 < lines.length) raw += ` ${stripComment(lines[++i]).trim()}`;
+    const value = tomlValue(raw);
+    const want = path[1] === "channel" ? "string" : "array";
+    if (value === null || (want === "string") !== (typeof value === "string")) bad(start, `${path[1]} is not a ${want === "string" ? "string" : "list of strings"}`);
+    keys.set(path[1], value);
+  }
+  const channel = keys.get("channel");
+  if (!channel || !EXACT.test(channel)) throw new ToolsError(`rust-toolchain.toml: toolchain.channel is ${channel ? `"${channel}"` : "missing"}, not an exact version`);
+  return { channel, targets: keys.get("targets") ?? [], components: keys.get("components") ?? [] };
 }
 
 /** The version and line of `crate` in a Cargo.lock text; it must be there once. */
@@ -362,9 +429,15 @@ export function chromePaths(platform = process.platform, env = process.env) {
 /** Runs a command; returns the exit code. */
 export function main(argv, root = ROOT) {
   const [command, ...names] = argv;
-  if (!["list", "check", "install"].includes(command)) throw new ToolsError(USAGE);
+  if (!["list", "check", "install", "toolchain"].includes(command)) throw new ToolsError(USAGE);
   const option = names.find((n) => n.startsWith("-"));
   if (option) throw new ToolsError(`unknown option ${option}\n${USAGE}`);
+  if (command === "toolchain") {
+    if (names.length) throw new ToolsError(`toolchain takes no argument\n${USAGE}`);
+    const { channel, targets, components } = readToolchain(readText(root, "rust-toolchain.toml"));
+    console.log(`channel=${channel}\ntargets=${targets.join(",")}\ncomponents=${components.join(",")}`);
+    return 0;
+  }
   const tools = cargoTools(root, names);
   if (command === "list") {
     console.log(tools.map((t) => `${t.name}@${t.version}`).join(", "));
