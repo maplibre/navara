@@ -132,6 +132,13 @@ describe("ThreeView.effects", () => {
     expect(passes()).toEqual(RENDER_PASSES);
   });
 
+  it("lists an effect the app adds with the key of one of the view's render passes", () => {
+    const { view } = createView();
+    const final = view.addEffect({ final: {} });
+
+    expect(Array.from(view.effects)).toEqual([final]);
+  });
+
   it("lists no light the view holds", () => {
     const { view, ctx, internals } = createView();
     view.addEffect({ a: {} });
