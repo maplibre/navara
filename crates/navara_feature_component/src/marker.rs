@@ -30,3 +30,29 @@ pub fn emit_dormant_change(commands: &mut Commands, feature: Entity) {
         .try_remove::<Dormant>()
         .try_insert(DormantAfterCommit);
 }
+
+#[cfg(test)]
+mod tests {
+    use bevy_ecs::world::World;
+
+    use super::*;
+
+    /// The feature leaves `Dormant` for this frame's commit; one despawned
+    /// before the commands apply (its tile destroyed) is skipped.
+    #[test]
+    fn emit_dormant_change_wakes_the_feature_for_one_commit() {
+        let mut world = World::new();
+        let feature = world.spawn(Dormant).id();
+        let despawned = world.spawn(Dormant).id();
+        world.despawn(despawned);
+
+        let mut commands = world.commands();
+        emit_dormant_change(&mut commands, feature);
+        emit_dormant_change(&mut commands, despawned);
+        world.flush();
+
+        let feature = world.entity(feature);
+        assert!(!feature.contains::<Dormant>());
+        assert!(feature.contains::<DormantAfterCommit>());
+    }
+}

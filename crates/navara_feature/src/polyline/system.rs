@@ -156,11 +156,12 @@ pub fn transfer_batched_mesh(
         else {
             continue;
         };
-        if batched_feature.construct_polyline_feature != Some(task_entity)
-            || feature_id.as_ref().is_some_and(|f| f.0.is_some())
-        {
-            continue;
-        }
+        // A feature takes one task, set when it is spawned, and the transfer
+        // marks it `Deleted`: a landed one is this feature's, not transferred.
+        debug_assert!(
+            batched_feature.construct_polyline_feature == Some(task_entity)
+                && feature_id.as_ref().is_none_or(|f| f.0.is_none())
+        );
         let entity = spawn_renderable(
             &mut commands,
             batched_feature_entity,

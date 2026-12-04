@@ -83,7 +83,7 @@ fn polyline_feature(active: bool, batched_feature: Entity) -> RenderableFeature 
     }
 }
 
-fn batched_feature() -> impl Bundle {
+pub(crate) fn batched_feature() -> impl Bundle {
     (
         LayerId("layer".to_string()),
         BatchedFeature::default(),
@@ -137,7 +137,7 @@ fn spawn_polyline(world: &mut World, dormant: bool) -> (Entity, Entity) {
     (batched, renderable)
 }
 
-fn feature_app() -> App {
+pub(crate) fn feature_app() -> App {
     let mut app = App::new();
     app.init_resource::<FeatureBatchIdMap>()
         .init_resource::<LayerStore>()
@@ -149,12 +149,12 @@ fn feature_app() -> App {
 }
 
 #[derive(Default, Debug, PartialEq)]
-struct Emitted {
-    added: Vec<Entity>,
-    changed: Vec<Entity>,
+pub(crate) struct Emitted {
+    pub(crate) added: Vec<Entity>,
+    pub(crate) changed: Vec<Entity>,
 }
 
-fn take_emitted(app: &mut App) -> Emitted {
+pub(crate) fn take_emitted(app: &mut App) -> Emitted {
     let mut events = app.world_mut().resource_mut::<EventStore>();
     Emitted {
         added: std::mem::take(&mut events.renderable_feature_added),
@@ -201,7 +201,7 @@ fn feature_systems_visit_only_the_features_of_tiles_in_view() {
         ("polyline update_height_by_terrain", visits.polyline_height),
     ]
     .into_iter()
-    .filter(|(_, n)| *n > IN_VIEW)
+    .filter(|(_, n)| *n != IN_VIEW)
     .map(|(system, n)| format!("{system} visited {n}"))
     .collect();
     assert!(over.is_empty(), "with {IN_VIEW} features in view: {over:?}");

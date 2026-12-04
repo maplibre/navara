@@ -2810,7 +2810,7 @@ mod pool_cost_tests {
         let tc = tile_cache_manager(&app, &scene);
         assert_eq!(tc.retained.len(), POOLED, "precondition: the pool stays");
         assert!(
-            tc.examined.clear_caches <= SCENE_TILES,
+            (1..=SCENE_TILES).contains(&tc.examined.clear_caches),
             "clear_caches examined {} tiles with {SCENE_TILES} in the scene",
             tc.examined.clear_caches
         );

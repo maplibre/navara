@@ -3599,10 +3599,9 @@ mod tests {
         app.update();
         let tc = app.world().resource::<TileCacheManager>();
         assert_eq!(tc.retained.len(), POOLED, "precondition: the pool stays");
-        assert!(
-            tc.examined.clear_caches <= 1,
-            "clear_caches examined {} tiles with the root alone in view",
-            tc.examined.clear_caches
+        assert_eq!(
+            tc.examined.clear_caches, 1,
+            "clear_caches examines the root, alone in view"
         );
         assert_eq!(
             tc.examined.purge, 0,

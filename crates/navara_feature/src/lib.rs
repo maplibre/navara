@@ -25,6 +25,8 @@ mod point;
 mod polygon;
 mod polyline;
 mod text;
+#[cfg(test)]
+mod transfer_tests;
 
 /// The systems that transfer batched points, billboards, texts, polylines and
 /// polygons to `RenderableFeature`s.
