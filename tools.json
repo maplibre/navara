@@ -30,7 +30,7 @@
     },
     "gh": {
       "install": "install the GitHub CLI: https://cli.github.com",
-      "for": "scripts/pr-preflight.mjs --pr"
+      "for": "scripts/pr-preflight.mjs --pr, and the issues and PRs navara-issue and navara-commit-and-pr open"
     },
     "wasm-opt": {
       "install": "binaryen's wasm-opt: https://github.com/WebAssembly/binaryen/releases (release.yml downloads the version it checks)",
