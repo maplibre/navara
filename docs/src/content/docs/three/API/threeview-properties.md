@@ -142,6 +142,22 @@ Toggling `lit` (on the view, a material, or a mesh) recompiles the affected shad
 For a worked deferred lighting effect that consumes the albedo output together with the normal and shadow G-buffers, see [Custom Descriptor: Buffer / Texture Access](../../../three/core/custom-desc/#buffer--texture-access).
 :::
 
+### effects :since[0.3.2]
+
+**Type:** `Iterable<EffectHandle>`
+
+**Read-only** (getter)
+
+The effects the app and its plugins added with [`addEffect()`](../threeview-functions/#addeffect) and have not deleted, in the order they were added. Each one is the handle `addEffect()` returned.
+
+**Example:**
+
+```tsx
+for (const effect of view.effects) {
+  console.log(effect.id, effect.visible);
+}
+```
+
 ### buffers
 
 **Type:** `ResolvedGBufferOptions`

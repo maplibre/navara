@@ -142,6 +142,22 @@ view.addMesh<SphereMeshDesc>({
 アルベド出力を法線・シャドウ G-buffer と組み合わせて利用するディファードライティングエフェクトの実例は、[カスタム Descriptor: G-Buffer の読み取り](../../../three/core/custom-desc/#g-buffer-の読み取り) を参照してください。
 :::
 
+### effects :since[0.3.2]
+
+**Type:** `Iterable<EffectHandle>`
+
+**読み取り専用**（getter）
+
+アプリとそのプラグインが `addEffect()` で追加し、まだ削除していないエフェクトを、追加した順に返します。それぞれが `addEffect()` の返したハンドルです。
+
+**Example:**
+
+```tsx
+for (const effect of view.effects) {
+  console.log(effect.id, effect.visible);
+}
+```
+
 ### buffers
 
 **Type:** `ResolvedGBufferOptions`

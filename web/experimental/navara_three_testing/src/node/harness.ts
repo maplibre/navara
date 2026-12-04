@@ -153,8 +153,11 @@ export function installBench(opts: BenchInitOptions): void {
       if (bench.views.includes(view)) return;
       bench.views.push(view);
       // A page may add effects before it registers the view (a probe
-      // exposed last); an internal iterator, as the view has no public one.
-      for (const h of view.viewContext._getEffects()) {
+      // exposed last). A build without `ThreeView.effects` lists them only
+      // internally, its own render passes included, which no key lookup
+      // here asks for. Remove the fallback once no compared build lacks
+      // `ThreeView.effects`.
+      for (const h of view.effects ?? view.viewContext._getEffects()) {
         track({ [h.ref.getKey()]: {} }, h);
       }
       const add = view.addEffect.bind(view);
