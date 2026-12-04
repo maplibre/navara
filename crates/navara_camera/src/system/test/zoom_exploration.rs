@@ -1068,3 +1068,44 @@ fn a_pinch_after_a_translation_stays_above_the_surface() {
     };
     run_case(start, &steps).unwrap();
 }
+
+/// At a grazing view, a `setCamera` that pitches the view down reaches the
+/// engine in the frame of a wheel input, after its sample: the point
+/// measured along the old view ray stands for nothing on the new one, so the
+/// zoom never takes the camera below the ellipsoid.
+#[test]
+fn a_grazing_pitch_change_in_the_input_frame_stays_above_the_ground() {
+    let mut below = vec![];
+    for (pitch, turn, delta) in [
+        (-0.5, 1.0, -1000f32),
+        (-0.5, 1.0, -100.),
+        (-0.2, 1.0, -100.),
+        (-0.2, 0.5, -100.),
+        (-0.5, 0.5, -1000.),
+        (-2.0, 1.0, -1000.),
+    ] {
+        let start = Start {
+            height: 10.,
+            pitch,
+            raise: 0.,
+        };
+        let turned = Start {
+            pitch: pitch - turn,
+            ..start
+        };
+        let mut rig = ZoomRig::with_camera(start.change(10.));
+        let camera = rig.camera();
+        let ground = view_ray_hit(&camera, 0.).expect("looks at the ground");
+        rig.send_point(Some(camera.translation + camera.forward() * ground));
+        rig.app.world_mut().write_message(turned.change(10.));
+        rig.send_wheel(delta);
+        for frame in 0..30 {
+            rig.frame(FRAME);
+            if !above_ellipsoid(rig.camera().translation) {
+                below.push((pitch, turn, delta, frame));
+                break;
+            }
+        }
+    }
+    assert!(below.is_empty(), "below the ellipsoid: {below:?}");
+}

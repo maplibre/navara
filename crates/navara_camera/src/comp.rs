@@ -2,6 +2,7 @@ use bevy_ecs::{component::Component, resource::Resource};
 use navara_core::{
     Aabb, BoundingVolume, CRS, Plane, WGS84_64, WGS84_B_64, adjust_angle_for_lerp,
     ease_in_out_cubic, ease_in_out_quad, ease_in_out_quint, ease_linear, ease_out_cubic, lerp,
+    vec3_to_xyz, xyz_to_vec3,
 };
 use navara_event_store::CameraFlightEnded;
 use navara_math::{EPSILON10, EqualEpsilon, FloatType, Mat3, Quat, Transform, Vec3};
@@ -255,24 +256,42 @@ impl CameraController {
     }
 
     /// Distance along the view ray of `camera` to [`Self::terrain_hit_point`]
-    /// while the point lies ahead, within [`NEAR_VIEW_RAY`] of the ray: a
-    /// point the camera has passed or turned away from says nothing of the
-    /// surface ahead.
+    /// while the point lies ahead and near enough to the ray to stand for the
+    /// surface at its center: a point the camera has passed or turned away
+    /// from says nothing of the surface ahead.
     pub fn terrain_distance(&self, camera: &Transform) -> Option<f64> {
-        let to_point = self.terrain_hit_point? - camera.translation;
-        let forward = camera.forward();
-        let along = to_point.dot(forward);
-        let off = (to_point - forward * along).length();
-        (along > 0. && off <= NEAR_VIEW_RAY * along.max(1.)).then_some(along)
+        near_view_ray(self.terrain_hit_point?, camera)
     }
 }
 
-/// A measured point stands for the surface at the center of the view while
-/// it lies within this fraction of its distance from the view ray (about
-/// 1.1 degrees; or this many meters, nearer than 1 m): a move along the ray
-/// keeps it there, and a frame's programmatic rotation (`rotateAround(0.002)`)
-/// between a sample and the zoom it comes with moves it less, unless the
-/// surface is near. A jump takes it far off.
+/// Distance along the view ray of `camera` to `point` while the point lies
+/// ahead and near enough to the ray to stand for the surface at its center.
+/// A turn of the view ray by an angle d changes the distance to a surface it
+/// meets at the angle a by about d / tan(a) of it, so the point may be off by
+/// [`NEAR_VIEW_RAY`] times tan(a) (or by that much at most, from a steeper
+/// angle), with the ellipsoid's surface at the point standing for the
+/// surface's.
+fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
+    let to_point = point - camera.translation;
+    let forward = camera.forward();
+    let along = to_point.dot(forward);
+    if along <= 0. {
+        return None;
+    }
+    let off = (to_point - forward * along).length();
+    let normal = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(point)))
+        .normalize_or_zero();
+    let sin = forward.dot(normal).abs().min(1.);
+    let tan = sin / (1. - sin * sin).sqrt().max(sin);
+    (off <= NEAR_VIEW_RAY * tan * along.max(1.)).then_some(along)
+}
+
+/// The largest share of its distance a measured point may lie off the view
+/// ray (from a surface met at 45 degrees or steeper; about 1.1 degrees) and
+/// still stand for the surface at the center of the view: a move along the
+/// ray keeps it there, and a frame's programmatic rotation
+/// (`rotateAround(0.002)`) between a sample and the zoom it comes with moves
+/// it less, unless the surface is near or met at a grazing angle.
 const NEAR_VIEW_RAY: FloatType = 0.02;
 
 impl Default for CameraController {
