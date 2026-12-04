@@ -4,8 +4,9 @@
 // waitIdle ignoring the idle flag of a view that is already idle; register
 // taking only the effects added after it (an effect the page added before is
 // neither found nor frozen); register reading only `view.effects`, or only
-// the view's internal list, or throwing on a view that has neither yet;
-// trackGlResources not passed on to the probe.
+// the view's internal list, or the internal list before `view.effects`, or
+// throwing on a view that has neither yet; trackGlResources not passed on to
+// the probe.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installBench, type BenchApi } from "./harness.js";
@@ -50,6 +51,24 @@ describe("register", () => {
       ["clouds"],
       ["fog"],
     ]);
+  });
+
+  it("takes only what ThreeView.effects lists when the view also has an internal list", () => {
+    installBench({});
+    const bench: BenchApi = (globalThis as any).__navaraBench;
+    const mrt = { ref: { getKey: () => "mrt", raw: {} } };
+    const before = clouds();
+    bench.register({
+      addEffect: () => undefined,
+      effects: [before],
+      viewContext: {
+        *_getEffects() {
+          yield mrt;
+          yield before;
+        },
+      },
+    });
+    expect(bench.effects.map((e) => e.h)).toEqual([before]);
   });
 
   it("takes them from the view's internal list on a build without ThreeView.effects", () => {
