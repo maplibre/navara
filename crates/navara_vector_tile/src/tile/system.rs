@@ -2,6 +2,7 @@ use bevy_ecs::prelude::*;
 use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance, Rendered};
 use navara_core::{TileXYZ, WGS84_64};
+use navara_data_requester::DataManager;
 use navara_feature_component::{
     Dormant, DormantAfterCommit, batch::BatchTable, batch::BatchedFeature, id::FeatureId,
     render::RenderableFeature,
@@ -61,7 +62,8 @@ pub fn update_tiles(
     ),
     mut qts: Query<&mut VectorTileQuadtree>,
     mut tcs: Query<&mut TileCacheManager>,
-    mut buf: ResMut<BufferStore>,
+    // Bundled to stay within Bevy's per-system parameter limit.
+    (mut buf, mut data_manager): (ResMut<BufferStore>, ResMut<DataManager>),
     frame: Res<FrameManager>,
     window: Res<Window>,
     mut source_query: Query<(Ref<VectorTileSourceResources>, &mut TileSource), Without<Deleted>>,
@@ -232,6 +234,7 @@ pub fn update_tiles(
                 &globe,
                 &mut *tile_source.0,
                 &mut buf,
+                &mut data_manager,
                 None,
             ) {
                 TraversalResult::TileRendered => {
@@ -306,7 +309,12 @@ pub fn update_tiles(
                 &mut renderable_features,
             );
 
-            if tc.take_drape_sources_changed(&qt) {
+            // Only draped layers are drape sources: a revision bumped for the
+            // others re-resolves every shown terrain tile while the camera moves.
+            // The records are taken (and cleared) for every layer.
+            if tc.take_drape_sources_changed(&qt)
+                && source.source_id.traversal_config().has_clamp_to_ground
+            {
                 terrain.2.bump();
             }
         }
@@ -379,7 +387,9 @@ pub fn transfer_mesh(
             // length up front (it is still resident here) and add it back so we
             // recover the geometry bytes alone. Sources with no store-resident
             // pbf (e.g. GeoJSON) contribute 0, leaving a plain additive delta.
+            // A `DataManager`-shared pbf is read, not taken, by the parse.
             let pbf_bytes_before = data_req
+                .filter(|dr| !dr.managed_by_data_manager)
                 .and_then(|dr| buf.get(&dr.handle).map(|b| b.byte_len()))
                 .unwrap_or(0) as u64;
             let buf_before = buf.total_bytes() as u64;
@@ -1034,6 +1044,7 @@ mod memory_budget_tests {
             _handle: navara_tile_component::TileHandle,
             _tc: &mut TileCacheManager,
             _buf: &mut BufferStore,
+            _data_manager: &mut DataManager,
             _data_requesters: &VectorTileDataRequesterQuery,
             _priority: Priority,
         ) -> bool {
@@ -1635,6 +1646,7 @@ pub(crate) mod keep_drawn_descendants_tests {
             handle: navara_tile_component::TileHandle,
             tc: &mut TileCacheManager,
             _buf: &mut BufferStore,
+            _data_manager: &mut DataManager,
             _data_requesters: &VectorTileDataRequesterQuery,
             priority: Priority,
         ) -> bool {
@@ -1721,6 +1733,7 @@ pub(crate) mod keep_drawn_descendants_tests {
         app.init_resource::<VectorResolveRevision>();
         app.init_resource::<TerrainExaggeration>();
         app.init_resource::<BufferStore>();
+        app.init_resource::<DataManager>();
         app.init_resource::<Globe>();
         app.init_resource::<SsePressure>();
         app.insert_resource(Window {
@@ -2663,6 +2676,17 @@ pub(crate) mod keep_drawn_descendants_tests {
 
     /// A clamp-to-ground layer backs the drape of terrain tiles outside the
     /// frustum too.
+    #[test]
+    fn it_should_bump_the_drape_revision_only_for_a_draped_layer() {
+        for draped in [false, true] {
+            let (mut app, scene) = setup();
+            traversal_config(&mut app, &scene).has_clamp_to_ground = draped;
+            settle(&mut app, &scene);
+            let revision = app.world().resource::<VectorResolveRevision>().0;
+            assert_eq!(revision != 0, draped, "draped: {draped}");
+        }
+    }
+
     #[test]
     fn it_should_draw_a_texturized_tile_outside_the_frustum() {
         let (mut app, scene) = narrow_scene(3);

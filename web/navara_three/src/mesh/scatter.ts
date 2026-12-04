@@ -1,0 +1,1636 @@
+import type {
+  ScatterMaterial as NavaraScatterMaterial,
+  ScatterMesh as NavaraScatterMesh,
+} from "@navaramap/engine";
+import {
+  Box3,
+  BufferGeometry,
+  Group,
+  InstancedBufferAttribute,
+  InstancedMesh,
+  Matrix4,
+  Mesh,
+  MeshStandardMaterial,
+  Quaternion,
+  Sphere,
+  Vector2,
+  Vector3,
+  type Material,
+  type Object3D,
+  type WebGLRenderer,
+} from "three";
+
+import type { Color } from "../Color";
+import type { EventContext } from "../event/context";
+import { createGltfLoader } from "../loaders";
+import type { Quality } from "../quality";
+import { createReplacer } from "../utils";
+
+import { bakeImpostor, IMPOSTOR_GLSL, type Impostor } from "./impostor";
+import {
+  ModelMesh,
+  type ModelBatchedAttributeName,
+  type ModelMaterial,
+  type ModelMeshMaterial,
+} from "./model";
+import { headingWithoutModel, modelOfHeading } from "./scatterHeading";
+import {
+  HANDOVER,
+  instanceView,
+  LAYERS,
+  LEVEL_DETAIL,
+  levelEdges,
+  MIN_SINE,
+  radiusPerHeight,
+  type Representation,
+  representations,
+  RESORT_MOVE,
+  RESORT_SCALE,
+  RESORT_TURN,
+  type SortInstance,
+  sortInstance,
+  type SortView,
+  THIN_FULL,
+  THIN_SPACING,
+} from "./scatterSort";
+import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
+
+/**
+ * A model, loaded once per URL and shared by every tile: its levels of
+ * detail, finest first (`MSFT_lod`, or the one model), each a list of parts
+ * in model space (the file's node transforms baked into their geometry).
+ */
+type LoadedModel = {
+  levels: ModelPart[][];
+  height: number;
+  /** How far any part of any level reaches from the model's origin (the
+   * instance's foot), in model units. */
+  reach: number;
+  /** Per level, its triangles (see `levelEdges`). */
+  triangles: number[];
+  /** Roughness and metalness of its finest level, averaged over the parts'
+   * surfaces: the impostor's, which has one of each. */
+  surface: { roughness: number; metalness: number };
+};
+
+const IDENTITY = new Matrix4();
+
+/** The averaged surface of `parts`, each weighted by its triangles' area. */
+function surfaceOf(parts: ModelPart[]): LoadedModel["surface"] {
+  let total = 0;
+  let roughness = 0;
+  let metalness = 0;
+  const a = new Vector3();
+  const b = new Vector3();
+  const c = new Vector3();
+  for (const { geometry, material } of parts) {
+    const position = geometry.attributes.position;
+    const index = geometry.index;
+    const count = index ? index.count : position.count;
+    let area = 0;
+    for (let k = 0; k + 2 < count; k += 3) {
+      const [i, j, l] = index
+        ? [index.getX(k), index.getX(k + 1), index.getX(k + 2)]
+        : [k, k + 1, k + 2];
+      a.fromBufferAttribute(position, i);
+      b.fromBufferAttribute(position, j).sub(a);
+      c.fromBufferAttribute(position, l).sub(a);
+      area += b.cross(c).length() / 2;
+    }
+    const m = material as Partial<MeshStandardMaterial>;
+    total += area;
+    roughness += area * (m.roughness ?? 1);
+    metalness += area * (m.metalness ?? 0);
+  }
+  return total > 0
+    ? { roughness: roughness / total, metalness: metalness / total }
+    : { roughness: 1, metalness: 0 };
+}
+
+/** The meshes under `root`, their world transform baked in. */
+function partsOf(root: Object3D): ModelPart[] {
+  root.updateMatrixWorld(true);
+  const parts: ModelPart[] = [];
+  root.traverse((object) => {
+    if (!(object instanceof Mesh) || object instanceof InstancedMesh) return;
+    let geometry = object.geometry as BufferGeometry;
+    if (!object.matrixWorld.equals(IDENTITY)) {
+      geometry = geometry.clone().applyMatrix4(object.matrixWorld);
+    }
+    // Bounds before tiles share it: they release its CPU arrays.
+    geometry.computeBoundingSphere();
+    const materials = Array.isArray(object.material)
+      ? object.material
+      : [object.material];
+    parts.push({ geometry, material: materials[0], matrix: new Matrix4() });
+  });
+  return parts;
+}
+
+async function readScatterModel(url: string): Promise<LoadedModel | undefined> {
+  const gltf = await createGltfLoader().loadAsync(url);
+  const levels: ModelPart[][] = [partsOf(gltf.scene)];
+  // `MSFT_lod` on a node of the scene names its coarser levels, which no
+  // scene holds.
+  const nodes = (gltf.parser.json.nodes ?? []) as {
+    extensions?: { MSFT_lod?: { ids?: number[] } };
+  }[];
+  const lods: number[][] = [];
+  gltf.scene.traverse((object) => {
+    const index = gltf.parser.associations.get(object)?.nodes;
+    const ids =
+      index === undefined ? undefined : nodes[index]?.extensions?.MSFT_lod?.ids;
+    if (Array.isArray(ids)) lods.push(ids);
+  });
+  for (const ids of lods) {
+    for (const [k, id] of ids.entries()) {
+      const node = (await gltf.parser.getDependency("node", id)) as Object3D;
+      (levels[k + 1] ??= []).push(...partsOf(node));
+    }
+  }
+  const height = new Box3().setFromObject(gltf.scene).max.y;
+  const kept = levels.filter((parts) => parts.length > 0);
+  let reach = 0;
+  for (const { geometry } of kept.flat()) {
+    const sphere = geometry.boundingSphere;
+    if (sphere) reach = Math.max(reach, sphere.center.length() + sphere.radius);
+  }
+  return kept.length > 0 && height > 0
+    ? {
+        levels: kept,
+        height,
+        reach,
+        triangles: kept.map((parts) =>
+          parts.reduce(
+            (n, part) =>
+              n +
+              (part.geometry.index?.count ??
+                part.geometry.attributes.position.count) /
+                3,
+            0,
+          ),
+        ),
+        surface: surfaceOf(kept[0]),
+      }
+    : undefined;
+}
+
+const modelCache = new Map<string, Promise<LoadedModel | undefined>>();
+
+/** The model at `url`, loaded on first use. A failed load is not kept, so a
+ * later tile tries again. */
+function loadScatterModel(url: string): Promise<LoadedModel | undefined> {
+  let model = modelCache.get(url);
+  if (!model) {
+    model = readScatterModel(url).catch((e: unknown) => {
+      console.warn(`Failed to load scatter model: ${url}`, e);
+      modelCache.delete(url);
+      return undefined;
+    });
+    modelCache.set(url, model);
+  }
+  return model;
+}
+
+/**
+ * A tile's geometry of one model part: the model's own vertex attributes,
+ * shared by every tile, plus the tile's instance attributes. Disposing it
+ * frees only what is the tile's own.
+ */
+class TileGeometry extends BufferGeometry {
+  private readonly shared: BufferGeometry;
+
+  constructor(shared: BufferGeometry) {
+    super();
+    this.shared = shared;
+    for (const [name, attribute] of Object.entries(shared.attributes)) {
+      this.setAttribute(name, attribute);
+    }
+    this.setIndex(shared.index);
+    this.boundingSphere = shared.boundingSphere;
+  }
+
+  override dispose() {
+    for (const name of Object.keys(this.shared.attributes)) {
+      this.deleteAttribute(name);
+    }
+    this.setIndex(null);
+    super.dispose();
+  }
+}
+
+/** A stable number in [0, 1) from an instance's heading. */
+const unitOf = (bearing: number) => {
+  const x = Math.sin(bearing * 12.9898) * 43758.5453;
+  return x - Math.floor(x);
+};
+
+/** Instance height on screen (CSS pixels) below which far forests thin to
+ * `LAYERS`, fully at two thirds of it: nearer instances keep their density. */
+const THIN_BELOW = 48;
+/** Ground spacing between instances of a level, per meter per pixel its instances
+ * fade at (see `FADE_OUT_SPACING_PX` in the engine). */
+const SPACING_PER_FADE_MPP = 8;
+
+/** The camera the fade is measured from, in the shadow pass: the main
+ * camera's view from the shadow camera (both near the scene, so it keeps its
+ * precision as float32), and the main projection's `[1][1]`. */
+type FadeCamera = {
+  fromShadow: { value: Matrix4 };
+  projection11: { value: number };
+};
+
+/** Uniforms of a model's instances in one layer, shared by all its tiles. */
+type ScatterUniforms = {
+  screenHeight: { value: number | null | undefined };
+  /** Milliseconds, the view's clock. */
+  time: { value: number | null | undefined };
+  /** Sway of an instance top, as a fraction of the instance's height. */
+  wind: { value: number };
+  /** 1 to dither fades and hand-overs, 0 to switch at once halfway. */
+  dither: { value: number };
+  /** The model's height in model units. */
+  modelHeight: { value: number };
+  /** Instance height on screen (CSS pixels) below which far forests thin out
+   * to a few layers (see `THIN_BELOW`). */
+  thinBelow: { value: number };
+  /** Instance height on screen (CSS pixels) below which the impostor stands
+   * in for the model (`LEVEL_DETAIL`): the wind fades in above it. */
+  impostorEdge: { value: number };
+};
+
+/**
+ * Patches the material of one representation of the instances: a part of a
+ * model level, or (with `impostor`) the impostor quad. Instance matrices
+ * place the instance itself: model space, Y up, origin at the foot.
+ *
+ * - Fade: each instance fades out as the instances of its level close up on screen,
+ *   drawn in full until the ground under it is half its `instanceFadeMpp` meters
+ *   per pixel, gone past it, and dithered (no blending, so it stays in the
+ *   G-buffer) in between. An instance faded out is moved off screen.
+ * - Dither: without it (`dither` 0) every fade and hand-over switches at once
+ *   halfway through its range instead: instances pop, but none shows half
+ *   drawn.
+ * - Levels: `edges` are the instance heights on screen (CSS pixels) where this
+ *   representation takes over from the next coarser one (`x`, 0 for none)
+ *   and hands over to the next finer one (`y`, 0 for none), each over
+ *   `HANDOVER` times the edge. Neighbors keep complementary ranges of the
+ *   same noise, so no pixel shows both or neither.
+ * - Wind: a model's instance bends away from the wind, more with height, and
+ *   sways around that lean, fully from the impostor's hand-over up and not
+ *   at all below it. Impostors stand still.
+ * - Impostor: the quad faces the view of the impostor grid nearest the
+ *   camera's direction, textured with that view's base color and normal.
+ *
+ * With `shadowOf`, it patches a shadow depth material instead, which is drawn
+ * from the light: the fade and levels are then measured from the main
+ * camera, so an instance casts a shadow exactly where and as it is drawn, and an
+ * impostor faces the light.
+ */
+function applyScatterShader(
+  material: Material,
+  tree: ScatterUniforms,
+  edges: { value: Vector2 },
+  shadowOf?: FadeCamera,
+  impostor?: Impostor,
+) {
+  const transform = material.onBeforeCompile.bind(material);
+  const programCacheKey = material.customProgramCacheKey.bind(material);
+  const [modelView, projection11] = shadowOf
+    ? ["nvrScatterMainModelView", "nvrScatterMainProjection11"]
+    : ["modelViewMatrix", "projectionMatrix[1][1]"];
+  material.onBeforeCompile = (shader, renderer) => {
+    transform(shader, renderer);
+    Object.assign(shader.uniforms, {
+      nvrScatterScreenHeight: tree.screenHeight,
+      nvrScatterTime: tree.time,
+      nvrScatterWind: tree.wind,
+      nvrScatterDither: tree.dither,
+      nvrScatterModelHeight: tree.modelHeight,
+      nvrScatterThinBelow: tree.thinBelow,
+      nvrScatterImpostorEdge: tree.impostorEdge,
+      nvrScatterEdges: edges,
+      ...(shadowOf && {
+        nvrScatterMainFromShadow: shadowOf.fromShadow,
+        nvrScatterMainProjection11: shadowOf.projection11,
+      }),
+      ...(impostor && {
+        nvrImpostorAlbedo: { value: impostor.albedo },
+        nvrImpostorNormal: { value: impostor.normal },
+        nvrImpostorCenter: { value: impostor.sphere.center },
+        nvrImpostorRadius: { value: impostor.sphere.radius },
+        nvrImpostorFrames: { value: impostor.frames },
+      }),
+    });
+    let vertex = createReplacer(shader.vertexShader).replace(
+      "void main() {",
+      `in float instanceFadeMpp;
+uniform float nvrScatterScreenHeight;
+uniform float nvrScatterTime;
+uniform float nvrScatterWind;
+uniform float nvrScatterDither;
+uniform float nvrScatterModelHeight;
+uniform float nvrScatterThinBelow;
+uniform float nvrScatterImpostorEdge;
+uniform vec2 nvrScatterEdges;
+${shadowOf ? "uniform mat4 nvrScatterMainFromShadow;\nuniform float nvrScatterMainProjection11;" : ""}
+${
+  impostor
+    ? `uniform vec3 nvrImpostorCenter;
+uniform float nvrImpostorRadius;
+uniform float nvrImpostorFrames;
+out vec2 nvrImpostorUv;
+out vec3 nvrImpostorX;
+out vec3 nvrImpostorY;
+out vec3 nvrImpostorZ;
+${IMPOSTOR_GLSL}`
+    : ""
+}
+/** The range of the dither noise this fragment keeps. */
+out vec2 nvrScatterKeep;
+/** 0 at a, 1 at b: a smooth ramp to dither over, or a step halfway between
+ * without dithering. */
+float nvrScatterRamp(float a, float b, float x) {
+  return nvrScatterDither > 0.5 ? smoothstep(a, b, x) : step(0.5 * (a + b), x);
+}
+void main() {`,
+    );
+    if (impostor) {
+      vertex = vertex
+        .replace(
+          "#include <beginnormal_vertex>",
+          `#include <beginnormal_vertex>
+// The camera's direction in the instance's space, from the current camera: the
+// light's in the shadow pass, so the shadow is the view the light sees.
+vec3 nvrViewDirection = projectionMatrix[3][3] == 1.0
+  ? transpose(mat3(modelViewMatrix)) * vec3(0.0, 0.0, 1.0)
+  : -transpose(mat3(modelViewMatrix)) * modelViewMatrix[3].xyz -
+    (instanceMatrix * vec4(nvrImpostorCenter, 1.0)).xyz;
+nvrViewDirection = normalize(inverse(mat3(instanceMatrix)) * nvrViewDirection);
+nvrViewDirection = normalize(vec3(nvrViewDirection.x, max(nvrViewDirection.y, 1e-3), nvrViewDirection.z));
+// The view nearest the direction: a point of the grid of views.
+vec2 nvrCell = clamp(round(nvrHemiOctEncode(nvrViewDirection) * (nvrImpostorFrames - 1.0)), 0.0, nvrImpostorFrames - 1.0);
+vec3 nvrFrameZ = nvrHemiOctDecode(nvrCell / (nvrImpostorFrames - 1.0));
+vec3 nvrFrameX = normalize(vec3(nvrFrameZ.z, 0.0, -nvrFrameZ.x));
+vec3 nvrFrameY = cross(nvrFrameZ, nvrFrameX);
+objectNormal = nvrFrameZ;
+{
+  mat3 toView = normalMatrix * mat3(instanceMatrix);
+  nvrImpostorX = normalize(toView * vec3(1.0, 0.0, 0.0));
+  nvrImpostorY = normalize(toView * vec3(0.0, 1.0, 0.0));
+  nvrImpostorZ = normalize(toView * vec3(0.0, 0.0, 1.0));
+}`,
+        )
+        .replace(
+          "#include <begin_vertex>",
+          `#include <begin_vertex>
+transformed = nvrImpostorCenter + nvrImpostorRadius * (position.x * nvrFrameX + position.y * nvrFrameY);
+nvrImpostorUv = (nvrCell + position.xy * 0.5 + 0.5) / nvrImpostorFrames;`,
+        );
+    }
+    shader.vertexShader = vertex
+      .replace(
+        "#include <project_vertex>",
+        `{
+${shadowOf ? "  mat4 nvrScatterMainModelView = nvrScatterMainFromShadow * modelViewMatrix;" : ""}
+  vec3 foot = instanceMatrix[3].xyz;
+  // Ground meters per CSS pixel at the instance's foot.
+  float depth = -(${modelView} * vec4(foot, 1.0)).z;
+  float mpp = depth * 2.0 / (${projection11} * max(nvrScatterScreenHeight, 1.0));
+  // The instance's up axis in the tile's frame, its length the instance's scale.
+  vec3 up = instanceMatrix[1].xyz;
+  float fade = 1.0 - nvrScatterRamp(0.5 * instanceFadeMpp, instanceFadeMpp, mpp);
+  float scale2 = dot(up, up);
+  float instanceHeight = sqrt(scale2) * nvrScatterModelHeight;
+  float pixels = depth > 0.0 ? instanceHeight / mpp : -1.0;
+  {
+    // Small instances of a forest seen at a grazing angle keep only the levels
+    // that stack about LAYERS crowns on a pixel (see LAYERS).
+    vec3 eye = -transpose(mat3(${modelView})) * ${modelView}[3].xyz;
+    float sine = max(abs(dot(normalize(foot - eye), normalize(up))), ${MIN_SINE.toFixed(3)});
+    float spacing = ${SPACING_PER_FADE_MPP.toFixed(1)} * instanceFadeMpp;
+    float least = instanceHeight / sqrt(${LAYERS.toFixed(1)} * sine);
+    float small = 1.0 - nvrScatterRamp(${THIN_FULL.toFixed(3)} * nvrScatterThinBelow, nvrScatterThinBelow, pixels);
+    fade *= mix(1.0, nvrScatterRamp(${THIN_SPACING.toFixed(1)} * least, least, spacing), small);
+  }
+  float rise = nvrScatterEdges.x > 0.0 ? nvrScatterRamp(nvrScatterEdges.x, ${HANDOVER.toFixed(1)} * nvrScatterEdges.x, pixels) : 1.0;
+  float fall = nvrScatterEdges.y > 0.0 ? nvrScatterRamp(nvrScatterEdges.y, ${HANDOVER.toFixed(1)} * nvrScatterEdges.y, pixels) : 0.0;
+  nvrScatterKeep = vec2(fade * fall, fade * rise);
+${
+  impostor
+    ? ""
+    : `  if (nvrScatterWind > 0.0) {
+    vec3 fromFoot = (instanceMatrix * vec4(transformed, 1.0)).xyz - foot;
+    float along = clamp(dot(fromFoot, up) / (scale2 * nvrScatterModelHeight), 0.0, 1.5);
+    float phase = 6.2831853 * fract(sin(dot(foot.xy + foot.z, vec2(12.9898, 78.233))) * 43758.5453);
+    float t = nvrScatterTime * 0.001;
+    float sway = 0.65 + 0.3 * sin(1.7 * t + phase) + 0.05 * sin(4.3 * t + 2.0 * phase);
+    // East of the instance: the tile's axes are the earth's.
+    vec3 offset = normalize(cross(vec3(0.0, 0.0, 1.0), up)) * (nvrScatterWind * instanceHeight * along * along * sway *
+      smoothstep(nvrScatterImpostorEdge, ${HANDOVER.toFixed(1)} * nvrScatterImpostorEdge, pixels));
+    transformed += inverse(mat3(instanceMatrix)) * offset;
+  }`
+}
+}
+#include <project_vertex>`,
+      )
+      .replace(
+        "#include <logdepthbuf_vertex>",
+        `#include <logdepthbuf_vertex>
+if (nvrScatterKeep.y <= nvrScatterKeep.x) gl_Position = vec4(2.0, 2.0, 0.0, 1.0);`,
+      ).source;
+
+    let fragment = createReplacer(shader.fragmentShader).replace(
+      "void main() {",
+      `in vec2 nvrScatterKeep;
+${
+  impostor
+    ? `uniform sampler2D nvrImpostorAlbedo;
+uniform sampler2D nvrImpostorNormal;
+in vec2 nvrImpostorUv;
+in vec3 nvrImpostorX;
+in vec3 nvrImpostorY;
+in vec3 nvrImpostorZ;`
+    : ""
+}
+void main() {
+  if (nvrScatterKeep.x > 0.0 || nvrScatterKeep.y < 1.0) {
+    // Interleaved gradient noise: an even screen-door pattern.
+    float noise = fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
+    if (noise < nvrScatterKeep.x || noise >= nvrScatterKeep.y) discard;
+  }
+${
+  impostor
+    ? `  // Linear filtering mixes in the empty texels' zeros: divide by coverage.
+  vec4 nvrImpostorBase = texture(nvrImpostorAlbedo, nvrImpostorUv);
+  if (nvrImpostorBase.a < 0.5) discard;`
+    : ""
+}`,
+    );
+    if (impostor && !shadowOf) {
+      fragment = fragment
+        .replace(
+          "#include <color_fragment>",
+          `#include <color_fragment>
+diffuseColor.rgb *= nvrImpostorBase.rgb / nvrImpostorBase.a;`,
+        )
+        .replace(
+          "#include <normal_fragment_maps>",
+          `#include <normal_fragment_maps>
+{
+  vec4 encoded = texture(nvrImpostorNormal, nvrImpostorUv);
+  vec3 n = encoded.rgb / max(encoded.a, 1e-3) * 2.0 - 1.0;
+  normal = normalize(n.x * nvrImpostorX + n.y * nvrImpostorY + n.z * nvrImpostorZ);
+}`,
+        );
+    }
+    shader.fragmentShader = fragment.source;
+  };
+  material.customProgramCacheKey = () =>
+    `${programCacheKey()}|nvr-tree${impostor ? "-impostor" : ""}${shadowOf ? "-shadow" : ""}`;
+}
+
+const WGS84_A2 = 6378137 ** 2;
+const WGS84_B2 = 6356752.314245 ** 2;
+const Z_AXIS = new Vector3(0, 0, 1);
+/** `[sine, distance]` of an instance's view ({@link instanceView}). */
+const _view: [number, number] = [0, 0];
+/** Which representations an instance goes to ({@link sortInstance}). */
+const _main: boolean[] = [];
+const _shadow: boolean[] = [];
+
+const _p = new Vector3();
+const _up = new Vector3();
+const _east = new Vector3();
+const _north = new Vector3();
+const _frame = new Matrix4();
+const _yaw = new Quaternion();
+const _instance = new Matrix4();
+const _scale = new Vector3();
+const _camera = new Vector3();
+const _forward = new Vector3();
+const _right = new Vector3();
+const _cameraUp = new Vector3();
+const _inverse = new Matrix4();
+
+function modelMaterial(m: NavaraScatterMaterial): ModelMeshMaterial {
+  return {
+    show: m.show,
+    color: m.color,
+    castShadow: m.castShadow,
+    receiveShadow: m.receiveShadow,
+    lit: m.lit,
+  } as ModelMeshMaterial;
+}
+
+/** The impostor quad's material, lit like the model's surface on average:
+ * a part's metal no longer darkens the whole model (a car's chrome trim spans
+ * the car). */
+function impostorMaterial(model: LoadedModel): MeshStandardMaterial {
+  return new MeshStandardMaterial(model.surface);
+}
+
+/**
+ * The instances of a tile that one representation (a model level or the
+ * impostor) draws: their instance data packed at the front of buffers shared
+ * by the representation's meshes. The buffers are made when the
+ * representation first has instances, sized for all of the tile's.
+ */
+class Bucket {
+  readonly meshes: InstancedMesh[];
+  /** Screen heights where it takes over and hands over, see the shader. */
+  readonly edges: { value: Vector2 };
+  /** `edges` for the shadow pass: the coarsest model level casts the
+   * shadows of the finer ones, so it hands over to none there. */
+  readonly shadowEdges: { value: Vector2 };
+  /** Instances the representation draws; in the shadow pass, `shadowCount`. */
+  count = 0;
+  shadowCount = 0;
+  /** Whether a finer level, whose shadows a coarser one casts. */
+  skipsShadows = false;
+  matrices?: Float32Array;
+  featureIndices?: Float32Array;
+  batchIds?: Float32Array;
+  fadeOutMpp?: Float32Array;
+
+  constructor(
+    meshes: InstancedMesh[],
+    edges: { value: Vector2 },
+    shadowEdges: { value: Vector2 },
+  ) {
+    this.meshes = meshes;
+    this.edges = edges;
+    this.shadowEdges = shadowEdges;
+    for (const mesh of meshes) {
+      mesh.count = 0;
+      mesh.visible = false;
+      // Read by `ModelMesh` to set up per-feature styling; replaced when the
+      // buffers are made, before the mesh is first drawn.
+      mesh.geometry.setAttribute(
+        "_batchid",
+        new InstancedBufferAttribute(new Float32Array(1), 1),
+      );
+      mesh.geometry.setAttribute(
+        "instanceFadeMpp",
+        new InstancedBufferAttribute(new Float32Array(1), 1),
+      );
+    }
+  }
+
+  /** Makes the buffers for `capacity` instances; false when they exist. */
+  allocate(capacity: number): boolean {
+    if (this.matrices) return false;
+    // At least one instance: a model the tile has no instance of still uploads
+    // (an empty draw) the front of its buffers.
+    capacity = Math.max(capacity, 1);
+    this.matrices = new Float32Array(capacity * 16);
+    this.featureIndices = new Float32Array(capacity);
+    this.batchIds = new Float32Array(capacity);
+    this.fadeOutMpp = new Float32Array(capacity);
+    this.attributes = {
+      matrices: new InstancedBufferAttribute(this.matrices, 16),
+      featureIndices: new InstancedBufferAttribute(this.featureIndices, 1),
+      batchIds: new InstancedBufferAttribute(this.batchIds, 1),
+      fadeOutMpp: new InstancedBufferAttribute(this.fadeOutMpp, 1),
+    };
+    this.bind();
+    return true;
+  }
+
+  private attributes?: Record<
+    "matrices" | "featureIndices" | "batchIds" | "fadeOutMpp",
+    InstancedBufferAttribute
+  >;
+
+  /** Points the meshes at the buffers (again after `ModelMesh` set up its
+   * own `batchId`). */
+  bind() {
+    if (!this.attributes) return;
+    const { matrices, featureIndices, batchIds, fadeOutMpp } = this.attributes;
+    for (const mesh of this.meshes) {
+      mesh.instanceMatrix = matrices;
+      mesh.geometry.setAttribute("_batchid", featureIndices);
+      mesh.geometry.setAttribute("batchId", batchIds);
+      mesh.geometry.setAttribute("instanceFadeMpp", fadeOutMpp);
+      // three keeps the instance count of the first draw otherwise.
+      delete (mesh.geometry as { _maxInstanceCount?: number })
+        ._maxInstanceCount;
+      mesh.visible = true;
+    }
+  }
+
+  /** Uploads the packed front of the buffers and sets the draw count. */
+  commit() {
+    if (!this.attributes) return;
+    for (const a of Object.values(this.attributes)) {
+      a.clearUpdateRanges();
+      a.addUpdateRange(0, Math.max(this.shadowCount, 1) * a.itemSize);
+      a.needsUpdate = true;
+    }
+    for (const mesh of this.meshes) mesh.count = this.count;
+  }
+
+  /** Sets the draw count for the main (`false`) or the shadow pass. */
+  drawFor(shadow: boolean) {
+    const count = !shadow
+      ? this.count
+      : this.skipsShadows
+        ? 0
+        : this.shadowCount;
+    for (const mesh of this.meshes) mesh.count = count;
+  }
+}
+
+/** One part of a representation (a model level or the impostor), as the
+ * tiles of a layer share it. */
+type SharedPart = {
+  geometry: BufferGeometry;
+  /** A new copy of the model's own material, for a tile that takes its own
+   * (see `ScatterMesh.ownMaterials`). */
+  source: () => Material;
+  material: Material;
+  /** `material`'s shadow depth material. */
+  depth: Material | undefined;
+};
+
+/**
+ * A model's materials for the tiles of one layer in one view, set up
+ * once by `ModelMesh` and patched once: the renderer then sets each up once
+ * per pass, not once per tile. Each tile still has its own shadow depth
+ * materials, and takes its own copies of the rest for per-feature styling
+ * (the batch texture is indexed by the tile's features).
+ */
+class ScatterMaterials extends ModelMesh {
+  readonly model: LoadedModel;
+  readonly impostor: Impostor | undefined;
+  readonly uniforms: ScatterUniforms;
+  /** Set by each tile before it casts its shadows. */
+  readonly shadowOf: FadeCamera = {
+    fromShadow: { value: new Matrix4() },
+    projection11: { value: 1 },
+  };
+  /** Per representation (the levels finest first, then the impostor). */
+  readonly parts: SharedPart[][];
+  /** Where each representation's shader draws an instance, in both passes. */
+  readonly representations: Representation[];
+  readonly edges: { value: Vector2 }[];
+  /** `edges` for the shadow pass: the coarsest model level casts the
+   * shadows of the finer ones, so it hands over to none there. */
+  readonly shadowEdges: { value: Vector2 }[];
+  /** Counts the changes of the edges: a tile sorted before the last one
+   * re-sorts (each instance may now need other representations). */
+  revision = 0;
+  private quality: Quality;
+  private tiles = 0;
+  private readonly disposers: (() => void)[] = [];
+  private readonly forget: () => void;
+
+  constructor(
+    ctx: EventContext,
+    model: LoadedModel,
+    impostor: Impostor | undefined,
+    material: NavaraScatterMaterial,
+    forget: () => void,
+  ) {
+    const sources: { geometry: BufferGeometry; source: () => Material }[][] =
+      model.levels.map((parts) =>
+        parts.map((part) => ({
+          geometry: part.geometry,
+          source: () => part.material.clone(),
+        })),
+      );
+    if (impostor) {
+      sources.push([
+        { geometry: impostor.quad, source: () => impostorMaterial(model) },
+      ]);
+    }
+    const group = new Group();
+    const templates = sources.map((parts) =>
+      parts.map(({ geometry, source }) => {
+        const mesh = new Mesh(geometry, source());
+        group.add(mesh);
+        return mesh;
+      }),
+    );
+    super(
+      ctx,
+      { scene: group },
+      { material: modelMaterial(material), batchLength: 0, batchIds: null },
+    );
+    this.model = model;
+    this.impostor = impostor;
+    this.forget = forget;
+    this.quality = material.quality as Quality;
+    this.uniforms = {
+      screenHeight: ctx.uniforms.screenHeightPx,
+      time: ctx.uniforms.time,
+      wind: { value: material.wind ?? 0 },
+      dither: { value: material.dither === false ? 0 : 1 },
+      modelHeight: { value: model.height },
+      thinBelow: { value: THIN_BELOW },
+      impostorEdge: { value: LEVEL_DETAIL[this.quality].impostorEdge },
+    };
+    const levels = model.levels.length;
+    this.representations = representations(
+      levelEdges(model.triangles, this.quality),
+      !!impostor,
+    );
+    this.edges = this.representations.map(({ rise, fall }) => ({
+      value: new Vector2(rise, fall),
+    }));
+    // A representation that casts no shadows keeps its edges there: it
+    // draws no instance in the shadow pass.
+    this.shadowEdges = this.representations.map(({ shadow }, r) =>
+      shadow ? { value: new Vector2(shadow.rise, shadow.fall) } : this.edges[r],
+    );
+    this.parts = templates.map((meshes, r) =>
+      meshes.map((mesh, i) => {
+        const shared = mesh.material as Material;
+        const depth = mesh.customDepthMaterial;
+        applyScatterShader(
+          shared,
+          this.uniforms,
+          this.edges[r],
+          undefined,
+          r === levels ? impostor : undefined,
+        );
+        if (depth) {
+          applyScatterShader(
+            depth,
+            this.uniforms,
+            this.shadowEdges[r],
+            this.shadowOf,
+            r === levels ? impostor : undefined,
+          );
+        }
+        // Removing a tile disposes its meshes' materials: these go with the
+        // last tile instead.
+        const dispose = shared.dispose.bind(shared);
+        shared.dispose = () => {};
+        this.disposers.push(dispose, () => depth?.dispose());
+        return {
+          geometry: mesh.geometry,
+          source: sources[r][i].source,
+          material: shared,
+          depth,
+        };
+      }),
+    );
+  }
+
+  /** The model's vertex arrays are shared by every tile and kept. */
+  protected override _releaseGeometryArrays() {}
+
+  /** How far any representation of an instance reaches from its foot,
+   * per meter of its height ({@link radiusPerHeight}). */
+  radiusPerHeight(): number {
+    const { model, impostor } = this;
+    return radiusPerHeight(
+      model.reach,
+      model.height,
+      impostor && {
+        center: impostor.sphere.center.length(),
+        radius: impostor.sphere.radius,
+      },
+      this.uniforms.wind.value,
+    );
+  }
+
+  retain() {
+    this.tiles++;
+  }
+
+  /** Lets go of a tile; the last one disposes the materials. */
+  release() {
+    if (--this.tiles > 0) return;
+    this.dispose();
+    for (const dispose of this.disposers) dispose();
+    this.forget();
+  }
+
+  /** Applies the layer's changed material. */
+  update(material: NavaraScatterMaterial) {
+    this.uniforms.wind.value = material.wind ?? 0;
+    this.uniforms.dither.value = material.dither === false ? 0 : 1;
+    this.setQuality(material.quality as Quality);
+    this._update(modelMaterial(material), true);
+  }
+
+  /** Moves the edges to `quality`'s, in place: the tiles' buckets share them. */
+  private setQuality(quality: Quality) {
+    if (quality === this.quality) return;
+    this.quality = quality;
+    this.uniforms.impostorEdge.value = LEVEL_DETAIL[quality].impostorEdge;
+    const reps = representations(
+      levelEdges(this.model.triangles, quality),
+      !!this.impostor,
+    );
+    reps.forEach((r, k) => {
+      Object.assign(this.representations[k], r);
+      this.edges[k].value.set(r.rise, r.fall);
+      if (r.shadow) this.shadowEdges[k].value.set(r.shadow.rise, r.shadow.fall);
+    });
+    this.revision++;
+  }
+}
+
+/** The layer's shared materials per renderer, layer and model. */
+const scatterMaterials = new WeakMap<
+  WebGLRenderer,
+  Map<string, Map<LoadedModel | Impostor, ScatterMaterials>>
+>();
+
+function scatterMaterialsOf(
+  ctx: EventContext,
+  layerId: string,
+  model: LoadedModel,
+  impostor: Impostor | undefined,
+  material: NavaraScatterMaterial,
+): ScatterMaterials {
+  const renderer = ctx.viewContext.getRenderer();
+  let byLayer = scatterMaterials.get(renderer);
+  if (!byLayer) scatterMaterials.set(renderer, (byLayer = new Map()));
+  let byModel = byLayer.get(layerId);
+  if (!byModel) byLayer.set(layerId, (byModel = new Map()));
+  // With and without its impostor, a model draws with different materials
+  // (tiles built before and after an `impostor` update coexist). An impostor
+  // belongs to one model, so it keys the model's materials that use it.
+  const key = impostor ?? model;
+  let shared = byModel.get(key);
+  if (!shared) {
+    const models = byModel;
+    const layers = byLayer;
+    shared = new ScatterMaterials(ctx, model, impostor, material, () => {
+      models.delete(key);
+      if (models.size === 0) layers.delete(layerId);
+    });
+    byModel.set(key, shared);
+  } else {
+    // Tiles resume in the order of their events (they wait on the same
+    // model), so the last one built carries the layer's material: one from
+    // before an update may have made `shared`, and its change event goes
+    // with it when the tile is dropped while loading.
+    shared.update(material);
+  }
+  return shared;
+}
+
+/** A model of a tile, with its impostor when it has one, and the instance
+ * height and spread of its own when it has them. */
+type ModelEntry = {
+  model: LoadedModel;
+  impostor: Impostor | undefined;
+  size?: number;
+  sizeVariation?: number;
+};
+
+/**
+ * The instances of a tile that draw one model: the model's representations (its
+ * levels, finest first, then its impostor) and which instances they are.
+ */
+class ModelInstances {
+  readonly shared: ScatterMaterials;
+  /** Its own instance height and spread, over the material's. */
+  readonly size?: number;
+  readonly sizeVariation?: number;
+  readonly buckets: Bucket[];
+  /** The tile's indices of the instances of this model. */
+  readonly instances: Uint32Array;
+  /** `shared.revision` at the tile's last sort. */
+  sortedRevision = -1;
+
+  /** Draws with `shared`, which it holds until `ScatterMesh.dispose`. */
+  constructor(
+    shared: ScatterMaterials,
+    { size, sizeVariation }: ModelEntry,
+    instances: Uint32Array,
+  ) {
+    shared.retain();
+    this.shared = shared;
+    this.size = size;
+    this.sizeVariation = sizeVariation;
+    this.instances = instances;
+    this.buckets = shared.parts.map(
+      (parts, r) =>
+        new Bucket(
+          parts.map(
+            (part) =>
+              new InstancedMesh(
+                new TileGeometry(part.geometry),
+                part.material,
+                1,
+              ),
+          ),
+          shared.edges[r],
+          shared.shadowEdges[r],
+        ),
+    );
+    // Shadows come from the coarsest model level (and the impostor): a
+    // detailed level would be drawn again for each shadow cascade.
+    shared.representations.forEach(({ shadow }, r) => {
+      this.buckets[r].skipsShadows = !shadow;
+    });
+    // The coarsest representation has buffers from the start: its meshes
+    // are drawn, so their callbacks sort the tile.
+    this.coarsest.allocate(instances.length);
+  }
+
+  get model(): LoadedModel {
+    return this.shared.model;
+  }
+
+  get impostor(): Impostor | undefined {
+    return this.shared.impostor;
+  }
+
+  get uniforms(): ScatterUniforms {
+    return this.shared.uniforms;
+  }
+
+  get coarsest(): Bucket {
+    return this.buckets[this.buckets.length - 1];
+  }
+}
+
+/**
+ * A tile's instances: each instance upright on the ellipsoid normal at its position,
+ * turned to its heading and scaled to its height, drawn by its model's
+ * model level or impostor its height on screen calls for. The object sits at
+ * the tile's RTC center.
+ *
+ * The tile sorts its instances into the representations on the CPU, again only
+ * when the camera has moved or turned enough to change which one an instance may
+ * need: a representation then draws only its own instances, so a detailed level
+ * costs nothing for the instances too small for it.
+ */
+export class ScatterMesh extends ModelMesh {
+  /** Per model index of the material's `models`; `undefined` when the
+   * tile has no instance of it, or its model could not be loaded (its instances are
+   * not drawn). */
+  private readonly perModel: (ModelInstances | undefined)[];
+  /** Per instance, its model's index in `perModel`. */
+  private readonly modelIndex: Uint8Array;
+  /** See `ScatterUniforms.thinBelow`. */
+  private readonly thinBelow = THIN_BELOW;
+  private readonly sphere = new Sphere();
+  private bearings: Float32Array;
+  private positions: Float32Array;
+  private readonly featureIndices: Uint32Array;
+  /** Per feature, its global batch id. */
+  private readonly perFeature: Uint32Array;
+  /** Per instance, the batch id of its feature. */
+  private readonly instanceBatchIds: Float32Array;
+  private readonly fadeOutMpp: Float32Array;
+  private material: NavaraScatterMaterial;
+  /** Per instance: its matrix (instance space to the tile's) and height, meters. */
+  private matrices: Float32Array;
+  private heights: Float32Array;
+  /** The camera the instances were last sorted for, `undefined` to re-sort. */
+  private sortedFor?: {
+    position: Vector3;
+    forward: Vector3;
+    up: Vector3;
+    scale: number;
+    tanX: number;
+    tanY: number;
+  };
+  /** Whether the meshes draw with the tile's own materials. */
+  private ownsMaterials = false;
+  /** Per feature, 1 when per-feature styling hides it. */
+  private readonly hiddenFeatures: Uint8Array;
+
+  constructor(
+    ctx: EventContext,
+    /** Per model of the material's `models` (or its one `url`). */
+    models: (ModelEntry | undefined)[],
+    t: NavaraScatterMesh,
+    layerId: string,
+    data: {
+      /** The tile's RTC center, which `positions` are relative to. */
+      center: Vector3;
+      positions: Float32Array;
+      bearings: Float32Array;
+      /** Per instance: ground meters per pixel past which it is not drawn. */
+      fadeOutMpp: Float32Array;
+      featureIndices: Uint32Array;
+      batchIds: Uint32Array;
+    },
+  ) {
+    const count = data.featureIndices.length;
+    // The engine picked each instance's model while scattering.
+    const modelIndex = Uint8Array.from(data.bearings, modelOfHeading);
+    // A model with no instance in the tile makes no meshes.
+    const perModel = models.map((m, k) => {
+      const trees = Uint32Array.from({ length: count }, (_, i) => i).filter(
+        (i) => modelIndex[i] === k,
+      );
+      return m && trees.length > 0
+        ? new ModelInstances(
+            scatterMaterialsOf(ctx, layerId, m.model, m.impostor, t.material),
+            m,
+            trees,
+          )
+        : undefined;
+    });
+
+    const perFeature = new Uint32Array(
+      data.featureIndices.reduce((max, i) => Math.max(max, i + 1), 0),
+    );
+    data.featureIndices.forEach((feature, i) => {
+      perFeature[feature] = data.batchIds[i];
+    });
+    // The meshes join the group after `ModelMesh` set up its (none): they
+    // draw with the shared materials.
+    const group = new Group();
+    super(
+      ctx,
+      { scene: group },
+      {
+        material: modelMaterial(t.material),
+        batchLength: perFeature.length,
+        batchIds: perFeature,
+      },
+    );
+    this.perModel = perModel;
+    this.modelIndex = modelIndex;
+    this.perFeature = perFeature;
+    this.hiddenFeatures = new Uint8Array(perFeature.length);
+    this.bearings = data.bearings;
+    this.positions = data.positions;
+    this.featureIndices = data.featureIndices;
+    this.instanceBatchIds = Float32Array.from(
+      data.featureIndices,
+      (f) => perFeature[f],
+    );
+    this.fadeOutMpp = data.fadeOutMpp;
+    this.material = t.material;
+    this.matrices = new Float32Array(count * 16);
+    this.heights = new Float32Array(count);
+    this.position.copy(data.center);
+    for (const s of this.loadedModels) {
+      s.buckets.forEach((bucket, r) => {
+        bucket.meshes.forEach((mesh, i) => {
+          group.add(mesh);
+          mesh.customDepthMaterial = s.shared.parts[r][i].depth;
+          this.hook(mesh, s, bucket);
+        });
+        bucket.bind();
+      });
+    }
+    this.applyShadows(t.material);
+    this.placeInstances();
+  }
+
+  private get loadedModels(): ModelInstances[] {
+    return this.perModel.filter((s) => s !== undefined);
+  }
+
+  /** Every mesh of the tile, with its model and representation. */
+  private forEachMesh(
+    callback: (mesh: InstancedMesh, s: ModelInstances, bucket: Bucket) => void,
+  ) {
+    for (const s of this.loadedModels) {
+      for (const bucket of s.buckets) {
+        for (const mesh of bucket.meshes) callback(mesh, s, bucket);
+      }
+    }
+  }
+
+  /** The shared materials' meshes follow the layer's shadow flags (`ModelMesh`
+   * sets those of the tile's own). */
+  private applyShadows(m: NavaraScatterMaterial) {
+    // Off-screen instances are sorted in only for shadows.
+    this.sortedFor = undefined;
+    if (this.ownsMaterials) return;
+    this.forEachMesh((mesh) => {
+      mesh.castShadow = !!m.castShadow;
+      mesh.receiveShadow = !!m.receiveShadow;
+    });
+  }
+
+  /**
+   * Sorts the instances before three lists and uploads what to draw: it updates
+   * the world matrices first. Sorting later (in a mesh's `onBeforeRender`)
+   * would draw this frame's counts with the last frame's buffers, and miss
+   * the meshes the sort makes buffers for.
+   */
+  override updateMatrixWorld(force?: boolean) {
+    super.updateMatrixWorld(force);
+    if (this.visible) this.sortInstances();
+  }
+
+  /** Keeps the tile sorted before `mesh` draws. */
+  private hook(mesh: InstancedMesh, s: ModelInstances, bucket: Bucket) {
+    // Every tile mesh's buffers hold the whole tile.
+    mesh.boundingSphere = this.sphere;
+    mesh.onBeforeRender = () => {
+      this.sortInstances();
+      bucket.drawFor(false);
+    };
+    // `camera` is the main camera: the one the frame is rendered with. The
+    // value is the same for every tile, and three uploads it when the shadow
+    // camera changes, before the cascade's first draw of each material.
+    mesh.onBeforeShadow = (_renderer, _object, camera, shadowCamera) => {
+      const { fromShadow, projection11 } = s.shared.shadowOf;
+      fromShadow.value.multiplyMatrices(
+        camera.matrixWorldInverse,
+        shadowCamera.matrixWorld,
+      );
+      projection11.value = camera.projectionMatrix.elements[5];
+      this.sortInstances();
+      bucket.drawFor(true);
+    };
+  }
+
+  /**
+   * Gives the tile its own copies of the shared materials, set up as any
+   * `ModelMesh`'s, for per-feature styling other than `show`: it writes a
+   * batch texture indexed by the tile's features into them.
+   */
+  private ownMaterials() {
+    if (this.ownsMaterials) return;
+    this.ownsMaterials = true;
+    const meshes: InstancedMesh[] = [];
+    for (const s of this.loadedModels) {
+      s.buckets.forEach((bucket, r) => {
+        bucket.meshes.forEach((mesh, i) => {
+          mesh.customDepthMaterial = undefined;
+          mesh.material = s.shared.parts[r][i].source();
+          meshes.push(mesh);
+        });
+      });
+    }
+    // The buckets set the meshes' batch id attributes themselves.
+    this._setupMeshes(meshes, {
+      material: modelMaterial(this.material),
+      batchLength: this.perFeature.length,
+      batchIds: null,
+    });
+    this.forEachMesh((mesh, s, bucket) => {
+      applyScatterShader(
+        mesh.material as Material,
+        s.uniforms,
+        bucket.edges,
+        undefined,
+        bucket === s.coarsest ? s.impostor : undefined,
+      );
+      if (mesh.customDepthMaterial) {
+        applyScatterShader(
+          mesh.customDepthMaterial,
+          s.uniforms,
+          bucket.shadowEdges,
+          s.shared.shadowOf,
+          bucket === s.coarsest ? s.impostor : undefined,
+        );
+      }
+    });
+    this.traverseMesh((mesh) => super._initBatchDataTexture(mesh));
+  }
+
+  override _initBatchDataTexture(mesh: Mesh<BufferGeometry, ModelMaterial>) {
+    if (this.ownsMaterials) super._initBatchDataTexture(mesh);
+  }
+
+  /** `show` leaves a feature's instances out of the sort, so the materials stay
+   * shared; the other attributes take the tile's own. */
+  override _updateBatchAttribute(
+    mesh: Mesh<BufferGeometry, ModelMaterial>,
+    batchId: number,
+    attribute: ModelBatchedAttributeName,
+    value: number | number[] | boolean,
+  ): void {
+    if (attribute === "show") {
+      const hidden = value ? 0 : 1;
+      if (this.hiddenFeatures[batchId] === hidden) return;
+      this.hiddenFeatures[batchId] = hidden;
+      this.sortedFor = undefined;
+      this.requestFrame();
+      return;
+    }
+    this.ownMaterials();
+    super._updateBatchAttribute(mesh, batchId, attribute, value);
+  }
+
+  override onBeforePicking(): void {
+    super.onBeforePicking();
+    for (const s of this.loadedModels) s.shared.onBeforePicking();
+  }
+
+  override onAfterPicking(): void {
+    super.onAfterPicking();
+    for (const s of this.loadedModels) s.shared.onAfterPicking();
+  }
+
+  override dispose() {
+    super.dispose();
+    if (this.ownsMaterials) {
+      this.forEachMesh((mesh) => mesh.customDepthMaterial?.dispose());
+    }
+    // Frees the instance matrices on the GPU: three drops `instanceMatrix`
+    // only on the mesh's own `dispose` event, not the geometry's.
+    this.forEachMesh((mesh) => mesh.dispose());
+    for (const s of this.loadedModels) s.shared.release();
+    // The tile may stay while only this feature goes.
+    this.bytesReporter?.(0);
+    this.bytesReporter = undefined;
+  }
+
+  /** The model's vertex arrays are shared by every tile and kept: another
+   * view may still need to upload them. */
+  protected override _releaseGeometryArrays() {}
+
+  /** Bytes of the instance data on the GPU (the model's own are shared):
+   * the buffers made so far, 19 floats per instance (matrix, `_batchid`,
+   * `batchId`, `instanceFadeMpp`). */
+  private instanceBytes(): number {
+    let trees = 0;
+    for (const s of this.loadedModels) {
+      for (const bucket of s.buckets) {
+        trees += bucket.matrices ? bucket.matrices.length / 16 : 0;
+      }
+    }
+    return trees * 19 * 4;
+  }
+
+  private bytesReporter?: (bytes: number) => void;
+
+  /** Reports `instanceBytes` to `reporter` now and whenever a representation
+   * makes its buffers. */
+  setBytesReporter(reporter: (bytes: number) => void) {
+    this.bytesReporter = reporter;
+    reporter(this.instanceBytes());
+  }
+
+  /** Applies a changed event: new positions (terrain) and material. Which
+   * models draw the instances is fixed when the tile is built. */
+  updateInstances(t: NavaraScatterMesh, positions: Float32Array | undefined) {
+    const placed = this.material;
+    this.material = t.material;
+    for (const s of this.loadedModels) s.shared.update(t.material);
+    this.applyShadows(t.material);
+    this._update(modelMaterial(t.material), t.active);
+    const resized =
+      placed.size !== t.material.size ||
+      placed.sizeVariation !== t.material.sizeVariation ||
+      placed.height !== t.material.height;
+    if (resized) {
+      if (positions) this.positions = positions;
+      this.placeInstances();
+    } else if (positions) {
+      this.moveInstances(positions);
+    }
+  }
+
+  /**
+   * Sorts the instances into the representations for the main camera, when it
+   * has moved, turned or zoomed enough since the last sort to change which
+   * ones an instance may need (`RESORT_MOVE`, `RESORT_TURN`, `RESORT_SCALE`:
+   * each instance goes to every representation it may need until then, see
+   * scatterSort.ts). A representation that gets its first instances makes its
+   * buffers and asks for one more frame: this one has passed it.
+   */
+  private sortInstances() {
+    const camera = this.ctx.camera.raw;
+    const screenHeight = this.ctx.uniforms.screenHeightPx.value;
+    if (!screenHeight) return;
+    _inverse.copy(this.matrixWorld).invert();
+    _camera.setFromMatrixPosition(camera.matrixWorld).applyMatrix4(_inverse);
+    _forward
+      .set(0, 0, -1)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    _right
+      .set(1, 0, 0)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    _cameraUp
+      .set(0, 1, 0)
+      .transformDirection(camera.matrixWorld)
+      .transformDirection(_inverse);
+    // Ground meters per CSS pixel per meter of depth.
+    const scale = 2 / (camera.projectionMatrix.elements[5] * screenHeight);
+    // Half-widths of the view per meter of depth.
+    const tanX = 1 / camera.projectionMatrix.elements[0];
+    const tanY = 1 / camera.projectionMatrix.elements[5];
+    const last = this.sortedFor;
+    const near = Math.max(
+      _camera.distanceTo(this.sphere.center) - this.sphere.radius,
+      1,
+    );
+    if (
+      last &&
+      last.position.distanceTo(_camera) < RESORT_MOVE * near &&
+      last.forward.angleTo(_forward) < RESORT_TURN &&
+      last.up.angleTo(_cameraUp) < RESORT_TURN &&
+      Math.abs(scale / last.scale - 1) < RESORT_SCALE &&
+      Math.abs(tanX / last.tanX - 1) < RESORT_SCALE &&
+      Math.abs(tanY / last.tanY - 1) < RESORT_SCALE &&
+      !this.edgesChanged()
+    ) {
+      return;
+    }
+    this.sortedFor = {
+      position: _camera.clone(),
+      forward: _forward.clone(),
+      up: _cameraUp.clone(),
+      scale,
+      tanX,
+      tanY,
+    };
+    const view: SortView = {
+      scale,
+      tanX,
+      tanY,
+      near,
+      thinBelow: this.thinBelow,
+      castsShadow: !!this.material.castShadow,
+    };
+    for (const s of this.loadedModels) this.sortModels(s, view);
+  }
+
+  /** Whether a model's edges changed since the tile's last sort. */
+  private edgesChanged(): boolean {
+    for (const s of this.perModel) {
+      if (s && s.sortedRevision !== s.shared.revision) return true;
+    }
+    return false;
+  }
+
+  private sortModels(s: ModelInstances, view: SortView) {
+    s.sortedRevision = s.shared.revision;
+    const { heights, matrices, fadeOutMpp } = this;
+    const { buckets } = s;
+    const reps = s.shared.representations;
+    const radiusPerHeight = s.shared.radiusPerHeight();
+    for (const bucket of buckets) bucket.count = 0;
+    /** Per representation, the instances only its shadow pass draws. */
+    const shadowOnly: number[][] = buckets.map(() => []);
+    const put = (bucket: Bucket, i: number) => {
+      if (bucket.allocate(s.instances.length)) {
+        this.requestFrame();
+        this.bytesReporter?.(this.instanceBytes());
+      }
+      const k = bucket.count++;
+      bucket.matrices?.set(matrices.subarray(i * 16, i * 16 + 16), k * 16);
+      if (bucket.featureIndices)
+        bucket.featureIndices[k] = this.featureIndices[i];
+      if (bucket.batchIds) bucket.batchIds[k] = this.instanceBatchIds[i];
+      if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
+    };
+    let index = 0;
+    const instance: SortInstance = {
+      depth: 0,
+      across: 0,
+      up: 0,
+      distance: 0,
+      height: 0,
+      radius: 0,
+      fadeOutMpp: 0,
+      spacing: 0,
+      sine: () => {
+        instanceView(matrices, index, _camera, _view);
+        return _view[0];
+      },
+    };
+    for (const i of s.instances) {
+      if (this.hiddenFeatures[this.featureIndices[i]]) continue;
+      // The foot the shader draws at: lifted by the layer's height.
+      const dx = matrices[i * 16 + 12] - _camera.x;
+      const dy = matrices[i * 16 + 13] - _camera.y;
+      const dz = matrices[i * 16 + 14] - _camera.z;
+      index = i;
+      instance.depth = dx * _forward.x + dy * _forward.y + dz * _forward.z;
+      instance.across = Math.abs(dx * _right.x + dy * _right.y + dz * _right.z);
+      instance.up = Math.abs(
+        dx * _cameraUp.x + dy * _cameraUp.y + dz * _cameraUp.z,
+      );
+      instance.distance = Math.hypot(dx, dy, dz);
+      instance.height = heights[i];
+      instance.radius = heights[i] * radiusPerHeight;
+      instance.fadeOutMpp = fadeOutMpp[i];
+      instance.spacing = SPACING_PER_FADE_MPP * fadeOutMpp[i];
+      if (!sortInstance(instance, view, reps, _main, _shadow)) continue;
+      for (let r = 0; r < buckets.length; r++) {
+        if (_main[r]) put(buckets[r], i);
+        else if (_shadow[r]) shadowOnly[r].push(i);
+      }
+    }
+    // A representation's shadow pass draws its own instances, then those
+    // only it draws there.
+    buckets.forEach((bucket, r) => {
+      const own = bucket.count;
+      for (const i of shadowOnly[r]) put(bucket, i);
+      bucket.shadowCount = bucket.count;
+      bucket.count = own;
+    });
+    for (const bucket of buckets) if (bucket.matrices) bucket.commit();
+  }
+
+  /** Asks for a frame after this one (the flag is cleared after a render). */
+  private requestFrame() {
+    const flag = this.ctx.renderFlag;
+    if (framesRequested.has(flag)) return;
+    framesRequested.add(flag);
+    setTimeout(() => {
+      framesRequested.delete(flag);
+      flag.forceUpdate = true;
+    }, 0);
+  }
+
+  /**
+   * Moves the instances to new `positions` of their feet (the terrain under them
+   * changed), keeping their heading and size: only the matrices' translation
+   * changes, along each instance's up axis.
+   */
+  private moveInstances(positions: Float32Array) {
+    this.positions = positions;
+    const { height = 0 } = this.material;
+    const { matrices } = this;
+    const box = new Box3();
+    let tallest = 0;
+    for (let i = 0; i < this.bearings.length; i++) {
+      if (!this.perModel[this.modelIndex[i]]) continue;
+      const m = i * 16;
+      // The matrix's Y column is the instance's up axis, scaled.
+      _up.fromArray(matrices, m + 4).normalize();
+      _p.fromArray(positions, i * 3).addScaledVector(_up, height);
+      _p.toArray(matrices, m + 12);
+      box.expandByPoint(_p);
+      tallest = Math.max(tallest, this.heights[i]);
+    }
+    box.getBoundingSphere(this.sphere);
+    this.sphere.radius += tallest;
+    this.sortedFor = undefined;
+    this.requestFrame();
+  }
+
+  private placeInstances() {
+    const { size, sizeVariation = 0, height = 0 } = this.material;
+    const box = new Box3();
+    let tallest = 0;
+    for (let i = 0; i < this.bearings.length; i++) {
+      const entry = this.perModel[this.modelIndex[i]];
+      if (!entry) continue;
+      const bearing = headingWithoutModel(this.bearings[i]);
+      // No size anywhere: the model's own height.
+      const instanceSize = entry.size ?? size ?? entry.model.height;
+      const variation = entry.sizeVariation ?? sizeVariation;
+      const instanceHeight =
+        instanceSize * (1 + variation * (2 * unitOf(bearing) - 1));
+      this.heights[i] = instanceHeight;
+      tallest = Math.max(tallest, instanceHeight);
+      this.placeOne(i, entry, bearing);
+      _p.fromArray(this.positions, i * 3);
+      box.expandByPoint(
+        _p.addScaledVector(upAt(_p, this.position, _up), height),
+      );
+    }
+    // Every instance's foot, grown by the tallest instance: crowns spread and lean.
+    box.getBoundingSphere(this.sphere);
+    this.sphere.radius += tallest;
+    this.sortedFor = undefined;
+    this.requestFrame();
+  }
+
+  /** Writes instance `i`'s matrix: standing on its foot in `positions`,
+   * turned to `bearing` (degrees clockwise from north), at its height. */
+  private placeOne(i: number, entry: ModelEntry, bearing: number) {
+    const { height = 0 } = this.material;
+    _p.fromArray(this.positions, i * 3);
+    upAt(_p, this.position, _up);
+    _east.crossVectors(Z_AXIS, _up).normalize();
+    _north.crossVectors(_up, _east);
+    // glTF is Y up and faces +Z: +X west, +Y up, +Z north, so heading 0
+    // faces north and headings turn clockwise.
+    _frame.makeBasis(_east.negate(), _up, _north);
+    _frame.setPosition(_p.addScaledVector(_up, height));
+    _yaw.setFromAxisAngle(_up.set(0, 1, 0), (-bearing * Math.PI) / 180);
+    _scale.setScalar(this.heights[i] / entry.model.height);
+    _instance.compose(_p.set(0, 0, 0), _yaw, _scale).premultiply(_frame);
+    _instance.toArray(this.matrices, i * 16);
+  }
+}
+
+/** Up at foot `p` (relative to the tile's `center`): the ellipsoid normal at
+ * its absolute position, written to `out`. */
+function upAt(p: Vector3, center: Vector3, out: Vector3): Vector3 {
+  return out
+    .set(
+      (p.x + center.x) / WGS84_A2,
+      (p.y + center.y) / WGS84_A2,
+      (p.z + center.z) / WGS84_B2,
+    )
+    .normalize();
+}
+
+/** Views whose next frame a tile has asked for (see `requestFrame`). */
+const framesRequested = new WeakSet<object>();
+
+/** Impostors per renderer (a texture belongs to one GL context) and model,
+ * `null` when baking failed. Kept for the page's life, like the models. */
+const impostors = new WeakMap<
+  WebGLRenderer,
+  Map<LoadedModel, Impostor | null>
+>();
+
+/** The model's impostor, baked from its finest level on first use. */
+function impostorOf(
+  model: LoadedModel,
+  renderer: WebGLRenderer,
+): Impostor | undefined {
+  let byModel = impostors.get(renderer);
+  if (!byModel) impostors.set(renderer, (byModel = new Map()));
+  if (!byModel.has(model)) {
+    try {
+      byModel.set(model, bakeImpostor(renderer, model.levels[0]));
+    } catch (e: unknown) {
+      console.warn(
+        "Failed to bake the scatter impostor: far instances draw the model",
+        e,
+      );
+      byModel.set(model, null);
+    }
+  }
+  return byModel.get(model) ?? undefined;
+}
+
+/** Builds a tile's instances from the engine's event, or nothing when the
+ * model cannot be loaded. Takes the event's point buffers. */
+export async function createScatterMesh(
+  ctx: EventContext,
+  t: NavaraScatterMesh,
+  layerId: string,
+): Promise<ScatterMesh | undefined> {
+  const { buf } = ctx;
+  const g = t.geometry;
+  // Taken now, while the handles are live; the model loads asynchronously.
+  const positions = g.position ? buf.removeF32(g.position.data) : undefined;
+  const batchIds = buf.removeF32(g.batch_ids.data);
+  const bearings = g.bearings ? buf.removeF32(g.bearings.data) : undefined;
+  // `[min, max]` ground meters per pixel per instance; an instance always drawn has an
+  // infinite `max`, which the shader takes as the largest float.
+  const bands = g.scale_bands ? buf.removeF32(g.scale_bands.data) : undefined;
+  const featureIndices = buf.u32(g.batch_index.data)?.slice();
+  if (!positions || !batchIds || !bearings || !bands || !featureIndices) return;
+  const fadeOutMpp = Float32Array.from(
+    { length: featureIndices.length },
+    (_, i) => Math.min(bands[i * 2 + 1], 3.4e38),
+  );
+  const renderer = ctx.viewContext.getRenderer();
+  const models = await Promise.all(
+    entriesOf(t.material).map(async ({ url, size, sizeVariation }) => {
+      const model = url ? await loadScatterModel(url) : undefined;
+      return (
+        model && {
+          model,
+          impostor: t.material.impostor
+            ? impostorOf(model, renderer)
+            : undefined,
+          size,
+          sizeVariation,
+        }
+      );
+    }),
+  );
+  if (models.every((m) => m === undefined)) return;
+  const { tx, ty, tz } = t.transform;
+  return new ScatterMesh(ctx, models, t, layerId, {
+    center: new Vector3(tx, ty, tz),
+    positions,
+    bearings,
+    fadeOutMpp,
+    featureIndices,
+    batchIds: Uint32Array.from(batchIds),
+  });
+}
+
+/** The material's models in their order (an instance's model is an index of
+ * it): `models`, or else `url` alone. */
+function entriesOf(
+  m: NavaraScatterMaterial,
+): { url?: string; size?: number; sizeVariation?: number }[] {
+  if (m.models?.length) {
+    return m.models.map((s) => ({
+      url: s.url,
+      size: s.size,
+      sizeVariation: s.sizeVariation,
+    }));
+  }
+  return [{ url: m.url }];
+}
+
+/**
+ * The color of a tree model seen from above, to paint the forest it stands
+ * in with a draped canopy polygon under the trees, which carries the forest
+ * where few trees are drawn. It is the average base color of the model's
+ * upward-facing surfaces (finest level), weighted by the area they show from
+ * above (texture and vertex colors averaged in) and darkened by the cosine of
+ * their tilt, so trunk sides and the undersides of crowns count for nothing.
+ * It matches the trees' hue, not their lighting: crowns seen from the side
+ * render darker than flat ground under most lights. `undefined` when the
+ * model cannot be loaded or shows nothing from above.
+ */
+export async function treeCanopyColor(url: string): Promise<Color | undefined> {
+  const model = await loadScatterModel(url);
+  return model && canopyColorOf({ parts: model.levels[0] });
+}

@@ -1,5 +1,6 @@
 import {
   BufferGeometry,
+  InstancedMesh,
   type Material,
   type Mesh,
   type Object3D,
@@ -32,9 +33,10 @@ function textureGpuBytes(tex: Texture): number {
 
 /**
  * Sum the decoded GPU bytes of a rendered model: every geometry's vertex
- * attributes + index, plus each unique material texture. This is measured
- * AFTER glTF/Draco decode (which inflates geometry well beyond the compressed
- * payload), so it is the accurate figure to report to the memory ledger.
+ * attributes + index, each instanced mesh's instance matrices and colors,
+ * plus each unique material texture. This is measured AFTER glTF/Draco
+ * decode (which inflates geometry well beyond the compressed payload), so it
+ * is the accurate figure to report to the memory ledger.
  *
  * Kept dependency-free (only `three`) so it can be unit-tested without pulling
  * in the GLTF/Draco loader module chain.
@@ -58,6 +60,11 @@ export function sumModelGpuBytes(obj: Object3D): number {
       if (geometry.index?.array?.byteLength) {
         geometryBytes += geometry.index.array.byteLength;
       }
+    }
+    // Per-instance transforms and colors live on the mesh, not the geometry.
+    if (node instanceof InstancedMesh) {
+      geometryBytes += node.instanceMatrix.array.byteLength;
+      geometryBytes += node.instanceColor?.array.byteLength ?? 0;
     }
     const material = (node as Mesh | Points).material as
       Material | Material[] | undefined;

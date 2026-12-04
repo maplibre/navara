@@ -5,6 +5,7 @@ use std::ops::Range;
 use navara_core::{Aabb, Ellipsoid};
 
 use navara_buffer_store::BufferStore;
+use navara_data_requester::DataManager;
 use navara_feature_component::{id::FeatureId, render::RenderableFeature};
 use navara_fog::{DynamicSseTerm, Fog};
 use navara_frame::FrameManager;
@@ -83,6 +84,7 @@ pub fn traverse_tile(
     globe: &Globe,
     source: &mut dyn crate::source::VectorTileSource,
     buf: &mut BufferStore,
+    data_manager: &mut DataManager,
     // The parent's node in `activations`; `None` for the root.
     parent_node: Option<NodeId>,
 ) -> TraversalResult {
@@ -114,17 +116,17 @@ pub fn traverse_tile(
         .scaled(traversal_config.dynamic_sse_scale() as f64)
         .for_max_sse(max_sse);
 
-    if tile.coords.z > traversal_config.max_zoom && !is_texturized {
+    if tile.coords.z > traversal_config.detail_max_zoom() && !is_texturized {
         return TraversalResult::NoData;
     }
 
     let is_overscaled = ready_parent_tile_handle.is_some()
-        && tile.coords.z > traversal_config.max_zoom
+        && tile.coords.z > traversal_config.detail_max_zoom()
         && tile.coords.z <= traversal_config.overscaled_max_zoom;
 
     // Before the culling: a culled child past `max_zoom` would read as hidden
     // in view, and its parent would draw nothing there.
-    if tile.coords.z > traversal_config.max_zoom && !is_overscaled {
+    if tile.coords.z > traversal_config.detail_max_zoom() && !is_overscaled {
         // Record the inherited drape source even on this early exit: the vector
         // draping resolve reads the field, and a node that never records one (e.g.
         // past `overscaled_max_zoom` on deeply subdivided/upsampled terrain) would
@@ -322,6 +324,7 @@ pub fn traverse_tile(
                 tc,
                 handle,
                 buf,
+                data_manager,
                 data_requesters,
                 request_priority,
             );
@@ -432,6 +435,7 @@ pub fn traverse_tile(
                 globe,
                 source,
                 buf,
+                data_manager,
                 Some(node),
             );
             queued_descendants.push(queued_start..activations.mark());
@@ -745,6 +749,7 @@ pub fn traverse_tile(
                 tc,
                 handle,
                 buf,
+                data_manager,
                 data_requesters,
                 request_priority,
             );
@@ -1384,6 +1389,7 @@ fn request_tile_data(
     tc: &mut TileCacheManager,
     handle: TileHandle,
     buf: &mut BufferStore,
+    data_manager: &mut DataManager,
     data_requesters: &VectorTileDataRequesterQuery,
     priority: Priority,
 ) {
@@ -1393,7 +1399,16 @@ fn request_tile_data(
         .and_modify(|wanted| *wanted = (*wanted).min(priority))
         .or_insert(priority);
     let tile = qt.qt.get_mut(handle).unwrap();
-    source.prepare_tile(command, tile, handle, tc, buf, data_requesters, priority);
+    source.prepare_tile(
+        command,
+        tile,
+        handle,
+        tc,
+        buf,
+        data_manager,
+        data_requesters,
+        priority,
+    );
 }
 
 pub fn are_all_renderable_features_active(

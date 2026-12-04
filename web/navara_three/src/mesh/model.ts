@@ -1,7 +1,6 @@
 import { Unimplemented } from "@navaramap/core";
 import {
   ModelMaterial as NavaraModelMaterial,
-  ModelMesh as NavaraModelMesh,
   PointColorsFormat,
   Vec3,
 } from "@navaramap/engine";
@@ -68,6 +67,51 @@ import type { PickableMesh } from "./pickableMesh";
 import { releaseGeometryArraysAfterUpload } from "./releaseGeometryArrays";
 
 export type ModelMaterial = MeshStandardMaterial | MeshPhysicalMaterial;
+
+/** The fields of a model material that `ModelMesh` reads. */
+export type ModelMeshMaterial = Pick<
+  NavaraModelMaterial,
+  | "__internal__"
+  | "castShadow"
+  | "color"
+  | "depthWrite"
+  | "effectIds"
+  | "emissiveColor"
+  | "emissiveIntensity"
+  | "flowSpeed"
+  | "height"
+  | "ior"
+  | "lit"
+  | "metalness"
+  | "opacity"
+  | "pointSize"
+  | "receiveShadow"
+  | "roughness"
+  | "shininess"
+  | "show"
+  | "showBoundingBox"
+  | "specular"
+  | "specularStrength"
+  | "transparent"
+  | "water"
+  | "waterScale"
+  | "waveDirection"
+  | "waveExaggeration"
+  | "waveStrength"
+>;
+
+/** What a `ModelMesh` is built from: a model event's parts, or the same
+ * parts of a feature that builds its meshes itself (`ScatterMesh`). */
+export type ModelMeshInput = {
+  material: ModelMeshMaterial;
+  batchLength?: number;
+  /** Global batch id per feature; `null` when the meshes set their own. */
+  batchIds: Uint32Array | null;
+  /** Item size of the batch id data. */
+  dataSize?: number;
+  /** The 3D Tiles content metadata, as JSON. */
+  metadata?: string;
+};
 
 /** `CONSTANT_RGBA` (`0xRRGGBBAA`, sRGB) as the PNTS base color. */
 function constantRgba(
@@ -141,14 +185,14 @@ export class ModelMesh
       /** Feature ID texture source per mesh of `scene` (`loadFeatureIdTextures`). */
       featureIdTextures?: ReadonlyMap<Mesh, FeatureIdTextureSource>;
     },
-    m: NavaraModelMesh,
+    m: ModelMeshInput,
   ) {
     super();
     this.ctx = ctx;
     this.credit = gltfInfo.credit;
     this._isTiles3d = gltfInfo.isTiles3d ?? false;
     this._metadataJson = m.metadata;
-    this.batchLength = m.batch_length;
+    this.batchLength = m.batchLength;
     this.add(gltfInfo.scene);
     this.init(m, gltfInfo.featureIdTextures);
     this.addEventListener("removedFromWorld", () => {
@@ -191,30 +235,13 @@ export class ModelMesh
   }
 
   private init(
-    m: NavaraModelMesh,
+    m: ModelMeshInput,
     featureIdTextures: ReadonlyMap<Mesh, FeatureIdTextureSource> | undefined,
   ) {
-    const { buf } = this.ctx;
-    const batchIdsData = m.geometry.batch_ids;
-    const dataSize = batchIdsData?.size ?? 0;
-    // buf.u32 returns a short-lived view into WASM memory; copy to retain it
-    // across the traversal below.
-    const batchIds = batchIdsData
-      ? (buf.u32(batchIdsData.data)?.slice() ?? null)
-      : new Uint32Array(dataSize);
-
+    const { batchIds, dataSize = 0 } = m;
     const meshMaterial = m.material;
-    const uniforms = this.ctx.uniforms;
     this._layerColor = meshMaterial.color ?? 0xffffff;
-
-    const updateProps = this.buildUpdateProps(meshMaterial);
-    const modelInitialProps: ModelMaterialProps = {
-      ...updateProps,
-      water: {
-        ...updateProps.water,
-        getWaterState: () => uniforms.water,
-      },
-    };
+    const modelInitialProps = this.initialProps(meshMaterial);
 
     const internal = meshMaterial.__internal__;
     const gltfFeatureIds = gltfFeatureIdsOf(internal);
@@ -255,6 +282,39 @@ export class ModelMesh
 
     this.visible = meshMaterial.show ?? true;
     this._syncBoundingBoxes(!!meshMaterial.showBoundingBox);
+  }
+
+  private initialProps(material: ModelMeshMaterial): ModelMaterialProps {
+    const uniforms = this.ctx.uniforms;
+    const updateProps = this.buildUpdateProps(material);
+    return {
+      ...updateProps,
+      water: {
+        ...updateProps.water,
+        getWaterState: () => uniforms.water,
+      },
+    };
+  }
+
+  /** Sets up meshes added after construction, as the constructor sets up
+   * its own. */
+  protected _setupMeshes(meshes: Iterable<Object3D>, m: ModelMeshInput) {
+    const props = this.initialProps(m.material);
+    const internal = m.material.__internal__;
+    const gltfFeatureIds = gltfFeatureIdsOf(internal);
+    for (const mesh of meshes) {
+      if (!(mesh instanceof Mesh)) continue;
+      this._setupMeshNode(
+        mesh,
+        m.material,
+        m.batchIds,
+        m.dataSize ?? 0,
+        gltfFeatureIds,
+        props,
+        undefined,
+      );
+      this._releaseGeometryArrays(mesh);
+    }
   }
 
   /** One per mesh / point node while `showBoundingBox` is on. */
@@ -310,7 +370,7 @@ export class ModelMesh
    * Skipped for skinned meshes and geometries with morph targets: those keep
    * their CPU arrays for per-frame skinning/morphing on the CPU.
    */
-  private _releaseGeometryArrays(node: Mesh | Points) {
+  protected _releaseGeometryArrays(node: Mesh | Points) {
     if (node instanceof SkinnedMesh) return;
     const geometry = node.geometry;
     if (!(geometry instanceof BufferGeometry)) return;
@@ -465,7 +525,7 @@ export class ModelMesh
 
   private _setupMeshNode(
     mesh: Mesh<BufferGeometry<NormalBufferAttributes>, ModelMaterial>,
-    meshMaterial: NavaraModelMaterial,
+    meshMaterial: ModelMeshMaterial,
     batchIds: Uint32Array<ArrayBufferLike> | null,
     dataSize: number,
     gltfFeatureIds: GltfFeatureIds | undefined,
@@ -605,7 +665,7 @@ export class ModelMesh
     );
   }
 
-  _update(material: NavaraModelMaterial, active: boolean) {
+  _update(material: ModelMeshMaterial, active: boolean) {
     this.visible = (material.show ?? true) && active;
     this._layerColor = material.color ?? 0xffffff;
     this._syncBoundingBoxes(!!material.showBoundingBox);
@@ -644,7 +704,7 @@ export class ModelMesh
   /**
    * Build update props from NavaraModelMaterial for enhancer.update().
    */
-  private buildUpdateProps(material: NavaraModelMaterial): ModelMaterialProps {
+  private buildUpdateProps(material: ModelMeshMaterial): ModelMaterialProps {
     return {
       base: {
         color: material.color,
@@ -738,12 +798,14 @@ export class ModelMesh
   }
 
   dispose() {
-    this.traverseMesh((m) => {
-      this.ctx.viewContext.removeShadowMaterial(m.material);
+    // Only the meshes set up with this mesh's materials: a scatter tile's
+    // meshes draw with materials shared by every tile.
+    for (const mesh of this._enhancers.keys()) {
+      this.ctx.viewContext.removeShadowMaterial(mesh.material);
       // Removal disposes only `material`; the depth twin shares its batch
       // texture state, which lives until both are disposed.
-      m.customDepthMaterial?.dispose();
-    });
+      mesh.customDepthMaterial?.dispose();
+    }
     for (const enhancer of this._enhancers.values()) {
       enhancer.mutates().water.dispose();
     }

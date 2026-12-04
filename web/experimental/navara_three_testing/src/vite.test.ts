@@ -92,6 +92,19 @@ describe("injectBenchHook", () => {
     ).toThrow(/constructor/);
   });
 
+  // What the harness's register() relies on: the view it gets has no
+  // viewContext yet, and no effect yet either (addEffect needs the registries
+  // init() creates with the viewContext).
+  it("registers the real ThreeView before init() creates its viewContext and registries", () => {
+    const out = injectBenchHook(readFileSync(VIEW_SRC, "utf8")) ?? "";
+    const register = out.indexOf("globalThis.__navaraBench?.register(this);");
+    const context = out.indexOf("this.viewContext = new ViewContext(");
+    const registries = out.indexOf("this.registries = new Registries(");
+    expect(register).toBeGreaterThan(0);
+    expect(context).toBeGreaterThan(register);
+    expect(registries).toBeGreaterThan(context);
+  });
+
   it.each([
     ["source", VIEW_SRC],
     ["build", VIEW_DIST],

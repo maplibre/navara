@@ -52,10 +52,12 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
                 rendered_tile,
                 tile_handle,
                 tile.coords,
+                None,
                 tile.extent,
                 order,
                 &self.layers,
                 pbf_handle,
+                false,
                 navara_parser::pmtiles::compression_to_code(compression),
             )
         }
@@ -81,6 +83,7 @@ impl TilePayloadDecoder for MvtPmtilesDecoder {
                 buf,
                 payload,
                 tile.coords,
+                None,
                 &matched_layers,
                 Some((tile_handle, tile.extent)),
                 order,

@@ -19,6 +19,8 @@ describe("MATERIAL_KEYS", () => {
       "point",
       "billboard",
       "text",
+      "scatter",
+      "trees",
     ]);
     expect(MATERIAL_KEYS.raster).toEqual(MATERIAL_SCHEMA.layers.raster);
   });

@@ -12,6 +12,8 @@ use wasm_bindgen::prelude::*;
 #[derive(Clone, Debug, Serialize)]
 pub struct ParseMvtTileParameters {
     pub pbf_handle: i32,
+    /// Copy the pbf instead of taking it: other parses read it too.
+    pub shared_pbf: bool,
     pub x: u32,
     pub y: u32,
     pub z: u32,
@@ -28,6 +30,7 @@ impl<'a> From<&'a navara_worker::parse_mvt_tile::ParseMvtTileParameters>
     fn from(v: &'a navara_worker::parse_mvt_tile::ParseMvtTileParameters) -> Self {
         ParseMvtTileParameters {
             pbf_handle: v.pbf_handle,
+            shared_pbf: v.shared_pbf,
             x: v.x as u32,
             y: v.y as u32,
             z: v.z as u32,

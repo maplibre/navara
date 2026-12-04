@@ -6,7 +6,7 @@ use navara_core::{
 };
 use navara_geometry::{
     Geometry, ReturnedConstructedTerrainMesh, UpsamplableTerrainGeometry, UpsampledTerrainGeometry,
-    sample_mesh_height,
+    build_triangle_grid, sample_mesh_height_in_grid,
 };
 use navara_math::FloatType;
 use quantized_mesh::{DecodedMesh, WaterMask};
@@ -27,9 +27,9 @@ pub struct QuantizedMeshData {
     // Triangle indices into the cached heights: sampling interpolates across
     // the triangle containing the point, so it needs the mesh's topology.
     pub indices_handle: Option<Handle>,
-    // Triangle that answered the previous sample — a moving point almost
-    // always lands in the same one again.
-    pub last_hit_triangle: usize,
+    // The triangles bucketed by a (u, v) grid (`build_triangle_grid`): a
+    // tile's trees sample thousands of points at once.
+    pub triangle_grid_handle: Option<Handle>,
     pub tiling_scheme: TilingScheme,
 }
 
@@ -195,11 +195,14 @@ impl TerrainData for QuantizedMeshData {
                 result.push(v);
                 result.push(h);
             }
+            self.triangle_grid_handle =
+                Some(buf.new_u32(build_triangle_grid(&result, &decoded.indices)));
             self.heights_handle = Some(buf.new_f32(result));
             self.indices_handle = Some(buf.new_u32(decoded.indices));
         }
         let interleaved = buf.get_f32(self.heights_handle.as_ref()?)?;
         let indices = buf.get_u32(self.indices_handle.as_ref()?)?;
+        let grid = buf.get_u32(self.triangle_grid_handle.as_ref()?)?;
 
         let east = extent.east;
         let west = extent.west;
@@ -215,9 +218,7 @@ impl TerrainData for QuantizedMeshData {
         let query_u = ((point.lng - west).val() as f32) / dist_ew;
         let query_v = ((point.lat - south).val() as f32) / dist_ns;
 
-        let mut search_hint = self.last_hit_triangle;
-        let height = sample_mesh_height(interleaved, indices, query_u, query_v, &mut search_hint);
-        self.last_hit_triangle = search_hint;
+        let height = sample_mesh_height_in_grid(interleaved, indices, grid, query_u, query_v);
 
         Some(height as FloatType)
     }
@@ -243,6 +244,9 @@ impl TerrainData for QuantizedMeshData {
             buf.remove(&handle);
         }
         if let Some(handle) = self.indices_handle.take() {
+            buf.remove(&handle);
+        }
+        if let Some(handle) = self.triangle_grid_handle.take() {
             buf.remove(&handle);
         }
     }
