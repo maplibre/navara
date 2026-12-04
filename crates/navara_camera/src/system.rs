@@ -892,14 +892,23 @@ fn handle_zoom(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
-    let surface = match controller.terrain_hit_distance {
-        Some(distance) => SurfaceDistance::Ahead(distance.max(0.)),
-        None => surface_distance(transform, WGS84_64),
-    };
     let zoom = zoom as f64;
+    let zooms_in = zoom * controller.zoom_speed < 0.;
+    let surface = match (
+        controller.terrain_hit_distance,
+        surface_distance(transform, WGS84_64),
+    ) {
+        // Looking past the globe, a zoom-out backs the camera down toward the
+        // ground, which can be nearer than the surface measured ahead.
+        (Some(ahead), SurfaceDistance::Down(down)) if !zooms_in => {
+            SurfaceDistance::Down(ahead.max(0.).min(down))
+        }
+        (Some(ahead), _) => SurfaceDistance::Ahead(ahead.max(0.)),
+        (None, surface) => surface,
+    };
     let mut distance = surface.meters();
-    if let SurfaceDistance::Ahead(_) = surface
-        && zoom * controller.zoom_speed < 0.
+    if let SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) = surface
+        && zooms_in
     {
         distance = (distance - zoom_in_clearance(frustum)).max(0.);
     }
@@ -960,9 +969,11 @@ fn zoom_step(delta: f64, zoom_speed: f64, distance: f64) -> f64 {
 /// rotation scale with.
 #[derive(Clone, Copy)]
 enum SurfaceDistance {
-    /// To the surface ahead along the view ray, or straight down when the ray
-    /// misses the globe.
+    /// To the surface ahead along the view ray.
     Ahead(f64),
+    /// Straight down from above the surface, when the view ray misses the
+    /// globe.
+    Down(f64),
     /// The depth of a camera below the surface that does not look down.
     Depth(f64),
     /// From below the surface, back along the view ray to where the ray comes
@@ -973,7 +984,10 @@ enum SurfaceDistance {
 impl SurfaceDistance {
     fn meters(self) -> f64 {
         match self {
-            Self::Ahead(distance) | Self::Depth(distance) | Self::Behind(distance) => distance,
+            Self::Ahead(distance)
+            | Self::Down(distance)
+            | Self::Depth(distance)
+            | Self::Behind(distance) => distance,
         }
     }
 }
@@ -1023,7 +1037,7 @@ fn surface_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Surface
         direction: -camera_pos.normalize(),
     };
 
-    SurfaceDistance::Ahead(ray_ellipsoid_intersect(&ray, ellipsoid).unwrap_or(0.))
+    SurfaceDistance::Down(ray_ellipsoid_intersect(&ray, ellipsoid).unwrap_or(0.))
 }
 
 fn apply_inertia(
@@ -2602,6 +2616,75 @@ mod test {
                 floor - radius
             );
         }
+    }
+
+    /// A camera 1.7 m above the ground that looks 20 degrees up at a facade
+    /// measured ahead backs down toward the ground when it zooms out: three
+    /// wheel notches, and one large input with the facade 3 m or 30 m away,
+    /// leave it above the ground.
+    #[test]
+    fn a_zoom_out_looking_up_at_a_facade_stays_above_the_ground() {
+        let cases: [(f64, &[f32]); 3] = [(30., &[100.; 3]), (3., &[1e7]), (30., &[1e7])];
+        let mut passed = vec![];
+        for (facade, inputs) in cases {
+            let mut rig = ZoomRig::under_tokyo_bay(-1.7, 20.);
+            assert!(above_ellipsoid(rig.camera().translation));
+            let below = inputs.iter().enumerate().find_map(|(input, delta)| {
+                rig.set_terrain_distance(Some(facade), true);
+                rig.send_wheel(*delta);
+                (0..30).find_map(|_| {
+                    rig.frame(1000. / 60.);
+                    let camera = rig.camera();
+                    (!above_ellipsoid(camera.translation)).then(|| {
+                        let height = CRS::Geocentric
+                            .to_lle(WGS84_64, camera.translation, 0.)
+                            .height
+                            .val();
+                        format!("facade {facade} m, input {input}: {height} m")
+                    })
+                })
+            });
+            passed.extend(below);
+        }
+        assert!(passed.is_empty(), "below the ground: {passed:?}");
+    }
+
+    /// The ground below bounds only a zoom-out that looks past the globe: a
+    /// zoom-in looking up moves by its share of the distance to the facade
+    /// ahead (or, with nothing measured, to the ground straight down, less
+    /// the near plane), and a zoom-out looking down by its share of the
+    /// distance to the surface ahead.
+    #[test]
+    fn only_a_zoom_out_looking_past_the_globe_is_bounded_by_the_ground_below() {
+        let mut rig = ZoomRig::under_tokyo_bay(-1.7, 20.);
+        rig.set_terrain_distance(Some(30.), true);
+        let near = rig.near();
+        let (before, after) = rig.wheel(-100., 60.);
+        let fraction = moved_forward(&before, &after) / (30. - near);
+        assert!(
+            (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
+            "a zoom-in looking up moved {fraction} of the distance to the facade"
+        );
+
+        let mut rig = ZoomRig::under_tokyo_bay(-10., 20.);
+        let camera = rig.camera();
+        let (down, _) = line_ellipsoid_roots(camera.translation, -camera.translation.normalize());
+        let (before, after) = rig.wheel(-100., 60.);
+        let fraction = moved_forward(&before, &after) / (down - near);
+        assert!(
+            (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
+            "a zoom-in looking up with nothing measured moved {fraction} of the distance down"
+        );
+
+        let mut rig = ZoomRig::over_tokyo_bay(9500.);
+        let ahead = distance_along_view(&rig.camera());
+        rig.set_terrain_distance(Some(ahead), true);
+        let (before, after) = rig.wheel(100., 60.);
+        let fraction = -moved_forward(&before, &after) / ahead;
+        assert!(
+            (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
+            "a zoom-out looking down moved {fraction} of the distance ahead"
+        );
     }
 
     /// A camera left below the floor can still zoom away from the globe
