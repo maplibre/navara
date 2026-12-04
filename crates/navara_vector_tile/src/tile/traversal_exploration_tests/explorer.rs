@@ -1133,7 +1133,7 @@ impl Explorer {
         for &c in after {
             if let Some(a) = ancestors_and_self(c).skip(1).find(|a| after.contains(a)) {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {c:?} is drawn under the drawn {a:?}"
+                    "drawn twice in a pass: {c:?} is drawn under the drawn {a:?}"
                 ));
             }
         }
@@ -1172,7 +1172,7 @@ impl Explorer {
                 && !texturized_fallback_over_drawn
             {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {p:?} replaced finer drawn tiles: {before:?}"
+                    "coarser tile drawn too early: {p:?} replaced finer drawn tiles: {before:?}"
                 ));
             }
         }
@@ -1188,14 +1188,14 @@ impl Explorer {
                 && !self.is_texturized_fallback(c, target)
             {
                 return Err(format!(
-                    "draws-only-selected: {c:?} started being drawn, but the selection is {target:?}"
+                    "drawn off the selection: {c:?} started being drawn, but the selection is {target:?}"
                 ));
             }
         }
         for c in requested {
             if absent.contains(c) {
                 return Err(format!(
-                    "requests-only-selected: {c:?} was requested, but the source has no data there"
+                    "requested off the selection: {c:?} was requested, but the source has no data there"
                 ));
             }
             if !target.contains(c)
@@ -1203,13 +1203,13 @@ impl Explorer {
                 && !self.is_parent_over_kept(*c, selection)
             {
                 return Err(format!(
-                    "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
+                    "requested off the selection: {c:?} was requested, but the selection is {target:?}"
                 ));
             }
         }
-        // `within-budget-or-nothing-evictable`, every pass: once eviction is
-        // needed and no evictable pooled tile is left, the tiles kept only
-        // for an area outside the view go in the same pass.
+        // Every pass, once eviction is needed and no evictable pooled tile
+        // is left, the tiles kept only for an area outside the view go in the
+        // same pass.
         // `enforce_memory_budget` evicting them right after the pooled tiles
         // is an implementation detail this check uses to make the rule
         // observable every pass.
@@ -1219,7 +1219,7 @@ impl Explorer {
             let kept = self.kept_off_view(target);
             if usage > target_bytes && self.evictable_pooled() == 0 && !kept.is_empty() {
                 return Err(format!(
-                    "within-budget-or-nothing-evictable (per pass): eviction is needed (usage {usage}, target {target_bytes}, load gate closed: {}), but {kept:?} stay kept outside the view",
+                    "evictable tiles kept over the budget (per pass): eviction is needed (usage {usage}, target {target_bytes}, load gate closed: {}), but {kept:?} stay kept outside the view",
                     self.is_load_gate_closed()
                 ));
             }
@@ -1248,7 +1248,7 @@ impl Explorer {
                 && self.is_drawn_area(c)
             {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {c:?} in the drawn area lost its drawn {was:?}; drawn now: {after:?}"
+                    "hole in the drawn area: {c:?} in the drawn area lost its drawn {was:?}; drawn now: {after:?}"
                 ));
             }
         }
@@ -1285,7 +1285,7 @@ impl Explorer {
             // gate is closed: then nothing it may evict is left.
             if self.needs_eviction() && (evictable > 0 || !off_view.is_empty()) {
                 return Err(format!(
-                    "within-budget-or-nothing-evictable: usage {usage} (budget {budget}, target {target}, load gate closed: {gate_closed}) with {evictable} evictable pooled tiles and {off_view:?} kept outside the view"
+                    "evictable tiles kept over the budget: usage {usage} (budget {budget}, target {target}, load gate closed: {gate_closed}) with {evictable} evictable pooled tiles and {off_view:?} kept outside the view"
                 ));
             }
             return Ok(());
@@ -1346,7 +1346,7 @@ impl Explorer {
         if !target.is_subset(&shown) || kept_missing || !self.drawn.iter().all(is_selected_or_kept)
         {
             return Err(format!(
-                "settled-selection-is-sse-rule: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?}",
+                "settled off the selection: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?}",
                 self.drawn, selection.failed, self.kept_under_failed
             ));
         }
@@ -1364,7 +1364,7 @@ impl Explorer {
             });
             if drawn_over > 1 || (drawn_over == 0 && !has_no_data && self.is_drawn_area(c)) {
                 return Err(format!(
-                    "settled-no-hole-no-double: {c:?} is drawn by {drawn_over} tiles: {:?}",
+                    "hole or double draw once settled: {c:?} is drawn by {drawn_over} tiles: {:?}",
                     self.drawn
                 ));
             }
@@ -1373,7 +1373,9 @@ impl Explorer {
             self.check_settled_drape(&selection)?;
         }
         if self.needs_update() {
-            return Err("idle-means-settled: the settled view asks for another pass".to_string());
+            return Err(
+                "not idle once settled: the settled view asks for another pass".to_string(),
+            );
         }
         self.reach.evicted |= self.mock().evictions > 0;
         // Last: it runs another pass, and the reach stays that of the cases.
@@ -1385,29 +1387,28 @@ impl Explorer {
         Ok(())
     }
 
-    /// `settled-drape-sources-stable`: once settled, a pass with
-    /// nothing changed changes no drape source and bumps no revision the
-    /// drape resolve keys on: a change is signalled only when the recorded
-    /// source differs after the pass, so the drape is not resolved again.
+    /// Once settled, a pass with nothing changed changes no drape source and
+    /// bumps no revision the drape resolve keys on: a change is signalled
+    /// only when the recorded source differs after the pass, so the drape is
+    /// not resolved again.
     pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
-        // user: settled-drape-sources-stable
         let revision = self.app.world().resource::<VectorResolveRevision>().0;
         self.traverse_and_check()?;
         if self.app.world().resource::<VectorResolveRevision>().0 != revision {
             return Err(format!(
-                "settled-drape-sources-stable: a pass over the settled view changed a drape source; drawn: {:?}",
+                "drape source changed once settled: a pass over the settled view changed a drape source; drawn: {:?}",
                 self.drawn
             ));
         }
         Ok(())
     }
 
-    /// `settled-selection-is-sse-rule`, for the drape of a texturized layer:
-    /// where the selection draws nothing because the source has no data for
-    /// a selected tile (or the finest data) and no tile above it stands in,
-    /// a terrain tile drapes no scene of that tile or of one under it. The
-    /// scene of a built strict ancestor of that tile may still be draped
-    /// there: the rule's clamp-to-ground exception. A tile kept drawn under
+    /// Where the settled selection of a texturized layer draws nothing
+    /// because the source has no data for a selected tile (or the finest
+    /// data) and no tile above it stands in, a terrain tile drapes no scene
+    /// of that tile or of one under it. The scene of a built strict ancestor
+    /// of that tile may still be draped there, as a clamp-to-ground layer may
+    /// fill such an area. A tile kept drawn under
     /// a selected tile that failed for good drapes where it is drawn, with
     /// the finer built scenes under it. With
     /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, nothing under a
@@ -1454,7 +1455,7 @@ impl Explorer {
                 .collect();
             if !under_absent.is_empty() {
                 return Err(format!(
-                    "settled-selection-is-sse-rule (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
+                    "settled off the selection (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
                     self.drawn
                 ));
             }

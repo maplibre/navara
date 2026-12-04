@@ -828,13 +828,13 @@ impl Explorer {
             let name = &layer.id;
             if let Some(held) = self.held_by_deleted(layer, &leaks) {
                 return Err(format!(
-                    "delete-releases-resources: deleted {name} still holds {held}"
+                    "held after delete: deleted {name} still holds {held}"
                 ));
             }
             for (requester, owner) in &self.nested_requesters {
                 if *owner == layer.entity && nested_map.contains(requester) {
                     return Err(format!(
-                        "delete-releases-resources: deleted {name} still holds the nested \
+                        "held after delete: deleted {name} still holds the nested \
                          tileset of {requester:?}"
                     ));
                 }
@@ -852,7 +852,7 @@ impl Explorer {
                     && stale)
                 {
                     return Err(format!(
-                        "delete-releases-resources: the layer store still lists deleted {name}"
+                        "held after delete: the layer store still lists deleted {name}"
                     ));
                 }
             }
@@ -904,9 +904,9 @@ impl Explorer {
         model.or(fetch)
     }
 
-    /// `settled-selection-is-sse-rule`: nothing under a selected tile that
-    /// failed for good is fetched to stand in for it. `fetched` holds the
-    /// URLs each layer requested in the frame.
+    /// Nothing under a selected tile that failed for good is fetched to
+    /// stand in for it. `fetched` holds the URLs each layer requested in the
+    /// frame.
     fn check_nothing_fetched_under_failed(
         &self,
         fetched: &[(Entity, String)],
@@ -932,7 +932,7 @@ impl Explorer {
                 && !refetch
             {
                 return Err(format!(
-                    "settled-selection-is-sse-rule: {} fetched {path} under the selected {}, \
+                    "fetched under a failed tile: {} fetched {path} under the selected {}, \
                      which failed for good",
                     layer.id, a.name
                 ));
@@ -955,7 +955,7 @@ impl Explorer {
         let ledger = world.resource::<MemoryLedger>();
         if ledger.gpu_bytes_est != gpu || ledger.reserved_bytes != reserved {
             return Err(format!(
-                "ledger-matches-costs: the ledger counts {} gpu / {} reserved bytes, the \
+                "ledger off the costs: the ledger counts {} gpu / {} reserved bytes, the \
                  entities {gpu} / {reserved}",
                 ledger.gpu_bytes_est, ledger.reserved_bytes
             ));
@@ -975,7 +975,7 @@ impl Explorer {
             for (name, e) in self.tree_contents(layer.entity) {
                 if let Some((_, other)) = linked.insert(e, (layer.entity, name)) {
                     return Err(format!(
-                        "content-linked-once: {e:?} is linked from both {other} and {name}"
+                        "content not linked once: {e:?} is linked from both {other} and {name}"
                     ));
                 }
             }
@@ -990,12 +990,12 @@ impl Explorer {
             pooled.insert(*e);
             let Some(t) = world.get::<RenderedCesium3dTileContent>(*e) else {
                 return Err(format!(
-                    "content-linked-once: the pool holds the despawned {e:?}"
+                    "content not linked once: the pool holds the despawned {e:?}"
                 ));
             };
             if t.is_visible || t.touched {
                 return Err(format!(
-                    "content-linked-once: the pool holds the visible or touched {e:?}"
+                    "content not linked once: the pool holds the visible or touched {e:?}"
                 ));
             }
             if !live.contains(&t.layer_id) || in_own_tree(e, t) {
@@ -1008,7 +1008,7 @@ impl Explorer {
                 continue;
             }
             return Err(format!(
-                "pool-entry-stays-revivable: the pool holds {e:?}, which is in no tree of its layer"
+                "pooled content not revivable: the pool holds {e:?}, which is in no tree of its layer"
             ));
         }
         for e in world.iter_entities() {
@@ -1018,7 +1018,7 @@ impl Explorer {
                 && !pool.entries.contains_key(&e.id())
             {
                 return Err(format!(
-                    "content-linked-once: the content {:?} is in no tree of its layer",
+                    "content not linked once: the content {:?} is in no tree of its layer",
                     e.id()
                 ));
             }
@@ -1060,7 +1060,7 @@ impl Explorer {
         let previous = std::mem::replace(&mut self.ghosts, ghosts);
         if let Some(e) = previous.intersection(&self.ghosts).next() {
             return Err(format!(
-                "settled-no-hole-no-double: the model {e:?} stays active over a hidden content"
+                "drawn twice once settled: the model {e:?} stays active over a hidden content"
             ));
         }
         Ok(())
@@ -1188,7 +1188,7 @@ impl Explorer {
             }
         }
         if !still.is_empty() {
-            return Err(format!("idle-means-settled: still fetching {still:?}"));
+            return Err(format!("not idle once settled: still fetching {still:?}"));
         }
         Ok(())
     }
@@ -1212,7 +1212,7 @@ impl Explorer {
             for ancestor in self.spec.ancestors(name).unwrap() {
                 if !ancestor.add && drawn.contains(ancestor.name) {
                     return Err(format!(
-                        "settled-no-hole-no-double: {}: {name} is drawn under the drawn {}; \
+                        "drawn twice once settled: {}: {name} is drawn under the drawn {}; \
                          drawn: {drawn:?}",
                         layer.id, ancestor.name
                     ));
@@ -1221,7 +1221,7 @@ impl Explorer {
         }
         if drawn != target.tiles {
             return Err(format!(
-                "settled-selection-is-sse-rule: {} settled on {drawn:?}, but the selection is \
+                "settled off the selection: {} settled on {drawn:?}, but the selection is \
                  {:?}",
                 layer.id, target.tiles
             ));
@@ -1239,7 +1239,7 @@ impl Explorer {
             return Ok(false);
         }
         Err(format!(
-            "settled-selection-is-sse-rule: {} never built its tree",
+            "settled off the selection: {} never built its tree",
             layer.id
         ))
     }
@@ -1338,7 +1338,7 @@ impl Explorer {
         }
         if evictable > 0 {
             return Err(format!(
-                "within-budget-or-nothing-evictable: usage {usage} is over the budget with \
+                "evictable tiles kept over the budget: usage {usage} is over the budget with \
                  {evictable} evictable pooled contents"
             ));
         }
@@ -1389,7 +1389,7 @@ impl Explorer {
         }
         if buf.len() != held {
             return Err(format!(
-                "delete-releases-resources: the buffer store holds {} buffers, {held} of them \
+                "held after delete: the buffer store holds {} buffers, {held} of them \
                  referenced",
                 buf.len()
             ));
@@ -1397,7 +1397,7 @@ impl Explorer {
         let buffers = buf.len() - held_by_leaks;
         if no_layer_left && buffers + contents + requesters + features > 0 {
             return Err(format!(
-                "delete-releases-resources: no layer is left, but {buffers} buffers, \
+                "held after delete: no layer is left, but {buffers} buffers, \
                  {contents} contents, {requesters} fetches and {features} models are"
             ));
         }

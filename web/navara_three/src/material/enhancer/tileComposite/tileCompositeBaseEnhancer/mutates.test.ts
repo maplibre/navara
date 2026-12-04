@@ -85,7 +85,6 @@ describe("bindSlot Mercator reprojection constants", () => {
   });
 });
 
-// user: raster-material-scopes-drape-slots
 describe("bindSlot opacity and color", () => {
   it("binds the hillshade slot's opacity and leaves its color white", () => {
     const mutates = createCoreUniformMutates(mercatorY);

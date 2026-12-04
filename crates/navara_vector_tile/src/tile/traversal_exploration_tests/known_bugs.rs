@@ -28,15 +28,12 @@ macro_rules! known_bugs {
 known_bugs! {
     /// Once the `min_zoom` descent budget runs out, the tiles drawn under a
     /// tile it leaves out are dropped although they are in view.
-    /// user: drawn-area-kept-until-replaced
     BudgetDropsDrawnTiles,
     /// A texturized tile falls back to drawing itself over drawn tiles under
     /// it while the selected tiles replacing them are not on screen yet.
-    /// user: drawn-area-kept-until-replaced
     TexturizedFallbackOverDrawn,
     /// A tile under a selected tile the source has no data for, below a
     /// tile under `min_zoom` that failed for good, starts being drawn.
-    /// user: settled-selection-is-sse-rule
     StartsUnderAbsentBelowFailed,
     /// A selected tile that failed for good is stood in for only by the
     /// tiles under it drawn in the pass before (`were_children_rendered`),
@@ -44,13 +41,11 @@ known_bugs! {
     /// fails while the tiles under it are hidden, or when they come back
     /// into view while it stays selected. Where tiles under such a hidden
     /// tile were drawn, they are drawn in its stead.
-    /// user: settled-selection-is-sse-rule
     KeptHiddenNotRedrawn,
     /// A tile whose children in view have no data but the loaded tiles
     /// standing in for a failed one is drawn as the finest data instead of
     /// those tiles, and fetched: the traversal counts a failed child as
     /// having no data.
-    /// user: settled-selection-is-sse-rule, and `requests-only-selected`
     ParentDrawnOverKept,
 }
 
@@ -366,7 +361,6 @@ fn it_should_draw_the_loaded_tiles_under_a_failed_tile_selected_again() {
 /// neither drawn as the finest data nor fetched: masked, the settled view
 /// draws `(1, 1, 1)` over the kept `(5, 4, 3)`; unmasked, the pass that
 /// selects `(2, 2, 2)` fetches `(1, 1, 1)`.
-/// user: settled-selection-is-sse-rule, and `requests-only-selected`
 #[test]
 #[ignore = "bug: a vector tile is drawn as the finest data over the loaded tiles standing in for its failed child"]
 fn it_should_draw_the_loaded_tiles_under_a_failed_child_instead_of_its_parent() {
@@ -379,7 +373,7 @@ fn it_should_draw_the_loaded_tiles_under_a_failed_child_instead_of_its_parent() 
     explorer.check_settled().unwrap();
     assert!(
         explorer.drawn.contains(&(5, 4, 3)) && !explorer.drawn.contains(&(1, 1, 1)),
-        "settled-selection-is-sse-rule: settled on {:?}",
+        "settled off the selection: settled on {:?}",
         explorer.drawn
     );
     case.run(KnownBugs::NONE).unwrap();

@@ -7,7 +7,6 @@
 //! standard: 3D Tiles 1.0 Batch Table
 //! ref: https://github.com/CesiumGS/3d-tiles/blob/main/specification/TileFormats/BatchTable/README.adoc
 //! ref: https://github.com/CesiumGS/3d-tiles/blob/main/specification/schema/TileFormats/batchTable.schema.json
-//! user: bad-data-never-crashes
 
 use proptest::prelude::*;
 use proptest::sample::Index;
@@ -410,14 +409,13 @@ proptest! {
         assert_reads_model(&spec)?;
     }
 
-    /// user: bad-data-never-crashes. Malformed definitions are dropped and
-    /// leave the valid properties beside them intact.
+    /// Malformed definitions are dropped and leave the valid properties
+    /// beside them intact.
     #[test]
     fn malformed_properties_are_dropped(spec in spec(true)) {
         assert_reads_model(&spec)?;
     }
 
-    /// user: bad-data-never-crashes.
     #[test]
     fn corrupted_tile_reads_without_panic(
         spec in spec(true),
