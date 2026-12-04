@@ -4,9 +4,11 @@
 //! the zoom rule checked after every frame.
 //!
 //! A wheel event and a touch start carry the distance the frontend serves
-//! ([`Frontend`]): the ellipsoid ahead, something half way to it, nothing,
-//! or the sample it keeps, sent as not current while the camera has only
-//! moved along its view direction since. A cached sample's refresh, which
+//! ([`Frontend`]): the ellipsoid ahead, something half way to it, a facade
+//! 30 m ahead (also when the camera looks past the globe), nothing, or the
+//! sample it keeps, sent as not current while the camera has only moved
+//! along its view direction since. Cases start looking down, or looking up
+//! from just above the ground. A cached sample's refresh, which
 //! lands later with a sample of a later pose, is not modelled: it serves a
 //! sample the camera moved less from.
 //!
@@ -33,6 +35,8 @@ const MAX_STEPS: usize = 40;
 /// at least one whatever the number of cases.
 const MIN_CASES_PER_STATE: usize = 5;
 const FRAME: f64 = 1000. / 60.;
+/// How far ahead a [`Sample::Facade`] is, in meters.
+const FACADE: f64 = 30.;
 /// About how far a `moveCamera` of amount 1 moves the camera at 60 fps over
 /// the default 500 ms.
 const TRANSLATE_PER_AMOUNT: f64 = 6.9;
@@ -61,6 +65,10 @@ enum Sample {
     Ground,
     /// Measured now: something half way to the ellipsoid.
     Nearer,
+    /// Measured now: a facade [`FACADE`] meters ahead, or the ellipsoid
+    /// when that is nearer; from above the ellipsoid, wherever the camera
+    /// looks.
+    Facade,
     /// Measured now: nothing hit.
     Miss,
 }
@@ -129,6 +137,7 @@ fn generate_sample() -> impl Strategy<Value = Sample> {
         3 => Just(Sample::Cached),
         1 => Just(Sample::Ground),
         3 => Just(Sample::Nearer),
+        3 => Just(Sample::Facade),
         1 => Just(Sample::Miss),
     ]
 }
@@ -168,11 +177,12 @@ fn generate_step() -> impl Strategy<Value = Step> {
 }
 
 fn generate_start() -> impl Strategy<Value = Start> {
-    (
+    let looking_down = (
         prop::sample::select(vec![30., 500., 2000.]),
         prop::sample::select(vec![-41., -80.]),
-    )
-        .prop_map(|(height, pitch)| Start { height, pitch })
+    );
+    let looking_up = (prop::sample::select(vec![1.7, 5.]), Just(20.));
+    prop_oneof![looking_down, looking_up].prop_map(|(height, pitch)| Start { height, pitch })
 }
 
 /// How the camera moved between two poses, as `cameraMoveBetween`
@@ -236,12 +246,12 @@ impl Frontend {
                 CameraMove::Other => {}
             }
         }
-        let ground = above_ellipsoid(camera.translation)
-            .then(|| view_ray_hit(camera))
-            .flatten();
+        let above = above_ellipsoid(camera.translation);
+        let ground = above.then(|| view_ray_hit(camera)).flatten();
         let distance = match sample {
             Sample::Cached | Sample::Ground => ground,
             Sample::Nearer => ground.map(|d| 0.5 * d),
+            Sample::Facade => above.then(|| ground.map_or(FACADE, |d| d.min(FACADE))),
             Sample::Miss => None,
         };
         self.kept = Some((distance, *camera));
@@ -309,6 +319,9 @@ reach_states! {
     pinch_after_tilt,
     /// A wheel or pinch frame checked within 50 m of the surface ahead.
     zoom_near_the_surface,
+    /// A wheel or pinch zoom-out frame checked looking past the globe with
+    /// a distance kept.
+    zoom_out_looking_past_the_globe_at_a_surface,
 }
 
 struct Explorer {
@@ -320,6 +333,8 @@ struct Explorer {
     jumped_since_sample: bool,
     older_sample: bool,
     tilted_with_fingers: bool,
+    /// Whether the last wheel or pinch input zooms out.
+    zooming_out: bool,
     next_flight: u32,
     reach: Reach,
 }
@@ -337,6 +352,7 @@ impl Explorer {
             jumped_since_sample: false,
             older_sample: false,
             tilted_with_fingers: false,
+            zooming_out: false,
             next_flight: 1,
             reach: Reach::default(),
         }
@@ -393,6 +409,7 @@ impl Explorer {
     fn frame(&mut self, input: Input) -> Result<(), String> {
         let before = self.rig.camera();
         let (_, time_before) = self.inertia();
+        let kept = self.rig.controller().terrain_hit_distance.is_some();
         self.rig.frame(FRAME);
         let after = self.rig.camera();
         let (translate, time_after) = self.inertia();
@@ -416,6 +433,8 @@ impl Explorer {
         if zoom {
             reach.zoom_past_the_sample |= self.frontend.passed(&before);
             reach.zoom_near_the_surface |= view_ray_hit(&before).is_some_and(|d| d < 50.);
+            reach.zoom_out_looking_past_the_globe_at_a_surface |=
+                self.zooming_out && kept && view_ray_hit(&before).is_none();
         }
         if !above_ellipsoid(after.translation) {
             return Err(format!(
@@ -429,6 +448,7 @@ impl Explorer {
         match *step {
             Step::Wheel { delta, sample } => {
                 self.send_sample(sample);
+                self.zooming_out = delta > 0.;
                 self.rig.send_wheel(delta);
                 self.frame(Input::Wheel)?;
             }
@@ -444,6 +464,7 @@ impl Explorer {
                 fingers[0].x -= dx as f64;
                 fingers[1].x += dx as f64;
                 self.fingers = Some(fingers);
+                self.zooming_out = dx < 0;
                 self.touch(navara_input::TouchState::Move, fingers);
                 self.frame(Input::Pinch)?;
             }
