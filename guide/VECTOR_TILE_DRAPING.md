@@ -200,9 +200,9 @@ camera reframed to the source's Rust-supplied `uvOffset` / `uvScale` sub-rect â€
 there is no per-tile camera transform or JS-side parent walk anymore, because
 the ancestor/descendant fallback is already baked into those affines. The
 sources accumulate additively (a translucent layer's meshes, and an opaque
-layer's polygon outlines where a source's square covers part of the RT, are
-each clipped in the stencil to the part of their own square no finer source
-took; see TILE_TEXTURE_COMPOSITING.md), so the RT ends up spanning the terrain tile's
+layer's polygon rings drawn as lines where a source's square covers part of
+the RT, are each clipped in the stencil to the part of their own square no
+finer source took; see TILE_TEXTURE_COMPOSITING.md), so the RT ends up spanning the terrain tile's
 extent. The composite pass then pastes it like a raster layer (identity UV in
 longitude, latitude reprojected).
 

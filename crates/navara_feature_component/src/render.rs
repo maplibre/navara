@@ -290,6 +290,9 @@ pub struct TransferablePolylineGeometry {
     /// `[min, max]` of the known values of `line_progress`, the range a
     /// gradient's ramp is baked over; `None` when none is known.
     pub line_progress_range: Option<[f32; 2]>,
+    /// The first index of the lines of polygon rings, which come after the
+    /// other lines; `None` without rings.
+    pub ring_index_start: Option<u32>,
 }
 
 impl TransferablePolylineGeometry {
@@ -409,6 +412,7 @@ impl TransferablePolylineGeometry {
                 .line_progress
                 .as_ref()
                 .and_then(|attr| known_progress_range(&attr.data)),
+            ring_index_start: None,
             line_progress: geo
                 .attributes
                 .line_progress

@@ -82,9 +82,15 @@ function transparentMesh() {
   return Object.assign(mesh(), { drapeTransparent: true });
 }
 
-/** A polygon outline, which stays inside its tile (see `DrapeBakedMesh`). */
+/** The lines of polygon rings only, which stay inside their tile (see
+ * `DrapeBakedMesh`). */
 function outlineMesh() {
-  return Object.assign(mesh(), { drapeClipsToTile: true });
+  return Object.assign(mesh(), { drapeTileClipStart: 0 });
+}
+
+/** Lines, then the lines of polygon rings from index 12 on. */
+function linesAndRingsMesh() {
+  return Object.assign(mesh(), { drapeTileClipStart: 12 });
 }
 
 const emptyPlan = { rasterCount: 0, vectorCount: 0, boundary: 2, slots: [] };
@@ -224,7 +230,8 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
    * so mock.calls references alone are stale. `claim` marks the stencil-claim
    * quad (no color writes); `stencilRef` is the ref the draw tests or writes,
    * or null when it draws unclipped; `meshRefs` holds it for every mesh of
-   * the scene; `scissor` is the target's scissor rect, or null without one. */
+   * the scene, and `ranges` the `[start, count]` each draws, or null when
+   * hidden; `scissor` is the target's scissor rect, or null without one. */
   function recordRenders(renderer: ReturnType<typeof makeRenderer>) {
     const calls: {
       target: unknown;
@@ -232,6 +239,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       claim: boolean;
       stencilRef: number | null;
       meshRefs: (number | null)[];
+      ranges: ([number, number] | null)[];
       scissor: number[] | null;
     }[] = [];
     renderer.render.mockImplementation((scene, camera) => {
@@ -257,6 +265,10 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
         meshRefs: (scene as Scene).children.map((c) =>
           ref((c as Mesh).material as Material),
         ),
+        ranges: (scene as Scene).children.map((c) => {
+          const { start, count } = (c as Mesh).geometry.drawRange;
+          return c.visible ? [start, count] : null;
+        }),
         scissor:
           target?.scissorTest && target.scissor
             ? [
@@ -373,20 +385,77 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       [fakeRT() as never],
     );
 
+    // Each source claims its frame, draws its lines, then its outline in the
+    // stencil.
+    const lines = {
+      claim: false,
+      meshRefs: [null, null],
+      ranges: [
+        [0, 0],
+        [0, Infinity],
+      ],
+    };
+    const rings = (ref: number) => ({
+      claim: false,
+      meshRefs: [ref, null],
+      ranges: [[0, Infinity], null],
+    });
     expect(
       calls
-        .slice(0, 4)
-        .map(({ claim, stencilRef, meshRefs }) =>
-          claim ? { claim, stencilRef } : { claim, meshRefs },
+        .slice(0, 6)
+        .map(({ claim, stencilRef, meshRefs, ranges }) =>
+          claim ? { claim, stencilRef } : { claim, meshRefs, ranges },
         ),
     ).toEqual([
       { claim: true, stencilRef: 0xff },
-      { claim: false, meshRefs: [0xff, null] },
+      lines,
+      rings(0xff),
       { claim: true, stencilRef: 0xfe },
-      { claim: false, meshRefs: [0xfe, null] },
+      lines,
+      rings(0xfe),
     ]);
     expect(outline1.material.stencilWrite).toBe(false);
     expect(line1.material.stencilWrite).toBe(false);
+    expect([outline1.visible, line1.visible]).toEqual([true, true]);
+  });
+
+  it("clips only the ring lines of an opaque mesh that draws lines too", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    const both = linesAndRingsMesh();
+    texturizedScenes.add(1n, "layer-a", both, 0);
+    texturizedScenes.add(2n, "layer-a", linesAndRingsMesh(), 0);
+    const calls = recordRenders(renderer);
+
+    compositor.renderVectorScenes(
+      [
+        {
+          layerId: "layer-a",
+          sources: [
+            { tileHandle: 1n, uvOffset: [0, 0], uvScale: [2, 1] },
+            { tileHandle: 2n, uvOffset: [-1, 0], uvScale: [2, 1] },
+          ],
+        },
+      ],
+      [fakeRT() as never],
+    );
+
+    // The lines draw unclipped, so a cap reaching over the tile edge from the
+    // neighbour's buffer shows; the rings stay inside the tile.
+    expect(
+      calls
+        .slice(0, 3)
+        .map(({ claim, stencilRef, meshRefs, ranges }) =>
+          claim ? { claim, stencilRef } : { claim, meshRefs, ranges },
+        ),
+    ).toEqual([
+      { claim: true, stencilRef: 0xff },
+      { claim: false, meshRefs: [null], ranges: [[0, 12]] },
+      { claim: false, meshRefs: [0xff], ranges: [[12, Infinity]] },
+    ]);
+    expect([
+      both.geometry.drawRange.start,
+      both.geometry.drawRange.count,
+    ]).toEqual([0, Infinity]);
   });
 
   it("draws an opaque layer without outlines unclipped", () => {
@@ -505,10 +574,10 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     expect(calls[1].camera).toEqual({ left: -1, right: 1, bottom: -1, top: 1 });
   });
 
-  it("keeps each source of a pick bake to its tile with the scissor, coarser first", () => {
+  it("keeps the parts the display clips of a pick bake's source to its tile with the scissor, coarser first", () => {
     const { compositor, renderer, texturizedScenes } = setup();
     texturizedScenes.add(1n, "layer-a", outlineMesh(), 0);
-    texturizedScenes.add(2n, "layer-a", mesh(), 0);
+    texturizedScenes.add(2n, "layer-a", linesAndRingsMesh(), 0);
     const calls = recordRenders(renderer);
 
     const rt = {
@@ -534,17 +603,51 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       { antialias: false },
     );
 
-    // The ancestor first and whole, then the finer tile over it, inside its
-    // own tile only; no stencil.
-    expect(calls.map(({ camera, scissor }) => ({ camera, scissor }))).toEqual([
-      { camera: { left: 0, right: 1, bottom: 0, top: 1 }, scissor: null },
+    // The ancestor first and whole, then the finer tile over it: its lines
+    // anywhere, as the display draws them, and its rings inside its own tile
+    // only; no stencil.
+    const finer = { left: -1, right: 3, bottom: -1, top: 1 };
+    expect(
+      calls.map(({ camera, scissor, ranges }) => ({ camera, scissor, ranges })),
+    ).toEqual([
       {
-        camera: { left: -1, right: 3, bottom: -1, top: 1 },
-        scissor: [0, 0, 128, 256],
+        camera: { left: 0, right: 1, bottom: 0, top: 1 },
+        scissor: null,
+        ranges: [[0, Infinity]],
       },
+      { camera: finer, scissor: null, ranges: [[0, 12]] },
+      { camera: finer, scissor: [0, 0, 128, 256], ranges: [[12, Infinity]] },
     ]);
-    expect(calls.flatMap((c) => c.meshRefs)).toEqual([null, null]);
+    expect(calls.flatMap((c) => c.meshRefs)).toEqual([null, null, null]);
     expect(rt.scissorTest).toBe(false);
+  });
+
+  it("keeps a translucent pick source wholly to its tile with the scissor", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", transparentMesh(), 0);
+    const calls = recordRenders(renderer);
+    const rt = {
+      texture: { needsUpdate: false },
+      width: 256,
+      height: 256,
+      scissor: new Vector4(),
+      scissorTest: false,
+    };
+
+    compositor.renderVectorScenes(
+      [
+        {
+          layerId: "layer-a",
+          sources: [{ tileHandle: 1n, uvOffset: [0, 0], uvScale: [2, 1] }],
+        },
+      ],
+      [rt as never],
+      { antialias: false },
+    );
+
+    expect(calls.map(({ scissor, ranges }) => ({ scissor, ranges }))).toEqual([
+      { scissor: [0, 0, 128, 256], ranges: [[0, Infinity]] },
+    ]);
   });
 
   it("renders pick bakes (antialias: false) straight into the slot target with the framed camera", () => {

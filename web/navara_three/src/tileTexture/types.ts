@@ -15,15 +15,17 @@ import type { ColorRampRow } from "../colorMapAtlas";
  * material's `transparent` option, or a polyline's blurred edge), one of the
  * signals `TileScene.hasTransparentMesh` reads: a translucent layer has all
  * its meshes clipped to their source's tile where sources overlap, and an
- * opaque one only its `drapeClipsToTile` meshes, where a source's tile covers
- * part of the target (see `TileTextureCompositor.renderVectorScenes`).
+ * opaque one only the part from `drapeTileClipStart` on, where a source's
+ * tile covers part of the target (see `TileTextureCompositor.renderVectorScenes`).
  */
 export type DrapeBakedMesh = {
   drapeTransparent: boolean;
-  /** Whether the mesh draws the edges where the tile clip cut its geometry
-   * (a polygon's outline): drawn past its own tile, they show inside the
-   * neighbouring one, so the bake keeps the mesh inside its tile. */
-  drapeClipsToTile?: boolean;
+  /** The first index of the mesh's draw range that draws the lines of
+   * polygon rings, which come after its other lines. A ring runs along the
+   * edges where the tile clip cut its polygon: drawn past its own tile, they
+   * show inside the neighbouring one, so the bake keeps that part inside
+   * its tile. Undefined when the mesh draws no ring. */
+  drapeTileClipStart?: number;
   /** Whether the mesh's bake follows the view's zoom: a line's width is in
    * pixels at that zoom (see `drapeLineScale.ts`), so a tile draping one
    * bakes again when the quantized zoom changes. */

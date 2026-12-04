@@ -99,8 +99,8 @@ export class TileScene extends Scene {
   }
 
   /**
-   * Whether a visible mesh of this scene must stay inside its tile in the
-   * bake (see {@link DrapeBakedMesh}), scanned like
+   * Whether a visible mesh of this scene has a part that must stay inside
+   * its tile in the bake (see {@link DrapeBakedMesh}), scanned like
    * {@link hasTransparentMesh}.
    */
   get hasTileClippedMesh(): boolean {
@@ -123,7 +123,7 @@ export class TileScene extends Scene {
         mesh.material.opacity < 1 ||
         !!mesh.material.userData.defines?.USE_BATCH_SHOW_OPACITY;
       this.zoomDependent ||= !!mesh.drapeZoomDependent;
-      this.tileClipped ||= !!mesh.drapeClipsToTile;
+      this.tileClipped ||= mesh.drapeTileClipStart !== undefined;
     }
   }
 }

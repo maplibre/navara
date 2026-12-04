@@ -90,6 +90,7 @@ mod test {
                 line_distance_and_ends: None,
                 line_progress: None,
                 line_progress_range: None,
+                ring_index_start: None,
             },
         }
     }

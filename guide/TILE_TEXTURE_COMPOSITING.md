@@ -167,12 +167,14 @@ slot:
     where the tile clip cut its ring, inside the neighbor's square. So in a
     layer with a `transparent` mesh (`TileScene.hasTransparentMesh`, read
     from `DrapeBakedMesh.drapeTransparent` since the bake material itself
-    always blends), every mesh is clipped; in an opaque layer only the meshes
-    with `DrapeBakedMesh.drapeClipsToTile` (`TileScene.hasTileClippedMesh`:
-    a draped polyline with `geometryTypes` holding `"polygon"`), and only
-    when a source's square covers part of the target (Geographic terrain).
-    An opaque line stays unclipped: its copies match, and a cap or side
-    reaching over the edge from the neighbor's buffer must be drawn. The
+    always blends), every mesh is clipped; in an opaque layer only the lines
+    of polygon rings, and only when a source's square covers part of the
+    target (Geographic terrain). A draped polyline's flat geometry draws its
+    rings (`PolylineFlags::RING`) after its other lines, from
+    `DrapeBakedMesh.drapeTileClipStart` on (`TileScene.hasTileClippedMesh`),
+    and the bake draws the two parts of the draw range apart. Other opaque
+    lines stay unclipped: their copies match, and a cap or side reaching
+    over the edge from the neighbor's buffer must be drawn. The
     flags are cached until the scene's `revision` moves. Each clipped source
     first draws a color-less quad over its own `[-1, 1]` square that writes
     its stencil ref where no earlier source wrote one, then draws its scene
@@ -185,9 +187,10 @@ slot:
     `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
     exist. They render straight into the slot RT, hard-edged. That RT has no
-    stencil, so a source whose square covers part of the target draws
-    through the scissor set to its square, coarser sources first, so a
-    buffer copy never leaves ids on a neighbor's texels.
+    stencil, so where a source's square covers part of the target, what the
+    display bake clips draws through the scissor set to its square, coarser
+    sources first: a ring's clip edge leaves no ids on a neighbor's texels,
+    and a line's cap that shows past the edge can be picked there.
 
   Do NOT batch a slot's sources into a single `render()` by reparenting their
   scenes under one wrapper: `TileScene`s live as children of their

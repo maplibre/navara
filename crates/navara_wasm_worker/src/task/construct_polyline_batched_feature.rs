@@ -207,11 +207,19 @@ fn construct_flat_polyline(
     let mut line_progress = LineProgressCombiner::new(features.has_line_progress());
     let mut indices = vec![];
     let mut index_offset = 0;
+    let mut ring_index_start = None;
 
-    for idx in 0..features.length {
-        let progress = features.line_progress(idx);
-        let (geometry, batch_index, batch_id, flags) = features.to_transferable_by_index(idx);
+    // The lines of polygon rings go last, so that a bake can keep them inside
+    // their tile apart from the other lines (`ring_index_start`).
+    let mut items: Vec<_> = (0..features.length)
+        .map(|idx| {
+            let progress = features.line_progress(idx);
+            (progress, features.to_transferable_by_index(idx))
+        })
+        .collect();
+    items.sort_by_key(|(_, (_, _, _, flags))| flags.ring);
 
+    for (progress, (geometry, batch_index, batch_id, flags)) in items {
         let Some(mut constructed_geometry) =
             construct_flat_polyline_feature(geometry, &material, flags, progress)
         else {
@@ -295,6 +303,9 @@ fn construct_flat_polyline(
             .data
             .append(&mut batch_indices);
 
+        if flags.ring && ring_index_start.is_none() {
+            ring_index_start = Some(indices.len() as u32);
+        }
         if index_offset == 0 {
             indices.append(&mut constructed_geometry.indices);
         } else {
@@ -314,7 +325,8 @@ fn construct_flat_polyline(
             None,
             PolylineGeometry::new(combined_attributes.into(), indices),
         )
-        .with_line_progress_range(progress_range),
+        .with_line_progress_range(progress_range)
+        .with_ring_index_start(ring_index_start),
     )
 }
 
@@ -420,6 +432,51 @@ mod tests {
         let (combined, range) = combiner.finish(2);
         assert_eq!(combined.unwrap().data, vec![-1.; 4]);
         assert_eq!(range, None);
+    }
+
+    /// The lines of a batch's polygon rings come after its other lines, from
+    /// `ring_index_start` on, whatever order the batch holds them in.
+    #[test]
+    fn flat_rings_come_after_the_lines() {
+        use navara_feature_component::batch::BatchIndex;
+        use navara_feature_component::polyline::construct_flat_polyline_feature;
+        use navara_geometry::PolylineFlags;
+
+        let line = PolylineFlags {
+            ring: false,
+            ends: Some((true, true)),
+        };
+        let ring = PolylineFlags::RING;
+        let items = [
+            (
+                ring,
+                vec![0., 0., 0., 10., 0., 0., 10., 10., 0., 0., 0., 0.],
+            ),
+            (line, vec![0., 20., 0., 30., 20., 0.]),
+            (line, vec![0., 40., 0., 30., 45., 0., 60., 40., 0.]),
+        ];
+        let material = navara_material::PolylineMaterial::default();
+        let indices = |flags, points: &Vec<f64>| {
+            construct_flat_polyline_feature(points.clone(), &material, flags, None)
+                .unwrap()
+                .indices
+                .len() as u32
+        };
+        let lines: u32 = items[1..].iter().map(|(f, p)| indices(*f, p)).sum();
+
+        let mut batch = TransferablePolylineBatchedFeature::empty(items.len());
+        for (i, (flags, points)) in items.iter().enumerate() {
+            batch.add(&mut points.clone(), BatchIndex(i as u32), *flags);
+        }
+        batch.add_batch_id(&mut vec![0, 1, 2]);
+        let built = construct_flat_polyline(batch, material.clone().into()).unwrap();
+        assert_eq!(built.ring_index_start(), Some(lines));
+
+        let mut no_ring = TransferablePolylineBatchedFeature::empty(1);
+        no_ring.add(&mut items[1].1.clone(), BatchIndex(0), line);
+        no_ring.add_batch_id(&mut vec![0]);
+        let built = construct_flat_polyline(no_ring, material.into()).unwrap();
+        assert_eq!(built.ring_index_start(), None);
     }
 
     #[test]

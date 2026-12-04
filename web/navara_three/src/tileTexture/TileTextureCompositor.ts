@@ -384,13 +384,14 @@ export class TileTextureCompositor {
    * translucent layer twice along every tile seam, so in a layer with a
    * `transparent` mesh each source first claims its own tile frame in the
    * stencil, minus what earlier sources claimed, and draws only there. An
-   * opaque layer clips the same way, but only its polygon outlines
-   * (`DrapeBakedMesh.drapeClipsToTile`) and only where a source's tile covers
-   * part of the target: an outline's clip edge would show inside the
+   * opaque layer clips the same way, but only the lines of its polygon rings
+   * (`DrapeBakedMesh.drapeTileClipStart`) and only where a source's tile
+   * covers part of the target: a ring's clip edge would show inside the
    * neighbor, while a line reaching over the edge from the neighbor's buffer
    * must be drawn. Finer sources go first, so an ancestor fills only the
-   * gaps. A pick bake has no stencil: each source whose tile covers part of
-   * the target draws inside its tile through the scissor, coarser first. A
+   * gaps. A pick bake has no stencil: where a source's tile covers part of
+   * the target, the parts the display bake clips draw inside the tile through
+   * the scissor, coarser sources first. A
    * source whose scene hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
    * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
@@ -452,12 +453,12 @@ export class TileTextureCompositor {
         // What a source draws past its own tile (its clip buffer) lands on
         // its neighbour's texels. A translucent layer would blend there
         // twice, so all its meshes are clipped to their tile; in an opaque
-        // layer the copies match, except a polygon outline along the clip
+        // layer the copies match, except a polygon ring's line along the clip
         // edge, which shows only where a source's tile covers part of the
-        // target. Lines stay unclipped, so a cap or side reaching over the
-        // edge from a neighbour's buffer is drawn. Only the MSAA target has
-        // a stencil buffer; a pick bake keeps each source to its tile with
-        // the scissor instead.
+        // target. Other lines stay unclipped, so a cap or side reaching over
+        // the edge from a neighbour's buffer is drawn. Only the MSAA target
+        // has a stencil buffer; a pick bake keeps the same parts to their
+        // tile with the scissor instead.
         const transparent = sources.some((s) => s.scene.hasTransparentMesh);
         const pastItsTile = sources.some(framesPastItsTile);
         const clip =
@@ -479,19 +480,34 @@ export class TileTextureCompositor {
         return () => {
           sources.forEach((s, i) => {
             const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
+            const render = () => this.renderer.render(s.scene, camera);
+            // Draws what stays inside the source's tile (every mesh of a
+            // translucent layer, an opaque one's ring lines) between `limit`
+            // and `unlimit`, and the rest outside them.
+            const renderClipped = (limit: () => void, unlimit: () => void) => {
+              if (!transparent && !s.scene.hasTileClippedMesh) return render();
+              if (!transparent) renderTileClipPart(s.scene, false, render);
+              limit();
+              if (transparent) render();
+              else renderTileClipPart(s.scene, true, render);
+              unlimit();
+            };
             if (!clip) {
-              const scissored = !antialias && framesPastItsTile(s);
-              if (scissored) this.scissorToSourceTile(s);
-              this.renderer.render(s.scene, camera);
-              if (scissored) this.scissorToSourceTile(null);
+              if (antialias || !framesPastItsTile(s)) render();
+              else
+                renderClipped(
+                  () => this.scissorToSourceTile(s),
+                  () => this.scissorToSourceTile(null),
+                );
               return;
             }
             const ref = FIRST_SOURCE_STENCIL_REF - i;
             this.stencilClaimMaterial.stencilRef = ref;
             this.renderer.render(this.stencilClaimScene, camera);
-            setStencilRef(s.scene, ref, transparent);
-            this.renderer.render(s.scene, camera);
-            setStencilRef(s.scene, null, true);
+            renderClipped(
+              () => setStencilRef(s.scene, ref, transparent),
+              () => setStencilRef(s.scene, null, true),
+            );
           });
         };
       },
@@ -972,13 +988,17 @@ function framesPastItsTile({
 }
 
 /** Clip a vector scene's draws to the texels whose stencil equals `ref`, or
- * lift the clip with `null`: every mesh with `all`, else only the meshes that
- * must stay inside their tile (`DrapeBakedMesh.drapeClipsToTile`). */
+ * lift the clip with `null`: every mesh with `all`, else only the meshes with
+ * a part that must stay inside their tile (`DrapeBakedMesh.drapeTileClipStart`). */
 const setStencilRef = (scene: Object3D, ref: number | null, all: boolean) => {
   scene.traverse((object) => {
     const material = (object as Partial<Mesh>).material;
     if (!material) return;
-    if (!all && !(object as Partial<DrapeBakedMesh>).drapeClipsToTile) return;
+    if (
+      !all &&
+      (object as Partial<DrapeBakedMesh>).drapeTileClipStart === undefined
+    )
+      return;
     for (const m of Array.isArray(material) ? material : [material]) {
       m.stencilWrite = ref !== null;
       if (ref === null) continue;
@@ -986,4 +1006,38 @@ const setStencilRef = (scene: Object3D, ref: number | null, all: boolean) => {
       m.stencilRef = ref;
     }
   });
+};
+
+/** Draw `scene` through `render` with only the part of each mesh that must
+ * stay inside its tile (`DrapeBakedMesh.drapeTileClipStart` onwards) when
+ * `clipped`, or only the rest, then restore the draw ranges and visibility. */
+const renderTileClipPart = (
+  scene: Object3D,
+  clipped: boolean,
+  render: () => void,
+) => {
+  const restore: (() => void)[] = [];
+  scene.traverse((object) => {
+    const mesh = object as Partial<Mesh & DrapeBakedMesh>;
+    if (!mesh.geometry || !object.visible) return;
+    const start = mesh.drapeTileClipStart;
+    if (start === undefined) {
+      if (!clipped) return;
+      object.visible = false;
+      restore.push(() => (object.visible = true));
+      return;
+    }
+    const range = mesh.geometry.drawRange;
+    const { start: rangeStart, count: rangeCount } = range;
+    const rangeEnd = rangeStart + rangeCount;
+    const split = Math.min(Math.max(start, rangeStart), rangeEnd);
+    if (clipped) range.start = split;
+    range.count = clipped ? rangeEnd - split : split - rangeStart;
+    restore.push(() => {
+      range.start = rangeStart;
+      range.count = rangeCount;
+    });
+  });
+  render();
+  for (const undo of restore) undo();
 };

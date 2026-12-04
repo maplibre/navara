@@ -962,6 +962,7 @@ async function processConstructPolylineBatchedFeature(
         lineProgress && result.line_progress_range
           ? new Float32Array(result.line_progress_range)
           : undefined,
+        result.ring_index_start,
       );
 
       const extent = result.extent;
