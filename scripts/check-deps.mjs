@@ -671,7 +671,7 @@ function fromToolTable(value, step, keys) {
   const exact = new RegExp(
     `^${name}=\\$\\(node scripts/tools\\.mjs list(?: [A-Za-z0-9_-]+)+\\)\\necho "${name}=\\$${name}" >> "\\$GITHUB_OUTPUT"\\n*$`,
   );
-  return Boolean(run?.block && exact.test(run.value));
+  return Boolean(run && exact.test(run.value));
 }
 
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */

@@ -1,10 +1,13 @@
 // node --test scripts/tools.test.mjs
 //
-// tools.mjs runs on a temporary checkout with a fake `cargo` and fake tool
-// binaries on a PATH that holds nothing else, so nothing is installed.
+// tools.mjs runs on a temporary checkout with a fake `cargo`, a cargo home
+// and fake tool binaries, on a PATH that holds nothing else, so nothing is
+// installed.
 //
-// Faults planted by hand in tools.mjs, one at a time, each caught by the
-// test named:
+// Faults planted by hand in tools.mjs, one at a time against the current
+// code, each caught by the test named (48 faults, all caught; three missed at
+// first, a sub-table after the table and, twice, cargo's record taken before
+// the version a binary prints, made the tests stricter):
 // The table and Cargo.lock
 //   a sub-table header, the table given twice (a dotted key, then the
 //   header, included), an entry given twice, a value that is not a plain
@@ -16,35 +19,42 @@
 //   a non-exact version accepted, wasm-bindgen-cli accepted in the table,
 //   no table accepted, Cargo.lock with two or no wasm-bindgen accepted, a
 //   missing Cargo.lock accepted -> "exits 2 on a table or Cargo.lock it
-//   cannot use" (6).
+//   cannot use" (6); Cargo.lock read for every command -> "a command without
+//   wasm-bindgen-cli does not read Cargo.lock".
 // list
 //   the table order or wasm-bindgen-cli's place changed, a separator other
 //   than ", ", names ignored, an unknown name or an option accepted, an
 //   unknown command run -> "list prints the install-action form ..." and
 //   "exits 2 on a usage error" (6).
 // check
-//   ENOENT read as installed, cargo's "no such command" read as installed,
-//   `cargo-<sub> --version` run directly instead of `cargo <sub> --version`,
-//   another version accepted, the `cargo install --list` fallback dropped,
-//   the fallback used before the binary's own version, "cannot be read" read
-//   as a match, the finding's place (Cargo.lock for wasm-bindgen-cli) or its
-//   install command changed, exit 0 with a finding -> "check exits 0 when
-//   every tool matches ...", "check names each missing or mismatched tool
-//   ..." and "a binary that prints no version ..." (10).
+//   a missing binary taken as installed, another version accepted, the
+//   finding's place (Cargo.lock for wasm-bindgen-cli) or its install command
+//   changed, exit 0 with a finding -> "check names each missing or
+//   mismatched tool ..." (5); a subcommand asked through the `cargo` proxy
+//   -> "check exits 0 when every tool matches, running each binary itself
+//   ..."; the first x.y.z of stdout taken -> "the version is the tool's own
+//   line ..."; cargo's record dropped, taken before the version a binary
+//   prints, or taken for a binary that is not cargo's, an unreadable version
+//   read as a match -> "cargo's record stands for a binary that prints no
+//   version only when that binary is cargo's" (4); a shadowed tool reported
+//   as cargo-fixable, the shadow's fix naming the wrong directory -> it and
+//   "a binary that runs ahead of cargo's on PATH ..." (2); cargo's bin not
+//   searched first for a subcommand off PATH -> "a tool cargo would install
+//   off PATH is reported, not installed".
 // install
 //   a matching tool installed again, no check after installing (exit 0
 //   while a tool still differs), a failed cargo install going on to the next
 //   tool -> "install runs cargo install ..." and "a failed cargo install
-//   exits 2 ..." (3).
+//   exits 2 ..." (3); install run for a tool cargo cannot fix -> "a binary
+//   that runs ahead of cargo's ..." and "a tool cargo would install off PATH
+//   ...".
 // requireTool and chromePaths
 //   a required missing tool exiting 1 or without its hint, an optional one
-//   exiting or returning a path, `paths` tried after PATH or not at all, a
-//   file without the execute bit taken as the tool, a call without a hint
-//   accepted, a platform's Chrome path changed -> "requireTool ..." and
+//   exiting or returning a path, `paths` not tried or PATH searched besides
+//   them, a file without the execute bit taken as the tool, a call without a
+//   hint accepted, a platform's Chrome path changed -> "requireTool ..." and
 //   "chromePaths names ..." (9).
-// 42 faults, all caught; the two missed at first (a sub-table after the
-// table, the fallback before the binary's version) made the tests stricter. The
-// main-module guard is checked by entry-guard.test.mjs.
+// The main-module guard is checked by entry-guard.test.mjs.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -343,6 +353,8 @@ test("cargo's record stands for a binary that prints no version only when that b
       ...ALL,
       plain: { version: "2.0.0", silent: true, record: "1.0.0" },
       "wasm-bindgen": { version: "0.2.127", silent: true, record: null },
+      // The version a binary prints wins over cargo's record.
+      "cargo-mk": { version: "1.0.0", record: "0.9.0" },
     },
   });
   // A silent binary ahead of cargo's own copy, which cargo recorded at 3.0.0.
@@ -381,9 +393,10 @@ test("a binary that runs ahead of cargo's on PATH is named with the fix, and ins
 
 test("a tool cargo would install off PATH is reported, not installed", (t) => {
   const { root, run } = checkout(t, { tools: { ...ALL, plain: { version: "2.0.0", at: "path" } } });
-  const r = run(["install", "plain", "silent"], { cargoOffPath: true });
+  const r = run(["install", "plain", "silent", "cargo-mk"], { cargoOffPath: true });
   assert.equal(r.status, 1, r.out + r.err);
-  // plain runs from bin at the right version; silent is cargo's but cannot run.
+  // plain runs from bin at the right version; cargo finds its own cargo-mk
+  // off PATH, as cargo looks in its bin first; silent is cargo's but cannot run.
   assert.equal(
     r.out,
     `tools Cargo.toml:7 silent@3.0.0 is not installed where PATH finds it: cargo installs into ${join(root, "cargo-home/bin")}, which is not on PATH: add it to PATH\n`,

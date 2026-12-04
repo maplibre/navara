@@ -137,6 +137,15 @@
 //   them in path order, a directory's files after a file that sorts before
 //   it included); a git grep failure other than "no match" taken as no
 //   match (no fixture makes git grep fail once ls-files and ls-tree ran).
+// Planted after the review, 8 faults, all caught: by "a fed install-action
+// takes only the exact list step of its own job ...", an id of another job
+// or of a later step accepted (2); by it and "install-action fed by a step
+// ...", any run that mentions tools.mjs list accepted; by "exits 2 when the
+// checkout declares no tool, or its root Cargo.toml has no tools table", a
+// root Cargo.toml without the table accepted, the table asked for without a
+// root Cargo.toml, no declaration accepted (3); by the summary lines of
+// "nothing is listed under --all or without a base" and four others, the
+// declarations counted in the change checks only, the counts left out (2).
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -1207,6 +1216,9 @@ test("a fed install-action takes only the exact list step of its own job: no app
         "  b:",
         "    steps:",
         ...install("${{ steps.tools.outputs.list }}"), // 21-23
+        // A step after the install has not run when it starts.
+        ...install("${{ steps.later.outputs.list }}"), // 24-26
+        ...listStep("later", 'echo "list=$list" >> "$GITHUB_OUTPUT"'), // 27-30
         "",
       ].join("\n"),
     }),
@@ -1214,7 +1226,7 @@ test("a fed install-action takes only the exact list step of its own job: no app
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(
     r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
-    ["dep-readable .github/workflows/ci.yml:18", "dep-readable .github/workflows/ci.yml:23"],
+    ["dep-readable .github/workflows/ci.yml:18", "dep-readable .github/workflows/ci.yml:23", "dep-readable .github/workflows/ci.yml:26"],
   );
 });
 
