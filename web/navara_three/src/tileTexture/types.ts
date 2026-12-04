@@ -23,10 +23,6 @@ export type DrapeBakedMesh = {
    * pixels at that zoom (see `drapeLineScale.ts`), so a tile draping one
    * bakes again when the quantized zoom changes. */
   drapeZoomDependent?: boolean;
-  /** Whether the mesh draws strokes: an opaque bake draws every source's
-   * fills before any source's strokes, so one source's fill does not cover a
-   * stroke another source draws over its tile. */
-  drapeStroke?: boolean;
   /** Whether the mesh draws a dash pattern, which `TileScene.hasDashedMesh`
    * reads: each source's copy of a line starts its dashes where its clip cut
    * it, so two copies over the same texels draw different dashes, and the

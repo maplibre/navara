@@ -179,9 +179,13 @@ slot:
     simplified outline doesn't match the finer copy anyway. Any other layer
     draws unclipped, coarser sources first, so a cap or side reaching over
     the edge from the neighbor's buffer is drawn: every source's fills, then
-    every source's strokes (`DrapeBakedMesh.drapeStroke`), each mesh in one
-    draw, so one source's fill does not cover a stroke another source draws
-    over its tile. The lines it draws from polygon rings come without the
+    every source's ring strokes (the meshes at `STROKE_RENDER_ORDER`), each
+    mesh in one draw, so one source's fill does not cover a stroke another
+    source draws over its tile. One source's render already draws its strokes
+    after its fills by that render order, and three resolves the
+    multisampled target after every `render()`, so a slot of one source
+    takes one render and only a slot of several renders each source twice.
+    The lines it draws from polygon rings come without the
     edges the tile clip drew, as those would show inside the neighbor's
     square. A GeoJSON source's clip marks them (`TileRing::clip_edges`, read
     by `draped_ring_runs` in `navara_geojson`), so a polygon's own edge on

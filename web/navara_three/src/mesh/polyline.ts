@@ -820,9 +820,6 @@ export class PolylineMesh
   /** See {@link DrapeBakedMesh}. A draped line's width follows the zoom. */
   readonly drapeZoomDependent = true;
 
-  /** See {@link DrapeBakedMesh}. */
-  readonly drapeStroke = true;
-
   /** See {@link DrapeBakedMesh}: the material or a feature sets a dash
    * pattern. */
   get drapeDashed(): boolean {

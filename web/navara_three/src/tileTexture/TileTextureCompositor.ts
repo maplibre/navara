@@ -37,6 +37,7 @@ import {
   type CompositeUniformTarget,
   type CoreUniformMutates,
 } from "../material/enhancer/tileComposite";
+import { STROKE_RENDER_ORDER } from "../renderOrder";
 import {
   type TexturizedSceneByTileCoordinates,
   type TileScene,
@@ -56,7 +57,6 @@ import type {
   CompositeGlobals,
   CompositeOutputs,
   DirtyReason,
-  DrapeBakedMesh,
 } from "./types";
 
 const PREV_CLEAR_COLOR = new Color();
@@ -215,6 +215,8 @@ export class TileTextureCompositor {
   // don't render don't pay the allocation).
   private readonly quadScene = new Scene();
   private readonly quadCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+  // Rendered to resolve the MSAA bake target (see `drawResolvingOnce`).
+  private readonly emptyScene = new Scene();
   private readonly quadMesh: Mesh;
   private readonly materialCache = new Map<string, CachedMaterial>();
   // Drape render targets this compositor has ever rendered to. three.js
@@ -392,8 +394,10 @@ export class TileTextureCompositor {
    * edge from the neighbor's buffer is drawn; its polygon rings come without
    * the edges the tile clip cut (`draped_ring_runs` in `navara_geojson`,
    * `draped_ring_boundary_runs` for vector tiles). It draws every source's
-   * fills before any source's strokes, so one source's fill does not cover a
-   * stroke another draws over its tile. A pick bake has no stencil, so it
+   * fills before any source's ring strokes, so one source's fill does not
+   * cover a stroke another draws over its tile: the strokes are the meshes
+   * at `STROKE_RENDER_ORDER`, which one source's render draws after its
+   * fills too, so a source alone is drawn in one render. A pick bake has no stencil, so it
    * draws a clipped layer coarser first, each source after the first
    * clearing and then drawing its own tile through the scissor, which leaves
    * the same texels to each source as the claims do. A source whose scene
@@ -482,7 +486,15 @@ export class TileTextureCompositor {
           if (!clipped) {
             // Every source's fills, then every source's strokes, so a
             // source's fill does not cover the stroke a coarser source drew
-            // over its tile. Each mesh draws once.
+            // over its tile. Each mesh draws once. Three resolves the
+            // multisampled target after each render, so a source alone,
+            // whose render order already draws its strokes last, takes one.
+            if (sources.length === 1) {
+              const [s] = sources;
+              const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
+              this.renderer.render(s.scene, camera);
+              return;
+            }
             for (const strokes of [false, true]) {
               for (const s of sources) {
                 const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
@@ -656,7 +668,7 @@ export class TileTextureCompositor {
         this.renderer.setRenderTarget(intermediate);
         this.renderer.setClearColor(0x000, 0);
         this.renderer.clear();
-        draw();
+        this.drawResolvingOnce(intermediate, draw);
         this.renderer.setRenderTarget(renderTarget);
         this.drawMsaaResolveQuad(intermediate.texture);
       } else {
@@ -672,6 +684,28 @@ export class TileTextureCompositor {
     this.renderer.autoClear = prevAutoClear;
     this.renderer.setRenderTarget(prevTarget);
     this.renderer.setClearColor(prevClear, prevClearAlpha);
+  }
+
+  /**
+   * Run a slot's draws into the bound multisampled `target`, then resolve it
+   * once. Three resolves a target whose `samples` is above 0 at the end of
+   * every `render()` (`WebGLTextures.updateMultisampleRenderTarget`), and
+   * reads `samples` otherwise only when it binds or sets up the target, so
+   * with `samples` at 0 the draws land in the bound multisampled buffers
+   * unresolved; an empty render with it restored resolves the image they
+   * accumulated. A slot draws a source in up to two renders (its stencil
+   * claim or its fills, then the rest), and a resolve after each would copy
+   * the whole target for nothing.
+   */
+  private drawResolvingOnce(target: WebGLRenderTarget, draw: () => void) {
+    const { samples } = target;
+    target.samples = 0;
+    try {
+      draw();
+    } finally {
+      target.samples = samples;
+    }
+    this.renderer.render(this.emptyScene, this.quadCamera);
   }
 
   /** Copy a resolved MSAA image into the current render target, dividing
@@ -991,9 +1025,10 @@ function framesPastItsTile({
   );
 }
 
-/** Render the visible strokes of a vector scene, or its other visible meshes
- * (see `DrapeBakedMesh.drapeStroke`), hiding the rest for the draw; nothing
- * when it has none. */
+/** Render the visible strokes of a vector scene, the meshes at
+ * `STROKE_RENDER_ORDER` (polylines stroking polygon rings, see
+ * `event/feature.ts`), or its other visible meshes, hiding the rest for the
+ * draw; nothing when it has none. */
 function renderMeshes(
   renderer: WebGLRenderer,
   scene: Scene,
@@ -1004,7 +1039,7 @@ function renderMeshes(
   let drawn = false;
   for (const object of scene.children) {
     if (!object.visible) continue;
-    if (!!(object as Partial<DrapeBakedMesh>).drapeStroke === strokes) {
+    if (object.renderOrder >= STROKE_RENDER_ORDER === strokes) {
       drawn = true;
     } else {
       object.visible = false;

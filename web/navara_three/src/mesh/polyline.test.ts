@@ -151,7 +151,7 @@ describe("PolylineMesh drape flags", () => {
     releaseLineDash: () => {},
   });
 
-  it("draws strokes, and marks its drape scene dashed once a feature sets a pattern", () => {
+  it("marks its drape scene dashed once a feature sets a pattern", () => {
     const { mesh } = drapedPolyline(0, dashAtlas());
     withBatchTexture(mesh, 2);
     landAllBatchWrites();
@@ -162,7 +162,6 @@ describe("PolylineMesh drape flags", () => {
       scene.revision++;
     });
 
-    expect(mesh.drapeStroke).toBe(true);
     expect(scene.hasDashedMesh).toBe(false);
     // A cap alone draws no dashes.
     mesh._setFeatureLineDash(0, undefined, "round");

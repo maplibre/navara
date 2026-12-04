@@ -8,6 +8,7 @@ import {
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
+import { FEATURE_RENDER_ORDER, STROKE_RENDER_ORDER } from "../renderOrder";
 import { TexturizedSceneByTileCoordinates } from "../scene";
 import { createTestTileHandler } from "../test-utils/engine";
 
@@ -84,12 +85,17 @@ function transparentMesh() {
 
 /** A line mesh drawing a dash pattern (see `DrapeBakedMesh`). */
 function dashedMesh() {
-  return Object.assign(mesh(), { drapeStroke: true, drapeDashed: true });
+  return Object.assign(mesh(), { drapeDashed: true });
 }
 
-/** A named mesh, a stroke or a fill (see `DrapeBakedMesh`). */
+/** A named mesh: a stroke of polygon rings, drawn at the stroke render order
+ * (`event/feature.ts`), or anything else, a fill or a line, at the feature
+ * order. */
 function namedMesh(name: string, stroke: boolean) {
-  return Object.assign(mesh(), { name, drapeStroke: stroke });
+  return Object.assign(mesh(), {
+    name,
+    renderOrder: stroke ? STROKE_RENDER_ORDER : FEATURE_RENDER_ORDER,
+  });
 }
 
 const emptyPlan = { rasterCount: 0, vectorCount: 0, boundary: 2, slots: [] };
@@ -238,6 +244,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       stencilRef: number | null;
       scissor: number[] | null;
       visible: string[];
+      samples: number | null;
     }[] = [];
     renderer.render.mockImplementation((scene, camera) => {
       const { left, right, bottom, top } = camera as {
@@ -257,6 +264,9 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
         visible: (scene as Scene).children
           .filter((child) => child.visible)
           .map((child) => child.name),
+        samples:
+          (renderer.currentTarget as { samples?: number } | null)?.samples ??
+          null,
       });
     });
     return calls;
@@ -373,6 +383,11 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       texturizedScenes.add(1n, "layer-a", meshes[1], 0);
       texturizedScenes.add(2n, "layer-a", meshes[2], 0);
       texturizedScenes.add(2n, "layer-a", meshes[3], 0);
+      // A line of the layer's line strings draws at the feature order, so it
+      // stacks among the fills as it does in one source's render.
+      const line = namedMesh("finer line", false);
+      texturizedScenes.add(2n, "layer-a", line, 0);
+      meshes.push(line);
       // A hidden feature's mesh stays out of both passes, and hidden.
       const hidden = Object.assign(namedMesh("hidden fill", false), {
         visible: false,
@@ -406,7 +421,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
         },
         {
           camera: finer,
-          visible: ["finer fill"],
+          visible: ["finer fill", "finer line"],
           stencilRef: null,
           scissor: null,
         },
@@ -425,6 +440,34 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       ]);
       expect(meshes.every((m) => m.visible)).toBe(true);
       expect(hidden.visible).toBe(false);
+    }
+  });
+
+  it("draws a single source's fills and strokes in one render, stacked by render order", () => {
+    // Three resolves the multisampled bake target after each render, so a
+    // source alone takes one: its render order already draws its strokes
+    // over its fills, as the passes over several sources do.
+    for (const antialias of [true, false]) {
+      const { compositor, renderer, texturizedScenes } = setup();
+      texturizedScenes.add(1n, "layer-a", namedMesh("fill", false), 0);
+      texturizedScenes.add(1n, "layer-a", namedMesh("stroke", true), 0);
+      const calls = recordRenders(renderer);
+
+      compositor.renderVectorScenes(
+        [
+          {
+            layerId: "layer-a",
+            sources: [{ tileHandle: 1n, uvOffset: [0, 0], uvScale: [1, 1] }],
+          },
+        ],
+        [(antialias ? fakeRT() : pickRT()) as never],
+        { antialias },
+      );
+
+      const scenes = calls.filter((c) => c.visible.some((name) => name));
+      expect(scenes.map(({ visible }) => visible)).toEqual([
+        ["fill", "stroke"],
+      ]);
     }
   });
 
@@ -523,10 +566,11 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       [rt0 as never, rt1 as never],
     );
 
-    // Per populated slot: one scene render into the shared MSAA target plus
-    // one resolve copy into the slot target; only the MSAA target is cleared
-    // (the full-frame resolve overwrites the slot target).
-    expect(calls.length).toBe(4);
+    // Per populated slot: one scene render into the shared MSAA target, the
+    // empty render that resolves it, and one resolve copy into the slot
+    // target; only the MSAA target is cleared (the full-frame resolve
+    // overwrites the slot target).
+    expect(calls.length).toBe(6);
     expect(renderer.clear).toHaveBeenCalledTimes(2);
     const msaa = calls[0].target as {
       samples?: number;
@@ -534,13 +578,55 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     };
     expect(msaa.samples).toBe(DRAPE_BAKE_SAMPLES);
     expect(msaa.stencilBuffer).toBe(true);
-    expect(calls.map((c) => c.target)).toEqual([msaa, rt0, msaa, rt1]);
+    expect(calls.map((c) => c.target)).toEqual([
+      msaa,
+      msaa,
+      rt0,
+      msaa,
+      msaa,
+      rt1,
+    ]);
     expect(
       (rt0 as { texture: { needsUpdate: boolean } }).texture.needsUpdate,
     ).toBe(true);
     expect(
       (rt1 as { texture: { needsUpdate: boolean } }).texture.needsUpdate,
     ).toBe(true);
+  });
+
+  it("resolves the MSAA target once per slot, after all of its sources' passes", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", namedMesh("ancestor fill", false), 0);
+    texturizedScenes.add(1n, "layer-a", namedMesh("ancestor stroke", true), 0);
+    texturizedScenes.add(2n, "layer-a", namedMesh("finer fill", false), 0);
+    texturizedScenes.add(2n, "layer-a", namedMesh("finer stroke", true), 0);
+    const calls = recordRenders(renderer);
+    const rt = fakeRT();
+
+    compositor.renderVectorScenes(
+      [{ layerId: "layer-a", sources: finerAndAncestor }],
+      [rt as never],
+    );
+
+    // Three resolves a multisampled target after each render: the passes
+    // draw with its samples held at 0, so the one render that resolves it
+    // is the empty one after them; then the copy into the slot target.
+    const msaa = calls[0].target as { samples: number };
+    expect(
+      calls.map(({ target, samples, visible }) => ({
+        into: target === msaa ? "msaa" : target === rt ? "slot" : "other",
+        samples,
+        drawn: visible.filter((name) => name).length,
+      })),
+    ).toEqual([
+      { into: "msaa", samples: 0, drawn: 1 },
+      { into: "msaa", samples: 0, drawn: 1 },
+      { into: "msaa", samples: 0, drawn: 1 },
+      { into: "msaa", samples: 0, drawn: 1 },
+      { into: "msaa", samples: DRAPE_BAKE_SAMPLES, drawn: 0 },
+      { into: "slot", samples: null, drawn: 0 },
+    ]);
+    expect(msaa.samples).toBe(DRAPE_BAKE_SAMPLES);
   });
 
   it("accumulates a layer's N:M sources into the MSAA target, clearing it once", () => {
@@ -569,12 +655,12 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     // instead of wiping it, then one resolve copy. autoClear restored. An
     // opaque layer draws its overlaps unclipped: a duplicate covers an
     // identical texel.
-    expect(calls.length).toBe(3);
+    expect(calls.length).toBe(4);
     expect(renderer.clear).toHaveBeenCalledTimes(1);
     expect(calls[0].camera).toEqual({ left: -1, right: 0, bottom: -1, top: 1 });
     expect(calls[1].camera).toEqual({ left: 0, right: 1, bottom: -1, top: 1 });
     expect(calls[0].target).toBe(calls[1].target);
-    expect(calls.map((c) => c.stencilRef)).toEqual([null, null, null]);
+    expect(calls.map((c) => c.stencilRef)).toEqual([null, null, null, null]);
     expect(renderer.autoClear).toBe(true);
   });
 
@@ -658,11 +744,11 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     );
 
     // Scene render through the camera window [-1,0]×[0,1] (matches
-    // ortho_camera_transform for the NW sub-tile), then the full-frame
-    // resolve copy.
-    expect(calls.length).toBe(2);
+    // ortho_camera_transform for the NW sub-tile), then the empty render
+    // resolving the MSAA target and the full-frame resolve copy.
+    expect(calls.length).toBe(3);
     expect(calls[0].camera).toEqual({ left: -1, right: 0, bottom: 0, top: 1 });
-    expect(calls[1].camera).toEqual({ left: -1, right: 1, bottom: -1, top: 1 });
+    expect(calls[2].camera).toEqual({ left: -1, right: 1, bottom: -1, top: 1 });
   });
 
   it("renders pick bakes (antialias: false) straight into the slot target with the framed camera", () => {
@@ -715,7 +801,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     ];
     const rt = fakeRT();
     compositor.renderVectorScenes(slots, [rt as never]);
-    expect(renderer.render).toHaveBeenCalledTimes(2);
+    expect(renderer.render).toHaveBeenCalledTimes(3);
     expect(renderer.clear).toHaveBeenCalledTimes(1);
 
     // The scene went away: the stale bake is wiped (one more clear, straight
@@ -723,7 +809,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     // renders.
     texturizedScenes.removeMesh(1n, "layer-a", m);
     compositor.renderVectorScenes(slots, [rt as never]);
-    expect(renderer.render).toHaveBeenCalledTimes(2);
+    expect(renderer.render).toHaveBeenCalledTimes(3);
     expect(renderer.clear).toHaveBeenCalledTimes(2);
   });
 
@@ -754,13 +840,13 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
       ],
       [rt as never],
     );
-    expect(renderer.render).toHaveBeenCalledTimes(2);
+    expect(renderer.render).toHaveBeenCalledTimes(3);
     expect(renderer.clear).toHaveBeenCalledTimes(1);
 
     // The slot disappeared: the stale bake must be wiped so the atlas doesn't
     // composite outdated content (one more clear; no MSAA involvement).
     compositor.renderVectorScenes([], [rt as never]);
-    expect(renderer.render).toHaveBeenCalledTimes(2);
+    expect(renderer.render).toHaveBeenCalledTimes(3);
     expect(renderer.clear).toHaveBeenCalledTimes(2);
   });
 
@@ -790,7 +876,7 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     compositor.renderVectorScenes(slots, [fakeRT() as never]);
 
     // The scene and the MSAA resolve quad of each bake.
-    expect(scales).toEqual([0.25, 0.25, 1, 1]);
+    expect(scales).toEqual([0.25, 0.25, 0.25, 1, 1, 1]);
   });
 
   it("leaves a never-touched target alone while its source scene hasn't reached the cache", () => {
