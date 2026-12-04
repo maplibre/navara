@@ -486,9 +486,8 @@ export class TileTextureCompositor {
           if (!clipped) {
             // Every source's fills, then every source's strokes, so a
             // source's fill does not cover the stroke a coarser source drew
-            // over its tile. Each mesh draws once. Three resolves the
-            // multisampled target after each render, so a source alone,
-            // whose render order already draws its strokes last, takes one.
+            // over its tile. Each mesh draws once. A source alone takes one
+            // render: its render order already draws its strokes last.
             if (sources.length === 1) {
               const [s] = sources;
               const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);

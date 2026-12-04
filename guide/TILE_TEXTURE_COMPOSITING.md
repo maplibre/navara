@@ -143,7 +143,11 @@ slot:
   depth-stencil buffer for the source clip below — the flat bake shaders have
   no analytic edge AA, so geometric edges are resolved at bake time;
   multisample contents persist across the per-source `render()` calls on
-  WebGL2) and copies the resolved image into the slot's plain RT. Setting `samples` on the per-tile targets instead quintupled
+  WebGL2), resolves it once (`drawResolvingOnce`: three resolves a target
+  with `samples` at the end of every `render()`, so the slot's renders run
+  with `samples` held at 0, which three reads otherwise only to bind and set
+  up the target, and an empty render then resolves it) and copies the
+  resolved image into the slot's plain RT. Setting `samples` on the per-tile targets instead quintupled
   every drape target's GPU footprint, starving the tile memory budget and
   stalling terrain refinement (the drape then stayed coarse however far the
   camera zoomed); the shared target is a single fixed allocation, reported to
@@ -182,9 +186,8 @@ slot:
     every source's ring strokes (the meshes at `STROKE_RENDER_ORDER`), each
     mesh in one draw, so one source's fill does not cover a stroke another
     source draws over its tile. One source's render already draws its strokes
-    after its fills by that render order, and three resolves the
-    multisampled target after every `render()`, so a slot of one source
-    takes one render and only a slot of several renders each source twice.
+    after its fills by that render order, so a slot of one source takes one
+    render and only a slot of several renders each source twice.
     The lines it draws from polygon rings come without the
     edges the tile clip drew, as those would show inside the neighbor's
     square. A GeoJSON source's clip marks them (`TileRing::clip_edges`, read
