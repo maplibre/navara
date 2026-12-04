@@ -16,6 +16,8 @@ fn sync_batch_table_bytes(batch_table: Res<BatchTable>, mut ledger: ResMut<Memor
 }
 
 mod billboard;
+#[cfg(test)]
+mod dormant_tests;
 mod event;
 mod geometry;
 mod model;
@@ -23,11 +25,24 @@ mod point;
 mod polygon;
 mod polyline;
 mod text;
+#[cfg(test)]
+mod transfer_tests;
 
 /// The systems that transfer batched points, billboards, texts, polylines and
 /// polygons to `RenderableFeature`s.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct FeatureTransferSet;
+
+/// How many features the per-frame feature systems visited, for tests that
+/// bound their cost by the tiles in view.
+#[cfg(test)]
+#[derive(bevy_ecs::prelude::Resource, Debug, Default)]
+pub(crate) struct FeatureVisits {
+    pub(crate) polygon_transfer: usize,
+    pub(crate) polygon_height: usize,
+    pub(crate) polyline_transfer: usize,
+    pub(crate) polyline_height: usize,
+}
 
 /// The system that applies `UpdatePolygon` to polygon features.
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
