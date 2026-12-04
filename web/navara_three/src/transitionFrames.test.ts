@@ -211,10 +211,13 @@ describe("the frames the view renders", () => {
   });
 
   /**
-   * The view renders no frame while a feature set's transitions only wait
-   * for their delay, also between two blends of the set. Bug: a feature set
-   * runs its transitions as one span from the earliest start to the latest
-   * end, so the frames between two blends render.
+   * The view renders no frame while transitions only wait for their delay,
+   * also between two blends of one feature set. Bug: the transitions of one
+   * batch data texture (a feature set's, or one glTF material's of a model)
+   * run as one span from the earliest start to the latest end, so the frames
+   * between two blends on it render. `guide/BATCH_TEXTURE.md` ("Clock",
+   * "gaps between its transitions included") describes that current
+   * behaviour; the fix updates that line too.
    */
   it.fails(
     "renders no frame between two blends while the second waits for its delay",

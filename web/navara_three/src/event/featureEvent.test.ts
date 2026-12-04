@@ -1,7 +1,7 @@
 import type { Core } from "@navaramap/engine";
 import { BufferGeometry, MeshBasicMaterial } from "three";
 import invariant from "tiny-invariant";
-import { describe, expect, it, vi } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
   batchBaseIndex,
@@ -41,6 +41,10 @@ const handler = {
 } as unknown as FeatureHandler;
 
 describe("handleFeatureVisibilityChangedEventByLayerId", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   /**
    * The `extrudedHeight` transition that one feature, evaluated before, runs
    * after the evaluation that follows its set's visibility changing to

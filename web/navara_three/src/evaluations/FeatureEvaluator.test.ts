@@ -423,6 +423,12 @@ describe("FeatureEvaluator", () => {
       vi.restoreAllMocks();
     });
 
+    // Ends the transitions a test leaves running, so that the next test's
+    // ticks run only its own.
+    afterEach(() => {
+      tickBatchTransitions(mockRenderer(), Infinity);
+    });
+
     it("starts every transition of an evaluation at one moment, plus its delay", () => {
       vi.spyOn(performance, "now").mockReturnValue(1000);
       const mesh = createMesh();
@@ -721,8 +727,62 @@ describe("FeatureEvaluator", () => {
       });
       expect(read(mesh, 0, "height")).toEqual([2]);
       expect(read(mesh, 0, "extrudedHeight")).toEqual([2]);
+      // No key has a transition: no timing row, or one of zero duration.
+      const layout = getBatchTextureLayout(mesh.material);
+      for (const key of ["color", "opacity", "height", "extrudedHeight"]) {
+        const timing = `${key}Timing`;
+        const duration =
+          layout?.getVec3Row(timing as never) === undefined
+            ? 0
+            : read(mesh, 0, timing)[1];
+        expect({ key, duration }).toEqual({ key, duration: 0 });
+      }
       expect(onChange).not.toHaveBeenCalled();
     });
+
+    /**
+     * A value given with a timing in the evaluation that hides a shown feature
+     * at once applies at once, so showing the feature again within its
+     * duration plays nothing. Bug: only a feature hidden before the evaluation
+     * takes its values at once, so the value starts a transition that runs
+     * unseen and plays when the feature is shown again.
+     */
+    it.fails(
+      "applies at once a value moved in the evaluation that hides the feature",
+      () => {
+        const now = vi.spyOn(performance, "now").mockReturnValue(0);
+        const mesh = createMesh();
+        const evaluator = new FeatureEvaluator(mockHandler, "layer", 0n, mesh);
+        const onChange = vi.fn();
+        evaluator._onTransitionChange(onChange);
+        evaluator.evaluate(() => ({ show: true, height: 1 }));
+        evaluator.evaluate(() => ({
+          show: false,
+          height: 2,
+          transition: { height: { duration: 300 } },
+        }));
+
+        now.mockReturnValue(100);
+        evaluator.evaluate(() => ({ show: true }));
+        const renderer = mockRenderer();
+        tickBatchTransitions(renderer, 100);
+        tickBatchTransitions(renderer, 200);
+
+        // The height drawn at 100 ms: part way through a running linear blend.
+        const [to] = read(mesh, 0, "height");
+        const blends =
+          getBatchTextureLayout(mesh.material)?.getVec3Row("heightTiming") !==
+          undefined;
+        const [start, duration] = blends
+          ? read(mesh, 0, "heightTiming")
+          : [0, 0];
+        const [from] = duration > 0 ? read(mesh, 0, "heightFrom") : [to];
+        const t =
+          duration > 0 ? Math.min(Math.max((100 - start) / duration, 0), 1) : 1;
+        expect(from + (to - from) * t).toBe(2);
+        expect(onChange).not.toHaveBeenCalled();
+      },
+    );
 
     it("re-evaluating a feature to the values it already moves to restarts none of its transitions", () => {
       const now = vi.spyOn(performance, "now").mockReturnValue(0);
