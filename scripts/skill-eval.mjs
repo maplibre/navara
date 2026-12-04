@@ -62,6 +62,8 @@ import { basename, dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
+import { requireTool } from "./tools.mjs";
+
 const USAGE =
   "usage: skill-eval.mjs [--old <rev>] [--runs <n>] [--model <model>] [--max-cost-usd <usd>] [--allow-tools <tools>] [--case <glob>] [--threshold <0..1>] [--out <dir>] <skill>...";
 const PLUGIN = "navara";
@@ -308,7 +310,7 @@ export function compare({ selected, results, threshold }) {
 }
 
 /** Runs the CLI; returns the exit code. */
-export function main(argv, { root, claude = "claude", log = console.log, err = console.error } = {}) {
+export function main(argv, { root, claude, log = console.log, err = console.error } = {}) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -354,6 +356,7 @@ export function main(argv, { root, claude = "claude", log = console.log, err = c
     }
     if (values.out && existsSync(values.out) && (!lstatSync(values.out).isDirectory() || readdirSync(values.out).length > 0))
       throw new UsageError(`--out ${values.out} is not empty: an earlier run's result.json and cases would be scored or run again; name a new directory`);
+    const bin = claude ?? requireTool("claude", { install: "install Claude Code: https://docs.claude.com/en/docs/claude-code/setup" });
     const out = resolve(values.out ?? mkdtempSync(join(tmpdir(), "navara-skill-eval-")));
     const arms = values.old ? ["old", "new"] : ["new"];
     const results = {};
@@ -365,7 +368,7 @@ export function main(argv, { root, claude = "claude", log = console.log, err = c
       const { missing } = materialize(root, plugin, { cases, skills: positionals, rev: arm === "old" ? values.old : null });
       for (const s of missing) log(`skill-eval: ${s} does not exist at ${values.old}; the old arm runs without it`);
       log(`skill-eval: ${arm} arm, ${cases.length} case(s), plugin ${plugin}`);
-      results[arm] = runArm({ claude, plugin, armDir, values });
+      results[arm] = runArm({ claude: bin, plugin, armDir, values });
       models[arm] = collectTraces(results[arm], armDir);
       writeFileSync(join(armDir, "result.json"), `${JSON.stringify(results[arm], null, 2)}\n`);
       if (results[arm].partial) {

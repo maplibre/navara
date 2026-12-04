@@ -47,6 +47,8 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { requireTool } from "./tools.mjs";
+
 // An exception (a file that cannot be read) means the change was not scanned.
 process.on("uncaughtException", (e) => {
   console.error(`pr-preflight: ${e.message}`);
@@ -442,6 +444,7 @@ function scanText(where, text) {
 
 function readPr() {
   if (values.pr) {
+    requireTool("gh", { install: "install the GitHub CLI: https://cli.github.com" });
     const json = JSON.parse(
       run("gh", ["pr", "view", values.pr, "--json", "url,title,body,commits,comments,reviews,closingIssuesReferences"]),
     );

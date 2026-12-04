@@ -621,6 +621,7 @@ test("worktree-location: a checkout inside the trusted one is reported", () => {
   const trusted = mkdtempSync(join(tmpdir(), "pr-preflight-trusted-"));
   mkdirSync(join(trusted, "scripts"));
   writeFileSync(join(trusted, "scripts/pr-preflight.mjs"), readFileSync(SCRIPT));
+  writeFileSync(join(trusted, "scripts/tools.mjs"), readFileSync(join(dirname(SCRIPT), "tools.mjs")));
   const change = repo({ "src/a.ts": "export const a = 2;\n" });
   const inside = join(trusted, ".claude/worktrees/pr-1");
   mkdirSync(dirname(inside), { recursive: true });

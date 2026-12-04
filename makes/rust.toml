@@ -55,13 +55,14 @@ script = ['''
 wasm-bindgen target/wasm32-unknown-unknown/debug/navara_wasm.wasm --out-dir web/wasm/navara_engine --target web --keep-debug
 ''']
 
-# Optimize the bindgen output of every WASM module in place.
-# Optional: Install binaryen for wasm-opt optimization: https://github.com/WebAssembly/binaryen
+# Optimize the bindgen output of every WASM module in place, when binaryen's
+# wasm-opt is installed (release.yml downloads the version it checks).
 [tasks.optimize-wasm-all]
 script = ['''
 #!/usr/bin/env bash
+. scripts/require-tool.sh
 
-if ! command -v wasm-opt &> /dev/null; then
+if ! require_tool wasm-opt "binaryen's wasm-opt: https://github.com/WebAssembly/binaryen/releases" optional; then
     echo "wasm-opt not found, skipping optimization"
     exit 0
 fi
