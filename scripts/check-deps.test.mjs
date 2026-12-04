@@ -146,6 +146,13 @@
 // root Cargo.toml, no declaration accepted (3); by the summary lines of
 // "nothing is listed under --all or without a base" and four others, the
 // declarations counted in the change checks only, the counts left out (2).
+// Round 2, 10 faults, all caught: by "a fed install-action is read only in
+// its allowlisted shape ...", other keys on the list step, a folded or
+// chomped run block, workflow- or job-level defaults, the fallback's value,
+// other with: keys, a quoted fallback read with its quotes (7); by "a branch
+// from before the tools table and the declarations passes ...", the table
+// or the declarations asked of a branch whose base lacks them, the table
+// not asked without a base (3).
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

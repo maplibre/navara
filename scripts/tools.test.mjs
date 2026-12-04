@@ -54,6 +54,15 @@
 //   them, a file without the execute bit taken as the tool, a call without a
 //   hint accepted, a platform's Chrome path changed -> "requireTool ..." and
 //   "chromePaths names ..." (9).
+// Round 2, 13 faults, all caught: the install root searched for a cargo
+// subcommand -> "a cargo subcommand is checked where cargo runs it ..."; no
+// lookup after cargo install -> "install looks the tool up again ..." and "a
+// failed cargo install ..."; the guard throwing on an argv[1] that is no
+// path -> "importing tools.mjs does not read argv[1] ..."; indented keys, a
+// tab before =, single quotes, an array across lines not read, another key,
+// a key given twice, another table, a value of the other type or an
+// unpinned channel accepted, lists printed space-separated -> "the
+// toolchain is read in every spelling TOML allows ..." (10).
 // The main-module guard is checked by entry-guard.test.mjs.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";

@@ -38,6 +38,10 @@
 //   the main-module guard on argv[1] without its real path
 //                                            runs when started through a
 //                                            symbolic link ...
+//   claude looked up with an exiting requireTool, or a missing one not
+//   reported                                 a missing claude is reported
+//                                            through err ... (the first kills
+//                                            the test process)
 // and in skills/evals, each caught by "the repository's cases load ...":
 // trigger-issue-report or trigger-pr-description removed;
 // and in the review case's scaffold.sh, each caught by "the review case's
