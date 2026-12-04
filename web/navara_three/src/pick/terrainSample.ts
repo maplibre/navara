@@ -21,29 +21,40 @@ export type TerrainSample = {
 };
 
 /**
- * How the camera moved since a pose: not at all, only along its view
- * direction (a zoom), or otherwise.
+ * Whether the camera turned or moved sideways from the world matrix `from`
+ * to `to`; a move along its view direction (-Z) keeps the view ray.
  */
-export type CameraMove = "none" | "zoom" | "other";
-
-/**
- * How the camera moved from the world matrix `from` to `to`. A zoom keeps
- * the orientation and moves the camera along its view direction (-Z), so
- * the surface a sample measured stays on the view ray.
- */
-export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
+export function cameraLeftViewRay(from: Matrix4, to: Matrix4): boolean {
   const a = from.elements;
   const b = to.elements;
-  if (a.every((v, i) => v === b[i])) return "none";
   for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) {
-    if (Math.abs(a[i] - b[i]) > 1e-9) return "other";
+    if (Math.abs(a[i] - b[i]) > 1e-9) return true;
   }
   const [dx, dy, dz] = [b[12] - a[12], b[13] - a[13], b[14] - a[14]];
   const along = -(dx * a[8] + dy * a[9] + dz * a[10]);
   const off = Math.sqrt(
     Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
   );
-  return off <= 1e-6 * Math.max(Math.abs(along), 1) ? "zoom" : "other";
+  return off > 1e-6 * Math.max(Math.abs(along), 1);
+}
+
+/**
+ * Whether `point` lies behind the camera with the world matrix `camera`, or
+ * more than `pixelAngle` (radians) off its view direction (-Z).
+ */
+export function pointLeftView(
+  point: WorldPoint,
+  camera: Matrix4,
+  pixelAngle: number,
+): boolean {
+  const e = camera.elements;
+  const [dx, dy, dz] = [point[0] - e[12], point[1] - e[13], point[2] - e[14]];
+  const along = -(dx * e[8] + dy * e[9] + dz * e[10]);
+  if (along <= 0) return true;
+  const off = Math.sqrt(
+    Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
+  );
+  return off > Math.tan(pixelAngle) * along;
 }
 
 /**
@@ -54,20 +65,24 @@ export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
  * an async readback when none is in flight; only a gesture starting after
  * {@link TERRAIN_SAMPLE_MAX_AGE_MS} of no sampling pays for a blocking
  * readback, once, so its first delta is scaled correctly too. A sample is
- * the world point hit, which stays on the view ray while the camera only
- * zooms, so it is served as is; once the camera turned or moved sideways the
- * point lies off the view ray, so it is measured again, blocking.
+ * the world point hit, served as is while it stays within a pixel of the
+ * view direction: a zoom, a tilt or a rotation about it keeps it there.
+ * Once it left that pixel or lies behind the camera, or once the camera
+ * turned or moved sideways since a sample that hit nothing, it is measured
+ * again, blocking.
  */
-export class TerrainSampleCache<Pose> {
-  private sample: { point: WorldPoint | null; pose: Pose } | null = null;
+export class TerrainSampleCache {
+  private sample: { point: WorldPoint | null; pose: Matrix4 } | null = null;
   private sampledAt = -Infinity;
   private refreshing = false;
 
   constructor(
     private readonly pickSync: () => WorldPoint | null,
     private readonly pickAsync: () => Promise<WorldPoint | null>,
-    private readonly cameraPose: () => Pose,
-    private readonly cameraMoveSince: (pose: Pose) => CameraMove,
+    /** The camera's world matrix now. */
+    private readonly camera: () => Matrix4,
+    /** The angle one pixel spans at the center of the canvas, in radians. */
+    private readonly pixelAngle: () => number,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
@@ -77,10 +92,10 @@ export class TerrainSampleCache<Pose> {
     // than a blocking sample would be, so it doesn't trigger one.
     if (
       !this.sample ||
-      this.cameraMoveSince(this.sample.pose) === "other" ||
+      this.left(this.sample) ||
       (!this.refreshing && now - this.sampledAt > TERRAIN_SAMPLE_MAX_AGE_MS)
     ) {
-      this.sample = { point: this.pickSync(), pose: this.cameraPose() };
+      this.sample = { point: this.pickSync(), pose: this.camera().clone() };
       this.sampledAt = now;
     } else {
       this.refresh();
@@ -88,10 +103,18 @@ export class TerrainSampleCache<Pose> {
     return { point: this.sample.point };
   }
 
+  /** Whether `sample` no longer stands for the center of the view. */
+  private left(sample: { point: WorldPoint | null; pose: Matrix4 }): boolean {
+    const camera = this.camera();
+    return sample.point
+      ? pointLeftView(sample.point, camera, this.pixelAngle())
+      : cameraLeftViewRay(sample.pose, camera);
+  }
+
   private refresh() {
     if (this.refreshing) return;
     this.refreshing = true;
-    const pose = this.cameraPose();
+    const pose = this.camera().clone();
     this.pickAsync().then(
       (point) => {
         this.refreshing = false;

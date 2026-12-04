@@ -159,7 +159,7 @@ import {
   TAP_PIXEL_TOLERANCE,
 } from "./pick/pickHelper";
 import { TerrainPicker } from "./pick/pickTerrain";
-import { cameraMoveBetween, TerrainSampleCache } from "./pick/terrainSample";
+import { TerrainSampleCache } from "./pick/terrainSample";
 import { AttributionPlugin, type AttributionPluginOptions } from "./plugins";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "./scene";
 import { ShadowMapViewers } from "./ShadowMapViewers";
@@ -1934,8 +1934,11 @@ export default class ThreeView<
           );
           return pos?.toArray() ?? null;
         },
-        () => this._camera.raw.matrixWorld.clone(),
-        (pose) => cameraMoveBetween(pose, this._camera.raw.matrixWorld),
+        () => this._camera.raw.matrixWorld,
+        () =>
+          (this._camera.raw.fov * Math.PI) /
+          180 /
+          Math.max(this._renderer.domElement.clientHeight, 1),
       );
       this._eventDisposer = registerInputEvents(
         this._core,

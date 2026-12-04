@@ -2,33 +2,37 @@ import { Matrix4, Quaternion, Vector3 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import {
-  cameraMoveBetween,
+  cameraLeftViewRay,
+  pointLeftView,
   TERRAIN_SAMPLE_MAX_AGE_MS,
   TerrainSampleCache,
   type WorldPoint,
 } from "./terrainSample";
 
-/** A point the picker hits, told apart by its x. */
-const at = (x: number): WorldPoint => [x, 0, 0];
+/** One pixel of a 720 px tall canvas with a 50 degree field of view. */
+const PIXEL = (50 * Math.PI) / 180 / 720;
+
+/** The point `d` meters ahead of a camera at the origin looking down -Z. */
+const ahead = (d: number): WorldPoint => [0, 0, -d];
 
 function setup() {
   let now = 0;
-  // The camera pose, as a number that grows whenever the camera moves, and
-  // the pose of the last move that was not a zoom.
-  let pose = 0;
-  let turnedAt = 0;
+  // At the origin, looking down -Z.
+  const camera = new Matrix4();
   const pending: ((p: WorldPoint | null) => void)[] = [];
-  const pickSync = vi.fn((): WorldPoint | null => at(100));
+  const pickSync = vi.fn((): WorldPoint | null => ahead(100));
   const pickAsync = vi.fn(
     () => new Promise<WorldPoint | null>((resolve) => pending.push(resolve)),
   );
   const cache = new TerrainSampleCache(
     pickSync,
     pickAsync,
-    () => pose,
-    (p) => (p === pose ? "none" : p < turnedAt ? "other" : "zoom"),
+    () => camera,
+    () => PIXEL,
     () => now,
   );
+  /** Moves the camera by `m`, given in its own frame. */
+  const move = (m: Matrix4) => camera.multiply(m);
   return {
     cache,
     pickSync,
@@ -36,13 +40,26 @@ function setup() {
     advance: (ms: number) => {
       now += ms;
     },
-    zoomCamera: () => {
-      pose += 1;
-    },
-    turnCamera: () => {
-      pose += 1;
-      turnedAt = pose;
-    },
+    /** Moves the camera `d` meters along its view direction. */
+    zoom: (d: number) => move(new Matrix4().makeTranslation(0, 0, -d)),
+    /** Turns the camera in place by `angle` radians about its up axis. */
+    turn: (angle: number) => move(new Matrix4().makeRotationY(angle)),
+    /**
+     * Turns the camera by `angle` radians about the point `d` meters ahead,
+     * which stays in the center of the view: about its right axis (a tilt)
+     * or its up axis (a rotation).
+     */
+    orbit: (angle: number, d: number, axis: "right" | "up") =>
+      move(
+        new Matrix4()
+          .makeTranslation(0, 0, -d)
+          .multiply(
+            axis === "right"
+              ? new Matrix4().makeRotationX(angle)
+              : new Matrix4().makeRotationY(angle),
+          )
+          .multiply(new Matrix4().makeTranslation(0, 0, d)),
+      ),
     resolveAll: async (p: WorldPoint | null) => {
       for (const r of pending.splice(0)) r(p);
       await Promise.resolve();
@@ -53,7 +70,7 @@ function setup() {
 describe("TerrainSampleCache", () => {
   it("samples synchronously on the first read", () => {
     const { cache, pickSync, pickAsync } = setup();
-    expect(cache.get()).toEqual({ point: at(100) });
+    expect(cache.get()).toEqual({ point: ahead(100) });
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).not.toHaveBeenCalled();
   });
@@ -63,7 +80,7 @@ describe("TerrainSampleCache", () => {
     cache.get();
     for (let i = 0; i < 10; i++) {
       advance(5);
-      expect(cache.get().point).toEqual(at(100));
+      expect(cache.get().point).toEqual(ahead(100));
     }
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).toHaveBeenCalledTimes(1);
@@ -74,9 +91,9 @@ describe("TerrainSampleCache", () => {
     cache.get();
     advance(5);
     cache.get();
-    await resolveAll(at(80));
+    await resolveAll(ahead(80));
     advance(5);
-    expect(cache.get().point).toEqual(at(80));
+    expect(cache.get().point).toEqual(ahead(80));
     expect(pickAsync).toHaveBeenCalledTimes(2);
   });
 
@@ -86,7 +103,7 @@ describe("TerrainSampleCache", () => {
     advance(5);
     cache.get();
     advance(TERRAIN_SAMPLE_MAX_AGE_MS);
-    expect(cache.get().point).toEqual(at(100));
+    expect(cache.get().point).toEqual(ahead(100));
     expect(pickSync).toHaveBeenCalledTimes(1);
   });
 
@@ -95,57 +112,89 @@ describe("TerrainSampleCache", () => {
     cache.get();
     advance(5);
     cache.get();
-    await resolveAll(at(80));
-    pickSync.mockReturnValue(at(30));
+    await resolveAll(ahead(80));
+    pickSync.mockReturnValue(ahead(30));
     advance(TERRAIN_SAMPLE_MAX_AGE_MS + 1);
-    expect(cache.get().point).toEqual(at(30));
+    expect(cache.get().point).toEqual(ahead(30));
     expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
   it("serves a point measured before the camera zoomed as it was measured", async () => {
-    const { cache, pickSync, advance, zoomCamera, resolveAll } = setup();
+    const { cache, pickSync, advance, zoom, resolveAll } = setup();
     cache.get();
-    zoomCamera();
+    zoom(20);
     advance(5);
-    expect(cache.get()).toEqual({ point: at(100) });
-    // The readback was requested after the zoom; another zoom follows
-    // before it lands.
-    zoomCamera();
-    await resolveAll(at(80));
+    expect(cache.get()).toEqual({ point: ahead(100) });
+    zoom(20);
+    await resolveAll(ahead(90));
     advance(5);
-    expect(cache.get()).toEqual({ point: at(80) });
+    expect(cache.get()).toEqual({ point: ahead(90) });
     expect(pickSync).toHaveBeenCalledTimes(1);
   });
 
-  it("measures again, blocking, once the camera turned since the sample", async () => {
-    const { cache, pickSync, advance, zoomCamera, turnCamera, resolveAll } =
-      setup();
+  it("measures again, blocking, once the point left the view by more than a pixel", async () => {
+    const { cache, pickSync, advance, turn, resolveAll } = setup();
     cache.get();
-    zoomCamera();
+    advance(5);
+    // A refresh requested before the turn lands after it.
+    cache.get();
+    turn(0.5 * PIXEL);
     advance(5);
     cache.get();
-    turnCamera();
+    expect(pickSync).toHaveBeenCalledTimes(1);
+    turn(2 * PIXEL);
     advance(5);
-    pickSync.mockReturnValue(at(70));
-    expect(cache.get()).toEqual({ point: at(70) });
+    pickSync.mockReturnValue(ahead(70));
+    expect(cache.get()).toEqual({ point: ahead(70) });
     expect(pickSync).toHaveBeenCalledTimes(2);
-    // A readback requested before the turn lands later; the next read
-    // measures again instead of serving it.
-    await resolveAll(at(80));
+    await resolveAll(ahead(100));
     advance(5);
-    pickSync.mockReturnValue(at(65));
-    expect(cache.get()).toEqual({ point: at(65) });
+    pickSync.mockReturnValue(ahead(65));
+    expect(cache.get()).toEqual({ point: ahead(65) });
+    expect(pickSync).toHaveBeenCalledTimes(3);
+  });
+
+  it("blocks on no readback after its first through a tilt or a rotation about the measured point", async () => {
+    for (const axis of ["right", "up"] as const) {
+      const { cache, pickSync, advance, orbit, resolveAll } = setup();
+      for (let move = 0; move < 90; move++) {
+        cache.get();
+        orbit(0.01, 100, axis);
+        advance(16);
+        // Readbacks land a frame later, of the point still in the center.
+        if (move % 2 === 1) await resolveAll(ahead(100));
+      }
+      expect({ axis, readbacks: pickSync.mock.calls.length }).toEqual({
+        axis,
+        readbacks: 1,
+      });
+    }
+  });
+
+  it("measures again a sample that hit nothing once the camera turned", () => {
+    const { cache, pickSync, advance, zoom, turn } = setup();
+    pickSync.mockReturnValue(null);
+    cache.get();
+    zoom(20);
+    advance(5);
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(1);
+    turn(0.1 * PIXEL);
+    advance(5);
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
   it("recovers from a failed refresh", async () => {
     let now = 0;
-    const pickSync = vi.fn((): WorldPoint | null => at(100));
+    const pickSync = vi.fn((): WorldPoint | null => ahead(100));
     const pickAsync = vi.fn(() => Promise.reject(new Error("disposed")));
+    const camera = new Matrix4();
     const cache = new TerrainSampleCache(
       pickSync,
       pickAsync,
-      () => 0,
-      () => "none",
+      () => camera,
+      () => PIXEL,
       () => now,
     );
     cache.get();
@@ -159,7 +208,22 @@ describe("TerrainSampleCache", () => {
   });
 });
 
-describe("cameraMoveBetween", () => {
+describe("pointLeftView", () => {
+  const camera = new Matrix4();
+
+  it("keeps a point within a pixel of the view direction", () => {
+    expect(pointLeftView([0.5 * PIXEL * 100, 0, -100], camera, PIXEL)).toBe(
+      false,
+    );
+  });
+
+  it("tells a point more than a pixel off, or behind the camera", () => {
+    expect(pointLeftView([2 * PIXEL * 100, 0, -100], camera, PIXEL)).toBe(true);
+    expect(pointLeftView([0, 0, 100], camera, PIXEL)).toBe(true);
+  });
+});
+
+describe("cameraLeftViewRay", () => {
   const pose = (position: Vector3, quaternion = new Quaternion()) =>
     new Matrix4().compose(position, quaternion, new Vector3(1, 1, 1));
   const looking = new Quaternion().setFromAxisAngle(new Vector3(1, 0, 0), -0.7);
@@ -167,30 +231,27 @@ describe("cameraMoveBetween", () => {
   // The camera looks down its -Z axis.
   const forward = new Vector3(0, 0, -1).applyQuaternion(looking);
 
-  it("tells a camera that did not move", () => {
-    expect(cameraMoveBetween(from, from.clone())).toBe("none");
-  });
-
-  it("tells a move along the view direction, either way, as a zoom", () => {
+  it("keeps a camera that did not move or moved along its view direction", () => {
+    expect(cameraLeftViewRay(from, from.clone())).toBe(false);
     for (const step of [-500, 0.001, 2000]) {
       const to = pose(
         new Vector3(1000, 2000, 3000).addScaledVector(forward, step),
         looking,
       );
-      expect(cameraMoveBetween(from, to)).toBe("zoom");
+      expect(cameraLeftViewRay(from, to)).toBe(false);
     }
   });
 
-  it("tells a turn or a sideways move from a zoom", () => {
+  it("tells a turn or a sideways move", () => {
     const turned = new Quaternion()
       .setFromAxisAngle(new Vector3(0, 1, 0), 1e-4)
       .multiply(looking);
     expect(
-      cameraMoveBetween(from, pose(new Vector3(1000, 2000, 3000), turned)),
-    ).toBe("other");
+      cameraLeftViewRay(from, pose(new Vector3(1000, 2000, 3000), turned)),
+    ).toBe(true);
     const sideways = new Vector3(1000, 2000, 3000)
       .addScaledVector(forward, 500)
       .add(new Vector3(0.01, 0, 0));
-    expect(cameraMoveBetween(from, pose(sideways, looking))).toBe("other");
+    expect(cameraLeftViewRay(from, pose(sideways, looking))).toBe(true);
   });
 });
