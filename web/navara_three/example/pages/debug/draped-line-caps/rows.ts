@@ -13,8 +13,11 @@
  * - `cross`: crosses the edge; the clip cuts it there, which must not add a cap
  * - `control`: far east of the edge
  * - `wide-in20`: 60 px wide, starts 20 px east of it, so its cap (30 px)
- *   reaches 10 px over the edge; the only line of its layer, so the tile west
- *   of the edge holds nothing of that layer inside its own square
+ *   reaches 10 px over the edge; the only line of its layer near the edge
+ *
+ * Each layer also has a short line far west in the tile west of the edge,
+ * out of view: a tile with no data of a layer is drawn from a coarser
+ * ancestor, whose wider buffer would hold the ends near the edge.
  *
  * Every line must show both its round caps whole, and `cross` none at the
  * edge. The distances are screen px at the initial camera.
@@ -25,9 +28,10 @@
  * there, so every end in the rows lies within the buffer of the tile across
  * the edge, which caps it too.
  *
- * `?buffer=<px>` sets the lines' source `buffer` (px of a 512 px tile).
- * `?buffer=0` keeps nothing past a tile, so the caps of `edge`, `in6`,
- * `edge-end` and `wide-in20` are cut at the edge.
+ * `?buffer=<px>` sets the lines' source `buffer` (px of a 512 px tile,
+ * about 1.5 times that on screen here). `?buffer=8` keeps 1/64 of a tile, so
+ * the cap of `wide-in20` is cut at the edge; `?buffer=0` keeps nothing past a
+ * tile, so the caps of `edge`, `in6`, `edge-end` and `wide-in20` are.
  */
 import ThreeView, { Color } from "@navaramap/three";
 import {
@@ -89,31 +93,33 @@ view.setCamera({
   fov: FOV,
 });
 
+/** A z12 tile's width in degrees: the tile west of the edge ends there. */
+const TILE = 360 / 4096;
+const line = (name: string, row: number, from: number, to: number) => ({
+  type: "Feature" as const,
+  properties: { name },
+  geometry: {
+    type: "LineString" as const,
+    coordinates: [
+      [from, rowLat(row)],
+      [to, rowLat(row)],
+    ],
+  },
+});
+
 // One layer per width.
 for (const width of new Set(ROWS.map(([, , , width]) => width))) {
+  const rows = ROWS.flatMap(([name, start, end, rowWidth], row) =>
+    rowWidth === width
+      ? [line(name, row, start * degPerPx, end * degPerPx)]
+      : [],
+  );
+  const row = ROWS.findIndex(([, , , rowWidth]) => rowWidth === width);
+  const farWest = line("far-west", row, -0.99 * TILE, -0.95 * TILE);
   const lines = view.addSource({
     type: "geojson",
     ...(bufferParam === null ? {} : { buffer: Number(bufferParam) }),
-    data: {
-      type: "FeatureCollection",
-      features: ROWS.flatMap(([name, start, end, rowWidth], row) =>
-        rowWidth === width
-          ? [
-              {
-                type: "Feature" as const,
-                properties: { name },
-                geometry: {
-                  type: "LineString" as const,
-                  coordinates: [
-                    [start * degPerPx, rowLat(row)],
-                    [end * degPerPx, rowLat(row)],
-                  ],
-                },
-              },
-            ]
-          : [],
-      ),
-    },
+    data: { type: "FeatureCollection", features: [...rows, farWest] },
   });
   view.addLayer({
     type: "vector",

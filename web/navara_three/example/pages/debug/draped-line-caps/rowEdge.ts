@@ -9,6 +9,9 @@
  * the 1/64 clip buffer, so the tile north of the edge holds none of these
  * ends: only the tile south of it draws their caps, and they must not be cut
  * at the edge. The east group's layer drapes only, with the 1/4 buffer.
+ * Each layer also has a short line far north in the tile north of the edge,
+ * out of view: a tile with no data of a layer is drawn from a coarser
+ * ancestor, whose wider buffer would hold the ends.
  *
  * Each group sits in the middle of its own z12 tile column, so no column
  * edge runs along a line at any viewport: a line of the west group along a
@@ -37,8 +40,9 @@ view.globe.color = new Color().setStyle("#ffffff");
 
 // The north edge of WebMercator z12 row 1616, an edge down to z8.
 const ROW = 1616;
-const edgeLat =
-  (Math.atan(Math.sinh(Math.PI * (1 - (2 * ROW) / 4096))) * 180) / Math.PI;
+const rowNorthLat = (row: number) =>
+  (Math.atan(Math.sinh(Math.PI * (1 - (2 * row) / 4096))) * 180) / Math.PI;
+const edgeLat = rowNorthLat(ROW);
 // The edge between z12 columns 3637 and 3638.
 const COLUMN = 360 / 4096;
 const lng0 = (3638 * 360) / 4096 - 180;
@@ -63,24 +67,34 @@ view.setCamera({
 /** Distances of the line ends south of the edge, in px. */
 const DISTANCES = [15, 25, 35];
 /** Lines 200 px long, one per distance, 0.28 of a column apart around the
- * middle of the column `center` columns east of the camera. */
-const lines = (center: number): GeoJSON.FeatureCollection => ({
-  type: "FeatureCollection",
-  features: DISTANCES.map((d, i) => {
-    const lng = lng0 + (center + (i - 1) * 0.28) * COLUMN;
-    return {
-      type: "Feature",
-      properties: { d },
-      geometry: {
-        type: "LineString",
-        coordinates: [
-          [lng, edgeLat - (d + 200) * latPerPx],
-          [lng, edgeLat - d * latPerPx],
-        ],
-      },
-    };
-  }),
-});
+ * middle of the column `center` columns east of the camera, and a short line
+ * near the north edge of the tile north of the edge. */
+const lines = (center: number): GeoJSON.FeatureCollection => {
+  const lng = (offset: number) => lng0 + (center + offset) * COLUMN;
+  const line = (
+    properties: GeoJSON.GeoJsonProperties,
+    from: number[],
+    to: number[],
+  ): GeoJSON.Feature => ({
+    type: "Feature",
+    properties,
+    geometry: { type: "LineString", coordinates: [from, to] },
+  });
+  const farNorth = edgeLat + 0.95 * (rowNorthLat(ROW - 1) - edgeLat);
+  return {
+    type: "FeatureCollection",
+    features: [
+      ...DISTANCES.map((d, i) =>
+        line(
+          { d },
+          [lng((i - 1) * 0.28), edgeLat - (d + 200) * latPerPx],
+          [lng((i - 1) * 0.28), edgeLat - d * latPerPx],
+        ),
+      ),
+      line({ d: "far-north" }, [lng(-0.1), farNorth], [lng(0.1), farNorth]),
+    ],
+  };
+};
 const polyline = {
   color: new Color().setStyle("#000000"),
   width: 100,
