@@ -1641,10 +1641,9 @@ mod test {
         }
     }
 
-    /// user: drape-line-caps-whole. A tiler clips a layer's lines on one
-    /// rectangle, its buffer past the tile's square: an end on that rectangle
-    /// is a clip point, and every other end is the line's own, also in the
-    /// buffer or on the tile's edge.
+    /// A tiler clips a layer's lines on one rectangle, its buffer past the
+    /// tile's square: an end on that rectangle is a clip point, and every
+    /// other end is the line's own, also in the buffer or on the tile's edge.
     #[test]
     fn line_ends_off_the_clip_rectangle_are_the_lines_own() {
         let bin = encode_tile(vec![make_layer(
@@ -1671,8 +1670,8 @@ mod test {
         );
     }
 
-    /// user: drape-line-caps-whole. Without a buffer the clip rectangle is
-    /// the tile's square, so an end on its edge is a clip point.
+    /// Without a buffer the clip rectangle is the tile's square, so an end on
+    /// its edge is a clip point.
     #[test]
     fn without_a_buffer_an_end_on_the_tile_edge_is_a_clip_point() {
         let bin = encode_tile(vec![make_layer(
@@ -1694,10 +1693,10 @@ mod test {
         );
     }
 
-    /// user: drape-line-caps-whole. A tiler may give a layer's points and
-    /// polygons a larger buffer than its lines (Planetiler sets one per
-    /// feature), so only the lines mark the clip rectangle: a line cut at its
-    /// buffer stays a clip point beside a point lying further out.
+    /// A tiler may give a layer's points and polygons a larger buffer than its
+    /// lines (Planetiler sets one per feature), so only the lines mark the
+    /// clip rectangle: a line cut at its buffer stays a clip point beside a
+    /// point lying further out.
     #[test]
     fn points_and_polygons_further_out_leave_line_clip_points_uncapped() {
         let bin = encode_tile(vec![make_layer(
@@ -1712,9 +1711,9 @@ mod test {
         assert_eq!(polyline_flags(&groups), [open_line(false, true)]);
     }
 
-    /// user: drape-line-caps-whole. With no line cut, the farthest line
-    /// coordinate out marks the rectangle, and an end lying there is taken as
-    /// a cut, whatever lies further out among the layer's polygons.
+    /// With no line cut, the farthest line coordinate out marks the rectangle,
+    /// and an end lying there is taken as a cut, whatever lies further out
+    /// among the layer's polygons.
     #[test]
     fn a_layer_with_no_line_cut_takes_an_end_at_its_farthest_line_coordinate_as_a_cut() {
         let bin = encode_tile(vec![make_layer(
@@ -1800,11 +1799,10 @@ mod test {
         //! the tile layer's lines (the farthest any line coordinate of the
         //! layer lies outside the tile); every other end, also one in the
         //! buffer or on the tile's edge, is the line's own.
-        //! user: drape-line-caps-whole. Lines clipped by a test-side clipper
-        //! at a random buffer, in layers where the clip cut a line and in
-        //! layers where it cut none, beside a point or polygon lying further
-        //! out than the lines' buffer. The clipper's own record of what it cut
-        //! is the oracle.
+        //! Lines clipped by a test-side clipper at a random buffer, in layers
+        //! where the clip cut a line and in layers where it cut none, beside a
+        //! point or polygon lying further out than the lines' buffer. The
+        //! clipper's own record of what it cut is the oracle.
 
         use proptest::prelude::*;
         use proptest::test_runner::RngSeed;

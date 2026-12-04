@@ -186,7 +186,6 @@ fn it_should_not_hide_the_tiles_under_one_the_descent_budget_leaves_out() {
 
 /// Tiles drawn under a tile the `min_zoom` descent budget leaves out stay
 /// drawn after the view moves, as nothing replaces them.
-/// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out() {
     use Action::*;
@@ -475,8 +474,7 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
 
 /// The tiles under `Fail(108)`'s tile are drawn close up and left loaded
 /// while the camera looks elsewhere; zoomed out, that tile is selected and
-/// failed, so they stand in for it again
-/// (`settled-selection-is-sse-rule`'s exception).
+/// failed, so they stand in for it again.
 #[test]
 fn it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed() {
     use Action::*;
@@ -554,7 +552,6 @@ fn it_should_keep_no_tile_whose_features_are_not_reported_under_a_failed_tile() 
 
 /// The root loads under drawn tiles and is then selected: it takes over only
 /// once its features are built.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
     use Action::*;
@@ -569,7 +566,6 @@ fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
 
 /// As above on a clamp-to-ground layer, whose root may stand in for the
 /// selected tiles under it.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
     use Action::*;
@@ -601,7 +597,6 @@ fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
 /// The root is loaded under drawn tiles and selected, and its features are
 /// constructed but not yet reported rendered: nothing of it is on screen, so
 /// the tiles drawn under it stay until the report.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_while_the_root_is_constructed_but_not_rendered() {
     let mut explorer = Explorer::with_variant(2, false, Variant::default(), KnownBugs::NONE);
@@ -707,7 +702,6 @@ fn it_should_keep_the_rules_when_tiles_fail_under_one_without_data_twice() {
 /// Tiles kept drawn under a tile the descent budget leaves out are data in
 /// view, so their parent, whose other children have none, is not taken as
 /// the finest data and does not take them back.
-/// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out_beside_tiles_without_data()
  {
@@ -751,7 +745,6 @@ fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_once_it_le
 /// view narrows, and tiles that leave it stay before the horizon. Once
 /// everything is loaded, the budget is set to none and the max SSE so high
 /// that the root meets the error, so that the root is left out.
-/// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_outside_the_view() {
     use Action::*;

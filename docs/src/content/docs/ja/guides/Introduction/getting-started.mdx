@@ -158,6 +158,8 @@ pnpm approve
 
 スキルはインストールされている `@navaramap/three` のバージョンに追従するため、利用している API と内容が一致します。他のパッケージマネージャーを使う場合は、`node_modules/@navaramap/three/skills/navara-usage` をプロジェクトの skills ディレクトリにコピーしてください（またはエージェントに参照させてください）。
 
+このパッケージには [navara-issue スキル](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue) も同梱されており、pnpm では同じようにリンクされます。他のパッケージマネージャーでは `node_modules/@navaramap/three/skills/navara-issue` もコピーしてください。エージェントに Navara の Issue を書かせるとき、Issue テンプレートに沿って、メンテナに必要なことだけを書くようになります。
+
 ## 次のステップ
 
 この例はほんの入り口です。地形の標高を追加したり、GeoJSON データを表示したり、複数のレイヤーを組み合わせる方法を学ぶには、[Basic Visualization Tutorial](../../../three/tutorial/basic-visualization/) に進んでください。

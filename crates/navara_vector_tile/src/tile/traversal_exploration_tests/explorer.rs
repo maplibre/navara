@@ -11,6 +11,7 @@ use navara_buffer_store::BufferStore;
 use navara_camera::CameraFrustum;
 use navara_core::{TileXYZ, WGS84_64};
 use navara_feature_component::{
+    Dormant, DormantAfterCommit,
     id::FeatureId,
     render::{PointRenderInformation, RenderableFeature},
 };
@@ -295,6 +296,10 @@ pub(super) struct Explorer {
     /// drawn there, or stayed drawn there once a tile the descent budget
     /// left out stopped keeping them.
     pub(super) drawn_under_absent_below_failed: BTreeSet<Coords>,
+    /// Rendered tiles whose features were built while the tile sat in the
+    /// retention pool, as a worker parse that lands late builds them: they
+    /// stay awake until the tile is pooled again.
+    pub(super) built_while_pooled: BTreeSet<Entity>,
     /// Per selected tile that failed for good, the uppermost tiles under it
     /// that were loaded when it became so: they stand in for it while it
     /// stays selected.
@@ -382,6 +387,7 @@ impl Explorer {
             ever_drawn_off_view: BTreeSet::new(),
             ever_kept_under_failed: BTreeSet::new(),
             drawn_under_absent_below_failed: BTreeSet::new(),
+            built_while_pooled: BTreeSet::new(),
             kept_under_failed: BTreeMap::new(),
             kept_hidden: BTreeMap::new(),
         };
@@ -698,6 +704,15 @@ impl Explorer {
             .unwrap()
             .0;
         let world = self.app.world_mut();
+        let handle = world.get::<RenderedTile>(tile).unwrap().tile_handle;
+        if world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap()
+            .retained
+            .contains_key(&handle)
+        {
+            self.built_while_pooled.insert(tile);
+        }
         world
             .entity_mut(tile)
             .insert(TileCost { cpu: 0, gpu_est: 1 });
@@ -1070,6 +1085,15 @@ impl Explorer {
                 self.drawn_under_absent_below_failed.insert(c);
             }
         }
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        self.built_while_pooled.retain(|tile| {
+            world
+                .get::<RenderedTile>(*tile)
+                .is_some_and(|t| tc.retained.contains_key(&t.tile_handle))
+        });
         self.check_traversal(
             &before,
             &after,
@@ -1181,7 +1205,7 @@ impl Explorer {
         for &c in after {
             if let Some(a) = ancestors_and_self(c).skip(1).find(|a| after.contains(a)) {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {c:?} is drawn under the drawn {a:?}"
+                    "drawn twice in a pass: {c:?} is drawn under the drawn {a:?}"
                 ));
             }
         }
@@ -1191,7 +1215,7 @@ impl Explorer {
         for &c in after {
             if self.is_kept_under_budget_culled(c) && !self.is_drawn_area(c) {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {c:?} stays drawn under a tile the descent budget leaves out, outside the drawn area"
+                    "kept off the drawn area: {c:?} stays drawn under a tile the descent budget leaves out, outside the drawn area"
                 ));
             }
         }
@@ -1230,7 +1254,7 @@ impl Explorer {
                 && !texturized_fallback_over_drawn
             {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {p:?} replaced finer drawn tiles: {before:?}"
+                    "coarser tile drawn too early: {p:?} replaced finer drawn tiles: {before:?}"
                 ));
             }
         }
@@ -1246,14 +1270,14 @@ impl Explorer {
                 && !self.is_texturized_fallback(c, target)
             {
                 return Err(format!(
-                    "draws-only-selected: {c:?} started being drawn, but the selection is {target:?}"
+                    "drawn off the selection: {c:?} started being drawn, but the selection is {target:?}"
                 ));
             }
         }
         for c in requested {
             if absent.contains(c) {
                 return Err(format!(
-                    "requests-only-selected: {c:?} was requested, but the source has no data there"
+                    "requested off the selection: {c:?} was requested, but the source has no data there"
                 ));
             }
             if !target.contains(c)
@@ -1261,13 +1285,13 @@ impl Explorer {
                 && !self.is_parent_over_kept(*c, selection)
             {
                 return Err(format!(
-                    "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
+                    "requested off the selection: {c:?} was requested, but the selection is {target:?}"
                 ));
             }
         }
-        // `within-budget-or-nothing-evictable`, every pass: once eviction is
-        // needed and no evictable pooled tile is left, the tiles kept only
-        // for an area outside the view go in the same pass.
+        // Every pass, once eviction is needed and no evictable pooled tile
+        // is left, the tiles kept only for an area outside the view go in the
+        // same pass.
         // `enforce_memory_budget` evicting them right after the pooled tiles
         // is an implementation detail this check uses to make the rule
         // observable every pass.
@@ -1277,7 +1301,7 @@ impl Explorer {
             let kept = self.kept_off_view(target);
             if usage > target_bytes && self.evictable_pooled() == 0 && !kept.is_empty() {
                 return Err(format!(
-                    "within-budget-or-nothing-evictable (per pass): eviction is needed (usage {usage}, target {target_bytes}, load gate closed: {}), but {kept:?} stay kept outside the view",
+                    "evictable tiles kept over the budget (per pass): eviction is needed (usage {usage}, target {target_bytes}, load gate closed: {}), but {kept:?} stay kept outside the view",
                     self.is_load_gate_closed()
                 ));
             }
@@ -1299,7 +1323,68 @@ impl Explorer {
                 && self.is_drawn_area(c)
             {
                 return Err(format!(
-                    "drawn-area-kept-until-replaced: {c:?} in the drawn area lost its drawn {was:?}; drawn now: {after:?}"
+                    "hole in the drawn area: {c:?} in the drawn area lost its drawn {was:?}; drawn now: {after:?}"
+                ));
+            }
+        }
+        // Visited or pooled: `clear_caches` walks only the tiles the
+        // traversal visited, not the pool, so a rendered tile in neither would
+        // never leave the view, and one in both would be pooled twice.
+        let world = self.app.world();
+        let tc = world
+            .get::<TileCacheManager>(self.scene.tile_cache_manager)
+            .unwrap();
+        let qt = world
+            .get::<VectorTileQuadtree>(self.scene.quadtree)
+            .unwrap();
+        let sleeps = |e: Entity| {
+            world.get::<Dormant>(e).is_some() || world.get::<DormantAfterCommit>(e).is_some()
+        };
+        // A pool entry is a cached tile (`retained ⊆ rendered_tile_caches`),
+        // and the loop below keeps it out of the visited tiles.
+        if let Some(handle) = tc
+            .retained
+            .keys()
+            .find(|handle| !tc.rendered_tile_caches.contains_key(*handle))
+        {
+            return Err(format!(
+                "tile neither visited nor pooled: pool entry {handle} has no cached tile"
+            ));
+        }
+        for (handle, tile) in &tc.rendered_tile_caches {
+            let active = tc.active_handles.contains(handle);
+            let pooled = tc.retained.contains_key(handle);
+            // The features of a tile in view are awake, or the feature
+            // systems and the event commit would skip them; those of a
+            // pooled tile sleep.
+            let features = world
+                .get::<RenderedTile>(*tile)
+                .and_then(|t| t.feature_ids.clone())
+                .unwrap_or_default();
+            for feature in features {
+                let renderable = world.get::<FeatureId>(feature).and_then(|id| id.0);
+                for e in std::iter::once(feature).chain(renderable) {
+                    if sleeps(e) != pooled && !(pooled && self.built_while_pooled.contains(tile)) {
+                        let c = qt.qt.get(*handle).unwrap().coords;
+                        return Err(format!(
+                            "feature awake in the pool or asleep in view: a feature of {} {:?} {}",
+                            if pooled { "pooled" } else { "visited" },
+                            (c.x, c.y, c.z),
+                            if pooled { "is awake" } else { "sleeps" }
+                        ));
+                    }
+                }
+            }
+            if active == pooled {
+                let c = qt.qt.get(*handle).unwrap().coords;
+                return Err(format!(
+                    "tile neither visited nor pooled, or both: rendered {:?} is {}",
+                    (c.x, c.y, c.z),
+                    if active {
+                        "both visited and pooled"
+                    } else {
+                        "neither visited nor pooled"
+                    }
                 ));
             }
         }
@@ -1336,7 +1421,7 @@ impl Explorer {
             // gate is closed: then nothing it may evict is left.
             if self.needs_eviction() && (evictable > 0 || !off_view.is_empty()) {
                 return Err(format!(
-                    "within-budget-or-nothing-evictable: usage {usage} (budget {budget}, target {target}, load gate closed: {gate_closed}) with {evictable} evictable pooled tiles and {off_view:?} kept outside the view"
+                    "evictable tiles kept over the budget: usage {usage} (budget {budget}, target {target}, load gate closed: {gate_closed}) with {evictable} evictable pooled tiles and {off_view:?} kept outside the view"
                 ));
             }
             return Ok(());
@@ -1398,7 +1483,7 @@ impl Explorer {
         if !target.is_subset(&shown) || kept_missing || !self.drawn.iter().all(is_selected_or_kept)
         {
             return Err(format!(
-                "settled-selection-is-sse-rule: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?} and the budget left out {:?}",
+                "settled off the selection: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?} and the budget left out {:?}",
                 self.drawn, selection.failed, self.kept_under_failed, self.kept_under_budget_culled
             ));
         }
@@ -1416,7 +1501,7 @@ impl Explorer {
             });
             if drawn_over > 1 || (drawn_over == 0 && !has_no_data && self.is_drawn_area(c)) {
                 return Err(format!(
-                    "settled-no-hole-no-double: {c:?} is drawn by {drawn_over} tiles: {:?}",
+                    "hole or double draw once settled: {c:?} is drawn by {drawn_over} tiles: {:?}",
                     self.drawn
                 ));
             }
@@ -1425,7 +1510,9 @@ impl Explorer {
             self.check_settled_drape(&selection)?;
         }
         if self.needs_update() {
-            return Err("idle-means-settled: the settled view asks for another pass".to_string());
+            return Err(
+                "not idle once settled: the settled view asks for another pass".to_string(),
+            );
         }
         self.reach.evicted |= self.mock().evictions > 0;
         // Last: it runs another pass, and the reach stays that of the cases.
@@ -1437,29 +1524,28 @@ impl Explorer {
         Ok(())
     }
 
-    /// `settled-drape-sources-stable`: once settled, a pass with
-    /// nothing changed changes no drape source and bumps no revision the
-    /// drape resolve keys on: a change is signalled only when the recorded
-    /// source differs after the pass, so the drape is not resolved again.
+    /// Once settled, a pass with nothing changed changes no drape source and
+    /// bumps no revision the drape resolve keys on: a change is signalled
+    /// only when the recorded source differs after the pass, so the drape is
+    /// not resolved again.
     pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
-        // user: settled-drape-sources-stable
         let revision = self.app.world().resource::<VectorResolveRevision>().0;
         self.traverse_and_check()?;
         if self.app.world().resource::<VectorResolveRevision>().0 != revision {
             return Err(format!(
-                "settled-drape-sources-stable: a pass over the settled view changed a drape source; drawn: {:?}",
+                "drape source changed once settled: a pass over the settled view changed a drape source; drawn: {:?}",
                 self.drawn
             ));
         }
         Ok(())
     }
 
-    /// `settled-selection-is-sse-rule`, for the drape of a texturized layer:
-    /// where the selection draws nothing because the source has no data for
-    /// a selected tile (or the finest data) and no tile above it stands in,
-    /// a terrain tile drapes no scene of that tile or of one under it. The
-    /// scene of a built strict ancestor of that tile may still be draped
-    /// there: the rule's clamp-to-ground exception. A tile kept drawn under
+    /// Where the settled selection of a texturized layer draws nothing
+    /// because the source has no data for a selected tile (or the finest
+    /// data) and no tile above it stands in, a terrain tile drapes no scene
+    /// of that tile or of one under it. The scene of a built strict ancestor
+    /// of that tile may still be draped there, as a clamp-to-ground layer may
+    /// fill such an area. A tile kept drawn under
     /// a selected tile that failed for good drapes where it is drawn, with
     /// the finer built scenes under it. With
     /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, nothing under a
@@ -1506,7 +1592,7 @@ impl Explorer {
                 .collect();
             if !under_absent.is_empty() {
                 return Err(format!(
-                    "settled-selection-is-sse-rule (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
+                    "settled off the selection (drape): the terrain tile {c:?} drapes {under_absent:?}, but nothing is drawn under {absent:?}, which the source has no data for; drawn: {:?}",
                     self.drawn
                 ));
             }

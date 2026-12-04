@@ -1959,8 +1959,6 @@ mod test {
 
     /// Where one wheel event leaves the camera does not depend on how many
     /// frames its inertia is drawn in.
-    ///
-    /// user: camera-input-ends-independent-of-frame-rate
     #[test]
     fn one_wheel_zoom_ends_at_the_same_place_at_any_frame_rate() {
         for delta_y in [-100., 100., -1000.] {
@@ -1984,8 +1982,6 @@ mod test {
     /// the step was bounded. That step (1134ecc1) was
     /// `deltaY * zoomSpeed * 0.0025 * distance`, moved again on every frame
     /// of the 100 ms inertia scaled by `1 - ease_out_circ(t)`.
-    ///
-    /// user: wheel-zoom-step-calibration
     #[test]
     fn a_wheel_notch_moves_as_far_as_before_the_bound() {
         let ease_out_circ = |t: f64| (1. - (t - 1.) * (t - 1.)).sqrt();
@@ -2010,8 +2006,6 @@ mod test {
     /// that looks down out through the surface, moving at most three times
     /// the distance back along its view ray to the surface; a zoom-in moves
     /// it at most half that distance on.
-    ///
-    /// user: zoom-from-below-comes-out
     #[test]
     fn one_zoom_out_brings_the_camera_up_from_below_the_surface() {
         for depth in [2000., 1.] {
@@ -2042,8 +2036,6 @@ mod test {
     /// From below the ellipsoid looking level or up, the view ray behind
     /// the camera does not come out near it: one zoom input moves the camera
     /// at most its depth.
-    ///
-    /// user: zoom-from-below-comes-out
     #[test]
     fn zoom_from_below_looking_up_moves_at_most_the_depth() {
         for pitch in [0., 20.] {
@@ -2062,8 +2054,6 @@ mod test {
 
     /// A drag from below the ellipsoid turns the camera by the same angle as
     /// the same drag from its mirror image above the surface.
-    ///
-    /// user: zoom-from-below-comes-out
     #[test]
     fn a_drag_from_below_the_surface_turns_like_its_mirror_above() {
         let above = ZoomRig::over_tokyo_bay(2000.).drag(20.).x;
@@ -2105,8 +2095,6 @@ mod test {
 
     /// Raising `zoomDuration` while an input still moves the camera never
     /// takes it back, and the input still ends where it would have.
-    ///
-    /// user: camera-input-ends-independent-of-frame-rate
     #[test]
     fn a_longer_zoom_duration_during_a_zoom_never_moves_the_camera_back() {
         let unchanged = ZoomRig::over_tokyo_bay(9500.).wheel(-100., 60.).1;
@@ -2132,8 +2120,6 @@ mod test {
 
     /// A `zoomDuration` of 0 or less moves the whole input in its first
     /// frame, which opens and ends the movement.
-    ///
-    /// user: camera-input-ends-independent-of-frame-rate
     #[test]
     fn a_zoom_duration_of_zero_or_less_zooms_at_once() {
         let eased = ZoomRig::over_tokyo_bay(9500.).wheel(-100., 60.).1;
@@ -2163,8 +2149,6 @@ mod test {
     /// the frontend measured 0 to 3 frames before it (or only once, before
     /// the first input), never take the camera through the surface at the
     /// center of the view.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_wheel_stream_with_old_terrain_samples_never_reaches_the_surface() {
         for fps in [30., 60., 120., 144.] {
@@ -2195,8 +2179,6 @@ mod test {
     /// moves the camera about a meter) or a translation, the point the kept
     /// distance reached is off the view ray, so an older sample counts in full
     /// instead of being bounded by the kept distance.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn an_older_sample_counts_in_full_once_the_camera_turned_or_moved() {
         let turns: [fn(&mut ZoomRig); 2] = [
@@ -2240,8 +2222,6 @@ mod test {
 
     /// A surface that recedes (an object leaves the center of the view) is
     /// followed: a sample measured at the present pose replaces the kept one.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_current_sample_beyond_the_kept_distance_is_followed() {
         let mut rig = ZoomRig::over_tokyo_bay(9500.);
@@ -2259,8 +2239,6 @@ mod test {
 
     /// A pinch with a rotate frame in it keeps the distance it zooms with,
     /// and never reaches the surface.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_pinch_with_a_rotate_frame_never_reaches_the_surface() {
         use navara_input::TouchGesture::{Rotate, Spread};
@@ -2287,8 +2265,6 @@ mod test {
     /// wheel input and a long pinch on it stay above the surface. A sample
     /// measured before the drag, sent as older, still keeps one wheel input
     /// above it.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_zoom_right_after_a_drag_stays_above_the_surface() {
         for delta in [[0f32, 0.04], [0., -0.04], [0.04, 0.]] {
@@ -2347,8 +2323,6 @@ mod test {
 
     /// A zoom-in keeps the camera at least the near plane away from the
     /// surface at the center of the view, so the center is never clipped.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn zoom_in_stops_at_the_near_plane() {
         let mut rig = ZoomRig::over_tokyo_bay(9500.);
@@ -2368,8 +2342,6 @@ mod test {
 
     /// A camera just above the floor that looks up and zooms out backs down
     /// toward it, and never ends below it.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_zoom_out_looking_up_never_sinks_below_the_floor() {
         // About 200 m above the floor of radius WGS84_B at this latitude.
@@ -2391,8 +2363,6 @@ mod test {
     /// A camera left below the floor can still zoom away from the globe
     /// center: zooming in while it looks up, by steps that each end below the
     /// floor, and zooming out while it looks down.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_camera_below_the_floor_can_zoom_up() {
         for (pitch, delta_y) in [(20., -10.), (-41., 100.)] {
@@ -2421,8 +2391,6 @@ mod test {
     /// The near-plane clearance applies to a surface ahead of a camera above
     /// it, not to the depth of a camera below the surface: from 0.5 m below,
     /// looking up, a zoom-in still moves the camera.
-    ///
-    /// user: zoom-never-passes-the-surface
     #[test]
     fn a_zoom_in_from_just_below_the_surface_moves() {
         let mut rig = ZoomRig::under_tokyo_bay(0.5, 20.);

@@ -7,6 +7,14 @@ Thank you for your interest in contributing! Navara is part of the [MapLibre](ht
 - Open an [issue](https://github.com/reearth/navara/issues) for bugs and feature requests.
 - Join the `#maplibre-navara` channel on the [OSM-US Slack](https://slack.openstreetmap.us) for discussions.
 
+## Using an AI agent
+
+Issues and pull requests keep every heading of their template.
+
+- Issues: have the agent follow the [navara-issue](web/navara_three/skills/navara-issue/SKILL.md) skill (also shipped in `@navaramap/three`).
+- Code and pull requests: have it follow the skills listed in [AGENTS.md](AGENTS.md); the description is written with [navara-commit-and-pr](skills/navara-commit-and-pr/SKILL.md).
+- Keep the attribution line your tool adds (such as `🤖 Generated with Claude Code`).
+
 ## Code of Conduct
 
 This project follows the [MapLibre Code of Conduct](https://github.com/maplibre/maplibre/blob/main/CODE_OF_CONDUCT.md).

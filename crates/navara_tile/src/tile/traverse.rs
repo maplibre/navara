@@ -149,6 +149,7 @@ pub fn traverse_terrain(
                 .take()
                 .filter(|_| tile.visited_at == previous_traversal_frame);
             begin_traverse_terrain(ellipsoid, occluder, exaggeration, frame, tile);
+            tc.visit(handle);
             since
         }
         None => unreachable!(),
@@ -3454,6 +3455,322 @@ mod tests {
         }
         for e in child_meshes {
             assert!(mesh_active(&app, e), "child mesh stays active while culled");
+        }
+    }
+
+    // ----- per-frame cost of the retention pool ------------------------------
+
+    /// Tiles of a past view in the retention pool.
+    const POOLED: usize = 2000;
+
+    /// Gives `handle` a built mesh (shown or hidden) and its rendered tile, as
+    /// the traversal and `transfer_mesh` leave a drawn tile. Returns the mesh.
+    fn draw(app: &mut App, handle: TileHandle, active: bool) -> Entity {
+        let mesh_entity = app
+            .world_mut()
+            .spawn((
+                TileMeshMarker {
+                    handle,
+                    ready_parent_tile_handle: None,
+                },
+                Mesh {
+                    fill_quadrants: 0,
+                    vertices: 0,
+                    uvs: 0,
+                    indices: 0,
+                    active,
+                    render_order: 0,
+                    aabb: Aabb::default(),
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    heights: None,
+                    skirt_heights: None,
+                    min_height: 0.,
+                    max_height: 0.,
+                    watermask: None,
+                },
+                navara_memory::TileCost { cpu: 0, gpu_est: 1 },
+            ))
+            .id();
+        let rendered_tile_entity = app
+            .world_mut()
+            .spawn((
+                RenderedTile {
+                    tile_handle: handle,
+                    ..Default::default()
+                },
+                OrderByDistance {
+                    sse: 0.,
+                    distance: 0.,
+                },
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<TileCacheManager>()
+            .rendered_tile_caches
+            .insert(
+                handle,
+                RenderedTileCache {
+                    mesh_entity: Some(mesh_entity),
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    rendered_tile_entity,
+                    mesh_prepared: true,
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+        mesh_entity
+    }
+
+    /// [`POOLED`] tiles far from the view, pooled as `clear_caches` leaves
+    /// them: rendered, still requested, their mesh hidden, last visited two
+    /// frames ago or earlier. Returns their meshes.
+    fn pool_past_view(app: &mut App) -> Vec<Entity> {
+        // Frames 1 and 2 pass, so a tile visited at frame 0 is past the
+        // one-frame revisit grace.
+        app.update();
+        app.update();
+        let mut meshes = Vec::with_capacity(POOLED);
+        for i in 0..POOLED {
+            // z12 tiles near lng -180°: behind the horizon of `test_camera`.
+            let coords = (i % 64, 2048 + i / 64, 12);
+            let handle = app
+                .world_mut()
+                .resource_mut::<TerrainTileQuadtree>()
+                .qt
+                .initialize_leaf(coords, &new_tile)
+                .unwrap();
+            let mesh_entity = draw(app, handle, false);
+            let mut tc = app.world_mut().resource_mut::<TileCacheManager>();
+            tc.requested_tile_caches.insert(handle);
+            tc.retained.insert(
+                handle,
+                navara_memory::RetainedEntry {
+                    retained_at: 0,
+                    cost: navara_memory::TileCost { cpu: 0, gpu_est: 1 },
+                },
+            );
+            meshes.push(mesh_entity);
+        }
+        meshes
+    }
+
+    fn reset_examined(app: &mut App) {
+        app.world_mut().resource_mut::<TileCacheManager>().examined = Default::default();
+    }
+
+    /// The per-frame cache passes cost what is in view, not what the retention
+    /// pool holds: the view is the root alone, under a memory budget it never
+    /// exceeds.
+    #[test]
+    fn cache_passes_examine_the_tiles_in_view_and_the_changed_pool_entries_only() {
+        let (mut app, root) = terrain_app_with_root();
+        app.insert_resource(TargetHandle(root));
+        spawn_layer(&mut app, raster_layer("a", 0, 20), Order(0));
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: Some(u64::MAX),
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.init_resource::<navara_memory::SsePressure>();
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                |mut tc: ResMut<TileCacheManager>| tc.is_updated_in_this_frame = true,
+                crate::tile::system::clear_caches,
+                crate::tile::system::enforce_memory_budget,
+            )
+                .chain(),
+        );
+        let meshes = pool_past_view(&mut app);
+        // The first purge sees every pooled cost as new.
+        for _ in 0..3 {
+            app.update();
+        }
+
+        reset_examined(&mut app);
+        app.update();
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.retained.len(), POOLED, "precondition: the pool stays");
+        assert_eq!(
+            tc.examined.clear_caches, 1,
+            "clear_caches examines the root, alone in view"
+        );
+        assert_eq!(
+            tc.examined.purge, 0,
+            "the purge examined pool entries whose cost did not change"
+        );
+
+        // A pooled tile's cost changes (its drape memory is freed): its entry
+        // is the only one the purge examines, and it takes the new cost.
+        app.world_mut()
+            .entity_mut(meshes[7])
+            .insert(navara_memory::TileCost {
+                cpu: 0,
+                gpu_est: 40,
+            });
+        reset_examined(&mut app);
+        app.update();
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.examined.purge, 1);
+        let handle = app.world().get::<TileMeshMarker>(meshes[7]).unwrap().handle;
+        assert_eq!(tc.retained[&handle].cost.gpu_est, 40);
+    }
+
+    /// A pooled tile the traversal reaches again leaves the pool in that pass:
+    /// it is in view, so eviction must not take it.
+    #[test]
+    fn a_pooled_tile_in_view_leaves_the_pool_when_the_traversal_reaches_it() {
+        let (mut app, root) = terrain_app_with_root();
+        app.insert_resource(TargetHandle(root));
+        spawn_layer(&mut app, raster_layer("a", 0, 20), Order(0));
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: Some(u64::MAX),
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.init_resource::<navara_memory::SsePressure>();
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                crate::tile::system::clear_caches,
+                crate::tile::system::enforce_memory_budget,
+            )
+                .chain(),
+        );
+        pool_past_view(&mut app);
+        app.world_mut()
+            .resource_mut::<TileCacheManager>()
+            .retained
+            .insert(
+                root,
+                navara_memory::RetainedEntry {
+                    retained_at: 0,
+                    cost: Default::default(),
+                },
+            );
+
+        app.update();
+
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(!tc.retained.contains_key(&root));
+        assert_eq!(tc.retained.len(), POOLED);
+    }
+
+    /// The pool and the visited tiles stay apart: a pooled tile is cached
+    /// (`retained ⊆ rendered_tile_caches`) and not visited.
+    fn assert_pool_bookkeeping(app: &App) {
+        let tc = app.world().resource::<TileCacheManager>();
+        for handle in tc.retained.keys() {
+            assert!(tc.rendered_tile_caches.contains_key(handle));
+            assert!(!tc.active_handles.contains(handle));
+        }
+    }
+
+    /// The traversal visits the z1 tile `a`, then `b`, as when the view moves
+    /// from one to the other; `clear_caches` runs after it.
+    fn app_moving_from_a_to_b(budget: Option<u64>) -> (App, TileHandle, TileHandle) {
+        let (mut app, _) = terrain_app_with_root();
+        let (a, b) = {
+            let mut qt = app.world_mut().resource_mut::<TerrainTileQuadtree>();
+            let children = qt.qt.initialize_children((0, 0, 0), &new_tile).unwrap();
+            (children[0], children[1])
+        };
+        app.insert_resource(TargetHandle(a));
+        spawn_layer(&mut app, raster_layer("a", 0, 20), Order(0));
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: budget,
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                |mut tc: ResMut<TileCacheManager>| tc.is_updated_in_this_frame = true,
+                crate::tile::system::clear_caches,
+            )
+                .chain(),
+        );
+        (app, a, b)
+    }
+
+    /// A drawn tile the traversal reaches no more leaves through
+    /// `clear_caches`, which walks only the visited tiles: pooled (its mesh
+    /// hidden) under a memory budget, destroyed without one.
+    #[test]
+    fn a_drawn_tile_the_view_leaves_is_pooled_with_a_budget_and_destroyed_without() {
+        for budget in [Some(u64::MAX), None] {
+            let (mut app, a, b) = app_moving_from_a_to_b(budget);
+            app.update();
+            let mesh = draw(&mut app, a, true);
+            let rendered_tile_entity = app
+                .world()
+                .resource::<TileCacheManager>()
+                .rendered_tile_caches[&a]
+                .rendered_tile_entity;
+            app.insert_resource(TargetHandle(b));
+            for _ in 0..3 {
+                app.update();
+                assert_pool_bookkeeping(&app);
+            }
+
+            let tc = app.world().resource::<TileCacheManager>();
+            if budget.is_some() {
+                assert!(tc.retained.contains_key(&a), "{budget:?}: pooled");
+                assert!(!app.world().get::<Mesh>(mesh).unwrap().active);
+            } else {
+                assert!(
+                    !tc.rendered_tile_caches.contains_key(&a),
+                    "{budget:?}: destroyed"
+                );
+                assert!(app.world().get_entity(rendered_tile_entity).is_err());
+                assert!(app.world().get::<Deleted>(mesh).is_some());
+            }
+        }
+    }
+
+    /// A tile the traversal requested but never drew drops its node, and with
+    /// it the requester, once the view leaves it.
+    #[test]
+    fn a_requested_tile_the_view_leaves_drops_its_node() {
+        for budget in [Some(u64::MAX), None] {
+            let (mut app, a, b) = app_moving_from_a_to_b(budget);
+            app.update();
+            assert!(
+                app.world()
+                    .resource::<TileCacheManager>()
+                    .requested_tile_caches
+                    .contains(&a),
+                "precondition: the traversal requested the tile"
+            );
+            app.insert_resource(TargetHandle(b));
+            for _ in 0..3 {
+                app.update();
+            }
+
+            let tc = app.world().resource::<TileCacheManager>();
+            assert!(!tc.requested_tile_caches.contains(&a), "{budget:?}");
+            assert!(
+                app.world()
+                    .resource::<TerrainTileQuadtree>()
+                    .qt
+                    .get(a)
+                    .is_none(),
+                "{budget:?}"
+            );
         }
     }
 }
