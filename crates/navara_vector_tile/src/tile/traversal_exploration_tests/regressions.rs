@@ -9,6 +9,8 @@ use super::exploration::{run, run_variant};
 use super::explorer::{Explorer, Variant};
 use super::known_bugs::{KnownBug, KnownBugs};
 use super::steps::Action;
+use crate::layer::tile_cache_manager::TileCacheManager;
+use navara_tile_component::MinZoomDescentBudget;
 
 /// The pass that first draws the tiles is followed by a zoom-out that
 /// selects their unloaded parent.
@@ -742,4 +744,51 @@ fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_once_it_le
     };
     let actions = [Turn(-2), Turn(-2), FailUnderAbsentAndTurn(1)];
     run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A tile kept drawn under one the descent budget leaves out is hidden once
+/// it leaves the view, while the tile it is kept under stays in view: the
+/// view narrows, and tiles that leave it stay before the horizon. Once
+/// everything is loaded, the budget is set to none and the max SSE so high
+/// that the root meets the error, so that the root is left out.
+/// user: drawn-area-kept-until-replaced
+#[test]
+fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_outside_the_view() {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        ..Variant::default()
+    };
+    let mut explorer = Explorer::with_variant(3, false, variant, KnownBugs::NONE);
+    explorer.apply(&Load).unwrap();
+    explorer
+        .app
+        .world_mut()
+        .get_mut::<TileCacheManager>(explorer.scene.tile_cache_manager)
+        .unwrap()
+        .min_zoom_descent = MinZoomDescentBudget::with_limit(0);
+    explorer.set_max_sse(1e9);
+    traverse(&mut explorer.app, &explorer.scene);
+    let kept = explorer.drawn_tiles();
+    explorer.look(0., true);
+    traverse(&mut explorer.app, &explorer.scene);
+    let drawn = explorer.drawn_tiles();
+    let left: Vec<Coords> = kept
+        .iter()
+        .copied()
+        .filter(|c| !explorer.is_in_view(*c) && !explorer.probe_full(*c).occluded)
+        .collect();
+    assert!(
+        !left.is_empty(),
+        "kept tiles leave the view before the horizon"
+    );
+    assert!(
+        drawn.iter().any(|c| explorer.is_in_view(*c)),
+        "the kept tiles in view stay drawn"
+    );
+    let off: Vec<Coords> = drawn
+        .into_iter()
+        .filter(|c| !explorer.is_in_view(*c))
+        .collect();
+    assert!(off.is_empty(), "{off:?} stay drawn outside the view");
 }

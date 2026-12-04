@@ -814,7 +814,6 @@ impl Explorer {
             .filter(|c| {
                 self.variant.texturized
                     && !target.contains(c)
-                    && !self.is_kept_under_budget_culled(*c)
                     && self.is_drawn_area(*c)
                     && ancestors_and_self(*c)
                         .skip(1)
@@ -1186,6 +1185,16 @@ impl Explorer {
                 ));
             }
         }
+        // Tiles kept drawn under a tile the descent budget leaves out are
+        // hidden once outside the area the layer draws, as when the
+        // traversal reaches them.
+        for &c in after {
+            if self.is_kept_under_budget_culled(c) && !self.is_drawn_area(c) {
+                return Err(format!(
+                    "drawn-area-kept-until-replaced: {c:?} stays drawn under a tile the descent budget leaves out, outside the drawn area"
+                ));
+            }
+        }
         // A tile starts being drawn over drawn tiles still in view only when
         // it meets the error, on a zoom-out, or when it is selected and they
         // are kept under a selected tile that failed for good.
@@ -1340,7 +1349,7 @@ impl Explorer {
         let is_selected_or_kept = |c: &Coords| {
             target.contains(c)
                 || self.is_kept_under_failed(*c)
-                || self.is_kept_under_budget_culled(*c)
+                || self.is_kept_under_budget_culled(*c) && self.is_drawn_area(*c)
                 || self.is_under_hidden_kept(*c)
                 || self.is_parent_over_kept(*c, &selection)
                 || self.drawn_under_absent_below_failed.contains(c)

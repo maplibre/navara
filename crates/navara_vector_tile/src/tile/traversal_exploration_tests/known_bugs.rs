@@ -175,24 +175,50 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
                 },
             ],
         )],
-        KnownBug::StartsUnderAbsentBelowFailed => vec![case(
-            3,
-            true,
-            Variant {
-                texturized: true,
-                min_zoom_budget: true,
-                absent_tiles: true,
-                ..Variant::default()
-            },
-            &[
-                Look {
-                    lng: 2,
-                    narrow: true,
+        KnownBug::StartsUnderAbsentBelowFailed => vec![
+            case(
+                3,
+                true,
+                Variant {
+                    texturized: true,
+                    min_zoom_budget: true,
+                    absent_tiles: true,
+                    ..Variant::default()
                 },
-                FailUnderAbsentAndTurn(1),
-                SetMaxSse(5),
-            ],
-        )],
+                &[
+                    Look {
+                        lng: 2,
+                        narrow: true,
+                    },
+                    FailUnderAbsentAndTurn(1),
+                    SetMaxSse(5),
+                ],
+            ),
+            // `(7, 4, 3)` stays drawn under `(1, 1, 1)`, which the descent
+            // budget leaves out; the max SSE then selects `(3, 2, 2)` above
+            // it, which the source has no data for, under `(1, 1, 1)`,
+            // which failed for good.
+            case(
+                3,
+                true,
+                Variant {
+                    texturized: true,
+                    min_zoom_budget: true,
+                    empty_tiles: true,
+                    absent_tiles: true,
+                    ..Variant::default()
+                },
+                &[
+                    Look {
+                        lng: 5,
+                        narrow: true,
+                    },
+                    Turn(3),
+                    FailUnderAbsentAndTurn(1),
+                    SetMaxSse(154),
+                ],
+            ),
+        ],
         KnownBug::KeptHiddenNotRedrawn => vec![
             // `(0, 2, 2)` fails for good with tiles drawn under it; the
             // camera turns so that `(0, 0, 1)` is selected over them, and
@@ -325,6 +351,16 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_one
 fn it_should_start_no_tile_under_a_selected_tile_without_data_below_a_failed_tile() {
     let masked = KnownBugs::all_but(KnownBug::StartsUnderAbsentBelowFailed);
     reproductions(KnownBug::StartsUnderAbsentBelowFailed)[0]
+        .run(masked)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "bug: a tile kept drawn under one the min_zoom descent budget leaves out stays drawn under a selected tile without data at the source, below a tile under min_zoom that failed for good"]
+fn it_should_hide_a_tile_kept_by_the_descent_budget_under_a_selected_tile_without_data_below_a_failed_tile()
+ {
+    let masked = KnownBugs::all_but(KnownBug::StartsUnderAbsentBelowFailed);
+    reproductions(KnownBug::StartsUnderAbsentBelowFailed)[1]
         .run(masked)
         .unwrap();
 }

@@ -255,20 +255,22 @@ pub fn traverse_tile(
     // tile is in view, so the tiles drawn under it stay drawn until a pass
     // with budget left reaches it again and replaces them; they are data in
     // view, so its parent is not the finest data there.
+    let culling = Culling {
+        ellipsoid,
+        occluder,
+        terrain_tile_qt,
+        terrain_exaggeration,
+        frustum,
+        is_texturized,
+    };
     if meets_error && !meets_sse && !is_culled_by_frustum && !tc.min_zoom_descent.try_spend() {
         if were_children_rendered || was_descended_last_pass(qt, tc, handle) {
             let queued_start = activations.mark();
             let node = activations.enter(handle, parent_node);
-            let horizon = Horizon {
-                ellipsoid,
-                occluder,
-                terrain_tile_qt,
-                terrain_exaggeration,
-            };
             queue_drawn_descendants(
                 qt,
                 tc,
-                &horizon,
+                &culling,
                 handle,
                 node,
                 Kept::InView,
@@ -277,7 +279,7 @@ pub fn traverse_tile(
                 features,
                 renderable_features,
             );
-            if activations.any_drawn(queued_start..activations.mark()) {
+            if activations.mark() > queued_start {
                 return TraversalResult::DescendantsKept;
             }
         }
@@ -343,16 +345,10 @@ pub fn traverse_tile(
     // an ancestor draws this tile, and stay drawn and flagged until then.
     if is_culled_by_frustum && (were_children_rendered || was_descended_last_pass(qt, tc, handle)) {
         let node = activations.enter(handle, parent_node);
-        let horizon = Horizon {
-            ellipsoid,
-            occluder,
-            terrain_tile_qt,
-            terrain_exaggeration,
-        };
         queue_drawn_descendants(
             qt,
             tc,
-            &horizon,
+            &culling,
             handle,
             node,
             Kept::OffView,
@@ -1140,11 +1136,13 @@ fn was_descended_last_pass(
 }
 
 /// What [`queue_drawn_descendants`] tests the tiles it reaches against.
-struct Horizon<'a> {
+struct Culling<'a> {
     ellipsoid: &'a Ellipsoid<FloatType>,
     occluder: &'a EllipsoidalOccluder,
     terrain_tile_qt: &'a TerrainTileQuadtree,
     terrain_exaggeration: &'a TerrainExaggeration,
+    frustum: &'a navara_camera::CameraFrustum,
+    is_texturized: bool,
 }
 
 /// Why [`queue_drawn_descendants`] keeps the tiles drawn under a tile.
@@ -1153,7 +1151,10 @@ enum Kept {
     /// The tile is outside the frustum: the memory budget evicts the tiles
     /// after the pooled ones.
     OffView,
-    /// The tile is in view, left out by the `min_zoom` descent budget.
+    /// The tile is in view, left out by the `min_zoom` descent budget: a
+    /// tile under it outside the frustum is hidden with what is under it as
+    /// the traversal would, or for a texturized layer kept as
+    /// [`Kept::OffView`].
     InView,
 }
 
@@ -1164,13 +1165,14 @@ enum Kept {
 /// drawn), and stops at the drawn ones. Both are stamped visited so the
 /// cache keeps them, and with [`Kept::OffView`] the drawn ones are recorded
 /// as kept outside the view, which the memory budget evicts after the
-/// pooled tiles. A tile behind the horizon is hidden with what is under it
-/// instead.
+/// pooled tiles. A tile behind the horizon, or with [`Kept::InView`] one
+/// outside the frustum of a layer that is not texturized, is hidden with what
+/// is under it instead.
 #[allow(clippy::too_many_arguments)]
 fn queue_drawn_descendants(
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
-    horizon: &Horizon,
+    culling: &Culling,
     handle: TileHandle,
     node: NodeId,
     kept: Kept,
@@ -1187,13 +1189,29 @@ fn queue_drawn_descendants(
         };
         // As `begin_traverse_tile` sets a tile up for the horizon test.
         let (max_height, min_height) = terrain_height_for_tile(
-            horizon.terrain_tile_qt,
-            horizon.terrain_exaggeration,
+            culling.terrain_tile_qt,
+            culling.terrain_exaggeration,
             tile.coords,
         );
         tile.update_heights(max_height, min_height);
-        tile.update_tile_occludee_point(horizon.ellipsoid, horizon.occluder);
-        if tile.is_occluded_by_horizon(horizon.occluder) {
+        tile.update_tile_occludee_point(culling.ellipsoid, culling.occluder);
+        // As `traverse_tile` culls a tile by the frustum.
+        let is_outside_frustum = matches!(kept, Kept::InView)
+            && if culling.is_texturized {
+                !tile.intersect_with_camera_frustum(culling.frustum)
+            } else {
+                !culling
+                    .frustum
+                    .intersection_with_aabb(&raise_aabb(tile.aabb(), tc.feature_height_margin))
+            };
+        let child_kept = if is_outside_frustum && culling.is_texturized {
+            Kept::OffView
+        } else {
+            kept
+        };
+        if tile.is_occluded_by_horizon(culling.occluder)
+            || is_outside_frustum && !culling.is_texturized
+        {
             tile.were_children_rendered = false;
             write_activation(
                 tc,
@@ -1218,7 +1236,7 @@ fn queue_drawn_descendants(
             // Nothing is drawn under a drawn tile.
             tile.were_children_rendered = false;
             tile.visited_at = tc.last_rendered_frame;
-            if matches!(kept, Kept::OffView) {
+            if matches!(child_kept, Kept::OffView) {
                 tc.kept_off_view.insert(child);
             }
             activations.queue(child, Some(node), true);
@@ -1228,10 +1246,10 @@ fn queue_drawn_descendants(
             queue_drawn_descendants(
                 qt,
                 tc,
-                horizon,
+                culling,
                 child,
                 child_node,
-                kept,
+                child_kept,
                 activations,
                 rendered_tiles,
                 features,
