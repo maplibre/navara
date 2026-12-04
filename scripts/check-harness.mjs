@@ -33,8 +33,8 @@
 //                         that of the innermost `describe` or inline `mod`
 //                         around it, else a test file's header and its
 //                         directory's mod.rs) has a first sentence that
-//                         opens with no tag (`user:`, `ref:`) and holds three
-//                         words or more
+//                         opens with no tag (a `<word>: ` lead, such as
+//                         `ref:`) and holds three words or more
 //   skip-has-reason       an added `ignore` attribute (`#[ignore]`,
 //                         `#[ignore = ""]`, inside `cfg_attr`) gives a
 //                         reason, and TS tests use `it.fails` instead of

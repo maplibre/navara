@@ -3,14 +3,16 @@ use std::sync::Arc;
 
 use bevy_ecs::{
     entity::Entity,
-    query::{Added, Without},
+    query::{Added, Has, Without},
     system::{Commands, Query, Res, ResMut},
 };
 
 use navara_component::Deleted;
 use navara_core::is_pmtiles_url;
 use navara_feature_component::{
+    Dormant,
     batch::{BatchedFeature, UntransferredFeatureMaterials},
+    emit_dormant_change,
     id::FeatureId,
     polygon::UpdatePolygon,
     render::RenderableFeature,
@@ -247,7 +249,7 @@ pub fn update_mvt_layer(
     mut layers: Query<(&mut MvtLayer, Option<&LayerResources>)>,
     layer_store: Res<LayerStore>,
     updated: Query<(Entity, &UpdateMvtLayerMarker)>,
-    mut features: Query<&mut RenderableFeature, Without<Deleted>>,
+    mut features: Query<(&mut RenderableFeature, Has<Dormant>), Without<Deleted>>,
     mut untransferred: UntransferredFeatureMaterials,
     #[cfg(feature = "delegated_worker")] mut parsing: Query<
         &mut crate::geometry::MvtParseFinalizeContext,
@@ -289,12 +291,23 @@ pub fn update_mvt_layer(
             }
         }
 
+        // Polygons take the update through `UpdatePolygon`.
+        let changes_features = matches!(
+            u.appearance,
+            Appearance::Point(_)
+                | Appearance::Billboard(_)
+                | Appearance::Text(_)
+                | Appearance::Polyline(_)
+        );
         if let Some(ids) = layer_store.get(&layer_id) {
             for id in ids {
-                let mut f = match features.get_mut(*id) {
+                let (mut f, dormant) = match features.get_mut(*id) {
                     Ok(f) => f,
                     Err(_) => continue,
                 };
+                if dormant && changes_features {
+                    emit_dormant_change(&mut commands, *id);
+                }
 
                 match &u.appearance {
                     Appearance::Point(pt) => {
@@ -566,5 +579,76 @@ mod test {
         // The parse takes the source's updated appearances, not a copy.
         assert!(Arc::ptr_eq(&appearances[0].1, &source_appearances));
         assert_eq!(*appearances[1].1, vec![polyline(OLD)]);
+    }
+}
+
+/// A layer update reaches the frontend for a feature of a tile in the
+/// retention pool ([`Dormant`]) by waking it for one commit, and leaves the
+/// features of tiles in view as they are.
+#[cfg(test)]
+mod dormant_update_test {
+    use super::*;
+    use bevy_app::{App, Update};
+    use navara_feature_component::{Dormant, DormantAfterCommit};
+
+    const OLD: u32 = 0x0000ff;
+    const NEW: u32 = 0x00ff00;
+
+    fn polyline_feature(color: u32) -> RenderableFeature {
+        RenderableFeature::Polyline {
+            coordinates: navara_math::Vec3::ZERO,
+            crs: navara_core::CRS::Geocentric,
+            active: true,
+            material: navara_material::PolylineMaterial {
+                color,
+                ..Default::default()
+            },
+            geometry: Default::default(),
+            transform: navara_math::Transform::default(),
+            feature_id: Entity::PLACEHOLDER,
+            render_info: navara_feature_component::render::PolylineRenderInformation {
+                is_rendered: true,
+                ..Default::default()
+            },
+            extent: Default::default(),
+            feature_batch_id: 0,
+            batch_length: 0,
+        }
+    }
+
+    fn color(app: &App, feature: Entity) -> u32 {
+        match app.world().get::<RenderableFeature>(feature).unwrap() {
+            RenderableFeature::Polyline { material, .. } => material.color,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_update_wakes_only_the_dormant_features_for_the_commit() {
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.add_systems(Update, update_mvt_layer);
+
+        let world = app.world_mut();
+        let awake = world.spawn(polyline_feature(OLD)).id();
+        let dormant = world.spawn((polyline_feature(OLD), Dormant)).id();
+        let mut layer_store = world.resource_mut::<LayerStore>();
+        layer_store.add("layer".to_string(), awake);
+        layer_store.add("layer".to_string(), dormant);
+        world.spawn(UpdateMvtLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polyline(navara_material::PolylineMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+
+        app.update();
+
+        assert_eq!((color(&app, awake), color(&app, dormant)), (NEW, NEW));
+        let awake = app.world().entity(awake);
+        assert!(!awake.contains::<Dormant>() && !awake.contains::<DormantAfterCommit>());
+        let dormant = app.world().entity(dormant);
+        assert!(!dormant.contains::<Dormant>() && dormant.contains::<DormantAfterCommit>());
     }
 }

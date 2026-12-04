@@ -10,6 +10,10 @@
 //                      `description`
 //   skill-description  the description fits the 1024-character limit of the
 //                      Agent Skills format
+//   skill-size         the SKILL.md body, the lines after the frontmatter (the
+//                      whole file without one), is under 500 lines; each
+//                      skill once, a published one through its symlink
+//                      ref: https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices#token-budgets
 //   skill-trigger      the description says when to load the skill: "Use
 //                      when", "Use whenever", "Use after" or "Use before"
 //   skill-listed       every skill is linked from AGENTS.md
@@ -62,6 +66,7 @@ process.on("uncaughtException", (e) => {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const SKILLS = "skills";
 const DESCRIPTION_LIMIT = 1024;
+const BODY_LIMIT = 500;
 
 if (process.argv.length > 2) {
   console.error(
@@ -74,6 +79,9 @@ const failures = [];
 const fail = (check, where, why) => failures.push(`${check} ${where} ${why}`);
 const read = (f) => readFileSync(join(ROOT, f), "utf8");
 const lineOf = (text, index) => text.slice(0, index).split("\n").length;
+/** Lines in `text`, a last line without a newline included. */
+const lineCount = (text) =>
+  text === "" ? 0 : text.split("\n").length - (text.endsWith("\n") ? 1 : 0);
 
 /** Markdown files under `dir`, following symlinks, as repo-relative paths. */
 function markdownFiles(dir) {
@@ -105,8 +113,10 @@ const skillNames = new Set(skillDirs);
 
 // --- frontmatter, description, listing ---------------------------------------
 
+const FRONTMATTER = /^---[ \t]*\n([\s\S]*?)\n---[ \t]*(?:\n|$)/;
+
 function frontmatter(text) {
-  const m = /^---\n([\s\S]*?)\n---\n/.exec(text);
+  const m = FRONTMATTER.exec(text);
   if (!m) return null;
   const fields = {};
   let key = null;
@@ -129,9 +139,20 @@ function frontmatter(text) {
 const TRIGGER = /\bUse (?:when|whenever|after|before)\b/;
 
 const agents = existsSync(join(ROOT, "AGENTS.md")) ? read("AGENTS.md") : "";
+let largest = null;
 for (const dir of skillDirs) {
   const file = `${SKILLS}/${dir}/SKILL.md`;
   const text = read(file);
+  const head = FRONTMATTER.exec(text);
+  const bodyStart = head?.[0].length ?? 0;
+  const bodyLines = lineCount(text.slice(bodyStart));
+  if (!largest || bodyLines > largest.lines) largest = { lines: bodyLines, file };
+  if (bodyLines >= BODY_LIMIT)
+    fail(
+      "skill-size",
+      `${file}:${lineOf(text, bodyStart) + BODY_LIMIT - 1}`,
+      `${head ? `body is ${bodyLines} lines after the frontmatter` : `has no frontmatter, so all ${bodyLines} lines count as the body`} (keep it under ${BODY_LIMIT}); move detail read only in some cases into references/ files that SKILL.md links`,
+    );
   const fields = frontmatter(text);
   const descriptionLine = lineOf(text, text.indexOf("\ndescription:") + 1);
   if (!fields) {
@@ -507,6 +528,6 @@ for (const path of [...tests].sort()) {
 
 for (const f of failures) console.log(f);
 console.error(
-  `check-skills: ${skillDirs.length} skills, ${files.length} Markdown files, ${links} links, ${fragments} link fragments, ${references} section references, ${scripts.size} scripts, ${tests.size} script tests, ${failures.length} finding(s)`,
+  `check-skills: ${skillDirs.length} skills, ${files.length} Markdown files, ${links} links, ${fragments} link fragments, ${references} section references, ${scripts.size} scripts, ${tests.size} script tests, ${failures.length} finding(s); largest SKILL.md body ${largest.lines} lines (${largest.file})`,
 );
 process.exit(failures.length ? 1 : 0);

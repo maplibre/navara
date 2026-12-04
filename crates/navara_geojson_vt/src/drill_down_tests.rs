@@ -1,9 +1,8 @@
 //! Memoization never changes a result.
-//! user: optimization-preserves-result — drill-down caches tiles, and
-//! `remove_tile` evicts them in any order (`GeoJsonTileSource::evict_tile`);
-//! whatever was requested and evicted before, `get_tile` returns what a fresh
-//! index returns for the same tile, and `predict` never says `NotFound` for a
-//! tile that has data.
+//! Drill-down caches tiles, and `remove_tile` evicts them in any order
+//! (`GeoJsonTileSource::evict_tile`); whatever was requested and evicted
+//! before, `get_tile` returns what a fresh index returns for the same tile,
+//! and `predict` never says `NotFound` for a tile that has data.
 
 use std::cell::{Cell, RefCell};
 

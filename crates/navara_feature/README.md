@@ -66,7 +66,7 @@ Other crates trigger `navara_feature`'s systems by spawning an ECS entity with t
 |-----------|-------------|
 | **Marker** (`PointMarker`, `BillboardMarker`, `TextMarker`, `PolylineMarker`, `PolygonMarker`) | Identifies the feature type for system queries |
 | **Material** (`PointMaterial`, `BillboardMaterial`, `TextMaterial`, `PolylineMaterial`, `PolygonMaterial`) | Visual appearance configuration |
-| **`BatchedFeature`** | Triggers `transfer_batched_mesh` — detected via `Added<BatchedFeature>` (point types) or `is_added()` change detection (polyline/polygon) |
+| **`BatchedFeature`** | Triggers `transfer_batched_mesh` — detected via `Added<BatchedFeature>` (point types) or a missing worker task (polyline/polygon) |
 | **Batched Geometry** (`BatchedPointGeometry`, `BatchedPolylineGeometry`, `BatchedPolygonGeometry`) | Geometry data stored as handles into `BufferStore` |
 | **`FeatureBatchId`** | Batch ID linking to BatchTable properties |
 | **`GlobalBatchIds`** | Per-vertex batch IDs (handle into BufferStore) |
@@ -120,7 +120,7 @@ The `transfer_batched_mesh` systems form `FeatureTransferSet`, which runs before
 
 ### Polyline — Worker-based Transfer (3-stage chain)
 
-1. **`transfer_batched_mesh`** — Uses `is_added()` change detection on `BatchedFeature`. On first detection, spawns a worker task entity (`ConstructPolylineBatchedFeatureWorkerTaskBundle`) for tessellation. On subsequent frames, checks if the worker task has completed. When the result is ready, reads the tessellated geometry and spawns `RenderableFeature::Polyline`.
+1. **`transfer_batched_mesh`** — Spawns a worker task entity (`ConstructPolylineBatchedFeatureWorkerTaskBundle`) for tessellation for a feature that has none yet. On subsequent frames, checks if the worker task has completed. When the result is ready, reads the tessellated geometry and spawns `RenderableFeature::Polyline`.
 
 2. **`update_height_by_terrain`** — Samples terrain height within the polyline's extent and updates `min_max_heights` for the shader.
 
@@ -128,7 +128,7 @@ The `transfer_batched_mesh` systems form `FeatureTransferSet`, which runs before
 
 ### Polygon — Worker-based Transfer (4-stage chain)
 
-1. **`transfer_batched_mesh`** — Uses `is_added()` change detection on `BatchedFeature`. On first detection, spawns a worker task entity (`ConstructPolygonBatchedFeatureWorkerTaskBundle`) for tessellation. When the result is ready, reads the tessellated geometry and spawns `RenderableFeature::Polygon`.
+1. **`transfer_batched_mesh`** — Spawns a worker task entity (`ConstructPolygonBatchedFeatureWorkerTaskBundle`) for tessellation for a feature that has none yet. When the result is ready, reads the tessellated geometry and spawns `RenderableFeature::Polygon`.
 
 2. **`update_polygon`** — Applies material changes (e.g., from `UpdatePolygon` events) to existing rendered polygons.
 
@@ -144,12 +144,21 @@ The `transfer_batched_mesh` systems form `FeatureTransferSet`, which runs before
 
 > Note: Model has **no terrain height update system** — height adjustment is handled at spawn time via material settings.
 
+### Features of pooled tiles (`Dormant`)
+
+The features of a vector tile in the memory budget's retention pool are marked `Dormant` (batched and renderable entities alike), so the systems that run every frame do not visit them: polygon and polyline `transfer_batched_mesh` start no construction for them, the `update_height_by_terrain` systems skip them, and `event::commit` scans only the features without the marker. Every change such a feature takes still reaches the frontend:
+
+- `clear_caches` (`navara_vector_tile`) marks the features of a tile it pools `DormantAfterCommit`: the commit of that frame emits their deactivation, then makes them `Dormant`.
+- A layer update of a dormant feature calls `emit_dormant_change`, which swaps `Dormant` for `DormantAfterCommit` for that frame: the frontend re-applies the feature (and re-bakes a drape the pooled tile may still back).
+- A construction that lands while the tile is pooled is handed over at once; its `RenderableFeature` is spawned `DormantAfterCommit`, so its add is emitted.
+- When the traversal reaches the tile again, `clear_caches` removes the markers, and a feature pooled before its construction started gets it then.
+
 ## Event System
 
 | Schedule | System | Purpose |
 |----------|--------|---------|
 | `PreUpdate` | `event::despawn` | Despawns `RenderableFeature` entities marked `Deleted` |
-| `PostUpdate` | `event::commit` | Pushes added/changed/removed `RenderableFeature` entities to `EventStore` for the rendering engine |
+| `PostUpdate` | `event::commit` | Pushes added/changed/removed `RenderableFeature` entities to `EventStore` for the rendering engine, skipping `Dormant` ones, then turns `DormantAfterCommit` features `Dormant` |
 
 ## Supported Feature Types
 
@@ -158,8 +167,8 @@ The `transfer_batched_mesh` systems form `FeatureTransferSet`, which runs before
 | Point | `PointMarker` | `Added<BatchedFeature>` | `BatchedPointGeometry` | Direct (From trait) |
 | Billboard | `BillboardMarker` | `Added<BatchedFeature>` | `BatchedPointGeometry` | Direct (From trait) |
 | Text | `TextMarker` | `Added<BatchedFeature>` | `BatchedPointGeometry` | Direct (From trait) |
-| Polyline | `PolylineMarker` | `BatchedFeature::is_added()` | `BatchedPolylineGeometry` | Worker task |
-| Polygon | `PolygonMarker` | `BatchedFeature::is_added()` | `BatchedPolygonGeometry` | Worker task |
+| Polyline | `PolylineMarker` | No worker task yet | `BatchedPolylineGeometry` | Worker task |
+| Polygon | `PolygonMarker` | No worker task yet | `BatchedPolygonGeometry` | Worker task |
 | Model | `ModelMarker` | `Added<ModelGeometry>` | `ModelGeometry` + `ModelBin` | Direct |
 
 ## Cross-Crate Relationship

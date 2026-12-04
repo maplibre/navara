@@ -187,7 +187,6 @@ const packDepthToRGBABytes = (v: number, pixels: Pixels) => {
   ]);
 };
 
-// user: pick-returns-drawn-surface
 describe("TerrainPicker logarithmic depth", () => {
   const far = 1e7;
   const viewDepths = [10, 100, 5000];

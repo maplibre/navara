@@ -16,6 +16,7 @@ import {
   checkDevPageMeta,
   checkoutPaths,
   discoverDevPages,
+  findDevPageMeta,
   findStaleGlobs,
   globMatches,
   globSpecificity,
@@ -377,9 +378,10 @@ describe("checkDevPageMeta", () => {
 describe("dev page meta.ts", () => {
   const files = checkoutPaths(listCheckoutFiles());
 
-  it("exists for every page outside the gallery", async () => {
-    expect(discoverDevPages().length).toBeGreaterThan(0);
-    expect((await loadDevPages()).missingMeta).toEqual([]);
+  it("exists for every page outside the gallery", () => {
+    const { withMeta, missingMeta } = findDevPageMeta();
+    expect(withMeta.length).toBeGreaterThan(0);
+    expect(missingMeta).toEqual([]);
   });
 
   it("fills every field and names files in the checkout", async () => {

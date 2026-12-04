@@ -198,6 +198,7 @@ pub fn traverse_tile(
     tile.sse = sse;
     tile.distance_from_camera = distance_from_camera;
     tile.visited_at = frame.rendered_frame();
+    tc.visit(handle);
 
     // Self-inclusive nearest bakeable drape source: `Some(self)` when this tile's draped
     // features are all active (and it isn't a reused/overscaled tile), else the inherited
@@ -1177,10 +1178,12 @@ fn queue_drawn_descendants(
             // Nothing is drawn under a drawn tile.
             tile.were_children_rendered = false;
             tile.visited_at = tc.last_rendered_frame;
+            tc.visit(child);
             tc.kept_off_view.insert(child);
             activations.queue(child, Some(node), true);
         } else if std::mem::take(&mut tile.were_children_rendered) {
             tile.visited_at = tc.last_rendered_frame;
+            tc.visit(child);
             let child_node = activations.enter(child, Some(node));
             queue_drawn_descendants(
                 qt,

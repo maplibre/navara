@@ -1023,7 +1023,6 @@ describe("BatchedSdfTextMesh style updates reach the enhancer", () => {
   });
 });
 
-// user: transition-blends-or-applies-at-once
 describe("BatchedSdfTextMesh transitions", () => {
   const handler = {
     readAllBatchedProperties: vi.fn((_, callback) => {
@@ -1222,7 +1221,6 @@ describe("BatchedSdfTextMesh transitions", () => {
   });
 });
 
-// user: transition-blends-or-applies-at-once
 describe("BatchedSdfTextMesh transitions wait for the label to draw", () => {
   const handler = {
     readAllBatchedProperties: vi.fn((_, callback) => {
@@ -1561,7 +1559,6 @@ describe("BatchedSdfTextMesh transitions wait for the label to draw", () => {
   });
 });
 
-// user: transition-blends-or-applies-at-once
 // Every sequence of the events a label sees, up to `DEPTH` long, each ending
 // with the glyphs landing, or with the layer disposed and then the glyphs
 // landing.

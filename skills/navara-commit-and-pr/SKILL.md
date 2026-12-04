@@ -28,6 +28,8 @@ Same principle as the description: the subject alone should tell what the commit
 
 ## Writing the description
 
+Keep every heading of the template, leaving a section empty when the rules below say so.
+
 Keep it terse: a reviewer should see what changed at a glance. Leave implementation details to the code, and say each thing in one section only.
 
 Describe the final diff, not the conversation; the reviewer never saw the chat. A requirement the user added later folds into the item it refines instead of becoming a nested bullet. Leave out who asked for what, code-level trial and error, and bugs introduced and fixed within the branch.

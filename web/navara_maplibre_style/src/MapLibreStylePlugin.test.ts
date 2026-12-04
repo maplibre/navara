@@ -2224,7 +2224,7 @@ describe("MapLibreStylePlugin", () => {
     const fill = (paint: Record<string, unknown>) =>
       ({ id: "parks", type: "fill", source: "test", paint }) as never;
 
-    // user: optimization-preserves-result (a style without runtime changes evaluates as before)
+    // A style without runtime changes evaluates as before.
     it("passes no transition before a paint property changes", async () => {
       const { evaluate } = await setup([fill({ "fill-color": "#ff0000" })], {
         transition: { duration: 500, delay: 0 },
@@ -2317,7 +2317,6 @@ describe("MapLibreStylePlugin", () => {
       ).toBeUndefined();
     });
 
-    // user: transition-blends-or-applies-at-once (the base and the top of an extrusion blend on their own timings)
     it("blends fill-extrusion-base and -height on their own timings", async () => {
       const { plugin, evaluate } = await setup([
         {
@@ -2430,7 +2429,7 @@ describe("MapLibreStylePlugin", () => {
       expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
     });
 
-    // user: transition-blends-or-applies-at-once (an opacity blend to 1 is drawn blended until it ends)
+    // An opacity blend to 1 is drawn blended until it ends.
     it("draws an extrusion layer opaque once its opacity has blended back to 1", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -2563,7 +2562,6 @@ describe("MapLibreStylePlugin", () => {
       });
     });
 
-    // user: bad-data-never-crashes (a rejected change has no side effect)
     it("warns and changes nothing for a missing layer, an unknown property or an invalid value", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const { plugin, layers, evaluate } = await setup([

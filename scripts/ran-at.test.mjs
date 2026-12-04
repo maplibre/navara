@@ -70,6 +70,11 @@ const OLD = new Date("2020-01-01T00:00:00Z");
 function repo() {
   const dir = mkdtempSync(join(tmpdir(), "ran-at-test-"));
   git(dir, "init", "-q");
+  // No automatic maintenance: a commit would start it in the background, and
+  // its objects/maintenance.lock comes and goes while a test compares the
+  // object store before and after ran-at.
+  git(dir, "config", "maintenance.auto", "false");
+  git(dir, "config", "gc.auto", "0");
   writeFileSync(join(dir, "a.txt"), "one\n");
   writeFileSync(join(dir, ".gitignore"), "*.log\n");
   utimesSync(join(dir, "a.txt"), OLD, OLD);

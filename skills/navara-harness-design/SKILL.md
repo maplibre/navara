@@ -76,7 +76,7 @@ they must reject.
   why nothing was found. What it finds in existing code is fixed in the same
   change or recorded. The change holds the check, its tests and the fixes
   its first run requires; other cleanups found on the way are recorded as
-  a GitHub issue on the repository, or in the issue file the user named
+  a GitHub issue on the repository (written with navara-issue), or in the issue file the user named
   for the work (mentioning them in the report is not recording them),
   not folded in. The first-run count comes from running the check on the
   code before the change, not from counting the fixes.
@@ -125,8 +125,8 @@ neither, and each of its transitions is found in the code.
 `scripts/check-skills.mjs` (`pnpm check:skills`, part of `cargo make
 lint`) checks the structure: frontmatter, a "Use when" (or whenever,
 after, before) trigger in the description, the AGENTS.md listing, links
-and their `#heading` fragments, quoted section references, published
-skills and script tests. A script in
+and their `#heading` fragments, quoted section references, the SKILL.md
+body length, published skills and script tests. A script in
 a skill or in a directory `pnpm test:scripts` takes tests from, without a
 `<name>.test.mjs` beside it that `pnpm test:scripts` runs, states
 `test: none, <why>`.
@@ -149,13 +149,23 @@ a skill or in a directory `pnpm test:scripts` takes tests from, without a
 - SKILL.md holds the procedure an agent follows every time; detail read
   only in some cases goes to `references/`, one level deep. A rule of a
   few lines that gates a step stays at that step: every pointer is a file
-  an agent must read whole (WORKER.md).
+  an agent must read whole (WORKER.md). check-skills caps the length of the
+  body (`skill-size`): it loads whole each time the skill triggers, and
+  every line competes with the rest of the context.
 - A rule lives in one place and the others point to it by skill and
   section. A skill published in a package cannot point into the
   repository, so it keeps its own copy and the repository's skills point
   to it.
 - Distilled, present tense, checkable against the code, free of the session
-  that wrote it (navara-engine-dev, "Read the matching guide first").
+  that wrote it (navara-engine-dev, "Read the matching guide first"). Before
+  it is committed, reread every sentence of the skill, its references and
+  the records it writes (prior-art.md), and cut what slips through most:
+  - a reason that changes no step;
+  - how a fact was found, what a review or tool assumed, an approach
+    tried and dropped;
+  - a rule stated twice (in a step, a rule and a checklist), kept only where
+    it gates a step;
+  - an id or abbreviation the text does not resolve (a bare commit hash).
 - Every command it gives runs as written. `scripts/skill-commands.test.mjs`
   (in `pnpm test:scripts`) reads the commands from the skill text, runs
   each repository script they call on a fixture, and checks that `pnpm`
@@ -218,6 +228,7 @@ a skill or in a directory `pnpm test:scripts` takes tests from, without a
 | Does the output name the file, the line and the fix, with a meaningful exit code? | Agents will read past it |
 | Has a fresh agent compared it with the prior-art skill collections ("A skill") and each difference been adopted or rejected with a reason? | A better harness may already exist |
 | Has a fresh agent used the skill on a real task, judged from its transcript? | Its gaps are unknown |
+| Does every sentence change what an agent does, said once ("A skill", the reread)? | Readers and agents pay for each sentence; cut it |
 
 ## Rationalizations
 
@@ -226,3 +237,4 @@ a skill or in a directory `pnpm test:scripts` takes tests from, without a
 | "The check obviously works." | It has not failed yet, so it proves nothing. Plant a fault and see it caught. |
 | "A sentence in the skill is enough." | Agents skip sentences. If a script can decide it, write the script; if a report keeps missing it, make it a column. |
 | "The agent said it read the skill." | Check the transcript. |
+| "The reason (or how I found it) helps the agent." | Keep a reason only where an agent must judge a case the rule does not name; cut the rest. |
