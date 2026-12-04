@@ -75,3 +75,24 @@ A tool installed by hand only to compute reference values once
 (GeographicLib for geodesy vectors, dssim for an SSIM comparison) is not a
 dependency. Once a committed test or script runs it, it is one, decided like
 any other before that test is committed.
+
+## When a dependency falls short
+
+A bug, a missing feature or an incompatibility in a dependency is often
+already known upstream, with the maintainers' plan, a fix in review or the
+workaround they recommend. Before writing a workaround, removing the
+dependency or giving up what needs it, search its tracker: open and closed
+issues and pull requests, and the releases since the pinned version
+(`gh issue list -R <owner/repo> --state all --search "<symptom>"`, the same
+with `gh pr list`, `gh release list -R <owner/repo>`; for a crate, its
+repository from `cargo info`).
+
+- **Work in progress upstream:** keep the capability. Take the workaround
+  the thread recommends, and name the issue or pull request beside it (a
+  comment in the code or manifest, or the doc that explains the
+  workaround), so it is removed once the fix is released.
+- **Nothing tracked:** say so where the workaround is decided (the plan or
+  the PR). Opening an issue upstream publishes, so the user decides it.
+- **Abandoned or refused upstream:** that is a criterion above failing;
+  weigh writing it here.
+
