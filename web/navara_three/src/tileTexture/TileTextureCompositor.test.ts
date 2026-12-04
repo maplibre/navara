@@ -622,6 +622,35 @@ describe("TileTextureCompositor.renderVectorScenes", () => {
     expect(rt.scissorTest).toBe(false);
   });
 
+  it("draws an opaque pick source without rings once and unscissored, as the display does", () => {
+    const { compositor, renderer, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", mesh(), 0);
+    const calls = recordRenders(renderer);
+    const rt = {
+      texture: { needsUpdate: false },
+      width: 256,
+      height: 256,
+      scissor: new Vector4(),
+      scissorTest: false,
+    };
+
+    // A line's cap drawn past the tile edge stays pickable there.
+    compositor.renderVectorScenes(
+      [
+        {
+          layerId: "layer-a",
+          sources: [{ tileHandle: 1n, uvOffset: [0, 0], uvScale: [2, 1] }],
+        },
+      ],
+      [rt as never],
+      { antialias: false },
+    );
+
+    expect(calls.map(({ scissor, ranges }) => ({ scissor, ranges }))).toEqual([
+      { scissor: null, ranges: [[0, Infinity]] },
+    ]);
+  });
+
   it("keeps a translucent pick source wholly to its tile with the scissor", () => {
     const { compositor, renderer, texturizedScenes } = setup();
     texturizedScenes.add(1n, "layer-a", transparentMesh(), 0);
