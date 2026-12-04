@@ -1165,7 +1165,7 @@ test("exits 2 when tools.json is missing or cannot be read and the base has one,
 });
 
 test("a base tools.json tools.mjs could not read counts no tool as the base's", () => {
-  const r = run(repo({ "tools.json": BASE_TOOLS }, { "tools.json": `﻿${BASE_TOOLS}` }));
+  const r = run(repo({ "tools.json": BASE_TOOLS }, { "tools.json": `\uFEFF${BASE_TOOLS}` }));
   assert.equal(r.status, 0, r.out + r.err);
   assert.deepEqual(listed(r.err), ["tool:base-tool (tools.json:3)"]);
 });
