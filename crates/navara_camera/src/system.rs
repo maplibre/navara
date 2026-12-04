@@ -1491,6 +1491,8 @@ pub fn update_frustum(
 
 #[cfg(test)]
 mod test {
+    mod exploration;
+
     use bevy_ecs::{schedule::IntoScheduleConfigs, world::Mut};
 
     use super::*;
