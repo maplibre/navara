@@ -18,6 +18,8 @@ export default {
       "quantized-mesh drapes onto Geographic terrain, where one terrain tile spans several vector tiles; default the WebMercator ellipsoid",
     fill: "0 hides the fill, so an outline drawn where it must not shows on the globe",
     outline: "0 hides the outline",
+    types:
+      "the outline's geometryTypes, comma-separated; line,polygon draws the rings as a MapLibre line layer does, and still shows no line across the ?src=edge rectangle",
     w: "outline width (px); default 1.5",
     lng: "camera longitude",
     lat: "camera latitude",

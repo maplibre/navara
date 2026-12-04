@@ -14,6 +14,8 @@
  * ?fill=0            no fill: an outline drawn where it must not shows on
  *                    the globe instead of under a fill
  * ?outline=0         no outline
+ * ?types=line,polygon  the outline's `geometryTypes`, as a MapLibre `line`
+ *                    layer draws a polygon source; default polygon
  * ?w=<px>            outline width; default 1.5
  */
 import ThreeView, { Color } from "@navaramap/three";
@@ -33,6 +35,9 @@ const SRC = q.get("src") ?? "mvt";
 const OUTLINE = q.get("outline") !== "0";
 const FILL = q.get("fill") !== "0";
 const WIDTH = Number(q.get("w") ?? 1.5);
+const TYPES = (q.get("types") ?? "polygon").split(",") as (
+  "line" | "polygon"
+)[];
 // The edge rectangle straddles lat 0.3516, a row edge of the z11 and finer
 // WebMercator tiles, which a Geographic terrain tile there spans.
 const EDGE = SRC === "edge";
@@ -89,7 +94,7 @@ view.addLayer({
       color: new Color().setStyle("#f4f7ff"),
       width: WIDTH,
       clampToGround: true,
-      geometryTypes: ["polygon"],
+      geometryTypes: TYPES,
     },
   }),
 });
