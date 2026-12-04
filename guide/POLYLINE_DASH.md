@@ -84,7 +84,10 @@ The shaders need each fragment's distance along the line. The geometry builders
   The flat builder adds it to the clipped line's own distance and splits the
   sum by `FLAT_LINE_DISTANCE_HIGH_STEP` into `line_distance_and_ends.xy`. A
   vector-tile (MVT) source has no such distance: its lines start at zero in
-  every tile.
+  every tile, and so do the runs of a polygon's outline. Two tiles' copies
+  of such a line over the same texels draw different dashes, so a drape bake
+  keeps each source of a dashed layer inside its tile, as it does a
+  translucent layer's (TILE_TEXTURE_COMPOSITING.md).
 - **Volume**: the fragment splits the segment length by its distances to the
   start and end planes. Those are miter planes, so the vertex shader passes the
   factors (`nvr_vLineDashPlaneScale`) that turn a plane distance into a
@@ -138,7 +141,7 @@ The shaders need each fragment's distance along the line. The geometry builders
 A line's own ends take the cap; the ends a tile clipped it at do not.
 
 - **Flat: which ends are the line's own.** A drape bake draws several vector
-  tiles into one terrain tile, and an opaque line is not cut to its own
+  tiles into one terrain tile, and a solid opaque line is not cut to its own
   square (TILE_TEXTURE_COMPOSITING.md), so a cap at a clip end would draw
   over the neighbor's line. Every vertex of a
   flat line therefore carries the line's length and which of its ends are its
@@ -148,7 +151,7 @@ A line's own ends take the cap; the ends a tile clipped it at do not.
   and the flags travel to the builder as `PolylineFlags`. Every tile holding
   an own end, inside its square or in its clip buffer, caps it, so an end on
   or near a tile edge gets its whole cap: where the bake keeps each source
-  inside its tile (a translucent layer), the tile across the edge draws the
+  inside its tile (a translucent or dashed layer), the tile across the edge draws the
   part past it; an opaque line's copies cover the same texels. The buffer is
   1/4 of the vector tile, MapLibre's GeoJSON default, for a layer that drapes
   lines and whose tiled appearances all drape; a layer with a non-draped tiled

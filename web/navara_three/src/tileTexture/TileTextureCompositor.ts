@@ -1,5 +1,6 @@
 import { type TileHandle } from "@navaramap/core";
 import {
+  type Camera,
   Color,
   DataTexture,
   EqualStencilFunc,
@@ -55,6 +56,7 @@ import type {
   CompositeGlobals,
   CompositeOutputs,
   DirtyReason,
+  DrapeBakedMesh,
 } from "./types";
 
 const PREV_CLEAR_COLOR = new Color();
@@ -380,17 +382,22 @@ export class TileTextureCompositor {
    * Sources overlap, though: a vector tile carries a buffer of its
    * neighbors' features past its edge, and a coarser ancestor backing one
    * region spans finer sources too. Drawing both copies would blend a
-   * translucent layer twice along every tile seam, so in a layer with a
-   * `transparent` mesh each source first claims its own tile frame in the
-   * stencil, minus what earlier sources claimed, and draws only there, finer
-   * sources first, so an ancestor fills only the gaps. An opaque layer's
-   * copies match, so it draws unclipped, coarser sources first, and a line
-   * reaching over the edge from the neighbor's buffer is drawn; its polygon
-   * rings come without the edges the tile clip cut (`draped_ring_boundary_runs`).
-   * A pick bake has no stencil, so it draws a translucent layer coarser
-   * first, each source clearing and then drawing its own tile through the
-   * scissor, which leaves the same texels to each source as the claims do. A
-   * source whose scene hasn't reached the cache yet is skipped; its sub-rect stays
+   * translucent layer twice along every tile seam, and would draw two
+   * different dash patterns of a dashed line, as each copy starts its dashes
+   * where its clip cut it. So in a layer with a `transparent` or dashed mesh
+   * each source first claims its own tile frame in the stencil, minus what
+   * earlier sources claimed, and draws only there, finer sources first, so
+   * an ancestor fills only the gaps. Any other layer's copies match, so it
+   * draws unclipped, coarser sources first, and a line reaching over the
+   * edge from the neighbor's buffer is drawn; its polygon rings come without
+   * the edges the tile clip cut (`draped_ring_runs` in `navara_geojson`,
+   * `draped_ring_boundary_runs` for vector tiles). It draws every source's
+   * fills before any source's strokes, so one source's fill does not cover a
+   * stroke another draws over its tile. A pick bake has no stencil, so it
+   * draws a clipped layer coarser first, each source after the first
+   * clearing and then drawing its own tile through the scissor, which leaves
+   * the same texels to each source as the claims do. A source whose scene
+   * hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
    * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
    * calls this when the resolved slots or scenes change.
@@ -450,32 +457,47 @@ export class TileTextureCompositor {
 
         // What a source draws past its own tile (its clip buffer) lands on
         // its neighbour's texels. A translucent layer would blend there
-        // twice, so all its meshes are clipped to their tile; in an opaque
-        // layer the copies match, so a cap or side reaching over the edge
-        // from a neighbour's buffer is drawn. Only the MSAA target has a
-        // stencil buffer; a pick bake gives each source its tile with the
-        // scissor instead.
-        const transparent = sources.some((s) => s.scene.hasTransparentMesh);
-        const clip = antialias && transparent;
+        // twice, and a dashed line's copies draw different dashes, so all
+        // their meshes are clipped to their tile; in any other layer the
+        // copies match, so a cap or side reaching over the edge from a
+        // neighbour's buffer is drawn. Only the MSAA target has a stencil
+        // buffer; a pick bake gives each source its tile with the scissor
+        // instead.
+        const clipped = sources.some(
+          (s) => s.scene.hasTransparentMesh || s.scene.hasDashedMesh,
+        );
+        const stencil = antialias && clipped;
         // A finer source frames the terrain tile with a larger `uvScale`. A
-        // clipped bake draws it first, so an ancestor fills only the texels
+        // stencil bake draws it first, so an ancestor fills only the texels
         // it left; otherwise it draws last, over the ancestor.
         const area = (s: { uvScale: [number, number] }) =>
           s.uvScale[0] * s.uvScale[1];
-        if (clip) sources.sort((a, b) => area(b) - area(a));
+        if (stencil) sources.sort((a, b) => area(b) - area(a));
         else sources.sort((a, b) => area(a) - area(b));
 
-        // The framed camera works for both paths: it draws each source into
+        // The framed camera works for every path: it draws each source into
         // its sub-rect of whichever target is bound (the MSAA intermediate or
         // the slot target directly).
         return () => {
+          if (!clipped) {
+            // Every source's fills, then every source's strokes, so a
+            // source's fill does not cover the stroke a coarser source drew
+            // over its tile. Each mesh draws once.
+            for (const strokes of [false, true]) {
+              for (const s of sources) {
+                const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
+                renderMeshes(this.renderer, s.scene, camera, strokes);
+              }
+            }
+            return;
+          }
           sources.forEach((s, i) => {
             const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
-            if (!clip) {
-              // A translucent pick source whose tile covers part of the
-              // target takes its whole tile, as a claim does, over the
-              // coarser sources drawn before it.
-              const own = transparent && framesPastItsTile(s);
+            if (!stencil) {
+              // A pick source after the first takes its whole tile, as a
+              // claim does, over the coarser sources drawn before it; the
+              // first only its tile, when that covers part of the target.
+              const own = i > 0 || framesPastItsTile(s);
               if (own) {
                 this.scissorToSourceTile(s);
                 this.renderer.clear();
@@ -967,6 +989,30 @@ function framesPastItsTile({
     ox + sx > 1 + FRAME_EPSILON ||
     oy + sy > 1 + FRAME_EPSILON
   );
+}
+
+/** Render the visible strokes of a vector scene, or its other visible meshes
+ * (see `DrapeBakedMesh.drapeStroke`), hiding the rest for the draw; nothing
+ * when it has none. */
+function renderMeshes(
+  renderer: WebGLRenderer,
+  scene: Scene,
+  camera: Camera,
+  strokes: boolean,
+): void {
+  const hidden: Object3D[] = [];
+  let drawn = false;
+  for (const object of scene.children) {
+    if (!object.visible) continue;
+    if (!!(object as Partial<DrapeBakedMesh>).drapeStroke === strokes) {
+      drawn = true;
+    } else {
+      object.visible = false;
+      hidden.push(object);
+    }
+  }
+  if (drawn) renderer.render(scene, camera);
+  for (const object of hidden) object.visible = true;
 }
 
 /** Clip a vector scene's draws to the texels whose stencil equals `ref`, or

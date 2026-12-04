@@ -159,36 +159,48 @@ slot:
     `NormalBlending + transparent: false` to no blending), a sub-1
     per-feature opacity would land STRAIGHT in the target and the divide
     would brighten it by 1/α.
-  - **A translucent layer's sources draw only inside the texels they
-    claimed.** Sources overlap: a vector tile carries its neighbors' features
-    in a buffer past its edge, and a coarser ancestor backing one region
-    spans the finer sources too. Drawn twice, a translucent layer blends
-    twice along every tile seam; an opaque duplicate only covers an identical
-    texel. So in a layer with a `transparent` mesh
-    (`TileScene.hasTransparentMesh`, read from `DrapeBakedMesh.drapeTransparent`
-    since the bake material itself always blends, and cached until the
-    scene's `revision` moves), each source first draws a color-less quad over its own
+  - **A translucent or dashed layer's sources draw only inside the texels
+    they claimed.** Sources overlap: a vector tile carries its neighbors'
+    features in a buffer past its edge, and a coarser ancestor backing one
+    region spans the finer sources too. Drawn twice, a translucent layer
+    blends twice along every tile seam, and a dashed line draws two dash
+    patterns, as each copy starts its dashes where its clip cut it; any other
+    duplicate only covers an identical texel. So in a layer with a
+    `transparent` mesh (`TileScene.hasTransparentMesh`, read from
+    `DrapeBakedMesh.drapeTransparent` since the bake material itself always
+    blends) or a dashed one (`TileScene.hasDashedMesh`, from
+    `DrapeBakedMesh.drapeDashed`), both cached until the scene's `revision`
+    moves, each source first draws a color-less quad over its own
     `[-1, 1]` square that writes its stencil ref where no earlier source
     wrote one, then draws its scene with the stencil test equal to that ref. Sources go finest
     first with descending refs, so an ancestor fills only what the finer
     sources left. A blend mode cannot replace this: it sees only the color
     already in the target, not which source drew it, and an ancestor's
-    simplified outline doesn't match the finer copy anyway. An opaque layer
-    draws unclipped, coarser sources first and each source's fills and lines
-    in one pass, so a cap or side reaching over the edge from the neighbor's
-    buffer is drawn. The lines it draws from polygon rings come without the
-    edges the tile clip cut along its rectangle (`draped_ring_boundary_runs`,
-    for GeoJSON at the index's buffer, for vector tiles at the tile's sides),
-    as those would show inside the neighbor's square.
+    simplified outline doesn't match the finer copy anyway. Any other layer
+    draws unclipped, coarser sources first, so a cap or side reaching over
+    the edge from the neighbor's buffer is drawn: every source's fills, then
+    every source's strokes (`DrapeBakedMesh.drapeStroke`), each mesh in one
+    draw, so one source's fill does not cover a stroke another source draws
+    over its tile. The lines it draws from polygon rings come without the
+    edges the tile clip drew, as those would show inside the neighbor's
+    square. A GeoJSON source's clip marks them (`TileRing::clip_edges`, read
+    by `draped_ring_runs` in `navara_geojson`), so a polygon's own edge on
+    the clip line stays. A vector tile does not tell them, so its rings lose
+    the edges parallel to an axis strictly past a side
+    (`draped_ring_boundary_runs`): a polygon's own such edge in the buffer
+    goes too, and the part of its stroke reaching into the tile (at most half
+    a stroke width) is not drawn, and a tiler that clips with no buffer
+    leaves its clip edges on the sides.
   - **Pick bakes bypass MSAA** (`antialias: false`, driven by
     `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
-    exist. They render straight into the slot RT, hard-edged; an opaque
-    layer in the display bake's order. That RT has no stencil, so a
-    translucent layer draws coarser sources first, and each source whose
-    square covers part of the target clears its square through the scissor
-    before drawing inside it, which leaves each texel to the source the
-    display's claims give it.
+    exist. They render straight into the slot RT, hard-edged; an unclipped
+    layer in the display bake's order, fills before strokes. That RT has no
+    stencil, so a translucent or dashed layer draws coarser sources first,
+    and each source after the first, and the first when its square covers
+    only part of the target, clears its square through the scissor before
+    drawing inside it, which leaves each texel to the source the display's
+    claims give it.
 
   Do NOT batch a slot's sources into a single `render()` by reparenting their
   scenes under one wrapper: `TileScene`s live as children of their
@@ -218,7 +230,7 @@ flowchart TD
   LOOP --> CLR["clear RT[i] once<br/>(autoClear off → accumulate)"]
   CLR --> SRC{"for each source"}
   SRC -->|"scene not in cache yet"| SKIP["skip → sub-rect stays transparent"]
-  SRC -->|"scene ready<br/>(finest first)"| DRAW["transparent layer: claim the source's<br/>square in the stencil, then<br/>render via one fixed [-1,1] camera<br/>reframed to the source's<br/>uvOffset/uvScale sub-rect"]
+  SRC -->|"scene ready<br/>(finest first)"| DRAW["translucent or dashed layer: claim the<br/>source's square in the stencil, then<br/>render via one fixed [-1,1] camera<br/>reframed to the source's<br/>uvOffset/uvScale sub-rect"]
   DRAW --> RT["RenderTarget[i].texture<br/>(spans the terrain tile's extent)"]
   SKIP --> RT
   RT --> BIND["bindSlots():<br/>textures[boundary+i], identity UV,<br/>copy representative mesh attrs"]
