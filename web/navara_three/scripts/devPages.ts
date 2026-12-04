@@ -5,7 +5,7 @@ import { fileURLToPath, pathToFileURL } from "url";
 
 import type { DevPageMeta } from "../example/helpers/devPageMeta";
 import { isGalleryPage, toDashUrlName } from "../example/pageNames";
-import { getExamplePages } from "../example-pages";
+import { type ExamplePage, getExamplePages } from "../example-pages";
 
 export const REPO_ROOT = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
@@ -331,6 +331,23 @@ export const discoverDevPages = (repoRoot = REPO_ROOT) =>
   discoverPages(repoRoot).filter(({ name }) => !isGalleryPage(name));
 
 /**
+ * Every page outside the gallery that git does not ignore, split by whether
+ * its directory holds a `meta.ts`. `missingMeta` names the pages without one.
+ */
+export const findDevPageMeta = (repoRoot = REPO_ROOT) => {
+  const withMeta: ExamplePage[] = [];
+  const missingMeta: string[] = [];
+  for (const page of discoverDevPages(repoRoot)) {
+    if (existsSync(path.join(page.path, "meta.ts"))) {
+      withMeta.push(page);
+    } else {
+      missingMeta.push(page.name);
+    }
+  }
+  return { withMeta, missingMeta };
+};
+
+/**
  * Loads the `meta.ts` of every page outside the gallery. Lists the pages that
  * have none, and those whose `meta.ts` fails to load or has no default export
  * (one line per page, naming it).
@@ -342,34 +359,34 @@ export const loadDevPages = async (
   missingMeta: string[];
   loadErrors: string[];
 }> => {
-  const pages: DevPage[] = [];
-  const missingMeta: string[] = [];
-  const loadErrors: string[] = [];
-  for (const { name, path: dir } of discoverDevPages(repoRoot)) {
-    const file = path.join(dir, "meta.ts");
-    if (!existsSync(file)) {
-      missingMeta.push(name);
-      continue;
-    }
-    let meta: DevPageMeta | undefined;
-    try {
-      meta = (
-        (await import(pathToFileURL(file).href)) as { default?: DevPageMeta }
-      ).default;
-    } catch (error) {
-      loadErrors.push(`${name}: meta.ts fails to load: ${String(error)}`);
-      continue;
-    }
-    if (meta === undefined) {
-      loadErrors.push(`${name}: meta.ts has no default export`);
-      continue;
-    }
-    pages.push({
-      name,
-      url: `/examples/${toDashUrlName(name)}`,
-      dir: path.relative(repoRoot, dir).split(path.sep).join("/"),
-      meta,
-    });
-  }
-  return { pages, missingMeta, loadErrors };
+  const { withMeta, missingMeta } = findDevPageMeta(repoRoot);
+  // Imported all at once: under vitest each import is a round trip to the
+  // main process, and awaited one by one they add up to seconds when it is
+  // busy serving other test files.
+  const loaded = await Promise.all(
+    withMeta.map(async ({ name, path: dir }): Promise<DevPage | string> => {
+      let meta: DevPageMeta | undefined;
+      try {
+        meta = (
+          (await import(pathToFileURL(path.join(dir, "meta.ts")).href)) as {
+            default?: DevPageMeta;
+          }
+        ).default;
+      } catch (error) {
+        return `${name}: meta.ts fails to load: ${String(error)}`;
+      }
+      if (meta === undefined) return `${name}: meta.ts has no default export`;
+      return {
+        name,
+        url: `/examples/${toDashUrlName(name)}`,
+        dir: path.relative(repoRoot, dir).split(path.sep).join("/"),
+        meta,
+      };
+    }),
+  );
+  return {
+    pages: loaded.filter((entry) => typeof entry !== "string"),
+    missingMeta,
+    loadErrors: loaded.filter((entry) => typeof entry === "string"),
+  };
 };
