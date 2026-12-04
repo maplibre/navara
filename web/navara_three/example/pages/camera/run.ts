@@ -400,6 +400,7 @@ const addCameraControlOptions = (
     enableSpin: true,
     enableZoom: true,
     enableTilt: true,
+    enableCollisionDetection: true,
   };
 
   const frustumParams = {
@@ -494,6 +495,9 @@ const addCameraControlOptions = (
   folder.addBinding(controlParams, "enableSpin").on("change", applyOptions);
   folder.addBinding(controlParams, "enableZoom").on("change", applyOptions);
   folder.addBinding(controlParams, "enableTilt").on("change", applyOptions);
+  folder
+    .addBinding(controlParams, "enableCollisionDetection")
+    .on("change", applyOptions);
 };
 
 const addRotateOption = (pane: Pane, view: ThreeView<CustomDescriptions>) => {

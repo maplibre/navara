@@ -19,6 +19,7 @@ omits (3D Tiles allows `extensions` / `extras` on every object).
 | PMTiles v3 | https://github.com/protomaps/PMTiles/blob/main/spec/v3/spec.md | — |
 | MapLibre Style Spec | https://maplibre.org/maplibre-style-spec/ | `@maplibre/maplibre-gl-style-spec` (expressions); render tests: https://github.com/maplibre/maplibre-gl-js/tree/main/test/integration/render/tests |
 | TileJSON 3.0 | https://github.com/mapbox/tilejson-spec/tree/master/3.0.0 | — |
+| MapLibre GL JS scroll and pinch zoom | No spec text: the handlers are the reference, https://github.com/maplibre/maplibre-gl-js/blob/v6.20.0/src/ui/handler/scroll_zoom.ts (one scroll step scales the distance by at most `maxScalePerFrame` = 2) | maplibre-gl-js |
 | GeoJSON | https://datatracker.ietf.org/doc/html/rfc7946 | — |
 | WGS84 geodesy | Karney, "Algorithms for geodesics" (2013), https://doi.org/10.1007/s00190-012-0578-z | GeographicLib (https://geographiclib.sourceforge.io/; `pip install geographiclib` computes reference values by hand; a committed test that runs it makes it a dependency, which the user decides first by navara-engine-dev `references/dependencies.md`), test set https://doi.org/10.5281/zenodo.32156 |
 | URI references | RFC 3986, https://www.rfc-editor.org/rfc/rfc3986 (§3.1 scheme, §5 resolution) | WHATWG `URL` |

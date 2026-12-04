@@ -197,7 +197,7 @@ pub struct CameraController {
     pub enable_look: bool,
     pub enable_translate: bool,
     pub auto_adjust_near_far: bool,
-    /// Distance from the globe center below which zoom and translate stop,
+    /// Distance from the globe center below which zoom, translate and tilt stop,
     /// lowered by [`Self::surface_floor`].
     pub minimum_zoom_distance: FloatType,
     pub maximum_zoom_distance: FloatType,
@@ -207,6 +207,11 @@ pub struct CameraController {
     pub surface_floor: FloatType,
     pub spin_speed: FloatType,
     pub zoom_speed: FloatType,
+    /// Whether the camera is kept from passing through the surface: wheel
+    /// and pinch zoom stop at the near plane distance from the surface at the
+    /// center of the view. Without it they pass it, down to
+    /// [`Self::minimum_camera_radius`].
+    pub enable_collision_detection: bool,
     pub spin_duration: f32,
     pub zoom_duration: f32,
     pub translate_duration: f32,
@@ -293,6 +298,7 @@ impl Default for CameraController {
             surface_floor: 0.,
             spin_speed: 2.0,
             zoom_speed: 0.6,
+            enable_collision_detection: true,
             spin_duration: 500.,
             zoom_duration: 100.,
             translate_duration: 500.,
@@ -388,6 +394,9 @@ pub struct Orbit {
     pub fixed_rotation_axis: Option<Vec3>,
     pub fixed_rotation_pivot: Option<Vec3>,
     pub is_tilting: bool,
+    /// Distance along the view ray to the point the tilt drag in progress
+    /// turns around, taken when the drag started.
+    pub tilt_pivot_distance: Option<FloatType>,
 }
 
 impl Default for Orbit {
@@ -410,6 +419,7 @@ impl Default for Orbit {
             fixed_rotation_axis: None,
             fixed_rotation_pivot: None,
             is_tilting: false,
+            tilt_pivot_distance: None,
         }
     }
 }
@@ -420,6 +430,12 @@ impl Orbit {
             Some(d) => d,
             None => self.world_quat,
         }
+    }
+
+    /// Where [`crate::system::commit`] puts the camera.
+    pub fn world_position(&self) -> Vec3 {
+        let quat = self.horizon_quat * self.vertical_quat;
+        self.pivot + self.world_quat * (quat * self.local_position)
     }
 
     pub fn set_quat(&mut self, transform: &Transform, world: Quat, center: Vec3, tilt: bool) {

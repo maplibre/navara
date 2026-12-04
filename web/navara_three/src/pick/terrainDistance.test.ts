@@ -7,10 +7,14 @@ import {
   TerrainDistanceCache,
 } from "./terrainDistance";
 
+/** How far each `zoomCamera` moves the camera toward what it looks at. */
+const ZOOM_STEP = 10;
+
 function setup() {
   let now = 0;
   // The camera pose, as a number that grows whenever the camera moves, and
-  // the pose of the last move that was not a zoom.
+  // the pose of the last move that was not a zoom; every move since that
+  // pose was a zoom of `ZOOM_STEP` meters.
   let pose = 0;
   let turnedAt = 0;
   const pending: ((d: number | null) => void)[] = [];
@@ -22,7 +26,12 @@ function setup() {
     pickSync,
     pickAsync,
     () => pose,
-    (p) => (p === pose ? "none" : p < turnedAt ? "other" : "zoom"),
+    (p) =>
+      p === pose
+        ? { kind: "none" as const }
+        : p < turnedAt
+          ? { kind: "other" as const }
+          : { kind: "zoom" as const, forward: (pose - p) * ZOOM_STEP },
     () => now,
   );
   return {
@@ -98,18 +107,18 @@ describe("TerrainDistanceCache", () => {
     expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
-  it("serves a sample taken before the camera zoomed as it was measured, not current", async () => {
+  it("serves a sample taken before the camera zoomed as the distance left, not current", async () => {
     const { cache, advance, zoomCamera, resolveAll } = setup();
     cache.get();
     zoomCamera();
     advance(5);
-    expect(cache.get()).toEqual({ distance: 100, current: false });
+    expect(cache.get()).toEqual({ distance: 100 - ZOOM_STEP, current: false });
     // The readback was requested after the zoom; another zoom follows
     // before it lands.
     zoomCamera();
     await resolveAll(80);
     advance(5);
-    expect(cache.get()).toEqual({ distance: 80, current: false });
+    expect(cache.get()).toEqual({ distance: 80 - ZOOM_STEP, current: false });
     // The camera stays put until the next readback lands.
     await resolveAll(60);
     advance(5);
@@ -136,6 +145,32 @@ describe("TerrainDistanceCache", () => {
     expect(cache.get()).toEqual({ distance: 65, current: true });
   });
 
+  it("serves a sample as the distance left after a zoom, and as no distance once passed", () => {
+    // The camera looks down its -Z axis from the origin; the surface was
+    // measured 100 m ahead. Without collision detection it passes that
+    // surface.
+    const camera = new Matrix4();
+    const cache = new TerrainDistanceCache(
+      () => 100,
+      () => new Promise<number | null>(() => {}),
+      () => camera.clone(),
+      (pose) => cameraMoveBetween(pose, camera),
+      () => 0,
+    );
+    expect(cache.get()).toEqual({ distance: 100, current: true });
+    camera.makeTranslation(0, 0, -60);
+    expect(cache.get()).toEqual({ distance: 40, current: false });
+    // At the surface, not past it, as the engine counts it.
+    camera.makeTranslation(0, 0, -100);
+    expect(cache.get()).toEqual({ distance: 0, current: false });
+    camera.makeTranslation(0, 0, -110);
+    expect(cache.get()).toEqual({ distance: null, current: false });
+    // Zooming back out in front of the surface serves it again, from where
+    // the camera is.
+    camera.makeTranslation(0, 0, 40);
+    expect(cache.get()).toEqual({ distance: 140, current: false });
+  });
+
   it("recovers from a failed refresh", async () => {
     let now = 0;
     const pickSync = vi.fn(() => 100);
@@ -144,7 +179,7 @@ describe("TerrainDistanceCache", () => {
       pickSync,
       pickAsync,
       () => 0,
-      () => "none",
+      () => ({ kind: "none" as const }),
       () => now,
     );
     cache.get();
@@ -167,7 +202,7 @@ describe("cameraMoveBetween", () => {
   const forward = new Vector3(0, 0, -1).applyQuaternion(looking);
 
   it("tells a camera that did not move", () => {
-    expect(cameraMoveBetween(from, from.clone())).toBe("none");
+    expect(cameraMoveBetween(from, from.clone())).toEqual({ kind: "none" });
   });
 
   it("tells a move along the view direction, either way, as a zoom", () => {
@@ -176,7 +211,9 @@ describe("cameraMoveBetween", () => {
         new Vector3(1000, 2000, 3000).addScaledVector(forward, step),
         looking,
       );
-      expect(cameraMoveBetween(from, to)).toBe("zoom");
+      const move = cameraMoveBetween(from, to);
+      expect(move.kind).toBe("zoom");
+      expect(move.kind === "zoom" && move.forward).toBeCloseTo(step, 6);
     }
   });
 
@@ -186,10 +223,12 @@ describe("cameraMoveBetween", () => {
       .multiply(looking);
     expect(
       cameraMoveBetween(from, pose(new Vector3(1000, 2000, 3000), turned)),
-    ).toBe("other");
+    ).toEqual({ kind: "other" });
     const sideways = new Vector3(1000, 2000, 3000)
       .addScaledVector(forward, 500)
       .add(new Vector3(0.01, 0, 0));
-    expect(cameraMoveBetween(from, pose(sideways, looking))).toBe("other");
+    expect(cameraMoveBetween(from, pose(sideways, looking))).toEqual({
+      kind: "other",
+    });
   });
 });

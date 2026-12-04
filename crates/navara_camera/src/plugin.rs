@@ -150,6 +150,9 @@ fn handle_camera_control_update(
             if let Some(enable_tilt) = event.enable_tilt {
                 controller.enable_tilt = enable_tilt;
             }
+            if let Some(enable_collision_detection) = event.enable_collision_detection {
+                controller.enable_collision_detection = enable_collision_detection;
+            }
         }
     }
 }
@@ -161,8 +164,36 @@ mod test {
     use navara_math::{Transform, Vec3};
     use navara_window::WindowResizeEvent;
 
-    use super::handle_resize;
-    use crate::{CameraFrustum, CameraMarker};
+    use super::{handle_camera_control_update, handle_resize};
+    use crate::{CameraControlUpdateEvent, CameraController, CameraFrustum, CameraMarker};
+
+    /// `enableCollisionDetection` reaches the camera controller, and an
+    /// update that leaves it out keeps it.
+    #[test]
+    fn camera_control_update_sets_collision_detection() {
+        let mut app = App::new();
+        app.add_message::<CameraControlUpdateEvent>()
+            .add_systems(Update, handle_camera_control_update);
+        let camera = app
+            .world_mut()
+            .spawn((CameraMarker, CameraController::default()))
+            .id();
+        let mut update = |enable_collision_detection: Option<bool>| {
+            app.world_mut().write_message(CameraControlUpdateEvent {
+                enable_collision_detection,
+                ..Default::default()
+            });
+            app.update();
+            app.world()
+                .get::<CameraController>(camera)
+                .unwrap()
+                .enable_collision_detection
+        };
+
+        assert!(!update(Some(false)));
+        assert!(!update(None));
+        assert!(update(Some(true)));
+    }
 
     #[test]
     fn it_should_widen_the_frustum_planes_on_a_resize() {
