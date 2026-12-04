@@ -147,7 +147,8 @@ describe("TerrainDistanceCache", () => {
 
   it("serves a sample as the distance left after a zoom, and as no distance once passed", () => {
     // The camera looks down its -Z axis from the origin; the surface was
-    // measured 100 m ahead. With underground zoom it passes that surface.
+    // measured 100 m ahead. Without collision detection it passes that
+    // surface.
     const camera = new Matrix4();
     const cache = new TerrainDistanceCache(
       () => 100,

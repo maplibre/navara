@@ -178,7 +178,7 @@ type CameraOptions = {
   enableSpin?: boolean;
   enableZoom?: boolean;
   enableTilt?: boolean;
-  enableUndergroundZoom?: boolean;
+  enableCollisionDetection?: boolean;
 };
 ```
 
@@ -188,14 +188,14 @@ type CameraOptions = {
 | `minimumZoomDistance` | `number` | 約6,356,752 | ズーム、移動、チルトでカメラが近づける、地球中心からの最小距離（メートル）。[`exaggeration`](../../../three/material/terrain-material/#exaggeration) によって海面が楕円体より下に移る場合は、沈んだ地形にカメラが届くよう、この下限も同じだけ下がります。 |
 | `maximumZoomDistance` | `number` | 約63,567,523 | ズームや移動でカメラが離れられる、地球中心からの最大距離（メートル） |
 | `spinSpeed` | `number` | `2.0` | マウスドラッグによる回転速度の倍率 |
-| `zoomSpeed` | `number` | `0.6` | スクロールホイールとピンチによるズーム速度の倍率。follow モード以外では、1 回の入力でカメラが近づくのは、画面中央の地表（画面中央が地球から外れるときは真下の地表）までの距離の半分までです。ズームアウトでも、その距離は最大 2 倍までしか伸びません。ズームインは、その地表からニアプレーンの距離で止まります。楕円体より下で下を向いているカメラは、1 回のズームアウトで楕円体の上に戻ります。地表付近と地表より下では、`enableUndergroundZoom` によってこの動きが変わります。 |
+| `zoomSpeed` | `number` | `0.6` | スクロールホイールとピンチによるズーム速度の倍率。follow モード以外では、1 回の入力でカメラが近づくのは、画面中央の地表（画面中央が地球から外れるときは真下の地表）までの距離の半分までです。ズームアウトでも、その距離は最大 2 倍までしか伸びません。ズームインは、その地表からニアプレーンの距離で止まります。楕円体より下で下を向いているカメラは、1 回のズームアウトで楕円体の上に戻ります。`enableCollisionDetection` を `false` にすると、地表付近と地表より下ではこの動きが変わります。 |
 | `spinDuration` | `number` | `500` | マウスドラッグを離した後のスピン慣性の持続時間（ミリ秒） |
 | `zoomDuration` | `number` | `100` | スクロールホイールまたはピンチ 1 回の入力でカメラが移動する時間（ミリ秒）。移動する距離は変わりません。`0` 以下ではすぐに移動します。 |
 | `translateDuration` | `number` | `500` | 移動慣性の持続時間（ミリ秒） |
 | `enableSpin` | `boolean` | `true` | ドラッグ／スワイプによる回転（スピン）を有効にするかどうか |
 | `enableZoom` | `boolean` | `true` | スクロールホイールおよびピンチ／スプレッドによるズームを有効にするかどうか |
 | `enableTilt` | `boolean` | `true` | Ctrl+左ドラッグ、右クリックドラッグ、ダブルスワイプ、回転ジェスチャーによるチルトを有効にするかどうか |
-| `enableUndergroundZoom` :since[0.3.2] | `boolean` | `false` | スクロールホイールとピンチのズームで、画面中央の地表を抜けてその下までカメラを動かせるようにするかどうか。視線上の地表（カメラの前方または後方）から約 10 m 以内では、1 回の入力で 10 m 離れているときと同じだけ動くため、ニアプレーンの距離で止まることなく地形や模型を通り抜けます。地表の下からのズームアウトも同じように戻ります。地平線より上を向いているときも、真下の地表の近くからのズームインは、地表から 10 m 上にいるときと同じだけ動きます。地形の下では、前方の模型か楕円体までの距離で 1 回の移動量が決まるため、楕円体よりずっと高い地形（山地）の下では、地形を抜けた直後に移動量が大きくなります。カメラは `minimumZoomDistance` で止まります。既定値では、緯度 35° で楕円体の下約 14 km までで、極に近いほど浅くなります。より深く行くには `minimumZoomDistance` を下げてください。地形の下の模型を表示するには、[`hideUnderground`](../globe/#hideunderground) も `false` にしてください。 |
+| `enableCollisionDetection` :since[0.3.2] | `boolean` | `true` | カメラが地表を通り抜けないようにするかどうか。`true` のとき、スクロールホイールとピンチのズームは画面中央の地表からニアプレーンの距離で止まります。`false` のときは地形や模型を通り抜けて地表の下まで動きます。視線上の地表（カメラの前方または後方）から約 10 m 以内では、1 回の入力で 10 m 離れているときと同じだけ動き、地表の下からのズームアウトも同じように戻ります。地平線より上を向いているときも、真下の地表の近くからのズームインは、地表から 10 m 上にいるときと同じだけ動きます。地形の下では、前方の模型か楕円体までの距離で 1 回の移動量が決まるため、楕円体よりずっと高い地形（山地）の下では、地形を抜けた直後に移動量が大きくなります。カメラは `minimumZoomDistance` で止まります。既定値では、緯度 35° で楕円体の下約 14 km までで、極に近いほど浅くなります。より深く行くには `minimumZoomDistance` を下げてください。地形の下の模型を表示するには、[`hideUnderground`](../globe/#hideunderground) も `false` にしてください。 |
 
 **Example:**
 
@@ -222,7 +222,7 @@ view.camera.options = {
 
 // 地面の下までズームして地下の模型を見る
 view.camera.options = {
-  enableUndergroundZoom: true,
+  enableCollisionDetection: false,
 };
 view.globe.hideUnderground = false;
 ```

@@ -165,7 +165,7 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
   const PARAMS = {
     color: "#" + colorValue.toString(16).padStart(6, "0"),
     hideUnderground: globe.hideUnderground,
-    enableUndergroundZoom: false,
+    enableCollisionDetection: true,
     transparent: true,
     opacity: 0.5,
     wireframe: globe.wireframe,
@@ -195,9 +195,9 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
       },
     },
     {
-      name: "enableUndergroundZoom",
+      name: "enableCollisionDetection",
       onChange: (v) => {
-        view.camera.options = { enableUndergroundZoom: v.value };
+        view.camera.options = { enableCollisionDetection: v.value };
       },
     },
     {

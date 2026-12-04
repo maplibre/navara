@@ -8,7 +8,7 @@ vi.mock("@navaramap/engine", async (importOriginal) => ({
   ...(await importOriginal<object>()),
   // The real one needs the WASM module.
   CameraControlUpdateEvent: class {
-    enableUndergroundZoom?: boolean;
+    enableCollisionDetection?: boolean;
   },
 }));
 
@@ -78,17 +78,19 @@ describe("ThreeViewCamera.updateStatus", () => {
 });
 
 describe("ThreeViewCamera.options", () => {
-  it("passes enableUndergroundZoom on to the engine", () => {
+  it("passes enableCollisionDetection on to the engine", () => {
     const camera = new ThreeViewCamera();
     const setCameraControl = vi.fn();
     camera.core = { setCameraControl } as unknown as Core;
 
-    camera.options = { enableUndergroundZoom: true };
+    camera.options = { enableCollisionDetection: false };
     camera.options = { zoomSpeed: 1 };
-    camera.options = { enableUndergroundZoom: false };
+    camera.options = { enableCollisionDetection: true };
 
     expect(
-      setCameraControl.mock.calls.map(([event]) => event.enableUndergroundZoom),
-    ).toEqual([true, undefined, false]);
+      setCameraControl.mock.calls.map(
+        ([event]) => event.enableCollisionDetection,
+      ),
+    ).toEqual([false, undefined, true]);
   });
 });

@@ -1,6 +1,6 @@
 //! The bugs the exploration masks so that it keeps looking for new ones,
 //! each with a deterministic test that reproduces it. Both predate the
-//! underground zoom option and are fixed in another change; once it lands,
+//! `enableCollisionDetection` option and are fixed in another change; once it lands,
 //! its bug, mask and tests here go.
 
 use super::Step::{self, *};
@@ -28,7 +28,7 @@ impl KnownBug {
         KnownBug::ZoomOutLookingUpAtASurface,
     ];
 
-    /// The case that reproduces it with the option off.
+    /// The case that reproduces it with collision detection.
     fn reproduction(self) -> (Start, Surface, Vec<Step>) {
         match self {
             // The fingers go down 500 m above the ellipsoid (the frontend
@@ -118,7 +118,7 @@ impl KnownBugs {
 #[ignore = "bug: a pinch after a translation scales with the terrain distance kept from before the translation and can pass the surface"]
 fn a_pinch_after_a_translation_never_passes_the_surface() {
     let (start, surface, steps) = KnownBug::PinchAfterMove.reproduction();
-    run_case(start, surface, false, &steps, KnownBugs::NONE).unwrap();
+    run_case(start, surface, true, &steps, KnownBugs::NONE).unwrap();
 }
 
 /// A zoom-out looking above the horizon with a facade measured ahead stays
@@ -127,7 +127,7 @@ fn a_pinch_after_a_translation_never_passes_the_surface() {
 #[ignore = "bug: a zoom-out looking above the horizon with a surface measured ahead moves the camera down through the ground"]
 fn a_zoom_out_looking_up_at_a_facade_stays_above_the_ground() {
     let (start, surface, steps) = KnownBug::ZoomOutLookingUpAtASurface.reproduction();
-    run_case(start, surface, false, &steps, KnownBugs::NONE).unwrap();
+    run_case(start, surface, true, &steps, KnownBugs::NONE).unwrap();
 }
 
 /// The exploration masks only each known bug's symptom: its case still
@@ -138,13 +138,13 @@ fn a_zoom_out_looking_up_at_a_facade_stays_above_the_ground() {
 fn each_known_bug_still_fails_unmasked_and_passes_masked() {
     for bug in KnownBug::ALL {
         let (start, surface, steps) = bug.reproduction();
-        let e = run_case(start, surface, false, &steps, KnownBugs::NONE).unwrap_err();
+        let e = run_case(start, surface, true, &steps, KnownBugs::NONE).unwrap_err();
         assert!(
             e.starts_with("zoom_never_passes_the_surface"),
             "{bug:?}: {e}"
         );
         let only = KnownBugs(1 << *bug as u8);
-        if let Err(e) = run_case(start, surface, false, &steps, only) {
+        if let Err(e) = run_case(start, surface, true, &steps, only) {
             panic!("{bug:?} masked: {e}");
         }
     }

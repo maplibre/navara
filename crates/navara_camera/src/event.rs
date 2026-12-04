@@ -124,5 +124,5 @@ pub struct CameraControlUpdateEvent {
     pub enable_spin: Option<bool>,
     pub enable_zoom: Option<bool>,
     pub enable_tilt: Option<bool>,
-    pub enable_underground_zoom: Option<bool>,
+    pub enable_collision_detection: Option<bool>,
 }

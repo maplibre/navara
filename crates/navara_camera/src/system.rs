@@ -890,14 +890,14 @@ fn handle_zoom(
     };
     let zoom = zoom as f64;
     let zoom_in = zoom * controller.zoom_speed < 0.;
-    // Underground zoom passes the surface: the distance counts as at least
-    // its minimum, so the near-plane clearance stops nothing. A zoom-out
-    // along a view ray that misses the globe (looking up, toward the sky or
-    // a facade) keeps the distance as it is, so it moves the camera back
-    // and down no further than without the option.
+    // Without collision detection zoom passes the surface: the distance
+    // counts as at least its minimum, so the near-plane clearance stops
+    // nothing. A zoom-out along a view ray that misses the globe (looking up,
+    // toward the sky or a facade) keeps the distance as it is, so it moves
+    // the camera back and down no further than with collision detection.
     let floored = zoom_in || !matches!(ellipsoid, SurfaceDistance::Down(_));
-    let least = if controller.enable_underground_zoom && floored {
-        UNDERGROUND_ZOOM_MIN_DISTANCE
+    let least = if !controller.enable_collision_detection && floored {
+        PASS_THROUGH_MIN_DISTANCE
     } else {
         0.
     };
@@ -909,11 +909,11 @@ fn handle_zoom(
     }
     let mut step = zoom_step(zoom, controller.zoom_speed, distance.max(least));
     // A zoom-out from under the surface first passes it, to as far above it
-    // as the camera was below. With underground zoom it moves back as far as
-    // a zoom-in moves on.
+    // as the camera was below. Without collision detection it moves back as
+    // far as a zoom-in moves on.
     if let SurfaceDistance::Behind(distance) = surface
         && step > 0.
-        && !controller.enable_underground_zoom
+        && controller.enable_collision_detection
     {
         step += 2. * distance;
     }
@@ -937,10 +937,11 @@ fn zoom_in_clearance(frustum: &CameraFrustum) -> f64 {
 const ZOOM_IN_LIMIT: f64 = 0.5;
 const ZOOM_OUT_LIMIT: f64 = 1.;
 
-/// With [`CameraController::enable_underground_zoom`], the least distance a
-/// zoom input scales with, so that near a surface the camera moves on in
-/// steps of a fixed size and passes it instead of halving its distance.
-const UNDERGROUND_ZOOM_MIN_DISTANCE: f64 = 10.;
+/// Without [`CameraController::enable_collision_detection`], the least
+/// distance a zoom input scales with, so that near a surface the camera
+/// moves on in steps of a fixed size and passes it instead of halving its
+/// distance.
+const PASS_THROUGH_MIN_DISTANCE: f64 = 10.;
 
 /// A zoom input of this `|delta| * zoom_speed` (a wheel `deltaY` of 100 at the
 /// default speed) moves the camera by [`ZOOM_REFERENCE_FRACTION`] of the
@@ -1154,7 +1155,7 @@ fn apply_zoom(
     orbit.local_position = next;
     // The surface the distance was measured to, and the point a tilt gesture
     // in progress turns around, stay on the view ray the camera moves along,
-    // until an underground zoom passes them.
+    // until a zoom without collision detection passes them.
     let left = |distance: f64| Some(distance + step).filter(|left| *left >= 0.);
     controller.terrain_hit_distance = controller.terrain_hit_distance.and_then(left);
     orbit.tilt_pivot_distance = orbit.tilt_pivot_distance.and_then(left);
@@ -3026,8 +3027,8 @@ mod test {
         assert_eq!(zoom(max + 2000., Vec3::NEG_X, -1000.), max + 1000.);
     }
 
-    fn with_underground_zoom(mut rig: ZoomRig) -> ZoomRig {
-        rig.controller().enable_underground_zoom = true;
+    fn without_collision(mut rig: ZoomRig) -> ZoomRig {
+        rig.controller().enable_collision_detection = false;
         rig
     }
 
@@ -3055,22 +3056,22 @@ mod test {
     }
 
     fn assert_notch(moved: f64, distance: f64, context: &str) {
-        let expected = ZOOM_REFERENCE_FRACTION * distance.max(UNDERGROUND_ZOOM_MIN_DISTANCE);
+        let expected = ZOOM_REFERENCE_FRACTION * distance.max(PASS_THROUGH_MIN_DISTANCE);
         assert!(
             (moved - expected).abs() < 1e-6 * expected.max(1.),
             "{context}: moved {moved} m, expected {expected} m for a distance of {distance} m"
         );
     }
 
-    /// Farther than the minimum distance from the surface, underground zoom
-    /// moves the camera exactly as the default zoom does.
+    /// Farther than the minimum distance from the surface, zoom without
+    /// collision detection moves the camera exactly as zoom with it does.
     #[test]
-    fn underground_zoom_moves_as_before_far_from_the_surface() {
+    fn zoom_without_collision_moves_as_with_it_far_from_the_surface() {
         for terrain in [None, Some(0.6)] {
             for delta_y in [-100., 100., -1000., -1e7, 1e7] {
-                let end = |underground: bool| {
+                let end = |collision: bool| {
                     let mut rig = ZoomRig::over_tokyo_bay(9500.);
-                    rig.controller().enable_underground_zoom = underground;
+                    rig.controller().enable_collision_detection = collision;
                     if let Some(share) = terrain {
                         let distance = share * distance_along_view(&rig.camera());
                         rig.set_terrain_distance(Some(distance), true);
@@ -3090,11 +3091,11 @@ mod test {
     /// pass the surface on the 12th notch, each moving the camera 28.6% of
     /// the distance to the surface less the near plane (1 m) or of 10 m,
     /// whichever is larger (152.4 m along the view ray shrinks to 11.2 m in 8
-    /// notches, then by 2.86 m per notch: 8.3, 5.4, 2.6, -0.3). Without the
-    /// option, 30 notches stay above it.
+    /// notches, then by 2.86 m per notch: 8.3, 5.4, 2.6, -0.3). With
+    /// collision detection, 30 notches stay above it.
     #[test]
-    fn underground_zoom_passes_the_surface_in_twelve_notches() {
-        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(100.));
+    fn zoom_without_collision_passes_the_surface_in_twelve_notches() {
+        let mut rig = without_collision(ZoomRig::over_tokyo_bay(100.));
         for notch in 1..=14 {
             let before = rig.camera();
             let distance = notch_distance(&mut rig);
@@ -3116,7 +3117,7 @@ mod test {
             let (_, after) = rig.wheel(-100., 60.);
             assert!(
                 above_ellipsoid(after.translation),
-                "notch {notch} passed the surface without the option"
+                "notch {notch} passed the surface with collision detection"
             );
         }
     }
@@ -3125,7 +3126,7 @@ mod test {
     /// camera as far as it would 10 m away: 2.86 m for +-100, at most 5 m in
     /// and 10 m out.
     #[test]
-    fn underground_zoom_steps_as_from_ten_meters_near_the_surface() {
+    fn zoom_without_collision_steps_as_from_ten_meters_near_the_surface() {
         type Start = fn() -> ZoomRig;
         let starts: [(&str, Start); 2] = [
             ("5 m above", || ZoomRig::over_tokyo_bay(5.)),
@@ -3133,9 +3134,9 @@ mod test {
         ];
         for (name, start) in starts {
             for delta_y in [-100., 100.] {
-                let mut rig = with_underground_zoom(start());
+                let mut rig = without_collision(start());
                 let distance = notch_distance(&mut rig);
-                assert!(distance < UNDERGROUND_ZOOM_MIN_DISTANCE);
+                assert!(distance < PASS_THROUGH_MIN_DISTANCE);
                 let (before, after) = rig.wheel(delta_y, 60.);
                 assert_notch(
                     moved_forward(&before, &after).abs(),
@@ -3144,7 +3145,7 @@ mod test {
                 );
             }
             for (delta_y, limit) in [(-1e7, 5.), (1e7, 10.)] {
-                let mut rig = with_underground_zoom(start());
+                let mut rig = without_collision(start());
                 let (before, after) = rig.wheel(delta_y, 60.);
                 let moved = moved_forward(&before, &after).abs();
                 assert!(
@@ -3155,13 +3156,13 @@ mod test {
         }
     }
 
-    /// With underground zoom, a zoom-in looking above the horizon from near
+    /// Without collision detection, a zoom-in looking above the horizon from near
     /// the surface below moves as from 10 m above it, as a zoom-in near the
     /// surface on the view ray does, instead of the near plane stopping it.
     #[test]
-    fn underground_zoom_in_looking_up_near_the_surface_moves_as_from_ten_meters() {
+    fn zoom_in_without_collision_looking_up_near_the_surface_moves_as_from_ten_meters() {
         for height in [1., 5.] {
-            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay_at(height, 20.));
+            let mut rig = without_collision(ZoomRig::over_tokyo_bay_at(height, 20.));
             assert!(view_ray_hit(&rig.camera()).is_none());
             let (before, after) = rig.wheel(-100., 60.);
             assert_notch(
@@ -3172,13 +3173,13 @@ mod test {
         }
     }
 
-    /// With underground zoom, backing away from a model the camera stopped
+    /// Without collision detection, backing away from a model the camera stopped
     /// right in front of moves 2.86 m a notch of +100 until it is 10 m away,
     /// so 4 notches leave the model 11.6 m ahead (without the floor, 0.2 m
     /// would take 16 notches).
     #[test]
-    fn underground_zoom_backs_away_from_a_model_close_ahead() {
-        let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(100.));
+    fn zoom_without_collision_backs_away_from_a_model_close_ahead() {
+        let mut rig = without_collision(ZoomRig::over_tokyo_bay(100.));
         let model = 0.2;
         rig.set_terrain_distance(Some(model), true);
         let start = rig.camera();
@@ -3187,7 +3188,7 @@ mod test {
         }
         let away = model - moved_forward(&start, &rig.camera());
         assert!(
-            (away - (model + 4. * ZOOM_REFERENCE_FRACTION * UNDERGROUND_ZOOM_MIN_DISTANCE)).abs()
+            (away - (model + 4. * ZOOM_REFERENCE_FRACTION * PASS_THROUGH_MIN_DISTANCE)).abs()
                 < 1e-6,
             "4 notches left the model {away} m ahead"
         );
@@ -3197,9 +3198,9 @@ mod test {
     /// with the distance back along the view ray to the surface, else (looking
     /// level or up) with the depth; each counts as at least 10 m.
     #[test]
-    fn underground_zoom_in_from_below_scales_with_what_lies_ahead_or_behind() {
+    fn zoom_in_without_collision_from_below_scales_with_what_lies_ahead_or_behind() {
         for depth in [2000., 2.] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(depth, -41.));
+            let mut rig = without_collision(ZoomRig::under_tokyo_bay(depth, -41.));
             let behind = distance_behind(&rig.camera());
             let (before, after) = rig.wheel(-100., 60.);
             assert_notch(
@@ -3209,7 +3210,7 @@ mod test {
             );
         }
         for model in [50., 4.] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(2000., -41.));
+            let mut rig = without_collision(ZoomRig::under_tokyo_bay(2000., -41.));
             rig.set_terrain_distance(Some(model), true);
             let near = rig.near();
             let (before, after) = rig.wheel(-100., 60.);
@@ -3220,10 +3221,10 @@ mod test {
             );
         }
         for (depth, pitch) in [(2000., 20.), (3., 0.)] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(depth, pitch));
+            let mut rig = without_collision(ZoomRig::under_tokyo_bay(depth, pitch));
             let (before, after) = rig.wheel(-100., 60.);
             let moved = moved_forward(&before, &after);
-            let expected = ZOOM_REFERENCE_FRACTION * f64::max(depth, UNDERGROUND_ZOOM_MIN_DISTANCE);
+            let expected = ZOOM_REFERENCE_FRACTION * f64::max(depth, PASS_THROUGH_MIN_DISTANCE);
             // The rig places the camera within about 0.1 m of `depth`.
             assert!(
                 (moved / expected - 1.).abs() < 1e-3,
@@ -3238,9 +3239,9 @@ mod test {
     /// (30 m shrinks by 0.714 per notch to 7.8 m, then by 2.86 m: 4.9, 2.1,
     /// -0.8).
     #[test]
-    fn underground_zoom_out_from_below_is_continuous() {
+    fn zoom_out_without_collision_from_below_is_continuous() {
         let start = || {
-            with_underground_zoom(ZoomRig::under_tokyo_bay(
+            without_collision(ZoomRig::under_tokyo_bay(
                 30. * 41_f64.to_radians().sin(),
                 -41.,
             ))
@@ -3279,9 +3280,9 @@ mod test {
     /// current while the camera is in front of it and no distance once the
     /// camera passed it (`TerrainDistanceCache`).
     #[test]
-    fn underground_zoom_drops_a_measured_surface_it_passed() {
+    fn zoom_without_collision_drops_a_measured_surface_it_passed() {
         for served in [false, true] {
-            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(100.));
+            let mut rig = without_collision(ZoomRig::over_tokyo_bay(100.));
             // A model 13 m ahead, passed on the 5th notch (13 m less the near
             // plane shrinks to 9.6 m, then by 2.86 m a notch: 6.7, 3.9, 1.0,
             // -1.9).
@@ -3316,13 +3317,13 @@ mod test {
         }
     }
 
-    /// With underground zoom, a zoom-out that moves the camera away from the
+    /// Without collision detection, a zoom-out that moves the camera away from the
     /// surface keeps the distance as it is: looking up from 5 m above (the
     /// view ray misses the globe), notches of +100 lower the camera by less
     /// each time and never take it below the surface.
     #[test]
-    fn underground_zoom_out_looking_up_stays_above() {
-        let mut rig = with_underground_zoom(ZoomRig::with_camera(CameraEvent::Change {
+    fn zoom_out_without_collision_looking_up_stays_above() {
+        let mut rig = without_collision(ZoomRig::with_camera(CameraEvent::Change {
             position: Some(Vec3::new(139.841, 35.5718, 5.)),
             orientation: Some(CameraOrientation {
                 heading: Some(-70.),
@@ -3344,25 +3345,25 @@ mod test {
         }
     }
 
-    /// With underground zoom, a zoom-out looking above the horizon moves the
-    /// camera back as far as without it, also when the frontend measured a
-    /// surface ahead (a facade): the distance it scales with is not raised
-    /// to 10 m there.
+    /// A zoom-out looking above the horizon moves the camera back as far
+    /// without collision detection as with it, also when the frontend
+    /// measured a surface ahead (a facade): the distance it scales with is
+    /// not raised to 10 m there.
     #[test]
-    fn underground_zoom_out_looking_up_moves_as_without_the_option() {
+    fn zoom_out_looking_up_moves_alike_with_and_without_collision() {
         let mut failures = vec![];
         for sample in [None, Some(3.), Some(30.)] {
             for delta_y in [100., 1e7] {
-                let end = |option: bool| {
+                let end = |collision: bool| {
                     let mut rig = ZoomRig::over_tokyo_bay_at(1., 20.);
-                    rig.controller().enable_underground_zoom = option;
+                    rig.controller().enable_collision_detection = collision;
                     rig.set_terrain_distance(sample, true);
                     rig.wheel(delta_y, 60.).1.translation
                 };
                 let apart = (end(true) - end(false)).length();
                 if apart > 1e-9 {
                     failures.push(format!(
-                        "sample {sample:?}, deltaY {delta_y}: {apart} m from where it ends without the option"
+                        "sample {sample:?}, deltaY {delta_y}: {apart} m from where it ends with collision detection"
                     ));
                 }
             }
@@ -3370,12 +3371,12 @@ mod test {
         assert!(failures.is_empty(), "{failures:#?}");
     }
 
-    /// Underground zoom still stops at `minimumZoomDistance`, zooming in
+    /// Zoom without collision detection still stops at `minimumZoomDistance`, zooming in
     /// while looking down and zooming out while looking up alike.
     #[test]
-    fn underground_zoom_stops_at_the_minimum_distance() {
+    fn zoom_without_collision_stops_at_the_minimum_distance() {
         for (pitch, delta_y) in [(-41., -10_000.), (20., 10_000.)] {
-            let mut rig = with_underground_zoom(ZoomRig::under_tokyo_bay(2000., pitch));
+            let mut rig = without_collision(ZoomRig::under_tokyo_bay(2000., pitch));
             let start = rig.camera().translation.length();
             let floor = rig.controller().minimum_camera_radius();
             for notch in 1..=40 {
@@ -3398,9 +3399,9 @@ mod test {
     /// Where a series of wheel events near the surface leaves the camera does
     /// not depend on how many frames their inertia is drawn in.
     #[test]
-    fn underground_zoom_ends_at_the_same_place_at_any_frame_rate() {
+    fn zoom_without_collision_ends_at_the_same_place_at_any_frame_rate() {
         let end = |fps: f64| {
-            let mut rig = with_underground_zoom(ZoomRig::over_tokyo_bay(5.));
+            let mut rig = without_collision(ZoomRig::over_tokyo_bay(5.));
             for delta_y in [-100., -100., -1000., 100., -100., -100.] {
                 rig.wheel(delta_y, fps);
             }

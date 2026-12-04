@@ -8,9 +8,9 @@
 //! parallel, pinch or stay still for a frame (touch gestures come only past a
 //! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
 //! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
-//! that looks at its target and ends, and `enableUndergroundZoom` switched on
-//! or off, also during a zoom, or on for a dive of 8 fast notches through
-//! the surface ahead. A wheel event, the mouse-down and the touch
+//! that looks at its target and ends, and `enableCollisionDetection`
+//! switched off or on, also during a zoom, or off for a dive of 8 fast
+//! notches through the surface ahead. A wheel event, the mouse-down and the touch
 //! start carry the distance the frontend's cache serves ([`Frontend`]):
 //! measured at the present pose, nothing hit, or a sample measured at an
 //! earlier pose the camera has only zoomed from since (also one whose refresh
@@ -27,14 +27,15 @@
 //! - `zoom_never_passes_the_surface`: a frame that only zooms (the camera
 //!   turns by less than 1e-6 rad, no translation runs, no camera event or
 //!   flight moves it) and starts above the ellipsoid ends above it, unless a
-//!   wheel or pinch input sent with the option on still moves the camera.
+//!   wheel or pinch input sent without collision detection still moves the
+//!   camera.
 //! - `pivot_on_view_ray`: from its first tilt frame until the drag or the two
 //!   fingers end, a tilt gesture turns around one point, which stays on the
 //!   view ray through frames without movement and through zoom, within 1e-6
 //!   of the point's distance when the gesture took it or now, whichever is
 //!   larger (or of 1 m, nearer).
-//!   A translation, a camera event, a spin, or an underground zoom that
-//!   passes the point, makes the gesture take a new one.
+//!   A translation, a camera event, a spin, or a zoom without collision
+//!   detection that passes the point, makes the gesture take a new one.
 //! - `pivot_near`: the point a gesture takes is at the distance the frontend
 //!   measured when one is kept, else where the view ray meets the ellipsoid
 //!   from above, as far along the ray as the surface is straight down when
@@ -153,7 +154,7 @@ enum Step {
         forward: bool,
         amount: u16,
     },
-    ToggleOption,
+    ToggleCollision,
     /// The frontend's refresh in flight lands, measured at the pose it
     /// started at.
     RefreshLands,
@@ -174,7 +175,7 @@ enum Step {
     },
     /// A follow that looks at the `lookAt` point, then ends a frame later.
     Follow,
-    /// The option switched on and 8 wheel events of -1000 a frame apart with
+    /// Collision detection switched off and 8 wheel events of -1000 a frame apart with
     /// the cache's sample: a dive through the surface ahead.
     Dive,
 }
@@ -202,7 +203,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         1 => Just(Step::TouchEnd),
         1 => (any::<bool>(), prop::sample::select(vec![50u16, 500]))
             .prop_map(|(forward, amount)| Step::Translate { forward, amount }),
-        1 => Just(Step::ToggleOption),
+        1 => Just(Step::ToggleCollision),
         1 => Just(Step::RefreshLands),
         2 => prop::sample::select(vec![-20i8, -10, 10, 20]).prop_map(Step::MouseSpin),
         1 => prop::sample::select(vec![Pose::Low, Pose::HighLookingUp, Pose::Under])
@@ -262,7 +263,7 @@ macro_rules! reach_states {
 }
 
 reach_states! {
-    below_with_option,
+    below_without_collision,
     gesture_from_below,
     /// A gesture took its point when the view ray missed the globe.
     gesture_looking_above_the_horizon,
@@ -276,7 +277,7 @@ reach_states! {
     pinch_near_surface_checked,
     /// A wheel event sent while the zoom of one before still moved the camera.
     wheel_during_zoom,
-    option_toggled_during_zoom,
+    collision_toggled_during_zoom,
     /// A sample sent as not current.
     stale_sample,
     /// A sample sent as not current at a mouse-down or touch start.
@@ -424,8 +425,8 @@ impl Frontend {
 struct ZoomInFlight {
     wheel: bool,
     pinch: bool,
-    /// One of them was sent with the option on.
-    underground: bool,
+    /// One of them was sent without collision detection.
+    without_collision: bool,
     /// One of them zoomed out from above the ellipsoid looking above the
     /// horizon with a surface measured ahead.
     out_looking_up_at_a_surface: bool,
@@ -451,7 +452,7 @@ struct Explorer {
 }
 
 impl Explorer {
-    fn new(start: Start, surface: Surface, option: bool, masked: KnownBugs) -> Self {
+    fn new(start: Start, surface: Surface, collision: bool, masked: KnownBugs) -> Self {
         let mut rig = match start {
             Start::Above { height, pitch } => ZoomRig::over_tokyo_bay_at(height, pitch),
             Start::Below { depth, pitch } => ZoomRig::under_tokyo_bay(depth, pitch),
@@ -463,7 +464,7 @@ impl Explorer {
             }
         };
         rig.app.add_plugins(navara_input::InputPlugin);
-        rig.controller().enable_underground_zoom = option;
+        rig.controller().enable_collision_detection = collision;
         let frontend = Frontend::new(surface, &rig.camera());
         Self {
             rig,
@@ -523,8 +524,8 @@ impl Explorer {
             .is_flying()
     }
 
-    fn option(&mut self) -> bool {
-        self.rig.controller().enable_underground_zoom
+    fn collision(&mut self) -> bool {
+        self.rig.controller().enable_collision_detection
     }
 
     /// Sends the distance the frontend serves with an event, as the input
@@ -541,7 +542,7 @@ impl Explorer {
         if self.zooming() && !pinch {
             self.reach.wheel_during_zoom = true;
         }
-        let option = self.option();
+        let collision = self.collision();
         let camera = self.rig.camera();
         let looking_up = above_ellipsoid(camera.translation) && view_ray_hit(&camera).is_none();
         let sample = self.rig.controller().terrain_hit_distance.is_some();
@@ -552,7 +553,7 @@ impl Explorer {
         } else {
             zoom.wheel = true;
         }
-        zoom.underground |= option;
+        zoom.without_collision |= !collision;
         zoom.frames = 0;
     }
 
@@ -604,8 +605,8 @@ impl Explorer {
         if radius - floor < 100. {
             self.reach.at_floor = true;
         }
-        if !above_ellipsoid(camera.translation) && self.option() {
-            self.reach.below_with_option = true;
+        if !above_ellipsoid(camera.translation) && !self.collision() {
+            self.reach.below_without_collision = true;
         }
         self.check_zoom(&before, &camera, translated)?;
         if !self.mouse_held && self.fingers.is_none() || translating || event {
@@ -613,7 +614,7 @@ impl Explorer {
         }
         if let Some((pivot, distance)) = self.pivot {
             if (pivot - camera.translation).dot(camera.forward()) <= 0. {
-                // An underground zoom passed it.
+                // A zoom without collision detection passed it.
                 self.pivot = None;
             } else {
                 // The pose's rounding grows with the distance zoom adds.
@@ -680,7 +681,7 @@ impl Explorer {
     ) -> Result<(), String> {
         let zoom = self.zoom;
         let zoom_only = !translated && before.rotation.angle_between(after.rotation) < 1e-6;
-        if zoom_only && !zoom.underground && above_ellipsoid(before.translation) {
+        if zoom_only && !zoom.without_collision && above_ellipsoid(before.translation) {
             let surface = view_ray_hit(before).unwrap_or_else(|| distance_down(before));
             if surface < NEAR_SURFACE {
                 self.reach.wheel_near_surface_checked |= zoom.wheel;
@@ -852,7 +853,7 @@ impl Explorer {
                 }
             }
             Step::Dive => {
-                self.rig.controller().enable_underground_zoom = true;
+                self.rig.controller().enable_collision_detection = false;
                 for _ in 0..8 {
                     self.wheel(-1000., Sample::Cached)?;
                 }
@@ -923,12 +924,12 @@ impl Explorer {
                     });
                 self.frame(false)?;
             }
-            Step::ToggleOption => {
+            Step::ToggleCollision => {
                 if self.zooming() {
-                    self.reach.option_toggled_during_zoom = true;
+                    self.reach.collision_toggled_during_zoom = true;
                 }
                 let mut controller: Mut<CameraController> = self.rig.controller();
-                controller.enable_underground_zoom = !controller.enable_underground_zoom;
+                controller.enable_collision_detection = !controller.enable_collision_detection;
             }
             Step::RefreshLands => {
                 if let Some(refresh) = self.frontend.refresh.take() {
@@ -1023,13 +1024,13 @@ fn expected_pivot_distance(camera: &Transform, kept: Option<f64>) -> Option<Expe
 fn run_case(
     start: Start,
     surface: Surface,
-    option: bool,
+    collision: bool,
     steps: &[Step],
     masked: KnownBugs,
 ) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(start, surface, option, masked);
+    let mut explorer = Explorer::new(start, surface, collision, masked);
     let case = |steps: &[Step]| {
-        format!("start {start:?}, surface {surface:?}, option {option}, steps {steps:?}")
+        format!("start {start:?}, surface {surface:?}, collision {collision}, steps {steps:?}")
     };
     for (i, step) in steps.iter().enumerate() {
         explorer
@@ -1076,7 +1077,7 @@ fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
 }
 
 /// Camera input in any order keeps the camera above the floor, keeps a zoom
-/// without the option above the surface, keeps a tilt gesture turning
+/// with collision detection above the surface, keeps a tilt gesture turning
 /// around one nearby point, and leaves the camera still once it stops.
 #[test]
 fn camera_input_keeps_its_rules_in_any_order() {
@@ -1089,9 +1090,9 @@ fn camera_input_keeps_its_rules_in_any_order() {
         generate_start(),
         prop::collection::vec(generate_step(), 1..MAX_STEPS),
     );
-    let result = runner.run(&strategy, |((start, surface, option), steps)| {
+    let result = runner.run(&strategy, |((start, surface, collision), steps)| {
         let reach =
-            run_case(start, surface, option, &steps, masked).map_err(TestCaseError::fail)?;
+            run_case(start, surface, collision, &steps, masked).map_err(TestCaseError::fail)?;
         for (sum, reached) in counts.borrow_mut().iter_mut().zip(reach.flags()) {
             *sum += usize::from(reached);
         }

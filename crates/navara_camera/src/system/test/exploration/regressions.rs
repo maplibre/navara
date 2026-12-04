@@ -9,9 +9,9 @@ use super::{Sample, Start, Surface, run_case};
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
 /// of measuring it again every frame from where the camera moved. Cases:
 /// a drag that tilts past the horizon after a translation and a zoom, a
-/// drag from 2,000 m looking up, a drag after an underground zoom up
-/// through the surface while looking up, and a two-finger tilt followed
-/// by a drag from 8 m looking up.
+/// drag from 2,000 m looking up, a drag after a zoom without collision
+/// detection up through the surface while looking up, and a two-finger
+/// tilt followed by a drag from 8 m looking up.
 #[test]
 fn a_tilt_looking_above_the_horizon_keeps_its_point() {
     let wheel = |delta| {
@@ -47,7 +47,7 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
                 height: 8.,
                 pitch: -41.,
             },
-            false,
+            true,
             past_the_horizon,
         ),
         (
@@ -55,7 +55,7 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
                 height: 2000.,
                 pitch: 10.,
             },
-            false,
+            true,
             vec![MouseTilt(5); 8],
         ),
         (
@@ -63,7 +63,7 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
                 depth: 30.,
                 pitch: -41.,
             },
-            true,
+            false,
             up_through_the_surface,
         ),
         (
@@ -71,17 +71,17 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
                 height: 8.,
                 pitch: 20.,
             },
-            false,
+            true,
             vec![TouchSwipe(-20), MouseTilt(-10)],
         ),
     ];
     let failures: Vec<String> = cases
         .into_iter()
-        .filter_map(|(start, option, steps)| {
+        .filter_map(|(start, collision, steps)| {
             run_case(
                 start,
                 Surface::Ellipsoid,
-                option,
+                collision,
                 &steps,
                 KnownBugs::masked_unless_env(),
             )
@@ -92,8 +92,8 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
 }
 
 /// A sample measured at an earlier pose counts from where the camera is
-/// when it is sent: with the option switched off after an underground zoom
-/// back and forth, the wheel stops in front of the surface
+/// when it is sent: once collision detection is switched on again after a
+/// zoom without it back and forth, the wheel stops in front of the surface
 /// (`zoom_never_passes_the_surface`). The two cases (seed 1683159221) sent
 /// the distance as measured: once the camera passed the surface and a
 /// zoom-out brought it back, and once a zoom-out had made the sample short
@@ -106,7 +106,13 @@ fn a_cached_sample_counts_from_where_the_camera_is() {
         gap: 1,
     };
     let cases: [Vec<Step>; 2] = [
-        vec![burst(2), Frames(5), ToggleOption, TouchPinch(-15), burst(2)],
+        vec![
+            burst(2),
+            Frames(5),
+            ToggleCollision,
+            TouchPinch(-15),
+            burst(2),
+        ],
         vec![
             Frames(1),
             TouchGap,
@@ -123,7 +129,7 @@ fn a_cached_sample_counts_from_where_the_camera_is() {
             TouchPinch(-15),
             burst(3),
             Frames(6),
-            ToggleOption,
+            ToggleCollision,
             burst(3),
         ],
     ];
@@ -137,7 +143,7 @@ fn a_cached_sample_counts_from_where_the_camera_is() {
             run_case(
                 start,
                 Surface::Ellipsoid,
-                true,
+                false,
                 steps,
                 KnownBugs::masked_unless_env(),
             )
@@ -162,7 +168,7 @@ fn a_spin_during_a_tilt_makes_it_take_a_new_point() {
     run_case(
         start,
         Surface::Ellipsoid,
-        false,
+        true,
         &steps,
         KnownBugs::masked_unless_env(),
     )

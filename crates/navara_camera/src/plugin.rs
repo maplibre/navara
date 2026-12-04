@@ -150,8 +150,8 @@ fn handle_camera_control_update(
             if let Some(enable_tilt) = event.enable_tilt {
                 controller.enable_tilt = enable_tilt;
             }
-            if let Some(enable_underground_zoom) = event.enable_underground_zoom {
-                controller.enable_underground_zoom = enable_underground_zoom;
+            if let Some(enable_collision_detection) = event.enable_collision_detection {
+                controller.enable_collision_detection = enable_collision_detection;
             }
         }
     }
@@ -167,10 +167,10 @@ mod test {
     use super::{handle_camera_control_update, handle_resize};
     use crate::{CameraControlUpdateEvent, CameraController, CameraFrustum, CameraMarker};
 
-    /// `enableUndergroundZoom` reaches the camera controller, and an update
-    /// that leaves it out keeps it.
+    /// `enableCollisionDetection` reaches the camera controller, and an
+    /// update that leaves it out keeps it.
     #[test]
-    fn camera_control_update_sets_underground_zoom() {
+    fn camera_control_update_sets_collision_detection() {
         let mut app = App::new();
         app.add_message::<CameraControlUpdateEvent>()
             .add_systems(Update, handle_camera_control_update);
@@ -178,21 +178,21 @@ mod test {
             .world_mut()
             .spawn((CameraMarker, CameraController::default()))
             .id();
-        let mut update = |enable_underground_zoom: Option<bool>| {
+        let mut update = |enable_collision_detection: Option<bool>| {
             app.world_mut().write_message(CameraControlUpdateEvent {
-                enable_underground_zoom,
+                enable_collision_detection,
                 ..Default::default()
             });
             app.update();
             app.world()
                 .get::<CameraController>(camera)
                 .unwrap()
-                .enable_underground_zoom
+                .enable_collision_detection
         };
 
-        assert!(update(Some(true)));
-        assert!(update(None));
         assert!(!update(Some(false)));
+        assert!(!update(None));
+        assert!(update(Some(true)));
     }
 
     #[test]

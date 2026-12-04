@@ -400,7 +400,7 @@ const addCameraControlOptions = (
     enableSpin: true,
     enableZoom: true,
     enableTilt: true,
-    enableUndergroundZoom: false,
+    enableCollisionDetection: true,
   };
 
   const frustumParams = {
@@ -496,7 +496,7 @@ const addCameraControlOptions = (
   folder.addBinding(controlParams, "enableZoom").on("change", applyOptions);
   folder.addBinding(controlParams, "enableTilt").on("change", applyOptions);
   folder
-    .addBinding(controlParams, "enableUndergroundZoom")
+    .addBinding(controlParams, "enableCollisionDetection")
     .on("change", applyOptions);
 };
 

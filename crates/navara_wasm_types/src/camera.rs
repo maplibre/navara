@@ -226,8 +226,9 @@ pub struct CameraControlUpdateEvent {
     /// center of the view (straight down when the view misses the globe), and
     /// zooming out at most doubles that distance. Zooming in stops at the near
     /// plane distance from that surface. A camera below the ellipsoid that
-    /// looks down comes back above it with one zoom-out.
-    /// `enableUndergroundZoom` changes this near the surface and below it.
+    /// looks down comes back above it with one zoom-out. With
+    /// `enableCollisionDetection` set to `false`, this changes near the
+    /// surface and below it.
     ///
     /// Default: `0.6`
     #[wasm_bindgen(js_name = zoomSpeed)]
@@ -264,18 +265,19 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = enableTilt)]
     pub enable_tilt: Option<bool>,
-    /// Whether scroll wheel and pinch zoom can take the camera through the
-    /// surface at the center of the view and below it, down to
-    /// `minimumZoomDistance`. Within about 10 m of the surface on the view
-    /// ray, ahead of the camera or behind it, one input then moves the camera
-    /// as far as it would 10 m away, so it passes terrain and models instead
-    /// of stopping at the near plane distance, and a zoom-out from below moves
-    /// back the same way. Looking above the horizon, a zoom-in near the
-    /// surface below the camera also moves as far as from 10 m above it.
+    /// Whether the camera is kept from passing through the surface. With
+    /// `true`, scroll wheel and pinch zoom stop at the near plane distance
+    /// from the surface at the center of the view. With `false`, they pass
+    /// terrain and models and go on below the surface, down to
+    /// `minimumZoomDistance`: within about 10 m of the surface on the view
+    /// ray, ahead of the camera or behind it, one input moves the camera as
+    /// far as it would 10 m away, and a zoom-out from below moves back the
+    /// same way. Looking above the horizon, a zoom-in near the surface below
+    /// the camera also moves as far as from 10 m above it.
     ///
-    /// Default: `false`
-    #[wasm_bindgen(js_name = enableUndergroundZoom)]
-    pub enable_underground_zoom: Option<bool>,
+    /// Default: `true`
+    #[wasm_bindgen(js_name = enableCollisionDetection)]
+    pub enable_collision_detection: Option<bool>,
 }
 
 #[wasm_bindgen]
@@ -300,7 +302,7 @@ impl From<CameraControlUpdateEvent> for navara_camera::CameraControlUpdateEvent 
             enable_spin: e.enable_spin,
             enable_zoom: e.enable_zoom,
             enable_tilt: e.enable_tilt,
-            enable_underground_zoom: e.enable_underground_zoom,
+            enable_collision_detection: e.enable_collision_detection,
         }
     }
 }
@@ -309,17 +311,17 @@ impl From<CameraControlUpdateEvent> for navara_camera::CameraControlUpdateEvent 
 mod test {
     use super::CameraControlUpdateEvent;
 
-    /// `enableUndergroundZoom` set from JS reaches the camera event as set,
-    /// and an unset one stays unset.
+    /// `enableCollisionDetection` set from JS reaches the camera event as
+    /// set, and an unset one stays unset.
     #[test]
-    fn camera_control_update_carries_underground_zoom() {
+    fn camera_control_update_carries_collision_detection() {
         for enabled in [Some(true), Some(false), None] {
             let event = CameraControlUpdateEvent {
-                enable_underground_zoom: enabled,
+                enable_collision_detection: enabled,
                 ..Default::default()
             };
             let event = navara_camera::CameraControlUpdateEvent::from(event);
-            assert_eq!(event.enable_underground_zoom, enabled);
+            assert_eq!(event.enable_collision_detection, enabled);
         }
     }
 }
