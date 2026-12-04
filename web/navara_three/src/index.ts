@@ -744,7 +744,7 @@ export default class ThreeView<
   /** Handle for the Multi-Render Target pass that outputs color and the optional G-buffers. */
   private mrtPass!: EffectHandle<MRTPassEffectDesc>;
   /** The render passes `init()` adds, which `effects` leaves out. */
-  private _renderPassEffects!: ReadonlySet<EffectHandle>;
+  private _renderPassEffects: ReadonlySet<EffectHandle> = new Set();
 
   /** The render pass orchestrator that manages the post-processing effect pipeline. */
   private renderPassOrchestrator: RenderPassOrchestrator;
