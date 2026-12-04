@@ -125,8 +125,8 @@ neither, and each of its transitions is found in the code.
 `scripts/check-skills.mjs` (`pnpm check:skills`, part of `cargo make
 lint`) checks the structure: frontmatter, a "Use when" (or whenever,
 after, before) trigger in the description, the AGENTS.md listing, links
-and their `#heading` fragments, quoted section references, published
-skills and script tests. A script in
+and their `#heading` fragments, quoted section references, the SKILL.md
+body length, published skills and script tests. A script in
 a skill or in a directory `pnpm test:scripts` takes tests from, without a
 `<name>.test.mjs` beside it that `pnpm test:scripts` runs, states
 `test: none, <why>`.
@@ -149,7 +149,9 @@ a skill or in a directory `pnpm test:scripts` takes tests from, without a
 - SKILL.md holds the procedure an agent follows every time; detail read
   only in some cases goes to `references/`, one level deep. A rule of a
   few lines that gates a step stays at that step: every pointer is a file
-  an agent must read whole (WORKER.md).
+  an agent must read whole (WORKER.md). check-skills caps the length of the
+  body (`skill-size`): it loads whole each time the skill triggers, and
+  every line competes with the rest of the context.
 - A rule lives in one place and the others point to it by skill and
   section. A skill published in a package cannot point into the
   repository, so it keeps its own copy and the repository's skills point
