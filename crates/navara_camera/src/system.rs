@@ -596,6 +596,9 @@ fn handle_orbit_spin(
     let Some(spin) = rotate(mm, touch_control, controller, ratio, ratio) else {
         return;
     };
+    // The spin turns the camera about the globe's center, so a tilt gesture
+    // still held (two fingers) takes a new point, as after a translation.
+    orbit.tilt_pivot_distance = None;
 
     if !is_cam_moving {
         cam_st.status.push(CameraStatusType::MoveStart);
@@ -619,7 +622,7 @@ fn get_fixed_rotation_axis_and_pivot(
         // Calculate new fixed axis and pivot based on screen center intersection
         let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
         let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-        if let Some(t) = pivot_distance(transform, &ray, WGS84_64) {
+        if let Some(t) = pivot_distance(transform, WGS84_64) {
             let hit = ray.get_point(t);
             let n_xyz = WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(hit));
             let n = xyz_to_vec3(n_xyz).normalize_or_zero();
@@ -745,22 +748,12 @@ fn get_tilt_quat_by_ray(
     // A drag turns around the point it took at its start, which stays on the
     // view ray at that distance: measured again, from below the surface (or
     // once the drag took the camera there) it would move.
+    // Without a measured distance, the distance zoom scales with: to the
+    // ellipsoid ahead, from below as far as the surface is behind or the
+    // camera is deep, and when the view ray misses the globe, as far as the
+    // surface is straight down.
     let distance = *kept.get_or_insert_with(|| {
-        terrain_hit_distance
-            .or_else(|| pivot_distance(transform, &ray, ellipsoid))
-            .unwrap_or_else(|| {
-                // The view ray misses the globe: the point as far along it
-                // as the surface is straight down.
-                let camera_world_pos = transform.translation;
-                ray_ellipsoid_intersect(
-                    &Ray {
-                        origin: camera_world_pos,
-                        direction: -camera_world_pos.normalize(),
-                    },
-                    ellipsoid,
-                )
-                .unwrap_or(0.)
-            })
+        terrain_hit_distance.unwrap_or_else(|| surface_distance(transform, ellipsoid).meters())
     });
     let center = ray.get_point(distance);
 
@@ -890,17 +883,19 @@ fn handle_zoom(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
+    let ellipsoid = surface_distance(transform, WGS84_64);
     let surface = match controller.terrain_hit_distance {
         Some(distance) => SurfaceDistance::Ahead(distance.max(0.)),
-        None => surface_distance(transform, WGS84_64),
+        None => ellipsoid,
     };
     let zoom = zoom as f64;
     let zoom_in = zoom * controller.zoom_speed < 0.;
     // Underground zoom passes the surface: the distance counts as at least
-    // its minimum, so the near-plane clearance stops nothing. Along a view
-    // ray that misses the globe, a zoom-out keeps the distance straight
-    // down, so looking up it never sinks below the surface.
-    let floored = zoom_in || !matches!(surface, SurfaceDistance::Down(_));
+    // its minimum, so the near-plane clearance stops nothing. A zoom-out
+    // along a view ray that misses the globe (looking up, toward the sky or
+    // a facade) keeps the distance as it is, so it moves the camera back
+    // and down no further than without the option.
+    let floored = zoom_in || !matches!(ellipsoid, SurfaceDistance::Down(_));
     let least = if controller.enable_underground_zoom && floored {
         UNDERGROUND_ZOOM_MIN_DISTANCE
     } else {
@@ -998,16 +993,16 @@ impl SurfaceDistance {
     }
 }
 
-/// Distance along the view `ray` of the camera at `transform` to the point
-/// tilt and rotation turn around: where the ray meets the ellipsoid, or from
-/// below it, where the ray meets it again only on the far side of the globe,
-/// the distance zoom scales with.
-fn pivot_distance(transform: &Transform, ray: &Ray, ellipsoid: Ellipsoid<f64>) -> Option<f64> {
+/// Distance along the view ray of the camera at `transform` to the point
+/// rotation turns around: where the ray meets the ellipsoid, or from below
+/// it, where the ray meets it again only on the far side of the globe, the
+/// distance zoom scales with. `None` when the ray misses the globe.
+fn pivot_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Option<f64> {
     match surface_distance(transform, ellipsoid) {
-        SurfaceDistance::Behind(distance) | SurfaceDistance::Depth(distance) => Some(distance),
-        SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) => {
-            ray_ellipsoid_intersect(ray, ellipsoid)
-        }
+        SurfaceDistance::Ahead(distance)
+        | SurfaceDistance::Behind(distance)
+        | SurfaceDistance::Depth(distance) => Some(distance),
+        SurfaceDistance::Down(_) => None,
     }
 }
 
@@ -1774,7 +1769,13 @@ mod test {
     /// Distances along `origin + t * dir` (`dir` a unit vector) at which the
     /// line meets the WGS84 ellipsoid, nearer first; `None` when it misses.
     fn line_ellipsoid_crossings(origin: Vec3, dir: Vec3) -> Option<(f64, f64)> {
-        let radii = Vec3::new(WGS84_A, WGS84_A, WGS84_B);
+        line_raised_ellipsoid_crossings(origin, dir, 0.)
+    }
+
+    /// [`line_ellipsoid_crossings`] for the ellipsoid with its radii grown by
+    /// `height`, a surface about `height` meters above the WGS84 one.
+    fn line_raised_ellipsoid_crossings(origin: Vec3, dir: Vec3, height: f64) -> Option<(f64, f64)> {
+        let radii = Vec3::new(WGS84_A + height, WGS84_A + height, WGS84_B + height);
         let (o, d) = (origin / radii, dir / radii);
         let (a, b, c) = (d.dot(d), 2. * o.dot(d), o.dot(o) - 1.);
         let discriminant = b * b - 4. * a * c;
@@ -3341,6 +3342,32 @@ mod test {
                 "notch {notch} took the camera below the surface"
             );
         }
+    }
+
+    /// With underground zoom, a zoom-out looking above the horizon moves the
+    /// camera back as far as without it, also when the frontend measured a
+    /// surface ahead (a facade): the distance it scales with is not raised
+    /// to 10 m there.
+    #[test]
+    fn underground_zoom_out_looking_up_moves_as_without_the_option() {
+        let mut failures = vec![];
+        for sample in [None, Some(3.), Some(30.)] {
+            for delta_y in [100., 1e7] {
+                let end = |option: bool| {
+                    let mut rig = ZoomRig::over_tokyo_bay_at(1., 20.);
+                    rig.controller().enable_underground_zoom = option;
+                    rig.set_terrain_distance(sample, true);
+                    rig.wheel(delta_y, 60.).1.translation
+                };
+                let apart = (end(true) - end(false)).length();
+                if apart > 1e-9 {
+                    failures.push(format!(
+                        "sample {sample:?}, deltaY {delta_y}: {apart} m from where it ends without the option"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
     }
 
     /// Underground zoom still stops at `minimumZoomDistance`, zooming in

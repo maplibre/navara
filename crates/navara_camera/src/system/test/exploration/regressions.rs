@@ -3,7 +3,7 @@
 
 use super::Step::{self, *};
 use super::known_bugs::KnownBugs;
-use super::{Sample, Start, run_case};
+use super::{Sample, Start, Surface, run_case};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -78,7 +78,14 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
     let failures: Vec<String> = cases
         .into_iter()
         .filter_map(|(start, option, steps)| {
-            run_case(start, option, &steps, KnownBugs::masked_unless_env()).err()
+            run_case(
+                start,
+                Surface::Ellipsoid,
+                option,
+                &steps,
+                KnownBugs::masked_unless_env(),
+            )
+            .err()
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
@@ -126,7 +133,38 @@ fn a_cached_sample_counts_from_where_the_camera_is() {
     };
     let failures: Vec<String> = cases
         .iter()
-        .filter_map(|steps| run_case(start, true, steps, KnownBugs::masked_unless_env()).err())
+        .filter_map(|steps| {
+            run_case(
+                start,
+                Surface::Ellipsoid,
+                true,
+                steps,
+                KnownBugs::masked_unless_env(),
+            )
+            .err()
+        })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A left drag that spins the camera about the globe's center during a
+/// two-finger tilt makes the tilt take a new point, measured from where the
+/// camera ends (`pivot_near`); it went on at the distance taken before the
+/// spin. Looking up from 2,000 m nothing is measured, so the point is as
+/// far along the view ray as the surface is straight down.
+#[test]
+fn a_spin_during_a_tilt_makes_it_take_a_new_point() {
+    let start = Start::Above {
+        height: 2000.,
+        pitch: 10.,
+    };
+    let steps = [TouchSwipe(-20), MouseSpin(-20), TouchSwipe(-20)];
+    run_case(
+        start,
+        Surface::Ellipsoid,
+        false,
+        &steps,
+        KnownBugs::masked_unless_env(),
+    )
+    .unwrap();
 }

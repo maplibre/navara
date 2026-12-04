@@ -7,10 +7,14 @@ import {
   TerrainDistanceCache,
 } from "./terrainDistance";
 
+/** How far each `zoomCamera` moves the camera toward what it looks at. */
+const ZOOM_STEP = 10;
+
 function setup() {
   let now = 0;
   // The camera pose, as a number that grows whenever the camera moves, and
-  // the pose of the last move that was not a zoom.
+  // the pose of the last move that was not a zoom; every move since that
+  // pose was a zoom of `ZOOM_STEP` meters.
   let pose = 0;
   let turnedAt = 0;
   const pending: ((d: number | null) => void)[] = [];
@@ -27,7 +31,7 @@ function setup() {
         ? { kind: "none" as const }
         : p < turnedAt
           ? { kind: "other" as const }
-          : { kind: "zoom" as const, forward: 0 },
+          : { kind: "zoom" as const, forward: (pose - p) * ZOOM_STEP },
     () => now,
   );
   return {
@@ -103,18 +107,18 @@ describe("TerrainDistanceCache", () => {
     expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
-  it("serves a sample taken before the camera zoomed as it was measured, not current", async () => {
+  it("serves a sample taken before the camera zoomed as the distance left, not current", async () => {
     const { cache, advance, zoomCamera, resolveAll } = setup();
     cache.get();
     zoomCamera();
     advance(5);
-    expect(cache.get()).toEqual({ distance: 100, current: false });
+    expect(cache.get()).toEqual({ distance: 100 - ZOOM_STEP, current: false });
     // The readback was requested after the zoom; another zoom follows
     // before it lands.
     zoomCamera();
     await resolveAll(80);
     advance(5);
-    expect(cache.get()).toEqual({ distance: 80, current: false });
+    expect(cache.get()).toEqual({ distance: 80 - ZOOM_STEP, current: false });
     // The camera stays put until the next readback lands.
     await resolveAll(60);
     advance(5);
