@@ -33,6 +33,23 @@ import {
   type ModelMeshMaterial,
 } from "./model";
 import { headingWithoutModel, modelOfHeading } from "./scatterHeading";
+import {
+  HANDOVER,
+  instanceView,
+  LAYERS,
+  MIN_SINE,
+  radiusPerHeight,
+  type Representation,
+  representations,
+  RESORT_MOVE,
+  RESORT_SCALE,
+  RESORT_TURN,
+  type SortInstance,
+  sortInstance,
+  type SortView,
+  THIN_FULL,
+  THIN_SPACING,
+} from "./scatterSort";
 import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
 
 /**
@@ -43,6 +60,9 @@ import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
 type LoadedModel = {
   levels: ModelPart[][];
   height: number;
+  /** How far any part of any level reaches from the model's origin (the
+   * instance's foot), in model units. */
+  reach: number;
   /** Per level, the instance height on screen (CSS pixels) from which it is
    * drawn, taking over from the next coarser representation. */
   edges: number[];
@@ -128,10 +148,16 @@ async function readScatterModel(url: string): Promise<LoadedModel | undefined> {
   }
   const height = new Box3().setFromObject(gltf.scene).max.y;
   const kept = levels.filter((parts) => parts.length > 0);
+  let reach = 0;
+  for (const { geometry } of kept.flat()) {
+    const sphere = geometry.boundingSphere;
+    if (sphere) reach = Math.max(reach, sphere.center.length() + sphere.radius);
+  }
   return kept.length > 0 && height > 0
     ? {
         levels: kept,
         height,
+        reach,
         edges: levelEdges(kept),
         surface: surfaceOf(kept[0]),
       }
@@ -224,28 +250,12 @@ const unitOf = (bearing: number) => {
  * Below `IMPOSTOR_EDGE` the impostor's views (128 texels) are sharp enough.
  */
 const IMPOSTOR_EDGE = 64;
-/** Height on screen (CSS pixels) below which an instance with no impostor
- * to stand in for it fades out, by `HANDOVER × SMALLEST`: a model drawn at a
- * pixel or two costs all its triangles and shows nothing. */
-const SMALLEST = 2;
-const HANDOVER = 1.5;
 const EDGE_GAP = 1.6;
 /** Triangles per square pixel of instance height a level may draw. */
 const TRIANGLES_PER_PIXEL = 0.25;
-/**
- * Crowns a view ray may pass through in a far forest. A forest seen at a
- * grazing angle stacks many rows of impostors on each pixel, and every one
- * is shaded (the logarithmic depth buffer writes depth per fragment, so the
- * GPU cannot skip hidden ones): small instances keep only the levels whose
- * spacing lets about this many crowns cover a pixel, which still hides what
- * lies behind (all of them miss with odds e^-6).
- */
-const LAYERS = 6;
 /** Instance height on screen (CSS pixels) below which far forests thin to
  * `LAYERS`, fully at two thirds of it: nearer instances keep their density. */
 const THIN_BELOW = 48;
-/** The grazing angle's sine below which rows stack no deeper. */
-const MIN_SINE = 0.02;
 /** Ground spacing between instances of a level, per meter per pixel its instances
  * fade at (see `FADE_OUT_SPACING_PX` in the engine). */
 const SPACING_PER_FADE_MPP = 8;
@@ -423,8 +433,8 @@ ${shadowOf ? "  mat4 nvrScatterMainModelView = nvrScatterMainFromShadow * modelV
     float sine = max(abs(dot(normalize(foot - eye), normalize(up))), ${MIN_SINE.toFixed(3)});
     float spacing = ${SPACING_PER_FADE_MPP.toFixed(1)} * instanceFadeMpp;
     float least = instanceHeight / sqrt(${LAYERS.toFixed(1)} * sine);
-    float small = 1.0 - nvrScatterRamp(0.667 * nvrScatterThinBelow, nvrScatterThinBelow, pixels);
-    fade *= mix(1.0, nvrScatterRamp(0.7 * least, least, spacing), small);
+    float small = 1.0 - nvrScatterRamp(${THIN_FULL.toFixed(3)} * nvrScatterThinBelow, nvrScatterThinBelow, pixels);
+    fade *= mix(1.0, nvrScatterRamp(${THIN_SPACING.toFixed(1)} * least, least, spacing), small);
   }
   float rise = nvrScatterEdges.x > 0.0 ? nvrScatterRamp(nvrScatterEdges.x, ${HANDOVER.toFixed(1)} * nvrScatterEdges.x, pixels) : 1.0;
   float fall = nvrScatterEdges.y > 0.0 ? nvrScatterRamp(nvrScatterEdges.y, ${HANDOVER.toFixed(1)} * nvrScatterEdges.y, pixels) : 0.0;
@@ -506,19 +516,11 @@ diffuseColor.rgb *= nvrImpostorBase.rgb / nvrImpostorBase.a;`,
 const WGS84_A2 = 6378137 ** 2;
 const WGS84_B2 = 6356752.314245 ** 2;
 const Z_AXIS = new Vector3(0, 0, 1);
-
-/**
- * How far an instance's height on screen may drift before the tile re-sorts its
- * instances: each instance goes to every representation it may need within this
- * share, and the tile re-sorts before the camera can move it further.
- */
-const MARGIN = 0.15;
-/**
- * How far an instance's shadow reaches, in instance heights: as far as a sun
- * 10° above the horizon casts it. An instance out of view further than this
- * from the view's edge casts no shadow into it, so it is not drawn.
- */
-const SHADOW_REACH = 6;
+/** `[sine, distance]` of an instance's view ({@link instanceView}). */
+const _view: [number, number] = [0, 0];
+/** Which representations an instance goes to ({@link sortInstance}). */
+const _main: boolean[] = [];
+const _shadow: boolean[] = [];
 
 const _p = new Vector3();
 const _up = new Vector3();
@@ -567,8 +569,6 @@ class Bucket {
   /** Instances the representation draws; in the shadow pass, `shadowCount`. */
   count = 0;
   shadowCount = 0;
-  /** Whether this level casts the shadows of the finer levels. */
-  castsFinerShadows = false;
   /** Whether a finer level, whose shadows a coarser one casts. */
   skipsShadows = false;
   matrices?: Float32Array;
@@ -598,15 +598,6 @@ class Bucket {
         new InstancedBufferAttribute(new Float32Array(1), 1),
       );
     }
-  }
-
-  /** Whether an instance `pixels` tall on screen may show here, within `MARGIN`. */
-  wants(pixels: number): boolean {
-    const { x: rise, y: fall } = this.edges.value;
-    return (
-      pixels * (1 + MARGIN) >= rise &&
-      (fall === 0 || pixels * (1 - MARGIN) <= HANDOVER * fall)
-    );
   }
 
   /** Makes the buffers for `capacity` instances; false when they exist. */
@@ -703,6 +694,8 @@ class ScatterMaterials extends ModelMesh {
   };
   /** Per representation (the levels finest first, then the impostor). */
   readonly parts: SharedPart[][];
+  /** Where each representation's shader draws an instance, in both passes. */
+  readonly representations: Representation[];
   readonly edges: { value: Vector2 }[];
   /** `edges` for the shadow pass: the coarsest model level casts the
    * shadows of the finer ones, so it hands over to none there. */
@@ -755,20 +748,15 @@ class ScatterMaterials extends ModelMesh {
       thinBelow: { value: THIN_BELOW },
     };
     const levels = model.levels.length;
-    const edge = (level: number) => model.edges[level];
-    this.edges = model.levels.map((_, level) => ({
-      value: new Vector2(
-        level === levels - 1 && !impostor ? SMALLEST : edge(level),
-        level === 0 ? 0 : edge(level - 1),
-      ),
+    this.representations = representations(model.edges, !!impostor);
+    this.edges = this.representations.map(({ rise, fall }) => ({
+      value: new Vector2(rise, fall),
     }));
-    if (impostor) this.edges.push({ value: new Vector2(0, edge(levels - 1)) });
-    this.shadowEdges = [...this.edges];
-    if (levels > 1) {
-      this.shadowEdges[levels - 1] = {
-        value: new Vector2(this.edges[levels - 1].value.x, 0),
-      };
-    }
+    // A representation that casts no shadows keeps its edges there: it
+    // draws no instance in the shadow pass.
+    this.shadowEdges = this.representations.map(({ shadow }, r) =>
+      shadow ? { value: new Vector2(shadow.rise, shadow.fall) } : this.edges[r],
+    );
     this.parts = templates.map((meshes, r) =>
       meshes.map((mesh, i) => {
         const shared = mesh.material as Material;
@@ -806,6 +794,21 @@ class ScatterMaterials extends ModelMesh {
 
   /** The model's vertex arrays are shared by every tile and kept. */
   protected override _releaseGeometryArrays() {}
+
+  /** How far any representation of an instance reaches from its foot,
+   * per meter of its height ({@link radiusPerHeight}). */
+  radiusPerHeight(): number {
+    const { model, impostor } = this;
+    return radiusPerHeight(
+      model.reach,
+      model.height,
+      impostor && {
+        center: impostor.sphere.center.length(),
+        radius: impostor.sphere.radius,
+      },
+      this.uniforms.wind.value,
+    );
+  }
 
   retain() {
     this.tiles++;
@@ -912,10 +915,9 @@ class ModelInstances {
     );
     // Shadows come from the coarsest model level (and the impostor): a
     // detailed level would be drawn again for each shadow cascade.
-    const levels = shared.model.levels.length;
-    this.buckets[levels - 1].castsFinerShadows = levels > 1;
-    for (const bucket of this.buckets.slice(0, levels - 1))
-      bucket.skipsShadows = true;
+    shared.representations.forEach(({ shadow }, r) => {
+      this.buckets[r].skipsShadows = !shadow;
+    });
     // The coarsest representation has buffers from the start: its meshes
     // are drawn, so their callbacks sort the tile.
     this.coarsest.allocate(instances.length);
@@ -935,12 +937,6 @@ class ModelInstances {
 
   get coarsest(): Bucket {
     return this.buckets[this.buckets.length - 1];
-  }
-
-  /** The level that casts the finer levels' shadows, when there is one. */
-  get caster(): Bucket | undefined {
-    const bucket = this.buckets[this.model.levels.length - 1];
-    return bucket.castsFinerShadows ? bucket : undefined;
   }
 }
 
@@ -978,7 +974,14 @@ export class ScatterMesh extends ModelMesh {
   private matrices: Float32Array;
   private heights: Float32Array;
   /** The camera the instances were last sorted for, `undefined` to re-sort. */
-  private sortedFor?: { position: Vector3; forward: Vector3; scale: number };
+  private sortedFor?: {
+    position: Vector3;
+    forward: Vector3;
+    up: Vector3;
+    scale: number;
+    tanX: number;
+    tanY: number;
+  };
   /** Whether the meshes draw with the tile's own materials. */
   private ownsMaterials = false;
   /** Per feature, 1 when per-feature styling hides it. */
@@ -1268,9 +1271,11 @@ export class ScatterMesh extends ModelMesh {
 
   /**
    * Sorts the instances into the representations for the main camera, when it
-   * has moved or turned enough since the last sort to change which ones a
-   * instance may need (see `MARGIN`). A representation that gets its first instances
-   * makes its buffers and asks for one more frame: this one has passed it.
+   * has moved, turned or zoomed enough since the last sort to change which
+   * ones an instance may need (`RESORT_MOVE`, `RESORT_TURN`, `RESORT_SCALE`:
+   * each instance goes to every representation it may need until then, see
+   * scatterSort.ts). A representation that gets its first instances makes its
+   * buffers and asks for one more frame: this one has passed it.
    */
   private sortInstances() {
     const camera = this.ctx.camera.raw;
@@ -1292,9 +1297,9 @@ export class ScatterMesh extends ModelMesh {
       .transformDirection(_inverse);
     // Ground meters per CSS pixel per meter of depth.
     const scale = 2 / (camera.projectionMatrix.elements[5] * screenHeight);
-    // Half-widths of the view per meter of depth, grown by the margin.
-    const tanX = (1 + MARGIN) / camera.projectionMatrix.elements[0];
-    const tanY = (1 + MARGIN) / camera.projectionMatrix.elements[5];
+    // Half-widths of the view per meter of depth.
+    const tanX = 1 / camera.projectionMatrix.elements[0];
+    const tanY = 1 / camera.projectionMatrix.elements[5];
     const last = this.sortedFor;
     const near = Math.max(
       _camera.distanceTo(this.sphere.center) - this.sphere.radius,
@@ -1302,35 +1307,42 @@ export class ScatterMesh extends ModelMesh {
     );
     if (
       last &&
-      last.position.distanceTo(_camera) < 0.05 * near &&
-      last.forward.angleTo(_forward) < 0.035 &&
-      Math.abs(scale / last.scale - 1) < 0.02
+      last.position.distanceTo(_camera) < RESORT_MOVE * near &&
+      last.forward.angleTo(_forward) < RESORT_TURN &&
+      last.up.angleTo(_cameraUp) < RESORT_TURN &&
+      Math.abs(scale / last.scale - 1) < RESORT_SCALE &&
+      Math.abs(tanX / last.tanX - 1) < RESORT_SCALE &&
+      Math.abs(tanY / last.tanY - 1) < RESORT_SCALE
     ) {
       return;
     }
     this.sortedFor = {
       position: _camera.clone(),
       forward: _forward.clone(),
+      up: _cameraUp.clone(),
       scale,
+      tanX,
+      tanY,
     };
-    for (const s of this.loadedModels) this.sortModels(s, scale, tanX, tanY);
+    const view: SortView = {
+      scale,
+      tanX,
+      tanY,
+      near,
+      thinBelow: this.thinBelow,
+      castsShadow: !!this.material.castShadow,
+    };
+    for (const s of this.loadedModels) this.sortModels(s, view);
   }
 
-  private sortModels(
-    s: ModelInstances,
-    scale: number,
-    tanX: number,
-    tanY: number,
-  ) {
-    const { positions, heights, matrices, fadeOutMpp } = this;
-    const { buckets, coarsest, caster } = s;
+  private sortModels(s: ModelInstances, view: SortView) {
+    const { heights, matrices, fadeOutMpp } = this;
+    const { buckets } = s;
+    const reps = s.shared.representations;
+    const radiusPerHeight = s.shared.radiusPerHeight();
     for (const bucket of buckets) bucket.count = 0;
-    const castsShadow = !!this.material.castShadow;
-    /** Height on screen the coarsest representation starts at: `SMALLEST`
-     * with no impostor, else 0. */
-    const smallest = coarsest.edges.value.x;
-    /** Instances a finer level draws that the shadow caster does not. */
-    const finerOnly: number[] = [];
+    /** Per representation, the instances only its shadow pass draws. */
+    const shadowOnly: number[][] = buckets.map(() => []);
     const put = (bucket: Bucket, i: number) => {
       if (bucket.allocate(s.instances.length)) {
         this.requestFrame();
@@ -1343,76 +1355,52 @@ export class ScatterMesh extends ModelMesh {
       if (bucket.batchIds) bucket.batchIds[k] = this.instanceBatchIds[i];
       if (bucket.fadeOutMpp) bucket.fadeOutMpp[k] = fadeOutMpp[i];
     };
+    let index = 0;
+    const instance: SortInstance = {
+      depth: 0,
+      across: 0,
+      up: 0,
+      distance: 0,
+      height: 0,
+      radius: 0,
+      fadeOutMpp: 0,
+      spacing: 0,
+      sine: () => {
+        instanceView(matrices, index, _camera, _view);
+        return _view[0];
+      },
+    };
     for (const i of s.instances) {
       if (this.hiddenFeatures[this.featureIndices[i]]) continue;
-      const dx = positions[i * 3] - _camera.x;
-      const dy = positions[i * 3 + 1] - _camera.y;
-      const dz = positions[i * 3 + 2] - _camera.z;
-      const depth = dx * _forward.x + dy * _forward.y + dz * _forward.z;
-      // Out of view an instance only casts a shadow: the coarsest will do,
-      // when the layer casts shadows and the instance would show at its
-      // distance. Its bounds: a sphere as large as the instance is tall,
-      // around its foot.
-      const r = heights[i];
-      const x = Math.abs(dx * _right.x + dy * _right.y + dz * _right.z);
-      const y = Math.abs(
+      // The foot the shader draws at: lifted by the layer's height.
+      const dx = matrices[i * 16 + 12] - _camera.x;
+      const dy = matrices[i * 16 + 13] - _camera.y;
+      const dz = matrices[i * 16 + 14] - _camera.z;
+      index = i;
+      instance.depth = dx * _forward.x + dy * _forward.y + dz * _forward.z;
+      instance.across = Math.abs(dx * _right.x + dy * _right.y + dz * _right.z);
+      instance.up = Math.abs(
         dx * _cameraUp.x + dy * _cameraUp.y + dz * _cameraUp.z,
       );
-      if (
-        depth <= 0 ||
-        x - r * (1 + tanX) > depth * tanX ||
-        y - r * (1 + tanY) > depth * tanY
-      ) {
-        if (!castsShadow) continue;
-        // A shadow under 2 pixels shows nothing, impostor or not.
-        const pixels = heights[i] / (Math.hypot(dx, dy, dz) * scale);
-        if (pixels * (1 + MARGIN) < Math.max(smallest, SMALLEST)) continue;
-        // Nor does one that cannot fall in view: it reaches at most
-        // `SHADOW_REACH` heights from the instance.
-        const reach = r * (1 + SHADOW_REACH);
-        if (
-          depth < -reach ||
-          x - reach * (1 + tanX) > depth * tanX ||
-          y - reach * (1 + tanY) > depth * tanY
-        ) {
-          continue;
-        }
-        put(coarsest, i);
-        continue;
+      instance.distance = Math.hypot(dx, dy, dz);
+      instance.height = heights[i];
+      instance.radius = heights[i] * radiusPerHeight;
+      instance.fadeOutMpp = fadeOutMpp[i];
+      instance.spacing = SPACING_PER_FADE_MPP * fadeOutMpp[i];
+      if (!sortInstance(instance, view, reps, _main, _shadow)) continue;
+      for (let r = 0; r < buckets.length; r++) {
+        if (_main[r]) put(buckets[r], i);
+        else if (_shadow[r]) shadowOnly[r].push(i);
       }
-      const mpp = depth * scale;
-      if (mpp * (1 - MARGIN) >= fadeOutMpp[i]) continue;
-      const pixels = heights[i] / mpp;
-      // Small instances in a forest seen at a grazing angle: few layers (see
-      // `LAYERS` and the shader).
-      if (pixels * (1 - MARGIN) < this.thinBelow) {
-        const m = i * 16;
-        const sine = Math.abs(
-          (dx * matrices[m + 4] + dy * matrices[m + 5] + dz * matrices[m + 6]) /
-            (Math.hypot(dx, dy, dz) *
-              Math.hypot(matrices[m + 4], matrices[m + 5], matrices[m + 6])),
-        );
-        const spacing = SPACING_PER_FADE_MPP * fadeOutMpp[i];
-        const least = heights[i] / Math.sqrt(LAYERS * Math.max(sine, MIN_SINE));
-        if (spacing * (1 + MARGIN) < 0.7 * least) continue;
-      }
-      let finer = false;
-      for (const bucket of buckets) {
-        if (!bucket.wants(pixels)) continue;
-        put(bucket, i);
-        if (bucket.skipsShadows) finer = true;
-      }
-      if (finer && caster && !caster.wants(pixels)) finerOnly.push(i);
     }
-    // The shadow caster draws the finer levels' instances after its own, in the
-    // shadow pass only.
-    for (const bucket of buckets) bucket.shadowCount = bucket.count;
-    if (caster) {
-      const own = caster.count;
-      for (const i of finerOnly) put(caster, i);
-      caster.shadowCount = caster.count;
-      caster.count = own;
-    }
+    // A representation's shadow pass draws its own instances, then those
+    // only it draws there.
+    buckets.forEach((bucket, r) => {
+      const own = bucket.count;
+      for (const i of shadowOnly[r]) put(bucket, i);
+      bucket.shadowCount = bucket.count;
+      bucket.count = own;
+    });
     for (const bucket of buckets) if (bucket.matrices) bucket.commit();
   }
 
