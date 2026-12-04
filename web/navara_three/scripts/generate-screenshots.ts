@@ -1,3 +1,4 @@
+import { realpathSync } from "fs";
 import fs from "fs/promises";
 import path from "path";
 import { fileURLToPath } from "url";
@@ -6,8 +7,19 @@ import { Browser, Page, chromium } from "playwright";
 import sharp from "sharp";
 import invariant from "tiny-invariant";
 
-import { isGalleryExample, toDashUrlName } from "../example/pageNames";
+import {
+  hasIndexCard,
+  isGalleryExample,
+  toScreenshotKey,
+} from "../example/pageNames";
 import { getExamplePages } from "../example-pages";
+
+import {
+  PAGES_DIR,
+  REPO_ROOT,
+  SCREENSHOTS_DIR,
+  discoverPages as discoverTrackedPages,
+} from "./devPages";
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -35,7 +47,7 @@ type PageConfig = {
 };
 
 /** A discovered example page: its screenshot key and the demo URL to capture. */
-type ExamplePage = {
+export type ExamplePage = {
   /**
    * Screenshot key — also the output filename (sans extension) and the id the
    * gallery references. Curated examples use the nested demo path
@@ -54,16 +66,39 @@ type ExamplePage = {
  * gallery renders.
  */
 function toExamplePage(relPath: string): ExamplePage {
+  const name = toScreenshotKey(relPath);
   // Curated examples: presentation at /<section>/<slug>, raw demo at
-  // /demo/<section>/<slug>. Screenshots are keyed by that same demo path.
-  if (isGalleryExample(relPath)) {
-    const rest = relPath.replace(/^examples\//, "");
-    return { name: rest, url: `/demo/${rest}` };
-  }
-  // Everything else: dash URLs, a trailing "/index" collapsed to its parent.
-  const urlName = toDashUrlName(relPath);
-  return { name: urlName, url: `/${urlName}` };
+  // /demo/<section>/<slug>. Everything else: dash URLs.
+  return {
+    name,
+    url: isGalleryExample(relPath) ? `/demo/${name}` : `/${name}`,
+  };
 }
+
+/**
+ * The pages under `pagesDir` that an index page shows as a card, sorted by
+ * path: the ones `pnpm check:screenshots` requires a screenshot for.
+ */
+export const listScreenshotPages = (pagesDir: string): ExamplePage[] =>
+  getExamplePages(pagesDir)
+    .map(({ name }) => name)
+    .filter(hasIndexCard)
+    .sort()
+    .map(toExamplePage);
+
+/**
+ * The pages a full run captures: `listScreenshotPages` without the pages git
+ * ignores, whose screenshots would be committed without their page. A page
+ * named on the command line is captured either way.
+ */
+export const listCapturedPages = (repoRoot = REPO_ROOT): ExamplePage[] => {
+  const tracked = new Set(
+    discoverTrackedPages(repoRoot).map(({ name }) => toExamplePage(name).name),
+  );
+  return listScreenshotPages(path.join(repoRoot, PAGES_DIR)).filter(
+    ({ name }) => tracked.has(name),
+  );
+};
 
 /**
  * Match a user-supplied target against a discovered page. Accepts the screenshot
@@ -83,7 +118,7 @@ function matchesTarget(page: ExamplePage, target: string): boolean {
 
 const DEFAULT_CONFIG: ScreenshotConfig = {
   viewport: { width: 400 * 3, height: 250 * 3 },
-  outputDir: path.join(__dirname, "../example/public/screenshots"),
+  outputDir: path.join(REPO_ROOT, SCREENSHOTS_DIR),
   serverUrl: process.env.SERVER_URL || "http://localhost:5173/examples",
   timeout: 300000,
   retries: 2,
@@ -239,11 +274,7 @@ class ScreenshotGenerator {
   }
 
   async discoverPages(): Promise<ExamplePage[]> {
-    const pagesDir = path.join(__dirname, "../example/pages");
-    const relPaths = getExamplePages(pagesDir)
-      .map(({ name }) => name)
-      .sort();
-    const pages = relPaths.map(toExamplePage);
+    const pages = listScreenshotPages(path.join(__dirname, "../example/pages"));
 
     // If specific pages are requested, resolve and return them.
     if (this.targetPages && this.targetPages.length > 0) {
@@ -280,8 +311,12 @@ class ScreenshotGenerator {
       return matched;
     }
 
-    console.log(`📂 Found ${pages.length} WebGL example pages to capture`);
-    return pages;
+    const captured = listCapturedPages();
+    const skipped = pages.length - captured.length;
+    console.log(
+      `📂 Found ${captured.length} WebGL example pages to capture${skipped ? ` (${skipped} that git ignores left out; name one to capture it)` : ""}`,
+    );
+    return captured;
   }
 
   /**
@@ -610,10 +645,16 @@ Environment variables:
   };
 }
 
-// Run the generator
-const { pages } = parseArgs();
-const generator = new ScreenshotGenerator({}, pages || undefined);
-generator.run().catch((error) => {
-  console.error("Fatal error:", error);
-  process.exit(1);
-});
+// argv[1] is the path as typed (through a symlink, or /tmp on macOS), the
+// module URL the resolved one.
+if (
+  process.argv[1] &&
+  realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url))
+) {
+  const { pages } = parseArgs();
+  const generator = new ScreenshotGenerator({}, pages || undefined);
+  generator.run().catch((error) => {
+    console.error("Fatal error:", error);
+    process.exit(1);
+  });
+}

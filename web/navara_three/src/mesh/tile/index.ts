@@ -59,6 +59,7 @@ import {
 } from "../../material";
 import { deriveCompositeFeatures } from "../../material/enhancer/tileComposite";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
+import { hiddenTileGroup } from "../../scene";
 import type { TextureOptions } from "../../textures";
 import {
   atlasUniforms,
@@ -313,20 +314,6 @@ export class TileMesh
     this.rasterDrape.release();
     this.drapeGpuMemoryReleased = this.compositor.releaseAtlas(this.handle);
     this.reportDrapeGpuBytesIfChanged();
-  }
-
-  /** The scene the tile draws in while shown. */
-  private globe?: Object3D;
-
-  /**
-   * Shows or hides the tile. A hidden tile (cached for when it is needed
-   * again) leaves the scene: every pass walks the scene graph each frame, and
-   * the cached tiles outnumber the shown ones several times over.
-   */
-  private setShown(shown: boolean) {
-    this.visible = shown;
-    if (!shown) this.removeFromParent();
-    else if (this.parent !== this.globe) this.globe?.add(this);
   }
 
   private _onBeforeRender = (
@@ -598,11 +585,28 @@ export class TileMesh
     this.receiveShadow = !!mat.receiveShadow;
     applyLitOption(this.material, mat.lit);
 
+    // Hidden in the globe scene until its first update: that update can come
+    // after this frame's render (once `_init` settles), which then has stamped
+    // the material and set the matrices before any pick render draws the tile.
     this.visible = false;
     this.renderOrder = mesh.render_order;
     if (transform) setTransform(this, transform);
-    this.globe = scenes.globe;
+    scenes.globe.add(this);
     meshes.set(id, this);
+  }
+
+  /**
+   * A shown tile sits in the globe scene, a tile an update hides in the
+   * scene's `HiddenTileGroup`, which the per-frame walks of the render skip.
+   * Updates run before the render of the same frame, so a tile leaving the
+   * group has its material stamped and its matrices updated by that render
+   * before anything draws it.
+   */
+  private setShown(shown: boolean) {
+    this.visible = shown;
+    const globe = this.ctx.scenes.globe;
+    const parent = shown ? globe : hiddenTileGroup(globe);
+    if (this.parent !== parent) parent.add(this);
   }
 
   // Watermask: 1 byte = uniform, 65536 bytes = 256x256 grid. Stored for

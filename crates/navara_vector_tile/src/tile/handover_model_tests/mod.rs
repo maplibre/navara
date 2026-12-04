@@ -3,10 +3,12 @@
 //! `clear_caches` systems, comparing after every step the tiles drawn
 //! (features active and reported rendered) with the model's `drawn`.
 //!
-//! user: drawn-area-kept-until-replaced, handover-needs-constructed: the
-//! model states them
-//! as its invariant `drawnAreaKeptUntilReplaced`, which every committed trace
-//! satisfies, so a replay that matches the model's `drawn` keeps them too.
+//! user: drawn-area-kept-until-replaced, handover-needs-constructed: in every
+//! pass, an area drawn before stays drawn, and a tile takes over drawing from
+//! its ancestor only once its features are constructed and reported
+//! rendered. The model states this as its invariant
+//! `drawnAreaKeptUntilReplaced`, which every committed trace satisfies, so a
+//! replay that matches the model's `drawn` keeps it too.
 //!
 //! The traces are committed, one file per model instance
 //! (`handover.<instance>.jsonl`), so the test needs neither Node nor Quint.
@@ -23,15 +25,12 @@
 //!
 //! A deep run replays traces generated elsewhere, from a new seed, run from
 //! the repository root (a relative `NAVARA_HANDOVER_TRACES_DIR` is read
-//! from there too). Until maplibre/navara#1069 lands, replay `belowRoot`
-//! only (`allLevels` fails on the root's hand-over):
+//! from there too):
 //!
 //! ```sh
 //! node scripts/quint-traces.mjs crates/navara_vector_tile/src/tile/handover_model_tests/handover.qnt \
 //!   --main allLevels,belowRoot --vars level,drawn --seed $(date +%s) --traces 3000 --out-dir target/handover-traces
-//! NAVARA_HANDOVER_TRACES_DIR=target/handover-traces cargo test -p navara_vector_tile handover_below_the_root
-//! # once maplibre/navara#1069 lands, both instances:
-//! NAVARA_HANDOVER_TRACES_DIR=target/handover-traces cargo test -p navara_vector_tile handover_model_tests -- --include-ignored
+//! NAVARA_HANDOVER_TRACES_DIR=target/handover-traces cargo test -p navara_vector_tile handover_model_tests
 //! ```
 
 mod scene;
@@ -352,8 +351,7 @@ fn replay(main: &str) {
     }
 }
 
-/// Every committed trace file was generated from the model on disk, also
-/// while its replay is ignored.
+/// Every committed trace file was generated from the model on disk.
 #[test]
 fn every_committed_trace_file_matches_the_model() {
     let model = read_model();
@@ -463,7 +461,6 @@ fn the_drawn_tiles_include_a_tile_no_longer_cached() {
 }
 
 #[test]
-#[ignore = "bug: the root takes over before it is built (maplibre/navara#1069)"]
 fn handover_matches_the_model() {
     replay("allLevels");
 }

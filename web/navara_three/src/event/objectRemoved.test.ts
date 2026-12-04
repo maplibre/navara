@@ -33,7 +33,6 @@ const contextWith = (): EventContext => {
     meshes,
     stub,
     stub,
-    new Map(),
   );
   return {
     meshes,

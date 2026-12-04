@@ -24,6 +24,7 @@ import {
   propertiesArb,
   propertyExpressionArb,
   zoomArb,
+  globalStateArb,
 } from "./testing/expressionArbitraries";
 import type { PropertySpec } from "./types";
 
@@ -89,11 +90,13 @@ function oracle(
   spec: PropertySpec,
   properties: Record<string, unknown>,
   zoom: number,
+  globalState: Record<string, unknown> = {},
 ): Outcome {
   const parsed = createPropertyExpression(
     expr,
     "paint",
     spec as StylePropertySpecification,
+    globalState,
   );
   if (parsed.result === "error") return { rejected: true };
   const value = parsed.value.evaluate({ zoom }, {
@@ -111,7 +114,9 @@ function underTest(
   spec: PropertySpec,
   properties: Record<string, unknown>,
   zoom: number,
+  globalState: Record<string, unknown> = {},
 ): Outcome {
+  engine.setGlobalState(globalState);
   let fn: (ctx: {
     properties: Record<string, unknown>;
     zoom: number;
@@ -166,6 +171,47 @@ beforeAll(() => {
   vi.spyOn(console, "warn").mockImplementation(() => {});
 });
 afterAll(() => vi.restoreAllMocks());
+
+describe("RustStyleEngine matches maplibre-gl-style-spec on array properties", () => {
+  const TEXT_FONT = latest.layout_symbol["text-font"] as PropertySpec;
+  const TEXT_OFFSET = latest.layout_symbol["text-offset"] as PropertySpec;
+  const LINE_DASHARRAY = latest.paint_line["line-dasharray"] as PropertySpec;
+  const bold = (a: unknown, b: unknown) => [
+    "match",
+    ["get", "weight"],
+    "bold",
+    ["literal", a],
+    ["literal", b],
+  ];
+
+  it.each([
+    [
+      "text-font, branches of different lengths",
+      TEXT_FONT,
+      bold(["A"], ["B", "C"]),
+    ],
+    ["text-font, a constant list", TEXT_FONT, ["literal", ["A", "B"]]],
+    ["text-font, a list of numbers", TEXT_FONT, ["literal", [1, 2]]],
+    ["text-offset, two numbers", TEXT_OFFSET, ["literal", [0, 1]]],
+    ["text-offset, three numbers", TEXT_OFFSET, ["literal", [0, 1, 2]]],
+    [
+      "text-offset, branches of different lengths",
+      TEXT_OFFSET,
+      bold([0, 1], [0]),
+    ],
+    [
+      "line-dasharray, branches of different lengths",
+      LINE_DASHARRAY,
+      bold([1, 2], [3]),
+    ],
+  ])("%s", (_, spec, expr) => {
+    for (const weight of ["bold", "regular"]) {
+      expect(underTest(expr, spec, { weight }, 0)).toEqual(
+        oracle(expr, spec, { weight }, 0),
+      );
+    }
+  });
+});
 
 describe("RustStyleEngine matches maplibre-gl-style-spec on generated expressions", () => {
   const arbs = expressionArbs({ dynamicGet: false });
@@ -231,6 +277,115 @@ describe("RustStyleEngine matches maplibre-gl-style-spec on generated expression
       ),
       fcParams(300),
     );
+  });
+});
+
+// standard: MapLibre Style Spec, expressions (global-state)
+// ref: https://maplibre.org/maplibre-style-spec/expressions/#global-state
+describe("RustStyleEngine matches maplibre-gl-style-spec on global state", () => {
+  const arbs = expressionArbs({ dynamicGet: false, globalState: true });
+
+  afterAll(() => engine.setGlobalState({}));
+
+  it.each([
+    ["number", NUMBER_SPEC, propertyExpressionArb(arbs.num, true)],
+    ["number step", NUMBER_SPEC, propertyExpressionArb(arbs.num, false)],
+    ["color", COLOR_SPEC, propertyExpressionArb(arbs.color, true)],
+  ] as const)("%s properties", (_name, spec, exprArb) => {
+    fc.assert(
+      fc.property(
+        exprArb,
+        propertiesArb,
+        zoomArb,
+        globalStateArb,
+        (expr, properties, zoom, globalState) => {
+          expectSame(
+            underTest(expr, spec, properties, zoom, globalState),
+            oracle(expr, spec, properties, zoom, globalState),
+          );
+        },
+      ),
+      fcParams(300),
+    );
+  });
+
+  it("filters", () => {
+    fc.assert(
+      fc.property(
+        arbs.bool.map((b) => ["case", b, true, false]),
+        propertiesArb,
+        zoomArb,
+        globalStateArb,
+        (expr, properties, zoom, globalState) => {
+          const feature = { type: "Point", properties, geometry: [] } as never;
+          engine.setGlobalState(globalState);
+          expect(
+            filterOutcome(
+              () => engine.createFilter(expr as never, "circle", "Point"),
+              { properties, zoom },
+            ),
+          ).toBe(
+            filterOutcome(() => {
+              const { filter } = featureFilter(
+                expr as FilterSpecification,
+                "filter",
+                globalState,
+              );
+              return () => filter({ zoom }, feature);
+            }, undefined),
+          );
+        },
+      ),
+      fcParams(300),
+    );
+  });
+
+  // The state is also read through a value the engine takes to be an array
+  // or an object.
+  it.each([
+    [
+      "an array",
+      { kinds: ["park", "forest"] },
+      ["in", "park", ["global-state", "kinds"]],
+    ],
+    [
+      "an array, length",
+      { kinds: ["a", "b", "c"] },
+      [">", ["length", ["global-state", "kinds"]], 2],
+    ],
+    [
+      "an object, get",
+      { opts: { size: 5 } },
+      [">", ["get", "size", ["global-state", "opts"]], 4],
+    ],
+    [
+      "an undeclared key",
+      { kinds: ["a"] },
+      ["==", ["global-state", "missing"], null],
+    ],
+  ])("a filter reading %s", (_, globalState, filter) => {
+    const expr = ["case", filter, true, false];
+    const rust = (() => {
+      engine.setGlobalState(globalState);
+      return filterOutcome(
+        () => engine.createFilter(expr as never, "circle", "Point"),
+        { properties: {}, zoom: 0 },
+      );
+    })();
+    const js = filterOutcome(() => {
+      const { filter: f } = featureFilter(
+        expr as FilterSpecification,
+        "filter",
+        globalState,
+      );
+      return () =>
+        f({ zoom: 0 }, {
+          type: "Point",
+          properties: {},
+          geometry: [],
+        } as never);
+    }, undefined);
+    expect(rust).toBe(js);
   });
 });
 

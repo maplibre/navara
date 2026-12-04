@@ -28,7 +28,9 @@ vi.mock("@navaramap/core", () => ({
 }));
 
 // Mock @navaramap/three - provides ThreeView default export and elevation decoders
-vi.mock("@navaramap/three", () => {
+vi.mock("@navaramap/three", async () => {
+  // The engine's curves, which transitions.ts reads.
+  const { ease } = await import("../../navara_three/src/batchTexture/easing");
   class MockThreeView {
     addSource = vi.fn();
     addLayer = vi.fn();
@@ -69,6 +71,10 @@ vi.mock("@navaramap/three", () => {
       return this;
     }
 
+    toArray(): [number, number, number] {
+      return [...this.#rgb] as [number, number, number];
+    }
+
     clone(): MockColor {
       const copy = new MockColor();
       copy.r = this.r;
@@ -92,6 +98,7 @@ vi.mock("@navaramap/three", () => {
     TERRARIUM_ELEVATION_DECODER: () => ({ type: "terrarium" }),
     MAPBOX_ELEVATION_DECODER: () => ({ type: "mapbox" }),
     radianToDegree: (rad: number) => (rad * 180) / Math.PI,
+    ease,
   };
 });
 
@@ -152,6 +159,12 @@ function createMockView(initialZoom = 10): ThreeView {
   } as unknown as ThreeView;
 
   return view;
+}
+
+/** `value`, failing the test when it is missing. */
+function must<T>(value: T | null | undefined): T {
+  if (value == null) throw new Error("missing value");
+  return value;
 }
 
 // Helper to set zoom on mock view (works around readonly constraint)
@@ -509,6 +522,37 @@ describe("MapLibreStylePlugin", () => {
       await plugin.init(view, mockViewContext);
 
       // Should use the visible layer, not the hidden one
+      expect(view.globe.opacity).toBe(0.7);
+    });
+
+    it("should skip background layers whose visibility reads a global state of none", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        state: {
+          shown: { default: "visible" },
+          hidden: { default: "none" },
+        },
+        sources: {},
+        layers: [
+          {
+            id: "shown-background",
+            type: "background",
+            layout: { visibility: ["global-state", "shown"] },
+            paint: { "background-opacity": 0.7 },
+          },
+          {
+            id: "hidden-background",
+            type: "background",
+            layout: { visibility: ["global-state", "hidden"] },
+            paint: { "background-opacity": 0.5 },
+          },
+        ],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
       expect(view.globe.opacity).toBe(0.7);
     });
 
@@ -1952,6 +1996,551 @@ describe("MapLibreStylePlugin", () => {
       // Should add only 2 layers: visible-layer and default-visibility-layer
       // hidden-layer (visibility: "none") should be skipped entirely
       expect(view.addLayer).toHaveBeenCalledTimes(2);
+    });
+
+    it("should skip layers whose visibility reads a global state of none", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        state: {
+          shown: { default: "visible" },
+          hidden: { default: "none" },
+        },
+        sources: {
+          "vector-source": {
+            type: "vector",
+            tiles: ["https://example.com/{z}/{x}/{y}.mvt"],
+          },
+        },
+        layers: [
+          {
+            id: "shown-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer1",
+            layout: { visibility: ["global-state", "shown"] },
+          },
+          {
+            id: "hidden-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer2",
+            layout: { visibility: ["global-state", "hidden"] },
+          },
+          {
+            id: "undeclared-state-layer",
+            type: "fill",
+            source: "vector-source",
+            "source-layer": "layer3",
+            // An undeclared key reads as null, so the layer takes the
+            // default visibility, "visible".
+            layout: { visibility: ["global-state", "missing"] },
+          },
+        ],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      expect(view.addLayer).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe("text-font", () => {
+    const fontOf = async (textFont: unknown) => {
+      const plugin = new MapLibreStylePlugin({
+        version: 8,
+        state: { font: { default: "second" } },
+        "font-faces": {
+          First: "https://example.com/first.woff2",
+          Second: "https://example.com/second.woff2",
+        },
+        sources: {
+          test: {
+            type: "geojson",
+            data: { type: "FeatureCollection", features: [] },
+          },
+        },
+        layers: [
+          {
+            id: "labels",
+            type: "symbol",
+            source: "test",
+            layout: {
+              "text-field": "{name}",
+              "text-font": textFont as string[],
+            },
+          },
+        ],
+      } as StyleSpecification);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+      return (view.addLayer as any).mock.calls[0][0].text.font;
+    };
+
+    it("uses the first available font of a text-font chosen by the global state", async () => {
+      // MapLibre requires the outputs of a text-font expression to be literals.
+      expect(
+        await fontOf([
+          "match",
+          ["global-state", "font"],
+          "second",
+          ["literal", ["Missing", "Second"]],
+          ["literal", ["First"]],
+        ]),
+      ).toBe("Second");
+    });
+
+    it("falls back to the first font for a text-font that reads the feature", async () => {
+      expect(
+        await fontOf([
+          "case",
+          ["get", "bold"],
+          ["literal", ["Second"]],
+          ["literal", ["Second"]],
+        ]),
+      ).toBe("First");
+    });
+  });
+
+  describe("setPaintProperty", () => {
+    type Evaluated = Record<string, unknown> & {
+      transition?: Record<string, Record<string, unknown>>;
+    };
+    type MockLayer = {
+      delete: ReturnType<typeof vi.fn>;
+      on: ReturnType<typeof vi.fn>;
+      forceUpdate: ReturnType<typeof vi.fn>;
+      update: ReturnType<typeof vi.fn>;
+    };
+
+    let now = 0;
+    beforeEach(() => {
+      now = 1000;
+      vi.spyOn(performance, "now").mockImplementation(() => now);
+    });
+
+    const source: StyleSpecification["sources"][string] = {
+      type: "geojson",
+      data: { type: "FeatureCollection", features: [] },
+    };
+
+    async function setup(
+      layers: StyleSpecification["layers"],
+      root: Partial<StyleSpecification> = {},
+    ) {
+      const style: StyleSpecification = {
+        version: 8,
+        sources: { test: source },
+        layers,
+        ...root,
+      };
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      const created = new Map<string, MockLayer>();
+      let index = 0;
+      view.addLayer = vi.fn().mockImplementation(() => {
+        const layer: MockLayer = {
+          delete: vi.fn(),
+          on: vi.fn(),
+          forceUpdate: vi.fn(),
+          update: vi.fn(),
+        };
+        created.set(layers[index++].id, layer);
+        return layer;
+      });
+      await plugin.init(view, mockViewContext);
+      const evaluate = (
+        id: string,
+        properties: Record<string, unknown> = {},
+      ): Evaluated => {
+        const layer = must(created.get(id));
+        const handler = must(
+          layer.on.mock.calls.find((call) => call[0] === "featureUpdated"),
+        )[1] as (event: unknown) => void;
+        let result: Evaluated | undefined;
+        handler({
+          evaluator: {
+            evaluate: (fn: (info: unknown) => Evaluated) => {
+              result = fn({
+                properties,
+                featureId: 1,
+                meshGeomType: "polygon",
+              });
+            },
+          },
+        });
+        return must(result);
+      };
+      const moveListener = (view.camera.on as any).mock.calls.find(
+        (call: any) => call[0] === "move",
+      )[1] as () => void;
+      return { plugin, view, layers: created, evaluate, moveListener };
+    }
+
+    const fill = (paint: Record<string, unknown>) =>
+      ({ id: "parks", type: "fill", source: "test", paint }) as never;
+
+    // user: optimization-preserves-result (a style without runtime changes evaluates as before)
+    it("passes no transition before a paint property changes", async () => {
+      const { evaluate } = await setup([fill({ "fill-color": "#ff0000" })], {
+        transition: { duration: 500, delay: 0 },
+      });
+      expect(evaluate("parks").transition).toBeUndefined();
+    });
+
+    // standard: MapLibre Style Spec root transition (a runtime change blends over the default 300 ms with cubic-in-out)
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/397dd408d8e28790fdd7315a0a1e524a642948b9/src/style/properties.ts#L277-L328
+    it("blends a changed color from the value shown, on the change's timeline", async () => {
+      const { plugin, layers, evaluate } = await setup([
+        fill({ "fill-color": "#ff0000" }),
+      ]);
+      plugin.setPaintProperty("parks", "fill-color", "#0000ff");
+      expect(must(layers.get("parks")).forceUpdate).toHaveBeenCalledTimes(1);
+
+      const first = evaluate("parks");
+      expect(first.color).toMatchObject({ r: 0, g: 0, b: 1 });
+      expect(first.transition?.color).toMatchObject({
+        duration: 300,
+        delay: 0,
+        easing: "cubic-in-out",
+        from: { r: 1, g: 0, b: 0 },
+      });
+      // A feature evaluated later (a new tile, a zoom step) is placed on the
+      // same timeline.
+      now = 1150;
+      expect(evaluate("parks").transition?.color).toMatchObject({
+        duration: 300,
+        delay: -150,
+      });
+      // The opacity does not change, so it does not transition.
+      expect(first.transition?.opacity).toBeUndefined();
+      now = 1300;
+      expect(evaluate("parks").transition).toBeUndefined();
+    });
+
+    // standard: MapLibre Style Spec root transition / `*-transition`
+    // ref: https://maplibre.org/maplibre-style-spec/transition/
+    it("times a change by the property's -transition over the root transition", async () => {
+      const { plugin, layers, evaluate } = await setup(
+        [fill({ "fill-color": "#ff0000", "fill-opacity": 1 })],
+        { transition: { duration: 1000, delay: 100 } },
+      );
+      plugin.setPaintProperty("parks", "fill-color-transition", {
+        duration: 500,
+      });
+      expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
+      plugin.setPaintProperty("parks", "fill-color", "#00ff00");
+      plugin.setPaintProperty("parks", "fill-opacity", 0.5);
+      const result = evaluate("parks");
+      expect(result.transition?.color).toMatchObject({
+        duration: 500,
+        delay: 100,
+      });
+      // `opacity` takes the timing of fill-opacity, which ends last.
+      expect(result.transition?.opacity).toMatchObject({
+        duration: 1000,
+        delay: 100,
+        from: 1,
+      });
+    });
+
+    // standard: MapLibre Style Spec root transition (an unchanged value starts nothing)
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/397dd408d8e28790fdd7315a0a1e524a642948b9/src/style/style.ts#L1437
+    it("ignores a value equal to the current one", async () => {
+      const { plugin, layers, evaluate } = await setup([
+        fill({ "fill-color": "#ff0000" }),
+      ]);
+      plugin.setPaintProperty("parks", "fill-color", "#ff0000");
+      expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
+      expect(evaluate("parks").transition).toBeUndefined();
+    });
+
+    // standard: MapLibre Style Spec root transition (a change to a data-driven value applies at once in maplibre-gl-js; one from such a value applies at once too, a documented difference)
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/397dd408d8e28790fdd7315a0a1e524a642948b9/src/style/properties.ts#L313-L318
+    it("applies a change to or from a value that reads feature data at once", async () => {
+      const { plugin, layers, evaluate } = await setup([
+        fill({ "fill-color": "#ff0000" }),
+      ]);
+      plugin.setPaintProperty("parks", "fill-color", ["get", "color"]);
+      expect(must(layers.get("parks")).forceUpdate).toHaveBeenCalledTimes(1);
+      const toData = evaluate("parks", { color: "#00ff00" });
+      expect(toData.color).toMatchObject({ r: 0, g: 1, b: 0 });
+      expect(toData.transition).toBeUndefined();
+
+      plugin.setPaintProperty("parks", "fill-color", "#0000ff");
+      expect(
+        evaluate("parks", { color: "#00ff00" }).transition,
+      ).toBeUndefined();
+    });
+
+    // user: transition-blends-or-applies-at-once (the base and the top of an extrusion blend on their own timings)
+    it("blends fill-extrusion-base and -height on their own timings", async () => {
+      const { plugin, evaluate } = await setup([
+        {
+          id: "buildings",
+          type: "fill-extrusion",
+          source: "test",
+          paint: {
+            "fill-extrusion-base": 0,
+            "fill-extrusion-height": 10,
+            "fill-extrusion-height-transition": { duration: 1000 },
+          },
+        },
+      ]);
+      plugin.setPaintProperty("buildings", "fill-extrusion-base", 5);
+      plugin.setPaintProperty("buildings", "fill-extrusion-height", 30);
+      const result = evaluate("buildings");
+      expect(result).toMatchObject({ height: 5, extrudedHeight: 30 });
+      expect(result.transition?.height).toMatchObject({
+        duration: 300,
+        from: 0,
+      });
+      expect(result.transition?.extrudedHeight).toMatchObject({
+        duration: 1000,
+        from: 10,
+      });
+    });
+
+    it("resets a property set to null to its default, blending to it", async () => {
+      const { plugin, evaluate } = await setup([
+        fill({ "fill-color": "#ff0000" }),
+      ]);
+      plugin.setPaintProperty("parks", "fill-color", null);
+      const result = evaluate("parks");
+      // The spec default, black.
+      expect(result.color).toMatchObject({ r: 0, g: 0, b: 0 });
+      expect(result.transition?.color).toMatchObject({ from: { r: 1 } });
+    });
+
+    it("re-evaluates on zoom while a transition starts from a zoom-dependent value", async () => {
+      const { plugin, view, layers, moveListener } = await setup([
+        fill({
+          "fill-color": [
+            "interpolate",
+            ["linear"],
+            ["zoom"],
+            5,
+            "#ff0000",
+            15,
+            "#0000ff",
+          ],
+        }),
+      ]);
+      const layer = must(layers.get("parks"));
+      moveListener();
+      plugin.setPaintProperty("parks", "fill-color", "#00ff00");
+      layer.forceUpdate.mockClear();
+
+      setMockZoom(view, 12);
+      moveListener();
+      expect(layer.forceUpdate).toHaveBeenCalledTimes(1);
+
+      now = 2000;
+      setMockZoom(view, 14);
+      moveListener();
+      expect(layer.forceUpdate).toHaveBeenCalledTimes(1);
+    });
+
+    it("updates the layer when a value the layer's material reads changes", async () => {
+      const { plugin, layers } = await setup([
+        {
+          id: "buildings",
+          type: "fill-extrusion",
+          source: "test",
+          paint: { "fill-extrusion-height": 10 },
+        },
+      ]);
+      const layer = must(layers.get("buildings"));
+      plugin.setPaintProperty("buildings", "fill-extrusion-height", 20);
+      expect(layer.update).not.toHaveBeenCalled();
+      plugin.setPaintProperty("buildings", "fill-extrusion-opacity", 0.5);
+      expect(layer.update).toHaveBeenCalledTimes(1);
+      expect(layer.update.mock.calls[0][0].polygon).toMatchObject({
+        transparent: true,
+      });
+    });
+
+    it("applies a background change at once", async () => {
+      const { plugin, view } = await setup([
+        {
+          id: "bg",
+          type: "background",
+          paint: { "background-color": "#ff0000" },
+        },
+      ]);
+      plugin.setPaintProperty("bg", "background-color", "#0000ff");
+      expect(view.globe.color).toMatchObject({ b: 1 });
+    });
+
+    // standard: MapLibre Style Spec root transition (an equal value changes nothing; a style's legacy functions are compared migrated)
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/397dd408d8e28790fdd7315a0a1e524a642948b9/src/style/style.ts#L1437
+    it("ignores a legacy function equal to the current value", async () => {
+      const stops = {
+        stops: [
+          [10, "#ff0000"],
+          [15, "#0000ff"],
+        ],
+      };
+      const { plugin, layers } = await setup([fill({ "fill-color": stops })]);
+      plugin.setPaintProperty("parks", "fill-color", stops);
+      expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
+    });
+
+    // user: transition-blends-or-applies-at-once (an opacity blend to 1 is drawn blended until it ends)
+    it("draws an extrusion layer opaque once its opacity has blended back to 1", async () => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+      try {
+        const { plugin, layers } = await setup([
+          {
+            id: "buildings",
+            type: "fill-extrusion",
+            source: "test",
+            paint: { "fill-extrusion-opacity": 0.5 },
+          },
+        ]);
+        const layer = must(layers.get("buildings"));
+        plugin.setPaintProperty("buildings", "fill-extrusion-opacity", 1);
+        for (const [desc] of layer.update.mock.calls) {
+          expect(desc.polygon).toMatchObject({ transparent: true });
+        }
+        // A change made meanwhile moves the end of the blend.
+        now = 1200;
+        plugin.setPaintProperty("buildings", "fill-extrusion-color", "#ff0000");
+        now = 1300;
+        vi.advanceTimersByTime(300);
+        for (const [desc] of layer.update.mock.calls) {
+          expect(desc.polygon).toMatchObject({ transparent: true });
+        }
+        now = 1500;
+        vi.advanceTimersByTime(200);
+        const last = must(layer.update.mock.lastCall)[0];
+        expect(last.polygon.transparent).toBeUndefined();
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("draws an extrusion layer opaque at once when its opacity changes to 1 at once", async () => {
+      const { plugin, layers } = await setup(
+        [
+          {
+            id: "buildings",
+            type: "fill-extrusion",
+            source: "test",
+            paint: { "fill-extrusion-opacity": 0.5 },
+          },
+        ],
+        { transition: { duration: 0, delay: 0 } },
+      );
+      const layer = must(layers.get("buildings"));
+      plugin.setPaintProperty("buildings", "fill-extrusion-opacity", 1);
+      const last = must(layer.update.mock.lastCall)[0];
+      expect(last.polygon.transparent).toBeUndefined();
+    });
+
+    it("follows the zoom after a layer-level value becomes a zoom expression", async () => {
+      const { plugin, view, layers, moveListener } = await setup(
+        [
+          {
+            id: "hs",
+            type: "hillshade",
+            source: "dem",
+            paint: { "hillshade-exaggeration": 0.5 },
+          },
+        ],
+        {
+          sources: {
+            dem: {
+              type: "raster-dem",
+              tiles: ["https://example.com/{z}/{x}/{y}.png"],
+            },
+          },
+        },
+      );
+      moveListener();
+      const layer = must(layers.get("hs"));
+      plugin.setPaintProperty("hs", "hillshade-exaggeration", [
+        "interpolate",
+        ["linear"],
+        ["zoom"],
+        10,
+        0.1,
+        15,
+        1,
+      ]);
+      layer.update.mockClear();
+      setMockZoom(view, 14);
+      moveListener();
+      expect(layer.update).toHaveBeenCalledTimes(1);
+    });
+
+    it("writes a line-blur changed back to 0", async () => {
+      const { plugin, evaluate } = await setup([
+        {
+          id: "roads",
+          type: "line",
+          source: "test",
+          paint: { "line-blur": 3 },
+        },
+      ]);
+      plugin.setPaintProperty("roads", "line-blur", 0);
+      expect(evaluate("roads").blur).toBe(0);
+    });
+
+    it("keeps its own copy of a value, as maplibre-gl-js does", async () => {
+      const { plugin, layers } = await setup([fill({ "fill-opacity": 1 })]);
+      const value = ["interpolate", ["linear"], ["zoom"], 10, 0.2, 15, 0.4];
+      plugin.setPaintProperty("parks", "fill-opacity", value);
+      value[6] = 0.8;
+      plugin.setPaintProperty("parks", "fill-opacity", value);
+      expect(must(layers.get("parks")).forceUpdate).toHaveBeenCalledTimes(2);
+    });
+
+    it("leaves the style object it was given unchanged", async () => {
+      const layers = [fill({ "fill-color": "#ff0000" })];
+      const style: StyleSpecification = {
+        version: 8,
+        sources: { test: source },
+        layers,
+      };
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      view.addLayer = vi.fn().mockReturnValue({
+        delete: vi.fn(),
+        on: vi.fn(),
+        forceUpdate: vi.fn(),
+        update: vi.fn(),
+      });
+      await plugin.init(view, mockViewContext);
+      plugin.setPaintProperty("parks", "fill-color", "#0000ff");
+      expect(style.layers).toBe(layers);
+      expect(style.layers[0]).toMatchObject({
+        paint: { "fill-color": "#ff0000" },
+      });
+    });
+
+    // user: bad-data-never-crashes (a rejected change has no side effect)
+    it("warns and changes nothing for a missing layer, an unknown property or an invalid value", async () => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const { plugin, layers, evaluate } = await setup([
+        fill({ "fill-color": "#ff0000" }),
+      ]);
+      plugin.setPaintProperty("missing", "fill-color", "#0000ff");
+      plugin.setPaintProperty("parks", "line-width", 2);
+      plugin.setPaintProperty("parks", "visibility", "none");
+      plugin.setPaintProperty("parks", "fill-antialias-transition", {
+        duration: 1,
+      });
+      plugin.setPaintProperty("parks", "fill-color", "not a color");
+      plugin.setPaintProperty("parks", "fill-color", ["bogus"]);
+      plugin.setPaintProperty("parks", "fill-color", { stops: "x" });
+      plugin.setPaintProperty("parks", "fill-color", { stops: [] });
+      expect(warn).toHaveBeenCalledTimes(8);
+      expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
+      const result = evaluate("parks");
+      expect(result.color).toMatchObject({ r: 1, g: 0, b: 0 });
+      expect(result.transition).toBeUndefined();
     });
   });
 });

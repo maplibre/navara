@@ -35,8 +35,8 @@ use crate::{
 use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
 use super::traverse::{
     FEATURE_HEIGHT_MARGIN, PendingActivations, TakeBack, TraversalResult, activate_if_changed,
-    are_all_renderable_features_active, spawn_tile_entity, take_back, traverse_tile,
-    write_activation,
+    are_all_renderable_features_active, are_all_renderable_features_rendered, spawn_tile_entity,
+    take_back, take_over_once_built, traverse_tile, write_activation,
 };
 
 /// Generic tile update system that delegates to `TileSource::prepare_tile`.
@@ -244,20 +244,32 @@ pub fn update_tiles(
                         &frame,
                         zero_tile_handle,
                     );
-                    let run = 0..activations.mark();
-                    take_back(
-                        &mut qt,
-                        &mut tc,
-                        &mut activations,
-                        run,
-                        TakeBack::HandOver,
+                    let is_built = are_all_renderable_features_rendered(
+                        &tc,
+                        &zero_tile_handle,
                         &rendered_tiles,
                         &features,
                         &mut renderable_features,
                     );
+                    let run = 0..activations.mark();
                     // Nothing above the root reads whether it is drawn.
-                    activations.queue(zero_tile_handle, None, false);
-                    qt.qt.get_mut(zero_tile_handle).unwrap().is_rendered = is_rendered;
+                    take_over_once_built(
+                        &mut qt,
+                        &mut tc,
+                        &mut activations,
+                        zero_tile_handle,
+                        None,
+                        false,
+                        run,
+                        true,
+                        is_built,
+                        &rendered_tiles,
+                        &features,
+                        &mut renderable_features,
+                    );
+                    if is_built {
+                        qt.qt.get_mut(zero_tile_handle).unwrap().is_rendered = is_rendered;
+                    }
                 }
                 // Nothing is drawn, and nothing above stands in.
                 TraversalResult::Absent => {
@@ -2432,9 +2444,8 @@ pub(crate) mod keep_drawn_descendants_tests {
         assert!(!is_drawn(&app, &scene, PARENT));
     }
 
-    /// A clamp-to-ground layer: a zoom-out selects the root, which takes over
-    /// as soon as it loads, before it is built. The built z1 scenes stay the
-    /// drape until it is.
+    /// A clamp-to-ground layer: a zoom-out selects the root, which loads but
+    /// is not built yet. The built z1 scenes stay the drape until it is.
     #[test]
     fn it_should_keep_draping_the_built_scenes_while_the_root_is_built() {
         let (mut app, scene) = clamp_to_ground_scene();

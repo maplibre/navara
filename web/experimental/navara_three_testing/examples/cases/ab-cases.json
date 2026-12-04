@@ -1,0 +1,49 @@
+[
+  {
+    "name": "terrain-fuji-grazing",
+    "path": "/examples/terrain-mvt.html",
+    "pose": {
+      "lng": 138.75,
+      "lat": 35.3,
+      "height": 4500,
+      "heading": 10,
+      "pitch": -8
+    }
+  },
+  {
+    "name": "terrain-tokyo-oblique",
+    "path": "/examples/terrain-mvt.html",
+    "pose": {
+      "lng": 139.76,
+      "lat": 35.66,
+      "height": 2500,
+      "heading": 40,
+      "pitch": -35
+    }
+  },
+  {
+    "name": "terrain-tokyo-street",
+    "path": "/examples/terrain-mvt.html",
+    "pose": {
+      "lng": 139.767,
+      "lat": 35.681,
+      "height": 300,
+      "heading": 200,
+      "pitch": -15
+    }
+  },
+  {
+    "name": "3dtiles-uniform",
+    "path": "/examples/debug-3dtiles.html?ds=Tilesets%2FTilesetUniform"
+  },
+  { "name": "shadows", "path": "/examples/shadows.html" },
+  { "name": "ssr-puddle", "path": "/examples/ssr-puddle.html" },
+  { "name": "line", "path": "/examples/line.html" },
+  { "name": "atmosphere", "path": "/examples/atmosphere.html" },
+  {
+    "name": "clouds",
+    "path": "/examples/demo/weather/clouds.html",
+    "freeze": true,
+    "minMs": 10000
+  }
+]

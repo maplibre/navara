@@ -84,7 +84,7 @@ The gotchas, verified behavior and patterns live in `references/`, one file per 
 - [lighting.md](references/lighting.md) — lights, sun and shadows, `atmosphere.date`, something renders black, deferred lighting (`view.lit`, `aerialPerspective.irradiance`).
 - [water-and-weather.md](references/water-and-weather.md) — water (waves, reflections), snow and rain.
 
-**Tier 2, Imperative API** — per-feature evaluation, spatial queries, math.
+**Tier 2, Evaluators and imperative API** — per-feature styling as a pure callback; camera moves (in view-and-camera.md above), spatial queries and math as direct calls.
 
 - [feature-evaluator.md](references/feature-evaluator.md) — per-feature (data-driven) styling with `FeatureEvaluator`, and transitions (highlights, fades, timelines) blended on the GPU.
 - [picking-and-events.md](references/picking-and-events.md) — click/hover picking, pointer events, picking a position on terrain or in the depth buffer.
@@ -98,6 +98,8 @@ The gotchas, verified behavior and patterns live in `references/`, one file per 
 
 - [custom-desc.md](references/custom-desc.md) — descriptor lifecycle, pass ordering, picking for custom meshes.
 - [gbuffer.md](references/gbuffer.md) — reading or writing the depth/normal/shadow G-buffers (MRT) from custom shaders and effects.
+
+Tuning a custom shader or effect for quality vs. speed, or adding a `quality` option: the navara-shader-quality skill. Making a page or plugin testable (probe, sweeps, A/B captures): the navara-page-testing skill. Both ship with `@navaramap/three-testing`, which is published in nightly builds only.
 
 ## Where to verify — never guess API details
 

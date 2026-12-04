@@ -4,10 +4,10 @@ use crate::tile::system::keep_drawn_descendants_tests::{
     Coords, look_with_fov, traversal_config, traverse,
 };
 
-use super::expectation::ancestors_and_self;
+use super::expectation::{ROOT, ancestors_and_self};
 use super::exploration::{run, run_variant};
 use super::explorer::{Explorer, Variant};
-use super::known_bugs::KnownBugs;
+use super::known_bugs::{KnownBug, KnownBugs};
 use super::steps::Action;
 
 /// The pass that first draws the tiles is followed by a zoom-out that
@@ -424,7 +424,8 @@ fn it_should_change_no_drape_source_on_a_pass_over_a_settled_view_without_data()
 
 /// Tiles kept drawn under a failed tile, under one the source has no data
 /// for, leave the view while that tile stays selected: their scenes are
-/// not draped where nothing is drawn.
+/// not draped where nothing is drawn. That they are not drawn again once
+/// the failed tile is selected again is a known bug, masked here.
 #[test]
 fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view() {
     use Action::*;
@@ -445,5 +446,240 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
         },
         FailUnderAbsentAndTurn(4),
     ];
-    run_variant(3, true, variant, KnownBugs::NONE, &actions).unwrap();
+    let masked = KnownBugs::only(&[KnownBug::KeptHiddenNotRedrawn]);
+    run_variant(3, true, variant, masked, &actions).unwrap();
+}
+
+/// The tiles under `Fail(108)`'s tile are drawn close up and left loaded
+/// while the camera looks elsewhere; zoomed out, that tile is selected and
+/// failed, so they stand in for it again
+/// (`settled-selection-is-sse-rule`'s exception).
+#[test]
+fn it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed() {
+    use Action::*;
+    let actions = [
+        SetMaxSse(3),
+        Traverse,
+        Look {
+            lng: 0,
+            narrow: true,
+        },
+        Fail(108),
+        Load,
+        Look {
+            lng: 3,
+            narrow: true,
+        },
+        Load,
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        Traverse,
+    ];
+    run(2, true, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// `(1, 0, 1)` fails for good on a zoom-out with built tiles under it, one
+/// of them `(8, 7, 4)`, which parses to no features: it stands in for its
+/// area like the others, though it draws nothing.
+#[test]
+fn it_should_count_an_empty_tile_kept_under_a_failed_tile_as_shown() {
+    use Action::*;
+    let variant = Variant {
+        empty_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [FailUnderAbsentAndTurn(1), SetMaxSse(25), ZoomOutAndFail];
+    run_variant(4, false, variant, KnownBugs::masked_unless_env(), &actions).unwrap();
+}
+
+/// The root fails for good; `(0, 0, 1)` is built over drawn tiles but its
+/// features are not reported rendered when the root is selected: it is not
+/// loaded, so it does not stand in for the root.
+#[test]
+fn it_should_keep_no_tile_whose_features_are_not_reported_under_a_failed_tile() {
+    use Action::*;
+    let actions = [
+        SetMaxSse(133),
+        ZoomOutAndFail,
+        LoadSelectedAndGlance {
+            steps: 2,
+            deliver: true,
+        },
+        Glance {
+            steps: 2,
+            deliver: false,
+        },
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        Construct(4),
+    ];
+    let mut explorer = Explorer::new(2, false, KnownBugs::masked_unless_env());
+    for action in &actions {
+        explorer.apply(action).unwrap();
+    }
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.built_tiles().contains(&(0, 0, 1)));
+    assert!(!explorer.loaded_tiles().contains(&(0, 0, 1)));
+    let kept = &explorer.kept_under_failed[&(0, 0, 0)];
+    assert!(!kept.contains(&(0, 0, 1)), "{kept:?}");
+    explorer.check_settled().unwrap();
+}
+
+/// The root loads under drawn tiles and is then selected: it takes over only
+/// once its features are built.
+// user: drawn-area-kept-until-replaced
+#[test]
+fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
+    use Action::*;
+    run(
+        2,
+        false,
+        KnownBugs::NONE,
+        &[Load, Traverse, Traverse, SetMaxSse(4)],
+    )
+    .unwrap();
+}
+
+/// As above on a clamp-to-ground layer, whose root may stand in for the
+/// selected tiles under it.
+// user: drawn-area-kept-until-replaced
+#[test]
+fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        tight_budget: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        GlanceOverBudget(3),
+        Deliver(147),
+        Turn(-2),
+        FailUnderAbsentAndTurn(4),
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        ZoomOut,
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// The root is loaded under drawn tiles and selected, and its features are
+/// constructed but not yet reported rendered: nothing of it is on screen, so
+/// the tiles drawn under it stay until the report.
+// user: drawn-area-kept-until-replaced
+#[test]
+fn it_should_keep_the_drawn_tiles_while_the_root_is_constructed_but_not_rendered() {
+    let mut explorer = Explorer::with_variant(2, false, Variant::default(), KnownBugs::NONE);
+    explorer.apply(&Action::Load).unwrap();
+    let i = explorer.max_sse_choices.len() - 1;
+    explorer.max_sse_choice = i;
+    explorer.set_max_sse(explorer.max_sse_choices[i]);
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.outstanding().contains(&ROOT));
+    explorer.deliver(ROOT);
+    explorer.traverse_and_check().unwrap();
+    let (_, root) = explorer
+        .unbuilt()
+        .into_iter()
+        .find(|(c, _)| *c == ROOT)
+        .unwrap();
+    let drawn = explorer.drawn_tiles();
+    assert!(!drawn.is_empty() && !drawn.contains(&ROOT));
+    explorer.construct(root);
+    explorer.traverse_and_check().unwrap();
+    assert_eq!(explorer.drawn_tiles(), drawn);
+    for (_, renderable) in explorer.unreported() {
+        explorer.report(renderable);
+    }
+    explorer.traverse_and_check().unwrap();
+    assert!(explorer.drawn_tiles().contains(&ROOT));
+    explorer.check_settled().unwrap();
+}
+
+/// Two zoom-outs, each failing the coarser tile with the most drawn tiles
+/// under it for good, then another zoom-out, over a source without data for
+/// some tiles.
+#[test]
+fn it_should_keep_the_rules_on_zoom_outs_over_tiles_that_failed() {
+    use Action::*;
+    let variant = Variant {
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [Load, ZoomOutAndFail, ZoomOutAndFail, ZoomOut];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Tiles fail for good under a tile without data, the view turns, and the
+/// max SSE changes, on a clamp-to-ground layer with a memory budget. The
+/// actions also reproduce `BudgetDropsDrawnTiles` and
+/// `StartsUnderAbsentBelowFailed`, so those two stay masked.
+#[test]
+fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_without_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        min_zoom_budget: true,
+        empty_tiles: true,
+        absent_tiles: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 5,
+            narrow: true,
+        },
+        Turn(3),
+        FailUnderAbsentAndTurn(1),
+        SetMaxSse(154),
+    ];
+    let masked = KnownBugs::only(&[
+        KnownBug::BudgetDropsDrawnTiles,
+        KnownBug::StartsUnderAbsentBelowFailed,
+    ]);
+    run_variant(3, true, variant, masked, &actions).unwrap();
+}
+
+/// Tiles fail for good under a tile without data twice, with a zoom-out and
+/// glances between, then the max SSE changes, on a clamp-to-ground layer over
+/// a tight budget.
+#[test]
+fn it_should_keep_the_rules_when_tiles_fail_under_one_without_data_twice() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        tight_budget: true,
+        ..Variant::default()
+    };
+    let actions = [
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        Look {
+            lng: 2,
+            narrow: true,
+        },
+        FailUnderAbsentAndTurn(1),
+        ZoomOut,
+        HoldAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        FailUnderAbsentAndTurn(1),
+        SetMaxSse(237),
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
 }

@@ -103,6 +103,8 @@ fn test_us_states_tile_count() {
 
 // ── Unbuffered tile edge tests ───────────────────────────────────────
 
+/// Without a buffer, a feature lying exactly on a tile edge is emitted by one
+/// tile only.
 #[test]
 fn test_unbuffered_left_right_edges() {
     // JS: LineString [[0, 90], [0, -90]], buffer: 0

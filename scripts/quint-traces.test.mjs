@@ -34,6 +34,8 @@
 //   each instance written before the next one ran: "writes no instance when a later one fails"
 //   `--traces 0`, a missing `--main` or two model files accepted: "rejects incomplete or unknown options"
 //   a usage error exiting 1: "exits 2 on a usage error"
+//   the main-module guard on argv[1] without its real path:
+//     entry-guard.test.mjs "scripts/quint-traces.mjs started through a symbolic link ..."
 
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";

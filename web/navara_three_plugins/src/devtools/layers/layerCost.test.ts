@@ -1,6 +1,7 @@
 import type { ViewContext } from "@navaramap/three";
 import {
   BufferGeometry,
+  Group,
   Mesh,
   MeshBasicMaterial,
   Scene,
@@ -24,13 +25,15 @@ function tile(atlas: { color: Texture | null }, drapes: (Texture | null)[]) {
 }
 
 function contextWithGlobe(...meshes: Mesh[]): ViewContext {
+  const globe = new Scene();
+  for (const mesh of meshes) globe.add(mesh);
   return {
     scenes: {
       mrt: new Scene(),
       opaque: new Scene(),
       transparent: new Scene(),
+      globe,
     },
-    getTerrainTiles: () => meshes,
   } as unknown as ViewContext;
 }
 
@@ -61,15 +64,23 @@ describe("collectLayerCosts", () => {
     expect(collectLayerCosts(ctx).get("(terrain tiles)")?.textureBytes).toBe(0);
   });
 
-  it("counts a cached tile that left the globe scene", () => {
-    const hidden = tile({ color: new WebGLRenderTarget(16, 16).texture }, []);
-    hidden.visible = false;
-    const cost = collectLayerCosts(contextWithGlobe(hidden)).get(
-      "(terrain tiles)",
-    );
+  // The globe scene keeps the tiles an update hid under one invisible group
+  // (`HiddenTileGroup` in @navaramap/three), which the render skips.
+  it("counts the tiles under the globe scene's hidden group as hidden", () => {
+    const hiddenTiles = new Group();
+    hiddenTiles.visible = false;
+    for (let i = 0; i < 3; i++) {
+      const hidden = tile({ color: null }, []);
+      hidden.visible = false;
+      hiddenTiles.add(hidden);
+    }
+    const ctx = contextWithGlobe(tile({ color: null }, []));
+    ctx.scenes.globe.add(hiddenTiles);
 
-    expect(cost?.textureBytes).toBe(rgba(16));
-    expect(cost?.visible).toBe(0);
+    const terrain = collectLayerCosts(ctx).get("(terrain tiles)");
+
+    expect(terrain?.objects).toBe(4);
+    expect(terrain?.visible).toBe(1);
   });
 
   it("counts a drape target shared by two tiles once", () => {

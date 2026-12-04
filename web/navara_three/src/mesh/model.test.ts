@@ -321,6 +321,10 @@ describe("ModelMesh transitions", () => {
     ).toEqual([]);
   });
 
+  // A per-feature result applies to the features it was evaluated for, or to
+  // none: a mesh that holds several features is never styled or picked as
+  // one, including when its features cannot be resolved (featureIdTexture
+  // and modelBatchIds tests).
   describe("feature ID textures", () => {
     it("blends the features of a mesh that reads its IDs per texel", () => {
       vi.spyOn(performance, "now").mockReturnValue(0);

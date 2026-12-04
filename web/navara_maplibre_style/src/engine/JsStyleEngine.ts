@@ -31,6 +31,12 @@ import type {
 } from "./types";
 
 export class JsStyleEngine implements StyleEngine {
+  private globalState: Record<string, unknown> = {};
+
+  setGlobalState(state: Record<string, unknown>): void {
+    this.globalState = { ...state };
+  }
+
   createFilter(
     expr: FilterExpression,
     _layerType: LayerType,
@@ -38,7 +44,11 @@ export class JsStyleEngine implements StyleEngine {
   ): (feature: FeatureContext) => boolean {
     // Since v21 `featureFilter` requires a `rootKey` locating the expression in
     // the style JSON; it is only used to prefix runtime warnings.
-    const { filter } = featureFilter(expr as FilterSpecification, "filter");
+    const { filter } = featureFilter(
+      expr as FilterSpecification,
+      "filter",
+      this.globalState,
+    );
 
     return (ctx: FeatureContext) => {
       try {
@@ -100,6 +110,7 @@ export class JsStyleEngine implements StyleEngine {
       expr,
       "paint",
       spec as StylePropertySpecification,
+      this.globalState,
     );
 
     if (result.result === "error") {

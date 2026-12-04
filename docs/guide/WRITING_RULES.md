@@ -28,7 +28,7 @@ A documented option gets its own `###` section with the four metadata fields in 
 
 **Type:** `number | undefined`
 
-**Description:** Radius of the screen-space blur applied to the shadow edge, in pixels.
+**Description:** Softens the edge of the shadow: it fades out over this many pixels.
 
 **Default:** `1.5`
 
@@ -49,6 +49,13 @@ Cut any sentence that follows from the previous one, from the type, or from the 
 - "Unlit terrain casts no shadow."
 
 Keep the half a reader cannot derive: how the option differs from the obvious alternative ("unlike switching `shadow` off, `0` does not recompile the shader"), what it does not reach (transparent surfaces), and which other option it depends on. A Description is usually two to four sentences.
+
+## Describe the effect, not the mechanism
+
+A property's Description says the effect the user gets, with at most one hint on how to use it. Leave out formulas, statements that it matches another engine ("as MapLibre draws it"), device-pixel or texel details, and lists of caveats. The unit the reader sets the value in stays, and so do the sentences the section above keeps (how the option differs from the obvious alternative, what it does not reach, which other option it depends on): those are not caveats, and only a list beyond them is a caveat list. Implementation detail belongs in code comments and the PR description.
+
+- Not: "Opacity falls as `1 - d / blur` at distance `d` from the edge, as MapLibre draws it."
+- But: "Softens the edge of the line: its opacity fades out toward the edge over `blur` pixels."
 
 ## Describe behavior, not implementation
 

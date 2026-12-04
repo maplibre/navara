@@ -211,6 +211,10 @@ function escapeXml(s: string): string {
   return s.replace(/[<>&"]/g, (c) => XML_ENTITIES[c] ?? c);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
+// node runs this module at its real path; argv[1] is the path as typed.
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(fs.realpathSync(process.argv[1])).href
+) {
   writeReport();
 }
