@@ -166,9 +166,17 @@ const MODEL_SALT: u64 = 0x05ee_d5be_c1e5_0000;
 
 /// An instance's heading as sent to the renderer, carrying its model in whole
 /// turns: `bearing + 360 × model`. Whole turns do not turn the instance; the
-/// renderer reads the model back as `floor(heading / 360)`.
+/// renderer reads the model back as `floor(heading / 360)`. A bearing just
+/// below 360 can round the f32 sum up to the next whole turn, which would
+/// read as the next model: the sum then stays just below that turn.
 pub fn heading_with_model(bearing: f32, model: u8) -> f32 {
-    bearing + 360.0 * f32::from(model)
+    let next_turn = 360.0 * (f32::from(model) + 1.0);
+    let heading = bearing + 360.0 * f32::from(model);
+    if heading >= next_turn {
+        next_turn.next_down()
+    } else {
+        heading
+    }
 }
 
 /// A stable heading in degrees for a position, from the bits of its
@@ -315,10 +323,24 @@ impl ScatterPattern {
     /// back for a coarser one across the edge, as it does in the neighbour.
     pub fn instances_along(
         &self,
+        tile: (u32, u32, u32),
+        extent: f64,
+        rows: &LineRows,
+        verts: &[(f64, f64)],
+        emit: impl FnMut(ScatteredInstance),
+    ) {
+        self.instances_along_in(tile, extent, rows, verts, true, emit);
+    }
+
+    /// [`Self::instances_along`], walking only the part of the line near the
+    /// tile when `clip` is set, else all of it.
+    fn instances_along_in(
+        &self,
         (z, tile_x, tile_y): (u32, u32, u32),
         extent: f64,
         rows: &LineRows,
         verts: &[(f64, f64)],
+        clip: bool,
         mut emit: impl FnMut(ScatteredInstance),
     ) {
         let spacing = f64::from(rows.spacing);
@@ -338,102 +360,61 @@ impl ScatterPattern {
             )
         };
         // The drawn tile in world units, grown by what may still matter:
-        // the widest row, and the gap a crossing just outside may close.
+        // the widest row, the gap a crossing just outside may close, and the
+        // `GAP_WINDOW` crossings on either side along the line that a
+        // crossing whose rows land in the tile is checked against, with
+        // every crossing between them, so that they are its neighbours in
+        // `crossings` as they are along the whole line. Along a straight
+        // segment each step is under 1.5 grid steps: the grid is crossed at
+        // most 45° from square, and a band widens a meridian step by at most
+        // 2.5% (at 85°). A bend or a band's edge can leave a longer step;
+        // `clipping_draws_what_the_whole_line_draws_at_every_zoom` checks
+        // lines that bend and turn back there. Without the window, a line
+        // turning back just past the walked part would bring crossings far
+        // apart along it together.
+        let window = (GAP_WINDOW + 1) as f64 * 1.5 * spacing * 2f64.powi(m as i32);
         let reach = rows
             .offsets
             .iter()
             .fold(0f64, |a, &o| a.max(f64::from(o).abs()))
-            + spacing;
-        let margin = reach / (WORLD_METERS * lat_center.cos().max(0.01));
+            + spacing
+            + window;
         let cells = 2f64.powi(dz as i32);
         let [wx0, wy0] = [f64::from(dx) / cells, f64::from(dy) / cells];
         let [wx1, wy1] = [wx0 + 1.0 / cells, wy0 + 1.0 / cells];
-        let near = |(ax, ay): (f64, f64), (bx, by): (f64, f64)| {
-            ax.max(bx) >= wx0 - margin
-                && ax.min(bx) <= wx1 + margin
-                && ay.max(by) >= wy0 - margin
-                && ay.min(by) <= wy1 + margin
+        // In world units past the tile's poleward edge, where a meter spans
+        // the most: a crossing `margin` past it offsets its rows with the
+        // meter there, so the margin is `reach` meters at its own far end
+        // (it converges in a few steps: a margin is a tiny share of the
+        // world).
+        let past_pole_edge = |d: f64| if wy0 + wy1 <= 1.0 { wy0 - d } else { wy1 + d };
+        let world_per_meter = |gy: f64| 1.0 / (WORLD_METERS * latitude(gy).cos().max(0.01));
+        let mut margin = reach * world_per_meter(past_pole_edge(0.0));
+        for _ in 0..8 {
+            let next = reach * world_per_meter(past_pole_edge(margin));
+            if next <= margin {
+                break;
+            }
+            margin = next;
+        }
+        let grown = if clip {
+            [wx0 - margin, wy0 - margin, wx1 + margin, wy1 + margin]
+        } else {
+            [
+                f64::NEG_INFINITY,
+                f64::NEG_INFINITY,
+                f64::INFINITY,
+                f64::INFINITY,
+            ]
         };
-
         let mut crossings: Vec<Crossing> = Vec::new();
         let step_n = spacing / EARTH_RADIUS * 2f64.powi(m as i32);
         for w in verts.windows(2) {
             let (a, b) = (to_world(w[0]), to_world(w[1]));
-            if a == b || !near(a, b) {
+            if a == b {
                 continue;
             }
-            let (lat_a, lat_b) = (latitude(a.1), latitude(b.1));
-            let east = (b.0 - a.0) * WORLD_METERS * ((lat_a + lat_b) / 2.0).cos();
-            let north = (lat_b - lat_a) * EARTH_RADIUS;
-            let len = (b.0 - a.0).hypot(b.1 - a.1);
-            let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
-            let mut push = |t: f64, level: u32, hash: u64| {
-                crossings.push(Crossing {
-                    gx: a.0 + t * (b.0 - a.0),
-                    gy: a.1 + t * (b.1 - a.1),
-                    dir,
-                    level: level.min(LINE_MAX_LEVEL),
-                    hash,
-                });
-            };
-            if north.abs() > east.abs() {
-                // Parallels: `lat = k × step`, k counted in finest steps.
-                let (lo, hi) = (lat_a.min(lat_b), lat_a.max(lat_b));
-                let first = (lo / step_n).ceil() as i64;
-                let last = (hi / step_n).ceil() as i64;
-                let mut ks: Vec<i64> = (first..last).collect();
-                if lat_b < lat_a {
-                    ks.reverse();
-                }
-                for k in ks {
-                    let t = (mercator_y(k as f64 * step_n) - a.1) / (b.1 - a.1);
-                    if !(0.0..1.0).contains(&t) {
-                        continue;
-                    }
-                    let fine = k << m;
-                    push(t, fine.trailing_zeros(), mix(fine as u64 ^ 0x9a7a_11e1));
-                }
-            } else {
-                // Meridians, `spacing` apart in each latitude band: split
-                // the segment where it crosses a band's edge.
-                let band_of = |lat: f64| (lat / BAND_RADIANS).floor() as i64;
-                let (band_a, band_b) = (band_of(lat_a), band_of(lat_b));
-                let mut cuts = vec![0.0];
-                let (lo, hi) = (band_a.min(band_b), band_a.max(band_b));
-                let mut edges: Vec<f64> = (lo + 1..=hi)
-                    .map(|band| (mercator_y(band as f64 * BAND_RADIANS) - a.1) / (b.1 - a.1))
-                    .collect();
-                edges.sort_by(f64::total_cmp);
-                cuts.extend(edges);
-                cuts.push(1.0);
-                let lon = |t: f64| (a.0 + t * (b.0 - a.0)) * std::f64::consts::TAU;
-                for piece in cuts.windows(2) {
-                    let (t0, t1) = (piece[0], piece[1]);
-                    if t1 <= t0 {
-                        continue;
-                    }
-                    let mid = a.1 + (t0 + t1) / 2.0 * (b.1 - a.1);
-                    let band = band_of(latitude(mid));
-                    let cos = ((band as f64 + 0.5) * BAND_RADIANS).cos();
-                    let step = spacing / (EARTH_RADIUS * cos) * 2f64.powi(m as i32);
-                    let (l0, l1) = (lon(t0), lon(t1));
-                    let first = (l0.min(l1) / step).ceil() as i64;
-                    let last = (l0.max(l1) / step).ceil() as i64;
-                    let mut ks: Vec<i64> = (first..last).collect();
-                    if l1 < l0 {
-                        ks.reverse();
-                    }
-                    for k in ks {
-                        let t = (k as f64 * step / std::f64::consts::TAU - a.0) / (b.0 - a.0);
-                        if !(t0..t1).contains(&t) {
-                            continue;
-                        }
-                        let fine = k << m;
-                        let hash = mix(fine as u64 ^ mix(band as u64 ^ 0x3e1d_1a75));
-                        push(t, fine.trailing_zeros(), hash);
-                    }
-                }
-            }
+            segment_crossings(a, b, spacing, m, step_n, grown, &mut crossings);
         }
 
         let gap = MIN_GAP * spacing;
@@ -556,6 +537,131 @@ impl ScatterPattern {
                     fade_out_mpp: (spacing / FADE_OUT_SPACING_PX) as f32,
                     seed: u64::from(bearing.to_bits()),
                 });
+            }
+        }
+    }
+}
+
+/// The part `[t0, t1]` of the segment `a + t (b - a)`, `t` in `[0, 1]`, inside
+/// the rectangle `[x0, y0, x1, y1]` (Liang–Barsky), or `None` when it misses.
+fn clip_to_rect(a: (f64, f64), b: (f64, f64), [x0, y0, x1, y1]: [f64; 4]) -> Option<(f64, f64)> {
+    let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+    let (mut t0, mut t1) = (0f64, 1f64);
+    for (p, q) in [
+        (-dx, a.0 - x0),
+        (dx, x1 - a.0),
+        (-dy, a.1 - y0),
+        (dy, y1 - a.1),
+    ] {
+        if p == 0.0 {
+            if q < 0.0 {
+                return None;
+            }
+            continue;
+        }
+        let r = q / p;
+        if p < 0.0 {
+            t0 = t0.max(r);
+        } else {
+            t1 = t1.min(r);
+        }
+    }
+    (t0 <= t1).then_some((t0, t1))
+}
+
+/// The crossings of the segment `a`–`b` (world units) with the grid of
+/// [`LineRows`] at level `m`, in order along it, appended to `crossings`:
+/// those in `rect` (`[x0, y0, x1, y1]`, world units), the drawn tile grown by
+/// what may still matter.
+fn segment_crossings(
+    a: (f64, f64),
+    b: (f64, f64),
+    spacing: f64,
+    m: u32,
+    step_n: f64,
+    rect: [f64; 4],
+    crossings: &mut Vec<Crossing>,
+) {
+    // Walk only the part of the segment in `rect`: the segment can reach
+    // far past the tile, and the crossings out there draw nothing here.
+    // Positions still come from the whole segment, so a crossing kept is
+    // the one the whole segment would give.
+    let Some((c0, c1)) = clip_to_rect(a, b, rect) else {
+        return;
+    };
+    let y_at = |t: f64| a.1 + t * (b.1 - a.1);
+    let len = (b.0 - a.0).hypot(b.1 - a.1);
+    let dir = ((b.0 - a.0) / len, (b.1 - a.1) / len);
+    let mut push = |t: f64, level: u32, hash: u64| {
+        crossings.push(Crossing {
+            gx: a.0 + t * (b.0 - a.0),
+            gy: a.1 + t * (b.1 - a.1),
+            dir,
+            level: level.min(LINE_MAX_LEVEL),
+            hash,
+        });
+    };
+    // A straight Mercator segment keeps its compass direction, and a meter
+    // east and a meter north span the same world units at any latitude: it
+    // goes more north–south than east–west all along exactly when it does
+    // in world units, however far it reaches.
+    if (b.1 - a.1).abs() > (b.0 - a.0).abs() {
+        // Parallels: `lat = k × step`, k counted in finest steps.
+        let (lat_0, lat_1) = (latitude(y_at(c0)), latitude(y_at(c1)));
+        let (lo, hi) = (lat_0.min(lat_1), lat_0.max(lat_1));
+        let first = (lo / step_n).ceil() as i64;
+        let last = (hi / step_n).ceil() as i64;
+        let mut ks: Vec<i64> = (first..last).collect();
+        // Southward (y grows south): latitudes fall along the segment.
+        if b.1 > a.1 {
+            ks.reverse();
+        }
+        for k in ks {
+            let t = (mercator_y(k as f64 * step_n) - a.1) / (b.1 - a.1);
+            if !(0.0..1.0).contains(&t) {
+                continue;
+            }
+            let fine = k << m;
+            push(t, fine.trailing_zeros(), mix(fine as u64 ^ 0x9a7a_11e1));
+        }
+    } else {
+        // Meridians, `spacing` apart in each latitude band: split the
+        // walked part where it crosses a band's edge.
+        let band_of = |lat: f64| (lat / BAND_RADIANS).floor() as i64;
+        let (band_0, band_1) = (band_of(latitude(y_at(c0))), band_of(latitude(y_at(c1))));
+        let mut cuts = vec![c0];
+        let (lo, hi) = (band_0.min(band_1), band_0.max(band_1));
+        let mut edges: Vec<f64> = (lo + 1..=hi)
+            .map(|band| (mercator_y(band as f64 * BAND_RADIANS) - a.1) / (b.1 - a.1))
+            .collect();
+        edges.sort_by(f64::total_cmp);
+        cuts.extend(edges);
+        cuts.push(c1);
+        let lon = |t: f64| (a.0 + t * (b.0 - a.0)) * std::f64::consts::TAU;
+        for piece in cuts.windows(2) {
+            let (t0, t1) = (piece[0], piece[1]);
+            if t1 <= t0 {
+                continue;
+            }
+            let mid = a.1 + (t0 + t1) / 2.0 * (b.1 - a.1);
+            let band = band_of(latitude(mid));
+            let cos = ((band as f64 + 0.5) * BAND_RADIANS).cos();
+            let step = spacing / (EARTH_RADIUS * cos) * 2f64.powi(m as i32);
+            let (l0, l1) = (lon(t0), lon(t1));
+            let first = (l0.min(l1) / step).ceil() as i64;
+            let last = (l0.max(l1) / step).ceil() as i64;
+            let mut ks: Vec<i64> = (first..last).collect();
+            if l1 < l0 {
+                ks.reverse();
+            }
+            for k in ks {
+                let t = (k as f64 * step / std::f64::consts::TAU - a.0) / (b.0 - a.0);
+                if !(t0..t1).contains(&t) {
+                    continue;
+                }
+                let fine = k << m;
+                let hash = mix(fine as u64 ^ mix(band as u64 ^ 0x3e1d_1a75));
+                push(t, fine.trailing_zeros(), hash);
             }
         }
     }
@@ -731,6 +837,21 @@ mod tests {
         let heading = heading_with_model(147.25, 2);
         assert_eq!((heading / 360.0).floor(), 2.0);
         assert!((heading % 360.0 - 147.25).abs() < 1e-3);
+    }
+
+    /// A bearing just below 360 keeps its model: the renderer reads the model
+    /// back as `floor(heading / 360)`, and the f32 sum must not round up to
+    /// the next whole turn.
+    #[test]
+    fn a_bearing_just_below_a_full_turn_keeps_its_model() {
+        let bearing = 360f32.next_down();
+        for model in 0..=u8::MAX {
+            let heading = heading_with_model(bearing, model);
+            let read = (f64::from(heading) / 360.0).floor();
+            assert_eq!(read, f64::from(model), "model {model}: heading {heading}");
+            let left = f64::from(heading) - 360.0 * read;
+            assert!(left > 359.9, "model {model}: bearing read back as {left}");
+        }
     }
 
     fn scatter() -> ScatterPattern {
@@ -968,6 +1089,481 @@ mod tests {
         for (a, b) in whole.iter().zip(&pieces) {
             assert!((a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6);
             assert_eq!(a.seed, b.seed);
+        }
+    }
+
+    /// The crossings a tile collects along a segment grow with the tile, not
+    /// with the segment: MVT coordinates reach far past the tile, so a few
+    /// bytes can declare a segment millions of instances long.
+    #[test]
+    fn a_long_segment_through_a_tile_collects_only_the_tiles_crossings() {
+        let side = 1.0 / 16384.0;
+        let (x0, y0) = (f64::from(Z14.1) * side, f64::from(Z14.2) * side);
+        let tile = [x0, y0, x0 + side, y0 + side];
+        let spacing = 10.0;
+        let step_n = spacing / EARTH_RADIUS;
+        for (dx, dy) in [(1.0, 0.0), (0.0, 1.0), (1.0, 0.7)] {
+            let count = |reach: f64| {
+                let (cx, cy) = (x0 + 0.5 * side, y0 + 0.5 * side);
+                let a = (cx - reach * dx * side, cy - reach * dy * side);
+                let b = (cx + reach * dx * side, cy + reach * dy * side);
+                let mut out = vec![];
+                segment_crossings(a, b, spacing, 0, step_n, tile, &mut out);
+                out.len()
+            };
+            let (short, long) = (count(2.0), count(1000.0));
+            assert!(short > 0, "({dx}, {dy}): no crossing in the tile");
+            assert!(
+                long.abs_diff(short) <= 2,
+                "({dx}, {dy}): {long} crossings, {short} in reach"
+            );
+        }
+    }
+
+    /// A segment that passes beside the tile, beyond the reach of its rows,
+    /// collects no crossing.
+    #[test]
+    fn a_segment_beside_the_tile_collects_nothing() {
+        let side = 1.0 / 16384.0;
+        let (x0, y0) = (f64::from(Z14.1) * side, f64::from(Z14.2) * side);
+        let tile = [x0, y0, x0 + side, y0 + side];
+        let spacing = 10.0;
+        // Steep, so it walks parallels, and east of the tile all along.
+        let a = (x0 + 2.0 * side, y0 - side);
+        let b = (x0 + 3.0 * side, y0 + 2.0 * side);
+        let mut out = vec![];
+        segment_crossings(a, b, spacing, 0, spacing / EARTH_RADIUS, tile, &mut out);
+        assert_eq!(out.len(), 0);
+    }
+
+    /// A row reaches into a high-latitude tile from a line just past its
+    /// poleward edge: the line is within the row's reach there, though
+    /// farther than that reach measured at the tile's center.
+    #[test]
+    fn a_row_reaches_a_tile_from_a_line_past_its_poleward_edge() {
+        let s = scatter();
+        // 40 m right of an eastward line: 40 m south.
+        let rows = rows(8.0, &[40.0]);
+        let tile = (3, 4, 1);
+        let side = 1.0 / 8.0;
+        let (x0, y0) = (4.0 * side, side);
+        // 36 m north of the tile's north edge (79.2° N): the row lands 4 m
+        // inside, about 0.012 tile units. Measured at the tile's center (74° N), 36 m is more world
+        // units than the row's reach of 48 m.
+        let lat_edge = latitude(y0);
+        let gy = mercator_y(lat_edge + 36.0 / EARTH_RADIUS);
+        let line = [(x0 + 0.2 * side, gy), (x0 + 0.8 * side, gy)];
+        let drawn = along(&s, &rows, &line, tile);
+        assert!(!drawn.is_empty(), "the row draws nothing in the tile");
+        assert!(drawn.iter().all(|i| i.y >= 0.0 && i.y < 0.05), "{drawn:?}");
+    }
+
+    /// A row far wider than the spacing reaches into a high-latitude tile
+    /// from a line past its poleward edge: there a meter spans more world
+    /// units than at the edge itself.
+    #[test]
+    fn a_wide_row_reaches_a_tile_from_a_line_past_its_poleward_edge() {
+        let s = scatter();
+        let rows = rows(1.0, &[3000.0]);
+        let tile = (3, 4, 1);
+        let side = 1.0 / 8.0;
+        let (x0, y0) = (4.0 * side, side);
+        // The eastward line whose row, 3000 m south of it, lands 0.5 m
+        // inside the tile's north edge (79.2° N).
+        let world_per_meter = |gy: f64| 1.0 / (WORLD_METERS * latitude(gy).cos());
+        let mut gy = y0;
+        for _ in 0..50 {
+            gy = y0 - 2999.5 * world_per_meter(gy);
+        }
+        let line = [(x0 + 0.2 * side, gy), (x0 + 0.8 * side, gy)];
+        let drawn = along(&s, &rows, &line, tile);
+        assert!(!drawn.is_empty(), "the row draws nothing in the tile");
+        assert!(drawn.iter().all(|i| i.y >= 0.0 && i.y < 0.01), "{drawn:?}");
+    }
+
+    /// The crossings `segment_crossings` keeps in a rectangle are exactly
+    /// those the whole segment, walked without clipping, has there: same
+    /// positions, levels and hashes, along parallels and along meridians
+    /// across latitude bands.
+    #[test]
+    fn clipping_keeps_exactly_the_crossings_the_whole_segment_has_there() {
+        let everywhere = [
+            f64::NEG_INFINITY,
+            f64::NEG_INFINITY,
+            f64::INFINITY,
+            f64::INFINITY,
+        ];
+        let spacing = 10.0;
+        for (tile, far, dirs) in [
+            (
+                Z14,
+                300.0,
+                [
+                    (1.0, 0.0),
+                    (0.0, 1.0),
+                    (1.0, 0.7),
+                    (1.0, 1.01),
+                    (1.0, -0.99),
+                ],
+            ),
+            (
+                (3, 4, 1),
+                3.0,
+                [
+                    (1.0, 0.0),
+                    (1.0, 0.3),
+                    (0.2, 1.0),
+                    (1.0, 1.01),
+                    (1.0, -0.99),
+                ],
+            ),
+        ] {
+            let side = 1.0 / 2f64.powi(tile.0 as i32);
+            let (x0, y0) = (f64::from(tile.1) * side, f64::from(tile.2) * side);
+            let margin = 0.01 * side;
+            let rect = [
+                x0 - margin,
+                y0 - margin,
+                x0 + side + margin,
+                y0 + side + margin,
+            ];
+            let m = if tile.0 == 3 { 12 } else { 0 };
+            let step_n = spacing / EARTH_RADIUS * 2f64.powi(m);
+            let (cx, cy) = (x0 + 0.4 * side, y0 + 0.55 * side);
+            for (dx, dy) in dirs {
+                let a = (cx - far * dx * side, cy - far * dy * side);
+                let b = (cx + 0.7 * far * dx * side, cy + 0.7 * far * dy * side);
+                let key = |c: &Crossing| (c.gx, c.gy, c.level, c.hash);
+                let mut clipped = vec![];
+                segment_crossings(a, b, spacing, m as u32, step_n, rect, &mut clipped);
+                let mut whole = vec![];
+                segment_crossings(a, b, spacing, m as u32, step_n, everywhere, &mut whole);
+                let inside: Vec<_> = whole
+                    .iter()
+                    .filter(|c| {
+                        c.gx >= rect[0] && c.gx <= rect[2] && c.gy >= rect[1] && c.gy <= rect[3]
+                    })
+                    .map(key)
+                    .collect();
+                assert!(
+                    !inside.is_empty(),
+                    "{tile:?} ({dx}, {dy}): no crossing in the rectangle"
+                );
+                assert_eq!(
+                    clipped.iter().map(key).collect::<Vec<_>>(),
+                    inside,
+                    "{tile:?} ({dx}, {dy})"
+                );
+            }
+        }
+    }
+
+    /// Walking only the part of a line near the tile draws what walking all
+    /// of it draws, in every tile: same instances, positions and seeds, for
+    /// lines that come back close to themselves (narrow V and U shapes,
+    /// zigzags, hairpins turning just past a tile's walked part), where
+    /// crossings far apart along the line lie close together.
+    #[test]
+    fn clipping_draws_what_the_whole_line_draws_in_every_tile() {
+        let s = scatter();
+        let mut seed = 0x5eed_u64;
+        let mut rand = || {
+            seed = mix(seed.wrapping_add(0x9e37_79b9_7f4a_7c15));
+            unit(seed)
+        };
+        let side = 1.0 / 16384.0;
+        let (tx, ty) = (8297u32, 5636u32);
+        let mut compared = 0;
+        for shape in 0..400 {
+            let rows = if shape % 2 == 0 {
+                rows(8.0, &[-20.0, 20.0])
+            } else {
+                rows(8.0, &[-30.0, 0.0, 30.0])
+            };
+            // A corner in the middle tile, arms up to 3 tiles long.
+            let apex = (
+                (f64::from(tx) + 1.0 + 2.0 * rand()) * side,
+                (f64::from(ty) + 1.0 + 2.0 * rand()) * side,
+            );
+            // Half of them straddle a diagonal, where one arm walks parallels
+            // and the other meridians: their crossings fall anywhere.
+            let heading = if (shape / 4) % 2 == 0 {
+                std::f64::consts::FRAC_PI_4 * (1.0 + 2.0 * (4.0 * rand()).floor()) - 0.002 * rand()
+            } else {
+                std::f64::consts::TAU * rand()
+            };
+            let spread = 0.004 * rand();
+            let arm = |angle: f64, length: f64| {
+                (
+                    apex.0 + length * side * angle.cos(),
+                    apex.1 + length * side * angle.sin(),
+                )
+            };
+            let line: Vec<(f64, f64)> = match shape % 4 {
+                0 => vec![
+                    arm(heading, 3.0 * rand()),
+                    apex,
+                    arm(heading + spread, 3.0 * rand()),
+                ],
+                1 => {
+                    let far = arm(heading + std::f64::consts::FRAC_PI_2, 0.02 * rand());
+                    let back = (
+                        far.0 + apex.0 - arm(heading, 3.0).0,
+                        far.1 + apex.1 - arm(heading, 3.0).1,
+                    );
+                    vec![arm(heading, 3.0), apex, far, back]
+                }
+                2 => (0..12)
+                    .map(|i| {
+                        let along = f64::from(i) * 0.25;
+                        let off = if i % 2 == 0 {
+                            0.0
+                        } else {
+                            0.0008 * (1.0 + rand())
+                        };
+                        (
+                            apex.0 + side * (along * heading.cos() - off * heading.sin()),
+                            apex.1 + side * (along * heading.sin() + off * heading.cos()),
+                        )
+                    })
+                    .collect(),
+                _ => {
+                    // A turn 30 to 70 m west of a tile, its arms going east into
+                    // it on either side of the diagonal, a few meters apart.
+                    let meter = 1.0 / (WORLD_METERS * latitude(apex.1).cos());
+                    let turn = (
+                        f64::from(tx + 1 + (shape / 8) % 2) * side - (30.0 + 40.0 * rand()) * meter,
+                        apex.1,
+                    );
+                    let up = if rand() < 0.5 { 1.0 } else { -1.0 };
+                    let open = 0.1 * rand();
+                    let mut out = |angle: f64| {
+                        let length = (0.5 + 1.5 * rand()) * side;
+                        (
+                            turn.0 + length * angle.cos(),
+                            turn.1 + up * length * angle.sin(),
+                        )
+                    };
+                    let d = std::f64::consts::FRAC_PI_4;
+                    vec![out(d - open / 2.0), turn, out(d + open / 2.0)]
+                }
+            };
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let tile = (14, tx + dx, ty + dy);
+                    let walk = |clip: bool| {
+                        let mut out = vec![];
+                        s.instances_along_in(
+                            tile,
+                            EXTENT,
+                            &rows,
+                            &in_tile(&line, tile),
+                            clip,
+                            |i| out.push(i),
+                        );
+                        out
+                    };
+                    let (clipped, whole) = (walk(true), walk(false));
+                    let key = |i: &ScatteredInstance| {
+                        (
+                            i.seed,
+                            (i.x * 1e6).round() as i64,
+                            (i.y * 1e6).round() as i64,
+                        )
+                    };
+                    let mut a: Vec<_> = clipped.iter().map(key).collect();
+                    let mut b: Vec<_> = whole.iter().map(key).collect();
+                    a.sort_unstable();
+                    b.sort_unstable();
+                    assert_eq!(a, b, "shape {shape} in {tile:?}: {line:?}");
+                    compared += b.len();
+                }
+            }
+        }
+        assert!(compared > 10_000, "only {compared} instances compared");
+    }
+
+    /// Clipping draws what the whole line draws at every zoom and latitude,
+    /// for lines that bend often near 45° (each bend may switch between
+    /// walking parallels and meridians) and lines that turn back just past
+    /// the tile: the crossings kept around the tile are neighbours in the
+    /// clipped list exactly as along the whole line.
+    #[test]
+    fn clipping_draws_what_the_whole_line_draws_at_every_zoom() {
+        let s = scatter();
+        let mut seed = 0x0b1e_u64;
+        let mut rand = || {
+            seed = mix(seed.wrapping_add(0x9e37_79b9_7f4a_7c15));
+            unit(seed)
+        };
+        let mut compared = 0;
+        let mut failures = vec![];
+        for shape in 0..2400 {
+            let z = [3u32, 4, 5, 6, 8, 10][shape % 6];
+            let n = 2f64.powi(z as i32);
+            let side = 1.0 / n;
+            // Latitudes from the equator to about 80° north.
+            let gy = 0.5 - 0.44 * rand();
+            let (tx, ty) = ((0.3 * n) as u32, ((gy * n) as u32).max(1));
+            let rows = rows(8.0, &[-20.0, 0.0, 20.0]);
+            // The grid step the walk uses for this tile, in meters.
+            let [dz, _, dy0] = s.drawn_tile((z, tx + 1, ty + 1));
+            let lat = latitude((f64::from(dy0) + 0.5) / 2f64.powi(dz as i32));
+            let apart = WORLD_METERS * lat.cos()
+                / 2f64.powi(dz as i32)
+                / 2f64.powi(s.per_side_bits() as i32);
+            let m = ((apart / 8.0).log2().ceil().max(0.0) as u32).min(LINE_MAX_LEVEL);
+            let step = 8.0 * 2f64.powi(m as i32);
+            let line: Vec<(f64, f64)> = if shape % 12 < 6 {
+                // Short segments zigzagging a little either side of 45°.
+                let heading = std::f64::consts::FRAC_PI_4 * (1.0 + 2.0 * (4.0 * rand()).floor());
+                let apex = (
+                    (f64::from(tx) + 1.0 + 2.0 * rand()) * side,
+                    (f64::from(ty) + 1.0 + 2.0 * rand()) * side,
+                );
+                let length = (0.3 + 3.0 * rand()) * step / (WORLD_METERS * latitude(apex.1).cos());
+                let wiggle = 0.05 * rand();
+                let mut p = apex;
+                (0..80)
+                    .map(|i| {
+                        let a = heading + if i % 2 == 0 { wiggle } else { -wiggle };
+                        p = (p.0 + length * a.cos(), p.1 + length * a.sin());
+                        p
+                    })
+                    .collect()
+            } else {
+                // A turn just west of the middle tiles, inside the reach the
+                // `GAP_WINDOW` neighbours need, its arms going east into them
+                // on either side of 45° (one walks parallels, the other
+                // meridians, crossing a band edge every few steps at low
+                // zoom), up to two `MIN_GAP`s apart near the tile.
+                let y = (f64::from(ty) + 1.0 + 2.0 * rand()) * side;
+                let meter = 1.0 / (WORLD_METERS * latitude(y).cos());
+                let past = 20.0 + 8.0 + (GAP_WINDOW + 1) as f64 * 1.5 * step * rand();
+                let turn = (
+                    f64::from(tx + 1 + (shape / 12) as u32 % 2) * side - past * meter,
+                    y,
+                );
+                let up = if rand() < 0.5 { 1.0 } else { -1.0 };
+                let heading = std::f64::consts::FRAC_PI_4;
+                let open = 8.0 / past * rand();
+                // Each arm zigzags in pieces shorter than a step, so stretches
+                // of it may cross no grid line of the grid it walks.
+                let piece = (0.1 + 0.6 * rand()) * step * meter;
+                let wiggle = if shape % 24 < 18 { 0.2 * rand() } else { 0.0 };
+                let arm = |angle: f64| -> Vec<(f64, f64)> {
+                    let count = ((1.5 * side) / piece).min(400.0) as usize;
+                    (1..=count)
+                        .map(|i| {
+                            let along = i as f64 * piece;
+                            let off = if i % 2 == 0 { 0.0 } else { wiggle * piece };
+                            (
+                                turn.0 + along * angle.cos() - off * angle.sin(),
+                                turn.1 + up * (along * angle.sin() + off * angle.cos()),
+                            )
+                        })
+                        .collect()
+                };
+                let mut line: Vec<(f64, f64)> =
+                    arm(heading - open / 2.0).into_iter().rev().collect();
+                line.push(turn);
+                line.extend(arm(heading + open / 2.0));
+                line
+            };
+            for dy in 0..4 {
+                for dx in 0..4 {
+                    let tile = (z, tx + dx, ty + dy);
+                    let walk = |clip: bool| {
+                        let mut out = vec![];
+                        s.instances_along_in(
+                            tile,
+                            EXTENT,
+                            &rows,
+                            &in_tile(&line, tile),
+                            clip,
+                            |i| {
+                                out.push((
+                                    i.seed,
+                                    (i.x * 1e6).round() as i64,
+                                    (i.y * 1e6).round() as i64,
+                                ))
+                            },
+                        );
+                        out.sort_unstable();
+                        out
+                    };
+                    let (a, b) = (walk(true), walk(false));
+                    if a != b {
+                        failures.push(format!(
+                            "shape {shape} {tile:?}: clipped {} whole {}",
+                            a.len(),
+                            b.len()
+                        ));
+                    }
+                    compared += b.len();
+                }
+            }
+        }
+        assert!(compared > 10_000, "only {compared} instances compared");
+        assert!(
+            failures.is_empty(),
+            "{} tiles differ, e.g. {:?}",
+            failures.len(),
+            &failures[..failures.len().min(6)]
+        );
+    }
+
+    /// Keeping only the crossings near the tile keeps every instance: a
+    /// segment through the tile that reaches far out draws what one reaching
+    /// just past it draws, rows wider than the spacing included, and
+    /// directions close to the diagonal, where the grid switches between
+    /// parallels and meridians.
+    #[test]
+    fn a_long_segment_draws_what_a_short_one_does() {
+        let s = scatter();
+        let rows = rows(8.0, &[-30.0, 0.0, 30.0]);
+        // Paris at z14, and a z3 tile from 66° to 79° north, where a meter
+        // spans the most world units at the tile's poleward edge.
+        let cases = [
+            (
+                Z14,
+                1000.0,
+                vec![
+                    (1.0, 0.0),
+                    (0.0, 1.0),
+                    (1.0, 0.7),
+                    (1.0, 1.01),
+                    (1.0, -1.01),
+                    (1.0, 0.99),
+                ],
+            ),
+            ((3, 4, 1), 40.0, vec![(1.0, 0.0), (1.0, 0.02), (1.0, -0.02)]),
+        ];
+        for (tile, far, dirs) in cases {
+            let side = 1.0 / 2f64.powi(tile.0 as i32);
+            let (cx, cy) = (
+                (f64::from(tile.1) + 0.5) * side,
+                (f64::from(tile.2) + 0.5) * side,
+            );
+            for (dx, dy) in dirs {
+                let line = |reach: f64| {
+                    [
+                        (cx - reach * dx * side, cy - reach * dy * side),
+                        (cx + reach * dx * side, cy + reach * dy * side),
+                    ]
+                };
+                let short = along(&s, &rows, &line(2.0), tile);
+                let long = along(&s, &rows, &line(far), tile);
+                assert!(!short.is_empty(), "{tile:?} ({dx}, {dy}): nothing drawn");
+                assert_eq!(short.len(), long.len(), "{tile:?} ({dx}, {dy})");
+                for (a, b) in short.iter().zip(&long) {
+                    assert!(
+                        (a.x - b.x).abs() < 1e-6 && (a.y - b.y).abs() < 1e-6,
+                        "{tile:?} ({dx}, {dy})"
+                    );
+                    assert_eq!(a.seed, b.seed, "{tile:?} ({dx}, {dy})");
+                }
+            }
         }
     }
 
