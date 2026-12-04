@@ -170,6 +170,9 @@ function serializeMaterials(layerDesc: LayerDescription): string {
   return "";
 }
 
+/** MapLibre's default `maxzoom` of a `geojson` source. */
+const GEOJSON_MAXZOOM_DEFAULT: number = v8.source_geojson.maxzoom.default;
+
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private sources: Map<string, Source> = new Map<string, Source>();
   private layers: Layer[] = [];
@@ -818,17 +821,21 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
+      // The engine rounds a fraction down and clamps to 0-24.
+      const maxZoom = sourceSpec.maxzoom ?? GEOJSON_MAXZOOM_DEFAULT;
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
               type: "geojson",
               url: sourceSpec.data,
               lineMetrics,
+              maxZoom,
             })
           : view.addSource({
               type: "geojson",
               data: sourceSpec.data,
               lineMetrics,
+              maxZoom,
             });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {

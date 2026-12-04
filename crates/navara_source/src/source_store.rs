@@ -226,6 +226,7 @@ mod tests {
                 crs: None,
                 tiled: false,
                 line_metrics: false,
+                max_zoom: 18,
             }),
         );
 

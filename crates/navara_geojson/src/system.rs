@@ -515,6 +515,7 @@ mod test {
                 crs: None,
                 tiled: false,
                 line_metrics: false,
+                max_zoom: 18,
             }),
         );
         let layer = world

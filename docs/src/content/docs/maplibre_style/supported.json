@@ -498,13 +498,13 @@
   },
   "source": {
     "geojson": {
-      "status": "⚠️ Only data is applied; other options are ignored",
+      "status": "⚠️ Only data, maxzoom and lineMetrics are applied; other options are ignored",
       "properties": {
         "data": {
           "status": "✅"
         },
         "maxzoom": {
-          "status": "❌"
+          "status": "⚠️ Read by fill and line layers only; a low value does not coarsen shapes"
         },
         "attribution": {
           "status": "❌"

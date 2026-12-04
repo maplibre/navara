@@ -17,6 +17,7 @@ sidebar:
 | `crs`    | `string`                                      | —          | データの座標参照系。                                                       |
 | `tiled`  | `boolean`                                     | `false`    | 大規模データセット向けにタイル化された空間インデックス（GeoJSON-VT）を構築します。 |
 | `lineMetrics` :since[0.3.2] | `boolean`                      | `false`    | ラインの各点がライン全体のどこにあるかを測ります。ポリラインの [`gradient`](../../../three/material/polyline-material/#gradient) に必要です。指定しない場合、ラインは gradient ではなく `color` で描画されます。すべてのラインの処理とメモリが増えるため、gradient を持つレイヤーがない Source では指定しないでください。 |
+| `maxZoom` :since[0.3.2] | `number`                      | `18`       | タイルとして描画するライン・ポリゴン（`clampToGround` または `tiled` を指定した `polygon` / `polyline`）をタイルに分割する最大のズームレベルです。MapLibre の `maxzoom` に当たります。これより近づくと、このレベルのタイルが描画されます。このレベル以降ではデータのすべての頂点が描画されるため、この値で変わるのは構築するタイルの数と大きさで、描画される形状の細かさではありません。小数は切り捨てられ、`0` から `24` の範囲外の値は範囲内に収められます。Source はレイヤーを構築するときにこの値を読み取ります。[`update()`](../../../three/source/about/#update) で値を変えると、レイヤーが読み込み直されます。 |
 
 ## 使用例
 

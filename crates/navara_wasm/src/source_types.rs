@@ -33,6 +33,8 @@ const DEFAULT_MAX_ZOOM: usize = 20;
 const DEFAULT_OVERSCALED_MAX_ZOOM: usize = 24;
 const DEFAULT_TILE_SIZE: u32 = 256;
 const DEFAULT_MAX_SSE: f32 = 2.0;
+/// MapLibre's default `maxzoom` of a `geojson` source.
+const DEFAULT_GEOJSON_MAX_ZOOM: usize = 18;
 
 /// Downcast the previous [`Source`] to a specific variant for partial-update
 /// merges, yielding `Some(&inner)` only when it matches. Every `SourceDescription::to`
@@ -70,6 +72,14 @@ pub struct GeoJsonSourceDescription {
     #[wasm_bindgen(js_name = lineMetrics)]
     #[serde(rename = "lineMetrics")]
     pub line_metrics: Option<bool>,
+    /// Zoom level down to which lines and polygons drawn as tiles (a
+    /// `polygon` or `polyline` with `clampToGround` or `tiled`) are split into
+    /// tiles, as MapLibre's `maxzoom`. Closer in, the tiles of this level are
+    /// drawn. It sets how many tiles are built and how large they are, not
+    /// the detail drawn. Rounded down and clamped to 0..=24. Defaults to 18.
+    #[wasm_bindgen(js_name = maxZoom)]
+    #[serde(rename = "maxZoom")]
+    pub max_zoom: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -544,6 +554,32 @@ fn crs(value: Option<String>) -> Option<CRS> {
     value.map(|c| CRS::from_str(c.as_str()))
 }
 
+/// The stored `geojson` source for `desc`: each field the update omits keeps
+/// `old`'s value, or its default without `old`.
+fn geojson_source(
+    source_id: &str,
+    desc: GeoJsonSourceDescription,
+    data: Option<GeoJsonData>,
+    old: Option<&GeoJsonSource>,
+) -> GeoJsonSource {
+    GeoJsonSource {
+        source_id: source_id.to_string(),
+        data,
+        crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
+        tiled: desc.tiled.or(old.map(|o| o.tiled)).unwrap_or(false),
+        line_metrics: desc
+            .line_metrics
+            .or(old.map(|o| o.line_metrics))
+            .unwrap_or(false),
+        max_zoom: desc
+            .max_zoom
+            .filter(|z| !z.is_nan())
+            .map(|z| z.floor().clamp(0., GeoJsonSource::MAX_ZOOM_LIMIT as f64) as usize)
+            .or(old.map(|o| o.max_zoom))
+            .unwrap_or(DEFAULT_GEOJSON_MAX_ZOOM),
+    }
+}
+
 impl SourceDescription {
     pub fn from(value: JsValue) -> Option<Self> {
         serde_wasm_bindgen::from_value(value).ok()
@@ -592,16 +628,7 @@ impl SourceDescription {
                     }
                 };
 
-                Some(Source::GeoJson(GeoJsonSource {
-                    source_id: source_id.to_string(),
-                    data,
-                    crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
-                    tiled: desc.tiled.or(old.map(|o| o.tiled)).unwrap_or(false),
-                    line_metrics: desc
-                        .line_metrics
-                        .or(old.map(|o| o.line_metrics))
-                        .unwrap_or(false),
-                }))
+                Some(Source::GeoJson(geojson_source(source_id, desc, data, old)))
             }
             "vector-tile" => {
                 let desc: VectorTileSourceDescription =
@@ -906,6 +933,7 @@ impl From<&GeoJsonSource> for GeoJsonSourceDescription {
             data: JsValue::UNDEFINED,
             tiled: Some(s.tiled),
             line_metrics: Some(s.line_metrics),
+            max_zoom: Some(s.max_zoom as f64),
         }
     }
 }
@@ -1065,6 +1093,98 @@ mod tests {
                 _ => None,
             })
             .expect("expected a point appearance")
+    }
+
+    fn geojson(json: &str, old: Option<&GeoJsonSource>) -> GeoJsonSource {
+        let desc: GeoJsonSourceDescription = serde_json::from_str(json).unwrap();
+        geojson_source("source", desc, None, old)
+    }
+
+    /// standard: MapLibre Style Spec sources geojson maxzoom (default 18)
+    /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
+    #[test]
+    fn geojson_max_zoom_defaults_to_18_and_survives_a_partial_update() {
+        let added = geojson(r#"{"type": "geojson"}"#, None);
+        assert_eq!(added.max_zoom, 18);
+
+        let set = geojson(r#"{"maxZoom": 14}"#, Some(&added));
+        assert_eq!(set.max_zoom, 14);
+
+        let other_field = geojson(r#"{"lineMetrics": true}"#, Some(&set));
+        assert_eq!(other_field.max_zoom, 14);
+        assert!(other_field.line_metrics);
+    }
+
+    /// A fraction or an out-of-range number from a style still adds the
+    /// source, rounded down and clamped once to geojson-vt's range 0-24,
+    /// where geojson-vt rejects it
+    /// (https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/geojsonvt.ts#L48).
+    #[test]
+    fn geojson_max_zoom_is_rounded_down_and_clamped_once() {
+        for (json, expected) in [
+            (r#"{"maxZoom": 14.5}"#, 14),
+            (r#"{"maxZoom": -3}"#, 0),
+            (r#"{"maxZoom": 30}"#, 24),
+            (r#"{"maxZoom": 1e300}"#, 24),
+        ] {
+            let source = geojson(json, None);
+            assert_eq!(source.max_zoom, expected, "{json}");
+            let readback = GeoJsonSourceDescription::from(&source).max_zoom;
+            assert_eq!(readback, Some(expected as f64), "{json}");
+        }
+
+        let mut desc: GeoJsonSourceDescription = serde_json::from_str("{}").unwrap();
+        desc.max_zoom = Some(f64::NAN);
+        let old = geojson(r#"{"maxZoom": 14}"#, None);
+        assert_eq!(
+            geojson_source("source", desc, None, Some(&old)).max_zoom,
+            14
+        );
+    }
+
+    mod max_zoom_property {
+        use proptest::prelude::*;
+        use proptest::test_runner::RngSeed;
+
+        use super::*;
+
+        const PR_SEED: u64 = 0x6a50_6d61_787a;
+
+        fn config() -> ProptestConfig {
+            let mut config = ProptestConfig::default();
+            if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+                config.rng_seed = RngSeed::Fixed(PR_SEED);
+            }
+            config
+        }
+
+        proptest! {
+            #![proptest_config(config())]
+
+            /// Any number given as a geojson `maxZoom`, NaN and infinities
+            /// included, stores a zoom within 0-24 without panicking: a
+            /// number in range is rounded down, and NaN keeps the previous
+            /// value.
+            #[test]
+            fn any_max_zoom_stores_a_zoom_within_range(value in prop_oneof![
+                any::<u64>().prop_map(f64::from_bits),
+                -50.0f64..50.0,
+                Just(f64::NAN),
+                Just(f64::INFINITY),
+                Just(f64::NEG_INFINITY),
+            ]) {
+                let old = geojson(r#"{"maxZoom": 14}"#, None);
+                let mut desc: GeoJsonSourceDescription = serde_json::from_str("{}").unwrap();
+                desc.max_zoom = Some(value);
+                let stored = geojson_source("source", desc, None, Some(&old)).max_zoom;
+                prop_assert!(stored <= 24);
+                if value.is_nan() {
+                    prop_assert_eq!(stored, 14);
+                } else if (0.0..=24.0).contains(&value) {
+                    prop_assert_eq!(stored as f64, value.floor());
+                }
+            }
+        }
     }
 
     // The reported bug: change point size, then height. The height-only update

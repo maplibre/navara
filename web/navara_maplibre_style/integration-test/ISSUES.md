@@ -44,7 +44,9 @@ order.
   is `(187, 0, 188)` in Navara and `(128, 0, 128)` in MapLibre.
 - 0.5 composited in linear space and encoded back to sRGB gives ≈188, which
   matches Navara's value.
-- Also visible in `fill-opacity/*`, `line-opacity/*`, `combinations/*`, and
+- Also visible in `fill-opacity/*`, `line-opacity/*`, `combinations/*`,
+  `projection/globe/antimeridian-overdraw/wide-band-closeup`,
+  `projection/globe/antimeridian-overdraw/line-gradient`, and
   `regressions/mapbox-gl-native#7714`.
 - Also in `line-blur/*`, the only difference left there: converted to
   opacity with each engine's own blending, the fades match (the alpha summed
