@@ -230,7 +230,7 @@ export default defineConfig(async (env) => {
     server: {
       open: true,
       fs: {
-        // The dev server listens on the LAN (`--host`): serve the repo only.
+        // `pnpm dev:host` listens on the LAN: serve the repo only.
         allow: [normalizePath(path.resolve(__dirname, "../.."))],
       },
     },

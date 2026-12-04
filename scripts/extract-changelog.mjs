@@ -5,11 +5,17 @@
 // regenerated from commit messages here.
 //
 // Usage: node scripts/extract-changelog.mjs <vX.Y.Z>
+//
+// test: none, it runs only in the release workflow, whose publish job runs it
+// first and stops when the section is missing or empty; check it by running
+// it on a version in CHANGELOG.md.
 import { readFileSync } from "node:fs";
 
 const tag = process.argv[2];
 if (!tag || !/^v\d+\.\d+\.\d+$/.test(tag)) {
-  console.error(`Usage: node scripts/extract-changelog.mjs <vX.Y.Z> (got: ${tag})`);
+  console.error(
+    `Usage: node scripts/extract-changelog.mjs <vX.Y.Z> (got: ${tag})`,
+  );
   process.exit(1);
 }
 

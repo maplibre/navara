@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-quality-level",
+  "description": "AGENTS.md close call: what a quality level may give up is navara-shader-quality, not navara-page-testing.",
+  "tags": [
+    "navara-shader-quality",
+    "navara-page-testing"
+  ],
+  "execution": {
+    "prompt": "I want to add a quality option to the SSAO effect. What may the low setting give up?",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-shader-quality-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-shader-quality\""
+    },
+    {
+      "type": "tool_used",
+      "name": "navara-page-testing-stays-quiet",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-page-testing\"",
+      "min": 0,
+      "max": 0
+    }
+  ]
+}

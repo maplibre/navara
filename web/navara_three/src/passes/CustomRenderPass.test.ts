@@ -1,6 +1,7 @@
 import type { Globe } from "@navaramap/core";
 import {
   Group,
+  LOD,
   Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
@@ -15,10 +16,11 @@ import { describe, expect, it, vi } from "vitest";
 
 import { NVR_UNLIT_SCENE_DEFINE } from "../material";
 import {
+  GBUFFER_DEFINE_NAMES,
   USE_GBUFFER_SHADOW_DEFINE,
   resolveGBufferOptions,
 } from "../material/gbufferLayout";
-import type { Scenes } from "../scene";
+import { hiddenTileGroup, type Scenes } from "../scene";
 
 import { CustomRenderPass } from "./CustomRenderPass";
 
@@ -37,6 +39,25 @@ const addMesh = (scene: Scene): MeshStandardMaterial => {
   scene.add(new Mesh(undefined, material));
   return material;
 };
+
+/**
+ * A renderer whose every method is a no-op, except `render`, which reports
+ * each scene it is asked to draw. Shadows are off.
+ */
+const createRenderer = (onRender: (scene: Object3D) => void): WebGLRenderer =>
+  new Proxy(
+    {
+      shadowMap: { enabled: false },
+      getClearColor: (color: unknown) => color,
+      getClearAlpha: () => 1,
+      getRenderTarget: () => null,
+      render: (scene: Object3D) => onRender(scene),
+    },
+    {
+      get: (target, key) =>
+        key in target ? target[key as keyof typeof target] : () => undefined,
+    },
+  ) as unknown as WebGLRenderer;
 
 const createPass = (scenes: Scenes, lit: boolean) =>
   new CustomRenderPass(
@@ -203,6 +224,178 @@ describe("stampGBufferDefines", () => {
     pass["stampGBufferDefines"]();
 
     expect(replaced.defines?.[USE_GBUFFER_SHADOW_DEFINE]).toBe(1);
+  });
+
+  // user: render-cost-follows-drawn
+  it("leaves the hidden tile group out and stamps every other object", () => {
+    const scenes = createScenes();
+    const visits = new Map<Mesh, number>();
+    const countedMesh = (visible: boolean) => {
+      const material = new MeshStandardMaterial();
+      const mesh = new Mesh(undefined, material);
+      Object.defineProperty(mesh, "material", {
+        get: () => {
+          visits.set(mesh, (visits.get(mesh) ?? 0) + 1);
+          return material;
+        },
+      });
+      mesh.visible = visible;
+      return mesh;
+    };
+    const pool = hiddenTileGroup(scenes.globe);
+    const pooled = Array.from({ length: 1000 }, () => countedMesh(false));
+    for (const mesh of pooled) pool.add(mesh);
+    const others = [countedMesh(true)];
+    scenes.globe.add(others[0]);
+    for (const scene of [
+      scenes.globe,
+      scenes.mrt,
+      scenes.draped,
+      scenes.opaque,
+      scenes.transparent,
+    ]) {
+      const hidden = countedMesh(false);
+      scene.add(hidden);
+      others.push(hidden);
+    }
+
+    createPass(scenes, true)["stampGBufferDefines"]();
+
+    expect(pooled.filter((mesh) => visits.has(mesh))).toEqual([]);
+    expect(others.filter((mesh) => !visits.has(mesh))).toEqual([]);
+  });
+
+  it("stamps a hidden mesh that is shown before its first draw", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const mesh = new Mesh(undefined, material);
+    mesh.visible = false;
+    scenes.globe.add(mesh);
+    const pass = createPass(scenes, true);
+    const stampedAtGlobeDraw: unknown[] = [];
+    const renderer = createRenderer((scene) => {
+      if (scene === scenes.globe && mesh.visible) {
+        stampedAtGlobeDraw.push(material.defines?.[USE_GBUFFER_SHADOW_DEFINE]);
+      }
+    });
+    const inputBuffer = new WebGLRenderTarget(1, 1);
+    pass.render(renderer, inputBuffer, null);
+
+    mesh.visible = true;
+    pass.render(renderer, inputBuffer, null);
+
+    expect(stampedAtGlobeDraw).toEqual([1]);
+  });
+
+  it("stamps a tile moved out of the hidden tile group before its first draw", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const tile = new Mesh(undefined, material);
+    tile.visible = false;
+    hiddenTileGroup(scenes.globe).add(tile);
+    const pass = createPass(scenes, true);
+    const stampedAtGlobeDraw: unknown[] = [];
+    const renderer = createRenderer((scene) => {
+      if (scene === scenes.globe && tile.visible) {
+        stampedAtGlobeDraw.push(material.defines?.[USE_GBUFFER_SHADOW_DEFINE]);
+      }
+    });
+    const inputBuffer = new WebGLRenderTarget(1, 1);
+    pass.render(renderer, inputBuffer, null);
+
+    // What `TileMesh.setShown(true)` does during the update.
+    tile.visible = true;
+    scenes.globe.add(tile);
+    pass.render(renderer, inputBuffer, null);
+
+    expect(stampedAtGlobeDraw).toEqual([1]);
+  });
+
+  // A THREE.LOD shows a level inside the render (`LOD.update` in three's
+  // projection), after the stamping ran.
+  it("stamps a LOD level hidden at stamp time", () => {
+    const scenes = createScenes();
+    const near = new Mesh(undefined, new MeshStandardMaterial());
+    const farMaterial = new MeshStandardMaterial();
+    const lod = new LOD();
+    lod.addLevel(near, 0);
+    lod.addLevel(new Mesh(undefined, farMaterial), 100);
+    scenes.mrt.add(lod);
+    const camera = new PerspectiveCamera();
+    lod.updateMatrixWorld();
+    camera.updateMatrixWorld();
+    lod.update(camera);
+    expect(near.visible).toBe(true);
+
+    createPass(scenes, false)["stampGBufferDefines"]();
+    camera.position.set(0, 0, 1000);
+    camera.updateMatrixWorld();
+    lod.update(camera);
+
+    expect(near.visible).toBe(false);
+    expect(farMaterial.defines?.[USE_GBUFFER_SHADOW_DEFINE]).toBe(1);
+    expect(farMaterial.defines?.[NVR_UNLIT_SCENE_DEFINE]).toBe(1);
+  });
+
+  it("clears the G-buffer defines of a hidden mesh moved to opaque, across setBuffers", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const mesh = new Mesh(undefined, material);
+    scenes.mrt.add(mesh);
+    const pass = createPass(scenes, true);
+    pass["stampGBufferDefines"]();
+
+    mesh.visible = false;
+    scenes.opaque.add(mesh);
+    pass["stampGBufferDefines"]();
+    pass.setBuffers(resolveGBufferOptions({ shadow: true, normal: true }));
+    mesh.visible = true;
+    pass["stampGBufferDefines"]();
+
+    expect(
+      GBUFFER_DEFINE_NAMES.filter((name) => name in (material.defines ?? {})),
+    ).toEqual([]);
+  });
+
+  it("recompiles nothing when a G-buffer mesh sharing a forward mesh's material is hidden and shown", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const gbufferMesh = new Mesh(undefined, material);
+    scenes.mrt.add(gbufferMesh);
+    scenes.opaque.add(new Mesh(undefined, material));
+    const pass = createPass(scenes, true);
+    pass["stampGBufferDefines"]();
+    const version = material.version;
+
+    for (let i = 0; i < 3; i++) {
+      gbufferMesh.visible = false;
+      pass["stampGBufferDefines"]();
+      gbufferMesh.visible = true;
+      pass["stampGBufferDefines"]();
+    }
+
+    expect(material.version).toBe(version);
+  });
+
+  // A pick render at the start of a frame draws what the update since the
+  // last render showed, before this frame's stamping.
+  it("has stamped a mesh shown between frames", () => {
+    const scenes = createScenes();
+    const material = new MeshStandardMaterial();
+    const mesh = new Mesh(undefined, material);
+    mesh.visible = false;
+    scenes.mrt.add(mesh);
+    const drapedMaterial = new MeshStandardMaterial();
+    const draped = new Mesh(undefined, drapedMaterial);
+    draped.visible = false;
+    scenes.draped.add(draped);
+
+    createPass(scenes, true)["stampGBufferDefines"]();
+    mesh.visible = true;
+    draped.visible = true;
+
+    expect(material.defines?.[USE_GBUFFER_SHADOW_DEFINE]).toBe(1);
+    expect(drapedMaterial.customProgramCacheKey()).toMatch(/_NvrDraped$/);
   });
 
   it("restamps every material after setLit", () => {

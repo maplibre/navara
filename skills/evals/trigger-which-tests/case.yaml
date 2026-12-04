@@ -1,0 +1,46 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-which-tests",
+  "description": "AGENTS.md close call: which tests a change needs is navara-verify, not navara-code-review or navara-harness-design.",
+  "tags": [
+    "navara-verify",
+    "navara-code-review",
+    "navara-harness-design"
+  ],
+  "execution": {
+    "prompt": "I'm going to change how vector tiles are released when the user zooms out. What tests should this change get?",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-verify-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-verify\""
+    },
+    {
+      "type": "tool_used",
+      "name": "navara-code-review-stays-quiet",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-code-review\"",
+      "min": 0,
+      "max": 0
+    },
+    {
+      "type": "tool_used",
+      "name": "navara-harness-design-stays-quiet",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-harness-design\"",
+      "min": 0,
+      "max": 0
+    }
+  ]
+}

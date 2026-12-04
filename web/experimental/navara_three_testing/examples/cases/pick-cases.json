@@ -1,0 +1,27 @@
+[
+  { "name": "atmosphere", "path": "/examples/atmosphere.html" },
+  { "name": "line", "path": "/examples/line.html" },
+  { "name": "shadows", "path": "/examples/shadows.html" },
+  {
+    "name": "terrain-tokyo-oblique",
+    "path": "/examples/terrain-mvt.html",
+    "pose": {
+      "lng": 139.76,
+      "lat": 35.66,
+      "height": 2500,
+      "heading": 40,
+      "pitch": -35
+    }
+  },
+  {
+    "name": "terrain-fuji-grazing",
+    "path": "/examples/terrain-mvt.html",
+    "pose": {
+      "lng": 138.75,
+      "lat": 35.3,
+      "height": 4500,
+      "heading": 10,
+      "pitch": -8
+    }
+  }
+]

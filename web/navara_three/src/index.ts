@@ -159,7 +159,10 @@ import {
   TAP_PIXEL_TOLERANCE,
 } from "./pick/pickHelper";
 import { TerrainPicker } from "./pick/pickTerrain";
-import { TerrainDistanceCache } from "./pick/terrainDistance";
+import {
+  cameraMoveBetween,
+  TerrainDistanceCache,
+} from "./pick/terrainDistance";
 import { AttributionPlugin, type AttributionPluginOptions } from "./plugins";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "./scene";
 import { ShadowMapViewers } from "./ShadowMapViewers";
@@ -812,6 +815,8 @@ export default class ThreeView<
   /** Pending `flyTo` promises keyed by flight id, settled by
    *  `camera_flight_ended` events from the engine. */
   private _pendingFlights = new Map<number, (completed: boolean) => void>();
+  /** Whether `cameraFollow` or `cameraFreeLook` drives the camera. */
+  private _cameraFollowing = false;
   /** {@link observeTerrainHeightRange} callbacks by observer entity bits. */
   private _terrainHeightRangeObservers = new Map<
     TerrainHeightRangeUpdatedEvent["bits"],
@@ -1703,10 +1708,6 @@ export default class ThreeView<
     return [rect.left + rect.width / 2, rect.top + rect.height / 2];
   }
 
-  private _distanceFromCamera(pos: Nullable<Vector3>): number | null {
-    return pos ? this._camera.raw.position.distanceTo(pos) : null;
-  }
-
   private get globeDepthTexture() {
     return this.renderPass.globeDepthCopyPass.texture;
   }
@@ -1923,12 +1924,14 @@ export default class ThreeView<
       // screen center; served from a cache so wheel bursts don't each block
       // on a GPU readback.
       const terrainDistance = new TerrainDistanceCache(
-        () =>
-          this._distanceFromCamera(
-            this.pickDepthPosition(...this._viewportCenter()),
-          ),
+        () => {
+          const pos = this.pickDepthPosition(...this._viewportCenter());
+          return pos ? this._camera.raw.position.distanceTo(pos) : null;
+        },
         async () => {
           const [x, y] = this._viewportCenter();
+          // Measured from where the camera was when the depth was read.
+          const from = this._camera.raw.position.clone();
           const pos = await this._terrainPicker.pickAsync(
             x,
             y,
@@ -1936,14 +1939,20 @@ export default class ThreeView<
             this.depthTexture,
             this._camera.raw,
           );
-          return this._distanceFromCamera(pos);
+          return pos ? from.distanceTo(pos) : null;
         },
+        () => this._camera.raw.matrixWorld.clone(),
+        (pose) => cameraMoveBetween(pose, this._camera.raw.matrixWorld),
       );
       this._eventDisposer = registerInputEvents(
         this._core,
         this._renderer.domElement,
         () => terrainDistance.get(),
         () => this._camera._isZoomEnabled(),
+        () =>
+          this._camera._isZoomEnabled() &&
+          this._pendingFlights.size === 0 &&
+          !this._cameraFollowing,
       );
       this._pickHelper = new PickHelper(
         this._renderer.domElement,
@@ -3471,6 +3480,7 @@ export default class ThreeView<
    * @param offset - Offset from the target in East-North-Up (ENU) coordinates (meters)
    */
   cameraFollow(enabled: boolean, target?: LatLngHeight, offset?: Vector3) {
+    this._cameraFollowing = enabled;
     const targetArray = target
       ? new Float64Array([target.lng, target.lat, target.height])
       : undefined;
@@ -3489,6 +3499,7 @@ export default class ThreeView<
    * @param target - Target geodetic position the camera is locked to (lng/lat degrees, height meters)
    */
   cameraFreeLook(enabled: boolean, target?: LatLngHeight) {
+    this._cameraFollowing = enabled;
     const targetArray = target
       ? new Float64Array([target.lng, target.lat, target.height])
       : undefined;

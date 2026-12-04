@@ -1,0 +1,77 @@
+# Adding a dependency
+
+Every package, crate and GitHub Action is code from outside that runs on the
+developers' machines, in CI and in the users' apps. A compromised or
+abandoned one reaches all three. So the default is to **write it here**, and
+a dependency comes in only when writing it would cost more than the risk it
+brings and it meets every criterion below.
+
+`scripts/check-deps.mjs` (`pnpm check:deps`, part of `cargo make lint`)
+checks what a script can decide: npm versions are exact, crates come from
+crates.io, actions are pinned to a commit SHA with its tag in a comment,
+`minimumReleaseAge` is set and `dangerouslyAllowAllBuilds` is not. It lists
+the dependencies a change adds ("Deciding a new dependency"). Its readers
+are its own and fail closed: a line it cannot read in a section it checks
+is a finding (write it in the plain form the finding names), and a manifest
+it cannot read at all stops it with exit 2.
+
+## Write it here, or depend on it
+
+Write it here when it is small or close to what the repository already
+does: a utility of up to a few hundred lines (deep merge, debounce, a
+colour or URL parser, argument parsing: `node:util` `parseArgs`), a format
+the repository already decodes, a test helper, a script. A dependency is
+justified by what cannot reasonably be written and kept correct here:
+
+- a large standard or format (Draco, KTX2, protobuf, a projection library);
+- the reference implementation used as an independent oracle in a test
+  (navara-verify test-management.md, "Validating an oracle"): writing it
+  here would defeat its purpose;
+- the platform and its toolchain: the bundler, the test runner, the
+  browser driver, the Wasm toolchain;
+- security-sensitive or performance-critical code with an established
+  implementation (compression, cryptography, image codecs).
+
+## Criteria
+
+A dependency that is justified still meets all of these; one it does not
+meet is a reason to write it here, or to ask the user with the gap named.
+
+Commands are given for npm; for a crate, read the same facts from
+`cargo info <name>` and its crates.io page (versions and dates, owners,
+repository, license), with `build.rs` and proc macros standing for install
+scripts, since they run at `cargo build`; for an action, from its repository
+(releases, maintainers, the code at the pinned SHA, and what it downloads at
+run time).
+
+| # | Criterion | How to check |
+| --- | --- | --- |
+| 1 | Maintained: a release in the last 12 months, not deprecated or archived | `pnpm view <name> time --json` (the dates of the pinned and the newest version; `time.modified` is the metadata's date, not a release), `pnpm view <name> deprecated`; the repository page |
+| 2 | Accountable: an organization or several maintainers; a single maintainer only for a de-facto standard with no alternative, said so when it is proposed | `pnpm view <name> maintainers repository.url` |
+| 3 | Published from its public source repository; provenance or trusted publishing where the registry shows it | `pnpm view <name> repository.url`; the registry page's provenance badge; crates.io `repository` |
+| 4 | No install scripts, or ones the proposal explains and `allowBuilds` lists by name (pnpm runs no others); a crate's `build.rs` or proc macro is read like one | `pnpm view <name> scripts`; `pnpm-workspace.yaml` `allowBuilds`; the crate's source on crates.io |
+| 5 | Small footprint: few direct dependencies, none of them unmaintained; a dev tool that brings many transitive packages says why | `pnpm view <name> dependencies`; the lockfile diff |
+| 6 | The version is at least a day old when added (pnpm enforces `minimumReleaseAge` and Dependabot waits 5 days; for a crate or an action nothing enforces it, so check the date) | `pnpm-workspace.yaml`, `.github/dependabot.yml`; `cargo info <name>`; the action's release page |
+| 7 | License: MIT, Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, Zlib, 0BSD or Unicode; anything else is the user's decision | `pnpm view <name> license`; `Cargo.toml` `license` |
+| 8 | No open advisory | `pnpm audit`, `cargo audit` (`.github/workflows/audit.yml`); for an action, the GitHub Advisory Database (`gh api -X GET /advisories -f ecosystem=actions -f affects=<owner/repo>`, an empty list when there is none) and its repository's Security tab |
+| 9 | Pinned: an exact npm version, a crates.io crate (Cargo.lock pins it), an action at a full commit SHA with its tag in a comment, a Docker image by sha256 digest | `check-deps` |
+
+## Deciding a new dependency
+
+`check-deps` lists, in one line, each dependency the change adds since the
+merge base: a package, crate, action, Docker image or install-time tool the
+base did not use, a package newly allowed to run install scripts, and a new
+`minimumReleaseAgeExclude` entry. Each is a decision the user makes
+(navara-code-review, "Ask the user"), even when every check passes. Present
+it with the criteria above filled in, beside the alternative of writing it
+here and what that costs: in the plan's open decisions (navara-verify stage
+1), or as an Ask row of the review when it first shows up there
+(navara-code-review). Once the user approves, the PR description says why it
+is not written here. Where the manifest takes comments (Cargo.toml,
+pnpm-workspace.yaml, workflows), a one-line comment beside the entry may say
+so too; package.json takes none, so its reason lives in the PR.
+
+A tool installed by hand only to compute reference values once
+(GeographicLib for geodesy vectors, dssim for an SSIM comparison) is not a
+dependency. Once a committed test or script runs it, it is one, decided like
+any other before that test is committed.

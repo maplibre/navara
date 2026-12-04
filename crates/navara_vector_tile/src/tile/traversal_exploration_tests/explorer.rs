@@ -2,7 +2,8 @@
 //! checked every pass and once settled, and the states reached.
 
 use std::cell::RefCell;
-use std::collections::BTreeSet;
+use std::collections::btree_map::Entry;
+use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_app::{App, PreUpdate, Update};
 use bevy_ecs::prelude::*;
@@ -43,7 +44,7 @@ use crate::{
     source::TileSource,
 };
 
-use super::expectation::{ROOT, Target, all_tiles, ancestors_and_self, children};
+use super::expectation::{ROOT, Target, all_tiles, ancestors_and_self, children, uppermost_under};
 use super::known_bugs::{KnownBug, KnownBugs};
 
 /// What the source and its layers are like, beyond the zoom range.
@@ -132,8 +133,11 @@ pub(super) struct Reach {
     pub(super) retained: bool,
     /// A tile was evicted from the source.
     pub(super) evicted: bool,
-    /// A tile stayed drawn under a selected tile that failed for good.
+    /// A tile stood in for a selected tile that failed for good.
     pub(super) kept_under_failed: bool,
+    /// A hidden or pooled tile in view stood in for a selected tile that
+    /// failed for good.
+    pub(super) kept_hidden: bool,
     /// A texturized tile outside the frustum was drawn.
     pub(super) drawn_outside_frustum: bool,
     /// A tile with drawn tiles under it left the view and came back while
@@ -178,7 +182,7 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    pub(super) const NAMES: [&'static str; 24] = [
+    pub(super) const NAMES: [&'static str; 25] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -188,6 +192,7 @@ impl Reach {
         "retained",
         "evicted",
         "kept_under_failed",
+        "kept_hidden",
         "drawn_outside_frustum",
         "reentered_unloaded",
         "reentered_loading",
@@ -205,7 +210,7 @@ impl Reach {
         "root_held_unbuilt",
     ];
 
-    pub(super) fn flags(&self) -> [bool; 24] {
+    pub(super) fn flags(&self) -> [bool; 25] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -216,6 +221,7 @@ impl Reach {
             self.retained,
             self.evicted,
             self.kept_under_failed,
+            self.kept_hidden,
             self.drawn_outside_frustum,
             self.reentered_unloaded,
             self.reentered_loading,
@@ -271,8 +277,8 @@ pub(super) struct Explorer {
     pub(super) budget_culled_before: Vec<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     pub(super) ever_drawn_off_view: BTreeSet<Coords>,
-    /// Tiles drawn under a selected tile that failed for good, in any pass
-    /// since they were last destroyed.
+    /// Tiles drawn standing in for a selected tile that failed for good, in
+    /// any pass since they were last destroyed.
     pub(super) ever_kept_under_failed: BTreeSet<Coords>,
     /// Tiles that started being drawn with
     /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, since they were
@@ -282,6 +288,13 @@ pub(super) struct Explorer {
     /// retention pool, as a worker parse that lands late builds them: they
     /// stay awake until the tile is pooled again.
     pub(super) built_while_pooled: BTreeSet<Entity>,
+    /// Per selected tile that failed for good, the uppermost tiles under it
+    /// that were loaded when it became so: they stand in for it while it
+    /// stays selected.
+    pub(super) kept_under_failed: BTreeMap<Coords, BTreeSet<Coords>>,
+    /// Per entry of `kept_under_failed`, its tiles that were hidden or
+    /// pooled when it was taken, or left the view since.
+    pub(super) kept_hidden: BTreeMap<Coords, BTreeSet<Coords>>,
 }
 
 impl Explorer {
@@ -362,6 +375,8 @@ impl Explorer {
             ever_kept_under_failed: BTreeSet::new(),
             started_under_absent_below_failed: BTreeSet::new(),
             built_while_pooled: BTreeSet::new(),
+            kept_under_failed: BTreeMap::new(),
+            kept_hidden: BTreeMap::new(),
         };
         explorer.mock().loaded = Some(FxHashSet::default());
         explorer.mock().absent = all_tiles(max_zoom)
@@ -586,6 +601,61 @@ impl Explorer {
             .filter(|c| {
                 !loaded.contains(c) && !mock.failed.contains(c) && !mock.cancelled.contains(c)
             })
+            .collect()
+    }
+
+    /// [`KnownBug::ParentDrawnOverKept`], masked: `c` is taken as the finest
+    /// data (drawn, or without data at the source) over the tiles standing
+    /// in for failed tiles under it.
+    pub(super) fn is_parent_over_kept(&self, c: Coords, selection: &Target) -> bool {
+        self.masked.masks(KnownBug::ParentDrawnOverKept) && selection.over_kept.contains(&c)
+    }
+
+    /// [`KnownBug::KeptHiddenNotRedrawn`], masked: `c` is under a tile that
+    /// stands in for a failed tile but was not drawn (hidden, pooled, or
+    /// with no features), so the tiles drawn under it are drawn in its
+    /// stead.
+    pub(super) fn is_under_hidden_kept(&self, c: Coords) -> bool {
+        if !self.masked.masks(KnownBug::KeptHiddenNotRedrawn) {
+            return false;
+        }
+        let empty = self.empty_built();
+        ancestors_and_self(c).skip(1).any(|a| {
+            self.kept_hidden.values().any(|hidden| hidden.contains(&a))
+                || empty.contains(&a) && self.is_kept_under_failed(a)
+        })
+    }
+
+    /// Whether `c` stands in for a selected tile that failed for good.
+    pub(super) fn is_kept_under_failed(&self, c: Coords) -> bool {
+        self.kept_under_failed
+            .values()
+            .any(|kept| kept.contains(&c))
+    }
+
+    /// The tiles whose content is loaded and built: drawn, hidden or
+    /// retained.
+    pub(super) fn built_tiles(&self) -> BTreeSet<Coords> {
+        let world = self.app.world();
+        self.rendered_tiles()
+            .into_iter()
+            .filter(|(_, e)| world.get::<RenderedTile>(*e).unwrap().feature_ids.is_some())
+            .map(|(c, _)| c)
+            .collect()
+    }
+
+    /// The tiles whose content is loaded: built with every feature reported
+    /// rendered, so drawn, hidden or retained.
+    pub(super) fn loaded_tiles(&self) -> BTreeSet<Coords> {
+        let world = self.app.world();
+        let unreported: BTreeSet<Coords> = self.unreported().into_iter().map(|(c, _)| c).collect();
+        self.rendered_tiles()
+            .into_iter()
+            .filter(|(c, e)| {
+                world.get::<RenderedTile>(*e).unwrap().feature_ids.is_some()
+                    && !unreported.contains(c)
+            })
+            .map(|(c, _)| c)
             .collect()
     }
 
@@ -828,6 +898,7 @@ impl Explorer {
 
     pub(super) fn traverse_and_check(&mut self) -> Result<(), String> {
         self.record_reentries();
+        let loaded_before = self.loaded_tiles();
         let needed_eviction = self.needs_eviction();
         let requested_before = self.mock().requests.len();
         traverse(&mut self.app, &self.scene);
@@ -839,8 +910,67 @@ impl Explorer {
             .map(|(c, _)| *c)
             .filter(|c| mock.absent.contains(c) || !loaded.contains(c) && !mock.failed.contains(c))
             .collect();
-        let target = self.selection();
+        // A failed tile that is selected now and was not before became
+        // selected through a change since the last pass (the camera, the
+        // config, a failure), not through this pass, so the tiles loaded
+        // before it are those loaded when it became selected. Those still
+        // built and in view give it data, so the selection is taken again
+        // with them: a tile whose children in view have no data but those
+        // is not drawn as the finest data. A failed tile whose parent is
+        // drawn as the finest data in its stead keeps nothing.
+        let mut target = self.selection();
+        let mut newly_selected = vec![];
+        for &s in &target.failed {
+            if let Entry::Vacant(entry) = self.kept_under_failed.entry(s) {
+                entry.insert(uppermost_under(s, &loaded_before));
+                newly_selected.push(s);
+            }
+        }
+        if !newly_selected.is_empty() {
+            target = self.selection();
+        }
+        let stands_in: Vec<Coords> = target
+            .failed
+            .iter()
+            .copied()
+            .filter(|s| {
+                !ancestors_and_self(*s)
+                    .skip(1)
+                    .any(|a| target.tiles.contains(&a))
+            })
+            .collect();
+        self.kept_under_failed.retain(|s, _| stands_in.contains(s));
+        self.kept_hidden.retain(|s, _| stands_in.contains(s));
+        let empty = self.empty_built();
+        for s in newly_selected {
+            if let Some(kept) = self.kept_under_failed.get(&s) {
+                // A tile with no features is never drawn, so it is not hidden.
+                let hidden: BTreeSet<Coords> = kept
+                    .iter()
+                    .copied()
+                    .filter(|k| !self.drawn.contains(k) && !empty.contains(k))
+                    .collect();
+                self.kept_hidden.insert(s, hidden);
+            }
+        }
         let after = self.drawn_tiles();
+        let mut left_view = vec![];
+        for (s, kept) in &self.kept_under_failed {
+            for k in kept {
+                if !after.contains(k) && !self.is_in_view(*k) {
+                    left_view.push((*s, *k));
+                }
+            }
+        }
+        for (s, k) in left_view {
+            self.kept_hidden.entry(s).or_default().insert(k);
+        }
+        let built = self.built_tiles();
+        self.reach.kept_hidden |= self
+            .kept_hidden
+            .values()
+            .flatten()
+            .any(|k| built.contains(k) && self.is_in_view(*k));
         let before = std::mem::replace(&mut self.drawn, after.clone());
         let hidden = before.difference(&after).count();
         self.reach.passes += 1;
@@ -894,8 +1024,12 @@ impl Explorer {
             .retain(|c| rendered.contains(c));
         self.ever_drawn_off_view
             .extend(self.kept_off_view(&target.tiles));
-        self.ever_kept_under_failed
-            .extend(after.iter().filter(|c| target.is_under_failed(**c)));
+        let kept: Vec<Coords> = after
+            .iter()
+            .copied()
+            .filter(|c| self.is_kept_under_failed(*c))
+            .collect();
+        self.ever_kept_under_failed.extend(kept);
         for &c in after.difference(&before) {
             if self.starts_under_absent_below_failed(c, &target, &failed) {
                 self.started_under_absent_below_failed.insert(c);
@@ -938,6 +1072,8 @@ impl Explorer {
                 .any(|a| target.tiles.contains(&a))
         };
         let started: Vec<Coords> = after.difference(before).copied().collect();
+        let kept_under_failed = after.iter().any(|c| self.is_kept_under_failed(*c));
+        let absent = self.mock().absent.clone();
         let drawn_outside_frustum = self.variant.texturized
             && after.iter().any(|c| {
                 let probe = self.probe_full(*c);
@@ -954,13 +1090,13 @@ impl Explorer {
             .any(|c| before.iter().any(|d| is_under(*d, *c)));
         reach.zoom_out_hold |= before.intersection(after).any(has_selected_ancestor);
         reach.zoom_out_after_first_draw |= before.difference(previous).any(has_selected_ancestor);
-        reach.kept_under_failed |= after.iter().any(|c| target.is_under_failed(*c));
+        reach.kept_under_failed |= kept_under_failed;
         let is_kept_under_absent = |c: &Coords| {
             ancestors_and_self(*c).skip(1).any(|f| {
                 target.failed.contains(&f)
                     && ancestors_and_self(f)
                         .skip(1)
-                        .any(|x| target.absent.contains(&x) && !target.is_under_failed(x))
+                        .any(|x| absent.contains(&x) && !target.is_under_failed(x))
             })
         };
         reach.kept_under_absent |= after.iter().any(is_kept_under_absent);
@@ -1055,6 +1191,7 @@ impl Explorer {
             if !covered.is_empty()
                 && self.probe(p).is_none_or(|sse| sse > max_sse)
                 && !replaces_kept_tiles
+                && !self.is_parent_over_kept(p, selection)
                 && !is_selected_outside_frustum
                 && !texturized_fallback_over_drawn
             {
@@ -1063,12 +1200,14 @@ impl Explorer {
                 ));
             }
         }
-        // Tiles under a selected one may fill its area while it loads.
+        // Tiles under a selected one may fill its area while it loads; under
+        // a selected one that failed for good, the uppermost loaded tile on
+        // each path stands in for it.
         for &c in after.difference(before) {
-            let starts_under_failed_tile =
-                self.masked.masks(KnownBug::StartsUnderFailedTile) && selection.is_under_failed(c);
             if !ancestors_and_self(c).any(|a| target.contains(&a))
-                && !starts_under_failed_tile
+                && !self.is_kept_under_failed(c)
+                && !self.is_under_hidden_kept(c)
+                && !self.is_parent_over_kept(c, selection)
                 && !self.starts_under_absent_below_failed(c, selection, failed)
                 && !self.is_texturized_fallback(c, target)
             {
@@ -1083,7 +1222,10 @@ impl Explorer {
                     "requests-only-selected: {c:?} was requested, but the source has no data there"
                 ));
             }
-            if !target.contains(c) && !self.is_texturized_fallback(*c, target) {
+            if !target.contains(c)
+                && !self.is_texturized_fallback(*c, target)
+                && !self.is_parent_over_kept(*c, selection)
+            {
                 return Err(format!(
                     "requests-only-selected: {c:?} was requested, but the selection is {target:?}"
                 ));
@@ -1126,6 +1268,7 @@ impl Explorer {
                     .take_while(|a| *a != was)
                     .any(|a| failed.contains(&a))
                 && !selection.is_under_absent_alone(c)
+                && !ancestors_and_self(c).any(|a| self.is_parent_over_kept(a, selection))
                 && self.is_drawn_area(c)
             {
                 return Err(format!(
@@ -1236,27 +1379,61 @@ impl Explorer {
         let selection = self.selection();
         let target = &selection.tiles;
         let failed = self.mock().failed.clone();
-        // Tiles already drawn under a failed selected tile stay drawn while
-        // no selected tile above them is (no tile is drawn under a drawn
-        // one); the per-pass `draws-only-selected` checks that none starts
-        // there.
+        // Under a failed selected tile, the uppermost loaded tiles stand in
+        // for it, and nothing else is drawn there.
         let is_selected_or_kept = |c: &Coords| {
             target.contains(c)
-                || selection.is_under_failed(*c)
+                || self.is_kept_under_failed(*c)
+                || self.is_under_hidden_kept(*c)
+                || self.is_parent_over_kept(*c, &selection)
                 || self.started_under_absent_below_failed.contains(c)
                     && self.starts_under_absent_below_failed(*c, &selection, &failed)
         };
-        let empty_built = self.empty_built();
+        // A built tile with no features covers its area where it is
+        // selected or stands in for a failed one, unless a masked bug took a
+        // tile above it as the finest data or draws tiles under it instead.
         let shown: BTreeSet<Coords> = self
             .drawn
             .iter()
             .copied()
-            .chain(empty_built.intersection(target).copied())
+            .chain(self.empty_built().into_iter().filter(|c| {
+                target.contains(c)
+                    || self.is_kept_under_failed(*c)
+                        && !ancestors_and_self(*c).any(|a| self.is_parent_over_kept(a, &selection))
+                        && !self.drawn.iter().any(|d| {
+                            ancestors_and_self(*d).skip(1).any(|a| a == *c)
+                                && self.is_under_hidden_kept(*d)
+                        })
+            }))
             .collect();
-        if !target.is_subset(&shown) || !self.drawn.iter().all(is_selected_or_kept) {
+        // A kept tile unloaded since (evicted, or destroyed once hidden out
+        // of view) no longer stands in.
+        let built = self.built_tiles();
+        let empty = self.empty_built();
+        let mut kept_missing = false;
+        for (&s, kept) in &self.kept_under_failed {
+            for k in kept {
+                if !built.contains(k) || !self.is_in_view(*k) || shown.contains(k) {
+                    continue;
+                }
+                let drawn_under = || {
+                    self.drawn
+                        .iter()
+                        .any(|d| ancestors_and_self(*d).skip(1).any(|a| a == *k))
+                };
+                let hidden = self.masked.masks(KnownBug::KeptHiddenNotRedrawn)
+                    && (self.kept_hidden.get(&s).is_some_and(|h| h.contains(k))
+                        || empty.contains(k) && drawn_under());
+                let under_parent =
+                    ancestors_and_self(s).any(|a| self.is_parent_over_kept(a, &selection));
+                kept_missing |= !(hidden || under_parent);
+            }
+        }
+        if !target.is_subset(&shown) || kept_missing || !self.drawn.iter().all(is_selected_or_kept)
+        {
             return Err(format!(
-                "settled-selection-is-sse-rule: settled on {:?}, but the selection is {target:?} with the failed {:?}",
-                self.drawn, selection.failed
+                "settled-selection-is-sse-rule: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?}",
+                self.drawn, selection.failed, self.kept_under_failed
             ));
         }
         let (max_zoom, _) = self.config();
@@ -1266,6 +1443,8 @@ impl Explorer {
             // without data at the source.
             let has_no_data = ancestors_and_self(c).any(|a| {
                 failed.contains(&a)
+                    && !ancestors_and_self(c)
+                        .any(|k| self.is_kept_under_failed(k) && shown.contains(&k))
                     || selection.budget_culled.contains(&a)
                     || selection.absent.contains(&a)
             });
@@ -1293,8 +1472,9 @@ impl Explorer {
     }
 
     /// `settled-drape-sources-stable`: once settled, a pass with
-    /// nothing changed changes no drape source, so the drape is not resolved
-    /// again.
+    /// nothing changed changes no drape source and bumps no revision the
+    /// drape resolve keys on: a change is signalled only when the recorded
+    /// source differs after the pass, so the drape is not resolved again.
     pub(super) fn check_settled_drape_sources_stable(&mut self) -> Result<(), String> {
         // user: settled-drape-sources-stable
         let revision = self.app.world().resource::<VectorResolveRevision>().0;
@@ -1345,7 +1525,7 @@ impl Explorer {
             // scenes under a failed tile drape until evicted).
             let is_kept = |s: Coords| {
                 ancestors_and_self(s).any(|a| {
-                    shown.contains(&a) && selection.is_under_failed(a)
+                    shown.contains(&a) && self.is_kept_under_failed(a)
                         || selection.is_under_failed(absent)
                             && self.ever_kept_under_failed.contains(&a)
                 })

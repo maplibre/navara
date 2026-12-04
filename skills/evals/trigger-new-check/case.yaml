@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-new-check",
+  "description": "AGENTS.md close call: a new check, harness or skill is navara-harness-design, not navara-verify.",
+  "tags": [
+    "navara-harness-design",
+    "navara-verify"
+  ],
+  "execution": {
+    "prompt": "Add a check script that fails when a test tagged `standard:` names a spec missing from spec-sources.md.",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-harness-design-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-harness-design\""
+    }
+  ]
+}

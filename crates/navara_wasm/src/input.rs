@@ -13,6 +13,9 @@ pub struct Input {
     pub key: Option<String>,
     pub id: Option<i32>,
     pub terrain_distance: Option<f64>,
+    /// Whether `terrain_distance` was measured at the camera's present pose;
+    /// absent when the event carries no distance sample.
+    pub terrain_distance_current: Option<bool>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]

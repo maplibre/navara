@@ -4,6 +4,11 @@ import {
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
+import {
+  createLoadSequence,
+  exposeDebugProbe,
+  waitIdle,
+} from "@navaramap/three-testing";
 import { Matrix3, Matrix4, Vector3 } from "three";
 import { Pane } from "tweakpane";
 
@@ -67,6 +72,8 @@ let pickedBatchId: number | undefined;
 
 let source: ReturnType<typeof view.addSource> | undefined;
 let layer: ReturnType<typeof view.addLayer> | undefined;
+/** Settled by the load that framed the camera last. */
+const loads = createLoadSequence();
 
 type TilesetJson = {
   asset?: { version?: string };
@@ -76,8 +83,11 @@ type TilesetJson = {
   };
 };
 
+let framedTileset: TilesetJson | undefined;
+
 /** Frames the root bounding volume, honoring the root transform. */
 function frameTileset(tileset: TilesetJson) {
+  framedTileset = tileset;
   const { boundingVolume: bv, transform } = tileset.root;
   const m = transform ? new Matrix4().fromArray(transform) : new Matrix4();
   let target: { lng: number; lat: number; height: number };
@@ -127,6 +137,7 @@ let loaded: { url: string; note: string } | undefined;
 
 async function load(url: string, note = "") {
   loaded = { url, note };
+  const seq = loads.begin();
   layer?.delete();
   source?.delete();
   params.note = note;
@@ -187,10 +198,14 @@ async function load(url: string, note = "") {
 
   try {
     const tileset = (await (await fetch(url)).json()) as TilesetJson;
+    if (!loads.isLatest(seq)) return;
     params.asset = tileset.asset?.version ?? "?";
     frameTileset(tileset);
+    loads.settle(seq);
   } catch (e) {
+    if (!loads.isLatest(seq)) return;
     params.asset = `fetch failed: ${e}`;
+    loads.end(seq);
   }
   pane.refresh();
 }
@@ -273,6 +288,56 @@ view.on("featureClick", (info) => {
     layer?.forceUpdate();
   }
 });
+
+exposeDebugProbe(
+  view,
+  () => ({
+    dataset: params.dataset,
+    datasets: DATASETS.map((d) => `${d.group}/${d.name}`),
+    datasetUrls: DATASETS.map((d) => ({
+      id: `${d.group}/${d.name}`,
+      url: d.url,
+      expect: d.expect,
+    })),
+    expect:
+      DATASETS.find((d) => `${d.group}/${d.name}` === params.dataset)?.expect ??
+      "",
+    loadSeq: loads.state.started,
+    framedSeq: loads.state.settled,
+    features: params.features,
+    asset: params.asset,
+    tileset: params.tileset,
+    picked: params.picked,
+    layer: !!layer,
+  }),
+  {
+    select(id: string) {
+      const seq = loads.state.started;
+      params.dataset = id;
+      // Refreshing fires the binding's change handler when the value changed.
+      pane.refresh();
+      if (loads.state.started === seq) loadSelected();
+    },
+    clear() {
+      layer?.delete();
+      source?.delete();
+      layer = undefined;
+      source = undefined;
+      loads.invalidate();
+    },
+    setMaterial(patch: Partial<typeof material>) {
+      Object.assign(material, patch);
+      pane.refresh();
+      layer?.update({ model: modelProps() });
+    },
+    /** Moves the camera back onto the loaded tileset (for pick checks). */
+    frame() {
+      if (framedTileset) frameTileset(framedTileset);
+    },
+    // The tileset.json fetch that frames the camera is the page's own.
+    settle: (timeoutMs: number) => waitIdle(view, timeoutMs, loads),
+  },
+);
 
 if (params.url) {
   void load(params.url);

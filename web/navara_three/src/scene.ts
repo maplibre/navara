@@ -29,6 +29,37 @@ export type Scenes = {
   skyEnvMap: Scene;
 };
 
+/**
+ * Holds the globe scene's terrain tiles an update hid: ancestors hidden
+ * behind their children and the tiles of the retention pool, thousands of
+ * them under a memory budget. Nothing under it is drawn, so the define
+ * stamping, three's matrix update and its render lists skip it whole. It
+ * stays in the globe scene, where `traverse` still reaches the hidden tiles.
+ */
+export class HiddenTileGroup extends Group {
+  constructor() {
+    super();
+    this.visible = false;
+  }
+
+  // Its transform is the identity and nothing under it is drawn; the render
+  // that follows a tile's move back to the globe scene updates its matrices.
+  override updateMatrixWorld(): void {}
+}
+
+const hiddenTileGroups = new WeakMap<Scene, HiddenTileGroup>();
+
+/** The {@link HiddenTileGroup} of a globe scene, added to it on first use. */
+export function hiddenTileGroup(globe: Scene): HiddenTileGroup {
+  let group = hiddenTileGroups.get(globe);
+  if (!group) {
+    group = new HiddenTileGroup();
+    globe.add(group);
+    hiddenTileGroups.set(globe, group);
+  }
+  return group;
+}
+
 export class TileScene extends Scene {
   layerId: string;
   layerIndex: number;

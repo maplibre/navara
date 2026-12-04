@@ -86,9 +86,10 @@ const createCamera = () => {
   return camera;
 };
 
-// x/y are client coordinates
-// (MouseEvent.clientX/clientY), so the picked texel is the one under the
-// pointer wherever the canvas sits on the page.
+// A position pick at client coordinates (MouseEvent.clientX/clientY) returns
+// the point of the surface drawn under them, wherever the canvas sits on the
+// page, within the precision of the active depth mode at that distance (the
+// logarithmic depth suite below).
 describe("TerrainPicker client coordinates", () => {
   const offset = { left: 300, top: 50 };
   const points = [

@@ -1,0 +1,58 @@
+{
+  "reference": "ultra",
+  "maskFrom": "nocloud",
+  "configs": [
+    {
+      "name": "ultra",
+      "set": {
+        "qualityPreset": "ultra"
+      }
+    },
+    {
+      "name": "high",
+      "set": {
+        "qualityPreset": "high"
+      }
+    },
+    {
+      "name": "medium",
+      "set": {
+        "qualityPreset": "medium"
+      }
+    },
+    {
+      "name": "low",
+      "set": {
+        "qualityPreset": "low"
+      }
+    },
+    {
+      "name": "high-res0.75",
+      "set": {
+        "qualityPreset": "high",
+        "resolutionScale": 0.75
+      }
+    },
+    {
+      "name": "high-res0.5",
+      "set": {
+        "qualityPreset": "high",
+        "resolutionScale": 0.5
+      }
+    },
+    {
+      "name": "high-iter150",
+      "set": {
+        "qualityPreset": "high",
+        "maxIterationCount": 150
+      }
+    },
+    {
+      "name": "nocloud",
+      "set": {
+        "coverage": 0
+      }
+    }
+  ],
+  "shots": 8
+}
