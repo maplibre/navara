@@ -16,6 +16,7 @@ import {
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
 import { TileJsonPlugin } from "@navaramap/three-plugins";
+import { exposeDebugProbe, waitIdle } from "@navaramap/three-testing";
 import { Vector2, type Vector3 } from "three";
 
 import {
@@ -292,6 +293,19 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
     onChange,
   });
   timeline.setEnabled(initialColoring.extent === "frame");
+
+  exposeDebugProbe(
+    view,
+    () => ({ dataset: datasetKey, steps: stepTimes.length, frame }),
+    {
+      /**
+       * Moves the time slider to `minutes` after the first step; throws
+       * while the coloring shows the whole flood and the slider is off.
+       */
+      setMinutes: timeline.input,
+      settle: (timeoutMs: number) => waitIdle(view, timeoutMs),
+    },
+  );
 
   view.attribution?.add([
     TERRAIN,

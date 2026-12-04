@@ -221,7 +221,12 @@ pub struct CameraControlUpdateEvent {
     /// Default: `2.0`
     #[wasm_bindgen(js_name = spinSpeed)]
     pub spin_speed: Option<FloatType>,
-    /// Multiplier for scroll wheel zoom speed.
+    /// Multiplier for scroll wheel and pinch zoom speed. Outside follow mode,
+    /// one input moves the camera at most half way to the surface at the
+    /// center of the view (straight down when the view misses the globe), and
+    /// zooming out at most doubles that distance. Zooming in stops at the near
+    /// plane distance from that surface. A camera below the ellipsoid that
+    /// looks down comes back above it with one zoom-out.
     ///
     /// Default: `0.6`
     #[wasm_bindgen(js_name = zoomSpeed)]
@@ -231,7 +236,9 @@ pub struct CameraControlUpdateEvent {
     /// Default: `500.0`
     #[wasm_bindgen(js_name = spinDuration)]
     pub spin_duration: Option<f32>,
-    /// Duration (in milliseconds) for zoom inertia animation after scroll wheel input.
+    /// Duration (in milliseconds) over which one scroll wheel or pinch input
+    /// moves the camera. It does not change how far the camera moves. `0` or
+    /// less moves it at once.
     ///
     /// Default: `100.0`
     #[wasm_bindgen(js_name = zoomDuration)]

@@ -173,11 +173,15 @@ impl Core {
             return;
         };
 
+        // The frontend attaches a sample (with `terrain_distance_current`) to
+        // the events that start a gesture or zoom, unless it cannot apply.
         if matches!(
             input.r#type,
             InputType::MouseDown | InputType::Wheel | InputType::TouchStart
-        ) {
-            self.app.set_terrain_pick_distance(input.terrain_distance);
+        ) && let Some(current) = input.terrain_distance_current
+        {
+            self.app
+                .set_terrain_pick_distance(input.terrain_distance, current);
         }
 
         // Re-anchor the cursor position on mousedown: while the window is
@@ -1239,6 +1243,14 @@ impl Core {
         })
     }
 
+    /// How this module was compiled, for test tools that must not time an
+    /// unoptimized build: `"dev"`, `"debug"` or `"release"` (see
+    /// [`build_kind`]).
+    #[wasm_bindgen(js_name = buildKind)]
+    pub fn build_kind(&self) -> String {
+        build_kind(cfg!(debug_assertions), cfg!(feature = "debug")).to_owned()
+    }
+
     #[wasm_bindgen(js_name = setGlobeTransparent)]
     pub fn set_globe_transparent(&mut self, value: bool) {
         self.app.set_globe_transparent(value);
@@ -1280,6 +1292,31 @@ impl Core {
     }
 
     // === Globe definition ===
+}
+
+/// `"dev"` for the unoptimized dev profile (debug assertions on), whatever
+/// its features; otherwise `"debug"` with the `debug` feature (logging and
+/// the panic hook) and `"release"` without.
+fn build_kind(debug_assertions: bool, debug_feature: bool) -> &'static str {
+    match (debug_assertions, debug_feature) {
+        (true, _) => "dev",
+        (false, true) => "debug",
+        (false, false) => "release",
+    }
+}
+
+#[cfg(test)]
+mod build_kind_tests {
+    use super::build_kind;
+
+    #[test]
+    fn dev_profile_reads_dev_even_with_the_debug_feature() {
+        // `cargo make build-dev-all` builds the dev profile with `--features debug`.
+        assert_eq!(build_kind(true, true), "dev");
+        assert_eq!(build_kind(true, false), "dev");
+        assert_eq!(build_kind(false, true), "debug");
+        assert_eq!(build_kind(false, false), "release");
+    }
 }
 
 #[wasm_bindgen(js_name = generateId)]

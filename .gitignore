@@ -56,3 +56,10 @@ externals
 *.sw?
 
 promo-captures/*
+
+# Network cache of the navara-testing CLI (created in the working directory)
+.navara-testing/
+
+# Mutation runs (scripts/mutants.mjs)
+.mutants/
+.stryker-tmp/

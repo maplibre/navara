@@ -127,6 +127,75 @@ describe("RustStyleEngine", () => {
     });
   });
 
+  describe("global state", () => {
+    const stateEngine = new RustStyleEngine();
+    stateEngine.setGlobalState({ size: 4, kinds: ["park", "forest"] });
+    const radiusSpec = { type: "number" as const };
+
+    it("reads the global state in a value function", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["*", 2, ["global-state", "size"]],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(8);
+    });
+
+    it("reads the global state in a filter", () => {
+      const filter = stateEngine.createFilter(
+        ["in", ["get", "kind"], ["global-state", "kinds"]],
+        "circle",
+        "Point",
+      );
+      expect(filter({ properties: { kind: "forest" } })).toBe(true);
+      expect(filter({ properties: { kind: "water" } })).toBe(false);
+    });
+
+    it("compiles expressions that do not read the state beside ones that do", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["+", ["get", "n"], 1],
+        radiusSpec,
+      );
+      expect(radius({ properties: { n: 2 } })).toBe(3);
+
+      const filter = stateEngine.createFilter(
+        [
+          "all",
+          ["==", ["get", "kind"], "park"],
+          ["in", "park", ["global-state", "kinds"]],
+        ],
+        "circle",
+        "Point",
+      );
+      expect(filter({ properties: { kind: "park" } })).toBe(true);
+      const plainFilter = stateEngine.createFilter(
+        ["==", ["get", "kind"], "park"],
+        "circle",
+        "Point",
+      );
+      expect(plainFilter({ properties: { kind: "park" } })).toBe(true);
+    });
+
+    it("copies the global state it is given", () => {
+      const state = { size: 4 };
+      const copyingEngine = new RustStyleEngine();
+      copyingEngine.setGlobalState(state);
+      state.size = 10;
+      const radius = copyingEngine.createValueFn<number>(
+        ["global-state", "size"],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(4);
+    });
+
+    it("reads an undeclared key as null", () => {
+      const radius = stateEngine.createValueFn<number>(
+        ["coalesce", ["global-state", "missing"], 3],
+        radiusSpec,
+      );
+      expect(radius({ properties: {} })).toBe(3);
+    });
+  });
+
   describe("getPaintSpec", () => {
     it("should return spec for valid property", () => {
       const spec = engine.getPaintSpec("fill", "fill-color");

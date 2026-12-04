@@ -985,7 +985,7 @@
       "status": "⚠️"
     },
     "state": {
-      "status": "❌"
+      "status": "⚠️ Defaults only; no API to change the state"
     },
     "light": {
       "status": "❌"
@@ -1009,7 +1009,7 @@
       "status": "✅"
     },
     "transition": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     }
   },
   "light": {
@@ -1064,10 +1064,10 @@
   },
   "transition": {
     "duration": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     },
     "delay": {
-      "status": "⚠️ Ignored; style changes apply immediately"
+      "status": "⚠️ Blends only the properties setPaintProperty lists; not data-driven values"
     }
   },
   "sprite": {
@@ -1080,7 +1080,7 @@
     "status": "✅"
   },
   "state": {
-    "status": "❌"
+    "status": "⚠️ Defaults only; no API to change the state"
   },
   "types": {
     "color": {

@@ -101,11 +101,11 @@ export function expressionUsesGeometryType(expr: unknown): boolean {
 }
 
 /**
- * Operators whose result can differ between features (or change without the
- * zoom changing), after MapLibre's `isFeatureConstant`. `global-state` and the
- * per-vertex/per-pixel inputs are included conservatively.
+ * Operators whose result can differ between features, after MapLibre's
+ * `isFeatureConstant`. The per-vertex/per-pixel inputs are included
+ * conservatively.
  */
-const FEATURE_DATA_OPERATORS = new Set([
+const FEATURE_OPERATORS = new Set([
   "get",
   "has",
   "properties",
@@ -114,7 +114,6 @@ const FEATURE_DATA_OPERATORS = new Set([
   "id",
   "within",
   "distance",
-  "global-state",
   "line-progress",
   "accumulated",
   "heatmap-density",
@@ -122,21 +121,31 @@ const FEATURE_DATA_OPERATORS = new Set([
 ]);
 
 /**
- * Check if an expression may read feature data. When it does not, its value
- * depends on zoom alone and is the same for every feature. Errs towards
- * `true`: an operator name inside a literal only costs caching.
+ * Check if an expression may read the feature. When it does not, its value is
+ * the same for every feature. Errs towards `true`: an operator name inside a
+ * literal only costs caching.
  */
-export function expressionUsesFeatureData(expr: unknown): boolean {
+export function expressionReadsFeature(expr: unknown): boolean {
   if (Array.isArray(expr)) {
     return (
-      (typeof expr[0] === "string" && FEATURE_DATA_OPERATORS.has(expr[0])) ||
-      expr.some(expressionUsesFeatureData)
+      (typeof expr[0] === "string" && FEATURE_OPERATORS.has(expr[0])) ||
+      expr.some(expressionReadsFeature)
     );
   }
   if (expr && typeof expr === "object") {
     // Legacy property and composite functions.
     if ("property" in expr) return true;
-    return Object.values(expr).some(expressionUsesFeatureData);
+    return Object.values(expr).some(expressionReadsFeature);
   }
   return false;
+}
+
+/**
+ * Check if an expression may read feature data or state. When it does not,
+ * its value depends on zoom alone and is the same for every feature.
+ * `global-state` counts conservatively, as it would change without the zoom
+ * changing once the state can be set.
+ */
+export function expressionUsesFeatureData(expr: unknown): boolean {
+  return expressionReadsFeature(expr) || expressionUsesState(expr);
 }

@@ -180,6 +180,16 @@ export const addTimeSlider = (options: {
   label.style.width = `${Math.ceil(widest)}px`;
 
   return {
+    /**
+     * Moves the slider to `value` as a user does: the input snaps it to its
+     * step and its input event applies it. Throws while the slider is
+     * disabled, when a user cannot move it.
+     */
+    input: (value: number) => {
+      if (slider.disabled) throw new Error("the time slider is disabled");
+      slider.value = String(value);
+      slider.dispatchEvent(new Event("input"));
+    },
     /** Greys the slider out and pauses it, or brings it back. */
     setEnabled: (enabled: boolean) => {
       if (!enabled) pause();

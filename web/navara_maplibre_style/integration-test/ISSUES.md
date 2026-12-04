@@ -108,6 +108,16 @@ only means both images are mostly background.
 - Cases: `text-anchor/*`, `text-offset/*`, `text-variable-anchor/*`,
   `text-variable-anchor-offset/*`, `text-radial-offset/basic`.
 
+### A background change does not blend
+
+Verified: `setPaintProperty` applies `background` (and `raster`, `hillshade`,
+`color-relief`) changes at once. The harness cannot show a blend either: it
+waits `wait <ms>` in real time and captures once the view is quiet, so a
+case expecting a frame part way through a transition sees the final value.
+
+- `background-color/transition`, `regressions/mapbox-gl-js#6706`: MapLibre
+  shows pink half way from red to white; Navara shows white.
+
 ## Style parsing and evaluation
 
 ### `within` always evaluates to false

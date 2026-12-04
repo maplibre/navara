@@ -63,10 +63,12 @@ function toStop(progress: number, value: unknown): LineGradientStop {
  * `lineMetrics: true`; for any other source this warns and returns
  * `undefined`, so the line draws with `line-color`. A layer with a
  * `line-pattern` also gets none, as MapLibre draws the pattern instead.
+ * `globalState` is the `{ key: value }` map `["global-state", key]` reads.
  */
 export function toLineGradient(
   styleLayer: StyleLayer,
   source: SourceLike,
+  globalState: Record<string, unknown> = {},
 ): LineGradientStop[] | undefined {
   if (styleLayer.type !== "line") return undefined;
   const paint = styleLayer.paint as Record<string, unknown> | undefined;
@@ -84,7 +86,12 @@ export function toLineGradient(
     return undefined;
   }
 
-  const compiled = createExpression(expression, "paint", LINE_GRADIENT_SPEC);
+  const compiled = createExpression(
+    expression,
+    "paint",
+    LINE_GRADIENT_SPEC,
+    globalState,
+  );
   if (compiled.result === "error") {
     console.warn(
       `Line layer "${styleLayer.id}": invalid line-gradient: ${compiled.value

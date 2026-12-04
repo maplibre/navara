@@ -1,0 +1,86 @@
+{
+  "name": "@navaramap/three-testing",
+  "type": "module",
+  "version": "0.0.0",
+  "description": "Probes, Vite hook and Playwright tools to verify and measure pages built on @navaramap/three (nightly builds only)",
+  "module": "dist/index.js",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./vite": {
+      "types": "./dist/vite.d.ts",
+      "default": "./dist/vite.js"
+    },
+    "./node": {
+      "types": "./dist/node/index.d.ts",
+      "default": "./dist/node/index.js"
+    },
+    "./bombadil": {
+      "types": "./dist/bombadil.d.ts",
+      "default": "./dist/bombadil.js"
+    }
+  },
+  "bin": {
+    "navara-testing": "./dist/cli.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "sideEffects": false,
+  "files": [
+    "src",
+    "dist",
+    "skills"
+  ],
+  "scripts": {
+    "type-check": "tsc && tsc -p tsconfig.examples.json",
+    "build": "pnpm type-check && rm -rf dist && tsc -p tsconfig.build.json",
+    "test": "vitest --passWithNoTests --watch=false",
+    "lint": "eslint . --fix",
+    "lint:check": "eslint .",
+    "format": "prettier --write --ignore-path ../../../.gitignore .",
+    "format:check": "prettier --check --ignore-path ../../../.gitignore ."
+  },
+  "license": "MIT OR Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/maplibre/navara.git",
+    "directory": "web/experimental/navara_three_testing"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "peerDependencies": {
+    "@antithesishq/bombadil": ">=0.8.0",
+    "playwright": ">=1.50.0",
+    "sharp": ">=0.33.0",
+    "vite": ">=7.0.0"
+  },
+  "peerDependenciesMeta": {
+    "@antithesishq/bombadil": {
+      "optional": true
+    },
+    "playwright": {
+      "optional": true
+    },
+    "sharp": {
+      "optional": true
+    },
+    "vite": {
+      "optional": true
+    }
+  },
+  "devDependencies": {
+    "@antithesishq/bombadil": "0.8.0",
+    "@cesium/engine": "26.5.0",
+    "@types/node": "26.6.6",
+    "fast-check": "4.10.2",
+    "playwright": "1.65.1",
+    "proj4": "2.23.0",
+    "sharp": "0.35.5"
+  }
+}

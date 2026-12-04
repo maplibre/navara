@@ -21,6 +21,8 @@ declare global {
     harness: {
       state: HarnessState;
       run: (style: object | string) => Promise<void>;
+      /** A `setPaintProperty` operation of the case's `metadata.test`. */
+      setPaintProperty: (layerId: string, name: string, value: unknown) => void;
     };
   }
 }
@@ -154,7 +156,8 @@ async function run(input: object | string) {
   view.atmosphere.date = SUN_DATE;
   view.atmosphere.setElevationAt(SUN_REFERENCE, { lng, lat });
   view.addPlugin(new DefaultPlugin());
-  view.addPlugin(new MapLibreStylePlugin(style, { forceMapLibreFov: true }));
+  plugin = new MapLibreStylePlugin(style, { forceMapLibreFov: true });
+  view.addPlugin(plugin);
   await view.init();
   view.addLight({
     // A fixed white sun; MapLibre casts no shadows.
@@ -170,4 +173,10 @@ async function run(input: object | string) {
   }
 }
 
-window.harness = { state, run };
+let plugin: MapLibreStylePlugin | undefined;
+
+function setPaintProperty(layerId: string, name: string, value: unknown) {
+  plugin?.setPaintProperty(layerId, name, localizeUrls(value));
+}
+
+window.harness = { state, run, setPaintProperty };

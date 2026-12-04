@@ -1,0 +1,29 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-pr-missing-tests",
+  "description": "AGENTS.md close call: reviewing someone else's diff or PR for missing tests is navara-verify (\"Reviewing a change\"); navara-code-review may also load for its preflight.",
+  "tags": [
+    "navara-verify",
+    "navara-code-review"
+  ],
+  "execution": {
+    "prompt": "An outside contributor opened PR #1201, which changes the terrain upsampling. Does its diff have the tests it needs?",
+    "max_turns": 6,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-verify-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-verify\""
+    }
+  ]
+}

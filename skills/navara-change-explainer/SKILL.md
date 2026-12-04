@@ -81,11 +81,70 @@ Draw what the reader sees, following the
   by variable names.
 - Label a transition with what happens ("a new value arrives"), and put its
   condition in brackets ("[with a timing]").
-- Keep to about 20 arrows. Merge states that behave the same, and list the
-  transitions left out under the chart.
-- Before drawing a transition, find it in the code. Drawing the chart is a
-  review: an edge that cannot be found, or a state that cannot be left, is an
+- Keep to about 20 arrows. Merge states that behave the same.
+
+### From a model
+
+When the change has a Quint model, or a proptest state exploration that
+writes a trace, generate the chart from its state graph with
+[scripts/statechart.mjs](scripts/statechart.mjs) and a view; do not draw it.
+
+```bash
+node skills/navara-change-explainer/scripts/statechart.mjs model.qnt \
+  --main=<module> --view=view.mjs --invariant='<name>=<quint expression>' --out=<dir>
+NAVARA_EXPLORATION_TRACE=<dir>/steps.jsonl cargo test -p navara_cesium3dtiles lifecycle_tests
+node skills/navara-change-explainer/scripts/statechart.mjs <dir>/steps.jsonl \
+  --view=view.mjs --out=<dir>
+```
+
+It samples the model (`--traces`, `--max-steps`, `--seed`) or reads ITF
+traces or exploration JSONL (`{"case","from","step","args","to","broken"}`
+per step), and writes `chart.mmd` and `report.md`.
+
+An exploration writes the JSONL to the path `NAVARA_EXPLORATION_TRACE`
+names only when its code reads the variable, which
+`rg -l NAVARA_EXPLORATION_TRACE crates` lists (the 3D Tiles lifecycle
+exploration, `crates/navara_cesium3dtiles/src/lifecycle_tests/`). Give the
+path absolute, in an existing directory: cargo runs the test in the
+crate's directory. For an exploration that writes no trace, draw the chart
+as [Without a model](#without-a-model) says, each transition found in the
+exploration's steps or the code.
+
+- The view exports `state(vars)`: a label, an array for a path of parent
+  states, or an object of region to label for parallel regions; and
+  `step(action, from, to, picks)`: the arrow label, or `null` to hide the
+  step. Optional: `group(vars)` and `groupStyles` to color states,
+  `invariants` (reader words per invariant, shown as a note), `title` (the
+  state around parallel regions). Examples:
+  [references/views/](references/views/).
+- Steps with the same chart states and label share one arrow; an arrow every
+  state inside a parent has leaves the parent instead.
+- The tool exits with 1 when a label is code or breaks Mermaid, a state
+  cannot be reached by arrows from a start state, a state with a step out has
+  no arrow out, only some steps between two states are hidden, a chart state
+  merges model states that break different invariants or that `group` puts
+  in different groups, there are more than `--max-arrows` (20) arrows, or the
+  generated chart has a keyword ID or a `{`, `}` or `;` (the view's `title`
+  included). Fix the view until it exits with 0.
+- Check an invariant in the scope of the chart: a chart of one entity takes
+  the one-entity form of a global invariant (`--invariant name=expr`).
+- An exploration marks only the checks that failed; a masked known bug is not
+  broken, so show it with `group`.
+- The runs are samples. A Quint run ends when the step is disabled for its
+  random picks, so read the average run length in the report: an arrow
+  missing from the chart may only be unsampled.
+- A state no sampled step leaves, other than an intended end, is an
   evaluation point.
+- Replay every bug path of the report against the code as a test, or point to
+  the known-bug test that already does. A path that does not reproduce means
+  the model is wrong.
+
+### Without a model
+
+Draw the chart by hand and list the transitions left out under it. Before
+drawing a transition, find it in the code. Drawing the chart is a review: an
+edge that cannot be found, or a state that cannot be left, is an evaluation
+point.
 
 ## Check before publishing
 
@@ -101,7 +160,33 @@ It parses each `pre.mermaid` with Mermaid (Playwright from
 screenshots the section. Read the screenshot: a diagram that parses can still
 have overlapping labels.
 
+A generated statechart goes into the page as `chart.mmd` is, and only when
+`statechart.mjs` exited with 0.
+
+## Reader check
+
+The reader never saw the session, so test the page on someone who did not
+either, before the hand-off:
+
+1. Write 5 to 10 questions the reader needs answered to judge the change,
+   from the Rules, Public API, Usage and Evaluation points sections ("What
+   does a caller see when …?", "Why was … not taken?"). Note each answer
+   and the `file:line` that settles it; they stay out of the brief.
+2. Give a fresh agent (a fresh type such as `general-purpose`, never a
+   fork) only the page's HTML file and the questions, and tell it to read
+   nothing else. It answers each from the page, quoting the passage used,
+   or says the page does not answer it; then it lists the terms it had to
+   guess, what it assumed, and passages that contradict each other.
+3. Compare its answers with yours. A wrong answer, a missing one or a
+   guessed term that the page causes is fixed in that section. One that
+   the change itself causes (a docs page, a type or a name that says what
+   the code does not do) becomes a *Fix* card. Republish, and give the
+   questions that failed to a new agent once more.
+
 ## Hand-off
 
 Reply with the link and the evaluation points that need a decision, one line
-each. When the reader decides, update the page in the same file.
+each. Say how many reader-check questions were answered right before and
+after the fixes. For a generated statechart, add its coverage line and the
+hidden steps from `report.md`. When the reader decides, update the page in
+the same file.

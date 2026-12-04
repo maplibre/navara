@@ -209,6 +209,39 @@ const plugin = new MapLibreStylePlugin(styleJson, {
 
 ## メソッド
 
+### setPaintProperty() :since[0.3.2]
+
+```typescript
+setPaintProperty(layerId: string, name: string, value: unknown): void
+```
+
+スタイルレイヤーの paint プロパティを設定します。MapLibre の `map.setPaintProperty` と同じ働きです。`value` にはスタイルと同じく値か式を渡します。`null` または `undefined` を渡すと既定値に戻ります。`fill-color-transition` のように名前が `-transition` で終わるときは、そのプロパティの以後の変更のタイミングを設定します。今と同じ値を設定しても何も変わりません。存在しないレイヤー、レイヤーの種類にないプロパティ、不正な値は警告を出し、何も変えません。
+
+次のプロパティに新しい値を設定すると、レイヤーが表示している値から新しい値へ `cubic-in-out` の曲線で補間します。時間はそのプロパティの `-transition`、なければスタイルのルートの `transition`（既定は 300 ms、遅延なし）に従います。補間中に新しいタイルやズームで現れた地物は、同じ時点の値で表示されます。
+
+| レイヤー         | 補間するプロパティ                                                                                        |
+| ---------------- | --------------------------------------------------------------------------------------------------------- |
+| `fill`           | `fill-color`、`fill-opacity`                                                                              |
+| `fill-extrusion` | `fill-extrusion-color`、`fill-extrusion-opacity`、`fill-extrusion-base`、`fill-extrusion-height`          |
+| `line`           | `line-color`、`line-opacity`、`line-width`                                                                |
+| `circle`         | `circle-color`、`circle-opacity`                                                                          |
+| `symbol`         | `text-color`、`text-opacity`、`icon-color`、`icon-opacity`                                                |
+
+そのほかの paint プロパティ、`raster`、`background`、`hillshade`、`color-relief` レイヤーのすべてのプロパティ、地物のデータを読む値（`["get", ...]`、`["id"]` など）への変更とそうした値からの変更は、すぐに反映されます。`fill`、`fill-extrusion`、`line`、`circle`、`symbol` レイヤーに新しい値を設定すると、レイヤーの読み込み済みの地物をすべて 1 回評価し直します。
+
+maplibre-gl-js と補間が異なる点は次のとおりです。
+
+- 同じプロパティの補間中に変更すると、その時点で表示している値から補間を始めます。maplibre-gl-js は、動き続ける前の補間から始めます。
+- 地物のデータを読む値からの変更はすぐに反映されます。maplibre-gl-js は、補間が終わるはずの時点まで古い値を表示し続けます。
+- 色はリニア RGB で補間します。maplibre-gl-js は sRGB の値で補間するので、補間の途中の色は maplibre-gl-js より明るくなります。
+- 変更には、それより前に設定した `-transition` が使われます。maplibre-gl-js は、次のフレームまでに後から設定したものも使います。
+- 色のアルファとレイヤーの不透明度のプロパティは、1 つの不透明度になります。両方を同時に異なるタイミングで変えると、不透明度は最後に終わるタイミングに従います。
+
+```typescript
+plugin.setPaintProperty("water", "fill-color-transition", { duration: 1000 });
+plugin.setPaintProperty("water", "fill-color", "#3366ff");
+```
+
 ### dispose()
 
 ```typescript

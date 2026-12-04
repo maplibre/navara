@@ -1,0 +1,9 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "paths": {
+      "@navaramap/three-testing/bombadil": ["./src/bombadil.ts"]
+    }
+  },
+  "include": ["examples"]
+}

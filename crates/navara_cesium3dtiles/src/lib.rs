@@ -45,6 +45,8 @@ mod feature_table;
 mod glb;
 mod gltf_features;
 mod i3dm;
+#[cfg(test)]
+mod lifecycle_tests;
 mod pnts;
 mod tile_content_parser;
 
