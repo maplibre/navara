@@ -27,7 +27,9 @@
 //                      [workspace.metadata.tools] (scripts/tools.mjs), and a
 //                      workflow feeds install-action from a step that runs
 //                      `node scripts/tools.mjs list` (`tool: ${{
-//                      steps.<id>.outputs.<name> }}`)
+//                      steps.<id>.outputs.<name> }}`), in the one shape
+//                      fromToolTable names; any other spelling is a
+//                      dep-readable finding
 // Checks on the change (against the merge base of --base, by default
 // upstream/main, origin/main or main; --all checks everything):
 //   dep-source         a name the base had only as the repository's own
@@ -60,7 +62,8 @@
 // or require_tool (scripts/require-tool.sh), that the base neither
 // installed, declared, had in its table nor had as a crate. Test files hold
 // fixtures and are not read for declarations; a `cargo install --path` is
-// the repository's own.
+// the repository's own. A binary a script runs without requireTool or
+// require_tool is not seen: review reads the spawn calls.
 //
 // Workspace packages (`workspace:`, `link:`, `file:`, `portal:`) and path or
 // `workspace = true` crates inside the checkout are the repository's own and
@@ -468,7 +471,8 @@ const isWorkflow = (f) => /^\.github\/.*\.ya?ml$/.test(f) || /(^|\/)action\.ya?m
 /**
  * Keys of a block-style YAML text with their path from the top level; a list
  * item is a `-<line>` segment, so the keys of one item share a prefix. A
- * block scalar (`|`, `>`) is one value, its lines joined, marked `block`; a
+ * block scalar (`|`, `>`) is one value, its lines joined, with its
+ * indicator (`|`, `>-`, …) as `block`; a
  * flow collection stays text, and a list item that is one is an entry whose
  * path ends at the item. Lines it cannot place are skipped: callers read
  * what they need from it and fail closed on the rest.
@@ -510,8 +514,8 @@ function yamlKeys(text) {
     out.push(entry);
     stack.push({ indent: at, key: entry.path.at(-1) });
     if (/^[|>][-+0-9]*$/.test(entry.value)) {
+      entry.block = entry.value;
       entry.value = "";
-      entry.block = true;
       block = { entry, indent: at };
     }
   });
@@ -650,28 +654,47 @@ function cargoInstalls(line, at) {
   return out;
 }
 
+/** The keys directly under `prefix`. */
+const childKeys = (keys, prefix) =>
+  keys.filter((k) => k.path.length === prefix.length + 1 && prefix.every((seg, i) => k.path[i] === seg));
+
 /**
- * Whether a `tool:` value is the output of an earlier step of the same job
- * whose `run` block is exactly the tools table's list and nothing else:
+ * Whether a `tool:` value is the table's tools: the output of an earlier step
+ * of the same job in exactly this shape, and nothing else read as it.
  *
- *   <name>=$(node scripts/tools.mjs list <crate>...)
- *   echo "<name>=$<name>" >> "$GITHUB_OUTPUT"
+ *   - id: <id>               (and `name:`, nothing else: no shell,
+ *     run: |                  working-directory, env, if, …)
+ *       <out>=$(node scripts/tools.mjs list <crate>...)
+ *       echo "<out>=$<out>" >> "$GITHUB_OUTPUT"
+ *
+ * with no `defaults` in the workflow or the job, and an install step whose
+ * `with:` holds only `tool` and `fallback: none`.
  */
 function fromToolTable(value, step, keys) {
   const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}$/.exec(value);
   if (!m) return false;
   const [, id, name] = m;
   const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
+  const withKeys = childKeys(keys, [...step.path.slice(0, -1), "with"]);
+  const fallback = withKeys.find((k) => k.path.at(-1) === "fallback");
+  if (withKeys.length !== 2 || !withKeys.some((k) => k.path.at(-1) === "tool") || unquote(fallback?.value ?? "") !== "none") return false;
+  // `defaults.run` (a shell or directory) changes how every run block runs.
+  const jobPath = step.path[0] === "jobs" ? step.path.slice(0, 2) : null;
+  if (keys.some((k) => (k.path.length === 1 && k.path[0] === "defaults") || (jobPath && childKeys(keys, jobPath).includes(k) && k.path.at(-1) === "defaults")))
+    return false;
   // The steps of one job share the path up to their list item.
   const job = step.path.slice(0, -2).join("\0");
   const idKey = keys.find(
     (k) => k.path.at(-1) === "id" && unquote(k.value) === id && k.path.slice(0, -2).join("\0") === job && k.line < step.line,
   );
-  const run = idKey && keys.find((k) => k.path.join("\0") === [...idKey.path.slice(0, -1), "run"].join("\0"));
+  if (!idKey) return false;
+  const listKeys = childKeys(keys, idKey.path.slice(0, -1));
+  if (!listKeys.every((k) => ["name", "id", "run"].includes(k.path.at(-1)))) return false;
+  const run = listKeys.find((k) => k.path.at(-1) === "run");
   const exact = new RegExp(
     `^${name}=\\$\\(node scripts/tools\\.mjs list(?: [A-Za-z0-9_-]+)+\\)\\necho "${name}=\\$${name}" >> "\\$GITHUB_OUTPUT"\\n*$`,
   );
-  return Boolean(run && exact.test(run.value));
+  return run?.block === "|" && exact.test(run.value);
 }
 
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */

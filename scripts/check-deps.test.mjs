@@ -260,6 +260,7 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
         `  - uses: taiki-e/install-action@${SHA} # v2`, // 9
         "    with:",
         "      tool: ${{ steps.tools.outputs.list }}",
+        "      fallback: none",
         "",
       ].join("\n"),
       "Cargo.toml": withTable(['new-tool = "1.0.0"']), // 6
@@ -1105,17 +1106,18 @@ test("install-action fed by a step that runs `node scripts/tools.mjs list` insta
     `  - uses: taiki-e/install-action@${SHA} # v2`,
     "    with:",
     `      tool: ${tool}`,
+    "      fallback: none",
   ];
   const r = run(
     repo({
       ".github/workflows/ci.yml": [
         "steps:",
         `  - uses: actions/checkout@${SHA} # v7`,
-        ...step("tools", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.tools.outputs.list }}"), // 3-9
-        ...step("other-id", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.nope.outputs.list }}"), // 10-16
-        ...step("other", ["list=$(cat tools.txt)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.other.outputs.list }}"), // 17-23
-        ...step("named", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "x=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.named.outputs.list }}"), // 24-30
-        ...step("env", ["list=$(node scripts/tools.mjs list cargo-make)"], "${{ env.TOOLS }}"), // 31-36
+        ...step("tools", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.tools.outputs.list }}"), // 3-10
+        ...step("other-id", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.nope.outputs.list }}"), // 11-18
+        ...step("other", ["list=$(cat tools.txt)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.other.outputs.list }}"), // 19-26
+        ...step("named", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "x=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.named.outputs.list }}"), // 27-34
+        ...step("env", ["list=$(node scripts/tools.mjs list cargo-make)"], "${{ env.TOOLS }}"), // 35-41
         "",
       ].join("\n"),
     }),
@@ -1123,7 +1125,7 @@ test("install-action fed by a step that runs `node scripts/tools.mjs list` insta
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(
     r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
-    ["dep-readable .github/workflows/ci.yml:16", "dep-readable .github/workflows/ci.yml:23", "dep-readable .github/workflows/ci.yml:30", "dep-readable .github/workflows/ci.yml:36"],
+    ["dep-readable .github/workflows/ci.yml:17", "dep-readable .github/workflows/ci.yml:25", "dep-readable .github/workflows/ci.yml:33", "dep-readable .github/workflows/ci.yml:40"],
   );
   assert.deepEqual(listed(r.err), ["action:taiki-e/install-action (.github/workflows/ci.yml:7)"]);
 });
@@ -1201,7 +1203,7 @@ test("a fed install-action takes only the exact list step of its own job: no app
     "          list=$(node scripts/tools.mjs list cargo-make)",
     `          ${echo}`,
   ];
-  const install = (tool) => [`      - uses: taiki-e/install-action@${SHA} # v2`, "        with:", `          tool: ${tool}`];
+  const install = (tool) => [`      - uses: taiki-e/install-action@${SHA} # v2`, "        with:", `          tool: ${tool}`, "          fallback: none"];
   const r = run(
     repo({
       ".github/workflows/ci.yml": [
@@ -1210,15 +1212,15 @@ test("a fed install-action takes only the exact list step of its own job: no app
         "    steps:",
         `      - uses: actions/checkout@${SHA} # v7`, // 4
         ...listStep("tools", 'echo "list=$list" >> "$GITHUB_OUTPUT"'), // 5-8
-        ...install("${{ steps.tools.outputs.list }}"), // 9-11
-        ...listStep("more", 'echo "list=$list, cargo-nextest@0.9.100" >> "$GITHUB_OUTPUT"'), // 12-15
-        ...install("${{ steps.more.outputs.list }}"), // 16-18
+        ...install("${{ steps.tools.outputs.list }}"), // 9-12
+        ...listStep("more", 'echo "list=$list, cargo-nextest@0.9.100" >> "$GITHUB_OUTPUT"'), // 13-16
+        ...install("${{ steps.more.outputs.list }}"), // 17-20
         "  b:",
         "    steps:",
-        ...install("${{ steps.tools.outputs.list }}"), // 21-23
+        ...install("${{ steps.tools.outputs.list }}"), // 23-26
         // A step after the install has not run when it starts.
-        ...install("${{ steps.later.outputs.list }}"), // 24-26
-        ...listStep("later", 'echo "list=$list" >> "$GITHUB_OUTPUT"'), // 27-30
+        ...install("${{ steps.later.outputs.list }}"), // 27-30
+        ...listStep("later", 'echo "list=$list" >> "$GITHUB_OUTPUT"'), // 31-34
         "",
       ].join("\n"),
     }),
@@ -1226,7 +1228,7 @@ test("a fed install-action takes only the exact list step of its own job: no app
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(
     r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
-    ["dep-readable .github/workflows/ci.yml:18", "dep-readable .github/workflows/ci.yml:23", "dep-readable .github/workflows/ci.yml:26"],
+    ["dep-readable .github/workflows/ci.yml:19", "dep-readable .github/workflows/ci.yml:25", "dep-readable .github/workflows/ci.yml:29"],
   );
 });
 
@@ -1240,4 +1242,61 @@ test("exits 2 when the checkout declares no tool, or its root Cargo.toml has no 
   // Without a root Cargo.toml there is no Cargo tool to record.
   const noRoot = run(repo({}, { "Cargo.toml": null, "crates/x/Cargo.toml": '[dependencies]\nserde = "1"\n' }));
   assert.equal(noRoot.status, 0, noRoot.out + noRoot.err);
+});
+
+// Every legal spelling of the step that feeds install-action: the exact
+// shape is the table's tools, and anything else cannot be read (a finding),
+// never accepted or read as absent.
+test("a fed install-action is read only in its allowlisted shape; every other spelling is a finding", () => {
+  const ok = "ok";
+  const RUN = ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'];
+  const rows = [
+    // [what, { top, job, list, run, with }, expected]
+    ["the literal block", {}, ok],
+    ["a name on the list step", { list: ["name: Read the tool versions"] }, ok],
+    ["fallback quoted", { with: ["fallback: 'none'"] }, ok],
+    ["if on the list step", { list: ["if: always()"] }],
+    ["shell on the list step", { list: ["shell: sh"] }],
+    ["working-directory pointing at another tools.mjs (trial A)", { list: ["working-directory: other"] }],
+    ["env on the list step", { list: ["env:", "  NODE_OPTIONS: --require=./x.js"] }],
+    ["continue-on-error on the list step", { list: ["continue-on-error: true"] }],
+    ["timeout-minutes on the list step", { list: ["timeout-minutes: 5"] }],
+    ["uses on the list step", { list: [`uses: actions/checkout@${SHA} # v7`] }],
+    ["with on the list step", { list: ["with:", "  a: b"] }],
+    ["a folded run (trial C)", { run: ">" }],
+    ["a stripped literal run", { run: "|-" }],
+    ["a kept literal run", { run: "|+" }],
+    ["defaults.run at workflow level", { top: ["defaults:", "  run:", "    shell: bash"] }],
+    ["defaults.run at job level", { job: ["    defaults:", "      run:", "        shell: bash"] }],
+    ["job defaults.run.working-directory and a step shell (trial B)", { job: ["    defaults:", "      run:", "        working-directory: other"], list: ["shell: sh"] }],
+    ["fallback cargo-install", { with: ["fallback: cargo-install"] }],
+    ["no fallback", { with: [] }],
+    ["checksum false", { with: ["fallback: none", "checksum: false"] }],
+  ];
+  for (const [what, { top = [], job = [], list = [], run: indicator = "|", with: extra = ["fallback: none"] }, expected] of rows) {
+    const lines = [
+      ...top,
+      "jobs:",
+      "  a:",
+      ...job,
+      "    steps:",
+      `      - uses: actions/checkout@${SHA} # v7`,
+      "      - id: tools",
+      ...list.map((l) => `        ${l}`),
+      `        run: ${indicator}`,
+      ...RUN.map((l) => `          ${l}`),
+      `      - uses: taiki-e/install-action@${SHA} # v2`,
+      "        with:",
+      "          tool: ${{ steps.tools.outputs.list }}",
+      ...extra.map((l) => `          ${l}`),
+      "",
+    ];
+    const toolLine = lines.indexOf("          tool: ${{ steps.tools.outputs.list }}") + 1;
+    const r = run(repo({ ".github/workflows/ci.yml": lines.join("\n") }));
+    if (expected === ok) assert.equal(r.status, 0, `${what}: ${r.out}${r.err}`);
+    else {
+      assert.equal(r.status, 1, `${what}: ${r.out}${r.err}`);
+      assert.match(r.out, new RegExp(`^dep-readable \\.github/workflows/ci\\.yml:${toolLine} cannot read the tools`, "m"), what);
+    }
+  }
 });
