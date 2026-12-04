@@ -811,10 +811,12 @@ for (const f of nowFiles.filter(isToolFile)) {
 // --- the tools table ----------------------------------------------------------------
 // An entry added, or one whose version changed, is a decision; a tool the base
 // installed elsewhere at the same version only moved into the table.
-const toolTable = readToolTable(existsSync(join(ROOT, TOOLS_FILE)) ? read(TOOLS_FILE) : "");
-if (!toolTable.present) cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
+// A checkout without a root Cargo.toml has no Cargo tools to record.
+const hasRootCargo = existsSync(join(ROOT, TOOLS_FILE));
+const toolTable = readToolTable(hasRootCargo ? read(TOOLS_FILE) : "");
+if (hasRootCargo && !toolTable.present) cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
 {
-  const text = read(TOOLS_FILE);
+  const text = hasRootCargo ? read(TOOLS_FILE) : "";
   const table = toolTable;
   const changedFile = values.all || atBase(TOOLS_FILE) !== text;
   for (const line of table.unreadable)

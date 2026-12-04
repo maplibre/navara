@@ -1222,9 +1222,10 @@ test("exits 2 when the checkout declares no tool, or its root Cargo.toml has no 
   const undeclared = run(repo({}, { "scripts/base.mjs": null }));
   assert.equal(undeclared.status, 2, undeclared.out + undeclared.err);
   assert.match(undeclared.err, /^check-deps: cannot read the tool declarations: no requireTool or require_tool call across the checkout$/m);
-  for (const [what, cargo] of [["no table", DEPS], ["no root Cargo.toml", null]]) {
-    const r = run(repo({}, { "Cargo.toml": cargo, "crates/x/Cargo.toml": '[dependencies]\nserde = "1"\n' }));
-    assert.equal(r.status, 2, what + r.out + r.err);
-    assert.match(r.err, /^check-deps: cannot read Cargo\.toml: no \[workspace\.metadata\.tools\] in the root Cargo\.toml$/m, what);
-  }
+  const noTable = run(repo({}, { "Cargo.toml": DEPS }));
+  assert.equal(noTable.status, 2, noTable.out + noTable.err);
+  assert.match(noTable.err, /^check-deps: cannot read Cargo\.toml: no \[workspace\.metadata\.tools\] in the root Cargo\.toml$/m);
+  // Without a root Cargo.toml there is no Cargo tool to record.
+  const noRoot = run(repo({}, { "Cargo.toml": null, "crates/x/Cargo.toml": '[dependencies]\nserde = "1"\n' }));
+  assert.equal(noRoot.status, 0, noRoot.out + noRoot.err);
 });
