@@ -149,6 +149,9 @@ pub(super) struct Reach {
     pub(super) reentered_built: bool,
     /// The `min_zoom` descent budget ran out on a tile in view.
     pub(super) budget_spent_in_view: bool,
+    /// A tile stayed drawn under a tile in view the `min_zoom` descent
+    /// budget left out.
+    pub(super) kept_under_budget_culled: bool,
     /// A selected tile parsed to no features.
     pub(super) empty_selected: bool,
     /// Drawn tiles under a selected tile the source has no data for were
@@ -182,7 +185,7 @@ pub(super) struct Reach {
 }
 
 impl Reach {
-    pub(super) const NAMES: [&'static str; 25] = [
+    pub(super) const NAMES: [&'static str; 26] = [
         "drawn",
         "zoom_in_handover",
         "zoom_out_handover",
@@ -199,6 +202,7 @@ impl Reach {
         "reentered_ready_unbuilt",
         "reentered_built",
         "budget_spent_in_view",
+        "kept_under_budget_culled",
         "empty_selected",
         "absent_hid_drawn",
         "stood_in_for_absent",
@@ -210,7 +214,7 @@ impl Reach {
         "root_held_unbuilt",
     ];
 
-    pub(super) fn flags(&self) -> [bool; 25] {
+    pub(super) fn flags(&self) -> [bool; 26] {
         [
             self.drawn,
             self.zoom_in_handover,
@@ -228,6 +232,7 @@ impl Reach {
             self.reentered_ready_unbuilt,
             self.reentered_built,
             self.budget_spent_in_view,
+            self.kept_under_budget_culled,
             self.empty_selected,
             self.absent_hid_drawn,
             self.stood_in_for_absent,
@@ -273,17 +278,24 @@ pub(super) struct Explorer {
     pub(super) holding: BTreeSet<Coords>,
     /// Those of them that left the view since.
     pub(super) left_view: BTreeSet<Coords>,
-    /// The tiles the descent budget left out in the last pass.
-    pub(super) budget_culled_before: Vec<Coords>,
+    /// Per tile in view the `min_zoom` descent budget leaves out, the tiles
+    /// drawn under it when it was left out and in every pass since: they
+    /// stay drawn while it is left out and they are in view. One hidden as
+    /// it left the view is not drawn again, as nothing descends there.
+    pub(super) kept_under_budget_culled: BTreeMap<Coords, BTreeSet<Coords>>,
+    /// Tiles kept drawn under a tile the descent budget left out, in any
+    /// pass since they were last destroyed.
+    pub(super) ever_kept_under_budget_culled: BTreeSet<Coords>,
     /// Tiles kept drawn outside the view since they were last destroyed.
     pub(super) ever_drawn_off_view: BTreeSet<Coords>,
     /// Tiles drawn standing in for a selected tile that failed for good, in
     /// any pass since they were last destroyed.
     pub(super) ever_kept_under_failed: BTreeSet<Coords>,
-    /// Tiles that started being drawn with
-    /// [`KnownBug::StartsUnderAbsentBelowFailed`] masked, since they were
-    /// last destroyed.
-    pub(super) started_under_absent_below_failed: BTreeSet<Coords>,
+    /// Tiles drawn where [`KnownBug::StartsUnderAbsentBelowFailed`], masked,
+    /// lets them be, since they were last destroyed: they started being
+    /// drawn there, or stayed drawn there once a tile the descent budget
+    /// left out stopped keeping them.
+    pub(super) drawn_under_absent_below_failed: BTreeSet<Coords>,
     /// Rendered tiles whose features were built while the tile sat in the
     /// retention pool, as a worker parse that lands late builds them: they
     /// stay awake until the tile is pooled again.
@@ -370,10 +382,11 @@ impl Explorer {
             max_sse_choice: 0,
             holding: BTreeSet::new(),
             left_view: BTreeSet::new(),
-            budget_culled_before: vec![],
+            kept_under_budget_culled: BTreeMap::new(),
+            ever_kept_under_budget_culled: BTreeSet::new(),
             ever_drawn_off_view: BTreeSet::new(),
             ever_kept_under_failed: BTreeSet::new(),
-            started_under_absent_below_failed: BTreeSet::new(),
+            drawn_under_absent_below_failed: BTreeSet::new(),
             built_while_pooled: BTreeSet::new(),
             kept_under_failed: BTreeMap::new(),
             kept_hidden: BTreeMap::new(),
@@ -624,6 +637,13 @@ impl Explorer {
             self.kept_hidden.values().any(|hidden| hidden.contains(&a))
                 || empty.contains(&a) && self.is_kept_under_failed(a)
         })
+    }
+
+    /// Whether `c` stays drawn under a tile the descent budget leaves out.
+    pub(super) fn is_kept_under_budget_culled(&self, c: Coords) -> bool {
+        self.kept_under_budget_culled
+            .values()
+            .any(|kept| kept.contains(&c))
     }
 
     /// Whether `c` stands in for a selected tile that failed for good.
@@ -953,7 +973,27 @@ impl Explorer {
                 self.kept_hidden.insert(s, hidden);
             }
         }
+        // The tiles drawn when a tile is first left out stay drawn while it
+        // stays left out.
+        self.kept_under_budget_culled
+            .retain(|c, _| target.budget_culled.contains(c));
+        for &c in &target.budget_culled {
+            if let Entry::Vacant(entry) = self.kept_under_budget_culled.entry(c) {
+                let under: BTreeSet<Coords> = self
+                    .drawn
+                    .iter()
+                    .copied()
+                    .filter(|d| ancestors_and_self(*d).skip(1).any(|a| a == c))
+                    .collect();
+                entry.insert(under);
+            }
+        }
         let after = self.drawn_tiles();
+        for kept in self.kept_under_budget_culled.values_mut() {
+            kept.retain(|k| after.contains(k));
+        }
+        self.reach.kept_under_budget_culled |=
+            after.iter().any(|c| self.is_kept_under_budget_culled(*c));
         let mut left_view = vec![];
         for (s, kept) in &self.kept_under_failed {
             for k in kept {
@@ -1020,8 +1060,16 @@ impl Explorer {
             .any(|c| !rendered.contains(c));
         self.ever_drawn_off_view.retain(|c| rendered.contains(c));
         self.ever_kept_under_failed.retain(|c| rendered.contains(c));
-        self.started_under_absent_below_failed
+        self.drawn_under_absent_below_failed
             .retain(|c| rendered.contains(c));
+        self.ever_kept_under_budget_culled
+            .retain(|c| rendered.contains(c));
+        let kept: Vec<Coords> = after
+            .iter()
+            .copied()
+            .filter(|c| self.is_kept_under_budget_culled(*c))
+            .collect();
+        self.ever_kept_under_budget_culled.extend(kept);
         self.ever_drawn_off_view
             .extend(self.kept_off_view(&target.tiles));
         let kept: Vec<Coords> = after
@@ -1030,9 +1078,11 @@ impl Explorer {
             .filter(|c| self.is_kept_under_failed(*c))
             .collect();
         self.ever_kept_under_failed.extend(kept);
-        for &c in after.difference(&before) {
-            if self.starts_under_absent_below_failed(c, &target, &failed) {
-                self.started_under_absent_below_failed.insert(c);
+        for &c in &after {
+            let starts_or_was_kept =
+                !before.contains(&c) || self.ever_kept_under_budget_culled.contains(&c);
+            if starts_or_was_kept && self.starts_under_absent_below_failed(c, &target, &failed) {
+                self.drawn_under_absent_below_failed.insert(c);
             }
         }
         let world = self.app.world();
@@ -1044,7 +1094,7 @@ impl Explorer {
                 .get::<RenderedTile>(*tile)
                 .is_some_and(|t| tc.retained.contains_key(&t.tile_handle))
         });
-        let result = self.check_traversal(
+        self.check_traversal(
             &before,
             &after,
             &shown_empty,
@@ -1053,9 +1103,7 @@ impl Explorer {
             &failed,
             &absent,
             needed_eviction,
-        );
-        self.budget_culled_before = target.budget_culled.clone();
-        result
+        )
     }
 
     pub(super) fn record_reach(
@@ -1161,6 +1209,16 @@ impl Explorer {
                 ));
             }
         }
+        // Tiles kept drawn under a tile the descent budget leaves out are
+        // hidden once outside the area the layer draws, as when the
+        // traversal reaches them.
+        for &c in after {
+            if self.is_kept_under_budget_culled(c) && !self.is_drawn_area(c) {
+                return Err(format!(
+                    "kept off the drawn area: {c:?} stays drawn under a tile the descent budget leaves out, outside the drawn area"
+                ));
+            }
+        }
         // A tile starts being drawn over drawn tiles still in view only when
         // it meets the error, on a zoom-out, or when it is selected and they
         // are kept under a selected tile that failed for good.
@@ -1252,17 +1310,10 @@ impl Explorer {
             |drawn: &BTreeSet<Coords>, c: Coords| ancestors_and_self(c).find(|a| drawn.contains(a));
         let shown: BTreeSet<Coords> = after.union(shown_empty).copied().collect();
         for c in all_tiles(max_zoom).filter(|c| c.2 == max_zoom) {
-            // The tiles under one left out stay drawn for the pass the cache
-            // keeps unvisited tiles.
-            let budget_drops_drawn_tiles = self.masked.masks(KnownBug::BudgetDropsDrawnTiles)
-                && ancestors_and_self(c).any(|a| {
-                    selection.budget_culled.contains(&a) || self.budget_culled_before.contains(&a)
-                });
             // Tiles kept outside the view may be evicted over the budget.
             let evicted_off_view = needed_eviction && !self.is_in_view(c);
             if let Some(was) = covers(before, c)
                 && covers(&shown, c).is_none()
-                && !budget_drops_drawn_tiles
                 && !evicted_off_view
                 && !ancestors_and_self(c)
                     .take_while(|a| *a != was)
@@ -1383,9 +1434,10 @@ impl Explorer {
         let is_selected_or_kept = |c: &Coords| {
             target.contains(c)
                 || self.is_kept_under_failed(*c)
+                || self.is_kept_under_budget_culled(*c) && self.is_drawn_area(*c)
                 || self.is_under_hidden_kept(*c)
                 || self.is_parent_over_kept(*c, &selection)
-                || self.started_under_absent_below_failed.contains(c)
+                || self.drawn_under_absent_below_failed.contains(c)
                     && self.starts_under_absent_below_failed(*c, &selection, &failed)
         };
         // A built tile with no features covers its area where it is
@@ -1431,8 +1483,8 @@ impl Explorer {
         if !target.is_subset(&shown) || kept_missing || !self.drawn.iter().all(is_selected_or_kept)
         {
             return Err(format!(
-                "settled off the selection: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?}",
-                self.drawn, selection.failed, self.kept_under_failed
+                "settled off the selection: settled on {:?}, but the selection is {target:?} with the failed {:?} keeping {:?} and the budget left out {:?}",
+                self.drawn, selection.failed, self.kept_under_failed, self.kept_under_budget_culled
             ));
         }
         let (max_zoom, _) = self.config();

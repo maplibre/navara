@@ -31,8 +31,10 @@
 //!   tiles have a tile standing in for them still built and in view
 //!   (observed on the app, not computed by it), and they cover the view
 //!   once (a tile with no features covers its area; an area the descent
-//!   budget leaves out, or under a selected tile without data that no
-//!   ancestor stands in for, has none); where a selected tile failed for
+//!   budget leaves out keeps the tiles drawn there when it was left out,
+//!   but those hidden as they left the view, and has nothing else; an area
+//!   under a selected tile without data that no ancestor stands in for has
+//!   none); where a selected tile failed for
 //!   good, the uppermost tile on each path under it that was loaded (built
 //!   and reported rendered) when it became so is drawn while it stays
 //!   selected, and nothing else under it is (one with no features covers
@@ -153,6 +155,10 @@
 //! | Fault | Caught by |
 //! | --- | --- |
 //! | Tiles under a failed selected tile are not drawn again once loaded (observation planted in `traverse_and_check`) | `regressions::it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed` |
+//! | Tiles under a tile the descent budget leaves out not queued (the `Culled` return of `traverse_tile` without `queue_drawn_descendants`) | "hole in the drawn area"; `regressions::it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out` |
+//! | Such a tile returns `Culled` instead of `DescendantsKept`, so its parent is taken as the finest data | "hole in the drawn area"; `regressions::it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out_beside_tiles_without_data` |
+//! | Tiles kept under such a tile not hidden once outside the frustum (no frustum test for `Kept::InView`) | `regressions::it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_outside_the_view` |
+//! | The kept tiles of such a tile required again after one left the view | `regressions::it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_once_it_leaves_the_view` ("settled off the selection") |
 //! | `KeptHiddenNotRedrawn` unmasked | the settled check that kept tiles are drawn ("settled off the selection"), alone: with that check removed the unmasked run passes; also `regressions::it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view` and the bug's known-bug tests |
 //! | `ParentDrawnOverKept` unmasked | "requested off the selection" |
 //! | An empty built tile standing in for a failed tile is not counted as covering its area | `regressions::it_should_count_an_empty_tile_kept_under_a_failed_tile_as_shown` |
