@@ -62,7 +62,7 @@ import { basename, dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { requireTool, systemTool } from "./tools.mjs";
+import { requireTool, systemTool, ToolsError } from "./tools.mjs";
 
 const USAGE =
   "usage: skill-eval.mjs [--old <rev>] [--runs <n>] [--model <model>] [--max-cost-usd <usd>] [--allow-tools <tools>] [--case <glob>] [--threshold <0..1>] [--out <dir>] <skill>...";
@@ -357,8 +357,8 @@ export function main(argv, { root, claude, log = console.log, err = console.erro
     if (values.out && existsSync(values.out) && (!lstatSync(values.out).isDirectory() || readdirSync(values.out).length > 0))
       throw new UsageError(`--out ${values.out} is not empty: an earlier run's result.json and cases would be scored or run again; name a new directory`);
     // Looked up without exiting, so main reports it through `err`.
-    const bin = claude ?? requireTool("claude", { optional: true });
-    if (!bin) throw new UsageError(`claude is missing: ${systemTool("claude").install}`);
+    const bin = claude ?? requireTool("claude", { optional: true, root });
+    if (!bin) throw new UsageError(`claude is missing: ${systemTool("claude", root).install}`);
     const out = resolve(values.out ?? mkdtempSync(join(tmpdir(), "navara-skill-eval-")));
     const arms = values.old ? ["old", "new"] : ["new"];
     const results = {};
@@ -390,7 +390,7 @@ export function main(argv, { root, claude, log = console.log, err = console.erro
     if (stopped || failures.some((f) => f.code === 2)) return 2;
     return failures.length ? 1 : 0;
   } catch (e) {
-    if (!(e instanceof UsageError)) throw e;
+    if (!(e instanceof UsageError || e instanceof ToolsError)) throw e;
     err(`skill-eval: ${e.message}`);
     return 2;
   }

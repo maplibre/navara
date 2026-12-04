@@ -112,16 +112,14 @@
 // Equivalent, so not caught: core.quotePath (ls-files -z never quotes).
 //
 // tools.json and the Cargo tools installed outside it, planted against the
-// current code (the tool-table ones when they were planted, the loop being
-// unchanged since): 18 faults, 17 caught.
+// code of the time (the tool-table ones when they were planted): 17 faults,
+// 16 caught.
 //   By "install-action fed by a step whose run calls `node scripts/tools.mjs
 //   list` ...": any ${{ }} expression taken as tools.json's, a step whose run
-//   does not call tools.mjs list accepted (2). By "a Cargo tool installed
-//   outside the table is a finding wherever it is ...": tool-table only in
-//   files the change touched. By "install-time tools a change adds are
-//   listed, and each one installed outside the table ...": tool-table
-//   skipping an install without a version, or with one, and a git install
-//   reported as tool-table (3). By "a tool the base had in tools.json is not
+//   does not call tools.mjs list accepted (2). By "install-time tools a
+//   change adds are listed, and each one installed outside the table ...":
+//   tool-table skipping an install without a version, or with one, and a
+//   git install reported as tool-table (3). By "a tool the base had in tools.json is not
 //   new ...": the base's tools.json not counted where a tool is installed.
 //   By "exits 2 when tools.json is missing or cannot be read ..." and "a
 //   branch made before tools.json ...": a missing or a malformed tools.json
@@ -135,9 +133,23 @@
 //   four others: the tools.json count left out.
 //   Equivalent, so not caught: the `-c core.quotePath=false -c color.ui=never`
 //   pins dropped (no git call here colours or quotes what it prints with -z or
-//   for a blob; "git config that colours or quotes output does not change
-//   what is read" holds either way). A `!values.all` guard on unchanged
-//   entries was found redundant (--all has no base) and removed.
+//   for a blob; "git config that colours, quotes or ignores output does not
+//   change what is read" holds either way). A `!values.all` guard on
+//   unchanged entries was found redundant (--all has no base) and removed.
+//
+// The tool-table scope, tools.mjs's reader and the excludes pin, planted
+// against the current code: 8 faults, all caught. By "a Cargo tool installed
+// outside the table is a finding in a file the change touches ...":
+// tool-table in every file, the change checks run without a base,
+// wasm-bindgen-cli told to give its version in tools.json, every tool told
+// its version comes from Cargo.lock (4). By "exits 2 when tools.json is
+// missing or cannot be read ... for the reason tools.mjs gives": the
+// checkout's tools.json read with its byte order mark removed, a missing one
+// read as unreadable (2). By "a base tools.json tools.mjs could not read
+// ...": the base's read with its byte order mark removed. By "git config
+// that colours, quotes or ignores output ...": core.excludesFile not pinned.
+// Equivalent, so not planted: `values.all ||` in the touched test (--all has
+// no base, so no file is as it was at the base).
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -743,25 +755,31 @@ const TOOL_BASE = {
   "Makefile.toml": '[tasks.changelog]\ninstall_crate = { crate_name = "git-cliff", binary = "git-cliff" }\n',
 };
 
-test("a Cargo tool installed outside the table is a finding wherever it is, with a version or without", () => {
+test("a Cargo tool installed outside the table is a finding in a file the change touches, and in every file under --all", () => {
   const TOOL_FINDINGS = [
-    /^tool-table \.github\/workflows\/ci\.yml:6 wasm-bindgen-cli@0\.2\.126 is installed outside scripts\/tools\.mjs: give its version in tools\.json "cargo" and install it with `node scripts\/tools\.mjs install wasm-bindgen-cli`; a workflow gives taiki-e\/install-action `tool: \$\{\{ steps\.<id>\.outputs\.<name> \}\}` from a step that runs `node scripts\/tools\.mjs list wasm-bindgen-cli`/m,
-    /^tool-table \.github\/workflows\/ci\.yml:6 cargo-make is installed outside scripts\/tools\.mjs: /m,
+    /^tool-table \.github\/workflows\/ci\.yml:6 wasm-bindgen-cli@0\.2\.126 is installed outside scripts\/tools\.mjs: its version is the one Cargo\.lock gives wasm-bindgen; install it with `node scripts\/tools\.mjs install wasm-bindgen-cli`; a workflow gives taiki-e\/install-action `tool: \$\{\{ steps\.<id>\.outputs\.<name> \}\}` from a step that runs `node scripts\/tools\.mjs list wasm-bindgen-cli`$/m,
+    /^tool-table \.github\/workflows\/ci\.yml:6 cargo-make is installed outside scripts\/tools\.mjs: give its version in tools\.json "cargo" and install it with `node scripts\/tools\.mjs install cargo-make`; /m,
     /^tool-table Makefile\.toml:2 git-cliff is installed outside scripts\/tools\.mjs: /m,
   ];
-  const change = run(repo({ "src/x.ts": "export {};\n" }, TOOL_BASE));
-  assert.equal(change.status, 1, change.out + change.err);
-  for (const finding of TOOL_FINDINGS) assert.match(change.out, finding);
-  assert.equal(change.out.trim().split("\n").length, 3, change.out);
-  assert.equal((change.out.match(/\(unchanged since the base: not the change's\)$/gm) ?? []).length, 3, change.out);
-  assert.doesNotMatch(change.err, LIST_LINE);
+  const all = run(repo({}, TOOL_BASE), "--all");
+  assert.equal(all.status, 1, all.out + all.err);
+  for (const finding of TOOL_FINDINGS) assert.match(all.out, finding);
+  assert.equal(all.out.match(/^tool-table /gm).length, 3, all.out);
+  assert.doesNotMatch(all.err, LIST_LINE);
+  // A change to ci.yml: its installs are the change's, Makefile.toml's are not.
+  const touched = run(repo({ ".github/workflows/ci.yml": `${TOOL_BASE[".github/workflows/ci.yml"]}# touched\n` }, TOOL_BASE));
+  assert.equal(touched.status, 1, touched.out + touched.err);
+  for (const finding of TOOL_FINDINGS.slice(0, 2)) assert.match(touched.out, finding);
+  assert.equal(touched.out.trim().split("\n").length, 2, touched.out);
+  // A branch made before tools.json, whose base installs tools the old way,
+  // passes when it does not touch those files; so does any change without a base.
   for (const [what, r] of [
-    ["--all", run(repo({}, TOOL_BASE), "--all")],
+    ["an old branch", run(repo({ "src/x.ts": "export {};\n" }, { ...TOOL_BASE, "tools.json": null }))],
+    ["a change elsewhere", run(repo({ "src/x.ts": "export {};\n" }, TOOL_BASE))],
     ["no base", runWith(repo({}, TOOL_BASE), { noBase: true })],
   ]) {
-    assert.equal(r.status, 1, what + r.out + r.err);
-    for (const finding of TOOL_FINDINGS) assert.match(r.out, finding, what);
-    assert.doesNotMatch(r.err, LIST_LINE, what);
+    assert.equal(r.status, 0, what + r.out + r.err);
+    assert.equal(r.out, "", what);
   }
 });
 
@@ -1124,18 +1142,32 @@ test("a tool the base had in tools.json is not new where the change installs it"
   assert.doesNotMatch(r.err, LIST_LINE);
 });
 
-test("exits 2 when tools.json is missing or cannot be read and the base has one", () => {
-  for (const [what, text, pattern] of [
-    ["deleted", null, /^check-deps: cannot read tools\.json: it is missing$/m],
-    ["not JSON", "{", /^check-deps: cannot read tools\.json: tools\.json is not JSON: /m],
-    ["a field of the wrong type", '{ "cargo": { "a": { "version": 1, "for": "x" } }, "system": {} }', /^check-deps: cannot read tools\.json: tools\.json: cargo\.a holds "version" and "for"/m],
+test("exits 2 when tools.json is missing or cannot be read and the base has one, for the reason tools.mjs gives", () => {
+  for (const [what, text, reason] of [
+    ["deleted", null, "it is missing$"],
+    ["not JSON", "{", "tools\\.json is not JSON: "],
+    ["a field of the wrong type", '{ "cargo": { "a": { "version": 1, "for": "x" } }, "system": {} }', 'tools\\.json: cargo\\.a holds "version" and "for"'],
+    ["a byte order mark", `\uFEFF${BASE_TOOLS}`, "tools\\.json is not JSON: "],
+    ["wasm-bindgen-cli", toolsJson({ cargo: { "wasm-bindgen-cli": "0.2.1" } }), "tools\\.json:3 wasm-bindgen-cli takes the version Cargo\\.lock gives wasm-bindgen: remove it$"],
+    ["a key twice", toolsJson({ cargo: { a: "1.0.0" } }).replace("{\n", '{\n  "system": {},\n'), 'tools\\.json:6 repeats the key "system"$'],
   ]) {
     const root = repo(text === null ? {} : { "tools.json": text });
     if (text === null) rmSync(join(root, "tools.json"));
+    else {
+      const tools = spawnSync("node", ["scripts/tools.mjs", "list"], { cwd: root, encoding: "utf8" });
+      assert.equal(tools.status, 2, what);
+      assert.match(tools.stderr, new RegExp(`^tools: ${reason}`, "m"), what);
+    }
     const r = run(root);
     assert.equal(r.status, 2, what + r.out + r.err);
-    assert.match(r.err, pattern, what);
+    assert.match(r.err, new RegExp(`^check-deps: cannot read tools\\.json: ${reason}`, "m"), what);
   }
+});
+
+test("a base tools.json tools.mjs could not read counts no tool as the base's", () => {
+  const r = run(repo({ "tools.json": BASE_TOOLS }, { "tools.json": `﻿${BASE_TOOLS}` }));
+  assert.equal(r.status, 0, r.out + r.err);
+  assert.deepEqual(listed(r.err), ["tool:base-tool (tools.json:3)"]);
 });
 
 test("a branch made before tools.json passes without one; without a base it is required", () => {
@@ -1148,8 +1180,11 @@ test("a branch made before tools.json passes without one; without a base it is r
   assert.match(none.err, /^check-deps: cannot read tools\.json: it is missing$/m);
 });
 
-test("git config that colours or quotes output does not change what is read", () => {
-  const config = { "core.quotePath": "true", "color.ui": "always", "color.diff": "always" };
+test("git config that colours, quotes or ignores output does not change what is read", () => {
+  // A global excludes file can hide an untracked workflow from ls-files.
+  const excludes = join(mkdtempSync(join(tmpdir(), "check-deps-excludes-")), "ignore");
+  writeFileSync(excludes, "*.yml\n");
+  const config = { "core.quotePath": "true", "color.ui": "always", "color.diff": "always", "core.excludesFile": excludes };
   const env = { GIT_CONFIG_COUNT: String(Object.keys(config).length) };
   Object.entries(config).forEach(([k, v], i) => {
     env[`GIT_CONFIG_KEY_${i}`] = k;

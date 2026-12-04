@@ -116,13 +116,6 @@ jobs:
           # A nightly finds the latest release tag in the history.
           fetch-depth: ${{ github.ref_type == 'tag' && 1 || 0 }}
 
-      - uses: ./.github/actions/rust-toolchain
-
-      # No rust-cache here on purpose: release artifacts must come from a clean
-      # build. Caches are writable by any workflow run on the default branch,
-      # so restoring one here would let a poisoned cache end up in (and be
-      # attested by) the published packages.
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
@@ -132,6 +125,13 @@ jobs:
           cache: "pnpm"
           node-version: '24.22.1'
           registry-url: 'https://registry.npmjs.org'
+
+      - uses: ./.github/actions/rust-toolchain
+
+      # No rust-cache here on purpose: release artifacts must come from a clean
+      # build. Caches are writable by any workflow run on the default branch,
+      # so restoring one here would let a poisoned cache end up in (and be
+      # attested by) the published packages.
 
       # Fail fast if the changelog section for this tag was never committed;
       # the github-release job below needs it for the release notes. Runs

@@ -8,7 +8,8 @@
 //   surface, shared configs and package skills missed, .gitattributes and
 //   .vscode surfaces, ignored surfaces, .gitignore, package.yaml, guides
 //   listed as an exec surface ("steering in a guide agents are told to read
-//   ..."), a deleted surface not listed ("a deleted exec surface ...").
+//   ..."), a deleted surface not listed ("a deleted exec surface ..."),
+//   tools.json missed ("tools.json alone is an exec surface").
 // lock-source
 //   lockfile sources, alternate registries and directories, registry
 //   tarballs flagged.
@@ -455,6 +456,13 @@ test("hidden characters in the script's own files are still reported", () => {
   const r = run(root);
   assert.match(r.out, /^hidden-text scripts\/pr-preflight\.mjs:1 /m);
   assert.doesNotMatch(r.out, /^steering-text scripts\/pr-preflight\.mjs/m);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test("tools.json alone is an exec surface", () => {
+  const root = repo({ "tools.json": "{}\n" });
+  const r = run(root);
+  assert.match(r.out, /^exec-surface tools\.json /m);
   rmSync(root, { recursive: true, force: true });
 });
 

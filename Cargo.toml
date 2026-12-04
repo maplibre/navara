@@ -151,6 +151,7 @@ navara_worker = { path = "crates/navara_worker" }
 navara_worker_component = { path = "crates/navara_worker_component" }
 navara_property = { path = "crates/navara_property" }
 
+
 [workspace.metadata.wasm-pack.profile.dev.wasm-bindgen]
 dwarf-debug-info = true
 

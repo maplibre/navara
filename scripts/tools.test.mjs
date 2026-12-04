@@ -64,6 +64,18 @@
 //   space-separated -> "the toolchain is read in every spelling TOML allows
 //   ..." (10); a legacy rust-toolchain file beside accepted -> "toolchain
 //   exits 2 when a legacy rust-toolchain file is beside ...".
+// The key scan and require's exit codes (12 faults, planted against the
+// current code)
+//   a key given twice accepted, at the top level only, inside sections
+//   only; a string's escapes not skipped; wasm-bindgen-cli accepted by the
+//   reader -> "a tools.json it cannot read exits 2 and says why" (5); lines
+//   counted from 0, a key's line looked up without its path -> it and
+//   "tools.json is read with each tool's fields ..." (2); every string taken
+//   as a key -> "tools.json is read ..." (a value equal to a key); require
+//   exiting 1 for a missing optional tool, or 2 without the hint -> "require
+//   prints a system tool's path ..." (2); requireTool ignoring `root` ->
+//   "requireTool returns a system tool's path ..."; require exiting through
+//   requireTool -> "main returns require's exit code instead of exiting".
 // The main-module guard is checked by entry-guard.test.mjs.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -233,6 +245,9 @@ test("tools.json is read with each tool's fields and the line of its name, in an
   // entry before the cargo tool of that name.
   const named = readToolsJson('{\n  "system": { "a": { "install": "x", "for": "y" } },\n  "cargo": {\n    "for": { "version": "1.0.0", "for": "z" }\n  }\n}');
   assert.deepEqual(named.cargo.map((t) => [t.name, t.line]), [["for", 4]]);
+  // A value is no key: one equal to another value or to a key is no repeat.
+  const values = readToolsJson('{ "cargo": {}, "system": { "a": { "install": "for", "for": "for" } } }');
+  assert.deepEqual(values.system.map((t) => [t.name, t.install, t.for]), [["a", "for", "for"]]);
 });
 
 test("a tools.json it cannot read exits 2 and says why", (t) => {
@@ -250,6 +265,13 @@ test("a tools.json it cannot read exits 2 and says why", (t) => {
     ["a system tool without its hint", '{ "cargo": {}, "system": { "a": { "for": "x" } } }', /system\.a holds "install" and "for"/],
     ["a name that is no tool name", '{ "cargo": {}, "system": { "a b": { "install": "x", "for": "y" } } }', /system\.a b is not a tool name/],
     ["a name in both", '{ "cargo": { "a": { "version": "1.0.0", "for": "x" } }, "system": { "a": { "install": "x", "for": "y" } } }', /a is in both "cargo" and "system"/],
+    ["wasm-bindgen-cli", '{ "cargo": {\n "wasm-bindgen-cli": { "version": "0.2.1", "for": "x" } }, "system": {} }', / tools\.json:2 wasm-bindgen-cli takes the version Cargo\.lock gives wasm-bindgen: remove it$/],
+    ["a byte order mark", '\uFEFF{ "cargo": {}, "system": {} }', /tools\.json is not JSON: /],
+    // JSON.parse keeps the last of a key given twice; the first would go unread.
+    ["a top-level key twice", '{\n "cargo": {},\n "system": {},\n "cargo": {}\n}', / tools\.json:4 repeats the key "cargo"$/],
+    ["a tool twice", '{ "cargo": {},\n "system": {\n  "a": { "install": "x", "for": "y" },\n  "a": { "install": "x", "for": "y" } } }', / tools\.json:4 repeats the key "a" in "system"$/],
+    ["a field twice", '{ "cargo": {\n  "a": { "version": "1.0.0",\n "version": "2.0.0", "for": "x" } }, "system": {} }', / tools\.json:3 repeats the key "version" in "cargo\.a"$/],
+    ["a key twice in a string-keyed path", '{ "cargo": {}, "system": {\n "a\\"b": {}, "a\\"b": {} } }', / tools\.json:2 repeats the key "a\\"b" in "system"$/],
   ])
     assert.throws(() => readToolsJson(text), pattern, what);
   for (const [what, files, pattern] of [
@@ -257,6 +279,7 @@ test("a tools.json it cannot read exits 2 and says why", (t) => {
     ["wasm-bindgen-cli in tools.json", { "tools.json": JSON.stringify({ cargo: { "wasm-bindgen-cli": { version: "0.2.1", for: "x" } }, system: {} }) }, /tools\.json:1 wasm-bindgen-cli takes the version Cargo\.lock gives wasm-bindgen/],
     ["no tools.json", { "tools.json": null }, /tools\.json is missing/],
     ["malformed", { "tools.json": "{" }, /tools\.json is not JSON/],
+    ["a key twice", { "tools.json": '{ "cargo": {\n "plain": { "version": "2.0.0", "for": "x" },\n "plain": { "version": "2.0.0", "for": "x" } }, "system": {} }' }, /^tools: tools\.json:3 repeats the key "plain" in "cargo"$/m],
     ["two wasm-bindgen", { "Cargo.lock": lock("0.2.1", "0.2.2") }, /Cargo\.lock holds 2 versions of wasm-bindgen \(0\.2\.1, 0\.2\.2\)/],
     ["no wasm-bindgen", { "Cargo.lock": lock() }, /Cargo\.lock holds no wasm-bindgen/],
     ["no Cargo.lock", { "Cargo.lock": null }, /Cargo\.lock is missing/],
@@ -488,6 +511,19 @@ test("requireTool returns a system tool's path, exits 2 with tools.json's hint f
   const optional = requireIn(t, 'console.log(requireTool("tool-a", { optional: true }));');
   assert.equal(optional.status, 0, optional.err);
   assert.equal(optional.out, "null\n");
+  // `root` names the checkout whose tools.json is read.
+  const other = requireIn(t, 'requireTool("tool-a", { root: "other" });', {
+    files: { "other/tools.json": JSON.stringify({ cargo: {}, system: { "tool-a": { install: "the other hint", for: "x" } } }) },
+  });
+  assert.equal(other.status, 2);
+  assert.equal(other.err, "tool-a is missing: the other hint\n");
+});
+
+test("main returns require's exit code instead of exiting", (t) => {
+  const r = requireIn(t, 'const { main } = await import("./tools.mjs");\nconsole.log("returned", main(["require", "tool-a"]), main(["require", "tool-a", "--optional"]));');
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.out, "returned 2 3\n");
+  assert.equal(r.err, "tool-a is missing: brew install tool-a\n");
 });
 
 test("requireTool throws for a name tools.json does not hold, found or not", (t) => {
@@ -520,13 +556,14 @@ test("requireTool takes only regular files it may execute, and with `paths` look
   assert.equal(plain.out, "null\n");
 });
 
-test("require prints a system tool's path for require_tool, exits 2 with the hint, or 1 when optional", (t) => {
+test("require prints a system tool's path for require_tool, exits 2 with the hint, or 3 when optional", (t) => {
   const { write, run } = checkout(t);
   const missing = run(["require", "tool-a"]);
   assert.equal(missing.status, 2);
   assert.equal(missing.err, "tool-a is missing: brew install tool-a\n");
   const optional = run(["require", "tool-a", "--optional"]);
-  assert.equal(optional.status, 1);
+  // Not 1, which node exits with when tools.mjs cannot load.
+  assert.equal(optional.status, 3);
   assert.equal(optional.out + optional.err, "");
   write("bin/tool-a", "#!/bin/sh\n", 0o755);
   const found = run(["require", "tool-a"]);

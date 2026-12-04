@@ -38,6 +38,15 @@ jobs:
           # merge base with main.
           fetch-depth: 0
 
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          run_install: false
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          cache: "pnpm"
+          node-version: '24.22.1'
+
       - uses: ./.github/actions/rust-toolchain
 
       # Cache Rust build artifacts and dependencies
@@ -47,15 +56,6 @@ jobs:
           cache-on-failure: true
           # Cache the binaries cargo installed
           cache-all-crates: true
-
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
-        with:
-          run_install: false
-
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          cache: "pnpm"
-          node-version: '24.22.1'
 
       # The versions of tools.json and Cargo.lock.
       - name: Read tool versions
@@ -109,10 +109,11 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # cargo test --doc and cargo doc need no target or component.
-      - uses: ./.github/actions/rust-toolchain
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          toolchain-only: true
+          node-version: '24.22.1'
+
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

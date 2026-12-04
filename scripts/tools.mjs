@@ -30,7 +30,8 @@
 //            then prints what still does not run at the version
 //   require  prints the path of a `system` tool (for require_tool); a missing
 //            one prints `<tool> is missing: <install>` and exits 2, or with
-//            --optional exits 1
+//            --optional exits 3, a code node never exits with when it cannot
+//            load the script
 //   toolchain prints `channel=`, `targets=` and `components=` lines (lists
 //            comma-separated) from rust-toolchain.toml, for a workflow's
 //            $GITHUB_OUTPUT; anything in the file besides those three keys
@@ -68,7 +69,7 @@ const USAGE = "usage: tools.mjs list|check|install [<crate>...] | require <tool>
 export const TOOLS_FILE = "tools.json";
 const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 // The tool whose version a crate in Cargo.lock decides.
-const BINDGEN = { name: "wasm-bindgen-cli", bin: "wasm-bindgen", crate: "wasm-bindgen" };
+export const BINDGEN = { name: "wasm-bindgen-cli", bin: "wasm-bindgen", crate: "wasm-bindgen" };
 
 /** An error that exits 2: a usage error or an input this script cannot read. */
 export class ToolsError extends Error {}
@@ -79,11 +80,48 @@ const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v)
 // --- tools.json ----------------------------------------------------------------------
 
 /**
+ * The line of each key of a JSON text that JSON.parse accepted, by its path
+ * of keys joined with NUL. A key an object gives twice throws: JSON.parse
+ * keeps the last, and the first would go unread.
+ */
+function keyLines(text) {
+  const lines = new Map();
+  const open = [];
+  let key = null;
+  let line = 1;
+  const colon = /\s*:/y;
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i];
+    if (c === "\n") line++;
+    else if (c === "{" || c === "[") {
+      const parent = open.at(-1);
+      open.push({ path: parent ? [...parent.path, parent.keys ? key : ""] : [], keys: c === "{" ? new Set() : null });
+    } else if (c === "}" || c === "]") open.pop();
+    else if (c === '"') {
+      let end = i + 1;
+      while (text[end] !== '"') end += text[end] === "\\" ? 2 : 1;
+      colon.lastIndex = end + 1;
+      const object = open.at(-1);
+      if (object?.keys && colon.test(text)) {
+        key = JSON.parse(text.slice(i, end + 1));
+        if (object.keys.has(key))
+          throw new ToolsError(`${TOOLS_FILE}:${line} repeats the key ${JSON.stringify(key)}${object.path.length ? ` in "${object.path.join(".")}"` : ""}`);
+        object.keys.add(key);
+        lines.set([...object.path, key].join("\0"), line);
+      }
+      i = end;
+    }
+  }
+  return lines;
+}
+
+/**
  * The tools of a tools.json text: `cargo` crates (`{ name, version, for,
  * line }`) and `system` tools (`{ name, install, for, line }`), `line`
  * being the line of the tool's name. Anything else throws: JSON it cannot
- * parse, a key besides `cargo` and `system`, an entry without exactly its
- * two fields as non-empty strings, a name in both. An inexact version is
+ * parse (a byte order mark included), a key given twice, a key besides
+ * `cargo` and `system`, an entry without exactly its two fields as
+ * non-empty strings, a name in both, wasm-bindgen-cli. An inexact version is
  * read: tools.mjs and check-deps each reject it in their own way.
  */
 export function readToolsJson(text) {
@@ -93,23 +131,24 @@ export function readToolsJson(text) {
   } catch (e) {
     throw new ToolsError(`${TOOLS_FILE} is not JSON: ${e.message}`);
   }
+  const lines = keyLines(text);
   if (!isObject(json) || Object.keys(json).sort().join() !== "cargo,system")
     throw new ToolsError(`${TOOLS_FILE} holds an object with "cargo" and "system", and nothing else`);
   const read = (section, fields) => {
     if (!isObject(json[section])) throw new ToolsError(`${TOOLS_FILE}: "${section}" is not an object`);
-    const from = text.search(new RegExp(`"${section}"\\s*:`));
     return Object.entries(json[section]).map(([name, entry]) => {
       if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new ToolsError(`${TOOLS_FILE}: ${section}.${name} is not a tool name`);
       if (!isObject(entry) || Object.keys(entry).sort().join() !== [...fields].sort().join() || fields.some((f) => typeof entry[f] !== "string" || !entry[f].trim()))
         throw new ToolsError(`${TOOLS_FILE}: ${section}.${name} holds "${fields.join('" and "')}", each a non-empty string, and nothing else`);
-      const at = from + text.slice(from).search(new RegExp(`"${escapeRegExp(name)}"\\s*:`));
-      return { name, ...entry, line: text.slice(0, at).split("\n").length };
+      return { name, ...entry, line: lines.get(`${section}\0${name}`) };
     });
   };
   const cargo = read("cargo", ["version", "for"]);
   const system = read("system", ["install", "for"]);
   const both = cargo.find((c) => system.some((t) => t.name === c.name));
   if (both) throw new ToolsError(`${TOOLS_FILE}: ${both.name} is in both "cargo" and "system"`);
+  const bindgen = cargo.find((t) => t.name === BINDGEN.name);
+  if (bindgen) throw new ToolsError(`${TOOLS_FILE}:${bindgen.line} ${BINDGEN.name} takes the version Cargo.lock gives ${BINDGEN.crate}: remove it`);
   return { cargo, system };
 }
 
@@ -231,8 +270,6 @@ function tableTools(root) {
   for (const t of tools) {
     if (!EXACT.test(t.version))
       throw new ToolsError(`${TOOLS_FILE}:${t.line} ${t.name}'s version "${t.version}" is not an exact version`);
-    if (t.name === BINDGEN.name)
-      throw new ToolsError(`${TOOLS_FILE}:${t.line} ${BINDGEN.name} takes the version Cargo.lock gives ${BINDGEN.crate}: remove it`);
   }
   return tools.map((t) => ({ name: t.name, version: t.version, bin: t.name, at: `${TOOLS_FILE}:${t.line}` }));
 }
@@ -405,10 +442,10 @@ const executable = (path) => {
  * `name` on PATH. A missing required tool prints `<name> is missing:
  * <install>` with tools.json's hint and exits 2; a missing optional one
  * returns null, so the caller keeps its skip. A name tools.json does not hold
- * throws.
+ * throws. `root` is the checkout whose tools.json is read.
  */
-export function requireTool(name, { optional = false, paths = [] } = {}) {
-  const { install: hint } = systemTool(name);
+export function requireTool(name, { optional = false, paths = [], root = ROOT } = {}) {
+  const { install: hint } = systemTool(name, root);
   const onPath = (process.env.PATH ?? "")
     .split(delimiter)
     .filter(Boolean)
@@ -444,10 +481,14 @@ export function main(argv, root = ROOT) {
     const [name, ...flags] = names;
     if (!name || name.startsWith("-") || flags.some((f) => f !== "--optional") || flags.length > 1)
       throw new ToolsError(`require takes a tool and --optional\n${USAGE}`);
-    const path = requireTool(name, { optional: flags.length === 1 });
-    if (!path) return 1;
-    console.log(path);
-    return 0;
+    const path = requireTool(name, { optional: true, root });
+    if (path) {
+      console.log(path);
+      return 0;
+    }
+    if (flags.length) return 3;
+    console.error(`${name} is missing: ${systemTool(name, root).install}`);
+    return 2;
   }
   const option = names.find((n) => n.startsWith("-"));
   if (option) throw new ToolsError(`unknown option ${option}\n${USAGE}`);

@@ -1,16 +1,11 @@
 name: Rust toolchain
 description: Installs the toolchain, targets and components that rust-toolchain.toml names.
 
-inputs:
-  toolchain-only:
-    description: Install only the toolchain, without the targets and components.
-    required: false
-    default: "false"
-
 runs:
   using: composite
   steps:
-    # scripts/tools.mjs reads the file (and exits 2 on anything it cannot read).
+    # scripts/tools.mjs reads the file (and exits 2 on anything it cannot
+    # read), with the Node of a setup-node step before this action.
     - name: Read rust-toolchain.toml
       id: file
       shell: bash
@@ -19,5 +14,5 @@ runs:
     - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
       with:
         toolchain: ${{ steps.file.outputs.channel }}
-        targets: ${{ inputs.toolchain-only != 'true' && steps.file.outputs.targets || '' }}
-        components: ${{ inputs.toolchain-only != 'true' && steps.file.outputs.components || '' }}
+        targets: ${{ steps.file.outputs.targets }}
+        components: ${{ steps.file.outputs.components }}

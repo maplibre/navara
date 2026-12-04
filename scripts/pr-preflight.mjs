@@ -331,6 +331,7 @@ const SURFACES = [
   [/(^|\/)build\.rs$/, "Rust build script (runs at cargo build and test)"],
   [/(^|\/)\.cargo\//, "cargo config (runners, rustflags, registries)"],
   [/(^|\/)rust-toolchain(\.toml)?$/, "Rust toolchain choice"],
+  [/^tools\.json$/, "tool versions (what tools.mjs and CI install)"],
   [/(^|\/)(Makefile\.toml|Makefile|makes\/[^/]+\.toml)$/, "task runner (cargo make)"],
   [/(^|\/)[^/]*\.config(\.[^/]+)?\.(js|mjs|cjs|ts|mts|cts)$/, "build, test or lint config (runs as code)"],
   [/(^|\/)(vitest\.workspace|\.mocharc|jest\.config|\.prettierrc|\.eslintrc|\.babelrc|tsconfig)[^/]*$/, "build, test or lint config"],

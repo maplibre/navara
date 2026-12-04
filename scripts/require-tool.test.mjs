@@ -16,6 +16,13 @@
 //   instead of the helper's -> every test (the caller runs elsewhere); a
 //   name tools.json lacks taken as missing (status 1 read as optional) -> "a
 //   name tools.json does not hold exits 2, even when optional".
+// Planted later, 3, all caught: CDPATH left set for the cd -> "an exported
+// CDPATH does not move or print ..."; status 1 read as a missing optional
+// tool -> "a missing optional tool returns 1 ..." and "a tools.mjs that
+// cannot run exits 2 ..."; any other status returning 1 -> the latter and
+// "a missing required tool exits 2 ...". Not planted, as nothing a test
+// can see changes: the cd's `> /dev/null` (cd prints only through CDPATH)
+// and its `--` (for a directory whose name starts with -).
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -34,8 +41,13 @@ const TOOLS = JSON.stringify({
   },
 });
 
-/** Runs `script` in bash, from another directory, after sourcing the helper of a checkout with `tools` alone on PATH. */
-function run(t, script, tools = []) {
+/**
+ * Runs `script` in bash, from another directory, after sourcing the helper of
+ * a checkout with `tools` alone on PATH. `relative` sources it as
+ * scripts/require-tool.sh from the checkout instead; `setup` gets the
+ * checkout's root first.
+ */
+function run(t, script, tools = [], { env = {}, relative = false, setup = () => {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), "require-tool-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   mkdirSync(join(root, "scripts"));
@@ -49,10 +61,12 @@ function run(t, script, tools = []) {
     writeFileSync(join(root, "bin", name), "#!/bin/sh\n");
     chmodSync(join(root, "bin", name), 0o755);
   }
-  const r = spawnSync(BASH, ["-c", `. "${join(root, "scripts/require-tool.sh")}" || exit 2\n${script}`], {
-    cwd: join(root, "elsewhere"),
+  setup(root);
+  const helper = relative ? "scripts/require-tool.sh" : join(root, "scripts/require-tool.sh");
+  const r = spawnSync(BASH, ["-c", `. "${helper}" || exit 2\n${script}`], {
+    cwd: relative ? root : join(root, "elsewhere"),
     encoding: "utf8",
-    env: { PATH: join(root, "bin") },
+    env: { PATH: join(root, "bin"), ...env },
   });
   return { status: r.status, out: r.stdout, err: r.stderr };
 }
@@ -88,4 +102,32 @@ test("a name tools.json does not hold exits 2, even when optional", (t) => {
   assert.equal(r.status, 2);
   assert.equal(r.out, "");
   assert.match(r.err, /gzip is not a "system" tool of tools\.json/);
+});
+
+test("an exported CDPATH does not move or print the helper's directory", (t) => {
+  // cd follows CDPATH for a relative directory and then prints where it went.
+  let decoy;
+  const r = run(t, "require_tool ffmpeg && echo found", ["ffmpeg"], {
+    relative: true,
+    setup: (root) => {
+      decoy = join(root, "decoy");
+      mkdirSync(join(decoy, "scripts"), { recursive: true });
+    },
+    env: { get CDPATH() { return decoy; } },
+  });
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.out, "found\n");
+  assert.equal(r.err, "");
+});
+
+test("a tools.mjs that cannot run exits 2, even for an optional tool", (t) => {
+  // node exits 1 when the module does not load: not a missing optional tool.
+  for (const [what, setup] of [
+    ["a syntax error", (root) => writeFileSync(join(root, "scripts/tools.mjs"), "export {\n")],
+    ["no node", (root) => rmSync(join(root, "bin/node"))],
+  ]) {
+    const r = run(t, "require_tool brotli optional\necho went on", [], { setup });
+    assert.equal(r.status, 2, what + r.err);
+    assert.equal(r.out, "", what);
+  }
 });
