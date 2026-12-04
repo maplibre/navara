@@ -4,7 +4,7 @@
 <style>
 /* One reading column with full-width diagram, table and code panels. */
 :root {
-  --bg: #f6f8fb; --surface: #ffffff; --fg: #1a2230; --muted: #5b6678; --line: #dbe1ea;
+  --bg: #f6f8fb; --surface: #ffffff; --fg: #1a2230; --muted: #3f4858; --line: #dbe1ea;
   --accent: #0a6fd6; --accent-soft: #e4f0fc; --warn: #b25b00; --warn-soft: #fdf1e3;
   --ok: #1f7a4d; --ok-soft: #e3f4ea; --code-bg: #eef2f7;
   --font-display: "Space Grotesk", "IBM Plex Sans JP", system-ui, sans-serif;
@@ -13,13 +13,13 @@
 }
 @media (prefers-color-scheme: dark) {
   :root:not([data-theme="light"]) {
-    --bg: #0f141c; --surface: #161d28; --fg: #e3e8f0; --muted: #98a3b5; --line: #2a3444;
+    --bg: #0f141c; --surface: #161d28; --fg: #e3e8f0; --muted: #c3cbd8; --line: #2a3444;
     --accent: #5aa9ff; --accent-soft: #15283f; --warn: #f0a457; --warn-soft: #2e2214;
     --ok: #5fcf95; --ok-soft: #13291f; --code-bg: #111821; color-scheme: dark;
   }
 }
 :root[data-theme="dark"] {
-  --bg: #0f141c; --surface: #161d28; --fg: #e3e8f0; --muted: #98a3b5; --line: #2a3444;
+  --bg: #0f141c; --surface: #161d28; --fg: #e3e8f0; --muted: #c3cbd8; --line: #2a3444;
   --accent: #5aa9ff; --accent-soft: #15283f; --warn: #f0a457; --warn-soft: #2e2214;
   --ok: #5fcf95; --ok-soft: #13291f; --code-bg: #111821; color-scheme: dark;
 }
@@ -56,41 +56,87 @@ table { border-collapse: collapse; width: 100%; font-size: 0.88rem; }
 th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
 th { font-weight: 500; color: var(--muted); font-size: 0.8rem; background: var(--bg); }
 tr:last-child td { border-bottom: 0; }
-.rules { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 360px), 1fr)); gap: 12px; }
-.rule { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; font-size: 0.88rem; min-width: 0; }
-.rule b { display: block; font-weight: 500; }
-.rule span { color: var(--muted); }
-.points { display: grid; gap: 12px; }
-.point { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; padding: 14px 16px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); }
-.point > div { min-width: 0; }
-.point strong { display: block; font-weight: 500; }
-.point p { color: var(--muted); font-size: 0.9rem; }
-.tag { font-family: var(--font-mono); font-size: 0.72rem; text-transform: uppercase; padding: 2px 8px; border-radius: 999px; height: fit-content; white-space: nowrap; }
-.tag.fix { color: var(--warn); background: var(--warn-soft); }
-.tag.decide { color: var(--accent); background: var(--accent-soft); }
-.tag.good { color: var(--ok); background: var(--ok-soft); }
-@media (max-width: 520px) { h1 { font-size: 1.6rem; } .point { grid-template-columns: 1fr; } }
+.notes { margin: 0; padding-left: 1.2em; display: grid; gap: 6px; max-width: 80ch; }
+td:first-child { min-width: 11em; }
+/* Review points: one group per status, open questions first. */
+.rp-group { display: grid; gap: 22px; }
+.rp-group > h3 { font-size: 1.15rem; }
+.rp { border-left: 4px solid var(--line); padding: 2px 0 2px 16px; display: grid; gap: 8px; max-width: 80ch; }
+.rp h4 { font-family: var(--font-display); font-size: 1.02rem; margin: 0; line-height: 1.45; }
+.rp.open { border-color: var(--accent); }
+.rp.decided { border-color: var(--muted); }
+.rp.fix { border-color: var(--warn); }
+.rp.good, .rp.fixed { border-color: var(--ok); }
+.rp ol { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; }
+.ask { background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; font-weight: 500; }
+@media (max-width: 520px) { h1 { font-size: 1.6rem; } }
 </style>
 
 <main>
 <header>
   <div class="eyebrow">branch-name · for review</div>
   <h1>Feature Name</h1>
-  <p class="lead prose">What changed and its core idea, in two or three sentences.</p>
+  <p class="lead prose">What changed, in two sentences.</p>
+  <p class="prose">Open questions for you: <a href="#review-1">a trade-off</a> · To fix: <a href="#review-2">a fact</a></p>
   <nav aria-label="Sections">
-    <a href="#overview">Overview</a>
-    <a href="#flow">One operation</a>
-    <a href="#states">States</a>
-    <a href="#api">Public API</a>
-    <a href="#usage">Usage</a>
-    <a href="#alternatives">Approaches considered</a>
-    <a href="#references">References</a>
-    <a href="#review">Evaluation points</a>
+    <a href="#use">How to use</a>
+    <a href="#what">What it does</a>
+    <a href="#why">Why it is needed</a>
+    <a href="#how">How it works</a>
+    <a href="#design">Why this design</a>
+    <a href="#tested">How it was tested</a>
+    <a href="#review">Review points</a>
   </nav>
 </header>
 
-<section id="overview">
-  <h2>Overview</h2>
+<section id="use">
+  <h2>How to use</h2>
+  <p class="prose">The section's point in one sentence.</p>
+  <h3>A use case</h3>
+<pre class="code"><span class="c">// A minimal snippet that runs</span>
+layer.forceUpdate();</pre>
+</section>
+
+<section id="what">
+  <h2>What it does</h2>
+  <p class="prose">The section's point in one sentence.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>API</th><th>Package</th><th>Role</th></tr></thead>
+    <tbody>
+      <tr><td><code>name</code></td><td>package</td><td>What it does.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>When … then …</h3>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>When</th><th>What happens</th></tr></thead>
+    <tbody>
+      <tr><td>The situation, as the caller meets it</td><td>What the caller sees.</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>Terms on this page</h3>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>Term</th><th>Meaning</th></tr></thead>
+    <tbody>
+      <tr><td>term</td><td>One line a reader outside the change needs.</td></tr>
+    </tbody>
+  </table>
+  </div>
+</section>
+
+<section id="why">
+  <h2>Why it is needed</h2>
+  <p class="prose">The problem, and what a user could not do without the change.</p>
+</section>
+
+<section id="how">
+  <h2>How it works</h2>
+  <p class="prose">The section's point in one sentence.</p>
+  <h3>The whole</h3>
   <div class="diagram">
 <pre class="mermaid">
 flowchart LR
@@ -98,10 +144,7 @@ flowchart LR
 </pre>
   </div>
   <p class="caption">What the reader should notice in the diagram.</p>
-</section>
-
-<section id="flow">
-  <h2>One operation end to end</h2>
+  <h3>One operation</h3>
   <div class="diagram">
 <pre class="mermaid">
 sequenceDiagram
@@ -111,10 +154,7 @@ sequenceDiagram
   Render-->>App: an event
 </pre>
   </div>
-</section>
-
-<section id="states">
-  <h2>States</h2>
+  <h3>States</h3>
   <div class="diagram">
 <pre class="mermaid">
 stateDiagram-v2
@@ -126,33 +166,23 @@ stateDiagram-v2
   Running --> Idle : the duration passes
 </pre>
   </div>
-  <div class="rules">
-    <div class="rule"><b>Transitions left out</b><span>What the chart does not draw.</span></div>
-    <div class="rule"><b>A rule</b><span>A decision the reader needs to predict behavior.</span></div>
-  </div>
-</section>
-
-<section id="api">
-  <h2>Public API</h2>
+  <ul class="notes">
+    <li><b>Transitions left out:</b> what the chart does not draw.</li>
+  </ul>
+  <h3>In the code</h3>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>API</th><th>Package</th><th>Role</th></tr></thead>
+    <thead><tr><th>Step</th><th>Where</th><th>What to read there</th></tr></thead>
     <tbody>
-      <tr><td><code>name</code></td><td>package</td><td>What it does.</td></tr>
+      <tr><td>a call</td><td><code>src/file.ts:10</code></td><td>What the function decides.</td></tr>
     </tbody>
   </table>
   </div>
 </section>
 
-<section id="usage">
-  <h2>Usage</h2>
-  <h3>A use case</h3>
-<pre class="code"><span class="c">// A minimal snippet that runs</span>
-layer.forceUpdate();</pre>
-</section>
-
-<section id="alternatives">
-  <h2>Approaches considered</h2>
+<section id="design">
+  <h2>Why this design</h2>
+  <p class="prose">The section's point in one sentence.</p>
   <div class="table-wrap">
   <table>
     <thead><tr><th>Approach</th><th>What it was</th><th>Why not</th></tr></thead>
@@ -161,13 +191,9 @@ layer.forceUpdate();</pre>
     </tbody>
   </table>
   </div>
-</section>
-
-<section id="references">
-  <h2>References</h2>
   <div class="table-wrap">
   <table>
-    <thead><tr><th>Reference</th><th>What was taken from it</th></tr></thead>
+    <thead><tr><th>Prior art</th><th>What was taken from it</th></tr></thead>
     <tbody>
       <tr><td><a href="https://example.com/">Title</a></td><td>The idea or name adopted.</td></tr>
     </tbody>
@@ -175,12 +201,55 @@ layer.forceUpdate();</pre>
   </div>
 </section>
 
+<section id="tested">
+  <h2>How it was tested</h2>
+  <p class="prose">The section's point in one sentence.</p>
+  <div class="table-wrap">
+  <table>
+    <thead><tr><th>What</th><th>Why</th><th>How (who ran it)</th><th>Result</th></tr></thead>
+    <tbody>
+      <tr><td>A behavior</td><td>The risk it covers.</td><td>Unit test (agent)</td><td>Passes</td></tr>
+    </tbody>
+  </table>
+  </div>
+  <h3>Not tested</h3>
+  <ul class="notes"><li>What, and why.</li></ul>
+  <h3>Test files</h3>
+  <ul class="notes"><li><code>src/file.test.ts:20</code></li></ul>
+</section>
+
 <section id="review">
-  <h2>Evaluation points</h2>
-  <div class="points">
-    <div class="point"><span class="tag fix">Fix</span><div><strong>A fact that is wrong</strong><p>Where (<code>file.ts:10</code>) and what differs.</p></div></div>
-    <div class="point"><span class="tag decide">Decide</span><div><strong>A trade-off</strong><p>What each side costs.</p></div></div>
-    <div class="point"><span class="tag good">Good</span><div><strong>A strength</strong><p>Why the design holds.</p></div></div>
+  <h2>Review points</h2>
+  <p class="prose">How many open questions there are, and what the rest is.</p>
+  <div class="rp-group">
+    <h3>Open questions for you</h3>
+    <div class="rp open" id="review-1">
+      <h4>The trade-off, stated as what happens</h4>
+      <p>Why it matters, with <code>file.ts:10</code>.</p>
+      <ol type="a"><li>An option and what it costs.</li><li>Another option and what it costs.</li></ol>
+      <p><b>Recommendation:</b> a, because …</p>
+      <p class="ask">Question: …?</p>
+    </div>
+  </div>
+  <div class="rp-group">
+    <h3>To fix</h3>
+    <div class="rp fix" id="review-2"><h4>A fact that is wrong</h4><p>Where (<code>file.ts:10</code>) and what differs.</p></div>
+  </div>
+  <div class="rp-group">
+    <h3>Decided</h3>
+    <div class="rp decided"><h4>A trade-off the author chose</h4><p>The choice and why. Nothing is asked.</p></div>
+  </div>
+  <div class="rp-group">
+    <h3>Fixed in this change</h3>
+    <div class="rp fixed"><h4>A point to fix that the change now fixes</h4><p>What changed.</p></div>
+  </div>
+  <div class="rp-group">
+    <h3>Done in another PR</h3>
+    <div class="rp"><h4>What was handed off</h4><p>Which PR, and whether it is merged.</p></div>
+  </div>
+  <div class="rp-group">
+    <h3>Strengths</h3>
+    <div class="rp good"><h4>A strength</h4><p>Why the design holds.</p></div>
   </div>
 </section>
 </main>
