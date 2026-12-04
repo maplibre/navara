@@ -196,9 +196,6 @@ export class PolylineMesh
    * as the worker measured it.
    */
   private _lineProgressRange: [number, number] = [0, 1];
-  /** The first index of the lines of polygon rings, which the geometry
-   * draws after its other lines; undefined without rings. */
-  private _ringIndexStart: number | undefined;
   /** The material's gradient stops the enhancer holds, as last packed. */
   private _gradientStops: MaterialGradient = undefined;
   private _packedGradient: PackedLineGradient | null = null;
@@ -392,7 +389,7 @@ export class PolylineMesh
     }
 
     geometry.setIndex(new BufferAttribute(indices, 1));
-    this._ringIndexStart = g.ring_index_start ?? undefined;
+    this.drapeTileClipStart = g.ring_index_start ?? undefined;
     // geometry.computeVertexNormals();
 
     // The renderer lazily calls computeBoundingSphere(), which reads
@@ -743,9 +740,6 @@ export class PolylineMesh
     // stable drape source — the vector twin of a loaded raster texture.
     const shown = material.show ?? true;
     this.visible = enhancer.states().isTexturized ? shown : shown && active;
-    this.drapeTileClipStart = enhancer.states().isTexturized
-      ? this._ringIndexStart
-      : undefined;
     this._layerColor = material.color ?? 0xffffff;
     this._layerHeight = material.height ?? 0;
     this.castShadow = !!material.castShadow;
@@ -828,7 +822,8 @@ export class PolylineMesh
   readonly drapeZoomDependent = true;
 
   /** See {@link DrapeBakedMesh}. The lines of polygon rings run along the
-   * edges where the tile clip cut their polygons. */
+   * edges where the tile clip cut their polygons; only a draped line's flat
+   * geometry sets it. */
   drapeTileClipStart: number | undefined;
 
   get emissiveColor(): number {
@@ -886,7 +881,7 @@ export class PolylineMesh
     cloned._pendingLineProgress = this._pendingLineProgress;
     cloned._hasLineProgress = this._hasLineProgress;
     cloned._lineProgressRange = this._lineProgressRange;
-    cloned._ringIndexStart = this._ringIndexStart;
+    cloned.drapeTileClipStart = this.drapeTileClipStart;
     cloned._gradientStops = this._gradientStops;
     cloned._packedGradient = this._packedGradient;
     return cloned;

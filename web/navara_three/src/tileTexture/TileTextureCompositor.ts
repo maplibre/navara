@@ -1010,7 +1010,8 @@ const setStencilRef = (scene: Object3D, ref: number | null, all: boolean) => {
 
 /** Draw `scene` through `render` with only the part of each mesh that must
  * stay inside its tile (`DrapeBakedMesh.drapeTileClipStart` onwards) when
- * `clipped`, or only the rest, then restore the draw ranges and visibility. */
+ * `clipped`, or only the rest, then restore the draw ranges and visibility.
+ * A drape-baked mesh otherwise draws its whole index. */
 const renderTileClipPart = (
   scene: Object3D,
   clipped: boolean,
@@ -1027,16 +1028,10 @@ const renderTileClipPart = (
       restore.push(() => (object.visible = true));
       return;
     }
-    const range = mesh.geometry.drawRange;
-    const { start: rangeStart, count: rangeCount } = range;
-    const rangeEnd = rangeStart + rangeCount;
-    const split = Math.min(Math.max(start, rangeStart), rangeEnd);
-    if (clipped) range.start = split;
-    range.count = clipped ? rangeEnd - split : split - rangeStart;
-    restore.push(() => {
-      range.start = rangeStart;
-      range.count = rangeCount;
-    });
+    const geometry = mesh.geometry;
+    if (clipped) geometry.setDrawRange(start, Infinity);
+    else geometry.setDrawRange(0, start);
+    restore.push(() => geometry.setDrawRange(0, Infinity));
   });
   render();
   for (const undo of restore) undo();
