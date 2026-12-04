@@ -217,7 +217,8 @@ pub struct CameraController {
     pub follow_offset: Option<Vec3>,
     /// Distance from the camera to the surface at the center of the view:
     /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
-    /// along with each zoom step since.
+    /// along with each zoom step and each programmatic move since (see
+    /// [`Self::follow_terrain_distance`]).
     pub terrain_hit_distance: Option<f64>,
     /// The point the last sample reached along the view ray it was taken on.
     pub terrain_hit_point: Option<Vec3>,
@@ -270,6 +271,20 @@ impl CameraController {
         };
         self.terrain_hit_distance = distance;
         self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
+    }
+
+    /// Carries [`Self::terrain_hit_distance`] through a move of the camera
+    /// from `from` to `to` that no zoom, drag or tilt made (a translation, a
+    /// flight, `setCamera`): the surface point the distance reaches stays
+    /// where it is, so the distance follows the point while it lies on the
+    /// view ray ahead, and is dropped once it does not.
+    pub(crate) fn follow_terrain_distance(&mut self, from: &Transform, to: &Transform) {
+        self.terrain_hit_distance = self.terrain_hit_distance.and_then(|distance| {
+            match from_view_ray(from.translation + from.forward() * distance, to) {
+                FromViewRay::Ahead(along) => Some(along),
+                FromViewRay::Off | FromViewRay::Behind => None,
+            }
+        });
     }
 }
 

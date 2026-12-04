@@ -109,6 +109,10 @@ pub fn update(
             cam_st.status.clear();
         }
 
+        // Camera moves no zoom, drag or tilt makes (events, flights, follow
+        // mode) carry the kept terrain distance before that input reads it.
+        let start = *transform;
+
         // Handle camera events in order, processing all events this frame, not just the last.
         // If setCamera and moveCamera fire in the same frame, both must be applied sequentially.
         // Events run before the flight advances so a FlyTo issued mid-flight
@@ -183,6 +187,7 @@ pub fn update(
                 &Some(orientation),
                 None,
             );
+            controller.follow_terrain_distance(&start, &transform);
 
             if flight.is_flying() {
                 cam_st.status.push(CameraStatusType::Moving);
@@ -206,8 +211,10 @@ pub fn update(
                 &mut mm,
                 &mut mw,
             );
+            controller.follow_terrain_distance(&start, &transform);
             continue;
         }
+        controller.follow_terrain_distance(&start, &transform);
 
         let is_ctrl = keys.pressed(KeyCode::ControlLeft) || keys.pressed(KeyCode::ControlRight);
         let _is_shift = keys.pressed(KeyCode::ShiftLeft) || keys.pressed(KeyCode::ShiftRight);
@@ -265,6 +272,11 @@ pub fn update(
             duration,
         );
 
+        // No zoom, drag or tilt moves the camera in a frame a translation
+        // does (setting one inertia clears the others), but the commit puts
+        // the camera back where the translation started: the translation's
+        // move is followed from before it.
+        let before_commit = *transform;
         // Only commit when camera actually needs update (from inertia/controls) or newly added.
         // Do NOT commit on window resize, as that would reset roll via look_to().
         if needs_update(&inertia, &controller) || marker.is_added() {
@@ -276,6 +288,9 @@ pub fn update(
 
         if inertia.translate_time < controller.translate_duration {
             apply_camera_translate(&mut transform, &mut inertia, &controller);
+            if inertia.translate != Vec3::ZERO {
+                controller.follow_terrain_distance(&before_commit, &transform);
+            }
 
             orbit.fixed_rotation_axis = None;
             orbit.fixed_rotation_pivot = None;
@@ -2260,6 +2275,42 @@ mod test {
         }
     }
 
+    /// A `moveCamera` forward while two fingers are down, then a pinch: the
+    /// pinch scales with the distance left from where the translation took
+    /// the camera, and never takes it through the surface.
+    #[test]
+    fn a_pinch_after_a_translation_never_passes_the_surface() {
+        let mut rig = ZoomRig::over_tokyo_bay(500.);
+        // The sample the touch start carries.
+        let measured = distance_along_view(&rig.camera());
+        rig.set_terrain_distance(Some(measured), true);
+        rig.app.world_mut().write_message(CameraEvent::Translate {
+            amount: 50.,
+            direction: CamDirType::Standard(CameraDirection::Forward),
+        });
+        for _ in 0..40 {
+            rig.frame(1000. / 60.);
+        }
+        let translated = measured - distance_along_view(&rig.camera());
+        assert!(translated > 300., "the translation moved {translated} m");
+        for pinch in 0..22 {
+            for frame in 0..9 {
+                if frame == 0 {
+                    rig.touch(
+                        navara_input::TouchGesture::Spread,
+                        navara_math::Vec2::splat(-30.),
+                    );
+                } else {
+                    rig.frame(1000. / 60.);
+                }
+                assert!(
+                    above_ellipsoid(rig.camera().translation),
+                    "pinch {pinch}, frame {frame}: the camera went through the surface"
+                );
+            }
+        }
+    }
+
     /// The frontend measured something half way to the ground, and a
     /// translation forward took the camera past it. That sample, sent again
     /// as older with each wheel input, bounds no zoom: each input scales with
@@ -2290,6 +2341,165 @@ mod test {
                 "wheel input {input} took the camera through the surface"
             );
         }
+    }
+
+    /// While a translation moves the camera along its view ray, the kept
+    /// distance stays the distance to the surface the frontend measured,
+    /// also when a zoom input just before it (whose commit puts the camera
+    /// back where the translation started) or just after it (which stops
+    /// it) shares its frames. A translation off the ray drops it.
+    #[test]
+    fn the_kept_distance_follows_a_translation_along_the_view_ray() {
+        use CameraDirection::{Backward, Forward, Right};
+        enum Input {
+            Translate(CameraDirection),
+            Pinch,
+            Frames(usize),
+        }
+        use Input::*;
+        let cases = [
+            ("forward", vec![Translate(Forward), Frames(40)]),
+            (
+                "backward right after a pinch",
+                vec![Pinch, Translate(Backward), Frames(40)],
+            ),
+            (
+                "forward, stopped by a pinch",
+                vec![Translate(Forward), Frames(3), Pinch, Frames(10)],
+            ),
+            ("right", vec![Translate(Right), Frames(40)]),
+        ];
+        for (name, inputs) in cases {
+            let mut rig = ZoomRig::over_tokyo_bay(500.);
+            let measured = distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(measured), true);
+            for input in inputs {
+                match input {
+                    Translate(direction) => {
+                        rig.app.world_mut().write_message(CameraEvent::Translate {
+                            amount: 20.,
+                            direction: CamDirType::Standard(direction),
+                        });
+                        rig.frame(1000. / 60.);
+                    }
+                    Pinch => rig.touch(
+                        navara_input::TouchGesture::Spread,
+                        navara_math::Vec2::splat(-30.),
+                    ),
+                    Frames(n) => {
+                        for _ in 0..n {
+                            rig.frame(1000. / 60.);
+                        }
+                    }
+                }
+            }
+            let kept = rig.controller().terrain_hit_distance;
+            let ground = distance_along_view(&rig.camera());
+            if name == "right" {
+                assert_eq!(kept, None, "{name}");
+            } else {
+                let kept = kept.unwrap_or_else(|| panic!("{name}: no distance kept"));
+                assert!(
+                    (kept - ground).abs() < 1e-6 * ground && (ground - measured).abs() > 20.,
+                    "{name}: kept {kept} m, {ground} m to the ground, {measured} m measured"
+                );
+            }
+        }
+    }
+
+    /// `setCamera`, `lookAt`, `flyTo`, follow mode and `rotateAroundAxis`
+    /// moving the camera while two fingers are down: the pinch that follows
+    /// scales with the surface ahead of where the camera is, and never takes
+    /// it through the surface.
+    #[test]
+    fn a_pinch_after_a_programmatic_move_never_passes_the_surface() {
+        let target = Vec3::new(139.841, 35.5718, 0.);
+        let low = Vec3::new(target.x, target.y, 100.);
+        let orientation = Some(CameraOrientation {
+            heading: Some(-70.),
+            pitch: Some(-41.),
+            roll: Some(0.),
+        });
+        let fly_to = |duration| CameraEvent::FlyTo {
+            position: Some(low),
+            orientation,
+            duration: Some(duration),
+            max_height: None,
+            distance: None,
+            easing: None,
+            id: 1,
+        };
+        let offset = Vec3::new(0., -100., 100.);
+        let east = ZoomRig::over_tokyo_bay(2000.)
+            .camera()
+            .translation
+            .cross(Vec3::Z)
+            .normalize();
+        let moves = [
+            (
+                "setCamera",
+                vec![CameraEvent::Change {
+                    position: Some(low),
+                    orientation,
+                    distance: None,
+                }],
+            ),
+            ("lookAt", vec![CameraEvent::LookAt { target, offset }]),
+            ("flyTo", vec![fly_to(300.)]),
+            ("flyTo of no duration", vec![fly_to(0.)]),
+            (
+                "follow",
+                vec![
+                    CameraEvent::Follow {
+                        enabled: true,
+                        target: Some(target),
+                        offset: Some(offset),
+                    },
+                    CameraEvent::Follow {
+                        enabled: false,
+                        target: None,
+                        offset: None,
+                    },
+                ],
+            ),
+            // Two degrees toward the equator, where the ellipsoid bulges
+            // about 700 m nearer to the camera.
+            (
+                "rotateAroundAxis",
+                vec![CameraEvent::RotateAroundAxis {
+                    axis: Some(east),
+                    angle: -2f64.to_radians(),
+                }],
+            ),
+        ];
+        let mut passed = vec![];
+        for (name, events) in moves {
+            let mut rig = ZoomRig::over_tokyo_bay(2000.);
+            let measured = distance_along_view(&rig.camera());
+            rig.set_terrain_distance(Some(measured), true);
+            for event in events {
+                rig.app.world_mut().write_message(event);
+                for _ in 0..30 {
+                    rig.frame(1000. / 60.);
+                }
+            }
+            let left = distance_along_view(&rig.camera());
+            assert!(
+                left < measured - 500.,
+                "{name}: the camera is {left} m from the surface"
+            );
+            let below = (0..60).find(|_| {
+                rig.touch(
+                    navara_input::TouchGesture::Spread,
+                    navara_math::Vec2::splat(-30.),
+                );
+                !above_ellipsoid(rig.camera().translation)
+            });
+            if let Some(pinch) = below {
+                passed.push(format!("{name} at pinch {pinch}"));
+            }
+        }
+        assert!(passed.is_empty(), "passed the surface: {passed:?}");
     }
 
     /// A drag followed at once by a zoom. The frontend measures again once
