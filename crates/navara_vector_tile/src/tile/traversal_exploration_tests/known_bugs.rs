@@ -3,6 +3,8 @@
 // test-floor: the case of the removed StartsUnderFailedTile is now
 // regressions::it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed,
 // since the rule keeps loaded tiles under a failed selected tile.
+// test-floor: the case of the fixed BudgetDropsDrawnTiles is now
+// regressions::it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out.
 
 use super::exploration::run_variant;
 use super::explorer::{Explorer, Reach, Variant};
@@ -26,16 +28,13 @@ macro_rules! known_bugs {
 }
 
 known_bugs! {
-    /// Once the `min_zoom` descent budget runs out, the tiles drawn under a
-    /// tile it leaves out are dropped although they are in view.
-    /// user: drawn-area-kept-until-replaced
-    BudgetDropsDrawnTiles,
     /// A texturized tile falls back to drawing itself over drawn tiles under
     /// it while the selected tiles replacing them are not on screen yet.
     /// user: drawn-area-kept-until-replaced
     TexturizedFallbackOverDrawn,
     /// A tile under a selected tile the source has no data for, below a
-    /// tile under `min_zoom` that failed for good, starts being drawn.
+    /// tile under `min_zoom` that failed for good, starts being drawn, or
+    /// stays drawn when a tile the descent budget left out kept it there.
     /// user: settled-selection-is-sse-rule
     StartsUnderAbsentBelowFailed,
     /// A selected tile that failed for good is stood in for only by the
@@ -148,22 +147,6 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
         actions: actions.to_vec(),
     };
     match bug {
-        KnownBug::BudgetDropsDrawnTiles => vec![case(
-            2,
-            false,
-            Variant {
-                min_zoom_budget: true,
-                ..Variant::default()
-            },
-            &[
-                Load,
-                SetMaxSse(3),
-                Look {
-                    lng: 0,
-                    narrow: false,
-                },
-            ],
-        )],
         KnownBug::TexturizedFallbackOverDrawn => vec![case(
             3,
             false,
@@ -330,14 +313,6 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "bug: tiles drawn under a tile the min_zoom descent budget leaves out are dropped although they are in view"]
-fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out() {
-    reproductions(KnownBug::BudgetDropsDrawnTiles)[0]
-        .run(KnownBugs::NONE)
-        .unwrap();
-}
-
-#[test]
 #[ignore = "bug: a texturized tile falls back to drawing itself over drawn tiles under it while the selected tiles replacing them are not on screen yet"]
 fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_ones_are_drawn() {
     reproductions(KnownBug::TexturizedFallbackOverDrawn)[0]
@@ -415,11 +390,11 @@ fn it_should_reject_an_empty_name_to_unmask() {
 
 #[test]
 fn it_should_unmask_the_names_given_with_spaces_around_them() {
-    let masked = KnownBugs::masked_unless(" ParentDrawnOverKept , BudgetDropsDrawnTiles");
+    let masked = KnownBugs::masked_unless(" ParentDrawnOverKept , TexturizedFallbackOverDrawn");
     for bug in KnownBug::ALL {
         let unmasked = matches!(
             bug,
-            KnownBug::ParentDrawnOverKept | KnownBug::BudgetDropsDrawnTiles
+            KnownBug::ParentDrawnOverKept | KnownBug::TexturizedFallbackOverDrawn
         );
         assert_eq!(masked.masks(*bug), !unmasked, "{bug:?}");
     }

@@ -251,8 +251,36 @@ pub fn traverse_tile(
 
     // The descent toward `min_zoom` ends once the traversal's budget is
     // spent. The tile has no data to show, so it is left out like a culled
-    // one. A frustum-culled tile does not descend and takes no budget.
+    // one. A frustum-culled tile does not descend and takes no budget. The
+    // tile is in view, so the tiles drawn under it stay drawn until a pass
+    // with budget left reaches it again and replaces them; they are data in
+    // view, so its parent is not the finest data there.
     if meets_error && !meets_sse && !is_culled_by_frustum && !tc.min_zoom_descent.try_spend() {
+        if were_children_rendered || was_descended_last_pass(qt, tc, handle) {
+            let queued_start = activations.mark();
+            let node = activations.enter(handle, parent_node);
+            let horizon = Horizon {
+                ellipsoid,
+                occluder,
+                terrain_tile_qt,
+                terrain_exaggeration,
+            };
+            queue_drawn_descendants(
+                qt,
+                tc,
+                &horizon,
+                handle,
+                node,
+                Kept::InView,
+                activations,
+                rendered_tiles,
+                features,
+                renderable_features,
+            );
+            if activations.any_drawn(queued_start..activations.mark()) {
+                return TraversalResult::DescendantsKept;
+            }
+        }
         return TraversalResult::Culled;
     }
 
@@ -327,6 +355,7 @@ pub fn traverse_tile(
             &horizon,
             handle,
             node,
+            Kept::OffView,
             activations,
             rendered_tiles,
             features,
@@ -1118,14 +1147,25 @@ struct Horizon<'a> {
     terrain_exaggeration: &'a TerrainExaggeration,
 }
 
+/// Why [`queue_drawn_descendants`] keeps the tiles drawn under a tile.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// The tile is outside the frustum: the memory budget evicts the tiles
+    /// after the pooled ones.
+    OffView,
+    /// The tile is in view, left out by the `min_zoom` descent budget.
+    InView,
+}
+
 /// Queues active every tile drawn under `handle` (whose node is `node`), as
 /// a traversal through them would: it goes down through the flagged tiles,
 /// recording them as nodes and clearing their flags (which
 /// [`PendingActivations::apply`] sets again while tiles under them stay
 /// drawn), and stops at the drawn ones. Both are stamped visited so the
-/// cache keeps them, and the drawn ones are recorded as kept outside the
-/// view, which the memory budget evicts after the pooled tiles. A tile behind the horizon is
-/// hidden with what is under it instead.
+/// cache keeps them, and with [`Kept::OffView`] the drawn ones are recorded
+/// as kept outside the view, which the memory budget evicts after the
+/// pooled tiles. A tile behind the horizon is hidden with what is under it
+/// instead.
 #[allow(clippy::too_many_arguments)]
 fn queue_drawn_descendants(
     qt: &mut VectorTileQuadtree,
@@ -1133,6 +1173,7 @@ fn queue_drawn_descendants(
     horizon: &Horizon,
     handle: TileHandle,
     node: NodeId,
+    kept: Kept,
     activations: &mut PendingActivations,
     rendered_tiles: &Query<&RenderedTile>,
     features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
@@ -1177,7 +1218,9 @@ fn queue_drawn_descendants(
             // Nothing is drawn under a drawn tile.
             tile.were_children_rendered = false;
             tile.visited_at = tc.last_rendered_frame;
-            tc.kept_off_view.insert(child);
+            if matches!(kept, Kept::OffView) {
+                tc.kept_off_view.insert(child);
+            }
             activations.queue(child, Some(node), true);
         } else if std::mem::take(&mut tile.were_children_rendered) {
             tile.visited_at = tc.last_rendered_frame;
@@ -1188,6 +1231,7 @@ fn queue_drawn_descendants(
                 horizon,
                 child,
                 child_node,
+                kept,
                 activations,
                 rendered_tiles,
                 features,
@@ -1489,8 +1533,10 @@ pub enum TraversalResult {
     TileRendered,
     ChildrenRendered,
     ChildrenMeshPrepared,
-    /// A child is missing and this tile is not drawn: the ready tiles under
-    /// it are drawn around the missing child's empty area.
+    /// This tile is not drawn and tiles under it stay drawn: a child is
+    /// missing and the ready tiles under it are drawn around the missing
+    /// child's empty area, or the `min_zoom` descent budget left this tile
+    /// out.
     DescendantsKept,
     Culled,
     NotFound,
