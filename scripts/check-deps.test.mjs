@@ -1233,10 +1233,10 @@ test("a fed install-action takes only the exact list step of its own job: no app
 });
 
 test("exits 2 when the checkout declares no tool, or its root Cargo.toml has no tools table", () => {
-  const undeclared = run(repo({}, { "scripts/base.mjs": null }));
+  const undeclared = run(repo({ "scripts/base.mjs": "export {};\n" }));
   assert.equal(undeclared.status, 2, undeclared.out + undeclared.err);
   assert.match(undeclared.err, /^check-deps: cannot read the tool declarations: no requireTool or require_tool call across the checkout$/m);
-  const noTable = run(repo({}, { "Cargo.toml": DEPS }));
+  const noTable = run(repo({ "Cargo.toml": DEPS }));
   assert.equal(noTable.status, 2, noTable.out + noTable.err);
   assert.match(noTable.err, /^check-deps: cannot read Cargo\.toml: no \[workspace\.metadata\.tools\] in the root Cargo\.toml$/m);
   // Without a root Cargo.toml there is no Cargo tool to record.
@@ -1299,4 +1299,17 @@ test("a fed install-action is read only in its allowlisted shape; every other sp
       assert.match(r.out, new RegExp(`^dep-readable \\.github/workflows/ci\\.yml:${toolLine} cannot read the tools`, "m"), what);
     }
   }
+});
+
+test("a branch from before the tools table and the declarations passes; without a base both are still required", () => {
+  const before = { "Cargo.toml": DEPS, "scripts/base.mjs": null };
+  const old = run(repo({}, before));
+  assert.equal(old.status, 0, old.out + old.err);
+  assert.match(old.err, /, 0 table tool\(s\), 0 tool declaration\(s\), 0 finding\(s\)$/m);
+  const none = runWith(repo({}, before), { noBase: true });
+  assert.equal(none.status, 2, none.out + none.err);
+  assert.match(none.err, /^check-deps: cannot read Cargo\.toml: no \[workspace\.metadata\.tools\]/m);
+  const undeclared = runWith(repo({}, { "scripts/base.mjs": null }), { noBase: true });
+  assert.equal(undeclared.status, 2, undeclared.out + undeclared.err);
+  assert.match(undeclared.err, /^check-deps: cannot read the tool declarations/m);
 });

@@ -75,7 +75,8 @@
 // pnpm-workspace.yaml it cannot read at all, or a kind of file that yields no
 // dependency across the checkout, exits 2, as do a root Cargo.toml without
 // the tools table and a checkout without any requireTool / require_tool
-// call; a line it cannot read in a section it checks is a finding. The
+// call (these two only without a base or when the base has them, so a
+// branch from before them passes); a line it cannot read in a section it checks is a finding. The
 // summary counts the table's tools and the tool declarations read.
 //
 // Exit 1 when a check fails, printing `<check> <file>:<line> <why>`, marked
@@ -837,7 +838,10 @@ for (const f of nowFiles.filter(isToolFile)) {
 // A checkout without a root Cargo.toml has no Cargo tools to record.
 const hasRootCargo = existsSync(join(ROOT, TOOLS_FILE));
 const toolTable = readToolTable(hasRootCargo ? read(TOOLS_FILE) : "");
-if (hasRootCargo && !toolTable.present) cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
+// A branch from before the table is not failed for lacking it.
+const baseHadTable = readToolTable(atBase(TOOLS_FILE) ?? "").present;
+if (hasRootCargo && !toolTable.present && (!base || baseHadTable))
+  cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
 {
   const text = hasRootCargo ? read(TOOLS_FILE) : "";
   const table = toolTable;
@@ -905,7 +909,13 @@ function requireLines(rev) {
 }
 
 const baseRequired = new Set();
-if (base) for (const r of requireLines(base)) for (const t of requiredOn(r.file, r.text, r.line)) if (t.name) baseRequired.add(t.name);
+let baseDeclarations = 0;
+if (base)
+  for (const r of requireLines(base))
+    for (const t of requiredOn(r.file, r.text, r.line)) {
+      baseDeclarations++;
+      if (t.name) baseRequired.add(t.name);
+    }
 const knownTool = (name) => baseRequired.has(name) || baseTools.has(name) || baseCrates.has(name) || tableAtBase.has(name);
 let declarations = 0;
 for (const r of requireLines(null)) {
@@ -923,7 +933,8 @@ for (const r of requireLines(null)) {
   }
 }
 // A scan that finds nothing would list no new tool: it checked nothing.
-if (declarations === 0) cannotRead("the tool declarations", "no requireTool or require_tool call across the checkout");
+if (declarations === 0 && (!base || baseDeclarations > 0))
+  cannotRead("the tool declarations", "no requireTool or require_tool call across the checkout");
 
 // --- pnpm config ---------------------------------------------------------------------
 
