@@ -77,8 +77,11 @@ export type SyncFrameTime = {
 export type BenchApi = {
   views: any[];
   /**
-   * The effects of every registered view: those it held when registered
-   * (desc `{ [key]: {} }`, as their desc is not kept) and those added later.
+   * The effects the page and its plugins added to each registered view:
+   * those added before the view was registered (desc `{ [key]: {} }`, as
+   * their desc is not kept) and those added after. The view's own render
+   * passes may be listed too, as the Vite plugin registers the view before
+   * `init()` adds them.
    */
   effects: { desc: any; h: any }[];
   /** {@link BenchInitOptions.trackGlResources}, read by the probe. */
@@ -153,11 +156,12 @@ export function installBench(opts: BenchInitOptions): void {
       if (bench.views.includes(view)) return;
       bench.views.push(view);
       // A page may add effects before it registers the view (a probe
-      // exposed last); an internal iterator, as the view has no public one.
-      // The Vite plugin registers the view inside init(), before its
-      // viewContext exists: it holds no effect yet then, as addEffect needs
-      // the registries init() creates with the viewContext.
-      for (const h of view.viewContext?._getEffects() ?? []) {
+      // exposed last). On a build without `ThreeView.effects` the fallback
+      // also lists the view's render passes. The Vite plugin registers the
+      // view in `init()` before its view context exists, so there the
+      // `addEffect` wrapper below tracks the passes. Remove the fallback once
+      // no compared build lacks `ThreeView.effects`.
+      for (const h of view.effects ?? view.viewContext?._getEffects() ?? []) {
         track({ [h.ref.getKey()]: {} }, h);
       }
       const add = view.addEffect.bind(view);

@@ -936,7 +936,7 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
       "        #[test]",
       "        fn no_doc(x in 0..1u8) {}", // 12
       "",
-      "        /// user: bad-data-never-crashes.",
+      "        /// note: see the decoder.",
       "        #[test]",
       "        fn tag_only(x in 0..1u8) {}", // 16
       "",
@@ -946,7 +946,7 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
       "        fn placeholder(x in 0..1u8) {}", // 21
       "",
       "        /// Corrupted bytes never panic the parser.",
-      "        // user: bad-data-never-crashes",
+      "        // note: see the decoder",
       "        #[test]",
       "        fn plain_comment_read_past(x in 0..1u8) {}",
       "    }",
@@ -977,7 +977,7 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
       "  });",
       "  // Passing only the required properties keeps the result.",
       '  it("keeps", () => fc.assert(fc.property(a, f)));',
-      "  // user: optimization-preserves-result",
+      "  // note: see the optimizer",
       '  it("tagged", () => fc.assert(fc.property(a, f)));', // 10
       "});",
       'it.fails("bug: x", () => {});', // 12
@@ -998,10 +998,10 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
   assert.equal(status, 1, out);
   for (const [where, why] of [
     ["crates/x/src/lib\\.rs:12", "`no_doc` has no doc comment"],
-    ["crates/x/src/lib\\.rs:16", "the doc comment nearest `tag_only` opens with the tag `user:`"],
+    ["crates/x/src/lib\\.rs:16", "the doc comment nearest `tag_only` opens with the tag `note:`"],
     ["crates/x/src/lib\\.rs:21", 'the doc comment nearest `placeholder` holds no sentence \\("TODO\\."\\)'],
     ["fuzz/fuzz_targets/bare\\.rs:2", "the fuzz target has no doc comment"],
-    ["suite\\.test\\.ts:10", "the doc comment nearest this test opens with the tag `user:`"],
+    ["suite\\.test\\.ts:10", "the doc comment nearest this test opens with the tag `note:`"],
     ["suite\\.test\\.ts:12", "this test has no doc comment"],
     ["suite\\.test\\.ts:13", "this test has no doc comment"],
     ["suite\\.test\\.ts:17", "this test has no doc comment"],

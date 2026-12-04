@@ -7,6 +7,14 @@ Thank you for your interest in contributing! Navara is part of the [MapLibre](ht
 - Open an [issue](https://github.com/reearth/navara/issues) for bugs and feature requests.
 - Join the `#maplibre-navara` channel on the [OSM-US Slack](https://slack.openstreetmap.us) for discussions.
 
+## Using an AI agent
+
+Issues and pull requests keep every heading of their template.
+
+- Issues: have the agent follow the [navara-issue](web/navara_three/skills/navara-issue/SKILL.md) skill (also shipped in `@navaramap/three`).
+- Code and pull requests: have it follow the skills listed in [AGENTS.md](AGENTS.md); the description is written with [navara-commit-and-pr](skills/navara-commit-and-pr/SKILL.md).
+- Keep the attribution line your tool adds (such as `🤖 Generated with Claude Code`).
+
 ## Code of Conduct
 
 This project follows the [MapLibre Code of Conduct](https://github.com/maplibre/maplibre/blob/main/CODE_OF_CONDUCT.md).
@@ -22,11 +30,11 @@ Install the required toolchains:
 Install the prerequisites and run the initial setup:
 
 ```console
-cargo install cargo-make
-cargo install cargo-watch
-cargo install wasm-bindgen-cli --version 0.2.126
+node scripts/tools.mjs install cargo-make cargo-watch wasm-bindgen-cli
 cargo make prepare
 ```
+
+The first command installs the Cargo tools the build needs: cargo-make and cargo-watch at the versions in the root `tools.json`, and wasm-bindgen-cli at the version `Cargo.lock` gives the wasm-bindgen crate.
 
 Then start the dev server with hot reload:
 

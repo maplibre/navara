@@ -2073,7 +2073,8 @@ mod test {
 
     #[test]
     fn ring_stays_closed_when_its_closing_vertex_repeats_the_one_before_in_height_only() {
-        // user: a ring that repeats its first vertex is joined at that seam (PolylineGeometryOptions::ring)
+        // A ring that repeats its first vertex is joined at that seam, as the
+        // `PolylineGeometryOptions::ring` doc states.
         use crate::polyline::LINE_SEGMENT_TEXELS;
 
         // The vertex before the closing one is the first vertex 5 m up: the

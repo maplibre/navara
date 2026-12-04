@@ -8,7 +8,7 @@ use bevy_ecs::{
 use navara_component::Deleted;
 use navara_event_store::EventStore;
 
-use navara_feature_component::render::RenderableFeature;
+use navara_feature_component::{Dormant, DormantAfterCommit, render::RenderableFeature};
 use navara_worker_component::WorkerLimits;
 
 /// Budget for `renderable_feature_added` per frame, in [`add_cost`] units.
@@ -49,10 +49,21 @@ pub fn commit(
     mut deferrals: Local<u64>,
     mut events: ResMut<EventStore>,
     worker_limits: Option<Res<WorkerLimits>>,
-    added: Query<(Entity, &RenderableFeature), (Added<RenderableFeature>, Without<Deleted>)>,
+    added: Query<
+        (Entity, &RenderableFeature),
+        (Added<RenderableFeature>, Without<Deleted>, Without<Dormant>),
+    >,
     deferred: Query<(Entity, &RenderableFeature, &DeferredFeatureAdd), Without<Deleted>>,
-    changed: Query<Entity, (Changed<RenderableFeature>, Without<DeferredFeatureAdd>)>,
+    changed: Query<
+        Entity,
+        (
+            Changed<RenderableFeature>,
+            Without<DeferredFeatureAdd>,
+            Without<Dormant>,
+        ),
+    >,
     removed: Query<Entity, (With<RenderableFeature>, With<Deleted>)>,
+    falling_asleep: Query<Entity, With<DormantAfterCommit>>,
 ) {
     let paused = worker_limits.is_some_and(|l| l.is_paused());
     let held_by_pause =
@@ -85,6 +96,14 @@ pub fn commit(
     }
     for e in &removed {
         events.renderable_feature_removed.push(e);
+    }
+    // The features of a tile that entered the retention pool, and dormant
+    // ones a change woke for this frame, sleep now that their events are out.
+    for e in &falling_asleep {
+        commands
+            .entity(e)
+            .try_remove::<DormantAfterCommit>()
+            .try_insert(Dormant);
     }
 }
 

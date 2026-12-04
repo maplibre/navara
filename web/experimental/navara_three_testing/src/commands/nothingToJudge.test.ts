@@ -150,11 +150,7 @@ function fakeView(effectKeys: string[]) {
     addEffect: (desc: Record<string, unknown>) => ({
       ref: { getKey: () => Object.keys(desc)[0], raw: {} },
     }),
-    viewContext: {
-      *_getEffects() {
-        yield* effects;
-      },
-    },
+    effects,
   };
 }
 

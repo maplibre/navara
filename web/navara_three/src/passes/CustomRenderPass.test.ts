@@ -226,7 +226,6 @@ describe("stampGBufferDefines", () => {
     expect(replaced.defines?.[USE_GBUFFER_SHADOW_DEFINE]).toBe(1);
   });
 
-  // user: render-cost-follows-drawn
   it("leaves the hidden tile group out and stamps every other object", () => {
     const scenes = createScenes();
     const visits = new Map<Mesh, number>();

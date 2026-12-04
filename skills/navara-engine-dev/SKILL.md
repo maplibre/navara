@@ -50,6 +50,12 @@ named exports.
   written in the repository; the user decides each new dependency.
   `pnpm check:deps` (in `cargo make lint`) lists the dependencies a change
   adds and enforces exact versions, pinned actions and the release age.
+- **Read a dependency's tracker before working around it.** When a
+  package, crate or tool lacks support or misbehaves, search its issues,
+  pull requests and releases before writing a workaround, dropping it, or
+  giving up the capability that needs it; follow
+  [references/dependencies.md](references/dependencies.md), "When a
+  dependency falls short".
 - **Logic goes in Rust; the frontend keeps only what the platform owns.**
   Navara is a headless engine, and that is its value: GIS processing and
   engine state live in Rust so the renderer can be replaced (Three.js

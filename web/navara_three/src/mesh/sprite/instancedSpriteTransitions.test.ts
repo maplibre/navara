@@ -76,10 +76,15 @@ const readRow = (material: ShaderMaterial, id: number, key: string) => {
 
 const red = new Color().setRGB(1, 0, 0);
 
-// user: transition-blends-or-applies-at-once
 describe("InstancedSpriteMesh transitions", () => {
   afterEach(() => {
     vi.restoreAllMocks();
+  });
+
+  // Ends the transitions a test leaves running, so that the next test's
+  // ticks run only its own.
+  afterEach(() => {
+    tickBatchTransitions(renderer, Infinity);
   });
 
   it("blends color, opacity and emissive from the material's values", async () => {
@@ -330,4 +335,33 @@ describe("InstancedSpriteMesh transitions", () => {
 
     expect(onChange.mock.calls).toEqual([[true], [false]]);
   });
+
+  /**
+   * A feature whose first value is one the mesh keeps outside the batch data
+   * texture (`declutterPriority`, `image`, `icon`) has appeared, so a later
+   * value with a timing does not enter it again. Bug: those setters write no
+   * texel, so the feature still reads as never evaluated and the later value
+   * enters it, fading the shown feature in from `enter`.
+   */
+  it.fails(
+    "does not enter a feature again after a first value kept outside the texture",
+    async () => {
+      vi.spyOn(performance, "now").mockReturnValue(0);
+      const mesh = await createSprite();
+      const material = mesh.material as ShaderMaterial;
+      const evaluator = new FeatureEvaluator(handler, "layer", 0n, mesh);
+      evaluator.evaluate(() => ({ declutterPriority: 5 }));
+
+      evaluator.evaluate(() => ({
+        opacity: 1,
+        transition: { opacity: { duration: 300, enter: 0 } },
+      }));
+
+      const timing =
+        getBatchTextureLayout(material)?.getVec3Row("opacityTiming");
+      expect(
+        timing === undefined ? 0 : readRow(material, 0, "opacityTiming")[1],
+      ).toBe(0);
+    },
+  );
 });

@@ -139,10 +139,40 @@ same `RetainedEntry { retained_at, cost }`:
 
 With the budget disabled these systems destroy unvisited tiles exactly as
 before; with it enabled they *deactivate* into the pool instead (the entity and
-its buffers stay alive, rendering stops). A pooled tile that is visited again
-is simply purged from the pool and reactivated — no refetch, no re-decode.
-`eviction::survives_purge` gives this a one-frame grace so a tile that flickers
-out of the traversal for a single frame survives an immediate pan-back.
+its buffers stay alive, rendering stops). A drawn tile is pooled only past the
+one-frame revisit grace (`eviction::is_past_revisit_grace`: it missed the latest
+traversal and the one before), so a tile that flickers out of the traversal
+for a single frame stays drawn.
+
+The pool holds thousands of tiles after a long session, so the terrain and
+vector cache passes (`clear_caches`, `enforce_memory_budget`) do not walk it
+every frame:
+
+- The traversal records each tile it visits in the cache's `active_handles`
+  (`TileCacheManager::visit`), and `clear_caches` walks only those (raster's
+  `clear_raster_caches` does the same): one it no longer reaches is pooled or
+  destroyed if drawn, and its quadtree node dropped if it was only requested.
+- A pooled tile the traversal reaches again leaves the pool right there, so
+  eviction never takes it; drawn again, it needs no refetch or re-decode. A
+  pooled ancestor the traversal passes through leaves the pool but stays
+  hidden.
+- A pool entry's cost follows its tile's `TileCost`, which keeps changing while
+  pooled (a terrain tile frees its drape memory once it is no longer drawn; a
+  vector tile's features report growth): `enforce_memory_budget` updates the
+  entries whose `TileCost` changed (`Changed<TileCost>`, a change-tick check
+  per tile), not every entry.
+- Every destroy path drops the tile's pool entry, so no pass has to look for
+  entries whose tile is gone.
+- A pooled vector tile's features are `Dormant`: the per-frame feature
+  systems and the feature event commit skip them, and every change they still
+  take (the deactivation that pools them, a layer update, a construction that
+  lands) reaches the frontend through `DormantAfterCommit`
+  ([`navara_feature` README](../crates/navara_feature/README.md#features-of-pooled-tiles-dormant)).
+
+Eviction walks the pool only when usage is over the budget, to pick its
+candidates. Every frame still reads the pool in two cheap passes:
+`sync_retained_bytes` sums each pool's entries into the ledger, and the
+`Changed<TileCost>` filter checks one change tick per pooled tile.
 
 ## Eviction
 
