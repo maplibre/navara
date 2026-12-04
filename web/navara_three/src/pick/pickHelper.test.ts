@@ -226,9 +226,8 @@ describe("PickHelper", () => {
     });
 
     it("renders only into its own target, so the main pass's depth is kept", () => {
-      // user: pick-returns-drawn-surface — `pickDepthPosition` in a feature
-      // event listener reads the depth copy of the frame on screen, which
-      // the pick render must not overwrite.
+      // `pickDepthPosition` in a feature event listener reads the depth copy
+      // of the frame on screen, which the pick render must not overwrite.
       const { state, pointer } = setup();
 
       pointer("pointerdown", 100, 100);

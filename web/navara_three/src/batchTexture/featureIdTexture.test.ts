@@ -55,7 +55,6 @@ describe("featureIdChannelWeights", () => {
     );
   });
 
-  // user: bad-data-never-crashes
   test.each([[[]], [[0, 0]], [[4]], [[-1]], [[0.5]], [[0, 1, 2, 3, 0]]])(
     "rejects channels %j",
     (channels) => {
@@ -165,7 +164,6 @@ describe("setFeatureIdTexture", () => {
 });
 
 describe("featureIdTextureSampling", () => {
-  // user: bad-data-never-crashes
   test.each([
     { texCoord: 4 },
     { texCoord: -1 },

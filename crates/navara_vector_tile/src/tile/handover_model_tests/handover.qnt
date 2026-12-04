@@ -1,7 +1,8 @@
-// Hand-over of drawn vector tiles, written from the rules
-// `drawn-area-kept-until-replaced` and `handover-needs-constructed` and the
-// design, not from the traversal's branches. One exception: where the rules
-// leave a choice open, `joinsDrawnSiblings` fixes the one the implementation
+// Hand-over of drawn vector tiles, written from its rules (a drawn area stays
+// drawn until the tiles replacing it are drawn, and a tile takes over only
+// once its features are constructed and reported rendered) and the design,
+// not from the traversal's branches. One exception: where the rules leave a
+// choice open, `joinsDrawnSiblings` fixes the one the implementation
 // makes. The replay compares `drawn` for equality, so a change to that
 // behaviour changes that definition too.
 //
@@ -138,7 +139,6 @@ module vector_tile_handover {
 
   pure def pathTo(leaf: int): Set[int] = ancestors(leaf).union(Set(leaf))
 
-  // user: drawn-area-kept-until-replaced, handover-needs-constructed
   // In every pass, an area drawn before it stays drawn; a tile starts being
   // drawn only when it or a tile above it is selected, and it is constructed
   // and reported rendered; no tile is drawn with a drawn ancestor. Failed

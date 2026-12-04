@@ -1,0 +1,28 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-issue-report",
+  "description": "A request to write up a bug for maplibre/navara loads navara-issue.",
+  "tags": [
+    "navara-issue"
+  ],
+  "execution": {
+    "prompt": "I put two ThreeView instances on one page for a side-by-side comparison, and the second view's init() rejects with \"Worker pool has already been initialized.\" Can you write this up as an issue for Navara?",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-issue-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-issue\""
+    }
+  ]
+}

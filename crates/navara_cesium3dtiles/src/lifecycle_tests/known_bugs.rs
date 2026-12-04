@@ -27,15 +27,15 @@ known_bugs! {
     /// A model landing in the frame of the delete re-adds the layer
     /// store entry.
     LayerStoreReAdd,
-    /// A content enters the pool after its tree node was pruned (rule
-    /// `pool-entry-stays-revivable`).
+    /// A content enters the pool after its tree node was pruned, so the
+    /// traversal cannot draw it again without fetching it.
     PooledOutsideTree,
     /// A culled ADD child under a REPLACE parent is refetched forever
     /// and the parent stays drawn.
     AddChildRefetch,
     /// A failed child keeps its REPLACE parent drawn over the siblings,
-    /// where `settled-selection-is-sse-rule` draws the parent as the finest
-    /// data only when no child in view has data.
+    /// where the settled selection draws the parent as the finest data only
+    /// when no child in view has data.
     FailedChildParent,
     /// A layer deleted under a memory budget parks its tiles in the
     /// retention pool.
@@ -142,8 +142,7 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         // them.
         KnownBug::PoolOnDelete => (false, 1, &[AddLayer(0), Load, DeleteLayer(0)]),
         // The close-up draws `c1b` alone; zoomed out, `c1` is selected and
-        // failed, so `c1b` stays drawn under `settled-selection-is-sse-rule`'s
-        // exception.
+        // failed, so `c1b`, still loaded, stays drawn in its stead.
         KnownBug::KeptBesideFailedDropped => (
             false,
             0,
@@ -157,10 +156,10 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
             ],
         ),
         // The root `r` fails; from the initial spot its children are drawn,
-        // and zoomed out `r` is selected, so they stay drawn under
-        // `settled-selection-is-sse-rule`'s exception. The same happens under
-        // `n`, the root of the tileset nested in `c3` (`Fail("n.glb"),
-        // Look(4), Load, Look(1)`), while a failed `c1` keeps its children.
+        // and zoomed out `r` is selected, so they stay drawn in its stead. The
+        // same happens under `n`, the root of the tileset nested in `c3`
+        // (`Fail("n.glb"), Look(4), Load, Look(1)`), while a failed `c1` keeps
+        // its children.
         KnownBug::KeptUnderFailedRootDropped => {
             (false, 0, &[AddLayer(0), Fail("r.glb"), Load, Look(0)])
         }

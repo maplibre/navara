@@ -11,10 +11,10 @@
 //! # What it checks
 //!
 //! After every pass ([`explorer::Explorer::check_traversal`]) and once the view settled
-//! ([`explorer::Explorer::check_settled`]); each failure message starts with the rule
-//! it breaks:
+//! ([`explorer::Explorer::check_settled`]); each failure message starts with a
+//! phrase naming the behaviour it breaks:
 //!
-//! - user: drawn-area-kept-until-replaced: in every pass, no tile is drawn
+//! - In every pass, no tile is drawn
 //!   under a drawn ancestor, and an area in view that was drawn stays drawn
 //!   by its tiles until the tiles replacing them are drawn (built and
 //!   reported rendered), unless a finer tile there failed for good, or the
@@ -80,28 +80,25 @@
 //!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L693-L743
 //!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/source/vector_tile_source.ts#L21-L30
 //!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/source/vector_tile_source.ts#L283-L302
-//! - user: idle-means-settled: a settled view asks for no pass, so the
-//!   view's `idle` event, which waits for no event and no job in flight, can
-//!   follow it.
-//! - user: settled-drape-sources-stable: for a texturized layer, a
-//!   pass over a settled view changes no drape source, so the drape is not
-//!   resolved again.
-//! - user: within-budget-or-nothing-evictable: once settled over the
-//!   memory budget, nothing pooled may be evicted and no tile is kept drawn
-//!   only for an area outside the view (`drawn-area-kept-until-replaced`
-//!   lets those go over the budget). It is also checked every pass: once
-//!   eviction is needed (over the budget, or above its target while the load
-//!   gate is closed) and no evictable pooled tile is left, the tiles kept
-//!   only for an area outside the view go in that pass, unless usage is down
-//!   to the target.
-//! - `draws-only-selected` and `requests-only-selected`: after a camera
-//!   move, the tiles the SSE rule selects are requested and drawn directly,
-//!   and no ancestor is loaded to fill in while they load; drawn tiles may
-//!   stay. So a tile starts being drawn only when it or a tile above it is
-//!   selected (and did not fail for good), or when it is the uppermost loaded
-//!   tile on its path under a selected tile that failed for good, and only
-//!   selected tiles are fetched, never one the source has no data for; a
-//!   texturized tile may also stand in for selected tiles under it.
+//! - A settled view asks for no pass, so the view's `idle` event, which
+//!   waits for no event and no job in flight, can follow it.
+//! - For a texturized layer, a pass over a settled view changes no drape
+//!   source, so the drape is not resolved again.
+//! - Once settled over the memory budget, nothing pooled may be evicted and
+//!   no tile is kept drawn only for an area outside the view (the first
+//!   check lets those go over the budget). It is also checked every pass:
+//!   once eviction is needed (over the budget, or above its target while the
+//!   load gate is closed) and no evictable pooled tile is left, the tiles
+//!   kept only for an area outside the view go in that pass, unless usage is
+//!   down to the target.
+//! - After a camera move, the tiles the SSE rule selects are requested and
+//!   drawn directly, and no ancestor is loaded to fill in while they load;
+//!   drawn tiles may stay. So a tile starts being drawn only when it or a
+//!   tile above it is selected (and did not fail for good), or when it is
+//!   the uppermost loaded tile on its path under a selected tile that failed
+//!   for good, and only selected tiles are fetched, never one the source has
+//!   no data for; a texturized tile may also stand in for selected tiles
+//!   under it.
 //!
 //! The tile errors and the culling come from the tile geometry
 //! ([`explorer::Explorer::probe`]); the selection rule built on them is the
@@ -148,8 +145,8 @@
 //! | Fault | Caught by |
 //! | --- | --- |
 //! | Tiles under a failed selected tile are not drawn again once loaded (observation planted in `traverse_and_check`) | `regressions::it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed` |
-//! | `KeptHiddenNotRedrawn` unmasked | the settled check that kept tiles are drawn (`settled-selection-is-sse-rule`), alone: with that check removed the unmasked run passes; also `regressions::it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view` and the bug's known-bug tests |
-//! | `ParentDrawnOverKept` unmasked | `requests-only-selected` |
+//! | `KeptHiddenNotRedrawn` unmasked | the settled check that kept tiles are drawn ("settled off the selection"), alone: with that check removed the unmasked run passes; also `regressions::it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view` and the bug's known-bug tests |
+//! | `ParentDrawnOverKept` unmasked | "requested off the selection" |
 //! | An empty built tile standing in for a failed tile is not counted as covering its area | `regressions::it_should_count_an_empty_tile_kept_under_a_failed_tile_as_shown` |
 //! | The `ParentDrawnOverKept` mask widened to every pass with a failed selected tile | `it_should_mask_nothing_in_a_case_without_the_bugs_symptom` |
 //! | `NAVARA_UNMASK_KNOWN_BUGS` split without trimming, unknown and empty names ignored | `it_should_reject_an_unknown_name_to_unmask`, `it_should_reject_an_empty_name_to_unmask`, `it_should_unmask_the_names_given_with_spaces_around_them` |
@@ -161,7 +158,7 @@
 //! found), and the drape exemption and `ever_kept_under_failed` widened from
 //! the tiles standing in for a failed tile to every tile under one (a tile
 //! under a failed one that does not stand in is rejected first by
-//! `draws-only-selected`).
+//! "drawn off the selection").
 //!
 //! # Retiring a known bug
 //!
