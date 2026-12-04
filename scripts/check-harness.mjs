@@ -35,12 +35,6 @@
 //                         directory's mod.rs) has a first sentence that
 //                         opens with no tag (a `<word>: ` lead, such as
 //                         `ref:`) and holds three words or more
-//   user-label            a line the change adds holds no `user: <rule-name>`
-//                         label (`user:` after a mark such as `//`, `(` or a
-//                         list dash, or after `and` / `or`, then a hyphenated
-//                         lowercase name): the labels named
-//                         rules of user-spec.md, which was removed, so the
-//                         test's name or doc comment states the behaviour
 //   skip-has-reason       an added `ignore` attribute (`#[ignore]`,
 //                         `#[ignore = ""]`, inside `cfg_attr`) gives a
 //                         reason, and TS tests use `it.fails` instead of
@@ -765,28 +759,10 @@ function sentenceProblem(doc) {
   return null;
 }
 
-// A `user: <rule-name>` label: `user:` after a mark (a comment marker, a
-// bracket, a quote, a list dash and a space) or after `and` / `or`, then a
-// hyphenated lowercase name. "Check with the user: tile-404", "end-user:"
-// and a parameter `(user: string)` are not labels.
-const USER_LABEL =
-  /(?:[^\p{L}\p{N}_\s-]\s*|[^\p{L}\p{N}_]\s*(?:and|or)\s+|-\s+)(user: [a-z][a-z0-9]*(?:-[a-z0-9]+)+)/u;
-
 let specTests = 0;
-let labelLines = 0;
 for (const f of changed) {
   const text = read(f);
   const lines = addedLines(f);
-  labelLines += lines.length;
-  for (const [n, l] of lines) {
-    const label = USER_LABEL.exec(l);
-    if (label)
-      fail(
-        "user-label",
-        `${f}:${n}`,
-        `\`${label[1]}\` names a rule of user-spec.md, which was removed, so it points to no file: state the behaviour in the test's name or the first sentence of its doc comment instead`,
-      );
-  }
   const addedAt = new Set(lines.map(([n]) => n));
   // A construct counts as added when any of its lines is.
   const touches = (from, to) => {
@@ -1202,7 +1178,7 @@ const scope = from
   : all
     ? "all files"
     : "repository-wide only";
-const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${labelLines} lines under user-label, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
+const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
 console.log(
   failures.length === 0
     ? `harness checks passed (${scope}; ${counts})`

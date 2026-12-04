@@ -127,20 +127,6 @@
 //                                              test-floor does not count its
 //                                              own test ...
 //   run under --all (no base to compare with)  test-floor is skipped under --all
-// user-label (17 faults, each caught by a run of this file)
-//   no finding made, any `user:` taken as a label, `ref:` and `standard:`
-//     or any word tag taken as a label, the `and` / `or`
-//     alternative or the list-dash alternative dropped, `and` / `or` read
-//     inside a word, a hyphen or a space taken as a mark, a name without a
-//     hyphen taken, the `u` flag dropped, every line of a changed file read,
-//     its own new test file read, the lines not counted, one finding per
-//     label instead of per line, the fix left out of the message, the mark
-//     reported with the label                  user-label rejects a `user:`
-//                                              label on a line the change
-//                                              adds ...
-//   no finding made, any `user:` taken as a label, the mark reported with
-//     the label                                user-label reads every line
-//                                              under --all
 // The base, the diff and the exit codes
 //   git's stderr not piped (a `fatal:` line)   finds the base without printing ...
 //   --base not validated, no exception handler, exit 1 on a tool error
@@ -1205,62 +1191,6 @@ test("lists nothing under --all, without a base, or for a change that only adds"
   assert.equal(adds.status, 0, adds.out + adds.err);
   assert.equal(adds.err, "");
   assert.match(adds.out, /, 0 existing tests changed\)/);
-});
-
-test("user-label rejects a `user:` label on a line the change adds, not prose, a parameter or another tag", () => {
-  const r = floor(
-    {
-      "a.rs": "//! user: old-rule-name\nfn a() {}\n",
-      "b.test.ts": 'it("x", () => expect(1).toBe(1));\n',
-    },
-    {
-      "a.rs": [
-        "//! user: old-rule-name", // 1: unchanged
-        "fn a() {}",
-        "/// user: bad-data-never-crashes.", // 3
-        "//! - user: a-b: and user: c-d", // 4: one finding for the line
-        "// The rule holds (user: drape-line-caps-whole).", // 5
-        "// It checks this and user: settled-drape-sources-stable", // 6
-        '        "user: settled-no-hole-no-double: {c:?} is drawn twice"', // 7
-        "fn f(user: u32, other: user_id) {}",
-      ].join("\n"),
-      "b.test.ts": [
-        'it("x", () => expect(1).toBe(1));',
-        "  // user: optimization-preserves-result", // 2
-        'const s = "check with the user: tile-404 https://t.test/{z}.pbf";',
-        "// Ask the user: tile-404 may be a typo.",
-        "// standard: maplibre-style-spec layers",
-        "// ref: some-kebab-name",
-        "// a superuser: root-only, an end-user: power-user",
-        "function greet(user: string, { user: name }: Opts) {}",
-        "// a `user:` tag, `user: <rule>`",
-        "  // the old one, or user: within-budget-or-nothing-evictable", // 10
-        "// the brand user: a-b and the color user: c-d",
-      ].join("\n"),
-      "c.qnt": "  // user: drawn-area-kept-until-replaced, handover-needs-constructed",
-      "notes.md": "user: prose-in-docs is not a source file\n",
-      // Its own tests hold labels as fixtures.
-      "scripts/check-harness.test.mjs": readFileSync(
-        join(dirname(SCRIPT), "check-harness.test.mjs"),
-        "utf8",
-      ),
-    },
-  );
-  assert.equal(r.status, 1, r.out + r.err);
-  for (const where of ["a\\.rs:3", "a\\.rs:4", "a\\.rs:5", "a\\.rs:6", "a\\.rs:7", "b\\.test\\.ts:2", "b\\.test\\.ts:10", "c\\.qnt:1"])
-    assert.match(r.out, new RegExp(`^user-label ${where} \`user: [a-z-]+\` names a rule of user-spec\\.md, which was removed, so it points to no file: state the behaviour in the test's name or the first sentence of its doc comment`, "m"), where);
-  assert.match(r.out, /^user-label a\.rs:4 `user: a-b` /m);
-  assert.equal(r.out.match(/^user-label /gm).length, 8, r.out);
-  // Every added line is read: 6 in a.rs, 10 in b.test.ts, 1 in c.qnt.
-  assert.match(r.out, /, 17 lines under user-label,/);
-});
-
-test("user-label reads every line under --all", () => {
-  const { root } = repo({ "a.rs": "fn a() {}\n// user: old-rule-name\n" });
-  const r = run(root);
-  assert.equal(r.status, 1, r.out + r.err);
-  assert.match(r.out, /^user-label a\.rs:2 `user: old-rule-name` /m);
-  assert.equal(r.out.match(/^user-label /gm).length, 1, r.out);
 });
 
 test("the list exits 2 on a diff header it cannot read", () => {
