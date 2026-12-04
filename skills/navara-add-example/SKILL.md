@@ -128,13 +128,15 @@ Dev/debug page UI is **Tweakpane** (`new Pane({ title })` + `.addBinding(...).on
 2. Write `main.ts` (+ `run.ts`) and `meta.ts` (`DevPageMeta` for the dev/debug track, `ExampleMeta` for the gallery). Code comments in English.
 3. Run it: `cargo make dev` (or `pnpm --filter @navaramap/three dev`) → `http://localhost:5173/examples/<category>-<name>`.
 4. Show data credits via `AttributionPlugin` when using external datasets.
-5. Screenshot for the index card: `pnpm navara_three screenshots <page>` (dev server must be running; adjust wait time in `web/navara_three/scripts/generate-screenshots.ts` via `PAGE_CONFIGS` if the scene loads slowly). The script hides everything except the canvas (buttons, panels, attribution) and, for curated demos, waits for the `initializeExample` scene-loaded postMessage before capturing, so thumbnails show only the settled scene.
-6. Before committing: `pnpm run build:example`, `pnpm run format`, `pnpm run lint`, `pnpm run test` (from the repo root).
+5. Screenshot for the index card, for every page including dev and debug ones: the dev index (`/dev`) shows a card for each page outside the gallery, and a card without its screenshot is a blank tile. `pnpm check:screenshots` (part of `cargo make lint`) fails for each card without one and prints the command that makes it. Make it with `pnpm navara_three screenshots <page>` (dev server must be running; adjust wait time in `web/navara_three/scripts/generate-screenshots.ts` via `PAGE_CONFIGS` if the scene loads slowly). The script hides everything except the canvas (buttons, panels, attribution) and, for curated demos, waits for the `initializeExample` scene-loaded postMessage before capturing, so thumbnails show only the settled scene.
+6. Before committing, one at a time from the repo root: `pnpm run format`, `pnpm run lint`, `pnpm run check`, `pnpm run build:example`, `pnpm run test`.
 
 ## Verifying an example actually works (not just loads)
 
 - Dev server: `pnpm --filter @navaramap/three dev` picks the next free port when 5173 is taken — pass the real port to the screenshot script via `SERVER_URL=http://localhost:<port>/examples` (the `/examples` base is required).
 - Gallery demo URLs are slash-form: `/demo/<section>/<slug>` (e.g. `/demo/getting-started/source`); only legacy pages use the dash form.
+- A debug page that verifies a feature exposes a probe (`exposeDebugProbe` from `@navaramap/three-testing`) so scripts can drive it and read its state; see the navara-page-testing skill. `debug/3dtiles` is the reference.
+- A black globe, terrain or model is a surface with normals and no light (hillshade, `requestVertexNormals`, glTF): add one (navara-usage `references/lighting.md`).
 - Drive the page headlessly (playwright: load `/demo/...`, collect `pageerror`, count `canvas`, click the example's buttons, screenshot before/after) and **look at the images** — a page with a canvas and no errors can still be a broken or badly framed scene. Tune camera/sun from what you see.
 - If every page throws `SyntaxError: ... does not provide an export named ...` for a `navara_wasm_*` module, the WASM binaries are stale relative to the TS source — rebuild them (`cargo make build-dev-all`), then reload. If that build fails with "requires rustc X", run it with a newer installed toolchain: `RUSTUP_TOOLCHAIN=<ver> cargo make build-dev-all` (don't change the rustup override).
 

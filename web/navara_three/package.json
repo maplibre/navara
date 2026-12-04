@@ -12,7 +12,8 @@
   ],
   "scripts": {
     "start": "vite",
-    "dev": "vite -c vite.config.example.ts --host",
+    "dev": "vite -c vite.config.example.ts",
+    "dev:host": "vite -c vite.config.example.ts --host",
     "type-check": "tsc && tsc -p tsconfig.node.json",
     "build": "pnpm type-check && vite build -c vite.config.ts",
     "build:dev": "vite build --mode development",
@@ -27,6 +28,7 @@
     "format:check": "prettier --check --ignore-path ../../.gitignore --ignore-path ../../.prettierignore .",
     "screenshots": "tsx scripts/generate-screenshots.ts",
     "pages:for": "tsx scripts/pages-for.ts",
+    "check:screenshots": "tsx scripts/check-screenshots.ts",
     "record-clip": "tsx scripts/record-video-clip.ts"
   },
   "license": "MIT OR Apache-2.0",
@@ -66,6 +68,7 @@
     "@navaramap/three-default-plugin": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",
     "@navaramap/three-react": "workspace:*",
+    "@navaramap/three-testing": "workspace:*",
     "@playwright/test": "1.65.1",
     "@radix-ui/react-collapsible": "1.2.1",
     "@radix-ui/react-label": "2.1.17",

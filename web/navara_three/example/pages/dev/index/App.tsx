@@ -3,7 +3,7 @@ import { useMemo, useState } from "react";
 import { createRoot } from "react-dom/client";
 import invariant from "tiny-invariant";
 
-import { isGalleryPage } from "../../../pageNames";
+import { isDevIndexCard } from "../../../pageNames";
 import { PageList } from "../../index/PageList";
 
 import { useDarkMode } from "@/components/hooks/useDarkMode";
@@ -26,7 +26,7 @@ export const App = () => {
   const pages = useMemo(
     () =>
       (PAGES || [])
-        .filter((p) => !isGalleryPage(p.name) && p.name !== "dev/index")
+        .filter((p) => isDevIndexCard(p.name))
         .sort((a, b) => a.name.localeCompare(b.name)),
     [],
   );

@@ -13,6 +13,7 @@
     "build": "tsc && vite build --watch=false",
     "build:dev": "vite build --mode development",
     "build:dev:watch": "pnpm build:dev --watch",
+    "type-check": "tsc",
     "test": "vitest --passWithNoTests --watch=false",
     "lint": "eslint . --fix",
     "lint:check": "eslint .",

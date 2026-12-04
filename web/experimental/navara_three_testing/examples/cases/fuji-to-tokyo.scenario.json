@@ -1,0 +1,45 @@
+{
+  "warmupTimeoutMs": 60000,
+  "settleTimeoutMs": 30000,
+  "keyframes": [
+    {
+      "pose": {
+        "lng": 138.89,
+        "lat": 34.32,
+        "height": 54081,
+        "heading": 354,
+        "pitch": -28
+      }
+    },
+    {
+      "frames": 240,
+      "pose": {
+        "lng": 139.3,
+        "lat": 35.2,
+        "height": 20000,
+        "heading": 20,
+        "pitch": -30
+      }
+    },
+    {
+      "frames": 240,
+      "pose": {
+        "lng": 139.76,
+        "lat": 35.66,
+        "height": 2500,
+        "heading": 40,
+        "pitch": -35
+      }
+    },
+    {
+      "frames": 240,
+      "pose": {
+        "lng": 139.78,
+        "lat": 35.69,
+        "height": 1500,
+        "heading": 140,
+        "pitch": -40
+      }
+    }
+  ]
+}

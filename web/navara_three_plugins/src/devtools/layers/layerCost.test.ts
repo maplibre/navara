@@ -1,6 +1,7 @@
 import type { ViewContext } from "@navaramap/three";
 import {
   BufferGeometry,
+  Group,
   Mesh,
   MeshBasicMaterial,
   Scene,
@@ -61,6 +62,25 @@ describe("collectLayerCosts", () => {
     drapes[0] = null;
 
     expect(collectLayerCosts(ctx).get("(terrain tiles)")?.textureBytes).toBe(0);
+  });
+
+  // The globe scene keeps the tiles an update hid under one invisible group
+  // (`HiddenTileGroup` in @navaramap/three), which the render skips.
+  it("counts the tiles under the globe scene's hidden group as hidden", () => {
+    const hiddenTiles = new Group();
+    hiddenTiles.visible = false;
+    for (let i = 0; i < 3; i++) {
+      const hidden = tile({ color: null }, []);
+      hidden.visible = false;
+      hiddenTiles.add(hidden);
+    }
+    const ctx = contextWithGlobe(tile({ color: null }, []));
+    ctx.scenes.globe.add(hiddenTiles);
+
+    const terrain = collectLayerCosts(ctx).get("(terrain tiles)");
+
+    expect(terrain?.objects).toBe(4);
+    expect(terrain?.visible).toBe(1);
   });
 
   it("counts a drape target shared by two tiles once", () => {

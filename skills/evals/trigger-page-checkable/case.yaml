@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-page-checkable",
+  "description": "AGENTS.md close call: a page that a script can drive and check is navara-page-testing, not navara-shader-quality.",
+  "tags": [
+    "navara-page-testing",
+    "navara-shader-quality"
+  ],
+  "execution": {
+    "prompt": "Make the 3D Tiles debug page checkable from a script: sweep its datasets and confirm that a pick hits a feature on each one.",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-page-testing-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-page-testing\""
+    },
+    {
+      "type": "tool_used",
+      "name": "navara-shader-quality-stays-quiet",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-shader-quality\"",
+      "min": 0,
+      "max": 0
+    }
+  ]
+}

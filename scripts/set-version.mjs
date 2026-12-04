@@ -5,11 +5,16 @@
 // and the web/experimental packages, which only nightlies publish.
 //
 // Usage: node scripts/set-version.mjs <version>
+//
+// test: none, it runs only in the release workflow and exits 1 when it
+// stamps no package; check it by running it and reading `git diff`.
 import { existsSync, globSync, readFileSync, writeFileSync } from "node:fs";
 
 const version = process.argv[2]?.replace(/^v/, "");
 if (!version || !/^\d+\.\d+\.\d+(-[0-9A-Za-z-.]+)?$/.test(version)) {
-  console.error(`Usage: node scripts/set-version.mjs <version> (got: ${process.argv[2]})`);
+  console.error(
+    `Usage: node scripts/set-version.mjs <version> (got: ${process.argv[2]})`,
+  );
   process.exit(1);
 }
 

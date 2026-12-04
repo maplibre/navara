@@ -25,18 +25,84 @@ your session: leave out context only it had (an investigation, a measurement
 run, a rejected attempt, "now" / "previously"), or state it as a
 self-contained present-tense fact a newcomer can verify against the code.
 
+## Specifications and verification
+
+Standard specs are followed, deviations in the docs support tables;
+Navara's own behaviour is specified by its tests and models, and what no
+test covers is a coding rule below. Plan, test and verify changes with
+navara-verify.
+
+## Public API design
+
+When a change adds or reshapes a public API (an option, a callback, an
+export), choose its shape with [references/api-design.md](references/api-design.md):
+a firm core extended by plugins and descriptors, official extensions on
+the public API only, a style by role (declarative config, pure evaluators,
+imperative camera/query/math), one general mechanism, prior-art names and
+semantics, names from the user's concepts, defaults the user already sees,
+named exports.
+
 ## Coding rules
 
+- **Write it here before depending on it.** A new npm package, crate or
+  GitHub Action meets the criteria of
+  [references/dependencies.md](references/dependencies.md), or the code is
+  written in the repository; the user decides each new dependency.
+  `pnpm check:deps` (in `cargo make lint`) lists the dependencies a change
+  adds and enforces exact versions, pinned actions and the release age.
+- **Logic goes in Rust; the frontend keeps only what the platform owns.**
+  Navara is a headless engine, and that is its value: GIS processing and
+  engine state live in Rust so the renderer can be replaced (Three.js
+  today; other languages and native platforms such as Vulkan later), and
+  every frontend gets the same behaviour without reimplementing it. Rust
+  also gives the logic its type system and keeps it free of GC pauses that
+  stall a frame. So logic that depends on neither I/O nor the rendering
+  engine goes in Rust, even where TypeScript would run faster. Write logic
+  in TypeScript only when it needs the platform — I/O (fetch, files),
+  workers, shaders and GPU resources, the renderer's objects, DOM and
+  browser APIs — or when Rust makes it measurably worse for the user (a
+  dropped frame, a longer load) after the crossing itself was fixed:
+  batch the calls, move the loop into Rust, hand data over by handle (e.g.
+  a per-vertex path called once per vertex across the WASM boundary). That
+  exception trades portability for speed, so it is the user's decision,
+  with the measurement. The plan names the exception for each piece of
+  logic it puts in TypeScript.
+  Logic already in TypeScript that a second frontend would also need is
+  moved when a change rewrites it anyway; otherwise it is recorded as a
+  follow-up, not moved in passing.
+- **Design for how many objects a path touches, and how large each is.**
+  Before writing a loop, a copy or a serialization, name what it iterates
+  and how often it runs (per frame, per update, per load). Features are
+  heavy: a source holds thousands to tens of thousands, each possibly with
+  large `properties`, so iterating, cloning or sending all of them is a
+  load-time cost, never a per-frame or per-update one, and their
+  properties stay behind a handle rather than being copied. Layers are
+  light: hundreds to a few thousand at most, so a pass over every layer is
+  acceptable on an update path. When a design needs the heavy kind
+  touched on a frequent path, change the design (index it, keep it
+  incremental, move the work to load) rather than the loop.
+- **A change to one value never touches every feature.** Updating a
+  material, a style value or a per-feature attribute costs O(1) or O(the
+  features written); a pass over all features or batch ids (rewriting
+  slots, re-evaluating) is too heavy for an update path. Prefer a design
+  that needs no such pass, e.g. leaving an unwritten slot to fall back to
+  the material.
 - **Reuse the subsystem's existing mechanisms.** Each guide documents the
   sanctioned patterns (e.g. BATCH_TEXTURE.md "Slot mechanisms"); extend the
   nearest one instead of inventing a new mechanism. Keep semantics identical
   across every mesh type sharing a code path.
+- **A pass's outputs come from what that pass leaves.** A flag, record or
+  change signal that a traversal or update pass hands on is computed from
+  the state the pass ends with (or compared with the state it started
+  with), not carried over from bookkeeping a previous pass kept. A value
+  kept across passes goes stale when a pass skips a tile, culls it or
+  takes it back, and each such path becomes a separate bug.
 - **Prefer fixed defaults resolved CPU-side** over plumbing material state
   through layers or adding shader-side fallback macros/sentinels. A sentinel
   is a last resort for attributes where no meaningful constant exists.
-- **Comments state only constraints the code cannot express.** Do not bake
-  design history or discussion context into them (rejected alternatives,
-  contract essays) — that belongs in the PR description or a guide.
+- **Comments state only constraints the code cannot express**; design
+  history and discussion (rejected alternatives, contract essays) belong in
+  the PR description or a guide.
 - **Delete tests a refactor made vacuous** — e.g. an assertion a
   zero-initialized buffer now satisfies by construction, or a case duplicated
   by a neighboring test.
@@ -44,7 +110,7 @@ self-contained present-tense fact a newcomer can verify against the code.
   error paths for states the surrounding invariants already rule out — they
   add dead code and obscure the real contract. If an invariant is worth
   enforcing, assert it (e.g. `debug_assert!`/`unreachable!` in Rust, `throw`
-  in TS) instead of silently handling it.
+  in TS).
 - **Never assume a depth convention.** The view renders reversed depth (1 at
   the near plane, 0 at the far plane) and falls back to a logarithmic one, so
   a shader that compares depth with 1.0, takes NDC z as `2 * depth - 1`, or
@@ -61,6 +127,34 @@ self-contained present-tense fact a newcomer can verify against the code.
   `ImageBitmap` even with `premultiplyAlpha: "none"`, and `GLTFLoader` uses
   `ImageBitmapLoader` on Safari 17+, so IDs stored as `(id, 0, 0, 0)` all read
   0. See `loaders/featureIdTextures.ts`.
+- **Count the worst case when a shader path adds a sampler, varying or
+  uniform.** Count every chunk that can be on the same material at once:
+  PBR maps, CSM cascades, environment map, water, batch and feature ID
+  textures, tile layers. Compare the total with the WebGL 2 minimums that
+  mobile GPUs report, not desktop limits: 16 fragment texture units, 15
+  varying vectors, 224 fragment uniform vectors. The tile path reserves
+  its units as `capabilities.maxTextures - NUM_CASCADED_SHADOW_MAPS`
+  (`web/navara_three/src/index.ts`). Other paths have no such budget and
+  need their own count. Varyings pack per interpolation qualifier (`flat`
+  and smooth separately), and a scalar can fill the free component of a
+  vec3 row, so count rows, not variables.
+  Near a limit, confirm on a device (navara-mobile-device-debug).
+- **Check a capacity against its worst case once, at the first
+  allocation.** A texture, buffer or ID space that grows row by row is
+  checked with every row the type can allocate, so a later growth never
+  fails half-way. Over the limit, report it once and fall back to a path
+  that needs no growth.
+- **A value the GPU derives over time is derived the same way wherever it
+  is read.** Every pass that draws the feature (pick, shadow, depth
+  pre-pass, drape bake) goes through the owning material's hook, so it
+  draws the same value. A CPU consumer (declutter, placement, visibility
+  checks) computes it with the shader's formula; if it cannot, the value
+  applies at once on that mesh type.
+- **A soft edge ends at the nearest cut.** A fade, blur or antialiased edge
+  must reach zero where the first of the geometry, a discard test or a clip
+  ends the shape; when these use different sizes (a polyline's side is
+  built from the center-line width, its round cap tested at the
+  fragment), fade to the minimum of them, or a hard rim remains.
 - **Frontend job handlers execute; the engine schedules.** JS never queues,
   caps, dedupes or prioritizes engine events; Rust decides admission and
   order (`RequestLimits`, `WorkerLimits`, `Priority`). Async work registers
@@ -81,6 +175,9 @@ self-contained present-tense fact a newcomer can verify against the code.
     `navara_three`, take these functions as arguments (e.g.
     `FontManager.setWorkerCoreReservation`): each package bundles its own
     `@navaramap/worker`, so an import reaches an uninitialized pool.
+- **A superseded request changes nothing visible:** a newer dataset,
+  camera target or style drops the older one's completion
+  (`navara-testing sweep --race` checks datasets).
 - **Initialize a wasm-bindgen module on the main thread through one shared
   promise.** The generated init returns early only after a call has
   finished; a second call while the first is in flight instantiates again

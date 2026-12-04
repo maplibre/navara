@@ -1,23 +1,38 @@
-const CESIUM_SPECS =
-  "https://raw.githubusercontent.com/CesiumGS/cesium/main/Specs/Data/Cesium3DTiles";
+// Pinned, so a change upstream cannot change what a run sees.
+const CESIUM =
+  "https://raw.githubusercontent.com/CesiumGS/cesium/49f9cfe7c2c06a853748df48f7dd11e240e541cc";
+const CESIUM_SPECS = `${CESIUM}/Specs/Data/Cesium3DTiles`;
+const CESIUM_MODELS = `${CESIUM}/Specs/Data/Models/glTF-2.0`;
 const SAMPLES =
-  "https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/main";
-const CESIUM_MODELS =
-  "https://raw.githubusercontent.com/CesiumGS/cesium/main/Specs/Data/Models/glTF-2.0";
+  "https://raw.githubusercontent.com/CesiumGS/3d-tiles-samples/a30bfdf2d6cc55f4c3078e8aea3a793af6ebfd56";
+
+/**
+ * What the docs support table (three/Source/3d-tiles-source.md) says a
+ * dataset does: `renders` (features appear), or `unsupported:<row>` (the
+ * content is skipped without errors), naming the table row.
+ */
+export type DatasetExpect = "renders" | `unsupported:${string}`;
 
 export type Dataset = {
   group: string;
   name: string;
   url: string;
-  /** What to look for, or why it is expected to fail. */
+  expect: DatasetExpect;
+  /** What to look for. */
   note?: string;
 };
 
-const specs = (group: string, names: string[], note?: string): Dataset[] =>
+const specs = (
+  group: string,
+  names: string[],
+  note?: string,
+  expect: DatasetExpect = "renders",
+): Dataset[] =>
   names.map((name) => ({
     group,
     name,
     url: `${CESIUM_SPECS}/${group}/${name}/tileset.json`,
+    expect,
     note,
   }));
 
@@ -60,6 +75,7 @@ const gltfSample = (path: string, note: string): Dataset => ({
     [0.5, 0, 0.5, 0.5, 0, 0, 0, 0.1, 0, 0, 0, 0.5],
   ),
   note,
+  expect: "renders",
 });
 
 export const DATASETS: Dataset[] = [
@@ -151,12 +167,14 @@ export const DATASETS: Dataset[] = [
       group: "Metadata",
       name,
       url: `${CESIUM_SPECS}/Metadata/${name}/tileset_1.1.json`,
+      expect: "renders" as const,
       note: "3D Tiles 1.1 metadata over B3DM content: see the pane on load and click",
     },
     {
       group: "Metadata",
       name: `${name} (1.0)`,
       url: `${CESIUM_SPECS}/Metadata/${name}/tileset_1.0.json`,
+      expect: "renders" as const,
       note: "The same metadata in the 1.0 `3DTILES_metadata` extension",
     },
   ]),
@@ -164,6 +182,7 @@ export const DATASETS: Dataset[] = [
     group: "MultipleContents",
     name: "MultipleContents",
     url: `${CESIUM_SPECS}/MultipleContents/MultipleContents/tileset_1.1.json`,
+    expect: "renders",
     note: "Tile `contents`: a B3DM and an I3DM render together",
   },
   ...specs("Instanced", [
@@ -204,28 +223,60 @@ export const DATASETS: Dataset[] = [
       ],
       [0, 0, 0, 3, 0, 0, 0, 3, 0, 0, 0, 3],
     ),
+    expect: "renders",
     note: "glTF instancing with EXT_instance_features: click an instance for its `box` row",
   },
+  ...[
+    {
+      name: "FeatureIdTextureWithTextureTransform",
+      file: "FeatureIdTextureWithTextureTransform/glTF/FeatureIdTextureWithTextureTransform.gltf",
+    },
+    {
+      name: "LargeFeatureIdTexture",
+      file: "LargeFeatureIdTexture/glTF/LargeFeatureIdTexture.gltf",
+    },
+  ].map(({ name, file }) => ({
+    group: "MeshFeatures",
+    name,
+    url: placed(
+      `${CESIUM_MODELS}/${file}`,
+      // ENU at (-75.152408, 39.9471, 13 m), scaled 20x: the unit quad
+      // stands upright, facing south.
+      [
+        19.332217447442996, 5.124974981868752, 0, 0, -3.290644258902485,
+        12.412831395341998, 15.332751778860967, 0, 3.9289984634933037,
+        -14.820804572830431, 12.841601258715203, 0, 1254719.7023, -4733001.4696,
+        4073492.6578, 1,
+      ],
+      [0.5, 0, 0.5, 0.5, 0, 0, 0, 0.1, 0, 0, 0, 0.5],
+    ),
+    expect: "renders" as const,
+    note: "EXT_mesh_features feature IDs in a texture: click a texel region",
+  })),
   ...specs(
     "Composite",
     ["Composite", "CompositeOfComposite"],
-    "CMPT: not supported, skipped",
+    "CMPT: skipped",
+    "unsupported:cmpt (Composite)",
   ),
   {
     group: "3d-tiles-samples 1.0",
     name: "TilesetWithDiscreteLOD",
     url: `${SAMPLES}/1.0/TilesetWithDiscreteLOD/tileset.json`,
+    expect: "renders",
     note: "Root transform + B3DM without RTC",
   },
   {
     group: "3d-tiles-samples 1.0",
     name: "TilesetWithRequestVolume",
     url: `${SAMPLES}/1.0/TilesetWithRequestVolume/tileset.json`,
+    expect: "renders",
   },
   {
     group: "3d-tiles-samples 1.0",
     name: "TilesetWithTreeBillboards",
     url: `${SAMPLES}/1.0/TilesetWithTreeBillboards/tileset.json`,
+    expect: "renders",
     note: "I3DM trees over a B3DM",
   },
   {
@@ -236,6 +287,7 @@ export const DATASETS: Dataset[] = [
       PHILADELPHIA_15X,
       [0.5, -0.5, 0, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.1],
     ),
+    expect: "renders",
     note: "Tile `contents`: two GLBs (triangles and points) render together",
   },
   gltfSample(
