@@ -1179,3 +1179,36 @@ test("a tool the base had in its table is not new where the change installs or r
   assert.match(r.out, /^tool-table \.github\/workflows\/x\.yml:3 tabled@1\.0\.0 is installed outside scripts\/tools\.mjs/m);
   assert.doesNotMatch(r.err, LIST_LINE);
 });
+
+test("a fed install-action takes only the exact list step of its own job: no appended tool, no step of another job", () => {
+  const listStep = (id, echo) => [
+    `      - id: ${id}`,
+    "        run: |",
+    "          list=$(node scripts/tools.mjs list cargo-make)",
+    `          ${echo}`,
+  ];
+  const install = (tool) => [`      - uses: taiki-e/install-action@${SHA} # v2`, "        with:", `          tool: ${tool}`];
+  const r = run(
+    repo({
+      ".github/workflows/ci.yml": [
+        "jobs:",
+        "  a:",
+        "    steps:",
+        `      - uses: actions/checkout@${SHA} # v7`, // 4
+        ...listStep("tools", 'echo "list=$list" >> "$GITHUB_OUTPUT"'), // 5-8
+        ...install("${{ steps.tools.outputs.list }}"), // 9-11
+        ...listStep("more", 'echo "list=$list, cargo-nextest@0.9.100" >> "$GITHUB_OUTPUT"'), // 12-15
+        ...install("${{ steps.more.outputs.list }}"), // 16-18
+        "  b:",
+        "    steps:",
+        ...install("${{ steps.tools.outputs.list }}"), // 21-23
+        "",
+      ].join("\n"),
+    }),
+  );
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(
+    r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
+    ["dep-readable .github/workflows/ci.yml:18", "dep-readable .github/workflows/ci.yml:23"],
+  );
+});

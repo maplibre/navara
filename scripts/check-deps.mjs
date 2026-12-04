@@ -649,17 +649,27 @@ function cargoInstalls(line, at) {
 }
 
 /**
- * Whether a `tool:` value is the output of a step of the same file that runs
- * `node scripts/tools.mjs list` and writes that output: the table's tools.
+ * Whether a `tool:` value is the output of an earlier step of the same job
+ * whose `run` block is exactly the tools table's list and nothing else:
+ *
+ *   <name>=$(node scripts/tools.mjs list <crate>...)
+ *   echo "<name>=$<name>" >> "$GITHUB_OUTPUT"
  */
-function fromToolTable(value, keys) {
+function fromToolTable(value, step, keys) {
   const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}$/.exec(value);
   if (!m) return false;
+  const [, id, name] = m;
   const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
-  const id = keys.find((k) => k.path.at(-1) === "id" && unquote(k.value) === m[1]);
-  const run = id && keys.find((k) => k.path.join("\0") === [...id.path.slice(0, -1), "run"].join("\0"));
-  const writes = new RegExp(`(?:^|[\\s"'])${m[2]}=.*GITHUB_OUTPUT`);
-  return Boolean(run && /\bnode scripts\/tools\.mjs list\b/.test(run.value) && run.value.split("\n").some((l) => writes.test(l)));
+  // The steps of one job share the path up to their list item.
+  const job = step.path.slice(0, -2).join("\0");
+  const idKey = keys.find(
+    (k) => k.path.at(-1) === "id" && unquote(k.value) === id && k.path.slice(0, -2).join("\0") === job && k.line < step.line,
+  );
+  const run = idKey && keys.find((k) => k.path.join("\0") === [...idKey.path.slice(0, -1), "run"].join("\0"));
+  const exact = new RegExp(
+    `^${name}=\\$\\(node scripts/tools\\.mjs list(?: [A-Za-z0-9_-]+)+\\)\\necho "${name}=\\$${name}" >> "\\$GITHUB_OUTPUT"\\n*$`,
+  );
+  return Boolean(run?.block && exact.test(run.value));
 }
 
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */
@@ -674,7 +684,7 @@ function installActionTools(text) {
       out.push({ line: u.line, unreadable: true });
       continue;
     }
-    if (fromToolTable(tools.value, keys)) continue;
+    if (fromToolTable(tools.value, step, keys)) continue;
     // A block scalar's lines start below its key.
     const lines = tools.value.split("\n");
     lines.forEach((entry, j) => {
