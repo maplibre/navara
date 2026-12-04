@@ -77,6 +77,29 @@
 // slugged by github-slugger 2.0.0. The script's character class equals
 // github-slugger's on every code point Unicode 13 (its table) assigns.
 // ref: https://github.com/Flet/github-slugger
+//
+// Faults planted by hand in the size check, each with the test that caught
+// it:
+//   the limit off by one (`>`), the frontmatter counted, a last line
+//     without a newline not counted, the finding's line not offset by the
+//     frontmatter, every Markdown file held to the limit, the largest
+//     body not reported                     skill-size counts the SKILL.md
+//                                           body after the frontmatter
+//   published skills skipped, a published skill also checked at its
+//     package path                          skill-size checks a published
+//                                           skill once
+//   a SKILL.md without frontmatter skipped or read as all frontmatter, its
+//     finding saying "after the frontmatter"
+//                                           skill-size counts a SKILL.md
+//                                           without frontmatter whole
+//   a closing `---` with trailing spaces not ending the frontmatter (it
+//     ran on to a later `---` rule)         skill-size ends the frontmatter
+//                                           at a closing --- with trailing
+//                                           spaces
+//   trailing spaces or tabs refused on the opening or closing `---`, a
+//     closing `---` that ends the file refused, an empty body counted as
+//     one line                              frontmatter accepts trailing
+//                                           spaces or tabs on its delimiters
 import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
@@ -619,6 +642,93 @@ test("script-test: a published skill's script without a test names the link", ()
   const r = run(root);
   assert.equal(r.status, 1, r.out + r.err);
   assert.match(r.out, /^script-test pkg\/skills\/skill-p\/scripts\/tool\.mjs:1 is outside the directories .*\(reached as skills\/skill-p\/scripts\/tool\.mjs through a symbolic link/m);
+});
+
+/** A SKILL.md whose body after the frontmatter (5 lines) has `n` lines. */
+const sized = (name, n, end = "\n") =>
+  skill(name, `${"line\n".repeat(n - 2)}line${end}`);
+const sizeFinding = (file, line, n) =>
+  `skill-size ${file}:${line} body is ${n} lines after the frontmatter (keep it under 500); move detail read only in some cases into references/ files that SKILL.md links\n`;
+
+test("skill-size counts the SKILL.md body after the frontmatter: 499 lines pass, 500 fail", () => {
+  for (const end of ["\n", ""]) {
+    const ok = run(
+      repo({
+        // 504 lines with the frontmatter.
+        "skills/skill-b/SKILL.md": sized("skill-b", 499, end),
+        // The budget is SKILL.md's alone.
+        "skills/skill-a/references/long.md": "text\n".repeat(600),
+      }),
+    );
+    assert.equal(ok.status, 0, JSON.stringify(end) + ok.out + ok.err);
+    assert.match(
+      ok.err,
+      /; largest SKILL.md body 499 lines \(skills\/skill-b\/SKILL.md\)$/m,
+      JSON.stringify(end),
+    );
+    const r = run(repo({ "skills/skill-a/SKILL.md": sized("skill-a", 500, end) }));
+    assert.equal(r.status, 1, JSON.stringify(end) + r.out + r.err);
+    // Line 505 is the body's 500th line.
+    assert.equal(r.out, sizeFinding("skills/skill-a/SKILL.md", 505, 500), JSON.stringify(end));
+  }
+});
+
+test("skill-size checks a published skill once, through its symlink", () => {
+  const root = repo({
+    "pkg/package.json": JSON.stringify({ files: ["skills"] }),
+    "pkg/skills/skill-p/SKILL.md": sized("skill-p", 500),
+    "AGENTS.md":
+      "[a](skills/skill-a/SKILL.md) [b](skills/skill-b/SKILL.md) [p](skills/skill-p/SKILL.md)\n",
+  });
+  symlinkSync("../pkg/skills/skill-p", join(root, "skills/skill-p"));
+  const r = run(root);
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.equal(r.out, sizeFinding("skills/skill-p/SKILL.md", 505, 500));
+});
+
+test("skill-size counts a SKILL.md without frontmatter whole", () => {
+  const missing = "skill-frontmatter skills/skill-a/SKILL.md:1 has no `---` frontmatter\n";
+  const at = (n) => run(repo({ "skills/skill-a/SKILL.md": "line\n".repeat(n) }));
+  const ok = at(499);
+  assert.equal(ok.status, 1, ok.out + ok.err);
+  assert.equal(ok.out, missing);
+  const over = at(500);
+  assert.equal(over.status, 1, over.out + over.err);
+  assert.equal(
+    over.out,
+    "skill-size skills/skill-a/SKILL.md:500 has no frontmatter, so all 500 lines count as the body (keep it under 500); move detail read only in some cases into references/ files that SKILL.md links\n" +
+      missing,
+  );
+});
+
+test("skill-size ends the frontmatter at a closing --- with trailing spaces, not at a later rule", () => {
+  const body = ["", "# A", "", "Intro.", "---", ...Array(495).fill("line"), ""].join("\n");
+  const r = run(
+    repo({
+      "skills/skill-a/SKILL.md": `---\nname: skill-a\ndescription: >\n  Does one thing. Use when asked.\n--- \n${body}`,
+    }),
+  );
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.equal(r.out, sizeFinding("skills/skill-a/SKILL.md", 505, 500));
+});
+
+test("frontmatter accepts trailing spaces or tabs on its delimiters and a closing --- that ends the file", () => {
+  const delimiters = run(
+    repo({
+      "skills/skill-a/SKILL.md":
+        "--- \nname: skill-a\ndescription: Does one thing. Use when asked.\n---\t\n\n# A\n",
+    }),
+  );
+  assert.equal(delimiters.status, 0, delimiters.out + delimiters.err);
+  const endOfFile = (name) => `---\nname: ${name}\ndescription: Does one thing. Use when asked.\n---`;
+  const empty = run(
+    repo({
+      "skills/skill-a/SKILL.md": endOfFile("skill-a"),
+      "skills/skill-b/SKILL.md": endOfFile("skill-b"),
+    }),
+  );
+  assert.equal(empty.status, 0, empty.out + empty.err);
+  assert.match(empty.err, /; largest SKILL.md body 0 lines \(skills\/skill-a\/SKILL.md\)$/m);
 });
 
 test("script-test: a test the globs skip in a dot directory is not run", () => {

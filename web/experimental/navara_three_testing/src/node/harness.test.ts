@@ -3,7 +3,10 @@
 // the idle seen at the nudged pose without waiting at the base pose again;
 // waitIdle ignoring the idle flag of a view that is already idle; register
 // taking only the effects added after it (an effect the page added before is
-// neither found nor frozen); trackGlResources not passed on to the probe.
+// neither found nor frozen); register reading only `view.effects`, or only
+// the view's internal list, or the internal list before `view.effects`, or
+// throwing on a view that has neither yet; trackGlResources not passed on to
+// the probe.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { installBench, type BenchApi } from "./harness.js";
@@ -32,11 +35,7 @@ describe("register", () => {
       addEffect: (desc: Record<string, unknown>) => ({
         ref: { getKey: () => Object.keys(desc)[0], raw: {} },
       }),
-      viewContext: {
-        *_getEffects() {
-          yield before;
-        },
-      },
+      effects: [before],
     };
     bench.register(view);
     expect(before.rawEffect.localWeatherVelocity.set).toHaveBeenCalledWith(
@@ -52,6 +51,66 @@ describe("register", () => {
       ["clouds"],
       ["fog"],
     ]);
+  });
+
+  it("takes only what ThreeView.effects lists when the view also has an internal list", () => {
+    installBench({});
+    const bench: BenchApi = (globalThis as any).__navaraBench;
+    const mrt = { ref: { getKey: () => "mrt", raw: {} } };
+    const before = clouds();
+    bench.register({
+      addEffect: () => undefined,
+      effects: [before],
+      viewContext: {
+        *_getEffects() {
+          yield mrt;
+          yield before;
+        },
+      },
+    });
+    expect(bench.effects.map((e) => e.h)).toEqual([before]);
+  });
+
+  it("takes them from the view's internal list on a build without ThreeView.effects", () => {
+    installBench({ freezeClouds: true });
+    const bench: BenchApi = (globalThis as any).__navaraBench;
+    // That list starts with the view's own render passes.
+    const mrt = { ref: { getKey: () => "mrt", raw: {} } };
+    const before = clouds();
+    bench.register({
+      addEffect: () => undefined,
+      viewContext: {
+        *_getEffects() {
+          yield mrt;
+          yield before;
+        },
+      },
+    });
+    expect(before.rawEffect.localWeatherVelocity.set).toHaveBeenCalledWith(
+      0,
+      0,
+    );
+    expect(
+      bench.applyEffectConfig("clouds", { coverage: 1 }, ["coverage"]),
+    ).toMatchObject({ found: true });
+    expect(before.ref.raw).toMatchObject({ coverage: 1 });
+  });
+
+  /**
+   * The Vite plugin registers the view from `init()`, before the view
+   * context exists; a build without ThreeView.effects then has neither list.
+   */
+  it("registers a view that has no effect list yet and tracks the effects added after", () => {
+    installBench({});
+    const bench: BenchApi = (globalThis as any).__navaraBench;
+    const view = {
+      addEffect: (desc: Record<string, unknown>) => ({
+        ref: { getKey: () => Object.keys(desc)[0], raw: {} },
+      }),
+    };
+    bench.register(view);
+    (view.addEffect as (d: unknown) => unknown)({ mrt: {} });
+    expect(bench.effects.map((e) => Object.keys(e.desc))).toEqual([["mrt"]]);
   });
 
   it("passes trackGlResources on to the probe", () => {

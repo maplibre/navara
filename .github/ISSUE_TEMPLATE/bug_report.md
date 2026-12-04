@@ -1,6 +1,6 @@
 ---
 name: Bug report
-about: Report something that is broken or not working as documented
+about: "Report something that is broken or not working as documented. Writing it with an AI agent? Use the navara-issue skill (skills/navara-issue in @navaramap/three)."
 title: ""
 labels: bug
 assignees: ""

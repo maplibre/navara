@@ -79,8 +79,7 @@ describe("generateCompositeFragmentShader", () => {
     expect(src).toContain(
       "if (uIsHillshades[0]) {\n      texColor0 = vec4(0.0)",
     );
-    // The normal's alpha carries the winning hillshade slot's opacity
-    // (user: raster-material-scopes-drape-slots).
+    // The normal's alpha carries the winning hillshade slot's opacity.
     expect(src).toContain("hillshadeOpacity = uOpacities[1];");
     expect(src).toContain(
       "normalBuffer = vec4(hillshadeNormal, hillshadeOpacity);",

@@ -3,10 +3,9 @@
 //! `clear_caches` systems, comparing after every step the tiles drawn
 //! (features active and reported rendered) with the model's `drawn`.
 //!
-//! user: drawn-area-kept-until-replaced, handover-needs-constructed: in every
-//! pass, an area drawn before stays drawn, and a tile takes over drawing from
-//! its ancestor only once its features are constructed and reported
-//! rendered. The model states this as its invariant
+//! In every pass, an area drawn before stays drawn, and a tile takes over
+//! drawing from its ancestor only once its features are constructed and
+//! reported rendered. The model states this as its invariant
 //! `drawnAreaKeptUntilReplaced`, which every committed trace satisfies, so a
 //! replay that matches the model's `drawn` keeps it too.
 //!
