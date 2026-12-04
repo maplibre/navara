@@ -151,11 +151,11 @@ pub fn traverse_tile(
 
     // A texturized tile backs the drape of the terrain tiles in its area, and
     // terrain tiles outside the frustum are drawn too, so it is still selected.
+    let is_outside = is_outside_frustum(tile, frustum, is_texturized, tc.feature_height_margin);
     let is_culled_by_frustum = if is_texturized {
-        !tile.intersect_with_camera_frustum(frustum)
+        is_outside
     } else {
-        let aabb = raise_aabb(tile.aabb(), tc.feature_height_margin);
-        if !tile.is_root() && !frustum.intersection_with_aabb(&aabb) {
+        if !tile.is_root() && is_outside {
             return TraversalResult::Culled;
         }
         false
@@ -1195,15 +1195,13 @@ fn queue_drawn_descendants(
         );
         tile.update_heights(max_height, min_height);
         tile.update_tile_occludee_point(culling.ellipsoid, culling.occluder);
-        // As `traverse_tile` culls a tile by the frustum.
         let is_outside_frustum = matches!(kept, Kept::InView)
-            && if culling.is_texturized {
-                !tile.intersect_with_camera_frustum(culling.frustum)
-            } else {
-                !culling
-                    .frustum
-                    .intersection_with_aabb(&raise_aabb(tile.aabb(), tc.feature_height_margin))
-            };
+            && is_outside_frustum(
+                tile,
+                culling.frustum,
+                culling.is_texturized,
+                tc.feature_height_margin,
+            );
         let child_kept = if is_outside_frustum && culling.is_texturized {
             Kept::OffView
         } else {
@@ -1534,6 +1532,22 @@ fn begin_traverse_tile(
 ) {
     tile.update_heights(max_height, min_height);
     tile.update_tile_occludee_point(ellipsoid, occluder);
+}
+
+/// Whether the tile is outside the frustum, by the test the layer culls with:
+/// a texturized layer tests the tile itself, others its AABB raised by the
+/// height of their features.
+fn is_outside_frustum(
+    tile: &VectorTile,
+    frustum: &navara_camera::CameraFrustum,
+    is_texturized: bool,
+    feature_height_margin: FloatType,
+) -> bool {
+    if is_texturized {
+        !tile.intersect_with_camera_frustum(frustum)
+    } else {
+        !frustum.intersection_with_aabb(&raise_aabb(tile.aabb(), feature_height_margin))
+    }
 }
 
 /// `aabb` extended by `height` along the up direction at its center.
