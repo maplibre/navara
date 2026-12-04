@@ -1,11 +1,16 @@
 import { describe, expect, it } from "vitest";
 
+import type { Quality } from "../quality";
+
 import {
   cameraMove,
+  EDGE_GAP,
   fadedOut,
   HANDOVER,
   instanceView,
   LAYERS,
+  LEVEL_DETAIL,
+  levelEdges,
   mayShow,
   MIN_SINE,
   pixelRange,
@@ -803,11 +808,16 @@ describe("sortInstance", () => {
         fadeOutMpp: distance * before.scale * (0.3 + 3 * rand()),
         spacing: least * (0.3 + 1.2 * rand()),
       };
-      // 1 to 3 levels, the coarsest taking over at 64 px (from the
-      // impostor, when there is one), each finer 1.6 to 4 times further.
+      // 1 to 3 levels, the coarsest taking over at 64 to 128 px (from the
+      // impostor, when there is one: the impostor edges of the `quality`
+      // levels), each finer 1.6 to 4 times further.
       const levels = 1 + Math.floor(3 * rand());
       const edges: number[] = [];
-      for (let e = 64, l = 0; l < levels; l++, e *= 1.6 + 2.4 * rand())
+      for (
+        let e = 64 + 64 * rand(), l = 0;
+        l < levels;
+        l++, e *= 1.6 + 2.4 * rand()
+      )
         edges.unshift(e);
       const reps = representations(edges, rand() < 0.6);
       const castsShadow = rand() < 0.7;
@@ -983,5 +993,80 @@ describe("radiusPerHeight", () => {
     // A prop 1.5 units tall reaching 2.25 from its origin is no sphere as
     // wide as it is tall.
     expect(radiusPerHeight(2.25, 1.5, undefined, 0)).toBe(1.5);
+  });
+});
+
+describe("levelEdges", () => {
+  const QUALITIES: Quality[] = ["low", "medium", "high", "ultra"];
+  /** 1 to 4 levels, finest first, of 12 to 200 000 triangles each, in any
+   * order (a file's coarser level may have more). */
+  const levelTriangles = (rand: () => number) =>
+    Array.from({ length: 1 + Math.floor(4 * rand()) }, () =>
+      Math.round(12 * Math.exp(Math.log(200_000 / 12) * rand())),
+    );
+
+  it("keeps each level within its triangle budget, apart from the next, and the impostor's edge on the coarsest", () => {
+    const rand = random(41);
+    const failures: string[] = [];
+    for (let n = 0; n < 2000; n++) {
+      const triangles = levelTriangles(rand);
+      for (const quality of QUALITIES) {
+        const { trianglesPerPixel, impostorEdge } = LEVEL_DETAIL[quality];
+        const edges = levelEdges(triangles, quality);
+        const last = triangles.length - 1;
+        if (edges.length !== triangles.length || edges[last] !== impostorEdge)
+          failures.push(`${quality} ${triangles}: coarsest ${edges[last]}`);
+        for (let k = 0; k < last; k++) {
+          // A level drawn for instances `edges[k]` pixels tall draws no more
+          // than `trianglesPerPixel` triangles per square pixel.
+          if (triangles[k] > trianglesPerPixel * edges[k] ** 2 * (1 + 1e-9))
+            failures.push(`${quality} ${triangles}: level ${k} over budget`);
+          if (edges[k] < EDGE_GAP * edges[k + 1] * (1 - 1e-9))
+            failures.push(
+              `${quality} ${triangles}: levels ${k} and ${k + 1} meet`,
+            );
+        }
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+  });
+
+  it("switches to coarser representations no later as the quality goes down", () => {
+    const rand = random(43);
+    const failures: string[] = [];
+    for (let n = 0; n < 2000; n++) {
+      const triangles = levelTriangles(rand);
+      const edges = QUALITIES.map((q) => levelEdges(triangles, q));
+      for (let q = 0; q + 1 < QUALITIES.length; q++) {
+        edges[q].forEach((edge, k) => {
+          if (edge < edges[q + 1][k])
+            failures.push(`${QUALITIES[q]} ${triangles}: level ${k} ${edge}`);
+        });
+      }
+    }
+    expect(failures.slice(0, 5)).toEqual([]);
+    // Not vacuous: each step down raises some edge.
+    const triangles = [12_000, 3_000, 800];
+    const raised = QUALITIES.slice(1).map((q, i) =>
+      levelEdges(triangles, QUALITIES[i]).some(
+        (e, k) => e > levelEdges(triangles, q)[k],
+      ),
+    );
+    expect(raised).toEqual([true, true, true]);
+  });
+
+  it("keeps ultra's edges: √(T / 0.25) pixels, 1.6 apart, the impostor below 64", () => {
+    // sqrt(3000 / 0.25) = 109.54 > 1.6 * 64; sqrt(12000 / 0.25) = 219.09 >
+    // 1.6 * 109.54. A light finer level is held 1.6 times above the next.
+    expect(levelEdges([12_000, 3_000, 800], "ultra")).toEqual([
+      expect.closeTo(219.089, 3),
+      expect.closeTo(109.545, 3),
+      64,
+    ]);
+    expect(levelEdges([1_000, 800], "ultra")).toEqual([
+      expect.closeTo(102.4, 9),
+      64,
+    ]);
+    expect(levelEdges([500], "ultra")).toEqual([64]);
   });
 });

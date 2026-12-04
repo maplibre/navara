@@ -78,13 +78,24 @@ Along a line, [`heading`](#heading) is measured from the line's direction. A row
 
 ## Levels of detail and impostors
 
-A model file can hold levels of detail as `MSFT_lod`, finest first. A level of `T` triangles finer than the coarsest is drawn only for instances at least `√(T / 0.25)` pixels tall on screen, so a detailed level costs nothing for small instances. The [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes such a file from a detailed model.
+A model file can hold levels of detail as `MSFT_lod`, finest first. A level of `T` triangles finer than the coarsest is drawn only for instances at least `√(T / 0.25)` pixels tall on screen (at the default [`quality`](#quality)), so a detailed level costs nothing for small instances. The [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes such a file from a detailed model.
 
-With [`impostor`](#impostor), instances under 64 pixels tall are drawn as impostors, and taller ones as the model's coarsest level, however many triangles it has: a flat image of the model, seen from the direction closest to the camera's, lit by the model's normals. The images are made from the finest level when the model loads, two textures of 1024 × 1024 pixels per model. They use each part's base color, color texture, vertex colors and alpha test, and the parts' roughness and metalness averaged over their surfaces, so a model whose look depends on other material features differs as an impostor. Neighboring levels and the impostor dither over each other across 1.5 times the switch height, or switch at once halfway through it with [`dither`](#dither) `false`.
+With [`impostor`](#impostor), instances under 64 pixels tall (at the default [`quality`](#quality)) are drawn as impostors, and taller ones as the model's coarsest level, however many triangles it has: a flat image of the model, seen from the direction closest to the camera's, lit by the model's normals. The images are made from the finest level when the model loads, two textures of 1024 × 1024 pixels per model. They use each part's base color, color texture, vertex colors and alpha test, and the parts' roughness and metalness averaged over their surfaces, so a model whose look depends on other material features differs as an impostor. Neighboring levels and the impostor dither over each other across 1.5 times the switch height, or switch at once halfway through it with [`dither`](#dither) `false`.
 
 A detailed model without levels of detail draws all its triangles for every instance on screen. Turn on `impostor` for such a model when many instances are in view: a 5,000-triangle model at 3 per hectare over a city view drew 16 million triangles without impostors and 0.4 million with them.
 
 Shadows come from the coarsest level and the impostor only.
+
+[`quality`](#quality) trades this detail for speed. A lower level draws each level of detail only for taller instances, and the impostor up to a taller height:
+
+| `quality`         | A level of `T` triangles from | Impostor below | What it gives up                                                     |
+| ----------------- | ----------------------------- | -------------- | -------------------------------------------------------------------- |
+| `"ultra"` (default) | `√(T / 0.25)` pixels          | 64 pixels      | nothing                                                              |
+| `"high"`          | `√(T / 0.0625)` pixels        | 64 pixels      | shape: models at middle distance use a coarser level                 |
+| `"medium"`        | `√(T / 0.0625)` pixels        | 96 pixels      | shape, and resolution: impostors up to 96 pixels tall look blurred   |
+| `"low"`           | `√(T / 0.03125)` pixels       | 128 pixels     | more of both: coarser levels nearer, blurred impostors up to 128 pixels |
+
+Each level is still drawn at 1.6 times the height of the next coarser level or more. A model without levels of detail gains from `quality` only through the impostor.
 
 ## Properties
 
@@ -371,6 +382,25 @@ Shadows come from the coarsest level and the impostor only.
 }
 ```
 
+### quality
+
+**Type:** `"low" | "medium" | "high" | "ultra" | undefined`
+
+**Description:** How much detail the models give up for speed: lower levels switch to coarser levels of detail and to the impostor at taller instance heights on screen, so they draw fewer triangles (see the table in [Levels of detail and impostors](#levels-of-detail-and-impostors)). Applies at once.
+
+**Default:** `"ultra"`
+
+**Example:**
+
+```typescript
+{
+  scatter: {
+    url,
+    quality: "medium"
+  }
+}
+```
+
 ### receiveShadow
 
 **Type:** `boolean | undefined`
@@ -488,7 +518,7 @@ Shadows come from the coarsest level and the impostor only.
 
 **Type:** `number | undefined`
 
-**Description:** How far the top of a model sways in the wind, as a fraction of its height. The wind blows east. Models bend more with height and sway around that lean. They sway fully from 96 pixels tall and stand still below 64 pixels. The view renders only when something changes, so models move only while frames render: with `new ThreeView({ animation: true })` or while the camera moves.
+**Description:** How far the top of a model sways in the wind, as a fraction of its height. The wind blows east. Models bend more with height and sway around that lean. They sway fully from 1.5 times the impostor's height (see [`quality`](#quality)) and stand still below it: from 96 pixels and below 64 pixels at the default. The view renders only when something changes, so models move only while frames render: with `new ThreeView({ animation: true })` or while the camera moves.
 
 **Default:** `0`
 

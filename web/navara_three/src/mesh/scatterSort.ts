@@ -2,6 +2,8 @@
 // tile re-sorts, and which representations the sort may leave it out of.
 // Only plain math: tested without three.js or the glTF loader.
 
+import type { Quality } from "../quality";
+
 /**
  * Crowns a view ray may pass through in a far forest. A forest seen at a
  * grazing angle stacks many rows of impostors on each pixel, and every one
@@ -265,6 +267,49 @@ export const HANDOVER = 1.5;
  * to stand in for it fades out, by `HANDOVER × SMALLEST`: a model drawn at a
  * pixel or two costs all its triangles and shows nothing. */
 export const SMALLEST = 2;
+
+/** Each level's edge is at least this many times the next coarser one's, so
+ * hand-overs never meet. */
+export const EDGE_GAP = 1.6;
+
+/**
+ * What each `quality` level draws: a model level of `T` triangles only for
+ * instances at least `√(T / trianglesPerPixel)` CSS pixels tall, and the
+ * impostor below `impostorEdge`. The impostor's views (128 texels) are sharp
+ * below 64 px; `medium` and `low` draw them blurred up to their edge.
+ */
+export const LEVEL_DETAIL: Record<
+  Quality,
+  { trianglesPerPixel: number; impostorEdge: number }
+> = {
+  ultra: { trianglesPerPixel: 0.25, impostorEdge: 64 },
+  high: { trianglesPerPixel: 0.0625, impostorEdge: 64 },
+  medium: { trianglesPerPixel: 0.0625, impostorEdge: 96 },
+  low: { trianglesPerPixel: 0.03125, impostorEdge: 128 },
+};
+
+/**
+ * Where each model level takes over (CSS pixels of instance height), finest
+ * first, from its triangle count `triangles` at `quality`. The coarsest takes
+ * over from the impostor at the level's `impostorEdge`, however many
+ * triangles it has. A finer level stays within the level's triangle budget
+ * and is `EDGE_GAP` times the next coarser one or more.
+ */
+export function levelEdges(
+  triangles: readonly number[],
+  quality: Quality,
+): number[] {
+  const { trianglesPerPixel, impostorEdge } = LEVEL_DETAIL[quality];
+  const edges = new Array<number>(triangles.length);
+  edges[triangles.length - 1] = impostorEdge;
+  for (let k = triangles.length - 2; k >= 0; k--) {
+    edges[k] = Math.max(
+      Math.sqrt(triangles[k] / trianglesPerPixel),
+      EDGE_GAP * edges[k + 1],
+    );
+  }
+  return edges;
+}
 
 /**
  * How far an instance's shadow reaches, in instance heights: as far as a sun

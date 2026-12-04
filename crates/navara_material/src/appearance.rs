@@ -158,6 +158,41 @@ impl WaterScale {
     }
 }
 
+/// How much detail a material may give up for speed, from `Low` (fastest)
+/// to `Ultra` (most detail). Each material that takes it documents what its
+/// lower levels give up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+    #[default]
+    Ultra,
+}
+
+impl Quality {
+    /// Parse the JS-facing name (`"low" | "medium" | "high" | "ultra"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "ultra" => Some(Self::Ultra),
+            _ => None,
+        }
+    }
+
+    /// JS-facing name of this level.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+}
+
 /// Plane a label or sprite quad lies in.
 ///
 /// Orthogonal to the material's `rotate_with_camera`, which picks what the
@@ -640,6 +675,10 @@ pub struct ScatterMaterial {
     /// switches them at once instead: they pop, but none shows half drawn.
     /// Default `true`.
     pub dither: bool,
+    /// Detail the model levels and impostors give up for speed: lower levels
+    /// switch to coarser levels and to the impostor at taller instance
+    /// heights on screen. Applies at once on update. Default `Ultra`.
+    pub quality: Quality,
     pub clamp_to_ground: bool,
     /// Tint multiplied into the model's colors. Default white.
     pub color: u32,
@@ -672,6 +711,7 @@ impl Default for ScatterMaterial {
             wind: 0.0,
             impostor: false,
             dither: true,
+            quality: Quality::Ultra,
             clamp_to_ground: true,
             color: 0xffffff,
             cast_shadow: false,

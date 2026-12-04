@@ -1,5 +1,5 @@
 import { MapLibreStylePlugin } from "@navaramap/maplibre-style";
-import ThreeView from "@navaramap/three";
+import ThreeView, { type Quality } from "@navaramap/three";
 import {
   DefaultPlugin,
   type DefaultDescriptions,
@@ -35,10 +35,14 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   &noimpostor (draw far street lamps in full instead of as impostors)
 //   &depth=log (logarithmic depth instead of the reversed depth buffer)
 //   &nodither (trees switch level and thin out at once, without dithering)
+//   &quality=ultra (low, medium, high or ultra; the Quality dropdown)
 // Trees are read from public/glTF/trees/<name>.glb (see its README); a name
 // with a slash is a path under public/, e.g. tmp-forest-models/fir in &models
 // for a model kept out of the repository.
 const params = new URLSearchParams(location.search);
+const QUALITIES = ["low", "medium", "high", "ultra"] as const;
+let quality: Quality =
+  QUALITIES.find((q) => q === params.get("quality")) ?? "ultra";
 const ASSETS = import.meta.env.BASE_URL;
 const urlOf = (name: string) =>
   name.includes("/")
@@ -147,6 +151,7 @@ const treesOf = (models: TreeModel[]) => ({
   density: 300,
   wind: Number(params.get("wind") ?? 0.03),
   dither: !params.has("nodither"),
+  quality,
   castShadow: !params.has("noshadow"),
   receiveShadow: true,
 });
@@ -413,6 +418,10 @@ if (showTrees) {
       treesLayer = addTrees();
     },
   );
+  addSelect("Quality", [...QUALITIES], QUALITIES.indexOf(quality), (index) => {
+    quality = QUALITIES[index];
+    treesLayer?.update({ trees: { quality } } as never);
+  });
 }
 
 addCheckbox("Street trees", streetTreesLayer !== undefined, (on) => {

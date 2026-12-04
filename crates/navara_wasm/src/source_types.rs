@@ -1600,6 +1600,30 @@ mod tests {
         assert!(!only_scatter(&kept).dither);
     }
 
+    #[test]
+    fn quality_is_ultra_until_an_update_sets_it_and_an_unknown_name_keeps_it() {
+        use navara_material::Quality;
+        let first = vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&first).quality, Quality::Ultra);
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&scatter).quality, Quality::Ultra);
+        let medium = vector_desc(r#"{"trees": {"quality": "medium"}}"#)
+            .appearances(Some(&geojson_desc(first)));
+        assert_eq!(only_scatter(&medium).quality, Quality::Medium);
+        let kept =
+            vector_desc(r#"{"trees": {"density": 50}}"#).appearances(Some(&geojson_desc(medium)));
+        assert_eq!(only_scatter(&kept).quality, Quality::Medium);
+        let unknown =
+            vector_desc(r#"{"trees": {"quality": "best"}}"#).appearances(Some(&geojson_desc(kept)));
+        assert_eq!(only_scatter(&unknown).quality, Quality::Medium);
+        let low = vector_desc(r#"{"scatter": {"quality": "low"}}"#)
+            .appearances(Some(&geojson_desc(unknown)));
+        assert_eq!(only_scatter(&low).quality, Quality::Low);
+        let high =
+            vector_desc(r#"{"scatter": {"url": "a.glb", "quality": "high"}}"#).appearances(None);
+        assert_eq!(only_scatter(&high).quality, Quality::High);
+    }
+
     // An update that leaves out `spacing`, `heading` or `size` keeps them;
     // one that sets them to `null` clears them.
     #[test]

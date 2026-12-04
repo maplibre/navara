@@ -62,7 +62,7 @@ List several models in [`models`](../../../three/material/scatter-material/#mode
 
 ## Far forests
 
-Far trees are drawn as impostors (see [Levels of detail and impostors](../../../three/material/scatter-material/#levels-of-detail-and-impostors)). A detailed tree model also needs levels of detail; the [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes them.
+Far trees are drawn as impostors (see [Levels of detail and impostors](../../../three/material/scatter-material/#levels-of-detail-and-impostors)). A detailed tree model also needs levels of detail; the [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes them. A dense forest of detailed models draws millions of triangles near the camera; a lower [`quality`](../../../three/material/scatter-material/#quality) draws fewer of them.
 
 In a forest seen at a grazing angle, trees under 48 pixels tall thin out to about six layers of crowns on each pixel, which still hides what lies behind them.
 

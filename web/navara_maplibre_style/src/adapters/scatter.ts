@@ -5,6 +5,7 @@
 
 import type {
   LayerDescription,
+  Quality,
   Source,
   ScatterModel,
   VectorLayer,
@@ -44,6 +45,8 @@ const BOOLEAN_FIELDS = [
   "receiveShadow",
   "lit",
 ] as const;
+
+const QUALITIES: readonly Quality[] = ["low", "medium", "high", "ultra"];
 
 const isOneOf = <T extends string>(list: readonly T[], key: string): key is T =>
   (list as readonly string[]).includes(key);
@@ -134,6 +137,12 @@ export function toScatterLayerDescription(
       material.offsets = toOffsets(field);
     } else if (key === "modelProperty" && typeof field === "string") {
       material.modelProperty = field;
+    } else if (
+      key === "quality" &&
+      typeof field === "string" &&
+      isOneOf(QUALITIES, field)
+    ) {
+      material.quality = field;
     } else if (isOneOf(NUMBER_FIELDS, key) && typeof field === "number") {
       material[key] = field;
     } else if (isOneOf(BOOLEAN_FIELDS, key) && typeof field === "boolean") {

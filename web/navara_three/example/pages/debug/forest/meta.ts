@@ -38,6 +38,8 @@ export default {
     noimpostor: "Draw far street lamps in full",
     depth: "log for the logarithmic depth buffer",
     nodither: "Trees switch level and thin out at once, without dithering",
+    quality:
+      "The trees' quality: low, medium, high or ultra (the Quality dropdown)",
   },
   evidenceFor: [],
 } satisfies DevPageMeta;

@@ -96,6 +96,25 @@ describe("toScatterLayerDescription", () => {
     });
   });
 
+  it("reads a quality level and drops an unknown one, with a warning", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    expect(
+      toScatterLayerDescription(
+        source,
+        wood({ "navara:trees": { url: "tree.glb", quality: "medium" } }),
+        "vector",
+      ),
+    ).toMatchObject({ trees: { url: "tree.glb", quality: "medium" } });
+    expect(warn).not.toHaveBeenCalled();
+    const desc = toScatterLayerDescription(
+      source,
+      wood({ "navara:trees": { url: "tree.glb", quality: "best" } }),
+      "vector",
+    );
+    expect(desc && "quality" in (desc as { trees: object }).trees).toBe(false);
+    expect(warn).toHaveBeenCalledTimes(1);
+  });
+
   it("skips models that are not a list of { url, weight? }", () => {
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
     expect(

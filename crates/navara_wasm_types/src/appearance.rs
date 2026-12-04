@@ -63,6 +63,19 @@ fn parse_facing(field: &str, value: &Option<String>) -> Option<navara_material::
     }
 }
 
+/// Parse a JS-facing quality name, warning on an unknown value so the
+/// caller keeps the material's current value.
+fn parse_quality(value: &Option<String>) -> Option<navara_material::Quality> {
+    let name = value.as_ref()?;
+    let quality = navara_material::Quality::parse(name);
+    if quality.is_none() {
+        bevy_log::warn!(
+            "quality: unknown value {name:?} (expected \"low\", \"medium\", \"high\" or \"ultra\")"
+        );
+    }
+    quality
+}
+
 /// Parse a JS-facing water scale name, warning on an unknown value so the
 /// caller keeps the material's current value.
 fn parse_water_scale(value: &Option<String>) -> Option<navara_material::WaterScale> {
@@ -569,6 +582,13 @@ pub struct ScatterMaterial {
     /// switches them at once instead: they pop, but none shows half drawn.
     /// Defaults to `true`.
     pub dither: Option<bool>,
+    /// Detail the models give up for speed: `"low"`, `"medium"`, `"high"`
+    /// or `"ultra"`. Lower levels switch to coarser levels of detail and to
+    /// the impostor at taller instance heights on screen, so they draw fewer
+    /// triangles; models look simpler from closer. Applies at once on
+    /// update. Defaults to `"ultra"`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub quality: Option<String>,
     #[wasm_bindgen(js_name = clampToGround)]
     #[serde(rename = "clampToGround")]
     pub clamp_to_ground: Option<bool>,
@@ -621,6 +641,7 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
             wind: Some(value.wind),
             impostor: Some(value.impostor),
             dither: Some(value.dither),
+            quality: Some(value.quality.as_str().to_string()),
             clamp_to_ground: Some(value.clamp_to_ground),
             color: Some(value.color),
             cast_shadow: Some(value.cast_shadow),
@@ -698,6 +719,7 @@ impl ScatterMaterial {
             wind: self.wind.unwrap_or(other.wind),
             impostor: self.impostor.unwrap_or(other.impostor),
             dither: self.dither.unwrap_or(other.dither),
+            quality: parse_quality(&self.quality).unwrap_or(other.quality),
             clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
             color: self.color.unwrap_or(other.color),
             cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),

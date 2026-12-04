@@ -30,6 +30,7 @@ import type {
 } from "../layers/effect";
 import type { LineCap } from "../lineDash";
 import type { TileMesh } from "../mesh";
+import type { Quality } from "../quality";
 import type { Source } from "../source";
 
 export type { Promise as WorkerPoolPromise } from "@navaramap/worker";
@@ -230,15 +231,18 @@ type ConvertStringUnionFields<T> = {
                       ? ScatterModel[] | Extract<T[K], undefined>
                       : K extends "sprite"
                         ? BillboardSprite | Extract<T[K], undefined>
-                        : K extends "dashArray" | "declutterPadding" | "offsets"
-                          ? number[] | Extract<T[K], undefined>
-                          : K extends "gradient"
-                            ? | PolylineGradientStopDescription[]
-                              | Extract<T[K], undefined>
-                            : T[K] extends object | undefined
-                              ? | ConvertStringUnionFields<T[K]>
+                        : K extends "quality"
+                          ? Quality | Extract<T[K], undefined>
+                          : K extends
+                                "dashArray" | "declutterPadding" | "offsets"
+                            ? number[] | Extract<T[K], undefined>
+                            : K extends "gradient"
+                              ? | PolylineGradientStopDescription[]
                                 | Extract<T[K], undefined>
-                              : T[K];
+                              : T[K] extends object | undefined
+                                ? | ConvertStringUnionFields<T[K]>
+                                  | Extract<T[K], undefined>
+                                : T[K];
 };
 
 /**

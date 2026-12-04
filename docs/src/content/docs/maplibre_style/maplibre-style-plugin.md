@@ -178,6 +178,7 @@ Each value is an object with the fields of the [`scatter`](../../../three/materi
 | `wind` | `number` | `0` | How far the top of a model sways, as a fraction of its height. The wind blows east. Models sway only while the view renders frames, for example with `animation: true`. |
 | `impostor` | `boolean` | `true` for trees, else `false` | Draws small instances as an image of the model. |
 | `dither` | `boolean` | `true` | Fades instances in and out with a dither pattern. `false` switches them at once. |
+| `quality` | `"low" \| "medium" \| "high" \| "ultra"` | `"ultra"` | Detail the models give up for speed ([`quality`](../../three/material/scatter-material/#quality)). Another value is dropped with a warning. |
 | `clampToGround` | `boolean` | `true` | Places the models on the terrain. |
 | `color` | `string` | `"#ffffff"` | CSS color multiplied into the model's colors. |
 | `castShadow` | `boolean` | `false` | The models cast shadows. |

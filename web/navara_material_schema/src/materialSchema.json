@@ -1309,6 +1309,14 @@
         "applies": "live"
       },
       {
+        "name": "quality",
+        "kind": "enum",
+        "doc": "Detail the models give up for speed: `\"low\"`, `\"medium\"`, `\"high\"` or `\"ultra\"`. Lower levels switch to coarser levels of detail and to the impostor at taller instance heights on screen, so they draw fewer triangles; models look simpler from closer. Applies at once on update. Defaults to `\"ultra\"`.",
+        "default": "ultra",
+        "options": ["low", "medium", "high", "ultra"],
+        "applies": "live"
+      },
+      {
         "name": "clampToGround",
         "kind": "boolean",
         "default": true,
@@ -1442,6 +1450,14 @@
         "kind": "boolean",
         "doc": "Fade instances in and out with a dither pattern as they thin out with distance or switch between levels of detail and the impostor. `false` switches them at once instead: they pop, but none shows half drawn. Defaults to `true`.",
         "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "quality",
+        "kind": "enum",
+        "doc": "Detail the models give up for speed: `\"low\"`, `\"medium\"`, `\"high\"` or `\"ultra\"`. Lower levels switch to coarser levels of detail and to the impostor at taller instance heights on screen, so they draw fewer triangles; models look simpler from closer. Applies at once on update. Defaults to `\"ultra\"`.",
+        "default": "ultra",
+        "options": ["low", "medium", "high", "ultra"],
         "applies": "live"
       },
       {

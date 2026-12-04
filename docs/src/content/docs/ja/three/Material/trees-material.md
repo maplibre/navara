@@ -62,7 +62,7 @@ view.addLayer({
 
 ## 遠くの森
 
-遠くの木はインポスターとして描画されます（[詳細度のレベルとインポスター](../../../three/material/scatter-material/#詳細度のレベルとインポスター)を参照）。詳細な木のモデルには詳細度のレベルも必要です。[`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) コマンドがそれを書き出します。
+遠くの木はインポスターとして描画されます（[詳細度のレベルとインポスター](../../../three/material/scatter-material/#詳細度のレベルとインポスター)を参照）。詳細な木のモデルには詳細度のレベルも必要です。[`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) コマンドがそれを書き出します。詳細なモデルの密な森はカメラの近くで数百万の三角形を描画します。[`quality`](../../../three/material/scatter-material/#quality) を下げると、その数が減ります。
 
 浅い角度から見た森では、高さ 48 ピクセル未満の木が 1 ピクセルあたり約 6 層の樹冠になるまで間引かれます。それでも背後にあるものは隠れます。
 

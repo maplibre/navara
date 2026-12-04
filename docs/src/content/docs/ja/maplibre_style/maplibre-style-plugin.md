@@ -178,6 +178,7 @@ const plugin = new MapLibreStylePlugin(style, {
 | `wind` | `number` | `0` | モデルの先端が風で揺れる幅（モデルの高さに対する割合）。風は東に向かって吹きます。モデルはビューがフレームを描画している間だけ揺れます（例: `animation: true`）。 |
 | `impostor` | `boolean` | 木は `true`、それ以外は `false` | 小さなインスタンスをモデルの画像として描画します。 |
 | `dither` | `boolean` | `true` | インスタンスをディザパターンでフェードさせます。`false` にすると一度に切り替わります。 |
+| `quality` | `"low" \| "medium" \| "high" \| "ultra"` | `"ultra"` | モデルが速度と引き換えに犠牲にする詳細さ（[`quality`](../../three/material/scatter-material/#quality)）。それ以外の値は警告とともに無視されます。 |
 | `clampToGround` | `boolean` | `true` | モデルを地形の上に配置します。 |
 | `color` | `string` | `"#ffffff"` | モデルの色に乗算する CSS カラー。 |
 | `castShadow` | `boolean` | `false` | モデルが影を落とします。 |

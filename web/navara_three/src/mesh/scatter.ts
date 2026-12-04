@@ -23,6 +23,7 @@ import {
 import type { Color } from "../Color";
 import type { EventContext } from "../event/context";
 import { createGltfLoader } from "../loaders";
+import type { Quality } from "../quality";
 import { createReplacer } from "../utils";
 
 import { bakeImpostor, IMPOSTOR_GLSL, type Impostor } from "./impostor";
@@ -37,6 +38,8 @@ import {
   HANDOVER,
   instanceView,
   LAYERS,
+  LEVEL_DETAIL,
+  levelEdges,
   MIN_SINE,
   radiusPerHeight,
   type Representation,
@@ -63,9 +66,8 @@ type LoadedModel = {
   /** How far any part of any level reaches from the model's origin (the
    * instance's foot), in model units. */
   reach: number;
-  /** Per level, the instance height on screen (CSS pixels) from which it is
-   * drawn, taking over from the next coarser representation. */
-  edges: number[];
+  /** Per level, its triangles (see `levelEdges`). */
+  triangles: number[];
   /** Roughness and metalness of its finest level, averaged over the parts'
    * surfaces: the impostor's, which has one of each. */
   surface: { roughness: number; metalness: number };
@@ -158,40 +160,19 @@ async function readScatterModel(url: string): Promise<LoadedModel | undefined> {
         levels: kept,
         height,
         reach,
-        edges: levelEdges(kept),
+        triangles: kept.map((parts) =>
+          parts.reduce(
+            (n, part) =>
+              n +
+              (part.geometry.index?.count ??
+                part.geometry.attributes.position.count) /
+                3,
+            0,
+          ),
+        ),
         surface: surfaceOf(kept[0]),
       }
     : undefined;
-}
-
-/**
- * Where each level takes over. The coarsest takes over from the impostor at
- * `IMPOSTOR_EDGE`, past which the impostor's views blur, however many
- * triangles it has. A finer level of `T` triangles is drawn only for
- * instances at least `√(T / TRIANGLES_PER_PIXEL)` pixels tall, so a detailed
- * level never draws more triangles than pixels can show, and each edge is
- * `EDGE_GAP` times the next coarser one or more, so hand-overs never meet.
- */
-function levelEdges(levels: ModelPart[][]): number[] {
-  const triangles = levels.map((parts) =>
-    parts.reduce(
-      (n, part) =>
-        n +
-        (part.geometry.index?.count ??
-          part.geometry.attributes.position.count) /
-          3,
-      0,
-    ),
-  );
-  const edges = new Array<number>(levels.length);
-  edges[levels.length - 1] = IMPOSTOR_EDGE;
-  for (let k = levels.length - 2; k >= 0; k--) {
-    edges[k] = Math.max(
-      Math.sqrt(triangles[k] / TRIANGLES_PER_PIXEL),
-      EDGE_GAP * edges[k + 1],
-    );
-  }
-  return edges;
 }
 
 const modelCache = new Map<string, Promise<LoadedModel | undefined>>();
@@ -244,15 +225,6 @@ const unitOf = (bearing: number) => {
   return x - Math.floor(x);
 };
 
-/**
- * Instance heights on screen, in CSS pixels, where representations hand over
- * (see `levelEdges`). Each hand-over dithers across `[edge, HANDOVER × edge]`.
- * Below `IMPOSTOR_EDGE` the impostor's views (128 texels) are sharp enough.
- */
-const IMPOSTOR_EDGE = 64;
-const EDGE_GAP = 1.6;
-/** Triangles per square pixel of instance height a level may draw. */
-const TRIANGLES_PER_PIXEL = 0.25;
 /** Instance height on screen (CSS pixels) below which far forests thin to
  * `LAYERS`, fully at two thirds of it: nearer instances keep their density. */
 const THIN_BELOW = 48;
@@ -282,6 +254,9 @@ type ScatterUniforms = {
   /** Instance height on screen (CSS pixels) below which far forests thin out
    * to a few layers (see `THIN_BELOW`). */
   thinBelow: { value: number };
+  /** Instance height on screen (CSS pixels) below which the impostor stands
+   * in for the model (`LEVEL_DETAIL`): the wind fades in above it. */
+  impostorEdge: { value: number };
 };
 
 /**
@@ -333,6 +308,7 @@ function applyScatterShader(
       nvrScatterDither: tree.dither,
       nvrScatterModelHeight: tree.modelHeight,
       nvrScatterThinBelow: tree.thinBelow,
+      nvrScatterImpostorEdge: tree.impostorEdge,
       nvrScatterEdges: edges,
       ...(shadowOf && {
         nvrScatterMainFromShadow: shadowOf.fromShadow,
@@ -355,6 +331,7 @@ uniform float nvrScatterWind;
 uniform float nvrScatterDither;
 uniform float nvrScatterModelHeight;
 uniform float nvrScatterThinBelow;
+uniform float nvrScatterImpostorEdge;
 uniform vec2 nvrScatterEdges;
 ${shadowOf ? "uniform mat4 nvrScatterMainFromShadow;\nuniform float nvrScatterMainProjection11;" : ""}
 ${
@@ -450,7 +427,7 @@ ${
     float sway = 0.65 + 0.3 * sin(1.7 * t + phase) + 0.05 * sin(4.3 * t + 2.0 * phase);
     // East of the instance: the tile's axes are the earth's.
     vec3 offset = normalize(cross(vec3(0.0, 0.0, 1.0), up)) * (nvrScatterWind * instanceHeight * along * along * sway *
-      smoothstep(${IMPOSTOR_EDGE.toFixed(1)}, ${(HANDOVER * IMPOSTOR_EDGE).toFixed(1)}, pixels));
+      smoothstep(nvrScatterImpostorEdge, ${HANDOVER.toFixed(1)} * nvrScatterImpostorEdge, pixels));
     transformed += inverse(mat3(instanceMatrix)) * offset;
   }`
 }
@@ -700,6 +677,10 @@ class ScatterMaterials extends ModelMesh {
   /** `edges` for the shadow pass: the coarsest model level casts the
    * shadows of the finer ones, so it hands over to none there. */
   readonly shadowEdges: { value: Vector2 }[];
+  /** Counts the changes of the edges: a tile sorted before the last one
+   * re-sorts (each instance may now need other representations). */
+  revision = 0;
+  private quality: Quality;
   private tiles = 0;
   private readonly disposers: (() => void)[] = [];
   private readonly forget: () => void;
@@ -739,6 +720,7 @@ class ScatterMaterials extends ModelMesh {
     this.model = model;
     this.impostor = impostor;
     this.forget = forget;
+    this.quality = material.quality as Quality;
     this.uniforms = {
       screenHeight: ctx.uniforms.screenHeightPx,
       time: ctx.uniforms.time,
@@ -746,9 +728,13 @@ class ScatterMaterials extends ModelMesh {
       dither: { value: material.dither === false ? 0 : 1 },
       modelHeight: { value: model.height },
       thinBelow: { value: THIN_BELOW },
+      impostorEdge: { value: LEVEL_DETAIL[this.quality].impostorEdge },
     };
     const levels = model.levels.length;
-    this.representations = representations(model.edges, !!impostor);
+    this.representations = representations(
+      levelEdges(model.triangles, this.quality),
+      !!impostor,
+    );
     this.edges = this.representations.map(({ rise, fall }) => ({
       value: new Vector2(rise, fall),
     }));
@@ -826,7 +812,25 @@ class ScatterMaterials extends ModelMesh {
   update(material: NavaraScatterMaterial) {
     this.uniforms.wind.value = material.wind ?? 0;
     this.uniforms.dither.value = material.dither === false ? 0 : 1;
+    this.setQuality(material.quality as Quality);
     this._update(modelMaterial(material), true);
+  }
+
+  /** Moves the edges to `quality`'s, in place: the tiles' buckets share them. */
+  private setQuality(quality: Quality) {
+    if (quality === this.quality) return;
+    this.quality = quality;
+    this.uniforms.impostorEdge.value = LEVEL_DETAIL[quality].impostorEdge;
+    const reps = representations(
+      levelEdges(this.model.triangles, quality),
+      !!this.impostor,
+    );
+    reps.forEach((r, k) => {
+      Object.assign(this.representations[k], r);
+      this.edges[k].value.set(r.rise, r.fall);
+      if (r.shadow) this.shadowEdges[k].value.set(r.shadow.rise, r.shadow.fall);
+    });
+    this.revision++;
   }
 }
 
@@ -861,6 +865,12 @@ function scatterMaterialsOf(
       if (models.size === 0) layers.delete(layerId);
     });
     byModel.set(key, shared);
+  } else {
+    // Tiles resume in the order of their events (they wait on the same
+    // model), so the last one built carries the layer's material: one from
+    // before an update may have made `shared`, and its change event goes
+    // with it when the tile is dropped while loading.
+    shared.update(material);
   }
   return shared;
 }
@@ -886,6 +896,8 @@ class ModelInstances {
   readonly buckets: Bucket[];
   /** The tile's indices of the instances of this model. */
   readonly instances: Uint32Array;
+  /** `shared.revision` at the tile's last sort. */
+  sortedRevision = -1;
 
   /** Draws with `shared`, which it holds until `ScatterMesh.dispose`. */
   constructor(
@@ -1312,7 +1324,8 @@ export class ScatterMesh extends ModelMesh {
       last.up.angleTo(_cameraUp) < RESORT_TURN &&
       Math.abs(scale / last.scale - 1) < RESORT_SCALE &&
       Math.abs(tanX / last.tanX - 1) < RESORT_SCALE &&
-      Math.abs(tanY / last.tanY - 1) < RESORT_SCALE
+      Math.abs(tanY / last.tanY - 1) < RESORT_SCALE &&
+      !this.edgesChanged()
     ) {
       return;
     }
@@ -1335,7 +1348,16 @@ export class ScatterMesh extends ModelMesh {
     for (const s of this.loadedModels) this.sortModels(s, view);
   }
 
+  /** Whether a model's edges changed since the tile's last sort. */
+  private edgesChanged(): boolean {
+    for (const s of this.perModel) {
+      if (s && s.sortedRevision !== s.shared.revision) return true;
+    }
+    return false;
+  }
+
   private sortModels(s: ModelInstances, view: SortView) {
+    s.sortedRevision = s.shared.revision;
     const { heights, matrices, fadeOutMpp } = this;
     const { buckets } = s;
     const reps = s.shared.representations;
