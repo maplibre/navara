@@ -103,8 +103,9 @@ console.log(${JSON.stringify(`${name} ${version}`)});
 }
 
 // cargo: `install --list` reports cargo-list.json; `install --locked <c>@<v>`
-// writes the tool into $CARGO_HOME/bin and records it (unless
-// FAKE_INSTALL_FAIL or FAKE_INSTALL_NOOP names it); `<sub> ...` runs
+// writes the tool into $CARGO_INSTALL_ROOT/bin, else $CARGO_HOME/bin (or
+// FAKE_INSTALL_DIR, standing for install.root in a cargo config) and records
+// it, unless FAKE_INSTALL_FAIL or FAKE_INSTALL_NOOP names it; `<sub> ...` runs
 // cargo-<sub> from $CARGO_HOME/bin or PATH as cargo does, after the line a
 // rustup proxy prints on stderr while it installs a toolchain. Every call is
 // logged.
@@ -127,8 +128,9 @@ if (args[0] === "install") {
   const [name, version] = args.at(-1).split("@");
   if (process.env.FAKE_INSTALL_FAIL === name) { console.error("error: could not compile"); process.exit(101); }
   if (process.env.FAKE_INSTALL_NOOP === name) process.exit(0);
-  fs.mkdirSync(home, { recursive: true });
-  const file = path.join(home, name === "wasm-bindgen-cli" ? "wasm-bindgen" : name);
+  const into = process.env.FAKE_INSTALL_DIR || (process.env.CARGO_INSTALL_ROOT ? path.join(process.env.CARGO_INSTALL_ROOT, "bin") : home);
+  fs.mkdirSync(into, { recursive: true });
+  const file = path.join(into, name === "wasm-bindgen-cli" ? "wasm-bindgen" : name);
   fs.writeFileSync(file, toolScript(name, version));
   fs.chmodSync(file, 0o755);
   list[name] = version;
@@ -404,6 +406,33 @@ test("a tool cargo would install off PATH is reported, not installed", (t) => {
   assert.deepEqual(installs(r.calls), []);
 });
 
+test("a cargo subcommand is checked where cargo runs it, its home's bin, never the install root", (t) => {
+  const { root, write, run } = checkout(t, { tools: { ...ALL, "cargo-mk": "0.9.0" } });
+  // cargo would run the home's 0.9.0; the install root's 1.0.0 is never run.
+  write("inst/bin/cargo-mk", toolScript("cargo-mk", "1.0.0"), 0o755);
+  const home = join(root, "cargo-home/bin");
+  const env = { CARGO_INSTALL_ROOT: join(root, "inst") };
+  const r = run(["check", "cargo-mk"], { env, cargoOffPath: true });
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.equal(
+    r.out,
+    `tools Cargo.toml:5 cargo-mk@1.0.0 is wanted, ${join(home, "cargo-mk")} runs (0.9.0) before cargo's copy: put ${join(root, "inst/bin")} before ${home} on PATH, or remove ${join(home, "cargo-mk")}\n`,
+  );
+  assert.deepEqual(installs(run(["install", "cargo-mk"], { env, cargoOffPath: true }).calls), []);
+});
+
+test("install looks the tool up again and names where cargo put it when that is not what runs", (t) => {
+  const { root, run } = checkout(t, { tools: { ...ALL, plain: "1.0.0" } });
+  // install.root in a cargo config: cargo installs where PATH does not look.
+  const r = run(["install", "plain"], { env: { FAKE_INSTALL_DIR: join(root, "elsewhere") } });
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(installs(r.calls), ["plain@2.0.0"]);
+  assert.equal(
+    r.out,
+    `tools Cargo.toml:6 plain@2.0.0 does not run after cargo install: ${join(root, "cargo-home/bin/plain")} runs (1.0.0); cargo installed it outside ${join(root, "cargo-home/bin")} (CARGO_INSTALL_ROOT, or install.root in a cargo config): put that bin first where the tool is looked up\n`,
+  );
+});
+
 // --- install ---------------------------------------------------------------------------
 
 test("install runs cargo install for the missing or mismatched tools only, then checks again", (t) => {
@@ -426,7 +455,7 @@ test("a failed cargo install exits 2 at once; one that leaves another version ex
   assert.deepEqual(installs(failed.calls), ["cargo-mk@1.0.0"]);
   const kept = run(["install", "plain"], { env: { FAKE_INSTALL_NOOP: "plain" } });
   assert.equal(kept.status, 1, kept.out + kept.err);
-  assert.match(kept.out, /^tools Cargo\.toml:6 plain@2\.0\.0 is not installed/m);
+  assert.match(kept.out, /^tools Cargo\.toml:6 plain@2\.0\.0 does not run after cargo install: no binary is found;/m);
 });
 
 // --- requireTool and chromePaths -------------------------------------------------------------
@@ -485,4 +514,14 @@ test("chromePaths names where Playwright's chrome channel looks", () => {
     join("P", "Google", "Chrome", "Application", "chrome.exe"),
   ]);
   assert.deepEqual(chromePaths("aix"), []);
+});
+
+test("importing tools.mjs does not read argv[1] as a path that must exist", () => {
+  const url = new URL("./tools.mjs", import.meta.url).href;
+  // With -e, argv[1] is the first argument, here not a file.
+  const r = spawnSync(process.execPath, ["--input-type=module", "-e", `await import(${JSON.stringify(url)}); console.log("imported");`, "no-such-file"], {
+    encoding: "utf8",
+  });
+  assert.equal(r.status, 0, r.stderr);
+  assert.equal(r.stdout, "imported\n");
 });

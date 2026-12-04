@@ -19,8 +19,9 @@
 //            check would print that cargo's copy can fix, then checks them
 //            again
 //
-// The tool checked is the binary that runs: for a `cargo-<sub>` crate the
-// one cargo finds (its bin directory first unless PATH names it), else the
+// The tool checked is the binary that runs: for a `cargo-<sub>` crate, which
+// runs as `cargo <sub>`, the one cargo finds (PATH, with $CARGO_HOME/bin
+// first unless PATH names it, never CARGO_INSTALL_ROOT); for any other, the
 // first on PATH. Its version is the x.y.z after its name on a line of its
 // own `--version` stdout, run directly rather than through the `cargo` proxy,
 // which may install a toolchain first. A binary that prints none is taken at
@@ -28,7 +29,10 @@
 // When another binary runs ahead of where cargo installs, check names it and
 // the PATH fix, and install leaves it: a `cargo install` would not change
 // what runs. Cargo installs into $CARGO_INSTALL_ROOT/bin, else
-// $CARGO_HOME/bin, else ~/.cargo/bin. Cargo.lock is read only when
+// $CARGO_HOME/bin, else ~/.cargo/bin, unless install.root in a cargo config
+// says otherwise, which this script does not read: after each `cargo
+// install`, install looks the tool up again and names what runs when it is
+// still not the table's version. Cargo.lock is read only when
 // wasm-bindgen-cli is among the tools.
 //
 // A tool that neither Cargo.toml nor package.json can hold is declared where
@@ -207,13 +211,21 @@ function installedByCargo() {
 }
 
 const exe = (name) => (process.platform === "win32" ? `${name}.exe` : name);
-/** Where `cargo install` puts binaries. */
-const cargoBin = () => resolve(process.env.CARGO_INSTALL_ROOT || process.env.CARGO_HOME || join(homedir(), ".cargo"), "bin");
-/** The directories a tool's binary is looked up in, in order: PATH, with
- * cargo's bin first for a cargo subcommand when PATH does not name it. */
+const cargoHome = () => process.env.CARGO_HOME || join(homedir(), ".cargo");
+/** Where `cargo install` puts binaries, as far as the environment tells:
+ * install.root in a cargo config is not read, so install looks again. */
+const cargoBin = () => resolve(process.env.CARGO_INSTALL_ROOT || cargoHome(), "bin");
+/**
+ * The directories a tool's binary is looked up in, in order. A `cargo-<sub>`
+ * runs as `cargo <sub>`, so it is found as cargo finds a subcommand: PATH,
+ * with $CARGO_HOME/bin first unless PATH names it (never the install root);
+ * any other tool on PATH.
+ * ref: https://github.com/rust-lang/cargo/blob/master/src/bin/cargo/main.rs
+ */
 function searchDirs(tool) {
   const dirs = (process.env.PATH ?? "").split(delimiter).filter(Boolean).map((d) => resolve(d));
-  if (/^cargo-/.test(tool.bin) && !dirs.includes(cargoBin())) dirs.unshift(cargoBin());
+  const home = resolve(cargoHome(), "bin");
+  if (/^cargo-/.test(tool.bin) && !dirs.includes(home)) dirs.unshift(home);
   return dirs;
 }
 const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
@@ -277,14 +289,26 @@ function check(tools) {
 }
 
 function install(tools) {
-  // Where another binary runs ahead of cargo's copy, installing changes nothing.
-  for (const { tool, fixable } of mismatched(tools)) {
-    if (!fixable) continue;
+  const findings = [];
+  for (const { tool, finding, fixable } of mismatched(tools)) {
+    // Where another binary runs ahead of cargo's copy, installing changes nothing.
+    if (!fixable) {
+      findings.push(finding);
+      continue;
+    }
     console.error(`tools: ${installCommand(tool)}`);
     const r = spawnSync("cargo", ["install", "--locked", `${tool.name}@${tool.version}`], { stdio: "inherit" });
     if (r.status !== 0) throw new ToolsError(`${installCommand(tool)} failed (${r.error?.message ?? `exit ${r.status}`})`);
+    // cargo may have put it elsewhere (install.root in a cargo config).
+    const { path, version } = inspect(tool, installedByCargo);
+    if (version !== tool.version)
+      findings.push(
+        `tools ${tool.at} ${tool.name}@${tool.version} does not run after cargo install: ${path ? `${path} runs (${version === "unknown" ? "its version cannot be read" : version})` : "no binary is found"}; cargo installed it outside ${cargoBin()} (CARGO_INSTALL_ROOT, or install.root in a cargo config): put that bin first where the tool is looked up`,
+      );
   }
-  return check(tools);
+  for (const f of findings) console.log(f);
+  console.error(`tools: ${tools.length} checked, ${findings.length} missing or of another version`);
+  return findings.length ? 1 : 0;
 }
 
 // --- tools no manifest holds ----------------------------------------------------------
@@ -350,8 +374,16 @@ export function main(argv, root = ROOT) {
 }
 
 // node runs the module at its real path; argv[1] keeps the path as typed,
-// which may pass through a symbolic link.
-if (process.argv[1] && realpathSync(process.argv[1]) === import.meta.filename) {
+// which may pass through a symbolic link, and is any argument when the
+// module is imported from `node -e`.
+const startedAsScript = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename;
+  } catch {
+    return false;
+  }
+})();
+if (startedAsScript) {
   try {
     process.exitCode = main(process.argv.slice(2));
   } catch (e) {
