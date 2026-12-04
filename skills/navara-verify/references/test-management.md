@@ -69,9 +69,12 @@ script refuses another version) and StrykerJS per package on the
 lines the change adds. It prints
 each missed mutant as `file:line: mutation`, exits 1 when one survived
 and 2 when nothing was mutated. Stryker cannot run vitest browser mode;
-those packages are reported as skipped. Stryker gets TypeScript 5 through `packageExtensions` in
-`pnpm-workspace.yaml`, as its sandbox rewrites `tsconfig` with the
-TypeScript JS API that TypeScript 7 no longer has.
+those packages are reported as skipped. Stryker's sandbox stands where the
+package stands, so Stryker leaves `tsconfig` as it is and never loads
+TypeScript. TypeScript 7 has no JS API: a Stryker option that loads it,
+such as the `tsconfigFile` rewrite or the TypeScript checker, fails with
+`ts.<function> is not a function` until a TypeScript 5 dependency is added
+for it (`packageExtensions` in `pnpm-workspace.yaml`).
 
 A missed mutant is a missing assertion, or a change that cannot alter
 behaviour (an equivalent mutant), which you judge from the code. Each
