@@ -180,6 +180,19 @@ mod test {
         assert_eq!(runs, vec![vec![3, 0, 1]]);
     }
 
+    /// A 3D layer's ring loses every edge past one side of the tile; an
+    /// edge reaching past it from inside stays.
+    #[test]
+    fn tile_runs_drop_the_edges_past_the_far_sides() {
+        let east = [(4000., 10.), (4160., 10.), (4160., 100.), (4000., 100.)];
+        assert_eq!(tile_ring_boundary_runs(east, 4096.), vec![vec![2, 3, 0, 1]]);
+        let south = [(10., 4000.), (100., 4000.), (100., 4160.), (10., 4160.)];
+        assert_eq!(
+            tile_ring_boundary_runs(south, 4096.),
+            vec![vec![3, 0, 1, 2]]
+        );
+    }
+
     #[test]
     fn open_ring_is_closed_in_place() {
         let mut ring = vec![0., 0., 0., 1., 0., 0., 1., 1., 0.];

@@ -46,7 +46,8 @@ fn add_draped_boundary_runs(
     let runs =
         draped_ring_boundary_runs(ring.iter().map(|p| (p[0], p[1])), -buffer, extent + buffer);
     for run in runs {
-        let closed = run.len() > 1 && run.first() == run.last();
+        // A run holds two vertices or more, so only a whole ring closes.
+        let closed = run.first() == run.last();
         let projected = converter.project_points_on_center(run.iter().map(|&i| ring[i]));
         if projected.is_empty() {
             continue;
@@ -926,9 +927,21 @@ mod test {
             [-40.0, 300.0],
             [-40.0, 200.0],
         ];
+        // Clipped past the east side at x = 4096 + 64, with a real edge in the
+        // buffer, parallel to the tile edge, at x = 4100.
+        let east = vec![
+            [4000.0, 500.0],
+            [4100.0, 500.0],
+            [4100.0, 550.0],
+            [4160.0, 550.0],
+            [4160.0, 700.0],
+            [4000.0, 700.0],
+            [4000.0, 500.0],
+        ];
         let tile = make_tile(vec![
             polygon_feature(vec![outer]),
             polygon_feature(vec![inner]),
+            polygon_feature(vec![east]),
         ]);
         let mut app = run_construct(tile, boundary_polyline_appearances());
 
@@ -940,9 +953,9 @@ mod test {
             .clone();
         let mut buf = app.world_mut().resource_mut::<BufferStore>();
         let taken = geom.take_from_buf(&mut buf);
-        // An open run over the five real vertices, cut at both ends, then the
-        // whole second ring, closed.
-        assert_eq!(taken.points_sizes, [15, 15]);
+        // An open run over the five real vertices, cut at both ends, the
+        // whole second ring, closed, and an open run over the east ring's six.
+        assert_eq!(taken.points_sizes, [15, 15, 18]);
         let flags: Vec<_> = taken
             .line_flags
             .into_iter()
@@ -952,7 +965,7 @@ mod test {
             ring: false,
             ends: Some((false, false)),
         };
-        assert_eq!(flags, [cut, PolylineFlags::RING]);
+        assert_eq!(flags, [cut, PolylineFlags::RING, cut]);
     }
 
     #[test]
