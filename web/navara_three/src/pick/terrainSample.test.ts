@@ -3,9 +3,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   cameraMoveBetween,
-  TERRAIN_DISTANCE_MAX_AGE_MS,
-  TerrainDistanceCache,
-} from "./terrainDistance";
+  TERRAIN_SAMPLE_MAX_AGE_MS,
+  TerrainSampleCache,
+  type WorldPoint,
+} from "./terrainSample";
+
+/** A point the picker hits, told apart by its x. */
+const at = (x: number): WorldPoint => [x, 0, 0];
 
 function setup() {
   let now = 0;
@@ -13,12 +17,12 @@ function setup() {
   // the pose of the last move that was not a zoom.
   let pose = 0;
   let turnedAt = 0;
-  const pending: ((d: number | null) => void)[] = [];
-  const pickSync = vi.fn(() => 100);
+  const pending: ((p: WorldPoint | null) => void)[] = [];
+  const pickSync = vi.fn((): WorldPoint | null => at(100));
   const pickAsync = vi.fn(
-    () => new Promise<number | null>((resolve) => pending.push(resolve)),
+    () => new Promise<WorldPoint | null>((resolve) => pending.push(resolve)),
   );
-  const cache = new TerrainDistanceCache(
+  const cache = new TerrainSampleCache(
     pickSync,
     pickAsync,
     () => pose,
@@ -39,17 +43,17 @@ function setup() {
       pose += 1;
       turnedAt = pose;
     },
-    resolveAll: async (d: number | null) => {
-      for (const r of pending.splice(0)) r(d);
+    resolveAll: async (p: WorldPoint | null) => {
+      for (const r of pending.splice(0)) r(p);
       await Promise.resolve();
     },
   };
 }
 
-describe("TerrainDistanceCache", () => {
+describe("TerrainSampleCache", () => {
   it("samples synchronously on the first read", () => {
     const { cache, pickSync, pickAsync } = setup();
-    expect(cache.get()).toEqual({ distance: 100, current: true });
+    expect(cache.get()).toEqual({ point: at(100) });
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).not.toHaveBeenCalled();
   });
@@ -59,7 +63,7 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     for (let i = 0; i < 10; i++) {
       advance(5);
-      expect(cache.get().distance).toBe(100);
+      expect(cache.get().point).toEqual(at(100));
     }
     expect(pickSync).toHaveBeenCalledTimes(1);
     expect(pickAsync).toHaveBeenCalledTimes(1);
@@ -70,9 +74,9 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     advance(5);
     cache.get();
-    await resolveAll(80);
+    await resolveAll(at(80));
     advance(5);
-    expect(cache.get().distance).toBe(80);
+    expect(cache.get().point).toEqual(at(80));
     expect(pickAsync).toHaveBeenCalledTimes(2);
   });
 
@@ -81,8 +85,8 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     advance(5);
     cache.get();
-    advance(TERRAIN_DISTANCE_MAX_AGE_MS);
-    expect(cache.get().distance).toBe(100);
+    advance(TERRAIN_SAMPLE_MAX_AGE_MS);
+    expect(cache.get().point).toEqual(at(100));
     expect(pickSync).toHaveBeenCalledTimes(1);
   });
 
@@ -91,29 +95,26 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     advance(5);
     cache.get();
-    await resolveAll(80);
-    pickSync.mockReturnValue(30);
-    advance(TERRAIN_DISTANCE_MAX_AGE_MS + 1);
-    expect(cache.get().distance).toBe(30);
+    await resolveAll(at(80));
+    pickSync.mockReturnValue(at(30));
+    advance(TERRAIN_SAMPLE_MAX_AGE_MS + 1);
+    expect(cache.get().point).toEqual(at(30));
     expect(pickSync).toHaveBeenCalledTimes(2);
   });
 
-  it("serves a sample taken before the camera zoomed as it was measured, not current", async () => {
-    const { cache, advance, zoomCamera, resolveAll } = setup();
+  it("serves a point measured before the camera zoomed as it was measured", async () => {
+    const { cache, pickSync, advance, zoomCamera, resolveAll } = setup();
     cache.get();
     zoomCamera();
     advance(5);
-    expect(cache.get()).toEqual({ distance: 100, current: false });
+    expect(cache.get()).toEqual({ point: at(100) });
     // The readback was requested after the zoom; another zoom follows
     // before it lands.
     zoomCamera();
-    await resolveAll(80);
+    await resolveAll(at(80));
     advance(5);
-    expect(cache.get()).toEqual({ distance: 80, current: false });
-    // The camera stays put until the next readback lands.
-    await resolveAll(60);
-    advance(5);
-    expect(cache.get()).toEqual({ distance: 60, current: true });
+    expect(cache.get()).toEqual({ point: at(80) });
+    expect(pickSync).toHaveBeenCalledTimes(1);
   });
 
   it("measures again, blocking, once the camera turned since the sample", async () => {
@@ -125,22 +126,22 @@ describe("TerrainDistanceCache", () => {
     cache.get();
     turnCamera();
     advance(5);
-    pickSync.mockReturnValue(70);
-    expect(cache.get()).toEqual({ distance: 70, current: true });
+    pickSync.mockReturnValue(at(70));
+    expect(cache.get()).toEqual({ point: at(70) });
     expect(pickSync).toHaveBeenCalledTimes(2);
     // A readback requested before the turn lands later; the next read
     // measures again instead of serving it.
-    await resolveAll(80);
+    await resolveAll(at(80));
     advance(5);
-    pickSync.mockReturnValue(65);
-    expect(cache.get()).toEqual({ distance: 65, current: true });
+    pickSync.mockReturnValue(at(65));
+    expect(cache.get()).toEqual({ point: at(65) });
   });
 
   it("recovers from a failed refresh", async () => {
     let now = 0;
-    const pickSync = vi.fn(() => 100);
+    const pickSync = vi.fn((): WorldPoint | null => at(100));
     const pickAsync = vi.fn(() => Promise.reject(new Error("disposed")));
-    const cache = new TerrainDistanceCache(
+    const cache = new TerrainSampleCache(
       pickSync,
       pickAsync,
       () => 0,

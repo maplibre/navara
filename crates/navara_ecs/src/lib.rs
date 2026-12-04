@@ -1377,13 +1377,13 @@ impl App {
         self.app.world_mut().write_message(event);
     }
 
-    /// `current`: the frontend measured `distance` at the camera's present
-    /// pose (see [`CameraController::set_terrain_distance`]).
-    pub fn set_terrain_pick_distance(&mut self, distance: Option<f64>, current: bool) {
+    /// The point the frontend measured at the center of the view, in world
+    /// space (see [`CameraController::set_terrain_sample`]).
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>) {
         let world = self.app.world_mut();
         let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
         for (_, transform, mut controller) in query.iter_mut(world) {
-            controller.set_terrain_distance(distance, current, transform);
+            controller.set_terrain_sample(point, transform);
         }
     }
 

@@ -1,22 +1,23 @@
 /**
- * How long (ms) a distance sample stays usable after it was taken. Covers the
- * GPU round trip of an async refresh at low frame rates, so a continuous
- * gesture never blocks once its first sample is in.
+ * How long (ms) a sample stays usable after it was taken. Covers the GPU
+ * round trip of an async refresh at low frame rates, so a continuous gesture
+ * never blocks once its first sample is in.
  */
 import type { Matrix4 } from "three";
 
-export const TERRAIN_DISTANCE_MAX_AGE_MS = 250;
+export const TERRAIN_SAMPLE_MAX_AGE_MS = 250;
 
-/** A camera-to-surface distance, as an input event carries it to the engine. */
-export type TerrainDistanceSample = {
-  /** `null` when nothing was hit. */
-  distance: number | null;
+/** A world-space point, `[x, y, z]`. */
+export type WorldPoint = [number, number, number];
+
+/** What the frontend measured at the center of the view, as an input event carries it to the engine. */
+export type TerrainSample = {
   /**
-   * Whether the camera is where it was when the distance was measured. A
-   * sample taken before the camera moved is older than the camera's moves,
-   * so the engine bounds it by the distance it tracked since.
+   * The surface point hit, in world space; `null` when nothing was hit. The
+   * engine measures the distance left to it along the view ray from where
+   * the camera is when the input applies.
    */
-  current: boolean;
+  point: WorldPoint | null;
 };
 
 /**
@@ -46,50 +47,45 @@ export function cameraMoveBetween(from: Matrix4, to: Matrix4): CameraMove {
 }
 
 /**
- * Camera-to-surface distance for the input handlers, served from a cache
- * that refreshes without blocking the CPU.
+ * The surface point at the center of the view for the input handlers, served
+ * from a cache that refreshes without blocking the CPU.
  *
- * High-rate events (wheel, one per few ms) read the cached sample and kick
+ * High-rate events (wheel, two-finger moves) read the cached sample and kick
  * an async readback when none is in flight; only a gesture starting after
- * {@link TERRAIN_DISTANCE_MAX_AGE_MS} of no sampling pays for a blocking
+ * {@link TERRAIN_SAMPLE_MAX_AGE_MS} of no sampling pays for a blocking
  * readback, once, so its first delta is scaled correctly too. A sample is
- * the distance from the camera pose it was measured at. It is served as is
- * while the camera has not moved or has only zoomed since (the engine bounds
- * such a sample by the distance it tracked); once the camera turned or moved
- * sideways the sample measured another view ray, so it is measured again,
- * blocking.
+ * the world point hit, which stays on the view ray while the camera only
+ * zooms, so it is served as is; once the camera turned or moved sideways the
+ * point lies off the view ray, so it is measured again, blocking.
  */
-export class TerrainDistanceCache<Pose> {
-  private sample: { distance: number | null; pose: Pose } | null = null;
+export class TerrainSampleCache<Pose> {
+  private sample: { point: WorldPoint | null; pose: Pose } | null = null;
   private sampledAt = -Infinity;
   private refreshing = false;
 
   constructor(
-    private readonly pickSync: () => number | null,
-    private readonly pickAsync: () => Promise<number | null>,
+    private readonly pickSync: () => WorldPoint | null,
+    private readonly pickAsync: () => Promise<WorldPoint | null>,
     private readonly cameraPose: () => Pose,
     private readonly cameraMoveSince: (pose: Pose) => CameraMove,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
-  get(): TerrainDistanceSample {
+  get(): TerrainSample {
     const now = this.now();
     // A refresh still in flight past the age limit is closer to landing
     // than a blocking sample would be, so it doesn't trigger one.
     if (
       !this.sample ||
       this.cameraMoveSince(this.sample.pose) === "other" ||
-      (!this.refreshing && now - this.sampledAt > TERRAIN_DISTANCE_MAX_AGE_MS)
+      (!this.refreshing && now - this.sampledAt > TERRAIN_SAMPLE_MAX_AGE_MS)
     ) {
-      this.sample = { distance: this.pickSync(), pose: this.cameraPose() };
+      this.sample = { point: this.pickSync(), pose: this.cameraPose() };
       this.sampledAt = now;
     } else {
       this.refresh();
     }
-    return {
-      distance: this.sample.distance,
-      current: this.cameraMoveSince(this.sample.pose) === "none",
-    };
+    return { point: this.sample.point };
   }
 
   private refresh() {
@@ -97,9 +93,9 @@ export class TerrainDistanceCache<Pose> {
     this.refreshing = true;
     const pose = this.cameraPose();
     this.pickAsync().then(
-      (distance) => {
+      (point) => {
         this.refreshing = false;
-        this.sample = { distance, pose };
+        this.sample = { point, pose };
         this.sampledAt = this.now();
       },
       () => {

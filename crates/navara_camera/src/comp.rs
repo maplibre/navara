@@ -216,11 +216,12 @@ pub struct CameraController {
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
     /// Distance from the camera to the surface at the center of the view:
-    /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
-    /// along with each zoom step and each programmatic move since (see
-    /// [`Self::follow_terrain_distance`]).
+    /// along the view ray to the point the frontend last measured (see
+    /// [`Self::set_terrain_sample`]), moved along with each zoom step since.
+    /// Drag rotation and the tilt pivot scale with it.
     pub terrain_hit_distance: Option<f64>,
-    /// The point the last sample reached along the view ray it was taken on.
+    /// The point the frontend last measured at the center of the view, in
+    /// world space; `None` when it hit nothing.
     pub terrain_hit_point: Option<Vec3>,
 }
 
@@ -245,79 +246,34 @@ impl CameraController {
         self.zoom_duration.max(f32::MIN_POSITIVE)
     }
 
-    /// Takes a distance the frontend measured to the surface at the center of
-    /// the view (`None`: nothing there). A `current` sample, measured at the
-    /// camera's present pose, replaces what was kept. An older one, measured
-    /// before the camera's last moves, is bounded by the distance kept since
-    /// while the point that distance reaches still lies on the view ray (only
-    /// moves along the ray and orbiting that point moved the camera): during
-    /// a zoom toward the surface an older sample is too far. Once the camera
-    /// passed that point, an older sample says nothing of the surface ahead
-    /// and none is kept; the point stays, so later older samples count for
-    /// nothing either.
-    pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
-        let kept = self
-            .terrain_hit_point
-            .map(|point| from_view_ray(point, camera));
-        let distance = match (current, sample, kept) {
-            (true, sample, _) => sample,
-            (false, _, Some(FromViewRay::Behind)) => {
-                self.terrain_hit_distance = None;
-                return;
-            }
-            (false, Some(sample), Some(FromViewRay::Ahead(along))) => Some(sample.min(along)),
-            (false, None, Some(FromViewRay::Ahead(along))) => Some(along),
-            (false, sample, _) => sample,
-        };
-        self.terrain_hit_distance = distance;
-        self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
+    /// Takes the point the frontend measured at the center of the view
+    /// (`None`: nothing there), from the camera's present pose or from one
+    /// it has moved from along its view ray since.
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.terrain_hit_point = point;
+        self.terrain_hit_distance = self.terrain_distance(camera);
     }
 
-    /// Carries [`Self::terrain_hit_distance`] through a move of the camera
-    /// from `from` to `to` that no zoom, drag or tilt made (a translation, a
-    /// flight, `setCamera`): the surface point the distance reaches stays
-    /// where it is, so the distance follows the point while it lies on the
-    /// view ray ahead, and is dropped once it does not.
-    pub(crate) fn follow_terrain_distance(&mut self, from: &Transform, to: &Transform) {
-        self.terrain_hit_distance = self.terrain_hit_distance.and_then(|distance| {
-            match from_view_ray(from.translation + from.forward() * distance, to) {
-                FromViewRay::Ahead(along) => Some(along),
-                FromViewRay::Off | FromViewRay::Behind => None,
-            }
-        });
+    /// Distance along the view ray of `camera` to [`Self::terrain_hit_point`]
+    /// while the point lies ahead, within [`NEAR_VIEW_RAY`] of the ray: a
+    /// point the camera has passed or turned away from says nothing of the
+    /// surface ahead.
+    pub fn terrain_distance(&self, camera: &Transform) -> Option<f64> {
+        let to_point = self.terrain_hit_point? - camera.translation;
+        let forward = camera.forward();
+        let along = to_point.dot(forward);
+        let off = (to_point - forward * along).length();
+        (along > 0. && off <= NEAR_VIEW_RAY * along.max(1.)).then_some(along)
     }
 }
 
-/// Where a point lies from a camera's view ray.
-enum FromViewRay {
-    /// On the ray, this far ahead.
-    Ahead(f64),
-    /// In front of the camera, off the ray.
-    Off,
-    /// Level with or behind the camera.
-    Behind,
-}
-
-fn from_view_ray(point: Vec3, camera: &Transform) -> FromViewRay {
-    let to_point = point - camera.translation;
-    let forward = camera.forward();
-    let along = to_point.dot(forward);
-    if along <= 0. {
-        return FromViewRay::Behind;
-    }
-    let off = (to_point - forward * along).length();
-    if off <= ON_VIEW_RAY * along.max(1.) {
-        FromViewRay::Ahead(along)
-    } else {
-        FromViewRay::Off
-    }
-}
-
-/// A measured point counts as on the view ray within this fraction of its
-/// distance from it (or this many meters, nearer than 1 m), far above the
-/// rounding a move along the ray leaves and far below any rotation or
-/// sideways translation of the camera.
-const ON_VIEW_RAY: FloatType = 1e-6;
+/// A measured point stands for the surface at the center of the view while
+/// it lies within this fraction of its distance from the view ray (about
+/// 1.1 degrees; or this many meters, nearer than 1 m): a move along the ray
+/// keeps it there, and a frame's programmatic rotation (`rotateAround(0.002)`)
+/// between a sample and the zoom it comes with moves it less, unless the
+/// surface is near. A jump takes it far off.
+const NEAR_VIEW_RAY: FloatType = 0.02;
 
 impl Default for CameraController {
     fn default() -> Self {

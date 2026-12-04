@@ -1,14 +1,14 @@
 import type { Core } from "@navaramap/engine";
 
-import type { TerrainDistanceSample } from "./pick/terrainDistance";
+import type { TerrainSample } from "./pick/terrainSample";
 
 // TODO: Need to think about how to propagate these event to worker.
 export function registerInputEvents(
   core: Core,
   element: HTMLElement,
-  getTerrainDistance?: () => TerrainDistanceSample,
+  getTerrainSample?: () => TerrainSample,
   isZoomEnabled?: () => boolean,
-  /** Whether a wheel event zooms with the terrain distance now: zoom is
+  /** Whether a wheel event zooms with the terrain sample now: zoom is
    * enabled and no flight or follow mode moves the camera. */
   wheelZooms?: () => boolean,
 ): () => void {
@@ -19,16 +19,10 @@ export function registerInputEvents(
       }
     | undefined;
 
-  // The distance to the surface at the center of the view, sent with the
-  // events that start a gesture or zoom.
-  const terrainDistance = () => {
-    if (!getTerrainDistance) return {};
-    const sample = getTerrainDistance();
-    return {
-      terrain_distance: sample.distance ?? undefined,
-      terrain_distance_current: sample.current,
-    };
-  };
+  // The surface point at the center of the view, sent with the events that
+  // start a gesture or zoom.
+  const terrainSample = () =>
+    getTerrainSample ? { terrain_sample: getTerrainSample() } : {};
 
   // Mousedown and mousemove must share the same coordinate space: the engine
   // re-anchors its cursor position from the mousedown coordinates so the first
@@ -53,7 +47,7 @@ export function registerInputEvents(
     core.input({
       ...mouseEvent,
       ...normalizePosition(event),
-      ...terrainDistance(),
+      ...terrainSample(),
     });
   };
   const mouseup = () => {
@@ -74,14 +68,14 @@ export function registerInputEvents(
   const touchstart = (event: TouchEvent) => {
     event.preventDefault();
 
-    const distance = terrainDistance();
+    const sample = terrainSample();
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchstart",
         x: touch.clientX,
         y: touch.clientY,
         id: touch.identifier,
-        ...distance,
+        ...sample,
       });
     }
   };
@@ -122,7 +116,7 @@ export function registerInputEvents(
       y: event.deltaY,
       // Measuring may block on a GPU readback: skip it when the wheel does
       // not zoom with it.
-      ...((wheelZooms?.() ?? true) ? terrainDistance() : {}),
+      ...((wheelZooms?.() ?? true) ? terrainSample() : {}),
     });
   };
 

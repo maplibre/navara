@@ -237,14 +237,12 @@ struct Frontend {
 }
 
 impl Frontend {
-    /// The distance and whether it was measured at `camera`.
-    fn serve(&mut self, sample: Sample, camera: &Transform) -> (Option<f64>, bool) {
-        if let (Sample::Cached, Some((distance, pose))) = (sample, self.kept) {
-            match camera_move_between(&pose, camera) {
-                CameraMove::None => return (distance, true),
-                CameraMove::Zoom => return (distance, false),
-                CameraMove::Other => {}
-            }
+    /// The distance and the camera pose it was measured at.
+    fn serve(&mut self, sample: Sample, camera: &Transform) -> (Option<f64>, Transform) {
+        if let (Sample::Cached, Some((distance, pose))) = (sample, self.kept)
+            && camera_move_between(&pose, camera) != CameraMove::Other
+        {
+            return (distance, pose);
         }
         let above = above_ellipsoid(camera.translation);
         let ground = above.then(|| view_ray_hit(camera)).flatten();
@@ -255,7 +253,7 @@ impl Frontend {
             Sample::Miss => None,
         };
         self.kept = Some((distance, *camera));
-        (distance, true)
+        (distance, *camera)
     }
 
     /// The point the kept sample reached.
@@ -366,8 +364,9 @@ impl Explorer {
 
     fn send_sample(&mut self, sample: Sample) {
         let camera = self.rig.camera();
-        let (distance, current) = self.frontend.serve(sample, &camera);
-        self.rig.set_terrain_distance(distance, current);
+        let (distance, measured_at) = self.frontend.serve(sample, &camera);
+        self.rig.send_sample(&measured_at, distance);
+        let current = measured_at == camera;
         self.older_sample = !current;
         if current {
             self.translated_since_sample = false;
