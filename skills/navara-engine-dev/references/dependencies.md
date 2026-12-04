@@ -30,6 +30,9 @@ version can be read and checked:
 - **An npm package's tool**: a devDependency in `package.json`.
 - **The Rust toolchain**, its targets and components: `rust-toolchain.toml`,
   which CI installs from (`.github/actions/rust-toolchain`).
+- **A binary a workflow downloads** (binaryen's wasm-opt in `release.yml`):
+  its version and the sha256 of the download in the workflow's `env`,
+  checked before the binary is used.
 - **A tool neither manifest holds** (ffmpeg, Chrome, brotli): declared where
   it is used, with `requireTool` from `scripts/tools.mjs` in a Node script
   or `require_tool` from `scripts/require-tool.sh` in a shell script, each
