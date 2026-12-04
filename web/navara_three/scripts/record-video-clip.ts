@@ -203,9 +203,7 @@ async function performMove(
 
 async function main(): Promise<void> {
   const opts = parseArgs(process.argv.slice(2));
-  requireTool("ffmpeg", {
-    install: "brew install ffmpeg, or apt-get install ffmpeg",
-  });
+  requireTool("ffmpeg");
   const frameDir = await fs.mkdtemp(path.join(os.tmpdir(), "navara-clip-"));
 
   // Headful so WebGL runs on the GPU; the throttling flags keep rendering at

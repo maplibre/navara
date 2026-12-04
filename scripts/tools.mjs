@@ -1,64 +1,71 @@
 #!/usr/bin/env node
-// The command-line tools the repository installs with Cargo, at the versions
-// of one table: `[workspace.metadata.tools]` in the root Cargo.toml, one
-// `<crate> = "<x.y.z>"` per tool, whose binary has the crate's name. Its
-// wasm-bindgen-cli is not in the table: its version is the one Cargo.lock
-// gives the wasm-bindgen crate, since the two must match.
+// The command-line tools the repository relies on that no package manifest
+// holds, all in one file, the root tools.json:
+//
+//   { "cargo": { "<crate>": { "version": "<x.y.z>", "for": "<where it is used>" } },
+//     "system": { "<tool>": { "install": "<how to install it>", "for": "<…>" } } }
+//
+// A `cargo` crate is installed with `cargo install` at its exact version and
+// its binary has the crate's name. wasm-bindgen-cli is not in the file: its
+// version is the one Cargo.lock gives the wasm-bindgen crate, since the two
+// must match. A `system` tool comes from elsewhere (a package manager, an
+// app); a script that runs it declares it where it is used, with
+// requireTool() below or `require_tool` of scripts/require-tool.sh, which take
+// its install hint from here. npm tools stay in package.json.
 //
 //   node scripts/tools.mjs list [<crate>...]
 //   node scripts/tools.mjs check [<crate>...]
 //   node scripts/tools.mjs install [<crate>...]
+//   node scripts/tools.mjs require <tool> [--optional]
 //   node scripts/tools.mjs toolchain
 //
-// Each command takes every tool, or the ones named.
+// list, check and install take every cargo tool, or the ones named.
 //   list     prints `<crate>@<version>, ...` on one line, the form of
 //            taiki-e/install-action's `tool:` input
-//   check    prints `tools <file>:<line> <crate>@<version> <state>: <install
-//            command>` for each tool that is missing or of another version,
-//            <file>:<line> being where its version is written
+//   check    prints `tools <file>:<line> <crate>@<version> <state>: <fix>` for
+//            each tool that is missing or of another version, <file>:<line>
+//            being where its version is written
 //   install  runs `cargo install --locked <crate>@<version>` for each tool
-//            check would print that cargo's copy can fix, then checks them
-//            again
+//            check would print that cargo's copy can fix, tries every one,
+//            then prints what still does not run at the version
+//   require  prints the path of a `system` tool (for require_tool); a missing
+//            one prints `<tool> is missing: <install>` and exits 2, or with
+//            --optional exits 1
 //   toolchain prints `channel=`, `targets=` and `components=` lines (lists
 //            comma-separated) from rust-toolchain.toml, for a workflow's
 //            $GITHUB_OUTPUT; anything in the file besides those three keys
-//            of [toolchain], or a value of another type, exits 2
+//            of [toolchain], a value of another type, or a legacy
+//            `rust-toolchain` file beside it exits 2
 //
 // The tool checked is the binary that runs: for a `cargo-<sub>` crate, which
 // runs as `cargo <sub>`, the one cargo finds (PATH, with $CARGO_HOME/bin
 // first unless PATH names it, never CARGO_INSTALL_ROOT); for any other, the
-// first on PATH. Its version is the x.y.z after its name on a line of its
-// own `--version` stdout, run directly rather than through the `cargo` proxy,
-// which may install a toolchain first. A binary that prints none is taken at
-// the version `cargo install --list` records, when it is cargo's own copy.
-// When another binary runs ahead of where cargo installs, check names it and
-// the PATH fix, and install leaves it: a `cargo install` would not change
-// what runs. Cargo installs into $CARGO_INSTALL_ROOT/bin, else
-// $CARGO_HOME/bin, else ~/.cargo/bin, unless install.root in a cargo config
-// says otherwise, which this script does not read: after each `cargo
-// install`, install looks the tool up again and names what runs when it is
-// still not the table's version. Cargo.lock is read only when
-// wasm-bindgen-cli is among the tools.
-//
-// A tool that neither Cargo.toml nor package.json can hold is declared where
-// it is used: requireTool() below in a Node script, `require_tool` of
-// scripts/require-tool.sh in a shell script. check-deps reads those calls and
-// the table (navara-engine-dev references/dependencies.md).
+// first regular, executable file on PATH. Its version is the x.y.z after its
+// name on a line of its own `--version` stdout, run directly rather than
+// through the `cargo` proxy, which may install a toolchain first. A binary
+// that prints none is taken at the version `cargo install --list` records,
+// when it is cargo's own copy. When another binary runs ahead of where cargo
+// installs, check names it and the PATH fix, and install leaves it: a `cargo
+// install` would not change what runs. Cargo installs into
+// $CARGO_INSTALL_ROOT/bin, else $CARGO_HOME/bin, else ~/.cargo/bin, unless
+// install.root in a cargo config says otherwise, which this script does not
+// read: after each `cargo install`, install looks the tool up again and names
+// what runs when it is still not the version wanted. Cargo.lock is read only
+// when wasm-bindgen-cli is among the tools.
 //
 // Exit 0 when every tool matches (list: when it printed them), 1 when check
 // or install leaves one that does not, 2 on a usage error (an unknown command,
-// option or crate), a table or Cargo.lock it cannot read, or a failed
-// `cargo install`.
+// option or tool), a tools.json, Cargo.lock or rust-toolchain.toml it cannot
+// read, or a failed `cargo install`.
 import { spawnSync } from "node:child_process";
-import { accessSync, constants, existsSync, readFileSync, realpathSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
-const USAGE = "usage: tools.mjs list|check|install [<crate>...] | toolchain";
-export const TABLE_NAME = "[workspace.metadata.tools]";
-const TABLE = ["workspace", "metadata", "tools"];
+const USAGE = "usage: tools.mjs list|check|install [<crate>...] | require <tool> [--optional] | toolchain";
+export const TOOLS_FILE = "tools.json";
 const EXACT = /^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?(\+[0-9A-Za-z.-]+)?$/;
 // The tool whose version a crate in Cargo.lock decides.
 const BINDGEN = { name: "wasm-bindgen-cli", bin: "wasm-bindgen", crate: "wasm-bindgen" };
@@ -66,7 +73,47 @@ const BINDGEN = { name: "wasm-bindgen-cli", bin: "wasm-bindgen", crate: "wasm-bi
 /** An error that exits 2: a usage error or an input this script cannot read. */
 export class ToolsError extends Error {}
 
-// --- the table -----------------------------------------------------------------
+const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const isObject = (v) => v !== null && typeof v === "object" && !Array.isArray(v);
+
+// --- tools.json ----------------------------------------------------------------------
+
+/**
+ * The tools of a tools.json text: `cargo` crates (`{ name, version, for,
+ * line }`) and `system` tools (`{ name, install, for, line }`), `line`
+ * being the line of the tool's name. Anything else throws: JSON it cannot
+ * parse, a key besides `cargo` and `system`, an entry without exactly its
+ * two fields as non-empty strings, a name in both. An inexact version is
+ * read: tools.mjs and check-deps each reject it in their own way.
+ */
+export function readToolsJson(text) {
+  let json;
+  try {
+    json = JSON.parse(text);
+  } catch (e) {
+    throw new ToolsError(`${TOOLS_FILE} is not JSON: ${e.message}`);
+  }
+  if (!isObject(json) || Object.keys(json).sort().join() !== "cargo,system")
+    throw new ToolsError(`${TOOLS_FILE} holds an object with "cargo" and "system", and nothing else`);
+  const read = (section, fields) => {
+    if (!isObject(json[section])) throw new ToolsError(`${TOOLS_FILE}: "${section}" is not an object`);
+    const from = text.search(new RegExp(`"${section}"\\s*:`));
+    return Object.entries(json[section]).map(([name, entry]) => {
+      if (!/^[A-Za-z0-9_-]+$/.test(name)) throw new ToolsError(`${TOOLS_FILE}: ${section}.${name} is not a tool name`);
+      if (!isObject(entry) || Object.keys(entry).sort().join() !== [...fields].sort().join() || fields.some((f) => typeof entry[f] !== "string" || !entry[f].trim()))
+        throw new ToolsError(`${TOOLS_FILE}: ${section}.${name} holds "${fields.join('" and "')}", each a non-empty string, and nothing else`);
+      const at = from + text.slice(from).search(new RegExp(`"${escapeRegExp(name)}"\\s*:`));
+      return { name, ...entry, line: text.slice(0, at).split("\n").length };
+    });
+  };
+  const cargo = read("cargo", ["version", "for"]);
+  const system = read("system", ["install", "for"]);
+  const both = cargo.find((c) => system.some((t) => t.name === c.name));
+  if (both) throw new ToolsError(`${TOOLS_FILE}: ${both.name} is in both "cargo" and "system"`);
+  return { cargo, system };
+}
+
+// --- TOML, for rust-toolchain.toml -------------------------------------------------------
 
 /** The line without its comment; a `#` inside a string is kept. */
 function stripComment(line) {
@@ -91,52 +138,6 @@ function keySegments(key) {
 }
 
 const KEY = /^((?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+)(?:\s*\.\s*(?:"(?:[^"\\]|\\.)*"|'[^']*'|[\w-]+))*)\s*=\s*(.*)$/;
-const inTable = (path) => TABLE.every((s, i) => path[i] === s);
-
-/**
- * The tools table of a Cargo.toml text: its entries (`{ name, version,
- * line }`), the lines in or for it that are not `<crate> = "<version>"`, and
- * whether it is there. An entry may be written as a key of the table or as a
- * dotted key under a parent table (`tools.<crate> = …` in [workspace.metadata]).
- */
-export function readToolTable(text) {
-  const tools = [];
-  const unreadable = [];
-  let present = false;
-  let section = null;
-  text
-    .replace(/^\uFEFF/, "")
-    .split(/\r?\n/)
-    .forEach((raw, i) => {
-      const line = stripComment(raw).trim();
-      if (line === "") return;
-      if (line.startsWith("[")) {
-        const header = /^\[\s*([^[\]]+?)\s*\]$/.exec(line);
-        section = header ? keySegments(header[1]) : null;
-        if (!section || !inTable(section)) return;
-        // A sub-table, or the table given twice.
-        if (section.length > TABLE.length || present) unreadable.push(i + 1);
-        present = true;
-        return;
-      }
-      if (!section) return;
-      const kv = KEY.exec(line);
-      if (!kv) {
-        if (inTable(section)) unreadable.push(i + 1);
-        return;
-      }
-      const path = [...section, ...keySegments(kv[1])];
-      if (!inTable(path)) return;
-      present = true;
-      const value = /^"([^"\\]*)"$/.exec(kv[2].trim());
-      if (path.length !== TABLE.length + 1 || !value || tools.some((t) => t.name === path[3])) {
-        unreadable.push(i + 1);
-        return;
-      }
-      tools.push({ name: path[3], version: value[1], line: i + 1 });
-    });
-  return { tools, unreadable, present };
-}
 
 // --- the toolchain ----------------------------------------------------------------------
 
@@ -222,35 +223,30 @@ function readText(root, file) {
   return readFileSync(join(root, file), "utf8");
 }
 
-/** The table's tools, `{ name, version, bin, at }`, checked. */
+const toolsJson = (root) => readToolsJson(readText(root, TOOLS_FILE));
+
+/** The cargo tools of tools.json, `{ name, version, bin, at }`, checked. */
 function tableTools(root) {
-  const table = readToolTable(readText(root, "Cargo.toml"));
-  if (!table.present) throw new ToolsError(`Cargo.toml has no ${TABLE_NAME}`);
-  if (table.unreadable.length)
-    throw new ToolsError(
-      `cannot read Cargo.toml:${table.unreadable.join(", ")} of ${TABLE_NAME}: write each tool as <crate> = "<x.y.z>", once`,
-    );
-  for (const t of table.tools) {
+  const tools = toolsJson(root).cargo;
+  for (const t of tools) {
     if (!EXACT.test(t.version))
-      throw new ToolsError(`Cargo.toml:${t.line} ${t.name} = "${t.version}" is not an exact version`);
+      throw new ToolsError(`${TOOLS_FILE}:${t.line} ${t.name}'s version "${t.version}" is not an exact version`);
     if (t.name === BINDGEN.name)
-      throw new ToolsError(
-        `Cargo.toml:${t.line} ${BINDGEN.name} takes the version Cargo.lock gives ${BINDGEN.crate}: remove it from ${TABLE_NAME}`,
-      );
+      throw new ToolsError(`${TOOLS_FILE}:${t.line} ${BINDGEN.name} takes the version Cargo.lock gives ${BINDGEN.crate}: remove it`);
   }
-  return table.tools.map((t) => ({ name: t.name, version: t.version, bin: t.name, at: `Cargo.toml:${t.line}` }));
+  return tools.map((t) => ({ name: t.name, version: t.version, bin: t.name, at: `${TOOLS_FILE}:${t.line}` }));
 }
 
 /**
- * The named tools, or every tool: the table's, then wasm-bindgen-cli, for
- * which alone Cargo.lock is read.
+ * The named cargo tools, or every one: tools.json's, then wasm-bindgen-cli,
+ * for which alone Cargo.lock is read.
  */
 export function cargoTools(root = ROOT, names = []) {
   const table = tableTools(root);
   const known = [...table.map((t) => t.name), BINDGEN.name];
   const unknown = names.filter((n) => !known.includes(n));
   if (unknown.length)
-    throw new ToolsError(`not in ${TABLE_NAME} or Cargo.lock: ${unknown.join(", ")} (the tools: ${known.join(", ")})`);
+    throw new ToolsError(`not a cargo tool of ${TOOLS_FILE} or Cargo.lock: ${unknown.join(", ")} (the tools: ${known.join(", ")})`);
   const tools = names.length ? table.filter((t) => names.includes(t.name)) : table;
   if (names.length === 0 || names.includes(BINDGEN.name)) {
     const lock = lockedVersion(readText(root, "Cargo.lock"), BINDGEN.crate);
@@ -259,11 +255,18 @@ export function cargoTools(root = ROOT, names = []) {
   return tools;
 }
 
-/** The version the table gives `name`. */
+/** The version tools.json gives the cargo tool `name`. */
 export function toolVersion(name, root = ROOT) {
   const tool = tableTools(root).find((t) => t.name === name);
-  if (!tool) throw new ToolsError(`Cargo.toml ${TABLE_NAME} has no ${name}`);
+  if (!tool) throw new ToolsError(`${TOOLS_FILE} has no cargo tool ${name}`);
   return tool.version;
+}
+
+/** The `system` entry of tools.json for `name`: `{ install, for }`. */
+export function systemTool(name, root = ROOT) {
+  const tool = toolsJson(root).system.find((t) => t.name === name);
+  if (!tool) throw new ToolsError(`${name} is not a "system" tool of ${TOOLS_FILE}: add it there with how to install it`);
+  return tool;
 }
 
 // --- what is installed --------------------------------------------------------------
@@ -295,7 +298,6 @@ function searchDirs(tool) {
   if (/^cargo-/.test(tool.bin) && !dirs.includes(home)) dirs.unshift(home);
   return dirs;
 }
-const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /**
  * The binary that runs for a tool (`path`, null when none is found), its
@@ -357,6 +359,7 @@ function check(tools) {
 
 function install(tools) {
   const findings = [];
+  let failed = false;
   for (const { tool, finding, fixable } of mismatched(tools)) {
     // Where another binary runs ahead of cargo's copy, installing changes nothing.
     if (!fixable) {
@@ -365,7 +368,11 @@ function install(tools) {
     }
     console.error(`tools: ${installCommand(tool)}`);
     const r = spawnSync("cargo", ["install", "--locked", `${tool.name}@${tool.version}`], { stdio: "inherit" });
-    if (r.status !== 0) throw new ToolsError(`${installCommand(tool)} failed (${r.error?.message ?? `exit ${r.status}`})`);
+    if (r.status !== 0) {
+      failed = true;
+      findings.push(`tools ${tool.at} ${tool.name}@${tool.version}: ${installCommand(tool)} failed (${r.error?.message ?? `exit ${r.status}`})`);
+      continue;
+    }
     // cargo may have put it elsewhere (install.root in a cargo config).
     const { path, version } = inspect(tool, installedByCargo);
     if (version !== tool.version)
@@ -375,13 +382,15 @@ function install(tools) {
   }
   for (const f of findings) console.log(f);
   console.error(`tools: ${tools.length} checked, ${findings.length} missing or of another version`);
-  return findings.length ? 1 : 0;
+  return failed ? 2 : findings.length ? 1 : 0;
 }
 
-// --- tools no manifest holds ----------------------------------------------------------
+// --- system tools ---------------------------------------------------------------------
 
+/** Whether `path` is a regular file this process may execute, as `command -v` takes one. */
 const executable = (path) => {
   try {
+    if (!statSync(path).isFile()) return false;
     accessSync(path, constants.X_OK);
     return true;
   } catch {
@@ -390,15 +399,16 @@ const executable = (path) => {
 };
 
 /**
- * Declares a tool that neither Cargo.toml nor package.json can hold, where it
- * is used, and returns its path: the first of `paths` it may execute when
- * `paths` is given (an application outside PATH, found only where its
- * launcher looks), else `name` on PATH. A missing required tool prints `<name> is missing:
- * <install>` and exits 2; a missing optional one returns null, so the caller
- * keeps its skip. `name` is a string literal: check-deps reads it.
+ * Declares, where it is used, a `system` tool of tools.json, and returns its
+ * path: the first of `paths` it may execute when `paths` is given (an
+ * application outside PATH, found only where its launcher looks), else
+ * `name` on PATH. A missing required tool prints `<name> is missing:
+ * <install>` with tools.json's hint and exits 2; a missing optional one
+ * returns null, so the caller keeps its skip. A name tools.json does not hold
+ * throws.
  */
-export function requireTool(name, { install: hint, optional = false, paths = [] } = {}) {
-  if (!hint) throw new ToolsError(`${name}: requireTool needs an install hint`);
+export function requireTool(name, { optional = false, paths = [] } = {}) {
+  const { install: hint } = systemTool(name);
   const onPath = (process.env.PATH ?? "")
     .split(delimiter)
     .filter(Boolean)
@@ -429,11 +439,23 @@ export function chromePaths(platform = process.platform, env = process.env) {
 /** Runs a command; returns the exit code. */
 export function main(argv, root = ROOT) {
   const [command, ...names] = argv;
-  if (!["list", "check", "install", "toolchain"].includes(command)) throw new ToolsError(USAGE);
+  if (!["list", "check", "install", "require", "toolchain"].includes(command)) throw new ToolsError(USAGE);
+  if (command === "require") {
+    const [name, ...flags] = names;
+    if (!name || name.startsWith("-") || flags.some((f) => f !== "--optional") || flags.length > 1)
+      throw new ToolsError(`require takes a tool and --optional\n${USAGE}`);
+    const path = requireTool(name, { optional: flags.length === 1 });
+    if (!path) return 1;
+    console.log(path);
+    return 0;
+  }
   const option = names.find((n) => n.startsWith("-"));
   if (option) throw new ToolsError(`unknown option ${option}\n${USAGE}`);
   if (command === "toolchain") {
     if (names.length) throw new ToolsError(`toolchain takes no argument\n${USAGE}`);
+    // rustup reads a legacy rust-toolchain file before rust-toolchain.toml.
+    if (existsSync(join(root, "rust-toolchain")))
+      throw new ToolsError("rust-toolchain is there beside rust-toolchain.toml, and rustup reads it first: remove it");
     const { channel, targets, components } = readToolchain(readText(root, "rust-toolchain.toml"));
     console.log(`channel=${channel}\ntargets=${targets.join(",")}\ncomponents=${components.join(",")}`);
     return 0;
@@ -451,7 +473,7 @@ export function main(argv, root = ROOT) {
 // module is imported from `node -e`.
 const startedAsScript = (() => {
   try {
-    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === import.meta.filename;
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url);
   } catch {
     return false;
   }

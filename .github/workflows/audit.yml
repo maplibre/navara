@@ -9,6 +9,7 @@ on:
             - Cargo.lock
             - rust-toolchain.toml
             - scripts/tools.mjs
+            - tools.json
             - .github/actions/rust-toolchain/**
     pull_request:
         paths:
@@ -17,6 +18,7 @@ on:
             - Cargo.lock
             - rust-toolchain.toml
             - scripts/tools.mjs
+            - tools.json
             - .github/actions/rust-toolchain/**
     schedule:
         - cron: "0 6 * * 1" # Weekly Monday 6am UTC
@@ -37,7 +39,7 @@ jobs:
               with:
                 node-version: '24.22.1'
 
-            # The version of Cargo.toml [workspace.metadata.tools].
+            # The version of tools.json.
             - name: Read the cargo-audit version
               id: tools
               run: |
@@ -49,7 +51,7 @@ jobs:
                 tool: ${{ steps.tools.outputs.list }}
                 # Only the action's manifest, with its checksums: a version it
                 # does not list fails here instead of being installed another
-                # way, so a bump of the tools table past it bumps
+                # way, so a bump of tools.json past it bumps
                 # install-action in the same PR.
                 fallback: none
             - name: generate Cargo.lock

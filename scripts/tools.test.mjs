@@ -4,29 +4,25 @@
 // and fake tool binaries, on a PATH that holds nothing else, so nothing is
 // installed.
 //
-// Faults planted by hand in tools.mjs, one at a time against the current
-// code, each caught by the test named (48 faults, all caught; three missed at
-// first, a sub-table after the table and, twice, cargo's record taken before
-// the version a binary prints, made the tests stricter):
-// The table and Cargo.lock
-//   a sub-table header, the table given twice (a dotted key, then the
-//   header, included), an entry given twice, a value that is not a plain
-//   string, a line in the table that is no key: accepted -> "a table it
-//   cannot read exits 2 and names the line" (5);
-//   the dotted form under [workspace.metadata] not read, a comment after the
-//   value kept in it, quoted keys not read -> "the table is read in every
-//   form of TOML that writes it" (3);
-//   a non-exact version accepted, wasm-bindgen-cli accepted in the table,
-//   no table accepted, Cargo.lock with two or no wasm-bindgen accepted, a
-//   missing Cargo.lock accepted -> "exits 2 on a table or Cargo.lock it
-//   cannot use" (6); Cargo.lock read for every command -> "a command without
-//   wasm-bindgen-cli does not read Cargo.lock".
-// list
-//   the table order or wasm-bindgen-cli's place changed, a separator other
-//   than ", ", names ignored, an unknown name or an option accepted, an
-//   unknown command run -> "list prints the install-action form ..." and
-//   "exits 2 on a usage error" (6).
-// check
+// Faults planted by hand in tools.mjs, one at a time, each caught by the
+// test named. Those of tools.json, require and install's failures were
+// planted against the current code; the others when the code they break was
+// written, as it is now.
+// tools.json and Cargo.lock (19 faults)
+//   JSON errors not turned into a reason, another top-level key, another
+//   field, a field of another type or empty, a name that is no tool name, a
+//   name in both sections, an inexact version, wasm-bindgen-cli in the file
+//   accepted -> "a tools.json it cannot read exits 2 and says why" (8); a
+//   name's line looked up from the top of the file -> "tools.json is read
+//   with each tool's fields and the line of its name ..."; Cargo.lock with
+//   two or no wasm-bindgen, a missing Cargo.lock accepted -> the same test
+//   (3); Cargo.lock read for every command -> "a command without
+//   wasm-bindgen-cli does not read Cargo.lock"; and in list, the order or
+//   wasm-bindgen-cli's place changed, a separator other than ", ", names
+//   ignored, an unknown name or an option accepted, an unknown command run
+//   -> "list prints the install-action form ..." and "exits 2 on a usage
+//   error" (6).
+// check (15 faults)
 //   a missing binary taken as installed, another version accepted, the
 //   finding's place (Cargo.lock for wasm-bindgen-cli) or its install command
 //   changed, exit 0 with a finding -> "check names each missing or
@@ -40,29 +36,34 @@
 //   as cargo-fixable, the shadow's fix naming the wrong directory -> it and
 //   "a binary that runs ahead of cargo's on PATH ..." (2); cargo's bin not
 //   searched first for a subcommand off PATH -> "a tool cargo would install
-//   off PATH is reported, not installed".
-// install
-//   a matching tool installed again, no check after installing (exit 0
-//   while a tool still differs), a failed cargo install going on to the next
-//   tool -> "install runs cargo install ..." and "a failed cargo install
-//   exits 2 ..." (3); install run for a tool cargo cannot fix -> "a binary
-//   that runs ahead of cargo's ..." and "a tool cargo would install off PATH
-//   ...".
-// requireTool and chromePaths
-//   a required missing tool exiting 1 or without its hint, an optional one
-//   exiting or returning a path, `paths` not tried or PATH searched besides
-//   them, a file without the execute bit taken as the tool, a call without a
-//   hint accepted, a platform's Chrome path changed -> "requireTool ..." and
-//   "chromePaths names ..." (9).
-// Round 2, 13 faults, all caught: the install root searched for a cargo
-// subcommand -> "a cargo subcommand is checked where cargo runs it ..."; no
-// lookup after cargo install -> "install looks the tool up again ..." and "a
-// failed cargo install ..."; the guard throwing on an argv[1] that is no
-// path -> "importing tools.mjs does not read argv[1] ..."; indented keys, a
-// tab before =, single quotes, an array across lines not read, another key,
-// a key given twice, another table, a value of the other type or an
-// unpinned channel accepted, lists printed space-separated -> "the
-// toolchain is read in every spelling TOML allows ..." (10).
+//   off PATH is reported, not installed"; the install root searched for a
+//   cargo subcommand -> "a cargo subcommand is checked where cargo runs it".
+// install (5 faults)
+//   a matching tool installed again -> "install runs cargo install ...";
+//   install run for a tool cargo cannot fix -> "a binary that runs ahead of
+//   cargo's ..." and "a tool cargo would install off PATH ..."; no lookup
+//   after cargo install -> "install looks the tool up again ..."; stopping at
+//   the first failed cargo install, a failed one exiting 1 -> "a failed
+//   cargo install is reported, every other tool is still installed ..." (2).
+// requireTool, require and chromePaths (15 faults)
+//   the hint not tools.json's, a name tools.json lacks given a made-up hint,
+//   a missing required tool exiting 1, an optional one exiting or returning
+//   a path -> "requireTool returns a system tool's path ..." and "requireTool
+//   throws for a name tools.json does not hold ..." (5); a directory or a
+//   file without the execute bit taken, `paths` not tried, PATH searched
+//   besides them -> "requireTool takes only regular files it may execute
+//   ..." (4); require ignoring --optional, accepting other flags, not
+//   printing the path -> "require prints a system tool's path ..." (3); a
+//   platform's Chrome path changed -> "chromePaths names ..."; the guard
+//   throwing on an argv[1] that is no path -> "importing tools.mjs does not
+//   read argv[1] ...".
+// toolchain (11 faults)
+//   indented keys, a tab before =, single quotes, an array across lines not
+//   read, another key, a key given twice, another table, a value of the
+//   other type or an unpinned channel accepted, lists printed
+//   space-separated -> "the toolchain is read in every spelling TOML allows
+//   ..." (10); a legacy rust-toolchain file beside accepted -> "toolchain
+//   exits 2 when a legacy rust-toolchain file is beside ...".
 // The main-module guard is checked by entry-guard.test.mjs.
 import { spawnSync } from "node:child_process";
 import { chmodSync, copyFileSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -72,20 +73,23 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
-import { chromePaths, lockedVersion, readToolchain, readToolTable } from "./tools.mjs";
+import { chromePaths, lockedVersion, readToolchain, readToolsJson } from "./tools.mjs";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-const TOML = [
-  "[workspace]",
-  'members = ["crates/*"]',
-  "",
-  "[workspace.metadata.tools]",
-  'cargo-mk = "1.0.0"',
-  'plain = "2.0.0" # a comment',
-  'silent = "3.0.0"',
-  "",
-].join("\n");
+// cargo-mk, plain and silent on lines 3, 4 and 5.
+const TOOLS = `{
+  "cargo": {
+    "cargo-mk": { "version": "1.0.0", "for": "a cargo subcommand" },
+    "plain": { "version": "2.0.0", "for": "a binary" },
+    "silent": { "version": "3.0.0", "for": "a binary without --version" }
+  },
+  "system": {
+    "tool-a": { "install": "brew install tool-a", "for": "a script" },
+    "chrome": { "install": "install Google Chrome", "for": "screenshots" }
+  }
+}
+`;
 const lock = (...versions) =>
   [
     "version = 4",
@@ -158,7 +162,7 @@ process.exit(r.status);
 `;
 
 /**
- * A checkout with tools.mjs, `files` over Cargo.toml and Cargo.lock, a bin
+ * A checkout with tools.mjs, `files` over tools.json and Cargo.lock, a bin
  * directory holding node and the fake cargo, and a cargo home. `tools` maps a
  * binary to its version, or to `{ version, silent, prefix, at, record }`:
  * `at: "cargo"` (the default) puts it in the cargo home's bin and records it
@@ -174,7 +178,7 @@ function checkout(t, { files = {}, tools = {} } = {}) {
     writeFileSync(join(root, path), text);
     if (mode) chmodSync(join(root, path), mode);
   };
-  for (const [p, text] of Object.entries({ "Cargo.toml": TOML, "Cargo.lock": lock("0.2.127"), ...files }))
+  for (const [p, text] of Object.entries({ "tools.json": TOOLS, "Cargo.lock": lock("0.2.127"), ...files }))
     if (text !== null) write(p, text);
   mkdirSync(join(root, "scripts"));
   copyFileSync(join(HERE, "tools.mjs"), join(root, "scripts/tools.mjs"));
@@ -213,58 +217,46 @@ function checkout(t, { files = {}, tools = {} } = {}) {
 const ALL = { "cargo-mk": "1.0.0", plain: "2.0.0", silent: { version: "3.0.0", silent: true }, "wasm-bindgen": "0.2.127" };
 const installs = (calls) => calls.filter((c) => c[0] === "install" && c[1] !== "--list").map((c) => c[2]);
 
-// --- the table and Cargo.lock ---------------------------------------------------------
+// --- tools.json and Cargo.lock --------------------------------------------------------
 
-test("the table is read in every form of TOML that writes it", () => {
-  const { tools, unreadable, present } = readToolTable(
-    [
-      "\uFEFF[workspace]",
-      'members = ["crates/*"] # [workspace.metadata.tools] in a comment',
-      "[ workspace . metadata . tools ]",
-      '"quoted" = "2.0.0"  # after the value', // 4
-      "'single' = \"3.0.0\"", // 5
-      "[package.metadata.tools]",
-      'other = "4.0.0"',
-      "",
-    ].join("\r\n"),
-  );
-  assert.equal(present, true);
-  assert.deepEqual(unreadable, []);
-  assert.deepEqual(tools, [
-    { name: "quoted", version: "2.0.0", line: 4 },
-    { name: "single", version: "3.0.0", line: 5 },
-  ]);
-  // A dotted key under a parent table defines the same table.
-  assert.deepEqual(readToolTable('[workspace.metadata]\ntools.dotted = "1.0.0"\n'), {
-    tools: [{ name: "dotted", version: "1.0.0", line: 2 }],
-    unreadable: [],
-    present: true,
-  });
-  assert.deepEqual(readToolTable('[workspace]\nmembers = []\n'), { tools: [], unreadable: [], present: false });
+test("tools.json is read with each tool's fields and the line of its name, in any JSON layout", () => {
+  const read = readToolsJson(TOOLS);
+  assert.deepEqual(read.cargo.map((t) => [t.name, t.version, t.line]), [["cargo-mk", "1.0.0", 3], ["plain", "2.0.0", 4], ["silent", "3.0.0", 5]]);
+  assert.deepEqual(read.system.map((t) => [t.name, t.install, t.line]), [["tool-a", "brew install tool-a", 8], ["chrome", "install Google Chrome", 9]]);
+  // Another layout: one key per line, the system section first.
+  const spread = JSON.stringify({ system: { "tool-a": { for: "x", install: "y" } }, cargo: { plain: { version: "2.0.0", for: "z" } } }, null, 2);
+  const other = readToolsJson(spread);
+  assert.deepEqual(other.cargo.map((t) => [t.name, t.line]), [["plain", 9]]);
+  assert.deepEqual(other.system.map((t) => [t.name, t.line]), [["tool-a", 3]]);
+  assert.deepEqual(readToolsJson('{ "cargo": {}, "system": {} }'), { cargo: [], system: [] });
+  // A name's line is looked up within its section: "for" is a field of every
+  // entry before the cargo tool of that name.
+  const named = readToolsJson('{\n  "system": { "a": { "install": "x", "for": "y" } },\n  "cargo": {\n    "for": { "version": "1.0.0", "for": "z" }\n  }\n}');
+  assert.deepEqual(named.cargo.map((t) => [t.name, t.line]), [["for", 4]]);
 });
 
-test("a table it cannot read exits 2 and names the line", (t) => {
-  for (const [what, table, line] of [
-    ["a sub-table", '[workspace.metadata.tools.b]\nversion = "1.0.0"\n', "4, 5"],
-    ["the table twice", '[workspace.metadata.tools]\na = "1.0.0"\n[workspace.metadata.tools]\nb = "1.0.0"\n', "6"],
-    ["a dotted key, then the header", '[workspace.metadata]\ntools.a = "1.0.0"\n[workspace.metadata.tools]\nb = "1.0.0"\n', "6"],
-    ["an entry twice", '[workspace.metadata.tools]\na = "1.0.0"\na = "2.0.0"\n', "6"],
-    ["an inline table", '[workspace.metadata.tools]\na = { version = "1.0.0" }\n', "5"],
-    ["a line that is no key", '[workspace.metadata.tools]\na = "1.0.0"\n"b"\n', "6"],
-  ]) {
-    const { run } = checkout(t, { files: { "Cargo.toml": `[workspace]\nmembers = []\n\n${table}` } });
-    const r = run(["list"]);
-    assert.equal(r.status, 2, what);
-    assert.match(r.err, new RegExp(`^tools: cannot read Cargo\\.toml:${line} of \\[workspace\\.metadata\\.tools\\]`, "m"), what);
-    assert.equal(r.out, "", what);
-  }
-});
-
-test("exits 2 on a table or Cargo.lock it cannot use", (t) => {
+test("a tools.json it cannot read exits 2 and says why", (t) => {
+  const cargo = (entry) => JSON.stringify({ cargo: { plain: entry }, system: {} });
+  for (const [what, text, pattern] of [
+    ["not JSON (a trailing comma)", '{ "cargo": {}, "system": {}, }', /tools\.json is not JSON: /],
+    ["an array", "[]", /tools\.json holds an object with "cargo" and "system", and nothing else/],
+    ["another top-level key", '{ "cargo": {}, "system": {}, "npm": {} }', /and nothing else/],
+    ["no system", '{ "cargo": {} }', /and nothing else/],
+    ["cargo not an object", '{ "cargo": [], "system": {} }', /"cargo" is not an object/],
+    ["a field missing", cargo({ version: "2.0.0" }), /cargo\.plain holds "version" and "for", each a non-empty string, and nothing else/],
+    ["another field", cargo({ version: "2.0.0", for: "x", git: "y" }), /cargo\.plain holds "version" and "for"/],
+    ["a number for a version", cargo({ version: 2, for: "x" }), /cargo\.plain holds "version" and "for"/],
+    ["an empty field", cargo({ version: "2.0.0", for: " " }), /cargo\.plain holds "version" and "for"/],
+    ["a system tool without its hint", '{ "cargo": {}, "system": { "a": { "for": "x" } } }', /system\.a holds "install" and "for"/],
+    ["a name that is no tool name", '{ "cargo": {}, "system": { "a b": { "install": "x", "for": "y" } } }', /system\.a b is not a tool name/],
+    ["a name in both", '{ "cargo": { "a": { "version": "1.0.0", "for": "x" } }, "system": { "a": { "install": "x", "for": "y" } } }', /a is in both "cargo" and "system"/],
+  ])
+    assert.throws(() => readToolsJson(text), pattern, what);
   for (const [what, files, pattern] of [
-    ["a range", { "Cargo.toml": '[workspace.metadata.tools]\na = "^1.0"\n' }, /Cargo\.toml:2 a = "\^1\.0" is not an exact version/],
-    ["wasm-bindgen-cli in the table", { "Cargo.toml": '[workspace.metadata.tools]\nwasm-bindgen-cli = "0.2.1"\n' }, /Cargo\.toml:2 wasm-bindgen-cli takes the version Cargo\.lock gives wasm-bindgen/],
-    ["no table", { "Cargo.toml": "[workspace]\nmembers = []\n" }, /Cargo\.toml has no \[workspace\.metadata\.tools\]/],
+    ["a range", { "tools.json": cargo({ version: "^2.0", for: "x" }) }, /tools\.json:1 plain's version "\^2\.0" is not an exact version/],
+    ["wasm-bindgen-cli in tools.json", { "tools.json": JSON.stringify({ cargo: { "wasm-bindgen-cli": { version: "0.2.1", for: "x" } }, system: {} }) }, /tools\.json:1 wasm-bindgen-cli takes the version Cargo\.lock gives wasm-bindgen/],
+    ["no tools.json", { "tools.json": null }, /tools\.json is missing/],
+    ["malformed", { "tools.json": "{" }, /tools\.json is not JSON/],
     ["two wasm-bindgen", { "Cargo.lock": lock("0.2.1", "0.2.2") }, /Cargo\.lock holds 2 versions of wasm-bindgen \(0\.2\.1, 0\.2\.2\)/],
     ["no wasm-bindgen", { "Cargo.lock": lock() }, /Cargo\.lock holds no wasm-bindgen/],
     ["no Cargo.lock", { "Cargo.lock": null }, /Cargo\.lock is missing/],
@@ -273,6 +265,7 @@ test("exits 2 on a table or Cargo.lock it cannot use", (t) => {
     const r = run(["check"]);
     assert.equal(r.status, 2, what);
     assert.match(r.err, pattern, what);
+    assert.equal(r.out, "", what);
     assert.deepEqual(r.calls, [], what);
   }
   assert.deepEqual(lockedVersion(lock("0.2.127"), "wasm-bindgen"), { version: "0.2.127", line: 9 });
@@ -307,7 +300,7 @@ test("exits 2 on a usage error: no command, another command, an option, an unkno
     [[], /^tools: usage: /m],
     [["lsit"], /^tools: usage: /m],
     [["list", "--all"], /^tools: unknown option --all$/m],
-    [["install", "nope", "plain"], /^tools: not in \[workspace\.metadata\.tools\] or Cargo\.lock: nope \(the tools: cargo-mk, plain, silent, wasm-bindgen-cli\)$/m],
+    [["install", "nope", "plain"], /^tools: not a cargo tool of tools\.json or Cargo\.lock: nope \(the tools: cargo-mk, plain, silent, wasm-bindgen-cli\)$/m],
   ]) {
     const r = run(args);
     assert.equal(r.status, 2, args.join(" "));
@@ -334,9 +327,9 @@ test("check names each missing or mismatched tool where its version is written, 
   const r = run(["check"]);
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(r.out.trim().split("\n"), [
-    "tools Cargo.toml:5 cargo-mk@1.0.0 is not installed: cargo install --locked cargo-mk@1.0.0",
-    "tools Cargo.toml:6 plain@2.0.0 is wanted, 2.0.1 is installed: cargo install --locked plain@2.0.0",
-    "tools Cargo.toml:7 silent@3.0.0 is not installed: cargo install --locked silent@3.0.0",
+    "tools tools.json:3 cargo-mk@1.0.0 is not installed: cargo install --locked cargo-mk@1.0.0",
+    "tools tools.json:4 plain@2.0.0 is wanted, 2.0.1 is installed: cargo install --locked plain@2.0.0",
+    "tools tools.json:5 silent@3.0.0 is not installed: cargo install --locked silent@3.0.0",
     "tools Cargo.lock:9 wasm-bindgen-cli@0.2.127 is wanted, 0.2.126 is installed: cargo install --locked wasm-bindgen-cli@0.2.127",
   ]);
   assert.match(r.err, /^tools: 4 checked, 4 missing or of another version$/m);
@@ -374,8 +367,8 @@ test("cargo's record stands for a binary that prints no version only when that b
   const r = run(["check"]);
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(r.out.trim().split("\n"), [
-    "tools Cargo.toml:6 plain@2.0.0 is wanted, 1.0.0 is installed: cargo install --locked plain@2.0.0",
-    `tools Cargo.toml:7 silent@3.0.0 is wanted, ${join(bin, "silent")} runs (its version cannot be read) before cargo's copy: put ${join(root, "cargo-home/bin")} before ${bin} on PATH, or remove ${join(bin, "silent")}`,
+    "tools tools.json:4 plain@2.0.0 is wanted, 1.0.0 is installed: cargo install --locked plain@2.0.0",
+    `tools tools.json:5 silent@3.0.0 is wanted, ${join(bin, "silent")} runs (its version cannot be read) before cargo's copy: put ${join(root, "cargo-home/bin")} before ${bin} on PATH, or remove ${join(bin, "silent")}`,
     "tools Cargo.lock:9 wasm-bindgen-cli@0.2.127 is installed, but its version cannot be read: cargo install --locked wasm-bindgen-cli@0.2.127",
   ]);
 });
@@ -390,8 +383,8 @@ test("a binary that runs ahead of cargo's on PATH is named with the fix, and ins
   const r = run(["check"]);
   assert.equal(r.status, 1, r.out + r.err);
   assert.deepEqual(r.out.trim().split("\n"), [
-    `tools Cargo.toml:5 cargo-mk@1.0.0 is wanted, ${join(bin, "cargo-mk")} runs (0.9.0) before cargo's copy: ${fix("cargo-mk")}`,
-    `tools Cargo.toml:6 plain@2.0.0 is wanted, ${join(bin, "plain")} runs (1.0.0) before cargo's copy: ${fix("plain")}`,
+    `tools tools.json:3 cargo-mk@1.0.0 is wanted, ${join(bin, "cargo-mk")} runs (0.9.0) before cargo's copy: ${fix("cargo-mk")}`,
+    `tools tools.json:4 plain@2.0.0 is wanted, ${join(bin, "plain")} runs (1.0.0) before cargo's copy: ${fix("plain")}`,
   ]);
   const installed = run(["install"]);
   assert.equal(installed.status, 1, installed.out + installed.err);
@@ -410,7 +403,7 @@ test("a tool cargo would install off PATH is reported, not installed", (t) => {
   // off PATH, as cargo looks in its bin first; silent is cargo's but cannot run.
   assert.equal(
     r.out,
-    `tools Cargo.toml:7 silent@3.0.0 is not installed where PATH finds it: cargo installs into ${join(root, "cargo-home/bin")}, which is not on PATH: add it to PATH\n`,
+    `tools tools.json:5 silent@3.0.0 is not installed where PATH finds it: cargo installs into ${join(root, "cargo-home/bin")}, which is not on PATH: add it to PATH\n`,
   );
   assert.deepEqual(installs(r.calls), []);
 });
@@ -425,7 +418,7 @@ test("a cargo subcommand is checked where cargo runs it, its home's bin, never t
   assert.equal(r.status, 1, r.out + r.err);
   assert.equal(
     r.out,
-    `tools Cargo.toml:5 cargo-mk@1.0.0 is wanted, ${join(home, "cargo-mk")} runs (0.9.0) before cargo's copy: put ${join(root, "inst/bin")} before ${home} on PATH, or remove ${join(home, "cargo-mk")}\n`,
+    `tools tools.json:3 cargo-mk@1.0.0 is wanted, ${join(home, "cargo-mk")} runs (0.9.0) before cargo's copy: put ${join(root, "inst/bin")} before ${home} on PATH, or remove ${join(home, "cargo-mk")}\n`,
   );
   assert.deepEqual(installs(run(["install", "cargo-mk"], { env, cargoOffPath: true }).calls), []);
 });
@@ -438,7 +431,7 @@ test("install looks the tool up again and names where cargo put it when that is 
   assert.deepEqual(installs(r.calls), ["plain@2.0.0"]);
   assert.equal(
     r.out,
-    `tools Cargo.toml:6 plain@2.0.0 does not run after cargo install: ${join(root, "cargo-home/bin/plain")} runs (1.0.0); cargo installed it outside ${join(root, "cargo-home/bin")} (CARGO_INSTALL_ROOT, or install.root in a cargo config): put that bin first where the tool is looked up\n`,
+    `tools tools.json:4 plain@2.0.0 does not run after cargo install: ${join(root, "cargo-home/bin/plain")} runs (1.0.0); cargo installed it outside ${join(root, "cargo-home/bin")} (CARGO_INSTALL_ROOT, or install.root in a cargo config): put that bin first where the tool is looked up\n`,
   );
 });
 
@@ -456,22 +449,25 @@ test("install runs cargo install for the missing or mismatched tools only, then 
   assert.deepEqual(installs(run(["install"]).calls), []);
 });
 
-test("a failed cargo install exits 2 at once; one that leaves another version exits 1", (t) => {
+test("a failed cargo install is reported, every other tool is still installed, and install exits 2", (t) => {
   const { run } = checkout(t);
   const failed = run(["install"], { env: { FAKE_INSTALL_FAIL: "cargo-mk" } });
   assert.equal(failed.status, 2, failed.out + failed.err);
-  assert.match(failed.err, /^tools: cargo install --locked cargo-mk@1\.0\.0 failed \(exit 101\)$/m);
-  assert.deepEqual(installs(failed.calls), ["cargo-mk@1.0.0"]);
-  const kept = run(["install", "plain"], { env: { FAKE_INSTALL_NOOP: "plain" } });
+  assert.deepEqual(installs(failed.calls), ["cargo-mk@1.0.0", "plain@2.0.0", "silent@3.0.0", "wasm-bindgen-cli@0.2.127"]);
+  assert.equal(failed.out, "tools tools.json:3 cargo-mk@1.0.0: cargo install --locked cargo-mk@1.0.0 failed (exit 101)\n");
+  // One that leaves no binary that runs exits 1.
+  const { run: runAgain } = checkout(t);
+  const kept = runAgain(["install", "plain"], { env: { FAKE_INSTALL_NOOP: "plain" } });
   assert.equal(kept.status, 1, kept.out + kept.err);
-  assert.match(kept.out, /^tools Cargo\.toml:6 plain@2\.0\.0 does not run after cargo install: no binary is found;/m);
+  assert.match(kept.out, /^tools tools\.json:4 plain@2\.0\.0 does not run after cargo install: no binary is found;/m);
 });
 
 // --- requireTool and chromePaths -------------------------------------------------------------
 
-/** Runs `code` as an .mjs beside tools.mjs in the checkout. */
-function requireIn(t, code, { files = {} } = {}) {
+/** Runs `code` as an .mjs beside tools.mjs in the checkout, with `executables` written as scripts. */
+function requireIn(t, code, { files = {}, executables = [] } = {}) {
   const { root, write } = checkout(t, { files });
+  for (const path of executables) write(path, "#!/bin/sh\n", 0o755);
   write("scripts/use.mjs", `import { requireTool } from "./tools.mjs";\n${code}\n`);
   const r = spawnSync(process.execPath, [join(root, "scripts/use.mjs")], {
     cwd: root,
@@ -481,38 +477,66 @@ function requireIn(t, code, { files = {} } = {}) {
   return { root, status: r.status, out: r.stdout, err: r.stderr };
 }
 
-test("requireTool returns the tool's path, exits 2 with the hint for a missing required one, null for an optional one", (t) => {
-  const found = requireIn(t, 'console.log(requireTool("cargo", { install: "x" }));');
+test("requireTool returns a system tool's path, exits 2 with tools.json's hint for a missing required one, null for an optional one", (t) => {
+  const found = requireIn(t, 'console.log(requireTool("tool-a"));', { executables: ["bin/tool-a"] });
   assert.equal(found.status, 0, found.err);
-  assert.equal(found.out, `${join(found.root, "bin/cargo")}\n`);
-  const missing = requireIn(t, 'requireTool("ffmpeg", { install: "brew install ffmpeg" });\nconsole.log("went on");');
+  assert.equal(found.out, `${join(found.root, "bin/tool-a")}\n`);
+  const missing = requireIn(t, 'requireTool("tool-a");\nconsole.log("went on");');
   assert.equal(missing.status, 2);
-  assert.equal(missing.err, "ffmpeg is missing: brew install ffmpeg\n");
+  assert.equal(missing.err, "tool-a is missing: brew install tool-a\n");
   assert.equal(missing.out, "");
-  const optional = requireIn(t, 'console.log(requireTool("ffmpeg", { install: "x", optional: true }));');
+  const optional = requireIn(t, 'console.log(requireTool("tool-a", { optional: true }));');
   assert.equal(optional.status, 0, optional.err);
   assert.equal(optional.out, "null\n");
-  const noHint = requireIn(t, 'requireTool("ffmpeg");');
-  assert.notEqual(noHint.status, 0);
-  assert.match(noHint.err, /ffmpeg: requireTool needs an install hint/);
 });
 
-test("requireTool with `paths` looks only there, not on PATH, and takes only files it may execute", (t) => {
-  const files = { "app/chrome": "#!/bin/sh\n", "more/plain-file": "not executable\n" };
+test("requireTool throws for a name tools.json does not hold, found or not", (t) => {
+  const r = requireIn(t, 'requireTool("ffmpeg", { optional: true });\nconsole.log("went on");', { executables: ["bin/ffmpeg"] });
+  assert.notEqual(r.status, 0);
+  assert.match(r.err, /ffmpeg is not a "system" tool of tools\.json: add it there with how to install it/);
+  assert.equal(r.out, "");
+});
+
+test("requireTool takes only regular files it may execute, and with `paths` looks only there", (t) => {
+  const files = { "app/chrome": "#!/bin/sh\n", "more/tool-a": "not executable\n" };
   const r = requireIn(
     t,
     [
-      'import { chmodSync } from "node:fs";',
+      'import { chmodSync, mkdirSync } from "node:fs";',
       'chmodSync("app/chrome", 0o755);',
-      // cargo is on PATH, and a bare name there is not what the launcher runs.
-      'console.log(requireTool("cargo", { install: "x", paths: ["app/missing", "app/chrome"] }));',
-      'console.log(requireTool("cargo", { install: "x", optional: true, paths: ["app/missing"] }));',
-      'console.log(requireTool("plain-file", { install: "x", optional: true }));',
+      // A directory that has the name and the execute bit is not the tool.
+      'mkdirSync("bin/tool-a", { recursive: true, mode: 0o755 });',
+      'console.log(requireTool("tool-a", { optional: true }));',
+      'console.log(requireTool("chrome", { paths: ["app/missing", "app/chrome"] }));',
+      // chrome is on PATH too, and a bare name there is not what the launcher runs.
+      'console.log(requireTool("chrome", { optional: true, paths: ["app/missing"] }));',
     ].join("\n"),
-    { files },
+    { files, executables: ["bin/chrome"] },
   );
   assert.equal(r.status, 0, r.err);
-  assert.deepEqual(r.out.trim().split("\n"), ["app/chrome", "null", "null"]);
+  assert.deepEqual(r.out.trim().split("\n"), ["null", "app/chrome", "null"]);
+  // A file without the execute bit is not the tool either.
+  const plain = requireIn(t, 'console.log(requireTool("tool-a", { optional: true }));', { files: { "more/tool-a": "not executable\n" } });
+  assert.equal(plain.out, "null\n");
+});
+
+test("require prints a system tool's path for require_tool, exits 2 with the hint, or 1 when optional", (t) => {
+  const { write, run } = checkout(t);
+  const missing = run(["require", "tool-a"]);
+  assert.equal(missing.status, 2);
+  assert.equal(missing.err, "tool-a is missing: brew install tool-a\n");
+  const optional = run(["require", "tool-a", "--optional"]);
+  assert.equal(optional.status, 1);
+  assert.equal(optional.out + optional.err, "");
+  write("bin/tool-a", "#!/bin/sh\n", 0o755);
+  const found = run(["require", "tool-a"]);
+  assert.equal(found.status, 0, found.err);
+  assert.match(found.out, /\/bin\/tool-a\n$/);
+  for (const args of [["require"], ["require", "--optional"], ["require", "tool-a", "--quiet"], ["require", "tool-a", "--optional", "--optional"], ["require", "nope"]]) {
+    const r = run(args);
+    assert.equal(r.status, 2, args.join(" "));
+    assert.equal(r.out, "", args.join(" "));
+  }
 });
 
 test("chromePaths names where Playwright's chrome channel looks", () => {
@@ -581,4 +605,12 @@ test("the toolchain is read in every spelling TOML allows, and anything else fai
   assert.equal(bad.out, "");
   assert.match(bad.err, /^tools: cannot read rust-toolchain\.toml:3: /m);
   assert.equal(run(["toolchain", "extra"]).status, 2);
+});
+
+test("toolchain exits 2 when a legacy rust-toolchain file is beside rust-toolchain.toml", (t) => {
+  const { run } = checkout(t, { files: { "rust-toolchain.toml": '[toolchain]\nchannel = "1.99.1"\n', "rust-toolchain": "1.98.0\n" } });
+  const r = run(["toolchain"]);
+  assert.equal(r.status, 2);
+  assert.equal(r.out, "");
+  assert.match(r.err, /^tools: rust-toolchain is there beside rust-toolchain\.toml, and rustup reads it first: remove it$/m);
 });

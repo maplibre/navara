@@ -34,12 +34,7 @@ async function check(file, section, out) {
     new URL("../../../web/navara_three/package.json", import.meta.url),
   );
   const { chromium } = require("playwright");
-  const chrome = requireTool("chrome", {
-    install:
-      "install Google Chrome; without it, Playwright's Chromium (pnpm -C web/navara_three exec playwright install chromium)",
-    optional: true,
-    paths: chromePaths(),
-  });
+  const chrome = requireTool("chrome", { optional: true, paths: chromePaths() });
   const browser = await launchBrowser(chromium, chrome);
   try {
     const page = await browser.newPage({

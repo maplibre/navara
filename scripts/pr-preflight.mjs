@@ -444,7 +444,7 @@ function scanText(where, text) {
 
 function readPr() {
   if (values.pr) {
-    requireTool("gh", { install: "install the GitHub CLI: https://cli.github.com" });
+    requireTool("gh");
     const json = JSON.parse(
       run("gh", ["pr", "view", values.pr, "--json", "url,title,body,commits,comments,reviews,closingIssuesReferences"]),
     );

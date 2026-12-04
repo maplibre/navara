@@ -151,19 +151,6 @@ navara_worker = { path = "crates/navara_worker" }
 navara_worker_component = { path = "crates/navara_worker_component" }
 navara_property = { path = "crates/navara_property" }
 
-# Command-line tools installed with Cargo, at exact versions:
-# `node scripts/tools.mjs install` installs them, `check` compares the
-# installed ones, and the workflows feed taiki-e/install-action from `list`.
-# wasm-bindgen-cli is not listed: it takes the version Cargo.lock gives the
-# wasm-bindgen crate.
-[workspace.metadata.tools]
-cargo-audit = "0.23.0"    # .github/workflows/audit.yml
-cargo-make = "0.37.24"    # the task runner (Makefile.toml)
-cargo-mutants = "27.1.0"  # pnpm mutants (scripts/mutants.mjs)
-cargo-watch = "8.5.3"     # cargo make dev / web (the watch tasks)
-dssim = "3.4.0"           # SSIM oracle of navara_three_testing's metrics.reference.test.ts
-git-cliff = "2.14.2"      # cargo make changelog
-
 [workspace.metadata.wasm-pack.profile.dev.wasm-bindgen]
 dwarf-debug-info = true
 

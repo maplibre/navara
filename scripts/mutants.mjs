@@ -43,8 +43,8 @@ import { parseArgs } from "node:util";
 import { toolVersion } from "./tools.mjs";
 
 // cargo-mutants' exit codes and output files are read below; another version
-// may change them, so only the version of Cargo.toml [workspace.metadata.tools]
-// runs. test-management.md gives the same install command.
+// may change them, so only the version tools.json gives runs.
+// test-management.md gives the same install command.
 const CARGO_MUTANTS_INSTALL = "node scripts/tools.mjs install cargo-mutants";
 const USAGE =
   "usage: mutants.mjs [--base <ref>] [--rust] [--ts] [--files <a,b>] [--timeout-multiplier <n>] [--out <dir>]";

@@ -62,12 +62,11 @@ import { basename, dirname, join, normalize, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
 
-import { requireTool } from "./tools.mjs";
+import { requireTool, systemTool } from "./tools.mjs";
 
 const USAGE =
   "usage: skill-eval.mjs [--old <rev>] [--runs <n>] [--model <model>] [--max-cost-usd <usd>] [--allow-tools <tools>] [--case <glob>] [--threshold <0..1>] [--out <dir>] <skill>...";
 const PLUGIN = "navara";
-const CLAUDE_INSTALL = "install Claude Code: https://docs.claude.com/en/docs/claude-code/setup";
 const EVALS = "skills/evals";
 
 export class UsageError extends Error {}
@@ -358,8 +357,8 @@ export function main(argv, { root, claude, log = console.log, err = console.erro
     if (values.out && existsSync(values.out) && (!lstatSync(values.out).isDirectory() || readdirSync(values.out).length > 0))
       throw new UsageError(`--out ${values.out} is not empty: an earlier run's result.json and cases would be scored or run again; name a new directory`);
     // Looked up without exiting, so main reports it through `err`.
-    const bin = claude ?? requireTool("claude", { install: CLAUDE_INSTALL, optional: true });
-    if (!bin) throw new UsageError(`claude is missing: ${CLAUDE_INSTALL}`);
+    const bin = claude ?? requireTool("claude", { optional: true });
+    if (!bin) throw new UsageError(`claude is missing: ${systemTool("claude").install}`);
     const out = resolve(values.out ?? mkdtempSync(join(tmpdir(), "navara-skill-eval-")));
     const arms = values.old ? ["old", "new"] : ["new"];
     const results = {};

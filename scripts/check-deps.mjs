@@ -20,16 +20,17 @@
 //   dep-readable       a package.yaml or package.json5 manifest (not read),
 //                      and a line of pnpm-workspace.yaml it cannot read
 //   tool-table         a workflow or cargo-make file installs a Cargo tool
-//                      itself, with or without a version: the taiki-e/
-//                      install-action `tool:` list, `cargo install` /
-//                      `cargo binstall`, cargo-make's `install_crate`. A
-//                      tool's version is written only in the root Cargo.toml
-//                      [workspace.metadata.tools] (scripts/tools.mjs), and a
-//                      workflow feeds install-action from a step that runs
-//                      `node scripts/tools.mjs list` (`tool: ${{
-//                      steps.<id>.outputs.<name> }}`), in the one shape
-//                      fromToolTable names; any other spelling is a
-//                      dep-readable finding
+//                      itself, with or without a version: a literal
+//                      taiki-e/install-action `tool:` list, `cargo install`
+//                      / `cargo binstall`, cargo-make's `install_crate`. A
+//                      tool's version is written only in the root tools.json
+//                      (scripts/tools.mjs), and a workflow gives
+//                      install-action `tool: ${{ steps.<id>.outputs.<name>
+//                      }}` from a step whose `run` calls `node
+//                      scripts/tools.mjs list`. That acceptance is a
+//                      convenience, not a security boundary: a change that
+//                      can edit a workflow can add any step, and
+//                      pr-preflight reviews workflow changes
 // Checks on the change (against the merge base of --base, by default
 // upstream/main, origin/main or main; --all checks everything):
 //   dep-source         a name the base had only as the repository's own
@@ -37,12 +38,10 @@
 //   dep-pinned         an added or changed npm spec, override or package
 //                      extension names an exact version; an added or changed
 //                      crate, patch, replacement or installed tool comes from
-//                      crates.io; an added or changed entry of the tools
-//                      table names an exact version
-//   dep-readable       a line of a Cargo.toml (its tools table included), one
-//                      that installs a tool, or a requireTool / require_tool
-//                      call whose tool it cannot read, in a file the change
-//                      touched
+//                      crates.io; an added or changed cargo tool of
+//                      tools.json names an exact version
+//   dep-readable       a line of a Cargo.toml, or one that installs a tool,
+//                      that it cannot read, in a file the change touched
 //
 // New since the base, listed on stderr in one line (`<kind>:<name>
 // (<file>:<line>)`, once per kind and name, at its first place): a package
@@ -55,15 +54,15 @@
 // the list does not change the exit code. Under --all, or without a base,
 // nothing is listed.
 //
-// Tools: an entry of the tools table that the base did not have at that
-// version, unless the base installed that tool at that version elsewhere
-// (it only moved into the table); a tool a workflow or cargo-make file
-// installs, and one a script declares with requireTool (scripts/tools.mjs)
-// or require_tool (scripts/require-tool.sh), that the base neither
-// installed, declared, had in its table nor had as a crate. Test files hold
-// fixtures and are not read for declarations; a `cargo install --path` is
-// the repository's own. A binary a script runs without requireTool or
-// require_tool is not seen: review reads the spawn calls.
+// Tools: an entry tools.json did not have at the base, and a cargo tool at
+// another version, unless the base installed that cargo tool at that
+// version in a workflow or cargo-make file (it only moved into tools.json);
+// a tool a workflow or cargo-make file installs that the base neither
+// installed, had in tools.json nor had as a crate. A `cargo install --path`
+// is the repository's own. A binary a script runs is seen only through
+// tools.json: scripts declare its `system` tools with requireTool
+// (scripts/tools.mjs) or require_tool (scripts/require-tool.sh), and a
+// binary run without them is for review to find in the spawn calls.
 //
 // Workspace packages (`workspace:`, `link:`, `file:`, `portal:`) and path or
 // `workspace = true` crates inside the checkout are the repository's own and
@@ -73,11 +72,11 @@
 //
 // The readers are hand-written and fail closed: a manifest, workflow or
 // pnpm-workspace.yaml it cannot read at all, or a kind of file that yields no
-// dependency across the checkout, exits 2, as do a root Cargo.toml without
-// the tools table and a checkout without any requireTool / require_tool
-// call (these two only without a base or when the base has them, so a
-// branch from before them passes); a line it cannot read in a section it checks is a finding. The
-// summary counts the table's tools and the tool declarations read.
+// dependency across the checkout, exits 2, as does a tools.json that is
+// missing or that tools.mjs cannot read, when the base has one or no base is
+// given (a branch made before tools.json passes); a line it cannot read in a
+// section it checks is a finding. The summary counts the tools of
+// tools.json.
 //
 // Exit 1 when a check fails, printing `<check> <file>:<line> <why>`, marked
 // "unchanged since the base" when the file is as it was at the base; exit 2
@@ -89,7 +88,7 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
-import { readToolTable, TABLE_NAME } from "./tools.mjs";
+import { readToolsJson, TOOLS_FILE } from "./tools.mjs";
 
 const WORKSPACE = "pnpm-workspace.yaml";
 const MIN_RELEASE_AGE_MINUTES = 1440;
@@ -113,7 +112,7 @@ try {
 const ROOT = resolve(values.dir ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
 
 const rawGit = (...a) =>
-  execFileSync("git", ["-c", "core.quotePath=false", ...a], {
+  execFileSync("git", ["-c", "core.quotePath=false", "-c", "color.ui=never", ...a], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 1 << 28,
@@ -472,8 +471,7 @@ const isWorkflow = (f) => /^\.github\/.*\.ya?ml$/.test(f) || /(^|\/)action\.ya?m
 /**
  * Keys of a block-style YAML text with their path from the top level; a list
  * item is a `-<line>` segment, so the keys of one item share a prefix. A
- * block scalar (`|`, `>`) is one value, its lines joined, with its
- * indicator (`|`, `>-`, …) as `block`; a
+ * block scalar (`|`, `>`) is one value, its lines joined, marked `block`; a
  * flow collection stays text, and a list item that is one is an entry whose
  * path ends at the item. Lines it cannot place are skipped: callers read
  * what they need from it and fail closed on the rest.
@@ -515,8 +513,8 @@ function yamlKeys(text) {
     out.push(entry);
     stack.push({ indent: at, key: entry.path.at(-1) });
     if (/^[|>][-+0-9]*$/.test(entry.value)) {
-      entry.block = entry.value;
       entry.value = "";
+      entry.block = true;
       block = { entry, indent: at };
     }
   });
@@ -655,47 +653,19 @@ function cargoInstalls(line, at) {
   return out;
 }
 
-/** The keys directly under `prefix`. */
-const childKeys = (keys, prefix) =>
-  keys.filter((k) => k.path.length === prefix.length + 1 && prefix.every((seg, i) => k.path[i] === seg));
-
 /**
- * Whether a `tool:` value is the table's tools: the output of an earlier step
- * of the same job in exactly this shape, and nothing else read as it.
- *
- *   - id: <id>               (and `name:`, nothing else: no shell,
- *     run: |                  working-directory, env, if, …)
- *       <out>=$(node scripts/tools.mjs list <crate>...)
- *       echo "<out>=$<out>" >> "$GITHUB_OUTPUT"
- *
- * with no `defaults` in the workflow or the job, and an install step whose
- * `with:` holds only `tool` and `fallback: none`.
+ * Whether a `tool:` value is the output of a step of the same file whose
+ * `run` calls `node scripts/tools.mjs list`: the tools of tools.json. A
+ * convenience for the reader, not a security boundary: a change that can edit
+ * a workflow can add any step (pr-preflight reviews workflow changes).
  */
-function fromToolTable(value, step, keys) {
-  const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}$/.exec(value);
+function fromToolTable(value, keys) {
+  const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}$/.exec(value);
   if (!m) return false;
-  const [, id, name] = m;
   const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
-  const withKeys = childKeys(keys, [...step.path.slice(0, -1), "with"]);
-  const fallback = withKeys.find((k) => k.path.at(-1) === "fallback");
-  if (withKeys.length !== 2 || !withKeys.some((k) => k.path.at(-1) === "tool") || unquote(fallback?.value ?? "") !== "none") return false;
-  // `defaults.run` (a shell or directory) changes how every run block runs.
-  const jobPath = step.path[0] === "jobs" ? step.path.slice(0, 2) : null;
-  if (keys.some((k) => (k.path.length === 1 && k.path[0] === "defaults") || (jobPath && childKeys(keys, jobPath).includes(k) && k.path.at(-1) === "defaults")))
-    return false;
-  // The steps of one job share the path up to their list item.
-  const job = step.path.slice(0, -2).join("\0");
-  const idKey = keys.find(
-    (k) => k.path.at(-1) === "id" && unquote(k.value) === id && k.path.slice(0, -2).join("\0") === job && k.line < step.line,
-  );
-  if (!idKey) return false;
-  const listKeys = childKeys(keys, idKey.path.slice(0, -1));
-  if (!listKeys.every((k) => ["name", "id", "run"].includes(k.path.at(-1)))) return false;
-  const run = listKeys.find((k) => k.path.at(-1) === "run");
-  const exact = new RegExp(
-    `^${name}=\\$\\(node scripts/tools\\.mjs list(?: [A-Za-z0-9_-]+)+\\)\\necho "${name}=\\$${name}" >> "\\$GITHUB_OUTPUT"\\n*$`,
-  );
-  return run?.block === "|" && exact.test(run.value);
+  const id = keys.find((k) => k.path.at(-1) === "id" && unquote(k.value) === m[1]);
+  const run = id && keys.find((k) => k.path.join("\0") === [...id.path.slice(0, -1), "run"].join("\0"));
+  return Boolean(run && /\bnode scripts\/tools\.mjs list\b/.test(run.value));
 }
 
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */
@@ -710,7 +680,7 @@ function installActionTools(text) {
       out.push({ line: u.line, unreadable: true });
       continue;
     }
-    if (fromToolTable(tools.value, step, keys)) continue;
+    if (fromToolTable(tools.value, keys)) continue;
     // A block scalar's lines start below its key.
     const lines = tools.value.split("\n");
     lines.forEach((entry, j) => {
@@ -798,10 +768,9 @@ function toolsOf(f, text) {
 
 const isToolFile = (f) => isWorkflow(f) || isMake(f);
 const toolSpec = (t) => `${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`;
-const TOOLS_FILE = "Cargo.toml";
-/** How a Cargo tool is installed: through the table, by scripts/tools.mjs. */
+/** How a Cargo tool is installed: from tools.json, by scripts/tools.mjs. */
 const throughTable = (crate) =>
-  `give its version in ${TOOLS_FILE} ${TABLE_NAME} and install it with \`node scripts/tools.mjs install ${crate}\`; a workflow gives taiki-e/install-action \`tool: \${{ steps.<id>.outputs.<name> }}\` from a step that runs \`node scripts/tools.mjs list ${crate}\``;
+  `give its version in ${TOOLS_FILE} "cargo" and install it with \`node scripts/tools.mjs install ${crate}\`; a workflow gives taiki-e/install-action \`tool: \${{ steps.<id>.outputs.<name> }}\` from a step that runs \`node scripts/tools.mjs list ${crate}\``;
 const baseTools = new Set();
 const baseToolSpecs = new Set();
 for (const f of baseFiles.filter(isToolFile))
@@ -810,9 +779,24 @@ for (const f of baseFiles.filter(isToolFile))
       baseTools.add(t.name);
       baseToolSpecs.add(toolSpec(t));
     }
-const tableAtBase = new Map(readToolTable(atBase(TOOLS_FILE) ?? "").tools.map((t) => [t.name, t.version]));
-// A Cargo tool installed anywhere but through the table, with or without a
-// version, is a finding wherever it is: the table is the one place a tool's
+/** tools.json at `rev` (null: the checkout), or null when it is not there; a
+ * file it cannot read is `{ error }`. */
+function toolsJsonAt(rev) {
+  const text = rev ? rawShow(rev, TOOLS_FILE) : existsSync(join(ROOT, TOOLS_FILE)) ? read(TOOLS_FILE) : null;
+  if (text === null) return null;
+  try {
+    return { ...readToolsJson(text), text };
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+const toolsAtBase = base ? toolsJsonAt(base) : null;
+// What the base's tools.json held, by name: a cargo tool's version, or "" for a system tool.
+const jsonAtBase = new Map(
+  toolsAtBase && !toolsAtBase.error ? [...toolsAtBase.cargo.map((t) => [t.name, t.version]), ...toolsAtBase.system.map((t) => [t.name, ""])] : [],
+);
+// A Cargo tool installed anywhere but from tools.json, with or without a
+// version, is a finding wherever it is: tools.json is the one place a tool's
 // version is written.
 for (const f of nowFiles.filter(isToolFile)) {
   const text = read(f);
@@ -823,7 +807,7 @@ for (const f of nowFiles.filter(isToolFile)) {
         fail("dep-readable", where, `cannot read the tools this line installs: ${throughTable("<crate>")}`);
       continue;
     }
-    if (checkChange && !baseTools.has(t.name) && !baseCrates.has(t.name) && !tableAtBase.has(t.name)) noteNew("tool", t.name, where);
+    if (checkChange && !baseTools.has(t.name) && !baseCrates.has(t.name) && !jsonAtBase.has(t.name)) noteNew("tool", t.name, where);
     if (t.git) {
       if (checkChange && (values.all || !baseToolSpecs.has(toolSpec(t))))
         fail("dep-pinned", where, `${t.name} does not come from crates.io (installed from git or another registry)`);
@@ -832,109 +816,24 @@ for (const f of nowFiles.filter(isToolFile)) {
   }
 }
 
-// --- the tools table ----------------------------------------------------------------
-// An entry added, or one whose version changed, is a decision; a tool the base
-// installed elsewhere at the same version only moved into the table.
-// A checkout without a root Cargo.toml has no Cargo tools to record.
-const hasRootCargo = existsSync(join(ROOT, TOOLS_FILE));
-const toolTable = readToolTable(hasRootCargo ? read(TOOLS_FILE) : "");
-// A branch from before the table is not failed for lacking it.
-const baseHadTable = readToolTable(atBase(TOOLS_FILE) ?? "").present;
-if (hasRootCargo && !toolTable.present && (!base || baseHadTable))
-  cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
-{
-  const text = hasRootCargo ? read(TOOLS_FILE) : "";
-  const table = toolTable;
-  const changedFile = values.all || atBase(TOOLS_FILE) !== text;
-  for (const line of table.unreadable)
-    if (checkChange && changedFile)
-      fail("dep-readable", `${TOOLS_FILE}:${line}`, `cannot read this line of ${TABLE_NAME}: write each tool once, as <crate> = "<x.y.z>"`);
-  for (const t of table.tools) {
+// --- tools.json ------------------------------------------------------------------------
+// An entry added, or a cargo tool at another version, is a decision; a cargo
+// tool the base installed in a workflow or cargo-make file at the same
+// version only moved into tools.json. A branch made before tools.json passes
+// without one.
+const tools = toolsJsonAt(null);
+if ((!tools || tools.error) && (!base || toolsAtBase))
+  cannotRead(TOOLS_FILE, tools?.error ?? "it is missing");
+if (tools && !tools.error)
+  for (const t of [...tools.cargo, ...tools.system]) {
+    const cargo = "version" in t;
     const where = `${TOOLS_FILE}:${t.line}`;
-    if (!values.all && tableAtBase.get(t.name) === t.version) continue;
-    if (!exact(t.version)) fail("dep-pinned", where, `${t.name} = "${t.version}" in ${TABLE_NAME} is not an exact version`);
-    if (!baseToolSpecs.has(toolSpec({ name: t.name, version: t.version }))) noteNew("tool", t.name, where);
+    const before = jsonAtBase.get(t.name);
+    if (before !== undefined && (!cargo || before === t.version)) continue;
+    if (cargo && !exact(t.version)) fail("dep-pinned", where, `${t.name}'s version "${t.version}" in ${TOOLS_FILE} is not an exact version`);
+    if (cargo && baseToolSpecs.has(toolSpec({ name: t.name, version: t.version }))) continue;
+    noteNew("tool", t.name, where);
   }
-}
-
-// --- tools no manifest holds -----------------------------------------------------------
-// requireTool (scripts/tools.mjs) in Node scripts and require_tool
-// (scripts/require-tool.sh) in shell scripts, cargo-make files and workflows
-// declare them where they are used. Test files hold fixtures, not uses.
-
-const isJs = (f) => /\.(mjs|cjs|js|mts|cts|ts|tsx)$/.test(f);
-const declaresTools = (f) =>
-  (isJs(f) || /\.(sh|bash)$/.test(f) || isToolFile(f)) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(f);
-const REQUIRES = "requireTool|require_tool";
-
-/** The tools a line of `f` requires, `{ name, line }`, or `{ line, unreadable }`. */
-function requiredOn(f, text, line) {
-  const out = [];
-  const code = text.trim();
-  if (isJs(f)) {
-    if (/^(\/\/|\/?\*)/.test(code)) return out;
-    for (const m of text.matchAll(/(?<!function\s+)\brequireTool\s*\(/g)) {
-      const name = /^\s*(["'`])([A-Za-z0-9._-]+)\1/.exec(text.slice(m.index + m[0].length))?.[2];
-      out.push(name ? { name, line } : { line, unreadable: true });
-    }
-  } else {
-    if (code.startsWith("#")) return out;
-    for (const m of text.matchAll(/(?:^|[\s;&|(!{])require_tool[ \t]+(\S+)/g)) {
-      const name = /^(["']?)([A-Za-z0-9._-]+)\1$/.exec(m[1])?.[2];
-      out.push(name ? { name, line } : { line, unreadable: true });
-    }
-  }
-  return out;
-}
-
-/** `git grep` lines of a tree (`rev`, or the working tree with null) that mention a requirement. */
-function requireLines(rev) {
-  let out;
-  try {
-    out = rawGit("grep", "-z", "-n", "-I", ...(rev ? [] : ["--untracked"]), "-E", REQUIRES, ...(rev ? [rev] : []));
-  } catch (e) {
-    // 1 is "no line matched".
-    if (e.status === 1) return [];
-    usage(`git grep failed: ${e.message}`);
-  }
-  return out
-    .split("\n")
-    .filter(Boolean)
-    .map((record) => {
-      const [path, line, text] = record.split("\0");
-      return { file: rev ? path.slice(rev.length + 1) : path, line: Number(line), text };
-    })
-    .filter((r) => declaresTools(r.file))
-    .sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
-}
-
-const baseRequired = new Set();
-let baseDeclarations = 0;
-if (base)
-  for (const r of requireLines(base))
-    for (const t of requiredOn(r.file, r.text, r.line)) {
-      baseDeclarations++;
-      if (t.name) baseRequired.add(t.name);
-    }
-const knownTool = (name) => baseRequired.has(name) || baseTools.has(name) || baseCrates.has(name) || tableAtBase.has(name);
-let declarations = 0;
-for (const r of requireLines(null)) {
-  if (!existsSync(join(ROOT, r.file))) continue;
-  for (const t of requiredOn(r.file, r.text, r.line)) {
-    declarations++;
-    if (!checkChange) continue;
-    const where = `${r.file}:${t.line}`;
-    if (t.unreadable) {
-      if (values.all || atBase(r.file) !== read(r.file))
-        fail("dep-readable", where, "cannot read the tool this line requires: write its name as a string literal in requireTool, or as a plain word after require_tool");
-      continue;
-    }
-    if (!knownTool(t.name)) noteNew("tool", t.name, where);
-  }
-}
-// A scan that finds nothing would list no new tool: it checked nothing.
-if (declarations === 0 && (!base || baseDeclarations > 0))
-  cannotRead("the tool declarations", "no requireTool or require_tool call across the checkout");
 
 // --- pnpm config ---------------------------------------------------------------------
 
@@ -1069,5 +968,5 @@ const scope = values.all
   : base
     ? `changes since merge base ${base.slice(0, 10)}, ${added.size} new since the base`
     : "no base found: added dependencies NOT checked, repository-wide checks only";
-console.error(`check-deps: ${scope}, ${toolTable.tools.length} table tool(s), ${declarations} tool declaration(s), ${failures.length} finding(s)`);
+console.error(`check-deps: ${scope}, ${tools && !tools.error ? tools.cargo.length + tools.system.length : 0} tool(s) in ${TOOLS_FILE}, ${failures.length} finding(s)`);
 process.exit(failures.length ? 1 : 0);

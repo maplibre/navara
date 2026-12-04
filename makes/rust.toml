@@ -7,8 +7,8 @@
 # and `-Zlocation-detail=none`, dropping panic formatting and source-location
 # strings (~6% smaller .wasm). The `-Z` flags are accepted on the pinned stable
 # toolchain through RUSTC_BOOTSTRAP=1, so the shipped compiler stays a tested
-# stable release. Requires the rust-src component
-# (`rustup component add rust-src`). RUSTFLAGS overrides the target rustflags
+# stable release. Requires the rust-src component, which rust-toolchain.toml
+# names. RUSTFLAGS overrides the target rustflags
 # in .cargo/config.toml, so the getrandom cfg and SIMD feature must be repeated here.
 # Panics in these builds trap immediately without a message; use
 # `cargo make build-debug` to diagnose panics with readable messages.
@@ -60,9 +60,9 @@ wasm-bindgen target/wasm32-unknown-unknown/debug/navara_wasm.wasm --out-dir web/
 [tasks.optimize-wasm-all]
 script = ['''
 #!/usr/bin/env bash
-. scripts/require-tool.sh
+. scripts/require-tool.sh || exit 2
 
-if ! require_tool wasm-opt "binaryen's wasm-opt: https://github.com/WebAssembly/binaryen/releases" optional; then
+if ! require_tool wasm-opt optional; then
     echo "wasm-opt not found, skipping optimization"
     exit 0
 fi
@@ -97,10 +97,10 @@ where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/was
 [tasks.size-report]
 script = ['''
 #!/usr/bin/env bash
-. scripts/require-tool.sh
+. scripts/require-tool.sh || exit 2
 
 brotli=0
-require_tool brotli "brew install brotli, or apt-get install brotli" optional && brotli=1
+require_tool brotli optional && brotli=1
 printf "%-55s %12s %12s %12s\n" "module" "raw" "gzip-9" "brotli-11"
 for f in \
     web/wasm/navara_engine/navara_wasm_bg.wasm \

@@ -57,7 +57,7 @@ jobs:
           cache: "pnpm"
           node-version: '24.22.1'
 
-      # The versions of Cargo.toml [workspace.metadata.tools] and Cargo.lock.
+      # The versions of tools.json and Cargo.lock.
       - name: Read tool versions
         id: tools
         run: |
@@ -70,7 +70,7 @@ jobs:
           tool: ${{ steps.tools.outputs.list }}
           # Only the action's manifest, with its checksums: a version it does
           # not list fails here instead of being installed another way, so a
-          # bump of the tools table or Cargo.lock's wasm-bindgen past it bumps
+          # bump of tools.json or Cargo.lock's wasm-bindgen past it bumps
           # install-action in the same PR.
           fallback: none
 

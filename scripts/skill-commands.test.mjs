@@ -244,9 +244,6 @@ function makeFixture() {
   git("init", "-q", "-b", "main");
   writeFileSync(join(repo, "README.md"), "# Fixture\n");
   writeFileSync(join(repo, "src", "a.mjs"), "export const a = 1;\n");
-  // check-deps reads a checkout with a tools table and a tool declaration.
-  writeFileSync(join(repo, "Cargo.toml"), '[workspace.dependencies]\nserde = "1"\n\n[workspace.metadata.tools]\nfixture-tool = "1.0.0"\n');
-  writeFileSync(join(repo, "src", "tool.sh"), "require_tool fixture-tool x\n");
   git("add", "-A");
   git("commit", "-q", "-m", "base");
   const base = git("rev-parse", "HEAD");
