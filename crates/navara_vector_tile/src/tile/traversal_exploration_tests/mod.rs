@@ -44,14 +44,18 @@
 //!   under it; a built tile above it may be draped there (the
 //!   clamp-to-ground exception).
 //!
-//!   As with MapLibre's `_retainLoadedChildren`, which serves every tile
-//!   without data, loaded tiles under a selected tile that failed for good
-//!   stand in for it and none of them is requested. It differs in four ways:
+//!   As with MapLibre's `_retainLoadedChildren`, loaded tiles under a
+//!   selected tile that failed for good stand in for it and none of them is
+//!   requested. It differs in four ways:
 //!   - A 404 from the server is a failure here, so the tiles standing in, or
 //!     the parent as the finest data, can cover its area. MapLibre loads a
-//!     404 vector tile empty, so nothing stands in for it, and draws nothing
-//!     there unless the source's `sparse` option shows the tile's part of
-//!     the nearest ancestor the server has.
+//!     404 vector tile empty and draws nothing there, unless the source sets
+//!     `sparse` for a tileset that leaves tiles out: it then shows the
+//!     nearest ancestor's part in each missing tile, whatever the siblings
+//!     hold. Here a tile the source knows it has no data for, such as one
+//!     missing from a PMTiles archive, is not fetched, and an ancestor is
+//!     drawn only as the finest data, where no child in view has data, since
+//!     it would draw the area of the tiles with data a second time.
 //!   - Which tiles stand in: the uppermost loaded tile on each path, hidden
 //!     and pooled ones included, since they hold the same data as drawn
 //!     ones. MapLibre takes only the loaded tiles in `_inViewTiles`; the
@@ -64,12 +68,12 @@
 //!     finest data, where no child in view has data (tiles standing in count
 //!     as data); any other part of the failed tile that nothing stands in
 //!     for stays empty, since the parent would draw the area of the tiles
-//!     with data a second time. MapLibre looks for a loaded ancestor
-//!     wherever what it keeps does not cover the tile
-//!     (`_areDescendentsComplete`), requesting the parent of a tile it
-//!     requested, whatever the siblings hold. The vector traversal still
-//!     draws and fetches the parent over the tiles standing in where its
-//!     other children in view have no data
+//!     with data a second time. MapLibre looks for a loaded ancestor up to
+//!     `maxUnderzooming` levels up wherever what it keeps does not cover the
+//!     tile (`_areDescendentsComplete`), and may request the parent,
+//!     whatever the siblings hold. The vector traversal still draws and
+//!     fetches the parent over the tiles standing in where its other
+//!     children in view have no data
 //!     ([`known_bugs::KnownBug::ParentDrawnOverKept`]).
 //!
 //!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L384-L453
