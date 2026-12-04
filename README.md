@@ -78,7 +78,7 @@ Install the following toolchains.
 node scripts/tools.mjs install cargo-make cargo-watch wasm-bindgen-cli
 ```
 
-This installs the Cargo tools the build needs: cargo-make and cargo-watch at the versions in the root `Cargo.toml`'s `[workspace.metadata.tools]`, and wasm-bindgen-cli at the version `Cargo.lock` gives the wasm-bindgen crate. `node scripts/tools.mjs check` compares the installed ones; the other tools in the table are installed where they are used.
+This installs the Cargo tools the build needs: cargo-make and cargo-watch at the versions in the root `tools.json`, and wasm-bindgen-cli at the version `Cargo.lock` gives the wasm-bindgen crate. `node scripts/tools.mjs check` reports each tool that is missing or of another version; `tools.json` lists every command-line tool the repository uses, and the others are installed where they are used.
 
 Optional: Install binaryen for `wasm-opt` optimization: https://github.com/WebAssembly/binaryen
 

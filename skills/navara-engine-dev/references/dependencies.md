@@ -9,7 +9,7 @@ brings and it meets every criterion below.
 `scripts/check-deps.mjs` (`pnpm check:deps`, part of `cargo make lint`)
 checks what a script can decide: npm versions are exact, crates come from
 crates.io, actions are pinned to a commit SHA with its tag in a comment, a
-Cargo tool's version is written only in its table ("Where a tool is
+Cargo tool's version is written only in `tools.json` ("Where a tool is
 recorded"), `minimumReleaseAge` is set and `dangerouslyAllowAllBuilds` is
 not. It lists the dependencies a change adds ("Deciding a new
 dependency"). Its readers are its own and fail closed: a line it cannot
@@ -18,15 +18,17 @@ finding names), and a manifest it cannot read at all stops it with exit 2.
 
 ## Where a tool is recorded
 
-A command-line tool is a dependency like a library, recorded where its
-version can be read and checked:
+A command-line tool is a dependency like a library. Those no package
+manifest holds are recorded in one file, the root `tools.json`, which CI,
+`scripts/tools.mjs` and `check-deps` read:
 
 - **A crate's tool** (cargo-make, git-cliff, cargo-mutants): an exact
-  version in the root `Cargo.toml` `[workspace.metadata.tools]`.
-  `node scripts/tools.mjs install` installs them, `check` compares the
-  installed ones, and a workflow feeds `taiki-e/install-action` from
-  `node scripts/tools.mjs list <crate>`. wasm-bindgen-cli is not in the
-  table: it takes the version `Cargo.lock` gives the wasm-bindgen crate.
+  version under `tools.json` `cargo`, with what it is for.
+  `node scripts/tools.mjs install` installs them, `check` reports each one
+  that is missing or of another version, and a workflow feeds
+  `taiki-e/install-action` from `node scripts/tools.mjs list <crate>`.
+  wasm-bindgen-cli is not in the file: it takes the version `Cargo.lock`
+  gives the wasm-bindgen crate.
   The workflows install only versions the pinned `taiki-e/install-action`'s
   manifest lists (`fallback: none`): a bump past it bumps install-action in
   the same PR.
@@ -36,10 +38,11 @@ version can be read and checked:
 - **A binary a workflow downloads** (binaryen's wasm-opt in `release.yml`):
   its version and the sha256 of the download in the workflow's `env`,
   checked before the binary is used.
-- **A tool neither manifest holds** (ffmpeg, Chrome, brotli): declared where
-  it is used, with `requireTool` from `scripts/tools.mjs` in a Node script
-  or `require_tool` from `scripts/require-tool.sh` in a shell script, each
-  with how to install it. A required one stops the script with exit 2 and
+- **Any other tool** (ffmpeg, Chrome, brotli, gh): under `tools.json`
+  `system` with how to install it and what it is for, and declared where it
+  is used, with `requireTool` from `scripts/tools.mjs` in a Node script or
+  `require_tool` from `scripts/require-tool.sh` in a shell script, which
+  take the hint from there. A required one stops the script with exit 2 and
   that hint; an optional one keeps its skip.
 
 ## Write it here, or depend on it
@@ -87,8 +90,8 @@ run time).
 
 `check-deps` lists, in one line, each dependency the change adds since the
 merge base: a package, crate, action, Docker image or tool the base did not
-use (a tools table entry added or at a new version, a tool newly declared
-with `requireTool` or `require_tool`), a package newly allowed to run
+use (a `tools.json` entry added, or a cargo tool there at a new version),
+a package newly allowed to run
 install scripts, and a new `minimumReleaseAgeExclude` entry. Each is a
 decision the user makes (navara-code-review, "Ask the user"), even when
 every check passes. Present it with the criteria above filled in, beside
