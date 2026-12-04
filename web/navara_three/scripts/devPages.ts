@@ -14,6 +14,9 @@ export const REPO_ROOT = path.resolve(
 
 export const PAGES_DIR = "web/navara_three/example/pages";
 
+/** Where the index cards' screenshots live, written by `pnpm screenshots`. */
+export const SCREENSHOTS_DIR = "web/navara_three/example/public/screenshots";
+
 /**
  * Files every page depends on, so a change to them selects no page by itself.
  * A page still matches such a file when one of its `covers` globs lies strictly
@@ -300,13 +303,11 @@ const findIgnored = (paths: readonly string[], repoRoot: string) => {
 };
 
 /**
- * Every page outside the gallery that git does not ignore, as discovered by
+ * Every page that git does not ignore, as discovered by
  * `vite.config.example.ts`.
  */
-export const discoverDevPages = (repoRoot = REPO_ROOT) => {
-  const pages = getExamplePages(path.join(repoRoot, PAGES_DIR)).filter(
-    ({ name }) => !isGalleryPage(name),
-  );
+export const discoverPages = (repoRoot = REPO_ROOT) => {
+  const pages = getExamplePages(path.join(repoRoot, PAGES_DIR));
   const entryOf = (dir: string) =>
     path
       .relative(
@@ -324,6 +325,10 @@ export const discoverDevPages = (repoRoot = REPO_ROOT) => {
   );
   return pages.filter(({ path: dir }) => !ignored.has(entryOf(dir)));
 };
+
+/** Every page outside the gallery that git does not ignore. */
+export const discoverDevPages = (repoRoot = REPO_ROOT) =>
+  discoverPages(repoRoot).filter(({ name }) => !isGalleryPage(name));
 
 /**
  * Loads the `meta.ts` of every page outside the gallery. Lists the pages that

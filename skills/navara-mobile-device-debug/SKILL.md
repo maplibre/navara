@@ -18,8 +18,10 @@ works in any mobile browser; the sections marked iOS describe WebKit behavior.
 
 ## Setup
 
-1. The example dev server (`pnpm run dev` in `web/navara_three`, or `cargo make web`)
-   already listens on the LAN (`--host`). Get the Mac's IP with `ipconfig getifaddr en0`.
+1. Serve the examples on the LAN: `pnpm run dev:host` in `web/navara_three`
+   (`pnpm run dev` and `cargo make web` serve localhost only; for Rust
+   changes keep `cargo make watch-debug` running beside it). Get the Mac's IP
+   with `ipconfig getifaddr en0`.
 2. Copy `probe.html` from this directory to `web/navara_three/example/public/__probe.html`.
    If vite answers 404 for the new file, `touch` it.
 3. **UNSAFE: ask the user and wait for an explicit yes before this step.** The log

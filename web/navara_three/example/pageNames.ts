@@ -18,3 +18,25 @@ export const isGalleryPage = (name: string) =>
  */
 export const toDashUrlName = (name: string) =>
   name.replace(/\/index$/, "").replace(/\//g, "-");
+
+/** The dev index served at `/dev`, which lists every development page. */
+export const DEV_INDEX_PAGE = "dev/index";
+
+/** Whether the dev index lists the page as a card. */
+export const isDevIndexCard = (name: string) =>
+  !isGalleryPage(name) && name !== DEV_INDEX_PAGE;
+
+/**
+ * Whether an index page shows the page as a card with its screenshot: the
+ * gallery index shows each curated example, the dev index every other page.
+ */
+export const hasIndexCard = (name: string) =>
+  isGalleryExample(name) || isDevIndexCard(name);
+
+/**
+ * Screenshot of a page, relative to `example/public/screenshots/` and without
+ * the `.avif` extension: a curated example's path below `examples/`, any other
+ * page's URL name.
+ */
+export const toScreenshotKey = (name: string) =>
+  isGalleryExample(name) ? name.slice("examples/".length) : toDashUrlName(name);

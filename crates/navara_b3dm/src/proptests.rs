@@ -1,6 +1,8 @@
 //! Batch table reads of generated tiles: a spec-valid batch table reads back
 //! its model, malformed property definitions are dropped, and corrupted tiles
-//! never panic.
+//! never panic. Malformed data is an error or is skipped, never a panic of a
+//! worker or the main thread, and a skipped part is rejected before its first
+//! side effect: no clone, slot, define or registration of it remains.
 //!
 //! standard: 3D Tiles 1.0 Batch Table
 //! ref: https://github.com/CesiumGS/3d-tiles/blob/main/specification/TileFormats/BatchTable/README.adoc

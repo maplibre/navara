@@ -5,6 +5,9 @@
 #
 # Env: FADE (crossfade seconds, default 0.35), LOGO_HOLD (seconds the logo
 # stays fully visible, default 2).
+#
+# test: none, it only drives ffmpeg and ffprobe, which the test runners do not
+# install; check it by joining two short clips and watching the result.
 set -euo pipefail
 
 FADE=${FADE:-0.35}

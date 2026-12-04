@@ -46,7 +46,7 @@ run_task = { name = ["bindgen-dev-rust", "bindgen-dev-rust-worker", "bindgen-dev
 # ============================================================================
 [tasks.prepare]
 # Need to prepare WASM module before running `pnpm i`. To make pnpm recognize WASM modules, these have to be handled as part of pnpm workspace.
-# Using optimized build by default
+# Builds the dev profile (quick to compile, slow to run); `cargo make build-all` builds release for timing.
 run_task = { name = ["build-dev-all", "install-deps-web"] }
 
 [tasks.prepare-ci]
@@ -110,11 +110,54 @@ cargo watch --watch "./web" -s "cargo make build-web" --poll
 # ============================================================================
 #                            CODE QUALITY TASKS
 # ============================================================================
+# check-screenshots runs tsx from node_modules, so it starts after the
+# parallel group, whose web task runs `pnpm i` first.
 [tasks.lint]
-run_task = { name = ["lint-rust", "lint-web"], parallel = true }
+run_task = { name = ["lint-parallel", "check-screenshots"] }
+
+[tasks.lint-parallel]
+run_task = { name = ["lint-rust", "lint-web", "check-harness", "check-skills", "check-deps"], parallel = true }
 
 [tasks.lint-check]
-run_task = { name = ["lint-rust", "lint-check-web"], parallel = true }
+run_task = { name = ["lint-check-parallel", "check-screenshots"] }
+
+[tasks.lint-check-parallel]
+run_task = { name = ["lint-rust", "lint-check-web", "check-harness", "check-skills", "check-deps"], parallel = true }
+
+# Test conventions of the navara-verify skill (scripts/check-harness.mjs).
+[tasks.check-harness]
+script = ['''
+node scripts/check-harness.mjs
+''']
+
+# Structure of the agent skills: frontmatter, AGENTS.md listing, links and
+# section references, published skills, script tests (scripts/check-skills.mjs).
+[tasks.check-skills]
+script = ['''
+node scripts/check-skills.mjs
+''']
+
+# Dependency rules: exact pins, pinned actions, release age, and the list of
+# new dependencies (scripts/check-deps.mjs, navara-engine-dev
+# references/dependencies.md).
+[tasks.check-deps]
+script = ['''
+node scripts/check-deps.mjs
+''']
+
+# Every page an index page shows as a card has its screenshot
+# (web/navara_three/scripts/check-screenshots.ts).
+[tasks.check-screenshots]
+script = ['''
+pnpm check:screenshots
+''']
+
+# Mutation run over the change since the merge base (scripts/mutants.mjs);
+# slow, run on demand.
+[tasks.mutants]
+script = ['''
+node scripts/mutants.mjs ${@}
+''']
 
 [tasks.format]
 run_task = { name = ["format-rust", "format-web"], parallel = true }
@@ -149,7 +192,7 @@ dependencies = ["build-all", "build-web"]
 
 [tasks.changelog]
 description = "Generate the CHANGELOG.md section for a new version from conventional commits and set it as site/released-version.json (usage: cargo make changelog vX.Y.Z), then review/edit them before committing"
-install_crate = { crate_name = "git-cliff", binary = "git-cliff", test_arg = "--version" }
+install_crate = { crate_name = "git-cliff", binary = "git-cliff", test_arg = "--version", version = "2.14.2" }
 script = ['''
 #!/usr/bin/env bash -eu
 version="${1:?usage: cargo make changelog vX.Y.Z}"

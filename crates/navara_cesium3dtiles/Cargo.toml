@@ -33,3 +33,6 @@ smallvec.workspace = true
 
 [dev-dependencies]
 approx.workspace = true
+navara_feature.workspace = true
+navara_tile_component.workspace = true
+proptest.workspace = true

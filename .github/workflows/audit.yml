@@ -28,7 +28,7 @@ jobs:
             - name: Install cargo-audit
               uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
               with:
-                tool: cargo-audit
+                tool: cargo-audit@0.23.0
             - name: generate Cargo.lock
               run: cargo generate-lockfile
             - name: Run cargo audit

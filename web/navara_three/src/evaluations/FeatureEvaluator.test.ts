@@ -362,6 +362,12 @@ describe("FeatureEvaluator", () => {
     });
   });
 
+  // A transition key a mesh type receives (`BatchTextureConfig.transitions`)
+  // blends in every pass that draws the mesh with the same clock and
+  // formula; a key it does not receive, or one the CPU reads back, applies
+  // its value at once. No evaluated value is dropped, and nothing blends part
+  // way. The mesh suites check the passes, and that a label waiting for its
+  // glyphs holds its transitions until it draws.
   describe("transitions", () => {
     const blue = new Color().setRGB(0, 0, 1);
     class TransitionMesh extends BatchedFeatureMesh<

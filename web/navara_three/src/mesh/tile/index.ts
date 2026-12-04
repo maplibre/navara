@@ -59,6 +59,7 @@ import {
 } from "../../material";
 import { deriveCompositeFeatures } from "../../material/enhancer/tileComposite";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
+import { hiddenTileGroup } from "../../scene";
 import type { TextureOptions } from "../../textures";
 import {
   atlasUniforms,
@@ -584,11 +585,28 @@ export class TileMesh
     this.receiveShadow = !!mat.receiveShadow;
     applyLitOption(this.material, mat.lit);
 
+    // Hidden in the globe scene until its first update: that update can come
+    // after this frame's render (once `_init` settles), which then has stamped
+    // the material and set the matrices before any pick render draws the tile.
     this.visible = false;
     this.renderOrder = mesh.render_order;
     if (transform) setTransform(this, transform);
     scenes.globe.add(this);
     meshes.set(id, this);
+  }
+
+  /**
+   * A shown tile sits in the globe scene, a tile an update hides in the
+   * scene's `HiddenTileGroup`, which the per-frame walks of the render skip.
+   * Updates run before the render of the same frame, so a tile leaving the
+   * group has its material stamped and its matrices updated by that render
+   * before anything draws it.
+   */
+  private setShown(shown: boolean) {
+    this.visible = shown;
+    const globe = this.ctx.scenes.globe;
+    const parent = shown ? globe : hiddenTileGroup(globe);
+    if (this.parent !== parent) parent.add(this);
   }
 
   // Watermask: 1 byte = uniform, 65536 bytes = 256x256 grid. Stored for
@@ -1122,7 +1140,7 @@ ${generateTileCommonInjection(maxTextures)}
 
     const maxTextures = textureOptions.maxTextures;
 
-    this.visible = active && changedMaterial.showMesh;
+    this.setShown(active && changedMaterial.showMesh);
 
     if (active) {
       this.ensureCorrectMaterialType(changedMaterial, globe);

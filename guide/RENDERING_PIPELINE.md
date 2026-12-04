@@ -78,6 +78,18 @@ MRT pass's transparent content. Placement is re-evaluated on the
 (cheap path for meshes that don't need it); be aware their pixels contribute
 nothing to any G-buffer attachment.
 
+A terrain tile an update hides (an ancestor hidden behind its children, a
+tile in the retention pool) moves into the globe scene's `HiddenTileGroup`
+(`src/scene.ts`); a new tile waits hidden in the globe scene itself until its
+first update. The group is invisible and skips three's matrix update, so the
+define stamping (section 5), `updateMatrixWorld` and three's render lists
+leave the hidden tiles out, however many the memory budget retains; `traverse`
+still reaches them. Two costs still grow with the pool: moving a tile out of
+the group searches its children (`Object3D.remove`), and
+`releaseDrapeGpuMemoryUnlessDrawn` runs on every tile after each render. A tile
+moves back during the update, so the render of the same frame stamps it and
+updates its matrices before anything draws it.
+
 ## 3. `CustomRenderPass` — the MRT pass
 
 Per frame, in order:
@@ -348,7 +360,10 @@ glTF populating its group after load), swapped in place on a mesh
 (`mesh.material = ...`), or added in the same frame another mesh was removed —
 and it may compile to an already-cached program, so the program count does not
 move either. The per-material work is `WeakSet`-gated, so the steady-state
-cost is the traversal alone.
+cost is the traversal alone. Hidden objects are stamped too: three can show
+one after the stamping (a `THREE.LOD` switches levels inside the render), and
+a pick render can draw one shown between two renders. The one exception is the globe scene's `HiddenTileGroup`
+(section 2), whose terrain tiles the traversal leaves out.
 
 ## 6. Material patching
 
