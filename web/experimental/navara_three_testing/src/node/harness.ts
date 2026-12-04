@@ -153,11 +153,12 @@ export function installBench(opts: BenchInitOptions): void {
       if (bench.views.includes(view)) return;
       bench.views.push(view);
       // A page may add effects before it registers the view (a probe
-      // exposed last). A build without `ThreeView.effects` lists them only
-      // internally, its own render passes included, which no key lookup
-      // here asks for. Remove the fallback once no compared build lacks
-      // `ThreeView.effects`.
-      for (const h of view.effects ?? view.viewContext._getEffects()) {
+      // exposed last). On a build without `ThreeView.effects` the fallback
+      // also lists the view's render passes. The Vite plugin registers the
+      // view in `init()` before its view context exists, so there the
+      // `addEffect` wrapper below tracks the passes. Remove the fallback once
+      // no compared build lacks `ThreeView.effects`.
+      for (const h of view.effects ?? view.viewContext?._getEffects() ?? []) {
         track({ [h.ref.getKey()]: {} }, h);
       }
       const add = view.addEffect.bind(view);
