@@ -12,8 +12,7 @@ description: >
 
 An issue gives a maintainer what they need to act, and nothing else, in as
 few words as that takes, so that a person and an LLM both read it at a
-glance. A guessed cause steers the fix the wrong way, so it states what you
-saw or what you need, not why.
+glance.
 
 ## Flow
 
@@ -30,8 +29,7 @@ saw or what you need, not why.
 3. Fetch the template:
    `gh api repos/maplibre/navara/contents/.github/ISSUE_TEMPLATE/<template>.md -H "Accept: application/vnd.github.raw"`,
    `<template>` being `bug_report` or `feature_request`.
-   Drop its front matter. Keep every heading exactly
-   (text and level) and replace the guidance text under each with yours.
+   Drop its front matter and replace the guidance text under each heading.
 4. Write each section by the rules below.
 5. Show the user the title and body, and file only after they approve:
    `gh issue create -R maplibre/navara --title "<title>" --body-file issue.md`.
@@ -39,23 +37,25 @@ saw or what you need, not why.
    `--attach ./shot.png` and reference it in the body as
    `![what it shows](./shot.png)`. When an attachment fails, `gh` still
    creates the issue and prints its URL but exits non-zero: check for the
-   URL before running it again. A `gh` without `--attach` (see
-   `gh issue create --help`) cannot upload: remove the reference and ask the
-   user to add the image in the web editor after filing.
+   URL before running it again. A `gh` without `--attach` cannot upload:
+   remove the reference and ask the user to add the image after filing.
 
 ## Rules
 
-- **Every heading stays.** A section with nothing to say gets "None". Add no
-  sections of your own (Summary, Root cause, Impact, Implementation plan,
-  Update).
+- **Every heading stays,** with its text and level. A section with nothing
+  to say gets "None". Add no sections of your own (Summary, Root cause,
+  Impact, Implementation plan, Update).
 - **Observed facts only.** Write what you ran and what happened. Leave out
-  root-cause analysis, patches and fixes you have not tested. A cause backed
-  by evidence (a line of code you read, a test you ran) is one line starting
-  `Guess:` in the section it belongs to.
+  patches and fixes you have not tested.
+- **A cause only once confirmed.** When you have the code (the repository,
+  or the built files in `node_modules`), trace the cause. Write it, under
+  Actual behavior, only when an experiment confirms it: changing one line or
+  option makes the symptom go away or come back. Give the `file:line` and
+  that experiment. Leave out a cause you could not confirm, even as a guess.
+  Tracing is optional: a report that reproduces is enough.
 - **Found by reading code, not by running it:** Describe the bug names the
   `file:line` and what it does wrong; To reproduce gives the inputs that
-  reach it, or says it was found by reading the code and not run. That
-  reading is the observation, so it needs no `Guess:`.
+  reach it, or says it was found by reading the code and not run.
 - **One problem per issue.** Two bugs are two issues.
 - **Necessary and sufficient.** Each sentence carries a fact needed to
   reproduce the bug or decide on the request; cut the ones that do not, and
@@ -64,16 +64,14 @@ saw or what you need, not why.
   the symptom, not a cause, in under 80 characters. The text outside code
   blocks and logs fits on one screen. No greetings, restating the title,
   closing summary, or bold and emoji decoration.
-- **Rewriting a draft:** when the user hands you a long draft, cut it to these
-  rules; do not keep content because it was there. When later tests change
-  the report, edit the body to the corrected facts instead of appending an
-  update section.
+- **Corrections replace.** When later tests change the report, edit the
+  body to the corrected facts instead of appending an update section. A long
+  draft from the user is cut to these rules like any other.
 - **English**, with code, API names and error text as they are.
 - **Attribution stays.** End the body with the line your tool adds to what
   it writes, for Claude Code
   `🤖 Generated with [Claude Code](https://claude.com/claude-code)`. Never
-  remove it; if your tool adds none, add one that names it. Maintainers use
-  it to know an agent drafted the text.
+  remove it; if your tool adds none, add one that names it.
 
 ## Sections
 
@@ -98,8 +96,7 @@ Feature request:
 
 ## Before you file
 
-- Every heading of the template is in the body, at its level, and nothing
-  else is.
-- The snippet ran as written (or the issue says it was not run), and the
-  error text is copied, not paraphrased.
-- The attribution line is the last line.
+Reread the draft as the maintainer and cut what is redundant: a fact said
+twice, a sentence that restates the title or a heading, how you found the
+problem, asides. Then check that the snippet ran as written (or the issue
+says it was not run) and that the error text is copied, not paraphrased.
