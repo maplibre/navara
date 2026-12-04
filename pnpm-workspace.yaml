@@ -54,8 +54,11 @@ overrides:
   uuid@<11.1.1: 14.0.2
   ws@>=8.0.0 <8.23.0: 8.23.1
 
-# StrykerJS (scripts/mutants.mjs) imports `typescript` without declaring it,
+# StrykerJS (scripts/mutants.mjs) imports `typescript` without declaring it
+# for the options that load it (the TypeScript checker, the tsconfig rewrite),
 # and needs the JS API that TypeScript 7 no longer ships.
+# Remove once Stryker supports TypeScript 7:
+# https://github.com/stryker-mutator/stryker-js/issues/6110
 packageExtensions:
   '@stryker-mutator/core':
     dependencies:
