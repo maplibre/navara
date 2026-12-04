@@ -70,8 +70,10 @@
 //
 // The readers are hand-written and fail closed: a manifest, workflow or
 // pnpm-workspace.yaml it cannot read at all, or a kind of file that yields no
-// dependency across the checkout, exits 2; a line it cannot read in a section
-// it checks is a finding.
+// dependency across the checkout, exits 2, as do a root Cargo.toml without
+// the tools table and a checkout without any requireTool / require_tool
+// call; a line it cannot read in a section it checks is a finding. The
+// summary counts the table's tools and the tool declarations read.
 //
 // Exit 1 when a check fails, printing `<check> <file>:<line> <why>`, marked
 // "unchanged since the base" when the file is as it was at the base; exit 2
@@ -809,9 +811,11 @@ for (const f of nowFiles.filter(isToolFile)) {
 // --- the tools table ----------------------------------------------------------------
 // An entry added, or one whose version changed, is a decision; a tool the base
 // installed elsewhere at the same version only moved into the table.
+const toolTable = readToolTable(existsSync(join(ROOT, TOOLS_FILE)) ? read(TOOLS_FILE) : "");
+if (!toolTable.present) cannotRead(TOOLS_FILE, `no ${TABLE_NAME} in the root Cargo.toml`);
 {
-  const text = existsSync(join(ROOT, TOOLS_FILE)) ? read(TOOLS_FILE) : "";
-  const table = readToolTable(text);
+  const text = read(TOOLS_FILE);
+  const table = toolTable;
   const changedFile = values.all || atBase(TOOLS_FILE) !== text;
   for (const line of table.unreadable)
     if (checkChange && changedFile)
@@ -878,19 +882,23 @@ function requireLines(rev) {
 const baseRequired = new Set();
 if (base) for (const r of requireLines(base)) for (const t of requiredOn(r.file, r.text, r.line)) if (t.name) baseRequired.add(t.name);
 const knownTool = (name) => baseRequired.has(name) || baseTools.has(name) || baseCrates.has(name) || tableAtBase.has(name);
-if (checkChange)
-  for (const r of requireLines(null)) {
-    if (!existsSync(join(ROOT, r.file))) continue;
-    for (const t of requiredOn(r.file, r.text, r.line)) {
-      const where = `${r.file}:${t.line}`;
-      if (t.unreadable) {
-        if (values.all || atBase(r.file) !== read(r.file))
-          fail("dep-readable", where, "cannot read the tool this line requires: write its name as a string literal in requireTool, or as a plain word after require_tool");
-        continue;
-      }
-      if (!knownTool(t.name)) noteNew("tool", t.name, where);
+let declarations = 0;
+for (const r of requireLines(null)) {
+  if (!existsSync(join(ROOT, r.file))) continue;
+  for (const t of requiredOn(r.file, r.text, r.line)) {
+    declarations++;
+    if (!checkChange) continue;
+    const where = `${r.file}:${t.line}`;
+    if (t.unreadable) {
+      if (values.all || atBase(r.file) !== read(r.file))
+        fail("dep-readable", where, "cannot read the tool this line requires: write its name as a string literal in requireTool, or as a plain word after require_tool");
+      continue;
     }
+    if (!knownTool(t.name)) noteNew("tool", t.name, where);
   }
+}
+// A scan that finds nothing would list no new tool: it checked nothing.
+if (declarations === 0) cannotRead("the tool declarations", "no requireTool or require_tool call across the checkout");
 
 // --- pnpm config ---------------------------------------------------------------------
 
@@ -1025,5 +1033,5 @@ const scope = values.all
   : base
     ? `changes since merge base ${base.slice(0, 10)}, ${added.size} new since the base`
     : "no base found: added dependencies NOT checked, repository-wide checks only";
-console.error(`check-deps: ${scope}, ${failures.length} finding(s)`);
+console.error(`check-deps: ${scope}, ${toolTable.tools.length} table tool(s), ${declarations} tool declaration(s), ${failures.length} finding(s)`);
 process.exit(failures.length ? 1 : 0);

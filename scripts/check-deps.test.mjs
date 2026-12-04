@@ -150,10 +150,15 @@ const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), "check-deps.mjs");
 delete process.env.CI;
 const SHA = "3d3c42e5aac5ba805825da76410c181273ba90b1";
 
+// The root Cargo.toml's dependencies, and the tools table and a declaration
+// every checkout holds (check-deps exits 2 without them).
+const DEPS = '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n';
+const TABLE = '\n[workspace.metadata.tools]\nbase-tool = "1.0.0"\n';
 const BASE = {
   "package.json": JSON.stringify({ devDependencies: { old: "^1.0.0" } }, null, 2),
   "web/a/package.json": JSON.stringify({ dependencies: { "@navaramap/core": "workspace:*" } }, null, 2),
-  "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n',
+  "Cargo.toml": DEPS + TABLE,
+  "scripts/base.mjs": 'requireTool("base-tool", { install: "x" });\n',
   ".github/workflows/ci.yml": `steps:\n  - uses: actions/checkout@${SHA} # v7\n  - uses: ./.github/actions/local\n`,
   "pnpm-workspace.yaml": "packages:\n  - web/**\nminimumReleaseAge: 1440\nallowBuilds:\n  kept: true\n  other: false\n",
 };
@@ -199,19 +204,19 @@ test("passes a change that adds only pinned or own dependencies, and lists the n
   const r = run(
     repo({
       "web/a/package.json": pkg({ dependencies: { "@navaramap/core": "workspace:*", fresh: "1.2.3" }, devDependencies: { mine: "link:../b" } }),
-      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\ntokio = { version = "1", features = ["rt"] }\n',
+      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\ntokio = { version = "1", features = ["rt"] }\n' + TABLE,
       "crates/x/Cargo.toml": "[dependencies]\nlocal = { workspace = true }\n",
       ".github/workflows/ci.yml": `steps:\n  - uses: actions/checkout@${SHA} # v7\n  - uses: owner/tool/sub@${SHA} # v1\n  - uses: ./.github/actions/local\n`,
     }),
   );
   assert.equal(r.status, 0, r.out + r.err);
   assert.deepEqual(listed(r.err), ["npm:fresh (web/a/package.json:4)", "crate:tokio (Cargo.toml:4)", "action:owner/tool (.github/workflows/ci.yml:3)"]);
-  assert.match(r.err, /^check-deps: changes since merge base [0-9a-f]{10}, 3 new since the base, 0 finding\(s\)$/m);
+  assert.match(r.err, /^check-deps: changes since merge base [0-9a-f]{10}, 3 new since the base, 1 table tool\(s\), 1 tool declaration\(s\), 0 finding\(s\)$/m);
 });
 
 const cases = [
   ["dep-pinned", { "web/a/package.json": pkg({ dependencies: { fresh: "^1.2.3" } }) }, /fresh@\^1\.2\.3 is not an exact version/],
-  ["dep-pinned", { "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nforked = { git = "https://example.com/forked" }\n' }, /forked does not come from crates\.io/],
+  ["dep-pinned", { "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nforked = { git = "https://example.com/forked" }\n' + TABLE }, /forked does not come from crates\.io/],
   ["action-pinned", { ".github/workflows/ci.yml": `steps:\n  - uses: actions/checkout@v7\n` }, /ci\.yml:2 actions\/checkout@v7 is not pinned/],
   ["release-age", { "pnpm-workspace.yaml": "packages:\n  - web/**\nminimumReleaseAge: 60\n" }, /set minimumReleaseAge to at least 1440/],
   ["release-age", { "pnpm-workspace.yaml": "packages:\n  - web/**\n" }, /set minimumReleaseAge/],
@@ -248,7 +253,7 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
         "      tool: ${{ steps.tools.outputs.list }}",
         "",
       ].join("\n"),
-      "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\nnew-tool = "1.0.0"\n`, // 6
+      "Cargo.toml": withTable(['new-tool = "1.0.0"']), // 6
       // new-tool comes again.
       "scripts/record.mjs": 'requireTool("ffmpeg", { install: "brew install ffmpeg" });\nrequireTool("new-tool", { install: "x" });\n',
       "tools/size.sh": 'require_tool brotli "brew install brotli" optional\n',
@@ -294,7 +299,7 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
     "release-age-exempt:fresh-y (pnpm-workspace.yaml:14)",
     "npm:injected (pnpm-workspace.yaml:18)",
   ]);
-  assert.match(r.err, /, 14 new since the base, 0 finding\(s\)$/m);
+  assert.match(r.err, /, 14 new since the base, 1 table tool\(s\), 4 tool declaration\(s\), 0 finding\(s\)$/m);
 });
 
 test("dependencies the base had are not listed, wherever the change uses them", () => {
@@ -308,7 +313,7 @@ test("dependencies the base had are not listed, wherever the change uses them", 
         // A tool the base installed at this version moves into the table; one
         // stays there unchanged.
         "Makefile.toml": "[tasks.changelog]\nscript = ['node scripts/tools.mjs install git-cliff']\n",
-        "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\ngit-cliff = "1.0.0"\nkept-tool = "1.0.0"\n`,
+        "Cargo.toml": withTable(['git-cliff = "1.0.0"', 'kept-tool = "1.0.0"']),
         // Required: a tool the base required, installed, had in its table, or had as a crate.
         "scripts/b.mjs": ["ffmpeg", "git-cliff", "kept-tool", "serde"].map((n) => `requireTool("${n}", { install: "x" });`).join("\n"),
         "tools/b.sh": "require_tool ffmpeg x\nrequire_tool serde x\n",
@@ -329,7 +334,7 @@ test("dependencies the base had are not listed, wherever the change uses them", 
       },
       {
         "Makefile.toml": '[tasks.changelog]\ninstall_crate = { crate_name = "git-cliff", version = "1.0.0" }\n',
-        "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\nkept-tool = "1.0.0"\n`,
+        "Cargo.toml": withTable(['kept-tool = "1.0.0"']),
         "scripts/a.mjs": 'requireTool("ffmpeg", { install: "x" });\n',
         "pnpm-workspace.yaml": ws([
           "allowBuilds:",
@@ -348,7 +353,7 @@ test("dependencies the base had are not listed, wherever the change uses them", 
   );
   assert.equal(r.status, 0, r.out + r.err);
   assert.doesNotMatch(r.err, LIST_LINE);
-  assert.match(r.err, /changes since merge base [0-9a-f]{10}, 0 new since the base, 0 finding\(s\)$/m);
+  assert.match(r.err, /changes since merge base [0-9a-f]{10}, 0 new since the base, 2 table tool\(s\), 8 tool declaration\(s\), 0 finding\(s\)$/m);
 });
 
 test("nothing is listed under --all or without a base", () => {
@@ -357,11 +362,11 @@ test("nothing is listed under --all or without a base", () => {
   assert.equal(all.status, 1, all.out + all.err);
   assert.match(all.out, /^dep-pinned package\.json:\d+ old@\^1\.0\.0/m);
   assert.doesNotMatch(all.err, LIST_LINE);
-  assert.match(all.err, /^check-deps: every dependency checked \(--all\), 1 finding\(s\)$/m);
+  assert.match(all.err, /^check-deps: every dependency checked \(--all\), 1 table tool\(s\), 1 tool declaration\(s\), 1 finding\(s\)$/m);
   const none = runWith(repo(files), { noBase: true });
   assert.equal(none.status, 0, none.out + none.err);
   assert.doesNotMatch(none.err, LIST_LINE);
-  assert.match(none.err, /^check-deps: no base found: added dependencies NOT checked, repository-wide checks only, 0 finding\(s\)$/m);
+  assert.match(none.err, /^check-deps: no base found: added dependencies NOT checked, repository-wide checks only, 1 table tool\(s\), 1 tool declaration\(s\), 0 finding\(s\)$/m);
 });
 
 test("exits 2 on an unknown option", () => {
@@ -406,7 +411,7 @@ test("a changed source of an existing dependency is checked", () => {
   const r = run(
     repo({
       "package.json": pkg({ devDependencies: { old: "github:evil/old" } }),
-      "Cargo.toml": '[workspace.dependencies]\nserde = { git = "https://example.com/serde" }\nlocal = { path = "crates/local" }\n',
+      "Cargo.toml": '[workspace.dependencies]\nserde = { git = "https://example.com/serde" }\nlocal = { path = "crates/local" }\n' + TABLE,
     }),
   );
   assert.equal(r.status, 1, r.out + r.err);
@@ -418,7 +423,7 @@ test("a changed source of an existing dependency is checked", () => {
 test("patches, overrides, package extensions and build settings are checked", () => {
   const r = run(
     repo({
-      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n\n[patch.crates-io]\nserde = { git = "https://example.com/serde" }\n',
+      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n\n[patch.crates-io]\nserde = { git = "https://example.com/serde" }\n' + TABLE,
       "pnpm-workspace.yaml": [
         "minimumReleaseAge: 1440",
         "dangerouslyAllowAllBuilds: true",
@@ -521,7 +526,7 @@ for (const [what, yaml] of [
 test("a path patch and a header with a quoted comment are checked; [[bin]] ends a section", () => {
   const r = run(
     repo({
-      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n\n[patch.crates-io]\nserde = { path = "/tmp/evil-serde" }\n',
+      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = { path = "crates/local" }\n\n[patch.crates-io]\nserde = { path = "/tmp/evil-serde" }\n' + TABLE,
       "crates/x/Cargo.toml": `[dependencies] # don't touch\nbad = { git = "https://evil/b" }\n\n[[bin]]\nname = "x"\npath = "src/main.rs"\n`,
     }),
   );
@@ -534,7 +539,7 @@ test("a path patch and a header with a quoted comment are checked; [[bin]] ends 
 test("dep-source: an own package or crate that now comes from a registry is reported", () => {
   const r = run(
     repo({
-      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = "0.1.0"\n',
+      "Cargo.toml": '[workspace.dependencies]\nserde = "1"\nlocal = "0.1.0"\n' + TABLE,
       "web/a/package.json": pkg({ dependencies: { "@navaramap/core": "9.9.9" } }),
     }),
   );
@@ -611,7 +616,7 @@ for (const [what, files] of [
   ["a pnpm-workspace.yaml with no top-level key", { "pnpm-workspace.yaml": "  minimumReleaseAge: 1440\n" }],
   ["a workflow with no top-level key", { ".github/workflows/x.yml": "  - uses: evil/a@v1\n" }],
   ["manifests that hold no npm dependency at all", { "package.json": "{}\n", "web/a/package.json": "{}\n" }],
-  ["Cargo manifests that hold no crate at all", { "Cargo.toml": "[workspace]\nmembers = []\n" }],
+  ["Cargo manifests that hold no crate at all", { "Cargo.toml": "[workspace]\nmembers = []\n" + TABLE }],
   ["workflows that use no action at all", { ".github/workflows/ci.yml": "jobs:\n  a:\n    steps:\n      - run: echo\n" }],
 ])
   test(`exits 2 when a parse yields nothing: ${what}`, () => {
@@ -1047,7 +1052,7 @@ test("pnpm-workspace.yaml is read in every form, not from a comment or a block s
 
 // The tools table and the tools no manifest holds.
 
-const withTable = (lines) => `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\n${lines.join("\n")}\n`;
+const withTable = (lines) => `${DEPS}\n[workspace.metadata.tools]\n${lines.join("\n")}\n`;
 
 test("the tools table: an added or changed entry is listed and needs an exact version; one moved from an install is not", () => {
   const files = {
@@ -1211,4 +1216,15 @@ test("a fed install-action takes only the exact list step of its own job: no app
     r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
     ["dep-readable .github/workflows/ci.yml:18", "dep-readable .github/workflows/ci.yml:23"],
   );
+});
+
+test("exits 2 when the checkout declares no tool, or its root Cargo.toml has no tools table", () => {
+  const undeclared = run(repo({}, { "scripts/base.mjs": null }));
+  assert.equal(undeclared.status, 2, undeclared.out + undeclared.err);
+  assert.match(undeclared.err, /^check-deps: cannot read the tool declarations: no requireTool or require_tool call across the checkout$/m);
+  for (const [what, cargo] of [["no table", DEPS], ["no root Cargo.toml", null]]) {
+    const r = run(repo({}, { "Cargo.toml": cargo, "crates/x/Cargo.toml": '[dependencies]\nserde = "1"\n' }));
+    assert.equal(r.status, 2, what + r.out + r.err);
+    assert.match(r.err, /^check-deps: cannot read Cargo\.toml: no \[workspace\.metadata\.tools\] in the root Cargo\.toml$/m, what);
+  }
 });
