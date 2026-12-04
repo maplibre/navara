@@ -7,7 +7,8 @@ The engine is headless, and that is Navara's value: GIS logic and engine state l
 ## Commands
 
 ```bash
-# First-time setup (requires cargo-make, cargo-watch, wasm-pack, protobuf)
+# First-time setup (requires rustup, Node.js and pnpm)
+node scripts/tools.mjs install  # Cargo tools at the versions of Cargo.toml [workspace.metadata.tools]
 cargo make prepare        # builds WASM modules, then installs web deps — order matters
 
 # After code changes, run all four, one at a time in this order

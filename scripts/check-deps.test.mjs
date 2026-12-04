@@ -110,6 +110,33 @@
 //   first occurrence, no base accepted under CI or required under --all,
 //   unchanged files not marked or changed ones marked.
 // Equivalent, so not caught: core.quotePath (ls-files -z never quotes).
+//
+// The tools table, install-action fed by tools.mjs, and requireTool /
+// require_tool, planted the same way: 29 faults, 27 caught.
+//   By "install-action fed by a step that runs `node scripts/tools.mjs list`
+//   ...": any ${{ }} expression, a step that does not run tools.mjs list, one
+//   that does not write that output, any step id accepted (4). By "a Cargo
+//   tool installed outside the table is a finding wherever it is ...":
+//   tool-table only in files the change touched. By "install-time tools a
+//   change adds are listed, and each one installed outside the table ...":
+//   tool-table skipping an install without a version, or with one, and a git
+//   install reported as tool-table. By "a tool the base had in its table is
+//   not new ...": the base's table not counted where a tool is installed.
+//   By "the tools table: ...": an unchanged entry listed and re-checked, an
+//   entry moved from an install at the same version listed, a changed
+//   version not listed, an entry's exactness unchecked, the table's
+//   unreadable lines ignored, or reported in an unchanged table (6).
+//   By "requireTool and require_tool: ...": JS or shell comment lines read,
+//   a function definition read as a call, test files read, every file read
+//   (Markdown too), an unreadable call not reported or reported in an
+//   unchanged file, quotes around a shell name kept, untracked files not
+//   searched, a template literal name not read (10). By "dependencies the
+//   base had are not listed ...": the base's requireTool calls not read, or
+//   not counted as known (2).
+//   Not caught: the sort of git grep's lines dropped (git 2.54 already prints
+//   them in path order, a directory's files after a file that sorts before
+//   it included); a git grep failure other than "no match" taken as no
+//   match (no fixture makes git grep fail once ls-files and ls-tree ran).
 import { execFileSync, spawnSync } from "node:child_process";
 import { copyFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -140,8 +167,9 @@ function repo(files = {}, base = {}) {
     writeFileSync(join(root, path), text);
   };
   for (const [p, t] of Object.entries({ ...BASE, ...base })) if (t !== null) write(p, t);
-  mkdirSync(join(root, "scripts"));
+  mkdirSync(join(root, "scripts"), { recursive: true });
   copyFileSync(SCRIPT, join(root, "scripts/check-deps.mjs"));
+  copyFileSync(join(dirname(SCRIPT), "tools.mjs"), join(root, "scripts/tools.mjs"));
   const git = (...a) => execFileSync("git", a, { cwd: root, stdio: "ignore" });
   git("init", "-q", "-b", "main");
   git("add", "-A");
@@ -211,13 +239,19 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
         `  - uses: actions/checkout@${SHA} # v7`,
         `  - uses: evil/action@${SHA} # v1`,
         `  - uses: docker://evil/img@sha256:${digest}`,
-        `  - uses: taiki-e/install-action@${SHA} # v2`,
+        "  - id: tools",
+        "    run: |",
+        "      list=$(node scripts/tools.mjs list new-tool)",
+        '      echo "list=$list" >> "$GITHUB_OUTPUT"',
+        `  - uses: taiki-e/install-action@${SHA} # v2`, // 9
         "    with:",
-        "      tool: new-tool@1.0.0",
+        "      tool: ${{ steps.tools.outputs.list }}",
         "",
       ].join("\n"),
-      // serde was a crate at the base; new-tool comes again.
-      "Makefile.toml": '[tasks.a]\ninstall_crate = { crate_name = "serde", version = "1.0.0" }\n[tasks.b]\ninstall_crate = { crate_name = "new-tool", version = "1.0.0" }\n',
+      "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\nnew-tool = "1.0.0"\n`, // 6
+      // new-tool comes again.
+      "scripts/record.mjs": 'requireTool("ffmpeg", { install: "brew install ffmpeg" });\nrequireTool("new-tool", { install: "x" });\n',
+      "tools/size.sh": 'require_tool brotli "brew install brotli" optional\n',
       "pnpm-workspace.yaml": [
         "packages:",
         "  - web/**",
@@ -249,8 +283,10 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
     "crate:rand (crates/x/Cargo.toml:5)",
     "action:evil/action (.github/workflows/ci.yml:3)",
     "action:docker://evil/img (.github/workflows/ci.yml:4)",
-    "action:taiki-e/install-action (.github/workflows/ci.yml:5)",
-    "tool:new-tool (.github/workflows/ci.yml:7)",
+    "action:taiki-e/install-action (.github/workflows/ci.yml:9)",
+    "tool:new-tool (Cargo.toml:6)",
+    "tool:ffmpeg (scripts/record.mjs:1)",
+    "tool:brotli (tools/size.sh:1)",
     "install-scripts:other (pnpm-workspace.yaml:6)",
     "install-scripts:built (pnpm-workspace.yaml:8)",
     "install-scripts:leftpad (pnpm-workspace.yaml:9)",
@@ -258,7 +294,7 @@ test("a change adding only new dependencies exits 0 and lists each kind once, at
     "release-age-exempt:fresh-y (pnpm-workspace.yaml:14)",
     "npm:injected (pnpm-workspace.yaml:18)",
   ]);
-  assert.match(r.err, /, 12 new since the base, 0 finding\(s\)$/m);
+  assert.match(r.err, /, 14 new since the base, 0 finding\(s\)$/m);
 });
 
 test("dependencies the base had are not listed, wherever the change uses them", () => {
@@ -269,8 +305,13 @@ test("dependencies the base had are not listed, wherever the change uses them", 
         "web/b/package.json": pkg({ devDependencies: { old: "1.0.0" } }),
         "crates/x/Cargo.toml": '[dependencies]\nserde = "1"\n',
         ".github/workflows/other.yml": `steps:\n  - uses: actions/checkout@${SHA} # v7\n`,
-        // A tool the base installed, and one it had as a crate.
-        "Makefile.toml": '[tasks.changelog]\ninstall_crate = { crate_name = "git-cliff", version = "2.0.0" }\n[tasks.s]\ninstall_crate = { crate_name = "serde", version = "1.0.0" }\n',
+        // A tool the base installed at this version moves into the table; one
+        // stays there unchanged.
+        "Makefile.toml": "[tasks.changelog]\nscript = ['node scripts/tools.mjs install git-cliff']\n",
+        "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\ngit-cliff = "1.0.0"\nkept-tool = "1.0.0"\n`,
+        // Required: a tool the base required, installed, had in its table, or had as a crate.
+        "scripts/b.mjs": ["ffmpeg", "git-cliff", "kept-tool", "serde"].map((n) => `requireTool("${n}", { install: "x" });`).join("\n"),
+        "tools/b.sh": "require_tool ffmpeg x\nrequire_tool serde x\n",
         "pnpm-workspace.yaml": ws([
           "allowBuilds:",
           "  built: true", // the base allowed it in onlyBuiltDependencies
@@ -288,6 +329,8 @@ test("dependencies the base had are not listed, wherever the change uses them", 
       },
       {
         "Makefile.toml": '[tasks.changelog]\ninstall_crate = { crate_name = "git-cliff", version = "1.0.0" }\n',
+        "Cargo.toml": `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\nkept-tool = "1.0.0"\n`,
+        "scripts/a.mjs": 'requireTool("ffmpeg", { install: "x" });\n',
         "pnpm-workspace.yaml": ws([
           "allowBuilds:",
           "  kept: true",
@@ -700,19 +743,29 @@ const TOOL_BASE = {
   "Makefile.toml": '[tasks.changelog]\ninstall_crate = { crate_name = "git-cliff", binary = "git-cliff" }\n',
 };
 
-test("install-time tools the base already installs pass a change; --all reports their pins", () => {
+test("a Cargo tool installed outside the table is a finding wherever it is, with a version or without", () => {
+  const TOOL_FINDINGS = [
+    /^tool-table \.github\/workflows\/ci\.yml:6 wasm-bindgen-cli@0\.2\.126 is installed outside scripts\/tools\.mjs: give its version in Cargo\.toml \[workspace\.metadata\.tools\] and install it with `node scripts\/tools\.mjs install wasm-bindgen-cli`; a workflow gives taiki-e\/install-action `tool: \$\{\{ steps\.<id>\.outputs\.<name> \}\}` from a step that runs `node scripts\/tools\.mjs list wasm-bindgen-cli`/m,
+    /^tool-table \.github\/workflows\/ci\.yml:6 cargo-make is installed outside scripts\/tools\.mjs: /m,
+    /^tool-table Makefile\.toml:2 git-cliff is installed outside scripts\/tools\.mjs: /m,
+  ];
   const change = run(repo({ "src/x.ts": "export {};\n" }, TOOL_BASE));
-  assert.equal(change.status, 0, change.out + change.err);
+  assert.equal(change.status, 1, change.out + change.err);
+  for (const finding of TOOL_FINDINGS) assert.match(change.out, finding);
+  assert.equal(change.out.trim().split("\n").length, 3, change.out);
+  assert.equal((change.out.match(/\(unchanged since the base: not the change's\)$/gm) ?? []).length, 3, change.out);
   assert.doesNotMatch(change.err, LIST_LINE);
-  const all = run(repo({}, TOOL_BASE), "--all");
-  assert.equal(all.status, 1, all.out + all.err);
-  assert.match(all.out, /^dep-pinned \.github\/workflows\/ci\.yml:6 cargo-make is installed without an exact version/m);
-  assert.match(all.out, /^dep-pinned Makefile\.toml:2 git-cliff is installed without an exact version/m);
-  assert.doesNotMatch(all.out, /wasm-bindgen-cli/);
-  assert.doesNotMatch(all.err, LIST_LINE);
+  for (const [what, r] of [
+    ["--all", run(repo({}, TOOL_BASE), "--all")],
+    ["no base", runWith(repo({}, TOOL_BASE), { noBase: true })],
+  ]) {
+    assert.equal(r.status, 1, what + r.out + r.err);
+    for (const finding of TOOL_FINDINGS) assert.match(r.out, finding, what);
+    assert.doesNotMatch(r.err, LIST_LINE, what);
+  }
 });
 
-test("install-time tools a change adds are listed and need an exact version", () => {
+test("install-time tools a change adds are listed, and each one installed outside the table is a finding", () => {
   const r = run(
     repo(
       {
@@ -768,16 +821,27 @@ test("install-time tools a change adds are listed and need an exact version", ()
     "tool:first-tool (Makefile.toml:15)",
     "tool:script-tool (Makefile.toml:9)",
   ]);
-  assert.match(out, /^dep-pinned \.github\/workflows\/ci\.yml:7 new-tool is installed without an exact version/m);
+  const outside = (where, tool) => new RegExp(`^tool-table ${where.replaceAll(".", "\\.")} ${tool.replaceAll(".", "\\.")} is installed outside scripts/tools\\.mjs: `, "m");
+  for (const [where, tool] of [
+    [".github/workflows/ci.yml:6", "cargo-make"],
+    [".github/workflows/ci.yml:7", "new-tool@1.2"],
+    [".github/workflows/ci.yml:8", "kept-tool@1.0.0"],
+    [".github/workflows/ci.yml:8", "fresh-tool@2.0.0"],
+    ["Makefile.toml:2", "mk-tool"],
+    ["Makefile.toml:4", "kept-tool@1.0.0"],
+    ["Makefile.toml:5", "table-tool@>=1.0.0"],
+    ["Makefile.toml:9", "script-tool@3.0.0"],
+    ["Makefile.toml:12", "args-tool"],
+    ["Makefile.toml:15", "first-tool@1.0.0"],
+  ])
+    assert.match(out, outside(where, tool), `${where} ${tool}`);
   assert.match(out, /^dep-pinned \.github\/workflows\/ci\.yml:9 gitty does not come from crates\.io/m);
-  assert.match(out, /^dep-readable \.github\/workflows\/ci\.yml:10 cannot read the tools this line installs/m);
-  assert.match(out, /^dep-pinned Makefile\.toml:2 mk-tool is installed without an exact version/m);
-  assert.match(out, /^dep-pinned Makefile\.toml:5 table-tool is installed without an exact version/m);
-  assert.match(out, /^dep-pinned Makefile\.toml:12 args-tool is installed without an exact version/m);
+  assert.match(out, /^dep-readable \.github\/workflows\/ci\.yml:10 cannot read the tools this line installs: give its version in Cargo\.toml \[workspace\.metadata\.tools\]/m);
   // A list across lines is not read past its first line.
   assert.match(out, /^dep-readable Makefile\.toml:15 cannot read the tools this line installs/m);
-  // Pinned, unchanged since the base, own, or in a comment.
-  assert.doesNotMatch(out, /kept-tool|cargo-make|fresh-tool is installed|crates\/own|commented-out|script-tool is installed|ci\.yml:1[12] /);
+  // Own, in a comment, or from git (dep-pinned instead).
+  assert.doesNotMatch(out, /crates\/own|commented-out|ci\.yml:1[12] |tool-table \S+ gitty/);
+  assert.equal(out.trim().split("\n").length, 13, out);
 });
 
 test("an install-action step whose tools it cannot read is reported", () => {
@@ -791,7 +855,8 @@ test("an install-action step whose tools it cannot read is reported", () => {
   assert.match(r.out, /^dep-readable \.github\/workflows\/ci\.yml:3 cannot read the tools this line installs/m);
   assert.match(r.out, /^dep-readable \.github\/workflows\/ci\.yml:4 cannot read the tools this line installs/m);
   assert.match(r.out, /^dep-readable \.github\/workflows\/ci\.yml:8 cannot read the tools this line installs/m);
-  assert.doesNotMatch(r.out, /ci\.yml:([5-7]|9) /);
+  assert.match(r.out, /^tool-table \.github\/workflows\/ci\.yml:7 kept-tool@1\.0\.0 is installed outside/m);
+  assert.doesNotMatch(r.out, /ci\.yml:([56]|9) /);
   assert.deepEqual(listed(r.err), ["action:taiki-e/install-action (.github/workflows/ci.yml:3)", "tool:kept-tool (.github/workflows/ci.yml:7)"]);
 });
 
@@ -978,4 +1043,139 @@ test("pnpm-workspace.yaml is read in every form, not from a comment or a block s
   assert.deepEqual(listed(r.err), ["install-scripts:evil-dq (pnpm-workspace.yaml:10)"]);
   assert.match(r.out, /^dep-readable pnpm-workspace\.yaml:11 cannot read this line/m);
   assert.doesNotMatch(r.out + r.err, /evil-commented|evil-in-block|pnpm-workspace\.yaml:[2-6]\b/);
+});
+
+// The tools table and the tools no manifest holds.
+
+const withTable = (lines) => `${BASE["Cargo.toml"]}\n[workspace.metadata.tools]\n${lines.join("\n")}\n`;
+
+test("the tools table: an added or changed entry is listed and needs an exact version; one moved from an install is not", () => {
+  const files = {
+    // 5: the table's header; entries from line 6.
+    "Cargo.toml": withTable([
+      'kept = "1.0.0"', // 6: unchanged
+      'loose = "1"', // 7: unchanged, not exact
+      'bumped = "2.0.0"', // 8: 1.0.0 at the base
+      'moved = "1.0.0"', // 9: the base installed moved@1.0.0
+      'moved-other = "2.0.0"', // 10: the base installed moved-other@1.0.0
+      'fresh = "^1.0"', // 11
+      'bad = { version = "1.0.0" }', // 12
+      'added = "3.0.0"', // 13
+    ]),
+  };
+  const baseFiles = {
+    "Cargo.toml": withTable(['kept = "1.0.0"', 'loose = "1"', 'bumped = "1.0.0"']),
+    ".github/workflows/tools.yml": `steps:\n  - uses: taiki-e/install-action@${SHA} # v2\n    with:\n      tool: moved@1.0.0, moved-other@1.0.0\n`,
+  };
+  const r = run(repo({ ...files, ".github/workflows/tools.yml": `steps:\n  - uses: actions/checkout@${SHA} # v7\n` }, baseFiles));
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(r.out.trim().split("\n"), [
+    'dep-readable Cargo.toml:12 cannot read this line of [workspace.metadata.tools]: write each tool once, as <crate> = "<x.y.z>"',
+    'dep-pinned Cargo.toml:11 fresh = "^1.0" in [workspace.metadata.tools] is not an exact version',
+  ]);
+  assert.deepEqual(listed(r.err), ["tool:bumped (Cargo.toml:8)", "tool:moved-other (Cargo.toml:10)", "tool:fresh (Cargo.toml:11)", "tool:added (Cargo.toml:13)"]);
+  // --all checks every entry, unchanged ones included.
+  const all = run(repo(files, baseFiles), "--all");
+  assert.match(all.out, /^dep-pinned Cargo\.toml:7 loose = "1" in \[workspace\.metadata\.tools\] is not an exact version/m);
+  assert.match(all.out, /^dep-pinned Cargo\.toml:11 fresh = /m);
+  // A table the change did not touch is not the change's to read.
+  const untouched = run(repo({ "src/x.ts": "export {};\n" }, { "Cargo.toml": withTable(['bad = { version = "1.0.0" }']) }));
+  assert.equal(untouched.status, 0, untouched.out + untouched.err);
+});
+
+test("install-action fed by a step that runs `node scripts/tools.mjs list` installs the table's tools; another expression cannot be read", () => {
+  const step = (id, run, tool) => [
+    `  - id: ${id}`,
+    "    run: |",
+    ...run.map((l) => `      ${l}`),
+    `  - uses: taiki-e/install-action@${SHA} # v2`,
+    "    with:",
+    `      tool: ${tool}`,
+  ];
+  const r = run(
+    repo({
+      ".github/workflows/ci.yml": [
+        "steps:",
+        `  - uses: actions/checkout@${SHA} # v7`,
+        ...step("tools", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.tools.outputs.list }}"), // 3-9
+        ...step("other-id", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.nope.outputs.list }}"), // 10-16
+        ...step("other", ["list=$(cat tools.txt)", 'echo "list=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.other.outputs.list }}"), // 17-23
+        ...step("named", ["list=$(node scripts/tools.mjs list cargo-make)", 'echo "x=$list" >> "$GITHUB_OUTPUT"'], "${{ steps.named.outputs.list }}"), // 24-30
+        ...step("env", ["list=$(node scripts/tools.mjs list cargo-make)"], "${{ env.TOOLS }}"), // 31-36
+        "",
+      ].join("\n"),
+    }),
+  );
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(
+    r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]),
+    ["dep-readable .github/workflows/ci.yml:16", "dep-readable .github/workflows/ci.yml:23", "dep-readable .github/workflows/ci.yml:30", "dep-readable .github/workflows/ci.yml:36"],
+  );
+  assert.deepEqual(listed(r.err), ["action:taiki-e/install-action (.github/workflows/ci.yml:7)"]);
+});
+
+test("requireTool and require_tool: a newly required tool is listed; a name it cannot read is a finding; comments, definitions, tests and prose are not read", () => {
+  const r = run(
+    repo(
+      {
+        "scripts/use.mjs": [
+          'requireTool("ffmpeg", { install: "x" });', // 1
+          '// requireTool("commented", { install: "x" });',
+          " * requireTool('in-jsdoc')",
+          "export function requireTool(name, options) {}",
+          "requireTool(name, { install: \"x\" });", // 5: a variable
+          "x.requireTool('single-quoted', {});", // 6
+        ].join("\n"),
+        "web/p/scripts/r.ts": "requireTool(`template`, { install: \"x\" });\nrequireTool(`a${b}`, {});\n", // 1, 2
+        "tools/a.sh": "require_tool zz-first x\n", // untracked, before b.sh in path order
+        "tools/b.sh": [
+          'require_tool brotli "brew install brotli" optional && x=1', // 1
+          "# require_tool commented-sh x",
+          "require_tool() {",
+          'require_tool "$TOOL" x', // 4
+          "if require_tool 'quoted-sh' x; then :; fi", // 5
+          "require_tool zz-first x", // 6
+        ].join("\n"),
+        "Makefile.toml": "[tasks.a]\nscript = ['''\nrequire_tool mk-req \"x\"\n''']\n", // 3
+        "scripts/use.test.mjs": 'requireTool("fixture", { install: "x" });\n',
+        "docs/x.md": 'requireTool("prose", { install: "x" })\n\nrequire_tool prose-sh x\n',
+      },
+      {
+        "tools/b.sh": "echo base\n",
+        // An unchanged file's line it cannot read is not the change's.
+        "tools/old.sh": 'require_tool "$OLD" x\n',
+      },
+    ),
+  );
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.deepEqual(r.out.trim().split("\n").map((l) => /^(\S+ \S+)/.exec(l)[1]), [
+    "dep-readable scripts/use.mjs:5",
+    "dep-readable tools/b.sh:4",
+    "dep-readable web/p/scripts/r.ts:2",
+  ]);
+  assert.match(r.out, /^dep-readable scripts\/use\.mjs:5 cannot read the tool this line requires: write its name as a string literal in requireTool, or as a plain word after require_tool$/m);
+  assert.deepEqual(listed(r.err), [
+    "tool:mk-req (Makefile.toml:3)",
+    "tool:ffmpeg (scripts/use.mjs:1)",
+    "tool:single-quoted (scripts/use.mjs:6)",
+    "tool:zz-first (tools/a.sh:1)",
+    "tool:brotli (tools/b.sh:1)",
+    "tool:quoted-sh (tools/b.sh:5)",
+    "tool:template (web/p/scripts/r.ts:1)",
+  ]);
+});
+
+test("a tool the base had in its table is not new where the change installs or requires it", () => {
+  const r = run(
+    repo(
+      {
+        ".github/workflows/x.yml": `steps:\n  - uses: actions/checkout@${SHA} # v7\n  - run: cargo install --locked tabled@1.0.0\n`,
+        "scripts/x.mjs": 'requireTool("tabled", { install: "x" });\n',
+      },
+      { "Cargo.toml": withTable(['tabled = "1.0.0"']) },
+    ),
+  );
+  assert.equal(r.status, 1, r.out + r.err);
+  assert.match(r.out, /^tool-table \.github\/workflows\/x\.yml:3 tabled@1\.0\.0 is installed outside scripts\/tools\.mjs/m);
+  assert.doesNotMatch(r.err, LIST_LINE);
 });

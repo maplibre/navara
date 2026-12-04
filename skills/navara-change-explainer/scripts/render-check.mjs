@@ -11,6 +11,8 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { parseArgs } from "node:util";
 
+import { chromePaths, requireTool } from "../../../scripts/tools.mjs";
+
 const USAGE =
   "usage: render-check.mjs <page.html> [--section <selector>] [--out <png>]";
 
@@ -43,9 +45,13 @@ async function check() {
   );
   const { chromium } = require("playwright");
   // The installed Chrome, as Playwright's bundled browsers are often missing.
-  const browser = await chromium
-    .launch({ channel: "chrome" })
-    .catch(() => chromium.launch());
+  const chrome = requireTool("chrome", {
+    install:
+      "install Google Chrome; without it, Playwright's Chromium (pnpm -C web/navara_three exec playwright install chromium)",
+    optional: true,
+    paths: chromePaths(),
+  });
+  const browser = await chromium.launch(chrome ? { channel: "chrome" } : {});
   try {
     const page = await browser.newPage({
       viewport: { width: 1000, height: 900 },

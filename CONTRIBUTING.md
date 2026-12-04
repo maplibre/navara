@@ -30,11 +30,11 @@ Install the required toolchains:
 Install the prerequisites and run the initial setup:
 
 ```console
-cargo install cargo-make
-cargo install cargo-watch
-cargo install wasm-bindgen-cli --version 0.2.126
+node scripts/tools.mjs install
 cargo make prepare
 ```
+
+`node scripts/tools.mjs install` installs the Cargo tools (cargo-make, wasm-bindgen-cli, …) at the versions in the root `Cargo.toml`'s `[workspace.metadata.tools]`.
 
 Then start the dev server with hot reload:
 

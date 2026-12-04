@@ -29,8 +29,8 @@ cargo build --features debug  --target wasm32-unknown-unknown -p navara_wasm -p 
 ''']
 
 # Generate JS bindings for each WASM module
-# Note: wasm-bindgen-cli version must match the wasm-bindgen dependency version (0.2.126)
-# Install with: cargo install wasm-bindgen-cli --version 0.2.126
+# wasm-bindgen-cli must match the wasm-bindgen crate in Cargo.lock:
+# `node scripts/tools.mjs install wasm-bindgen-cli` installs that version.
 [tasks.bindgen-rust]
 script = ['''
 #!/usr/bin/env bash
@@ -96,7 +96,10 @@ where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/was
 [tasks.size-report]
 script = ['''
 #!/usr/bin/env bash
+. scripts/require-tool.sh
 
+brotli=0
+require_tool brotli "brew install brotli, or apt-get install brotli" optional && brotli=1
 printf "%-55s %12s %12s %12s\n" "module" "raw" "gzip-9" "brotli-11"
 for f in \
     web/wasm/navara_engine/navara_wasm_bg.wasm \
@@ -109,7 +112,7 @@ for f in \
     fi
     raw=$(wc -c < "$f" | tr -d ' ')
     gz=$(gzip -9 -c "$f" | wc -c | tr -d ' ')
-    if command -v brotli &> /dev/null; then
+    if [ "$brotli" = 1 ]; then
         br=$(brotli -q 11 -c "$f" | wc -c | tr -d ' ')
     else
         br="n/a"

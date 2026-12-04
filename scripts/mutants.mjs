@@ -40,10 +40,12 @@ import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { toolVersion } from "./tools.mjs";
+
 // cargo-mutants' exit codes and output files are read below; another version
-// may change them. test-management.md gives the same install command.
-const CARGO_MUTANTS_VERSION = "27.1.0";
-const CARGO_MUTANTS_INSTALL = `cargo install --locked cargo-mutants@${CARGO_MUTANTS_VERSION}`;
+// may change them, so only the version of Cargo.toml [workspace.metadata.tools]
+// runs. test-management.md gives the same install command.
+const CARGO_MUTANTS_INSTALL = "node scripts/tools.mjs install cargo-mutants";
 const USAGE =
   "usage: mutants.mjs [--base <ref>] [--rust] [--ts] [--files <a,b>] [--timeout-multiplier <n>] [--out <dir>]";
 
@@ -136,6 +138,7 @@ function rustDiff(base, files, untracked) {
 }
 
 function runRust({ base, files, untracked, out, timeoutMultiplier, results }) {
+  const wanted = toolVersion("cargo-mutants", ROOT);
   const version = spawnSync("cargo", ["mutants", "--version"], {
     cwd: ROOT,
     encoding: "utf8",
@@ -145,9 +148,9 @@ function runRust({ base, files, untracked, out, timeoutMultiplier, results }) {
     return false;
   }
   const installed = version.stdout.trim();
-  if (installed !== `cargo-mutants ${CARGO_MUTANTS_VERSION}`) {
+  if (installed !== `cargo-mutants ${wanted}`) {
     console.error(
-      `${installed} is installed, this script reads cargo-mutants ${CARGO_MUTANTS_VERSION}: ${CARGO_MUTANTS_INSTALL}`,
+      `${installed} is installed, this script reads cargo-mutants ${wanted}: ${CARGO_MUTANTS_INSTALL}`,
     );
     return false;
   }

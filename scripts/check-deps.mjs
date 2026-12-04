@@ -19,33 +19,48 @@
 //                      run install scripts
 //   dep-readable       a package.yaml or package.json5 manifest (not read),
 //                      and a line of pnpm-workspace.yaml it cannot read
+//   tool-table         a workflow or cargo-make file installs a Cargo tool
+//                      itself, with or without a version: the taiki-e/
+//                      install-action `tool:` list, `cargo install` /
+//                      `cargo binstall`, cargo-make's `install_crate`. A
+//                      tool's version is written only in the root Cargo.toml
+//                      [workspace.metadata.tools] (scripts/tools.mjs), and a
+//                      workflow feeds install-action from a step that runs
+//                      `node scripts/tools.mjs list` (`tool: ${{
+//                      steps.<id>.outputs.<name> }}`)
 // Checks on the change (against the merge base of --base, by default
 // upstream/main, origin/main or main; --all checks everything):
 //   dep-source         a name the base had only as the repository's own
 //                      package or crate now comes from a registry
 //   dep-pinned         an added or changed npm spec, override or package
 //                      extension names an exact version; an added or changed
-//                      crate, patch or replacement comes from crates.io
-//   dep-readable       a line of a Cargo.toml, or one that installs a tool,
-//                      that it cannot read, in a file the change touched
+//                      crate, patch, replacement or installed tool comes from
+//                      crates.io; an added or changed entry of the tools
+//                      table names an exact version
+//   dep-readable       a line of a Cargo.toml (its tools table included), one
+//                      that installs a tool, or a requireTool / require_tool
+//                      call whose tool it cannot read, in a file the change
+//                      touched
 //
 // New since the base, listed on stderr in one line (`<kind>:<name>
 // (<file>:<line>)`, once per kind and name, at its first place): a package
 // (`npm:`, a package extension's too), crate (`crate:`), action or Docker
-// image (`action:`) or install-time tool (`tool:`) the base did not use, a
-// package that `allowBuilds: true` or `onlyBuiltDependencies` lets run
-// install scripts and the base did not (`install-scripts:`), and a
+// image (`action:`) or tool (`tool:`) the base did not use, a package that
+// `allowBuilds: true` or `onlyBuiltDependencies` lets run install scripts
+// and the base did not (`install-scripts:`), and a
 // `minimumReleaseAgeExclude` entry the base did not have
 // (`release-age-exempt:`). Each is a decision for the user, not a finding:
 // the list does not change the exit code. Under --all, or without a base,
 // nothing is listed.
 //
-// Install-time tools count as crates: the `tool:` list of
-// taiki-e/install-action, `cargo install` / `cargo binstall` in workflows and
-// cargo-make files, and cargo-make's `install_crate`. A tool the base neither
-// installed nor had as a crate is new; an added or changed one names an
-// exact version (`name@1.2.3`, `--version 1.2.3`) from crates.io; a
-// `cargo install --path` is the repository's own.
+// Tools: an entry of the tools table that the base did not have at that
+// version, unless the base installed that tool at that version elsewhere
+// (it only moved into the table); a tool a workflow or cargo-make file
+// installs, and one a script declares with requireTool (scripts/tools.mjs)
+// or require_tool (scripts/require-tool.sh), that the base neither
+// installed, declared, had in its table nor had as a crate. Test files hold
+// fixtures and are not read for declarations; a `cargo install --path` is
+// the repository's own.
 //
 // Workspace packages (`workspace:`, `link:`, `file:`, `portal:`) and path or
 // `workspace = true` crates inside the checkout are the repository's own and
@@ -67,6 +82,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+import { readToolTable, TABLE_NAME } from "./tools.mjs";
 
 const WORKSPACE = "pnpm-workspace.yaml";
 const MIN_RELEASE_AGE_MINUTES = 1440;
@@ -631,6 +648,20 @@ function cargoInstalls(line, at) {
   return out;
 }
 
+/**
+ * Whether a `tool:` value is the output of a step of the same file that runs
+ * `node scripts/tools.mjs list` and writes that output: the table's tools.
+ */
+function fromToolTable(value, keys) {
+  const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.([\w-]+)\s*\}\}$/.exec(value);
+  if (!m) return false;
+  const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
+  const id = keys.find((k) => k.path.at(-1) === "id" && unquote(k.value) === m[1]);
+  const run = id && keys.find((k) => k.path.join("\0") === [...id.path.slice(0, -1), "run"].join("\0"));
+  const writes = new RegExp(`(?:^|[\\s"'])${m[2]}=.*GITHUB_OUTPUT`);
+  return Boolean(run && /\bnode scripts\/tools\.mjs list\b/.test(run.value) && run.value.split("\n").some((l) => writes.test(l)));
+}
+
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */
 function installActionTools(text) {
   const out = [];
@@ -643,6 +674,7 @@ function installActionTools(text) {
       out.push({ line: u.line, unreadable: true });
       continue;
     }
+    if (fromToolTable(tools.value, keys)) continue;
     // A block scalar's lines start below its key.
     const lines = tools.value.split("\n");
     lines.forEach((entry, j) => {
@@ -729,29 +761,124 @@ function toolsOf(f, text) {
 }
 
 const isToolFile = (f) => isWorkflow(f) || isMake(f);
+const toolSpec = (t) => `${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`;
+const TOOLS_FILE = "Cargo.toml";
+/** How a Cargo tool is installed: through the table, by scripts/tools.mjs. */
+const throughTable = (crate) =>
+  `give its version in ${TOOLS_FILE} ${TABLE_NAME} and install it with \`node scripts/tools.mjs install ${crate}\`; a workflow gives taiki-e/install-action \`tool: \${{ steps.<id>.outputs.<name> }}\` from a step that runs \`node scripts/tools.mjs list ${crate}\``;
 const baseTools = new Set();
 const baseToolSpecs = new Set();
 for (const f of baseFiles.filter(isToolFile))
   for (const t of toolsOf(f, atBase(f) ?? ""))
     if (t.name) {
       baseTools.add(t.name);
-      baseToolSpecs.add(`${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`);
+      baseToolSpecs.add(toolSpec(t));
     }
+const tableAtBase = new Map(readToolTable(atBase(TOOLS_FILE) ?? "").tools.map((t) => [t.name, t.version]));
+// A Cargo tool installed anywhere but through the table, with or without a
+// version, is a finding wherever it is: the table is the one place a tool's
+// version is written.
+for (const f of nowFiles.filter(isToolFile)) {
+  const text = read(f);
+  for (const t of toolsOf(f, text)) {
+    const where = `${f}:${t.line}`;
+    if (t.unreadable) {
+      if (checkChange && (values.all || atBase(f) !== text))
+        fail("dep-readable", where, `cannot read the tools this line installs: ${throughTable("<crate>")}`);
+      continue;
+    }
+    if (checkChange && !baseTools.has(t.name) && !baseCrates.has(t.name) && !tableAtBase.has(t.name)) noteNew("tool", t.name, where);
+    if (t.git) {
+      if (checkChange && (values.all || !baseToolSpecs.has(toolSpec(t))))
+        fail("dep-pinned", where, `${t.name} does not come from crates.io (installed from git or another registry)`);
+    } else
+      fail("tool-table", where, `${t.name}${t.version ? `@${t.version}` : ""} is installed outside scripts/tools.mjs: ${throughTable(t.name)}`);
+  }
+}
+
+// --- the tools table ----------------------------------------------------------------
+// An entry added, or one whose version changed, is a decision; a tool the base
+// installed elsewhere at the same version only moved into the table.
+{
+  const text = existsSync(join(ROOT, TOOLS_FILE)) ? read(TOOLS_FILE) : "";
+  const table = readToolTable(text);
+  const changedFile = values.all || atBase(TOOLS_FILE) !== text;
+  for (const line of table.unreadable)
+    if (checkChange && changedFile)
+      fail("dep-readable", `${TOOLS_FILE}:${line}`, `cannot read this line of ${TABLE_NAME}: write each tool once, as <crate> = "<x.y.z>"`);
+  for (const t of table.tools) {
+    const where = `${TOOLS_FILE}:${t.line}`;
+    if (!values.all && tableAtBase.get(t.name) === t.version) continue;
+    if (!exact(t.version)) fail("dep-pinned", where, `${t.name} = "${t.version}" in ${TABLE_NAME} is not an exact version`);
+    if (!baseToolSpecs.has(toolSpec({ name: t.name, version: t.version }))) noteNew("tool", t.name, where);
+  }
+}
+
+// --- tools no manifest holds -----------------------------------------------------------
+// requireTool (scripts/tools.mjs) in Node scripts and require_tool
+// (scripts/require-tool.sh) in shell scripts, cargo-make files and workflows
+// declare them where they are used. Test files hold fixtures, not uses.
+
+const isJs = (f) => /\.(mjs|cjs|js|mts|cts|ts|tsx)$/.test(f);
+const declaresTools = (f) =>
+  (isJs(f) || /\.(sh|bash)$/.test(f) || isToolFile(f)) && !/\.(test|spec)\.[cm]?[jt]sx?$/.test(f);
+const REQUIRES = "requireTool|require_tool";
+
+/** The tools a line of `f` requires, `{ name, line }`, or `{ line, unreadable }`. */
+function requiredOn(f, text, line) {
+  const out = [];
+  const code = text.trim();
+  if (isJs(f)) {
+    if (/^(\/\/|\/?\*)/.test(code)) return out;
+    for (const m of text.matchAll(/(?<!function\s+)\brequireTool\s*\(/g)) {
+      const name = /^\s*(["'`])([A-Za-z0-9._-]+)\1/.exec(text.slice(m.index + m[0].length))?.[2];
+      out.push(name ? { name, line } : { line, unreadable: true });
+    }
+  } else {
+    if (code.startsWith("#")) return out;
+    for (const m of text.matchAll(/(?:^|[\s;&|(!{])require_tool[ \t]+(\S+)/g)) {
+      const name = /^(["']?)([A-Za-z0-9._-]+)\1$/.exec(m[1])?.[2];
+      out.push(name ? { name, line } : { line, unreadable: true });
+    }
+  }
+  return out;
+}
+
+/** `git grep` lines of a tree (`rev`, or the working tree with null) that mention a requirement. */
+function requireLines(rev) {
+  let out;
+  try {
+    out = rawGit("grep", "-z", "-n", "-I", ...(rev ? [] : ["--untracked"]), "-E", REQUIRES, ...(rev ? [rev] : []));
+  } catch (e) {
+    // 1 is "no line matched".
+    if (e.status === 1) return [];
+    usage(`git grep failed: ${e.message}`);
+  }
+  return out
+    .split("\n")
+    .filter(Boolean)
+    .map((record) => {
+      const [path, line, text] = record.split("\0");
+      return { file: rev ? path.slice(rev.length + 1) : path, line: Number(line), text };
+    })
+    .filter((r) => declaresTools(r.file))
+    .sort((a, b) => (a.file === b.file ? a.line - b.line : a.file < b.file ? -1 : 1));
+}
+
+const baseRequired = new Set();
+if (base) for (const r of requireLines(base)) for (const t of requiredOn(r.file, r.text, r.line)) if (t.name) baseRequired.add(t.name);
+const knownTool = (name) => baseRequired.has(name) || baseTools.has(name) || baseCrates.has(name) || tableAtBase.has(name);
 if (checkChange)
-  for (const f of nowFiles.filter(isToolFile)) {
-    const text = read(f);
-    for (const t of toolsOf(f, text)) {
-      const where = `${f}:${t.line}`;
+  for (const r of requireLines(null)) {
+    if (!existsSync(join(ROOT, r.file))) continue;
+    for (const t of requiredOn(r.file, r.text, r.line)) {
+      const where = `${r.file}:${t.line}`;
       if (t.unreadable) {
-        if (values.all || atBase(f) !== text)
-          fail("dep-readable", where, "cannot read the tools this line installs: name each crate as `<name>@<x.y.z>` (or `--version <x.y.z>`), without a variable");
+        if (values.all || atBase(r.file) !== read(r.file))
+          fail("dep-readable", where, "cannot read the tool this line requires: write its name as a string literal in requireTool, or as a plain word after require_tool");
         continue;
       }
-      if (!baseTools.has(t.name) && !baseCrates.has(t.name)) noteNew("tool", t.name, where);
-      if (!values.all && baseToolSpecs.has(`${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`)) continue;
-      if (t.git) fail("dep-pinned", where, `${t.name} does not come from crates.io (installed from git or another registry)`);
-      else if (!t.version || !exact(t.version.replace(/^=/, "")))
-        fail("dep-pinned", where, `${t.name} is installed without an exact version: write ${t.name}@<x.y.z>`);
+      if (!knownTool(t.name)) noteNew("tool", t.name, where);
     }
   }
 
