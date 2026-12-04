@@ -24,30 +24,64 @@
 //!   outside the frustum). A texturized layer draws the area outside the
 //!   frustum too, up to the horizon, and the tiles it keeps only there may
 //!   be evicted over the memory budget.
-//! - user: settled-no-hole-no-double and user: settled-selection-is-sse-rule:
-//!   once settled, whatever loaded in between, the drawn tiles are the
-//!   selection of
-//!   [`explorer::Explorer::select`], which knows only the camera, the config, the
-//!   tiles that failed for good, the tiles the source has no data for and,
-//!   for the rule's exception, which failed tiles have a tile standing in
-//!   for them still built and in view (observed on the app, not computed
-//!   by it), and they cover the view once (a tile with no features covers its area;
-//!   an area the descent budget leaves out, or where neither the selected
-//!   tile nor an ancestor has data, has none); where a selected tile failed
-//!   for good, the uppermost tile on each path under it that was loaded
-//!   (built and reported rendered) when it became so is drawn while it stays
+//! - Once settled, whatever loaded in between, the drawn tiles are the
+//!   selection of [`explorer::Explorer::select`], which knows only the
+//!   camera, the config, the tiles that failed for good, the tiles the
+//!   source has no data for and, for the exception below, which failed
+//!   tiles have a tile standing in for them still built and in view
+//!   (observed on the app, not computed by it), and they cover the view
+//!   once (a tile with no features covers its area; an area the descent
+//!   budget leaves out, or under a selected tile without data that no
+//!   ancestor stands in for, has none); where a selected tile failed for
+//!   good, the uppermost tile on each path under it that was loaded (built
+//!   and reported rendered) when it became so is drawn while it stays
 //!   selected, and nothing else under it is (one with no features covers
 //!   its area too); such tiles in view give it data, so its parent is not
 //!   drawn as the finest data there. A tile the source has no data for
 //!   counts as having no data for the finest-data rule, but nothing drawn
-//!   under it is kept for it. For a texturized layer, a terrain tile where nothing is
-//!   drawn under such a tile drapes no scene of it or of a tile under it;
-//!   a built tile above it may be draped there (the rule's clamp-to-ground
-//!   exception). As in MapLibre, the uppermost loaded tiles stand in for a
-//!   tile without data and none is requested (`_retainLoadedChildren`), and
-//!   the nearest ancestor stands in for a missing tile (`sparse`).
-//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L384-L417
-//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/main/src/source/vector_tile_source.ts
+//!   under it is kept for it. For a texturized layer, a terrain tile where
+//!   nothing is drawn under such a tile drapes no scene of it or of a tile
+//!   under it; a built tile above it may be draped there (the
+//!   clamp-to-ground exception).
+//!
+//!   As with MapLibre's `_retainLoadedChildren`, the uppermost loaded tiles
+//!   under a tile without data stand in for it and none is requested; as
+//!   with its `sparse` option, the nearest ancestor with data stands in for
+//!   a tile the source has no data for. It differs in four ways:
+//!   - Which tiles stand in: every tile loaded under a selected tile that
+//!     failed for good when it became so, hidden and pooled ones included.
+//!     They hold the same data as drawn ones, so what stands in depends on
+//!     what is loaded, not on which tiles earlier passes drew. MapLibre
+//!     takes only loaded tiles among those it holds in view
+//!     (`_inViewTiles`), never one in `_outOfViewCache`. The vector
+//!     traversal still takes only the tiles it drew in the pass before
+//!     ([`known_bugs::KnownBug::KeptHiddenNotRedrawn`]).
+//!   - Which depth: the uppermost loaded tile on each path, at any depth, so
+//!     every path with loaded data shows it, and paths may stand in at
+//!     different levels. MapLibre keeps one level only: the shallowest zoom
+//!     with loaded tiles at most `maxOverzooming` (3) levels below, every
+//!     loaded tile at that zoom and none deeper.
+//!   - The uncovered part: nothing is drawn where the tiles standing in
+//!     leave the failed tile uncovered, and its parent is neither drawn nor
+//!     fetched for it. They give the failed tile data, so the parent is not
+//!     the finest data there, and drawn over them it would draw their area
+//!     twice. Where the level it keeps does not cover the tile
+//!     (`_areDescendentsComplete`), MapLibre also keeps ancestors up to the
+//!     nearest loaded one, fetching the parent of a tile it requested when
+//!     that parent is neither held nor cached. The vector traversal still
+//!     draws and fetches the parent where the parent's other children in
+//!     view have no data ([`known_bugs::KnownBug::ParentDrawnOverKept`]).
+//!   - A tile the source has no data for: its nearest ancestor with data is
+//!     drawn, whole, only where none of that ancestor's children in view has
+//!     data, since it would also draw the area of those that have; elsewhere
+//!     the tile's area stays empty. MapLibre's `sparse` (off by default; a
+//!     missing tile then draws nothing) shows the missing tile's own part of
+//!     its nearest existing ancestor, at most `maxUnderzooming` (10) levels
+//!     up, whatever its siblings hold.
+//!
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L384-L453
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L693-L743
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/source/vector_tile_source.ts#L297-L342
 //! - user: idle-means-settled: a settled view asks for no pass, so the
 //!   view's `idle` event, which waits for no event and no job in flight, can
 //!   follow it.
