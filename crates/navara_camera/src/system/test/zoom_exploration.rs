@@ -5,38 +5,45 @@
 //!
 //! The frontend ([`Frontend`]) mirrors `TerrainSampleCache.get` and
 //! `registerInputEvents` (`web/navara_three/src/pick/terrainSample.ts`,
-//! `web/navara_three/src/input.ts`). A wheel event, a touch start and a
-//! two-finger move carry the point it serves, except a wheel event or a move
-//! while a flight or follow mode moves the camera. It measures again,
-//! blocking, when it has no sample, when the camera turned or moved sideways
-//! since its sample, or when its sample is older than 250 ms with no
-//! readback in flight; otherwise it serves the sample it keeps and starts a
-//! readback of the present view, which lands two frames later or at a
+//! `web/navara_three/src/input.ts`). A wheel event and a touch start carry
+//! the point it serves and start a gesture; a two-finger move carries one
+//! for the zoom only; a wheel event or a move carries none while its own
+//! follow flag is set or a flight it asked for has not reported its end. It
+//! measures again, blocking, when it has no sample, when the sample's point
+//! lies behind the camera or more than a pixel off the view direction (a
+//! sample that hit nothing: once the camera turned or moved sideways), or
+//! when its sample is older than 250 ms with no readback in flight;
+//! otherwise it serves the sample it keeps and starts a readback of the
+//! present view, which lands two frames later or at a
 //! [`Step::RefreshLands`]. What it hits is the terrain (the ellipsoid raised
-//! by 0 or 300 m), something half way to it, a facade 30 m ahead (also when
-//! the view misses the globe), or nothing. Programmatic moves (`moveCamera`,
-//! `setCamera`, `lookAt`, `flyTo`, `rotateAround` each frame, follow mode)
-//! come between inputs, and in the frame of an input after its sample was
-//! measured. Cases start looking down, or looking up from just above the
-//! terrain.
+//! by 0 or 300 m) or a ball it put there when it measured something half way
+//! to the terrain or a facade 30 m ahead (also when the view misses the
+//! globe); or nothing. Programmatic moves (`moveCamera`, `setCamera`,
+//! `lookAt`, `flyTo`, auto-rotation, follow mode) come between inputs, and
+//! in the frame of an input after its sample was measured (also a
+//! `setCamera` that only pitches the view). Cases start looking down,
+//! looking up from just above the terrain, or at a grazing view.
 //!
 //! Rules, each failure message starting with its name:
 //!
-//! - `zoom_never_passes_the_surface`: a frame that only zooms (no
-//!   translation, flight or follow mode moves the camera, and it turns by
-//!   less than 1e-6 rad) and starts above the terrain ends above it, when
-//!   the input that started the zoom carried a point within 1 degree of the
-//!   view ray ahead. Without one (nothing hit, a point the camera passed, or
-//!   one a jump or a translation in the input's frame took off the ray), and
-//!   for a zoom-out looking past the globe, which the engine bounds by the
-//!   ellipsoid below, the engine knows no terrain: the frame then ends above
-//!   the ellipsoid.
+//! - `zoom_never_passes_the_surface`: a frame in which a zoom moved the
+//!   camera (no translation, flight or follow mode did; the frame may also
+//!   turn it) and that starts outside every surface ends outside it, when
+//!   the input that started the zoom carried a point near the view ray as
+//!   the engine saw it (within [`NEAR_VIEW_RAY`] of its distance times the
+//!   tangent of the angle the ray meets the surface at). The surfaces are
+//!   the terrain and, for a zoom-in, the balls the frontend knew of when it
+//!   measured that point; a zoom-out backs toward what no sample measures.
+//!   Without such a point (nothing hit, a point the camera passed, or one a
+//!   jump, a translation or a turn in the input's frame took off the ray),
+//!   and for a zoom-out looking past the globe, which the engine bounds by
+//!   the ellipsoid below, the engine knows no terrain: the frame then ends
+//!   above the ellipsoid.
 //! - `zoom_in_keeps_moving`: a wheel input of deltaY -100 or less that
 //!   carried such a point at least 10 m beyond the near plane, and whose zoom
 //!   runs its 100 ms with no other input or move (outside follow mode, which
-//!   zooms by its own step), takes the camera at least
-//!   20% of the way to the point, less the near plane (one -100 notch moves
-//!   28.6%).
+//!   zooms by its own step), takes the camera at least 20% of the way to the
+//!   point, less the near plane (one -100 notch moves 28.6%).
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera zoom_exploration`.
@@ -64,9 +71,13 @@ const FACADE: f64 = 30.;
 /// About how far a `moveCamera` of amount 1 moves the camera at 60 fps over
 /// the default 500 ms.
 const TRANSLATE_PER_AMOUNT: f64 = 6.9;
-/// A point within this fraction of its distance from the view ray (about 1
-/// degree) measures the present view.
-const NEAR_RAY: f64 = 0.0175;
+/// The engine's `NEAR_VIEW_RAY`: a point stands for the surface at the
+/// center of the view within this share of its distance from the view ray,
+/// times the tangent of the angle the ray meets the surface at (capped at 1).
+const NEAR_VIEW_RAY: f64 = 0.02;
+/// The angle one pixel spans at the center of the rig's 720 px tall canvas
+/// with its 50 degree field of view.
+const PIXEL: f64 = 50. * std::f64::consts::PI / 180. / 720.;
 /// One frame of the examples' auto-rotation, `view.rotateAround(0.002)`.
 const ROTATE_AROUND: f64 = 0.002;
 
@@ -137,6 +148,9 @@ enum SameFrameMove {
     Rotate,
     /// A jump to this many meters above the terrain.
     Jump(Jump, u16),
+    /// `setCamera` where the camera is, pitched down by this many tenths of
+    /// a degree.
+    Pitch(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -169,6 +183,9 @@ enum Step {
     /// The fingers move down (positive) or up by this many pixels, in one
     /// frame: a tilt.
     TwoFingerSwipe(i8),
+    /// The fingers turn about their middle by this many degrees, in one
+    /// frame: a rotation.
+    TwoFingerTurn(i8),
     TouchEnd,
     /// Two fingers come down, and a `moveCamera` forward of `percent` of the
     /// distance to what the frontend measured runs `frames` frames while they
@@ -241,6 +258,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         Just(SameFrameMove::Rotate),
         (generate_jump(), 10u16..=3000)
             .prop_map(|(jump, height)| SameFrameMove::Jump(jump, height)),
+        (2u8..=20).prop_map(SameFrameMove::Pitch),
     ];
     prop_oneof![
         3 => (wheel(), generate_scene()).prop_map(|(delta, scene)| Step::Wheel { delta, scene }),
@@ -252,6 +270,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         4 => (prop_oneof![3 => 1i8..=30, 1 => -30i8..=-1], generate_scene())
             .prop_map(|(dx, scene)| Step::Pinch { dx, scene }),
         1 => prop_oneof![1i8..=20, -20i8..=-1].prop_map(Step::TwoFingerSwipe),
+        1 => prop_oneof![1i8..=10, -10i8..=-1].prop_map(Step::TwoFingerTurn),
         1 => Just(Step::TouchEnd),
         2 => (generate_scene(), 1u8..=200, prop::sample::select(vec![8u8, 14, 30]))
             .prop_map(|(scene, percent, frames)| Step::TranslateInGesture { scene, percent, frames }),
@@ -272,8 +291,9 @@ fn generate_start() -> impl Strategy<Value = Start> {
         prop::sample::select(vec![-41., -80.]),
     );
     let looking_up = (prop::sample::select(vec![1.7, 5.]), Just(20.));
+    let grazing = (Just(10.), prop::sample::select(vec![-0.5, -0.2]));
     (
-        prop_oneof![2 => looking_down, 1 => looking_up],
+        prop_oneof![3 => looking_down, 1 => looking_up, 1 => grazing],
         prop::sample::select(vec![0., 300.]),
     )
         .prop_map(|((height, pitch), raise)| Start {
@@ -283,32 +303,16 @@ fn generate_start() -> impl Strategy<Value = Start> {
         })
 }
 
-/// How the camera moved between two poses, as `cameraMoveBetween`
-/// (`web/navara_three/src/pick/terrainSample.ts`) tells it from the camera's
-/// world matrix.
-#[derive(PartialEq)]
-enum CameraMove {
-    None,
-    /// Along its view direction only.
-    Zoom,
-    Other,
-}
-
-fn camera_move_between(from: &Transform, to: &Transform) -> CameraMove {
-    if from == to {
-        return CameraMove::None;
-    }
+/// `cameraLeftViewRay` (`web/navara_three/src/pick/terrainSample.ts`):
+/// whether the camera turned or moved sideways between two poses.
+fn camera_left_view_ray(from: &Transform, to: &Transform) -> bool {
     if from.rotation.angle_between(to.rotation) > 1e-9 {
-        return CameraMove::Other;
+        return true;
     }
     let moved = to.translation - from.translation;
     let along = moved.dot(from.forward());
     let off = (moved - from.forward() * along).length();
-    if off <= 1e-6 * along.abs().max(1.) {
-        CameraMove::Zoom
-    } else {
-        CameraMove::Other
-    }
+    off > 1e-6 * along.abs().max(1.)
 }
 
 fn radii(raise: f64) -> Vec3 {
@@ -319,6 +323,16 @@ fn radii(raise: f64) -> Vec3 {
 fn above(point: Vec3, raise: f64) -> bool {
     let p = point / radii(raise);
     p.dot(p) > 1.
+}
+
+/// `pointLeftView` (`web/navara_three/src/pick/terrainSample.ts`): whether
+/// `point` lies behind the camera or more than a pixel off its view
+/// direction.
+fn point_left_view(point: Vec3, camera: &Transform) -> bool {
+    let to_point = point - camera.translation;
+    let along = to_point.dot(camera.forward());
+    let off = (to_point - camera.forward() * along).length();
+    along <= 0. || off > PIXEL.tan() * along
 }
 
 /// Distance along the view ray to the ellipsoid raised by `raise` meters,
@@ -336,25 +350,48 @@ fn view_ray_hit(camera: &Transform, raise: f64) -> Option<f64> {
 }
 
 /// Distance along the view ray of `camera` to `point` while the point lies
-/// ahead within [`NEAR_RAY`] of the ray.
+/// ahead and near enough to the ray to stand for the surface at its center:
+/// within [`NEAR_VIEW_RAY`] of its distance times the tangent (at most 1) of
+/// the angle the ray meets the ellipsoid's surface at the point.
 fn along_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
+    let forward = camera.forward();
     let to_point = point - camera.translation;
-    let along = to_point.dot(camera.forward());
-    let off = (to_point - camera.forward() * along).length();
-    (along > 0. && off <= NEAR_RAY * along).then_some(along)
+    let along = to_point.dot(forward);
+    let off = (to_point - forward * along).length();
+    let normal = (point / (radii(0.) * radii(0.))).normalize();
+    let sin = forward.dot(normal).abs().min(1.);
+    let cos = (1. - sin * sin).sqrt();
+    let share = NEAR_VIEW_RAY * sin / cos.max(sin);
+    (along > 0. && off <= share * along.max(1.)).then_some(along)
 }
 
-/// The frontend's side of the terrain samples.
+/// A ball standing for something on the terrain the frontend measured
+/// (something nearer, a facade): its center and radius.
+type Ball = (Vec3, f64);
+
+/// Distance along the view ray of `camera` to `ball`, if it meets it ahead.
+fn ball_hit(camera: &Transform, (center, radius): Ball) -> Option<f64> {
+    let to_center = center - camera.translation;
+    let along = to_center.dot(camera.forward());
+    let off2 = to_center.length_squared() - along * along;
+    let half = (radius * radius - off2).sqrt();
+    let near = along - half;
+    (half.is_finite() && near > 0.).then_some(near)
+}
+
+/// The frontend's side of the terrain samples, and the surfaces it sees.
 struct Frontend {
     raise: f64,
+    /// The balls the frontend measured, part of the surface from then on.
+    balls: Vec<Ball>,
     /// The frontend's clock, in milliseconds.
     now: f64,
     /// The kept sample: the point hit, the camera pose and the time it was
-    /// measured at.
-    sample: Option<(Option<Vec3>, Transform, f64)>,
+    /// measured at, and how many balls there were.
+    sample: Option<(Option<Vec3>, Transform, f64, usize)>,
     /// The readback in flight: the point it hit, the pose it was measured
-    /// at, and the frames since it started.
-    refresh: Option<(Option<Vec3>, Transform, u32)>,
+    /// at, the frames since it started, and how many balls there were.
+    refresh: Option<(Option<Vec3>, Transform, u32, usize)>,
     /// Whether the kept sample came from a readback that landed.
     from_refresh: bool,
 }
@@ -363,6 +400,7 @@ impl Frontend {
     fn new(raise: f64) -> Self {
         Self {
             raise,
+            balls: vec![],
             now: 0.,
             sample: None,
             refresh: None,
@@ -370,47 +408,91 @@ impl Frontend {
         }
     }
 
-    /// The point `scene` puts at the center of the view of `camera`.
-    fn measure(&self, scene: Scene, camera: &Transform) -> Option<Vec3> {
-        let over = above(camera.translation, self.raise);
-        let ground = over.then(|| view_ray_hit(camera, self.raise)).flatten();
+    /// Distance along the view ray to the nearest surface ahead: the
+    /// terrain or a ball.
+    fn hit(&self, camera: &Transform) -> Option<f64> {
+        if !self.outside(camera.translation) {
+            return None;
+        }
+        self.balls
+            .iter()
+            .filter_map(|ball| ball_hit(camera, *ball))
+            .chain(view_ray_hit(camera, self.raise))
+            .reduce(f64::min)
+    }
+
+    /// Whether `point` lies above the terrain and outside every ball.
+    fn outside(&self, point: Vec3) -> bool {
+        self.outside_known(point, self.balls.len())
+    }
+
+    /// Whether `point` lies above the terrain and outside the first `known`
+    /// balls: the ones there were when a sample was measured, of which the
+    /// engine can know.
+    fn outside_known(&self, point: Vec3, known: usize) -> bool {
+        above(point, self.raise)
+            && self.balls[..known]
+                .iter()
+                .all(|(center, radius)| (point - *center).length() > *radius)
+    }
+
+    /// Measures the center of the view of `camera` with `scene` there,
+    /// putting a ball for something nearer or a facade into the world.
+    fn measure(&mut self, scene: Scene, camera: &Transform) -> Option<Vec3> {
+        let ahead = self.hit(camera);
+        let radius = match (scene, ahead) {
+            (Scene::Nearer, Some(d)) => Some((0.5 * d, 0.25 * d)),
+            (Scene::Facade, _) if self.outside(camera.translation) => {
+                Some((ahead.map_or(FACADE, |d| d.min(FACADE)), FACADE))
+            }
+            _ => None,
+        };
+        if let Some((near, radius)) = radius {
+            let center = camera.translation + camera.forward() * (near + radius);
+            self.balls.push((center, radius));
+        }
         let distance = match scene {
-            Scene::Ground => ground,
-            Scene::Nearer => ground.map(|d| 0.5 * d),
-            Scene::Facade => over.then(|| ground.map_or(FACADE, |d| d.min(FACADE))),
             Scene::Miss => None,
+            _ => self.hit(camera),
         };
         distance.map(|d| camera.translation + camera.forward() * d)
     }
 
-    /// `TerrainSampleCache.get` at `camera`.
-    fn get(&mut self, scene: Scene, camera: &Transform) -> Option<Vec3> {
+    /// `TerrainSampleCache.get` at `camera`: the point served, and how many
+    /// balls there were when it was measured.
+    fn get(&mut self, scene: Scene, camera: &Transform) -> (Option<Vec3>, usize) {
         let stale = match self.sample {
             None => true,
-            Some((_, pose, at)) => {
-                camera_move_between(&pose, camera) == CameraMove::Other
-                    || (self.refresh.is_none() && self.now - at > MAX_AGE_MS)
+            Some((point, pose, at, _)) => {
+                let left = match point {
+                    Some(point) => point_left_view(point, camera),
+                    None => camera_left_view_ray(&pose, camera),
+                };
+                left || (self.refresh.is_none() && self.now - at > MAX_AGE_MS)
             }
         };
         if stale {
-            self.sample = Some((self.measure(scene, camera), *camera, self.now));
+            let point = self.measure(scene, camera);
+            self.sample = Some((point, *camera, self.now, self.balls.len()));
             self.from_refresh = false;
         } else if self.refresh.is_none() {
-            self.refresh = Some((self.measure(scene, camera), *camera, 0));
+            let point = self.measure(scene, camera);
+            self.refresh = Some((point, *camera, 0, self.balls.len()));
         }
-        self.sample.and_then(|(point, ..)| point)
+        let (point, .., known) = self.sample.expect("a sample");
+        (point, known)
     }
 
     fn refresh_lands(&mut self) {
-        if let Some((point, pose, _)) = self.refresh.take() {
-            self.sample = Some((point, pose, self.now));
+        if let Some((point, pose, _, known)) = self.refresh.take() {
+            self.sample = Some((point, pose, self.now, known));
             self.from_refresh = true;
         }
     }
 
     fn tick(&mut self) {
         self.now += FRAME;
-        if let Some((.., frames)) = &mut self.refresh {
+        if let Some((_, _, frames, _)) = &mut self.refresh {
             *frames += 1;
             if *frames >= REFRESH_FRAMES {
                 self.refresh_lands();
@@ -421,8 +503,13 @@ impl Frontend {
 
 /// What a zoom input started with.
 struct Zoom {
-    /// It carried a point near the view ray ahead: the frame must stay above
-    /// the terrain.
+    /// The point the engine kept when the input came, and how many balls
+    /// there were when it was measured; none for a zoom-out, which backs
+    /// toward what no sample measures.
+    point: Option<Vec3>,
+    known_balls: usize,
+    /// The point lay near the view ray ahead as the engine saw it: the frame
+    /// must stay outside every surface.
     measured: bool,
     /// For `zoom_in_keeps_moving`: the pose and the distance to the point.
     keeps_moving: Option<(Transform, f64)>,
@@ -470,6 +557,15 @@ reach_states! {
     zoom_in_the_frame_of_a_jump,
     /// A zoom checked against raised terrain within 100 m of it.
     zoom_near_raised_terrain,
+    /// A zoom checked against the surfaces toward a ball the frontend
+    /// measured (something nearer, a facade).
+    zoom_toward_a_ball,
+    /// A zoom checked against the surfaces at a view meeting the terrain at
+    /// less than 2 degrees.
+    zoom_at_a_grazing_view,
+    /// A zoom checked in a frame a `setCamera` pitching the view reached the
+    /// engine after the sample.
+    zoom_in_the_frame_of_a_pitch_change,
     /// A zoom input carrying a point the camera has passed.
     zoom_past_a_measured_point,
     /// A zoom-out looking past the globe with a point kept.
@@ -487,12 +583,16 @@ struct Explorer {
     frontend: Frontend,
     fingers: Option<[navara_math::Vec2; 2]>,
     follow: bool,
-    /// The point the engine keeps: the last one sent.
+    /// The point the engine keeps: the last one sent, and how many balls
+    /// there were when it was measured.
     point: Option<Vec3>,
+    known_balls: usize,
     zoom: Option<Zoom>,
     translated_since_sample: bool,
     /// A jump came while the fingers were down, since their last pinch.
     jumped_in_gesture: bool,
+    /// The flights the frontend has asked for and not yet seen end.
+    pending_flights: Vec<u32>,
     zoomed_out_since_sample: bool,
     next_flight: u32,
     reach: Reach,
@@ -509,23 +609,30 @@ impl Explorer {
             fingers: None,
             follow: false,
             point: None,
+            known_balls: 0,
             zoom: None,
             translated_since_sample: false,
             jumped_in_gesture: false,
+            pending_flights: vec![],
             zoomed_out_since_sample: false,
             next_flight: 1,
             reach: Reach::default(),
         }
     }
 
-    fn inertia(&mut self) -> (Vec3, f32) {
+    /// The translation and its time, and the zoom and its time.
+    fn inertia(&mut self) -> (Vec3, f32, f64, f32) {
         let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
         let inertia = inertias.single(self.rig.app.world()).expect("one camera");
-        (inertia.translate, inertia.translate_time)
+        (
+            inertia.translate,
+            inertia.translate_time,
+            inertia.zoom,
+            inertia.zoom_time,
+        )
     }
 
-    /// Whether a flight owns the camera, as the frontend's pending flights
-    /// tell it.
+    /// Whether a flight owns the camera.
     fn flying(&mut self) -> bool {
         let mut flights = self.rig.app.world_mut().query::<&CameraFlight>();
         flights
@@ -534,10 +641,19 @@ impl Explorer {
             .is_active()
     }
 
+    /// Forgets the flights whose end the engine reported, as the frontend
+    /// settles their promises after the frame.
+    fn read_flight_ends(&mut self) {
+        let mut flights = self.rig.app.world_mut().query::<&CameraFlight>();
+        let flight = flights.single(self.rig.app.world()).expect("one camera");
+        let ended: Vec<u32> = flight.ended.iter().map(|end| end.id).collect();
+        self.pending_flights.retain(|id| !ended.contains(id));
+    }
+
     /// Whether a wheel event or a two-finger move carries a sample now, as
-    /// the frontend tells it from its own follow flag.
+    /// the frontend tells it from its own follow flag and pending flights.
     fn zooms(&mut self) -> bool {
-        !self.follow && !self.flying()
+        !self.follow && self.pending_flights.is_empty()
     }
 
     /// Whether the engine is in follow mode; it ignores turning it off
@@ -546,13 +662,20 @@ impl Explorer {
         self.rig.controller().enable_follow
     }
 
-    fn send_sample(&mut self, scene: Scene) {
+    /// Sends the frontend's sample with an input; a two-finger move's does
+    /// not start a gesture.
+    fn send_sample(&mut self, scene: Scene, starts_gesture: bool) {
         let camera = self.rig.camera();
-        let measured_before = self.frontend.sample.map(|(_, pose, _)| pose);
-        let point = self.frontend.get(scene, &camera);
-        self.rig.send_point(point);
+        let measured_before = self.frontend.sample.map(|(_, pose, ..)| pose);
+        let (point, known) = self.frontend.get(scene, &camera);
+        self.known_balls = known;
+        if starts_gesture {
+            self.rig.send_point(point);
+        } else {
+            self.rig.send_move_point(point);
+        }
         self.point = point;
-        let measured_now = self.frontend.sample.map(|(_, pose, _)| pose);
+        let measured_now = self.frontend.sample.map(|(_, pose, ..)| pose);
         if measured_now != measured_before {
             self.translated_since_sample = false;
             self.zoomed_out_since_sample = false;
@@ -597,6 +720,8 @@ impl Explorer {
             _ => None,
         };
         self.zoom = Some(Zoom {
+            point: self.point,
+            known_balls: if out { 0 } else { self.known_balls },
             measured: along.is_some() && !displaced && !past_the_globe,
             keeps_moving,
             frames: 0,
@@ -613,32 +738,56 @@ impl Explorer {
     /// programmatic move reaches the engine in it.
     fn frame(&mut self, moved: bool) -> Result<(), String> {
         let before = self.rig.camera();
-        let (_, time_before) = self.inertia();
+        let (_, translate_before, _, zoom_time_before) = self.inertia();
         let flying = self.flying();
         let follows = self.engine_follows();
+        let zoom_duration = self.rig.controller().zoom_inertia_duration();
         let input_frame = self.zoom.as_ref().is_some_and(|z| z.frames == 0);
         self.rig.frame(FRAME);
         self.frontend.tick();
+        self.read_flight_ends();
         let after = self.rig.camera();
-        let (translate, time_after) = self.inertia();
-        let translated = translate != Vec3::ZERO && time_after != time_before;
-        let zoom_only = !moved
+        let (translate, translate_after, zoom_step, _) = self.inertia();
+        let translated = translate != Vec3::ZERO && translate_after != translate_before;
+        // Each inertia clears the others, so a zoom that moved the camera in
+        // this frame is the only gesture that did, also in a frame that
+        // turned it.
+        let zoomed = zoom_step != 0. && (input_frame || zoom_time_before < zoom_duration);
+        let checked = zoomed
+            && !(moved && !input_frame)
             && !translated
             && !flying
             && !self.flying()
             && !follows
-            && !self.engine_follows()
-            && before.rotation.angle_between(after.rotation) < 1e-6;
-        let raise = self.start.raise;
+            && !self.engine_follows();
         if let Some(zoom) = &mut self.zoom {
             zoom.frames += 1;
+            // A turn in the input's frame reached the engine before the zoom:
+            // the point counts as the engine saw it, from the view ray the
+            // zoom moves along.
+            if input_frame
+                && matches!(
+                    zoom.moved,
+                    Some(SameFrameMove::Rotate | SameFrameMove::Pitch(_))
+                )
+            {
+                zoom.measured &= zoom
+                    .point
+                    .is_some_and(|point| along_view_ray(point, &after).is_some());
+            }
         }
-        // In the input frame a move reached the engine before the zoom.
-        let same_frame_move = input_frame && self.zoom.as_ref().is_some_and(|z| z.moved.is_some());
-        let checked = zoom_only || (same_frame_move && !flying && !follows);
+        let raise = self.start.raise;
         if let Some(zoom) = self.zoom.as_ref().filter(|_| checked) {
             let reach = &mut self.reach;
-            if zoom.measured && above(before.translation, raise) {
+            if input_frame {
+                reach.zoom_in_the_frame_of_a_pitch_change |=
+                    matches!(zoom.moved, Some(SameFrameMove::Pitch(_)));
+            }
+            if zoom.measured
+                && self
+                    .frontend
+                    .outside_known(before.translation, zoom.known_balls)
+            {
                 if input_frame {
                     reach.pinch_after_translation |= zoom.pinch && self.translated_since_sample;
                     reach.pinch_after_jump |= zoom.pinch && self.jumped_in_gesture;
@@ -647,10 +796,19 @@ impl Explorer {
                         matches!(zoom.moved, Some(SameFrameMove::Rotate));
                     reach.zoom_near_raised_terrain |=
                         raise > 0. && view_ray_hit(&before, raise).is_some_and(|d| d < 100.);
+                    reach.zoom_toward_a_ball |= zoom
+                        .point
+                        .is_some_and(|point| above(point - point.normalize(), raise));
+                    let normal = (before.translation / (radii(0.) * radii(0.))).normalize();
+                    reach.zoom_at_a_grazing_view |=
+                        before.forward().dot(normal).abs() < 2f64.to_radians().sin();
                 }
-                if !above(after.translation, raise) {
+                if !self
+                    .frontend
+                    .outside_known(after.translation, zoom.known_balls)
+                {
                     return Err(format!(
-                        "zoom_never_passes_the_surface: a frame of the zoom started {} frames ago took the camera below the terrain",
+                        "zoom_never_passes_the_surface: a frame of the zoom started {} frames ago took the camera into a surface",
                         zoom.frames - 1
                     ));
                 }
@@ -691,7 +849,7 @@ impl Explorer {
         moved: Option<SameFrameMove>,
     ) -> Result<(), String> {
         if self.zooms() {
-            self.send_sample(scene);
+            self.send_sample(scene, true);
         }
         if let Some(moved) = moved {
             let event = self.same_frame_event(moved);
@@ -710,6 +868,21 @@ impl Explorer {
             }
             SameFrameMove::Rotate => self.rotate_event(),
             SameFrameMove::Jump(jump, height) => self.jump_event(jump, height),
+            SameFrameMove::Pitch(tenths) => {
+                let camera = self.rig.camera();
+                let lle = CRS::Geocentric
+                    .to_lle(WGS84_64, camera.translation, 0.)
+                    .deg();
+                CameraEvent::Change {
+                    position: Some(Vec3::new(lle.lng.val(), lle.lat.val(), lle.height.val())),
+                    orientation: Some(CameraOrientation {
+                        heading: Some(get_heading(&camera)),
+                        pitch: Some(get_pitch(&camera) - tenths as f64 / 10.),
+                        roll: Some(get_roll(&camera)),
+                    }),
+                    distance: None,
+                }
+            }
         }
     }
 
@@ -742,7 +915,7 @@ impl Explorer {
     }
 
     fn fingers_down(&mut self, scene: Scene) -> Result<[navara_math::Vec2; 2], String> {
-        self.send_sample(scene);
+        self.send_sample(scene, true);
         self.touch(navara_input::TouchState::Start, FINGERS);
         self.fingers = Some(FINGERS);
         self.frame(false)?;
@@ -796,6 +969,7 @@ impl Explorer {
                     unreachable!()
                 };
                 self.next_flight += 1;
+                self.pending_flights.push(self.next_flight);
                 CameraEvent::FlyTo {
                     position,
                     orientation,
@@ -853,7 +1027,7 @@ impl Explorer {
                 fingers[1].x += dx as f64;
                 self.fingers = Some(fingers);
                 if self.zooms() {
-                    self.send_sample(scene);
+                    self.send_sample(scene, false);
                 }
                 self.start_zoom(None, dx < 0, None);
                 self.touch(navara_input::TouchState::Move, fingers);
@@ -870,7 +1044,26 @@ impl Explorer {
                 }
                 self.fingers = Some(fingers);
                 if self.zooms() {
-                    self.send_sample(Scene::Ground);
+                    self.send_sample(Scene::Ground, false);
+                }
+                self.touch(navara_input::TouchState::Move, fingers);
+                self.frame(false)?;
+            }
+            Step::TwoFingerTurn(degrees) => {
+                let mut fingers = match self.fingers {
+                    Some(fingers) => fingers,
+                    None => self.fingers_down(Scene::Ground)?,
+                };
+                let middle = (fingers[0] + fingers[1]) * 0.5;
+                let (sin, cos) = (degrees as f64).to_radians().sin_cos();
+                for finger in &mut fingers {
+                    let v = *finger - middle;
+                    *finger = middle
+                        + navara_math::Vec2::new(v.x * cos - v.y * sin, v.x * sin + v.y * cos);
+                }
+                self.fingers = Some(fingers);
+                if self.zooms() {
+                    self.send_sample(Scene::Ground, false);
                 }
                 self.touch(navara_input::TouchState::Move, fingers);
                 self.frame(false)?;
