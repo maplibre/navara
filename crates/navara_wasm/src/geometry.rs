@@ -109,9 +109,6 @@ pub struct TransferablePolylineGeometry {
     /// gradient's ramp is baked over.
     #[wasm_bindgen(getter_with_clone)]
     pub line_progress_range: Option<Vec<f32>>,
-    /// The first index of the lines of polygon rings, which come after the
-    /// other lines.
-    pub ring_index_start: Option<u32>,
 }
 
 #[wasm_bindgen]
@@ -138,7 +135,6 @@ impl TransferablePolylineGeometry {
         line_distance_and_ends: Option<TransferableFloatAttribute>,
         line_progress: Option<TransferableFloatAttribute>,
         line_progress_range: Option<Vec<f32>>,
-        ring_index_start: Option<u32>,
     ) -> Self {
         Self {
             position,
@@ -160,7 +156,6 @@ impl TransferablePolylineGeometry {
             line_distance_and_ends,
             line_progress,
             line_progress_range,
-            ring_index_start,
         }
     }
 }
@@ -191,7 +186,6 @@ impl From<TransferablePolylineGeometry>
             line_progress_range: val
                 .line_progress_range
                 .and_then(|range| Some([*range.first()?, *range.get(1)?])),
-            ring_index_start: val.ring_index_start,
         }
     }
 }
@@ -227,7 +221,6 @@ impl<'a> From<&'a navara_feature_component::render::TransferablePolylineGeometry
             line_distance_and_ends: val.line_distance_and_ends.as_ref().map(|p| p.into()),
             line_progress: val.line_progress.as_ref().map(|p| p.into()),
             line_progress_range: val.line_progress_range.map(|range| range.to_vec()),
-            ring_index_start: val.ring_index_start,
         }
     }
 }

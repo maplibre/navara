@@ -143,51 +143,6 @@ describe("PolylineMesh per-feature blur", () => {
   });
 });
 
-describe("PolylineMesh drape clip", () => {
-  /** A draped mesh whose geometry draws the lines of polygon rings from
-   * index `ringIndexStart` on, after its other lines. */
-  const built = (ringIndexStart: number | undefined) => {
-    const { mesh } = drapedPolyline();
-    const arrays = new Map<number, Float32Array | Uint32Array>([
-      [1, new Float32Array([0, 0, 0, 1, 0, 0, 1, 1, 0])],
-      [2, new Float32Array(12)],
-      [3, new Uint32Array([0, 1, 1, 2])],
-    ]);
-    const take = (handle: number) => arrays.get(handle);
-    Object.assign(mesh.ctx, { buf: { removeF32: take, removeU32: take } });
-    const result = (
-      mesh as unknown as {
-        initGeometry: (m: unknown) => { success: boolean };
-      }
-    ).initGeometry({
-      geometry: {
-        position: { data: 1, size: 3 },
-        right_normal_and_line_length: { data: 2, size: 4 },
-        indices: 3,
-        ring_index_start: ringIndexStart,
-      },
-    });
-    expect(result.success).toBe(true);
-    return mesh;
-  };
-  // A MapLibre `line` layer draws lines and polygon rings.
-  const material = {
-    geometryTypes: ["line", "polygon"],
-    width: 6,
-    maxWidth: 1000,
-  } as unknown as PolylineMaterial;
-
-  it("keeps the lines of polygon rings inside their tile, not the other lines", () => {
-    const both = built(2);
-    both._update(material, true);
-    expect(both.drapeTileClipStart).toBe(2);
-
-    const lines = built(undefined);
-    lines._update(material, true);
-    expect(lines.drapeTileClipStart).toBeUndefined();
-  });
-});
-
 describe("PolylineMesh gradient", () => {
   const materialWithGradient = (
     gradient: { progress: number; color: number; opacity?: number }[],

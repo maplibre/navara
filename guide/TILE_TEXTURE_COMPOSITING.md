@@ -159,38 +159,36 @@ slot:
     `NormalBlending + transparent: false` to no blending), a sub-1
     per-feature opacity would land STRAIGHT in the target and the divide
     would brighten it by 1/α.
-  - **Sources draw only inside the texels they claimed where a copy would
-    differ.** Sources overlap: a vector tile carries its neighbors' features
+  - **A translucent layer's sources draw only inside the texels they
+    claimed.** Sources overlap: a vector tile carries its neighbors' features
     in a buffer past its edge, and a coarser ancestor backing one region
     spans the finer sources too. Drawn twice, a translucent layer blends
-    twice along every tile seam, and a polygon outline runs along the edge
-    where the tile clip cut its ring, inside the neighbor's square. So in a
-    layer with a `transparent` mesh (`TileScene.hasTransparentMesh`, read
-    from `DrapeBakedMesh.drapeTransparent` since the bake material itself
-    always blends), every mesh is clipped; in an opaque layer only the lines
-    of polygon rings, and only when a source's square covers part of the
-    target (Geographic terrain). A draped polyline's flat geometry draws its
-    rings (`PolylineFlags::RING`) after its other lines, from
-    `DrapeBakedMesh.drapeTileClipStart` on (`TileScene.hasTileClippedMesh`),
-    and the bake draws the two parts of the draw range apart. Other opaque
-    lines stay unclipped: their copies match, and a cap or side reaching
-    over the edge from the neighbor's buffer must be drawn. The
-    flags are cached until the scene's `revision` moves. Each clipped source
-    first draws a color-less quad over its own `[-1, 1]` square that writes
-    its stencil ref where no earlier source wrote one, then draws its scene
-    with the stencil test equal to that ref. Sources go finest first with
-    descending refs, so an ancestor fills only what the finer sources left.
-    A blend mode cannot replace this: it sees only the color already in the
-    target, not which source drew it, and an ancestor's simplified outline
-    doesn't match the finer copy anyway.
+    twice along every tile seam; an opaque duplicate only covers an identical
+    texel. So in a layer with a `transparent` mesh
+    (`TileScene.hasTransparentMesh`, read from `DrapeBakedMesh.drapeTransparent`
+    since the bake material itself always blends, and cached until the
+    scene's `revision` moves), each source first draws a color-less quad over its own
+    `[-1, 1]` square that writes its stencil ref where no earlier source
+    wrote one, then draws its scene with the stencil test equal to that ref. Sources go finest
+    first with descending refs, so an ancestor fills only what the finer
+    sources left. A blend mode cannot replace this: it sees only the color
+    already in the target, not which source drew it, and an ancestor's
+    simplified outline doesn't match the finer copy anyway. An opaque layer
+    draws unclipped, coarser sources first and each source's fills and lines
+    in one pass, so a cap or side reaching over the edge from the neighbor's
+    buffer is drawn. The lines it draws from polygon rings come without the
+    edges the tile clip cut along its rectangle (`draped_ring_boundary_runs`,
+    for GeoJSON at the index's buffer, for vector tiles at the tile's sides),
+    as those would show inside the neighbor's square.
   - **Pick bakes bypass MSAA** (`antialias: false`, driven by
     `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
-    exist. They render straight into the slot RT, hard-edged. That RT has no
-    stencil, so where a source's square covers part of the target, what the
-    display bake clips draws through the scissor set to its square, coarser
-    sources first: a ring's clip edge leaves no ids on a neighbor's texels,
-    and a line's cap that shows past the edge can be picked there.
+    exist. They render straight into the slot RT, hard-edged; an opaque
+    layer in the display bake's order. That RT has no stencil, so a
+    translucent layer draws coarser sources first, and each source whose
+    square covers part of the target clears its square through the scissor
+    before drawing inside it, which leaves each texel to the source the
+    display's claims give it.
 
   Do NOT batch a slot's sources into a single `render()` by reparenting their
   scenes under one wrapper: `TileScene`s live as children of their

@@ -389,7 +389,6 @@ export class PolylineMesh
     }
 
     geometry.setIndex(new BufferAttribute(indices, 1));
-    this.drapeTileClipStart = g.ring_index_start ?? undefined;
     // geometry.computeVertexNormals();
 
     // The renderer lazily calls computeBoundingSphere(), which reads
@@ -821,11 +820,6 @@ export class PolylineMesh
   /** See {@link DrapeBakedMesh}. A draped line's width follows the zoom. */
   readonly drapeZoomDependent = true;
 
-  /** See {@link DrapeBakedMesh}. The lines of polygon rings run along the
-   * edges where the tile clip cut their polygons; only a draped line's flat
-   * geometry sets it. */
-  drapeTileClipStart: number | undefined;
-
   get emissiveColor(): number {
     return this.getEnhancer().states().emissiveColor;
   }
@@ -881,7 +875,6 @@ export class PolylineMesh
     cloned._pendingLineProgress = this._pendingLineProgress;
     cloned._hasLineProgress = this._hasLineProgress;
     cloned._lineProgressRange = this._lineProgressRange;
-    cloned.drapeTileClipStart = this.drapeTileClipStart;
     cloned._gradientStops = this._gradientStops;
     cloned._packedGradient = this._packedGradient;
     return cloned;

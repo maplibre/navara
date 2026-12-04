@@ -48,11 +48,6 @@ export class ConstructedPolylineGeometryLike {
    * no value is known.
    */
   line_progress_range: [number, number] | undefined;
-  /**
-   * The first index of the lines of polygon rings, which come after the other
-   * lines. Undefined without rings.
-   */
-  ring_index_start: number | undefined;
 
   constructor(t: ConstructedPolylineGeometry) {
     const extent = t.extent;
@@ -102,6 +97,5 @@ export class ConstructedPolylineGeometryLike {
     this.line_progress_size = t.line_progress_size();
     const range = t.lineProgressRange;
     this.line_progress_range = range ? [range[0], range[1]] : undefined;
-    this.ring_index_start = t.ringIndexStart;
   }
 }

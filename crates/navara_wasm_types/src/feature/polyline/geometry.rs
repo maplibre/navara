@@ -8,7 +8,6 @@ pub struct ConstructedPolylineGeometry {
     geometry: PolylineGeometry,
     line_length: Option<f64>,
     line_progress_range: Option<[f32; 2]>,
-    ring_index_start: Option<u32>,
 }
 
 impl ConstructedPolylineGeometry {
@@ -18,15 +17,7 @@ impl ConstructedPolylineGeometry {
             geometry,
             line_length: None,
             line_progress_range: None,
-            ring_index_start: None,
         }
-    }
-
-    /// Sets the first index of the lines of polygon rings, which the
-    /// geometry draws after its other lines.
-    pub fn with_ring_index_start(mut self, start: Option<u32>) -> Self {
-        self.ring_index_start = start;
-        self
     }
 
     /// Sets the range of the known values of the geometry's `line_progress`.
@@ -64,13 +55,6 @@ impl ConstructedPolylineGeometry {
     #[wasm_bindgen(getter, js_name = lineProgressRange)]
     pub fn line_progress_range(&self) -> Option<Vec<f32>> {
         self.line_progress_range.map(|range| range.to_vec())
-    }
-
-    /// The first index of the lines of polygon rings, which come after the
-    /// geometry's other lines; `undefined` without rings.
-    #[wasm_bindgen(getter, js_name = ringIndexStart)]
-    pub fn ring_index_start(&self) -> Option<u32> {
-        self.ring_index_start
     }
 }
 
