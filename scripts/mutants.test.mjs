@@ -43,7 +43,14 @@
 //   dropped, the escaping dropped, and each of * ? [ ] { } ( ) \ left
 //   unescaped (9), caught by "Stryker's sandbox leaves out what git ignores
 //   ..."; --others or --exclude-standard dropped (git exits 128), caught by
-//   that test and 9 others.
+//   that test and 9 others. Caught by "Stryker's sandbox stands where the
+//   package stands ...": the sandbox back in the package (.stryker-tmp), only
+//   the package's parent mirrored, the sandbox one level too deep, every
+//   level listing the repository root, the mirror left behind, tsconfigFile
+//   left out (Stryker rewrites the tsconfig paths again), the mirror made
+//   under tmpdir() without its real path; the package itself linked (that
+//   test and 9 others), the cleanup removing what the links point to (that
+//   test and 3 others).
 // Equivalent, so not caught: `core.quotePath=false` alone (`-z` never
 // quotes), the prefix flags alone or `diff.noprefix=false` alone (each sets
 // the prefixes), `color.ui=never` alone (`--no-color`).
@@ -55,6 +62,7 @@ import {
   mkdirSync,
   mkdtempSync,
   readFileSync,
+  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
@@ -97,9 +105,25 @@ process.exit(Number(env.FAKE_CARGO_EXIT || 0));
 
 const FAKE_STRYKER = `#!/usr/bin/env node
 const fs = require("node:fs");
+const path = require("node:path");
 const env = process.env;
 const config = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate, ignorePatterns: config.ignorePatterns }) + "\\n");
+// Like Stryker: a sandbox made inside tempDirName, removed with tempDirName
+// if that is left empty. FAKE_STRYKER_RESOLVE names paths to resolve from it.
+const tempDirName = path.resolve(config.tempDirName);
+fs.mkdirSync(tempDirName, { recursive: true });
+const tempDirIsReal = fs.realpathSync(tempDirName) === tempDirName;
+const sandbox = fs.mkdtempSync(path.join(tempDirName, "sandbox-"));
+const real = (p) => { try { return fs.realpathSync(path.join(sandbox, p)); } catch { return null; } };
+const resolved = (env.FAKE_STRYKER_RESOLVE || "").split(",").filter(Boolean).map(real);
+const self = real(path.join("..", path.basename(process.cwd())));
+// Stryker rewrites the tsconfig paths that leave the package for a sandbox two
+// levels below it, starting from the file tsconfigFile names.
+const tsconfig = path.resolve(config.tsconfigFile ?? "tsconfig.json");
+const rewritesTsconfig = fs.existsSync(tsconfig) && fs.statSync(tsconfig).isFile();
+fs.rmSync(sandbox, { recursive: true });
+if (fs.readdirSync(tempDirName).length === 0) fs.rmdirSync(tempDirName);
+fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate, ignorePatterns: config.ignorePatterns, tempDirName, tempDirIsReal, resolved, self, rewritesTsconfig }) + "\\n");
 if (env.FAKE_STRYKER_NO_REPORT) process.exit(0);
 const statuses = (env.FAKE_STRYKER_STATUSES || "Killed").split(",");
 const mutants = statuses.map((status, i) => ({
@@ -418,6 +442,47 @@ test("Stryker's sandbox leaves out what git ignores in the package, such as a fi
     "/src/new/debug.log",
   ]);
   assert.deepEqual(r.calls[0].mutate.toSorted(), ["src/new/n.ts", "src/x.ts:1-1"]);
+});
+
+test("Stryker's sandbox stands where the package stands, so paths out of the package reach the repository", (t) => {
+  // A package's vite config imports ../vite.config.common, its tsconfig
+  // extends ../tsconfig.common.json, and its tests may import
+  // ../../<other package>/src.
+  const { root, run } = repo(t, {
+    files: {
+      ...tsChange,
+      "web/q/src/y.ts": "export const y = 2;\n",
+      "web/p/tsconfig.json": '{ "extends": "../tsconfig.common.json" }\n',
+      "web/tsconfig.common.json": "{}\n",
+    },
+  });
+  const paths = ["../br/src/z.ts", "../tsconfig.common.json", "../../README.md", "../../crates/a/src/lib.rs"];
+  // A temporary directory reached through a symlink, as /var/folders is on macOS.
+  const tmp = mkdtempSync(join(tmpdir(), "mutants-tmp-"));
+  t.after(() => rmSync(tmp, { recursive: true, force: true }));
+  mkdirSync(join(tmp, "real"));
+  symlinkSync(join(tmp, "real"), join(tmp, "link"));
+  const r = run(["--ts"], { FAKE_STRYKER_RESOLVE: paths.join(","), TMPDIR: join(tmp, "link") });
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.calls.length, 2);
+  for (const call of r.calls) {
+    assert.deepEqual(
+      call.resolved,
+      ["web/br/src/z.ts", "web/tsconfig.common.json", "README.md", "crates/a/src/lib.rs"].map((p) => realpathSync(join(root, p))),
+    );
+    // Those paths stay as they are: Stryker would rewrite them for a sandbox
+    // inside the package.
+    assert.equal(call.rewritesTsconfig, false);
+    // vitest finds the tests related to a mutated file by its real path.
+    assert.equal(call.tempDirIsReal, true);
+    // The package itself is not linked: the sandbox stands in for it.
+    assert.equal(call.self, null);
+    // The links are gone after the run, and what they pointed to is kept.
+    assert.equal(existsSync(dirname(call.tempDirName)), false);
+  }
+  for (const p of ["web/p/src/x.ts", "web/q/src/y.ts", "README.md", "crates/a/src/lib.rs", "node_modules/.bin/stryker"]) {
+    assert.ok(existsSync(join(root, p)), p);
+  }
 });
 
 test("test-management.md installs the cargo-mutants version the script reads", () => {

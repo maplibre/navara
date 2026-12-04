@@ -24,8 +24,19 @@
 // that is missing, of another version or failed. Prints one summary line per
 // package.
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { dirname, join, relative, resolve } from "node:path";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
@@ -250,6 +261,27 @@ function gitIgnored(dir) {
   return nul(out).map((p) => `/${p.replace(/[*?[\]{}()\\]/g, "\\$&")}`);
 }
 
+/**
+ * Stryker's `tempDirName` for a package: the package's parent in a copy of the
+ * repository under `mirror` made of symlinks, without the package itself.
+ * Stryker makes its sandbox there, so paths that leave the package (a vite
+ * config's `../vite.config.common`, a test's `../../navara_three/src`) reach
+ * the repository from the sandbox as they do from the package.
+ */
+function sandboxParent(dir, mirror) {
+  let real = ROOT;
+  let link = mirror;
+  for (const segment of relative(ROOT, dir).split(sep)) {
+    mkdirSync(link, { recursive: true });
+    for (const entry of readdirSync(real)) {
+      if (entry !== segment) symlinkSync(join(real, entry), join(link, entry));
+    }
+    real = join(real, segment);
+    link = join(link, segment);
+  }
+  return dirname(link);
+}
+
 function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
   const stryker = join(ROOT, "node_modules/.bin/stryker");
   if (!existsSync(stryker)) {
@@ -273,18 +305,25 @@ function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
     mkdirSync(dirname(reportFile), { recursive: true });
     rmSync(reportFile, { force: true });
     const configFile = reportFile.replace(/\.json$/, ".stryker.json");
+    const ignorePatterns = gitIgnored(dir);
+    // A real path: vitest finds the tests related to a mutated file by it.
+    const mirror = mkdtempSync(join(realpathSync(tmpdir()), "navara-mutants-"));
     writeFileSync(
       configFile,
       JSON.stringify({
         testRunner: "vitest",
         plugins: ["@stryker-mutator/vitest-runner"],
         mutate,
-        ignorePatterns: gitIgnored(dir),
+        ignorePatterns,
         reporters: ["json", "clear-text"],
         jsonReporter: { fileName: reportFile },
         clearTextReporter: { reportMutants: false },
         timeoutFactor: Number(timeoutMultiplier),
-        tempDirName: ".stryker-tmp",
+        tempDirName: sandboxParent(dir, mirror),
+        // Names no file, so Stryker leaves the tsconfig paths that leave the
+        // package as they are: it would rewrite them for a sandbox two
+        // levels below the package.
+        tsconfigFile: "",
         concurrency: 2,
       }),
     );
@@ -292,6 +331,8 @@ function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
       cwd: dir,
       stdio: ["ignore", "inherit", "inherit"],
     });
+    // Removes the links, not what they point to.
+    rmSync(mirror, { recursive: true, force: true });
     if (run.status !== 0 || !existsSync(reportFile)) {
       console.error(`StrykerJS failed for ${target} (exit ${run.status})`);
       ok = false;
