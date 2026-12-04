@@ -171,7 +171,7 @@ function serializeMaterials(layerDesc: LayerDescription): string {
 }
 
 /** MapLibre's default `maxzoom` of a `geojson` source. */
-const GEOJSON_MAXZOOM_DEFAULT = 18;
+const GEOJSON_MAXZOOM_DEFAULT: number = v8.source_geojson.maxzoom.default;
 
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private sources: Map<string, Source> = new Map<string, Source>();
