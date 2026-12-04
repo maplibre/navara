@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { registerInputEvents } from "./input";
 
-function setup(wheelZooms: boolean) {
+function setup(zooms: boolean) {
   const input = vi.fn();
   const element = document.createElement("div");
   // Reading the sample may block on a GPU readback.
@@ -15,9 +15,24 @@ function setup(wheelZooms: boolean) {
     element,
     getTerrainSample,
     () => true,
-    () => wheelZooms,
+    () => zooms,
   );
   return { input, element, getTerrainSample, dispose };
+}
+
+/** A touchmove of the fingers at `x` (one per finger), the first one moved. */
+function touchmove(x: number[]): Event {
+  const touches = x.map((clientX, identifier) => ({
+    clientX,
+    clientY: 10,
+    identifier,
+  }));
+  const event = new Event("touchmove", { cancelable: true });
+  Object.defineProperty(event, "touches", { value: touches });
+  Object.defineProperty(event, "changedTouches", {
+    value: touches.slice(0, 1),
+  });
+  return event;
 }
 
 describe("registerInputEvents", () => {
@@ -35,6 +50,37 @@ describe("registerInputEvents", () => {
         terrain_sample: { point: [1, 2, 3] },
       }),
     );
+  });
+
+  it("sends the terrain sample with a two-finger move that may pinch", () => {
+    const view = setup(true);
+    dispose = view.dispose;
+    view.element.dispatchEvent(touchmove([100, 200]));
+    expect(view.getTerrainSample).toHaveBeenCalledTimes(1);
+    expect(view.input).toHaveBeenCalledWith({
+      type: "touchmove",
+      x: 100,
+      y: 10,
+      id: 0,
+      terrain_sample: { point: [1, 2, 3] },
+    });
+  });
+
+  it("does not measure for a one-finger move or a pinch that cannot zoom", () => {
+    const one = setup(true);
+    one.element.dispatchEvent(touchmove([100]));
+    expect(one.getTerrainSample).not.toHaveBeenCalled();
+    expect(one.input).toHaveBeenCalledWith({
+      type: "touchmove",
+      x: 100,
+      y: 10,
+      id: 0,
+    });
+    one.dispose();
+    const view = setup(false);
+    dispose = view.dispose;
+    view.element.dispatchEvent(touchmove([100, 200]));
+    expect(view.getTerrainSample).not.toHaveBeenCalled();
   });
 
   it("does not measure for a wheel event that cannot zoom", () => {

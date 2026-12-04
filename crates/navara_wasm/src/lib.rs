@@ -174,10 +174,10 @@ impl Core {
         };
 
         // The frontend attaches a sample to the events that start a gesture
-        // or zoom, unless it cannot apply.
+        // or zoom and to two-finger moves, unless zoom cannot apply.
         if matches!(
             input.r#type,
-            InputType::MouseDown | InputType::Wheel | InputType::TouchStart
+            InputType::MouseDown | InputType::Wheel | InputType::TouchStart | InputType::TouchMove
         ) && let Some(sample) = &input.terrain_sample
         {
             self.app

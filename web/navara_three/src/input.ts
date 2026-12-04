@@ -8,9 +8,9 @@ export function registerInputEvents(
   element: HTMLElement,
   getTerrainSample?: () => TerrainSample,
   isZoomEnabled?: () => boolean,
-  /** Whether a wheel event zooms with the terrain sample now: zoom is
-   * enabled and no flight or follow mode moves the camera. */
-  wheelZooms?: () => boolean,
+  /** Whether a wheel event or a pinch zooms with the terrain sample now:
+   * zoom is enabled and no flight or follow mode moves the camera. */
+  zooms?: () => boolean,
 ): () => void {
   let mouseEvent:
     | {
@@ -20,7 +20,7 @@ export function registerInputEvents(
     | undefined;
 
   // The surface point at the center of the view, sent with the events that
-  // start a gesture or zoom.
+  // start a gesture or zoom and with two-finger moves.
   const terrainSample = () =>
     getTerrainSample ? { terrain_sample: getTerrainSample() } : {};
 
@@ -96,12 +96,17 @@ export function registerInputEvents(
   const touchmove = (event: TouchEvent) => {
     event.preventDefault();
 
+    // A two-finger move may pinch: measured again whenever the camera moved
+    // since, so the zoom scales with the surface from where the camera is.
+    const sample =
+      event.touches.length >= 2 && (zooms?.() ?? true) ? terrainSample() : {};
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchmove",
         x: touch.clientX,
         y: touch.clientY,
         id: touch.identifier,
+        ...sample,
       });
     }
   };
@@ -116,7 +121,7 @@ export function registerInputEvents(
       y: event.deltaY,
       // Measuring may block on a GPU readback: skip it when the wheel does
       // not zoom with it.
-      ...((wheelZooms?.() ?? true) ? terrainSample() : {}),
+      ...((zooms?.() ?? true) ? terrainSample() : {}),
     });
   };
 
