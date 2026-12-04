@@ -180,6 +180,9 @@ jobs:
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
           tool: ${{ steps.tools.outputs.list }}
+          # Only the action's manifest, with its checksums: a version it does
+          # not list fails instead of being installed another way.
+          fallback: none
 
       # The bindgen tasks silently skip wasm-opt when it is missing, which is
       # fine for CI tests but not for release artifacts. Install binaryen and

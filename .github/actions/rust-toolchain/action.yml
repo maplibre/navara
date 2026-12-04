@@ -15,6 +15,12 @@ runs:
           echo "::error file=rust-toolchain.toml::no channel = \"x.y.z\" read from rust-toolchain.toml (got \"$channel\")"
           exit 1
         fi
+        for key in targets components; do
+          if grep -qE "^$key *=" rust-toolchain.toml && [ -z "$(value "$key")" ]; then
+            echo "::error file=rust-toolchain.toml::no $key read from rust-toolchain.toml: write it on one line, $key = [\"…\"]"
+            exit 1
+          fi
+        done
         {
           echo "channel=$channel"
           echo "targets=$(value targets)"
