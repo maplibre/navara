@@ -1,6 +1,6 @@
 ---
 name: Feature request
-about: Suggest an idea or improvement
+about: "Suggest an idea or improvement. Writing it with an AI agent? Use the navara-issue skill (skills/navara-issue in @navaramap/three)."
 title: ""
 labels: enhancement
 assignees: ""

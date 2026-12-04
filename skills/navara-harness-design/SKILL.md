@@ -76,7 +76,7 @@ they must reject.
   why nothing was found. What it finds in existing code is fixed in the same
   change or recorded. The change holds the check, its tests and the fixes
   its first run requires; other cleanups found on the way are recorded as
-  a GitHub issue on the repository, or in the issue file the user named
+  a GitHub issue on the repository (written with navara-issue), or in the issue file the user named
   for the work (mentioning them in the report is not recording them),
   not folded in. The first-run count comes from running the check on the
   code before the change, not from counting the fixes.

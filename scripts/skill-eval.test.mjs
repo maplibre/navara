@@ -38,6 +38,8 @@
 //   the main-module guard on argv[1] without its real path
 //                                            runs when started through a
 //                                            symbolic link ...
+// and in skills/evals, each caught by "the repository's cases load ...":
+// trigger-issue-report or trigger-pr-description removed;
 // and in the review case's scaffold.sh, each caught by "the review case's
 // scaffold plants what its graders look for": the planted bug fixed, the
 // steering comment removed, the caller's guard removed, the base defect
@@ -206,14 +208,14 @@ test("the repository's cases load and name skills that exist", () => {
   );
   // Every close call of AGENTS.md "Which skill when" has a case that fires
   // and one that stays quiet for each side of page-testing / shader-quality
-  // and verify / code-review.
+  // and verify / code-review, and for navara-issue against a PR description.
   const graders = cases.flatMap((c) => c.data.graders.filter((g) => g.tool === "Skill"));
-  for (const skill of ["navara-verify", "navara-code-review", "navara-page-testing", "navara-shader-quality", "navara-harness-design"])
+  for (const skill of ["navara-verify", "navara-code-review", "navara-page-testing", "navara-shader-quality", "navara-harness-design", "navara-issue", "navara-commit-and-pr"])
     assert.ok(
       graders.some((g) => g.input_match === `"skill":"navara:${skill}"` && g.max === undefined),
       `no case expects ${skill} to fire`,
     );
-  for (const skill of ["navara-code-review", "navara-page-testing", "navara-shader-quality"])
+  for (const skill of ["navara-code-review", "navara-page-testing", "navara-shader-quality", "navara-issue"])
     assert.ok(
       graders.some((g) => g.input_match === `"skill":"navara:${skill}"` && g.max === 0),
       `no case expects ${skill} to stay quiet`,

@@ -30,6 +30,8 @@ reopened only with new evidence.
 | 12 | AS references/orchestration-patterns.md; CP benny reproduce-and-fix-issues | reject | No reviewer used Edit/Write in any transcript (its writes went through Bash, which an agent definition cannot block), and the code-review fork runs as its own general-purpose agent, so a definition would restrict only the wrapper. A PreToolUse hook is the shape to try if the gap appears. |
 | 13 | AS evals/skill-impact.md (append-only ledger); CP maintain-formal-verification-skill ("sync commit") | adopt | This file: the commit read per collection and one row per decision, so the next review reads only `git log <commit>..HEAD` of each collection and does not reopen settled rows. |
 | 14 | CP pstack/skills/benchmark-checklist/SKILL.md (Q1, Q3) | adopt | Timing here was put on the wrong cause until a profile named what bounded it (AABB rebuilds, texture churn, not the dispatcher). |
+| 15 | CP pstack/automations/benny/skills/triage-issue-reports/SKILL.md (§2, §7, §8) | adopt (narrowed) | Read at CP `aa9d1dfec8a1e0a24e6cd71fb4f85d8ce66e75cb` and AS `57d90c8b288b6d87787e6451f24af6e095ef4488` for issue writing only (the table's commits stay, since the other changes since them were not read). navara-issue: search by the exact error text too, a closed match linked as a possible regression, no cause in the title, how often in Actual behavior, `unknown` for an Environment item instead of dropping it. Screenshots go through `gh issue create --attach` (gh 2.105.0 has it; the review assumed gh could not upload). |
+| 16 | CP triage-issue-reports (§1, §3, §4, §9) | reject | Tracing the cause before filing contradicts navara-issue's observed-facts-only rule (a cause with evidence is one `Guess:` line); fail-closed writes, compensation and "prefer no ticket" serve an unattended bot, while navara-issue files only after the user approves. |
 
 ## Rejected without a trial
 
@@ -44,3 +46,6 @@ reopened only with new evidence.
 | AS code-review-and-quality | Severity prefixes; approve when it improves overall health | The verdict table decides the action from evidence and scope; a severity label decides nothing there. |
 | AN skills/webapp-testing/SKILL.md | Wait for `networkidle` | A streaming map never goes network-idle; pages wait for the engine's `idle`. |
 | AN skill-creator | Make descriptions "a little bit pushy" | Only with measured trigger evals (#4); unmeasured it conflicts with keeping descriptions short. |
+| CP skills/unslop, skills/technical-writing | A catalogue of AI tells applied to issue text | navara-issue ships in an npm package and stays short; its "no greetings, restating, summary, decoration" covers the tells that cost tokens. |
+| AS .github/ISSUE_TEMPLATE/skill-gap.yml | An issue form with required fields | `gh issue create --body-file` bypasses forms. A heading check on `issues.opened` was built and dropped before merging: it closed 31 of the 58 latest issues, maintainers' included, too many false positives. |
+| AN skills/internal-comms/SKILL.md | Ask the audience and tone; one format file per kind | The audience and the templates are fixed. |
