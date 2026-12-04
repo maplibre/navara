@@ -27,6 +27,9 @@ version can be read and checked:
   installed ones, and a workflow feeds `taiki-e/install-action` from
   `node scripts/tools.mjs list <crate>`. wasm-bindgen-cli is not in the
   table: it takes the version `Cargo.lock` gives the wasm-bindgen crate.
+  The workflows install only versions the pinned `taiki-e/install-action`'s
+  manifest lists (`fallback: none`): a bump past it bumps install-action in
+  the same PR.
 - **An npm package's tool**: a devDependency in `package.json`.
 - **The Rust toolchain**, its targets and components: `rust-toolchain.toml`,
   which CI installs from (`.github/actions/rust-toolchain`).
