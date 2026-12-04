@@ -37,6 +37,13 @@
 //   version accepted (2), StrykerJS missing accepted while Rust targets
 //   pass, a bad --timeout-multiplier accepted, test-management.md installing
 //   another cargo-mutants version than the script reads.
+// Stryker's sandbox
+//   ignorePatterns left out, git ls-files run at the repository root instead
+//   of the package, its --directory, --ignored or -z dropped, the leading /
+//   dropped, the escaping dropped, and each of * ? [ ] { } ( ) \ left
+//   unescaped (9), caught by "Stryker's sandbox leaves out what git ignores
+//   ..."; --others or --exclude-standard dropped (git exits 128), caught by
+//   that test and 9 others.
 // Equivalent, so not caught: `core.quotePath=false` alone (`-z` never
 // quotes), the prefix flags alone or `diff.noprefix=false` alone (each sets
 // the prefixes), `color.ui=never` alone (`--no-color`).
@@ -49,6 +56,7 @@ import {
   mkdtempSync,
   readFileSync,
   rmSync,
+  symlinkSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -91,7 +99,7 @@ const FAKE_STRYKER = `#!/usr/bin/env node
 const fs = require("node:fs");
 const env = process.env;
 const config = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
-fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate }) + "\\n");
+fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate, ignorePatterns: config.ignorePatterns }) + "\\n");
 if (env.FAKE_STRYKER_NO_REPORT) process.exit(0);
 const statuses = (env.FAKE_STRYKER_STATUSES || "Killed").split(",");
 const mutants = statuses.map((status, i) => ({
@@ -382,6 +390,34 @@ test("a missing StrykerJS exits 2, also when the Rust targets pass", (t) => {
   assert.equal(r.status, 2);
   assert.match(r.out, /^rust a: 1 caught/m);
   assert.match(r.err, /StrykerJS is missing/);
+});
+
+test("Stryker's sandbox leaves out what git ignores in the package, such as a fixture checkout", (t) => {
+  // Stryker copies every file it does not ignore, and its copyFile fails on a
+  // symlink to a directory, as in the MapLibre render tests' checkout.
+  const odd = "a*b?[c]{d}(e)\\f.log";
+  const { root, run } = repo(t, {
+    files: {
+      ...tsChange,
+      "web/p/.gitignore": "checkout/\n*.log\n",
+      "web/p/checkout/tiles/sparse/0.mvt": "tile\n",
+      [`web/p/${odd}`]: "log\n",
+      "web/p/src/new/n.ts": "export const n = 1;\n",
+      "web/p/src/new/debug.log": "log\n",
+    },
+  });
+  symlinkSync("sparse", join(root, "web/p/checkout/tiles/sparse204"));
+  const r = run(["--ts"]);
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.calls.length, 1);
+  // Anchored at the package, an ignored directory as one entry, glob
+  // characters escaped; the new source beside an ignored file stays in.
+  assert.deepEqual(r.calls[0].ignorePatterns?.toSorted(), [
+    "/a\\*b\\?\\[c\\]\\{d\\}\\(e\\)\\\\f.log",
+    "/checkout/",
+    "/src/new/debug.log",
+  ]);
+  assert.deepEqual(r.calls[0].mutate.toSorted(), ["src/new/n.ts", "src/x.ts:1-1"]);
 });
 
 test("test-management.md installs the cargo-mutants version the script reads", () => {

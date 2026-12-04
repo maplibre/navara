@@ -236,6 +236,20 @@ function mutateRanges(base, dir, files, untracked) {
   return entries;
 }
 
+/**
+ * Stryker `ignorePatterns` for what git ignores in a package. Stryker copies
+ * every other file into its sandbox, and its copyFile fails on a symlink to a
+ * directory, which fixture checkouts hold (the MapLibre render tests').
+ */
+function gitIgnored(dir) {
+  const out = execFileSync(
+    "git",
+    [...GIT_CONFIG, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory"],
+    { cwd: dir, encoding: "utf8", maxBuffer: 1 << 28 },
+  );
+  return nul(out).map((p) => `/${p.replace(/[*?[\]{}()\\]/g, "\\$&")}`);
+}
+
 function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
   const stryker = join(ROOT, "node_modules/.bin/stryker");
   if (!existsSync(stryker)) {
@@ -265,6 +279,7 @@ function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
         testRunner: "vitest",
         plugins: ["@stryker-mutator/vitest-runner"],
         mutate,
+        ignorePatterns: gitIgnored(dir),
         reporters: ["json", "clear-text"],
         jsonReporter: { fileName: reportFile },
         clearTextReporter: { reportMutants: false },
