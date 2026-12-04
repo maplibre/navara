@@ -2712,7 +2712,7 @@ export default class ThreeView<
 
   /**
    * The effects currently added with `addEffect()` by plugins or the app, in
-   * insertion order.
+   * insertion order, without the view's own render passes.
    */
   get effects(): Iterable<EffectHandle> {
     return this._iterateAddedEffects();

@@ -148,7 +148,7 @@ For a worked deferred lighting effect that consumes the albedo output together w
 
 **Read-only** (getter)
 
-The effects the app and its plugins added with [`addEffect()`](../threeview-functions/#addeffect) and have not deleted, in the order they were added. Each one is the handle `addEffect()` returned.
+The effects the app and its plugins added with [`addEffect()`](../threeview-functions/#addeffect) and have not deleted, in the order they were added, without the view's own render passes such as `mrt`. Each one is the handle `addEffect()` returned.
 
 **Example:**
 

@@ -77,8 +77,11 @@ export type SyncFrameTime = {
 export type BenchApi = {
   views: any[];
   /**
-   * The effects of every registered view: those it held when registered
-   * (desc `{ [key]: {} }`, as their desc is not kept) and those added later.
+   * The effects the page and its plugins added to each registered view:
+   * those added before the view was registered (desc `{ [key]: {} }`, as
+   * their desc is not kept) and those added after. The view's own render
+   * passes may be listed too, as the Vite plugin registers the view before
+   * `init()` adds them.
    */
   effects: { desc: any; h: any }[];
   /** {@link BenchInitOptions.trackGlResources}, read by the probe. */
