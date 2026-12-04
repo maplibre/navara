@@ -24,6 +24,10 @@
  * GeoJSON layer is 1/4 of a tile, `128 · 2^(zoom − level)` px, about 190 px
  * there, so every end in the rows lies within the buffer of the tile across
  * the edge, which caps it too.
+ *
+ * `?buffer=<px>` sets the lines' source `buffer` (px of a 512 px tile).
+ * `?buffer=0` keeps nothing past a tile, so the caps of `edge`, `in6`,
+ * `edge-end` and `wide-in20` are cut at the edge.
  */
 import ThreeView, { Color } from "@navaramap/three";
 import {
@@ -49,6 +53,8 @@ const ROWS: [name: string, start: number, end: number, width: number][] = [
   ["control", 400, 400 + LENGTH, WIDTH],
   ["wide-in20", 20, 20 + LENGTH, WIDE],
 ];
+
+const bufferParam = new URLSearchParams(location.search).get("buffer");
 
 const view = new ThreeView<DefaultDescriptions>();
 view.addPlugin(new DefaultPlugin());
@@ -87,6 +93,7 @@ view.setCamera({
 for (const width of new Set(ROWS.map(([, , , width]) => width))) {
   const lines = view.addSource({
     type: "geojson",
+    ...(bufferParam === null ? {} : { buffer: Number(bufferParam) }),
     data: {
       type: "FeatureCollection",
       features: ROWS.flatMap(([name, start, end, rowWidth], row) =>
