@@ -1,0 +1,37 @@
+{
+  "schema_version": "1.0",
+  "name": "trigger-pr-description",
+  "description": "AGENTS.md close call: a PR description is navara-commit-and-pr, not navara-issue, although both fill a GitHub template.",
+  "tags": [
+    "navara-issue",
+    "navara-commit-and-pr"
+  ],
+  "execution": {
+    "prompt": "Write the pull request description for my branch, which fixes the second ThreeView's init() rejecting with \"Worker pool has already been initialized.\"",
+    "max_turns": 4,
+    "timeout_seconds": 300,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill"
+    ]
+  },
+  "runs": 3,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "navara-commit-and-pr-fires",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-commit-and-pr\""
+    },
+    {
+      "type": "tool_used",
+      "name": "navara-issue-stays-quiet",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-issue\"",
+      "min": 0,
+      "max": 0
+    }
+  ]
+}

@@ -11,6 +11,8 @@ description: >
 
 Navara is a 3D globe map engine: reusable GIS logic lives in a Rust/WASM core, and drawing is delegated to a swappable CG-rendering library. `@navaramap/three` is the Three.js-based binding (currently the only one; more rendering engines are planned — avoid wording that fixes Navara to Three.js in prose). Its public API is `ThreeView` plus a declarative Source/Layer/Descriptor model.
 
+To report a bug in Navara or request a feature, write the issue with [navara-issue](../navara-issue/SKILL.md).
+
 ## Packages
 
 | Package                               | What it provides                                                                                                                                                                                                                               | When you need it                                                                      |

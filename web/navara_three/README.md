@@ -68,7 +68,7 @@ See [What is Navara?](https://navara.world/docs/guides/introduction/what-is-nava
 
 ## AI coding agents
 
-This package ships the `navara-usage` [agent skill](https://pnpm.io/agent-skills) (`skills/navara-usage`), a concise guide to `@navaramap/three` best practices for agents such as Claude Code. With pnpm 12.11 or later, run `pnpm approve` after installing to link it into your project's agent skills directory (for example `.claude/skills`). With another package manager, copy `node_modules/@navaramap/three/skills/navara-usage` there instead.
+This package ships two [agent skills](https://pnpm.io/agent-skills) for agents such as Claude Code: `navara-usage` (`skills/navara-usage`), a concise guide to `@navaramap/three` best practices, and `navara-issue` (`skills/navara-issue`), for writing a Navara issue in its template. With pnpm 12.11 or later, run `pnpm approve` after installing to link them into your project's agent skills directory (for example `.claude/skills`). With another package manager, copy both directories under `node_modules/@navaramap/three/skills/` there instead.
 
 ## Related packages
 
