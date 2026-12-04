@@ -47,6 +47,8 @@ import { dirname, join, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { requireTool } from "./tools.mjs";
+
 // An exception (a file that cannot be read) means the change was not scanned.
 process.on("uncaughtException", (e) => {
   console.error(`pr-preflight: ${e.message}`);
@@ -329,6 +331,7 @@ const SURFACES = [
   [/(^|\/)build\.rs$/, "Rust build script (runs at cargo build and test)"],
   [/(^|\/)\.cargo\//, "cargo config (runners, rustflags, registries)"],
   [/(^|\/)rust-toolchain(\.toml)?$/, "Rust toolchain choice"],
+  [/^tools\.json$/, "tool versions (what tools.mjs and CI install)"],
   [/(^|\/)(Makefile\.toml|Makefile|makes\/[^/]+\.toml)$/, "task runner (cargo make)"],
   [/(^|\/)[^/]*\.config(\.[^/]+)?\.(js|mjs|cjs|ts|mts|cts)$/, "build, test or lint config (runs as code)"],
   [/(^|\/)(vitest\.workspace|\.mocharc|jest\.config|\.prettierrc|\.eslintrc|\.babelrc|tsconfig)[^/]*$/, "build, test or lint config"],
@@ -442,6 +445,7 @@ function scanText(where, text) {
 
 function readPr() {
   if (values.pr) {
+    requireTool("gh");
     const json = JSON.parse(
       run("gh", ["pr", "view", values.pr, "--json", "url,title,body,commits,comments,reviews,closingIssuesReferences"]),
     );

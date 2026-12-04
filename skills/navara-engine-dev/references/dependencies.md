@@ -8,12 +8,42 @@ brings and it meets every criterion below.
 
 `scripts/check-deps.mjs` (`pnpm check:deps`, part of `cargo make lint`)
 checks what a script can decide: npm versions are exact, crates come from
-crates.io, actions are pinned to a commit SHA with its tag in a comment,
-`minimumReleaseAge` is set and `dangerouslyAllowAllBuilds` is not. It lists
-the dependencies a change adds ("Deciding a new dependency"). Its readers
-are its own and fail closed: a line it cannot read in a section it checks
-is a finding (write it in the plain form the finding names), and a manifest
-it cannot read at all stops it with exit 2.
+crates.io, actions are pinned to a commit SHA with its tag in a comment, a
+Cargo tool's version is written only in `tools.json` ("Where a tool is
+recorded"), `minimumReleaseAge` is set and `dangerouslyAllowAllBuilds` is
+not. It lists the dependencies a change adds ("Deciding a new
+dependency"). Its readers are its own and fail closed: a line it cannot
+read in a section it checks is a finding (write it in the plain form the
+finding names), and a manifest it cannot read at all stops it with exit 2.
+
+## Where a tool is recorded
+
+A command-line tool is a dependency like a library. Those no package
+manifest holds are recorded in one file, the root `tools.json`, which CI,
+`scripts/tools.mjs` and `check-deps` read:
+
+- **A crate's tool** (cargo-make, git-cliff, cargo-mutants): an exact
+  version under `tools.json` `cargo`, with what it is for.
+  `node scripts/tools.mjs install` installs them, `check` reports each one
+  that is missing or of another version, and a workflow feeds
+  `taiki-e/install-action` from `node scripts/tools.mjs list <crate>`.
+  wasm-bindgen-cli is not in the file: it takes the version `Cargo.lock`
+  gives the wasm-bindgen crate.
+  The workflows install only versions the pinned `taiki-e/install-action`'s
+  manifest lists (`fallback: none`): a bump past it bumps install-action in
+  the same PR.
+- **An npm package's tool**: a devDependency in `package.json`.
+- **The Rust toolchain**, its targets and components: `rust-toolchain.toml`,
+  which CI installs from (`.github/actions/rust-toolchain`).
+- **A binary a workflow downloads** (binaryen's wasm-opt in `release.yml`):
+  its version and the sha256 of the download in the workflow's `env`,
+  checked before the binary is used.
+- **Any other tool** (ffmpeg, Chrome, brotli, gh): under `tools.json`
+  `system` with how to install it and what it is for, and declared where it
+  is used, with `requireTool` from `scripts/tools.mjs` in a Node script or
+  `require_tool` from `scripts/require-tool.sh` in a shell script, which
+  take the hint from there. A required one stops the script with exit 2 and
+  that hint; an optional one keeps its skip.
 
 ## Write it here, or depend on it
 
@@ -59,22 +89,24 @@ run time).
 ## Deciding a new dependency
 
 `check-deps` lists, in one line, each dependency the change adds since the
-merge base: a package, crate, action, Docker image or install-time tool the
-base did not use, a package newly allowed to run install scripts, and a new
-`minimumReleaseAgeExclude` entry. Each is a decision the user makes
-(navara-code-review, "Ask the user"), even when every check passes. Present
-it with the criteria above filled in, beside the alternative of writing it
-here and what that costs: in the plan's open decisions (navara-verify stage
-1), or as an Ask row of the review when it first shows up there
-(navara-code-review). Once the user approves, the PR description says why it
-is not written here. Where the manifest takes comments (Cargo.toml,
-pnpm-workspace.yaml, workflows), a one-line comment beside the entry may say
-so too; package.json takes none, so its reason lives in the PR.
+merge base: a package, crate, action, Docker image or tool the base did not
+use (a `tools.json` entry added, or a cargo tool there at a new version),
+a package newly allowed to run
+install scripts, and a new `minimumReleaseAgeExclude` entry. Each is a
+decision the user makes (navara-code-review, "Ask the user"), even when
+every check passes. Present it with the criteria above filled in, beside
+the alternative of writing it here and what that costs: in the plan's open
+decisions (navara-verify stage 1), or as an Ask row of the review when it
+first shows up there (navara-code-review). Once the user approves, the PR
+description says why it is not written here. Where the manifest takes
+comments (Cargo.toml, pnpm-workspace.yaml, workflows), a one-line comment
+beside the entry may say so too; package.json takes none, so its reason
+lives in the PR.
 
 A tool installed by hand only to compute reference values once
-(GeographicLib for geodesy vectors, dssim for an SSIM comparison) is not a
-dependency. Once a committed test or script runs it, it is one, decided like
-any other before that test is committed.
+(GeographicLib for geodesy vectors) is not a dependency. Once a committed
+test or script runs it, it is one, decided like any other before that test
+is committed and recorded as "Where a tool is recorded" says.
 
 ## When a dependency falls short
 

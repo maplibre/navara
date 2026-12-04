@@ -95,7 +95,8 @@ by the same rules. Then, by what they print:
   a file of the change means its code may not be what it reads as, and
   nothing of it runs until the user decides.
 - **Any `check-deps` finding** (`dep-source`, `dep-pinned`,
-  `dep-readable`, `build-allowed`, `action-pinned`, `release-age`) not
+  `dep-readable`, `build-allowed`, `action-pinned`, `release-age`,
+  `tool-table`) not
   marked "unchanged since the base" (such a line is the base's: name it in
   the report, not as a row): a dependency or install-time change outside
   navara-engine-dev `references/dependencies.md`; a Block row until it

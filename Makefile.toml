@@ -192,10 +192,10 @@ dependencies = ["build-all", "build-web"]
 
 [tasks.changelog]
 description = "Generate the CHANGELOG.md section for a new version from conventional commits and set it as site/released-version.json (usage: cargo make changelog vX.Y.Z), then review/edit them before committing"
-install_crate = { crate_name = "git-cliff", binary = "git-cliff", test_arg = "--version", version = "2.14.2" }
 script = ['''
 #!/usr/bin/env bash -eu
 version="${1:?usage: cargo make changelog vX.Y.Z}"
+node scripts/tools.mjs install git-cliff
 if [ -f CHANGELOG.md ]; then
   git-cliff --unreleased --tag "$version" --prepend CHANGELOG.md
 else

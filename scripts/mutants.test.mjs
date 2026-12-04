@@ -36,7 +36,12 @@
 //   earlier run read as this run's (2), cargo-mutants missing or of another
 //   version accepted (2), StrykerJS missing accepted while Rust targets
 //   pass, a bad --timeout-multiplier accepted, test-management.md installing
-//   another cargo-mutants version than the script reads.
+//   cargo-mutants another way than tools.mjs.
+// The version from tools.json: a literal version in place of tools.json's,
+//   caught by "exit codes follow cargo-mutants' outcome" (the fixture's
+//   tools.json names another version than the repository's); a tools.json
+//   without cargo-mutants run as if it had one, caught by "a tools.json
+//   without cargo-mutants exits 2 before running it".
 // Stryker's sandbox
 //   ignorePatterns left out, git ls-files run at the repository root instead
 //   of the package, its --directory, --ignored or -z dropped, the leading /
@@ -75,9 +80,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
+import { toolVersion } from "./tools.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "mutants.mjs");
-const VERSION = /CARGO_MUTANTS_VERSION = "([^"]+)"/.exec(readFileSync(SCRIPT, "utf8"))[1];
+// The fixture's tools.json names a version the repository's does not, so a
+// version written into the script fails here.
+const VERSION = "0.0.1";
+const TOOLS = JSON.stringify({ cargo: { "cargo-mutants": { version: VERSION, for: "pnpm mutants" } }, system: {} });
 
 const FAKE_CARGO = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -149,6 +159,7 @@ const BASE = {
   ".gitignore": "node_modules/\n.mutants/\n.fakebin/\nlog.jsonl\n",
   "README.md": "readme\n",
   "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+  "tools.json": TOOLS,
   "crates/a/Cargo.toml": '[package]\nname = "a"\n',
   "crates/a/src/lib.rs": "pub fn f() -> u32 { 1 }\n",
   "crates/b/Cargo.toml": '[package]\nname = "b"\n',
@@ -176,6 +187,7 @@ function repo(t, { committed = {}, files = {}, branch = "main", stryker = true }
   for (const [p, text] of Object.entries(BASE)) write(p, text);
   mkdirSync(join(root, "scripts"));
   copyFileSync(SCRIPT, join(root, "scripts/mutants.mjs"));
+  copyFileSync(join(HERE, "tools.mjs"), join(root, "scripts/tools.mjs"));
   write(".fakebin/cargo", FAKE_CARGO, 0o755);
   if (stryker) write("node_modules/.bin/stryker", FAKE_STRYKER, 0o755);
   const git = (...a) =>
@@ -388,12 +400,20 @@ test("exit codes follow cargo-mutants' outcome", (t) => {
   }
   const missing = run([], { FAKE_CARGO_VERSION: "missing" });
   assert.equal(missing.status, 2);
-  assert.match(missing.err, /^cargo-mutants is missing: /m);
-  assert.match(missing.err, new RegExp(`cargo install --locked cargo-mutants@${VERSION.replaceAll(".", "\\.")}`));
+  assert.match(missing.err, /^cargo-mutants is missing: node scripts\/tools\.mjs install cargo-mutants$/m);
   const other = run([], { FAKE_CARGO_VERSION: "1.0.0" });
   assert.equal(other.status, 2);
-  assert.match(other.err, /cargo-mutants 1\.0\.0 is installed/);
+  assert.match(other.err, /cargo-mutants 1\.0\.0 is installed, this script reads cargo-mutants 0\.0\.1: node scripts\/tools\.mjs install cargo-mutants/);
   assert.deepEqual(other.calls, []);
+});
+
+test("a tools.json without cargo-mutants exits 2 before running it", (t) => {
+  const { write, run } = repo(t, { files: { "crates/a/src/lib.rs": "pub fn f() -> u32 { 3 }\n" } });
+  write("tools.json", JSON.stringify({ cargo: { "cargo-make": { version: "1.0.0", for: "x" } }, system: {} }));
+  const r = run();
+  assert.equal(r.status, 2, r.out + r.err);
+  assert.match(r.err, /^mutants: tools\.json has no cargo tool cargo-mutants$/m);
+  assert.deepEqual(r.calls, []);
 });
 
 test("exit codes follow Stryker's outcome", (t) => {
@@ -509,9 +529,10 @@ test("Vite rooted at Stryker's sandbox loads the repository files the package re
   assert.deepEqual(r.calls[0].loadable, [true, true, true]);
 });
 
-test("test-management.md installs the cargo-mutants version the script reads", () => {
+test("test-management.md installs cargo-mutants through tools.mjs, at a version the repository's tools.json gives", () => {
   const doc = readFileSync(join(HERE, "../skills/navara-verify/references/test-management.md"), "utf8");
-  assert.ok(doc.includes(`\`cargo install --locked cargo-mutants@${VERSION}\``));
+  assert.ok(doc.includes("`node scripts/tools.mjs install cargo-mutants`"));
+  assert.match(toolVersion("cargo-mutants", join(HERE, "..")), /^\d+\.\d+\.\d+$/);
 });
 
 // Line ranges for Stryker, and git config that must not change what is read.

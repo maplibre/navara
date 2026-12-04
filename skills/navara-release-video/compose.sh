@@ -17,6 +17,9 @@ H=1080
 FPS=30
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 LOGO="$ROOT/docs/public/logo/png/white/white_Navara_Horizontal_logo.png"
+. "$ROOT/scripts/require-tool.sh" || exit 2
+require_tool ffmpeg
+require_tool ffprobe
 
 out=""
 clips=()

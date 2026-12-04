@@ -7,8 +7,8 @@
 # and `-Zlocation-detail=none`, dropping panic formatting and source-location
 # strings (~6% smaller .wasm). The `-Z` flags are accepted on the pinned stable
 # toolchain through RUSTC_BOOTSTRAP=1, so the shipped compiler stays a tested
-# stable release. Requires the rust-src component
-# (`rustup component add rust-src`). RUSTFLAGS overrides the target rustflags
+# stable release. Requires the rust-src component, which rust-toolchain.toml
+# names. RUSTFLAGS overrides the target rustflags
 # in .cargo/config.toml, so the getrandom cfg and SIMD feature must be repeated here.
 # Panics in these builds trap immediately without a message; use
 # `cargo make build-debug` to diagnose panics with readable messages.
@@ -29,8 +29,8 @@ cargo build --features debug  --target wasm32-unknown-unknown -p navara_wasm -p 
 ''']
 
 # Generate JS bindings for each WASM module
-# Note: wasm-bindgen-cli version must match the wasm-bindgen dependency version (0.2.126)
-# Install with: cargo install wasm-bindgen-cli --version 0.2.126
+# wasm-bindgen-cli must match the wasm-bindgen crate in Cargo.lock:
+# `node scripts/tools.mjs install wasm-bindgen-cli` installs that version.
 [tasks.bindgen-rust]
 script = ['''
 #!/usr/bin/env bash
@@ -55,13 +55,14 @@ script = ['''
 wasm-bindgen target/wasm32-unknown-unknown/debug/navara_wasm.wasm --out-dir web/wasm/navara_engine --target web --keep-debug
 ''']
 
-# Optimize the bindgen output of every WASM module in place.
-# Optional: Install binaryen for wasm-opt optimization: https://github.com/WebAssembly/binaryen
+# Optimize the bindgen output of every WASM module in place, when binaryen's
+# wasm-opt is installed (release.yml downloads the version it checks).
 [tasks.optimize-wasm-all]
 script = ['''
 #!/usr/bin/env bash
+. scripts/require-tool.sh || exit 2
 
-if ! command -v wasm-opt &> /dev/null; then
+if ! require_tool wasm-opt optional; then
     echo "wasm-opt not found, skipping optimization"
     exit 0
 fi
@@ -96,7 +97,10 @@ where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/was
 [tasks.size-report]
 script = ['''
 #!/usr/bin/env bash
+. scripts/require-tool.sh || exit 2
 
+brotli=0
+require_tool brotli optional && brotli=1
 printf "%-55s %12s %12s %12s\n" "module" "raw" "gzip-9" "brotli-11"
 for f in \
     web/wasm/navara_engine/navara_wasm_bg.wasm \
@@ -109,7 +113,7 @@ for f in \
     fi
     raw=$(wc -c < "$f" | tr -d ' ')
     gz=$(gzip -9 -c "$f" | wc -c | tr -d ' ')
-    if command -v brotli &> /dev/null; then
+    if [ "$brotli" = 1 ]; then
         br=$(brotli -q 11 -c "$f" | wc -c | tr -d ' ')
     else
         br="n/a"

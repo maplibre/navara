@@ -64,8 +64,9 @@ since the merge base, untracked new files included. A check in
 `scripts/*.mjs` or TypeScript outside `src/` is not mutated: plant its
 faults by hand (navara-harness-design, "Checking the harness"). It runs
 cargo-mutants `--in-diff` per crate
-(install it once with `cargo install --locked cargo-mutants@27.1.0`; the
-script refuses another version) and StrykerJS per package on the
+(install it once with `node scripts/tools.mjs install cargo-mutants`, at
+the version the root `tools.json` gives; the script refuses another
+version) and StrykerJS per package on the
 lines the change adds. It prints
 each missed mutant as `file:line: mutation`, exits 1 when one survived
 and 2 when nothing was mutated. Stryker cannot run vitest browser mode;
