@@ -97,6 +97,7 @@ impl VectorTileSource for GeoJsonTileSource {
             buf,
             tile_data,
             self.extent,
+            self.buffer,
             &self.layer_id,
             &self.appearances,
             self.line_metrics,

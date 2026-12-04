@@ -6,7 +6,8 @@ use navara_core::TileXYZ;
 use navara_feature_component::batch::BatchTable;
 use navara_geojson_vt::types::{TileGeometry, TileLine};
 use navara_geometry::{
-    Hierarchy, PolylineFlags, WindingOrder, close_flat_ring, open_ring_len, tile_ring_boundary_runs,
+    Hierarchy, PolylineFlags, WindingOrder, draped_ring_boundary_runs, open_ring_len,
+    tile_ring_boundary_runs,
 };
 use navara_material::{Appearance, SourceGeometryType};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
@@ -26,6 +27,39 @@ fn add_boundary_runs(builder: &mut GeometryBuilder, converter: &PosConverter, ri
         if !projected.is_empty() {
             builder.add_polyline(projected, CRS::Geographic, PolylineFlags::RING, None);
         }
+    }
+}
+
+/// Emit one raw tile-space ring of a draped layer as polylines, without the
+/// edges the tile clip cut along its clip rectangle, `buffer` past the tile
+/// (see [`draped_ring_boundary_runs`]): a bake then draws the layer's
+/// sources unclipped where they overlap. A run cut at both ends has no own
+/// end to cap.
+fn add_draped_boundary_runs(
+    builder: &mut GeometryBuilder,
+    converter: &PosConverter,
+    ring: &[[f64; 2]],
+    buffer: f64,
+) {
+    let ring = &ring[..open_ring_len(ring, |p| (p[0], p[1]))];
+    let extent = converter.extent();
+    let runs =
+        draped_ring_boundary_runs(ring.iter().map(|p| (p[0], p[1])), -buffer, extent + buffer);
+    for run in runs {
+        let closed = run.len() > 1 && run.first() == run.last();
+        let projected = converter.project_points_on_center(run.iter().map(|&i| ring[i]));
+        if projected.is_empty() {
+            continue;
+        }
+        let flags = if closed {
+            PolylineFlags::RING
+        } else {
+            PolylineFlags {
+                ring: false,
+                ends: Some((false, false)),
+            }
+        };
+        builder.add_polyline(projected, CRS::Geographic, flags, None);
     }
 }
 
@@ -61,6 +95,7 @@ pub(crate) fn construct_geojson_tile_geometry(
     buf: &mut BufferStore,
     tile: &navara_geojson_vt::types::Tile,
     extent: u32,
+    buffer: u32,
     layer_id: &str,
     appearances: &[Appearance],
     line_metrics: bool,
@@ -154,45 +189,30 @@ pub(crate) fn construct_geojson_tile_geometry(
                         } else {
                             WindingOrder::Clockwise
                         };
-                        // Keep the ring only when boundary derivation reads it below.
-                        let ring = if polyline_from_polygons && flat {
-                            outer_ring.clone()
-                        } else {
-                            std::mem::take(&mut outer_ring)
-                        };
-                        builder.add_polygon(ring, &holes, winding_order, CRS::Geographic);
+                        builder.add_polygon(
+                            std::mem::take(&mut outer_ring),
+                            &holes,
+                            winding_order,
+                            CRS::Geographic,
+                        );
                     }
 
-                    // Derived boundary polylines reuse the rings the fill
-                    // consumed above; fill/stroke stacking is resolved by the
-                    // renderer (strokes get a higher render order), not by
-                    // emission order.
+                    // Derived boundary polylines read the tile's rings;
+                    // fill/stroke stacking is resolved by the renderer
+                    // (strokes get a higher render order), not by emission
+                    // order.
                     if polyline_from_polygons {
-                        if flat {
-                            // Draped boundaries reuse the projected rings as
-                            // closed polylines; the bake clips the tile-buffer
-                            // zone, so clip edges never show.
-                            close_flat_ring(&mut outer_ring);
-                            builder.add_polyline(
-                                outer_ring,
-                                CRS::Geographic,
-                                PolylineFlags::RING,
-                                None,
-                            );
-                            for hole in holes {
-                                let mut ring = hole.outer_ring;
-                                close_flat_ring(&mut ring);
-                                builder.add_polyline(
+                        for ring in polygon {
+                            if flat {
+                                add_draped_boundary_runs(
+                                    &mut builder,
+                                    &converter,
                                     ring,
-                                    CRS::Geographic,
-                                    PolylineFlags::RING,
-                                    None,
+                                    f64::from(buffer),
                                 );
-                            }
-                        } else {
-                            // Non-draped boundaries render as real geometry,
-                            // so tile-clip edges must be dropped instead.
-                            for ring in polygon {
+                            } else {
+                                // Non-draped boundaries render as real
+                                // geometry, so every tile-clip edge goes.
                                 add_boundary_runs(&mut builder, &converter, ring);
                             }
                         }
@@ -374,6 +394,7 @@ mod test {
             &mut buf,
             &input.tile,
             input.extent,
+            64,
             "test_layer",
             &input.appearances,
             input.line_metrics,
@@ -634,6 +655,7 @@ mod test {
                     &mut buf,
                     &input.tile,
                     input.extent,
+                    64,
                     "test_layer",
                     &input.appearances,
                     input.line_metrics,
@@ -879,6 +901,58 @@ mod test {
         // One open run over the four real vertices (3 coords each).
         assert_eq!(points.len(), 12);
         assert_ne!(points[..3], points[points.len() - 3..]);
+    }
+
+    /// A draped boundary drops the edges the clip cut along its rectangle,
+    /// one buffer (64 here) past the tile, and keeps every other edge, also
+    /// one in the buffer: a bake draws an opaque layer's overlapping sources
+    /// unclipped, where a clip edge would show inside the neighbouring tile.
+    #[test]
+    fn draped_boundary_drops_the_clip_edges_at_the_buffer() {
+        let outer = vec![
+            [-30.0, 10.0],
+            [100.0, 10.0],
+            [100.0, 100.0],
+            [-64.0, 100.0],
+            [-64.0, 20.0],
+            [-30.0, 10.0],
+        ];
+        // A real edge in the buffer, parallel to the tile edge but short of
+        // the clip line.
+        let inner = vec![
+            [-40.0, 200.0],
+            [100.0, 200.0],
+            [100.0, 300.0],
+            [-40.0, 300.0],
+            [-40.0, 200.0],
+        ];
+        let tile = make_tile(vec![
+            polygon_feature(vec![outer]),
+            polygon_feature(vec![inner]),
+        ]);
+        let mut app = run_construct(tile, boundary_polyline_appearances());
+
+        let geom = app
+            .world_mut()
+            .query_filtered::<&BatchedPolylineGeometry, With<PolylineMarker>>()
+            .single(app.world())
+            .unwrap()
+            .clone();
+        let mut buf = app.world_mut().resource_mut::<BufferStore>();
+        let taken = geom.take_from_buf(&mut buf);
+        // An open run over the five real vertices, cut at both ends, then the
+        // whole second ring, closed.
+        assert_eq!(taken.points_sizes, [15, 15]);
+        let flags: Vec<_> = taken
+            .line_flags
+            .into_iter()
+            .map(PolylineFlags::from_byte)
+            .collect();
+        let cut = PolylineFlags {
+            ring: false,
+            ends: Some((false, false)),
+        };
+        assert_eq!(flags, [cut, PolylineFlags::RING]);
     }
 
     #[test]

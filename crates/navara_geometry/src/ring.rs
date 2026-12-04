@@ -62,12 +62,40 @@ pub fn tile_ring_boundary_runs<I>(ring: I, extent: f64) -> Vec<Vec<usize>>
 where
     I: IntoIterator<Item = (f64, f64)>,
 {
-    let clip_edge = |a: (f64, f64), b: (f64, f64)| {
+    ring_runs_without(ring, |a, b| {
         (a.0 <= 0. && b.0 <= 0.)
             || (a.0 >= extent && b.0 >= extent)
             || (a.1 <= 0. && b.1 <= 0.)
             || (a.1 >= extent && b.1 >= extent)
-    };
+    })
+}
+
+/// Split a tile-space polygon ring of a draped layer into the vertex-index
+/// runs worth drawing as boundary polylines, dropping only the edges the
+/// tile clip cut along its clip rectangle: edges parallel to an axis at or
+/// past `lo` or `hi` on the other one (`-buffer` and `extent + buffer` when
+/// the buffer is known). Unlike [`tile_ring_boundary_runs`], a real edge in
+/// the buffer stays: the bake of a terrain tile draws only the vector tiles
+/// over it, so the part of its stroke reaching into the tile must come from
+/// this tile's copy.
+pub fn draped_ring_boundary_runs<I>(ring: I, lo: f64, hi: f64) -> Vec<Vec<usize>>
+where
+    I: IntoIterator<Item = (f64, f64)>,
+{
+    let on_clip = |v: f64| v <= lo || v >= hi;
+    ring_runs_without(ring, |a, b| {
+        (a.0 == b.0 && on_clip(a.0)) || (a.1 == b.1 && on_clip(a.1))
+    })
+}
+
+/// The vertex-index runs of a ring without the edges `cut` drops: one closed
+/// run (its first index repeated at the end) when it drops none, else the
+/// open runs between dropped edges.
+fn ring_runs_without<I>(ring: I, cut: impl Fn((f64, f64), (f64, f64)) -> bool) -> Vec<Vec<usize>>
+where
+    I: IntoIterator<Item = (f64, f64)>,
+{
+    let clip_edge = cut;
     // Single pass over the vertices: kept[i] records whether edge i
     // (vertex i → i + 1, the last edge wrapping back to vertex 0) survives.
     let mut vertices = ring.into_iter();
@@ -117,6 +145,40 @@ where
 #[cfg(test)]
 mod test {
     use super::*;
+
+    /// A draped ring loses only the edges along its clip rectangle, not a
+    /// real edge in the buffer, which may reach into the tile.
+    #[test]
+    fn draped_runs_drop_only_the_edges_along_the_clip_rectangle() {
+        // A square clipped at x = -64 (the clip line of a 64 buffer), with a
+        // real slanted edge in the buffer between (-64, 20) and (-30, 10).
+        let ring = [
+            (-30., 10.),
+            (100., 10.),
+            (100., 100.),
+            (-64., 100.),
+            (-64., 20.),
+        ];
+        let runs = draped_ring_boundary_runs(ring, -64., 4096. + 64.);
+        assert_eq!(runs, vec![vec![4, 0, 1, 2, 3]]);
+        // The same edges for a 3D layer: everything left of the tile goes.
+        assert_eq!(tile_ring_boundary_runs(ring, 4096.), vec![vec![0, 1, 2, 3]]);
+
+        // A ring inside the clip rectangle is one closed run.
+        let inside = [(0., 0.), (100., 0.), (100., 100.), (0., 100.)];
+        let runs = draped_ring_boundary_runs(inside, -64., 4096. + 64.);
+        assert_eq!(runs, vec![vec![0, 1, 2, 3, 0]]);
+
+        // Clip edges past the far sides, on both axes.
+        let corner = [
+            (4000., 4000.),
+            (4160., 4000.),
+            (4160., 4160.),
+            (4000., 4160.),
+        ];
+        let runs = draped_ring_boundary_runs(corner, -64., 4096. + 64.);
+        assert_eq!(runs, vec![vec![3, 0, 1]]);
+    }
 
     #[test]
     fn open_ring_is_closed_in_place() {

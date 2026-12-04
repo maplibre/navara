@@ -12,7 +12,7 @@ use geozero::GeomProcessor;
 use geozero::mvt::{Message, Tile as MvtTile, process_geom, tile};
 use navara_core::{CRS, TileXYZ, WGS84_64};
 use navara_geometry::{
-    Hierarchy, PolylineFlags, WindingOrder, is_closed_flat_ring, open_ring_len,
+    Hierarchy, PolylineFlags, WindingOrder, draped_ring_boundary_runs, open_ring_len,
     pole_of_inaccessibility, tile_ring_boundary_runs,
 };
 use navara_math::{FloatType, Vec3};
@@ -525,9 +525,9 @@ struct MvtFeatureProcessor<'a> {
     derive_points_along_rings: bool,
     /// Whether any of those emitters labels each polygon once.
     derive_polygon_label_points: bool,
-    /// Whether any layer's derived boundary polylines render as real (non-draped)
-    /// geometry, which requires splitting rings at tile-clip edges (the raw ring
-    /// is collected alongside `projected` for the split).
+    /// Whether any layer derives boundary polylines from polygons, which
+    /// requires splitting rings at tile-clip edges (the raw ring is collected
+    /// alongside `projected` for the split).
     derive_boundary_runs: bool,
     /// Memo of `height -> world position` for the coordinate being emitted, so
     /// emitters sharing a height (the common case across layers) pay for the
@@ -584,7 +584,7 @@ impl<'a> MvtFeatureProcessor<'a> {
             if config.polyline_from_polygons {
                 ring_polyline_consumers.push(index);
                 projection_used[projection] = true;
-                derive_boundary_runs |= projection == GEOGRAPHIC;
+                derive_boundary_runs = true;
             }
         }
 
@@ -929,8 +929,7 @@ impl<'a> MvtFeatureProcessor<'a> {
     /// introduced by tile clipping must not be drawn: they would trace the tile
     /// outline through polygon interiors. The runs depend only on the raw ring,
     /// so they are computed once per ring and shared by every geographic
-    /// consumer. Draped boundaries keep the whole ring — the bake clips the
-    /// buffer zone anyway — and get no runs.
+    /// consumer.
     fn ring_boundary_runs(&self) -> Vec<Vec<usize>> {
         if !self.derive_boundary_runs || self.rings[GEOGRAPHIC].projected.is_empty() {
             return Vec::new();
@@ -944,49 +943,48 @@ impl<'a> MvtFeatureProcessor<'a> {
         tile_ring_boundary_runs(self.raw_ring[..n].iter().copied(), self.converter.extent())
     }
 
-    /// Accumulate the current projected ring as a closed polyline for layer
-    /// `index` (polygon-boundary derivation). MVT rings close via `ClosePath`
-    /// without repeating the first vertex, so the ring is closed here when
-    /// needed. The ring is copied, never moved: the polygon fill still consumes
-    /// it afterwards. `runs` are this ring's surviving vertex runs from
-    /// [`Self::ring_boundary_runs`], used by non-draped (geographic) layers.
-    fn accumulate_ring_polyline(&mut self, index: usize, runs: &[Vec<usize>]) {
+    /// The current ring's vertex runs for draped consumers, without the edges
+    /// the tile clip cut along the clip rectangle (see
+    /// [`draped_ring_boundary_runs`]). A bake then draws an opaque layer's
+    /// sources unclipped where they overlap. The tiler's buffer is not known,
+    /// so the rectangle is taken at the tile's sides: a clip edge lies on or
+    /// past them.
+    fn draped_ring_runs(&self) -> Vec<Vec<usize>> {
+        if !self.derive_boundary_runs || self.rings[FLAT].projected.is_empty() {
+            return Vec::new();
+        }
+        debug_assert_eq!(self.raw_ring.len() * 3, self.rings[FLAT].projected.len());
+        let n = open_ring_len(&self.raw_ring, |p| *p);
+        let extent = self.converter.extent();
+        draped_ring_boundary_runs(self.raw_ring[..n].iter().copied(), 0., extent)
+    }
+
+    /// Accumulate the current projected ring's boundary polylines for layer
+    /// `index` (polygon-boundary derivation): `runs` from
+    /// [`Self::ring_boundary_runs`] for a non-draped (geographic) layer,
+    /// `draped_runs` from [`Self::draped_ring_runs`] for a draped one. A run
+    /// that is the whole ring closes it (MVT rings close via `ClosePath`
+    /// without repeating the first vertex); a run the clip cut has no own end
+    /// to cap. The ring is copied, never moved: the polygon fill still
+    /// consumes it afterwards.
+    fn accumulate_ring_polyline(
+        &mut self,
+        index: usize,
+        runs: &[Vec<usize>],
+        draped_runs: &[Vec<usize>],
+    ) {
         let projection = projection_of(self.layers[index].config);
         if self.rings[projection].projected.is_empty() {
             return;
         }
-        if projection == GEOGRAPHIC {
-            for run in runs {
-                let mut points = Vec::with_capacity(run.len() * 3);
-                for &i in run {
-                    points.extend_from_slice(&self.rings[projection].projected[i * 3..i * 3 + 3]);
-                }
-                self.push_polyline(index, points, None);
+        let draped = projection != GEOGRAPHIC;
+        for run in if draped { draped_runs } else { runs } {
+            let mut points = Vec::with_capacity(run.len() * 3);
+            for &i in run {
+                points.extend_from_slice(&self.rings[projection].projected[i * 3..i * 3 + 3]);
             }
-            return;
-        }
-        let needs_close = self.rings[projection].projected.len() >= 6
-            && !is_closed_flat_ring(&self.rings[projection].projected);
-        let (group_index, batch_index) = self.commit(index, LayerParseKind::Polyline);
-        // Extend the group buffer straight from `projected` (disjoint field
-        // borrows) instead of cloning the ring into a temporary Vec.
-        let Self { layers, rings, .. } = self;
-        if let GeomBuf::Polylines {
-            points,
-            points_sizes,
-            batch_indices,
-            end_overshoots,
-        } = &mut layers[index].groups[group_index].geom
-        {
-            let projected = &rings[projection].projected;
-            let closing = if needs_close { 3 } else { 0 };
-            points_sizes.push((projected.len() + closing) as u32);
-            points.extend_from_slice(projected);
-            if needs_close {
-                points.extend_from_slice(&projected[..3]);
-            }
-            batch_indices.push(batch_index);
-            end_overshoots.push(None);
+            let cut = draped && run.first() != run.last();
+            self.push_polyline(index, points, cut.then_some([f64::INFINITY; 2]));
         }
     }
 
@@ -1149,9 +1147,10 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
             // Derived representations read the ring before it moves into the
             // polygon buffers.
             let runs = self.ring_boundary_runs();
+            let draped_runs = self.draped_ring_runs();
             for i in 0..self.ring_polyline_consumers.len() {
                 let index = self.ring_polyline_consumers[i];
-                self.accumulate_ring_polyline(index, &runs);
+                self.accumulate_ring_polyline(index, &runs, &draped_runs);
             }
             self.emit_derived_ring_points(true);
             for projection in 0..PROJECTIONS {
@@ -2211,9 +2210,12 @@ mod test {
     }
 
     #[test]
-    fn draped_boundary_keeps_full_ring_including_clip_edges() {
-        // The draped bake clips the buffer zone itself, so the boundary stays
-        // one closed ring even when it crosses the clip buffer.
+    fn draped_boundary_drops_the_clip_edges_and_keeps_buffer_edges() {
+        // A bake draws an opaque draped layer's sources unclipped where they
+        // overlap, so a clip edge would show inside the neighbouring tile:
+        // the boundary drops it and becomes one open run, cut at both ends.
+        // The slanted real edge in the buffer stays, as its stroke may reach
+        // into the tile.
         let mut config = polyline_config();
         config.flat = true;
         config.polyline = false;
@@ -2221,12 +2223,40 @@ mod test {
         let bin = encode_tile(vec![make_layer(
             "l",
             vec![polygon_feature(
-                &[(-64, 10), (100, 10), (100, 100), (-64, 100)],
+                &[(-30, 10), (100, 10), (100, 100), (-64, 100), (-64, 20)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config.clone()]);
+        assert_eq!(groups.len(), 1);
+        match &groups[0].geometry {
+            ParsedGeometry::Polylines {
+                points,
+                points_sizes,
+                line_flags,
+                ..
+            } => {
+                // (-64, 20) → (-30, 10) → (100, 10) → (100, 100) → (-64, 100).
+                assert_eq!(points_sizes, &vec![15]);
+                assert_ne!(points[..3], points[points.len() - 3..]);
+                let cut = PolylineFlags {
+                    ring: false,
+                    ends: Some((false, false)),
+                };
+                assert_eq!(line_flags, &vec![cut.to_byte()]);
+            }
+            _ => panic!("expected polylines"),
+        }
+
+        // A ring inside the tile stays one closed ring.
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(10, 10), (100, 10), (100, 100), (10, 100)],
                 vec![],
             )],
         )]);
         let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config]);
-        assert_eq!(groups.len(), 1);
         match &groups[0].geometry {
             ParsedGeometry::Polylines {
                 points,
@@ -2236,7 +2266,7 @@ mod test {
             } => {
                 assert_eq!(points_sizes, &vec![15]);
                 assert_eq!(points[..3], points[points.len() - 3..]);
-                assert_eq!(line_flags, &vec![1]);
+                assert_eq!(line_flags, &vec![PolylineFlags::RING.to_byte()]);
             }
             _ => panic!("expected polylines"),
         }
