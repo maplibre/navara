@@ -54,6 +54,22 @@ describe("register", () => {
     ]);
   });
 
+  // The Vite plugin registers the view inside init(), before init() creates
+  // its viewContext (vite.test.ts, "registers the real ThreeView before …").
+  it("takes a view registered before it has a viewContext, and the effects it adds later", () => {
+    installBench({ freezeClouds: true });
+    const bench: BenchApi = (globalThis as any).__navaraBench;
+    const later = clouds();
+    const view: Record<string, unknown> = {
+      addEffect: () => later,
+    };
+    expect(() => bench.register(view)).not.toThrow();
+    expect(bench.views).toEqual([view]);
+    (view.addEffect as (d: unknown) => unknown)({ clouds: {} });
+    expect(bench.effects.map((e) => Object.keys(e.desc))).toEqual([["clouds"]]);
+    expect(later.rawEffect.localWeatherVelocity.set).toHaveBeenCalledWith(0, 0);
+  });
+
   it("passes trackGlResources on to the probe", () => {
     installBench({});
     expect((globalThis as any).__navaraBench.trackGlResources).toBe(false);

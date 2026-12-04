@@ -154,7 +154,10 @@ export function installBench(opts: BenchInitOptions): void {
       bench.views.push(view);
       // A page may add effects before it registers the view (a probe
       // exposed last); an internal iterator, as the view has no public one.
-      for (const h of view.viewContext._getEffects()) {
+      // The Vite plugin registers the view inside init(), before its
+      // viewContext exists: it holds no effect yet then, as addEffect needs
+      // the registries init() creates with the viewContext.
+      for (const h of view.viewContext?._getEffects() ?? []) {
         track({ [h.ref.getKey()]: {} }, h);
       }
       const add = view.addEffect.bind(view);
