@@ -173,15 +173,15 @@ impl Core {
             return;
         };
 
-        // The frontend attaches a sample (with `terrain_distance_current`) to
-        // the events that start a gesture or zoom, unless it cannot apply.
+        // The frontend attaches a sample to the events that start a gesture
+        // or zoom and to two-finger moves, unless zoom cannot apply.
         if matches!(
             input.r#type,
-            InputType::MouseDown | InputType::Wheel | InputType::TouchStart
-        ) && let Some(current) = input.terrain_distance_current
+            InputType::MouseDown | InputType::Wheel | InputType::TouchStart | InputType::TouchMove
+        ) && let Some(sample) = &input.terrain_sample
         {
             self.app
-                .set_terrain_pick_distance(input.terrain_distance, current);
+                .set_terrain_sample(sample.point.map(navara_math::Vec3::from_array));
         }
 
         // Re-anchor the cursor position on mousedown: while the window is

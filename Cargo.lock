@@ -1802,6 +1802,7 @@ dependencies = [
  "navara_input",
  "navara_math",
  "navara_window",
+ "proptest",
 ]
 
 [[package]]

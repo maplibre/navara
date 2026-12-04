@@ -216,10 +216,12 @@ pub struct CameraController {
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
     /// Distance from the camera to the surface at the center of the view:
-    /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
-    /// along with each zoom step since.
+    /// along the view ray to the point the frontend last measured (see
+    /// [`Self::set_terrain_sample`]), moved along with each zoom step since.
+    /// Drag rotation and the tilt pivot scale with it.
     pub terrain_hit_distance: Option<f64>,
-    /// The point the last sample reached along the view ray it was taken on.
+    /// The point the frontend last measured at the center of the view, in
+    /// world space; `None` when it hit nothing.
     pub terrain_hit_point: Option<Vec3>,
 }
 
@@ -244,39 +246,34 @@ impl CameraController {
         self.zoom_duration.max(f32::MIN_POSITIVE)
     }
 
-    /// Takes a distance the frontend measured to the surface at the center of
-    /// the view (`None`: nothing there). A `current` sample, measured at the
-    /// camera's present pose, replaces what was kept. An older one, measured
-    /// before the camera's last moves, is bounded by the distance kept since
-    /// while the point that distance reaches still lies on the view ray (only
-    /// zoom and orbiting that point moved the camera): during a zoom toward
-    /// the surface an older sample is too far.
-    pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
-        let distance = match (current, sample, self.tracked_terrain_distance(camera)) {
-            (true, sample, _) => sample,
-            (false, Some(sample), Some(tracked)) => Some(sample.min(tracked)),
-            (false, sample, tracked) => sample.or(tracked),
-        };
-        self.terrain_hit_distance = distance;
-        self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
+    /// Takes the point the frontend measured at the center of the view
+    /// (`None`: nothing there), from the camera's present pose or from one
+    /// it has moved from along its view ray since.
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.terrain_hit_point = point;
+        self.terrain_hit_distance = self.terrain_distance(camera);
     }
 
-    /// Distance along the view ray to [`Self::terrain_hit_point`], when the
-    /// point lies on the ray ahead.
-    fn tracked_terrain_distance(&self, camera: &Transform) -> Option<f64> {
+    /// Distance along the view ray of `camera` to [`Self::terrain_hit_point`]
+    /// while the point lies ahead, within [`NEAR_VIEW_RAY`] of the ray: a
+    /// point the camera has passed or turned away from says nothing of the
+    /// surface ahead.
+    pub fn terrain_distance(&self, camera: &Transform) -> Option<f64> {
         let to_point = self.terrain_hit_point? - camera.translation;
         let forward = camera.forward();
         let along = to_point.dot(forward);
         let off = (to_point - forward * along).length();
-        (along > 0. && off <= ON_VIEW_RAY * along.max(1.)).then_some(along)
+        (along > 0. && off <= NEAR_VIEW_RAY * along.max(1.)).then_some(along)
     }
 }
 
-/// A measured point counts as on the view ray within this fraction of its
-/// distance from it (or this many meters, nearer than 1 m), far above the
-/// rounding a zoom along the ray leaves and far below any rotation or
-/// translation of the camera.
-const ON_VIEW_RAY: FloatType = 1e-6;
+/// A measured point stands for the surface at the center of the view while
+/// it lies within this fraction of its distance from the view ray (about
+/// 1.1 degrees; or this many meters, nearer than 1 m): a move along the ray
+/// keeps it there, and a frame's programmatic rotation (`rotateAround(0.002)`)
+/// between a sample and the zoom it comes with moves it less, unless the
+/// surface is near. A jump takes it far off.
+const NEAR_VIEW_RAY: FloatType = 0.02;
 
 impl Default for CameraController {
     fn default() -> Self {

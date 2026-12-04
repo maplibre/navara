@@ -12,10 +12,15 @@ pub struct Input {
     pub key_code: Option<String>,
     pub key: Option<String>,
     pub id: Option<i32>,
-    pub terrain_distance: Option<f64>,
-    /// Whether `terrain_distance` was measured at the camera's present pose;
-    /// absent when the event carries no distance sample.
-    pub terrain_distance_current: Option<bool>,
+    /// What the frontend measured at the center of the view; absent when the
+    /// event carries no sample.
+    pub terrain_sample: Option<TerrainSample>,
+}
+
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TerrainSample {
+    /// The surface point hit, in world space; absent when nothing was hit.
+    pub point: Option<[f64; 3]>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
