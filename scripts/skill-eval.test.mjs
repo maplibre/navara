@@ -350,6 +350,14 @@ test("fails a case of the new arm below the threshold", () => {
   assert.match(r.out, /^skill-eval c-alpha scores 0\.50, below the threshold 1$/m);
 });
 
+test("a missing claude is reported through err and main returns 2, without exiting", () => {
+  const { root } = fakeRepo();
+  // No claude given, and none on PATH.
+  const r = withEnv({ PATH: temp("skill-eval-empty-path-") }, () => run(["--out", join(temp("skill-eval-out-"), "o"), "alpha"], { root }));
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /^skill-eval: claude is missing: install Claude Code/m);
+});
+
 test("exits 2 on usage errors without running claude", () => {
   const { root, old } = fakeRepo();
   const claude = join(temp("skill-eval-none-"), "claude-that-does-not-exist");
