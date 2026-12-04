@@ -180,8 +180,10 @@ impl Core {
             InputType::MouseDown | InputType::Wheel | InputType::TouchStart | InputType::TouchMove
         ) && let Some(sample) = &input.terrain_sample
         {
-            self.app
-                .set_terrain_sample(sample.point.map(navara_math::Vec3::from_array));
+            self.app.set_terrain_sample(
+                sample.point.map(navara_math::Vec3::from_array),
+                input.r#type != InputType::TouchMove,
+            );
         }
 
         // Re-anchor the cursor position on mousedown: while the window is

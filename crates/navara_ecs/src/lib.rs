@@ -1378,12 +1378,13 @@ impl App {
     }
 
     /// The point the frontend measured at the center of the view, in world
-    /// space (see [`CameraController::set_terrain_sample`]).
-    pub fn set_terrain_sample(&mut self, point: Option<Vec3>) {
+    /// space, with an input that starts a gesture or not (see
+    /// [`CameraController::set_terrain_sample`]).
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, starts_gesture: bool) {
         let world = self.app.world_mut();
         let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
         for (_, transform, mut controller) in query.iter_mut(world) {
-            controller.set_terrain_sample(point, transform);
+            controller.set_terrain_sample(point, starts_gesture, transform);
         }
     }
 

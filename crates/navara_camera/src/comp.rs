@@ -216,14 +216,20 @@ pub struct CameraController {
     pub follow_target_cur: Option<Vec3>,
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
-    /// Distance from the camera to the surface at the center of the view:
-    /// along the view ray to the point the frontend last measured (see
-    /// [`Self::set_terrain_sample`]), moved along with each zoom step since.
-    /// Drag rotation and the tilt pivot scale with it.
-    pub terrain_hit_distance: Option<f64>,
-    /// The point the frontend last measured at the center of the view, in
-    /// world space; `None` when it hit nothing.
+    /// The surface point the frontend last measured at the center of the
+    /// view, in world space, with its distance along the view ray when it
+    /// arrived; `None` when it hit nothing. Zoom scales with it (see
+    /// [`Self::zoom_distance`]).
+    pub terrain_sample: Option<(Vec3, f64)>,
+    /// The point measured when the gesture started (mouse down, touch start
+    /// or a wheel event).
     pub terrain_hit_point: Option<Vec3>,
+    /// Distance along the view ray to [`Self::terrain_hit_point`] from the
+    /// camera pose [`Self::terrain_hit_pose`], which drag rotation and the
+    /// tilt pivot scale with: kept through their own moves and moved along
+    /// with each zoom step (see [`Self::gesture_distance`]).
+    pub terrain_hit_distance: Option<f64>,
+    pub terrain_hit_pose: Transform,
 }
 
 impl CameraController {
@@ -249,19 +255,68 @@ impl CameraController {
 
     /// Takes the point the frontend measured at the center of the view
     /// (`None`: nothing there), from the camera's present pose or from one
-    /// it has moved from along its view ray since.
-    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
-        self.terrain_hit_point = point;
-        self.terrain_hit_distance = self.terrain_distance(camera);
+    /// it has moved from along its view ray since. A sample that starts a
+    /// gesture (mouse down, touch start, a wheel event) is the gesture's too;
+    /// one a two-finger move carries is only the zoom's, so a tilt keeps
+    /// turning about the point it started on.
+    pub fn set_terrain_sample(
+        &mut self,
+        point: Option<Vec3>,
+        starts_gesture: bool,
+        camera: &Transform,
+    ) {
+        self.terrain_sample = point.and_then(|point| {
+            let along = (point - camera.translation).dot(camera.forward());
+            (along > 0.).then_some((point, along))
+        });
+        if starts_gesture {
+            self.terrain_hit_point = point;
+            self.terrain_hit_distance = point.and_then(|point| near_view_ray(point, camera));
+            self.terrain_hit_pose = *camera;
+        }
     }
 
-    /// Distance along the view ray of `camera` to [`Self::terrain_hit_point`]
-    /// while the point lies ahead and near enough to the ray to stand for the
-    /// surface at its center: a point the camera has passed or turned away
-    /// from says nothing of the surface ahead.
-    pub fn terrain_distance(&self, camera: &Transform) -> Option<f64> {
-        near_view_ray(self.terrain_hit_point?, camera)
+    /// The distance to the measured surface a zoom from `camera` scales
+    /// with: to the sample's point while it lies near the view ray; once a
+    /// move since the sample took it off or past the camera, the distance it
+    /// had when it arrived, as [`SampleDistance::Moved`].
+    pub fn zoom_distance(&self, camera: &Transform) -> Option<SampleDistance> {
+        let (point, arrived) = self.terrain_sample?;
+        Some(match near_view_ray(point, camera) {
+            Some(along) => SampleDistance::Near(along),
+            None => SampleDistance::Moved(arrived),
+        })
     }
+
+    /// [`Self::terrain_hit_distance`] for `camera`: kept while only drag,
+    /// tilt and zoom moved the camera since; after any other move (a
+    /// translation, a flight, `setCamera`), taken again from the gesture's
+    /// point while it lies near the view ray, else none.
+    pub fn gesture_distance(&mut self, camera: &Transform) -> Option<f64> {
+        if *camera != self.terrain_hit_pose {
+            self.terrain_hit_distance = self
+                .terrain_hit_point
+                .and_then(|point| near_view_ray(point, camera));
+            self.terrain_hit_pose = *camera;
+        }
+        self.terrain_hit_distance
+    }
+
+    /// A zoom, drag or tilt moved the camera to `camera`; they keep
+    /// [`Self::terrain_hit_distance`] themselves.
+    pub(crate) fn gesture_moved(&mut self, camera: &Transform) {
+        self.terrain_hit_pose = *camera;
+    }
+}
+
+/// The distance to a measured surface, see [`CameraController::zoom_distance`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SampleDistance {
+    /// Along the view ray to the measured point.
+    Near(f64),
+    /// The measured point is off the view ray or behind the camera; the
+    /// distance it had when it arrived.
+    Moved(f64),
 }
 
 /// Distance along the view ray of `camera` to `point` while the point lies
@@ -317,8 +372,10 @@ impl Default for CameraController {
             follow_target_cur: None,
             follow_target_pre: None,
             follow_offset: None,
-            terrain_hit_distance: None,
+            terrain_sample: None,
             terrain_hit_point: None,
+            terrain_hit_distance: None,
+            terrain_hit_pose: Transform::default(),
         }
     }
 }
