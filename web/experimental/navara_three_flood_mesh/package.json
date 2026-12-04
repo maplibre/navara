@@ -73,7 +73,7 @@
     "@zarrita/storage": "0.2.1",
     "delaunator": "5.1.0",
     "earcut": "3.2.4",
-    "zarrita": "0.7.6"
+    "zarrita": "0.7.7"
   },
   "devDependencies": {
     "@navaramap/three": "workspace:*",
@@ -86,7 +86,7 @@
     "@types/three": "0.187.0",
     "h5wasm": "0.10.3",
     "postprocessing": "6.39.6",
-    "sharp": "0.35.5",
+    "sharp": "0.35.6",
     "three": "0.187.0"
   }
 }
