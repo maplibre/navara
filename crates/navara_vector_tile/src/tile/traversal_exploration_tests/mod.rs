@@ -24,30 +24,62 @@
 //!   outside the frustum). A texturized layer draws the area outside the
 //!   frustum too, up to the horizon, and the tiles it keeps only there may
 //!   be evicted over the memory budget.
-//! - user: settled-no-hole-no-double and user: settled-selection-is-sse-rule:
-//!   once settled, whatever loaded in between, the drawn tiles are the
-//!   selection of
-//!   [`explorer::Explorer::select`], which knows only the camera, the config, the
-//!   tiles that failed for good, the tiles the source has no data for and,
-//!   for the rule's exception, which failed tiles have a tile standing in
-//!   for them still built and in view (observed on the app, not computed
-//!   by it), and they cover the view once (a tile with no features covers its area;
-//!   an area the descent budget leaves out, or where neither the selected
-//!   tile nor an ancestor has data, has none); where a selected tile failed
-//!   for good, the uppermost tile on each path under it that was loaded
-//!   (built and reported rendered) when it became so is drawn while it stays
+//! - Once settled, whatever loaded in between, the drawn tiles are the
+//!   selection of [`explorer::Explorer::select`], which knows only the
+//!   camera, the config, the tiles that failed for good, the tiles the
+//!   source has no data for and, for the exception below, which failed
+//!   tiles have a tile standing in for them still built and in view
+//!   (observed on the app, not computed by it), and they cover the view
+//!   once (a tile with no features covers its area; an area the descent
+//!   budget leaves out, or under a selected tile without data that no
+//!   ancestor stands in for, has none); where a selected tile failed for
+//!   good, the uppermost tile on each path under it that was loaded (built
+//!   and reported rendered) when it became so is drawn while it stays
 //!   selected, and nothing else under it is (one with no features covers
 //!   its area too); such tiles in view give it data, so its parent is not
 //!   drawn as the finest data there. A tile the source has no data for
 //!   counts as having no data for the finest-data rule, but nothing drawn
-//!   under it is kept for it. For a texturized layer, a terrain tile where nothing is
-//!   drawn under such a tile drapes no scene of it or of a tile under it;
-//!   a built tile above it may be draped there (the rule's clamp-to-ground
-//!   exception). As in MapLibre, the uppermost loaded tiles stand in for a
-//!   tile without data and none is requested (`_retainLoadedChildren`), and
-//!   the nearest ancestor stands in for a missing tile (`sparse`).
-//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L384-L417
-//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/main/src/source/vector_tile_source.ts
+//!   under it is kept for it. For a texturized layer, a terrain tile where
+//!   nothing is drawn under such a tile drapes no scene of it or of a tile
+//!   under it; a built tile above it may be draped there (the
+//!   clamp-to-ground exception).
+//!
+//!   As with MapLibre's `_retainLoadedChildren`, loaded tiles under a
+//!   selected tile that failed for good stand in for it and none of them is
+//!   requested. It differs in four ways:
+//!   - A 404 from the server is a failure here, so the tiles standing in, or
+//!     the parent as the finest data, can cover its area. MapLibre loads a
+//!     404 vector tile empty and draws nothing there, unless the source sets
+//!     `sparse` for a tileset that leaves tiles out: it then shows the
+//!     nearest ancestor's part in each missing tile, whatever the siblings
+//!     hold. Here a tile the source knows it has no data for, such as one
+//!     missing from a PMTiles archive, is not fetched, and an ancestor is
+//!     drawn only as the finest data, where no child in view has data, since
+//!     it would draw the area of the tiles with data a second time.
+//!   - Which tiles stand in: the uppermost loaded tile on each path, hidden
+//!     and pooled ones included, since they hold the same data as drawn
+//!     ones. MapLibre takes only the loaded tiles in `_inViewTiles`; the
+//!     vector traversal still takes only those it drew in the pass before
+//!     ([`known_bugs::KnownBug::KeptHiddenNotRedrawn`]).
+//!   - Which depth: each path at its own level, however deep, so every path
+//!     with loaded data shows it. MapLibre keeps one zoom, the shallowest
+//!     with loaded tiles within `maxOverzooming` levels.
+//!   - The parent: drawn and fetched in the failed tile's stead only as the
+//!     finest data, where no child in view has data (tiles standing in count
+//!     as data); any other part of the failed tile that nothing stands in
+//!     for stays empty, since the parent would draw the area of the tiles
+//!     with data a second time. MapLibre looks for a loaded ancestor up to
+//!     `maxUnderzooming` levels up wherever what it keeps does not cover the
+//!     tile (`_areDescendentsComplete`), and may request the parent,
+//!     whatever the siblings hold. The vector traversal still draws and
+//!     fetches the parent over the tiles standing in where its other
+//!     children in view have no data
+//!     ([`known_bugs::KnownBug::ParentDrawnOverKept`]).
+//!
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L384-L453
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/tile/tile_manager.ts#L693-L743
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/source/vector_tile_source.ts#L21-L30
+//!   ref: https://github.com/maplibre/maplibre-gl-js/blob/34c36daf1fbf56a8c2237c87e909eb810679c756/src/source/vector_tile_source.ts#L283-L302
 //! - A settled view asks for no pass, so the view's `idle` event, which
 //!   waits for no event and no job in flight, can follow it.
 //! - For a texturized layer, a pass over a settled view changes no drape
