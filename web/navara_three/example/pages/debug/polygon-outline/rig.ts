@@ -103,7 +103,9 @@ view.addLayer({
 
 /** A rectangle across the tile row edge at lat 0.3516. */
 function edge(): GeoJSON.Feature {
-  const [west, east, south, north] = [-0.05, 0.05, 0.33, 0.37];
+  // Past a quarter of a z12 tile (0.022°) on both sides, so the clip edge of
+  // each tile's ring, a buffer past the row edge, lies inside the rectangle.
+  const [west, east, south, north] = [-0.05, 0.05, 0.32, 0.38];
   return {
     type: "Feature",
     properties: {},
