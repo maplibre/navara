@@ -136,12 +136,30 @@ pub struct TileLine {
     pub has_end: bool,
 }
 
+/// A polygon ring in an output tile, in tile-local coordinates.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TileRing {
+    pub points: Vec<[f64; 2]>,
+    /// Per point `i`, whether the edge from it to the next point (the last
+    /// wrapping to the first) is one a tile clip drew along its clip line,
+    /// not the polygon's.
+    pub clip_edges: Vec<bool>,
+}
+
+impl From<Vec<[f64; 2]>> for TileRing {
+    /// A ring no clip cut.
+    fn from(points: Vec<[f64; 2]>) -> Self {
+        let clip_edges = vec![false; points.len()];
+        Self { points, clip_edges }
+    }
+}
+
 /// Geometry types for output tiles with coordinates in tile-local space.
 #[derive(Debug, Clone)]
 pub enum TileGeometry {
     Points(Vec<[f64; 2]>),
     Lines(Vec<TileLine>),
-    Polygons(Vec<Vec<Vec<[f64; 2]>>>),
+    Polygons(Vec<Vec<TileRing>>),
 }
 
 /// A feature in an output tile.

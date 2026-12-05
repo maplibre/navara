@@ -29,7 +29,7 @@ const L_TILES: [Coords; 2] = [(INDEX_MAX_ZOOM, 1, 1), (6, 40, 20)];
 fn anchors() -> Vec<[f64; 2]> {
     let mut anchors: Vec<[f64; 2]> = [
         [139.0, 35.0],
-        [139.9, 35.8],
+        [139.9112, 35.8],
         [139.22, 35.35],
         [139.61, 35.31],
         [139.45, 35.45],
@@ -109,7 +109,7 @@ fn geojson() -> GeoJson {
             { "type": "Feature", "properties": { "n": 0 },
               "geometry": { "type": "Point", "coordinates": [139.0, 35.0] } },
             { "type": "Feature", "properties": { "n": 1 },
-              "geometry": { "type": "Point", "coordinates": [139.9, 35.8] } },
+              "geometry": { "type": "Point", "coordinates": [139.9112, 35.8] } },
             { "type": "Feature", "properties": { "n": 2 },
               "geometry": { "type": "LineString",
                             "coordinates": [[139.2, 35.2], [139.23, 35.33], [139.25, 35.5]] } },
@@ -175,21 +175,6 @@ fn only_in_buffer(vt: &mut GeoJsonVt, (z, x, y): Coords) -> bool {
         .is_some_and(|b| {
             b.max_x < min_x || b.min_x > min_x + size || b.max_y < min_y || b.min_y > min_y + size
         })
-}
-
-/// A tile whose features lie only in its buffer is `None` when requested
-/// first, but returned when the drill-down to a neighbour created it: the
-/// bounding-box check in `get_tile` leaves out the buffer. geojson-vt has no
-/// such check and returns the tile.
-/// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
-const BUFFER_ONLY_TILE: &str = "BufferOnlyTile";
-
-/// Whether `NAVARA_UNMASK_KNOWN_BUGS` (comma separated, or `all`) unmasks `bug`.
-fn unmasked(bug: &str) -> bool {
-    std::env::var("NAVARA_UNMASK_KNOWN_BUGS")
-        .unwrap_or_default()
-        .split(',')
-        .any(|name| name == "all" || name == bug)
 }
 
 /// The branches of the walk in `get_tile` the cases must take, or the
@@ -287,19 +272,14 @@ fn run(
                 let want = expected
                     .entry(c)
                     .or_insert_with(|| features(&mut GeoJsonVt::new(geojson, options()), c));
-                let buffer_only = want.is_none() && only_in_buffer(&mut vt, c);
-                if got != *want && !(buffer_only && !unmasked(BUFFER_ONLY_TILE)) {
+                if got != *want {
                     return Err(format!(
                         "step {step}: z{z}/{x}/{y} is {got:?}, a fresh index has {want:?}; \
                          actions: {actions:?}"
                     ));
                 }
                 // `predict` never rules out a tile that has data.
-                if predicted == PredictState::NotFound
-                    && want.is_some()
-                    && !(only_in_buffer(&mut GeoJsonVt::new(geojson, options()), c)
-                        && !unmasked(BUFFER_ONLY_TILE))
-                {
+                if predicted == PredictState::NotFound && want.is_some() {
                     return Err(format!(
                         "step {step}: predict says z{z}/{x}/{y} has no data, a fresh index has \
                          {want:?}; actions: {actions:?}"
@@ -381,14 +361,17 @@ fn drilled_tiles_equal_a_fresh_index_after_any_evictions() {
     );
 }
 
-/// standard: geojson-vt getTile drills a tile with only buffer features like
-/// any other. ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
+/// standard: geojson-vt keeps one buffer around each tile it splits, and
+/// getTile drills a tile whose features lie only in that buffer like any
+/// other, so the tile does not depend on what was drilled before.
+/// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L103-L110
+/// ref: https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/tile-index.ts#L215-L235
 #[test]
-#[ignore = "bug: get_tile's bounding-box check skips a tile whose features lie only in its buffer (BufferOnlyTile)"]
 fn buffer_only_tile_does_not_depend_on_what_was_drilled_before() {
     let geojson = geojson();
-    // The point at (139.9, 35.8) lies in z9/454/201 next to its east edge,
-    // so z9/455/201 holds it only in its buffer.
+    // The point at (139.9112, 35.8) lies in z9/454/201, 0.97 of a buffer from
+    // its east edge, so z9/455/201 holds it only in its buffer, near its
+    // outer edge: a fresh index finds it only if it looks a whole buffer out.
     let buffer_only = (9, 455, 201);
     let mut drilled = GeoJsonVt::new(&geojson, options());
     assert!(drilled.get_tile(9, 454, 201).is_some());
