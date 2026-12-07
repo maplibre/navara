@@ -59,12 +59,19 @@ Cite a behaviour by the test or model that states it.
    brief is the instruction to commit. If signing fails twice, leave the
    change staged, report, and stop; never pass `--no-gpg-sign`.
 4. Report and stop. Do not push: the lead reviews the change, runs the page
-   check, and sends the findings to fix and the go-ahead.
+   check, and sends the findings to fix. Fix them through the edit and
+   change loops, run the final loop, commit, report, and stop again: the
+   lead reviews the fixes, and sends the go-ahead after the last review
+   round.
 5. After the go-ahead, before the first push (no PR exists yet):
    `git fetch upstream main`; read `git diff <base> upstream/main --
    skills/` and apply what the branch now needs; rebase onto
    `upstream/main`; rerun the change loop, rebuilding the WASM first when
-   the rebase brought changes under `crates/`. Then push to `origin` and
+   the rebase brought changes under `crates/`, and the final loop once when
+   anything changed since your last one (the rebase, the base's skill
+   changes), with each heavy tier whose paths those changes touch; commit
+   what format and lint write. When it needs a code fix, make it, report, and stop: the lead
+   reviews that fix before the push. Otherwise push to `origin` and
    open a draft PR per navara-commit-and-pr: the go-ahead stands for the
    navara-code-review report it asks for (the lead's review), so run no
    review of your own. If the permission check stops

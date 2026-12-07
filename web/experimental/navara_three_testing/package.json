@@ -77,10 +77,10 @@
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.0",
     "@cesium/engine": "26.5.0",
-    "@types/node": "26.6.6",
+    "@types/node": "26.6.11",
     "fast-check": "4.10.2",
     "playwright": "1.65.1",
     "proj4": "2.23.0",
-    "sharp": "0.35.5"
+    "sharp": "0.35.6"
   }
 }

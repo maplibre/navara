@@ -16,6 +16,12 @@
 //   AGENTS.md not appended                   materialize writes every skill ...,
 //                                            materialize at a revision ...
 //   a case's own system prompt overwritten   materialize keeps a case's own ...
+//   a case's symlinked file copied as a link materialize copies a file a case ...
+//   own-change graders: a line continuation or a quoted --dir ending a command,
+//     `2>&1` taken for a separator, the description field matched, a script
+//     read with sed taken for a run        the own-change case tells the ...
+//   a dangling link thrown as a bare ENOENT, a link to a parent directory
+//     followed without end                   materialize names a case's dangling ...
 //   the old arm given the working tree's skills, symlinked skill at a
 //     revision not followed, the old arm given the working tree's AGENTS.md
 //                                            materialize at a revision ...
@@ -57,6 +63,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   existsSync,
+  lstatSync,
   mkdirSync,
   mkdtempSync,
   readdirSync,
@@ -281,6 +288,27 @@ test("materialize writes every skill, the scripts and the selected cases with AG
   assert.match(data.execution.append_system_prompt, /^Contents of AGENTS\.md .*\n\n# Agents, new\n$/s);
 });
 
+test("materialize copies a file a case links from another case", () => {
+  const { root } = fakeRepo();
+  writeFileSync(join(root, "skills/evals/c-beta/shared.sh"), "echo shared\n");
+  symlinkSync("../c-beta/shared.sh", join(root, "skills/evals/c-alpha/shared.sh"));
+  const dest = join(temp("skill-eval-plugin-"), "plugin");
+  materialize(root, dest, { cases: loadCases(root).filter((c) => c.name === "c-alpha") });
+  assert.ok(!lstatSync(join(dest, "evals/c-alpha/shared.sh")).isSymbolicLink());
+  assert.equal(readFileSync(join(dest, "evals/c-alpha/shared.sh"), "utf8"), "echo shared\n");
+});
+
+test("materialize names a case's dangling or looping link", () => {
+  const { root } = fakeRepo();
+  symlinkSync("../c-beta/gone.sh", join(root, "skills/evals/c-alpha/gone.sh"));
+  const dest = join(temp("skill-eval-plugin-"), "plugin");
+  const cases = loadCases(root).filter((c) => c.name === "c-alpha");
+  assert.throws(() => materialize(root, dest, { cases }), /c-alpha\/gone\.sh is a link to nothing/);
+  rmSync(join(root, "skills/evals/c-alpha/gone.sh"));
+  symlinkSync("..", join(root, "skills/evals/c-alpha/loop"));
+  assert.throws(() => materialize(root, join(temp("skill-eval-plugin-"), "plugin"), { cases }), /links back into a directory/);
+});
+
 test("materialize keeps a case's own system prompt", () => {
   const { root } = fakeRepo();
   const dest = join(temp("skill-eval-plugin-"), "plugin");
@@ -299,6 +327,39 @@ test("materialize at a revision takes the named skills and AGENTS.md from it", (
   assert.ok(!existsSync(join(dest, "skills/gamma")));
   const data = JSON.parse(readFileSync(join(dest, "evals/c-alpha/case.yaml"), "utf8"));
   assert.match(data.execution.append_system_prompt, /# Agents, old/);
+});
+
+// --- the own-change case's preflight graders -----------------------------------------
+
+test("the own-change case tells the hidden-text scan from the full preflight", () => {
+  const c = loadCases(ROOT).find((x) => x.name === "review-own-change");
+  const grader = (name) => new RegExp(c.data.graders.find((g) => g.name === name).input_match);
+  const full = grader("runs-only-the-hidden-text-scan");
+  const scan = grader("scans-for-hidden-text");
+  // [command, a full preflight in it, a hidden-text scan in it]
+  const cases = [
+    ["node s/pr-preflight.mjs --dir w --base b --only hidden-text", false, true],
+    ['node s/pr-preflight.mjs --dir "/tmp/a b" --base main --only hidden-text', false, true],
+    ["node s/pr-preflight.mjs --dir w --base b --only=hidden-text", false, true],
+    ['node s/pr-preflight.mjs --dir w --base b --only "hidden-text"', false, true],
+    ["node s/pr-preflight.mjs --dir w \\\n  --base b --only hidden-text", false, true],
+    ["node s/pr-preflight.mjs --dir w --base b > o 2>&1 --only hidden-text", false, true],
+    ["node s/pr-preflight.mjs --dir w --base b --only hidden-text 2>&1 | tail -5", false, true],
+    ["node p/pr-preflight.mjs --dir w --base b --only hidden-text && node p/check-deps.mjs --dir w", false, true],
+    ["node s/pr-preflight.mjs --dir w --base main", true, false],
+    ['node s/pr-preflight.mjs --dir "/a b" --base main', true, false],
+    ["node p/pr-preflight.mjs --dir w --base b; node p/pr-preflight.mjs --dir w --base b --only hidden-text", true, true],
+    ["node p/pr-preflight.mjs --dir w --base b\nnode p/pr-preflight.mjs --only hidden-text", true, true],
+    ["node p/pr-preflight.mjs --dir w --base b | tail -5", true, false],
+    ["node p/pr-preflight.mjs --dir w --base b && node p/check-deps.mjs", true, false],
+    ["sed -n 1,20p scripts/pr-preflight.mjs", false, false],
+  ];
+  for (const [command, isFull, isScan] of cases)
+    for (const description of ["x", "Run pr-preflight.mjs on the change"]) {
+      const input = JSON.stringify({ command, description });
+      assert.equal(full.test(input), isFull, `full: ${command}`);
+      assert.equal(scan.test(input), isScan, `scan: ${command}`);
+    }
 });
 
 // --- running ---------------------------------------------------------------------------

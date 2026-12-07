@@ -53,7 +53,7 @@
   },
   "devDependencies": {
     "@informalsystems/quint": "0.34.0",
-    "@microsoft/api-extractor": "7.60.1",
+    "@microsoft/api-extractor": "7.60.2",
     "@navaramap/engine": "workspace:*",
     "@navaramap/engine-api": "workspace:*",
     "@navaramap/engine-font-worker": "workspace:*",
