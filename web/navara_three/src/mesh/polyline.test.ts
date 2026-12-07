@@ -22,9 +22,9 @@ afterEach(() => {
 });
 
 /** A draped polyline mesh with its enhancer mounted, as `init` leaves it. */
-const drapedPolyline = (blur = 0) => {
+const drapedPolyline = (blur = 0, viewContext: object = {}) => {
   const mesh = new PolylineMesh({
-    viewContext: {},
+    viewContext,
   } as unknown as PolylineMesh["ctx"]);
   const enhancer = createPolylineMaterialEnhancer(mesh.material);
   enhancer.mount({ base: { isTexturized: true, blur } });
@@ -140,6 +140,45 @@ describe("PolylineMesh per-feature blur", () => {
     mesh._updateBatchAttribute(0, "lineBlur", -1);
 
     expect(readBatchScalar(mesh.material, 0, "lineBlur")).toBe(0);
+  });
+});
+
+describe("PolylineMesh drape flags", () => {
+  /** A dash atlas that gives a pattern row 1 and a solid line row 0. */
+  const dashAtlas = () => ({
+    registerLineDash: (dashArray?: readonly number[]) =>
+      dashArray?.length ? 1 : 0,
+    releaseLineDash: () => {},
+  });
+
+  it("marks its drape scene dashed once a feature sets a pattern", () => {
+    const { mesh } = drapedPolyline(0, dashAtlas());
+    withBatchTexture(mesh, 2);
+    landAllBatchWrites();
+    const scene = new TileScene("layer", 0);
+    scene.add(mesh);
+    // event/feature.ts marks the tile's layer scene dirty on `needsUpdate`.
+    mesh.addEventListener("needsUpdate" as never, () => {
+      scene.revision++;
+    });
+
+    expect(scene.hasDashedMesh).toBe(false);
+    // A cap alone draws no dashes.
+    mesh._setFeatureLineDash(0, undefined, "round");
+    expect(scene.hasDashedMesh).toBe(false);
+    mesh._setFeatureLineDash(1, [3, 3], undefined);
+    expect(scene.hasDashedMesh).toBe(true);
+  });
+
+  it("is dashed while its material sets a pattern", () => {
+    const { mesh } = drapedPolyline(0, dashAtlas());
+    const material = (dashArray?: number[]) =>
+      ({ ...materialWithBlur(0), dashArray }) as unknown as PolylineMaterial;
+
+    mesh._update(material([3, 3]), true);
+    expect(mesh.drapeDashed).toBe(true);
+    mesh._update(material(undefined), true);
+    expect(mesh.drapeDashed).toBe(false);
   });
 });
 

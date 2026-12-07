@@ -183,6 +183,9 @@ pub fn traverse_tile(
     let is_activated = activation.is_some_and(|state| state.all_active && !state.is_empty);
     // On screen.
     let is_drawn = activation.is_some_and(|state| state.any_active);
+    if is_drawn {
+        activations.note_drawn();
+    }
 
     let is_rendered_last_frame = is_activated;
 
@@ -384,8 +387,6 @@ pub fn traverse_tile(
         let mut queued_descendants: Vec<Range<usize>> = Vec::with_capacity(children.len());
         // Children that can be drawn as they are: selected, with every mesh built.
         let mut ready_children = vec![false; children.len()];
-        // Children on screen.
-        let mut drawn_children = vec![false; children.len()];
         // Bit `i`: child `i` is selected, or the finest data, where the
         // source has no data (`TraversalResult::Absent`).
         let mut absent_children = 0u8;
@@ -399,6 +400,7 @@ pub fn traverse_tile(
 
         // Overscaled tile is actually not rendered, since parent tile is reused in the rendering engine side.
         let mut overscaled_children_indices = vec![];
+        let drawn_seen = activations.drawn_seen();
 
         for (i, child) in children.iter().enumerate() {
             let queued_start = activations.mark();
@@ -532,15 +534,6 @@ pub fn traverse_tile(
                     are_all_children_mesh_prepared = false;
                     are_all_children_rendered = false;
                 }
-
-                let activation = get_renderable_feature_activation_state(
-                    tc,
-                    child,
-                    rendered_tiles,
-                    features,
-                    renderable_features,
-                );
-                drawn_children[i] = activation.is_some_and(|state| state.any_active);
             }
 
             // Skip rendering children in this tile.
@@ -601,9 +594,11 @@ pub fn traverse_tile(
         // most features or have none, and while the memory load gate is
         // closed nothing new loads to replace it, so the working set stays
         // frozen rather than coarsened. A texturized tile still falls back
-        // unless tiles under it are on screen: the drape takes the nearest
-        // built ancestor where a finer tile is missing.
-        let leaves_missing_children_empty = !is_drawn && !is_texturized;
+        // where no tile under it is on screen, whether the traversal visited
+        // it or kept it without a visit: the drape takes the nearest built
+        // ancestor where a finer tile is missing.
+        let is_drawn_under = activations.drawn_seen() > drawn_seen;
+        let leaves_missing_children_empty = !is_drawn && (!is_texturized || is_drawn_under);
 
         // This condition should be avoided when overscaled children are selected.
         // We assume vector tiles is continuous data, so a tile that is over `max_zoom` is assumed an overscaled tile.
@@ -613,14 +608,7 @@ pub fn traverse_tile(
                 || (meets_sse && is_rendered_last_frame);
 
             let is_child_missing = !hide_children && !are_all_children_mesh_prepared;
-            let has_drawn_descendants = is_child_missing
-                && !is_drawn
-                && queued_descendants
-                    .iter()
-                    .enumerate()
-                    .any(|(i, range)| drawn_children[i] || activations.any_drawn(range.clone()));
-            let draws_children_alone =
-                is_child_missing && (leaves_missing_children_empty || has_drawn_descendants);
+            let draws_children_alone = is_child_missing && leaves_missing_children_empty;
 
             if !meets_sse && !meets_sse_ancestors {
                 for (i, child) in children.iter().enumerate() {
@@ -675,7 +663,6 @@ pub fn traverse_tile(
                     activations,
                     *child,
                     Some(node),
-                    drawn_children[i],
                     queued_descendants[i].clone(),
                     draws_children_alone || are_all_children_mesh_prepared && !hide_children,
                     ready_children[i],
@@ -852,6 +839,9 @@ pub struct PendingActivations {
     /// The tiles the traversal descended through, each with its parent's
     /// node, so [`Self::apply`] reaches the ancestors of a queued tile.
     nodes: Vec<Node>,
+    /// How many tiles on screen the traversal has reached so far, visited
+    /// or kept without a visit.
+    drawn_seen: usize,
 }
 
 /// A tile's index in [`PendingActivations`]'s descended tiles.
@@ -864,13 +854,10 @@ struct Node {
     is_marked: bool,
 }
 
-/// A tile queued active, and whether it was on screen when it was queued. A
-/// queued tile is not written until [`PendingActivations::apply`], so that
-/// stays true while it is queued.
+/// A tile queued active.
 struct QueuedTile {
     handle: TileHandle,
     parent: Option<NodeId>,
-    drawn: bool,
     /// Kept for a tile above it that failed for good.
     kept: bool,
     /// Under a tile with no data at the source (`TraversalResult::Absent`).
@@ -894,13 +881,11 @@ impl PendingActivations {
         self.queued.len()
     }
 
-    /// Queues `handle` (under the node `parent`) active; `drawn`: whether it
-    /// is on screen now.
-    pub fn queue(&mut self, handle: TileHandle, parent: Option<NodeId>, drawn: bool) {
+    /// Queues `handle` (under the node `parent`) active.
+    pub fn queue(&mut self, handle: TileHandle, parent: Option<NodeId>) {
         self.queued.push(QueuedTile {
             handle,
             parent,
-            drawn,
             kept: false,
             under_absent: false,
         });
@@ -1015,10 +1000,15 @@ impl PendingActivations {
         tc.drape_drop_scratch = scratch;
     }
 
-    /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
-    /// screen.
-    pub fn any_drawn(&self, range: Range<usize>) -> bool {
-        self.queued[range].iter().any(|tile| tile.drawn)
+    /// Counts a tile on screen the traversal reached. A tile reads whether
+    /// one under it is on screen from [`Self::drawn_seen`] before and after
+    /// its children.
+    pub fn note_drawn(&mut self) {
+        self.drawn_seen += 1;
+    }
+
+    pub fn drawn_seen(&self) -> usize {
+        self.drawn_seen
     }
 
     /// Writes the tiles still queued: no ancestor took over from them. Every
@@ -1244,7 +1234,8 @@ fn queue_drawn_descendants(
             if matches!(child_kept, Kept::OffView) {
                 tc.kept_off_view.insert(child);
             }
-            activations.queue(child, Some(node), true);
+            activations.note_drawn();
+            activations.queue(child, Some(node));
         } else if std::mem::take(&mut tile.were_children_rendered) {
             tile.visited_at = tc.last_rendered_frame;
             tc.visit(child);
@@ -1294,12 +1285,12 @@ fn hide_descendants(
     }
 }
 
-/// Draws `handle` (under the node `parent`; `drawn`: whether it is on
-/// screen now) in place of the tiles queued under it in `run` when the
-/// traversal `wants` it drawn and its features are built (`is_built`,
-/// [`are_all_renderable_features_rendered`]). Until they are, it stays
-/// inactive while it builds and the tiles under it stay queued. Every tile
-/// takes over from the tiles under it this way, the root included.
+/// Draws `handle` (under the node `parent`) in place of the tiles queued
+/// under it in `run` when the traversal `wants` it drawn and its features
+/// are built (`is_built`, [`are_all_renderable_features_rendered`]). Until
+/// they are, it stays inactive while it builds and the tiles under it stay
+/// queued. Every tile takes over from the tiles under it this way, the root
+/// included.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_over_once_built(
     qt: &mut VectorTileQuadtree,
@@ -1307,7 +1298,6 @@ pub(crate) fn take_over_once_built(
     activations: &mut PendingActivations,
     handle: TileHandle,
     parent: Option<NodeId>,
-    drawn: bool,
     run: Range<usize>,
     wants: bool,
     is_built: bool,
@@ -1326,7 +1316,7 @@ pub(crate) fn take_over_once_built(
             features,
             renderable_features,
         );
-        activations.queue(handle, parent, drawn);
+        activations.queue(handle, parent);
     } else {
         write_activation(
             tc,
@@ -1605,6 +1595,11 @@ pub enum TraversalResult {
     Overscaled,
 }
 
+// test-floor: the removed it_should_tell_whether_a_tile_queued_in_a_run_is_drawn
+// checked `PendingActivations::any_drawn`, which is gone; the decision it fed
+// is checked by the regressions::it_should_keep_the_drawn_tiles_under_a_texturized_tile_*
+// tests, and that a tile not on screen yet is not counted by
+// regressions::it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn.
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1700,13 +1695,13 @@ mod test {
                 .map(|&handle| QueuedTile {
                     handle,
                     parent: None,
-                    drawn: false,
                     kept: false,
                     under_absent: false,
                 })
                 .collect(),
             no_data: vec![],
             nodes: vec![],
+            drawn_seen: 0,
         }
     }
 
@@ -1723,34 +1718,17 @@ mod test {
     #[test]
     fn it_should_drop_the_descendants_of_an_activated_tile() {
         let mut pending = PendingActivations::default();
-        pending.queue(1, None, false);
+        pending.queue(1, None);
 
         let start = pending.mark();
         for grandchild in 10..14 {
-            pending.queue(grandchild, None, false);
+            pending.queue(grandchild, None);
         }
         let end = pending.mark();
 
         assert_eq!(take_back(&mut pending, start..end), vec![10, 11, 12, 13]);
-        pending.queue(2, None, false);
+        pending.queue(2, None);
         assert_eq!(handles(&pending), vec![1, 2]);
-    }
-
-    /// A run is drawn while a tile still queued in it is: one taken back by
-    /// an ancestor no longer counts.
-    #[test]
-    fn it_should_tell_whether_a_tile_queued_in_a_run_is_drawn() {
-        let mut pending = PendingActivations::default();
-        let start = pending.mark();
-        pending.queue(10, None, true);
-        pending.queue(11, None, false);
-        assert!(pending.any_drawn(start..pending.mark()));
-        assert!(!pending.any_drawn(1..2));
-
-        let end = pending.mark();
-        assert_eq!(take_back(&mut pending, start..end).len(), 2);
-        pending.queue(1, None, false);
-        assert!(!pending.any_drawn(0..pending.mark()));
     }
 
     /// Siblings are activated last to first, so taking a later child's
@@ -1762,11 +1740,11 @@ mod test {
         let (first, second) = (0..2, 2..3);
 
         assert_eq!(take_back(&mut pending, second), vec![12]);
-        pending.queue(2, None, false);
+        pending.queue(2, None);
         assert_eq!(handles(&pending), vec![10, 11, 2]);
 
         assert_eq!(take_back(&mut pending, first), vec![10, 11]);
-        pending.queue(1, None, false);
+        pending.queue(1, None);
         assert_eq!(handles(&pending), vec![2, 1]);
     }
 

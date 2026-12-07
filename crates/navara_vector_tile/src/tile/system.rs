@@ -253,14 +253,12 @@ pub fn update_tiles(
                         &mut renderable_features,
                     );
                     let run = 0..activations.mark();
-                    // Nothing above the root reads whether it is drawn.
                     take_over_once_built(
                         &mut qt,
                         &mut tc,
                         &mut activations,
                         zero_tile_handle,
                         None,
-                        false,
                         run,
                         true,
                         is_built,
