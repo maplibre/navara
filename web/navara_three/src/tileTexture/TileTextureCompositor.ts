@@ -215,8 +215,6 @@ export class TileTextureCompositor {
   // don't render don't pay the allocation).
   private readonly quadScene = new Scene();
   private readonly quadCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
-  // Rendered to resolve the MSAA bake target (see `drawResolvingOnce`).
-  private readonly emptyScene = new Scene();
   private readonly quadMesh: Mesh;
   private readonly materialCache = new Map<string, CachedMaterial>();
   // Drape render targets this compositor has ever rendered to. three.js
@@ -487,7 +485,8 @@ export class TileTextureCompositor {
             // Every source's fills, then every source's strokes, so a
             // source's fill does not cover the stroke a coarser source drew
             // over its tile. Each mesh draws once. A source alone takes one
-            // render: its render order already draws its strokes last.
+            // render, as three resolves the multisampled target after each:
+            // its render order already draws its strokes last.
             if (sources.length === 1) {
               const [s] = sources;
               const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
@@ -667,7 +666,7 @@ export class TileTextureCompositor {
         this.renderer.setRenderTarget(intermediate);
         this.renderer.setClearColor(0x000, 0);
         this.renderer.clear();
-        this.drawResolvingOnce(intermediate, draw);
+        draw();
         this.renderer.setRenderTarget(renderTarget);
         this.drawMsaaResolveQuad(intermediate.texture);
       } else {
@@ -683,28 +682,6 @@ export class TileTextureCompositor {
     this.renderer.autoClear = prevAutoClear;
     this.renderer.setRenderTarget(prevTarget);
     this.renderer.setClearColor(prevClear, prevClearAlpha);
-  }
-
-  /**
-   * Run a slot's draws into the bound multisampled `target`, then resolve it
-   * once. Three resolves a target whose `samples` is above 0 at the end of
-   * every `render()` (`WebGLTextures.updateMultisampleRenderTarget`), and
-   * reads `samples` otherwise only when it binds or sets up the target, so
-   * with `samples` at 0 the draws land in the bound multisampled buffers
-   * unresolved; an empty render with it restored resolves the image they
-   * accumulated. A slot draws a source in up to two renders (its stencil
-   * claim or its fills, then the rest), and a resolve after each would copy
-   * the whole target for nothing.
-   */
-  private drawResolvingOnce(target: WebGLRenderTarget, draw: () => void) {
-    const { samples } = target;
-    target.samples = 0;
-    try {
-      draw();
-    } finally {
-      target.samples = samples;
-    }
-    this.renderer.render(this.emptyScene, this.quadCamera);
   }
 
   /** Copy a resolved MSAA image into the current render target, dividing
