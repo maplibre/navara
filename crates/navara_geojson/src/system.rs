@@ -521,6 +521,7 @@ mod test {
                 crs: None,
                 tiled: false,
                 line_metrics: false,
+                buffer: None,
             }),
         );
         let layer = world

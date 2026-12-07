@@ -1,5 +1,6 @@
 import { type TileHandle } from "@navaramap/core";
 import {
+  type Camera,
   Color,
   DataTexture,
   EqualStencilFunc,
@@ -36,6 +37,7 @@ import {
   type CompositeUniformTarget,
   type CoreUniformMutates,
 } from "../material/enhancer/tileComposite";
+import { STROKE_RENDER_ORDER } from "../renderOrder";
 import {
   type TexturizedSceneByTileCoordinates,
   type TileScene,
@@ -377,14 +379,28 @@ export class TileTextureCompositor {
    *
    * The mosaic target is cleared once, then each source is drawn additively
    * (autoClear off) so the sources mosaic instead of overwriting one another.
-   * Sources overlap, though: an MVT tile carries a buffer of its neighbors'
-   * features past its edge, and a coarser ancestor backing one region spans
-   * finer sources too. Drawing both copies would blend a translucent layer
-   * twice along every tile seam, so for a layer with a `transparent` mesh
+   * Sources overlap, though: a vector tile carries a buffer of its
+   * neighbors' features past its edge, and a coarser ancestor backing one
+   * region spans finer sources too. Drawing both copies would blend a
+   * translucent layer twice along every tile seam, and would draw two
+   * different dash patterns of a dashed line, as each copy starts its dashes
+   * where its clip cut it. So in a layer with a `transparent` or dashed mesh
    * each source first claims its own tile frame in the stencil, minus what
-   * earlier sources claimed, and draws only there. Finer sources go first, so
-   * an ancestor fills only the gaps. A
-   * source whose scene hasn't reached the cache yet is skipped; its sub-rect stays
+   * earlier sources claimed, and draws only there, finer sources first, so
+   * an ancestor fills only the gaps. Any other layer's copies match, so it
+   * draws unclipped, coarser sources first, and a line reaching over the
+   * edge from the neighbor's buffer is drawn; its polygon rings come without
+   * the edges the tile clip cut (`draped_ring_runs` in `navara_geojson`,
+   * `draped_ring_boundary_runs` for vector tiles). It draws every source's
+   * fills before any source's ring strokes, so one source's fill does not
+   * cover a stroke another draws over its tile: the strokes are the meshes
+   * at `STROKE_RENDER_ORDER`, which one source's render draws after its
+   * fills too, so a source alone is drawn in one render. A pick bake has no
+   * stencil, so it draws a clipped layer coarser first, each source after
+   * the first, and the first when its tile covers only part of the target,
+   * clearing and then drawing its own tile through the scissor, which leaves
+   * the same texels to each source as the claims do. A source whose scene
+   * hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
    * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
    * calls this when the resolved slots or scenes change.
@@ -442,26 +458,63 @@ export class TileTextureCompositor {
         }
         if (!sources.length) return null;
 
-        // An opaque layer draws a duplicate over an identical texel, so only
-        // a translucent one is clipped. Only the MSAA target has a stencil
-        // buffer; pick bakes draw unclipped, which only repeats the same ids.
-        const clip =
-          antialias && sources.some((s) => s.scene.hasTransparentMesh);
-        if (clip) {
-          // A finer source frames the terrain tile with a larger `uvScale`.
-          sources.sort(
-            (a, b) => b.uvScale[0] * b.uvScale[1] - a.uvScale[0] * a.uvScale[1],
-          );
-        }
+        // What a source draws past its own tile (its clip buffer) lands on
+        // its neighbour's texels. A translucent layer would blend there
+        // twice, and a dashed line's copies draw different dashes, so all
+        // their meshes are clipped to their tile; in any other layer the
+        // copies match, so a cap or side reaching over the edge from a
+        // neighbour's buffer is drawn. Only the MSAA target has a stencil
+        // buffer; a pick bake gives each source its tile with the scissor
+        // instead.
+        const clipped = sources.some(
+          (s) => s.scene.hasTransparentMesh || s.scene.hasDashedMesh,
+        );
+        const stencil = antialias && clipped;
+        // A finer source frames the terrain tile with a larger `uvScale`. A
+        // stencil bake draws it first, so an ancestor fills only the texels
+        // it left; otherwise it draws last, over the ancestor.
+        const area = (s: { uvScale: [number, number] }) =>
+          s.uvScale[0] * s.uvScale[1];
+        if (stencil) sources.sort((a, b) => area(b) - area(a));
+        else sources.sort((a, b) => area(a) - area(b));
 
-        // The framed camera works for both paths: it draws each source into
+        // The framed camera works for every path: it draws each source into
         // its sub-rect of whichever target is bound (the MSAA intermediate or
         // the slot target directly).
         return () => {
+          if (!clipped) {
+            // Every source's fills, then every source's strokes, so a
+            // source's fill does not cover the stroke a coarser source drew
+            // over its tile. Each mesh draws once. A source alone takes one
+            // render, as three resolves the multisampled target after each:
+            // its render order already draws its strokes last.
+            if (sources.length === 1) {
+              const [s] = sources;
+              const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
+              this.renderer.render(s.scene, camera);
+              return;
+            }
+            for (const strokes of [false, true]) {
+              for (const s of sources) {
+                const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
+                renderMeshes(this.renderer, s.scene, camera, strokes);
+              }
+            }
+            return;
+          }
           sources.forEach((s, i) => {
             const camera = this.frameBakeCamera(s.uvOffset, s.uvScale);
-            if (!clip) {
+            if (!stencil) {
+              // A pick source after the first takes its whole tile, as a
+              // claim does, over the coarser sources drawn before it; the
+              // first only its tile, when that covers part of the target.
+              const own = i > 0 || framesPastItsTile(s);
+              if (own) {
+                this.scissorToSourceTile(s);
+                this.renderer.clear();
+              }
               this.renderer.render(s.scene, camera);
+              if (own) this.scissorToSourceTile(null);
               return;
             }
             const ref = FIRST_SOURCE_STENCIL_REF - i;
@@ -638,6 +691,35 @@ export class TileTextureCompositor {
     this.msaaResolveMaterial.uniforms.map.value = texture;
     this.quadMesh.material = this.msaaResolveMaterial;
     this.renderer.render(this.quadScene, this.quadCamera);
+  }
+
+  /**
+   * Limit the draws into the bound render target to the texels a source's
+   * tile covers, or lift the limit with `null`. The window `uvOffset` /
+   * `uvScale` maps the target onto the source's UV, so the tile's `[0, 1]`
+   * lands on `(0 − uvOffset) / uvScale … (1 − uvOffset) / uvScale` of the
+   * target; edges round to the nearest texel, so neighbouring tiles share
+   * their edge without a gap.
+   */
+  private scissorToSourceTile(
+    source: { uvOffset: [number, number]; uvScale: [number, number] } | null,
+  ): void {
+    const target = this.renderer.getRenderTarget();
+    if (!target) return;
+    if (source) {
+      const [ox, oy] = source.uvOffset;
+      const [sx, sy] = source.uvScale;
+      const edge = (uv: number, offset: number, scale: number, size: number) =>
+        Math.round(Math.min(Math.max((uv - offset) / scale, 0), 1) * size);
+      const x0 = edge(0, ox, sx, target.width);
+      const x1 = edge(1, ox, sx, target.width);
+      const y0 = edge(0, oy, sy, target.height);
+      const y1 = edge(1, oy, sy, target.height);
+      target.scissor.set(x0, y0, x1 - x0, y1 - y0);
+    }
+    target.scissorTest = source !== null;
+    // three applies a target's scissor when the target is bound.
+    this.renderer.setRenderTarget(target);
   }
 
   /**
@@ -897,6 +979,52 @@ export class TileTextureCompositor {
     this.demNoDataTexture?.dispose();
     this.demNoDataTexture = null;
   }
+}
+
+/** How far past `[0, 1]` a window may reach and still count as inside: the
+ * affines come from f32 math in Rust. */
+const FRAME_EPSILON = 1e-5;
+
+/** Whether the target shows more than the source tile: its window into the
+ * source, `uvOffset`/`uvScale` in the source's UV, reaches past `[0, 1]`. */
+function framesPastItsTile({
+  uvOffset: [ox, oy],
+  uvScale: [sx, sy],
+}: {
+  uvOffset: [number, number];
+  uvScale: [number, number];
+}): boolean {
+  return (
+    ox < -FRAME_EPSILON ||
+    oy < -FRAME_EPSILON ||
+    ox + sx > 1 + FRAME_EPSILON ||
+    oy + sy > 1 + FRAME_EPSILON
+  );
+}
+
+/** Render the visible strokes of a vector scene, the meshes at
+ * `STROKE_RENDER_ORDER` (polylines stroking polygon rings, see
+ * `event/feature.ts`), or its other visible meshes, hiding the rest for the
+ * draw; nothing when it has none. */
+function renderMeshes(
+  renderer: WebGLRenderer,
+  scene: Scene,
+  camera: Camera,
+  strokes: boolean,
+): void {
+  const hidden: Object3D[] = [];
+  let drawn = false;
+  for (const object of scene.children) {
+    if (!object.visible) continue;
+    if (object.renderOrder >= STROKE_RENDER_ORDER === strokes) {
+      drawn = true;
+    } else {
+      object.visible = false;
+      hidden.push(object);
+    }
+  }
+  if (drawn) renderer.render(scene, camera);
+  for (const object of hidden) object.visible = true;
 }
 
 /** Clip a vector scene's draws to the texels whose stencil equals `ref`, or

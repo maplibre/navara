@@ -897,17 +897,24 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
+      // `buffer` only when the style sets it: unset, Navara's per-layer
+      // default keeps MapLibre's line caps whole across tile edges without
+      // the memory MapLibre's 128 costs fill-only sources. The engine clamps
+      // it to 0-512.
+      const { buffer } = sourceSpec;
+      const options =
+        buffer === undefined ? { lineMetrics } : { lineMetrics, buffer };
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
               type: "geojson",
               url: sourceSpec.data,
-              lineMetrics,
+              ...options,
             })
           : view.addSource({
               type: "geojson",
               data: sourceSpec.data,
-              lineMetrics,
+              ...options,
             });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {
