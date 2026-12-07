@@ -1407,6 +1407,18 @@ impl App {
             .any(|(_, controller)| controller.needs_gesture_sample())
     }
 
+    /// The touch gesture the next frame recognizes with the fingers at
+    /// `positions` (see [`navara_input::TouchList::next_gesture`]).
+    pub fn next_touch_gesture(
+        &self,
+        positions: &[(i32, navara_math::Vec2)],
+    ) -> Option<navara_input::TouchGesture> {
+        self.app
+            .world()
+            .get_resource::<navara_input::TouchList>()?
+            .next_gesture(positions)
+    }
+
     pub fn get_globe(&self) -> Option<&Globe> {
         self.app.world().get_resource::<Globe>()
     }

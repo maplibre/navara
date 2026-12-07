@@ -17,6 +17,14 @@ pub struct Input {
     pub terrain_sample: Option<TerrainSample>,
 }
 
+/// Where a finger is, as a touch input carries it.
+#[derive(Clone, Debug, PartialEq, Deserialize)]
+pub struct TouchPosition {
+    pub id: i32,
+    pub x: f64,
+    pub y: f64,
+}
+
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct TerrainSample {
     /// The surface point hit, in world space; absent when nothing was hit.

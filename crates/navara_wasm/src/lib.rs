@@ -226,6 +226,29 @@ impl Core {
         self.held.any() && self.app.needs_gesture_sample()
     }
 
+    /// The touch gesture the next frame recognizes with the fingers at
+    /// `touches` (`[{ id, x, y }]`, as the touch inputs carry them):
+    /// `"pinch"`, `"spread"`, `"rotate"`, `"doubleSwipe"`, `"swipe"`, or
+    /// nothing, also while a finger landed or lifted since the last frame.
+    /// The frontend asks it as a two-finger move arrives, to measure the
+    /// surface for a pinch only.
+    #[wasm_bindgen(js_name = nextTouchGesture)]
+    pub fn next_touch_gesture(&self, touches: JsValue) -> Option<String> {
+        let touches: Vec<TouchPosition> = serde_wasm_bindgen::from_value(touches).ok()?;
+        let positions: Vec<_> = touches
+            .iter()
+            .map(|touch| (touch.id, navara_math::Vec2::new(touch.x, touch.y)))
+            .collect();
+        let gesture = match self.app.next_touch_gesture(&positions)? {
+            navara_input::TouchGesture::Pinch => "pinch",
+            navara_input::TouchGesture::Spread => "spread",
+            navara_input::TouchGesture::Rotate => "rotate",
+            navara_input::TouchGesture::DoubleSwipe => "doubleSwipe",
+            navara_input::TouchGesture::Swipe => "swipe",
+        };
+        Some(gesture.to_string())
+    }
+
     // The `getBuffer*` getters return zero-copy VIEWS into wasm linear memory
     // (see `view_*` in navara_wasm_types): the caller must consume the array
     // immediately and `.slice()` it if it needs to retain the data. Consecutive

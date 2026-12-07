@@ -19,10 +19,16 @@ export function registerInputEvents(
       }
     | undefined;
 
-  // The surface point at the center of the view, sent with the events that
-  // start a gesture or zoom and with two-finger moves.
+  // The surface point at the center of the view, sent with the press that
+  // starts a gesture, with a wheel event and with a pinch move.
   const terrainSample = () =>
     getTerrainSample ? { terrain_sample: getTerrainSample() } : {};
+  // Once a programmatic move (setCamera, a flight, moveCamera, follow mode)
+  // took the camera elsewhere during a gesture, the engine takes the
+  // gesture's point again from the sample its next move brings. The user's
+  // own moves never measure for the gesture, so a tilt keeps one pivot.
+  const gestureSample = () =>
+    getTerrainSample && core.needsGestureSample() ? terrainSample() : undefined;
 
   // Mousedown and mousemove must share the same coordinate space: the engine
   // re-anchors its cursor position from the mousedown coordinates so the first
@@ -62,13 +68,17 @@ export function registerInputEvents(
     core.input({
       type: "mousemove",
       ...normalizePosition(event),
+      ...(mouseEvent ? gestureSample() : {}),
     });
   };
 
   const touchstart = (event: TouchEvent) => {
     event.preventDefault();
 
-    const sample = terrainSample();
+    // Only the fingers that start the gesture measure: a tilt turns about
+    // the point they measured until the last finger lifts.
+    const starts = event.touches.length === event.changedTouches.length;
+    const sample = starts ? terrainSample() : {};
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchstart",
@@ -96,10 +106,25 @@ export function registerInputEvents(
   const touchmove = (event: TouchEvent) => {
     event.preventDefault();
 
-    // A two-finger move may pinch: measured again whenever the camera moved
-    // since, so the zoom scales with the surface from where the camera is.
+    // Only a pinch zooms, so only a move the engine takes for one measures:
+    // it tells the gesture its next frame recognizes with the fingers where
+    // they are now. A tilt, a rotation or a two-finger swipe never blocks on
+    // a readback.
+    const pinches = () => {
+      const gesture = core.nextTouchGesture(
+        Array.from(event.touches, (touch) => ({
+          id: touch.identifier,
+          x: touch.clientX,
+          y: touch.clientY,
+        })),
+      );
+      return gesture === "pinch" || gesture === "spread";
+    };
     const sample =
-      event.touches.length >= 2 && (zooms?.() ?? true) ? terrainSample() : {};
+      gestureSample() ??
+      (event.touches.length >= 2 && (zooms?.() ?? true) && pinches()
+        ? terrainSample()
+        : {});
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchmove",
