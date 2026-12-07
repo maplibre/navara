@@ -8,7 +8,8 @@
 //   surface, shared configs and package skills missed, .gitattributes and
 //   .vscode surfaces, ignored surfaces, .gitignore, package.yaml, guides
 //   listed as an exec surface ("steering in a guide agents are told to read
-//   ..."), a deleted surface not listed ("a deleted exec surface ...").
+//   ..."), a deleted surface not listed ("a deleted exec surface ..."),
+//   tools.json missed ("tools.json alone is an exec surface").
 // lock-source
 //   lockfile sources, alternate registries and directories, registry
 //   tarballs flagged.
@@ -458,6 +459,13 @@ test("hidden characters in the script's own files are still reported", () => {
   rmSync(root, { recursive: true, force: true });
 });
 
+test("tools.json alone is an exec surface", () => {
+  const root = repo({ "tools.json": "{}\n" });
+  const r = run(root);
+  assert.match(r.out, /^exec-surface tools\.json /m);
+  rmSync(root, { recursive: true, force: true });
+});
+
 test("editor and container configs are exec-surface", () => {
   const root = repo({ ".vscode/tasks.json": "{}\n", ".devcontainer/devcontainer.json": "{}\n" });
   const r = run(root);
@@ -621,6 +629,8 @@ test("worktree-location: a checkout inside the trusted one is reported", () => {
   const trusted = mkdtempSync(join(tmpdir(), "pr-preflight-trusted-"));
   mkdirSync(join(trusted, "scripts"));
   writeFileSync(join(trusted, "scripts/pr-preflight.mjs"), readFileSync(SCRIPT));
+  writeFileSync(join(trusted, "scripts/tools.mjs"), readFileSync(join(dirname(SCRIPT), "tools.mjs")));
+  writeFileSync(join(trusted, "tools.json"), readFileSync(join(dirname(SCRIPT), "../tools.json")));
   const change = repo({ "src/a.ts": "export const a = 2;\n" });
   const inside = join(trusted, ".claude/worktrees/pr-1");
   mkdirSync(dirname(inside), { recursive: true });

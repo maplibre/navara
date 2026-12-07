@@ -38,6 +38,14 @@
 //   the main-module guard on argv[1] without its real path
 //                                            runs when started through a
 //                                            symbolic link ...
+//   claude looked up with an exiting requireTool, or a missing one not
+//   reported                                 a missing claude, or a tools.json
+//                                            that cannot be read, is reported
+//                                            ... (the first kills the test
+//                                            process)
+//   a ToolsError thrown out of main, requireTool or the hint read from
+//   another tools.json than that of main's root
+//                                            the same test (3)
 // and in skills/evals, each caught by "the repository's cases load ...":
 // trigger-issue-report or trigger-pr-description removed;
 // and in the review case's scaffold.sh, each caught by "the review case's
@@ -348,6 +356,27 @@ test("fails a case of the new arm below the threshold", () => {
   const r = run(["--out", join(temp("skill-eval-out-"), "o"), "alpha"], { root, claude: fakeClaude() });
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /^skill-eval c-alpha scores 0\.50, below the threshold 1$/m);
+});
+
+test("a missing claude, or a tools.json that cannot be read, is reported through err and main returns 2, without exiting", () => {
+  for (const [what, tools, pattern] of [
+    ["no claude", JSON.stringify({ cargo: {}, system: { claude: { install: "install Claude Code", for: "x" } } }), /^skill-eval: claude is missing: install Claude Code$/m],
+    ["no tools.json", null, /^skill-eval: tools\.json is missing$/m],
+    ["a broken tools.json", "{", /^skill-eval: tools\.json is not JSON: /m],
+  ]) {
+    const { root } = fakeRepo();
+    if (tools !== null) write(join(root, "tools.json"), tools);
+    // No claude given, and none on PATH.
+    const r = withEnv({ PATH: temp("skill-eval-empty-path-") }, () => run(["--out", join(temp("skill-eval-out-"), "o"), "alpha"], { root }));
+    assert.equal(r.code, 2, what + r.out);
+    assert.match(r.out, pattern, what);
+  }
+  // The tools.json of skill-eval's root is read even when claude is on PATH.
+  const { root } = fakeRepo();
+  write(join(root, "tools.json"), "{");
+  const r = withEnv({ PATH: `${dirname(fakeClaude())}:${process.env.PATH}` }, () => run(["--out", join(temp("skill-eval-out-"), "o"), "alpha"], { root }));
+  assert.equal(r.code, 2, r.out);
+  assert.match(r.out, /^skill-eval: tools\.json is not JSON: /m);
 });
 
 test("exits 2 on usage errors without running claude", () => {

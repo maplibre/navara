@@ -30,20 +30,20 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
-  realpathSync,
   rmSync,
   symlinkSync,
   writeFileSync,
 } from "node:fs";
-import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
 
+import { toolVersion } from "./tools.mjs";
+
 // cargo-mutants' exit codes and output files are read below; another version
-// may change them. test-management.md gives the same install command.
-const CARGO_MUTANTS_VERSION = "27.1.0";
-const CARGO_MUTANTS_INSTALL = `cargo install --locked cargo-mutants@${CARGO_MUTANTS_VERSION}`;
+// may change them, so only the version tools.json gives runs.
+// test-management.md gives the same install command.
+const CARGO_MUTANTS_INSTALL = "node scripts/tools.mjs install cargo-mutants";
 const USAGE =
   "usage: mutants.mjs [--base <ref>] [--rust] [--ts] [--files <a,b>] [--timeout-multiplier <n>] [--out <dir>]";
 
@@ -136,6 +136,7 @@ function rustDiff(base, files, untracked) {
 }
 
 function runRust({ base, files, untracked, out, timeoutMultiplier, results }) {
+  const wanted = toolVersion("cargo-mutants", ROOT);
   const version = spawnSync("cargo", ["mutants", "--version"], {
     cwd: ROOT,
     encoding: "utf8",
@@ -145,9 +146,9 @@ function runRust({ base, files, untracked, out, timeoutMultiplier, results }) {
     return false;
   }
   const installed = version.stdout.trim();
-  if (installed !== `cargo-mutants ${CARGO_MUTANTS_VERSION}`) {
+  if (installed !== `cargo-mutants ${wanted}`) {
     console.error(
-      `${installed} is installed, this script reads cargo-mutants ${CARGO_MUTANTS_VERSION}: ${CARGO_MUTANTS_INSTALL}`,
+      `${installed} is installed, this script reads cargo-mutants ${wanted}: ${CARGO_MUTANTS_INSTALL}`,
     );
     return false;
   }
@@ -266,7 +267,10 @@ function gitIgnored(dir) {
  * repository under `mirror` made of symlinks, without the package itself.
  * Stryker makes its sandbox there, so paths that leave the package (a vite
  * config's `../vite.config.common`, a test's `../../navara_three/src`) reach
- * the repository from the sandbox as they do from the package.
+ * the repository from the sandbox as they do from the package. `mirror` lies
+ * inside the repository and links no pnpm-workspace.yaml, so Vite's workspace
+ * root from the sandbox is the repository: Vite reaches a linked file by its
+ * real path and loads a `?raw` or `?url` import only inside that root.
  */
 function sandboxParent(dir, mirror) {
   let real = ROOT;
@@ -274,7 +278,10 @@ function sandboxParent(dir, mirror) {
   for (const segment of relative(ROOT, dir).split(sep)) {
     mkdirSync(link, { recursive: true });
     for (const entry of readdirSync(real)) {
-      if (entry !== segment) symlinkSync(join(real, entry), join(link, entry));
+      // No pnpm-workspace.yaml (above), and no .stryker-tmp: the mirror lies
+      // in it, and a link back to it would loop.
+      if (entry !== segment && entry !== "pnpm-workspace.yaml" && entry !== ".stryker-tmp")
+        symlinkSync(join(real, entry), join(link, entry));
     }
     real = join(real, segment);
     link = join(link, segment);
@@ -306,8 +313,11 @@ function runTs({ base, files, untracked, out, timeoutMultiplier, results }) {
     rmSync(reportFile, { force: true });
     const configFile = reportFile.replace(/\.json$/, ".stryker.json");
     const ignorePatterns = gitIgnored(dir);
-    // A real path: vitest finds the tests related to a mutated file by it.
-    const mirror = mkdtempSync(join(realpathSync(tmpdir()), "navara-mutants-"));
+    // A real path, as Node resolves the script's links: vitest finds the
+    // tests related to a mutated file by it. .stryker-tmp is git-ignored.
+    const mirrors = join(ROOT, ".stryker-tmp");
+    mkdirSync(mirrors, { recursive: true });
+    const mirror = mkdtempSync(join(mirrors, "navara-mutants-"));
     writeFileSync(
       configFile,
       JSON.stringify({

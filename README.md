@@ -75,14 +75,14 @@ Install the following toolchains.
 ### Install prerequisites
 
 ```console
-cargo install cargo-make
-cargo install cargo-watch
-cargo install wasm-bindgen-cli --version 0.2.126
-rustup component add rust-src
+node scripts/tools.mjs install cargo-make cargo-watch wasm-bindgen-cli
 ```
+
+This installs the Cargo tools the build needs: cargo-make and cargo-watch at the versions in the root `tools.json`, and wasm-bindgen-cli at the version `Cargo.lock` gives the wasm-bindgen crate. `node scripts/tools.mjs check` reports each Cargo tool of `tools.json`, and wasm-bindgen-cli, that is missing or of another version; install the others with `node scripts/tools.mjs install <crate>` when you need them. `tools.json` also lists the tools no package manager holds (ffmpeg, Chrome, gh and others) with how to install each; a script that needs one tells you when it is missing.
+
 Optional: Install binaryen for `wasm-opt` optimization: https://github.com/WebAssembly/binaryen
 
-`rust-src` is required by release WASM builds, which rebuild std with `-Z build-std` for smaller binaries.
+`rust-toolchain.toml` names the Rust version, the `wasm32-unknown-unknown` target and the components, among them `rust-src`, which release WASM builds need to rebuild std with `-Z build-std` for smaller binaries.
 
 ### Initial setup
 

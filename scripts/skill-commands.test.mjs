@@ -96,6 +96,8 @@ const NOT_RUN = {
   "skills/navara-change-explainer/scripts/render-check.mjs":
     "needs Playwright's Chrome from web/navara_three",
   "skills/navara-release-video/compose.sh": "needs ffmpeg and recorded clips",
+  "scripts/tools.mjs":
+    "its install command compiles crates with cargo install (minutes, network); tools.test.mjs runs every command with a fake cargo",
 };
 
 // --- extraction ----------------------------------------------------------------

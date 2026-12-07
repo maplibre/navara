@@ -1,2 +1,7 @@
+# The one place the Rust version is written: rustup reads it in this
+# checkout, and CI installs what it names (.github/actions/rust-toolchain).
+# rust-src: release WASM builds rebuild std with `-Z build-std`.
 [toolchain]
 channel = "1.99.1"
+targets = ["wasm32-unknown-unknown"]
+components = ["rustfmt", "clippy", "rust-src"]
