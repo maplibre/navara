@@ -17,6 +17,7 @@ import {
   PolygonMesh,
   PolylineMesh,
 } from "../mesh";
+import { createScatterMesh, ScatterMesh } from "../mesh/scatter";
 import { FEATURE_RENDER_ORDER, STROKE_RENDER_ORDER } from "../renderOrder";
 import type { Scenes } from "../scene";
 
@@ -94,6 +95,9 @@ export function renderFeature(
   }
   if (f.text) {
     return renderText(ctx, f.text, layerId, pairGroup);
+  }
+  if (f.scatter) {
+    return createScatterMesh(ctx, f.scatter, layerId);
   }
 }
 
@@ -194,7 +198,7 @@ export async function processRenderableFeatureAdded(
   const id = generate_id_from_entity(ev);
   const feature = ev.feature;
 
-  const { point, billboard, text, polyline, polygon, model } = feature;
+  const { point, billboard, text, polyline, polygon, model, scatter } = feature;
 
   const overscaledTileHandle = ev.overscaled_tile_handle;
 
@@ -206,7 +210,7 @@ export async function processRenderableFeatureAdded(
   // in its render/bake scene (see below), by which point `ev` may be gone.
   const bits = ev.bits;
   const renderedType =
-    point || billboard || text
+    point || billboard || text || scatter
       ? "point"
       : model
         ? "model"
@@ -231,6 +235,16 @@ export async function processRenderableFeatureAdded(
     // undercounts Draco content). Draco decode inflates geometry markedly.
     if (model && r) {
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
+    }
+    // A tile's scatter shares the model's buffers; only their instances are
+    // the tile's own, and their buffers are made as representations first
+    // draw. `bits` is captured as a plain number: the reporter fires long
+    // after this WASM event object is freed.
+    if (scatter && r instanceof ScatterMesh) {
+      const featureBits = ev.bits;
+      r.setBytesReporter((bytes) =>
+        featureHandler.reportFeatureGpuBytes(featureBits, bytes),
+      );
     }
     if (!model && r instanceof Mesh) {
       reportFeatureJsBytes(
@@ -423,11 +437,12 @@ export async function processRenderableFeatureChanged(
   const overscaledTileHandle = ev.overscaled_tile_handle;
   const tileHandle = overscaledTileHandle?.handle;
 
-  const { point, billboard, text, polyline, polygon, model } = ev.feature;
+  const { point, billboard, text, polyline, polygon, model, scatter } =
+    ev.feature;
 
   const active =
-    (point ?? billboard ?? text ?? polyline ?? polygon ?? model)?.active ??
-    true;
+    (point ?? billboard ?? text ?? polyline ?? polygon ?? model ?? scatter)
+      ?.active ?? true;
 
   // Capture visibility before material updates to detect changes
   const prevVisible = obj.visible;
@@ -458,6 +473,15 @@ export async function processRenderableFeatureChanged(
   }
   if (obj instanceof ModelMesh && model) {
     processModelChanged(obj, model, active);
+  }
+  if (obj instanceof ScatterMesh && scatter) {
+    // Fresh positions after a terrain update; none when only the material
+    // changed while the instances were hidden.
+    const position = scatter.geometry.position;
+    obj.updateInstances(
+      scatter,
+      (position && ctx.buf.removeF32(position.data)) || undefined,
+    );
   }
   if (obj instanceof PolylineMesh && polyline) {
     processPolylineChanged(obj, polyline, active);

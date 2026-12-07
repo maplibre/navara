@@ -16,8 +16,9 @@ use navara_material::{Appearance, Placement, SourceGeometryType};
 use navara_math::{FloatType, Transform, Vec3};
 use navara_parser::mvt::{
     LayerParseConfig, LayerParseKind, MvtLayerData, ParsedGeometry, ParsedLayerGroup, PointEmitter,
-    PointPlacement, parse_mvt_tile,
+    PointPlacement, ScatterPattern, parse_mvt_tile,
 };
+use navara_parser::scatter::{LineRows, ModelChoice, ModelRule};
 use navara_tile_component::{OverscaledTileHandle, TileExtent, TileHandle};
 use navara_vector_tile::VectorTileFeatureMarker;
 
@@ -26,6 +27,7 @@ use navara_vector_tile::VectorTileFeatureMarker;
 // ============================================================================
 
 /// Information about a matched layer for multi-layer processing.
+#[derive(Clone, Copy)]
 pub struct MatchedLayerInfo<'a> {
     /// The layer ID
     pub layer_id: &'a str,
@@ -61,6 +63,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
             Placement::LineCenter => PointPlacement::LineCenter,
         },
         spacing_px,
+        scatter: None,
     };
 
     let mut point_emitters = Vec::new();
@@ -101,12 +104,57 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                     && m.geometry_types.contains(&SourceGeometryType::Polygon);
             }
             Appearance::Polygon(_) => polygon = true,
+            // One instance per point feature, instances scattered over
+            // polygons, and rows along lines when `spacing` is set, each
+            // when `geometry_types` asks for it.
+            Appearance::Scatter(m) => point_emitters.push(PointEmitter {
+                from_lines: m.spacing.is_some_and(|s| s > 0.0)
+                    && m.geometry_types.contains(&SourceGeometryType::Line),
+                scatter: Some(ScatterPattern {
+                    density: m.density,
+                    max_per_tile: m.max_per_tile,
+                    target: None,
+                    heading: m.heading,
+                }),
+                ..point_emitter(
+                    LayerParseKind::Scatter,
+                    m.height,
+                    &m.geometry_types,
+                    Placement::Point,
+                    0.0,
+                )
+            }),
             _ => {}
         }
     }
     // Drop emitters whose geometry_types opted out of every source; they can
     // never emit and would only slow down the per-coordinate walk.
     point_emitters.retain(|e| e.from_points || e.from_lines || e.from_polygons);
+
+    // A mixed scatter: which model each instance draws, picked while scattering.
+    let model_rule = matched.appearances.iter().find_map(|a| match a {
+        Appearance::Scatter(m) if m.models.len() > 1 || m.model_property.is_some() => {
+            Some(ModelRule {
+                property: m.model_property.clone(),
+                models: m
+                    .models
+                    .iter()
+                    .map(|s| ModelChoice {
+                        weight: s.weight,
+                        values: s.values.clone(),
+                    })
+                    .collect(),
+            })
+        }
+        _ => None,
+    });
+    let line_rows = matched.appearances.iter().find_map(|a| match a {
+        Appearance::Scatter(m) => m.spacing.filter(|&s| s > 0.0).map(|spacing| LineRows {
+            spacing,
+            offsets: m.offsets.clone(),
+        }),
+        _ => None,
+    });
 
     LayerParseConfig {
         layer_id: matched.layer_id.to_owned(),
@@ -116,7 +164,34 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
         polyline_from_polygons,
         polygon,
         limit_layers: matched.limit_layers.clone(),
+        model_rule,
+        line_rows,
     }
+}
+
+/// The parse configurations of `layers` for a tile drawn as `drawn` when it
+/// is finer than the tile whose data is parsed (see
+/// `TraversalConfig::with_scatter_detail`): its instances are scattered for it alone.
+pub(crate) fn tile_parse_configs<'a>(
+    layers: impl IntoIterator<Item = MatchedLayerInfo<'a>>,
+    drawn: Option<TileXYZ>,
+) -> Vec<LayerParseConfig> {
+    layers
+        .into_iter()
+        .map(|layer| {
+            let mut config = layer_parse_config(&layer);
+            if let Some(drawn) = drawn {
+                for scatter in config
+                    .point_emitters
+                    .iter_mut()
+                    .filter_map(|e| e.scatter.as_mut())
+                {
+                    scatter.target = Some([drawn.z as u32, drawn.x as u32, drawn.y as u32]);
+                }
+            }
+            config
+        })
+        .collect()
 }
 
 pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind {
@@ -126,6 +201,7 @@ pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind
         LayerParseKind::Text => GeometryAppearanceKind::Text,
         LayerParseKind::Polyline => GeometryAppearanceKind::Polyline,
         LayerParseKind::Polygon => GeometryAppearanceKind::Polygon,
+        LayerParseKind::Scatter => GeometryAppearanceKind::Scatter,
     }
 }
 
@@ -142,6 +218,7 @@ pub fn construct_geometry_multi_layer(
     buf: &mut BufferStore,
     mvt_bin: Vec<u8>,
     xyz: TileXYZ,
+    drawn: Option<TileXYZ>,
     matched_layers: &[MatchedLayerInfo],
     tile_info: Option<(TileHandle, Extent<FloatType, Radians>)>,
     order: &OrderByDistance,
@@ -154,7 +231,7 @@ pub fn construct_geometry_multi_layer(
         .map(|(_, ext)| Aabb::from_extent_f64(ext, 0., 1.).center)
         .unwrap_or(Vec3::ZERO);
 
-    let configs: Vec<LayerParseConfig> = matched_layers.iter().map(layer_parse_config).collect();
+    let configs = tile_parse_configs(matched_layers.iter().cloned(), drawn);
 
     // A tile with nothing for these layers is still parsed: `Some` of no
     // features, never `None`, which the traversal reads as "still pending" and
@@ -379,11 +456,13 @@ mod test {
         point::PointMarker,
         polygon::PolygonMarker,
         polyline::PolylineMarker,
+        scatter::ScatterMarker,
         text::TextMarker,
     };
     use navara_layer::LayerId;
     use navara_material::{
-        BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
+        BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, ScatterMaterial,
+        TextMaterial,
     };
 
     /// Helper: encode a zigzag integer (MVT spec parameter encoding).
@@ -588,6 +667,7 @@ mod test {
             &mut buf,
             input.mvt_bin.clone(),
             xyz,
+            None,
             &matched_layers,
             None,
             &order,
@@ -708,6 +788,7 @@ mod test {
             &mut buf,
             input.mvt_bin.clone(),
             TileXYZ { x: 0, y: 0, z: 0 },
+            None,
             &matched_layers,
             None,
             &OrderByDistance {
@@ -857,6 +938,81 @@ mod test {
             .world_mut()
             .query_filtered::<&VectorTileFeatureMarker, With<PointMarker>>();
         assert_eq!(mvt_query.iter(app.world()).count(), 1);
+    }
+
+    #[test]
+    fn trees_scatter_over_polygons_and_stand_at_points() {
+        let layer = make_layer(
+            "landcover",
+            vec![
+                polygon_feature(
+                    &[(1024, 1024), (2048, 1024), (2048, 2048), (1024, 2048)],
+                    vec![],
+                ),
+                point_feature(3072, 3072, vec![]),
+            ],
+            vec![],
+            vec![],
+        );
+        let mvt_bin = encode_tile(vec![layer]);
+
+        let mut app = run_mvt_construct(
+            mvt_bin,
+            vec![Appearance::Scatter(ScatterMaterial::default())],
+        );
+
+        let mut query = app
+            .world_mut()
+            .query_filtered::<(&BatchedPointGeometry, &ScatterMaterial), With<ScatterMarker>>();
+        let results: Vec<_> = query.iter(app.world()).collect();
+        assert_eq!(results.len(), 1);
+        let (geom, _) = results[0];
+        // Many trees inside the polygon, one at the point.
+        assert!(geom.coords.len() > 10, "{} trees", geom.coords.len());
+        let buf = app.world().resource::<BufferStore>();
+        let indices = geom.batch_indices(buf).unwrap();
+        assert_eq!(indices.iter().filter(|&&i| i == 1).count(), 1);
+    }
+
+    // `geometry_types` picks the sources: a fill or line style layer draws
+    // no instance at the point features of its source layer.
+    #[test]
+    fn scatter_geometry_types_pick_the_sources() {
+        let scatter_count = |geometry_types: Vec<SourceGeometryType>| {
+            let layer = make_layer(
+                "landcover",
+                vec![
+                    polygon_feature(
+                        &[(1024, 1024), (2048, 1024), (2048, 2048), (1024, 2048)],
+                        vec![],
+                    ),
+                    point_feature(3072, 3072, vec![]),
+                ],
+                vec![],
+                vec![],
+            );
+            let mut app = run_mvt_construct(
+                encode_tile(vec![layer]),
+                vec![Appearance::Scatter(ScatterMaterial {
+                    geometry_types,
+                    ..Default::default()
+                })],
+            );
+            let mut query = app
+                .world_mut()
+                .query_filtered::<&BatchedPointGeometry, With<ScatterMarker>>();
+            query
+                .iter(app.world())
+                .map(|g| g.coords.len())
+                .sum::<usize>()
+        };
+
+        let all = scatter_count(ScatterMaterial::default().geometry_types);
+        assert!(all > 10, "{all} instances");
+        // One at the point feature.
+        assert_eq!(scatter_count(vec![SourceGeometryType::Point]), 1);
+        // All but the one at the point feature.
+        assert_eq!(scatter_count(vec![SourceGeometryType::Polygon]), all - 1);
     }
 
     #[test]

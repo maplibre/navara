@@ -84,4 +84,79 @@ view.setCamera({
 - Japan-focused, higher-resolution terrain: Cesium Ion PLATEAU terrain via `CesiumIonPlugin` (`cesiumIon.addTerrain({...})` after init; the plugin must be added before init because it resolves its asset endpoint during `view.init()`).
 - Non-photoreal basemaps: swap EOX for any XYZ raster source (OSM, GSI); skip `addDefaultPhotorealScene()` if you want a plain look.
 
+## Forest over vector tiles
+
+**Goal:** forests of 3D trees over the forest polygons of an OpenMapTiles basemap, dense up close and cheap far away, with sun shadows.
+
+**Composition (verified on OpenFreeMap at Paris):**
+
+| Piece                                                                                                                                        | What it contributes                                                                                                                                                                                       |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `MapLibreStylePlugin` with a `fill` layer carrying `metadata["navara:trees"]`                                                                | One style layer gives the draped canopy fill (its `fill-color`) and the trees over the same polygons, filtered by the layer's `filter`. MapLibre GL JS ignores `metadata`, so the style stays valid there |
+| A tree model with `MSFT_lod` levels (`navara-forest-tiles lods`, `@navaramap/forest-tiles`)                                                  | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                                             |
+| `addDefaultPhotorealScene()` + `sun.update({ sun: { castShadow: true } })`, `shadow: true`, a `terrain` layer with `ellipsoid.receiveShadow` | Lit trees and their shadows on the ground                                                                                                                                                                 |
+
+```typescript
+import ThreeView from "@navaramap/three";
+import { MapLibreStylePlugin } from "@navaramap/maplibre-style";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+
+const view = new ThreeView<DefaultDescriptions>({ container, shadow: true });
+const defaultPlugin = new DefaultPlugin();
+view.addPlugin(defaultPlugin);
+view.addPlugin(
+  new MapLibreStylePlugin({
+    version: 8,
+    center: [2.245, 48.852],
+    zoom: 15.5,
+    pitch: 75,
+    sources: {
+      osm: {
+        type: "raster",
+        tiles: ["https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
+        tileSize: 256,
+        maxzoom: 19,
+      },
+      openmaptiles: {
+        type: "vector",
+        url: "https://tiles.openfreemap.org/planet",
+      },
+    },
+    layers: [
+      { id: "osm", type: "raster", source: "osm" },
+      {
+        id: "wood",
+        type: "fill",
+        source: "openmaptiles",
+        "source-layer": "landcover",
+        filter: ["==", ["get", "class"], "wood"],
+        paint: { "fill-color": "#3f6b3a" },
+        metadata: {
+          "navara:trees": {
+            url: "https://example.com/models/oak.glb",
+            density: 300,
+            size: 14,
+            castShadow: true,
+            receiveShadow: true,
+          },
+        },
+      },
+    ],
+  }),
+);
+await view.init();
+view.addLayer({ type: "terrain", ellipsoid: { receiveShadow: true } });
+const scene = defaultPlugin.addDefaultPhotorealScene();
+scene.sun.update({ sun: { intensity: 1, castShadow: true } });
+```
+
+**Variants:**
+
+- Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `modelProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
+- Wind: `wind: 0.03` with `new ThreeView({ animation: true })`; without `animation` the trees only sway while the camera moves.
+- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-forest-tiles <config>` instead.
+
 <!-- Future recipes: add sections here following the same Goal / Composition / Snippet / Variants shape. -->

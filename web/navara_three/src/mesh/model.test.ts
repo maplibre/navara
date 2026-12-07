@@ -1,7 +1,4 @@
-import type {
-  ModelMaterial as NavaraModelMaterial,
-  ModelMesh as NavaraModelMesh,
-} from "@navaramap/engine";
+import type { ModelMaterial as NavaraModelMaterial } from "@navaramap/engine";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -30,7 +27,12 @@ import { FeatureEvaluator } from "../evaluations";
 import type { EventContext, FeatureHandler } from "../event/context";
 import { overrideMaterialsForMRT } from "../material/overrideMaterialsForMRT";
 
-import { ModelMesh, type ModelMaterial } from "./model";
+import {
+  ModelMesh,
+  type ModelMaterial,
+  type ModelMeshInput,
+  type ModelMeshMaterial,
+} from "./model";
 
 vi.mock("@navaramap/worker", () => ({}));
 vi.mock("@navaramap/engine", async (importOriginal) => ({
@@ -84,15 +86,17 @@ const createModel = (
       removeShadowMaterial: vi.fn(),
     },
   } as unknown as EventContext;
-  const navaraMesh = {
-    geometry: { batch_ids: { size: 1, data: 0 } },
-    material: { ...options.material, show: true },
-    batch_length: BATCH_LENGTH,
-  } as unknown as NavaraModelMesh;
+  // As the model event builds it: a batch id per feature, one per item.
+  const input: ModelMeshInput = {
+    material: { ...options.material, show: true } as ModelMeshMaterial,
+    batchLength: BATCH_LENGTH,
+    batchIds: new Uint32Array([10, 11]),
+    dataSize: 1,
+  };
   return new ModelMesh(
     ctx,
     { scene, isTiles3d: true, featureIdTextures: options.featureIdTextures },
-    navaraMesh,
+    input,
   );
 };
 

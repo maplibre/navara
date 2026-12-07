@@ -40,13 +40,18 @@ const LAYERS = {
   "3d-tiles": "Tiles3dLayerDescription",
 };
 
-/** Layer description key → [wasm struct, internal struct]. */
+/** Layer description key → [wasm struct, internal struct, preset]. A preset
+ * is an associated `fn` of the internal struct whose struct-update body
+ * (`Self { field: value, ..Self::default() }`) overrides the defaults: one
+ * struct can back several keys with different defaults. */
 const MATERIALS = {
   point: ["PointMaterial", "PointMaterial"],
   billboard: ["BillboardMaterial", "BillboardMaterial"],
   text: ["TextMaterial", "TextMaterial"],
   polyline: ["PolylineMaterial", "PolylineMaterial"],
   polygon: ["PolygonMaterial", "PolygonMaterial"],
+  scatter: ["ScatterMaterial", "ScatterMaterial"],
+  trees: ["ScatterMaterial", "ScatterMaterial", "trees"],
   model: ["ModelMaterial", "ModelMaterial"],
   raster: ["RasterMaterial", "RasterMaterial"],
   terrain: ["TerrainMaterial", "TerrainMaterial"],
@@ -125,11 +130,33 @@ function parseEnums(src) {
   return enums;
 }
 
+/**
+ * `body` with each `vec![` that rustfmt wrapped over several lines joined
+ * back onto one, so one field reads as one line.
+ */
+function joinWrappedVecs(body) {
+  return body.replace(
+    /vec!\[\n([^\]]*?),?\s*\]/g,
+    (_, items) => `vec![${items.trim().split(/,\s*/).join(", ")}]`,
+  );
+}
+
 /** `name: expr` pairs of `impl Default for Name`. */
 function parseDefaults(src, name) {
   const start = src.indexOf(`impl Default for ${name} {`);
   if (start < 0) return {};
-  const body = src.slice(start, src.indexOf("\n}", start));
+  const body = joinWrappedVecs(src.slice(start, src.indexOf("\n}", start)));
+  const out = {};
+  for (const m of body.matchAll(/^\s+(\w+): (.+),\s*$/gm)) out[m[1]] = m[2];
+  return out;
+}
+
+/** `name: expr` pairs set by `pub fn <preset>() -> Self` of `impl Name`. */
+function parsePreset(src, name, preset) {
+  const start = src.indexOf(`pub fn ${preset}() -> Self {`);
+  const impl = src.lastIndexOf(`impl ${name} {`, start);
+  if (start < 0 || impl < 0) fail(`no ${name}::${preset}() preset`);
+  const body = joinWrappedVecs(src.slice(start, src.indexOf("\n    }", start)));
   const out = {};
   for (const m of body.matchAll(/^\s+(\w+): (.+),\s*$/gm)) out[m[1]] = m[2];
   return out;
@@ -217,9 +244,6 @@ function fail(message) {
   process.exit(1);
 }
 
-const wasmToKey = Object.fromEntries(
-  Object.entries(MATERIALS).map(([key, [wasmName]]) => [wasmName, key]),
-);
 const known = new Set(Object.values(LAYERS));
 for (const [, struct] of layerSrc.matchAll(
   /^pub struct (\w+LayerDescription) \{/gm,
@@ -236,9 +260,13 @@ for (const [type, struct] of Object.entries(LAYERS)) {
     .map((f) => ({ f, name: /^Option<([A-Z]\w*)>$/.exec(f.type)?.[1] }))
     .filter(({ name }) => name !== undefined && name !== "String")
     .map(({ f, name }) => {
-      const key = wasmToKey[name];
-      if (!key) fail(`${struct} has ${name}, missing from MATERIALS`);
-      if (jsName(f) !== key) fail(`${struct}.${f.name} is not named ${key}`);
+      const key = jsName(f);
+      if (!Object.values(MATERIALS).some(([wasm]) => wasm === name)) {
+        fail(`${struct} has ${name}, missing from MATERIALS`);
+      }
+      if (MATERIALS[key]?.[0] !== name) {
+        fail(`${struct}.${f.name} is not a MATERIALS key for ${name}`);
+      }
       return key;
     });
 }
@@ -248,11 +276,16 @@ for (const key of Object.keys(MATERIALS)) {
 }
 
 const materials = {};
-for (const [key, [wasmName, internalName]] of Object.entries(MATERIALS)) {
+for (const [key, [wasmName, internalName, preset]] of Object.entries(
+  MATERIALS,
+)) {
   const internalFields = Object.fromEntries(
     parseFields(structBody(internalSrc, internalName)).map((f) => [f.name, f]),
   );
-  const defaults = parseDefaults(internalSrc, internalName);
+  const defaults = {
+    ...parseDefaults(internalSrc, internalName),
+    ...(preset ? parsePreset(internalSrc, internalName, preset) : {}),
+  };
   const fields = [];
   for (const field of parseFields(structBody(wasmSrc, wasmName))) {
     if (field.name.startsWith("_")) continue;

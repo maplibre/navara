@@ -26,6 +26,8 @@ Specify one or more, depending on the geometry types present:
 | [TextMaterial](../../../three/material/text-material/)                 | `text`      | Point (label display)         |
 | [PolylineMaterial](../../../three/material/polyline-material/)         | `polyline`  | LineString, MultiLineString   |
 | [PolygonMaterial](../../../three/material/polygon-material/)           | `polygon`   | Polygon, MultiPolygon         |
+| [ScatterMaterial](../../../three/material/scatter-material/)           | `scatter`   | Polygon (scattered), Line (in rows), Point |
+| [TreesMaterial](../../../three/material/trees-material/)               | `trees`     | Polygon (scattered), Line (in rows), Point |
 
 By default each material renders only the geometry listed above. The `geometryTypes` option widens this per material, so one source geometry can render as several representations at once. See [Deriving representations with geometryTypes](#deriving-representations-with-geometrytypes).
 
@@ -222,3 +224,5 @@ Like `geometryTypes`, `placement`, `spacing`, and `rotateToLine` apply when geom
 
 - [GeoJSON Source](../../../three/source/geojson-source/) / [Vector Tile Source](../../../three/source/vector-tile-source/)
 - [PointMaterial](../../../three/material/point-material/) / [PolygonMaterial](../../../three/material/polygon-material/) / [PolylineMaterial](../../../three/material/polyline-material/): detailed material settings
+- [ScatterMaterial](../../../three/material/scatter-material/): any glTF model instanced over `vector-tile` polygons, lines and points
+- [TreesMaterial](../../../three/material/trees-material/): forests, `scatter` with tree defaults

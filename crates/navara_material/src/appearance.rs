@@ -158,6 +158,41 @@ impl WaterScale {
     }
 }
 
+/// How much detail a material may give up for speed, from `Low` (fastest)
+/// to `Ultra` (most detail). Each material that takes it documents what its
+/// lower levels give up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Quality {
+    Low,
+    Medium,
+    High,
+    #[default]
+    Ultra,
+}
+
+impl Quality {
+    /// Parse the JS-facing name (`"low" | "medium" | "high" | "ultra"`).
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "ultra" => Some(Self::Ultra),
+            _ => None,
+        }
+    }
+
+    /// JS-facing name of this level.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Ultra => "ultra",
+        }
+    }
+}
+
 /// Plane a label or sprite quad lies in.
 ///
 /// Orthogonal to the material's `rotate_with_camera`, which picks what the
@@ -388,6 +423,7 @@ pub enum Appearance {
     Polygon(PolygonMaterial),
     Model(ModelMaterial),
     TerrainTile(RasterMaterial),
+    Scatter(ScatterMaterial),
 }
 
 impl Appearance {
@@ -412,6 +448,9 @@ impl Appearance {
                 *dist = src.clone();
             }
             (Appearance::TerrainTile(dist), Appearance::TerrainTile(src)) => {
+                *dist = src.clone();
+            }
+            (Appearance::Scatter(dist), Appearance::Scatter(src)) => {
                 *dist = src.clone();
             }
             _ => {}
@@ -556,6 +595,142 @@ impl PointMaterial {
             transform.scale = Vec3::splat(from.size as f64);
         }
         *self = from.clone();
+    }
+}
+
+/// One model of a scatter and its share of the instances.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ScatterModel {
+    /// URL of the model, as `ScatterMaterial::url`.
+    pub url: String,
+    /// Share of the instances, relative to the other models' weights.
+    pub weight: f32,
+    /// Values of `ScatterMaterial::model_property` of the features it is
+    /// placed in; empty for every feature.
+    pub values: Vec<String>,
+    /// Height and its spread for this model, instead of the material's
+    /// `size` and `size_variation`.
+    pub size: Option<f32>,
+    pub size_variation: Option<f32>,
+}
+
+/// glTF models scattered over polygons and placed at points, each model
+/// instanced once per tile: trees, rocks, bushes, props.
+///
+/// The instances come from one world-anchored pattern, so a tile at any zoom
+/// draws a subset of the instances of the tiles finer than it (see
+/// `navara_parser::scatter`). A point feature is one instance. The `trees`
+/// layer material is this one with [`ScatterMaterial::trees`] defaults.
+#[derive(Debug, Clone, PartialEq, Component)]
+pub struct ScatterMaterial {
+    pub show: bool,
+    /// URL of the model: a glTF, Y up, in meters, with its origin at the
+    /// point that stands on the ground.
+    pub url: String,
+    /// Models of a mixed scatter: each instance draws one, picked by its own
+    /// stable random number in proportion to the weights. Used instead of
+    /// `url` when not empty. Default empty.
+    pub models: Vec<ScatterModel>,
+    /// The feature property whose value chooses among `models` (see
+    /// `ScatterModel::values`). Default `None`: by weight alone.
+    pub model_property: Option<String>,
+    /// Source geometry the instances come from: one per point feature,
+    /// rows along lines (with `spacing`), and scattered inside polygons.
+    /// Default all three.
+    pub geometry_types: Vec<SourceGeometryType>,
+    /// Instances per hectare inside polygons. Default `300.0`.
+    pub density: f32,
+    /// Ground meters between neighbouring instances along lines. Default
+    /// `None`: lines draw no instances.
+    pub spacing: Option<f32>,
+    /// Rows of instances along lines, in meters right of the line's
+    /// direction (left when negative). Default `[0.0]`: one row on the line.
+    pub offsets: Vec<f32>,
+    /// Heading of every instance in degrees clockwise: from north in
+    /// polygons and at points, from the line's direction along lines (turned
+    /// half a turn on rows left of the line). Default `None`: a stable random
+    /// heading per instance.
+    pub heading: Option<f32>,
+    /// Height of an instance in meters. Default `None`: the model's own.
+    pub size: Option<f32>,
+    /// Spread of heights around `size`, as a fraction: each instance is
+    /// `size * (1 ± size_variation)`. Default `0.0`.
+    pub size_variation: f32,
+    /// Most instances one tile draws. A coarser tile draws an even subset of
+    /// them, so a tile far from the camera draws at most this many. Default
+    /// `4096`.
+    pub max_per_tile: u32,
+    /// Height above the ground in meters. Default `0.0`.
+    pub height: f32,
+    /// How far the top of a model sways in the wind, as a fraction of its
+    /// height. `0.0` keeps the models still. Default `0.0`.
+    pub wind: f32,
+    /// Far instances draw as an image of the model baked from a few view
+    /// directions (an impostor) instead of its triangles: far cheaper for a
+    /// forest seen to the horizon. Read when a tile is built. Default
+    /// `false`.
+    pub impostor: bool,
+    /// Instances fade in and out with a dither pattern as they thin out with
+    /// distance or switch between levels of detail and the impostor. `false`
+    /// switches them at once instead: they pop, but none shows half drawn.
+    /// Default `true`.
+    pub dither: bool,
+    /// Detail the model levels and impostors give up for speed: lower levels
+    /// switch to coarser levels and to the impostor at taller instance
+    /// heights on screen. Applies at once on update. Default `Ultra`.
+    pub quality: Quality,
+    pub clamp_to_ground: bool,
+    /// Tint multiplied into the model's colors. Default white.
+    pub color: u32,
+    pub cast_shadow: bool,
+    pub receive_shadow: bool,
+    /// See [`ModelMaterial::lit`].
+    pub lit: Option<bool>,
+}
+
+impl Default for ScatterMaterial {
+    fn default() -> Self {
+        Self {
+            show: true,
+            url: String::new(),
+            models: Vec::new(),
+            model_property: None,
+            geometry_types: vec![
+                SourceGeometryType::Point,
+                SourceGeometryType::Line,
+                SourceGeometryType::Polygon,
+            ],
+            density: 300.0,
+            spacing: None,
+            offsets: vec![0.0],
+            heading: None,
+            size: None,
+            size_variation: 0.0,
+            max_per_tile: 4096,
+            height: 0.0,
+            wind: 0.0,
+            impostor: false,
+            dither: true,
+            quality: Quality::Ultra,
+            clamp_to_ground: true,
+            color: 0xffffff,
+            cast_shadow: false,
+            receive_shadow: false,
+            lit: None,
+        }
+    }
+}
+
+impl ScatterMaterial {
+    /// The defaults of the `trees` layer material: 12 m trees of ±30 %
+    /// height, drawn far away as impostors.
+    pub fn trees() -> Self {
+        Self {
+            size: Some(12.0),
+            size_variation: 0.3,
+            impostor: true,
+            ..Self::default()
+        }
     }
 }
 

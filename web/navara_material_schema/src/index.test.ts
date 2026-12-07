@@ -25,6 +25,8 @@ describe("MATERIAL_SCHEMA", () => {
       "text",
       "polyline",
       "polygon",
+      "scatter",
+      "trees",
     ]);
     expect(MATERIAL_SCHEMA.layers["3d-tiles"]).toEqual(["model"]);
   });
@@ -42,6 +44,12 @@ describe("MATERIAL_SCHEMA", () => {
     expect(materialField("point", "geometryTypes")).toMatchObject({
       kind: "enumList",
       default: ["point"],
+    });
+    // A default `vec![…]` that rustfmt wraps over several lines.
+    expect(materialField("scatter", "geometryTypes")).toMatchObject({
+      kind: "enumList",
+      default: ["point", "line", "polygon"],
+      applies: "reload",
     });
     expect(materialField("terrain", "waterMaskColor")?.kind).toBe("color");
   });

@@ -68,6 +68,8 @@ pub enum LineAnchors {
     Start,
     /// Anchors walked along the line, by the emitter's along-line placement.
     Along,
+    /// Instances in rows along the line (`crate::scatter::LineRows`).
+    Scatter,
 }
 
 /// How a point-like emitter derives anchors from a polygon, resolved by
@@ -80,6 +82,8 @@ pub enum PolygonAnchors {
     LabelPoint,
     /// Each ring is walked as a line, by the emitter's along-line placement.
     AlongRings,
+    /// Instances scattered inside the polygon (`crate::scatter`).
+    Scatter,
 }
 
 /// Path samples stored per along-line text anchor.

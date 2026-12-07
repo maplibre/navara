@@ -67,9 +67,10 @@ impl App {
     ///    [`ModelContentIndex`] (removed on the content's destroy path).
     ///
     /// **Vector tile features (points, billboards, text, polylines,
-    /// polygons)** — the report is what the feature's JS mesh allocates and
-    /// grows lazily: its batch data texture, plus a billboard's image atlas
-    /// (CPU copy + GPU texture each). It is *folded into* the owning vector
+    /// polygons, scatters)** — the report is what the feature's JS mesh
+    /// allocates and grows lazily: its batch data texture, plus a billboard's
+    /// image atlas (CPU copy + GPU texture each) and a tile's scatter
+    /// instances (their matrices on the GPU). It is *folded into* the owning vector
     /// tile's cost next to the geometry term, replacing this feature's
     /// previous report (`0` clears it — the mesh was disposed):
     /// 1. RenderableFeature → batched feature: `transfer_batched_mesh` embeds
@@ -107,7 +108,8 @@ impl App {
                 | RenderableFeature::Billboard { feature_id, .. }
                 | RenderableFeature::Text { feature_id, .. }
                 | RenderableFeature::Polyline { feature_id, .. }
-                | RenderableFeature::Polygon { feature_id, .. },
+                | RenderableFeature::Polygon { feature_id, .. }
+                | RenderableFeature::Scatter { feature_id, .. },
             ) => {
                 let batched_feature = *feature_id;
 

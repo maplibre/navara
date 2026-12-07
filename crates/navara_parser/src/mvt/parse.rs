@@ -19,7 +19,10 @@ use navara_math::{FloatType, Vec3};
 
 use super::config::{LayerParseConfig, LayerParseKind, LineAnchors, PointEmitter, PolygonAnchors};
 use super::pos_converter::PosConverter;
-use crate::line_placement::{AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing};
+use crate::line_placement::{
+    ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
+};
+use crate::scatter::{heading_with_model, inside_rings};
 
 // ============================================================================
 // Output types
@@ -185,17 +188,18 @@ enum GeomBuf {
 impl GeomBuf {
     fn new(kind: LayerParseKind) -> Self {
         match kind {
-            LayerParseKind::Point | LayerParseKind::Billboard | LayerParseKind::Text => {
-                GeomBuf::Points {
-                    coords: Vec::new(),
-                    batch_indices: Vec::new(),
-                    encoded_coords: Vec::new(),
-                    bearings: Vec::new(),
-                    scale_bands: Vec::new(),
-                    path_samples: Vec::new(),
-                    path_meta: Vec::new(),
-                }
-            }
+            LayerParseKind::Point
+            | LayerParseKind::Billboard
+            | LayerParseKind::Text
+            | LayerParseKind::Scatter => GeomBuf::Points {
+                coords: Vec::new(),
+                batch_indices: Vec::new(),
+                encoded_coords: Vec::new(),
+                bearings: Vec::new(),
+                scale_bands: Vec::new(),
+                path_samples: Vec::new(),
+                path_meta: Vec::new(),
+            },
             LayerParseKind::Polyline => GeomBuf::Polylines {
                 points: Vec::new(),
                 points_sizes: Vec::new(),
@@ -325,6 +329,9 @@ impl GroupAccum {
 struct LayerAccum<'a> {
     config: &'a LayerParseConfig,
     groups: Vec<GroupAccum>,
+    /// The current feature's value of the layer's model property
+    /// (`ModelRule::property`), as text.
+    model_value: Option<String>,
 }
 
 impl LayerAccum<'_> {
@@ -407,6 +414,54 @@ fn projection_of(config: &LayerParseConfig) -> usize {
     if config.flat { FLAT } else { GEOGRAPHIC }
 }
 
+/// The text of feature `tags`' value for `key`, matched against a scatter
+/// model's `values`: strings as they are, numbers in their shortest
+/// decimal form (`3`, `2.5`), booleans as `true`/`false`.
+fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) -> Option<String> {
+    let value = tags
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .find(|[k, _]| keys.get(*k as usize).is_some_and(|k| k == key))
+        .and_then(|[_, v]| values.get(*v as usize))?;
+    if let Some(s) = &value.string_value {
+        return Some(s.clone());
+    }
+    let number = |n: f64| {
+        if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{}", n as i64)
+        } else {
+            format!("{n}")
+        }
+    };
+    value
+        .double_value
+        .map(number)
+        // Format an f32 as f32: widening first gives `0.10000000149011612`.
+        .or(value.float_value.map(|f| {
+            if f.fract() == 0.0 && f.abs() < 1e15 {
+                format!("{}", f as i64)
+            } else {
+                format!("{f}")
+            }
+        }))
+        .or(value.int_value.map(|i| i.to_string()))
+        .or(value.uint_value.map(|u| u.to_string()))
+        .or(value.sint_value.map(|i| i.to_string()))
+        .or(value.bool_value.map(|b| b.to_string()))
+}
+
+/// A scatter instance's heading, carried as an anchor's bearing, and the scale band it
+/// is drawn over: up to `fade_out_mpp` ground meters per pixel, always when
+/// `None`.
+fn instance_line(bearing: f32, fade_out_mpp: Option<f32>) -> AlongLine {
+    AlongLine {
+        bearing,
+        scale_band: fade_out_mpp.map_or(ALWAYS_SHOWN, |mpp| [0.0, mpp]),
+        path: None,
+    }
+}
+
 /// Nominal CSS pixels across a vector tile. MVT geometry arrives in `extent`
 /// units, so `extent / TILE_SIZE_PX` turns a pixel spacing into tile units —
 /// the ratio MapLibre calls `tilePixelRatio` when resolving `symbol-spacing`.
@@ -464,6 +519,8 @@ struct RingBufs {
 struct MvtFeatureProcessor<'a> {
     layers: Vec<LayerAccum<'a>>,
     converter: &'a PosConverter,
+    /// The tile, for the world-anchored scatter pattern.
+    xyz: TileXYZ,
     rtc_center: Vec3,
 
     /// Vertex buffers per projection mode ([`GEOGRAPHIC`] / [`FLAT`]).
@@ -473,6 +530,9 @@ struct MvtFeatureProcessor<'a> {
     pending_tags: Option<Vec<u32>>,
     /// The current feature's top-level MVT id, committed with its tags.
     pending_id: Option<u64>,
+    /// The sublayer's tag keys and values, which `pending_tags` index.
+    keys: &'a [String],
+    values: &'a [tile::Value],
     /// Whether we are inside a point/multipoint geometry.
     in_point: bool,
     /// Whether `linestring_end` should push to rings (polygon) vs a polyline.
@@ -525,6 +585,10 @@ struct MvtFeatureProcessor<'a> {
     derive_points_along_rings: bool,
     /// Whether any of those emitters labels each polygon once.
     derive_polygon_label_points: bool,
+    /// Whether any of those emitters scatters instances over polygons.
+    derive_polygon_scatter: bool,
+    /// Whether any of those emitters places instances along lines.
+    derive_line_scatter: bool,
     /// Whether any layer derives boundary polylines from polygons, which
     /// requires splitting rings at tile-clip edges (the raw ring is collected
     /// alongside `projected` for the split).
@@ -538,8 +602,10 @@ struct MvtFeatureProcessor<'a> {
 impl<'a> MvtFeatureProcessor<'a> {
     fn new(
         converter: &'a PosConverter,
+        xyz: TileXYZ,
         configs: &[&'a LayerParseConfig],
         rtc_center: Vec3,
+        (keys, values): (&'a [String], &'a [tile::Value]),
     ) -> Self {
         let mut emitters = Vec::new();
         let mut line_consumers: [Vec<usize>; PROJECTIONS] = Default::default();
@@ -555,6 +621,8 @@ impl<'a> MvtFeatureProcessor<'a> {
         let mut derive_points_per_vertex_from_polygons = false;
         let mut derive_points_along_rings = false;
         let mut derive_polygon_label_points = false;
+        let mut derive_polygon_scatter = false;
+        let mut derive_line_scatter = false;
         let mut derive_boundary_runs = false;
 
         for (index, config) in configs.iter().enumerate() {
@@ -572,6 +640,11 @@ impl<'a> MvtFeatureProcessor<'a> {
                 derive_points_along_rings |= PointSource::Polygons.along_line(emitter);
                 derive_polygon_label_points |= emitter.from_polygons
                     && emitter.polygon_anchors() == PolygonAnchors::LabelPoint;
+                derive_polygon_scatter |=
+                    emitter.from_polygons && emitter.polygon_anchors() == PolygonAnchors::Scatter;
+                derive_line_scatter |= emitter.from_lines
+                    && emitter.line_anchors() == LineAnchors::Scatter
+                    && config.line_rows.is_some();
             }
             if config.polyline {
                 line_consumers[projection].push(index);
@@ -594,13 +667,17 @@ impl<'a> MvtFeatureProcessor<'a> {
                 .map(|config| LayerAccum {
                     config,
                     groups: Vec::new(),
+                    model_value: None,
                 })
                 .collect(),
             converter,
+            xyz,
             rtc_center,
             rings: Default::default(),
             pending_tags: None,
             pending_id: None,
+            keys,
+            values,
             in_point: false,
             in_polygon: false,
             raw_ring: Vec::new(),
@@ -622,18 +699,39 @@ impl<'a> MvtFeatureProcessor<'a> {
             derive_points_per_vertex_from_polygons,
             derive_points_along_rings,
             derive_polygon_label_points,
+            derive_polygon_scatter,
+            derive_line_scatter,
             derive_boundary_runs,
             height_cache: Vec::new(),
         }
     }
 
     fn begin_feature(&mut self, tags: Vec<u32>, id: Option<u64>) {
-        self.pending_tags = Some(tags);
         self.pending_id = id;
         for layer in &mut self.layers {
             for group in &mut layer.groups {
                 group.committed = false;
             }
+            let property = layer
+                .config
+                .model_rule
+                .as_ref()
+                .and_then(|r| r.property.as_deref());
+            layer.model_value = property.and_then(|p| tag_text(&tags, self.keys, self.values, p));
+        }
+        self.pending_tags = Some(tags);
+    }
+
+    /// The heading layer `index` sends for an instance of heading `bearing`
+    /// and random number `seed` of the current feature, its model in whole
+    /// turns; `None` when no model of the layer is placed in the feature.
+    fn instance_heading(&self, index: usize, bearing: f32, seed: u64) -> Option<f32> {
+        let layer = &self.layers[index];
+        match &layer.config.model_rule {
+            None => Some(bearing),
+            Some(rule) => rule
+                .pick(layer.model_value.as_deref(), seed)
+                .map(|model| heading_with_model(bearing, model)),
         }
     }
 
@@ -721,6 +819,14 @@ impl<'a> MvtFeatureProcessor<'a> {
             if !source.per_vertex(&emitter) {
                 continue;
             }
+            // A scatter point belongs to the one drawn tile holding it.
+            if let Some(scatter) = emitter.scatter {
+                let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+                let [x0, y0, x1, y1] = scatter.drawn_rect(xyz, self.converter.extent());
+                if x < x0 || x >= x1 || y < y0 || y >= y1 {
+                    continue;
+                }
+            }
             let world_pos = match self.height_cache.iter().find(|(h, _)| *h == emitter.height) {
                 Some(&(_, world_pos)) => world_pos,
                 None => {
@@ -729,7 +835,16 @@ impl<'a> MvtFeatureProcessor<'a> {
                     world_pos
                 }
             };
-            self.push_point(index, emitter.kind, coords, world_pos, None);
+            let line = if let Some(scatter) = emitter.scatter {
+                let bearing = scatter.heading_at(coords.x, coords.y);
+                match self.instance_heading(index, bearing, u64::from(bearing.to_bits())) {
+                    Some(heading) => Some(instance_line(heading, None)),
+                    None => continue,
+                }
+            } else {
+                None
+            };
+            self.push_point(index, emitter.kind, coords, world_pos, line);
         }
     }
 
@@ -766,6 +881,9 @@ impl<'a> MvtFeatureProcessor<'a> {
         // around and back to its start, skipping the edges tile clipping cut,
         // which would otherwise run labels along the tile's outline.
         if !is_polygon_ring {
+            if self.derive_line_scatter {
+                self.emit_line_scatter(&ring[..count]);
+            }
             if self.derive_points_along_lines {
                 self.emit_line_placed_points(&ring[..count], source);
             }
@@ -781,7 +899,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 self.emit_line_placed_points(&path, source);
             }
         }
-        if is_polygon_ring && self.derive_polygon_label_points {
+        if is_polygon_ring && (self.derive_polygon_label_points || self.derive_polygon_scatter) {
             self.polygon_rings.push(ring[..count].to_vec());
         }
         // Hand the buffer (and its capacity) back for the next ring.
@@ -804,9 +922,113 @@ impl<'a> MvtFeatureProcessor<'a> {
                 e.from_polygons && e.polygon_anchors() == PolygonAnchors::LabelPoint
             });
         }
-        // Hand the buffer (and its capacity) back for the next polygon.
+        // Hand the buffer (and its capacity) back; `polygon_begin` clears it.
         self.polygon_rings = rings;
-        self.polygon_rings.clear();
+    }
+
+    /// Scatter instances over the polygon just closed, for every emitter that
+    /// does (`PolygonAnchors::Scatter`). Instances in the tile's buffer belong to
+    /// the neighbouring tile, which scatters its own piece of the polygon.
+    fn emit_polygon_scatter(&mut self) {
+        let rings = std::mem::take(&mut self.polygon_rings);
+        let extent = self.converter.extent();
+        let mut bounds = [f64::MAX, f64::MAX, f64::MIN, f64::MIN];
+        for &(x, y) in rings.iter().flatten() {
+            bounds = [
+                bounds[0].min(x),
+                bounds[1].min(y),
+                bounds[2].max(x),
+                bounds[3].max(y),
+            ];
+        }
+        let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+        for i in 0..self.emitters.len() {
+            let (index, emitter) = self.emitters[i];
+            let Some(scatter) = emitter.scatter.filter(|_| {
+                emitter.from_polygons && emitter.polygon_anchors() == PolygonAnchors::Scatter
+            }) else {
+                continue;
+            };
+            // A feature no model is placed in (its property matches none)
+            // has no instances: skip scattering it.
+            let layer = &self.layers[index];
+            if let Some(rule) = &layer.config.model_rule
+                && !rule.grows_any(layer.model_value.as_deref())
+            {
+                continue;
+            }
+            let mut instances = Vec::new();
+            scatter.instances_in(
+                xyz,
+                extent,
+                bounds,
+                |x, y| inside_rings(&rings, x, y),
+                |instance| instances.push(instance),
+            );
+            for instance in instances {
+                let Some(heading) = self.instance_heading(index, instance.bearing, instance.seed)
+                else {
+                    continue;
+                };
+                let (px, py) = self.converter.project_point(instance.x, instance.y);
+                let coords = Vec3::new(px, py, 0.0 as FloatType);
+                let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
+                self.push_point(
+                    index,
+                    emitter.kind,
+                    coords,
+                    world_pos,
+                    Some(instance_line(heading, Some(instance.fade_out_mpp))),
+                );
+            }
+        }
+        // Hand the rings back: a later pass (label points) reads them too, and
+        // `polygon_begin` clears them for the next polygon.
+        self.polygon_rings = rings;
+    }
+
+    /// Place instances in rows along the line string `verts`, for every
+    /// scatter emitter with [`LayerParseConfig::line_rows`]. Instances in the
+    /// tile's buffer belong to the neighbouring tile.
+    fn emit_line_scatter(&mut self, verts: &[(f64, f64)]) {
+        let extent = self.converter.extent();
+        let xyz = (self.xyz.z as u32, self.xyz.x as u32, self.xyz.y as u32);
+        for i in 0..self.emitters.len() {
+            let (index, emitter) = self.emitters[i];
+            let layer = &self.layers[index];
+            let (Some(scatter), Some(rows)) = (emitter.scatter, &layer.config.line_rows) else {
+                continue;
+            };
+            if !emitter.from_lines
+                || layer
+                    .config
+                    .model_rule
+                    .as_ref()
+                    .is_some_and(|rule| !rule.grows_any(layer.model_value.as_deref()))
+            {
+                continue;
+            }
+            let mut instances = Vec::new();
+            scatter.instances_along(xyz, extent, rows, verts, |instance| {
+                instances.push(instance)
+            });
+            for instance in instances {
+                let Some(heading) = self.instance_heading(index, instance.bearing, instance.seed)
+                else {
+                    continue;
+                };
+                let (px, py) = self.converter.project_point(instance.x, instance.y);
+                let coords = Vec3::new(px, py, 0.0 as FloatType);
+                let world_pos = CRS::Geographic.to_vec3(WGS84_64, coords, emitter.height);
+                self.push_point(
+                    index,
+                    emitter.kind,
+                    coords,
+                    world_pos,
+                    Some(instance_line(heading, Some(instance.fade_out_mpp))),
+                );
+            }
+        }
     }
 
     /// Emit one anchor at `(x, y)` (tile units) for every emitter `wants`
@@ -1192,6 +1414,9 @@ impl GeomProcessor for MvtFeatureProcessor<'_> {
     }
 
     fn polygon_end(&mut self, _tagged: bool, _idx: usize) -> geozero::error::Result<()> {
+        if self.derive_polygon_scatter {
+            self.emit_polygon_scatter();
+        }
         if self.derive_polygon_label_points {
             self.emit_polygon_label_points();
         }
@@ -1273,7 +1498,8 @@ fn parse_layer(
     let keys = Arc::new(std::mem::take(&mut mvt_layer.keys));
     let values = Arc::new(std::mem::take(&mut mvt_layer.values));
 
-    let mut processor = MvtFeatureProcessor::new(&converter, &matched, rtc_center);
+    let mut processor =
+        MvtFeatureProcessor::new(&converter, xyz, &matched, rtc_center, (&keys, &values));
     for feature in &mut mvt_layer.features {
         let tags = std::mem::take(&mut feature.tags);
         let id = feature.id;
@@ -1464,6 +1690,7 @@ mod test {
             from_polygons: false,
             placement: PointPlacement::Point,
             spacing_px: 250.0,
+            scatter: None,
         }
     }
 
@@ -1476,6 +1703,8 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
+            model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -1488,6 +1717,8 @@ mod test {
             polyline_from_polygons: false,
             polygon: false,
             limit_layers: None,
+            model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -1500,6 +1731,8 @@ mod test {
             polyline_from_polygons: false,
             polygon: true,
             limit_layers: None,
+            model_rule: None,
+            line_rows: None,
         }
     }
 
@@ -2333,6 +2566,158 @@ mod test {
             }
             _ => panic!("expected points"),
         }
+    }
+
+    #[test]
+    fn trees_emitter_scatters_inside_polygons_with_a_heading_each() {
+        let mut config = point_config();
+        let emitter = &mut config.point_emitters[0];
+        emitter.kind = LayerParseKind::Scatter;
+        emitter.from_polygons = true;
+        emitter.scatter = Some(crate::scatter::ScatterPattern {
+            density: 300.0,
+            max_per_tile: 4096,
+            target: None,
+            heading: None,
+        });
+        // The western half of a z14 tile in Paris.
+        let tile = TileXYZ {
+            x: 8296,
+            y: 5636,
+            z: 14,
+        };
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(0, 0), (2048, 0), (2048, 4096), (0, 4096)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].kind, LayerParseKind::Scatter);
+        let ParsedGeometry::Points {
+            coords, bearings, ..
+        } = &groups[0].geometry
+        else {
+            panic!("expected points");
+        };
+        assert!(coords.len() > 100, "{} trees", coords.len());
+        assert_eq!(bearings.len(), coords.len());
+        let converter = PosConverter::new(tile, 4096);
+        let (mid_lng, _) = converter.project_point(2048.0, 0.0);
+        let (west_lng, _) = converter.project_point(0.0, 0.0);
+        for c in coords {
+            assert!(c.x >= west_lng && c.x < mid_lng, "tree at {} outside", c.x);
+        }
+    }
+
+    #[test]
+    fn scatter_and_label_on_one_polygon_both_emit() {
+        // The scatter pass runs first and must leave the rings for the label.
+        let mut config = polygon_anchor_config(LayerParseKind::Text, PointPlacement::Point);
+        let mut scatter = point_emitter();
+        scatter.kind = LayerParseKind::Scatter;
+        scatter.from_points = false;
+        scatter.from_polygons = true;
+        scatter.scatter = Some(crate::scatter::ScatterPattern {
+            density: 300.0,
+            max_per_tile: 4096,
+            target: None,
+            heading: None,
+        });
+        config.point_emitters.push(scatter);
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![polygon_feature(
+                &[(1000, 1000), (2000, 1000), (2000, 2000), (1000, 2000)],
+                vec![],
+            )],
+        )]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config]);
+        let count = |kind| {
+            groups
+                .iter()
+                .filter(|g| g.kind == kind)
+                .map(|g| match &g.geometry {
+                    ParsedGeometry::Points { coords, .. } => coords.len(),
+                    _ => panic!("expected points"),
+                })
+                .sum::<usize>()
+        };
+        assert_eq!(count(LayerParseKind::Text), 1);
+        assert!(count(LayerParseKind::Scatter) > 0);
+    }
+
+    #[test]
+    fn float_tags_match_as_their_shortest_f32_text() {
+        let keys = vec!["h".to_string()];
+        let text = |f: f32| {
+            let values = vec![tile::Value {
+                float_value: Some(f),
+                ..Default::default()
+            }];
+            tag_text(&[0, 0], &keys, &values, "h")
+        };
+        assert_eq!(text(0.1).as_deref(), Some("0.1"));
+        assert_eq!(text(2.5).as_deref(), Some("2.5"));
+        assert_eq!(text(3.0).as_deref(), Some("3"));
+    }
+
+    #[test]
+    fn scatter_places_rows_along_lines_facing_the_line() {
+        let mut config = point_config();
+        let emitter = &mut config.point_emitters[0];
+        emitter.kind = LayerParseKind::Scatter;
+        emitter.from_points = false;
+        emitter.from_lines = true;
+        emitter.scatter = Some(crate::scatter::ScatterPattern {
+            density: 300.0,
+            max_per_tile: 4096,
+            target: None,
+            heading: Some(0.0),
+        });
+        config.line_rows = Some(crate::scatter::LineRows {
+            spacing: 10.0,
+            offsets: vec![-5.0, 5.0],
+        });
+        // A z16 tile in Paris, about 400 m across, crossed west to east,
+        // the line running on into the buffer at both ends.
+        let tile = TileXYZ {
+            x: 33186,
+            y: 22546,
+            z: 16,
+        };
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![linestring_feature(&[(-200, 2048), (4296, 2048)], vec![])],
+        )]);
+        let groups = parse_mvt_tile(&bin, tile, Vec3::ZERO, &[config]);
+        assert_eq!(groups.len(), 1);
+        let ParsedGeometry::Points {
+            coords, bearings, ..
+        } = &groups[0].geometry
+        else {
+            panic!("expected points");
+        };
+        // About 40 a row, two rows.
+        assert!((70..=90).contains(&coords.len()), "{}", coords.len());
+        let converter = PosConverter::new(tile, 4096);
+        let (west, north) = converter.project_point(0.0, 0.0);
+        let (east, _) = converter.project_point(4096.0, 0.0);
+        let (_, on_line) = converter.project_point(0.0, 2048.0);
+        let mut rows = [0, 0];
+        for (c, &bearing) in coords.iter().zip(bearings) {
+            assert!(c.x >= west && c.x < east, "instance in the buffer");
+            // The line runs east: the right row (south) faces east, the
+            // left row (north) west.
+            let left = c.y > on_line;
+            assert!(c.y < north);
+            let facing = if left { 270.0 } else { 90.0 };
+            assert!((bearing - facing).abs() < 0.02, "{bearing}");
+            rows[usize::from(left)] += 1;
+        }
+        assert_eq!(rows[0], rows[1]);
     }
 
     #[test]

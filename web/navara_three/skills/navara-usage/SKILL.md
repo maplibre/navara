@@ -75,13 +75,13 @@ When `DefaultPlugin` is used, parameterize the view as `new ThreeView<DefaultDes
 
 The gotchas, verified behavior and patterns live in `references/`, one file per topic. Before writing code, read the files that match the task and skip the rest. Topics are grouped into four capability tiers — pick the lowest tier that solves the problem. (These are not the API stability tiers above: `ViewContext`, stability Tier 1, is what capability Tier 4 code uses.)
 
-- [recipes.md](references/recipes.md) — start here for a good-looking scene from scratch: the photoreal base scene (terrain with shadows and a water-mask sea + satellite imagery + sky + attribution).
+- [recipes.md](references/recipes.md) — start here for a good-looking scene from scratch: the photoreal base scene (terrain with shadows and a water-mask sea + satellite imagery + sky + attribution), and forests over vector tiles.
 
 **Tier 1, Declarative API** — sources, layers and built-in descriptors as plain config objects.
 
 - [view-and-camera.md](references/view-and-camera.md) — embedding the view in a page (`container`, resizing, several views), asset bundling, camera moves and camera events.
 - [declarative-api.md](references/declarative-api.md) — sources and layers (basemaps, terrain, 3D Tiles, GeoJSON, vector tiles), update/delete semantics, layer events, built-in mesh/effect/light descriptors.
-- [vector-styling.md](references/vector-styling.md) — vector points (pixel vs meter size, `sizeInMeters`), polylines (width, dashes) and polygons; `geometryTypes`; `clampToGround`; several layers over one source.
+- [vector-styling.md](references/vector-styling.md) — vector points (pixel vs meter size, `sizeInMeters`), polylines (width, dashes) and polygons; `geometryTypes`; `clampToGround`; several layers over one source; `trees` (forests: density, levels of detail, impostors, species, wind, canopy fill).
 - [labels-and-sprites.md](references/labels-and-sprites.md) — text labels, icons (`billboard`) and point sprites: fonts, facing/rotation, anchor/offset, outlines, along-line placement, decluttering.
 - [lighting.md](references/lighting.md) — lights, sun and shadows, `atmosphere.date`, something renders black, deferred lighting (`view.lit`, `aerialPerspective.irradiance`).
 - [water-and-weather.md](references/water-and-weather.md) — water (waves, reflections), snow and rain.

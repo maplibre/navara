@@ -1,6 +1,14 @@
 {
   "layers": {
-    "vector": ["point", "billboard", "text", "polyline", "polygon"],
+    "vector": [
+      "point",
+      "billboard",
+      "text",
+      "polyline",
+      "polygon",
+      "scatter",
+      "trees"
+    ],
     "raster": ["raster", "hillshade", "elevationHeatmap"],
     "terrain": ["terrain"],
     "3d-tiles": ["model"]
@@ -1194,6 +1202,293 @@
         "name": "emissiveColor",
         "kind": "color",
         "doc": "Emissive glow color in 0xRRGGBB format",
+        "applies": "live"
+      }
+    ],
+    "scatter": [
+      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "url",
+        "kind": "string",
+        "doc": "URL of the model: a glTF, Y up, in meters, with its origin at the point that stands on the ground.",
+        "applies": "reload"
+      },
+      {
+        "name": "models",
+        "kind": "list",
+        "doc": "Models of a mixed scatter: each instance draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
+        "default": [],
+        "applies": "reload"
+      },
+      {
+        "name": "modelProperty",
+        "kind": "string",
+        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`). By weight alone when absent.",
+        "applies": "reload"
+      },
+      {
+        "name": "geometryTypes",
+        "kind": "enumList",
+        "doc": "Source geometry the instances come from: `\"point\"` (one per point feature), `\"line\"` (rows along lines, with `spacing`) and `\"polygon\"` (scattered inside, by `density`). Defaults to all three.",
+        "default": ["point", "line", "polygon"],
+        "options": ["point", "line", "polygon"],
+        "applies": "reload"
+      },
+      {
+        "name": "density",
+        "kind": "number",
+        "doc": "Instances per hectare inside polygons. Defaults to `300`.",
+        "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "spacing",
+        "kind": "number",
+        "doc": "Ground meters between neighbouring instances along lines. Lines draw no instances when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "offsets",
+        "kind": "list",
+        "doc": "Rows of instances along lines, in meters right of the line's direction (left when negative). Defaults to `[0]`: one row on the line.",
+        "default": [0],
+        "applies": "reload"
+      },
+      {
+        "name": "heading",
+        "kind": "number",
+        "doc": "Heading of every instance in degrees clockwise: from north in polygons and at points, from the line's direction along lines (turned half a turn on rows left of the line). A stable random heading per instance when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "size",
+        "kind": "number",
+        "doc": "Height of an instance in meters. The model's own height when absent (`12` for trees). An update with `null` or `undefined` clears it.",
+        "applies": "live"
+      },
+      {
+        "name": "sizeVariation",
+        "kind": "number",
+        "doc": "Spread of heights around `size`, as a fraction: each instance is `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "maxPerTile",
+        "kind": "number",
+        "doc": "Most instances one tile draws; a tile far from the camera draws an even subset of them. Defaults to `4096`.",
+        "default": 4096,
+        "applies": "reload"
+      },
+      {
+        "name": "height",
+        "kind": "number",
+        "doc": "Height above the ground in meters. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "wind",
+        "kind": "number",
+        "doc": "How far the top of a model sways in the wind, as a fraction of its height. `0` keeps the models still. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "impostor",
+        "kind": "boolean",
+        "doc": "Draw far instances as a baked image of the model (an impostor) instead of its triangles. Read when a tile is built. Defaults to `false` (`true` for trees).",
+        "default": false,
+        "applies": "reload"
+      },
+      {
+        "name": "dither",
+        "kind": "boolean",
+        "doc": "Fade instances in and out with a dither pattern as they thin out with distance or switch between levels of detail and the impostor. `false` switches them at once instead: they pop, but none shows half drawn. Defaults to `true`.",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "quality",
+        "kind": "enum",
+        "doc": "Detail the models give up for speed: `\"low\"`, `\"medium\"`, `\"high\"` or `\"ultra\"`. Lower levels switch to coarser levels of detail and to the impostor at taller instance heights on screen, so they draw fewer triangles; models look simpler from closer. Applies at once on update. Defaults to `\"ultra\"`.",
+        "default": "ultra",
+        "options": ["low", "medium", "high", "ultra"],
+        "applies": "live"
+      },
+      {
+        "name": "clampToGround",
+        "kind": "boolean",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "color",
+        "kind": "color",
+        "doc": "Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.",
+        "default": 16777215,
+        "applies": "live"
+      },
+      {
+        "name": "castShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "receiveShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "lit",
+        "kind": "boolean",
+        "doc": "Apply the lighting equation; see `ModelMaterial.lit`.",
+        "applies": "live"
+      }
+    ],
+    "trees": [
+      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "url",
+        "kind": "string",
+        "doc": "URL of the model: a glTF, Y up, in meters, with its origin at the point that stands on the ground.",
+        "applies": "reload"
+      },
+      {
+        "name": "models",
+        "kind": "list",
+        "doc": "Models of a mixed scatter: each instance draws one, picked by its own stable random number in proportion to the weights. Used instead of `url` when not empty.",
+        "default": [],
+        "applies": "reload"
+      },
+      {
+        "name": "modelProperty",
+        "kind": "string",
+        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`). By weight alone when absent.",
+        "applies": "reload"
+      },
+      {
+        "name": "geometryTypes",
+        "kind": "enumList",
+        "doc": "Source geometry the instances come from: `\"point\"` (one per point feature), `\"line\"` (rows along lines, with `spacing`) and `\"polygon\"` (scattered inside, by `density`). Defaults to all three.",
+        "default": ["point", "line", "polygon"],
+        "options": ["point", "line", "polygon"],
+        "applies": "reload"
+      },
+      {
+        "name": "density",
+        "kind": "number",
+        "doc": "Instances per hectare inside polygons. Defaults to `300`.",
+        "default": 300,
+        "applies": "reload"
+      },
+      {
+        "name": "spacing",
+        "kind": "number",
+        "doc": "Ground meters between neighbouring instances along lines. Lines draw no instances when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "offsets",
+        "kind": "list",
+        "doc": "Rows of instances along lines, in meters right of the line's direction (left when negative). Defaults to `[0]`: one row on the line.",
+        "default": [0],
+        "applies": "reload"
+      },
+      {
+        "name": "heading",
+        "kind": "number",
+        "doc": "Heading of every instance in degrees clockwise: from north in polygons and at points, from the line's direction along lines (turned half a turn on rows left of the line). A stable random heading per instance when absent. An update with `null` or `undefined` clears it.",
+        "applies": "reload"
+      },
+      {
+        "name": "size",
+        "kind": "number",
+        "doc": "Height of an instance in meters. The model's own height when absent (`12` for trees). An update with `null` or `undefined` clears it.",
+        "default": 12,
+        "applies": "live"
+      },
+      {
+        "name": "sizeVariation",
+        "kind": "number",
+        "doc": "Spread of heights around `size`, as a fraction: each instance is `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).",
+        "default": 0.3,
+        "applies": "live"
+      },
+      {
+        "name": "maxPerTile",
+        "kind": "number",
+        "doc": "Most instances one tile draws; a tile far from the camera draws an even subset of them. Defaults to `4096`.",
+        "default": 4096,
+        "applies": "reload"
+      },
+      {
+        "name": "height",
+        "kind": "number",
+        "doc": "Height above the ground in meters. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "wind",
+        "kind": "number",
+        "doc": "How far the top of a model sways in the wind, as a fraction of its height. `0` keeps the models still. Defaults to `0`.",
+        "default": 0,
+        "applies": "live"
+      },
+      {
+        "name": "impostor",
+        "kind": "boolean",
+        "doc": "Draw far instances as a baked image of the model (an impostor) instead of its triangles. Read when a tile is built. Defaults to `false` (`true` for trees).",
+        "default": true,
+        "applies": "reload"
+      },
+      {
+        "name": "dither",
+        "kind": "boolean",
+        "doc": "Fade instances in and out with a dither pattern as they thin out with distance or switch between levels of detail and the impostor. `false` switches them at once instead: they pop, but none shows half drawn. Defaults to `true`.",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "quality",
+        "kind": "enum",
+        "doc": "Detail the models give up for speed: `\"low\"`, `\"medium\"`, `\"high\"` or `\"ultra\"`. Lower levels switch to coarser levels of detail and to the impostor at taller instance heights on screen, so they draw fewer triangles; models look simpler from closer. Applies at once on update. Defaults to `\"ultra\"`.",
+        "default": "ultra",
+        "options": ["low", "medium", "high", "ultra"],
+        "applies": "live"
+      },
+      {
+        "name": "clampToGround",
+        "kind": "boolean",
+        "default": true,
+        "applies": "live"
+      },
+      {
+        "name": "color",
+        "kind": "color",
+        "doc": "Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.",
+        "default": 16777215,
+        "applies": "live"
+      },
+      {
+        "name": "castShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "receiveShadow",
+        "kind": "boolean",
+        "default": false,
+        "applies": "live"
+      },
+      {
+        "name": "lit",
+        "kind": "boolean",
+        "doc": "Apply the lighting equation; see `ModelMaterial.lit`.",
         "applies": "live"
       }
     ],

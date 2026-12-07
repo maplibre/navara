@@ -179,10 +179,21 @@ export async function renderModel(ctx: EventContext, m: NavaraModelMesh) {
     );
   }
 
+  const batchIdsData = m.geometry.batch_ids;
+  const dataSize = batchIdsData?.size ?? 0;
   const scene = new ModelMesh(
     ctx,
     { scene: rawScene, credit, isTiles3d, featureIdTextures },
-    m,
+    {
+      material: m.material,
+      batchLength: m.batch_length,
+      // A short-lived view into WASM memory; copied to outlive this call.
+      batchIds: batchIdsData
+        ? (ctx.buf.u32(batchIdsData.data)?.slice() ?? null)
+        : new Uint32Array(dataSize),
+      dataSize,
+      metadata: m.metadata,
+    },
   );
 
   return scene;

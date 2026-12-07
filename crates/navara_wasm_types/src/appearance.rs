@@ -63,6 +63,19 @@ fn parse_facing(field: &str, value: &Option<String>) -> Option<navara_material::
     }
 }
 
+/// Parse a JS-facing quality name, warning on an unknown value so the
+/// caller keeps the material's current value.
+fn parse_quality(value: &Option<String>) -> Option<navara_material::Quality> {
+    let name = value.as_ref()?;
+    let quality = navara_material::Quality::parse(name);
+    if quality.is_none() {
+        bevy_log::warn!(
+            "quality: unknown value {name:?} (expected \"low\", \"medium\", \"high\" or \"ultra\")"
+        );
+    }
+    quality
+}
+
 /// Parse a JS-facing water scale name, warning on an unknown value so the
 /// caller keeps the material's current value.
 fn parse_water_scale(value: &Option<String>) -> Option<navara_material::WaterScale> {
@@ -454,6 +467,264 @@ impl PointMaterial {
             effect_ids: self.effect_ids.clone().or_else(|| other.effect_ids.clone()),
             emissive_intensity: self.emissive_intensity.or(other.emissive_intensity),
             emissive_color: self.emissive_color.or(other.emissive_color),
+        }
+    }
+}
+
+/// One model of a scatter and its share of the instances.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ScatterModel {
+    /// URL of the model, as `ScatterMaterial.url`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub url: String,
+    /// Share of the instances, relative to the other models' weights.
+    /// Defaults to `1`.
+    pub weight: Option<f32>,
+    /// Values of `modelProperty` of the features it is placed in; every
+    /// feature when absent.
+    #[wasm_bindgen(getter_with_clone)]
+    pub values: Option<Vec<String>>,
+    /// Height in meters for this model, instead of the material's `size`.
+    pub size: Option<f32>,
+    /// Spread of the heights for this model, instead of the material's
+    /// `sizeVariation`.
+    #[wasm_bindgen(js_name = sizeVariation)]
+    #[serde(rename = "sizeVariation")]
+    pub size_variation: Option<f32>,
+}
+
+impl From<&ScatterModel> for navara_material::ScatterModel {
+    fn from(value: &ScatterModel) -> Self {
+        navara_material::ScatterModel {
+            url: value.url.clone(),
+            weight: value.weight.unwrap_or(1.0).max(0.0),
+            values: value.values.clone().unwrap_or_default(),
+            size: value.size,
+            size_variation: value.size_variation,
+        }
+    }
+}
+
+/// glTF models scattered over polygons, placed along lines and at points,
+/// each model instanced once per tile. The `trees` layer material takes the same fields
+/// with tree defaults (`size` 12, `sizeVariation` 0.3, `impostor` on).
+#[wasm_bindgen]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ScatterMaterial {
+    pub show: Option<bool>,
+    /// URL of the model: a glTF, Y up, in meters, with its origin at the
+    /// point that stands on the ground.
+    #[wasm_bindgen(getter_with_clone)]
+    pub url: Option<String>,
+    /// Models of a mixed scatter: each instance draws one, picked by its own
+    /// stable random number in proportion to the weights. Used instead of
+    /// `url` when not empty.
+    #[wasm_bindgen(getter_with_clone)]
+    pub models: Option<Vec<ScatterModel>>,
+    /// The feature property whose value chooses among `models` (see
+    /// `ScatterModel.values`). By weight alone when absent.
+    #[wasm_bindgen(getter_with_clone, js_name = modelProperty)]
+    #[serde(rename = "modelProperty")]
+    pub model_property: Option<String>,
+    /// Source geometry the instances come from: `"point"` (one per point
+    /// feature), `"line"` (rows along lines, with `spacing`) and `"polygon"`
+    /// (scattered inside, by `density`). Defaults to all three.
+    #[wasm_bindgen(getter_with_clone, js_name = geometryTypes)]
+    #[serde(rename = "geometryTypes")]
+    pub geometry_types: Option<Vec<String>>,
+    /// Instances per hectare inside polygons. Defaults to `300`.
+    pub density: Option<f32>,
+    /// Ground meters between neighbouring instances along lines. Lines draw
+    /// no instances when absent. An update with `null` or `undefined` clears
+    /// it.
+    // Outer `None`: an update leaves it as it was; `Some(None)`: clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub spacing: Option<Option<f32>>,
+    /// Rows of instances along lines, in meters right of the line's
+    /// direction (left when negative). Defaults to `[0]`: one row on the line.
+    #[wasm_bindgen(getter_with_clone)]
+    pub offsets: Option<Vec<f32>>,
+    /// Heading of every instance in degrees clockwise: from north in
+    /// polygons and at points, from the line's direction along lines (turned
+    /// half a turn on rows left of the line). A stable random heading per
+    /// instance when absent. An update with `null` or `undefined` clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub heading: Option<Option<f32>>,
+    /// Height of an instance in meters. The model's own height when absent
+    /// (`12` for trees). An update with `null` or `undefined` clears it.
+    #[wasm_bindgen(skip)]
+    #[serde(default, deserialize_with = "deserialize_clearable")]
+    pub size: Option<Option<f32>>,
+    /// Spread of heights around `size`, as a fraction: each instance is
+    /// `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).
+    #[wasm_bindgen(js_name = sizeVariation)]
+    #[serde(rename = "sizeVariation")]
+    pub size_variation: Option<f32>,
+    /// Most instances one tile draws; a tile far from the camera draws an
+    /// even subset of them. Defaults to `4096`.
+    #[wasm_bindgen(js_name = maxPerTile)]
+    #[serde(rename = "maxPerTile")]
+    pub max_per_tile: Option<u32>,
+    /// Height above the ground in meters. Defaults to `0`.
+    pub height: Option<f32>,
+    /// How far the top of a model sways in the wind, as a fraction of its
+    /// height. `0` keeps the models still. Defaults to `0`.
+    pub wind: Option<f32>,
+    /// Draw far instances as a baked image of the model (an impostor)
+    /// instead of its triangles. Read when a tile is built. Defaults to
+    /// `false` (`true` for trees).
+    pub impostor: Option<bool>,
+    /// Fade instances in and out with a dither pattern as they thin out with
+    /// distance or switch between levels of detail and the impostor. `false`
+    /// switches them at once instead: they pop, but none shows half drawn.
+    /// Defaults to `true`.
+    pub dither: Option<bool>,
+    /// Detail the models give up for speed: `"low"`, `"medium"`, `"high"`
+    /// or `"ultra"`. Lower levels switch to coarser levels of detail and to
+    /// the impostor at taller instance heights on screen, so they draw fewer
+    /// triangles; models look simpler from closer. Applies at once on
+    /// update. Defaults to `"ultra"`.
+    #[wasm_bindgen(getter_with_clone)]
+    pub quality: Option<String>,
+    #[wasm_bindgen(js_name = clampToGround)]
+    #[serde(rename = "clampToGround")]
+    pub clamp_to_ground: Option<bool>,
+    /// Tint multiplied into the model's colors, `0xRRGGBB`. Defaults to white.
+    pub color: Option<u32>,
+    #[wasm_bindgen(js_name = castShadow)]
+    #[serde(rename = "castShadow")]
+    pub cast_shadow: Option<bool>,
+    #[wasm_bindgen(js_name = receiveShadow)]
+    #[serde(rename = "receiveShadow")]
+    pub receive_shadow: Option<bool>,
+    /// Apply the lighting equation; see `ModelMaterial.lit`.
+    pub lit: Option<bool>,
+}
+
+impl From<ScatterMaterial> for navara_material::ScatterMaterial {
+    fn from(val: ScatterMaterial) -> Self {
+        val.merge(&navara_material::ScatterMaterial::default())
+    }
+}
+
+impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
+    fn from(value: &'a navara_material::ScatterMaterial) -> ScatterMaterial {
+        ScatterMaterial {
+            show: Some(value.show),
+            url: Some(value.url.clone()),
+            models: Some(
+                value
+                    .models
+                    .iter()
+                    .map(|m| ScatterModel {
+                        url: m.url.clone(),
+                        weight: Some(m.weight),
+                        values: Some(m.values.clone()),
+                        size: m.size,
+                        size_variation: m.size_variation,
+                    })
+                    .collect(),
+            ),
+            model_property: value.model_property.clone(),
+            geometry_types: Some(geometry_type_names(&value.geometry_types)),
+            density: Some(value.density),
+            spacing: Some(value.spacing),
+            offsets: Some(value.offsets.clone()),
+            heading: Some(value.heading),
+            size: Some(value.size),
+            size_variation: Some(value.size_variation),
+            max_per_tile: Some(value.max_per_tile),
+            height: Some(value.height),
+            wind: Some(value.wind),
+            impostor: Some(value.impostor),
+            dither: Some(value.dither),
+            quality: Some(value.quality.as_str().to_string()),
+            clamp_to_ground: Some(value.clamp_to_ground),
+            color: Some(value.color),
+            cast_shadow: Some(value.cast_shadow),
+            receive_shadow: Some(value.receive_shadow),
+            lit: value.lit,
+        }
+    }
+}
+
+#[wasm_bindgen]
+impl ScatterMaterial {
+    /// See the `spacing` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn spacing(&self) -> Option<f32> {
+        self.spacing.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_spacing(&mut self, spacing: Option<f32>) {
+        self.spacing = Some(spacing);
+    }
+
+    /// See the `heading` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn heading(&self) -> Option<f32> {
+        self.heading.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_heading(&mut self, heading: Option<f32>) {
+        self.heading = Some(heading);
+    }
+
+    /// See the `size` field. An update with `undefined` clears it.
+    #[wasm_bindgen(getter)]
+    pub fn size(&self) -> Option<f32> {
+        self.size.flatten()
+    }
+
+    #[wasm_bindgen(setter)]
+    pub fn set_size(&mut self, size: Option<f32>) {
+        self.size = Some(size);
+    }
+}
+
+impl ScatterMaterial {
+    pub fn merge(
+        &self,
+        other: &navara_material::ScatterMaterial,
+    ) -> navara_material::ScatterMaterial {
+        navara_material::ScatterMaterial {
+            show: self.show.unwrap_or(other.show),
+            url: self.url.clone().unwrap_or_else(|| other.url.clone()),
+            models: self.models.as_ref().map_or_else(
+                || other.models.clone(),
+                |models| models.iter().map(Into::into).collect(),
+            ),
+            model_property: self
+                .model_property
+                .clone()
+                .or_else(|| other.model_property.clone()),
+            geometry_types: parse_geometry_types(&self.geometry_types)
+                .unwrap_or_else(|| other.geometry_types.clone()),
+            density: self.density.unwrap_or(other.density),
+            spacing: self.spacing.unwrap_or(other.spacing),
+            offsets: self
+                .offsets
+                .clone()
+                .unwrap_or_else(|| other.offsets.clone()),
+            heading: self.heading.unwrap_or(other.heading),
+            size: self.size.unwrap_or(other.size),
+            size_variation: self.size_variation.unwrap_or(other.size_variation),
+            max_per_tile: self.max_per_tile.unwrap_or(other.max_per_tile),
+            height: self.height.unwrap_or(other.height),
+            wind: self.wind.unwrap_or(other.wind),
+            impostor: self.impostor.unwrap_or(other.impostor),
+            dither: self.dither.unwrap_or(other.dither),
+            quality: parse_quality(&self.quality).unwrap_or(other.quality),
+            clamp_to_ground: self.clamp_to_ground.unwrap_or(other.clamp_to_ground),
+            color: self.color.unwrap_or(other.color),
+            cast_shadow: self.cast_shadow.unwrap_or(other.cast_shadow),
+            receive_shadow: self.receive_shadow.unwrap_or(other.receive_shadow),
+            lit: self.lit.or(other.lit),
         }
     }
 }

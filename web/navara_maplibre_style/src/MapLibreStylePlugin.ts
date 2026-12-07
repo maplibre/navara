@@ -27,6 +27,7 @@ import ThreeView, {
 import { TileJsonPlugin } from "@navaramap/three-plugins";
 
 import { toLineGradient } from "./adapters/lineGradient";
+import { toScatterLayerDescription } from "./adapters/scatter";
 import {
   createLayoutEvaluators,
   createPaintEvaluators,
@@ -1016,6 +1017,20 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     ) {
       this.setupFeatureEvaluation(layer, styleLayer);
     }
+
+    for (const kind of ["trees", "scatter"] as const) {
+      const scatterDesc = toScatterLayerDescription(
+        source,
+        styleLayer,
+        this.parsedStyle.sources[styleLayer.source]?.type,
+        kind,
+      );
+      if (scatterDesc) {
+        const scatterLayer = view.addLayer(scatterDesc);
+        this.layers.push(scatterLayer);
+        this.setupScatterFilter(scatterLayer, styleLayer);
+      }
+    }
   }
 
   /** The description of a style layer's Navara layer at `zoom`. */
@@ -1053,14 +1068,19 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   }
 
   /**
-   * Track `layer` for re-evaluation on zoom changes: every step when an
-   * expression of the style layer reads the zoom, only when the zoom crosses
-   * the range when only `minzoom`/`maxzoom` depend on it.
+   * Track `layer` for re-evaluation on zoom changes: every step when the
+   * expressions it reads use the zoom (`usesZoom`, by default any of the style
+   * layer's), only when the zoom crosses the range when only
+   * `minzoom`/`maxzoom` depend on it.
    */
-  private classifyZoomDependency(layer: Layer, styleLayer: StyleLayer): void {
+  private classifyZoomDependency(
+    layer: Layer,
+    styleLayer: StyleLayer,
+    usesZoom = MapLibreStylePlugin.layerUsesZoom(styleLayer),
+  ): void {
     this.zoomDependentLayers.delete(layer);
     this.zoomRangeLayers.delete(layer);
-    if (MapLibreStylePlugin.layerUsesZoom(styleLayer)) {
+    if (usesZoom) {
       this.zoomDependentLayers.add(layer);
     } else if (hasZoomRange(styleLayer)) {
       this.zoomRangeLayers.set(layer, styleLayer);
@@ -1068,31 +1088,17 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   }
 
   /**
-   * Set up feature evaluation callbacks for a layer.
-   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   * Whether a feature is drawn: the style layer's `filter` and its
+   * `minzoom`/`maxzoom`. An invalid filter draws nothing.
    */
-  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
-    this.classifyZoomDependency(layer, styleLayer);
-
-    // MapLibre keeps a GeoJSON feature id only as an integer (see
-    // toMapLibreGeoJsonId); vector tile ids are integers already.
-    const sourceId = "source" in styleLayer ? styleLayer.source : undefined;
-    const geoJsonSource =
-      typeof sourceId === "string" &&
-      this.parsedStyle?.sources[sourceId]?.type === "geojson";
-
-    // Determine MapLibre feature geometry type for expression evaluation
-    // This is the GeoJSON geometry type used in MapLibre expressions (e.g., ["geometry-type"])
-    // Symbol layers placed along lines only consume line geometry (see toLayerDescription).
-    const featureGeometryType =
-      styleLayer.type === "fill" || styleLayer.type === "fill-extrusion"
-        ? "Polygon"
-        : styleLayer.type === "line" ||
-            getSymbolPlacement(styleLayer, this.engine) !== "point"
-          ? "LineString"
-          : "Point";
-
-    // Create base filter function from styleLayer.filter expression
+  private createLayerFilter(
+    styleLayer: StyleLayer,
+    featureGeometryType: "Polygon" | "LineString" | "Point",
+  ): (ctx: {
+    properties: Record<string, unknown> | undefined;
+    featureId?: string | number;
+    zoom?: number;
+  }) => boolean {
     let baseFilterFn: (ctx: {
       properties: Record<string, unknown> | undefined;
       featureId?: string | number;
@@ -1129,6 +1135,78 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Then apply the style filter expression
       return baseFilterFn(ctx);
     };
+
+    return filterFn;
+  }
+
+  /**
+   * Show the models of a `fill` or `line` layer's `navara:trees` or
+   * `navara:scatter` where the style layer's `filter` and zoom range draw
+   * it. Its paint is not applied to the models.
+   */
+  private setupScatterFilter(layer: Layer, styleLayer: StyleLayer): void {
+    // The models read only the filter, not the paint or layout.
+    this.classifyZoomDependency(
+      layer,
+      styleLayer,
+      "filter" in styleLayer &&
+        !!styleLayer.filter &&
+        expressionUsesZoom(styleLayer.filter),
+    );
+    const filterFn = this.createLayerFilter(
+      styleLayer,
+      styleLayer.type === "line" ? "LineString" : "Polygon",
+    );
+    const toStyleId = this.featureIdConverter(styleLayer);
+    const evaluateFeature = ({
+      evaluator,
+    }: {
+      evaluator: FeatureEvaluator;
+    }) => {
+      const zoom = this.view?.getZoomLevel(MAPLIBRE_TILE_SIZE) ?? 0;
+      evaluator.evaluate(({ properties, featureId }: FeatureInfo) => ({
+        show: filterFn({ properties, featureId: toStyleId(featureId), zoom }),
+      }));
+    };
+    layer.on("featureCreated", evaluateFeature);
+    layer.on("featureUpdated", evaluateFeature);
+  }
+
+  /**
+   * The feature id as the style layer's `["id"]` reads it. MapLibre keeps a
+   * GeoJSON feature id only as an integer (see `toMapLibreGeoJsonId`); vector
+   * tile ids are integers already.
+   */
+  private featureIdConverter(
+    styleLayer: StyleLayer,
+  ): (id: FeatureInfo["featureId"]) => string | number | undefined {
+    const sourceId = "source" in styleLayer ? styleLayer.source : undefined;
+    const geoJsonSource =
+      typeof sourceId === "string" &&
+      this.parsedStyle?.sources[sourceId]?.type === "geojson";
+    return geoJsonSource ? toMapLibreGeoJsonId : (id) => id;
+  }
+
+  /**
+   * Set up feature evaluation callbacks for a layer.
+   * This is where we bridge MapLibre expressions to Navara's evaluator API.
+   */
+  private setupFeatureEvaluation(layer: Layer, styleLayer: StyleLayer): void {
+    this.classifyZoomDependency(layer, styleLayer);
+
+    // Determine MapLibre feature geometry type for expression evaluation
+    // This is the GeoJSON geometry type used in MapLibre expressions (e.g., ["geometry-type"])
+    // Symbol layers placed along lines only consume line geometry (see toLayerDescription).
+    const featureGeometryType =
+      styleLayer.type === "fill" || styleLayer.type === "fill-extrusion"
+        ? "Polygon"
+        : styleLayer.type === "line" ||
+            getSymbolPlacement(styleLayer, this.engine) !== "point"
+          ? "LineString"
+          : "Point";
+
+    const filterFn = this.createLayerFilter(styleLayer, featureGeometryType);
+    const toStyleId = this.featureIdConverter(styleLayer);
 
     // Paint evaluators and the style layer are replaced by setPaintProperty.
     const state: FeatureLayerState = {
@@ -1244,9 +1322,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
           // Use camera zoom for all features (simpler than per-tile zoom)
           const ctx = {
             properties,
-            featureId: geoJsonSource
-              ? toMapLibreGeoJsonId(featureId)
-              : featureId,
+            featureId: toStyleId(featureId),
             zoom: cameraZoom,
           };
 

@@ -1023,7 +1023,10 @@ async function processParseMvtTile(
       // for the whole parse. (finalize/cancel still call `buf.remove` as a
       // no-op safety net for tasks that were cancelled before ever being
       // dispatched here.)
-      const bytes = bufHandler.removeU8(params.pbf_handle);
+      // A shared pbf stays for the other parses that read it: copy it.
+      const bytes = params.shared_pbf
+        ? (bufHandler.u8(params.pbf_handle)?.slice() ?? null)
+        : bufHandler.removeU8(params.pbf_handle);
       if (!bytes) {
         completeWithEmptyResult();
         return;

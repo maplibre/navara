@@ -30,6 +30,7 @@ import type {
 } from "../layers/effect";
 import type { LineCap } from "../lineDash";
 import type { TileMesh } from "../mesh";
+import type { Quality } from "../quality";
 import type { Source } from "../source";
 
 export type { Promise as WorkerPoolPromise } from "@navaramap/worker";
@@ -141,6 +142,22 @@ export type VariableAnchor = {
 };
 
 /**
+ * One model of a mixed scatter — an entry of `models` on the `scatter` (or
+ * `trees`) material: the model's URL, its share of the instances relative to
+ * the other entries' weights (default `1`), the values of the material's
+ * `modelProperty` of the features it is placed in (every feature when
+ * absent), and its own height and spread over the material's `size` and
+ * `sizeVariation`.
+ */
+export type ScatterModel = {
+  url: string;
+  weight?: number;
+  values?: string[];
+  size?: number;
+  sizeVariation?: number;
+};
+
+/**
  * Icon sheets that a billboard's `icon` names refer to — MapLibre's `sprite`:
  * a URL (one sheet whose icons are named `<name>`), or a list of sheets whose
  * icons are named `<id>:<name>`, except those of the sheet with id
@@ -210,17 +227,22 @@ type ConvertStringUnionFields<T> = {
                   ? ExtrusionBase | Extract<T[K], undefined>
                   : K extends "variableAnchors"
                     ? VariableAnchor[] | Extract<T[K], undefined>
-                    : K extends "sprite"
-                      ? BillboardSprite | Extract<T[K], undefined>
-                      : K extends "dashArray" | "declutterPadding"
-                        ? number[] | Extract<T[K], undefined>
-                        : K extends "gradient"
-                          ? | PolylineGradientStopDescription[]
-                            | Extract<T[K], undefined>
-                          : T[K] extends object | undefined
-                            ? | ConvertStringUnionFields<T[K]>
-                              | Extract<T[K], undefined>
-                            : T[K];
+                    : K extends "models"
+                      ? ScatterModel[] | Extract<T[K], undefined>
+                      : K extends "sprite"
+                        ? BillboardSprite | Extract<T[K], undefined>
+                        : K extends "quality"
+                          ? Quality | Extract<T[K], undefined>
+                          : K extends
+                                "dashArray" | "declutterPadding" | "offsets"
+                            ? number[] | Extract<T[K], undefined>
+                            : K extends "gradient"
+                              ? | PolylineGradientStopDescription[]
+                                | Extract<T[K], undefined>
+                              : T[K] extends object | undefined
+                                ? | ConvertStringUnionFields<T[K]>
+                                  | Extract<T[K], undefined>
+                                : T[K];
 };
 
 /**
