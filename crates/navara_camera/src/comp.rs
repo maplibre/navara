@@ -238,6 +238,10 @@ pub struct CameraController {
     /// [`Self::gesture_anchor`] off the view ray since it was taken: the tilt
     /// that follows takes its pivot on the view ray again.
     pub gesture_anchor_left_view: bool,
+    /// A flight, follow mode or a translation moves the camera on: a gesture
+    /// move asks for no sample until it ends (see
+    /// [`Self::needs_gesture_sample`]).
+    pub camera_animating: bool,
 }
 
 impl CameraController {
@@ -284,10 +288,12 @@ impl CameraController {
 
     /// Whether the held gesture takes its point again from the sample its
     /// next move brings: a programmatic move took the camera elsewhere
-    /// since the point was taken. The user's own drags, tilts and zooms
-    /// never ask for it, so a tilt keeps turning about one point.
+    /// since the point was taken, and no flight, follow mode or translation
+    /// moves it on (a sample would stand for a pose already left; the first
+    /// gesture move after it ends asks once). The user's own drags, tilts
+    /// and zooms never ask for it, so a tilt keeps turning about one point.
     pub fn needs_gesture_sample(&self) -> bool {
-        self.gesture_anchor_moved
+        self.gesture_anchor_moved && !self.camera_animating
     }
 
     /// The engine moved the camera by a programmatic move.
@@ -383,6 +389,7 @@ impl Default for CameraController {
             gesture_anchor: None,
             gesture_anchor_moved: false,
             gesture_anchor_left_view: false,
+            camera_animating: false,
         }
     }
 }
