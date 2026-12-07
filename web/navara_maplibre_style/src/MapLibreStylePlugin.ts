@@ -232,6 +232,11 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    */
   private cameraReadyListener?: () => void;
   /**
+   * Cancels the pending {@link placeCameraOnTerrain}: aborted by `dispose()`
+   * and when the camera moves before the terrain height arrives.
+   */
+  private terrainPlacement?: AbortController;
+  /**
    * Layers that have zoom-dependent expressions (filter, paint, or layout).
    * Only these layers need to be updated when zoom changes.
    */
@@ -574,6 +579,9 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * - Returns undefined when any of these resources are unavailable
    * - When ready, frustumChanged event indicates FOV/viewport are initialized
    * - Listener is invoked immediately after registration to catch already-ready state
+   *
+   * With terrain and no `centerAltitude`, the center is then moved onto the
+   * terrain once its height is known (see {@link placeCameraOnTerrain}).
    */
   private setupCameraFromStyle(view: ThreeView): void {
     // MapLibre uses a fixed FOV of 0.6435011087932844 radians (≈36.87°)
@@ -589,7 +597,12 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
         view.camera.fov = radianToDegree(fovRad);
       }
       const camera = this.resolveStyleCamera(view, fovRad);
-      if (camera) {
+      if (!camera) return;
+      const terrain = this.parsedStyle?.terrain;
+      const terrainSource = terrain && this.sources.get(terrain.source);
+      if (terrainSource && this.parsedStyle?.centerAltitude === undefined) {
+        void this.placeCameraOnTerrain(view, camera, terrainSource);
+      } else {
         view.setCamera(camera);
       }
     };
@@ -599,6 +612,71 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
 
     // Invoke immediately to catch already-ready state (avoid missing fired events)
     listener();
+  }
+
+  /**
+   * Set the style camera, then move its center onto the terrain, as MapLibre
+   * places the center by default (`centerClampedToGround`): `zoom` is then
+   * the distance from the ground, not from sea level, which matters where
+   * the ground is high. The height comes from the most detailed DEM tile
+   * under the center and includes the terrain exaggeration, like MapLibre's.
+   *
+   * The camera is set at sea level first, so the style view shows without
+   * waiting for the DEM. It moves once more, when the height arrives, unless
+   * the camera has moved since (the user or the app took over) or the
+   * plugin was disposed; either cancels the sampling. If the height cannot
+   * be sampled (no DEM tile under the center, a failed request), the center
+   * stays at sea level.
+   *
+   * @param camera - The style camera from {@link resolveStyleCamera}
+   */
+  private async placeCameraOnTerrain(
+    view: ThreeView,
+    camera: CameraPosition,
+    terrainSource: Source,
+  ): Promise<void> {
+    view.setCamera(camera);
+
+    this.terrainPlacement?.abort();
+    const placement = new AbortController();
+    this.terrainPlacement = placement;
+    const { signal } = placement;
+    // The engine applies `setCamera` on the next frame and reports it as one
+    // `move` + `moveend`; any `move` after that moveend is someone else's.
+    let applied = false;
+    const onMoveEnd = () => {
+      applied = true;
+    };
+    const onMove = () => {
+      if (applied) placement.abort();
+    };
+    view.camera.on("move", onMove);
+    view.camera.on("moveend", onMoveEnd);
+
+    const { lng = 0, lat = 0 } = camera;
+    let height: number | undefined;
+    try {
+      const [sample] = await view.sampleTerrainMostDetailed(
+        terrainSource,
+        [{ lng, lat }],
+        { signal },
+      );
+      height = sample?.height;
+    } catch (err) {
+      if (!signal.aborted) {
+        console.warn(
+          "Failed to sample the terrain under the style center:",
+          err,
+        );
+      }
+    } finally {
+      view.camera.off("move", onMove);
+      view.camera.off("moveend", onMoveEnd);
+      if (this.terrainPlacement === placement)
+        this.terrainPlacement = undefined;
+    }
+    if (signal.aborted || !height) return;
+    view.setCamera({ ...camera, height });
   }
 
   /**
@@ -691,11 +769,12 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       throw new Error(`Terrain source "${terrain.source}" not found`);
     }
 
-    // Add terrain layer with source reference
+    // MapLibre renders an elevation `h` at `h * exaggeration`, which is
+    // Navara's exaggeration around the default relative height of 0.
     const layer = view.addLayer({
       type: "terrain",
       source,
-      terrain: {},
+      terrain: { exaggeration: terrain.exaggeration ?? 1 },
     });
     this.layers.push(layer);
   }
@@ -1568,7 +1647,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * - center: [lng, lat] of the target point; kept as the point under the camera
    * - zoom: Web Mercator zoom level (512 px tiles), converted to the
    *   camera-to-target distance
-   * - centerAltitude: altitude of the target point in meters (defaults to 0)
+   * - centerAltitude: altitude of the target point in meters (defaults to 0;
+   *   with terrain, the caller puts the center on the terrain instead)
    * - bearing → heading; pitch converted (MapLibre 0 = straight down,
    *   Navara -90 = straight down); roll unchanged
    *
@@ -1634,6 +1714,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       this.view.camera.off("frustumChanged", this.cameraReadyListener);
       this.cameraReadyListener = undefined;
     }
+    this.terrainPlacement?.abort();
+    this.terrainPlacement = undefined;
 
     // Delete all layers (layers reference sources)
     for (const layer of this.layers) {
