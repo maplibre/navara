@@ -306,7 +306,6 @@ For standard Three.js materials, `PickableMeshWrapper` injects picking uniforms 
 ### **Build Tools**
 
 - **cargo-make** - Task runner and build orchestration
-- **wasm-pack** - WebAssembly package builder
 - **cargo-watch** - File watching for automatic rebuilds
 
 ## Code Quality Standards

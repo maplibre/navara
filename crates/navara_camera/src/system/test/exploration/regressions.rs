@@ -2,7 +2,6 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::known_bugs::KnownBugs;
 use super::{Sample, Start, Surface, run_case};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
@@ -78,24 +77,18 @@ fn a_tilt_looking_above_the_horizon_keeps_its_point() {
     let failures: Vec<String> = cases
         .into_iter()
         .filter_map(|(start, collision, steps)| {
-            run_case(
-                start,
-                Surface::Ellipsoid,
-                collision,
-                &steps,
-                KnownBugs::masked_unless_env(),
-            )
-            .err()
+            run_case(start, Surface::Ellipsoid, collision, &steps).err()
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A sample measured at an earlier pose counts from where the camera is
-/// when it is sent: once collision detection is switched on again after a
-/// zoom without it back and forth, the wheel stops in front of the surface
-/// (`zoom_never_passes_the_surface`). The two cases (seed 1683159221) sent
-/// the distance as measured: once the camera passed the surface and a
+/// A zoom with collision detection switched on again after a zoom without
+/// it back and forth stops in front of the surface
+/// (`zoom_never_passes_the_surface`): the engine measures the distance left
+/// to the point the frontend sent from where the camera is. The two cases
+/// (seed 1683159221) passed the surface when the frontend sent a sample's
+/// distance as it was measured: once the camera passed the surface and a
 /// zoom-out brought it back, and once a zoom-out had made the sample short
 /// of the surface, so the camera passed the point it kept.
 #[test]
@@ -139,25 +132,16 @@ fn a_cached_sample_counts_from_where_the_camera_is() {
     };
     let failures: Vec<String> = cases
         .iter()
-        .filter_map(|steps| {
-            run_case(
-                start,
-                Surface::Ellipsoid,
-                false,
-                steps,
-                KnownBugs::masked_unless_env(),
-            )
-            .err()
-        })
+        .filter_map(|steps| run_case(start, Surface::Ellipsoid, false, steps).err())
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// A left drag that spins the camera about the globe's center during a
-/// two-finger tilt makes the tilt take a new point, measured from where the
-/// camera ends (`pivot_near`); it went on at the distance taken before the
-/// spin. Looking up from 2,000 m nothing is measured, so the point is as
-/// far along the view ray as the surface is straight down.
+/// After a left drag that spins the camera about the globe's center during
+/// a two-finger tilt, the tilt that follows turns about one point on its
+/// view ray (`pivot_on_view_ray`); before the spin took the gesture's point
+/// again, it turned about a point the spin had taken off the view ray.
+/// Looking up from 2,000 m nothing is measured.
 #[test]
 fn a_spin_during_a_tilt_makes_it_take_a_new_point() {
     let start = Start::Above {
@@ -165,12 +149,5 @@ fn a_spin_during_a_tilt_makes_it_take_a_new_point() {
         pitch: 10.,
     };
     let steps = [TouchSwipe(-20), MouseSpin(-20), TouchSwipe(-20)];
-    run_case(
-        start,
-        Surface::Ellipsoid,
-        true,
-        &steps,
-        KnownBugs::masked_unless_env(),
-    )
-    .unwrap();
+    run_case(start, Surface::Ellipsoid, true, &steps).unwrap();
 }

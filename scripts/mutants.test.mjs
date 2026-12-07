@@ -36,7 +36,12 @@
 //   earlier run read as this run's (2), cargo-mutants missing or of another
 //   version accepted (2), StrykerJS missing accepted while Rust targets
 //   pass, a bad --timeout-multiplier accepted, test-management.md installing
-//   another cargo-mutants version than the script reads.
+//   cargo-mutants another way than tools.mjs.
+// The version from tools.json: a literal version in place of tools.json's,
+//   caught by "exit codes follow cargo-mutants' outcome" (the fixture's
+//   tools.json names another version than the repository's); a tools.json
+//   without cargo-mutants run as if it had one, caught by "a tools.json
+//   without cargo-mutants exits 2 before running it".
 // Stryker's sandbox
 //   ignorePatterns left out, git ls-files run at the repository root instead
 //   of the package, its --directory, --ignored or -z dropped, the leading /
@@ -47,10 +52,12 @@
 //   package stands ...": the sandbox back in the package (.stryker-tmp), only
 //   the package's parent mirrored, the sandbox one level too deep, every
 //   level listing the repository root, the mirror left behind, tsconfigFile
-//   left out (Stryker rewrites the tsconfig paths again), the mirror made
-//   under tmpdir() without its real path; the package itself linked (that
-//   test and 9 others), the cleanup removing what the links point to (that
-//   test and 3 others).
+//   left out (Stryker rewrites the tsconfig paths again); the package itself
+//   linked (that test and 9 others), the cleanup removing what the links
+//   point to (that test and 3 others). Caught by "Vite rooted at Stryker's
+//   sandbox loads ...": the mirror outside the repository (under tmpdir()),
+//   pnpm-workspace.yaml linked into the mirror; .stryker-tmp not created
+//   (that test and 10 others).
 // Equivalent, so not caught: `core.quotePath=false` alone (`-z` never
 // quotes), the prefix flags alone or `diff.noprefix=false` alone (each sets
 // the prefixes), `color.ui=never` alone (`--no-color`).
@@ -73,9 +80,14 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 
+import { toolVersion } from "./tools.mjs";
+
 const HERE = dirname(fileURLToPath(import.meta.url));
 const SCRIPT = join(HERE, "mutants.mjs");
-const VERSION = /CARGO_MUTANTS_VERSION = "([^"]+)"/.exec(readFileSync(SCRIPT, "utf8"))[1];
+// The fixture's tools.json names a version the repository's does not, so a
+// version written into the script fails here.
+const VERSION = "0.0.1";
+const TOOLS = JSON.stringify({ cargo: { "cargo-mutants": { version: VERSION, for: "pnpm mutants" } }, system: {} });
 
 const FAKE_CARGO = `#!/usr/bin/env node
 const fs = require("node:fs");
@@ -107,6 +119,7 @@ const FAKE_STRYKER = `#!/usr/bin/env node
 const fs = require("node:fs");
 const path = require("node:path");
 const env = process.env;
+(async () => {
 const config = JSON.parse(fs.readFileSync(process.argv[3], "utf8"));
 // Like Stryker: a sandbox made inside tempDirName, removed with tempDirName
 // if that is left empty. FAKE_STRYKER_RESOLVE names paths to resolve from it.
@@ -117,13 +130,21 @@ const sandbox = fs.mkdtempSync(path.join(tempDirName, "sandbox-"));
 const real = (p) => { try { return fs.realpathSync(path.join(sandbox, p)); } catch { return null; } };
 const resolved = (env.FAKE_STRYKER_RESOLVE || "").split(",").filter(Boolean).map(real);
 const self = real(path.join("..", path.basename(process.cwd())));
+// FAKE_VITE is Vite's entry: whether Vite, rooted at the sandbox as vitest is,
+// loads the sandbox and each resolved path (the check behind "Denied ID").
+let loadable = null;
+if (env.FAKE_VITE) {
+  const vite = await import(env.FAKE_VITE);
+  const viteConfig = await vite.resolveConfig({ root: sandbox, configFile: false, logLevel: "silent" }, "serve");
+  loadable = [sandbox, ...resolved].map((p) => p !== null && vite.isFileLoadingAllowed(viteConfig, p));
+}
 // Stryker rewrites the tsconfig paths that leave the package for a sandbox two
 // levels below it, starting from the file tsconfigFile names.
 const tsconfig = path.resolve(config.tsconfigFile ?? "tsconfig.json");
 const rewritesTsconfig = fs.existsSync(tsconfig) && fs.statSync(tsconfig).isFile();
 fs.rmSync(sandbox, { recursive: true });
 if (fs.readdirSync(tempDirName).length === 0) fs.rmdirSync(tempDirName);
-fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate, ignorePatterns: config.ignorePatterns, tempDirName, tempDirIsReal, resolved, self, rewritesTsconfig }) + "\\n");
+fs.appendFileSync(env.FAKE_LOG, JSON.stringify({ tool: "stryker", cwd: process.cwd(), mutate: config.mutate, ignorePatterns: config.ignorePatterns, tempDirName, tempDirIsReal, resolved, self, rewritesTsconfig, loadable }) + "\\n");
 if (env.FAKE_STRYKER_NO_REPORT) process.exit(0);
 const statuses = (env.FAKE_STRYKER_STATUSES || "Killed").split(",");
 const mutants = statuses.map((status, i) => ({
@@ -131,12 +152,14 @@ const mutants = statuses.map((status, i) => ({
 }));
 fs.writeFileSync(config.jsonReporter.fileName, JSON.stringify({ files: { [config.mutate[0].replace(/:\\d+-\\d+$/, "")]: { mutants } } }));
 process.exit(Number(env.FAKE_STRYKER_EXIT || 0));
+})();
 `;
 
 const BASE = {
   ".gitignore": "node_modules/\n.mutants/\n.fakebin/\nlog.jsonl\n",
   "README.md": "readme\n",
   "Cargo.toml": '[workspace]\nmembers = ["crates/*"]\n',
+  "tools.json": TOOLS,
   "crates/a/Cargo.toml": '[package]\nname = "a"\n',
   "crates/a/src/lib.rs": "pub fn f() -> u32 { 1 }\n",
   "crates/b/Cargo.toml": '[package]\nname = "b"\n',
@@ -164,6 +187,7 @@ function repo(t, { committed = {}, files = {}, branch = "main", stryker = true }
   for (const [p, text] of Object.entries(BASE)) write(p, text);
   mkdirSync(join(root, "scripts"));
   copyFileSync(SCRIPT, join(root, "scripts/mutants.mjs"));
+  copyFileSync(join(HERE, "tools.mjs"), join(root, "scripts/tools.mjs"));
   write(".fakebin/cargo", FAKE_CARGO, 0o755);
   if (stryker) write("node_modules/.bin/stryker", FAKE_STRYKER, 0o755);
   const git = (...a) =>
@@ -376,12 +400,20 @@ test("exit codes follow cargo-mutants' outcome", (t) => {
   }
   const missing = run([], { FAKE_CARGO_VERSION: "missing" });
   assert.equal(missing.status, 2);
-  assert.match(missing.err, /^cargo-mutants is missing: /m);
-  assert.match(missing.err, new RegExp(`cargo install --locked cargo-mutants@${VERSION.replaceAll(".", "\\.")}`));
+  assert.match(missing.err, /^cargo-mutants is missing: node scripts\/tools\.mjs install cargo-mutants$/m);
   const other = run([], { FAKE_CARGO_VERSION: "1.0.0" });
   assert.equal(other.status, 2);
-  assert.match(other.err, /cargo-mutants 1\.0\.0 is installed/);
+  assert.match(other.err, /cargo-mutants 1\.0\.0 is installed, this script reads cargo-mutants 0\.0\.1: node scripts\/tools\.mjs install cargo-mutants/);
   assert.deepEqual(other.calls, []);
+});
+
+test("a tools.json without cargo-mutants exits 2 before running it", (t) => {
+  const { write, run } = repo(t, { files: { "crates/a/src/lib.rs": "pub fn f() -> u32 { 3 }\n" } });
+  write("tools.json", JSON.stringify({ cargo: { "cargo-make": { version: "1.0.0", for: "x" } }, system: {} }));
+  const r = run();
+  assert.equal(r.status, 2, r.out + r.err);
+  assert.match(r.err, /^mutants: tools\.json has no cargo tool cargo-mutants$/m);
+  assert.deepEqual(r.calls, []);
 });
 
 test("exit codes follow Stryker's outcome", (t) => {
@@ -457,12 +489,7 @@ test("Stryker's sandbox stands where the package stands, so paths out of the pac
     },
   });
   const paths = ["../br/src/z.ts", "../tsconfig.common.json", "../../README.md", "../../crates/a/src/lib.rs"];
-  // A temporary directory reached through a symlink, as /var/folders is on macOS.
-  const tmp = mkdtempSync(join(tmpdir(), "mutants-tmp-"));
-  t.after(() => rmSync(tmp, { recursive: true, force: true }));
-  mkdirSync(join(tmp, "real"));
-  symlinkSync(join(tmp, "real"), join(tmp, "link"));
-  const r = run(["--ts"], { FAKE_STRYKER_RESOLVE: paths.join(","), TMPDIR: join(tmp, "link") });
+  const r = run(["--ts"], { FAKE_STRYKER_RESOLVE: paths.join(",") });
   assert.equal(r.status, 0, r.err);
   assert.equal(r.calls.length, 2);
   for (const call of r.calls) {
@@ -485,9 +512,27 @@ test("Stryker's sandbox stands where the package stands, so paths out of the pac
   }
 });
 
-test("test-management.md installs the cargo-mutants version the script reads", () => {
+test("Vite rooted at Stryker's sandbox loads the repository files the package reaches, as from the package", (t) => {
+  // Vite loads a `?raw` or `?url` import only inside the workspace root it
+  // finds from its root, and reaches a linked file by its real path: from a
+  // sandbox whose workspace root is not the repository, navara_three's
+  // `../../shaders/*.glsl?raw` and `@navaramap/font/fontWorker?worker&url`
+  // fail with "Denied ID".
+  const { run } = repo(t, { files: { ...tsChange, "pnpm-workspace.yaml": "packages:\n  - web/*\n" } });
+  const r = run(["--ts"], {
+    FAKE_STRYKER_RESOLVE: "../br/src/z.ts,../../README.md",
+    FAKE_VITE: import.meta.resolve("vite"),
+  });
+  assert.equal(r.status, 0, r.err);
+  assert.equal(r.calls.length, 1);
+  // The sandbox, a sibling package's source, a file at the repository root.
+  assert.deepEqual(r.calls[0].loadable, [true, true, true]);
+});
+
+test("test-management.md installs cargo-mutants through tools.mjs, at a version the repository's tools.json gives", () => {
   const doc = readFileSync(join(HERE, "../skills/navara-verify/references/test-management.md"), "utf8");
-  assert.ok(doc.includes(`\`cargo install --locked cargo-mutants@${VERSION}\``));
+  assert.ok(doc.includes("`node scripts/tools.mjs install cargo-mutants`"));
+  assert.match(toolVersion("cargo-mutants", join(HERE, "..")), /^\d+\.\d+\.\d+$/);
 });
 
 // Line ranges for Stryker, and git config that must not change what is read.

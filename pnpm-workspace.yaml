@@ -30,6 +30,7 @@ overrides:
   cross-spawn@>=7.0.0 <7.1.0: 7.1.2
   defu@<6.1.5: 6.1.7
   devalue@>=5.1.0 <5.9.3: 5.9.4
+  dompurify@<3.5.0: 3.5.1
   eslint-plugin-import-x@<4.18.1: 4.18.1
   express-rate-limit@>=8.2.0 <8.2.2: 8.6.2
   fast-uri@<3.1.2: 4.2.4
@@ -54,8 +55,11 @@ overrides:
   uuid@<11.1.1: 14.0.2
   ws@>=8.0.0 <8.23.0: 8.23.1
 
-# StrykerJS (scripts/mutants.mjs) imports `typescript` without declaring it,
+# StrykerJS (scripts/mutants.mjs) imports `typescript` without declaring it
+# for the options that load it (the TypeScript checker, the tsconfig rewrite),
 # and needs the JS API that TypeScript 7 no longer ships.
+# Remove once Stryker supports TypeScript 7:
+# https://github.com/stryker-mutator/stryker-js/issues/6110
 packageExtensions:
   '@stryker-mutator/core':
     dependencies:

@@ -45,7 +45,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
-  # Keep in sync with the wasm-opt version used for local release builds.
+  # The wasm-opt the release builds use; a local build uses the wasm-opt it
+  # finds, or skips the optimization (tools.json "system").
   BINARYEN_VERSION: version_125
   # sha256 of binaryen-${BINARYEN_VERSION}-x86_64-linux.tar.gz; update together
   # with BINARYEN_VERSION (the release publishes a .sha256 asset).
@@ -116,17 +117,6 @@ jobs:
           # A nightly finds the latest release tag in the history.
           fetch-depth: ${{ github.ref_type == 'tag' && 1 || 0 }}
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
-        with:
-          toolchain: 1.99.1
-          targets: wasm32-unknown-unknown
-          components: rust-src
-
-      # No rust-cache here on purpose: release artifacts must come from a clean
-      # build. Caches are writable by any workflow run on the default branch,
-      # so restoring one here would let a poisoned cache end up in (and be
-      # attested by) the published packages.
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
@@ -136,6 +126,13 @@ jobs:
           cache: "pnpm"
           node-version: '24.22.1'
           registry-url: 'https://registry.npmjs.org'
+
+      - uses: ./.github/actions/rust-toolchain
+
+      # No rust-cache here on purpose: release artifacts must come from a clean
+      # build. Caches are writable by any workflow run on the default branch,
+      # so restoring one here would let a poisoned cache end up in (and be
+      # attested by) the published packages.
 
       # Fail fast if the changelog section for this tag was never committed;
       # the github-release job below needs it for the release notes. Runs
@@ -173,10 +170,22 @@ jobs:
           fi
           echo "VERSION=$version" >> "$GITHUB_ENV"
 
+      # The versions of tools.json and Cargo.lock.
+      - name: Read tool versions
+        id: tools
+        run: |
+          list=$(node scripts/tools.mjs list wasm-bindgen-cli cargo-make)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
       - name: Install Tools (wasm-bindgen-cli, cargo-make)
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
-          tool: wasm-bindgen-cli@0.2.126, cargo-make@0.37.24
+          tool: ${{ steps.tools.outputs.list }}
+          # Only the action's manifest, with its checksums: a version it does
+          # not list fails here instead of being installed another way, so a
+          # bump of tools.json or Cargo.lock's wasm-bindgen past it bumps
+          # install-action in the same PR.
+          fallback: none
 
       # The bindgen tasks silently skip wasm-opt when it is missing, which is
       # fine for CI tests but not for release artifacts. Install binaryen and

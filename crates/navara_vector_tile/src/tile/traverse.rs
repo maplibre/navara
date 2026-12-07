@@ -151,11 +151,11 @@ pub fn traverse_tile(
 
     // A texturized tile backs the drape of the terrain tiles in its area, and
     // terrain tiles outside the frustum are drawn too, so it is still selected.
+    let is_outside = is_outside_frustum(tile, frustum, is_texturized, tc.feature_height_margin);
     let is_culled_by_frustum = if is_texturized {
-        !tile.intersect_with_camera_frustum(frustum)
+        is_outside
     } else {
-        let aabb = raise_aabb(tile.aabb(), tc.feature_height_margin);
-        if !tile.is_root() && !frustum.intersection_with_aabb(&aabb) {
+        if !tile.is_root() && is_outside {
             return TraversalResult::Culled;
         }
         false
@@ -181,6 +181,9 @@ pub fn traverse_tile(
     let is_activated = activation.is_some_and(|state| state.all_active && !state.is_empty);
     // On screen.
     let is_drawn = activation.is_some_and(|state| state.any_active);
+    if is_drawn {
+        activations.note_drawn();
+    }
 
     let is_rendered_last_frame = is_activated;
 
@@ -252,8 +255,38 @@ pub fn traverse_tile(
 
     // The descent toward `min_zoom` ends once the traversal's budget is
     // spent. The tile has no data to show, so it is left out like a culled
-    // one. A frustum-culled tile does not descend and takes no budget.
+    // one. A frustum-culled tile does not descend and takes no budget. The
+    // tile is in view, so the tiles drawn under it stay drawn until a pass
+    // with budget left reaches it again and replaces them; they are data in
+    // view, so its parent is not the finest data there.
+    let culling = Culling {
+        ellipsoid,
+        occluder,
+        terrain_tile_qt,
+        terrain_exaggeration,
+        frustum,
+        is_texturized,
+    };
     if meets_error && !meets_sse && !is_culled_by_frustum && !tc.min_zoom_descent.try_spend() {
+        if were_children_rendered || was_descended_last_pass(qt, tc, handle) {
+            let queued_start = activations.mark();
+            let node = activations.enter(handle, parent_node);
+            queue_drawn_descendants(
+                qt,
+                tc,
+                &culling,
+                handle,
+                node,
+                Kept::InView,
+                activations,
+                rendered_tiles,
+                features,
+                renderable_features,
+            );
+            if activations.mark() > queued_start {
+                return TraversalResult::DescendantsKept;
+            }
+        }
         return TraversalResult::Culled;
     }
 
@@ -316,18 +349,13 @@ pub fn traverse_tile(
     // an ancestor draws this tile, and stay drawn and flagged until then.
     if is_culled_by_frustum && (were_children_rendered || was_descended_last_pass(qt, tc, handle)) {
         let node = activations.enter(handle, parent_node);
-        let horizon = Horizon {
-            ellipsoid,
-            occluder,
-            terrain_tile_qt,
-            terrain_exaggeration,
-        };
         queue_drawn_descendants(
             qt,
             tc,
-            &horizon,
+            &culling,
             handle,
             node,
+            Kept::OffView,
             activations,
             rendered_tiles,
             features,
@@ -356,8 +384,6 @@ pub fn traverse_tile(
         let mut queued_descendants: Vec<Range<usize>> = Vec::with_capacity(children.len());
         // Children that can be drawn as they are: selected, with every mesh built.
         let mut ready_children = vec![false; children.len()];
-        // Children on screen.
-        let mut drawn_children = vec![false; children.len()];
         // Bit `i`: child `i` is selected, or the finest data, where the
         // source has no data (`TraversalResult::Absent`).
         let mut absent_children = 0u8;
@@ -371,6 +397,7 @@ pub fn traverse_tile(
 
         // Overscaled tile is actually not rendered, since parent tile is reused in the rendering engine side.
         let mut overscaled_children_indices = vec![];
+        let drawn_seen = activations.drawn_seen();
 
         for (i, child) in children.iter().enumerate() {
             let queued_start = activations.mark();
@@ -503,15 +530,6 @@ pub fn traverse_tile(
                     are_all_children_mesh_prepared = false;
                     are_all_children_rendered = false;
                 }
-
-                let activation = get_renderable_feature_activation_state(
-                    tc,
-                    child,
-                    rendered_tiles,
-                    features,
-                    renderable_features,
-                );
-                drawn_children[i] = activation.is_some_and(|state| state.any_active);
             }
 
             // Skip rendering children in this tile.
@@ -572,9 +590,11 @@ pub fn traverse_tile(
         // most features or have none, and while the memory load gate is
         // closed nothing new loads to replace it, so the working set stays
         // frozen rather than coarsened. A texturized tile still falls back
-        // unless tiles under it are on screen: the drape takes the nearest
-        // built ancestor where a finer tile is missing.
-        let leaves_missing_children_empty = !is_drawn && !is_texturized;
+        // where no tile under it is on screen, whether the traversal visited
+        // it or kept it without a visit: the drape takes the nearest built
+        // ancestor where a finer tile is missing.
+        let is_drawn_under = activations.drawn_seen() > drawn_seen;
+        let leaves_missing_children_empty = !is_drawn && (!is_texturized || is_drawn_under);
 
         // This condition should be avoided when overscaled children are selected.
         // We assume vector tiles is continuous data, so a tile that is over `max_zoom` is assumed an overscaled tile.
@@ -584,14 +604,7 @@ pub fn traverse_tile(
                 || (meets_sse && is_rendered_last_frame);
 
             let is_child_missing = !hide_children && !are_all_children_mesh_prepared;
-            let has_drawn_descendants = is_child_missing
-                && !is_drawn
-                && queued_descendants
-                    .iter()
-                    .enumerate()
-                    .any(|(i, range)| drawn_children[i] || activations.any_drawn(range.clone()));
-            let draws_children_alone =
-                is_child_missing && (leaves_missing_children_empty || has_drawn_descendants);
+            let draws_children_alone = is_child_missing && leaves_missing_children_empty;
 
             if !meets_sse && !meets_sse_ancestors {
                 for (i, child) in children.iter().enumerate() {
@@ -646,7 +659,6 @@ pub fn traverse_tile(
                     activations,
                     *child,
                     Some(node),
-                    drawn_children[i],
                     queued_descendants[i].clone(),
                     draws_children_alone || are_all_children_mesh_prepared && !hide_children,
                     ready_children[i],
@@ -822,6 +834,9 @@ pub struct PendingActivations {
     /// The tiles the traversal descended through, each with its parent's
     /// node, so [`Self::apply`] reaches the ancestors of a queued tile.
     nodes: Vec<Node>,
+    /// How many tiles on screen the traversal has reached so far, visited
+    /// or kept without a visit.
+    drawn_seen: usize,
 }
 
 /// A tile's index in [`PendingActivations`]'s descended tiles.
@@ -834,13 +849,10 @@ struct Node {
     is_marked: bool,
 }
 
-/// A tile queued active, and whether it was on screen when it was queued. A
-/// queued tile is not written until [`PendingActivations::apply`], so that
-/// stays true while it is queued.
+/// A tile queued active.
 struct QueuedTile {
     handle: TileHandle,
     parent: Option<NodeId>,
-    drawn: bool,
     /// Kept for a tile above it that failed for good.
     kept: bool,
     /// Under a tile with no data at the source (`TraversalResult::Absent`).
@@ -864,13 +876,11 @@ impl PendingActivations {
         self.queued.len()
     }
 
-    /// Queues `handle` (under the node `parent`) active; `drawn`: whether it
-    /// is on screen now.
-    pub fn queue(&mut self, handle: TileHandle, parent: Option<NodeId>, drawn: bool) {
+    /// Queues `handle` (under the node `parent`) active.
+    pub fn queue(&mut self, handle: TileHandle, parent: Option<NodeId>) {
         self.queued.push(QueuedTile {
             handle,
             parent,
-            drawn,
             kept: false,
             under_absent: false,
         });
@@ -985,10 +995,15 @@ impl PendingActivations {
         tc.drape_drop_scratch = scratch;
     }
 
-    /// Whether a tile queued in `range` (between two [`Self::mark`]s) is on
-    /// screen.
-    pub fn any_drawn(&self, range: Range<usize>) -> bool {
-        self.queued[range].iter().any(|tile| tile.drawn)
+    /// Counts a tile on screen the traversal reached. A tile reads whether
+    /// one under it is on screen from [`Self::drawn_seen`] before and after
+    /// its children.
+    pub fn note_drawn(&mut self) {
+        self.drawn_seen += 1;
+    }
+
+    pub fn drawn_seen(&self) -> usize {
+        self.drawn_seen
     }
 
     /// Writes the tiles still queued: no ancestor took over from them. Every
@@ -1112,11 +1127,26 @@ fn was_descended_last_pass(
 }
 
 /// What [`queue_drawn_descendants`] tests the tiles it reaches against.
-struct Horizon<'a> {
+struct Culling<'a> {
     ellipsoid: &'a Ellipsoid<FloatType>,
     occluder: &'a EllipsoidalOccluder,
     terrain_tile_qt: &'a TerrainTileQuadtree,
     terrain_exaggeration: &'a TerrainExaggeration,
+    frustum: &'a navara_camera::CameraFrustum,
+    is_texturized: bool,
+}
+
+/// Why [`queue_drawn_descendants`] keeps the tiles drawn under a tile.
+#[derive(Clone, Copy)]
+enum Kept {
+    /// The tile is outside the frustum: the memory budget evicts the tiles
+    /// after the pooled ones.
+    OffView,
+    /// The tile is in view, left out by the `min_zoom` descent budget: a
+    /// tile under it outside the frustum is hidden with what is under it as
+    /// the traversal would, or for a texturized layer kept as
+    /// [`Kept::OffView`].
+    InView,
 }
 
 /// Queues active every tile drawn under `handle` (whose node is `node`), as
@@ -1124,16 +1154,19 @@ struct Horizon<'a> {
 /// recording them as nodes and clearing their flags (which
 /// [`PendingActivations::apply`] sets again while tiles under them stay
 /// drawn), and stops at the drawn ones. Both are stamped visited so the
-/// cache keeps them, and the drawn ones are recorded as kept outside the
-/// view, which the memory budget evicts after the pooled tiles. A tile behind the horizon is
-/// hidden with what is under it instead.
+/// cache keeps them, and with [`Kept::OffView`] the drawn ones are recorded
+/// as kept outside the view, which the memory budget evicts after the
+/// pooled tiles. A tile behind the horizon, or with [`Kept::InView`] one
+/// outside the frustum of a layer that is not texturized, is hidden with what
+/// is under it instead.
 #[allow(clippy::too_many_arguments)]
 fn queue_drawn_descendants(
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
-    horizon: &Horizon,
+    culling: &Culling,
     handle: TileHandle,
     node: NodeId,
+    kept: Kept,
     activations: &mut PendingActivations,
     rendered_tiles: &Query<&RenderedTile>,
     features: &Query<&FeatureId, With<VectorTileFeatureMarker>>,
@@ -1147,13 +1180,27 @@ fn queue_drawn_descendants(
         };
         // As `begin_traverse_tile` sets a tile up for the horizon test.
         let (max_height, min_height) = terrain_height_for_tile(
-            horizon.terrain_tile_qt,
-            horizon.terrain_exaggeration,
+            culling.terrain_tile_qt,
+            culling.terrain_exaggeration,
             tile.coords,
         );
         tile.update_heights(max_height, min_height);
-        tile.update_tile_occludee_point(horizon.ellipsoid, horizon.occluder);
-        if tile.is_occluded_by_horizon(horizon.occluder) {
+        tile.update_tile_occludee_point(culling.ellipsoid, culling.occluder);
+        let is_outside_frustum = matches!(kept, Kept::InView)
+            && is_outside_frustum(
+                tile,
+                culling.frustum,
+                culling.is_texturized,
+                tc.feature_height_margin,
+            );
+        let child_kept = if is_outside_frustum && culling.is_texturized {
+            Kept::OffView
+        } else {
+            kept
+        };
+        if tile.is_occluded_by_horizon(culling.occluder)
+            || is_outside_frustum && !culling.is_texturized
+        {
             tile.were_children_rendered = false;
             write_activation(
                 tc,
@@ -1179,8 +1226,11 @@ fn queue_drawn_descendants(
             tile.were_children_rendered = false;
             tile.visited_at = tc.last_rendered_frame;
             tc.visit(child);
-            tc.kept_off_view.insert(child);
-            activations.queue(child, Some(node), true);
+            if matches!(child_kept, Kept::OffView) {
+                tc.kept_off_view.insert(child);
+            }
+            activations.note_drawn();
+            activations.queue(child, Some(node));
         } else if std::mem::take(&mut tile.were_children_rendered) {
             tile.visited_at = tc.last_rendered_frame;
             tc.visit(child);
@@ -1188,9 +1238,10 @@ fn queue_drawn_descendants(
             queue_drawn_descendants(
                 qt,
                 tc,
-                horizon,
+                culling,
                 child,
                 child_node,
+                child_kept,
                 activations,
                 rendered_tiles,
                 features,
@@ -1229,12 +1280,12 @@ fn hide_descendants(
     }
 }
 
-/// Draws `handle` (under the node `parent`; `drawn`: whether it is on
-/// screen now) in place of the tiles queued under it in `run` when the
-/// traversal `wants` it drawn and its features are built (`is_built`,
-/// [`are_all_renderable_features_rendered`]). Until they are, it stays
-/// inactive while it builds and the tiles under it stay queued. Every tile
-/// takes over from the tiles under it this way, the root included.
+/// Draws `handle` (under the node `parent`) in place of the tiles queued
+/// under it in `run` when the traversal `wants` it drawn and its features
+/// are built (`is_built`, [`are_all_renderable_features_rendered`]). Until
+/// they are, it stays inactive while it builds and the tiles under it stay
+/// queued. Every tile takes over from the tiles under it this way, the root
+/// included.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn take_over_once_built(
     qt: &mut VectorTileQuadtree,
@@ -1242,7 +1293,6 @@ pub(crate) fn take_over_once_built(
     activations: &mut PendingActivations,
     handle: TileHandle,
     parent: Option<NodeId>,
-    drawn: bool,
     run: Range<usize>,
     wants: bool,
     is_built: bool,
@@ -1261,7 +1311,7 @@ pub(crate) fn take_over_once_built(
             features,
             renderable_features,
         );
-        activations.queue(handle, parent, drawn);
+        activations.queue(handle, parent);
     } else {
         write_activation(
             tc,
@@ -1477,6 +1527,22 @@ fn begin_traverse_tile(
     tile.update_tile_occludee_point(ellipsoid, occluder);
 }
 
+/// Whether the tile is outside the frustum, by the test the layer culls with:
+/// a texturized layer tests the tile itself, others its AABB raised by the
+/// height of their features.
+fn is_outside_frustum(
+    tile: &VectorTile,
+    frustum: &navara_camera::CameraFrustum,
+    is_texturized: bool,
+    feature_height_margin: FloatType,
+) -> bool {
+    if is_texturized {
+        !tile.intersect_with_camera_frustum(frustum)
+    } else {
+        !frustum.intersection_with_aabb(&raise_aabb(tile.aabb(), feature_height_margin))
+    }
+}
+
 /// `aabb` extended by `height` along the up direction at its center.
 pub(crate) fn raise_aabb(aabb: &Aabb, height: FloatType) -> Aabb {
     let up = aabb.center.normalize() * height;
@@ -1492,8 +1558,10 @@ pub enum TraversalResult {
     TileRendered,
     ChildrenRendered,
     ChildrenMeshPrepared,
-    /// A child is missing and this tile is not drawn: the ready tiles under
-    /// it are drawn around the missing child's empty area.
+    /// This tile is not drawn and tiles under it stay drawn: a child is
+    /// missing and the ready tiles under it are drawn around the missing
+    /// child's empty area, or the `min_zoom` descent budget left this tile
+    /// out.
     DescendantsKept,
     Culled,
     NotFound,
@@ -1512,6 +1580,11 @@ pub enum TraversalResult {
     Overscaled,
 }
 
+// test-floor: the removed it_should_tell_whether_a_tile_queued_in_a_run_is_drawn
+// checked `PendingActivations::any_drawn`, which is gone; the decision it fed
+// is checked by the regressions::it_should_keep_the_drawn_tiles_under_a_texturized_tile_*
+// tests, and that a tile not on screen yet is not counted by
+// regressions::it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn.
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1607,13 +1680,13 @@ mod test {
                 .map(|&handle| QueuedTile {
                     handle,
                     parent: None,
-                    drawn: false,
                     kept: false,
                     under_absent: false,
                 })
                 .collect(),
             no_data: vec![],
             nodes: vec![],
+            drawn_seen: 0,
         }
     }
 
@@ -1630,34 +1703,17 @@ mod test {
     #[test]
     fn it_should_drop_the_descendants_of_an_activated_tile() {
         let mut pending = PendingActivations::default();
-        pending.queue(1, None, false);
+        pending.queue(1, None);
 
         let start = pending.mark();
         for grandchild in 10..14 {
-            pending.queue(grandchild, None, false);
+            pending.queue(grandchild, None);
         }
         let end = pending.mark();
 
         assert_eq!(take_back(&mut pending, start..end), vec![10, 11, 12, 13]);
-        pending.queue(2, None, false);
+        pending.queue(2, None);
         assert_eq!(handles(&pending), vec![1, 2]);
-    }
-
-    /// A run is drawn while a tile still queued in it is: one taken back by
-    /// an ancestor no longer counts.
-    #[test]
-    fn it_should_tell_whether_a_tile_queued_in_a_run_is_drawn() {
-        let mut pending = PendingActivations::default();
-        let start = pending.mark();
-        pending.queue(10, None, true);
-        pending.queue(11, None, false);
-        assert!(pending.any_drawn(start..pending.mark()));
-        assert!(!pending.any_drawn(1..2));
-
-        let end = pending.mark();
-        assert_eq!(take_back(&mut pending, start..end).len(), 2);
-        pending.queue(1, None, false);
-        assert!(!pending.any_drawn(0..pending.mark()));
     }
 
     /// Siblings are activated last to first, so taking a later child's
@@ -1669,11 +1725,11 @@ mod test {
         let (first, second) = (0..2, 2..3);
 
         assert_eq!(take_back(&mut pending, second), vec![12]);
-        pending.queue(2, None, false);
+        pending.queue(2, None);
         assert_eq!(handles(&pending), vec![10, 11, 2]);
 
         assert_eq!(take_back(&mut pending, first), vec![10, 11]);
-        pending.queue(1, None, false);
+        pending.queue(1, None);
         assert_eq!(handles(&pending), vec![2, 1]);
     }
 

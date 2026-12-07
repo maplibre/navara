@@ -2,6 +2,7 @@ use bevy_ecs::{component::Component, resource::Resource};
 use navara_core::{
     Aabb, BoundingVolume, CRS, Plane, WGS84_64, WGS84_B_64, adjust_angle_for_lerp,
     ease_in_out_cubic, ease_in_out_quad, ease_in_out_quint, ease_linear, ease_out_cubic, lerp,
+    vec3_to_xyz, xyz_to_vec3,
 };
 use navara_event_store::CameraFlightEnded;
 use navara_math::{EPSILON10, EqualEpsilon, FloatType, Mat3, Quat, Transform, Vec3};
@@ -220,12 +221,32 @@ pub struct CameraController {
     pub follow_target_cur: Option<Vec3>,
     pub follow_target_pre: Option<Vec3>,
     pub follow_offset: Option<Vec3>,
-    /// Distance from the camera to the surface at the center of the view:
-    /// the frontend's last sample (see [`Self::set_terrain_distance`]), moved
-    /// along with each zoom step since.
-    pub terrain_hit_distance: Option<f64>,
-    /// The point the last sample reached along the view ray it was taken on.
-    pub terrain_hit_point: Option<Vec3>,
+    /// The surface point the frontend last measured at the center of the
+    /// view, in world space, with its distance along the view ray when it
+    /// arrived; `None` when it hit nothing. Zoom scales with it (see
+    /// [`Self::zoom_distance`]).
+    pub terrain_sample: Option<(Vec3, f64)>,
+    /// The point a tilt turns about for the whole gesture (from the first
+    /// button or finger down to the last one up), and the distance a drag
+    /// scales with: the point measured when the gesture started and its
+    /// distance from the camera then, moved along with each zoom step since;
+    /// `None` until the gesture first needs them when it measured nothing.
+    /// A drag's own moves keep the distance, so each frame of the same
+    /// motion turns the camera by the same angle.
+    pub gesture_anchor: Option<(Vec3, f64)>,
+    /// A programmatic move (`setCamera`, a flight, `moveCamera`, follow
+    /// mode) took the camera elsewhere since the gesture's anchor was
+    /// taken: the next sample a gesture move brings takes it again (see
+    /// [`Self::needs_gesture_sample`]).
+    pub gesture_anchor_moved: bool,
+    /// A drag (or a turn about another point) in the gesture took
+    /// [`Self::gesture_anchor`] off the view ray since it was taken: the tilt
+    /// that follows takes its pivot on the view ray again.
+    pub gesture_anchor_left_view: bool,
+    /// A flight, follow mode or a translation moves the camera on: a gesture
+    /// move asks for no sample until it ends (see
+    /// [`Self::needs_gesture_sample`]).
+    pub camera_animating: bool,
 }
 
 impl CameraController {
@@ -249,39 +270,102 @@ impl CameraController {
         self.zoom_duration.max(f32::MIN_POSITIVE)
     }
 
-    /// Takes a distance the frontend measured to the surface at the center of
-    /// the view (`None`: nothing there). A `current` sample, measured at the
-    /// camera's present pose, replaces what was kept. An older one, measured
-    /// before the camera's last moves, is bounded by the distance kept since
-    /// while the point that distance reaches still lies on the view ray (only
-    /// zoom and orbiting that point moved the camera): during a zoom toward
-    /// the surface an older sample is too far.
-    pub fn set_terrain_distance(&mut self, sample: Option<f64>, current: bool, camera: &Transform) {
-        let distance = match (current, sample, self.tracked_terrain_distance(camera)) {
-            (true, sample, _) => sample,
-            (false, Some(sample), Some(tracked)) => Some(sample.min(tracked)),
-            (false, sample, tracked) => sample.or(tracked),
-        };
-        self.terrain_hit_distance = distance;
-        self.terrain_hit_point = distance.map(|d| camera.translation + camera.forward() * d);
+    /// Takes the point the frontend measured at the center of the view
+    /// (`None`: nothing there), from the camera's present pose or from one
+    /// it has moved from along its view ray since, for the zoom.
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.terrain_sample = point.and_then(|point| {
+            let along = (point - camera.translation).dot(camera.forward());
+            (along > 0.).then_some((point, along))
+        });
     }
 
-    /// Distance along the view ray to [`Self::terrain_hit_point`], when the
-    /// point lies on the ray ahead.
-    fn tracked_terrain_distance(&self, camera: &Transform) -> Option<f64> {
-        let to_point = self.terrain_hit_point? - camera.translation;
-        let forward = camera.forward();
-        let along = to_point.dot(forward);
-        let off = (to_point - forward * along).length();
-        (along > 0. && off <= ON_VIEW_RAY * along.max(1.)).then_some(along)
+    /// Starts a gesture with the point the frontend measured when its first
+    /// button or finger came down (`None`: nothing there, or no sample): the
+    /// point a tilt turns about, as it is, until the gesture ends. Also takes
+    /// it again from the sample of a gesture move after a programmatic move
+    /// (see [`Self::needs_gesture_sample`]).
+    pub fn start_gesture(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.gesture_anchor = point.map(|point| (point, (point - camera.translation).length()));
+        self.gesture_anchor_moved = false;
+        self.gesture_anchor_left_view = false;
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings: a programmatic move took the camera elsewhere
+    /// since the point was taken, and no flight, follow mode or translation
+    /// moves it on (a sample would stand for a pose already left; the first
+    /// gesture move after it ends asks once). The user's own drags, tilts
+    /// and zooms never ask for it, so a tilt keeps turning about one point.
+    pub fn needs_gesture_sample(&self) -> bool {
+        self.gesture_anchor_moved && !self.camera_animating
+    }
+
+    /// The engine moved the camera by a programmatic move.
+    pub(crate) fn engine_moved_camera(&mut self) {
+        self.gesture_anchor_moved = true;
+    }
+
+    /// The distance to the measured surface a zoom from `camera` scales
+    /// with: to the sample's point while it lies near the view ray; once a
+    /// move since the sample took it off or past the camera, the distance it
+    /// had when it arrived, as [`SampleDistance::Moved`].
+    pub fn zoom_distance(&self, camera: &Transform) -> Option<SampleDistance> {
+        let (point, arrived) = self.terrain_sample?;
+        Some(match near_view_ray(point, camera) {
+            Some(along) => SampleDistance::Near(along),
+            None => SampleDistance::Moved(arrived),
+        })
     }
 }
 
-/// A measured point counts as on the view ray within this fraction of its
-/// distance from it (or this many meters, nearer than 1 m), far above the
-/// rounding a zoom along the ray leaves and far below any rotation or
-/// translation of the camera.
-const ON_VIEW_RAY: FloatType = 1e-6;
+/// The distance to a measured surface, see [`CameraController::zoom_distance`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SampleDistance {
+    /// Along the view ray to the measured point.
+    Near(f64),
+    /// The measured point is off the view ray or behind the camera; the
+    /// distance it had when it arrived.
+    Moved(f64),
+}
+
+/// Distance along the view ray of `camera` to `point` while the point lies
+/// ahead and near enough to the ray to stand for the surface at its center.
+/// A turn of the view ray by an angle d changes the distance to a surface it
+/// meets at the angle a by about d / tan(a) of it, so the point may be off by
+/// [`NEAR_VIEW_RAY`] times tan(a) (or by that much at most, from a steeper
+/// angle), with the ellipsoid's surface at the point standing for the
+/// surface's.
+fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
+    let to_point = point - camera.translation;
+    let forward = camera.forward();
+    let along = to_point.dot(forward);
+    if along <= 0. {
+        return None;
+    }
+    let off = (to_point - forward * along).length();
+    let normal = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(point)))
+        .normalize_or_zero();
+    let sin = forward.dot(normal).abs().min(1.);
+    let tan = sin / (1. - sin * sin).sqrt().max(sin);
+    (off <= (NEAR_VIEW_RAY * tan * along.max(1.)).max(ON_VIEW_RAY)).then_some(along)
+}
+
+/// How far off the view ray a point the frontend placed on it may lie and
+/// still count, whatever the angle the ray meets the surface at: a
+/// millimeter, ten times the sideways move the frontend keeps serving a
+/// point through (`cameraLeftViewRay`), so that the engine counts every
+/// point the frontend serves unless the camera moved between the sample and
+/// the frame it applies in.
+const ON_VIEW_RAY: FloatType = 1e-3;
+
+/// The largest share of its distance a measured point may lie off the view
+/// ray (from a surface met at 45 degrees or steeper; about 1.1 degrees) and
+/// still stand for the surface at the center of the view: a move along the
+/// ray keeps it there, and a frame's programmatic rotation
+/// (`rotateAround(0.002)`) between a sample and the zoom it comes with moves
+/// it less, unless the surface is near or met at a grazing angle.
+const NEAR_VIEW_RAY: FloatType = 0.02;
 
 impl Default for CameraController {
     fn default() -> Self {
@@ -307,8 +391,11 @@ impl Default for CameraController {
             follow_target_cur: None,
             follow_target_pre: None,
             follow_offset: None,
-            terrain_hit_distance: None,
-            terrain_hit_point: None,
+            terrain_sample: None,
+            gesture_anchor: None,
+            gesture_anchor_moved: false,
+            gesture_anchor_left_view: false,
+            camera_animating: false,
         }
     }
 }
@@ -394,9 +481,6 @@ pub struct Orbit {
     pub fixed_rotation_axis: Option<Vec3>,
     pub fixed_rotation_pivot: Option<Vec3>,
     pub is_tilting: bool,
-    /// Distance along the view ray to the point the tilt drag in progress
-    /// turns around, taken when the drag started.
-    pub tilt_pivot_distance: Option<FloatType>,
 }
 
 impl Default for Orbit {
@@ -419,7 +503,6 @@ impl Default for Orbit {
             fixed_rotation_axis: None,
             fixed_rotation_pivot: None,
             is_tilting: false,
-            tilt_pivot_distance: None,
         }
     }
 }

@@ -116,6 +116,23 @@ case expecting a frame part way through a transition sees the final value.
 - `background-color/transition`, `regressions/mapbox-gl-js#6706`: MapLibre
   shows pink half way from red to white; Navara shows white.
 
+### Terrain with failing DEM tiles stays blank under a raster `minzoom`
+
+When every DEM request fails and a raster source has
+`minzoom` above 0, the map stays blank until the camera moves, and each
+camera move advances it one step. The root tile is below the raster's min
+zoom, so the terrain traversal neither shows nor prepares it and waits for
+its children's meshes (`crates/navara_tile/src/tile/system.rs`, the
+`!is_over_min_z` arm after `traverse_terrain`). A child with a landed DEM
+triggers the next pass when its mesh arrives; a child whose DEM failed
+triggers none, so no further pass runs.
+
+- `projection/globe/terrain/raster-planet`, `projection/globe/terrain/atmosphere/base`:
+  blank. A DEM that loads (`local://tiles/zero-elevation-terrain-tile.png`),
+  no terrain, or a raster without `minzoom` shows the globe at once;
+  `exaggeration: 1` or `zoom: 3` stays blank. The satellite tiles load
+  (304); they only have nothing to drape on.
+
 ## Style parsing and evaluation
 
 ### `within` always evaluates to false

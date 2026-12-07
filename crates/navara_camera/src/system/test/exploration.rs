@@ -10,16 +10,21 @@
 //! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
 //! that looks at its target and ends, and `enableCollisionDetection`
 //! switched off or on, also during a zoom, or off for a dive of 8 fast
-//! notches through the surface ahead. A wheel event, the mouse-down and the touch
-//! start carry the distance the frontend's cache serves ([`Frontend`]):
-//! measured at the present pose, nothing hit, or a sample measured at an
-//! earlier pose the camera has only zoomed from since (also one whose refresh
-//! landed after the camera moved on), sent as not current, as the distance
-//! left from where the camera is, and as no distance once the camera zoomed
-//! past it. The frontend measures the ellipsoid, terrain 30 m above it, or
-//! the ellipsoid and a facade ahead of the start, which a view looking above
-//! the horizon meets too. Cases start above and below the ellipsoid, looking
-//! below and above the horizon.
+//! notches through the surface ahead. A wheel event, a pinch move, the
+//! mouse-down and the touch start carry the point the frontend's cache
+//! serves ([`Frontend`], `TerrainSampleCache.get` in
+//! `web/navara_three/src/pick/terrainSample.ts`): measured at the present
+//! pose, nothing hit, or one measured at an earlier pose the camera has only
+//! moved from along its view ray since and not passed (also one whose
+//! refresh landed after the camera moved on). A gesture move carries one
+//! when the engine asks for it after a programmatic move
+//! (`Core.needsGestureSample`). As the engine's input layer does
+//! (`Core.input`), the first button or finger down starts a gesture with its
+//! point, and a gesture move's point takes it again. The frontend measures
+//! the ellipsoid, terrain 30 m above it, or the ellipsoid and a facade
+//! ahead of the start, which a view looking above the horizon meets too.
+//! Cases start above and below the ellipsoid, looking below and above the
+//! horizon.
 //!
 //! Rules, each failure message starting with its name:
 //!
@@ -34,26 +39,24 @@
 //!   view ray through frames without movement and through zoom, within 1e-6
 //!   of the point's distance when the gesture took it or now, whichever is
 //!   larger (or of 1 m, nearer).
-//!   A translation, a camera event, a spin, or a zoom without collision
-//!   detection that passes the point, makes the gesture take a new one.
-//! - `pivot_near`: the point a gesture takes is at the distance the frontend
-//!   measured when one is kept, else where the view ray meets the ellipsoid
-//!   from above, as far along the ray as the surface is straight down when
-//!   the ray misses the globe, or from below within ten times the depth (the
-//!   distance zoom scales with), never where the ray leaves the globe on its
-//!   far side. A point a tilt takes in the frame of a camera event, after
-//!   the event moved the camera, is checked only against a kept distance.
+//!   A translation, a camera event, a spin, or a zoom that brings the camera
+//!   within the near plane of the point or past it, makes the gesture take a
+//!   new one.
+//! - `pivot_near`: a gesture's point the engine takes itself because nothing
+//!   was measured (`CameraController::gesture_anchor` set in a frame) lies
+//!   where the view ray meets the ellipsoid from above, as far along the ray
+//!   as the surface is straight down when the ray misses the globe, or from
+//!   below within ten times the depth (the distance zoom scales with), never
+//!   where the ray leaves the globe on its far side. Not checked in a frame
+//!   a camera event or a flight moves the camera.
 //! - `settled`: once the input stops and the inertia ends, the camera stays
-//!   still and keeps no tilt pivot.
+//!   still.
 //!
-//! The known bugs it masks are in `known_bugs.rs`, each with an ignored
-//! test; `NAVARA_UNMASK_KNOWN_BUGS=<KnownBug>,...|all` unmasks them. The
-//! fixed counterexamples are tests in `regressions.rs`.
+//! The fixed counterexamples are tests in `regressions.rs`.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera exploration`.
 
-mod known_bugs;
 mod regressions;
 
 use std::io::Write;
@@ -62,7 +65,6 @@ use bevy_ecs::world::Mut;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use self::known_bugs::{KnownBug, KnownBugs};
 use super::*;
 
 const PR_SEED: u64 = 7;
@@ -278,12 +280,15 @@ reach_states! {
     /// A wheel event sent while the zoom of one before still moved the camera.
     wheel_during_zoom,
     collision_toggled_during_zoom,
-    /// A sample sent as not current.
+    /// A sample served from an earlier pose.
     stale_sample,
-    /// A sample sent as not current at a mouse-down or touch start.
+    /// A sample served from an earlier pose at a mouse-down or touch start.
     stale_sample_at_gesture_start,
-    /// A sample served as no distance as the camera zoomed past it.
+    /// A sample measured again because the camera passed its point.
     passed_sample,
+    /// A gesture move carried a sample the engine asked for after a
+    /// programmatic move.
+    gesture_sample_after_a_move,
     /// A refresh that landed after the camera moved from where it started.
     late_sample,
     /// A sample of a surface sent while the view ray missed the ellipsoid.
@@ -298,24 +303,24 @@ reach_states! {
     at_floor,
 }
 
-/// The frontend's terrain distance cache, `TerrainDistanceCache.get` in
-/// web/navara_three/src/pick/terrainDistance.ts, as the engine sees it; it
-/// measures the ellipsoid here.
+/// The frontend's terrain sample cache, `TerrainSampleCache.get` in
+/// `web/navara_three/src/pick/terrainSample.ts`, as the engine sees it.
 struct Frontend {
-    /// The sample served, with the pose it was measured at.
-    sample: Option<(Option<f64>, Transform)>,
+    /// The point served (on the view ray it was measured on), with the pose
+    /// it was measured at.
+    sample: Option<(Option<Vec3>, Transform)>,
     /// A refresh in flight, measured at the pose it started at.
-    refresh: Option<(Option<f64>, Transform)>,
+    refresh: Option<(Option<Vec3>, Transform)>,
     /// How far above the ellipsoid the terrain lies.
     terrain: f64,
     /// A point on the facade and its normal, toward the start.
     facade: Option<(Vec3, Vec3)>,
 }
 
-/// How far `to` lies along the view direction of `from` when the camera
-/// only zoomed between them (`cameraMoveBetween`'s `zoom`, 0 for `none`),
-/// `None` when it turned or moved sideways.
-fn zoomed_between(from: &Transform, to: &Transform) -> Option<f64> {
+/// Whether the camera turned or moved sideways from `from` to `to`
+/// (`cameraLeftViewRay`): a move along its view direction keeps the view
+/// ray.
+fn left_view_ray(from: &Transform, to: &Transform) -> bool {
     let axes = |t: &Transform| [t.right(), t.up(), -t.forward()];
     let turned = axes(from).iter().zip(axes(to)).any(|(a, b)| {
         (*a - b)
@@ -323,13 +328,10 @@ fn zoomed_between(from: &Transform, to: &Transform) -> Option<f64> {
             .iter()
             .any(|component| component.abs() > 1e-9)
     });
-    if turned {
-        return None;
-    }
     let moved = to.translation - from.translation;
     let along = moved.dot(from.forward());
     let off = (moved.length_squared() - along * along).max(0.).sqrt();
-    (off <= 1e-6 * along.abs().max(1.)).then_some(along)
+    turned || off > 1e-4
 }
 
 impl Frontend {
@@ -374,49 +376,59 @@ impl Frontend {
         }
     }
 
-    /// The distance and `current` flag sent with an event.
+    /// The point measured at the center of the view from `camera`.
+    fn point(&self, camera: &Transform) -> Option<Vec3> {
+        self.measure(camera)
+            .map(|distance| camera.translation + camera.forward() * distance)
+    }
+
+    /// The point sent with an event, and whether it was measured at the
+    /// present pose.
     fn serve(
         &mut self,
         sample: Sample,
         camera: &Transform,
         reach: &mut Reach,
-    ) -> (Option<f64>, bool) {
-        let measured = Some((self.measure(camera), *camera));
+    ) -> (Option<Vec3>, bool) {
+        let measured = Some((self.point(camera), *camera));
         match sample {
             Sample::Measured => self.sample = measured,
             Sample::Nothing => self.sample = Some((None, *camera)),
             Sample::Cached => {
-                let zoomed = self
-                    .sample
-                    .as_ref()
-                    .is_some_and(|(_, pose)| zoomed_between(pose, camera).is_some());
-                if !zoomed {
-                    self.sample = measured;
-                } else if self.refresh.is_none() {
-                    self.refresh = measured;
+                let passed = |point: &Option<Vec3>| {
+                    point.is_some_and(|point| {
+                        (point - camera.translation).dot(camera.forward()) <= 0.
+                    })
+                };
+                match &self.sample {
+                    Some((point, pose)) if !left_view_ray(pose, camera) && !passed(point) => {
+                        if self.refresh.is_none() {
+                            self.refresh = measured;
+                        }
+                    }
+                    sample => {
+                        if sample.as_ref().is_some_and(|(point, _)| passed(point)) {
+                            reach.passed_sample = true;
+                        }
+                        self.sample = measured;
+                    }
                 }
             }
         }
-        let (distance, pose) = self.sample.expect("a sample");
-        let forward = zoomed_between(&pose, camera).expect("measured or only zoomed since");
+        let (point, pose) = self.sample.expect("a sample");
         let current = pose.translation == camera.translation && pose.rotation == camera.rotation;
-        let left = distance.map(|distance| distance - forward);
-        let passed = left.is_some_and(|left| left < 0.);
         if !current {
             reach.stale_sample = true;
         }
-        if passed {
-            reach.passed_sample = true;
-        }
-        let left = left.filter(|_| !passed);
-        if let Some(left) = left {
+        if let Some(point) = point {
+            let along = (point - camera.translation).dot(camera.forward());
             match view_ray_hit(camera) {
                 None if above_ellipsoid(camera.translation) => reach.sample_looking_up = true,
-                Some(ellipsoid) if left < ellipsoid - 1. => reach.sample_off_the_ellipsoid = true,
+                Some(ellipsoid) if along < ellipsoid - 1. => reach.sample_off_the_ellipsoid = true,
                 _ => {}
             }
         }
-        (left, current)
+        (point, current)
     }
 }
 
@@ -427,9 +439,6 @@ struct ZoomInFlight {
     pinch: bool,
     /// One of them was sent without collision detection.
     without_collision: bool,
-    /// One of them zoomed out from above the ellipsoid looking above the
-    /// horizon with a surface measured ahead.
-    out_looking_up_at_a_surface: bool,
     /// Frames since the last one was sent: touch input reaches the camera a
     /// frame after the touch moves.
     frames: u32,
@@ -438,7 +447,6 @@ struct ZoomInFlight {
 struct Explorer {
     rig: ZoomRig,
     frontend: Frontend,
-    masked: KnownBugs,
     mouse_held: bool,
     fingers: Option<[Vec2; 2]>,
     /// The point the tilt gesture in progress took at its first tilt frame,
@@ -452,7 +460,7 @@ struct Explorer {
 }
 
 impl Explorer {
-    fn new(start: Start, surface: Surface, collision: bool, masked: KnownBugs) -> Self {
+    fn new(start: Start, surface: Surface, collision: bool) -> Self {
         let mut rig = match start {
             Start::Above { height, pitch } => ZoomRig::over_tokyo_bay_at(height, pitch),
             Start::Below { depth, pitch } => ZoomRig::under_tokyo_bay(depth, pitch),
@@ -469,7 +477,6 @@ impl Explorer {
         Self {
             rig,
             frontend,
-            masked,
             mouse_held: false,
             fingers: None,
             pivot: None,
@@ -528,26 +535,48 @@ impl Explorer {
         self.rig.controller().enable_collision_detection
     }
 
-    /// Sends the distance the frontend serves with an event, as the input
-    /// handling hands it to the camera.
-    fn send_sample(&mut self, sample: Sample) -> bool {
+    /// Whether a button or finger is down.
+    fn held(&self) -> bool {
+        self.mouse_held || self.left_held || self.fingers.is_some()
+    }
+
+    /// Sends the point the frontend serves with an input, as `Core.input`
+    /// hands it to the camera: the input that starts a gesture (`starts`)
+    /// takes it as the gesture's point, as does a move of a held gesture the
+    /// engine asks a sample for; every sample is the zoom's. Returns whether
+    /// it was measured at the present pose.
+    fn send_sample(&mut self, sample: Sample, starts: bool) -> bool {
         let camera = self.rig.camera();
-        let (distance, current) = self.frontend.serve(sample, &camera, &mut self.reach);
-        self.rig.set_terrain_distance(distance, current);
+        let (point, current) = self.frontend.serve(sample, &camera, &mut self.reach);
+        let held = self.held();
+        let mut controller = self.rig.controller();
+        if starts {
+            controller.start_gesture(point, &camera);
+        } else if held && controller.needs_gesture_sample() {
+            controller.start_gesture(point, &camera);
+            controller.set_terrain_sample(point, &camera);
+            self.reach.gesture_sample_after_a_move = true;
+            return current;
+        }
+        controller.set_terrain_sample(point, &camera);
         current
     }
 
-    /// A wheel or pinch input sent this frame, zooming out when `out`.
-    fn zoom_input(&mut self, pinch: bool, out: bool) {
+    /// A move of a held gesture: the frontend sends a sample with it only
+    /// when the engine asks for one (`Core.needsGestureSample`).
+    fn gesture_move(&mut self) {
+        if self.held() && self.rig.controller().needs_gesture_sample() {
+            self.send_sample(Sample::Cached, false);
+        }
+    }
+
+    /// A wheel or pinch input sent this frame.
+    fn zoom_input(&mut self, pinch: bool) {
         if self.zooming() && !pinch {
             self.reach.wheel_during_zoom = true;
         }
         let collision = self.collision();
-        let camera = self.rig.camera();
-        let looking_up = above_ellipsoid(camera.translation) && view_ray_hit(&camera).is_none();
-        let sample = self.rig.controller().terrain_hit_distance.is_some();
         let zoom = &mut self.zoom;
-        zoom.out_looking_up_at_a_surface |= out && looking_up && sample;
         if pinch {
             zoom.pinch = true;
         } else {
@@ -574,7 +603,8 @@ impl Explorer {
         if let Some(fingers) = self.fingers {
             return Ok(fingers);
         }
-        if !self.send_sample(Sample::Cached) {
+        let starts = !self.held();
+        if !self.send_sample(Sample::Cached, starts) {
             self.reach.stale_sample_at_gesture_start = true;
         }
         let fingers = [Vec2::new(600., 400.), Vec2::new(700., 400.)];
@@ -588,8 +618,7 @@ impl Explorer {
     /// rules and follows the gesture's point.
     fn frame(&mut self, tilt: bool) -> Result<(), String> {
         let before = self.rig.camera();
-        let kept = self.rig.controller().terrain_hit_distance;
-        let point_before = self.orbit().tilt_pivot_distance;
+        let anchor_before = self.rig.controller().gesture_anchor;
         // A translation moves the camera after the tilt of the same frame,
         // and the gesture takes a new point once it ends.
         let translating = self.translating();
@@ -609,12 +638,35 @@ impl Explorer {
             self.reach.below_without_collision = true;
         }
         self.check_zoom(&before, &camera, translated)?;
-        if !self.mouse_held && self.fingers.is_none() || translating || event {
+        // The engine took the gesture's point itself, in this frame.
+        if anchor_before.is_none()
+            && !event
+            && let Some((_, distance)) = self.rig.controller().gesture_anchor
+        {
+            if let Some(expected) = expected_pivot_distance(&before) {
+                let wrong = match expected {
+                    Expected::Exactly(d) => (distance - d).abs() > 1e-6 * d.max(1.),
+                    Expected::AtMost(d) => distance > d,
+                };
+                if wrong {
+                    return Err(format!(
+                        "pivot_near: the gesture took a point {distance} m away, expected {expected:?}"
+                    ));
+                }
+            }
+            if !above_ellipsoid(before.translation) {
+                self.reach.gesture_from_below = true;
+            } else if view_ray_hit(&before).is_none() {
+                self.reach.gesture_looking_above_the_horizon = true;
+            }
+        }
+        if !self.held() || translating || event {
             self.pivot = None;
         }
         if let Some((pivot, distance)) = self.pivot {
-            if (pivot - camera.translation).dot(camera.forward()) <= 0. {
-                // A zoom without collision detection passed it.
+            if (pivot - camera.translation).dot(camera.forward()) <= self.rig.near() {
+                // A zoom brought the camera within the near plane of it or
+                // past it: the tilt takes its point again.
                 self.pivot = None;
             } else {
                 // The pose's rounding grows with the distance zoom adds.
@@ -627,44 +679,10 @@ impl Explorer {
                 }
             }
         }
-        if self.pivot.is_none() && !translating {
+        if tilt && self.pivot.is_none() && !translating && !event {
             let orbit = self.orbit();
-            // A tilt frame takes the gesture's point, as does any frame that
-            // leaves a point kept where there was none (a two-finger move the
-            // touch input reads as a tilt). A camera event clears it, so a
-            // point kept after the event's frame was taken by a tilt in that
-            // frame, after the event moved the camera: it is checked from
-            // where the camera ends, and only against a kept distance.
-            let kept_now = orbit.tilt_pivot_distance.is_some();
-            let taken = if event {
-                kept_now
-            } else {
-                tilt && orbit.is_tilting || point_before.is_none() && kept_now
-            };
-            if taken {
-                let from = if event { &camera } else { &before };
-                let distance = (orbit.pivot - from.translation).length();
-                let expected = if event {
-                    kept.map(Expected::Exactly)
-                } else {
-                    expected_pivot_distance(&before, kept)
-                };
-                if let Some(expected) = expected {
-                    let wrong = match expected {
-                        Expected::Exactly(d) => (distance - d).abs() > 1e-6 * d.max(1.),
-                        Expected::AtMost(d) => distance > d,
-                    };
-                    if wrong {
-                        return Err(format!(
-                            "pivot_near: the gesture took a point {distance} m away, expected {expected:?}"
-                        ));
-                    }
-                }
-                if !above_ellipsoid(from.translation) {
-                    self.reach.gesture_from_below = true;
-                } else if view_ray_hit(from).is_none() {
-                    self.reach.gesture_looking_above_the_horizon = true;
-                }
+            if orbit.is_tilting {
+                let distance = (orbit.pivot - before.translation).length();
                 self.pivot = Some((orbit.pivot, distance));
             }
         }
@@ -687,24 +705,7 @@ impl Explorer {
                 self.reach.wheel_near_surface_checked |= zoom.wheel;
                 self.reach.pinch_near_surface_checked |= zoom.pinch;
             }
-            // The kept distance no longer reaches the point the frontend
-            // measured: the camera moved other than along the view ray since.
-            let controller = self.rig.controller();
-            let stale = match (
-                controller.terrain_hit_distance,
-                controller.terrain_hit_point,
-            ) {
-                (Some(distance), Some(point)) => {
-                    let reached = before.translation + before.forward() * distance;
-                    (reached - point).length() > 1e-6 * distance.max(1.)
-                }
-                _ => false,
-            };
-            let pinch_after_move = zoom.pinch && stale;
-            let masked = pinch_after_move && self.masked.masks(KnownBug::PinchAfterMove)
-                || zoom.out_looking_up_at_a_surface
-                    && self.masked.masks(KnownBug::ZoomOutLookingUpAtASurface);
-            if !above_ellipsoid(after.translation) && !masked {
+            if !above_ellipsoid(after.translation) {
                 let input = match (zoom.wheel, zoom.pinch) {
                     (true, true) => "a wheel and a pinch",
                     (false, true) => "a pinch",
@@ -727,9 +728,12 @@ impl Explorer {
         if self.pivot.is_some() {
             self.reach.wheel_in_gesture = true;
         }
-        self.send_sample(sample);
-        let out = f64::from(delta) * self.rig.controller().zoom_speed > 0.;
-        self.zoom_input(false, out);
+        // The frontend measures nothing for a wheel while a flight it asked
+        // for moves the camera.
+        if !self.flying() {
+            self.send_sample(sample, false);
+        }
+        self.zoom_input(false);
         self.rig.send_wheel(delta);
         self.frame(false)
     }
@@ -744,10 +748,11 @@ impl Explorer {
         self.frame(false)
     }
 
-    /// Presses `button` with the cache's sample when no button is held, as
-    /// the mouse-down carries it.
+    /// Presses `button` with the cache's sample, as the mouse-down carries
+    /// it; the first button or finger down starts a gesture.
     fn press(&mut self, button: MouseButton) {
-        if !self.mouse_held && !self.left_held && !self.send_sample(Sample::Cached) {
+        let starts = !self.held();
+        if !self.send_sample(Sample::Cached, starts) && starts {
             self.reach.stale_sample_at_gesture_start = true;
         }
         self.rig
@@ -777,6 +782,8 @@ impl Explorer {
                 if !self.mouse_held {
                     self.press(MouseButton::Right);
                     self.mouse_held = true;
+                } else {
+                    self.gesture_move();
                 }
                 self.rig.app.world_mut().write_message(MouseMotion {
                     delta: [0., dy as f32].into(),
@@ -799,6 +806,8 @@ impl Explorer {
                 if !self.left_held {
                     self.press(MouseButton::Left);
                     self.left_held = true;
+                } else {
+                    self.gesture_move();
                 }
                 self.rig.app.world_mut().write_message(MouseMotion {
                     delta: [dx as f32, 0.].into(),
@@ -872,6 +881,7 @@ impl Explorer {
             }
             Step::TouchSwipe(dy) => {
                 let mut fingers = self.fingers_down()?;
+                self.gesture_move();
                 for finger in &mut fingers {
                     finger.y += dy as f64;
                 }
@@ -887,7 +897,12 @@ impl Explorer {
                 fingers[0].x -= dx as f64;
                 fingers[1].x += dx as f64;
                 self.fingers = Some(fingers);
-                self.zoom_input(true, dx < 0);
+                // A pinch move carries the zoom's sample, unless a flight
+                // moves the camera.
+                if !self.flying() {
+                    self.send_sample(Sample::Cached, false);
+                }
+                self.zoom_input(true);
                 self.touch(navara_input::TouchState::Move, fingers);
                 self.frame(false)?;
             }
@@ -947,7 +962,7 @@ impl Explorer {
     }
 
     /// Lets go of every input and runs the inertia out, then checks the
-    /// camera stays still with no tilt pivot kept.
+    /// camera stays still.
     fn settle(&mut self) -> Result<(), String> {
         self.step(Step::MouseRelease)?;
         self.step(Step::TouchEnd)?;
@@ -961,11 +976,6 @@ impl Explorer {
         let moved = (self.rig.camera().translation - still).length();
         if moved > 1e-9 {
             return Err(format!("settled: the camera moved {moved} m without input"));
-        }
-        if let Some(kept) = self.orbit().tilt_pivot_distance {
-            return Err(format!(
-                "settled: a tilt pivot {kept} m away is kept without a gesture"
-            ));
         }
         Ok(())
     }
@@ -1002,14 +1012,11 @@ enum Expected {
     AtMost(f64),
 }
 
-/// The distance the point a tilt gesture takes from `camera` must have: the
-/// distance kept from the frontend; from above, the ellipsoid ahead, or
-/// straight down when the view ray misses it; from below at most ten times
-/// the depth (measured along the radius, within 1%).
-fn expected_pivot_distance(camera: &Transform, kept: Option<f64>) -> Option<Expected> {
-    if let Some(kept) = kept {
-        return Some(Expected::Exactly(kept));
-    }
+/// The distance the point a gesture takes from `camera` with nothing
+/// measured must have: from above, the ellipsoid ahead, or straight down
+/// when the view ray misses it; from below at most ten times the depth
+/// (measured along the radius, within 1%).
+fn expected_pivot_distance(camera: &Transform) -> Option<Expected> {
     if above_ellipsoid(camera.translation) {
         let distance = view_ray_hit(camera).unwrap_or_else(|| distance_down(camera));
         return Some(Expected::Exactly(distance));
@@ -1019,16 +1026,14 @@ fn expected_pivot_distance(camera: &Transform, kept: Option<f64>) -> Option<Expe
     Some(Expected::AtMost(10.1 * out.max(1e-3)))
 }
 
-/// Runs `steps` from `start` and checks the rules, skipping the symptoms of
-/// the `masked` known bugs.
+/// Runs `steps` from `start` and checks the rules.
 fn run_case(
     start: Start,
     surface: Surface,
     collision: bool,
     steps: &[Step],
-    masked: KnownBugs,
 ) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(start, surface, collision, masked);
+    let mut explorer = Explorer::new(start, surface, collision);
     let case = |steps: &[Step]| {
         format!("start {start:?}, surface {surface:?}, collision {collision}, steps {steps:?}")
     };
@@ -1083,7 +1088,6 @@ fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
 fn camera_input_keeps_its_rules_in_any_order() {
     let config = exploration_config();
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
-    let masked = KnownBugs::masked_unless_env();
     let mut runner = TestRunner::new(config);
     let counts = std::cell::RefCell::new(vec![0usize; Reach::NAMES.len()]);
     let strategy = (
@@ -1091,8 +1095,7 @@ fn camera_input_keeps_its_rules_in_any_order() {
         prop::collection::vec(generate_step(), 1..MAX_STEPS),
     );
     let result = runner.run(&strategy, |((start, surface, collision), steps)| {
-        let reach =
-            run_case(start, surface, collision, &steps, masked).map_err(TestCaseError::fail)?;
+        let reach = run_case(start, surface, collision, &steps).map_err(TestCaseError::fail)?;
         for (sum, reached) in counts.borrow_mut().iter_mut().zip(reach.flags()) {
             *sum += usize::from(reached);
         }
