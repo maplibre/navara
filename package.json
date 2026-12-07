@@ -82,6 +82,6 @@
     "vite-plugin-wasm": "3.6.0",
     "vite-tsconfig-paths": "6.1.1",
     "vitest": "5.1.2",
-    "wrangler": "^4.170.0"
+    "wrangler": "4.170.0"
   }
 }
