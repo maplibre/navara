@@ -163,6 +163,7 @@ impl Core {
 
     pub fn update(&mut self, updated_at: f64) {
         self.app.update(updated_at);
+        self.held.frame_ran();
     }
 
     #[wasm_bindgen(js_name = readEvents)]
@@ -234,6 +235,9 @@ impl Core {
     /// surface for a pinch only.
     #[wasm_bindgen(js_name = nextTouchGesture)]
     pub fn next_touch_gesture(&self, touches: JsValue) -> Option<String> {
+        if self.held.fingers_changed() {
+            return None;
+        }
         let touches: Vec<TouchPosition> = serde_wasm_bindgen::from_value(touches).ok()?;
         let positions: Vec<_> = touches
             .iter()

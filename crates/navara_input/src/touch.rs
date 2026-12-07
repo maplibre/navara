@@ -151,8 +151,11 @@ impl TouchList {
     /// The gesture the next frame recognizes if the fingers are then at
     /// `positions` (touch id and position) and none lands or lifts before
     /// it: none when they are not the fingers the last frame saw, as a frame
-    /// in which a finger lands or lifts makes no gesture. The frontend asks
-    /// it as a move arrives, to measure the surface for a pinch only.
+    /// in which a finger lands or lifts makes no gesture. A finger lifted and
+    /// landed again with the same id since the last frame looks the same
+    /// here; the caller tells it apart (see
+    /// [`crate::HeldInputs::fingers_changed`]). The frontend asks it as a
+    /// move arrives, to measure the surface for a pinch only.
     pub fn next_gesture(&self, positions: &[(i32, Vec2)]) -> Option<TouchGesture> {
         if positions.len() != self.touches.len() {
             return None;

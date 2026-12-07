@@ -31,12 +31,25 @@ pub enum Input {
 pub struct HeldInputs {
     buttons: Vec<MouseButton>,
     touches: Vec<i32>,
+    fingers_changed: bool,
 }
 
 impl HeldInputs {
     /// Whether a button or a finger is down.
     pub fn any(&self) -> bool {
         !(self.buttons.is_empty() && self.touches.is_empty())
+    }
+
+    /// Whether a finger landed or lifted since the last frame, also one
+    /// lifted and landed again with the same id: that frame recognizes no
+    /// gesture (see [`TouchList::next_gesture`]).
+    pub fn fingers_changed(&self) -> bool {
+        self.fingers_changed
+    }
+
+    /// A frame ran over the inputs followed so far.
+    pub fn frame_ran(&mut self) {
+        self.fingers_changed = false;
     }
 
     /// Follows `input`; whether it starts a gesture.
@@ -67,6 +80,7 @@ impl HeldInputs {
                 if !self.touches.contains(id) {
                     self.touches.push(*id);
                 }
+                self.fingers_changed = true;
                 idle
             }
             Input::Touch(TouchInput {
@@ -75,6 +89,7 @@ impl HeldInputs {
                 ..
             }) => {
                 self.touches.retain(|held| held != id);
+                self.fingers_changed = true;
                 false
             }
             _ => false,
@@ -182,6 +197,24 @@ mod tests {
         assert!(!held.update(&button(MouseButton::Right, Released)));
         assert!(!held.update(&button(MouseButton::Left, Released)));
         assert!(held.update(&button(MouseButton::Left, Pressed)));
+    }
+
+    /// A finger lifted and landed again with the same id before a frame
+    /// changes the fingers as much as a new one: the frame recognizes no
+    /// gesture.
+    #[test]
+    fn a_finger_lifted_and_landed_again_changes_the_fingers() {
+        let mut held = HeldInputs::default();
+        held.update(&touch(TouchState::Start, 1));
+        held.update(&touch(TouchState::Start, 2));
+        held.frame_ran();
+        held.update(&touch(TouchState::Move, 2));
+        assert!(!held.fingers_changed());
+        held.update(&touch(TouchState::End, 2));
+        held.update(&touch(TouchState::Start, 2));
+        assert!(held.fingers_changed());
+        held.frame_ran();
+        assert!(!held.fingers_changed());
     }
 
     /// A mousedown anchor must reposition the tracked cursor without emitting a

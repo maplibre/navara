@@ -54,6 +54,7 @@ function touchEvent(type: string, x: number[], changed = 1): Event {
   const touches = x.map(finger);
   const event = new Event(type, { cancelable: true });
   Object.defineProperty(event, "touches", { value: touches });
+  Object.defineProperty(event, "targetTouches", { value: touches });
   Object.defineProperty(event, "changedTouches", {
     value: touches.slice(0, changed),
   });
@@ -152,10 +153,10 @@ describe("registerInputEvents", () => {
     const view = setup(true);
     dispose = view.dispose;
     view.element.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
-    view.element.dispatchEvent(new MouseEvent("mousemove"));
+    view.element.dispatchEvent(new MouseEvent("mousemove", { buttons: 1 }));
     expect(view.getTerrainSample).toHaveBeenCalledTimes(1);
     view.engine.needsGestureSample = true;
-    view.element.dispatchEvent(new MouseEvent("mousemove"));
+    view.element.dispatchEvent(new MouseEvent("mousemove", { buttons: 1 }));
     expect(view.getTerrainSample).toHaveBeenCalledTimes(2);
     expect(view.input).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -163,7 +164,7 @@ describe("registerInputEvents", () => {
         terrain_sample: { point: [1, 2, 3] },
       }),
     );
-    view.element.dispatchEvent(new MouseEvent("mousemove"));
+    view.element.dispatchEvent(new MouseEvent("mousemove", { buttons: 1 }));
     expect(view.getTerrainSample).toHaveBeenCalledTimes(2);
     // A tilt move of two fingers, too.
     view.gesture.next = "doubleSwipe";
@@ -172,6 +173,42 @@ describe("registerInputEvents", () => {
     view.engine.needsGestureSample = true;
     view.element.dispatchEvent(touchmove([100, 210]));
     expect(view.getTerrainSample).toHaveBeenCalledTimes(3);
+  });
+
+  it("sends the button that went up, not the last one that went down", () => {
+    const view = setup(true);
+    dispose = view.dispose;
+    view.element.dispatchEvent(new MouseEvent("mousedown", { button: 0 }));
+    view.element.dispatchEvent(new MouseEvent("mousedown", { button: 2 }));
+    view.element.dispatchEvent(new MouseEvent("mouseup", { button: 0 }));
+    expect(view.input).toHaveBeenLastCalledWith({ type: "mouseup", button: 0 });
+  });
+
+  it("counts the fingers on the canvas, not those elsewhere on the page", () => {
+    const view = setup(true);
+    dispose = view.dispose;
+    // A finger rests elsewhere on the page; the first lands on the canvas.
+    const event = new Event("touchstart", { cancelable: true });
+    const canvas = finger(100, 1);
+    Object.defineProperty(event, "touches", {
+      value: [finger(500, 0), canvas],
+    });
+    Object.defineProperty(event, "targetTouches", { value: [canvas] });
+    Object.defineProperty(event, "changedTouches", { value: [canvas] });
+    view.element.dispatchEvent(event);
+    expect(view.getTerrainSample).toHaveBeenCalledTimes(1);
+    const move = new Event("touchmove", { cancelable: true });
+    const fingers = [finger(100, 1), finger(200, 2)];
+    Object.defineProperty(move, "touches", {
+      value: [finger(500, 0), ...fingers],
+    });
+    Object.defineProperty(move, "targetTouches", { value: fingers });
+    Object.defineProperty(move, "changedTouches", { value: fingers });
+    view.element.dispatchEvent(move);
+    expect(view.nextTouchGesture).toHaveBeenCalledWith([
+      { id: 1, x: 100, y: 10 },
+      { id: 2, x: 200, y: 10 },
+    ]);
   });
 
   it("does not measure for a wheel event that cannot zoom", () => {

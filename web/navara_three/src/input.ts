@@ -12,13 +12,6 @@ export function registerInputEvents(
    * zoom is enabled and no flight or follow mode moves the camera. */
   zooms?: () => boolean,
 ): () => void {
-  let mouseEvent:
-    | {
-        type: "mousedown" | "mouseup";
-        button: number;
-      }
-    | undefined;
-
   // The surface point at the center of the view, sent with the press that
   // starts a gesture, with a wheel event and with a pinch move.
   const terrainSample = () =>
@@ -46,29 +39,23 @@ export function registerInputEvents(
   };
 
   const mousedown = (event: MouseEvent) => {
-    mouseEvent = {
+    core.input({
       type: "mousedown",
       button: event.button,
-    };
-    core.input({
-      ...mouseEvent,
       ...normalizePosition(event),
       ...terrainSample(),
     });
   };
-  const mouseup = () => {
-    core.input({
-      ...(mouseEvent ?? {}),
-      type: "mouseup",
-    });
-    mouseEvent = undefined;
+  // The button that went up, which need not be the last one that went down.
+  const mouseup = (event: MouseEvent) => {
+    core.input({ type: "mouseup", button: event.button });
   };
 
   const mousemove = (event: MouseEvent) => {
     core.input({
       type: "mousemove",
       ...normalizePosition(event),
-      ...(mouseEvent ? gestureSample() : {}),
+      ...(event.buttons !== 0 ? gestureSample() : undefined),
     });
   };
 
@@ -76,8 +63,9 @@ export function registerInputEvents(
     event.preventDefault();
 
     // Only the fingers that start the gesture measure: a tilt turns about
-    // the point they measured until the last finger lifts.
-    const starts = event.touches.length === event.changedTouches.length;
+    // the point they measured until the last finger lifts. The fingers on
+    // the canvas count, not those elsewhere on the page.
+    const starts = event.targetTouches.length === event.changedTouches.length;
     const sample = starts ? terrainSample() : {};
     for (const touch of event.changedTouches) {
       core.input({
@@ -112,7 +100,7 @@ export function registerInputEvents(
     // a readback.
     const pinches = () => {
       const gesture = core.nextTouchGesture(
-        Array.from(event.touches, (touch) => ({
+        Array.from(event.targetTouches, (touch) => ({
           id: touch.identifier,
           x: touch.clientX,
           y: touch.clientY,
@@ -122,7 +110,7 @@ export function registerInputEvents(
     };
     const sample =
       gestureSample() ??
-      (event.touches.length >= 2 && (zooms?.() ?? true) && pinches()
+      (event.targetTouches.length >= 2 && (zooms?.() ?? true) && pinches()
         ? terrainSample()
         : {});
     for (const touch of event.changedTouches) {
@@ -174,7 +162,6 @@ export function registerInputEvents(
     for (const button of [0, 1, 2]) {
       core.input({ type: "mouseup", button });
     }
-    mouseEvent = undefined;
     core.input({ type: "keyup", key_code: "ControlLeft", key: "Control" });
     core.input({ type: "keyup", key_code: "ControlRight", key: "Control" });
   };
