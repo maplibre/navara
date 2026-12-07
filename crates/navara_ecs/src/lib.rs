@@ -1378,14 +1378,33 @@ impl App {
     }
 
     /// The point the frontend measured at the center of the view, in world
-    /// space, with an input that starts a gesture or not (see
-    /// [`CameraController::set_terrain_sample`]).
-    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, starts_gesture: bool) {
+    /// space, for the zoom (see [`CameraController::set_terrain_sample`]).
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>) {
         let world = self.app.world_mut();
         let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
         for (_, transform, mut controller) in query.iter_mut(world) {
-            controller.set_terrain_sample(point, starts_gesture, transform);
+            controller.set_terrain_sample(point, transform);
         }
+    }
+
+    /// A gesture starts with the first button or finger down, with the point
+    /// the frontend measured then (see [`CameraController::start_gesture`]).
+    pub fn start_gesture(&mut self, point: Option<Vec3>) {
+        let world = self.app.world_mut();
+        let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
+        for (_, transform, mut controller) in query.iter_mut(world) {
+            controller.start_gesture(point, transform);
+        }
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings (see [`CameraController::needs_gesture_sample`]).
+    pub fn needs_gesture_sample(&mut self) -> bool {
+        let world = self.app.world_mut();
+        let mut query = world.query::<(&CameraMarker, &CameraController)>();
+        query
+            .iter(world)
+            .any(|(_, controller)| controller.needs_gesture_sample())
     }
 
     pub fn get_globe(&self) -> Option<&Globe> {

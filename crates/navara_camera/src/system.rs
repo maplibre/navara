@@ -109,6 +109,10 @@ pub fn update(
             cam_st.status.clear();
         }
 
+        // The camera as the last frame left it: a programmatic move below
+        // takes it elsewhere, and a held gesture then takes its point again.
+        let left = *transform;
+
         // Handle camera events in order, processing all events this frame, not just the last.
         // If setCamera and moveCamera fire in the same frame, both must be applied sequentially.
         // Events run before the flight advances so a FlyTo issued mid-flight
@@ -159,6 +163,10 @@ pub fn update(
             );
         }
 
+        if *transform != left {
+            controller.engine_moved_camera();
+        }
+
         // A fit lands on the canvas it is shown in: re-solve it when the
         // canvas resizes before its flight ends.
         if window.is_changed() {
@@ -183,6 +191,7 @@ pub fn update(
                 &Some(orientation),
                 None,
             );
+            controller.engine_moved_camera();
 
             if flight.is_flying() {
                 cam_st.status.push(CameraStatusType::Moving);
@@ -206,6 +215,7 @@ pub fn update(
                 &mut mm,
                 &mut mw,
             );
+            controller.engine_moved_camera();
             continue;
         }
 
@@ -216,7 +226,9 @@ pub fn update(
 
         // Handle rotations and movements
         handle_orbit_spin(
+            &window,
             &transform,
+            frustum,
             &mut orbit,
             &mut controller,
             &mut inertia,
@@ -269,7 +281,6 @@ pub fn update(
         // Do NOT commit on window resize, as that would reset roll via look_to().
         if needs_update(&inertia, &controller) || marker.is_added() {
             commit(&mut transform, &mut orbit);
-            controller.gesture_moved(&transform);
 
             orbit.fixed_rotation_axis = None;
             orbit.fixed_rotation_pivot = None;
@@ -277,6 +288,7 @@ pub fn update(
 
         if inertia.translate_time < controller.translate_duration {
             apply_camera_translate(&mut transform, &mut inertia, &controller);
+            controller.engine_moved_camera();
 
             orbit.fixed_rotation_axis = None;
             orbit.fixed_rotation_pivot = None;
@@ -553,7 +565,9 @@ pub(crate) fn commit(transform: &mut Transform, orbit: &mut Orbit) {
 
 #[allow(clippy::too_many_arguments)]
 fn handle_orbit_spin(
+    window: &Window,
     transform: &Transform,
+    frustum: &CameraFrustum,
     orbit: &mut Orbit,
     controller: &mut CameraController,
     inertia: &mut CameraInertia,
@@ -582,9 +596,7 @@ fn handle_orbit_spin(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
-    let effective_distance = controller
-        .gesture_distance(transform)
-        .unwrap_or_else(|| surface_distance(transform, WGS84_64).meters());
+    let (_, effective_distance) = gesture_anchor(controller, window, transform, frustum);
 
     let ratio = effective_distance.abs() / controller.minimum_zoom_distance;
 
@@ -727,37 +739,75 @@ fn rotate_around_axis(
     orbit.tilt_quat = transform.rotation;
 }
 
-fn get_tilt_quat_by_ray(
+/// The point a gesture's tilt turns about and the distance its drag scales
+/// with ([`CameraController::gesture_anchor`]), kept from where the gesture
+/// first needs them when it measured nothing: the ellipsoid where the view
+/// ray meets it, else the point along the ray as far ahead as the ground
+/// is below (a view past the globe); with the distance to the surface a
+/// zoom scales with.
+fn gesture_anchor(
+    controller: &mut CameraController,
+    window: &Window,
+    transform: &Transform,
+    frustum: &CameraFrustum,
+) -> (Vec3, f64) {
+    if controller.gesture_anchor_moved {
+        // A programmatic move took the camera elsewhere and no gesture move
+        // brought a sample of where it is.
+        controller.start_gesture(None, transform);
+    }
+    *controller.gesture_anchor.get_or_insert_with(|| {
+        (
+            ellipsoid_view_center(window, transform, frustum, WGS84_64),
+            surface_distance(transform, WGS84_64).meters(),
+        )
+    })
+}
+
+/// The point a tilt turns about: the gesture's anchor, which the camera
+/// looks at. Once a drag in the same gesture took the anchor off the view
+/// ray, the tilt that follows takes it again on the view ray at the
+/// anchor's distance, as far as the drag scaled with; pointed at a point off
+/// its view ray, the camera would turn about a slanted axis and roll.
+fn tilt_pivot(
+    controller: &mut CameraController,
+    window: &Window,
+    transform: &Transform,
+    frustum: &CameraFrustum,
+) -> Vec3 {
+    let (point, distance) = gesture_anchor(controller, window, transform, frustum);
+    if !controller.gesture_anchor_left_view {
+        return point;
+    }
+    controller.gesture_anchor_left_view = false;
+    let point = transform.translation + transform.forward() * distance.abs();
+    controller.gesture_anchor = Some((point, distance));
+    point
+}
+
+/// Where the view ray meets the ellipsoid, else the point along it as far
+/// ahead as the ground is below.
+fn ellipsoid_view_center(
     window: &Window,
     transform: &Transform,
     frustum: &CameraFrustum,
     ellipsoid: Ellipsoid<f64>,
-    terrain_hit_distance: Option<f64>,
-) -> (Vec3, Quat) {
+) -> Vec3 {
     let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
     let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-    let t = terrain_hit_distance.or_else(|| ray_ellipsoid_intersect(&ray, ellipsoid));
-    let center = if let Some(t) = t {
-        ray.get_point(t)
-    } else {
-        // If no intersection found, find the intersection point from the camera forward and the distance from the surface.
-        let camera_world_pos = transform.translation;
-
-        let distance = ray_ellipsoid_intersect(
-            &Ray {
-                origin: camera_world_pos,
-                direction: -camera_world_pos.normalize(),
-            },
-            ellipsoid,
-        )
-        .unwrap_or(0.);
-
-        camera_world_pos + transform.forward() * distance
-    };
-
-    let enu_transform = east_north_up_to_fixed_frame(center, ellipsoid);
-
-    (center, Quat::from_mat4(&enu_transform))
+    if let Some(t) = ray_ellipsoid_intersect(&ray, ellipsoid) {
+        return ray.get_point(t);
+    }
+    let camera_world_pos = transform.translation;
+    let distance = ray_ellipsoid_intersect(
+        &Ray {
+            origin: camera_world_pos,
+            direction: -camera_world_pos.normalize(),
+        },
+        ellipsoid,
+    )
+    .unwrap_or(0.);
+    camera_world_pos + transform.forward() * distance
 }
 
 // ref: https://github.com/CesiumGS/cesium/blob/0e9a425b475cd3cfdd90f35e9cdbdda453e448d8/packages/engine/Source/Scene/ScreenSpaceCameraController.js#L2462
@@ -800,13 +850,10 @@ fn handle_tilt(
         orbit.default_world_quat = Some(orbit.world_quat);
     }
 
-    let (center, enu_quat) = get_tilt_quat_by_ray(
-        window,
-        transform,
-        frustum,
-        ellipsoid,
-        controller.gesture_distance(transform),
-    );
+    // The point the gesture started on, the same every frame: taken again
+    // as the view turns, it would move with it.
+    let center = tilt_pivot(controller, window, transform, frustum);
+    let enu_quat = Quat::from_mat4(&east_north_up_to_fixed_frame(center, ellipsoid));
 
     orbit.set_quat(transform, enu_quat, center, true);
 
@@ -1043,6 +1090,17 @@ fn apply_inertia(
     transform: &Transform,
     duration: f32,
 ) {
+    let turns = inertia.spin_time <= controller.spin_duration && inertia.spin != Vec3::ZERO;
+    // A drag turns the camera about the globe's center, and a tilt about
+    // another point than the gesture's: either takes that point off the view
+    // ray (a zoom moves the camera along it).
+    let about_anchor = orbit.is_tilting
+        && controller
+            .gesture_anchor
+            .is_some_and(|(point, _)| point == orbit.pivot);
+    if turns && !about_anchor {
+        controller.gesture_anchor_left_view = true;
+    }
     apply_spin(orbit, inertia, controller, transform);
     apply_zoom(orbit, inertia, controller, duration);
 }
@@ -1119,9 +1177,9 @@ fn apply_zoom(
         return;
     }
     orbit.local_position = next;
-    // The surface the distance was measured to stays on the view ray the
-    // camera moves along.
-    if let Some(distance) = controller.terrain_hit_distance.as_mut() {
+    // A drag in the same gesture scales with the distance left to the point
+    // it started on, which the zoom moves the camera toward.
+    if let Some((_, distance)) = controller.gesture_anchor.as_mut() {
         *distance += step;
     }
 }
@@ -1277,7 +1335,8 @@ pub(crate) fn apply_camera_change(
     transform.translation = world_position;
     transform.look_to(world_forward, world_up);
 
-    let (center, enu_quat) = get_tilt_quat_by_ray(window, transform, frustum, WGS84_64, None);
+    let center = ellipsoid_view_center(window, transform, frustum, WGS84_64);
+    let enu_quat = Quat::from_mat4(&east_north_up_to_fixed_frame(center, WGS84_64));
 
     // Update orbit state with new quaternion
     orbit.set_quat(transform, enu_quat, center, true);
@@ -1833,31 +1892,47 @@ mod test {
                 .expect("one camera")
         }
 
-        /// The sample the frontend sends with a wheel event, mouse down or
-        /// touch: the point `distance` reached along the view ray of the
-        /// camera at `measured_at`.
+        /// The sample the frontend sends with the press that starts a
+        /// gesture (a mouse down, the first finger down), which is the
+        /// zoom's as well: the point `distance` reached along the view ray
+        /// of the camera at `measured_at`.
         fn send_sample(&mut self, measured_at: &Transform, distance: Option<f64>) {
             self.send_point(distance.map(|d| measured_at.translation + measured_at.forward() * d));
         }
 
-        /// The sample the frontend sends with a wheel event, mouse down or
-        /// touch start, as the point it hit.
+        /// The sample the press that starts a gesture carries, as the point
+        /// it hit.
         fn send_point(&mut self, point: Option<Vec3>) {
             let camera = self.camera();
-            self.controller().set_terrain_sample(point, true, &camera);
+            let mut controller = self.controller();
+            controller.set_terrain_sample(point, &camera);
+            controller.start_gesture(point, &camera);
         }
 
-        /// The sample a two-finger move carries, as the point it hit.
-        fn send_move_point(&mut self, point: Option<Vec3>) {
+        /// The sample a gesture move carries when the engine asks for one
+        /// after a programmatic move (`Core.needsGestureSample`), as the
+        /// point it hit; the zoom's as well.
+        fn send_gesture_move_point(&mut self, point: Option<Vec3>) {
             let camera = self.camera();
-            self.controller().set_terrain_sample(point, false, &camera);
+            let mut controller = self.controller();
+            if controller.needs_gesture_sample() {
+                controller.start_gesture(point, &camera);
+            }
+            controller.set_terrain_sample(point, &camera);
         }
 
-        /// The sample a two-finger move carries: the point `distance` reached
-        /// along the present view ray.
-        fn send_move_sample(&mut self, distance: Option<f64>) {
+        /// The sample a wheel event or a pinch move carries, the zoom's only,
+        /// as the point it hit.
+        fn send_zoom_point(&mut self, point: Option<Vec3>) {
             let camera = self.camera();
-            self.send_move_point(distance.map(|d| camera.translation + camera.forward() * d));
+            self.controller().set_terrain_sample(point, &camera);
+        }
+
+        /// The sample a wheel event or a pinch move carries: the point
+        /// `distance` reached along the present view ray.
+        fn send_zoom_sample(&mut self, distance: Option<f64>) {
+            let camera = self.camera();
+            self.send_zoom_point(distance.map(|d| camera.translation + camera.forward() * d));
         }
 
         fn orbit(&mut self) -> Orbit {
@@ -2696,7 +2771,7 @@ mod test {
             for frame in 0..30 {
                 if frame % 2 == 1 {
                     let along = (pivot - rig.camera().translation).length();
-                    rig.send_move_sample(sample.map(|share| share * along));
+                    rig.send_zoom_sample(sample.map(|share| share * along));
                 }
                 rig.touch(
                     navara_input::TouchGesture::DoubleSwipe,
@@ -2732,12 +2807,14 @@ mod test {
         }
     }
 
-    /// After `setCamera` moved the camera while a finger was down, a drag
-    /// and a tilt scale with the surface from where the camera is: the point
-    /// measured at the touch start is off the view ray, so they take the
-    /// ellipsoid ahead, as with nothing measured.
+    /// A gesture takes its point again after a programmatic move while a
+    /// finger is down, as the review's sequence goes: the touch start
+    /// measures the ground ahead 9,500 m up, `setCamera` takes the camera to
+    /// 100 m, the engine asks for a sample, and the pinch move that follows
+    /// brings the ground ahead at 100 m. The tilt then turns about that
+    /// point, and the drag scales with it as one at 100 m does.
     #[test]
-    fn a_drag_and_a_tilt_after_a_programmatic_move_scale_from_where_the_camera_is() {
+    fn a_gesture_takes_its_point_again_after_a_programmatic_move() {
         let low = CameraEvent::Change {
             position: Some(Vec3::new(139.841, 35.5718, 100.)),
             orientation: Some(CameraOrientation {
@@ -2747,7 +2824,10 @@ mod test {
             }),
             distance: None,
         };
-        let expected = ZoomRig::over_tokyo_bay(100.).drag(20.).x;
+        let mut reference = ZoomRig::over_tokyo_bay(100.);
+        let ground = distance_along_view(&reference.camera());
+        reference.measure(Some(ground));
+        let reference_spin = reference.drag(20.).x;
         let moved = |rig: &mut ZoomRig| {
             let measured = distance_along_view(&rig.camera());
             rig.measure(Some(measured));
@@ -2755,29 +2835,152 @@ mod test {
             for _ in 0..3 {
                 rig.frame(1000. / 60.);
             }
+            assert!(rig.controller().needs_gesture_sample());
+            let camera = rig.camera();
+            let point = camera.translation + camera.forward() * distance_along_view(&camera);
+            rig.send_gesture_move_point(Some(point));
+            assert!(!rig.controller().needs_gesture_sample());
+            rig.touch(
+                navara_input::TouchGesture::Spread,
+                navara_math::Vec2::splat(-3.),
+            );
+            point
         };
+
         let mut rig = ZoomRig::over_tokyo_bay(9500.);
-        moved(&mut rig);
-        let spin = rig.drag(20.).x;
+        let point = moved(&mut rig);
+        for _ in 0..5 {
+            rig.touch(
+                navara_input::TouchGesture::DoubleSwipe,
+                navara_math::Vec2::new(0., 0.002),
+            );
+            let pivot = rig.orbit().pivot;
+            assert!(
+                pivot.distance(point) < 1e-6,
+                "a tilt turns about a point {} m from the ground measured at 100 m",
+                pivot.distance(point)
+            );
+        }
+        let distance = rig.camera().translation.distance(point);
         assert!(
-            (spin / expected - 1.).abs() < 0.01,
-            "a drag turns the camera {spin} rad, {expected} rad with nothing measured"
+            (distance / ground - 1.).abs() < 0.01,
+            "the camera is {distance} m from the pivot, {ground} m at 100 m"
         );
 
         let mut rig = ZoomRig::over_tokyo_bay(9500.);
         moved(&mut rig);
-        let ground = distance_along_view(&rig.camera());
-        rig.touch(
-            navara_input::TouchGesture::DoubleSwipe,
-            navara_math::Vec2::new(0., 0.002),
-        );
-        let orbit = rig.orbit();
-        let camera = rig.camera();
-        let pivot = (orbit.pivot - camera.translation).length();
+        let spin = rig.drag(20.).x;
         assert!(
-            (pivot / ground - 1.).abs() < 0.01,
-            "a tilt turns about a point {pivot} m away, the ground is {ground} m ahead"
+            (spin / reference_spin - 1.).abs() < 0.01,
+            "a drag turns the camera {spin} rad, {reference_spin} rad at 100 m"
         );
+    }
+
+    /// The angle of the camera's right vector out of the plane
+    /// perpendicular to the ellipsoid's normal at `point`, in degrees.
+    fn roll_at(camera: &Transform, point: Vec3) -> f64 {
+        let normal =
+            xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(point))).normalize();
+        camera.right().dot(normal).asin().to_degrees()
+    }
+
+    /// A drag then a tilt in one gesture (one finger swipes before the
+    /// second lands; ctrl pressed during a left drag): the drag took the
+    /// point the gesture started on off the view ray, so the tilt turns
+    /// about the point on the view ray at its distance, fixed from then on,
+    /// and the horizon stays level. Pointed at the old point, the camera
+    /// rolled 4 degrees after 5 drag frames and 19 after 20.
+    #[test]
+    fn a_tilt_after_a_drag_in_the_same_gesture_keeps_the_horizon_level() {
+        for drag in [0, 5, 20] {
+            let mut rig = ZoomRig::over_tokyo_bay(2000.);
+            let measured = distance_along_view(&rig.camera());
+            rig.measure(Some(measured));
+            for _ in 0..drag {
+                rig.touch(
+                    navara_input::TouchGesture::Swipe,
+                    navara_math::Vec2::new(0.01, 0.01),
+                );
+            }
+            let before = rig.camera();
+            let mut pivot = None;
+            for frame in 0..20 {
+                rig.touch(
+                    navara_input::TouchGesture::DoubleSwipe,
+                    navara_math::Vec2::new(0., 0.004),
+                );
+                let camera = rig.camera();
+                let turned_about = rig.orbit().pivot;
+                let first = *pivot.get_or_insert(turned_about);
+                assert!(
+                    turned_about.distance(first) < 1e-6,
+                    "drag {drag}, frame {frame}: the pivot moved {} m",
+                    turned_about.distance(first)
+                );
+                let roll = roll_at(&camera, camera.translation);
+                assert!(
+                    roll.abs() < 1e-3,
+                    "drag {drag}, frame {frame}: the camera rolled {roll} degrees"
+                );
+            }
+            // The first tilt frame turned about the point on the view ray.
+            let first = pivot.expect("a tilt frame");
+            let to_pivot = first - before.translation;
+            let off = (to_pivot - before.forward() * to_pivot.dot(before.forward())).length();
+            assert!(
+                off < 1e-6 * to_pivot.length(),
+                "drag {drag}: the pivot is {off} m off the view ray"
+            );
+        }
+    }
+
+    /// A level view along the side of Mt. Fuji: the frontend measured the
+    /// mountain face 1,384 m ahead, and the view ray misses the globe. Forty
+    /// two-finger tilt moves turn the camera about that face, the same point
+    /// every frame, whether the point lies on the view ray or half a pixel
+    /// below and right of it (the texel center the frontend picks), never
+    /// about a point taken again as the view turns.
+    #[test]
+    fn a_tilt_at_a_level_view_turns_about_the_face_measured() {
+        let pixel = 50f64.to_radians() / 720.;
+        for offset in [0., 0.5] {
+            for dy in [0.002, -0.002] {
+                let mut rig = ZoomRig::with_camera(CameraEvent::Change {
+                    position: Some(Vec3::new(138.80, 35.37, 1800.)),
+                    orientation: Some(CameraOrientation {
+                        heading: Some(-90.),
+                        pitch: Some(0.),
+                        roll: Some(0.),
+                    }),
+                    distance: None,
+                });
+                let camera = rig.camera();
+                assert!(
+                    matches!(
+                        surface_distance(&camera, WGS84_64),
+                        SurfaceDistance::Down(_)
+                    ),
+                    "the view ray meets the globe"
+                );
+                let texel = Quat::from_axis_angle(camera.right(), -offset * pixel)
+                    * Quat::from_axis_angle(camera.up(), -offset * pixel);
+                let face = camera.translation + texel * camera.forward() * 1384.;
+                rig.send_point(Some(face));
+                for frame in 0..40 {
+                    rig.touch(
+                        navara_input::TouchGesture::DoubleSwipe,
+                        navara_math::Vec2::new(0., dy),
+                    );
+                    let pivot = rig.orbit().pivot;
+                    let distance = rig.camera().translation.distance(face);
+                    assert!(
+                        pivot.distance(face) < 1e-6 && (distance - 1384.).abs() < 1e-3,
+                        "offset {offset} px, tilt {dy}, frame {frame}: the pivot is {} m from the face, the camera {distance} m",
+                        pivot.distance(face)
+                    );
+                }
+            }
+        }
     }
 
     /// A level view along the side of Mt. Fuji, the view ray past the

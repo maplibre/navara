@@ -50,6 +50,7 @@ extern "C" {
 pub struct Core {
     pub id: String,
     app: App,
+    held: navara_input::HeldInputs,
 }
 
 /// Engine memory usage snapshot for diagnostics. Byte counts are `f64`
@@ -146,6 +147,7 @@ impl Core {
         Self {
             id,
             app: App::new(),
+            held: navara_input::HeldInputs::default(),
         }
     }
 
@@ -173,23 +175,19 @@ impl Core {
             return;
         };
 
-        // The frontend attaches a sample to the events that start a gesture
-        // or zoom and to two-finger moves, unless zoom cannot apply.
-        if matches!(
-            input.r#type,
-            InputType::MouseDown | InputType::Wheel | InputType::TouchStart | InputType::TouchMove
-        ) && let Some(sample) = &input.terrain_sample
-        {
-            self.app.set_terrain_sample(
-                sample.point.map(navara_math::Vec3::from_array),
-                input.r#type != InputType::TouchMove,
-            );
-        }
+        // The frontend attaches a sample to a mouse down, a touch start, a
+        // wheel event and a pinch move, unless zoom cannot apply, and to a
+        // gesture move the engine asks one for (`needsGestureSample`).
+        let r#type = input.r#type;
+        let sample = input
+            .terrain_sample
+            .as_ref()
+            .map(|sample| sample.point.map(navara_math::Vec3::from_array));
 
         // Re-anchor the cursor position on mousedown: while the window is
         // unfocused or hidden no mousemove reaches the page, so the first drag
         // delta would otherwise be computed against a stale position.
-        if input.r#type == InputType::MouseDown
+        if r#type == InputType::MouseDown
             && let (Some(x), Some(y)) = (input.x, input.y)
         {
             self.app.trigger_event(navara_input::Input::MouseAnchor(
@@ -197,11 +195,35 @@ impl Core {
             ));
         }
 
-        let Some(input) = input.into_ecs_input() else {
-            return;
-        };
+        let input = input.into_ecs_input();
+        // A gesture lasts from the first button or finger down to the last
+        // one up, and turns about the point measured as it started, or as a
+        // move of it measured after a programmatic move.
+        if input.as_ref().is_some_and(|input| self.held.update(input)) {
+            self.app.start_gesture(sample.flatten());
+        } else if let Some(point) = sample
+            && self.held.any()
+            && self.app.needs_gesture_sample()
+        {
+            self.app.start_gesture(point);
+        }
+        if let Some(point) = sample {
+            self.app.set_terrain_sample(point);
+        }
 
-        self.app.trigger_event(input);
+        if let Some(input) = input {
+            self.app.trigger_event(input);
+        }
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings: a programmatic move (`setCamera`, a flight,
+    /// `moveCamera`, follow mode) took the camera elsewhere since. The
+    /// frontend asks it as a gesture move arrives, so that the user's own
+    /// moves never measure for the gesture.
+    #[wasm_bindgen(js_name = needsGestureSample)]
+    pub fn needs_gesture_sample(&mut self) -> bool {
+        self.held.any() && self.app.needs_gesture_sample()
     }
 
     // The `getBuffer*` getters return zero-copy VIEWS into wasm linear memory

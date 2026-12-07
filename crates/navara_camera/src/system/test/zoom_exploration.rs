@@ -672,7 +672,7 @@ impl Explorer {
         if starts_gesture {
             self.rig.send_point(point);
         } else {
-            self.rig.send_move_point(point);
+            self.rig.send_zoom_point(point);
         }
         self.point = point;
         let measured_now = self.frontend.sample.map(|(_, pose, ..)| pose);

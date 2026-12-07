@@ -221,15 +221,23 @@ pub struct CameraController {
     /// arrived; `None` when it hit nothing. Zoom scales with it (see
     /// [`Self::zoom_distance`]).
     pub terrain_sample: Option<(Vec3, f64)>,
-    /// The point measured when the gesture started (mouse down, touch start
-    /// or a wheel event).
-    pub terrain_hit_point: Option<Vec3>,
-    /// Distance along the view ray to [`Self::terrain_hit_point`] from the
-    /// camera pose [`Self::terrain_hit_pose`], which drag rotation and the
-    /// tilt pivot scale with: kept through their own moves and moved along
-    /// with each zoom step (see [`Self::gesture_distance`]).
-    pub terrain_hit_distance: Option<f64>,
-    pub terrain_hit_pose: Transform,
+    /// The point a tilt turns about for the whole gesture (from the first
+    /// button or finger down to the last one up), and the distance a drag
+    /// scales with: the point measured when the gesture started and its
+    /// distance from the camera then, moved along with each zoom step since;
+    /// `None` until the gesture first needs them when it measured nothing.
+    /// A drag's own moves keep the distance, so each frame of the same
+    /// motion turns the camera by the same angle.
+    pub gesture_anchor: Option<(Vec3, f64)>,
+    /// A programmatic move (`setCamera`, a flight, `moveCamera`, follow
+    /// mode) took the camera elsewhere since the gesture's anchor was
+    /// taken: the next sample a gesture move brings takes it again (see
+    /// [`Self::needs_gesture_sample`]).
+    pub gesture_anchor_moved: bool,
+    /// A drag (or a turn about another point) in the gesture took
+    /// [`Self::gesture_anchor`] off the view ray since it was taken: the tilt
+    /// that follows takes its pivot on the view ray again.
+    pub gesture_anchor_left_view: bool,
 }
 
 impl CameraController {
@@ -255,25 +263,36 @@ impl CameraController {
 
     /// Takes the point the frontend measured at the center of the view
     /// (`None`: nothing there), from the camera's present pose or from one
-    /// it has moved from along its view ray since. A sample that starts a
-    /// gesture (mouse down, touch start, a wheel event) is the gesture's too;
-    /// one a two-finger move carries is only the zoom's, so a tilt keeps
-    /// turning about the point it started on.
-    pub fn set_terrain_sample(
-        &mut self,
-        point: Option<Vec3>,
-        starts_gesture: bool,
-        camera: &Transform,
-    ) {
+    /// it has moved from along its view ray since, for the zoom.
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
         self.terrain_sample = point.and_then(|point| {
             let along = (point - camera.translation).dot(camera.forward());
             (along > 0.).then_some((point, along))
         });
-        if starts_gesture {
-            self.terrain_hit_point = point;
-            self.terrain_hit_distance = point.and_then(|point| near_view_ray(point, camera));
-            self.terrain_hit_pose = *camera;
-        }
+    }
+
+    /// Starts a gesture with the point the frontend measured when its first
+    /// button or finger came down (`None`: nothing there, or no sample): the
+    /// point a tilt turns about, as it is, until the gesture ends. Also takes
+    /// it again from the sample of a gesture move after a programmatic move
+    /// (see [`Self::needs_gesture_sample`]).
+    pub fn start_gesture(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.gesture_anchor = point.map(|point| (point, (point - camera.translation).length()));
+        self.gesture_anchor_moved = false;
+        self.gesture_anchor_left_view = false;
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings: a programmatic move took the camera elsewhere
+    /// since the point was taken. The user's own drags, tilts and zooms
+    /// never ask for it, so a tilt keeps turning about one point.
+    pub fn needs_gesture_sample(&self) -> bool {
+        self.gesture_anchor_moved
+    }
+
+    /// The engine moved the camera by a programmatic move.
+    pub(crate) fn engine_moved_camera(&mut self) {
+        self.gesture_anchor_moved = true;
     }
 
     /// The distance to the measured surface a zoom from `camera` scales
@@ -286,26 +305,6 @@ impl CameraController {
             Some(along) => SampleDistance::Near(along),
             None => SampleDistance::Moved(arrived),
         })
-    }
-
-    /// [`Self::terrain_hit_distance`] for `camera`: kept while only drag,
-    /// tilt and zoom moved the camera since; after any other move (a
-    /// translation, a flight, `setCamera`), taken again from the gesture's
-    /// point while it lies near the view ray, else none.
-    pub fn gesture_distance(&mut self, camera: &Transform) -> Option<f64> {
-        if *camera != self.terrain_hit_pose {
-            self.terrain_hit_distance = self
-                .terrain_hit_point
-                .and_then(|point| near_view_ray(point, camera));
-            self.terrain_hit_pose = *camera;
-        }
-        self.terrain_hit_distance
-    }
-
-    /// A zoom, drag or tilt moved the camera to `camera`; they keep
-    /// [`Self::terrain_hit_distance`] themselves.
-    pub(crate) fn gesture_moved(&mut self, camera: &Transform) {
-        self.terrain_hit_pose = *camera;
     }
 }
 
@@ -381,9 +380,9 @@ impl Default for CameraController {
             follow_target_pre: None,
             follow_offset: None,
             terrain_sample: None,
-            terrain_hit_point: None,
-            terrain_hit_distance: None,
-            terrain_hit_pose: Transform::default(),
+            gesture_anchor: None,
+            gesture_anchor_moved: false,
+            gesture_anchor_left_view: false,
         }
     }
 }

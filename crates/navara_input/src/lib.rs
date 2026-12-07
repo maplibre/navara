@@ -24,6 +24,64 @@ pub enum Input {
     Touch(TouchInput),
 }
 
+/// The mouse buttons and fingers held down, followed input by input in the
+/// order the inputs arrive, to tell the press that starts a gesture: the
+/// first button or finger to come down while none is.
+#[derive(Debug, Default, Clone)]
+pub struct HeldInputs {
+    buttons: Vec<MouseButton>,
+    touches: Vec<i32>,
+}
+
+impl HeldInputs {
+    /// Whether a button or a finger is down.
+    pub fn any(&self) -> bool {
+        !(self.buttons.is_empty() && self.touches.is_empty())
+    }
+
+    /// Follows `input`; whether it starts a gesture.
+    pub fn update(&mut self, input: &Input) -> bool {
+        let idle = self.buttons.is_empty() && self.touches.is_empty();
+        match input {
+            Input::MouseButton(MouseButtonInput {
+                button,
+                state: ButtonState::Pressed,
+            }) => {
+                if !self.buttons.contains(button) {
+                    self.buttons.push(*button);
+                }
+                idle
+            }
+            Input::MouseButton(MouseButtonInput {
+                button,
+                state: ButtonState::Released,
+            }) => {
+                self.buttons.retain(|held| held != button);
+                false
+            }
+            Input::Touch(TouchInput {
+                state: TouchState::Start,
+                id,
+                ..
+            }) => {
+                if !self.touches.contains(id) {
+                    self.touches.push(*id);
+                }
+                idle
+            }
+            Input::Touch(TouchInput {
+                state: TouchState::End,
+                id,
+                ..
+            }) => {
+                self.touches.retain(|held| held != id);
+                false
+            }
+            _ => false,
+        }
+    }
+}
+
 pub struct InputPlugin;
 
 impl Plugin for InputPlugin {
@@ -82,6 +140,48 @@ mod tests {
             .resource_mut::<Messages<MouseMotion>>()
             .drain()
             .collect()
+    }
+
+    fn button(button: MouseButton, state: ButtonState) -> Input {
+        Input::MouseButton(MouseButtonInput { button, state })
+    }
+
+    fn touch(state: TouchState, id: i32) -> Input {
+        Input::Touch(TouchInput {
+            state,
+            position: navara_math::Vec2::ZERO,
+            id,
+        })
+    }
+
+    /// Only the first button or finger to come down while none is starts a
+    /// gesture: not a second finger, not a button pressed during a drag, and
+    /// not a release of a button that was never pressed (the frontend
+    /// releases every button when the window loses focus).
+    #[test]
+    fn the_first_press_while_none_is_held_starts_a_gesture() {
+        use ButtonState::{Pressed, Released};
+        let mut held = HeldInputs::default();
+        assert!(held.update(&touch(TouchState::Start, 3)));
+        assert!(!held.update(&touch(TouchState::Start, 4)));
+        assert!(!held.update(&touch(TouchState::Move, 4)));
+        assert!(!held.update(&touch(TouchState::End, 3)));
+        assert!(!held.update(&button(MouseButton::Left, Pressed)));
+        assert!(!held.update(&touch(TouchState::End, 4)));
+        assert!(!held.update(&button(MouseButton::Left, Released)));
+        // A finger lifted and put down again before any frame.
+        assert!(held.update(&touch(TouchState::Start, 5)));
+        assert!(!held.update(&touch(TouchState::End, 5)));
+        assert!(held.update(&touch(TouchState::Start, 6)));
+        assert!(!held.update(&touch(TouchState::End, 6)));
+        for released in [MouseButton::Left, MouseButton::Middle, MouseButton::Right] {
+            assert!(!held.update(&button(released, Released)));
+        }
+        assert!(held.update(&button(MouseButton::Right, Pressed)));
+        assert!(!held.update(&button(MouseButton::Left, Pressed)));
+        assert!(!held.update(&button(MouseButton::Right, Released)));
+        assert!(!held.update(&button(MouseButton::Left, Released)));
+        assert!(held.update(&button(MouseButton::Left, Pressed)));
     }
 
     /// A mousedown anchor must reposition the tracked cursor without emitting a
