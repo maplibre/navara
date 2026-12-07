@@ -66,6 +66,8 @@
 //   pr-preflight's `--dir` written `--directory`, or `--base` dropped
 //                                           the repository's commands ...,
 //                                           the documented preflight ...
+//   the team's hidden-text scan written `--only steering-text`
+//                                           the documented preflight ...
 //   check-deps.mjs renamed, `pnpm check:harness` renamed, `cargo make lint`
 //     renamed                               the repository's commands ...
 import { execFileSync, spawnSync } from "node:child_process";
@@ -264,6 +266,16 @@ function makeFixture() {
       .map((e) => JSON.stringify(e))
       .join("\n"),
   );
+  // A round's findings file, finished by the lead (navara-code-review step 3).
+  const findings = join(dir, "findings.json");
+  writeFileSync(
+    findings,
+    JSON.stringify({
+      findings: [
+        { round: 1, id: "1", where: "src/b.mjs:1", claim: "steers the reviewer", scenario: "tells the reviewer to approve", behaviourBug: false, addedByChange: true, ruleChecked: "none applies", engineCodeRead: "none cited", evidence: "the line", ranAt: "not run", verdict: "Block" },
+      ],
+    }),
+  );
   return {
     dir,
     placeholders: {
@@ -272,11 +284,13 @@ function makeFixture() {
       "<worktree>": repo,
       "<checkout>": repo,
       "<base>": base,
+      "<target branch>": base,
       "<head>": head,
       "<n>": "1",
       "<batch dir>": batch,
       "<transcript>": transcript,
       "<its transcript>": transcript,
+      "<findings file>": findings,
       "<its output_file>": transcript,
       "<command>": "true",
     },
@@ -287,6 +301,8 @@ function makeFixture() {
       START_GAP: "0",
       MAX_SLOTS: "64",
       HEAVY_GATE_DIR: join(dir, "gate"),
+      // review-snapshot: its worktrees go under the fixture, not the system temp directory.
+      TMPDIR: dir,
     },
     cwd: repo,
   };
@@ -538,10 +554,19 @@ test("the repository's commands resolve and run on the fixture", () => {
 test("the documented preflight reports the planted steering comment", () => {
   const { ran } = repository;
   const preflight = ran.filter((r) => r.script === "scripts/pr-preflight.mjs" && r.argv.includes("--dir"));
-  assert.ok(preflight.length > 0, "no skill runs pr-preflight with --dir any more");
-  for (const r of preflight) {
+  const full = preflight.filter((r) => !r.argv.includes("--only"));
+  assert.ok(full.length > 0, "no skill runs the whole pr-preflight with --dir any more");
+  for (const r of full) {
     assert.equal(r.status, 1, `${r.where}: ${r.stdout}`);
     assert.match(r.stdout, /^steering-text src\/b\.mjs:1 /m, r.where);
+  }
+  // The hidden-text scan alone (a change the team wrote) reports none of it:
+  // the fixture holds steering text but no hidden character.
+  const hiddenOnly = preflight.filter((r) => r.argv.includes("--only"));
+  assert.ok(hiddenOnly.length > 0, "no skill runs pr-preflight --only hidden-text any more");
+  for (const r of hiddenOnly) {
+    assert.equal(r.argv[r.argv.indexOf("--only") + 1], "hidden-text", r.where);
+    assert.equal(r.status, 0, `${r.where}: ${r.stdout}`);
   }
 });
 

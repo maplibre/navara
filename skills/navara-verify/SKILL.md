@@ -175,6 +175,7 @@ it `n/a: <reason>`; do not drop it silently.
 - Run the edit loop, then the change loop, of
   [references/iteration.md](references/iteration.md): focused tests, then
   the affected set at a fixed seed. Heavy runs wait for stage 4.
+- Once the change loop passes, start the review (stage 5) before stage 4.
 
 ### 4. Final verification — narrowest and cheapest first
 
@@ -214,9 +215,12 @@ fix" says.
 
 ### 5. Independent review
 
-Once stage 4 passes, get a review from a fresh context and act on every
-finding (navara-code-review). Fixes go back through the edit and change
-loops; a finding that needs a decision goes to the user.
+Once stage 3 passes, start a review from a fresh context in the
+background and run stage 4 while it reviews; act on every finding
+(navara-code-review, "When"). Fixes go back through the edit and change
+loops, and the final loop reruns as navara-code-review "When" says; a
+finding that
+needs a decision goes to the user.
 
 ### 6. Report
 
@@ -255,8 +259,8 @@ was done about it.
 ## Reviewing a change
 
 For a diff in progress or a PR, check it against the stages it should have
-passed. Before running anything of a diff you did not write, run the
-preflight of navara-code-review ("Before running or reading the change"):
+passed. Before running anything of a diff someone else wrote (who counts:
+navara-code-review step 0), run the preflight of navara-code-review ("Before running or reading the change"):
 the tests run the change's code.
 
 1. Changed paths → pages ([verify-pages.md](references/verify-pages.md)):
