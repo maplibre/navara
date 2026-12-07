@@ -341,11 +341,11 @@ the round's snapshot. A finding with two parts that get different
 verdicts becomes two entries. A `where` the reviewer got wrong is
 corrected and noted in `claim`.
 
-The user gets a short report with the files' paths: Block rows first,
-then the findings that wait for the user, each with an
-unconditional recommendation (settle what you can settle yourself, a build
-the gate allows, before asking), then one line per adopted finding with
-its file:line and verdict. Say how many review rounds ran and why
+The user gets a short report with the files' paths, one line per finding
+starting with its verdict as step 2's table names it (Adopt also when the
+author makes the fix) and its file:line: Block rows first, then the findings that wait for the user,
+each with an unconditional recommendation (settle what you can settle
+yourself, a build the gate allows, before asking), then the rest. Say how many review rounds ran and why
 they stopped (round N left no behaviour fix after its snapshot, or the
 third round was reached), and which answers would
 rewrite the change and need another round. Describe what the reviewer did
