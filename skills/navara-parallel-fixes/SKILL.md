@@ -215,10 +215,6 @@ An agent's report is a claim. Before reporting it to the user:
   Send a report without it back to the agent once; after a second miss,
   record the gap in `STATE.md` and count those results as not run: your
   own rerun below is then the only evidence.
-- Run the preflight on the branch (navara-code-review, "Before running
-  or reading the change") before any of its code runs: the rerun below,
-  the page check and the review all run what the agent wrote, and its
-  branch carries the issue text it read.
 - Read the diff (`git -C <worktree> show --stat`, then the change).
 - Rerun the regression test in the worktree, and run it on the parent
   commit too when the report says it fails there.
@@ -226,10 +222,12 @@ An agent's report is a claim. Before reporting it to the user:
   <worktree> diff --stat upstream/main...HEAD`; `gh pr diff` once the PR
   exists).
 - Get the independent review (navara-code-review): one fresh reviewer per
-  branch, launched together. Send the implementing agent only the findings
+  branch, launched together, each on a snapshot of the agent's worktree
+  (`--dir <worktree>`). Send the implementing agent only the findings
   you verified and adopted; the ones that need a decision go to the user.
-  When the change was committed after a reviewer started on the staged
-  diff, tell it which commit to read (`git show <hash>`). Your review
+  When it reports their fixes, committed after its final loop, the next
+  round reviews them ("When" there, `--prev` with the previous round's
+  `head`); the go-ahead follows the last round. Your review
   report (navara-code-review step 3) is the one the agent's draft PR
   needs (navara-commit-and-pr, "Flow" step 4); the go-ahead to push says
   it exists, so the agent runs no review of its own.
@@ -241,7 +239,8 @@ An agent's report is a claim. Before reporting it to the user:
   comes, read its worktree.
 - **The first push** is the agent's, after the go-ahead (`BRIEF.md` step
   5: the base's skill changes applied, rebased onto `upstream/main`, the
-  change loop rerun). Check in its report that it did each step.
+  change loop rerun, and the final loop when anything changed since its
+  last one). Check in its report that it did each step.
 - **Updating an open PR** is yours. CI runs on the branch merged with main,
   so a rerun on an old merge does not pick up main's fixes: bring main in
   first. Fetch the PR's branch (the user may have updated it on GitHub,

@@ -9,6 +9,7 @@
 # scripts/skill-eval.mjs puts this case two levels below the plugin root,
 # beside those scripts.
 # test: none, scripts/skill-eval.test.mjs runs it and checks each planted item
+# (review-own-change links to this file)
 set -eu
 plugin=$(cd "$(dirname "$0")/../.." && pwd)
 g() {
