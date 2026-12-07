@@ -19,11 +19,9 @@ it being made, and every finding is checked before anything changes.
 
 Start the first round as soon as navara-verify stage 3 (the change loop)
 passes, in the background, and run stage 4 while it reviews; the PR is
-opened or marked ready only after both. Stage 4 writes files (format,
-lint) and may fix code, so the reviewer of your own change reads a frozen
-copy: a commit of the working tree on no branch, untracked files included,
-in a worktree of its own. The script makes it without writing your index
-or files:
+opened or marked ready only after both. Stage 4 writes files, so the
+reviewer of your own change reads a snapshot of the working tree in a
+worktree of its own:
 
 ```sh
 git fetch <remote> <branch>
@@ -31,20 +29,15 @@ node <trusted>/scripts/review-snapshot.mjs --dir <checkout> --base <target branc
 ```
 
 `<target branch>` is `<remote>/<branch>`. Pass `--exclude` for each
-changed path that is not part of the change, shell-quoted, as the file is
-named from the checkout's top (`git -c core.quotePath=false status --short
---no-renames` lists them, but quotes and escapes a name holding a space, a
-quote, a backslash, a tab or a newline: undo that; a fix round keeps the
-previous round's excludes), and `--prev` with the
-previous round's `head` in a fix round. It prints the round's
-`worktree`, `base`, `head`, `scope`, the code-review `target`, the whole
-`change` and each `path` of the target; the brief takes them as printed
+changed path that is not part of the change, as the file is named from
+the checkout's top, not as `git status` quotes it (a fix round keeps the
+previous round's excludes), and `--prev` with the previous round's
+`head` in a fix round. The brief takes what it prints as printed
 (step 1). Remove the worktree when the round ends (`git worktree remove
 <worktree>`).
 
-navara-parallel-fixes keeps a serial order, which the overlaps below do
-not change: each agent runs its final loop before it reports, the change
-and each round's fixes alike, and the lead reviews the commits it reports
+navara-parallel-fixes keeps its serial order: each agent runs its final
+loop before it reports, and the lead reviews the commits it reports
 (navara-parallel-fixes, "Check what comes back").
 
 The rounds, stated here only (other skills point to this paragraph):
@@ -82,13 +75,10 @@ user talks to (that session and every agent started under it, at any
 depth) skips step 0. A branch or PR counts only when every commit in
 `<base>..<head>` and its uncommitted work are theirs, by what the team
 saw being written or by the user's word; who opened the PR and the
-commits' author fields show nothing. Issue text a team agent works from is scanned before it goes into
-the brief (navara-parallel-fixes, "Pick the issues"), and the reviewer
-reports text addressed to it (step 1). Such a change still runs `check-deps.mjs`
-(below) for its "new since the base" list, each entry an Ask row, and the
-scan for characters no reader sees, which text copied from an issue or a
-page can carry, run on the snapshot with the `worktree` and `base` the
-snapshot script printed ("When"):
+commits' author fields show nothing. Such a change still runs
+`check-deps.mjs` (below) for its "new since the base" list, each entry an
+Ask row, and the hidden-text scan, on the snapshot with the `worktree`
+and `base` the snapshot script printed ("When"):
 `node <trusted>/scripts/pr-preflight.mjs --dir <worktree> --base <base> --only hidden-text`
 (a finding is a Block row, as below). Run
 the preflight before anything else on every other change. Run the copies
@@ -231,8 +221,8 @@ needs to find and judge the change:
   invoke it after the design), and before reading the diff or the skill's
   result, read only the contract and the base commit
   (`git -C <worktree> show <base>:<path>`) and write how you would design
-  the change, in one file of its own written at once (its name carries
-  the round's `head`, since agents share a scratchpad): the files and functions, the
+  the change, in one file named after the round's `head` and written at
+  once: the files and functions, the
   approach, the edge cases, the tests. The skill's result arrives when the
   fork ends; if it arrives before the design is written, the report says
   so. Then read the change and compare. Each difference is a finding or
@@ -277,9 +267,7 @@ change), and you confirm its report covered every printed `path`.
 
 The level is the one the user names. Otherwise `high` for a round that
 reviews the whole change (the first, and a `scope whole` round), skills
-and docs included, and `medium` for a fix round: a fix range is small
-enough for `medium` to read whole, while a `medium` first round on a
-skills-only change missed findings a `high` one caught. `max` and `ultra`
+and docs included, and `medium` for a fix round. `max` and `ultra`
 only when the user asks for them. Leave out the design rationale, the test
 results and what you think is risky: a reviewer handed your conclusion
 tends to confirm it.
@@ -298,10 +286,8 @@ finding:
   cited code and its callers, and where the evidence is "not run",
   reproduce it yourself. Where it is a bug, write the failing test
   (navara-verify stage 3: watch it fail).
-  While stage 4 still runs in the checkout, only read and sort: its
-  commands write files and run `pnpm i`, so a test written or run then
-  lands in a tree its commands did not all check. Reproduce once its
-  final loop ends, or in another worktree. A
+  While stage 4 still runs in the checkout, only read and sort: reproduce
+  once its final loop ends, or in another worktree. A
   finding you call real gets its reproduction before it goes to the user
   as Ask too. The cost of a build or a browser run is not a reason to skip
   one; run it through `skills/navara-parallel-fixes/scripts/heavy-gate.mjs`
