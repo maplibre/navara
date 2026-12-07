@@ -235,22 +235,13 @@ impl Core {
     /// surface for a pinch only.
     #[wasm_bindgen(js_name = nextTouchGesture)]
     pub fn next_touch_gesture(&self, touches: JsValue) -> Option<String> {
-        if self.held.fingers_changed() {
-            return None;
-        }
         let touches: Vec<TouchPosition> = serde_wasm_bindgen::from_value(touches).ok()?;
         let positions: Vec<_> = touches
             .iter()
             .map(|touch| (touch.id, navara_math::Vec2::new(touch.x, touch.y)))
             .collect();
-        let gesture = match self.app.next_touch_gesture(&positions)? {
-            navara_input::TouchGesture::Pinch => "pinch",
-            navara_input::TouchGesture::Spread => "spread",
-            navara_input::TouchGesture::Rotate => "rotate",
-            navara_input::TouchGesture::DoubleSwipe => "doubleSwipe",
-            navara_input::TouchGesture::Swipe => "swipe",
-        };
-        Some(gesture.to_string())
+        next_touch_gesture_name(&self.held, || self.app.next_touch_gesture(&positions))
+            .map(str::to_string)
     }
 
     // The `getBuffer*` getters return zero-copy VIEWS into wasm linear memory
@@ -1371,6 +1362,59 @@ fn build_kind(debug_assertions: bool, debug_feature: bool) -> &'static str {
         (true, _) => "dev",
         (false, true) => "debug",
         (false, false) => "release",
+    }
+}
+
+/// The name of the touch gesture the next frame recognizes, as
+/// [`Core::next_touch_gesture`] gives it: none while a finger landed or
+/// lifted since the last frame, also one lifted and landed again with the
+/// same id, which the fingers the last frame saw cannot tell.
+fn next_touch_gesture_name(
+    held: &navara_input::HeldInputs,
+    recognize: impl FnOnce() -> Option<navara_input::TouchGesture>,
+) -> Option<&'static str> {
+    if held.fingers_changed() {
+        return None;
+    }
+    Some(match recognize()? {
+        navara_input::TouchGesture::Pinch => "pinch",
+        navara_input::TouchGesture::Spread => "spread",
+        navara_input::TouchGesture::Rotate => "rotate",
+        navara_input::TouchGesture::DoubleSwipe => "doubleSwipe",
+        navara_input::TouchGesture::Swipe => "swipe",
+    })
+}
+
+#[cfg(test)]
+mod touch_gesture_tests {
+    use navara_input::{HeldInputs, Input, TouchGesture, TouchInput, TouchState};
+
+    use super::next_touch_gesture_name;
+
+    fn touch(state: TouchState, id: i32) -> Input {
+        Input::Touch(TouchInput {
+            state,
+            position: navara_math::Vec2::ZERO,
+            id,
+        })
+    }
+
+    /// A finger lifted and landed again with the same id before a frame: the
+    /// fingers the last frame saw look the same, but the frame recognizes no
+    /// gesture, so the frontend is told none and measures nothing.
+    #[test]
+    fn no_gesture_for_a_finger_lifted_and_landed_again_before_a_frame() {
+        let spread = || Some(TouchGesture::Spread);
+        let mut held = HeldInputs::default();
+        held.update(&touch(TouchState::Start, 1));
+        held.update(&touch(TouchState::Start, 2));
+        held.frame_ran();
+        assert_eq!(next_touch_gesture_name(&held, spread), Some("spread"));
+        held.update(&touch(TouchState::End, 2));
+        held.update(&touch(TouchState::Start, 2));
+        assert_eq!(next_touch_gesture_name(&held, spread), None);
+        held.frame_ran();
+        assert_eq!(next_touch_gesture_name(&held, spread), Some("spread"));
     }
 }
 

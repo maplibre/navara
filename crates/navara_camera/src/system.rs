@@ -3234,6 +3234,43 @@ mod test {
         }
     }
 
+    /// `moveCamera` while a button is held: no frame of the translation asks
+    /// the gesture's moves for a sample (each would block on a readback of a
+    /// pose already left); the first frame after it ends asks once.
+    #[test]
+    fn a_held_gesture_asks_for_no_sample_while_move_camera_moves_the_camera() {
+        let mut rig = ZoomRig::over_tokyo_bay(2000.);
+        let measured = distance_along_view(&rig.camera());
+        rig.measure(Some(measured));
+        rig.app.world_mut().write_message(CameraEvent::Translate {
+            amount: 20.,
+            direction: CamDirType::Standard(CameraDirection::Forward),
+        });
+        let mut translating = 0;
+        for frame in 0..60 {
+            let before = rig.camera();
+            rig.frame(1000. / 60.);
+            let moved = rig.camera() != before;
+            let running = {
+                let mut inertias = rig.app.world_mut().query::<&CameraInertia>();
+                let inertia = inertias.single(rig.app.world()).expect("one camera");
+                inertia.translate_time < rig.controller().translate_duration
+            };
+            if moved && running {
+                translating += 1;
+                assert!(
+                    !rig.controller().needs_gesture_sample(),
+                    "frame {frame}: a sample asked for while moveCamera moves the camera"
+                );
+            }
+        }
+        assert!(translating > 10, "{translating} frames of the translation");
+        assert!(
+            rig.controller().needs_gesture_sample(),
+            "no sample asked for once the translation ended"
+        );
+    }
+
     /// The Dead Sea shore: the camera 30 m above terrain 430 m below the
     /// ellipsoid, a wheel input whose sample measured the terrain ahead, and
     /// a turn in place of 2 degrees in its frame that takes the point off the

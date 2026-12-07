@@ -47,8 +47,8 @@
 //!   the engine saw it (within [`NEAR_VIEW_RAY`] of its distance times the
 //!   tangent of the angle the ray meets the surface at, or a millimeter). The
 //!   surfaces are the terrain and, for a zoom-in, the balls the frontend knew
-//!   of when it measured that point, but for those a move took the camera
-//!   through since (a zoom-in after backing out through a surface the sample
+//!   of when it measured that point, but for those a move back along the
+//!   view took the camera through since (a zoom-in after backing out through a surface the sample
 //!   measured beyond may enter it, as on main: that is for collision
 //!   detection); a zoom-out backs toward what no sample measures. Without such a point (nothing hit, a point the camera passed,
 //!   or one a jump, a translation or a turn in the input's frame took off the
@@ -56,12 +56,13 @@
 //!   by the ellipsoid below, the engine knows no terrain: the frame then ends
 //!   above the ellipsoid.
 //! - `zoom_in_stays_within_the_point_it_carried`: a zoom-in whose input left
-//!   the engine a point (no translation, flight or follow mode moving the
-//!   camera during it, no translation or jump in its frame) moves the camera
-//!   at most half of the larger of the point's distance along the view ray
-//!   when the input came and when it was sent (the engine bounds a point a
-//!   move took off the ray by the distance it had), also below the
-//!   ellipsoid.
+//!   the engine a point (no translation, flight, follow mode or later
+//!   programmatic move moving the camera during it, no translation or jump in
+//!   its frame) moves the camera at most half of the larger of the point's
+//!   distance along the view ray when the input came and when it was sent
+//!   (the engine bounds a point a move took off the ray by the distance it
+//!   had), plus what a rotation in its frame moves the camera along the view,
+//!   also below the ellipsoid.
 //! - `zoom_in_keeps_moving`: a wheel input of deltaY -100 or less that
 //!   carried such a point at least 10 m beyond the near plane, and whose zoom
 //!   runs its 100 ms with no other input or move (outside follow mode, which
@@ -527,13 +528,17 @@ fn along_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
     (along > 0. && off <= (share * along.max(1.)).max(1e-3)).then_some(along)
 }
 
+/// The ellipsoid's normal at `point`: the local vertical.
+fn vertical_at(point: Vec3) -> Vec3 {
+    (point / (radii(0.) * radii(0.))).normalize()
+}
+
 /// The angle of the camera's right vector out of the plane perpendicular to
 /// the ellipsoid's normal at `point`, in degrees.
 fn roll_at(camera: &Transform, point: Vec3) -> f64 {
-    let normal = (point / (radii(0.) * radii(0.))).normalize();
     camera
         .right()
-        .dot(normal)
+        .dot(vertical_at(point))
         .clamp(-1., 1.)
         .asin()
         .to_degrees()
@@ -745,7 +750,8 @@ struct Zoom {
     /// For `zoom_in_stays_within_the_point_it_carried`: the pose and the
     /// distance the point bounds a zoom-in by.
     within: Option<(Transform, f64)>,
-    /// A translation, a flight or follow mode moved the camera during it.
+    /// A translation, a flight, follow mode or a programmatic move after the
+    /// input's frame moved the camera during it.
     disturbed: bool,
 }
 
@@ -870,7 +876,11 @@ struct Explorer {
     point_arrived: f64,
     /// A rule a gesture move broke before its frame.
     violation: Option<String>,
-    /// The balls a move took the camera through since the frontend measured
+    /// A rotation (its axis and angle) that reaches the engine in the frame
+    /// of the next tilt move, the only programmatic move in it.
+    same_frame_turn: Option<(Vec3, f64)>,
+    /// The balls a move back along the view took the camera through since the
+    /// frontend measured
     /// the sample the engine keeps: a zoom-in after backing out through one
     /// may enter it, as on main (that is for collision detection).
     passed: Vec<usize>,
@@ -903,6 +913,7 @@ impl Explorer {
             point: None,
             point_arrived: 0.,
             violation: None,
+            same_frame_turn: None,
             passed: vec![],
             known_balls: 0,
             zoom: None,
@@ -1094,6 +1105,16 @@ impl Explorer {
         let tilt = self.move_fingers(fingers, Scene::Ground);
         let moved = event.is_some();
         if let Some(event) = event {
+            if let CameraEvent::RotateAroundAxis { axis, angle } = event {
+                // `rotateAround` turns about the vertical where the view ray
+                // meets the ellipsoid.
+                let camera = self.rig.camera();
+                let axis = axis.unwrap_or_else(|| {
+                    let ahead = view_ray_hit(&camera, 0.).unwrap_or(0.);
+                    vertical_at(camera.translation + camera.forward() * ahead)
+                });
+                self.same_frame_turn = Some((axis, angle));
+            }
             self.write(event);
         }
         self.frame_turning(moved, tilt)
@@ -1108,10 +1129,13 @@ impl Explorer {
         let camera = self.rig.camera();
         let near = self.rig.near();
         let along = self.point.and_then(|point| along_view_ray(point, &camera));
+        // A `setCamera` at the camera's own position lifts a camera below the
+        // ellipsoid to it.
         let displaced = matches!(
             moved,
             Some(SameFrameMove::Forward(_) | SameFrameMove::Jump(..))
-        );
+        ) || matches!(moved, Some(SameFrameMove::Pitch(_)))
+            && !above_ellipsoid(camera.translation);
         let past_the_globe = out && view_ray_hit(&camera, 0.).is_none();
         if past_the_globe && self.point.is_some() {
             self.reach.zoom_out_looking_past_the_globe_at_a_surface = true;
@@ -1209,15 +1233,18 @@ impl Explorer {
         // A flight, follow mode or a translation in the frame sets the
         // pivot itself.
         let tilted = tilts && !translated && !flying && !follows && !self.engine_follows();
-        let (asks, left_view, flagged) = {
+        let (left_view, flagged) = {
             let controller = self.rig.controller();
             (
-                controller.needs_gesture_sample(),
                 controller.gesture_anchor_left_view,
                 controller.gesture_anchor_moved,
             )
         };
         let engine_moved = moved || translated || flying || follows || self.engine_follows();
+        // A jump or a translation in the frame moves the camera by more than
+        // a tilt; a rotation in it only turns it.
+        let turn_in_frame = self.same_frame_turn.take();
+        let jumped = engine_moved && !(turn_in_frame.is_some() && !translated);
         if flagged && !flagged_before && !engine_moved {
             return Err(
                 "gesture_point_moves_only_with_the_camera: the engine took the gesture's point for one to take again with no programmatic move in the frame"
@@ -1226,17 +1253,18 @@ impl Explorer {
         }
         if tilted && let Some(gesture) = &mut self.gesture {
             let pivot = self.rig.orbit().pivot;
-            // The tilt keeps the camera looking at its pivot, also after a
-            // programmatic move in the frame.
-            let ahead = (pivot - after.translation).dot(after.forward());
+            // From where the camera was, unless a programmatic move took it
+            // elsewhere in the frame; the tilt keeps it looking at the pivot.
+            let from = if engine_moved { &after } else { &before };
+            let ahead = (pivot - from.translation).dot(from.forward());
             if ahead <= near {
                 return Err(format!(
                     "tilt_pivot_lies_ahead: a tilt frame turned about a point {ahead} m along the view ray, the near plane {near} m"
                 ));
             }
-            // A programmatic move in the frame turns the view itself.
+            // A jump in the frame turns the view itself.
             let turn = before.forward().angle_between(after.forward()).to_degrees();
-            if turn > MAX_TILT_TURN && !engine_moved {
+            if turn > MAX_TILT_TURN && !jumped {
                 return Err(format!(
                     "tilt_turns_the_view_a_little: a tilt frame turned the view by {turn} degrees"
                 ));
@@ -1278,9 +1306,14 @@ impl Explorer {
             }
             // The tilt turns the camera about the pivot's vertical and about
             // its own right: the right vector's angle to the plane level at
-            // the pivot stays.
+            // the pivot stays. A rotation in the frame about another vertical
+            // changes it by at most its angle times the angle between the
+            // two verticals.
             let roll = (roll_at(&after, pivot) - roll_at(&before, pivot)).abs();
-            if roll > 1e-3 && !engine_moved {
+            let turned = turn_in_frame.map_or(0., |(axis, angle)| {
+                angle.abs() * axis.angle_between(vertical_at(pivot)).to_degrees()
+            });
+            if roll > 1e-3 + turned && !jumped {
                 return Err(format!(
                     "tilt_keeps_the_horizon_level: a tilt frame rolled the camera by {roll} degrees"
                 ));
@@ -1304,7 +1337,6 @@ impl Explorer {
             gesture.moved |= flagged;
             gesture.dragged |= left_view;
         }
-        let _ = asks;
         if let Some(zoom) = &mut self.zoom {
             zoom.frames += 1;
             // A turn in the input's frame reached the engine before the zoom:
@@ -1372,7 +1404,10 @@ impl Explorer {
         }
         let follows_now = self.engine_follows();
         if let Some(zoom) = &mut self.zoom {
-            zoom.disturbed |= translated || flying || follows || follows_now;
+            // A programmatic move after the input's frame moves the camera
+            // too.
+            zoom.disturbed |=
+                translated || flying || follows || follows_now || (moved && !input_frame);
         }
         if let Some(zoom) = &self.zoom
             && !zoom.interrupted
@@ -1383,7 +1418,8 @@ impl Explorer {
             self.reach.zoom_in_checked_within_its_point = true;
             self.reach.zoom_below_the_ellipsoid |= !above_ellipsoid(start.translation);
             let moved = moved_forward(&start, &after);
-            // A rotation in the input's frame moves the camera by a little.
+            // The bound includes what a rotation in the input's frame moves
+            // the camera by along the view.
             if moved > 0.51 * bound + 1e-6 {
                 return Err(format!(
                     "zoom_in_stays_within_the_point_it_carried: a zoom-in moved the camera {moved} m toward a point {bound} m away"
@@ -1407,10 +1443,16 @@ impl Explorer {
                 ));
             }
         }
-        let passed: Vec<_> = self
-            .frontend
-            .passed(before.translation, after.translation)
-            .collect();
+        // A zoom-out (or any move back along the view) the camera went back
+        // through a surface by.
+        let backward = (after.translation - before.translation).dot(before.forward()) < 0.;
+        let passed: Vec<_> = if backward {
+            self.frontend
+                .passed(before.translation, after.translation)
+                .collect()
+        } else {
+            vec![]
+        };
         for ball in passed {
             if !self.passed.contains(&ball) {
                 self.passed.push(ball);
@@ -1431,11 +1473,18 @@ impl Explorer {
             self.take_gesture_sample(Some(point));
             self.rig.controller().set_terrain_sample(point, &camera);
         }
+        let mut shift = 0.;
         if let Some(moved) = moved {
             let event = self.same_frame_event(moved);
+            shift = self.rotation_shift(&event);
             self.write(event);
         }
         self.start_zoom(Some(delta), delta > 0., moved);
+        if let Some((_, bound)) = self.zoom.as_mut().and_then(|zoom| zoom.within.as_mut()) {
+            // The rotation moves the camera along the view too, about a pivot
+            // up to kilometers away.
+            *bound += 2. * shift;
+        }
         self.rig.send_wheel(delta);
         self.frame(moved.is_some())
     }
@@ -1447,6 +1496,8 @@ impl Explorer {
                 self.translate_event(CameraDirection::Forward, percent)
             }
             SameFrameMove::Rotate => self.rotate_event(),
+            // `rotateAroundAxis` with an axis turns about the globe's center:
+            // about the axis through the camera, a turn in place.
             SameFrameMove::Turn(tenths) => CameraEvent::RotateAroundAxis {
                 axis: Some(self.rig.camera().translation.normalize()),
                 angle: (tenths as f64 / 10.).to_radians(),
@@ -1468,6 +1519,31 @@ impl Explorer {
                 }
             }
         }
+    }
+
+    /// How far `event`, a rotation, moves the camera along its view ray: about
+    /// the globe's center for a given axis, else about the vertical where the
+    /// view ray meets the ellipsoid.
+    fn rotation_shift(&mut self, event: &CameraEvent) -> f64 {
+        let CameraEvent::RotateAroundAxis { axis, angle } = *event else {
+            return 0.;
+        };
+        let camera = self.rig.camera();
+        let orbit = self.rig.orbit();
+        let (axis, pivot) = match (axis, orbit.fixed_rotation_axis, orbit.fixed_rotation_pivot) {
+            (Some(axis), ..) => (axis.normalize(), Vec3::ZERO),
+            // A rotation goes on about the pivot the first one took.
+            (None, Some(axis), Some(pivot)) => (axis, pivot),
+            (None, ..) => match view_ray_hit(&camera, 0.) {
+                Some(ahead) => {
+                    let pivot = camera.translation + camera.forward() * ahead;
+                    (vertical_at(pivot), pivot)
+                }
+                None => return 0.,
+            },
+        };
+        let turned = pivot + Quat::from_axis_angle(axis, angle) * (camera.translation - pivot);
+        (turned - camera.translation).dot(camera.forward()).max(0.)
     }
 
     /// One frame of auto-rotation: `rotateAround(0.002)` about the surface
