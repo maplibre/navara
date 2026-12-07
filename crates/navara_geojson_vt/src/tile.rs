@@ -382,9 +382,8 @@ fn rewind(tile_ring: &mut TileRing, clockwise: bool) {
     // point `len - 2 - i`, and the closing edge stays the closing edge.
     ring.reverse();
     let edges = &mut tile_ring.clip_edges;
-    if edges.len() == len {
-        edges[..len - 1].reverse();
-    }
+    debug_assert_eq!(edges.len(), len);
+    edges[..len - 1].reverse();
 }
 
 #[cfg(test)]

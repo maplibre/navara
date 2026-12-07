@@ -276,11 +276,15 @@ mod test {
 
     // ── helpers ──────────────────────────────────────────────────────────
 
+    /// A ring no clip cut.
+    fn unclipped(points: Vec<[f64; 2]>) -> TileRing {
+        let clip_edges = vec![false; points.len()];
+        TileRing { points, clip_edges }
+    }
+
     fn polygon_feature(coords: Vec<Vec<[f64; 2]>>) -> TileFeature {
         TileFeature {
-            geometry: TileGeometry::Polygons(vec![
-                coords.into_iter().map(TileRing::from).collect(),
-            ]),
+            geometry: TileGeometry::Polygons(vec![coords.into_iter().map(unclipped).collect()]),
             properties: Arc::new(serde_json::json!({})),
             id: None,
         }
@@ -291,9 +295,7 @@ mod test {
         props: serde_json::Value,
     ) -> TileFeature {
         TileFeature {
-            geometry: TileGeometry::Polygons(vec![
-                coords.into_iter().map(TileRing::from).collect(),
-            ]),
+            geometry: TileGeometry::Polygons(vec![coords.into_iter().map(unclipped).collect()]),
             properties: Arc::new(props),
             id: None,
         }
@@ -723,8 +725,8 @@ mod test {
         // Create a feature with two separate polygon rings
         let feature = TileFeature {
             geometry: TileGeometry::Polygons(vec![
-                vec![poly1_outer.into()],
-                vec![poly2_outer.into()],
+                vec![unclipped(poly1_outer)],
+                vec![unclipped(poly2_outer)],
             ]),
             properties: Arc::new(serde_json::json!({})),
             id: None,
@@ -924,7 +926,7 @@ mod test {
         );
         // A real edge in the buffer, parallel to the tile edge but short of
         // the clip line.
-        let inner = TileRing::from(vec![
+        let inner = unclipped(vec![
             [-40.0, 200.0],
             [100.0, 200.0],
             [100.0, 300.0],
@@ -946,7 +948,7 @@ mod test {
             &[3],
         );
         // The polygon's own edge on the clip line, between its points.
-        let on_line = TileRing::from(vec![
+        let on_line = unclipped(vec![
             [-64.0, 400.0],
             [100.0, 400.0],
             [100.0, 450.0],

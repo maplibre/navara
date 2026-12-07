@@ -395,8 +395,9 @@ export class TileTextureCompositor {
    * fills before any source's ring strokes, so one source's fill does not
    * cover a stroke another draws over its tile: the strokes are the meshes
    * at `STROKE_RENDER_ORDER`, which one source's render draws after its
-   * fills too, so a source alone is drawn in one render. A pick bake has no stencil, so it
-   * draws a clipped layer coarser first, each source after the first
+   * fills too, so a source alone is drawn in one render. A pick bake has no
+   * stencil, so it draws a clipped layer coarser first, each source after
+   * the first, and the first when its tile covers only part of the target,
    * clearing and then drawing its own tile through the scissor, which leaves
    * the same texels to each source as the claims do. A source whose scene
    * hasn't reached the cache yet is skipped; its sub-rect stays

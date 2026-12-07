@@ -146,14 +146,6 @@ pub struct TileRing {
     pub clip_edges: Vec<bool>,
 }
 
-impl From<Vec<[f64; 2]>> for TileRing {
-    /// A ring no clip cut.
-    fn from(points: Vec<[f64; 2]>) -> Self {
-        let clip_edges = vec![false; points.len()];
-        Self { points, clip_edges }
-    }
-}
-
 /// Geometry types for output tiles with coordinates in tile-local space.
 #[derive(Debug, Clone)]
 pub enum TileGeometry {

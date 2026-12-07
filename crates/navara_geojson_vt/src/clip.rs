@@ -362,11 +362,12 @@ fn clip_line(
 
 /// The importance a polygon clip gives a point it makes where it cuts a
 /// ring, when the edge arriving at the point is the polygon's: above every
-/// simplification importance (at most 1), so the point always stays.
+/// zoom's simplification tolerance, so the point always stays.
 pub(crate) const CUT_Z: f64 = 2.0;
 /// [`CUT_Z`] for a point the edge arriving at it reaches along the clip
 /// line: the tile marks that edge as the clip's
-/// ([`crate::types::TileRing::clip_edges`]).
+/// ([`crate::types::TileRing::clip_edges`]). A simplification importance is
+/// a squared distance in [0, 1] space, at most 2, so no other point has it.
 pub(crate) const CLIP_Z: f64 = 3.0;
 
 /// Compute an interpolated intersection point along the segment a→b.
