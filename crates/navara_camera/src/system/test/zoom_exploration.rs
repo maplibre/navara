@@ -95,8 +95,9 @@
 //!   camera's own right, which keep it).
 //!
 //! The exploration runs with `enableCollisionDetection` on and again with it
-//! off. Without it a zoom may pass any surface and steps of at least 10 m,
-//! so `zoom_never_passes_the_surface` and
+//! off. Without it a zoom may pass any surface, and the distance a step
+//! scales with counts as at least 10 m (a -100 notch then moves 2.86 m or
+//! more), so `zoom_never_passes_the_surface` and
 //! `zoom_in_stays_within_the_point_it_carried` are not checked, nor the
 //! reach states only they count ([`NOT_CHECKED_WITHOUT_COLLISION`]); the
 //! other rules are.

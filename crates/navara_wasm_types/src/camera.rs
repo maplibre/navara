@@ -206,7 +206,10 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = autoAdjustNearFar)]
     pub auto_adjust_near_far: Option<bool>,
-    /// The minimum distance (in meters) the camera can zoom in to the Earth surface.
+    /// Minimum distance from the Earth's center (in meters) that zooming,
+    /// moving and tilting can bring the camera to. When the terrain
+    /// exaggeration moves sea level below the ellipsoid, the limit is lowered
+    /// by the same amount so the camera can reach the sunken terrain.
     ///
     /// Default: `WGS84_B_64` (Earth's semi-minor axis, ~6,356,752 meters)
     #[wasm_bindgen(js_name = minimumZoomDistance)]

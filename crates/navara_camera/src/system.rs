@@ -1978,8 +1978,6 @@ mod test {
     impl ZoomRig {
         /// The initial camera of the `styling/geojson-large-draped-polygon`
         /// example, `height` meters above Tokyo Bay.
-        /// The initial camera of the `styling/geojson-large-draped-polygon`
-        /// example, `height` meters above Tokyo Bay.
         fn over_tokyo_bay(height: f64) -> Self {
             Self::over_tokyo_bay_at(height, -41.)
         }

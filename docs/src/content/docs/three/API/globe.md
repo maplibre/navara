@@ -108,7 +108,7 @@ view.globe.color = new Color().setStyle("#2d3436");
 
 **Type:** `boolean`
 
-**Description:** Whether to hide underground geometry. Controls the display when the camera goes below the globe surface. Wheel and pinch zoom pass the surface at the center of the view only with the camera option [`enableCollisionDetection`](../camera/#options) set to `false`. :since[0.3.2]
+**Description:** Whether to hide underground geometry. Controls the display when the camera goes below the globe surface. Wheel and pinch zoom take the camera down through the surface at the center of the view only with the camera option [`enableCollisionDetection`](../camera/#options) set to `false`. With `true`, a zoom-out brings a camera that is already below the ellipsoid and looks down back above it. :since[0.3.2]
 
 **Default:** `true`
 
