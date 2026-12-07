@@ -185,6 +185,13 @@ slot:
     after its fills by that render order, so a slot of one source takes one
     `render()`; a slot of several renders each source holding both fills and
     strokes twice, and three resolves the multisampled target after each.
+    On Geographic terrain, while a finer tile's neighbour is still loading
+    (or failed to load), a terrain tile drapes the finer tile and a coarse
+    ancestor together, so the ancestor's outline shows over the finer
+    tile's fill until the neighbour is built. It shows only where the two
+    levels' shapes differ (zoom-generalized vector tiles); drawing each
+    source's fills and strokes together would instead cut the ancestor's
+    outline where the finer tile's buffered fill reaches.
     The lines it draws from polygon rings come without the
     edges the tile clip drew, as those would show inside the neighbor's
     square. A GeoJSON source's clip marks them (`TileRing::clip_edges`, read
