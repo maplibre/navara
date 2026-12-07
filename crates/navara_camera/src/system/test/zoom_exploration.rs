@@ -32,9 +32,11 @@
 //! ahead (also when the view misses the globe); or nothing. Programmatic
 //! moves (`moveCamera`, `setCamera`, `lookAt`, `flyTo`, auto-rotation, follow
 //! mode) come between inputs, and in the frame of an input after its sample
-//! was measured (also a `setCamera` that only pitches the view). Cases start
-//! looking down, looking up from just above the terrain, at a grazing view,
-//! or level at a face.
+//! was measured (also a `setCamera` that only pitches the view, a turn in
+//! place, and auto-rotation in each frame of a tilt). Cases start looking
+//! down, looking up from just above the terrain, at a grazing view, level at
+//! a face, or over terrain 430 m below sea level, the camera below the
+//! ellipsoid.
 //!
 //! Rules, each failure message starting with its name:
 //!
@@ -45,12 +47,21 @@
 //!   the engine saw it (within [`NEAR_VIEW_RAY`] of its distance times the
 //!   tangent of the angle the ray meets the surface at, or a millimeter). The
 //!   surfaces are the terrain and, for a zoom-in, the balls the frontend knew
-//!   of when it measured that point; a zoom-out backs toward what no sample
-//!   measures. Without such a point (nothing hit, a point the camera passed,
+//!   of when it measured that point, but for those a move took the camera
+//!   through since (a zoom-in after backing out through a surface the sample
+//!   measured beyond may enter it, as on main: that is for collision
+//!   detection); a zoom-out backs toward what no sample measures. Without such a point (nothing hit, a point the camera passed,
 //!   or one a jump, a translation or a turn in the input's frame took off the
 //!   ray), and for a zoom-out looking past the globe, which the engine bounds
 //!   by the ellipsoid below, the engine knows no terrain: the frame then ends
 //!   above the ellipsoid.
+//! - `zoom_in_stays_within_the_point_it_carried`: a zoom-in whose input left
+//!   the engine a point (no translation, flight or follow mode moving the
+//!   camera during it, no translation or jump in its frame) moves the camera
+//!   at most half of the larger of the point's distance along the view ray
+//!   when the input came and when it was sent (the engine bounds a point a
+//!   move took off the ray by the distance it had), also below the
+//!   ellipsoid.
 //! - `zoom_in_keeps_moving`: a wheel input of deltaY -100 or less that
 //!   carried such a point at least 10 m beyond the near plane, and whose zoom
 //!   runs its 100 ms with no other input or move (outside follow mode, which
@@ -60,10 +71,23 @@
 //!   the camera (a two-finger move the engine takes for one, a right-button
 //!   or ctrl+left drag; no flight, follow mode or translation in the frame)
 //!   turns it about the point the previous such frame turned about, unless a
-//!   programmatic move or a drag came between; about the point the press
-//!   that started the gesture measured, or the one a move brought after a
-//!   programmatic move, unless a drag came since; and it does not take the
-//!   gesture's point off the view ray.
+//!   programmatic move, a drag or a zoom past the point came between; about
+//!   the point the press that started the gesture measured, or the one a
+//!   move brought after a programmatic move, unless a drag or a zoom past it
+//!   came since or a programmatic move keeps it to be taken again (the
+//!   ellipsoid ahead stands in); and it does not take the gesture's point off
+//!   the view ray.
+//! - `tilt_pivot_lies_ahead`: such a frame turns the camera about a point
+//!   beyond the near plane along its view ray, and
+//!   `tilt_turns_the_view_a_little`: by at most [`MAX_TILT_TURN`] degrees
+//!   when no programmatic move turns it in the frame (a zoom past the
+//!   gesture's point flipped the view).
+//! - `gesture_point_moves_only_with_the_camera`: the engine takes the
+//!   gesture's point for one to take again only in a frame a programmatic
+//!   move, a translation, a flight or follow mode moved the camera; and
+//!   `no_gesture_sample_during_an_animation`: it asks a gesture move for a
+//!   sample only while no flight, follow mode or translation moves the
+//!   camera.
 //! - `tilt_keeps_the_horizon_level`: such a frame does not change the angle
 //!   of the camera's right vector to the plane level at the pivot by more
 //!   than 0.001 degrees (the tilt turns about the pivot's vertical and the
@@ -90,6 +114,11 @@ const FRAME: f64 = 1000. / 60.;
 const MAX_AGE_MS: f64 = 250.;
 /// Frames a readback takes to land.
 const REFRESH_FRAMES: u32 = 2;
+/// Where the terrain stands when a case starts below sea level, in meters
+/// above the ellipsoid.
+const BELOW_SEA_LEVEL: f64 = -430.;
+/// How far one tilt frame may turn the view, in degrees.
+const MAX_TILT_TURN: f64 = 15.;
 /// How far ahead a [`Scene::Facade`] is, in meters.
 const FACADE: f64 = 30.;
 /// About how far a `moveCamera` of amount 1 moves the camera at 60 fps over
@@ -141,15 +170,28 @@ impl Start {
         }
     }
 
-    /// `setCamera` to `height` meters above the terrain at the start's pitch.
+    /// `setCamera` to `height` meters above the terrain at the start's pitch;
+    /// below the ellipsoid, as a target the camera looks at from 1 km (a
+    /// camera position is set no lower than the ellipsoid).
     fn change(self, height: f64) -> CameraEvent {
+        let orientation = Some(CameraOrientation {
+            heading: Some(-70.),
+            pitch: Some(self.pitch),
+            roll: Some(0.),
+        });
+        let height = self.raise + height;
+        if height < 0. {
+            let distance = 1000.;
+            let target = height + distance * self.pitch.to_radians().sin();
+            return CameraEvent::Change {
+                position: Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, target)),
+                orientation,
+                distance: Some(distance),
+            };
+        }
         CameraEvent::Change {
-            position: Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, self.raise + height)),
-            orientation: Some(CameraOrientation {
-                heading: Some(-70.),
-                pitch: Some(self.pitch),
-                roll: Some(0.),
-            }),
+            position: Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, height)),
+            orientation,
             distance: None,
         }
     }
@@ -192,6 +234,9 @@ enum SameFrameMove {
     /// `setCamera` where the camera is, pitched down by this many tenths of
     /// a degree.
     Pitch(u8),
+    /// `rotateAroundAxis` about the vertical at the camera by this many
+    /// tenths of a degree: a turn in place, also below the ellipsoid.
+    Turn(u8),
 }
 
 #[derive(Clone, Debug)]
@@ -278,6 +323,14 @@ enum Step {
     },
     /// A move and a wheel event of deltaY -100 in one frame.
     MoveThenZoom(SameFrameMove),
+    /// A move and a two-finger tilt move in one frame; the fingers come down
+    /// first when none are.
+    MoveThenTilt(SameFrameMove),
+    /// Auto-rotation and a two-finger tilt move in each of `frames` frames.
+    AutoRotateTilt(u8),
+    /// The fingers come down measuring `scene` while a wheel zoom whose
+    /// sample hit nothing runs on, 20 frames, then a tilt move.
+    ZoomThroughPress(Scene),
     /// Auto-rotation ([`Explorer::rotate_event`]) each frame for `frames`
     /// frames, with a wheel event of deltaY -100 every `gap` frames.
     AutoRotate {
@@ -325,6 +378,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         (generate_jump(), 10u16..=3000)
             .prop_map(|(jump, height)| SameFrameMove::Jump(jump, height)),
         (2u8..=20).prop_map(SameFrameMove::Pitch),
+        (2u8..=20).prop_map(SameFrameMove::Turn),
     ];
     prop_oneof![
         3 => (wheel(), generate_scene()).prop_map(|(delta, scene)| Step::Wheel { delta, scene }),
@@ -349,7 +403,10 @@ fn generate_step() -> impl Strategy<Value = Step> {
         3 => (direction, 1u8..=200, prop_oneof![2 => Just(1u8), 1 => 2u8..=29, 2 => Just(30u8)])
             .prop_map(|(direction, percent, frames)| Step::Translate { direction, percent, frames }),
         2 => (generate_jump(), 10u16..=3000).prop_map(|(jump, height)| Step::Jump { jump, height }),
-        2 => same_frame_move.prop_map(Step::MoveThenZoom),
+        2 => same_frame_move.clone().prop_map(Step::MoveThenZoom),
+        2 => same_frame_move.prop_map(Step::MoveThenTilt),
+        1 => (2u8..=20).prop_map(Step::AutoRotateTilt),
+        3 => generate_scene().prop_map(Step::ZoomThroughPress),
         2 => (8u8..=40, 7u8..=12).prop_map(|(frames, gap)| Step::AutoRotate { frames, gap }),
         1 => any::<bool>().prop_map(Step::Follow),
         1 => Just(Step::RefreshLands),
@@ -362,33 +419,49 @@ fn generate_start() -> impl Strategy<Value = Start> {
         prop::sample::select(vec![30., 100., 500., 2000.]),
         prop::sample::select(vec![-41., -80.]),
         Just(None),
+        Just(false),
     );
-    let looking_up = (prop::sample::select(vec![1.7, 5.]), Just(20.), Just(None));
+    let looking_up = (
+        prop::sample::select(vec![1.7, 5.]),
+        Just(20.),
+        Just(None),
+        Just(false),
+    );
     let grazing = (
         Just(10.),
         prop::sample::select(vec![-0.5, -0.2]),
         Just(None),
+        Just(false),
     );
     // Level at a face: at pitch 0 the view ray misses the globe.
     let level = (
         prop::sample::select(vec![10., 1800.]),
         prop::sample::select(vec![0., 1., -1.]),
         prop::sample::select(vec![FACADE, 520., 1384.]).prop_map(Some),
+        Just(false),
+    );
+    // Over terrain below sea level (the Dead Sea shore, 430 m below the
+    // ellipsoid): the camera is below the ellipsoid too.
+    let below = (
+        prop::sample::select(vec![30., 100.]),
+        prop::sample::select(vec![-41., -10.]),
+        Just(None),
+        Just(true),
     );
     // The texel the pick reads, `floor(center * dpr) + 0.5` device pixels
     // across: up to half a device pixel either way of the center.
     let offset = || prop::sample::select(vec![-0.45, -0.25, 0., 0.25, 0.5]);
     (
-        prop_oneof![3 => looking_down, 1 => looking_up, 1 => grazing, 2 => level],
+        prop_oneof![3 => looking_down, 1 => looking_up, 1 => grazing, 2 => level, 2 => below],
         prop_oneof![1 => Just(0.), 2 => Just(300.)],
         prop::sample::select(vec![1., 2., 3.]),
         offset(),
         offset(),
     )
-        .prop_map(|((height, pitch, wall), raise, dpr, x, y)| Start {
+        .prop_map(|((height, pitch, wall, below), raise, dpr, x, y)| Start {
             height,
             pitch,
-            raise,
+            raise: if below { BELOW_SEA_LEVEL } else { raise },
             wall,
             texel: (x / dpr, y / dpr),
         })
@@ -554,10 +627,30 @@ impl Frontend {
     /// balls: the ones there were when a sample was measured, of which the
     /// engine can know.
     fn outside_known(&self, point: Vec3, known: usize) -> bool {
+        self.outside_known_but(point, known, &[])
+    }
+
+    /// [`Self::outside_known`], but for the balls of `passed`.
+    fn outside_known_but(&self, point: Vec3, known: usize, passed: &[usize]) -> bool {
         above(point, self.raise)
             && self.balls[..known]
                 .iter()
-                .all(|(center, radius)| (point - *center).length() > *radius)
+                .enumerate()
+                .filter(|(i, _)| !passed.contains(i))
+                .all(|(_, (center, radius))| (point - *center).length() > *radius)
+    }
+
+    /// The balls the camera went through moving from `from` to `to`.
+    fn passed(&self, from: Vec3, to: Vec3) -> impl Iterator<Item = usize> + '_ {
+        let (path, length) = ((to - from).normalize_or_zero(), from.distance(to));
+        self.balls
+            .iter()
+            .enumerate()
+            .filter(move |(_, (center, radius))| {
+                let along = (*center - from).dot(path).clamp(0., length);
+                (from + path * along).distance(*center) < *radius
+            })
+            .map(|(i, _)| i)
     }
 
     /// Measures the center of the view of `camera` with `scene` there,
@@ -649,6 +742,11 @@ struct Zoom {
     pinch: bool,
     /// A programmatic move reached the engine in the input's frame.
     moved: Option<SameFrameMove>,
+    /// For `zoom_in_stays_within_the_point_it_carried`: the pose and the
+    /// distance the point bounds a zoom-in by.
+    within: Option<(Transform, f64)>,
+    /// A translation, a flight or follow mode moved the camera during it.
+    disturbed: bool,
 }
 
 macro_rules! reach_states {
@@ -719,6 +817,18 @@ reach_states! {
     tilt_after_a_drag_in_the_gesture,
     /// `tilt_keeps_its_pivot` checked at a level view on a measured face.
     tilt_at_a_level_view,
+    /// A tilt checked in the frame a programmatic move reached the engine.
+    tilt_in_the_frame_of_a_programmatic_move,
+    /// A tilt checked after a zoom took the camera past the gesture's point.
+    tilt_after_the_camera_passed_its_point,
+    /// A gesture move while a flight, follow mode or a translation moved the
+    /// camera.
+    gesture_move_during_an_animation,
+    /// `zoom_in_stays_within_the_point_it_carried` checked.
+    zoom_in_checked_within_its_point,
+    /// `zoom_in_stays_within_the_point_it_carried` checked below the
+    /// ellipsoid.
+    zoom_below_the_ellipsoid,
 }
 
 /// The gesture the buttons or fingers held down make, for
@@ -739,6 +849,8 @@ struct Gesture {
     dragged: bool,
     /// The gesture took its point again after a programmatic move.
     retaken: bool,
+    /// It took its point again since the last checked tilt frame.
+    retaken_since_tilt: bool,
 }
 
 struct Explorer {
@@ -754,6 +866,14 @@ struct Explorer {
     /// The point the engine keeps: the last one sent, and how many balls
     /// there were when it was measured.
     point: Option<Vec3>,
+    /// The point's distance along the view ray when it was sent.
+    point_arrived: f64,
+    /// A rule a gesture move broke before its frame.
+    violation: Option<String>,
+    /// The balls a move took the camera through since the frontend measured
+    /// the sample the engine keeps: a zoom-in after backing out through one
+    /// may enter it, as on main (that is for collision detection).
+    passed: Vec<usize>,
     known_balls: usize,
     zoom: Option<Zoom>,
     /// A translation moved the camera while the fingers were down.
@@ -781,6 +901,9 @@ impl Explorer {
             fingers: None,
             follow: false,
             point: None,
+            point_arrived: 0.,
+            violation: None,
+            passed: vec![],
             known_balls: 0,
             zoom: None,
             translated_in_gesture: false,
@@ -842,9 +965,13 @@ impl Explorer {
         let (point, known) = self.frontend.get(scene, &camera);
         self.known_balls = known;
         self.point = point;
+        self.point_arrived = point.map_or(0., |point| {
+            (point - camera.translation).dot(camera.forward())
+        });
         let measured_now = self.frontend.sample.map(|(_, pose, ..)| pose);
         if measured_now != measured_before {
             self.zoomed_out_since_sample = false;
+            self.passed.clear();
         }
         point
     }
@@ -863,6 +990,7 @@ impl Explorer {
                 moved: false,
                 dragged: false,
                 retaken: false,
+                retaken_since_tilt: false,
             });
         } else {
             self.take_gesture_sample(sample);
@@ -878,7 +1006,23 @@ impl Explorer {
     /// the surfaces already there.
     fn gesture_sample(&mut self) -> Option<Option<Vec3>> {
         let asks = self.held.any() && self.rig.controller().needs_gesture_sample();
+        let animating = self.animating();
+        self.reach.gesture_move_during_an_animation |= animating && self.held.any();
+        if asks && animating && self.violation.is_none() {
+            self.violation = Some(
+                "no_gesture_sample_during_an_animation: the engine asked a gesture move for a sample while a flight, follow mode or a translation moved the camera"
+                    .into(),
+            );
+        }
         asks.then(|| self.sample(Scene::Ground))
+    }
+
+    /// Whether a flight, follow mode or a translation moves the camera.
+    fn animating(&mut self) -> bool {
+        let (translate, translate_time, ..) = self.inertia();
+        let translating =
+            translate != Vec3::ZERO && translate_time < self.rig.controller().translate_duration;
+        self.flying() || self.engine_follows() || translating
     }
 
     /// As `Core.input` does with a sample a gesture move carries: the held
@@ -894,6 +1038,7 @@ impl Explorer {
                 gesture.point = point;
                 gesture.moved = true;
                 gesture.retaken = true;
+                gesture.retaken_since_tilt = true;
             }
         }
     }
@@ -904,6 +1049,9 @@ impl Explorer {
         &mut self,
         fingers: [navara_math::Vec2; 2],
     ) -> Option<navara_input::TouchGesture> {
+        if self.held.fingers_changed() {
+            return None;
+        }
         let positions = [(0, fingers[0]), (1, fingers[1])];
         self.rig
             .app
@@ -931,6 +1079,24 @@ impl Explorer {
             self.input(input, sample);
         }
         matches!(gesture, Some(DoubleSwipe | Rotate))
+    }
+
+    /// A two-finger tilt move of the fingers at `fingers`, with `event`
+    /// reaching the engine in the same frame.
+    fn tilt_fingers(
+        &mut self,
+        mut fingers: [navara_math::Vec2; 2],
+        event: Option<CameraEvent>,
+    ) -> Result<(), String> {
+        for finger in &mut fingers {
+            finger.y += 4.;
+        }
+        let tilt = self.move_fingers(fingers, Scene::Ground);
+        let moved = event.is_some();
+        if let Some(event) = event {
+            self.write(event);
+        }
+        self.frame_turning(moved, tilt)
     }
 
     fn write(&mut self, event: CameraEvent) {
@@ -964,6 +1130,13 @@ impl Explorer {
             }
             _ => None,
         };
+        // The engine bounds a zoom-in by the distance to the point it keeps
+        // while the point lies near the view ray, else by the nearer of the
+        // distance it had when it arrived and the surface it knows.
+        let within = self.point.filter(|_| !out && !displaced).map(|point| {
+            let along = (point - camera.translation).dot(camera.forward());
+            (camera, self.point_arrived.max(along))
+        });
         self.zoom = Some(Zoom {
             point: self.point,
             known_balls: if out { 0 } else { self.known_balls },
@@ -973,6 +1146,8 @@ impl Explorer {
             interrupted: false,
             pinch: wheel.is_none(),
             moved,
+            within,
+            disturbed: !applies,
         });
         if out {
             self.zoomed_out_since_sample = true;
@@ -988,16 +1163,33 @@ impl Explorer {
     /// [`Self::frame`], in which the held gesture tilts or rotates the
     /// camera when `tilts`.
     fn frame_turning(&mut self, moved: bool, tilts: bool) -> Result<(), String> {
+        if let Some(violation) = self.violation.take() {
+            return Err(violation);
+        }
         if moved && let Some(gesture) = &mut self.gesture {
             gesture.moved = true;
         }
         let before = self.rig.camera();
+        let (flagged_before, left_view_before) = {
+            let controller = self.rig.controller();
+            (
+                controller.gesture_anchor_moved,
+                controller.gesture_anchor_left_view,
+            )
+        };
+        let near = self.rig.near();
+        let passed_anchor = self
+            .rig
+            .controller()
+            .gesture_anchor
+            .is_some_and(|(point, _)| (point - before.translation).dot(before.forward()) <= near);
         let (_, translate_before, _, zoom_time_before) = self.inertia();
         let flying = self.flying();
         let follows = self.engine_follows();
         let zoom_duration = self.rig.controller().zoom_inertia_duration();
         let input_frame = self.zoom.as_ref().is_some_and(|z| z.frames == 0);
         self.rig.frame(FRAME);
+        self.held.frame_ran();
         self.frontend.tick();
         self.read_flight_ends();
         let after = self.rig.camera();
@@ -1017,34 +1209,68 @@ impl Explorer {
         // A flight, follow mode or a translation in the frame sets the
         // pivot itself.
         let tilted = tilts && !translated && !flying && !follows && !self.engine_follows();
-        let (asks, left_view) = {
+        let (asks, left_view, flagged) = {
             let controller = self.rig.controller();
             (
                 controller.needs_gesture_sample(),
                 controller.gesture_anchor_left_view,
+                controller.gesture_anchor_moved,
             )
         };
+        let engine_moved = moved || translated || flying || follows || self.engine_follows();
+        if flagged && !flagged_before && !engine_moved {
+            return Err(
+                "gesture_point_moves_only_with_the_camera: the engine took the gesture's point for one to take again with no programmatic move in the frame"
+                    .into(),
+            );
+        }
         if tilted && let Some(gesture) = &mut self.gesture {
             let pivot = self.rig.orbit().pivot;
+            // The tilt keeps the camera looking at its pivot, also after a
+            // programmatic move in the frame.
+            let ahead = (pivot - after.translation).dot(after.forward());
+            if ahead <= near {
+                return Err(format!(
+                    "tilt_pivot_lies_ahead: a tilt frame turned about a point {ahead} m along the view ray, the near plane {near} m"
+                ));
+            }
+            // A programmatic move in the frame turns the view itself.
+            let turn = before.forward().angle_between(after.forward()).to_degrees();
+            if turn > MAX_TILT_TURN && !engine_moved {
+                return Err(format!(
+                    "tilt_turns_the_view_a_little: a tilt frame turned the view by {turn} degrees"
+                ));
+            }
             if let Some(last) = gesture.pivot
                 && pivot.distance(last) > 1e-6
-                && !(gesture.moved || gesture.dragged)
+                && !(flagged || gesture.retaken_since_tilt || gesture.dragged || passed_anchor)
             {
                 return Err(format!(
                     "tilt_keeps_its_pivot: a tilt frame turned about a point {} m from the last one, with no programmatic move or drag between",
                     pivot.distance(last)
                 ));
             }
+            // A programmatic move may leave the tilt a point of the ellipsoid
+            // to turn about until a gesture move brings a sample: the engine
+            // keeps the point to be taken again, and asks for one once no
+            // flight, follow mode or translation moves the camera on.
             if !gesture.dragged
+                && !passed_anchor
                 && let Some(expected) = gesture.point
                 && pivot.distance(expected) > 1e-6
+                && !flagged
             {
                 return Err(format!(
-                    "tilt_keeps_its_pivot: a tilt frame turned about a point {} m from the one the gesture measured",
-                    pivot.distance(expected)
+                    "tilt_keeps_its_pivot: a tilt frame turned about a point {} m from the one the gesture measured{}",
+                    pivot.distance(expected),
+                    if gesture.moved {
+                        ", and the engine no longer asks for a sample after the programmatic move"
+                    } else {
+                        ""
+                    }
                 ));
             }
-            if left_view {
+            if left_view && !left_view_before {
                 return Err(
                     "tilt_keeps_its_pivot: a tilt frame took the gesture's point off the view ray"
                         .into(),
@@ -1054,8 +1280,7 @@ impl Explorer {
             // its own right: the right vector's angle to the plane level at
             // the pivot stays.
             let roll = (roll_at(&after, pivot) - roll_at(&before, pivot)).abs();
-
-            if roll > 1e-3 {
+            if roll > 1e-3 && !engine_moved {
                 return Err(format!(
                     "tilt_keeps_the_horizon_level: a tilt frame rolled the camera by {roll} degrees"
                 ));
@@ -1066,16 +1291,20 @@ impl Explorer {
             reach.tilt_after_a_programmatic_move |= gesture.moved && gesture.retaken;
             reach.tilt_after_a_drag_in_the_gesture |= gesture.dragged;
             reach.tilt_at_a_level_view |= self.start.wall.is_some() && gesture.point.is_some();
-            if gesture.dragged {
+            reach.tilt_in_the_frame_of_a_programmatic_move |= moved;
+            reach.tilt_after_the_camera_passed_its_point |= passed_anchor;
+            if gesture.dragged || passed_anchor {
                 gesture.point = None;
             }
             gesture.pivot = Some(pivot);
-            gesture.moved = false;
+            gesture.moved = flagged;
             gesture.dragged = false;
+            gesture.retaken_since_tilt = false;
         } else if let Some(gesture) = &mut self.gesture {
-            gesture.moved |= asks;
+            gesture.moved |= flagged;
             gesture.dragged |= left_view;
         }
+        let _ = asks;
         if let Some(zoom) = &mut self.zoom {
             zoom.frames += 1;
             // A turn in the input's frame reached the engine before the zoom:
@@ -1084,7 +1313,7 @@ impl Explorer {
             if input_frame
                 && matches!(
                     zoom.moved,
-                    Some(SameFrameMove::Rotate | SameFrameMove::Pitch(_))
+                    Some(SameFrameMove::Rotate | SameFrameMove::Pitch(_) | SameFrameMove::Turn(_))
                 )
             {
                 zoom.measured &= zoom
@@ -1120,16 +1349,18 @@ impl Explorer {
                         before.forward().dot(normal).abs() < 2f64.to_radians().sin();
                     reach.zoom_at_a_level_view |= view_ray_hit(&before, 0.).is_none();
                 }
-                if !self
-                    .frontend
-                    .outside_known(after.translation, zoom.known_balls)
-                {
+                if !self.frontend.outside_known_but(
+                    after.translation,
+                    zoom.known_balls,
+                    &self.passed,
+                ) {
                     return Err(format!(
                         "zoom_never_passes_the_surface: a frame of the zoom started {} frames ago took the camera into a surface",
                         zoom.frames - 1
                     ));
                 }
-            } else if above_ellipsoid(before.translation) {
+            } else if raise >= 0. && above_ellipsoid(before.translation) {
+                // The engine knows the ellipsoid; below sea level, nothing.
                 reach.zoom_in_the_frame_of_a_jump |= input_frame && zoom.moved.is_some();
                 if !above_ellipsoid(after.translation) {
                     return Err(format!(
@@ -1137,6 +1368,26 @@ impl Explorer {
                         zoom.frames - 1
                     ));
                 }
+            }
+        }
+        let follows_now = self.engine_follows();
+        if let Some(zoom) = &mut self.zoom {
+            zoom.disturbed |= translated || flying || follows || follows_now;
+        }
+        if let Some(zoom) = &self.zoom
+            && !zoom.interrupted
+            && !zoom.disturbed
+            && zoom.frames <= 8
+            && let Some((start, bound)) = zoom.within
+        {
+            self.reach.zoom_in_checked_within_its_point = true;
+            self.reach.zoom_below_the_ellipsoid |= !above_ellipsoid(start.translation);
+            let moved = moved_forward(&start, &after);
+            // A rotation in the input's frame moves the camera by a little.
+            if moved > 0.51 * bound + 1e-6 {
+                return Err(format!(
+                    "zoom_in_stays_within_the_point_it_carried: a zoom-in moved the camera {moved} m toward a point {bound} m away"
+                ));
             }
         }
         if let Some(zoom) = &self.zoom
@@ -1154,6 +1405,15 @@ impl Explorer {
                 return Err(format!(
                     "zoom_in_keeps_moving: a zoom-in moved {moved} m toward a point {along} m away"
                 ));
+            }
+        }
+        let passed: Vec<_> = self
+            .frontend
+            .passed(before.translation, after.translation)
+            .collect();
+        for ball in passed {
+            if !self.passed.contains(&ball) {
+                self.passed.push(ball);
             }
         }
         Ok(())
@@ -1187,6 +1447,10 @@ impl Explorer {
                 self.translate_event(CameraDirection::Forward, percent)
             }
             SameFrameMove::Rotate => self.rotate_event(),
+            SameFrameMove::Turn(tenths) => CameraEvent::RotateAroundAxis {
+                axis: Some(self.rig.camera().translation.normalize()),
+                angle: (tenths as f64 / 10.).to_radians(),
+            },
             SameFrameMove::Jump(jump, height) => self.jump_event(jump, height),
             SameFrameMove::Pitch(tenths) => {
                 let camera = self.rig.camera();
@@ -1543,6 +1807,33 @@ impl Explorer {
                 self.frame(true)?;
             }
             Step::MoveThenZoom(moved) => self.wheel(-100., Scene::Ground, Some(moved))?,
+            Step::MoveThenTilt(moved) => {
+                let fingers = match self.fingers {
+                    Some(fingers) => fingers,
+                    None => self.fingers_down(Scene::Ground)?,
+                };
+                let event = self.same_frame_event(moved);
+                self.tilt_fingers(fingers, Some(event))?;
+            }
+            Step::AutoRotateTilt(frames) => {
+                for _ in 0..frames {
+                    let fingers = match self.fingers {
+                        Some(fingers) => fingers,
+                        None => self.fingers_down(Scene::Ground)?,
+                    };
+                    let event = self.rotate_event();
+                    self.tilt_fingers(fingers, Some(event))?;
+                }
+            }
+            Step::ZoomThroughPress(scene) => {
+                self.lift()?;
+                self.wheel(-1000., Scene::Miss, None)?;
+                let fingers = self.fingers_down(scene)?;
+                for _ in 0..20 {
+                    self.frame(false)?;
+                }
+                self.tilt_fingers(fingers, None)?;
+            }
             Step::AutoRotate { frames, gap } => {
                 for frame in 0..frames {
                     if frame % gap == gap - 1 {
@@ -1827,5 +2118,120 @@ fn two_wheel_notches_at_a_level_view_stay_outside_the_face() {
                 );
             }
         }
+    }
+}
+
+/// `moveCamera` takes the camera past a wall the frontend measured, a
+/// zoom-out backs it out through the wall, and a zoom-in served the sample
+/// measured beyond it (the camera moved only along the view ray since, so the
+/// cache keeps it) may enter the wall again, as on main: stopping at a
+/// surface the camera backed out through is for collision detection. It
+/// enters no other surface. Shrunk from one of the review's random seeds
+/// 273209420 and 1875510140 (on beb7f1d0's generator).
+#[test]
+fn a_zoom_in_after_backing_out_through_a_wall_enters_no_other_surface() {
+    use CameraDirection::Forward;
+    let start = Start {
+        wall: Some(1384.),
+        texel: (-0.45, 0.),
+        ..Start::at(10., 0., 300.)
+    };
+    let steps = [
+        Step::Pinch {
+            dx: 12,
+            scene: Scene::Facade,
+        },
+        Step::TranslateInGesture {
+            scene: Scene::Ground,
+            percent: 39,
+            frames: 8,
+        },
+        Step::Pinch {
+            dx: 13,
+            scene: Scene::Ground,
+        },
+        Step::TwoFingerTurn(-5),
+        Step::MoveThenZoom(SameFrameMove::Forward(1)),
+        Step::TranslateInGesture {
+            scene: Scene::Facade,
+            percent: 167,
+            frames: 30,
+        },
+        Step::TranslateInGesture {
+            scene: Scene::Ground,
+            percent: 79,
+            frames: 8,
+        },
+        Step::TranslateInGesture {
+            scene: Scene::Ground,
+            percent: 62,
+            frames: 14,
+        },
+        Step::Wheel {
+            delta: -300.,
+            scene: Scene::Ground,
+        },
+        Step::Translate {
+            direction: Forward,
+            percent: 116,
+            frames: 1,
+        },
+        Step::Wheel {
+            delta: 1000.,
+            scene: Scene::Facade,
+        },
+        Step::OutAndIn {
+            notches: 6,
+            delta: 100.,
+        },
+    ];
+    if let Err(e) = run_case(start, &steps) {
+        panic!("{e}");
+    }
+}
+
+/// The other shrunk case of the same contract, at a level view along a
+/// face 520 m ahead.
+#[test]
+fn a_zoom_in_after_backing_out_at_a_level_view_enters_no_other_surface() {
+    let start = Start {
+        wall: Some(520.),
+        texel: (-0.45, -0.45),
+        ..Start::at(1800., 0., 0.)
+    };
+    let steps = [
+        Step::Pinch {
+            dx: 19,
+            scene: Scene::Facade,
+        },
+        Step::Pinch {
+            dx: 28,
+            scene: Scene::Ground,
+        },
+        Step::MoveThenZoom(SameFrameMove::Forward(1)),
+        Step::Pinch {
+            dx: -9,
+            scene: Scene::Ground,
+        },
+        Step::AutoRotate { frames: 21, gap: 7 },
+        Step::RefreshLands,
+        Step::TouchStart(Scene::Ground),
+        Step::Pinch {
+            dx: 1,
+            scene: Scene::Ground,
+        },
+        Step::MouseDrag {
+            dx: 0,
+            dy: -10,
+            frames: 8,
+            scene: Scene::Nearer,
+        },
+        Step::OutAndIn {
+            notches: 4,
+            delta: 1000.,
+        },
+    ];
+    if let Err(e) = run_case(start, &steps) {
+        panic!("{e}");
     }
 }
