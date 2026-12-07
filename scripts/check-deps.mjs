@@ -25,27 +25,44 @@
 //                      package or crate now comes from a registry
 //   dep-pinned         an added or changed npm spec, override or package
 //                      extension names an exact version; an added or changed
-//                      crate, patch or replacement comes from crates.io
+//                      crate, patch, replacement or installed tool comes from
+//                      crates.io; an added or changed cargo tool of
+//                      tools.json names an exact version
 //   dep-readable       a line of a Cargo.toml, or one that installs a tool,
 //                      that it cannot read, in a file the change touched
+//   tool-table         a workflow or cargo-make file the change touched
+//                      installs a Cargo tool itself, with or without a
+//                      version: a literal taiki-e/install-action `tool:`
+//                      list, `cargo install` / `cargo binstall`, cargo-make's
+//                      `install_crate`. A tool's version is written only in
+//                      the root tools.json (scripts/tools.mjs), and a
+//                      workflow gives install-action `tool: ${{
+//                      steps.<id>.outputs.<name> }}` from a step whose `run`
+//                      calls `node scripts/tools.mjs list`. That acceptance
+//                      is a convenience, not a security boundary: a change
+//                      that can edit a workflow can add any step, and
+//                      pr-preflight reviews workflow changes
 //
 // New since the base, listed on stderr in one line (`<kind>:<name>
 // (<file>:<line>)`, once per kind and name, at its first place): a package
 // (`npm:`, a package extension's too), crate (`crate:`), action or Docker
-// image (`action:`) or install-time tool (`tool:`) the base did not use, a
-// package that `allowBuilds: true` or `onlyBuiltDependencies` lets run
-// install scripts and the base did not (`install-scripts:`), and a
+// image (`action:`) or tool (`tool:`) the base did not use, a package that
+// `allowBuilds: true` or `onlyBuiltDependencies` lets run install scripts
+// and the base did not (`install-scripts:`), and a
 // `minimumReleaseAgeExclude` entry the base did not have
 // (`release-age-exempt:`). Each is a decision for the user, not a finding:
 // the list does not change the exit code. Under --all, or without a base,
 // nothing is listed.
 //
-// Install-time tools count as crates: the `tool:` list of
-// taiki-e/install-action, `cargo install` / `cargo binstall` in workflows and
-// cargo-make files, and cargo-make's `install_crate`. A tool the base neither
-// installed nor had as a crate is new; an added or changed one names an
-// exact version (`name@1.2.3`, `--version 1.2.3`) from crates.io; a
-// `cargo install --path` is the repository's own.
+// Tools: an entry tools.json did not have at the base, and a cargo tool at
+// another version, unless the base installed that cargo tool at that
+// version in a workflow or cargo-make file (it only moved into tools.json);
+// a tool a workflow or cargo-make file installs that the base neither
+// installed, had in tools.json nor had as a crate. A `cargo install --path`
+// is the repository's own. A binary a script runs is seen only through
+// tools.json: scripts declare its `system` tools with requireTool
+// (scripts/tools.mjs) or require_tool (scripts/require-tool.sh), and a
+// binary run without them is for review to find in the spawn calls.
 //
 // Workspace packages (`workspace:`, `link:`, `file:`, `portal:`) and path or
 // `workspace = true` crates inside the checkout are the repository's own and
@@ -55,8 +72,11 @@
 //
 // The readers are hand-written and fail closed: a manifest, workflow or
 // pnpm-workspace.yaml it cannot read at all, or a kind of file that yields no
-// dependency across the checkout, exits 2; a line it cannot read in a section
-// it checks is a finding.
+// dependency across the checkout, exits 2, as does a tools.json that is
+// missing or that tools.mjs cannot read, when the base has one or no base is
+// given (a branch made before tools.json passes); a line it cannot read in a
+// section it checks is a finding. The summary counts the tools of
+// tools.json.
 //
 // Exit 1 when a check fails, printing `<check> <file>:<line> <why>`, marked
 // "unchanged since the base" when the file is as it was at the base; exit 2
@@ -67,6 +87,8 @@ import { existsSync, readFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+
+import { BINDGEN, readToolsJson, TOOLS_FILE } from "./tools.mjs";
 
 const WORKSPACE = "pnpm-workspace.yaml";
 const MIN_RELEASE_AGE_MINUTES = 1440;
@@ -90,7 +112,7 @@ try {
 const ROOT = resolve(values.dir ?? join(dirname(fileURLToPath(import.meta.url)), ".."));
 
 const rawGit = (...a) =>
-  execFileSync("git", ["-c", "core.quotePath=false", ...a], {
+  execFileSync("git", ["-c", "core.quotePath=false", "-c", "color.ui=never", "-c", "core.excludesFile=", ...a], {
     cwd: ROOT,
     encoding: "utf8",
     maxBuffer: 1 << 28,
@@ -631,6 +653,21 @@ function cargoInstalls(line, at) {
   return out;
 }
 
+/**
+ * Whether a `tool:` value is the output of a step of the same file whose
+ * `run` calls `node scripts/tools.mjs list`: the tools of tools.json. A
+ * convenience for the reader, not a security boundary: a change that can edit
+ * a workflow can add any step (pr-preflight reviews workflow changes).
+ */
+function fromToolTable(value, keys) {
+  const m = /^\$\{\{\s*steps\.([\w-]+)\.outputs\.[\w-]+\s*\}\}$/.exec(value);
+  if (!m) return false;
+  const unquote = (v) => v.replace(/^(["'])(.*)\1$/, "$2");
+  const id = keys.find((k) => k.path.at(-1) === "id" && unquote(k.value) === m[1]);
+  const run = id && keys.find((k) => k.path.join("\0") === [...id.path.slice(0, -1), "run"].join("\0"));
+  return Boolean(run && /\bnode scripts\/tools\.mjs list\b/.test(run.value));
+}
+
 /** taiki-e/install-action steps of a workflow: their `tool:` lists. */
 function installActionTools(text) {
   const out = [];
@@ -643,6 +680,7 @@ function installActionTools(text) {
       out.push({ line: u.line, unreadable: true });
       continue;
     }
+    if (fromToolTable(tools.value, keys)) continue;
     // A block scalar's lines start below its key.
     const lines = tools.value.split("\n");
     lines.forEach((entry, j) => {
@@ -729,30 +767,78 @@ function toolsOf(f, text) {
 }
 
 const isToolFile = (f) => isWorkflow(f) || isMake(f);
+const toolSpec = (t) => `${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`;
+/** How a Cargo tool is installed: from tools.json (wasm-bindgen-cli: from
+ * Cargo.lock), by scripts/tools.mjs. */
+const throughTable = (crate) =>
+  `${crate === BINDGEN.name ? `its version is the one Cargo.lock gives ${BINDGEN.crate}; install it` : `give its version in ${TOOLS_FILE} "cargo" and install it`} with \`node scripts/tools.mjs install ${crate}\`; a workflow gives taiki-e/install-action \`tool: \${{ steps.<id>.outputs.<name> }}\` from a step that runs \`node scripts/tools.mjs list ${crate}\``;
 const baseTools = new Set();
 const baseToolSpecs = new Set();
 for (const f of baseFiles.filter(isToolFile))
   for (const t of toolsOf(f, atBase(f) ?? ""))
     if (t.name) {
       baseTools.add(t.name);
-      baseToolSpecs.add(`${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`);
+      baseToolSpecs.add(toolSpec(t));
     }
-if (checkChange)
-  for (const f of nowFiles.filter(isToolFile)) {
-    const text = read(f);
-    for (const t of toolsOf(f, text)) {
-      const where = `${f}:${t.line}`;
-      if (t.unreadable) {
-        if (values.all || atBase(f) !== text)
-          fail("dep-readable", where, "cannot read the tools this line installs: name each crate as `<name>@<x.y.z>` (or `--version <x.y.z>`), without a variable");
-        continue;
-      }
-      if (!baseTools.has(t.name) && !baseCrates.has(t.name)) noteNew("tool", t.name, where);
-      if (!values.all && baseToolSpecs.has(`${t.name}@${t.version ?? ""}${t.git ? " git" : ""}`)) continue;
-      if (t.git) fail("dep-pinned", where, `${t.name} does not come from crates.io (installed from git or another registry)`);
-      else if (!t.version || !exact(t.version.replace(/^=/, "")))
-        fail("dep-pinned", where, `${t.name} is installed without an exact version: write ${t.name}@<x.y.z>`);
+/** tools.json at `rev` (null: the checkout), read as tools.mjs reads it, or
+ * null when it is not there; a file it cannot read is `{ error }`. */
+function toolsJsonAt(rev) {
+  let text = null;
+  try {
+    text = rev ? rawGit("show", `${rev}:${TOOLS_FILE}`) : readFileSync(join(ROOT, TOOLS_FILE), "utf8");
+  } catch {
+    return null;
+  }
+  try {
+    return readToolsJson(text);
+  } catch (e) {
+    return { error: e.message };
+  }
+}
+const toolsAtBase = base ? toolsJsonAt(base) : null;
+// What the base's tools.json held, by name: a cargo tool's version, or "" for a system tool.
+const jsonAtBase = new Map(
+  toolsAtBase && !toolsAtBase.error ? [...toolsAtBase.cargo.map((t) => [t.name, t.version]), ...toolsAtBase.system.map((t) => [t.name, ""])] : [],
+);
+// A Cargo tool installed anywhere but from tools.json, with or without a
+// version, is a finding in a file the change touches (every file under
+// --all): tools.json is the one place a tool's version is written, and a
+// branch made before it still installs tools the old way in files it leaves.
+for (const f of nowFiles.filter(isToolFile)) {
+  const text = read(f);
+  const touched = checkChange && (values.all || atBase(f) !== text);
+  for (const t of toolsOf(f, text)) {
+    const where = `${f}:${t.line}`;
+    if (t.unreadable) {
+      if (touched) fail("dep-readable", where, `cannot read the tools this line installs: ${throughTable("<crate>")}`);
+      continue;
     }
+    if (checkChange && !baseTools.has(t.name) && !baseCrates.has(t.name) && !jsonAtBase.has(t.name)) noteNew("tool", t.name, where);
+    if (t.git) {
+      if (checkChange && (values.all || !baseToolSpecs.has(toolSpec(t))))
+        fail("dep-pinned", where, `${t.name} does not come from crates.io (installed from git or another registry)`);
+    } else if (touched)
+      fail("tool-table", where, `${t.name}${t.version ? `@${t.version}` : ""} is installed outside scripts/tools.mjs: ${throughTable(t.name)}`);
+  }
+}
+
+// --- tools.json ------------------------------------------------------------------------
+// An entry added, or a cargo tool at another version, is a decision; a cargo
+// tool the base installed in a workflow or cargo-make file at the same
+// version only moved into tools.json. A branch made before tools.json passes
+// without one.
+const tools = toolsJsonAt(null);
+if ((!tools || tools.error) && (!base || toolsAtBase))
+  cannotRead(TOOLS_FILE, tools?.error ?? "it is missing");
+if (tools && !tools.error)
+  for (const t of [...tools.cargo, ...tools.system]) {
+    const cargo = "version" in t;
+    const where = `${TOOLS_FILE}:${t.line}`;
+    const before = jsonAtBase.get(t.name);
+    if (before !== undefined && (!cargo || before === t.version)) continue;
+    if (cargo && !exact(t.version)) fail("dep-pinned", where, `${t.name}'s version "${t.version}" in ${TOOLS_FILE} is not an exact version`);
+    if (cargo && baseToolSpecs.has(toolSpec({ name: t.name, version: t.version }))) continue;
+    noteNew("tool", t.name, where);
   }
 
 // --- pnpm config ---------------------------------------------------------------------
@@ -888,5 +974,5 @@ const scope = values.all
   : base
     ? `changes since merge base ${base.slice(0, 10)}, ${added.size} new since the base`
     : "no base found: added dependencies NOT checked, repository-wide checks only";
-console.error(`check-deps: ${scope}, ${failures.length} finding(s)`);
+console.error(`check-deps: ${scope}, ${tools && !tools.error ? tools.cargo.length + tools.system.length : 0} tool(s) in ${TOOLS_FILE}, ${failures.length} finding(s)`);
 process.exit(failures.length ? 1 : 0);

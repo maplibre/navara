@@ -38,20 +38,6 @@ jobs:
           # merge base with main.
           fetch-depth: 0
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
-        with:
-          toolchain: 1.99.1
-          targets: wasm32-unknown-unknown
-          components: clippy, rustfmt, rust-src
-
-      # Cache Rust build artifacts and dependencies
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          shared-key: "rust-deps"
-          cache-on-failure: true
-          # Cache cargo-make and wasm-pack binaries
-          cache-all-crates: true
-
       - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
         with:
           run_install: false
@@ -61,10 +47,32 @@ jobs:
           cache: "pnpm"
           node-version: '24.22.1'
 
+      - uses: ./.github/actions/rust-toolchain
+
+      # Cache Rust build artifacts and dependencies
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          shared-key: "rust-deps"
+          cache-on-failure: true
+          # Cache the binaries cargo installed
+          cache-all-crates: true
+
+      # The versions of tools.json and Cargo.lock.
+      - name: Read tool versions
+        id: tools
+        run: |
+          list=$(node scripts/tools.mjs list wasm-bindgen-cli cargo-make)
+          echo "list=$list" >> "$GITHUB_OUTPUT"
+
       - name: Install Tools (wasm-bindgen-cli, cargo-make)
         uses: taiki-e/install-action@893d6ee8d714b6c7dfe2bcd94e5759e9a7958a7e # v2.90.10
         with:
-          tool: wasm-bindgen-cli@0.2.126, cargo-make@0.37.24
+          tool: ${{ steps.tools.outputs.list }}
+          # Only the action's manifest, with its checksums: a version it does
+          # not list fails here instead of being installed another way, so a
+          # bump of tools.json or Cargo.lock's wasm-bindgen past it bumps
+          # install-action in the same PR.
+          fallback: none
 
       - name: Prepare
         run: cargo make prepare-ci
@@ -101,9 +109,11 @@ jobs:
           egress-policy: audit
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: dtolnay/rust-toolchain@29eef336d9b2848a0b548edc03f92a220660cdb8 # 2026-03-27
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          toolchain: 1.99.1
+          node-version: '24.22.1'
+
+      - uses: ./.github/actions/rust-toolchain
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:

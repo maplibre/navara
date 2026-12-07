@@ -740,6 +740,8 @@ export default class ThreeView<
   private skyEnvMap!: EffectHandle<SkyEnvMapEffectDesc>;
   /** Handle for the Multi-Render Target pass that outputs color and the optional G-buffers. */
   private mrtPass!: EffectHandle<MRTPassEffectDesc>;
+  /** The render passes `init()` adds, which `effects` leaves out. */
+  private _renderPassEffects: ReadonlySet<EffectHandle> = new Set();
 
   /** The render pass orchestrator that manages the post-processing effect pipeline. */
   private renderPassOrchestrator: RenderPassOrchestrator;
@@ -1518,12 +1520,18 @@ export default class ThreeView<
         // debugNormal: true,
       },
     });
-    this.addEffect<TransparentPassEffectDesc>({
+    const transparent = this.addEffect<TransparentPassEffectDesc>({
       transparent: {},
     });
-    this.addEffect<FinalCopyEffectDesc>({
+    const final = this.addEffect<FinalCopyEffectDesc>({
       final: {},
     });
+    this._renderPassEffects = new Set<EffectHandle>([
+      this.skyEnvMap,
+      this.mrtPass,
+      transparent,
+      final,
+    ]);
   }
 
   private get renderPass() {
@@ -2692,6 +2700,20 @@ export default class ThreeView<
   /** The resource layers currently added, in insertion order. */
   get layers(): Iterable<Layer> {
     return this.layersManager.getResourceLayers();
+  }
+
+  /**
+   * The effects currently added with `addEffect()` by plugins or the app, in
+   * insertion order, without the view's own render passes.
+   */
+  get effects(): Iterable<EffectHandle> {
+    return this._iterateAddedEffects();
+  }
+
+  private *_iterateAddedEffects(): Generator<EffectHandle> {
+    for (const handle of this.layersManager.getEffectDescs()) {
+      if (!this._renderPassEffects.has(handle)) yield handle;
+    }
   }
 
   /**

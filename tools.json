@@ -1,0 +1,40 @@
+{
+  "cargo": {
+    "cargo-audit": { "version": "0.23.0", "for": ".github/workflows/audit.yml" },
+    "cargo-make": { "version": "0.37.24", "for": "the task runner (Makefile.toml)" },
+    "cargo-mutants": { "version": "27.1.0", "for": "pnpm mutants (scripts/mutants.mjs)" },
+    "cargo-watch": { "version": "8.5.3", "for": "cargo make dev / web (the watch tasks)" },
+    "dssim": { "version": "3.4.0", "for": "the SSIM oracle of navara_three_testing's metrics.reference.test.ts" },
+    "git-cliff": { "version": "2.14.2", "for": "cargo make changelog" }
+  },
+  "system": {
+    "brotli": {
+      "install": "brew install brotli, or apt-get install brotli",
+      "for": "the brotli column of cargo make size-report (optional)"
+    },
+    "chrome": {
+      "install": "install Google Chrome; without it, Playwright's Chromium (pnpm -C web/navara_three exec playwright install chromium)",
+      "for": "skills/navara-change-explainer/scripts/render-check.mjs (optional)"
+    },
+    "claude": {
+      "install": "install Claude Code: https://docs.claude.com/en/docs/claude-code/setup",
+      "for": "scripts/skill-eval.mjs (pnpm skill-eval)"
+    },
+    "ffmpeg": {
+      "install": "brew install ffmpeg, or apt-get install ffmpeg",
+      "for": "the release video: skills/navara-release-video/compose.sh, web/navara_three/scripts/record-video-clip.ts"
+    },
+    "ffprobe": {
+      "install": "comes with ffmpeg: brew install ffmpeg, or apt-get install ffmpeg",
+      "for": "the release video: skills/navara-release-video/compose.sh"
+    },
+    "gh": {
+      "install": "install the GitHub CLI: https://cli.github.com",
+      "for": "scripts/pr-preflight.mjs --pr, and the issues and PRs navara-issue and navara-commit-and-pr open"
+    },
+    "wasm-opt": {
+      "install": "binaryen's wasm-opt: https://github.com/WebAssembly/binaryen/releases (release.yml downloads the version it checks)",
+      "for": "cargo make optimize-wasm-all (optional; the release workflow requires it)"
+    }
+  }
+}
