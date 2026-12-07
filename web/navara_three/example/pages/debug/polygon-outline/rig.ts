@@ -32,6 +32,7 @@ import {
 
 const q = new URLSearchParams(location.search);
 const SRC = q.get("src") ?? "mvt";
+const LAYER = q.get("layer") ?? "building";
 const OUTLINE = q.get("outline") !== "0";
 const FILL = q.get("fill") !== "0";
 const WIDTH = Number(q.get("w") ?? 1.5);
@@ -82,7 +83,7 @@ const tiles =
 view.addLayer({
   type: "vector",
   source: tiles,
-  sourceLayers: SRC === "mvt" ? ["building"] : undefined,
+  sourceLayers: SRC === "mvt" ? [LAYER] : undefined,
   ...(FILL && {
     polygon: {
       color: new Color().setStyle("#8a93a6"),

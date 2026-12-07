@@ -14,6 +14,8 @@ export default {
   params: {
     m: "snippet runs the docs recipe's code as written (no other params apply)",
     src: "mvt (OpenFreeMap buildings, default) | geojson (two touching blocks, one with a hole) | edge (a GeoJSON rectangle across a vector tile row edge, looked at straight down)",
+    layer:
+      "the OpenFreeMap source layer ?src=mvt outlines; default building. water shows how a coarse ancestor tile's outline differs from a finer tile's while a neighbouring tile loads",
     terrain:
       "quantized-mesh drapes onto Geographic terrain, where one terrain tile spans several vector tiles; default the WebMercator ellipsoid",
     fill: "0 hides the fill, so an outline drawn where it must not shows on the globe",
