@@ -16,3 +16,6 @@ navara_math.workspace = true
 navara_event_store.workspace = true
 navara_input.workspace = true
 navara_window.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

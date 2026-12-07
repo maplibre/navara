@@ -147,19 +147,51 @@ fn recognize_gesture(touch_list: &TouchList, window: &Window) -> Option<TouchCon
     }
 }
 
-/// Recognizes gestures from two simultaneous touch points.
-fn recognize_two_finger_gesture(touch_list: &TouchList, window: &Window) -> Option<TouchControl> {
+impl TouchList {
+    /// The gesture the next frame recognizes if the fingers are then at
+    /// `positions` (touch id and position) and none lands or lifts before
+    /// it: none when they are not the fingers the last frame saw, as a frame
+    /// in which a finger lands or lifts makes no gesture. A finger lifted and
+    /// landed again with the same id since the last frame looks the same
+    /// here; the caller tells it apart (see
+    /// [`crate::HeldInputs::fingers_changed`]). The frontend asks it as a
+    /// move arrives, to measure the surface for a pinch only.
+    pub fn next_gesture(&self, positions: &[(i32, Vec2)]) -> Option<TouchGesture> {
+        if positions.len() != self.touches.len() {
+            return None;
+        }
+        let mut next = self.clone();
+        for (id, position) in positions {
+            next.touches.get_mut(id)?.position = *position;
+        }
+        match next.touches.len() {
+            2 => {
+                let (p1, p2) = two_fingers(&next)?;
+                GestureCandidates::of(&p1, &p2).disambiguate(&p1, &p2)
+            }
+            1 => next
+                .touches
+                .values()
+                .next()
+                .and_then(recognize_swipe_gesture)
+                .map(|_| TouchGesture::Swipe),
+            _ => None,
+        }
+    }
+}
+
+/// The two touch points, in the order of their ids.
+fn two_fingers(touch_list: &TouchList) -> Option<(TouchPoint, TouchPoint)> {
     let mut touches: Vec<_> = touch_list.touches.iter().collect();
     touches.sort_by_key(|(id, _)| *id);
+    Some((*touches.first()?.1, *touches.get(1)?.1))
+}
 
-    let p1 = *touches.first()?.1;
-    let p2 = *touches.get(1)?.1;
+/// Recognizes gestures from two simultaneous touch points.
+fn recognize_two_finger_gesture(touch_list: &TouchList, window: &Window) -> Option<TouchControl> {
+    let (p1, p2) = two_fingers(touch_list)?;
 
-    let gesture_candidates = GestureCandidates {
-        double_swipe: recognize_double_swipe_gesture(&p1, &p2),
-        rotate: recognize_rotate_gesture(&p1, &p2),
-        spread_pinch: recognize_spread_pinch_gesture(&p1, &p2),
-    };
+    let gesture_candidates = GestureCandidates::of(&p1, &p2);
 
     let dominant_gesture = gesture_candidates.disambiguate(&p1, &p2)?;
 
@@ -204,6 +236,14 @@ struct GestureCandidates {
 }
 
 impl GestureCandidates {
+    fn of(p1: &TouchPoint, p2: &TouchPoint) -> Self {
+        Self {
+            double_swipe: recognize_double_swipe_gesture(p1, p2),
+            rotate: recognize_rotate_gesture(p1, p2),
+            spread_pinch: recognize_spread_pinch_gesture(p1, p2),
+        }
+    }
+
     /// Determines the dominant gesture by comparing the magnitude of each gesture's delta.
     ///
     /// For rotation, we convert the angular delta to arc length (pixels) for fair comparison.
@@ -448,6 +488,48 @@ mod tests {
         assert_eq!(gestures.len(), 1);
         assert_eq!(gestures[0].gesture, TouchGesture::Spread);
         assert!((gestures[0].delta.x - -40.0).abs() < 1e-9);
+    }
+
+    /// The gesture the frontend is told for the fingers where they are now
+    /// is the one the frame then recognizes; none while a finger landed
+    /// since the last frame.
+    #[test]
+    fn next_gesture_is_the_one_the_frame_recognizes() {
+        let mut world = setup_world();
+        run_frame(
+            &mut world,
+            &[
+                (TouchState::Start, 1, 100.0, 400.0),
+                (TouchState::Start, 2, 300.0, 400.0),
+            ],
+        );
+        for (moved, gesture) in [
+            ([(90.0, 400.0), (310.0, 400.0)], TouchGesture::Spread),
+            ([(110.0, 400.0), (290.0, 400.0)], TouchGesture::Pinch),
+            ([(100.0, 410.0), (300.0, 410.0)], TouchGesture::DoubleSwipe),
+            ([(100.0, 410.0), (300.0, 390.0)], TouchGesture::Rotate),
+        ] {
+            let positions = [(1, Vec2::from(moved[0])), (2, Vec2::from(moved[1]))];
+            let told = world.resource::<TouchList>().next_gesture(&positions);
+            assert_eq!(told, Some(gesture));
+            let mut probe = setup_world();
+            *probe.resource_mut::<TouchList>() = world.resource::<TouchList>().clone();
+            let events: Vec<_> = positions
+                .iter()
+                .map(|(id, p)| (TouchState::Move, *id, p.x, p.y))
+                .collect();
+            let recognized = run_frame(&mut probe, &events);
+            assert_eq!(recognized[0].gesture, gesture);
+        }
+        let list = world.resource::<TouchList>();
+        // A third finger the frame has not seen yet.
+        let three = [
+            (1, Vec2::new(90.0, 400.0)),
+            (2, Vec2::new(310.0, 400.0)),
+            (3, Vec2::new(200.0, 200.0)),
+        ];
+        assert_eq!(list.next_gesture(&three), None);
+        assert_eq!(list.next_gesture(&[(1, Vec2::new(90.0, 400.0))]), None);
     }
 
     /// Lifting a finger after a pinch must not turn the pinch displacement

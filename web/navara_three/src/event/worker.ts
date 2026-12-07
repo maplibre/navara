@@ -42,6 +42,7 @@ import { constructTerrainMesh } from "../tasks/constructTerrainMesh";
 import { parseMvtTile } from "../tasks/parseMvtTile";
 import { upsampleQuantizedMeshTerrainMesh } from "../tasks/upsampleQuantizedMeshTerrainMesh";
 import { upsampleTerrainMesh } from "../tasks/upsampleTerrainMesh";
+import { demTileSize } from "../terrain/demTileSize";
 
 import { runDelegatedWorkerTask } from "./workerTaskSettlement";
 
@@ -305,7 +306,8 @@ async function processConstructTerrainMesh(
           bytes,
           tileLike,
           new TransferableRasterDEMDataLike(elevationDecoder),
-          params.tile_size,
+          // The image's own size, not the source's `tileSize`.
+          demTileSize(bytes),
           params.skirt,
           params.skirtExaggeration,
           params.poleNorth,
@@ -477,7 +479,8 @@ async function processUpsampleTerrainMesh(
           sourceLike,
           new TransferableRasterDEMDataLike(elevationDecoder),
           sourceBytes,
-          params.tile_size,
+          // The source image's own size, not the source's `tileSize`.
+          demTileSize(sourceBytes),
           params.skirt,
           params.skirtExaggeration,
           params.poleNorth,

@@ -50,6 +50,7 @@ extern "C" {
 pub struct Core {
     pub id: String,
     app: App,
+    held: navara_input::HeldInputs,
 }
 
 /// Engine memory usage snapshot for diagnostics. Byte counts are `f64`
@@ -146,6 +147,7 @@ impl Core {
         Self {
             id,
             app: App::new(),
+            held: navara_input::HeldInputs::default(),
         }
     }
 
@@ -161,6 +163,7 @@ impl Core {
 
     pub fn update(&mut self, updated_at: f64) {
         self.app.update(updated_at);
+        self.held.frame_ran();
     }
 
     #[wasm_bindgen(js_name = readEvents)]
@@ -173,21 +176,19 @@ impl Core {
             return;
         };
 
-        // The frontend attaches a sample (with `terrain_distance_current`) to
-        // the events that start a gesture or zoom, unless it cannot apply.
-        if matches!(
-            input.r#type,
-            InputType::MouseDown | InputType::Wheel | InputType::TouchStart
-        ) && let Some(current) = input.terrain_distance_current
-        {
-            self.app
-                .set_terrain_pick_distance(input.terrain_distance, current);
-        }
+        // The frontend attaches a sample to a mouse down, a touch start, a
+        // wheel event and a pinch move, unless zoom cannot apply, and to a
+        // gesture move the engine asks one for (`needsGestureSample`).
+        let r#type = input.r#type;
+        let sample = input
+            .terrain_sample
+            .as_ref()
+            .map(|sample| sample.point.map(navara_math::Vec3::from_array));
 
         // Re-anchor the cursor position on mousedown: while the window is
         // unfocused or hidden no mousemove reaches the page, so the first drag
         // delta would otherwise be computed against a stale position.
-        if input.r#type == InputType::MouseDown
+        if r#type == InputType::MouseDown
             && let (Some(x), Some(y)) = (input.x, input.y)
         {
             self.app.trigger_event(navara_input::Input::MouseAnchor(
@@ -195,11 +196,52 @@ impl Core {
             ));
         }
 
-        let Some(input) = input.into_ecs_input() else {
-            return;
-        };
+        let input = input.into_ecs_input();
+        // A gesture lasts from the first button or finger down to the last
+        // one up, and turns about the point measured as it started, or as a
+        // move of it measured after a programmatic move.
+        if input.as_ref().is_some_and(|input| self.held.update(input)) {
+            self.app.start_gesture(sample.flatten());
+        } else if let Some(point) = sample
+            && self.held.any()
+            && self.app.needs_gesture_sample()
+        {
+            self.app.start_gesture(point);
+        }
+        if let Some(point) = sample {
+            self.app.set_terrain_sample(point);
+        }
 
-        self.app.trigger_event(input);
+        if let Some(input) = input {
+            self.app.trigger_event(input);
+        }
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings: a programmatic move (`setCamera`, a flight,
+    /// `moveCamera`, follow mode) took the camera elsewhere since. The
+    /// frontend asks it as a gesture move arrives, so that the user's own
+    /// moves never measure for the gesture.
+    #[wasm_bindgen(js_name = needsGestureSample)]
+    pub fn needs_gesture_sample(&mut self) -> bool {
+        self.held.any() && self.app.needs_gesture_sample()
+    }
+
+    /// The touch gesture the next frame recognizes with the fingers at
+    /// `touches` (`[{ id, x, y }]`, as the touch inputs carry them):
+    /// `"pinch"`, `"spread"`, `"rotate"`, `"doubleSwipe"`, `"swipe"`, or
+    /// nothing, also while a finger landed or lifted since the last frame.
+    /// The frontend asks it as a two-finger move arrives, to measure the
+    /// surface for a pinch only.
+    #[wasm_bindgen(js_name = nextTouchGesture)]
+    pub fn next_touch_gesture(&self, touches: JsValue) -> Option<String> {
+        let touches: Vec<TouchPosition> = serde_wasm_bindgen::from_value(touches).ok()?;
+        let positions: Vec<_> = touches
+            .iter()
+            .map(|touch| (touch.id, navara_math::Vec2::new(touch.x, touch.y)))
+            .collect();
+        next_touch_gesture_name(&self.held, || self.app.next_touch_gesture(&positions))
+            .map(str::to_string)
     }
 
     // The `getBuffer*` getters return zero-copy VIEWS into wasm linear memory
@@ -1302,6 +1344,59 @@ fn build_kind(debug_assertions: bool, debug_feature: bool) -> &'static str {
         (true, _) => "dev",
         (false, true) => "debug",
         (false, false) => "release",
+    }
+}
+
+/// The name of the touch gesture the next frame recognizes, as
+/// [`Core::next_touch_gesture`] gives it: none while a finger landed or
+/// lifted since the last frame, also one lifted and landed again with the
+/// same id, which the fingers the last frame saw cannot tell.
+fn next_touch_gesture_name(
+    held: &navara_input::HeldInputs,
+    recognize: impl FnOnce() -> Option<navara_input::TouchGesture>,
+) -> Option<&'static str> {
+    if held.fingers_changed() {
+        return None;
+    }
+    Some(match recognize()? {
+        navara_input::TouchGesture::Pinch => "pinch",
+        navara_input::TouchGesture::Spread => "spread",
+        navara_input::TouchGesture::Rotate => "rotate",
+        navara_input::TouchGesture::DoubleSwipe => "doubleSwipe",
+        navara_input::TouchGesture::Swipe => "swipe",
+    })
+}
+
+#[cfg(test)]
+mod touch_gesture_tests {
+    use navara_input::{HeldInputs, Input, TouchGesture, TouchInput, TouchState};
+
+    use super::next_touch_gesture_name;
+
+    fn touch(state: TouchState, id: i32) -> Input {
+        Input::Touch(TouchInput {
+            state,
+            position: navara_math::Vec2::ZERO,
+            id,
+        })
+    }
+
+    /// A finger lifted and landed again with the same id before a frame: the
+    /// fingers the last frame saw look the same, but the frame recognizes no
+    /// gesture, so the frontend is told none and measures nothing.
+    #[test]
+    fn no_gesture_for_a_finger_lifted_and_landed_again_before_a_frame() {
+        let spread = || Some(TouchGesture::Spread);
+        let mut held = HeldInputs::default();
+        held.update(&touch(TouchState::Start, 1));
+        held.update(&touch(TouchState::Start, 2));
+        held.frame_ran();
+        assert_eq!(next_touch_gesture_name(&held, spread), Some("spread"));
+        held.update(&touch(TouchState::End, 2));
+        held.update(&touch(TouchState::Start, 2));
+        assert_eq!(next_touch_gesture_name(&held, spread), None);
+        held.frame_ran();
+        assert_eq!(next_touch_gesture_name(&held, spread), Some("spread"));
     }
 }
 

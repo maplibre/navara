@@ -1,34 +1,27 @@
 import type { Core } from "@navaramap/engine";
 
-import type { TerrainDistanceSample } from "./pick/terrainDistance";
+import type { TerrainSample } from "./pick/terrainSample";
 
 // TODO: Need to think about how to propagate these event to worker.
 export function registerInputEvents(
   core: Core,
   element: HTMLElement,
-  getTerrainDistance?: () => TerrainDistanceSample,
+  getTerrainSample?: () => TerrainSample,
   isZoomEnabled?: () => boolean,
-  /** Whether a wheel event zooms with the terrain distance now: zoom is
-   * enabled and no flight or follow mode moves the camera. */
-  wheelZooms?: () => boolean,
+  /** Whether a wheel event or a pinch zooms with the terrain sample now:
+   * zoom is enabled and no flight or follow mode moves the camera. */
+  zooms?: () => boolean,
 ): () => void {
-  let mouseEvent:
-    | {
-        type: "mousedown" | "mouseup";
-        button: number;
-      }
-    | undefined;
-
-  // The distance to the surface at the center of the view, sent with the
-  // events that start a gesture or zoom.
-  const terrainDistance = () => {
-    if (!getTerrainDistance) return {};
-    const sample = getTerrainDistance();
-    return {
-      terrain_distance: sample.distance ?? undefined,
-      terrain_distance_current: sample.current,
-    };
-  };
+  // The surface point at the center of the view, sent with the press that
+  // starts a gesture, with a wheel event and with a pinch move.
+  const terrainSample = () =>
+    getTerrainSample ? { terrain_sample: getTerrainSample() } : {};
+  // Once a programmatic move (setCamera, a flight, moveCamera, follow mode)
+  // took the camera elsewhere during a gesture, the engine takes the
+  // gesture's point again from the sample its next move brings. The user's
+  // own moves never measure for the gesture, so a tilt keeps one pivot.
+  const gestureSample = () =>
+    getTerrainSample && core.needsGestureSample() ? terrainSample() : undefined;
 
   // Mousedown and mousemove must share the same coordinate space: the engine
   // re-anchors its cursor position from the mousedown coordinates so the first
@@ -46,42 +39,41 @@ export function registerInputEvents(
   };
 
   const mousedown = (event: MouseEvent) => {
-    mouseEvent = {
+    core.input({
       type: "mousedown",
       button: event.button,
-    };
-    core.input({
-      ...mouseEvent,
       ...normalizePosition(event),
-      ...terrainDistance(),
+      ...terrainSample(),
     });
   };
-  const mouseup = () => {
-    core.input({
-      ...(mouseEvent ?? {}),
-      type: "mouseup",
-    });
-    mouseEvent = undefined;
+  // The button that went up, which need not be the last one that went down.
+  const mouseup = (event: MouseEvent) => {
+    core.input({ type: "mouseup", button: event.button });
   };
 
   const mousemove = (event: MouseEvent) => {
     core.input({
       type: "mousemove",
       ...normalizePosition(event),
+      ...(event.buttons !== 0 ? gestureSample() : undefined),
     });
   };
 
   const touchstart = (event: TouchEvent) => {
     event.preventDefault();
 
-    const distance = terrainDistance();
+    // Only the fingers that start the gesture measure: a tilt turns about
+    // the point they measured until the last finger lifts. The fingers on
+    // the canvas count, not those elsewhere on the page.
+    const starts = event.targetTouches.length === event.changedTouches.length;
+    const sample = starts ? terrainSample() : {};
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchstart",
         x: touch.clientX,
         y: touch.clientY,
         id: touch.identifier,
-        ...distance,
+        ...sample,
       });
     }
   };
@@ -102,12 +94,32 @@ export function registerInputEvents(
   const touchmove = (event: TouchEvent) => {
     event.preventDefault();
 
+    // Only a pinch zooms, so only a move the engine takes for one measures:
+    // it tells the gesture its next frame recognizes with the fingers where
+    // they are now. A tilt, a rotation or a two-finger swipe never blocks on
+    // a readback.
+    const pinches = () => {
+      const gesture = core.nextTouchGesture(
+        Array.from(event.targetTouches, (touch) => ({
+          id: touch.identifier,
+          x: touch.clientX,
+          y: touch.clientY,
+        })),
+      );
+      return gesture === "pinch" || gesture === "spread";
+    };
+    const sample =
+      gestureSample() ??
+      (event.targetTouches.length >= 2 && (zooms?.() ?? true) && pinches()
+        ? terrainSample()
+        : {});
     for (const touch of event.changedTouches) {
       core.input({
         type: "touchmove",
         x: touch.clientX,
         y: touch.clientY,
         id: touch.identifier,
+        ...sample,
       });
     }
   };
@@ -122,7 +134,7 @@ export function registerInputEvents(
       y: event.deltaY,
       // Measuring may block on a GPU readback: skip it when the wheel does
       // not zoom with it.
-      ...((wheelZooms?.() ?? true) ? terrainDistance() : {}),
+      ...((zooms?.() ?? true) ? terrainSample() : {}),
     });
   };
 
@@ -150,7 +162,6 @@ export function registerInputEvents(
     for (const button of [0, 1, 2]) {
       core.input({ type: "mouseup", button });
     }
-    mouseEvent = undefined;
     core.input({ type: "keyup", key_code: "ControlLeft", key: "Control" });
     core.input({ type: "keyup", key_code: "ControlRight", key: "Control" });
   };
