@@ -58,7 +58,10 @@ globe and does not implement every style property.
 The DEM fixtures cover only the zoom MapLibre loads, one level below the map
 zoom for a 256 px source, while Navara picks a level by screen-space error.
 Styles with a `raster-dem` source therefore run with `maxSse: 1` and without
-LOD fog (`lib/test-page.ts`), so Navara loads those same tiles.
+LOD fog (`lib/test-page.ts`), so Navara loads those same tiles. A style with
+`terrain` and a raster source smaller than 512 px keeps the raster's tuned
+`maxSse` instead, since `maxSse: 1` draws its raster one level deeper than
+MapLibre.
 
 The vector fixtures likewise ship only the level MapLibre loads,
 `floor(zoom)`. Navara draws symbol and circle layers from tiles one level

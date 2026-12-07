@@ -120,6 +120,7 @@ async function run(input: object | string) {
   style.roll ??= 0;
   const [lng, lat] = style.center;
 
+  const rasterSse = rasterMaxSse(style);
   const view = new ThreeView<DefaultDescriptions>({
     // Matches pixelmatch, which blends transparent expected pixels onto white.
     backgroundColor: new Color().setRGB(1, 1, 1),
@@ -127,15 +128,19 @@ async function run(input: object | string) {
     picking: false,
     idleThreshold: 300,
     // Raster sources smaller than 512 px load one level deeper, as in MapLibre.
-    ...(rasterMaxSse(style) !== undefined && { maxSse: rasterMaxSse(style) }),
+    ...(rasterSse !== undefined && { maxSse: rasterSse }),
     // The DEM fixtures ship only the level MapLibre loads, one below the map
     // zoom for a 256 px source. Navara picks a level by screen-space error and
     // would stop one or two levels above it: the default maxSse of 2 is just
     // met a level early, and LOD fog relaxes SSE by ~2 px more.
+    //
+    // A raster draped over `terrain` keeps the raster value instead: maxSse 1
+    // loads it about half a level deeper than 1.39, which rounds to one level
+    // past MapLibre's (`terrain/field-of-view-number` shows 18/19 for 17/18).
     ...(Object.values(style.sources ?? {}).some(
       (s) => s.type === "raster-dem",
     ) && {
-      maxSse: 1,
+      maxSse: style.terrain && rasterSse !== undefined ? rasterSse : 1,
       lodFog: { enabled: false },
     }),
   });

@@ -1573,6 +1573,245 @@ describe("MapLibreStylePlugin", () => {
     });
   });
 
+  describe("Terrain", () => {
+    const demSources: StyleSpecification["sources"] = {
+      dem: {
+        type: "raster-dem",
+        tiles: ["https://example.com/{z}/{x}/{y}.png"],
+        encoding: "terrarium",
+      },
+    };
+
+    it("should pass terrain exaggeration to the terrain layer", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        sources: demSources,
+        terrain: { source: "dem", exaggeration: 0.45 },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      expect(view.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "terrain",
+          terrain: { exaggeration: 0.45 },
+        }),
+      );
+    });
+
+    it("should default terrain exaggeration to 1", async () => {
+      const style: StyleSpecification = {
+        version: 8,
+        sources: demSources,
+        terrain: { source: "dem" },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      expect(view.addLayer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          type: "terrain",
+          terrain: { exaggeration: 1 },
+        }),
+      );
+    });
+
+    describe("camera center on the terrain", () => {
+      const terrainStyle = (
+        extra: Partial<StyleSpecification> = {},
+      ): StyleSpecification => ({
+        version: 8,
+        sources: demSources,
+        terrain: { source: "dem", exaggeration: 2 },
+        center: [35.38, 31.55],
+        zoom: 16,
+        layers: [],
+        ...extra,
+      });
+
+      function viewSampling(
+        sample: ThreeView["sampleTerrainMostDetailed"],
+      ): ThreeView {
+        const view = createMockView();
+        (
+          view as { sampleTerrainMostDetailed: unknown }
+        ).sampleTerrainMostDetailed = vi.fn(sample);
+        return view;
+      }
+
+      type Sampled = Awaited<
+        ReturnType<ThreeView["sampleTerrainMostDetailed"]>
+      >;
+      const sampled: Sampled = [
+        { lng: 35.38, lat: 31.55, height: 1600, level: 12 },
+      ];
+
+      /** A view whose sampling stays pending until the test settles it. */
+      function viewSamplingLater() {
+        let settle!: {
+          resolve: (v: Sampled) => void;
+          reject: (e: Error) => void;
+        };
+        let signal: AbortSignal | undefined;
+        const view = viewSampling(
+          (_source, _positions, options) =>
+            new Promise((resolve, reject) => {
+              settle = { resolve, reject };
+              signal = options?.signal;
+            }),
+        );
+        return { view, settle: () => settle, signal: () => signal };
+      }
+
+      /** Calls the camera listeners the plugin registered for `event`. */
+      function emitCamera(view: ThreeView, event: string) {
+        for (const [name, listener] of vi.mocked(view.camera.on).mock.calls) {
+          if (name === event) (listener as () => void)();
+        }
+      }
+
+      const flush = () => new Promise((r) => setTimeout(r, 0));
+
+      it("should set the camera at sea level, then center it on the sampled terrain height", async () => {
+        const view = viewSampling(async () => sampled);
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+
+        await vi.waitFor(() => expect(view.setCamera).toHaveBeenCalledTimes(2));
+        expect(view.setCamera).toHaveBeenNthCalledWith(
+          1,
+          expect.objectContaining({ lng: 35.38, lat: 31.55, height: 0 }),
+        );
+        expect(view.setCamera).toHaveBeenNthCalledWith(
+          2,
+          expect.objectContaining({ lng: 35.38, lat: 31.55, height: 1600 }),
+        );
+        // Sampled from the terrain's source, at the style center.
+        const demSource = vi.mocked(view.addSource).mock.results[0]?.value;
+        expect(view.sampleTerrainMostDetailed).toHaveBeenCalledWith(
+          demSource,
+          [{ lng: 35.38, lat: 31.55 }],
+          { signal: expect.any(AbortSignal) },
+        );
+      });
+
+      it("should keep an explicit centerAltitude without sampling", async () => {
+        const view = viewSampling(async () => []);
+        const plugin = new MapLibreStylePlugin(
+          terrainStyle({ centerAltitude: 50 }),
+        );
+        await plugin.init(view, mockViewContext);
+
+        expect(view.sampleTerrainMostDetailed).not.toHaveBeenCalled();
+        expect(view.setCamera).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ height: 50 }),
+        );
+      });
+
+      it("should stay at sea level when no DEM tile covers the center", async () => {
+        const view = viewSampling(async () => [
+          { lng: 35.38, lat: 31.55, height: undefined, level: undefined },
+        ]);
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+        await flush();
+
+        expect(view.setCamera).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ height: 0 }),
+        );
+      });
+
+      it("should stay at sea level and warn when sampling fails", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const view = viewSampling(async () => {
+          throw new Error("network");
+        });
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+        await flush();
+
+        expect(view.setCamera).toHaveBeenCalledExactlyOnceWith(
+          expect.objectContaining({ height: 0 }),
+        );
+        expect(warn).toHaveBeenCalled();
+      });
+
+      it("should cancel the sampling and not move the camera when disposed", async () => {
+        const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+        const { view, settle, signal } = viewSamplingLater();
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+        expect(view.setCamera).toHaveBeenCalledOnce();
+
+        plugin.dispose();
+        expect(signal()?.aborted).toBe(true);
+        settle().reject(new DOMException("aborted", "AbortError"));
+        await flush();
+
+        expect(view.setCamera).toHaveBeenCalledOnce();
+        expect(warn).not.toHaveBeenCalled();
+      });
+
+      it("should cancel the sampling and not move the camera when re-initialized on the same view", async () => {
+        const { view, settle, signal } = viewSamplingLater();
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+        const first = settle();
+        const firstSignal = signal();
+
+        plugin.dispose();
+        await plugin.init(view, mockViewContext);
+        vi.mocked(view.setCamera).mockClear();
+        first.resolve(sampled);
+        await flush();
+
+        expect(firstSignal?.aborted).toBe(true);
+        expect(view.setCamera).not.toHaveBeenCalledWith(
+          expect.objectContaining({ height: 1600 }),
+        );
+      });
+
+      it("should not move the camera once the user or the app has moved it", async () => {
+        const { view, settle, signal } = viewSamplingLater();
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+
+        // The sea-level setCamera taking effect, then a drag.
+        emitCamera(view, "move");
+        emitCamera(view, "moveend");
+        emitCamera(view, "move");
+        expect(signal()?.aborted).toBe(true);
+        settle().resolve(sampled);
+        await flush();
+
+        expect(view.setCamera).toHaveBeenCalledOnce();
+      });
+
+      it("should not count its own sea-level setCamera as a move", async () => {
+        const { view, settle, signal } = viewSamplingLater();
+        const plugin = new MapLibreStylePlugin(terrainStyle());
+        await plugin.init(view, mockViewContext);
+
+        emitCamera(view, "move");
+        emitCamera(view, "moveend");
+        expect(signal()?.aborted).toBe(false);
+        settle().resolve(sampled);
+        await flush();
+
+        expect(view.setCamera).toHaveBeenLastCalledWith(
+          expect.objectContaining({ height: 1600 }),
+        );
+        expect(view.setCamera).toHaveBeenCalledTimes(2);
+      });
+    });
+  });
+
   describe("Zoom Re-evaluation", () => {
     it("should call forceUpdate on zoom-dependent layers when zoom changes", async () => {
       const mockLayer = {
