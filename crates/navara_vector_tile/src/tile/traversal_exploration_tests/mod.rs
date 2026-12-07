@@ -162,6 +162,7 @@
 //! | `KeptHiddenNotRedrawn` unmasked | the settled check that kept tiles are drawn ("settled off the selection"), alone: with that check removed the unmasked run passes; also `regressions::it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_the_view` and the bug's known-bug tests |
 //! | `ParentDrawnOverKept` unmasked | "requested off the selection" |
 //! | A texturized tile reads whether a tile under it is on screen only from the tiles still queued and its children drawn (no count of the tiles on screen it reached), so it draws itself over drawn tiles under it | "coarser tile drawn too early"; the five `regressions::it_should_keep_the_drawn_tiles_under_a_texturized_tile_*` |
+//! | That count also takes the tiles queued but not on screen yet, so a texturized tile never stands in where only those are under it | `regressions::it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn` |
 //! | An empty built tile standing in for a failed tile is not counted as covering its area | `regressions::it_should_count_an_empty_tile_kept_under_a_failed_tile_as_shown` |
 //! | The `ParentDrawnOverKept` mask widened to every pass with a failed selected tile | `it_should_mask_nothing_in_a_case_without_the_bugs_symptom` |
 //! | `NAVARA_UNMASK_KNOWN_BUGS` split without trimming, unknown and empty names ignored | `it_should_reject_an_unknown_name_to_unmask`, `it_should_reject_an_empty_name_to_unmask`, `it_should_unmask_the_names_given_with_spaces_around_them` |

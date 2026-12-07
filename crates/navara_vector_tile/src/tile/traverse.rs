@@ -1583,7 +1583,8 @@ pub enum TraversalResult {
 // test-floor: the removed it_should_tell_whether_a_tile_queued_in_a_run_is_drawn
 // checked `PendingActivations::any_drawn`, which is gone; the decision it fed
 // is checked by the regressions::it_should_keep_the_drawn_tiles_under_a_texturized_tile_*
-// tests.
+// tests, and that a tile not on screen yet is not counted by
+// regressions::it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn.
 #[cfg(test)]
 mod test {
     use super::*;

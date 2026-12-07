@@ -926,3 +926,47 @@ fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_beside_a_child_without
     ];
     run_variant(4, true, variant, KnownBugs::NONE, &actions).unwrap();
 }
+
+/// A texturized tile still draws itself where no tile under it is on
+/// screen: the tiles under one of its children are loaded and built, but not
+/// on screen yet, while another child and the tiles under it load. The tiles
+/// queued under the first child are not on screen, so a tile above them
+/// covers the loading child's area.
+#[test]
+fn it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn() {
+    let variant = Variant {
+        texturized: true,
+        ..Variant::default()
+    };
+    let mut explorer = Explorer::with_variant(4, false, variant, KnownBugs::NONE);
+    explorer.look(0., false);
+    explorer.traverse_and_check().unwrap();
+    // Two parents of selected tiles under one tile: the first loads.
+    let parents: std::collections::BTreeSet<Coords> = explorer
+        .selection()
+        .tiles
+        .iter()
+        .map(|t| ancestors_and_self(*t).nth(1).unwrap())
+        .collect();
+    let loading = *parents
+        .iter()
+        .find(|d| {
+            parents
+                .iter()
+                .any(|c| c != *d && ancestors_and_self(*c).nth(1) == ancestors_and_self(**d).nth(1))
+        })
+        .unwrap();
+    for c in explorer.outstanding() {
+        if !ancestors_and_self(c).any(|a| a == loading) {
+            explorer.deliver(c);
+        }
+    }
+    explorer.traverse_and_check().unwrap();
+    explorer.build_everything();
+    explorer.traverse_and_check().unwrap();
+    let drawn = explorer.drawn_tiles();
+    assert!(
+        ancestors_and_self(loading).any(|a| drawn.contains(&a)),
+        "nothing covers the loading {loading:?}: drawn {drawn:?}"
+    );
+}
