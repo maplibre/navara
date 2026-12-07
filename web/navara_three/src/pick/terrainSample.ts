@@ -1,11 +1,19 @@
+import type { Matrix4 } from "three";
+
 /**
  * How long (ms) a sample stays usable after it was taken. Covers the GPU
  * round trip of an async refresh at low frame rates, so a continuous gesture
  * never blocks once its first sample is in.
  */
-import type { Matrix4 } from "three";
-
 export const TERRAIN_SAMPLE_MAX_AGE_MS = 250;
+
+/**
+ * How far (m) the camera may move sideways of the view ray a sample was
+ * measured on and still keep it: rounding only. The engine counts a point
+ * up to ten times as far off its view ray (`ON_VIEW_RAY`), so it counts
+ * every point the cache serves.
+ */
+const SAME_RAY_M = 1e-4;
 
 /** A world-space point, `[x, y, z]`. */
 export type WorldPoint = [number, number, number];
@@ -13,9 +21,10 @@ export type WorldPoint = [number, number, number];
 /** What the frontend measured at the center of the view, as an input event carries it to the engine. */
 export type TerrainSample = {
   /**
-   * The surface point hit, in world space; `null` when nothing was hit. The
-   * engine measures the distance left to it along the view ray from where
-   * the camera is when the input applies.
+   * The surface point hit, in world space, on the view ray of the camera it
+   * was measured from; `null` when nothing was hit. The engine measures the
+   * distance left to it along the view ray from where the camera is when
+   * the input applies.
    */
   point: WorldPoint | null;
 };
@@ -35,44 +44,61 @@ export function cameraLeftViewRay(from: Matrix4, to: Matrix4): boolean {
   const off = Math.sqrt(
     Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
   );
-  return off > 1e-6 * Math.max(Math.abs(along), 1);
+  return off > SAME_RAY_M;
 }
 
 /**
- * Whether `point` lies behind the camera with the world matrix `camera`, or
- * more than `pixelAngle` (radians) off its view direction (-Z).
+ * `point` placed on the view ray (-Z) of the camera with the world matrix
+ * `camera`, at the distance along the ray it lies at; `null` when it lies
+ * behind the camera.
+ *
+ * The pick reads the depth of the texel nearest the center of the view,
+ * whose ray lies up to about half a device pixel off the view ray. The
+ * distance along the view ray is that texel's view depth, the value the
+ * depth buffer holds; the distance to the point itself would be longer by a
+ * factor under 1 + 1e-6, so the two differ by nothing that matters, and the
+ * depth is the one measured.
  */
-export function pointLeftView(
+export function onViewRay(
   point: WorldPoint,
   camera: Matrix4,
-  pixelAngle: number,
-): boolean {
+): WorldPoint | null {
   const e = camera.elements;
-  const [dx, dy, dz] = [point[0] - e[12], point[1] - e[13], point[2] - e[14]];
-  const along = -(dx * e[8] + dy * e[9] + dz * e[10]);
-  if (along <= 0) return true;
-  const off = Math.sqrt(
-    Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
-  );
-  return off > Math.tan(pixelAngle) * along;
+  // The view direction, -Z.
+  const [fx, fy, fz] = [-e[8], -e[9], -e[10]];
+  const along =
+    (point[0] - e[12]) * fx + (point[1] - e[13]) * fy + (point[2] - e[14]) * fz;
+  if (along <= 0) return null;
+  return [e[12] + fx * along, e[13] + fy * along, e[14] + fz * along];
 }
+
+/** Whether `point` lies behind the camera with the world matrix `camera`. */
+function behind(point: WorldPoint, camera: Matrix4): boolean {
+  const e = camera.elements;
+  return (
+    (point[0] - e[12]) * e[8] +
+      (point[1] - e[13]) * e[9] +
+      (point[2] - e[14]) * e[10] >=
+    0
+  );
+}
+
+type Sample = { point: WorldPoint | null; pose: Matrix4 };
 
 /**
  * The surface point at the center of the view for the input handlers, served
  * from a cache that refreshes without blocking the CPU.
  *
- * High-rate events (wheel, two-finger moves) read the cached sample and kick
- * an async readback when none is in flight; only a gesture starting after
- * {@link TERRAIN_SAMPLE_MAX_AGE_MS} of no sampling pays for a blocking
- * readback, once, so its first delta is scaled correctly too. A sample is
- * the world point hit, served as is while it stays within a pixel of the
- * view direction: a zoom, a tilt or a rotation about it keeps it there.
- * Once it left that pixel or lies behind the camera, or once the camera
- * turned or moved sideways since a sample that hit nothing, it is measured
- * again, blocking.
+ * A sample is the point measured, placed on the view ray of the camera it
+ * was measured from ({@link onViewRay}), with that pose. It is served while
+ * the camera has not turned or moved sideways since (a zoom moves it along
+ * the ray, so the point stays on it) and the camera has not passed it.
+ * Otherwise, and when it is older than {@link TERRAIN_SAMPLE_MAX_AGE_MS}
+ * with no readback in flight, it is measured again, blocking; each read it
+ * serves starts an async readback when none is in flight.
  */
 export class TerrainSampleCache {
-  private sample: { point: WorldPoint | null; pose: Matrix4 } | null = null;
+  private sample: Sample | null = null;
   private sampledAt = -Infinity;
   private refreshing = false;
 
@@ -81,8 +107,6 @@ export class TerrainSampleCache {
     private readonly pickAsync: () => Promise<WorldPoint | null>,
     /** The camera's world matrix now. */
     private readonly camera: () => Matrix4,
-    /** The angle one pixel spans at the center of the canvas, in radians. */
-    private readonly pixelAngle: () => number,
     private readonly now: () => number = () => performance.now(),
   ) {}
 
@@ -95,7 +119,8 @@ export class TerrainSampleCache {
       this.left(this.sample) ||
       (!this.refreshing && now - this.sampledAt > TERRAIN_SAMPLE_MAX_AGE_MS)
     ) {
-      this.sample = { point: this.pickSync(), pose: this.camera().clone() };
+      const pose = this.camera().clone();
+      this.sample = { point: this.placed(this.pickSync(), pose), pose };
       this.sampledAt = now;
     } else {
       this.refresh();
@@ -104,21 +129,28 @@ export class TerrainSampleCache {
   }
 
   /** Whether `sample` no longer stands for the center of the view. */
-  private left(sample: { point: WorldPoint | null; pose: Matrix4 }): boolean {
+  private left(sample: Sample): boolean {
     const camera = this.camera();
-    return sample.point
-      ? pointLeftView(sample.point, camera, this.pixelAngle())
-      : cameraLeftViewRay(sample.pose, camera);
+    return (
+      cameraLeftViewRay(sample.pose, camera) ||
+      (sample.point !== null && behind(sample.point, camera))
+    );
+  }
+
+  private placed(point: WorldPoint | null, pose: Matrix4): WorldPoint | null {
+    return point && onViewRay(point, pose);
   }
 
   private refresh() {
     if (this.refreshing) return;
     this.refreshing = true;
+    // The pose the readback measures from: the pick snapshots the camera as
+    // it starts.
     const pose = this.camera().clone();
     this.pickAsync().then(
       (point) => {
         this.refreshing = false;
-        this.sample = { point, pose };
+        this.sample = { point: this.placed(point, pose), pose };
         this.sampledAt = this.now();
       },
       () => {

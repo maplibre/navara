@@ -1935,10 +1935,6 @@ export default class ThreeView<
           return pos?.toArray() ?? null;
         },
         () => this._camera.raw.matrixWorld,
-        () =>
-          (this._camera.raw.fov * Math.PI) /
-          180 /
-          Math.max(this._renderer.domElement.clientHeight, 1),
       );
       this._eventDisposer = registerInputEvents(
         this._core,

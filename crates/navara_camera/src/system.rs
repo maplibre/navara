@@ -895,6 +895,11 @@ fn handle_zoom(
         (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Ahead(ellipsoid)) => {
             SurfaceDistance::Ahead(arrived.min(ellipsoid))
         }
+        // Looking past the globe as well, either way: the ground below
+        // scales the zoom, and the surface measured may be nearer.
+        (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Down(down)) => {
+            SurfaceDistance::Down(arrived.min(down))
+        }
         (_, surface) => surface,
     };
     let mut distance = surface.meters();
@@ -2772,6 +2777,33 @@ mod test {
         assert!(
             (pivot / ground - 1.).abs() < 0.01,
             "a tilt turns about a point {pivot} m away, the ground is {ground} m ahead"
+        );
+    }
+
+    /// A level view along the side of Mt. Fuji, the view ray past the
+    /// globe, with the face measured 1,384 m ahead: once a turn took the
+    /// point off the view ray, a wheel notch is bounded by the distance the
+    /// point had, not by the 1,800 m to the ground below.
+    #[test]
+    fn a_point_turned_off_the_view_ray_bounds_a_zoom_looking_past_the_globe() {
+        let fuji = |heading| CameraEvent::Change {
+            position: Some(Vec3::new(138.80, 35.37, 1800.)),
+            orientation: Some(CameraOrientation {
+                heading: Some(heading),
+                pitch: Some(0.),
+                roll: Some(0.),
+            }),
+            distance: None,
+        };
+        let mut rig = ZoomRig::with_camera(fuji(-90.));
+        rig.measure(Some(1384.));
+        rig.app.world_mut().write_message(fuji(-89.));
+        rig.frame(1000. / 60.);
+        let (before, after) = rig.wheel(-300., 60.);
+        let moved = moved_forward(&before, &after);
+        assert!(
+            moved > 0. && moved <= 0.5 * 1384.,
+            "moved {moved} m toward a face 1,384 m ahead"
         );
     }
 

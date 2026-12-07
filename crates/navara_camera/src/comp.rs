@@ -338,8 +338,16 @@ fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
         .normalize_or_zero();
     let sin = forward.dot(normal).abs().min(1.);
     let tan = sin / (1. - sin * sin).sqrt().max(sin);
-    (off <= NEAR_VIEW_RAY * tan * along.max(1.)).then_some(along)
+    (off <= (NEAR_VIEW_RAY * tan * along.max(1.)).max(ON_VIEW_RAY)).then_some(along)
 }
+
+/// How far off the view ray a point the frontend placed on it may lie and
+/// still count, whatever the angle the ray meets the surface at: a
+/// millimeter, ten times the sideways move the frontend keeps serving a
+/// point through (`cameraLeftViewRay`), so that the engine counts every
+/// point the frontend serves unless the camera moved between the sample and
+/// the frame it applies in.
+const ON_VIEW_RAY: FloatType = 1e-3;
 
 /// The largest share of its distance a measured point may lie off the view
 /// ray (from a surface met at 45 degrees or steeper; about 1.1 degrees) and
