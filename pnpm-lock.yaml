@@ -372,8 +372,8 @@ importers:
   web/navara_maplibre_style:
     dependencies:
       '@maplibre/maplibre-gl-style-spec':
-        specifier: 26.9.0
-        version: 26.9.0
+        specifier: 27.0.0
+        version: 27.0.0
       '@navaramap/core':
         specifier: workspace:*
         version: link:../navara_core
@@ -422,8 +422,8 @@ importers:
         version: 0.187.0
     devDependencies:
       '@maplibre/maplibre-gl-style-spec':
-        specifier: 26.9.0
-        version: 26.9.0
+        specifier: 27.0.0
+        version: 27.0.0
       '@playwright/test':
         specifier: 1.65.1
         version: 1.65.1
@@ -2583,8 +2583,8 @@ packages:
   '@mapbox/vector-tile@3.0.0':
     resolution: {integrity: sha512-Qf10S1uIHMk20ri/IVBnpS+esUEkVaR5Hftmz88jTInrpmWgPGJfPe3LVjjlE77trLx8tH6qjTG7uWH9hIq/0Q==}
 
-  '@maplibre/maplibre-gl-style-spec@26.9.0':
-    resolution: {integrity: sha512-cQZK2lG3d6I5FjriPZCgJx/LiVMpWqoVibF+cgp2mkQ/P4BIGOsrA3WsvLw1wB28Q9JU9v2fapsQUJUbjjwa6g==}
+  '@maplibre/maplibre-gl-style-spec@27.0.0':
+    resolution: {integrity: sha512-hNd4aBbIyPmIgCxftG5vIknRa0oSG1aJ349pziQj29iH6OSdplWxibkebHw2WPuKpq8VBNx3bJtC9oKpSxyyoQ==}
     hasBin: true
 
   '@mdx-js/mdx@3.1.1':
@@ -10478,7 +10478,7 @@ snapshots:
       '@types/geojson': 7946.0.16
       pbf: 5.2.1
 
-  '@maplibre/maplibre-gl-style-spec@26.9.0':
+  '@maplibre/maplibre-gl-style-spec@27.0.0':
     dependencies:
       '@mapbox/jsonlint-lines-primitives': 2.0.3
       '@mapbox/unitbezier': 1.0.0
