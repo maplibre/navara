@@ -3,6 +3,10 @@
 // test-floor: the case of the removed StartsUnderFailedTile is now
 // regressions::it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed,
 // since the rule keeps loaded tiles under a failed selected tile.
+// test-floor: the case of the fixed BudgetDropsDrawnTiles is now
+// regressions::it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out.
+// test-floor: the case of the fixed TexturizedFallbackOverDrawn is now
+// regressions::it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_ones_are_drawn.
 
 use super::exploration::run_variant;
 use super::explorer::{Explorer, Reach, Variant};
@@ -26,17 +30,9 @@ macro_rules! known_bugs {
 }
 
 known_bugs! {
-    /// Once the `min_zoom` descent budget runs out, the tiles drawn under a
-    /// tile it leaves out are dropped although they are in view.
-    /// user: drawn-area-kept-until-replaced
-    BudgetDropsDrawnTiles,
-    /// A texturized tile falls back to drawing itself over drawn tiles under
-    /// it while the selected tiles replacing them are not on screen yet.
-    /// user: drawn-area-kept-until-replaced
-    TexturizedFallbackOverDrawn,
     /// A tile under a selected tile the source has no data for, below a
-    /// tile under `min_zoom` that failed for good, starts being drawn.
-    /// user: settled-selection-is-sse-rule
+    /// tile under `min_zoom` that failed for good, starts being drawn, or
+    /// stays drawn when a tile the descent budget left out kept it there.
     StartsUnderAbsentBelowFailed,
     /// A selected tile that failed for good is stood in for only by the
     /// tiles under it drawn in the pass before (`were_children_rendered`),
@@ -44,13 +40,11 @@ known_bugs! {
     /// fails while the tiles under it are hidden, or when they come back
     /// into view while it stays selected. Where tiles under such a hidden
     /// tile were drawn, they are drawn in its stead.
-    /// user: settled-selection-is-sse-rule
     KeptHiddenNotRedrawn,
     /// A tile whose children in view have no data but the loaded tiles
     /// standing in for a failed one is drawn as the finest data instead of
     /// those tiles, and fetched: the traversal counts a failed child as
     /// having no data.
-    /// user: settled-selection-is-sse-rule, and `requests-only-selected`
     ParentDrawnOverKept,
 }
 
@@ -148,68 +142,50 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
         actions: actions.to_vec(),
     };
     match bug {
-        KnownBug::BudgetDropsDrawnTiles => vec![case(
-            2,
-            false,
-            Variant {
-                min_zoom_budget: true,
-                ..Variant::default()
-            },
-            &[
-                Load,
-                SetMaxSse(3),
-                Look {
-                    lng: 0,
-                    narrow: false,
+        KnownBug::StartsUnderAbsentBelowFailed => vec![
+            case(
+                3,
+                true,
+                Variant {
+                    texturized: true,
+                    min_zoom_budget: true,
+                    absent_tiles: true,
+                    ..Variant::default()
                 },
-            ],
-        )],
-        KnownBug::TexturizedFallbackOverDrawn => vec![case(
-            3,
-            false,
-            Variant {
-                texturized: true,
-                ..Variant::default()
-            },
-            &[
-                Look {
-                    lng: 6,
-                    narrow: false,
+                &[
+                    Look {
+                        lng: 2,
+                        narrow: true,
+                    },
+                    FailUnderAbsentAndTurn(1),
+                    SetMaxSse(5),
+                ],
+            ),
+            // `(7, 4, 3)` stays drawn under `(1, 1, 1)`, which the descent
+            // budget leaves out; the max SSE then selects `(3, 2, 2)` above
+            // it, which the source has no data for, under `(1, 1, 1)`,
+            // which failed for good.
+            case(
+                3,
+                true,
+                Variant {
+                    texturized: true,
+                    min_zoom_budget: true,
+                    empty_tiles: true,
+                    absent_tiles: true,
+                    ..Variant::default()
                 },
-                Load,
-                LoadSelectedAndGlance {
-                    steps: 1,
-                    deliver: false,
-                },
-                HoldAndGlance {
-                    steps: 0,
-                    deliver: false,
-                },
-                ZoomOutAndFail,
-                Glance {
-                    steps: 0,
-                    deliver: false,
-                },
-            ],
-        )],
-        KnownBug::StartsUnderAbsentBelowFailed => vec![case(
-            3,
-            true,
-            Variant {
-                texturized: true,
-                min_zoom_budget: true,
-                absent_tiles: true,
-                ..Variant::default()
-            },
-            &[
-                Look {
-                    lng: 2,
-                    narrow: true,
-                },
-                FailUnderAbsentAndTurn(1),
-                SetMaxSse(5),
-            ],
-        )],
+                &[
+                    Look {
+                        lng: 5,
+                        narrow: true,
+                    },
+                    Turn(3),
+                    FailUnderAbsentAndTurn(1),
+                    SetMaxSse(154),
+                ],
+            ),
+        ],
         KnownBug::KeptHiddenNotRedrawn => vec![
             // `(0, 2, 2)` fails for good with tiles drawn under it; the
             // camera turns so that `(0, 0, 1)` is selected over them, and
@@ -330,26 +306,20 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
 }
 
 #[test]
-#[ignore = "bug: tiles drawn under a tile the min_zoom descent budget leaves out are dropped although they are in view"]
-fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out() {
-    reproductions(KnownBug::BudgetDropsDrawnTiles)[0]
-        .run(KnownBugs::NONE)
-        .unwrap();
-}
-
-#[test]
-#[ignore = "bug: a texturized tile falls back to drawing itself over drawn tiles under it while the selected tiles replacing them are not on screen yet"]
-fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_ones_are_drawn() {
-    reproductions(KnownBug::TexturizedFallbackOverDrawn)[0]
-        .run(KnownBugs::NONE)
-        .unwrap();
-}
-
-#[test]
 #[ignore = "bug: a tile under a selected tile without data at the source, below a tile under min_zoom that failed for good, starts being drawn"]
 fn it_should_start_no_tile_under_a_selected_tile_without_data_below_a_failed_tile() {
     let masked = KnownBugs::all_but(KnownBug::StartsUnderAbsentBelowFailed);
     reproductions(KnownBug::StartsUnderAbsentBelowFailed)[0]
+        .run(masked)
+        .unwrap();
+}
+
+#[test]
+#[ignore = "bug: a tile kept drawn under one the min_zoom descent budget leaves out stays drawn under a selected tile without data at the source, below a tile under min_zoom that failed for good"]
+fn it_should_hide_a_tile_kept_by_the_descent_budget_under_a_selected_tile_without_data_below_a_failed_tile()
+ {
+    let masked = KnownBugs::all_but(KnownBug::StartsUnderAbsentBelowFailed);
+    reproductions(KnownBug::StartsUnderAbsentBelowFailed)[1]
         .run(masked)
         .unwrap();
 }
@@ -366,7 +336,6 @@ fn it_should_draw_the_loaded_tiles_under_a_failed_tile_selected_again() {
 /// neither drawn as the finest data nor fetched: masked, the settled view
 /// draws `(1, 1, 1)` over the kept `(5, 4, 3)`; unmasked, the pass that
 /// selects `(2, 2, 2)` fetches `(1, 1, 1)`.
-/// user: settled-selection-is-sse-rule, and `requests-only-selected`
 #[test]
 #[ignore = "bug: a vector tile is drawn as the finest data over the loaded tiles standing in for its failed child"]
 fn it_should_draw_the_loaded_tiles_under_a_failed_child_instead_of_its_parent() {
@@ -379,7 +348,7 @@ fn it_should_draw_the_loaded_tiles_under_a_failed_child_instead_of_its_parent() 
     explorer.check_settled().unwrap();
     assert!(
         explorer.drawn.contains(&(5, 4, 3)) && !explorer.drawn.contains(&(1, 1, 1)),
-        "settled-selection-is-sse-rule: settled on {:?}",
+        "settled off the selection: settled on {:?}",
         explorer.drawn
     );
     case.run(KnownBugs::NONE).unwrap();
@@ -415,11 +384,11 @@ fn it_should_reject_an_empty_name_to_unmask() {
 
 #[test]
 fn it_should_unmask_the_names_given_with_spaces_around_them() {
-    let masked = KnownBugs::masked_unless(" ParentDrawnOverKept , BudgetDropsDrawnTiles");
+    let masked = KnownBugs::masked_unless(" ParentDrawnOverKept , KeptHiddenNotRedrawn");
     for bug in KnownBug::ALL {
         let unmasked = matches!(
             bug,
-            KnownBug::ParentDrawnOverKept | KnownBug::BudgetDropsDrawnTiles
+            KnownBug::ParentDrawnOverKept | KnownBug::KeptHiddenNotRedrawn
         );
         assert_eq!(masked.masks(*bug), !unmasked, "{bug:?}");
     }

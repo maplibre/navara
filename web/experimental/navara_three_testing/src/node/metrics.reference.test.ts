@@ -11,7 +11,9 @@ import { compareImages, type RgbImage } from "./metrics.js";
 
 // Cross-check of the SSIM in metrics.ts against kornelski/dssim, an external
 // binary (multi-scale SSIM in Lab, reported as 1/SSIM - 1). Absolute values
-// differ, so only the order of degradations is compared.
+// differ, so only the order of degradations is compared. Its version is in
+// the root tools.json (`node scripts/tools.mjs install dssim`); without it
+// on PATH the cross-check is skipped.
 const SHOTS = fileURLToPath(
   new URL(
     "../../../../navara_three/example/public/screenshots/",

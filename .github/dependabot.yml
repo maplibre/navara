@@ -53,7 +53,10 @@ updates:
         update-types: ["major"]
 
   - package-ecosystem: github-actions
-    directory: /
+    # The workflows and the composite actions under .github/actions.
+    directories:
+      - /
+      - /.github/actions/*
     schedule:
       interval: weekly
       day: monday

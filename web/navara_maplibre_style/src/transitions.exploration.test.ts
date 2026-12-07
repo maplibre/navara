@@ -305,7 +305,6 @@ describe("paint transitions under every order of events", () => {
 
   // standard: MapLibre Style Spec root transition (a feature shows the value maplibre-gl-js shows, whenever it was last evaluated)
   // ref: https://github.com/maplibre/maplibre-gl-js/blob/397dd408d8e28790fdd7315a0a1e524a642948b9/src/style/properties.ts#L277-L328
-  // user: transition-blends-or-applies-at-once
   it(`matches the model for every sequence of ${DEPTH} actions`, async () => {
     let checked = 0;
     const nowSpy = vi.spyOn(performance, "now");

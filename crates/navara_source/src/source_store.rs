@@ -227,6 +227,7 @@ mod tests {
                 tiled: false,
                 line_metrics: false,
                 max_zoom: 18,
+                buffer: None,
             }),
         );
 

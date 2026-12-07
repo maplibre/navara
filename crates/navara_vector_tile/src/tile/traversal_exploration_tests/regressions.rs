@@ -9,6 +9,8 @@ use super::exploration::{run, run_variant};
 use super::explorer::{Explorer, Variant};
 use super::known_bugs::{KnownBug, KnownBugs};
 use super::steps::Action;
+use crate::layer::tile_cache_manager::TileCacheManager;
+use navara_tile_component::MinZoomDescentBudget;
 
 /// The pass that first draws the tiles is followed by a zoom-out that
 /// selects their unloaded parent.
@@ -180,6 +182,26 @@ fn it_should_not_hide_the_tiles_under_one_the_descent_budget_leaves_out() {
     explorer.apply(&Traverse).unwrap();
     assert!(!explorer.selection().budget_culled.is_empty());
     assert_eq!(explorer.drawn, drawn);
+}
+
+/// Tiles drawn under a tile the `min_zoom` descent budget leaves out stay
+/// drawn after the view moves, as nothing replaces them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out() {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Load,
+        SetMaxSse(3),
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+    ];
+    run_variant(2, false, variant, KnownBugs::NONE, &actions).unwrap();
 }
 
 /// Over a tight memory budget, the tiles kept drawn under a texturized tile
@@ -452,8 +474,7 @@ fn it_should_drape_nothing_under_a_tile_without_data_once_its_kept_tiles_leave_t
 
 /// The tiles under `Fail(108)`'s tile are drawn close up and left loaded
 /// while the camera looks elsewhere; zoomed out, that tile is selected and
-/// failed, so they stand in for it again
-/// (`settled-selection-is-sse-rule`'s exception).
+/// failed, so they stand in for it again.
 #[test]
 fn it_should_draw_the_loaded_tiles_under_a_selected_tile_that_failed() {
     use Action::*;
@@ -531,7 +552,6 @@ fn it_should_keep_no_tile_whose_features_are_not_reported_under_a_failed_tile() 
 
 /// The root loads under drawn tiles and is then selected: it takes over only
 /// once its features are built.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
     use Action::*;
@@ -546,7 +566,6 @@ fn it_should_keep_the_drawn_tiles_until_the_root_is_built() {
 
 /// As above on a clamp-to-ground layer, whose root may stand in for the
 /// selected tiles under it.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
     use Action::*;
@@ -578,7 +597,6 @@ fn it_should_keep_the_drawn_tiles_until_the_texturized_root_is_built() {
 /// The root is loaded under drawn tiles and selected, and its features are
 /// constructed but not yet reported rendered: nothing of it is on screen, so
 /// the tiles drawn under it stay until the report.
-// user: drawn-area-kept-until-replaced
 #[test]
 fn it_should_keep_the_drawn_tiles_while_the_root_is_constructed_but_not_rendered() {
     let mut explorer = Explorer::with_variant(2, false, Variant::default(), KnownBugs::NONE);
@@ -624,8 +642,8 @@ fn it_should_keep_the_rules_on_zoom_outs_over_tiles_that_failed() {
 
 /// Tiles fail for good under a tile without data, the view turns, and the
 /// max SSE changes, on a clamp-to-ground layer with a memory budget. The
-/// actions also reproduce `BudgetDropsDrawnTiles` and
-/// `StartsUnderAbsentBelowFailed`, so those two stay masked.
+/// actions also reproduce `StartsUnderAbsentBelowFailed`, so it stays
+/// masked.
 #[test]
 fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_without_data() {
     use Action::*;
@@ -645,10 +663,7 @@ fn it_should_keep_the_rules_when_the_view_turns_over_tiles_failed_under_one_with
         FailUnderAbsentAndTurn(1),
         SetMaxSse(154),
     ];
-    let masked = KnownBugs::only(&[
-        KnownBug::BudgetDropsDrawnTiles,
-        KnownBug::StartsUnderAbsentBelowFailed,
-    ]);
+    let masked = KnownBugs::only(&[KnownBug::StartsUnderAbsentBelowFailed]);
     run_variant(3, true, variant, masked, &actions).unwrap();
 }
 
@@ -682,4 +697,276 @@ fn it_should_keep_the_rules_when_tiles_fail_under_one_without_data_twice() {
         SetMaxSse(237),
     ];
     run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Tiles kept drawn under a tile the descent budget leaves out are data in
+/// view, so their parent, whose other children have none, is not taken as
+/// the finest data and does not take them back.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_tile_the_descent_budget_leaves_out_beside_tiles_without_data()
+ {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        absent_tiles: true,
+        tight_budget: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    run_variant(
+        3,
+        false,
+        variant,
+        KnownBugs::NONE,
+        &[FailUnderAbsentAndTurn(1)],
+    )
+    .unwrap();
+}
+
+/// A tile kept drawn under one the descent budget leaves out is hidden as
+/// it leaves the view, and is not drawn again when it comes back while that
+/// tile stays left out: nothing descends there.
+#[test]
+fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_once_it_leaves_the_view() {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        absent_tiles: true,
+        tight_budget: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [Turn(-2), Turn(-2), FailUnderAbsentAndTurn(1)];
+    run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A tile kept drawn under one the descent budget leaves out is hidden once
+/// it leaves the view, while the tile it is kept under stays in view: the
+/// view narrows, and tiles that leave it stay before the horizon. Once
+/// everything is loaded, the budget is set to none and the max SSE so high
+/// that the root meets the error, so that the root is left out.
+#[test]
+fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_outside_the_view() {
+    use Action::*;
+    let variant = Variant {
+        min_zoom_budget: true,
+        ..Variant::default()
+    };
+    let mut explorer = Explorer::with_variant(3, false, variant, KnownBugs::NONE);
+    explorer.apply(&Load).unwrap();
+    explorer
+        .app
+        .world_mut()
+        .get_mut::<TileCacheManager>(explorer.scene.tile_cache_manager)
+        .unwrap()
+        .min_zoom_descent = MinZoomDescentBudget::with_limit(0);
+    explorer.set_max_sse(1e9);
+    traverse(&mut explorer.app, &explorer.scene);
+    let kept = explorer.drawn_tiles();
+    explorer.look(0., true);
+    traverse(&mut explorer.app, &explorer.scene);
+    let drawn = explorer.drawn_tiles();
+    let left: Vec<Coords> = kept
+        .iter()
+        .copied()
+        .filter(|c| !explorer.is_in_view(*c) && !explorer.probe_full(*c).occluded)
+        .collect();
+    assert!(
+        !left.is_empty(),
+        "kept tiles leave the view before the horizon"
+    );
+    assert!(
+        drawn.iter().any(|c| explorer.is_in_view(*c)),
+        "the kept tiles in view stay drawn"
+    );
+    let off: Vec<Coords> = drawn
+        .into_iter()
+        .filter(|c| !explorer.is_in_view(*c))
+        .collect();
+    assert!(off.is_empty(), "{off:?} stay drawn outside the view");
+}
+
+/// A texturized tile stands in for its children only where nothing under it
+/// is drawn: `(0, 0, 1)` and `(0, 1, 1)` stay drawn while the camera looks
+/// away, though every tile under them is behind the horizon, and the root
+/// draws none of their area.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_ones_are_drawn() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 6,
+            narrow: false,
+        },
+        Load,
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+        ZoomOutAndFail,
+        Glance {
+            steps: 0,
+            deliver: false,
+        },
+    ];
+    run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// `(1, 2, 2)` hands over from drawn level 4 tiles to its loaded children
+/// while a sibling of theirs loads: they are not on screen yet, but they
+/// replace drawn tiles, so `(0, 1, 1)` does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_while_a_child_takes_over_from_them() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        tight_budget: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Turn(2),
+        ZoomOutAndFail,
+        Load,
+        SetBudget(0),
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Each child of the root is selected and loading, keeping the tiles drawn
+/// under it: the root does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_whose_children_load() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 1,
+            deliver: true,
+        },
+        ZoomOutAndFail,
+        ZoomOutAndFail,
+        ZoomOutAndFail,
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        SetMaxSse(3),
+        GlanceOverBudget(1),
+    ];
+    run_variant(2, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Tiles drawn under the children of `(1, 2, 2)` are kept without the
+/// traversal visiting them (under a tile outside the frustum, or one that
+/// loads): `(1, 2, 2)` does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_kept_without_a_visit() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        tight_budget: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Glance {
+            steps: 2,
+            deliver: true,
+        },
+        GlanceOverBudget(1),
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        ZoomOutAndFail,
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A drawn tile under a child of `(0, 0, 1)` the source has no data for is
+/// taken back, while another child loads: `(0, 0, 1)` does not draw itself
+/// over the tile it had on screen.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_beside_a_child_without_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 0,
+            deliver: true,
+        },
+        Load,
+        ZoomOutAndFail,
+        Turn(-3),
+        ZoomOutAndFail,
+    ];
+    run_variant(4, true, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A texturized tile still draws itself where no tile under it is on
+/// screen: the tiles under one of its children are loaded and built, but not
+/// on screen yet, while another child and the tiles under it load. The tiles
+/// queued under the first child are not on screen, so a tile above them
+/// covers the loading child's area.
+#[test]
+fn it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn() {
+    let variant = Variant {
+        texturized: true,
+        ..Variant::default()
+    };
+    let mut explorer = Explorer::with_variant(4, false, variant, KnownBugs::NONE);
+    explorer.look(0., false);
+    explorer.traverse_and_check().unwrap();
+    // Two parents of selected tiles under one tile: the first loads.
+    let parents: std::collections::BTreeSet<Coords> = explorer
+        .selection()
+        .tiles
+        .iter()
+        .map(|t| ancestors_and_self(*t).nth(1).unwrap())
+        .collect();
+    let loading = *parents
+        .iter()
+        .find(|d| {
+            parents
+                .iter()
+                .any(|c| c != *d && ancestors_and_self(*c).nth(1) == ancestors_and_self(**d).nth(1))
+        })
+        .unwrap();
+    for c in explorer.outstanding() {
+        if !ancestors_and_self(c).any(|a| a == loading) {
+            explorer.deliver(c);
+        }
+    }
+    explorer.traverse_and_check().unwrap();
+    explorer.build_everything();
+    explorer.traverse_and_check().unwrap();
+    let drawn = explorer.drawn_tiles();
+    assert!(
+        ancestors_and_self(loading).any(|a| drawn.contains(&a)),
+        "nothing covers the loading {loading:?}: drawn {drawn:?}"
+    );
 }

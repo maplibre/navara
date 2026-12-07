@@ -172,8 +172,8 @@ describe("sampleTerrainMostDetailed", () => {
     expect(results.map((r) => r.height)).toEqual([1014, 1014]);
   });
 
-  // user: sampleTerrainMostDetailed JSDoc contract (one result per position,
-  // each unique tile fetched once).
+  // One result per position, and each unique tile fetched once, as the
+  // `sampleTerrainMostDetailed` JSDoc states.
   describe("positions in different tiles that fall back to one parent", () => {
     // A z14 tile edge a quarter of the way into z12 web-mercator column 3606:
     // the two points sit in different z14 tiles but in the same z12 tile in

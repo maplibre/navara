@@ -352,6 +352,51 @@ describe("MapLibreStylePlugin", () => {
     });
   });
 
+  describe("GeoJSON source buffer", () => {
+    // standard: MapLibre Style Spec sources geojson buffer
+    // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
+    it("passes a geojson source's buffer only when the style sets it", async () => {
+      const data: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: [],
+      };
+      const style: StyleSpecification = {
+        version: 8,
+        sources: {
+          thin: { type: "geojson", data, buffer: 16 },
+          plain: { type: "geojson", data },
+          remote: {
+            type: "geojson",
+            data: "https://example.com/lines.geojson",
+            buffer: 0,
+          },
+        },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      const maxZoom = v8.source_geojson.maxzoom.default;
+      const added = vi
+        .mocked(view.addSource)
+        .mock.calls.map(([source]) => source);
+      // Unset, the source leaves the buffer to Navara's per-layer default.
+      expect(added).toStrictEqual([
+        { type: "geojson", data, lineMetrics: false, maxZoom, buffer: 16 },
+        { type: "geojson", data, lineMetrics: false, maxZoom },
+        {
+          type: "geojson",
+          url: "https://example.com/lines.geojson",
+          lineMetrics: false,
+          maxZoom,
+          buffer: 0,
+        },
+      ]);
+    });
+  });
+
   describe("Background Layer", () => {
     it("should apply background color to globe", async () => {
       const style: StyleSpecification = {
@@ -2224,7 +2269,7 @@ describe("MapLibreStylePlugin", () => {
     const fill = (paint: Record<string, unknown>) =>
       ({ id: "parks", type: "fill", source: "test", paint }) as never;
 
-    // user: optimization-preserves-result (a style without runtime changes evaluates as before)
+    // A style without runtime changes evaluates as before.
     it("passes no transition before a paint property changes", async () => {
       const { evaluate } = await setup([fill({ "fill-color": "#ff0000" })], {
         transition: { duration: 500, delay: 0 },
@@ -2317,7 +2362,6 @@ describe("MapLibreStylePlugin", () => {
       ).toBeUndefined();
     });
 
-    // user: transition-blends-or-applies-at-once (the base and the top of an extrusion blend on their own timings)
     it("blends fill-extrusion-base and -height on their own timings", async () => {
       const { plugin, evaluate } = await setup([
         {
@@ -2430,7 +2474,7 @@ describe("MapLibreStylePlugin", () => {
       expect(must(layers.get("parks")).forceUpdate).not.toHaveBeenCalled();
     });
 
-    // user: transition-blends-or-applies-at-once (an opacity blend to 1 is drawn blended until it ends)
+    // An opacity blend to 1 is drawn blended until it ends.
     it("draws an extrusion layer opaque once its opacity has blended back to 1", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
@@ -2563,7 +2607,6 @@ describe("MapLibreStylePlugin", () => {
       });
     });
 
-    // user: bad-data-never-crashes (a rejected change has no side effect)
     it("warns and changes nothing for a missing layer, an unknown property or an invalid value", async () => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       const { plugin, layers, evaluate } = await setup([

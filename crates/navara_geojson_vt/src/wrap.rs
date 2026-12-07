@@ -9,9 +9,9 @@ use crate::types::InternalFeature;
 /// Buffer is in normalized [0,1] coordinates.
 pub fn wrap(features: &[Arc<InternalFeature>], buffer: f64) -> Vec<Arc<InternalFeature>> {
     // Clip to the left of the antimeridian
-    let left = clip(features, -1.0 - buffer, buffer, 0, intersect_x, 0.0);
+    let left = clip(features, -1.0 - buffer, buffer, 0, intersect_x);
     // Clip to the right of the antimeridian
-    let right = clip(features, 1.0 - buffer, 2.0 + buffer, 0, intersect_x, 0.0);
+    let right = clip(features, 1.0 - buffer, 2.0 + buffer, 0, intersect_x);
 
     let mut result = Vec::with_capacity(features.len());
 
@@ -21,7 +21,7 @@ pub fn wrap(features: &[Arc<InternalFeature>], buffer: f64) -> Vec<Arc<InternalF
     }
 
     // Add the main features clipped to [0,1]
-    let center = clip(features, -buffer, 1.0 + buffer, 0, intersect_x, 0.0);
+    let center = clip(features, -buffer, 1.0 + buffer, 0, intersect_x);
     result.extend(center);
 
     // Shift right features (those that wrap around from x>1) to x-1

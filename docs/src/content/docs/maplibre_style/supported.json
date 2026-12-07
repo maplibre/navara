@@ -498,7 +498,7 @@
   },
   "source": {
     "geojson": {
-      "status": "⚠️ Only data, maxzoom and lineMetrics are applied; other options are ignored",
+      "status": "⚠️ Only data, maxzoom, buffer and lineMetrics apply",
       "properties": {
         "data": {
           "status": "✅"
@@ -510,7 +510,7 @@
           "status": "❌"
         },
         "buffer": {
-          "status": "❌"
+          "status": "⚠️ Unset, 128 for line layers and 8 for others"
         },
         "filter": {
           "status": "❌"

@@ -259,11 +259,10 @@ impl GeoJsonVt {
     /// Returns:
     /// - [`PredictState::Matched`] — the tile already exists in the index.
     /// - [`PredictState::Intersected`] — the tile doesn't exist yet, but the nearest
-    ///   existing ancestor's feature bounding box overlaps this tile's extent, so a
-    ///   [`get_tile`](Self::get_tile)
-    ///   call would likely produce data.
+    ///   existing ancestor's feature bounding box overlaps this tile's extent or its
+    ///   buffer, so a [`get_tile`](Self::get_tile) call would likely produce data.
     /// - [`PredictState::NotFound`] — the nearest existing ancestor's features do not
-    ///   overlap this region, or that ancestor was split and its child toward this
+    ///   overlap the tile or its buffer, or that ancestor was split and its child toward this
     ///   tile got no features.
     pub fn predict(&self, z: u32, x: u32, y: u32) -> PredictState {
         let Some(key) = self.key(z, x, y) else {
@@ -300,7 +299,8 @@ impl GeoJsonVt {
 
     fn intersect_with_ancestor(&self, ancestor_tile: &Tile, z: u32, x: u32, y: u32) -> bool {
         if let Some(ref features_bbox) = ancestor_tile.features_bbox {
-            let tile_bbox = tile_geographic_bbox(z, x, y);
+            let buffer = self.options.buffer as f64 / self.options.extent as f64;
+            let tile_bbox = tile_clip_bbox(z, x, y, buffer);
             if features_bbox.intersects(&tile_bbox) {
                 return true;
             }
@@ -341,19 +341,23 @@ impl GeoJsonVt {
 pub enum PredictState {
     /// Tile exists in the index.
     Matched,
-    /// Tile doesn't exist, but ancestor features intersect this tile's extent.
+    /// Tile doesn't exist, but ancestor features intersect this tile's extent
+    /// or its buffer.
     Intersected,
     /// No data overlaps this tile region.
     NotFound,
 }
 
-fn tile_geographic_bbox(z: u32, x: u32, y: u32) -> BBox {
+/// The area the clip of tile `z/x/y` keeps, in [0,1] space: the tile and
+/// its buffer, `buffer` of a tile past each edge. A feature lying only in the
+/// buffer belongs to the tile.
+fn tile_clip_bbox(z: u32, x: u32, y: u32, buffer: f64) -> BBox {
     let z2 = (1u64 << z) as f64;
     BBox {
-        min_x: x as f64 / z2,
-        min_y: y as f64 / z2,
-        max_x: (x + 1) as f64 / z2,
-        max_y: (y + 1) as f64 / z2,
+        min_x: (x as f64 - buffer) / z2,
+        min_y: (y as f64 - buffer) / z2,
+        max_x: ((x + 1) as f64 + buffer) / z2,
+        max_y: ((y + 1) as f64 + buffer) / z2,
     }
 }
 
@@ -879,6 +883,31 @@ mod tests {
         let (z, x, y) = (z + 3, (x << 3) + 5, (y << 3) + 6);
         assert_eq!(vt.predict(z, x, y), PredictState::Intersected);
         assert!(vt.get_tile(z, x, y).is_some());
+    }
+
+    /// A tile's clip area ends one buffer past its east and south edges: a
+    /// feature further out in the ancestor predicts nothing there.
+    #[test]
+    fn test_predict_finds_nothing_past_the_buffer_east_or_south() {
+        let target = (8, 100, 100);
+        for (neighbour, name) in [((8, 101, 100), "east"), ((8, 100, 101), "south")] {
+            let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+                "type": "Feature",
+                "properties": {},
+                "geometry": { "type": "Point", "coordinates": tile_lng_lat(neighbour, 0.5, 0.5) },
+            }))
+            .unwrap();
+            let opts = Options {
+                index_max_zoom: 2,
+                index_max_points: 0,
+                ..Default::default()
+            };
+            let vt = GeoJsonVt::new(&geojson, opts);
+            let (z, x, y) = neighbour;
+            assert_eq!(vt.predict(z, x, y), PredictState::Intersected, "{name}");
+            let (z, x, y) = target;
+            assert_eq!(vt.predict(z, x, y), PredictState::NotFound, "{name}");
+        }
     }
 
     /// With features in two distant tiles, `predict` reads the tile above the

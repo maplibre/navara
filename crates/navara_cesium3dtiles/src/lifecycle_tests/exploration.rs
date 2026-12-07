@@ -276,7 +276,7 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
 
 /// `c2a` and `c2b` are drawn at the close-up and pooled while the camera
 /// looks elsewhere; once `c2`, which failed, is selected, they are still
-/// loaded and so drawn under `settled-selection-is-sse-rule`'s exception.
+/// loaded and so drawn in its stead.
 #[test]
 fn it_should_draw_the_pooled_tiles_under_a_failed_selected_tile() {
     use Step::*;
@@ -318,9 +318,8 @@ fn it_should_not_compare_a_failed_selection_after_memory_pressure() {
 }
 
 /// `c2` fails while `c2a` and `c2b` are fetched and built but their models
-/// are not reported rendered; once `c2` is selected they are not loaded in
-/// the sense of `settled-selection-is-sse-rule`'s exception, so `c2` keeps
-/// nothing.
+/// are not reported rendered; once `c2` is selected they do not count as
+/// loaded tiles that stand in for it, so `c2` keeps nothing.
 #[test]
 fn it_should_keep_no_tile_whose_model_is_not_rendered_under_a_failed_selected_tile() {
     use Step::*;

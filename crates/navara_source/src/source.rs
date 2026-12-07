@@ -231,12 +231,19 @@ pub struct GeoJsonSource {
     /// (MapLibre's `maxzoom`): traversal draws deeper levels from its tiles.
     /// At most [`Self::MAX_ZOOM_LIMIT`]. Read when a layer is built.
     pub max_zoom: usize,
+    /// Buffer around each tile of a layer's tiled index, in pixels of a
+    /// 512-pixel tile (MapLibre's `buffer`), at most [`Self::MAX_BUFFER`].
+    /// A layer that draws tiles in 3D ignores it. `None` lets each layer
+    /// choose its own. Read when a layer is built.
+    pub buffer: Option<f64>,
 }
 
 impl GeoJsonSource {
     /// The deepest `max_zoom`: geojson-vt accepts `maxZoom` up to 24, the
     /// level traversal overscales to.
     pub const MAX_ZOOM_LIMIT: usize = 24;
+    /// The widest `buffer`: MapLibre's limit, as wide as the tile itself.
+    pub const MAX_BUFFER: f64 = 512.;
 }
 
 /// Mapbox Vector Tile (MVT) source. This describes only the tileset; which

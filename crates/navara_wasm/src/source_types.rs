@@ -80,6 +80,14 @@ pub struct GeoJsonSourceDescription {
     #[wasm_bindgen(js_name = maxZoom)]
     #[serde(rename = "maxZoom")]
     pub max_zoom: Option<f64>,
+    /// Buffer around each tile of lines and polygons drawn as tiles (a
+    /// `polygon` or `polyline` with `clampToGround` or `tiled`), in pixels of
+    /// a 512-pixel tile, as MapLibre's `buffer`. Clamped to 0..=512 and
+    /// rounded to 1/8 pixel. A layer that also draws `tiled` geometry without
+    /// `clampToGround` keeps 8 whatever this is. Without it, a layer that
+    /// drapes lines takes 128 and others take 8. An update that omits it, or
+    /// passes null or NaN, keeps the old value.
+    pub buffer: Option<f64>,
 }
 
 #[wasm_bindgen]
@@ -550,6 +558,16 @@ impl TerrainSourceLayerDescription {
     }
 }
 
+/// A `geojson` source's `buffer`: clamped to 0..=512 and rounded to 1/8
+/// pixel, one unit of the index's 4096-unit tile extent. Omitted or NaN keeps
+/// `old`'s value.
+fn geojson_buffer(value: Option<f64>, old: Option<&GeoJsonSource>) -> Option<f64> {
+    value
+        .filter(|b| !b.is_nan())
+        .map(|b| (b.clamp(0., GeoJsonSource::MAX_BUFFER) * 8.).round() / 8.)
+        .or(old.and_then(|o| o.buffer))
+}
+
 fn crs(value: Option<String>) -> Option<CRS> {
     value.map(|c| CRS::from_str(c.as_str()))
 }
@@ -577,6 +595,7 @@ fn geojson_source(
             .map(|z| z.floor().clamp(0., GeoJsonSource::MAX_ZOOM_LIMIT as f64) as usize)
             .or(old.map(|o| o.max_zoom))
             .unwrap_or(DEFAULT_GEOJSON_MAX_ZOOM),
+        buffer: geojson_buffer(desc.buffer, old),
     }
 }
 
@@ -934,6 +953,7 @@ impl From<&GeoJsonSource> for GeoJsonSourceDescription {
             tiled: Some(s.tiled),
             line_metrics: Some(s.line_metrics),
             max_zoom: Some(s.max_zoom as f64),
+            buffer: s.buffer,
         }
     }
 }
@@ -1069,6 +1089,41 @@ mod tests {
             crs: None,
             dynamic_sse_scale: None,
         }))
+    }
+
+    /// standard: MapLibre Style Spec sources geojson buffer (0-512 pixels of
+    /// a 512-pixel tile) ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
+    /// A value out of range, a fraction finer than the index keeps, or NaN
+    /// still adds the source.
+    #[test]
+    fn geojson_buffer_is_clamped_rounded_and_kept_by_a_partial_update() {
+        for (value, expected) in [
+            (Some(16.), Some(16.)),
+            (Some(0.), Some(0.)),
+            (Some(512.), Some(512.)),
+            (Some(-3.), Some(0.)),
+            (Some(1e300), Some(512.)),
+            (Some(f64::INFINITY), Some(512.)),
+            (Some(10.07), Some(10.125)),
+            (None, None),
+            (Some(f64::NAN), None),
+        ] {
+            assert_eq!(geojson_buffer(value, None), expected, "{value:?}");
+        }
+        let old = GeoJsonSource {
+            source_id: "source".into(),
+            data: None,
+            crs: None,
+            tiled: false,
+            line_metrics: false,
+            max_zoom: 18,
+            buffer: Some(16.),
+        };
+        assert_eq!(geojson_buffer(None, Some(&old)), Some(16.));
+        assert_eq!(geojson_buffer(Some(f64::NAN), Some(&old)), Some(16.));
+        assert_eq!(geojson_buffer(Some(64.), Some(&old)), Some(64.));
+        let readback = GeoJsonSourceDescription::from(&old);
+        assert_eq!(readback.buffer, Some(16.));
     }
 
     fn tiles3d_desc(model: Option<ModelMaterial>) -> Tiles3dLayerDescription {

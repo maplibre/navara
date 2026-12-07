@@ -823,19 +823,26 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       const lineMetrics = sourceSpec.lineMetrics === true;
       // The engine rounds a fraction down and clamps to 0-24.
       const maxZoom = sourceSpec.maxzoom ?? GEOJSON_MAXZOOM_DEFAULT;
+      // `buffer` only when the style sets it: unset, Navara's per-layer
+      // default keeps MapLibre's line caps whole across tile edges without
+      // the memory MapLibre's 128 costs fill-only sources. The engine clamps
+      // it to 0-512.
+      const { buffer } = sourceSpec;
+      const options =
+        buffer === undefined
+          ? { lineMetrics, maxZoom }
+          : { lineMetrics, maxZoom, buffer };
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({
               type: "geojson",
               url: sourceSpec.data,
-              lineMetrics,
-              maxZoom,
+              ...options,
             })
           : view.addSource({
               type: "geojson",
               data: sourceSpec.data,
-              lineMetrics,
-              maxZoom,
+              ...options,
             });
       this.sources.set(sourceId, source);
     } else if (sourceSpec.type === "raster") {

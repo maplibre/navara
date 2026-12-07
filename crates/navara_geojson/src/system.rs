@@ -1,7 +1,7 @@
 use bevy_ecs::{
     change_detection::{DetectChanges, DetectChangesMut},
     entity::Entity,
-    query::{Added, Changed, Or, Without},
+    query::{Added, Changed, Has, Or, Without},
     system::{Commands, Query, Res, ResMut},
     world::Ref,
 };
@@ -9,7 +9,9 @@ use bevy_ecs::{
 use navara_component::{Deleted, Priority};
 
 use navara_feature_component::{
+    Dormant,
     batch::{BatchTable, BatchedFeature, UntransferredFeatureMaterials},
+    emit_dormant_change,
     id::FeatureId,
     polygon::UpdatePolygon,
     render::RenderableFeature,
@@ -70,7 +72,7 @@ pub fn update_geo_json_layer(
     mut commands: Commands,
     layer_store: Res<LayerStore>,
     updated: Query<(Entity, Ref<UpdateGeoJsonLayerMarker>)>,
-    mut features: Query<&mut RenderableFeature>,
+    mut features: Query<(&mut RenderableFeature, Has<Dormant>)>,
     mut untransferred: UntransferredFeatureMaterials,
     mut layers: Query<(&mut GeoJsonLayer, Option<&LayerResources>)>,
     mut tile_sources: Query<&mut TileSource>,
@@ -95,7 +97,7 @@ pub fn update_geo_json_layer(
         let mut all_rendered = true;
         if let Some(ids) = layer_store.get(&layer_id) {
             for id in ids {
-                let mut f = match features.get_mut(*id) {
+                let (mut f, dormant) = match features.get_mut(*id) {
                     Ok(f) => f,
                     Err(_) => continue,
                 };
@@ -103,6 +105,10 @@ pub fn update_geo_json_layer(
                 if !f.is_rendered() {
                     all_rendered = false;
                     continue;
+                }
+                // Polygons take the update through `UpdatePolygon`.
+                if dormant && !matches!(*f, RenderableFeature::Polygon { .. }) {
+                    emit_dormant_change(&mut commands, *id);
                 }
 
                 match &mut *f {
@@ -516,6 +522,7 @@ mod test {
                 tiled: false,
                 line_metrics: false,
                 max_zoom: 18,
+                buffer: None,
             }),
         );
         let layer = world
@@ -583,5 +590,87 @@ mod test {
             app.world().entity(direct_feature).contains::<Deleted>(),
             "direct-path feature must be marked Deleted when a non-tiled layer is removed"
         );
+    }
+}
+
+/// A layer update reaches the frontend for a feature of a tile in the
+/// retention pool ([`Dormant`]) by waking it for one commit, and leaves the
+/// features of tiles in view as they are.
+#[cfg(test)]
+mod dormant_update_test {
+    use super::*;
+    use bevy_app::{App, Update};
+    use navara_feature_component::{Dormant, DormantAfterCommit};
+
+    const OLD: u32 = 0x0000ff;
+    const NEW: u32 = 0x00ff00;
+
+    fn test_layer() -> GeoJsonLayer {
+        GeoJsonLayer {
+            layer_id: "layer".to_string(),
+            source_id: None,
+            appearances: vec![],
+            crs: None,
+            dynamic_sse_scale: None,
+        }
+    }
+
+    fn polyline_feature(color: u32) -> RenderableFeature {
+        RenderableFeature::Polyline {
+            coordinates: navara_math::Vec3::ZERO,
+            crs: navara_core::CRS::Geocentric,
+            active: true,
+            material: navara_material::PolylineMaterial {
+                color,
+                ..Default::default()
+            },
+            geometry: Default::default(),
+            transform: navara_math::Transform::default(),
+            feature_id: Entity::PLACEHOLDER,
+            render_info: navara_feature_component::render::PolylineRenderInformation {
+                is_rendered: true,
+                ..Default::default()
+            },
+            extent: Default::default(),
+            feature_batch_id: 0,
+            batch_length: 0,
+        }
+    }
+
+    fn color(app: &App, feature: Entity) -> u32 {
+        match app.world().get::<RenderableFeature>(feature).unwrap() {
+            RenderableFeature::Polyline { material, .. } => material.color,
+            _ => unreachable!(),
+        }
+    }
+
+    #[test]
+    fn an_update_wakes_only_the_dormant_features_for_the_commit() {
+        let mut app = App::new();
+        app.init_resource::<LayerStore>();
+        app.add_systems(Update, update_geo_json_layer);
+
+        let world = app.world_mut();
+        world.spawn(test_layer());
+        let awake = world.spawn(polyline_feature(OLD)).id();
+        let dormant = world.spawn((polyline_feature(OLD), Dormant)).id();
+        let mut layer_store = world.resource_mut::<LayerStore>();
+        layer_store.add("layer".to_string(), awake);
+        layer_store.add("layer".to_string(), dormant);
+        world.spawn(UpdateGeoJsonLayerMarker {
+            layer_id: "layer".to_string(),
+            appearance: Appearance::Polyline(navara_material::PolylineMaterial {
+                color: NEW,
+                ..Default::default()
+            }),
+        });
+
+        app.update();
+
+        assert_eq!((color(&app, awake), color(&app, dormant)), (NEW, NEW));
+        let awake = app.world().entity(awake);
+        assert!(!awake.contains::<Dormant>() && !awake.contains::<DormantAfterCommit>());
+        let dormant = app.world().entity(dormant);
+        assert!(!dormant.contains::<Dormant>() && dormant.contains::<DormantAfterCommit>());
     }
 }

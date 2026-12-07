@@ -659,7 +659,6 @@ mod test {
 
     #[test]
     fn hole_without_area_leaves_the_outer_area() {
-        // user: bad-data-never-crashes
         // A hole that runs back and forth along one segment keeps all four
         // vertices: none is equal to the one before it.
         let outer = [
