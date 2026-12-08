@@ -270,13 +270,14 @@ pub struct CameraController {
     /// `moveCamera` and switching collision detection off commit it, making
     /// the camera shown the pose asked for (see [`crate::CameraSet`]).
     pub lift: FloatType,
-    /// The poses and lift [`crate::remove_lift`] found at the start of the
-    /// frame, for [`crate::apply_lift`] to leave a camera nothing moved as
-    /// it was.
+    /// The camera shown, the pose asked for and the lift: as
+    /// [`crate::apply_lift`] left them, for [`crate::remove_lift`] to take
+    /// the lift off exactly, then as `remove_lift` found them, for
+    /// `apply_lift` to leave a camera nothing moved as it was.
     pub(crate) lift_frame: Option<LiftFrame>,
 }
 
-/// The camera as [`crate::remove_lift`] found it at the start of a frame.
+/// The camera shown, the pose asked for and the lift between them.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct LiftFrame {
     /// The camera shown.

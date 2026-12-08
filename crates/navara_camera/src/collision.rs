@@ -53,9 +53,15 @@ pub fn remove_lift(
             controller.lift = 0.;
         }
         let shown = *transform;
-        let asked = Transform {
-            translation: lift_along_normal(shown.translation, -controller.lift),
-            ..shown
+        // The pose the last frame lifted, as it was: taking the lift off by
+        // arithmetic would leave rounding that a drag lifted for many frames
+        // adds up.
+        let asked = match controller.lift_frame.take() {
+            Some(last) if last.shown == shown && last.lift == controller.lift => last.asked,
+            _ => Transform {
+                translation: lift_along_normal(shown.translation, -controller.lift),
+                ..shown
+            },
         };
         if controller.lift != 0. {
             *transform.bypass_change_detection() = asked;
@@ -115,6 +121,11 @@ pub fn apply_lift(
                 }
             }
         }
+        controller.lift_frame = Some(LiftFrame {
+            shown: *transform,
+            asked,
+            lift,
+        });
     }
 }
 

@@ -146,7 +146,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         1 => (any::<bool>(), 5u8..40)
             .prop_map(|(free_look, frames)| Step::Follow { free_look, frames }),
         1 => Just(Step::ToggleCollision),
-        2 => prop::sample::select(vec![
+        3 => prop::sample::select(vec![
             GroundChange::Refine,
             GroundChange::Coarsen,
             GroundChange::Unload,
@@ -297,31 +297,23 @@ impl Explorer {
             .unwrap_or(0.)
     }
 
-    /// The engine makes the lift the camera's own pose: so does the twin.
+    /// The engine makes the lift the camera's own pose: the twin takes the
+    /// camera shown, which the rules found its own pose lifted, so that
+    /// both continue from the same bits (a point measured exactly the near
+    /// plane distance ahead stays on the same side of it for both).
     fn commit(&mut self) {
         if self.lift == 0. {
             return;
         }
-        let asked = self.twin.camera();
-        let lle = vec3_to_xyz(asked.translation).to_lle(WGS84_64);
-        let lifted = CRS::Geographic.to_vec3(
-            WGS84_64,
-            Vec3::new(
-                lle.lng.deg().val(),
-                lle.lat.deg().val(),
-                lle.height.val() + self.lift,
-            ),
-            0.,
-        );
+        let shown = self.rig.camera();
         let mut cameras = self
             .twin
             .app
             .world_mut()
             .query_filtered::<&mut Transform, With<CameraMarker>>();
-        cameras
+        *cameras
             .single_mut(self.twin.app.world_mut())
-            .expect("one camera")
-            .translation = lifted;
+            .expect("one camera") = shown;
         self.lift = 0.;
     }
 
