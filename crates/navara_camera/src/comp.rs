@@ -334,9 +334,9 @@ impl CameraController {
     }
 
     /// The distance along the view ray to [`Self::surface_behind`], negative
-    /// behind the camera, while it lies near the view ray's line (within
-    /// [`PASSED_SURFACE_TURN`]); once the view turned further or the camera
-    /// moved sideways, it is dropped.
+    /// behind the camera, while it lies near the view ray's line (see
+    /// [`along_view_line_turned`]); once a turn of the view or a sideways
+    /// move took it further off, it is dropped.
     pub(crate) fn passed_surface(&mut self, camera: &Transform) -> Option<f64> {
         let along = self
             .surface_behind
@@ -396,11 +396,16 @@ fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
 }
 
 /// The distance along the view ray to `point` (negative behind the
-/// camera) while a turn of the view by at most [`PASSED_SURFACE_TURN`] about
-/// a point as far ahead as zoom scales with (as far as `point`, at least
-/// [`PASS_THROUGH_MIN_DISTANCE`]) would leave it as far off the ray's line:
-/// the small tilts and drags, and the twist frames of a pinch, keep a
-/// surface the camera passed.
+/// camera) while `point` lies off the ray's line by at most
+/// [`PASSED_SURFACE_TURN`] times (d + max(d, [`PASS_THROUGH_MIN_DISTANCE`]))
+/// for its distance d along it: 10% of d from 10 m on, 0.5 m plus 5% of d
+/// nearer (0.65 m at 3 m). A tilt or twist that measured nothing turns the
+/// view about a point max(d, 10 m) ahead, so one of up to
+/// [`PASSED_SURFACE_TURN`] rad keeps a surface the camera passed, as do the
+/// twist frames of a pinch; a drag
+/// keeps it only while it moves the camera sideways by less than that
+/// offset, and any programmatic move drops it
+/// ([`CameraController::engine_moved_camera`]).
 fn along_view_line_turned(point: Vec3, camera: &Transform) -> Option<f64> {
     let to_point = point - camera.translation;
     let forward = camera.forward();
@@ -415,9 +420,10 @@ fn along_view_line_turned(point: Vec3, camera: &Transform) -> Option<f64> {
 /// and passes it instead of halving its distance.
 pub(crate) const PASS_THROUGH_MIN_DISTANCE: f64 = 10.;
 
-/// The largest turn of the view, in radians (about 3 degrees), that keeps
-/// [`CameraController::surface_behind`]: a few frames of a small tilt or
-/// drag below it, with their inertia, turn the view by about 2 degrees.
+/// The largest tilt or twist, in radians (about 3 degrees), that keeps
+/// [`CameraController::surface_behind`] (see [`along_view_line_turned`]):
+/// three frames of a tilt of 0.002 of the canvas, with their inertia, turn
+/// the view by about 2 degrees.
 const PASSED_SURFACE_TURN: f64 = 0.05;
 
 /// [`near_view_ray`] ahead of the camera or behind it: the distance along

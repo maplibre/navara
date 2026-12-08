@@ -279,10 +279,14 @@ pub struct CameraControlUpdateEvent {
     /// 10 m), so each step grows gradually with the depth and a zoom-out
     /// moves back the same way; a zoom-in scales with a surface measured
     /// ahead instead when that one is nearer. Tilts there turn about a point
-    /// as far ahead, and drags scale with that distance. Once the view turns
-    /// by more than about 3° or a method such as `flyTo` moves the camera,
-    /// the distance to a model ahead or to the ellipsoid sets the step
-    /// instead. Looking above the horizon, a zoom-in near the surface below
+    /// as far ahead, and drags scale with that distance. That surface stops
+    /// counting once it lies off the line of the view by more than 10% of
+    /// the distance back to it (within 10 m of it, 0.5 m plus 5% of that
+    /// distance), as after a tilt or twist of more than about 3° or a drag
+    /// that moves the camera that far sideways, and once a method such as
+    /// `flyTo`, `moveCamera` or `rotateAroundAxis` moves the camera. Then the
+    /// distance to a model ahead or to the ellipsoid sets the step instead.
+    /// Looking above the horizon, a zoom-in near the surface below
     /// the camera also moves as far as from 10 m above it.
     ///
     /// Default: `true`
