@@ -1685,6 +1685,7 @@ pub fn update_frustum(
 #[cfg(test)]
 mod test {
     mod collision;
+    mod collision_exploration;
     mod exploration;
     mod zoom_exploration;
 

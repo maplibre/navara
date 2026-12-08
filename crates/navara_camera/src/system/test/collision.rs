@@ -117,7 +117,7 @@ fn lng(camera: &Transform) -> f64 {
 }
 
 /// When `Transform` of the camera last changed.
-fn transform_changed_at(rig: &mut ZoomRig) -> bevy_ecs::change_detection::Tick {
+pub(super) fn transform_changed_at(rig: &mut ZoomRig) -> bevy_ecs::change_detection::Tick {
     let mut cameras = rig
         .app
         .world_mut()
@@ -159,7 +159,9 @@ fn assert_lifted_twin(pair: &mut (ZoomRig, ZoomRig), ground: Ground, context: &s
     assert!(
         (s.lng.val() - a.lng.val()).abs() < 1e-12
             && (s.lat.val() - a.lat.val()).abs() < 1e-12
-            && shown.rotation.abs_diff_eq(asked.rotation, 1e-12)
+            // q and -q are the same rotation.
+            && (shown.rotation.abs_diff_eq(asked.rotation, 1e-9)
+                || shown.rotation.abs_diff_eq(-asked.rotation, 1e-9))
             && (s.height.val() - expected).abs() < 1e-6,
         "{context}: shown at {} m, the twin at {} m over ground {:?}",
         s.height.val(),

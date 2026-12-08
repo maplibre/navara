@@ -133,8 +133,9 @@ pub fn collision_clearance(
 }
 
 /// How far `asked` must rise to stand `clearance` above the ground: 0 above
-/// it, where the ground is unknown, with collision detection off, and in
-/// follow mode's free look, which puts the camera at its target.
+/// it (within [`LIFT_TOLERANCE`]), where the ground is unknown, with
+/// collision detection off, and in follow mode's free look, which puts the
+/// camera at its target.
 fn lift_needed(
     controller: &CameraController,
     ground: &CameraGround,
@@ -149,8 +150,14 @@ fn lift_needed(
         return 0.;
     };
     let height = vec3_to_xyz(asked.translation).to_lle(WGS84_64).height.val();
-    (ground + clearance - height).max(0.)
+    let lift = ground + clearance - height;
+    if lift > LIFT_TOLERANCE { lift } else { 0. }
 }
+
+/// The smallest lift made (meters): a camera committed at the clearance can
+/// come back from its round trip through geodetic coordinates a hair below
+/// it, which would otherwise lift it again and report a change.
+const LIFT_TOLERANCE: FloatType = 1e-6;
 
 /// `translation` moved by `lift` meters up the geodetic normal at it: its
 /// longitude and latitude stay, and its height grows by `lift`.
