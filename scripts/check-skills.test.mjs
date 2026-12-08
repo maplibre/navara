@@ -104,6 +104,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import {
   chmodSync,
   copyFileSync,
+  existsSync,
   mkdirSync,
   mkdtempSync,
   rmSync,
@@ -152,6 +153,10 @@ function repo(files = {}) {
   writeFileSync(join(root, "scripts/check-skills.test.mjs"), FAULTS);
   const git = (...a) => execFileSync("git", a, { cwd: root, stdio: "ignore" });
   git("init", "-q");
+  // No automatic maintenance: a commit would start it in the background, and
+  // while it runs, removing .git can leave it in place without an error.
+  git("config", "maintenance.auto", "false");
+  git("config", "gc.auto", "0");
   git("add", "-A");
   git(
     ...["-c", "user.name=t", "-c", "user.email=t@t"],
@@ -303,7 +308,9 @@ test("exits 2 when an input yields nothing to check, or on a tool error", () => 
   assert.equal(noPackage.status, 2, "no package.json");
   assert.match(noPackage.err, /^check-skills: .*package\.json/m);
   const notGit = repo();
+  assert.ok(notGit.startsWith(join(tmpdir(), "check-skills-")), `${notGit} is not a fixture`);
   rmSync(join(notGit, ".git"), { recursive: true });
+  assert.ok(!existsSync(join(notGit, ".git")), ".git survived rmSync: the fixture is still a repository");
   const outside = run(notGit);
   assert.equal(outside.status, 2, "not a git repository");
   assert.match(outside.err, /^check-skills: /);
