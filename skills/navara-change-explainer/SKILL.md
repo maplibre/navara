@@ -43,9 +43,9 @@ this skill or of the code:
 - The test results: run the tests, or take them from the PR's checks, and
   note the commit they ran at. A test nobody ran is written as not run, never
   as passing.
-- Check every statement against the code and keep its `file:line`. A
-  mismatch between docs, types and code is a finding, not something to smooth
-  over in the text.
+- Check every statement against the code and keep its `file:line` for a
+  [code snippet](#code-snippets). A mismatch between docs, types and code
+  is a finding, not something to smooth over in the text.
 
 ## Page outline
 
@@ -88,8 +88,8 @@ In this order, leaving out a section the change has nothing for (ids as in
       with the frame or event in which each step happens, and a
       `stateDiagram-v2` for each thing with a lifecycle (see
       [Statecharts](#statecharts));
-   3. the code: a table of each step of the sequence → the function that
-      does it, with its `file:line`, and what to read there.
+   3. the code: each step of the sequence → the function that does it, as a
+      [code snippet](#code-snippets) whose summary says what to read there.
 5. **Why this design** (`#design`): the approaches considered (option, what
    it was, why it was not taken; include those implemented and then
    replaced), and the prior art, each with what was taken from it. It comes
@@ -138,6 +138,31 @@ without a library.
   diagram.
 - **Self-loops on a composite state** draw across the diagram. Describe them
   under it instead.
+
+## Code snippets
+
+Show the code a statement rests on instead of a bare `file:line`, so the
+reader never has to open the repository: in How it works, and under a review
+point that names code. Put a marker comment where the code belongs:
+
+```html
+<!-- code: crates/a/src/lib.rs:156-209 mark=main "the walk up the tiles" -->
+<!-- code: crates/a/src/lib.rs:199-215 rev=main "predict before the change" -->
+```
+
+`scripts/code-snippets.mjs page.html` follows each with a collapsed
+`<details class="src">`: the summary first, then the location, then the
+lines with their numbers, highlighted by Shiki in the light and dark themes.
+
+- `rev` reads the file at a commit (the code before the change, for a
+  before/after pair); without it, the working tree.
+- `mark` highlights the lines added since a commit, usually the diff's base.
+- `open` shows it unfolded, for a Usage snippet taken from an example.
+
+Cut a range to one function or one branch of it, and wrap several under one
+caption in `<div class="srcs">`, never in a table cell: an opened snippet
+would widen the table. Run the script again after the code moves: it
+replaces what it wrote, and stops at a range the file no longer has.
 
 ## Statecharts
 
@@ -215,10 +240,12 @@ fix, or an open question when it may be intended.
 
 ## Check before publishing
 
-Render every diagram and look at the result, once per section that has one
-(`#how`, and `#what` when its rules are a flowchart):
+Fill the code snippets, then render every diagram and look at the result,
+once per section that has one (`#how`, and `#what` when its rules are a
+flowchart):
 
 ```bash
+node skills/navara-change-explainer/scripts/code-snippets.mjs page.html
 node skills/navara-change-explainer/scripts/render-check.mjs page.html \
   --section "#how" --out shot.png
 ```
