@@ -9,7 +9,7 @@ mod helpers;
 mod plugin;
 mod system;
 
-pub use collision::{CameraSet, apply_lift, remove_lift};
+pub use collision::{CameraSet, apply_lift, collision_clearance, remove_lift};
 pub use comp::*;
 pub use event::*;
 pub use fit_bounds::{

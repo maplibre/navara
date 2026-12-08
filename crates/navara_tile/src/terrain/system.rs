@@ -1,10 +1,12 @@
 use bevy_ecs::prelude::*;
 use navara_buffer_store::BufferStore;
-use navara_camera::CameraController;
-use navara_core::{Extent, LngLat, Radians};
+use navara_camera::{
+    CameraController, CameraFrustum, CameraGround, CameraMarker, collision_clearance,
+};
+use navara_core::{CRS, Extent, LngLat, Radians, WGS84_64};
 use navara_event_store::{EventStore, TerrainExaggerationUpdated};
 use navara_layer::TerrainLayer;
-use navara_math::{EPSILON3, EqualEpsilon, FloatType};
+use navara_math::{EPSILON3, EqualEpsilon, FloatType, Transform};
 use navara_tile_component::TerrainTileQuadtree;
 use navara_tile_component::{
     TerrainExaggeration, TerrainHeightObserver, TerrainHeightRangeObserver, TileMeshMarker,
@@ -79,6 +81,51 @@ pub fn update_height_observers(
 
             events.update_sample_terrain_height.push(entity);
         }
+    }
+}
+
+/// Measures the loaded terrain under the camera for collision detection:
+/// [`CameraGround`] is the height of the deepest terrain tile with its own
+/// mesh at the longitude and latitude of the pose this frame asked for
+/// ([`compute_terrain_height_at_point`], exaggerated as drawn). It runs every
+/// frame, between the camera's step and its lift (`CameraSet::Ground`), and
+/// queries nothing with collision detection off or above the highest ground
+/// the terrain can reach plus the clearance. Filling the tile's decode cache
+/// changes nothing drawn, so neither the quadtree nor the buffer store is
+/// marked changed.
+#[allow(clippy::type_complexity)]
+pub fn sample_camera_ground(
+    mut qt: ResMut<TerrainTileQuadtree>,
+    mut buf: ResMut<BufferStore>,
+    terrain_data_requester: TileTerrainDataRequesterQuery,
+    exaggeration: Res<TerrainExaggeration>,
+    mut cameras: Query<
+        (
+            &Transform,
+            &CameraController,
+            &CameraFrustum,
+            &mut CameraGround,
+        ),
+        With<CameraMarker>,
+    >,
+) {
+    for (transform, controller, frustum, mut ground) in &mut cameras {
+        let lle = CRS::Geocentric.to_lle(WGS84_64, transform.translation, 0.);
+        let below_the_highest_ground = lle.height.val()
+            < exaggeration.max_surface_height()
+                + collision_clearance(controller, frustum, transform);
+        let height = (controller.enable_collision_detection && below_the_highest_ground)
+            .then(|| {
+                compute_terrain_height_at_point(
+                    qt.bypass_change_detection(),
+                    buf.bypass_change_detection(),
+                    &terrain_data_requester,
+                    &exaggeration,
+                    &LngLat::new(lle.lat.val(), lle.lng.val()),
+                )
+            })
+            .flatten();
+        ground.set_if_neq(CameraGround { height });
     }
 }
 
@@ -175,8 +222,17 @@ pub fn sync_camera_surface_floor(
 mod tests {
     use super::*;
     use bevy_app::{App, PostUpdate, Update};
-    use navara_core::{Angle, LLE, TileXYZ};
-    use navara_tile_component::TerrainTile;
+    use navara_core::{Angle, Ellipsoid, LLE, TileRegion, TileXYZ};
+    use navara_geometry::{
+        ReturnedConstructedTerrainMesh, UpsamplableTerrainGeometry, UpsampledTerrainGeometry,
+    };
+    use navara_math::Vec3;
+    use navara_mesh::CachedMeshHandle;
+    use navara_tile_component::{TerrainConstructContext, TerrainData, TerrainTile};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     fn app() -> App {
         let mut app = App::new();
@@ -572,5 +628,183 @@ mod tests {
                 .surface_floor,
             0.
         );
+    }
+
+    /// A terrain tile's data that answers every height query with `height`
+    /// and counts the queries.
+    #[derive(Debug, Clone)]
+    struct FlatTerrain {
+        height: FloatType,
+        queries: Arc<AtomicUsize>,
+    }
+
+    impl TerrainData for FlatTerrain {
+        fn upsample(
+            &self,
+            _: &[TileRegion],
+            _: UpsamplableTerrainGeometry,
+        ) -> Option<UpsampledTerrainGeometry> {
+            None
+        }
+        fn construct_terrain_mesh(
+            &self,
+            _: Ellipsoid<FloatType>,
+            _: &TerrainConstructContext,
+            _: &[u8],
+            _: FloatType,
+            _: Option<&mut martini::Martini>,
+        ) -> ReturnedConstructedTerrainMesh {
+            unimplemented!("the sampler builds no mesh")
+        }
+        fn data_requester_entity_id(&self) -> Option<Entity> {
+            None
+        }
+        fn set_data_requester_entity_id(&mut self, _: Option<Entity>) {}
+        fn compute_height_at_point(
+            &mut self,
+            _: &Extent<FloatType, Radians>,
+            _: &mut BufferStore,
+            _: &TileTerrainDataRequesterQuery,
+            _: &LngLat<FloatType, Radians>,
+        ) -> Option<FloatType> {
+            self.queries.fetch_add(1, Ordering::Relaxed);
+            Some(self.height)
+        }
+        fn current_max_height(&self) -> Option<FloatType> {
+            Some(self.height)
+        }
+        fn set_current_max_height(&mut self, _: FloatType) {}
+        fn current_min_height(&self) -> Option<FloatType> {
+            Some(self.height)
+        }
+        fn set_current_min_height(&mut self, _: FloatType) {}
+        fn destroy(&mut self, _: &mut BufferStore) {}
+        fn box_clone(&self) -> Box<dyn TerrainData> {
+            Box::new(self.clone())
+        }
+    }
+
+    /// Whether the sampler's frame marked the quadtree or the buffer store
+    /// changed.
+    #[derive(Resource, Default)]
+    struct MarkedChanged(bool);
+
+    fn record_marked_changed(
+        qt: Res<TerrainTileQuadtree>,
+        buf: Res<BufferStore>,
+        mut marked: ResMut<MarkedChanged>,
+    ) {
+        marked.0 = qt.is_changed() || buf.is_changed();
+    }
+
+    /// The tile app with the camera sampler, a camera `height` meters above
+    /// the ellipsoid, and, with `terrain`, the root tile drawn with a mesh at
+    /// that height (unexaggerated). Returns the camera and the query count.
+    fn ground_app(
+        height: FloatType,
+        terrain: Option<FloatType>,
+    ) -> (App, Entity, Arc<AtomicUsize>) {
+        let mut app = app();
+        app.init_resource::<MarkedChanged>().add_systems(
+            Update,
+            (sample_camera_ground, record_marked_changed).chain(),
+        );
+        let queries = Arc::new(AtomicUsize::new(0));
+        if let Some(terrain) = terrain {
+            let mut qt = app.world_mut().resource_mut::<TerrainTileQuadtree>();
+            let root = qt.qt.zero().unwrap().handle();
+            let tile = qt.qt.get_mut(root).unwrap();
+            tile.terrain_data = Some(Box::new(FlatTerrain {
+                height: terrain,
+                queries: queries.clone(),
+            }));
+            tile.cached_mesh_handle = Some(CachedMeshHandle {
+                vertices: 0,
+                indices: 0,
+                uvs: 0,
+                heights: Some(0),
+                normals: None,
+                watermask: None,
+            });
+        }
+        let transform = Transform::from_translation(CRS::Geographic.to_vec3(
+            WGS84_64,
+            Vec3::new(138.7274, 35.3606, height),
+            0.,
+        ));
+        let camera = app
+            .world_mut()
+            .spawn((
+                CameraMarker,
+                transform,
+                CameraFrustum::new(&transform, 1., 1e6, 50_f64.to_radians(), 1.),
+                CameraController::default(),
+                CameraGround::default(),
+            ))
+            .id();
+        (app, camera, queries)
+    }
+
+    fn ground(app: &App, camera: Entity) -> Option<FloatType> {
+        app.world().get::<CameraGround>(camera).unwrap().height
+    }
+
+    /// The ground under the camera is the height of the loaded terrain there,
+    /// exaggerated as drawn.
+    #[test]
+    fn the_camera_ground_is_the_exaggerated_terrain_height_under_it() {
+        let (mut app, camera, _) = ground_app(500., Some(100.));
+        *app.world_mut().resource_mut::<TerrainExaggeration>() = TerrainExaggeration::new(2., 0.);
+        app.update();
+        assert_eq!(ground(&app, camera), Some(200.));
+    }
+
+    /// Without a terrain tile with its own mesh there, the ground is
+    /// unknown.
+    #[test]
+    fn without_a_terrain_mesh_the_camera_ground_is_unknown() {
+        let (mut app, camera, _) = ground_app(500., None);
+        app.update();
+        assert_eq!(ground(&app, camera), None);
+    }
+
+    /// Above the highest ground the terrain can reach plus the clearance, and
+    /// with collision detection off, nothing is queried.
+    #[test]
+    fn nothing_is_queried_above_the_highest_ground_or_with_collision_detection_off() {
+        let highest = TerrainExaggeration::default().max_surface_height();
+        let (mut app, camera, queries) = ground_app(highest + 1.5, Some(100.));
+        app.update();
+        assert_eq!(ground(&app, camera), None);
+        assert_eq!(queries.load(Ordering::Relaxed), 0);
+
+        let (mut app, camera, queries) = ground_app(highest + 0.5, Some(100.));
+        app.update();
+        assert_eq!(ground(&app, camera), Some(100.));
+        assert_eq!(queries.load(Ordering::Relaxed), 1);
+
+        let (mut app, camera, queries) = ground_app(500., Some(100.));
+        app.world_mut()
+            .get_mut::<CameraController>(camera)
+            .unwrap()
+            .enable_collision_detection = false;
+        app.update();
+        assert_eq!(ground(&app, camera), None);
+        assert_eq!(queries.load(Ordering::Relaxed), 0);
+    }
+
+    /// Sampling the ground every frame marks neither the quadtree nor the
+    /// buffer store changed, so a still camera leaves the raster traversal
+    /// idle.
+    #[test]
+    fn sampling_the_camera_ground_marks_nothing_changed() {
+        let (mut app, camera, queries) = ground_app(500., Some(100.));
+        app.update();
+        for _ in 0..3 {
+            app.update();
+            assert!(!app.world().resource::<MarkedChanged>().0);
+        }
+        assert_eq!(ground(&app, camera), Some(100.));
+        assert_eq!(queries.load(Ordering::Relaxed), 4);
     }
 }

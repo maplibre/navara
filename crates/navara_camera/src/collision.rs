@@ -90,14 +90,7 @@ pub fn apply_lift(
     for (mut transform, mut controller, ground, frustum, mut status) in &mut cameras {
         let controller = controller.bypass_change_detection();
         let asked = *transform;
-        // The near plane `update_frustum` sets for this pose next: the one the
-        // last frame left can belong to a pose far away (a `setCamera` from
-        // space).
-        let clearance = if controller.auto_adjust_near_far {
-            CameraFrustum::auto_near_far(asked.translation.length()).0
-        } else {
-            frustum.near
-        };
+        let clearance = collision_clearance(controller, frustum, &asked);
         let lift = lift_needed(controller, ground, &asked, clearance);
         let frame = controller.lift_frame.take();
         controller.lift = lift;
@@ -121,6 +114,21 @@ pub fn apply_lift(
                 }
             }
         }
+    }
+}
+
+/// How far above the ground collision detection keeps a camera at `asked`:
+/// the near plane distance `update_frustum` sets for that pose. The one the
+/// last frame left can belong to a pose far away (a `setCamera` from space).
+pub fn collision_clearance(
+    controller: &CameraController,
+    frustum: &CameraFrustum,
+    asked: &Transform,
+) -> FloatType {
+    if controller.auto_adjust_near_far {
+        CameraFrustum::auto_near_far(asked.translation.length()).0
+    } else {
+        frustum.near
     }
 }
 
