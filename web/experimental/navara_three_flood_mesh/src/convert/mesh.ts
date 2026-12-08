@@ -1,10 +1,11 @@
 import Delaunator from "delaunator";
 import earcut from "earcut";
 
-import { cellOffsets, Egm2008Geoid, type VerticalDatum } from "./datum";
+import { cellOffsets, Egm2008Geoid, marked, type VerticalDatum } from "./datum";
 import {
   forEachCellIn,
   boundsOf,
+  checkGridSize,
   gridOfResolution,
   METERS_PER_DEGREE_LAT,
   METERS_PER_DEGREE_LNG_AT_EQUATOR,
@@ -215,6 +216,7 @@ export const sampleMesh = async (
   const y0 = Math.floor(vMin);
   const span = Math.ceil(uMax) - x0 + 1;
   const rows = Math.ceil(vMax) - y0 + 1;
+  checkGridSize(span, rows, `The mesh of ${series.source}`, resolution);
   const claimed = new Uint8Array(span * rows);
   const cellX: number[] = [];
   const cellY: number[] = [];
@@ -359,13 +361,9 @@ export const sampleMesh = async (
   if (!frames.length) throw new Error("No steps.");
 
   // The datum at the center of every cell ever wet, sampled at once.
-  const offsets = await cellOffsets(
-    datum,
-    grid,
-    cellX,
-    cellY,
-    frameCells.flatMap(({ cells }) => cells),
-  );
+  const everWet = new Uint8Array(cellCount);
+  for (const { cells } of frameCells) for (const i of cells) everWet[i] = 1;
+  const offsets = await cellOffsets(datum, grid, cellX, cellY, marked(everWet));
   const frameGrounds = frameCells.map(({ cells, levels, grounds }, f) => {
     frames[f].level = Float32Array.from(
       levels,

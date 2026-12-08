@@ -35,7 +35,10 @@ export type MeshCsvOptions = MeshSamplingOptions &
     faces?: Input;
     /**
      * The columns of `faces` holding the node ids, an empty field ending a
-     * face of fewer nodes; all its columns but `id` by default.
+     * face of fewer nodes; by default all its columns but `id`, `level`,
+     * `ground`, `depth` and, when `properties` is a list of names, those it
+     * names. A `properties` callback names no column, so with one, the
+     * faces' own columns are taken as node ids unless `faceNodes` is given.
      */
     faceNodes?: string[];
     /** The column holding the ids of nodes, faces and value rows (`"id"`). */
@@ -184,14 +187,17 @@ export const readMeshCsv = async (
         if (found === undefined) throw new Error(`${where}: no id ${key}.`);
         element = found;
       } else {
-        const key = `${fields[xi]},${fields[yi]}`;
+        const x = numberOf(fields[xi]);
+        const y = numberOf(fields[yi]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          throw new Error(`${where}: the position is not numbers.`);
+        }
+        // By the numbers, which one position may be written in several ways.
+        const key = `${x},${y}`;
         element = nodeAt.get(key) ?? xs.length;
         if (element === xs.length) {
-          xs.push(numberOf(fields[xi]));
-          ys.push(numberOf(fields[yi]));
-          if (!Number.isFinite(xs[element]) || !Number.isFinite(ys[element])) {
-            throw new Error(`${where}: the position is not numbers.`);
-          }
+          xs.push(x);
+          ys.push(y);
         }
         nodeAt.set(key, element);
       }
@@ -243,8 +249,17 @@ export const readMeshCsv = async (
   let faceList: MeshSeries["faces"];
   if (faceTable) {
     const nodeIndex = nodeTable?.ids ?? new Map<string, number>();
+    // The columns of the face's own values are not its nodes.
+    const own = [
+      id,
+      level,
+      ground,
+      depth,
+      ...(Array.isArray(properties) ? properties : []),
+    ];
     const columns =
-      options.faceNodes ?? faceTable.table.header.filter((c) => c !== id);
+      options.faceNodes ??
+      faceTable.table.header.filter((c) => !own.includes(c));
     const indices = columns.map((c) => {
       const i = faceTable.table.index(c);
       if (i === -1) throw new Error(`${faces.name} has no column ${c}.`);

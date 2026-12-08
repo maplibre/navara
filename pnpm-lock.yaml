@@ -234,6 +234,9 @@ importers:
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       h5wasm:
         specifier: 0.10.3
         version: 0.10.3

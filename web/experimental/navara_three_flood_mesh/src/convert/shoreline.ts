@@ -148,6 +148,8 @@ export const refineSignedDistance = (
         }
       }
     }
+    // Outlines that overlap may leave no shoreline near the cell.
+    if (best === Infinity) continue;
     const exact = wet[i] ? -Math.sqrt(best) : Math.sqrt(best);
     const blend = Math.min(Math.max((coarse - inner) / (outer - inner), 0), 1);
     out[i] = exact + (distance[i] - exact) * blend;

@@ -1,4 +1,4 @@
-import { boundsOf, fitGrid } from "./grid";
+import { boundsOf, checkGridSize, fitGrid } from "./grid";
 import type { Input } from "./input";
 import {
   CENTER_TOLERANCE,
@@ -199,6 +199,7 @@ export const readRastersCsv = async (
   const [r0, r1] = boundsOf(yList.map(rowOf));
   const width = c1 - c0 + 1;
   const height = r1 - r0 + 1;
+  checkGridSize(width, height, "The cells");
 
   // Each step's rows as source cells, and the ground at them.
   const groundOf = ground

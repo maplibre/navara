@@ -58,4 +58,21 @@ describe("refineSignedDistance", () => {
     expect(out[3]).toBeCloseTo(8);
     expect(out[4]).toBeCloseTo((18 + 20) / 2);
   });
+
+  it("keeps the coarse distance where overlapping outlines leave no shoreline", () => {
+    // Two copies of one square cancel each other's edges.
+    const square = ring(0, 0, 3, 0, 3, 1, 0, 1);
+    const segments = unionBoundary([square, square]);
+    const distance = Float32Array.from([-25, -15, -5, 5, 20]);
+    const out = refineSignedDistance(
+      distance,
+      Uint8Array.from([1, 1, 1, 0, 0]),
+      segments,
+      5,
+      1,
+      10,
+      10,
+    );
+    expect(Array.from(out)).toEqual(Array.from(distance));
+  });
 });

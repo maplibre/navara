@@ -16,6 +16,7 @@ import init, {
 } from "@navaramap/engine-api";
 import type Sharp from "sharp";
 
+import { errorFrom } from "./input";
 import type {
   ElevationDecoder,
   ElevationDecoderName,
@@ -78,10 +79,12 @@ function loadSharp(): Promise<typeof Sharp> {
 const rgbaOf = async (response: Response): Promise<Uint8Array> => {
   const bytes = new Uint8Array(await response.arrayBuffer());
   if (typeof createImageBitmap === "function") {
+    // The heights are in the colors as stored.
     const bitmap = await createImageBitmap(
       new Blob([bytes as BlobPart], {
         type: response.headers.get("content-type") ?? "",
       }),
+      { colorSpaceConversion: "none", premultiplyAlpha: "none" },
     );
     const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
     const context = canvas.getContext("2d");
@@ -147,7 +150,16 @@ export const terrainSamplerOf = (terrain: Terrain): TerrainSampler => {
   if (!terrain.elevationDecoder) {
     throw new Error("A raster-dem terrain needs its elevationDecoder.");
   }
-  return (positions) => sampleRasterDemMostDetailed(terrain, positions);
+  return async (positions) => {
+    try {
+      return await sampleRasterDemMostDetailed(terrain, positions);
+    } catch (error) {
+      throw errorFrom(
+        `Reading the terrain: ${(error as Error).message}`,
+        error,
+      );
+    }
+  };
 };
 
 /**
@@ -178,7 +190,8 @@ export const sampleRasterDemMostDetailed = async (
     flat[i * 2 + 1] = (lat * Math.PI) / 180;
   });
 
-  // Each tile fetched once, its parents only where it is missing.
+  // Each tile fetched once, its parents only where it is missing. A fetch
+  // that ends hands its slot to the next waiting one.
   const tiles = new Map<string, Promise<Uint8Array | null>>();
   let active = 0;
   const waiting: (() => void)[] = [];
@@ -186,18 +199,27 @@ export const sampleRasterDemMostDetailed = async (
     let tile = tiles.get(address);
     if (!tile) {
       tile = (async () => {
-        if (active >= MAX_CONCURRENT_TILE_FETCHES) {
-          await new Promise<void>((resolve) => waiting.push(resolve));
-        }
-        active++;
+        if (active < MAX_CONCURRENT_TILE_FETCHES) active++;
+        else await new Promise<void>((resolve) => waiting.push(resolve));
         try {
-          const response = await fetch(address);
+          let response: Response;
+          try {
+            response = await fetch(address);
+          } catch (error) {
+            throw errorFrom(
+              `Fetching ${address} failed: ${(error as Error).message}`,
+              error,
+            );
+          }
           if (response.status === 404 || response.status === 410) return null;
-          if (!response.ok) throw new Error(`${address}: ${response.status}`);
+          if (!response.ok) {
+            throw new Error(`Fetching ${address} failed: ${response.status}`);
+          }
           return await rgbaOf(response);
         } finally {
-          active--;
-          waiting.shift()?.();
+          const next = waiting.shift();
+          if (next) next();
+          else active--;
         }
       })();
       tiles.set(address, tile);

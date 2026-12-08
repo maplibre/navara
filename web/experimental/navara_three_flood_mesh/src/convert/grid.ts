@@ -1,3 +1,5 @@
+import { MAX_AXIS_CELLS } from "../layout";
+
 /**
  * A grid in degrees: cell `x, y` spans `[x, x + 1] * lngStep + lngOffset` by
  * `[y, y + 1] * latStep + latOffset`.
@@ -25,6 +27,38 @@ export const boundsOf = (values: Iterable<number>): [number, number] => {
   return [min, max];
 };
 
+/**
+ * The most cells a grid is made of. Each takes some tens of bytes while the
+ * group is written, and a grid this large is more often a coordinate far
+ * from the others than a flood.
+ */
+export const MAX_GRID_CELLS = 2 ** 26;
+
+/**
+ * Throws when a grid of `width` × `height` cells, which `what` spans, has
+ * more than `MAX_GRID_CELLS`, suggesting a coarser `resolution` if given.
+ */
+export const checkGridSize = (
+  width: number,
+  height: number,
+  what: string,
+  resolution?: number,
+) => {
+  if (Math.max(width, height) > MAX_AXIS_CELLS) {
+    throw new Error(
+      `${what} spans ${Math.max(width, height)} cells along one axis, more than the ${MAX_AXIS_CELLS} the viewer reads; check for a coordinate far from the others.`,
+    );
+  }
+  const cells = width * height;
+  if (cells <= MAX_GRID_CELLS) return;
+  throw new Error(
+    `${what} spans ${width} × ${height} cells, more than the ${MAX_GRID_CELLS} a grid may have; ` +
+      (resolution === undefined
+        ? "check for a coordinate far from the others."
+        : `check for a coordinate far from the others, or give a resolution of at least ${Math.ceil(resolution * Math.sqrt(cells / MAX_GRID_CELLS))} m.`),
+  );
+};
+
 export const METERS_PER_DEGREE_LAT = 110_950;
 export const METERS_PER_DEGREE_LNG_AT_EQUATOR = 111_320;
 
@@ -39,8 +73,9 @@ const MESH_LAT = 1 / 120;
  * The grid of cells `lngStep` × `latStep` whose corners (`at` 0) or centers
  * (`at` 0.5) are at `lngs`, `lats`, or `undefined` when one of them is
  * further than `tolerance` cells off. A step within 0.1 % of a standard mesh
- * division snaps to it. The offset is the circular mean of the positions
- * within a cell, zero when the grid shares the mesh origin.
+ * division snaps to it, unless `snap` is false. The offset is the circular
+ * mean of the positions within a cell, zero when the grid shares the mesh
+ * origin.
  */
 export const fitGrid = (
   lngStep: number,
@@ -49,12 +84,15 @@ export const fitGrid = (
   lats: readonly number[],
   at: number,
   tolerance: number,
+  snap = true,
 ): Grid | undefined => {
-  const meshDivision = MESH_DIVISIONS.find(
-    (n) =>
-      Math.abs(lngStep * n - MESH_LNG) < 1e-3 * MESH_LNG &&
-      Math.abs(latStep * n - MESH_LAT) < 1e-3 * MESH_LAT,
-  );
+  const meshDivision =
+    snap &&
+    MESH_DIVISIONS.find(
+      (n) =>
+        Math.abs(lngStep * n - MESH_LNG) < 1e-3 * MESH_LNG &&
+        Math.abs(latStep * n - MESH_LAT) < 1e-3 * MESH_LAT,
+    );
   if (meshDivision) {
     lngStep = MESH_LNG / meshDivision;
     latStep = MESH_LAT / meshDivision;
@@ -80,7 +118,13 @@ export const fitGrid = (
   if (off(lngs, lngStep, lngOffset) || off(lats, latStep, latOffset)) {
     return undefined;
   }
-  return { lngStep, latStep, lngOffset, latOffset, meshDivision };
+  return {
+    lngStep,
+    latStep,
+    lngOffset,
+    latOffset,
+    meshDivision: meshDivision || undefined,
+  };
 };
 
 /** A grid of `meters`-sized cells at latitude `latMid`. */

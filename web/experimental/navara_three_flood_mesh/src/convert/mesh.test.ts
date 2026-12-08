@@ -119,6 +119,45 @@ describe("convertMesh", () => {
     expect(await levelAt(store, 139.006, 35.001)).toBeUndefined();
   });
 
+  it("takes the faces' own columns as theirs, not as node ids", async () => {
+    const store = new Map<string, Uint8Array>();
+    await convertMesh({
+      ...options,
+      output: store,
+      nodes,
+      faces: csv("faces.csv", ["id,n1,n2,n3,bed", "t1,a,b,c,1", "t2,a,c,d,2"]),
+      valuesOn: "faces",
+      inputs: [csv("level_0.csv", ["id,level", "t1,10", "t2,20"])],
+      level: "level",
+      ground: "bed",
+    });
+    expect(await levelAt(store, 139.0015, 35.0005)).toBeCloseTo(10, 1);
+  });
+
+  it("reads one position written two ways as one node", async () => {
+    const info = await convertMesh({
+      ...options,
+      output: new Map(),
+      inputs: [
+        csv("points_0.csv", [
+          "lng,lat,level",
+          "139.000,35.000,5",
+          "139.002,35.000,5",
+          "139.000,35.002,5",
+        ]),
+        csv("points_60.csv", [
+          "lng,lat,level",
+          "139,35,6",
+          "139.0020,35,6",
+          "139.0,35.0020,6",
+        ]),
+      ],
+      level: "level",
+      maxEdge: 500,
+    });
+    expect(info.nodeCount).toBe(3);
+  });
+
   it("refuses a resolution that is not a positive length", async () => {
     for (const resolution of [0, undefined]) {
       await expect(

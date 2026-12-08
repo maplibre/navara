@@ -125,6 +125,32 @@ describe("convertRasters from CSV", () => {
     expect(at(139.0015, 35.0005)).toBeUndefined();
   });
 
+  it("refuses a timeUnit it does not know", async () => {
+    await expect(
+      convertRasters({
+        inputs: [
+          csv("flood_0.csv", [
+            "lng,lat,level",
+            "139.0005,35.0005,10",
+            "139.0015,35.0015,10",
+          ]),
+          csv("flood_1.csv", [
+            "lng,lat,level",
+            "139.0005,35.0005,11",
+            "139.0015,35.0015,11",
+          ]),
+        ],
+        output: new Map(),
+        center: ["lng", "lat"],
+        level: "level",
+        timePattern: /_(\d+)\.csv$/,
+        timeUnit: "days" as "hours",
+        epoch: new Date(0),
+        datum: new Ellipsoid(),
+      }),
+    ).rejects.toThrow(/timeUnit days/);
+  });
+
   // A 6 × 6 block of 25 m cells of plane rectangular zone 9, northing X and
   // easting Y, wet with a level rising eastward.
   const projected = () => {

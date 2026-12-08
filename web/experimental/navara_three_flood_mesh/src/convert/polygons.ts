@@ -1,6 +1,4 @@
-import { parseUtc } from "../utc";
-
-import { readFloodCells, stepTimes } from "./czml";
+import { readFloodCells } from "./czml";
 import { Ellipsoid, type VerticalDatum } from "./datum";
 import { boundsOf } from "./grid";
 import { decodeText, readInput, type Input } from "./input";
@@ -84,10 +82,7 @@ export const convertPolygons = async ({
       collector,
     );
 
-  const times = Float64Array.from(
-    stepTimes(steps, time),
-    (s) => parseUtc(s) / 1000,
-  );
+  const times = Float64Array.from(steps, (step) => step[time] / 1000);
   if (times.some((t, k) => k > 0 && t <= times[k - 1])) {
     throw new Error(
       `Step times taken at the interval ${time} do not increase; the ` +

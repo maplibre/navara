@@ -2,7 +2,8 @@
  * The configuration file `navara-flood-zarr` converts by: the options of
  * `convertRasters`, `convertMesh` or `convertPolygons` as JSON, picked by the
  * shape of the data (`type`), with paths relative to the file. The format of
- * the inputs is their extension's unless `format` gives it. A JavaScript
+ * the inputs is their extension's unless `format` gives it. A key the
+ * converter does not take, at any level, is an error. A JavaScript
  * module default-exporting the same object may hold what JSON cannot: a
  * `properties` callback and a `VerticalDatum` instance.
  */
@@ -140,7 +141,7 @@ export type RastersConfig = CommonConfig & {
   buildings?: string;
   /** netCDF: height of the level the heights count from, added to them. */
   datumOffset?: number;
-  /** netCDF: the variable read from each file, when it holds more than one. */
+  /** netCDF: the variable read from each level raster holding more than one; the other rasters are each their file's only 2-D variable. */
   variable?: string;
   /** A regular expression whose first group picks the time out of a file name. */
   timePattern?: string;

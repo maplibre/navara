@@ -25,11 +25,12 @@ import type { Mutable } from "@zarrita/storage";
 import * as zarr from "zarrita";
 
 import { dilate, extendLevels, signedDistance } from "../derive";
-import { layerSize } from "../layout";
+import { layerSize, MAX_TILE_VALUES } from "../layout";
 import { pack, planPacking, type PackingPlan } from "../pack";
 import { ACTUAL_RANGE_ATTR, rangeOf, ROBUST_RANGE_ATTR } from "../stats";
 
 import {
+  checkGridSize,
   METERS_PER_DEGREE_LAT,
   METERS_PER_DEGREE_LNG_AT_EQUATOR,
   type Grid,
@@ -143,6 +144,9 @@ export const writeFloodZarr = async (
   if (frames.length !== times.length) {
     throw new Error("Each frame needs a time.");
   }
+  if (!times.every(Number.isFinite)) {
+    throw new Error("The frame times must be numbers.");
+  }
   if (times.some((t, k) => k > 0 && t <= times[k - 1])) {
     throw new Error("The frame times must increase.");
   }
@@ -164,6 +168,7 @@ export const writeFloodZarr = async (
   const originY = minY - 1;
   const width = maxX - minX + 3;
   const height = maxY - minY + 3;
+  checkGridSize(width, height, "The wet cells");
   const cellOf = (frame: FloodFrame, i: number) =>
     (frame.y[i] - originY) * width + frame.x[i] - originX;
 
@@ -275,6 +280,14 @@ export const writeFloodZarr = async (
     keptTimes = Float64Array.from(kept, (k) => times[k]);
   }
   const frameCount = keptTimes.length;
+  // A tile's chunk holds every frame, and the viewer reads it at once.
+  const maxFrames = Math.floor(MAX_TILE_VALUES / (TILE * TILE));
+  if (frameCount > maxFrames) {
+    throw new Error(
+      `${frameCount} frames: a group holds at most ${maxFrames}. Thin the ` +
+        "frames with `interval` or `tolerance` (the command's `maxLevelError`).",
+    );
+  }
   const hasFlow = FLOW_PROPERTIES.every((name) => properties.has(name));
 
   const root = await zarr.create(store, {
