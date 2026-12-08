@@ -66,6 +66,7 @@
   "devDependencies": {
     "@navaramap/three-default-descs": "workspace:*",
     "@navaramap/three-default-plugin": "workspace:*",
+    "@navaramap/three-flood-mesh": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",
     "@navaramap/three-react": "workspace:*",
     "@navaramap/three-testing": "workspace:*",

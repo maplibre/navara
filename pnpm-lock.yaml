@@ -457,6 +457,9 @@ importers:
       '@navaramap/three-default-plugin':
         specifier: workspace:*
         version: link:../navara_three_default_plugin
+      '@navaramap/three-flood-mesh':
+        specifier: workspace:*
+        version: link:../navara_three_flood_mesh
       '@navaramap/three-plugins':
         specifier: workspace:*
         version: link:../navara_three_plugins
