@@ -14,9 +14,30 @@ export type PropertiesCallback = <P extends Record<string, unknown>>(
 
 /**
  * The properties to store: names of the record's own to take as they are,
- * or a callback deriving them.
+ * the name to store each under mapped to the name of its source (a column
+ * or a variable), such as `{ speed: "mesh2d_ucmag" }`, or a callback
+ * deriving them.
  */
-export type PropertiesOption = string[] | PropertiesCallback;
+export type PropertiesOption =
+  string[] | Record<string, string> | PropertiesCallback;
+
+/**
+ * The names of the record's own that `option` takes, each once: its list,
+ * or the sources it renames; `undefined` for a callback, which may take any.
+ */
+export const sourcesOf = (option: PropertiesOption): string[] | undefined => {
+  if (typeof option === "function") return undefined;
+  if (Array.isArray(option)) return [...new Set(option)];
+  // A caller in JavaScript may pass the command's `{ source, … }` objects.
+  for (const [name, source] of Object.entries(option)) {
+    if (typeof source !== "string") {
+      throw new Error(
+        `Property "${name}" must name its source as a string, not ${JSON.stringify(source)}.`,
+      );
+    }
+  }
+  return [...new Set(Object.values(option))];
+};
 
 type Dropped = { count: number; example: unknown };
 
@@ -34,14 +55,28 @@ export class PropertyCollector {
     /** Strings parse as numbers, for sources without types such as CSV. */
     private readonly parseStrings = false,
   ) {
-    if (Array.isArray(option)) this.names.push(...option);
+    sourcesOf(option);
+    if (typeof option !== "function") {
+      this.names.push(
+        ...(Array.isArray(option) ? option : Object.keys(option)),
+      );
+    }
   }
 
   /** The numeric properties of one record; a dropped value is NaN. */
   collect(properties: Record<string, unknown>): Record<string, number> {
-    const raw = Array.isArray(this.option)
-      ? Object.fromEntries(this.option.map((n) => [n, properties[n]]))
-      : this.option(properties);
+    const { option } = this;
+    const raw =
+      typeof option === "function"
+        ? option(properties)
+        : Array.isArray(option)
+          ? Object.fromEntries(option.map((n) => [n, properties[n]]))
+          : Object.fromEntries(
+              Object.entries(option).map(([n, source]) => [
+                n,
+                properties[source],
+              ]),
+            );
     const out: Record<string, number> = {};
     for (const [name, value] of Object.entries(raw)) {
       if (!this.names.includes(name)) this.names.push(name);

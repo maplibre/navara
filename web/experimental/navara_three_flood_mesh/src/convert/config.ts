@@ -32,8 +32,10 @@ type CommonConfig = {
   maxErrorShare?: number;
   /**
    * Properties to store, by name: the source name to take as is, or its
-   * source and precision. A module may give a callback instead, deriving
-   * them (see `PropertiesCallback`), with the precisions in `precision`.
+   * source and precision. A CSV column or mesh variable named as a source
+   * that the input lacks is refused. A module may give a callback instead,
+   * deriving them (see `PropertiesCallback`), with the precisions in
+   * `precision`.
    * `flow_east` and `flow_north` store the flow velocity in m/s.
    */
   properties?: Record<string, PropertyConfig> | PropertiesCallback;
@@ -51,9 +53,10 @@ type CommonConfig = {
 
 /**
  * The terrain to sample the ground height from where the data has none: a
- * `raster-dem` source as `addSource` takes it, of heights above the WGS84
- * ellipsoid, sampled as `sampleTerrainMostDetailed` does; or, in a module, a
- * `TerrainSampler`.
+ * `raster-dem` source shaped like the one `addSource` takes, of heights above
+ * the WGS84 ellipsoid, sampled as `sampleTerrainMostDetailed` does, whose
+ * decoder may also be given by name, which only the converters read; or, in
+ * a module, a `TerrainSampler`.
  */
 export type TerrainConfig = Terrain;
 

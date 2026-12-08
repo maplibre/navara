@@ -8,7 +8,11 @@ import {
   type Netcdf,
   type NetcdfVariable,
 } from "./netcdf";
-import { PropertyCollector, type PropertiesOption } from "./properties";
+import {
+  PropertyCollector,
+  sourcesOf,
+  type PropertiesOption,
+} from "./properties";
 
 export type MeshNetcdfOptions = MeshSamplingOptions & {
   /**
@@ -36,8 +40,8 @@ export type MeshNetcdfOptions = MeshSamplingOptions & {
   epoch?: Date;
   /**
    * Properties stored with each node (or face): variables on them over time
-   * (or not) to take, or a callback given every such variable's value at a
-   * wet node, by name.
+   * (or not) to take, by name or renamed, or a callback given every such
+   * variable's value at a wet node, by name.
    */
   properties?: PropertiesOption;
 };
@@ -312,17 +316,16 @@ export const meshSeriesOfNetcdf = (
   const collector = properties && new PropertyCollector(properties);
   // The variables a property may come from: those named, or all on the
   // elements for a callback.
+  const named = properties && sourcesOf(properties);
   const sources = [...file.variables.keys()].flatMap((key) => {
-    if (Array.isArray(properties) && !properties.includes(key)) return [];
+    if (named && !named.includes(key)) return [];
     const shape = shapeOf(key);
     return shape
       ? [{ key, shape, values: shape === "static" ? unpacked(key) : undefined }]
       : [];
   });
-  if (Array.isArray(properties)) {
-    const missing = properties.filter(
-      (key) => !sources.some((s) => s.key === key),
-    );
+  if (named) {
+    const missing = named.filter((key) => !sources.some((s) => s.key === key));
     if (missing.length) {
       throw new Error(
         `${file.name} has no ${missing.join(", ")} on the ${valuesOn}.`,

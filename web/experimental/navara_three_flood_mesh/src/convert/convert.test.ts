@@ -125,6 +125,65 @@ describe("convertRasters from CSV", () => {
     expect(at(139.0015, 35.0005)).toBeUndefined();
   });
 
+  it("stores two properties renamed from one column, each with its value", async () => {
+    const store = new Map<string, Uint8Array>();
+    await convertRasters({
+      inputs: [
+        csv("flood_0.csv", [
+          "lng,lat,level,speed",
+          "139.0005,35.0005,1,10",
+          "139.0015,35.0005,1,20",
+          "139.0005,35.0015,1,30",
+          "139.0015,35.0015,1,40",
+        ]),
+      ],
+      output: store,
+      center: ["lng", "lat"],
+      level: "level",
+      timePattern: /_(\d+)\.csv$/,
+      epoch: new Date(0),
+      datum: new Ellipsoid(),
+      properties: { a: "speed", b: "speed" },
+    });
+    const series = await loadTimeSeriesFlood({ store });
+    const at = (lng: number, lat: number) => {
+      const { a, b } =
+        sampleTimeSeriesFlood(series, { lng, lat }, 0)?.properties ?? {};
+      return [a, b];
+    };
+    expect([
+      at(139.0005, 35.0005),
+      at(139.0015, 35.0005),
+      at(139.0005, 35.0015),
+      at(139.0015, 35.0015),
+    ]).toEqual([
+      [10, 10],
+      [20, 20],
+      [30, 30],
+      [40, 40],
+    ]);
+  });
+
+  it("refuses a rename whose source is not a column name, naming the property", async () => {
+    await expect(
+      convertRasters({
+        inputs: [
+          csv("flood_0.csv", ["lng,lat,level,depth", "139.0005,35.0005,1,1"]),
+        ],
+        output: new Map(),
+        center: ["lng", "lat"],
+        level: "level",
+        timePattern: /_(\d+)\.csv$/,
+        epoch: new Date(0),
+        datum: new Ellipsoid(),
+        properties: { depth: { source: "depth" } } as unknown as Record<
+          string,
+          string
+        >,
+      }),
+    ).rejects.toThrow('Property "depth" must name its source as a string');
+  });
+
   it("refuses a timeUnit it does not know", async () => {
     await expect(
       convertRasters({

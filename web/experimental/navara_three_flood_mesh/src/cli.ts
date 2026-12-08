@@ -533,14 +533,11 @@ const propertiesOf = ({
     if (unit !== undefined) unitsOf[name] = unit;
     if (label !== undefined) labelsOf[name] = label;
   }
+  // Each property is a source's value under its own name: a list of the
+  // names, or the names mapped to the sources they rename.
   const renamed = [...sources].some(([name, source]) => name !== source);
   return {
-    properties: renamed
-      ? (record: Record<string, unknown>) =>
-          Object.fromEntries(
-            [...sources].map(([name, source]) => [name, record[source]]),
-          )
-      : [...sources.keys()],
+    properties: renamed ? Object.fromEntries(sources) : [...sources.keys()],
     precision: precisions,
     units: unitsOf,
     labels: labelsOf,

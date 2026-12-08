@@ -39,7 +39,7 @@ export type PolygonsOptions = {
   tolerance?: FloodTolerance;
   /**
    * Properties stored with the cells of each polygon: names to take from
-   * the packet's `properties`, or a callback given them.
+   * the packet's `properties`, by name or renamed, or a callback given them.
    */
   properties?: PropertiesOption;
   /** Per property, the step to store it at; see `FloodSeries.precision`. */

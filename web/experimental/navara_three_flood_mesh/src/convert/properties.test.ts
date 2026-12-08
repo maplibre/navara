@@ -13,6 +13,26 @@ describe("PropertyCollector", () => {
     expect(collector.written).toEqual(["depth"]);
   });
 
+  it("stores each renamed source under its new name", () => {
+    const collector = new PropertyCollector({ speed: "vel" }, true);
+    expect(collector.names).toEqual(["speed"]);
+    expect(collector.collect({ vel: "0.5", speed: "9" })).toEqual({
+      speed: 0.5,
+    });
+    expect(collector.written).toEqual(["speed"]);
+  });
+
+  it("refuses a rename whose source is not a name, naming the property", () => {
+    expect(
+      () =>
+        new PropertyCollector({
+          depth: { source: "depth" },
+        } as unknown as Record<string, string>),
+    ).toThrow(
+      'Property "depth" must name its source as a string, not {"source":"depth"}.',
+    );
+  });
+
   it("derives properties with a callback and drops what is not a number", () => {
     const collector = new PropertyCollector((p) => ({
       rank: p.rank,

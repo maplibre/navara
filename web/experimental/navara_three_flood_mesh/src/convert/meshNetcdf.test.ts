@@ -10,6 +10,7 @@ import { classic } from "../testing/netcdfFiles";
 
 import { Ellipsoid } from "./datum";
 import { convertMesh } from "./mesh";
+import { meshSeriesOfNetcdf } from "./meshNetcdf";
 import { withNetcdf } from "./netcdf";
 
 /**
@@ -299,6 +300,77 @@ describe("convertMesh from netCDF", () => {
       7,
       1,
     );
+  });
+
+  it("refuses a renamed property whose source is missing, as a list of names does", async () => {
+    const bytes = sww();
+    const convert = (properties: string[] | Record<string, string>) =>
+      convertMesh({
+        ...options,
+        input: { name: "a.sww", read: () => bytes },
+        output: new Map(),
+        properties,
+      });
+    await expect(convert(["xmomentm"])).rejects.toThrow(
+      "a.sww has no xmomentm on the nodes.",
+    );
+    await expect(convert({ speed: "xmomentm" })).rejects.toThrow(
+      "a.sww has no xmomentm on the nodes.",
+    );
+  });
+
+  it("reads only the variables renamed properties name", async () => {
+    const bytes = sww();
+    const read: string[] = [];
+    const steps = await withNetcdf(
+      { name: "a.sww", read: () => bytes },
+      (file) => {
+        // A variable on the nodes over time that no property names.
+        file.variables.set("ymomentum", {
+          shape: [2, 4],
+          attributes: {},
+          read: () => new Float64Array(8),
+        });
+        for (const [key, variable] of file.variables) {
+          const original = variable.read;
+          variable.read = (k) => {
+            read.push(key);
+            return original(k);
+          };
+        }
+        const series = meshSeriesOfNetcdf(file, {
+          ...options,
+          input: { name: "a.sww", read: () => bytes },
+          output: new Map(),
+          properties: { momentum: "xmomentum" },
+        });
+        return [series.step(0), series.step(1)] as const;
+      },
+    );
+    expect(read).toContain("xmomentum");
+    expect(read).not.toContain("ymomentum");
+    const [first] = await Promise.all(steps);
+    expect(first.properties.momentum).toEqual([20, 24, 26, 22]);
+  });
+
+  it("stores two properties renamed from one variable, each with its value", async () => {
+    const bytes = sww();
+    const steps = await withNetcdf(
+      { name: "a.sww", read: () => bytes },
+      (file) => {
+        const series = meshSeriesOfNetcdf(file, {
+          ...options,
+          input: { name: "a.sww", read: () => bytes },
+          output: new Map(),
+          properties: { a: "xmomentum", b: "xmomentum" },
+        });
+        return series.step(0);
+      },
+    );
+    expect((await steps).properties).toEqual({
+      a: [20, 24, 26, 22],
+      b: [20, 24, 26, 22],
+    });
   });
 
   it("asks which variable is the level when no default applies", async () => {

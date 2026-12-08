@@ -64,8 +64,8 @@ export type RasterSamplingOptions = {
   tolerance?: FloodTolerance;
   /**
    * Properties stored with each cell: names of the source's fields to take,
-   * or a callback given the fields averaged over the cell's wet source
-   * cells, by name.
+   * by name or renamed, or a callback given the fields averaged over the
+   * cell's wet source cells, by name.
    */
   properties?: PropertiesOption;
   /** Per property, the step to store it at; see `FloodSeries.precision`. */

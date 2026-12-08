@@ -149,6 +149,32 @@ describe("navara-flood-zarr", () => {
     expect(Object.keys(series.properties)).toContain("double");
   });
 
+  it("passes renamed properties as names of their sources, which must exist", async () => {
+    // A rename stores the source column under its new name.
+    const renamed = await runCli(
+      [writeConfig({ ...BASE, properties: { height: "level" } })],
+      dir,
+    );
+    expect(renamed).toMatchObject({ code: 0 });
+    const series = await loadTimeSeriesFlood({
+      store: new FileSystemStore(output()),
+    });
+    expect(Object.keys(series.properties)).toContain("height");
+    // A source no file has is refused as a missing column, not skipped.
+    const misspelled = await runCli(
+      [
+        writeConfig({
+          ...BASE,
+          output: "out/other.zarr",
+          properties: { height: { source: "levl", precision: 0.01 } },
+        }),
+      ],
+      dir,
+    );
+    expect(misspelled.code).not.toBe(0);
+    expect(misspelled.stderr).toMatch(/has no header naming .*levl/);
+  });
+
   it("resolves the configuration from the working directory and its paths from the file", async () => {
     const elsewhere = mkdtempSync(join(tmpdir(), "navara-flood-zarr-cwd-"));
     try {

@@ -1,6 +1,10 @@
 import type { Input } from "./input";
 import type { MeshSamplingOptions, MeshSeries, MeshStep } from "./mesh";
-import { PropertyCollector, type PropertiesOption } from "./properties";
+import {
+  PropertyCollector,
+  sourcesOf,
+  type PropertiesOption,
+} from "./properties";
 import {
   numberOf,
   readTable,
@@ -36,9 +40,10 @@ export type MeshCsvOptions = MeshSamplingOptions &
     /**
      * The columns of `faces` holding the node ids, an empty field ending a
      * face of fewer nodes; by default all its columns but `id`, `level`,
-     * `ground`, `depth` and, when `properties` is a list of names, those it
-     * names. A `properties` callback names no column, so with one, the
-     * faces' own columns are taken as node ids unless `faceNodes` is given.
+     * `ground`, `depth` and those `properties` names, as a list or as the
+     * sources it renames. A `properties` callback names no column, so with
+     * one, the faces' own columns are taken as node ids unless `faceNodes`
+     * is given.
      */
     faceNodes?: string[];
     /** The column holding the ids of nodes, faces and value rows (`"id"`). */
@@ -66,8 +71,8 @@ export type MeshCsvOptions = MeshSamplingOptions &
     depth?: string;
     /**
      * Properties stored with each node (or face): columns to parse as
-     * numbers, or a callback given the value row merged over the node's row,
-     * keyed by column, with the fields as strings.
+     * numbers, by name or renamed, or a callback given the value row merged
+     * over the node's row, keyed by column, with the fields as strings.
      */
     properties?: PropertiesOption;
   };
@@ -157,7 +162,7 @@ export const readMeshCsv = async (
     ...inRows(ground),
     ...inRows(depth),
     ...(time ? [time] : []),
-    ...(Array.isArray(properties) ? properties.flatMap(inRows) : []),
+    ...((properties && sourcesOf(properties)) ?? []).flatMap(inRows),
   ];
   const byTime = new Map<
     number,
@@ -255,7 +260,7 @@ export const readMeshCsv = async (
       level,
       ground,
       depth,
-      ...(Array.isArray(properties) ? properties : []),
+      ...((properties && sourcesOf(properties)) ?? []),
     ];
     const columns =
       options.faceNodes ??
