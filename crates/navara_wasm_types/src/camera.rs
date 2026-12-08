@@ -230,7 +230,9 @@ pub struct CameraControlUpdateEvent {
     /// zooming out at most doubles that distance. Zooming in stops at the near
     /// plane distance from that surface. Below the ellipsoid, one input
     /// moves the camera at least as far as it would 10 m from the surface,
-    /// and a zoom-out moves it back as far as a zoom-in moves it on. With
+    /// and a zoom-out moves it back as far as a zoom-in moves it on, unless
+    /// a surface is measured nearer ahead (terrain below the ellipsoid),
+    /// which bounds a zoom-in. With
     /// `enableCollisionDetection` set to `false`, this changes near the
     /// surface and below it.
     ///
@@ -270,16 +272,18 @@ pub struct CameraControlUpdateEvent {
     #[wasm_bindgen(js_name = enableTilt)]
     pub enable_tilt: Option<bool>,
     /// Whether the camera is kept above the ground. With `true`, the camera
-    /// stays at least the near plane distance (1 m up to about 50 km) above
-    /// the loaded terrain at its longitude and latitude: where a drag, its
+    /// stays at least the near plane distance (1 m below about 29 km at the
+    /// equator, 36 km at latitude 35° and 50 km at the poles) above the
+    /// loaded terrain at its longitude and latitude: where a drag, its
     /// inertia, a flight, follow mode, `setCamera`, `lookAt`, `flyTo`,
     /// `moveCamera` or `rotateAroundAxis` would take it lower, it is lifted
     /// straight up, keeping its orientation. The lift lasts only while the
     /// ground needs it: a drag rides over a ridge and comes back down, follow
     /// mode keeps its offset, and a camera placed too low settles down to the
-    /// height asked for once finer terrain lowers the ground. A wheel or
-    /// pinch zoom, a new drag and `moveCamera` start from the camera shown.
-    /// Only terrain counts, not 3D Tiles or models; without a terrain layer,
+    /// height asked for once finer terrain lowers the ground. Outside follow
+    /// mode, a wheel or pinch zoom, a new drag (also during the inertia of
+    /// the last one) and `moveCamera` start from the camera shown. Only
+    /// terrain counts, not 3D Tiles or models; without a terrain layer,
     /// or in free look, the camera is not lifted. Scroll wheel and pinch zoom
     /// stop at the near plane distance from the surface at the center of the
     /// view. With `false`, the camera is never lifted, and wheel and pinch
