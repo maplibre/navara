@@ -33,8 +33,9 @@ const DEFAULT_MAX_ZOOM: usize = 20;
 const DEFAULT_OVERSCALED_MAX_ZOOM: usize = 24;
 const DEFAULT_TILE_SIZE: u32 = 256;
 const DEFAULT_MAX_SSE: f32 = 2.0;
-/// MapLibre's default `maxzoom` of a `geojson` source.
-const DEFAULT_GEOJSON_MAX_ZOOM: usize = 18;
+/// The default `maxZoom` of a `geojson` source, lower than MapLibre's 18: a
+/// higher value builds more, smaller tiles without changing what is drawn.
+const DEFAULT_GEOJSON_MAX_ZOOM: usize = 12;
 
 /// Downcast the previous [`Source`] to a specific variant for partial-update
 /// merges, yielding `Some(&inner)` only when it matches. Every `SourceDescription::to`
@@ -75,8 +76,9 @@ pub struct GeoJsonSourceDescription {
     /// Zoom level down to which lines and polygons drawn as tiles (a
     /// `polygon` or `polyline` with `clampToGround` or `tiled`) are split into
     /// tiles, as MapLibre's `maxzoom`. Closer in, the tiles of this level are
-    /// drawn. It sets how many tiles are built and how large they are, not
-    /// the detail drawn. Rounded down and clamped to 0..=24. Defaults to 18.
+    /// drawn. A higher value builds more, smaller tiles without changing what
+    /// is drawn. Rounded down and clamped to 0..=24. Defaults to 12 (MapLibre's
+    /// default is 18).
     #[wasm_bindgen(js_name = maxZoom)]
     #[serde(rename = "maxZoom")]
     pub max_zoom: Option<f64>,
@@ -1155,12 +1157,13 @@ mod tests {
         geojson_source("source", desc, None, old)
     }
 
-    /// standard: MapLibre Style Spec sources geojson maxzoom (default 18)
+    /// standard: MapLibre Style Spec sources geojson maxzoom
     /// ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
+    /// Navara's default is 12, where MapLibre's is 18.
     #[test]
-    fn geojson_max_zoom_defaults_to_18_and_survives_a_partial_update() {
+    fn geojson_max_zoom_defaults_to_12_and_survives_a_partial_update() {
         let added = geojson(r#"{"type": "geojson"}"#, None);
-        assert_eq!(added.max_zoom, 18);
+        assert_eq!(added.max_zoom, 12);
 
         let set = geojson(r#"{"maxZoom": 14}"#, Some(&added));
         assert_eq!(set.max_zoom, 14);

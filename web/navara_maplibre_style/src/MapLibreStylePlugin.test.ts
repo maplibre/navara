@@ -2,7 +2,7 @@ import { readFileSync } from "fs";
 import { join, dirname } from "path";
 import { fileURLToPath } from "url";
 
-import { v8, type StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
+import type { StyleSpecification } from "@maplibre/maplibre-gl-style-spec";
 import { initSync } from "@navaramap/engine";
 import type ThreeView from "@navaramap/three";
 import { Color, type ViewContext } from "@navaramap/three";
@@ -298,21 +298,21 @@ describe("MapLibreStylePlugin", () => {
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
       expect(added).toEqual([
-        expect.objectContaining({ type: "geojson", data, lineMetrics: true }),
-        expect.objectContaining({ type: "geojson", data, lineMetrics: false }),
-        expect.objectContaining({
+        { type: "geojson", data, lineMetrics: true },
+        { type: "geojson", data, lineMetrics: false },
+        {
           type: "geojson",
           url: "https://example.com/lines.geojson",
           lineMetrics: true,
-        }),
+        },
       ]);
     });
   });
 
   describe("GeoJSON source maxzoom", () => {
-    // standard: MapLibre Style Spec sources geojson maxzoom (default 18)
+    // standard: MapLibre Style Spec sources geojson maxzoom
     // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-maxzoom
-    it("passes a geojson source's maxzoom, or the spec's default", async () => {
+    it("passes a geojson source's maxzoom only when the style sets it", async () => {
       const data: GeoJSON.FeatureCollection = {
         type: "FeatureCollection",
         features: [],
@@ -335,13 +335,13 @@ describe("MapLibreStylePlugin", () => {
       const view = createMockView();
       await plugin.init(view, mockViewContext);
 
-      const specDefault = v8.source_geojson.maxzoom.default;
       const added = vi
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
-      expect(added).toEqual([
+      // Unset, the source keeps Navara's default rather than the spec's 18.
+      expect(added).toStrictEqual([
         { type: "geojson", data, lineMetrics: false, maxZoom: 14.5 },
-        { type: "geojson", data, lineMetrics: false, maxZoom: specDefault },
+        { type: "geojson", data, lineMetrics: false },
         {
           type: "geojson",
           url: "https://example.com/lines.geojson",
@@ -378,19 +378,17 @@ describe("MapLibreStylePlugin", () => {
       const view = createMockView();
       await plugin.init(view, mockViewContext);
 
-      const maxZoom = v8.source_geojson.maxzoom.default;
       const added = vi
         .mocked(view.addSource)
         .mock.calls.map(([source]) => source);
       // Unset, the source leaves the buffer to Navara's per-layer default.
       expect(added).toStrictEqual([
-        { type: "geojson", data, lineMetrics: false, maxZoom, buffer: 16 },
-        { type: "geojson", data, lineMetrics: false, maxZoom },
+        { type: "geojson", data, lineMetrics: false, buffer: 16 },
+        { type: "geojson", data, lineMetrics: false },
         {
           type: "geojson",
           url: "https://example.com/lines.geojson",
           lineMetrics: false,
-          maxZoom,
           buffer: 0,
         },
       ]);

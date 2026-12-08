@@ -170,9 +170,6 @@ function serializeMaterials(layerDesc: LayerDescription): string {
   return "";
 }
 
-/** MapLibre's default `maxzoom` of a `geojson` source. */
-const GEOJSON_MAXZOOM_DEFAULT: number = v8.source_geojson.maxzoom.default;
-
 export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
   private sources: Map<string, Source> = new Map<string, Source>();
   private layers: Layer[] = [];
@@ -900,17 +897,18 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       // Handle both inline GeoJSON data and URL-based sources. `lineMetrics`
       // keeps the progress a `line-gradient` reads.
       const lineMetrics = sourceSpec.lineMetrics === true;
-      // The engine rounds a fraction down and clamps to 0-24.
-      const maxZoom = sourceSpec.maxzoom ?? GEOJSON_MAXZOOM_DEFAULT;
-      // `buffer` only when the style sets it: unset, Navara's per-layer
-      // default keeps MapLibre's line caps whole across tile edges without
-      // the memory MapLibre's 128 costs fill-only sources. The engine clamps
-      // it to 0-512.
-      const { buffer } = sourceSpec;
-      const options =
-        buffer === undefined
-          ? { lineMetrics, maxZoom }
-          : { lineMetrics, maxZoom, buffer };
+      // `maxzoom` and `buffer` only when the style sets them. Unset,
+      // `maxZoom` takes Navara's default 12, which draws the same as
+      // MapLibre's 18 with fewer tiles, and `buffer` Navara's per-layer
+      // default, which keeps line caps whole across tile edges without the
+      // memory MapLibre's 128 costs fill-only sources. The engine rounds
+      // `maxZoom` down and clamps it to 0-24, and clamps `buffer` to 0-512.
+      const { maxzoom, buffer } = sourceSpec;
+      const options = {
+        lineMetrics,
+        ...(maxzoom === undefined ? {} : { maxZoom: maxzoom }),
+        ...(buffer === undefined ? {} : { buffer }),
+      };
       const source =
         typeof sourceSpec.data === "string"
           ? view.addSource({

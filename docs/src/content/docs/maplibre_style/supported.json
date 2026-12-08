@@ -504,7 +504,7 @@
           "status": "✅"
         },
         "maxzoom": {
-          "status": "⚠️ Read by fill and line layers only; a low value does not coarsen shapes"
+          "status": "⚠️ Tiled lines and polygons only; shapes not coarsened; 12 when unset, not 18"
         },
         "attribution": {
           "status": "❌"
