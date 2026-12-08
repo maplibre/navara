@@ -29,22 +29,64 @@ export type TerrainSample = {
   point: WorldPoint | null;
 };
 
+/** The local up at a world point: the geodetic surface normal, unit length. */
+export type LocalUp = (position: WorldPoint) => WorldPoint;
+
+/**
+ * Collision detection lifts the camera straight up its local vertical,
+ * keeping its orientation, to stay above the ground. A sample a lift moved
+ * the camera off still bounds a zoom: on ground seen from above, the view
+ * ray of a camera raised by up to the near plane distance meets the ground
+ * no nearer than the old point lies along it, less the near plane distance
+ * that a zoom-in keeps from it.
+ */
+export type CameraLift = {
+  up: LocalUp;
+  /** The near plane distance: the largest lift a sample is kept through. */
+  near: () => number;
+};
+
 /**
  * Whether the camera turned or moved sideways from the world matrix `from`
- * to `to`; a move along its view direction (-Z) keeps the view ray.
+ * to `to`; a move along its view direction (-Z) keeps the view ray. With
+ * `lift`, a move along the view direction plus a rise straight up the local
+ * vertical by at most the near plane distance keeps it too; a move down
+ * does not, since the lower view ray can meet the ground nearer.
  */
-export function cameraLeftViewRay(from: Matrix4, to: Matrix4): boolean {
+export function cameraLeftViewRay(
+  from: Matrix4,
+  to: Matrix4,
+  lift?: CameraLift,
+): boolean {
   const a = from.elements;
   const b = to.elements;
   for (const i of [0, 1, 2, 4, 5, 6, 8, 9, 10]) {
     if (Math.abs(a[i] - b[i]) > 1e-9) return true;
   }
-  const [dx, dy, dz] = [b[12] - a[12], b[13] - a[13], b[14] - a[14]];
-  const along = -(dx * a[8] + dy * a[9] + dz * a[10]);
-  const off = Math.sqrt(
-    Math.max(0, dx * dx + dy * dy + dz * dz - along * along),
+  const d = [b[12] - a[12], b[13] - a[13], b[14] - a[14]];
+  // The view direction, -Z.
+  const f = [-a[8], -a[9], -a[10]];
+  const along = d[0] * f[0] + d[1] * f[1] + d[2] * f[2];
+  // The move off the view ray.
+  const off = [d[0] - along * f[0], d[1] - along * f[1], d[2] - along * f[2]];
+  const length = Math.hypot(off[0], off[1], off[2]);
+  if (length <= SAME_RAY_M) return false;
+  if (!lift) return true;
+  // A rise by `rise` up the vertical `n` moves the camera off the ray by
+  // `rise` times `n` less its part along the ray.
+  const n = lift.up([a[12], a[13], a[14]]);
+  const nf = n[0] * f[0] + n[1] * f[1] + n[2] * f[2];
+  const m = [n[0] - nf * f[0], n[1] - nf * f[1], n[2] - nf * f[2]];
+  const mm = m[0] * m[0] + m[1] * m[1] + m[2] * m[2];
+  // Looking straight down or up, a rise moves along the ray.
+  if (mm < 1e-12) return true;
+  const rise = (off[0] * m[0] + off[1] * m[1] + off[2] * m[2]) / mm;
+  const rest = Math.hypot(
+    off[0] - rise * m[0],
+    off[1] - rise * m[1],
+    off[2] - rise * m[2],
   );
-  return off > SAME_RAY_M;
+  return !(rise > 0 && rise <= lift.near() && rest <= SAME_RAY_M);
 }
 
 /**
@@ -92,7 +134,8 @@ type Sample = { point: WorldPoint | null; pose: Matrix4 };
  * A sample is the point measured, placed on the view ray of the camera it
  * was measured from ({@link onViewRay}), with that pose. It is served while
  * the camera has not turned or moved sideways since (a zoom moves it along
- * the ray, so the point stays on it) and the camera has not passed it.
+ * the ray, so the point stays on it; a lift of collision detection raises
+ * it, see {@link CameraLift}) and the camera has not passed it.
  * Otherwise, and when it is older than {@link TERRAIN_SAMPLE_MAX_AGE_MS}
  * with no readback in flight, it is measured again, blocking; each read it
  * serves starts an async readback when none is in flight.
@@ -101,14 +144,23 @@ export class TerrainSampleCache {
   private sample: Sample | null = null;
   private sampledAt = -Infinity;
   private refreshing = false;
+  private readonly now: () => number;
+  private readonly lift: CameraLift | undefined;
 
   constructor(
     private readonly pickSync: () => WorldPoint | null,
     private readonly pickAsync: () => Promise<WorldPoint | null>,
     /** The camera's world matrix now. */
     private readonly camera: () => Matrix4,
-    private readonly now: () => number = () => performance.now(),
-  ) {}
+    options: {
+      now?: () => number;
+      /** Keeps a sample through a lift of collision detection. */
+      lift?: CameraLift;
+    } = {},
+  ) {
+    this.now = options.now ?? (() => performance.now());
+    this.lift = options.lift;
+  }
 
   get(): TerrainSample {
     const now = this.now();
@@ -132,7 +184,7 @@ export class TerrainSampleCache {
   private left(sample: Sample): boolean {
     const camera = this.camera();
     return (
-      cameraLeftViewRay(sample.pose, camera) ||
+      cameraLeftViewRay(sample.pose, camera, this.lift) ||
       (sample.point !== null && behind(sample.point, camera))
     );
   }

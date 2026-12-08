@@ -31,12 +31,9 @@ function setup() {
   const pickAsync = vi.fn(
     () => new Promise<WorldPoint | null>((resolve) => pending.push(resolve)),
   );
-  const cache = new TerrainSampleCache(
-    pickSync,
-    pickAsync,
-    () => camera,
-    () => now,
-  );
+  const cache = new TerrainSampleCache(pickSync, pickAsync, () => camera, {
+    now: () => now,
+  });
   /** Moves the camera by `m`, given in its own frame. */
   const move = (m: Matrix4) => camera.multiply(m);
   return {
@@ -228,12 +225,9 @@ describe("TerrainSampleCache", () => {
     const pickSync = vi.fn((): WorldPoint | null => ahead(100));
     const pickAsync = vi.fn(() => Promise.reject(new Error("disposed")));
     const camera = new Matrix4();
-    const cache = new TerrainSampleCache(
-      pickSync,
-      pickAsync,
-      () => camera,
-      () => now,
-    );
+    const cache = new TerrainSampleCache(pickSync, pickAsync, () => camera, {
+      now: () => now,
+    });
     cache.get();
     now += 5;
     cache.get();
@@ -302,5 +296,133 @@ describe("cameraLeftViewRay", () => {
       .addScaledVector(forward, 5000)
       .add(new Vector3(0.00001, 0, 0));
     expect(cameraLeftViewRay(from, pose(rounding, looking))).toBe(false);
+  });
+});
+
+describe("TerrainSampleCache, a camera lifted above the ground", () => {
+  // WGS84, for the test's own geodesy.
+  const A = 6378137;
+  const F = 1 / 298.257223563;
+  const E2 = F * (2 - F);
+  const rad = (deg: number) => (deg * Math.PI) / 180;
+  /** The ECEF point at `lng`, `lat` (degrees), `height` above the ellipsoid. */
+  const ecef = (lng: number, lat: number, height: number) => {
+    const [l, p] = [rad(lng), rad(lat)];
+    const n = A / Math.sqrt(1 - E2 * Math.sin(p) ** 2);
+    return new Vector3(
+      (n + height) * Math.cos(p) * Math.cos(l),
+      (n + height) * Math.cos(p) * Math.sin(l),
+      (n * (1 - E2) + height) * Math.sin(p),
+    );
+  };
+  /** The geodetic normal at `lng`, `lat` (degrees). */
+  const normalAt = (lng: number, lat: number) => {
+    const [l, p] = [rad(lng), rad(lat)];
+    return new Vector3(
+      Math.cos(p) * Math.cos(l),
+      Math.cos(p) * Math.sin(l),
+      Math.sin(p),
+    );
+  };
+  /** The geodetic normal at an ECEF point, by iterating the latitude. */
+  const up = (point: WorldPoint): WorldPoint => {
+    const [x, y, z] = point;
+    const r = Math.hypot(x, y);
+    let p = Math.atan2(z, r * (1 - E2));
+    for (let i = 0; i < 8; i++) {
+      const n = A / Math.sqrt(1 - E2 * Math.sin(p) ** 2);
+      const h = r / Math.cos(p) - n;
+      p = Math.atan2(z, r * (1 - (E2 * n) / (n + h)));
+    }
+    const l = Math.atan2(y, x);
+    return [Math.cos(p) * Math.cos(l), Math.cos(p) * Math.sin(l), Math.sin(p)];
+  };
+
+  /**
+   * A camera 2 m above the ellipsoid at `lat`, looking north `pitch` degrees
+   * down, with a cache that sampled the ground ahead of it once.
+   */
+  function lifted(lat: number, pitch = -45) {
+    const lng = 139.84;
+    const position = ecef(lng, lat, 2);
+    const upward = normalAt(lng, lat);
+    const east = new Vector3(0, 0, 1).cross(upward).normalize();
+    const north = upward.clone().cross(east);
+    const forward = north
+      .clone()
+      .multiplyScalar(Math.cos(rad(pitch)))
+      .addScaledVector(upward, Math.sin(rad(pitch)));
+    const camera = new Matrix4()
+      .lookAt(position, position.clone().add(forward), upward)
+      .setPosition(position);
+    const ground = position
+      .clone()
+      .addScaledVector(forward, 2 / Math.sin(rad(-pitch)))
+      .toArray() as WorldPoint;
+    const pickSync = vi.fn((): WorldPoint | null => ground);
+    const cache = new TerrainSampleCache(
+      pickSync,
+      () => new Promise<WorldPoint | null>(() => {}),
+      () => camera,
+      { lift: { up, near: () => 1 } },
+    );
+    cache.get();
+    const moveBy = (offset: Vector3) =>
+      camera.setPosition(
+        new Vector3().setFromMatrixPosition(camera).add(offset),
+      );
+    return { cache, pickSync, upward, east, forward, moveBy, camera };
+  }
+
+  it("keeps the sample when the camera was only lifted", () => {
+    const { cache, pickSync, upward, moveBy } = lifted(35.57);
+    moveBy(upward.clone().multiplyScalar(0.3));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the sample when a zoom moved the camera along its view and the lift raised it", () => {
+    const { cache, pickSync, upward, forward, moveBy } = lifted(35.57);
+    moveBy(forward.clone().multiplyScalar(0.4).addScaledVector(upward, 0.2));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the sample of a camera only lifted near the pole", () => {
+    const { cache, pickSync, upward, moveBy } = lifted(85);
+    moveBy(upward.clone().multiplyScalar(0.3));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(1);
+  });
+
+  it("measures again after a lift and a sideways move", () => {
+    const { cache, pickSync, upward, east, moveBy } = lifted(35.57);
+    moveBy(upward.clone().multiplyScalar(0.3).addScaledVector(east, 0.001));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("measures again after a turn", () => {
+    const { cache, pickSync, upward, camera } = lifted(35.57);
+    const position = new Vector3().setFromMatrixPosition(camera);
+    camera
+      .multiply(new Matrix4().makeRotationY(1e-4))
+      .setPosition(position.addScaledVector(upward, 0.3));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("measures again after the camera went down: its view ray can meet the ground nearer", () => {
+    const { cache, pickSync, upward, moveBy } = lifted(35.57);
+    moveBy(upward.clone().multiplyScalar(-0.3));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(2);
+  });
+
+  it("measures again after a lift beyond the near plane distance", () => {
+    const { cache, pickSync, upward, moveBy } = lifted(35.57);
+    moveBy(upward.clone().multiplyScalar(1.5));
+    cache.get();
+    expect(pickSync).toHaveBeenCalledTimes(2);
   });
 });

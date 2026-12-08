@@ -412,6 +412,103 @@ fn the_clearance_is_the_near_plane_of_the_camera_shown() {
     );
 }
 
+/// A zoom over ground a camera is lifted above, with the frontend serving a
+/// point it measured before the lift (`TerrainSampleCache` keeps a sample
+/// through a move along the view ray plus a rise of up to the near plane
+/// distance): the zoom still stops short of the ground along its view ray,
+/// over level ground and on either flank of the ridge, and the camera stays
+/// the near plane distance above the ground. On ground seen from above, a
+/// view ray raised by at most the near plane distance meets the ground no
+/// nearer than the old point lies along it, less that distance.
+#[test]
+fn a_point_measured_before_a_lift_still_bounds_the_zoom() {
+    // Over level ground and down the ridge's west flank the zoom floor
+    // lifts the camera; up its east flank the slope ahead stops the zoom
+    // first.
+    for (ground, lng, pitch, lifts) in [
+        (Ground::Flat(0.), 139.841, -45., true),
+        (Ground::Flat(0.), 139.841, -10., true),
+        (RIDGE, 139.8325, -45., true),
+        (RIDGE, 139.8325, -10., true),
+        (RIDGE, 139.8375, -45., false),
+        (RIDGE, 139.8375, -10., false),
+    ] {
+        let start = ground.at(lng, 35.5718).unwrap();
+        let mut rig = rig_over(ground, set_camera(lng, start + 3., pitch));
+        let near = rig.near();
+        // Where the view ray from `camera` first meets the ground, and how
+        // far along it.
+        let hit = |camera: &Transform| {
+            let mut t = 0.;
+            while t < 5_000. {
+                let p = camera.translation + camera.forward() * t;
+                let lle = vec3_to_xyz(p).to_lle(WGS84_64);
+                if lle.height.val() < ground.at(lle.lng.deg().val(), lle.lat.deg().val()).unwrap() {
+                    return Some((p, t));
+                }
+                t += 0.01;
+            }
+            None
+        };
+        let mut measured: Option<(Transform, Vec3)> = None;
+        let mut kept_through_a_lift = 0;
+        for notch in 0..30 {
+            let camera = rig.camera();
+            // The cache's rule: keep the point through a move along the view
+            // ray and a rise of up to the near plane distance.
+            let rise = |at: &Transform| {
+                let moved = camera.translation - at.translation;
+                let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(
+                    vec3_to_xyz(at.translation).to_lle(WGS84_64),
+                ));
+                let f = at.forward();
+                let off = moved - f * moved.dot(f);
+                let m = up - f * up.dot(f);
+                let rise = off.dot(m) / m.length_squared();
+                (rise, (off - m * rise).length())
+            };
+            let kept = measured.filter(|(at, _)| {
+                let (rise, rest) = rise(at);
+                rise >= 0. && rise <= near && rest <= 1e-4
+            });
+            let point = match kept {
+                Some((at, point)) => {
+                    kept_through_a_lift += usize::from(rise(&at).0 > 1e-3);
+                    point
+                }
+                None => {
+                    let (point, _) = hit(&camera).expect("the view meets the ground");
+                    measured = Some((camera, point));
+                    point
+                }
+            };
+            let (_, ahead) = hit(&camera).unwrap();
+            rig.send_zoom_point(Some(point));
+            let (before, after) = rig.wheel(-100., 60.);
+            // The zoom moved the pose asked for along the view ray; the lift
+            // raised the camera shown off it.
+            let lift = rig.controller().lift;
+            let asked = crate::collision::lift_along_normal(after.translation, -lift);
+            let asked_moved = (asked - before.translation).dot(before.forward());
+            let lle = vec3_to_xyz(after.translation).to_lle(WGS84_64);
+            let floor = ground.at(lle.lng.deg().val(), lle.lat.deg().val()).unwrap() + near;
+            assert!(
+                lle.height.val() >= floor - 1e-6,
+                "{ground:?} pitch {pitch}, notch {notch}: {} m up, the floor at {floor} m",
+                lle.height.val()
+            );
+            assert!(
+                asked_moved <= ahead - near + 1e-6,
+                "{ground:?} pitch {pitch}, notch {notch}: moved {asked_moved} m along a view ray that meets the ground {ahead} m ahead"
+            );
+        }
+        assert!(
+            !lifts || kept_through_a_lift > 0,
+            "{ground:?} pitch {pitch}: no point was kept through a lift"
+        );
+    }
+}
+
 /// Follow mode's free look puts the camera at its target: it is not
 /// lifted, even inside the ridge.
 #[test]

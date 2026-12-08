@@ -35,6 +35,8 @@ import "@navaramap/engine-worker";
 import {
   initNavaraApi,
   degreeToRadian,
+  geodeticSurfaceNormal,
+  vector3ToGeodetic,
   type GeographicExtent,
 } from "@navaramap/three-api";
 import {
@@ -1943,6 +1945,18 @@ export default class ThreeView<
           return pos?.toArray() ?? null;
         },
         () => this._camera.raw.matrixWorld,
+        {
+          // Collision detection lifts the camera up its geodetic normal.
+          lift: {
+            up: ([x, y, z]) => {
+              const n = geodeticSurfaceNormal(
+                vector3ToGeodetic(new Vector3(x, y, z)),
+              );
+              return [n.x, n.y, n.z];
+            },
+            near: () => this._camera.raw.near,
+          },
+        },
       );
       this._eventDisposer = registerInputEvents(
         this._core,
