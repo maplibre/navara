@@ -67,7 +67,11 @@
 //!   carried such a point at least 10 m beyond the near plane, and whose zoom
 //!   runs its 100 ms with no other input or move (outside follow mode, which
 //!   zooms by its own step), takes the camera at least 20% of the way to the
-//!   point, less the near plane (one -100 notch moves 28.6%).
+//!   point, less the near plane (one -100 notch moves 28.6%). Without
+//!   collision detection, below a surface the engine keeps as passed
+//!   (`CameraController::surface_behind`), 20% of the nearer of that way and
+//!   the distance back to the surface, at least 10 m, which the zoom scales
+//!   with then.
 //! - `tilt_keeps_its_pivot`: a frame in which a held gesture tilts or rotates
 //!   the camera (a two-finger move the engine takes for one, a right-button
 //!   or ctrl+left drag; no flight, follow mode or translation in the frame)
@@ -748,8 +752,9 @@ struct Zoom {
     /// The point lay near the view ray ahead as the engine saw it: the frame
     /// must stay outside every surface.
     measured: bool,
-    /// For `zoom_in_keeps_moving`: the pose and the distance to the point.
-    keeps_moving: Option<(Transform, f64)>,
+    /// For `zoom_in_keeps_moving`: the pose, the distance to the point and
+    /// the distance the zoom scales with.
+    keeps_moving: Option<(Transform, f64, f64)>,
     frames: u32,
     interrupted: bool,
     pinch: bool,
@@ -1166,7 +1171,15 @@ impl Explorer {
                     && along - near >= 10.
                     && above(camera.translation, self.start.raise) =>
             {
-                Some((camera, along))
+                let behind = self.rig.controller().surface_behind;
+                let back = behind
+                    .filter(|_| !self.collision)
+                    .map(|point| -(point - camera.translation).dot(camera.forward()))
+                    .filter(|back| *back >= 0.);
+                let scale = back.map_or(along - near, |back| {
+                    (along - near).min(back.max(PASS_THROUGH_MIN_DISTANCE))
+                });
+                Some((camera, along, scale))
             }
             _ => None,
         };
@@ -1446,15 +1459,14 @@ impl Explorer {
         if let Some(zoom) = &self.zoom
             && !zoom.interrupted
             && zoom.frames == 7
-            && let Some((start, along)) = zoom.keeps_moving
+            && let Some((start, along, scale)) = zoom.keeps_moving
         {
             self.reach.zoom_in_checked_for_moving = true;
             if self.zoomed_out_since_sample {
                 self.reach.zoom_in_checked_after_a_zoom_out = true;
             }
-            let near = self.rig.near();
             let moved = moved_forward(&start, &after);
-            if moved < 0.2 * (along - near) {
+            if moved < 0.2 * scale {
                 return Err(format!(
                     "zoom_in_keeps_moving: a zoom-in moved {moved} m toward a point {along} m away"
                 ));

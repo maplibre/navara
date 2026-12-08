@@ -2,7 +2,7 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::{Sample, Start, Surface, run_case};
+use super::{Nudge, Sample, Start, Surface, Zoom, run_case};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -150,4 +150,62 @@ fn a_spin_during_a_tilt_makes_it_take_a_new_point() {
     };
     let steps = [TouchSwipe(-20), MouseSpin(-20), TouchSwipe(-20)];
     run_case(start, Surface::Ellipsoid, true, &steps).unwrap();
+}
+
+/// Without collision detection, below a surface the camera passed, the
+/// zoom, the tilt and the surface it keeps behind (3 m above the ellipsoid
+/// looking down at 41°, a facade 30 m ahead). A notch after a dive through
+/// the facade, with the ellipsoid measured ahead, moved 1,505 m instead of
+/// at most 5 m (`step_after_passing_a_surface`); a two-finger twist right
+/// after passing it turned about a point 0.7 m ahead instead of 10 m
+/// (`pivot_near`), and so did a small tilt, which also dropped the facade
+/// when the facade was kept only on the view ray: the notch after it moved
+/// 0.5% further than from the distance back to it; a translation right
+/// after passing it kept the point measured before it
+/// (`passed_surface_measured_since_a_move`).
+#[test]
+fn below_a_surface_it_passed_the_camera_keeps_it_through_small_turns() {
+    let pass = |then, zoom| PassThrough { then, zoom };
+    let measured = |delta| Wheel {
+        delta,
+        sample: Sample::Measured,
+    };
+    let cached = Wheel {
+        delta: -1000.,
+        sample: Sample::Cached,
+    };
+    let cases: [Vec<Step>; 4] = [
+        vec![FlyTo { animated: false }, Dive, Dive],
+        vec![pass(
+            [None, Some(Nudge::Twist(-3)), None],
+            Zoom::Wheel(-100., Sample::Measured),
+        )],
+        vec![
+            cached,
+            cached,
+            pass(
+                [None, Some(Nudge::Tilt(-1)), None],
+                Zoom::Wheel(-100., Sample::Measured),
+            ),
+            Dive,
+        ],
+        vec![
+            LookAt,
+            pass([None; 3], Zoom::Wheel(-100., Sample::Measured)),
+            Translate {
+                forward: true,
+                amount: 50,
+            },
+            measured(-1000.),
+        ],
+    ];
+    let start = Start::Above {
+        height: 3.,
+        pitch: -41.,
+    };
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|steps| run_case(start, Surface::Facade(30.), false, steps).err())
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
 }

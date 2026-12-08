@@ -252,6 +252,9 @@ pub struct CameraController {
     /// the camera, which zoom scales with both ways while the camera stays on
     /// that view ray (see [`Self::passed_surface`]).
     pub surface_behind: Option<Vec3>,
+    /// [`Self::terrain_sample`] arrived after the last programmatic move:
+    /// only then may it become [`Self::surface_behind`].
+    pub sample_since_move: bool,
 }
 
 impl CameraController {
@@ -280,6 +283,7 @@ impl CameraController {
     /// it has moved from along its view ray since, for the zoom.
     pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
         self.keep_passed_sample(camera);
+        self.sample_since_move = true;
         self.terrain_sample = point.and_then(|point| {
             let along = (point - camera.translation).dot(camera.forward());
             (along > 0.).then_some((point, along))
@@ -311,17 +315,18 @@ impl CameraController {
     pub(crate) fn engine_moved_camera(&mut self) {
         self.gesture_anchor_moved = true;
         self.surface_behind = None;
+        self.sample_since_move = false;
     }
 
     /// Without collision detection, takes the sample's point as the surface
     /// behind the camera once a zoom carried the camera past it along the
-    /// view ray.
+    /// view ray, unless a programmatic move came since the sample.
     pub(crate) fn keep_passed_sample(&mut self, camera: &Transform) {
-        if self.enable_collision_detection {
+        if self.enable_collision_detection || !self.sample_since_move {
             return;
         }
         if let Some((point, _)) = self.terrain_sample
-            && near_view_line(point, camera).is_some_and(|along| along <= 0.)
+            && along_view_line_turned(point, camera).is_some_and(|along| along <= 0.)
         {
             self.surface_behind = Some(point);
             self.terrain_sample = None;
@@ -329,16 +334,31 @@ impl CameraController {
     }
 
     /// The distance along the view ray to [`Self::surface_behind`], negative
-    /// behind the camera, while it lies near the view ray's line; once the
-    /// view turned or the camera moved sideways, it is dropped.
+    /// behind the camera, while it lies near the view ray's line (within
+    /// [`PASSED_SURFACE_TURN`]); once the view turned further or the camera
+    /// moved sideways, it is dropped.
     pub(crate) fn passed_surface(&mut self, camera: &Transform) -> Option<f64> {
         let along = self
             .surface_behind
-            .and_then(|point| near_view_line(point, camera));
+            .and_then(|point| along_view_line_turned(point, camera));
         if along.is_none() {
             self.surface_behind = None;
         }
         along
+    }
+
+    /// Without collision detection, the distance a zoom scales with below the
+    /// surface it passed: back to that surface, at least
+    /// [`PASS_THROUGH_MIN_DISTANCE`]; `None` when no such surface lies
+    /// behind the camera on its view ray.
+    pub(crate) fn passed_surface_behind(&mut self, camera: &Transform) -> Option<f64> {
+        if self.enable_collision_detection {
+            return None;
+        }
+        self.keep_passed_sample(camera);
+        self.passed_surface(camera)
+            .filter(|along| *along <= 0.)
+            .map(|along| (-along).max(PASS_THROUGH_MIN_DISTANCE))
     }
 
     /// The distance to the measured surface a zoom from `camera` scales
@@ -374,6 +394,31 @@ pub enum SampleDistance {
 fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
     near_view_line(point, camera).filter(|along| *along > 0.)
 }
+
+/// The distance along the view ray to `point` (negative behind the
+/// camera) while a turn of the view by at most [`PASSED_SURFACE_TURN`] about
+/// a point as far ahead as zoom scales with (as far as `point`, at least
+/// [`PASS_THROUGH_MIN_DISTANCE`]) would leave it as far off the ray's line:
+/// the small tilts and drags, and the twist frames of a pinch, keep a
+/// surface the camera passed.
+fn along_view_line_turned(point: Vec3, camera: &Transform) -> Option<f64> {
+    let to_point = point - camera.translation;
+    let forward = camera.forward();
+    let along = to_point.dot(forward);
+    let off = (to_point - forward * along).length();
+    let pivot = along.abs().max(PASS_THROUGH_MIN_DISTANCE);
+    (off <= PASSED_SURFACE_TURN * (along.abs() + pivot)).then_some(along)
+}
+
+/// Without collision detection, the least distance a zoom input scales
+/// with, so that near a surface the camera moves on in steps of a fixed size
+/// and passes it instead of halving its distance.
+pub(crate) const PASS_THROUGH_MIN_DISTANCE: f64 = 10.;
+
+/// The largest turn of the view, in radians (about 3 degrees), that keeps
+/// [`CameraController::surface_behind`]: a few frames of a small tilt or
+/// drag below it, with their inertia, turn the view by about 2 degrees.
+const PASSED_SURFACE_TURN: f64 = 0.05;
 
 /// [`near_view_ray`] ahead of the camera or behind it: the distance along
 /// the view ray, negative behind.
@@ -435,6 +480,7 @@ impl Default for CameraController {
             gesture_anchor_left_view: false,
             camera_animating: false,
             surface_behind: None,
+            sample_since_move: false,
         }
     }
 }
