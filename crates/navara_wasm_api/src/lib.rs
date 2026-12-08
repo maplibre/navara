@@ -27,5 +27,4 @@ pub use transform::*;
 #[wasm_bindgen(start)]
 pub fn start() {
     set_panic_hook();
-    web_sys::console::log_1(&"init navara_wasm_api".into());
 }

@@ -40,12 +40,6 @@ use worker::DelegatedWorkerTasksResult;
 
 use crate::property_value::JsPropertyValue;
 
-#[wasm_bindgen]
-extern "C" {
-    #[wasm_bindgen(js_namespace = console)]
-    fn log(s: &str);
-}
-
 #[wasm_bindgen(getter_with_clone)]
 pub struct Core {
     pub id: String,
@@ -1442,7 +1436,6 @@ pub fn generate_id() -> String {
 #[wasm_bindgen(start)]
 pub fn start() {
     set_panic_hook();
-    log("init navara_wasm");
 }
 
 // fn app<T>(id: String, f: impl FnOnce(&mut App) -> T) -> T {
