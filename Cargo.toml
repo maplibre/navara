@@ -24,7 +24,7 @@ bevy_transform = { version = "=0.20.1", default-features = false, features = ["s
 
 # --- Serialization ---
 serde = { version = "=1.0.229", features = ["derive"] }
-serde_json = { version = "=1.0.154", features = ["alloc", "float_roundtrip", "indexmap"] }
+serde_json = { version = "=1.0.157", features = ["alloc", "float_roundtrip", "indexmap"] }
 serde_repr = "=0.1.21"
 serde-wasm-bindgen = "=0.6.5"
 binrw = { version = "=0.15.2", default-features = false }
