@@ -48,6 +48,9 @@ this skill or of the code:
 - Check every statement against the code and keep its `file:line` for a
   [code snippet](#code-snippets). A mismatch between docs, types and code
   is a finding, not something to smooth over in the text.
+- When the `rosenzu` MCP tools are loaded, read the repository's code map
+  too, following [references/rosenzu.md](references/rosenzu.md). Without
+  them, skip it and say nothing about it.
 
 ## Page outline
 
