@@ -173,9 +173,7 @@ const html = rows.map((r) => row(r, 0)).join("");
   }
   .ml-progress .name {
     text-align: right;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow-wrap: anywhere;
   }
   .ml-progress .val {
     color: var(--sl-color-gray-3);
