@@ -28,7 +28,7 @@ since: nightly
 
 地盤高を指定すると、変換関数はそれを水位と同じ基準で `ground` プロパティとして保存し、グループの `ground` 属性でその名前を示します。`loadTimeSeriesFlood` はそこから `depth` を派生させます。
 
-頂点が水面の高さだけを持つ CZML のように地盤高のないデータは、地形から地盤高を取れます（`terrain`。`convertRasters` と `convertPolygons` で使えます）。地形には、`addSource` と同じ形の楕円体高の `raster-dem` ソースか、`TerrainSampler` を渡します。変換関数は、一度でも浸水したすべてのセルの中心で一度だけ地形をサンプリングし、その高さを保存します。`raster-dem` ソースは、`@navaramap/three` の `sampleTerrainMostDetailed` と同じように、エンジンの WASM を使ってサンプリングします。ブラウザでも、`ThreeView` が動かない Node でも使えます。Node ではタイルを `sharp` で復号します。`maxZoom` を指定しなければズーム 20 からサーバーにあるズームまで下りて読み、ないズームごとにタイル 1 枚あたり 1 回のリクエストがかかるので、タイルのある最大ズームを `maxZoom` に指定してください。`TerrainSampler` は `sampleTerrainMostDetailed` と同じ形の関数です。`ThreeView` があれば、`(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` でビューが表示している地形から取れます。ただし、地形レイヤーで高さを誇張していないときに限ります。この地形はシミュレーションが使った地盤とは別物なので、水が浅いところでは、両者の差が水深を上回ります。水面が地形より低いのに浸水しているセルもあり、その水深は 0 になります。
+頂点が水面の高さだけを持つ CZML のように地盤高のないデータは、地形から地盤高を取れます（`terrain`。`convertRasters` と `convertPolygons` で使えます）。地形には、`addSource` が受け取るものと同じ形の楕円体高の `raster-dem` ソース（decoder は名前でも指定でき、名前は変換関数だけが読みます）か、`TerrainSampler` を渡します。変換関数は、一度でも浸水したすべてのセルの中心で一度だけ地形をサンプリングし、その高さを保存します。`raster-dem` ソースは、`@navaramap/three` の `sampleTerrainMostDetailed` と同じように、エンジンの WASM を使ってサンプリングします。ブラウザでも、`ThreeView` が動かない Node でも使えます。Node ではタイルを `sharp` で復号します。`maxZoom` を指定しなければズーム 20 からサーバーにあるズームまで下りて読み、ないズームごとにタイル 1 枚あたり 1 回のリクエストがかかるので、タイルのある最大ズームを `maxZoom` に指定してください。`TerrainSampler` は `sampleTerrainMostDetailed` と同じ形の関数です。`ThreeView` があれば、`(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` でビューが表示している地形から取れます。ただし、地形レイヤーで高さを誇張していないときに限ります。この地形はシミュレーションが使った地盤とは別物なので、水が浅いところでは、両者の差が水深を上回ります。水面が地形より低いのに浸水しているセルもあり、その水深は 0 になります。
 
 投影座標は `Projection`（`projection`）で変換します。`PlaneRectangular` は JGD2011 の平面直角座標系（EPSG:6669 から EPSG:6687）で、各組を東向き・北向きの順、つまり測量の Y 列、X 列の順に取ります。
 
@@ -42,7 +42,7 @@ since: nightly
 - `maxLevelError` と `maxErrorShare`（既定は `0.01`）：`tolerance` の各フィールド。
 - `properties`：名前ごとに取得元の名前、または `source`、`precision`、`units`、`label`。
 - `datum`：`"egm2008"`、`"ellipsoid"`、または `VerticalDatum` を default export するモジュールのパス。
-- `terrain`：`addSource` と同じ形の `raster-dem` ソース。`elevationDecoder` には、`ElevationDecoder.terrarium()` なら `"terrarium"` のようにエンジンの decoder の名前（`"japanGSI"`、`"mapbox"`、`"terrarium"`）を書くか、すべてのフィールドを書きます。モジュールなら代わりに `TerrainSampler` を渡せます。
+- `terrain`：`addSource` が受け取るものと同じ形の `raster-dem` ソース。`elevationDecoder` には、`ElevationDecoder.terrarium()` なら `"terrarium"` のようにエンジンの decoder の名前（`"japanGSI"`、`"mapbox"`、`"terrarium"`）を書くか、すべてのフィールドを書きます。モジュールなら代わりに `TerrainSampler` を渡せます。
 - `projection`：JGD2011 の平面直角座標系の系の EPSG コード（`"EPSG:6669"` から `"EPSG:6687"`）、または `Projection` を default export するモジュールのパス。
 - `timePattern`：パターンの文字列。
 - `epoch`：日時の文字列。
@@ -118,26 +118,26 @@ npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
 }
 ```
 
-津波シミュレーションの netCDF のラスターを、ラスターの流速を保存するモジュールで変換する場合（流速の大きさは読み込み時に導出します）：
+津波シミュレーションの netCDF のラスターを、ラスターの流速を流れの名前で保存して変換する場合（流速の大きさは読み込み時に導出します）：
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
 ## API の使い方
@@ -176,8 +176,8 @@ await convertRasters({
   level: "level",
   time: "time",
   datum: new ConstantGeoid(),
-  // 位置と時刻を除く列が数値で渡る。
-  properties: ({ vx, vy }) => ({ flow_east: vx, flow_north: vy }),
+  // 各列を保存する名前。
+  properties: { flow_east: "vx", flow_north: "vy" },
   precision: { flow_east: 0.01, flow_north: 0.01 },
   units: { flow_east: "m/s", flow_north: "m/s" },
 });

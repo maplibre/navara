@@ -52,7 +52,7 @@ Then decide:
 
 ## 3. Write the config
 
-JSON for the common case. Use an `.mjs` module (default export of the same object) when you need a `properties` callback, a custom `VerticalDatum`/`Projection` instance, or a `TerrainSampler`. Command-only spellings: `interval` in seconds or `"30m"`/`"1h"`; `maxLevelError` / `maxErrorShare` instead of `tolerance`; `timePattern` and `epoch` as strings; `properties` as `{ name: "source" }` or `{ name: { source, precision, units, label } }` (or, in a module, a callback with `precision`/`units`/`labels` maps beside it).
+JSON for the common case. Use an `.mjs` module (default export of the same object) when you need a `properties` callback, a custom `VerticalDatum`/`Projection` instance, or a `TerrainSampler`. Command-only spellings: `interval` in seconds or `"30m"`/`"1h"`; `maxLevelError` / `maxErrorShare` instead of `tolerance`; `timePattern` and `epoch` as strings; `properties` as `{ name: "source" }` or `{ name: { source, precision, units, label } }` (or, in a module, a callback with `precision`/`units`/`labels` maps beside it). The API takes the `{ name: "source" }` map too. Rename with it, not with a callback: a renamed CSV column or mesh variable that the input lacks is refused, only the named mesh variables are read, and a faces CSV does not take the renamed column as node ids.
 
 **Grid cells in CSV, each row with two opposite corners:**
 
@@ -87,7 +87,7 @@ The glob `flood_*m.csv` leaves out a maxima file such as `flood_MAX.CSV`; a file
 
 **Projected cell centers:** `"center": ["Y", "X"], "projection": "EPSG:6677", "resolution": 25, "level": "level"`.
 
-**One raster per step (netCDF grids of a tsunami model) — a module, because flow components need a callback.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
+**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
 
 ```javascript
 export default {
@@ -106,7 +106,7 @@ export default {
   epoch: "2026-01-01T00:00:00Z",
   interval: 20,
   maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }), // check each sign
+  properties: ({ u, v }) => ({ flow_east: u, flow_north: -v }), // v counts south here; check each sign
   precision: { flow_east: 0.01, flow_north: 0.01 },
   units: { flow_east: "m/s", flow_north: "m/s" },
 };

@@ -28,7 +28,7 @@ Each resolves to what it wrote (`FloodZarrInfo`): the grid size, the frames kept
 
 Given the ground height, a converter stores it as the `ground` property, in the same datum as the levels, and names it in the group's `ground` attribute, so `loadTimeSeriesFlood` derives `depth` from it.
 
-Data without the ground height, such as a CZML whose vertices carry only the water surface, can sample it from terrain (`terrain`, for `convertRasters` and `convertPolygons`). The terrain is a `raster-dem` source as `addSource` takes it, of heights above the ellipsoid, or a `TerrainSampler`. The converter samples it once, at the center of every cell ever wet, and stores the heights. A `raster-dem` source is sampled as `sampleTerrainMostDetailed` of `@navaramap/three` does, with the engine's WASM, in a browser and in Node, where `ThreeView` does not run; Node decodes the tiles with `sharp`. Without a `maxZoom`, it is read from zoom 20 down to the zoom the server has, and each zoom it lacks costs a request per tile, so give the `maxZoom` its tiles stop at. A `TerrainSampler` has the shape of `sampleTerrainMostDetailed`, so with a `ThreeView`, `(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` samples the terrain the view shows, as long as no terrain layer exaggerates it. The terrain is not the ground the simulation ran on, so where the water is shallow, its difference from that ground outweighs the depth: a cell can be wet with its water surface below the terrain, and its depth is then 0.
+Data without the ground height, such as a CZML whose vertices carry only the water surface, can sample it from terrain (`terrain`, for `convertRasters` and `convertPolygons`). The terrain is a `raster-dem` source shaped like the one `addSource` takes, of heights above the ellipsoid, whose decoder may also be given by name, which only the converters read; or a `TerrainSampler`. The converter samples it once, at the center of every cell ever wet, and stores the heights. A `raster-dem` source is sampled as `sampleTerrainMostDetailed` of `@navaramap/three` does, with the engine's WASM, in a browser and in Node, where `ThreeView` does not run; Node decodes the tiles with `sharp`. Without a `maxZoom`, it is read from zoom 20 down to the zoom the server has, and each zoom it lacks costs a request per tile, so give the `maxZoom` its tiles stop at. A `TerrainSampler` has the shape of `sampleTerrainMostDetailed`, so with a `ThreeView`, `(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` samples the terrain the view shows, as long as no terrain layer exaggerates it. The terrain is not the ground the simulation ran on, so where the water is shallow, its difference from that ground outweighs the depth: a cell can be wet with its water surface below the terrain, and its depth is then 0.
 
 Coordinates in a projection are converted with a `Projection` (`projection`). `PlaneRectangular` is the Japan Plane Rectangular Coordinate System of JGD2011 (EPSG:6669 to EPSG:6687), which takes each pair as easting and northing: the survey's Y column, then its X column.
 
@@ -42,7 +42,7 @@ The configuration writes some options differently from the API:
 - `maxLevelError` and `maxErrorShare` (default `0.01`): the fields of `tolerance`.
 - `properties`: maps each name to its source name, or to its `source`, `precision`, `units` and `label`.
 - `datum`: `"egm2008"`, `"ellipsoid"` or the path of a module default-exporting a `VerticalDatum`.
-- `terrain`: a `raster-dem` source as `addSource` takes it. Its `elevationDecoder` names one of the engine's, such as `"terrarium"` for `ElevationDecoder.terrarium()` (`"japanGSI"`, `"mapbox"` or `"terrarium"`), or gives every field of one. A module may give a `TerrainSampler` instead.
+- `terrain`: a `raster-dem` source shaped like the one `addSource` takes. Its `elevationDecoder` names one of the engine's, such as `"terrarium"` for `ElevationDecoder.terrarium()` (`"japanGSI"`, `"mapbox"` or `"terrarium"`), or gives every field of one. A module may give a `TerrainSampler` instead.
 - `projection`: a JGD2011 plane rectangular zone by its EPSG code (`"EPSG:6669"` to `"EPSG:6687"`), or the path of a module default-exporting a `Projection`.
 - `timePattern`: the pattern as a string.
 - `epoch`: a date string.
@@ -118,26 +118,26 @@ Cells of a 25 m grid in plane rectangular zone 9, with T.P. heights:
 }
 ```
 
-netCDF rasters of a tsunami simulation, as a module that stores the flow velocity from its rasters, from which the flow speed is derived on load:
+netCDF rasters of a tsunami simulation, storing the flow velocity from its rasters under the names of the flow, from which the flow speed is derived on load:
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
 ## Using the API
@@ -176,8 +176,8 @@ await convertRasters({
   level: "level",
   time: "time",
   datum: new ConstantGeoid(),
-  // The columns but the position and the time, as numbers.
-  properties: ({ vx, vy }) => ({ flow_east: vx, flow_north: vy }),
+  // The name each column is stored under.
+  properties: { flow_east: "vx", flow_north: "vy" },
   precision: { flow_east: 0.01, flow_north: 0.01 },
   units: { flow_east: "m/s", flow_north: "m/s" },
 });

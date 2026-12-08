@@ -36,7 +36,7 @@ What each one keeps differs:
    ```
 
 4. Read the report it prints (see [The Report](#the-report)) and tune the options if the grid, the frame count or the GPU memory is off.
-5. Serve the Zarr group as static files and load it with `loadTimeSeriesFlood({ url })`. The server must answer 404 for a chunk that is not there, as an empty chunk is not written. A single-page-app fallback that answers every path with a page breaks the loading.
+5. Serve the Zarr group as static files and load it with `loadTimeSeriesFlood({ url })`. The server must answer 404 for a chunk that is not there, as an empty chunk is not written; a bucket without list permission answers 403 instead (see [how it works](../how-it-works/)). A single-page-app fallback that answers every path with a page breaks the loading.
 
 ### The Report
 
@@ -274,30 +274,30 @@ buildings.nc        nonzero where buildings stand
 
 `ncdump -h` shows how a grid is laid out. A grid in netCDF-4 needs the `h5wasm` package (`npm install h5wasm`). Classic netCDF (CDF-1 and CDF-2) is read without it, and CDF-5 is not read.
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  datumOffset: 1,
-  buildings: "buildings.nc",
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "datumOffset": 1,
+  "buildings": "buildings.nc",
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "maxLevelError": 0.05,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
-- A module: the callback that turns the velocity rasters into `flow_east` and `flow_north` cannot be held in JSON. These two properties become the flow the waves drift with, and the flow speed is derived from them on load.
+- `properties`: the velocity rasters `u` and `v` are stored as `flow_east` and `flow_north`. These two properties become the flow the waves drift with, and the flow speed is derived from them on load. A module with a `properties` callback is needed only to compute a property, such as a component whose sign must be flipped.
 - `flow_east` and `flow_north`: the files rarely record which way each component counts. Check it against the model's documentation or by mass continuity: `dη/dt` correlates with `-div(h v)` only when the signs are right.
 - `resolution`: each 5 m cell averages the 2 m source cells within it. The level of a cell is the mean of its wet source cells.
 - `ground`, `groundScale` and `datumOffset`: the bathymetry is a depth below the model's datum, so it is negated, and both the ground and the levels are raised by 1 m to T.P. Check the datum of the levels with the model's documentation, as the files do not record it.

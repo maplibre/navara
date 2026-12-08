@@ -208,7 +208,7 @@ To read the value a `colorBy` with `interpolate: false` (the `category` default)
 
 - Serve the directory as static files. A chunk with no water is **not written**, so the server must answer **404** for it — a single-page-app fallback that returns `index.html` with 200 breaks loading.
 - The browser console logs "Failed to load resource: 404" for those chunks. That is expected, not an error to chase.
-- A bucket without list permission (S3, GCS) answers 403 for missing metadata; it is read as missing, like a 404. Other failures (5xx) reject the load.
+- A bucket without list permission (S3, GCS) answers **403** for any missing key. For metadata that is read as missing, like a 404; for a **missing chunk it fails the load**. Grant the reader list permission on the bucket (S3 `s3:ListBucket`, GCS `storage.objects.list`), or have the host or CDN answer 404 for missing chunks. Other failures (5xx) reject the load.
 - Vite: set `appType: "mpa"` (the default `"spa"` falls back to `index.html` for extensionless chunk paths). Put the group in `public/` or host it elsewhere with CORS.
 
 ## GPU memory
