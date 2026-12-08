@@ -132,6 +132,8 @@ enum GroundChange {
     Load,
     /// The exaggeration doubles the ridge.
     Exaggerate,
+    /// Coarser terrain shows, and finer terrain lands three frames later.
+    Settle,
 }
 
 fn generate_step() -> impl Strategy<Value = Step> {
@@ -165,6 +167,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
             GroundChange::Unload,
             GroundChange::Load,
             GroundChange::Exaggerate,
+            GroundChange::Settle,
         ])
         .prop_map(Step::Ground),
     ]
@@ -751,6 +754,13 @@ impl Explorer {
                         height: 2. * height,
                     },
                     (GroundChange::Exaggerate, ground) => ground,
+                    (GroundChange::Settle, _) => {
+                        self.set_ground(COARSE_RIDGE);
+                        for _ in 0..3 {
+                            self.frame()?;
+                        }
+                        RIDGE
+                    }
                 };
                 self.set_ground(ground);
                 self.frame()?;
