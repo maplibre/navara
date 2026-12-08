@@ -36,8 +36,10 @@ this skill or of the code:
 ## Gather before writing
 
 - The diff, staged and unstaged: `git status`, `git diff main --stat`,
-  `git diff --cached`. Read the public exports (`web/*/src/index.ts`) and the
-  docs pages the diff touches: they state the contract the reader evaluates.
+  `git diff --cached`. For a PR already merged, `git diff main` is empty:
+  take its own diff with `gh pr diff <n>` (`--name-only` for the files).
+  Read the public exports (`web/*/src/index.ts`) and the docs pages the diff
+  touches: they state the contract the reader evaluates.
 - The internals from `guide/`, the design history from the plan files and
   design notes of the work (rejected approaches, prior art, measurements).
 - The test results: run the tests, or take them from the PR's checks, and
