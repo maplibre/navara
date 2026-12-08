@@ -48,6 +48,20 @@ code { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-
 pre.code { font-family: var(--font-mono); font-size: 0.82rem; line-height: 1.6; background: var(--code-bg); border: 1px solid var(--line); border-radius: 8px; padding: 14px 16px; margin: 0; overflow-x: auto; }
 pre.code .c { color: var(--muted); }
 pre.code .k { color: var(--accent); }
+/* Code snippets (scripts/code-snippets.mjs): numbered rows, added lines, Shiki colors per theme. */
+pre.code .row { display: block; padding-right: 12px; white-space: pre; }
+pre.code .row.add { background: var(--ok-soft); }
+pre.code .ln { display: inline-block; width: 3.6em; padding-right: 1em; text-align: right; color: var(--muted); user-select: none; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) pre.code span[style] { color: var(--shiki-dark) !important; } }
+:root[data-theme="dark"] pre.code span[style] { color: var(--shiki-dark) !important; }
+details.src { border: 1px solid var(--line); border-radius: 8px; background: var(--surface); overflow: hidden; min-width: 0; }
+details.src summary { cursor: pointer; padding: 6px 12px; font-size: 0.84rem; color: var(--muted); }
+details.src summary .what { color: var(--fg); }
+details.src summary code { font-size: 0.78rem; color: var(--muted); }
+details.src .rev { font-family: var(--font-mono); font-size: 0.78rem; }
+details.src[open] summary { border-bottom: 1px solid var(--line); }
+details.src pre.code { border: 0; border-radius: 0; padding: 8px 0; }
+.srcs { display: grid; gap: 8px; min-width: 0; max-width: 100%; }
 .diagram { background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 18px; overflow-x: auto; }
 .diagram pre.mermaid { margin: 0; background: transparent; text-align: center; }
 .caption { font-size: 0.85rem; color: var(--muted); }
@@ -170,13 +184,8 @@ stateDiagram-v2
     <li><b>Transitions left out:</b> what the chart does not draw.</li>
   </ul>
   <h3>In the code</h3>
-  <div class="table-wrap">
-  <table>
-    <thead><tr><th>Step</th><th>Where</th><th>What to read there</th></tr></thead>
-    <tbody>
-      <tr><td>a call</td><td><code>src/file.ts:10</code></td><td>What the function decides.</td></tr>
-    </tbody>
-  </table>
+  <div class="srcs">
+    <!-- code: src/file.ts:10-24 mark=main "a call: what the function decides" -->
   </div>
 </section>
 
@@ -233,7 +242,7 @@ stateDiagram-v2
   </div>
   <div class="rp-group">
     <h3>To fix</h3>
-    <div class="rp fix" id="review-2"><h4>A fact that is wrong</h4><p>Where (<code>file.ts:10</code>) and what differs.</p></div>
+    <div class="rp fix" id="review-2"><h4>A fact that is wrong</h4><p>What differs.</p><div class="srcs"><!-- code: src/file.ts:10-14 "the lines that say otherwise" --></div></div>
   </div>
   <div class="rp-group">
     <h3>Decided</h3>
