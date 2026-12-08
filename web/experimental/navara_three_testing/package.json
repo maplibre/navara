@@ -79,7 +79,7 @@
     "@cesium/engine": "26.6.0",
     "@types/node": "26.6.11",
     "fast-check": "4.11.0",
-    "playwright": "1.65.1",
+    "playwright": "1.65.2",
     "proj4": "2.23.0",
     "sharp": "0.35.6"
   }
