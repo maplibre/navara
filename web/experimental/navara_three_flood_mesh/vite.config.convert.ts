@@ -12,7 +12,7 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: false,
     lib: {
-      entry: { cli: "./src/cli.ts" },
+      entry: { cli: "./src/bin.ts" },
       formats: ["es"],
       fileName: (_format, name) => `${name}.js`,
     },

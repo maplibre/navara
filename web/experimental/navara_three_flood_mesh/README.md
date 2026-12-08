@@ -8,9 +8,14 @@ Time-series flood water surfaces for Navara. `TimeSeriesFloodMeshDesc` plays a s
 
 ```typescript
 import ThreeView from "@navaramap/three";
-import { TimeSeriesFloodMeshDesc } from "@navaramap/three-flood-mesh";
+import {
+  TimeSeriesFloodMeshDesc,
+  type TimeSeriesFloodMeshConfig,
+} from "@navaramap/three-flood-mesh";
 
-const view = new ThreeView({ animation: true });
+const view = new ThreeView<{ mesh: TimeSeriesFloodMeshConfig }>({
+  animation: true,
+});
 await view.init();
 view.registerMesh("timeSeriesFlood", TimeSeriesFloodMeshDesc);
 

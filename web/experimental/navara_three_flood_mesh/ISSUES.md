@@ -6,7 +6,7 @@ Known gaps of `@navaramap/three-flood-mesh` to revisit.
 
 The converters' `terrain` takes a `raster-dem` source or a `TerrainSampler`, shaped like `addSource` and `sampleTerrainMostDetailed` of `@navaramap/three`. Their types (`RasterDemTerrain`, `TerrainSampler`, `TerrainPosition` in `src/convert/terrain.ts`) are written out here rather than imported, because `@navaramap/three` is an optional peer dependency: a converter-only user does not install it, and the published `convert.d.ts` must resolve without it. Only `ElevationDecoder` and the names of its presets (`ElevationDecoderName`) come from the engine, through `@navaramap/engine-api`, a dependency.
 
-Nothing checks that the copies keep matching Navara's `TerrainSampleSource`, `SampledTerrainPosition` and `LatLng`. A package holding only those types, with no runtime and no `three`, would let the converters import them, and remove the copies.
+`src/convert/terrain.test.ts` checks, when the package type-checks, that the copies stay assignable to `@navaramap/three`'s `RasterDemSource`, `SampledTerrainPosition` and `LatLng`. A decoder given by name (`"terrarium"`) is the converters' own: `addSource` takes only the decoder's fields. A package holding only those types, with no runtime and no `three`, would let the converters import them, and remove the copies.
 
 ## Terrain sampled with a copy of `sampleTerrainMostDetailed`
 
