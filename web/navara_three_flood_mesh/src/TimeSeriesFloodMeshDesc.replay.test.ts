@@ -41,7 +41,7 @@ vi.mock("./loadInWorker", async () => {
 const MODEL = resolve(__dirname, "model/urlLoad.qnt");
 const TRACES = resolve(__dirname, "model/urlLoad.dropMissing.jsonl");
 const REGENERATE =
-  "node scripts/quint-traces.mjs web/experimental/navara_three_flood_mesh/src/model/urlLoad.qnt " +
+  "node scripts/quint-traces.mjs web/navara_three_flood_mesh/src/model/urlLoad.qnt " +
   "--main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected " +
   "--seed 7 --traces 300 --steps 15";
 /** Each observation of the model, and whether the traces must reach it. */
@@ -238,7 +238,7 @@ describe("the url-load lifecycle model", () => {
     const model = readFileSync(MODEL, "utf8").replace(/\r\n/g, "\n");
     const pinned = (
       JSON.parse(
-        readFileSync(resolve(__dirname, "../../../../package.json"), "utf8"),
+        readFileSync(resolve(__dirname, "../../../package.json"), "utf8"),
       ) as { devDependencies: Record<string, string> }
     ).devDependencies["@informalsystems/quint"];
     expect({

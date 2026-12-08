@@ -3,7 +3,7 @@ title: Series Functions
 description: loadTimeSeriesFlood, sampleTimeSeriesFlood, timeToFrame and frameToTime.
 sidebar:
   order: 2
-since: nightly
+since: 0.3.2
 ---
 
 ## loadTimeSeriesFlood

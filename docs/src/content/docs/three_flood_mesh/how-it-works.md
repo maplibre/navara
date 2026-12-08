@@ -3,7 +3,7 @@ title: How It Works
 description: How TimeSeriesFloodMeshDesc stores and draws a flood series, from its data format to the GPU memory it takes.
 sidebar:
   order: 2
-since: nightly
+since: 0.3.2
 ---
 
 A flood series is a time series of water-surface heights on a regular latitude/longitude grid. `loadTimeSeriesFlood` reads it from a Zarr group and keeps only the nodes the water ever reaches (the cells ever wet and the cells next to them). Every frame is uploaded to the GPU at once, so changing `frame` on [TimeSeriesFloodMeshDesc](../api/time-series-flood-mesh-desc/) does not reload or rebuild anything. Between two frames, the surface blends their heights and moves the shoreline along the distance to each frame's shoreline (see [frame](../api/time-series-flood-mesh-desc/#frame)).

@@ -6,9 +6,9 @@
 // destroy. The shader and geometry helpers are inert.
 import { Mesh, Vector3, type Material, type Object3D, type Scene } from "three";
 
-import { BaseDesc } from "../../../../navara_three/src/core/BaseDesc";
+import { BaseDesc } from "../../../navara_three/src/core/BaseDesc";
 
-export { Color } from "../../../../navara_three/src/Color";
+export { Color } from "../../../navara_three/src/Color";
 
 type Scenes = Record<string, Scene>;
 

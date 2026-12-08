@@ -3,7 +3,7 @@ title: データの変換
 description: 洪水シミュレーションの出力から TimeSeriesFloodMeshDesc が読む Zarr グループを navara-flood-zarr コマンドか変換 API で書き出す
 sidebar:
   order: 4
-since: nightly
+since: 0.3.2
 ---
 
 `@navaramap/three-flood-mesh/convert` エントリーは、このパッケージが読む Zarr グループを、計算済みの `signed_distance` を含めて書き出します。ブラウザでも Node でも動き、`three` も `@navaramap/three` も必要ありません。入力は必要になってから読むファイルで、ブラウザの `File` か `{ name, read }` の組です。出力は空の書き込み可能な zarrita ストアで、ブラウザなら `Map`、Node なら `FileSystemStore` などです。`navara-flood-zarr` コマンド（Node）は、設定ファイルに従ってパスに対して変換関数を実行します（[コマンド](#コマンド) を参照）。ブラウザ用エントリー `@navaramap/three-flood-mesh` にはどちらも含まれません。
@@ -53,7 +53,7 @@ since: nightly
 # パッケージをインストール済みの場合
 npx navara-flood-zarr flood.json
 # インストールしていない場合
-npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
 ```
 
 `VerticalDatum` を export するモジュールなど、`@navaramap/three-flood-mesh/convert` から import するモジュールを使う場合は、プロジェクトにパッケージをインストールしてください。Node はその import をモジュール自身のディレクトリから上へ探しますが、一回限りの `npx -p` の実行ではそこにインストールされません。

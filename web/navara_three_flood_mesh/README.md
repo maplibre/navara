@@ -1,8 +1,8 @@
 # @navaramap/three-flood-mesh
 
-> **Nightly.** This package is published only in Navara nightly builds, under the `nightly` dist-tag, and any nightly may change its API. It requires `@navaramap/three` of the same nightly build: `npm install @navaramap/three@nightly @navaramap/three-flood-mesh@nightly`. Depend on exact versions.
-
 Time-series flood water surfaces for Navara. `TimeSeriesFloodMeshDesc` plays a series of water-surface heights read from a [Zarr](https://zarr.dev/) store, such as the result of a flood or tsunami simulation, and the `@navaramap/three-flood-mesh/convert` entry and the `navara-flood-zarr` command write that store from simulation output.
+
+It requires `@navaramap/three` of the same version: `npm install @navaramap/three @navaramap/three-flood-mesh`.
 
 ## Quick Start
 

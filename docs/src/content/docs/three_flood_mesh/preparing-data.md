@@ -3,7 +3,7 @@ title: Preparing Flood Data
 description: Converting each kind of flood simulation output into a series, with an example of each.
 sidebar:
   order: 5
-since: nightly
+since: 0.3.2
 ---
 
 `loadTimeSeriesFlood` reads a Zarr group of water-surface heights on a regular latitude/longitude grid. The `navara-flood-zarr` command writes that group from flood simulation output. This page goes through each kind of input with an example, from the source files to a series the viewer plays. The options themselves are listed in [Converters](../api/converters/).
@@ -32,7 +32,7 @@ What each one keeps differs:
 3. Run the command:
 
    ```sh
-   npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+   npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
    ```
 
 4. Read the report it prints (see [The Report](#the-report)) and tune the options if the grid, the frame count or the GPU memory is off.

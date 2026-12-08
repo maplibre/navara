@@ -3,7 +3,7 @@ title: 変換関数
 description: "@navaramap/three-flood-mesh/convert の convertRasters、convertMesh、convertPolygons のオプション"
 sidebar:
   order: 3
-since: nightly
+since: 0.3.2
 ---
 
 ## 共通のオプション

@@ -17,7 +17,7 @@ description: >
 1. **Convert** (Node or browser, no `three` needed): the `navara-flood-zarr` command or `@navaramap/three-flood-mesh/convert` writes a Zarr group of water-surface heights on a regular lat/lng grid, with properties (speed, ground, …) and a precomputed shoreline distance.
 2. **Visualize** (browser): `TimeSeriesFloodMeshDesc` uploads every frame to the GPU and plays them; `colorBy` turns it into a hazard map.
 
-**Nightly only**: published only in Navara nightly builds (`npm install @navaramap/three@nightly @navaramap/three-flood-mesh@nightly`). It requires `@navaramap/three` of the **same nightly version** — pin both to the exact same version.
+**Install**: `npm install @navaramap/three @navaramap/three-flood-mesh`. It requires `@navaramap/three` of the **same version** — pin both to the exact same version.
 
 For the base scene (ThreeView setup, terrain, imagery, buildings, init order), follow the `navara-usage` skill shipped with `@navaramap/three`. This skill covers only the flood part.
 
@@ -55,7 +55,7 @@ For the base scene (ThreeView setup, terrain, imagery, buildings, init order), f
 # In a project with the package installed (add sharp/h5wasm as needed, see below):
 npx navara-flood-zarr flood.json
 # One-off, without installing — optional peers must be named explicitly:
-npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
 ```
 
 - Node 22 or later (the command uses `fs.glob`). Paths and glob patterns in the config are relative to the config file.
@@ -100,4 +100,4 @@ Playback, coloring, picking and legends: [references/visualizing.md](references/
 
 - Docs (exhaustive, human-facing; if a page is not published yet, use the types below): https://navara.world/docs/three_flood_mesh/about/ — Converting Data, Preparing Flood Data (a worked example per input kind: grid-cell CSV, CZML polygons, netCDF and CSV meshes, tsunami netCDF grids), and the API pages for `TimeSeriesFloodMeshDesc`, the series functions and the converters.
 - Types: `node_modules/@navaramap/three-flood-mesh/dist/index.d.ts` (viewer) and `dist/convert.d.ts` (converters, `ConvertConfig` for the command's JSON).
-- In the Navara repository: docs source `docs/src/content/docs/three_flood_mesh/`, package `web/experimental/navara_three_flood_mesh/` (its `example/` plays several converted datasets).
+- In the Navara repository: docs source `docs/src/content/docs/three_flood_mesh/`, package `web/navara_three_flood_mesh/` (its `example/` plays several converted datasets).

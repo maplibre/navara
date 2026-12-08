@@ -92,7 +92,7 @@ export default defineConfig(({ command }) => ({
   plugins: [publishDatasets(), serveProbeFixture()],
   // The package source inlines the depth-convention chunks from here.
   resolve: {
-    alias: { "@shaders": resolve(import.meta.dirname, "../../../../shaders") },
+    alias: { "@shaders": resolve(import.meta.dirname, "../../../shaders") },
   },
   ...(command === "build" && {
     // Deploys under https://navara.world/navara-three-flood-mesh/ (see

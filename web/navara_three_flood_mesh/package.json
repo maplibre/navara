@@ -2,7 +2,7 @@
   "name": "@navaramap/three-flood-mesh",
   "type": "module",
   "version": "0.0.0",
-  "description": "Time-series flood water surfaces for @navaramap/three (nightly builds only)",
+  "description": "Time-series flood water surfaces for @navaramap/three",
   "module": "dist/index.js",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
@@ -39,14 +39,14 @@
     "test": "vitest --watch=false",
     "lint": "eslint . --fix",
     "lint:check": "eslint .",
-    "format": "prettier --write --ignore-path ../../../.gitignore .",
-    "format:check": "prettier --check --ignore-path ../../../.gitignore ."
+    "format": "prettier --write --ignore-path ../../.gitignore .",
+    "format:check": "prettier --check --ignore-path ../../.gitignore ."
   },
   "license": "MIT OR Apache-2.0",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/maplibre/navara.git",
-    "directory": "web/experimental/navara_three_flood_mesh"
+    "directory": "web/navara_three_flood_mesh"
   },
   "publishConfig": {
     "access": "public"
