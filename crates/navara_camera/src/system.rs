@@ -23,9 +23,9 @@ use navara_math::{EPSILON3, EPSILON6, EqualEpsilon, FloatType, Mat3, Quat, Trans
 use navara_window::Window;
 
 use crate::{
-    CamDirType, CameraController, CameraDirection, CameraEvent, CameraFlight, CameraInertia,
-    CameraOrientation, CameraStatus, CameraStatusType, PASS_THROUGH_MIN_DISTANCE, SampleDistance,
-    StartFlyResult,
+    CamDirType, CameraController, CameraDirection, CameraEvent, CameraFlight, CameraGround,
+    CameraInertia, CameraOrientation, CameraStatus, CameraStatusType, PASS_THROUGH_MIN_DISTANCE,
+    SampleDistance, StartFlyResult,
     fit_bounds::{ActiveFit, FitBoundsTargets, current_orientation},
     follow::handle_follow,
     helpers::{
@@ -54,6 +54,7 @@ pub fn startup(mut commands: Commands) {
             1.,
         ),
         CameraController::default(),
+        CameraGround::default(),
         CameraInertia::default(),
         CameraFlight::default(),
         CameraStatus::default(),
@@ -1683,6 +1684,7 @@ pub fn update_frustum(
 
 #[cfg(test)]
 mod test {
+    mod collision;
     mod exploration;
     mod zoom_exploration;
 
@@ -2046,6 +2048,14 @@ mod test {
         }
 
         fn with_camera(camera: CameraEvent) -> Self {
+            let mut app = Self::base_app();
+            app.add_systems(bevy_app::Update, (update, update_frustum).chain());
+            Self::start(app, camera)
+        }
+
+        /// An app with the resources and messages the camera systems read,
+        /// and the camera spawned at startup, but no systems in `Update`.
+        fn base_app() -> bevy_app::App {
             let mut app = bevy_app::App::new();
             app.insert_resource(Window {
                 width: 1280.,
@@ -2061,8 +2071,12 @@ mod test {
             .add_message::<MouseWheel>()
             .add_message::<TouchControl>()
             .add_message::<CameraEvent>()
-            .add_systems(bevy_app::Startup, startup)
-            .add_systems(bevy_app::Update, (update, update_frustum).chain());
+            .add_systems(bevy_app::Startup, startup);
+            app
+        }
+
+        /// Runs `app` for a frame, sends `camera` and runs another.
+        fn start(app: bevy_app::App, camera: CameraEvent) -> Self {
             let mut rig = Self { app, now: 0. };
             rig.frame(1000. / 60.);
             rig.app.world_mut().write_message(camera);

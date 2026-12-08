@@ -147,19 +147,7 @@ impl CameraFrustum {
     /// - Zone 2 (Mid altitude): near = 100.0, far = 1e8
     /// - Zone 3 (Far/Space): near = 1000.0, far = 1e9
     pub fn adjust_near_far(&mut self, distance: FloatType) -> bool {
-        let base = WGS84_B_64;
-
-        // Ref: https://en.wikipedia.org/wiki/K%C3%A1rm%C3%A1n_line
-        let threshold1 = base + 50_000.0;
-        let threshold2 = base + 100_000.0;
-
-        let (new_near, new_far) = if distance < threshold1 {
-            (1.0, 1e6)
-        } else if distance < threshold2 {
-            (100.0, 1e8)
-        } else {
-            (1000.0, 1e9)
-        };
+        let (new_near, new_far) = Self::auto_near_far(distance);
 
         let changed = (self.near - new_near).abs() > 0.01 || (self.far - new_far).abs() > 1.0;
 
@@ -169,6 +157,24 @@ impl CameraFrustum {
         }
 
         changed
+    }
+
+    /// The near and far plane distances [`Self::adjust_near_far`] picks for a
+    /// camera `distance` from the globe's center.
+    pub fn auto_near_far(distance: FloatType) -> (FloatType, FloatType) {
+        let base = WGS84_B_64;
+
+        // Ref: https://en.wikipedia.org/wiki/K%C3%A1rm%C3%A1n_line
+        let threshold1 = base + 50_000.0;
+        let threshold2 = base + 100_000.0;
+
+        if distance < threshold1 {
+            (1.0, 1e6)
+        } else if distance < threshold2 {
+            (100.0, 1e8)
+        } else {
+            (1000.0, 1e9)
+        }
     }
 }
 
@@ -255,6 +261,40 @@ pub struct CameraController {
     /// [`Self::terrain_sample`] arrived after the last programmatic move:
     /// only then may it become [`Self::surface_behind`].
     pub sample_since_move: bool,
+    /// With collision detection, how far (meters, along the geodetic normal)
+    /// the camera shown lies above the pose input, camera events, flights
+    /// and follow mode asked for, so that it stays the near plane distance
+    /// above the ground ([`CameraGround`]). It is provisional: removed before
+    /// each frame's step and taken again after it, so a drag rides over a
+    /// ridge and comes back down. An input that carries a terrain sample,
+    /// `moveCamera` and switching collision detection off commit it, making
+    /// the camera shown the pose asked for (see [`crate::CameraSet`]).
+    pub lift: FloatType,
+    /// The poses and lift [`crate::remove_lift`] found at the start of the
+    /// frame, for [`crate::apply_lift`] to leave a camera nothing moved as
+    /// it was.
+    pub(crate) lift_frame: Option<LiftFrame>,
+}
+
+/// The camera as [`crate::remove_lift`] found it at the start of a frame.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LiftFrame {
+    /// The camera shown.
+    pub(crate) shown: Transform,
+    /// The pose asked for: the camera shown without its lift.
+    pub(crate) asked: Transform,
+    pub(crate) lift: FloatType,
+}
+
+/// The height (meters above the ellipsoid, exaggerated as drawn) of the
+/// loaded terrain at the camera's longitude and latitude, measured each frame
+/// in [`crate::CameraSet::Ground`] for collision detection. `None` where no
+/// terrain tile with its own mesh covers that point (no terrain layer, or
+/// none loaded there yet), above the highest ground the terrain can reach,
+/// and with collision detection off.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraGround {
+    pub height: Option<FloatType>,
 }
 
 impl CameraController {
@@ -282,6 +322,9 @@ impl CameraController {
     /// (`None`: nothing there), from the camera's present pose or from one
     /// it has moved from along its view ray since, for the zoom.
     pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        // The frontend measured the camera shown, which the input then moves
+        // from: the lift becomes the camera's own pose.
+        self.lift = 0.;
         self.keep_passed_sample(camera);
         self.sample_since_move = true;
         self.terrain_sample = point.and_then(|point| {
@@ -487,6 +530,8 @@ impl Default for CameraController {
             camera_animating: false,
             surface_behind: None,
             sample_since_move: false,
+            lift: 0.,
+            lift_frame: None,
         }
     }
 }

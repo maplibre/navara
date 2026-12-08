@@ -4,8 +4,8 @@ use navara_math::Transform;
 use navara_window::WindowResizeEvent;
 
 use crate::{
-    CameraControlUpdateEvent, CameraController, CameraEvent, CameraFrustum, FitBoundsTargets,
-    FlightIdAllocator, FrustumEvent,
+    CameraControlUpdateEvent, CameraController, CameraEvent, CameraFrustum, CameraSet,
+    FitBoundsTargets, FlightIdAllocator, FrustumEvent, apply_lift, remove_lift,
 };
 
 use super::CameraMarker;
@@ -29,17 +29,28 @@ impl bevy_app::Plugin for CameraPlugin {
             .init_resource::<FitBoundsTargets>()
             .add_message::<FrustumEvent>()
             .add_message::<CameraControlUpdateEvent>()
+            .configure_sets(
+                Update,
+                (CameraSet::Update, CameraSet::Ground, CameraSet::Lift).chain(),
+            )
             .add_systems(
                 Update,
                 (
                     handle_resize,
                     handle_frustum_setting,
                     handle_camera_control_update,
+                    remove_lift,
                     super::system::update,
                     super::system::sync_flight_events,
-                    super::system::update_frustum,
                 )
-                    .chain(),
+                    .chain()
+                    .in_set(CameraSet::Update),
+            )
+            .add_systems(
+                Update,
+                (apply_lift, super::system::update_frustum)
+                    .chain()
+                    .in_set(CameraSet::Lift),
             )
             .add_systems(PostUpdate, commit);
     }
