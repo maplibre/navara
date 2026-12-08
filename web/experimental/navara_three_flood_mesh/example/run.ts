@@ -30,6 +30,7 @@ import {
   type TimeSeriesFloodProperty,
   type TimeSeriesFloodSeries,
 } from "../src";
+import { parseUtc } from "../src/utc";
 
 import { BUILDINGS, IMAGERY, SATELLITE_TILEJSON, TERRAIN } from "./constants";
 import { loadFloodDatasets, type FloodDataset } from "./data";
@@ -58,7 +59,9 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
   const datasets = await loadFloodDatasets();
   const requested = params.get("dataset");
   const datasetKey =
-    requested && requested in datasets ? requested : Object.keys(datasets)[0];
+    requested && Object.prototype.hasOwnProperty.call(datasets, requested)
+      ? requested
+      : Object.keys(datasets)[0];
   const dataset = datasets[datasetKey];
   const startStep = dataset.startStep ?? 0;
 
@@ -98,6 +101,17 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
       location.search = params.toString();
     },
   });
+
+  // Shown while the data loads, and when it fails.
+  view.attribution?.add([
+    TERRAIN,
+    IMAGERY,
+    BUILDINGS,
+    {
+      attribution: dataset.attribution,
+      attributionUrl: dataset.attributionUrl,
+    },
+  ]);
 
   view.setCamera({ ...dataset.camera, roll: 0 });
   // About 10 am local solar time where the camera is.
@@ -195,7 +209,7 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
     onChange: (checked) => {
       const meters = checked ? (dataset.showUnderground ?? 2) : 0;
       water.setShowUnderground(meters);
-      if (meters === (dataset.showUnderground ?? 0)) {
+      if (meters === (dataset.showUnderground ?? 2)) {
         params.delete("showUnderground");
       } else params.set("showUnderground", String(meters));
       history.replaceState(null, "", `?${params}`);
@@ -213,7 +227,7 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
   const frameOf = (minutes: number) =>
     timeToFrame(series, stepTimes[0] + minutes * 60_000);
   const originOffset = dataset.origin
-    ? (stepTimes[0] - Date.parse(dataset.origin)) / 60_000
+    ? (stepTimes[0] - parseUtc(dataset.origin)) / 60_000
     : 0;
   const formatSinceOrigin = (minutes: number) =>
     formatElapsed(minutes + originOffset);
@@ -286,7 +300,8 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
     max: minutesOf(stepTimes.length - 1),
     value: startMinutes,
     step: 10,
-    playSpeed,
+    // A single frame has nothing to play.
+    playSpeed: stepTimes.length > 1 ? playSpeed : undefined,
     format: formatSinceOrigin,
     title: dataset.since ?? "since the first step",
     disabledLabel: "Whole flood",
@@ -306,16 +321,6 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
       settle: (timeoutMs: number) => waitIdle(view, timeoutMs),
     },
   );
-
-  view.attribution?.add([
-    TERRAIN,
-    IMAGERY,
-    BUILDINGS,
-    {
-      attribution: dataset.attribution,
-      attributionUrl: dataset.attributionUrl,
-    },
-  ]);
 };
 
 /**
@@ -533,7 +538,8 @@ const describePick = (
   });
   const times = series.times.map((t) => t.getTime());
   const span = times[times.length - 1] - times[0];
-  const place = (t: number) => (t - times[0]) / span;
+  // A single frame sits at the start.
+  const place = (t: number) => (span > 0 ? (t - times[0]) / span : 0);
   return {
     lng,
     lat,
@@ -756,9 +762,6 @@ const colorByOptions = (
           ),
           "max",
         );
-        break;
-      case "ground":
-        // Terrain, kept for deriving the depth; the terrain layer shows it.
         break;
       case "rate":
         add(

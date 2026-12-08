@@ -251,9 +251,14 @@ export function extendValues(values: Float32Array, neighbors: Int32Array) {
  * Fills `values` (NaN where unknown) in place, breadth-first from the known
  * nodes over `neighbors` (see {@link nodeNeighbors}): each new node copies
  * the known node it was reached from, so a category stays one of the known
- * values. Nodes unreachable from a known one stay NaN.
+ * values. Nodes unreachable from a known one stay NaN, and so do the nodes
+ * set in `keep`, which the filling does not pass through either.
  */
-export function fillNearestValues(values: Float32Array, neighbors: Int32Array) {
+export function fillNearestValues(
+  values: Float32Array,
+  neighbors: Int32Array,
+  keep?: Uint8Array,
+) {
   let frontier = new Int32Array(values.length);
   let next = new Int32Array(values.length);
   let count = 0;
@@ -267,7 +272,7 @@ export function fillNearestValues(values: Float32Array, neighbors: Int32Array) {
       const v = values[n];
       for (let d = 0; d < 4; d++) {
         const m = neighbors[n * 4 + d];
-        if (m < 0 || !Number.isNaN(values[m])) continue;
+        if (m < 0 || !Number.isNaN(values[m]) || keep?.[m]) continue;
         values[m] = v;
         next[nextCount++] = m;
       }

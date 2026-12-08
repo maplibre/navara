@@ -4,6 +4,8 @@
 // | 1 | `input` calls onChange without the slider (label, value stale) | moves the slider through its input event    |
 // | 2 | `input` keeps the unsnapped value instead of the slider's      | moves the slider through its input event    |
 // | 3 | `input` runs while the slider is disabled                      | refuses while the slider is disabled        |
+// | 4 | the input snaps to its step, so the end is out of reach        | reaches the end, off the step               |
+// | 5 | an arrow key moves by 1/100 of the range, rounded back          | moves a step per arrow key and a tenth ...  |
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { addTimeSlider } from "./slider";
@@ -11,7 +13,7 @@ import { addTimeSlider } from "./slider";
 /**
  * The part of an element the slider uses. Like a DOM element, it calls its
  * `on<type>` handler on dispatch, and a range input snaps its value to its
- * step within [min, max].
+ * step within [min, max], as the HTML range state does.
  */
 class FakeElement extends EventTarget {
   style: Record<string, string> = {};
@@ -32,11 +34,17 @@ class FakeElement extends EventTarget {
       this.raw = v;
       return;
     }
+    // The nearest value on the step within [min, max]; `"any"` takes any.
+    // ref: https://html.spec.whatwg.org/multipage/input.html#range-state-(type=range)
+    const max = Number(this.max);
+    const clamped = Math.min(max, Math.max(Number(this.min), Number(v)));
+    if (this.step === "any") {
+      this.raw = String(clamped);
+      return;
+    }
     const step = Number(this.step) || 1;
-    const snapped = Math.round(Number(v) / step) * step;
-    this.raw = String(
-      Math.min(Number(this.max), Math.max(Number(this.min), snapped)),
-    );
+    const snapped = Math.round(clamped / step) * step;
+    this.raw = String(snapped > max ? Math.floor(max / step) * step : snapped);
   }
   append(...children: FakeElement[]) {
     this.children.push(...children);
@@ -82,10 +90,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const slider = () => {
+const slider = (max = 100) => {
   const onChange = vi.fn();
   const timeline = addTimeSlider({
-    max: 100,
+    max,
     value: 0,
     step: 10,
     playSpeed: () => 1,
@@ -107,6 +115,38 @@ describe("addTimeSlider input", () => {
     expect(range.value).toBe("40");
     expect(label.textContent).toBe("40 min");
     expect(onChange).toHaveBeenCalledExactlyOnceWith(40);
+  });
+
+  it("reaches the end, off the step", () => {
+    const { timeline, onChange, label } = slider(105);
+    timeline.input(105);
+    expect(label.textContent).toBe("105 min");
+    expect(onChange).toHaveBeenLastCalledWith(105);
+    timeline.input(103);
+    expect(onChange).toHaveBeenLastCalledWith(100);
+  });
+
+  it("moves a step per arrow key and a tenth of the range per page key", () => {
+    const { timeline, onChange, range } = slider(360);
+    timeline.input(90);
+    const press = (key: string) => {
+      const event = new KeyboardEvent("keydown", { key, cancelable: true });
+      range.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(press("ArrowRight")).toBe(true);
+    expect(onChange).toHaveBeenLastCalledWith(100);
+    press("ArrowUp");
+    expect(onChange).toHaveBeenLastCalledWith(110);
+    press("ArrowLeft");
+    press("ArrowDown");
+    expect(onChange).toHaveBeenLastCalledWith(90);
+    press("PageUp");
+    expect(onChange).toHaveBeenLastCalledWith(130);
+    press("PageDown");
+    expect(onChange).toHaveBeenLastCalledWith(90);
+    // Other keys keep the input's own handling.
+    expect(press("Home")).toBe(false);
   });
 
   it("refuses while the slider is disabled", () => {

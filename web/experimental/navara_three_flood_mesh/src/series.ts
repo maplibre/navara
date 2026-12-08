@@ -9,7 +9,16 @@ import {
   nodeNeighbors,
   signedDistance,
 } from "./derive";
-import { HALF_NAN, layerSize } from "./layout";
+import {
+  HALF_FLOAT_MAX,
+  HALF_NAN,
+  halfFloatScale,
+  layerSize,
+  MAX_AXIS_CELLS,
+  MAX_TILE_VALUES,
+  TEXTURE_WIDTH,
+  type TextureLimits,
+} from "./layout";
 import { rangeFromAttributes, rangeOf, type ValueRange } from "./stats";
 import { parseUtc } from "./utc";
 
@@ -122,8 +131,8 @@ export type TimeSeriesFloodBounds = {
 };
 
 /**
- * @internal A property's values at the nodes as half floats above `min`,
- * NaN where missing, laid out as the texture is: layers of
+ * @internal A property's values at the nodes as half floats, each the value
+ * above `min` divided by `scale`, NaN where missing, laid out as the texture is: layers of
  * `layerSize(nodes.length)` texels, node `n` of layer `k` at `k * layer + n`.
  * A property that changes over time has a layer per frame and one more, its
  * maximum over the frames.
@@ -140,6 +149,8 @@ export type TimeSeriesFloodField = {
   stepwise: boolean;
   min: number;
   max: number;
+  /** What the stored values are multiplied by, so a wide range fits half floats. */
+  scale: number;
 };
 
 /** A loaded water-surface series, ready for {@link TimeSeriesFloodMeshDesc}. */
@@ -257,7 +268,8 @@ export function regularAxis(
   step: number;
 } {
   const n = values.length;
-  const step = n > 1 ? (values[n - 1] - values[0]) / (n - 1) : 0;
+  if (n < 2) throw new Error("Coordinates need at least 2 values");
+  const step = (values[n - 1] - values[0]) / (n - 1);
   let magnitude = 0;
   for (let i = 0; i < n; i++)
     magnitude = Math.max(magnitude, Math.abs(values[i]));
@@ -289,8 +301,46 @@ const toNumbers = (data: unknown): Float64Array => {
  * heights on a regular latitude/longitude grid over time, with the
  * properties stored alongside.
  */
-export async function loadTimeSeriesFlood(
+export function loadTimeSeriesFlood(
   options: TimeSeriesFloodSeriesOptions,
+): Promise<TimeSeriesFloodSeries> {
+  return loadTimeSeriesFloodWithin(options);
+}
+
+/**
+ * @internal What a store may declare, so that what is allocated from it
+ * stays bounded.
+ */
+export type LoadBounds = {
+  /** Chunks of the water level along the grid, kept as a list. */
+  tiles: number;
+  /** Values of one chunk, and of one tile's chunks over every frame, read at once. */
+  tileValues: number;
+  /** Frames, which every node holds. */
+  frames: number;
+  /** Cells around the water, which the wet cells and the nodes are found in. */
+  windowCells: number;
+  /** Cells along the latitude or longitude, each axis read whole. */
+  axis: number;
+};
+
+const LOAD_BOUNDS: LoadBounds = {
+  tiles: 1 << 18,
+  tileValues: MAX_TILE_VALUES,
+  frames: 1 << 16,
+  windowCells: 1 << 26,
+  axis: MAX_AXIS_CELLS,
+};
+
+/**
+ * @internal {@link loadTimeSeriesFlood}, also rejecting a series the
+ * textures of `limits` cannot hold, before it reads the chunks of one whose
+ * frames do not fit; `bounds` replaces the bounds on what a store declares.
+ */
+export async function loadTimeSeriesFloodWithin(
+  options: TimeSeriesFloodSeriesOptions,
+  limits?: TextureLimits,
+  bounds: LoadBounds = LOAD_BOUNDS,
 ): Promise<TimeSeriesFloodSeries> {
   const { variables = {}, signal, onProgress } = options;
   signal?.throwIfAborted();
@@ -300,24 +350,39 @@ export async function loadTimeSeriesFlood(
     options.store
       ? options.store
       : new zarr.FetchStore(new URL(options.url, globalThis.location?.href), {
-          fetch: options.fetch,
+          fetch: refusedMetadataAsMissing(options.fetch),
         }),
     signal,
   );
   const root = zarr.root(reads.store);
+  // Metadata that is not there, or not metadata (such as the page a
+  // single-page app answers for any path), falls back; a failed request
+  // rejects.
+  const ifMissing =
+    <T>(fallback: () => T | Promise<T>) =>
+    (error: unknown) => {
+      if (zarr.isZarritaError(error, "NotFoundError", "InvalidMetadataError")) {
+        return fallback();
+      }
+      throw error;
+    };
   // Tries v3 first: zarrita's default probes v2 metadata first, which costs
   // two failed requests per array on a v3 store.
   const open = (name: string) =>
     zarr.open
       .v3(root.resolve(name), { kind: "array" })
-      .catch(() => zarr.open.v2(root.resolve(name), { kind: "array" }));
+      .catch(
+        ifMissing(() => zarr.open.v2(root.resolve(name), { kind: "array" })),
+      );
   // The group's attributes name the optional arrays; a group without
-  // metadata (or one that fails to open) has none.
+  // metadata has none.
   const groupAttrs = await zarr.open
     .v3(root, { kind: "group" })
-    .catch(() => zarr.open.v2(root, { kind: "group" }))
-    .then((group) => group.attrs)
-    .catch(() => ({}) as Record<string, unknown>);
+    .catch(ifMissing(() => zarr.open.v2(root, { kind: "group" })))
+    .then(
+      (group) => group.attrs,
+      ifMissing(() => ({}) as Record<string, unknown>),
+    );
   const distanceName =
     variables.signedDistance ??
     (typeof groupAttrs.signed_distance === "string"
@@ -359,21 +424,10 @@ export async function loadTimeSeriesFlood(
     readNames.map(async (name) => [name, await open(name)] as const),
   );
 
-  const times = decodeTimes(
-    toNumbers((await zarr.get(timeArray, null, { signal })).data),
-    timeArray.attrs.units,
-  );
-  const lat = regularAxis(
-    toNumbers((await zarr.get(latArray, null, { signal })).data),
-    ROUNDING[latArray.dtype],
-  );
-  const lng = regularAxis(
-    toNumbers((await zarr.get(lngArray, null, { signal })).data),
-    ROUNDING[lngArray.dtype],
-  );
   const [frameCount, rows, cols] = levelArray.shape;
   if (
-    frameCount !== times.length ||
+    levelArray.shape.length !== 3 ||
+    frameCount !== timeArray.shape[0] ||
     rows !== latArray.shape[0] ||
     cols !== lngArray.shape[0]
   ) {
@@ -400,6 +454,80 @@ export async function loadTimeSeriesFlood(
       );
     }
   }
+  // Before anything is read or allocated by the declared sizes.
+  if (limits && frameCount + 1 > limits.maxLayers) {
+    throw new Error(
+      `${names.waterLevel} has ${frameCount} frames, which need ` +
+        `${frameCount + 1} texture layers; the GPU allows ${limits.maxLayers}`,
+    );
+  }
+  if (frameCount > bounds.frames) {
+    throw new Error(
+      `${names.waterLevel} has ${frameCount} frames; at most ${bounds.frames} are read`,
+    );
+  }
+  if (Math.max(rows, cols) > bounds.axis) {
+    throw new Error(
+      `${names.waterLevel} has ${rows} × ${cols} cells; at most ` +
+        `${bounds.axis} along each axis are read`,
+    );
+  }
+  const [, tileRows, tileCols] = levelArray.chunks;
+  const tileCount = Math.ceil(rows / tileRows) * Math.ceil(cols / tileCols);
+  if (tileCount > bounds.tiles) {
+    throw new Error(
+      `${names.waterLevel} is split into ${tileCount} chunks along the grid; ` +
+        `at most ${bounds.tiles} are read`,
+    );
+  }
+  const declared: (readonly [string, Zarr.Array<Zarr.DataType>])[] = [
+    [names.time, timeArray],
+    [names.lat, latArray],
+    [names.lng, lngArray],
+    [names.waterLevel, levelArray],
+    ...propertyArrays,
+  ];
+  if (distanceName && distanceArray) {
+    declared.push([distanceName, distanceArray]);
+  }
+  for (const [name, array] of declared) {
+    let values = 1;
+    for (const size of array.chunks) values *= size;
+    if (values > bounds.tileValues) {
+      throw new Error(
+        `${name} has a chunk of ${values} values; at most ` +
+          `${bounds.tileValues} are read at once`,
+      );
+    }
+    // A tile of an array over the grid is read over every frame at once.
+    if (array.shape.length === 3) {
+      const [timeChunk, chunkRows, chunkCols] = array.chunks;
+      const tile =
+        Math.ceil(array.shape[0] / timeChunk) *
+        timeChunk *
+        chunkRows *
+        chunkCols;
+      if (tile > bounds.tileValues) {
+        throw new Error(
+          `${name} has ${array.shape[0]} frames of ${chunkRows} × ${chunkCols} ` +
+            `chunks: at most ${bounds.tileValues} values are read at once`,
+        );
+      }
+    }
+  }
+
+  const times = decodeTimes(
+    toNumbers((await zarr.get(timeArray, null, { signal })).data),
+    timeArray.attrs.units,
+  );
+  const lat = regularAxis(
+    toNumbers((await zarr.get(latArray, null, { signal })).data),
+    ROUNDING[latArray.dtype],
+  );
+  const lng = regularAxis(
+    toNumbers((await zarr.get(lngArray, null, { signal })).data),
+    ROUNDING[lngArray.dtype],
+  );
 
   const { scale, offset, missing } = decoding(levelArray);
   const isDry = missing.length
@@ -417,16 +545,20 @@ export async function loadTimeSeriesFlood(
   ]);
 
   // Cells wet in any frame, with their whole series, read tile by tile.
-  const [, tileRows, tileCols] = levelArray.chunks;
   const wetCells: number[] = [];
-  let wetSeries = new Float32Array(1024 * frameCount);
+  let wetSeries = new Float32Array(64 * frameCount);
+  // The wet cells' extent, which must stay within the window's bound.
+  let wetMinX = Infinity;
+  let wetMinY = Infinity;
+  let wetMaxX = -Infinity;
+  let wetMaxY = -Infinity;
   const tiles: [number, number][] = [];
   for (let ty = 0; ty * tileRows < rows; ty++) {
     for (let tx = 0; tx * tileCols < cols; tx++) tiles.push([ty, tx]);
   }
   const cell = new Float32Array(frameCount);
   let tilesRead = 0;
-  await mapLimit(tiles, FETCH_CONCURRENCY, async ([ty, tx]) => {
+  await mapLimit(tiles, FETCH_CONCURRENCY, signal, async ([ty, tx]) => {
     const tile = await readTile(levelArray, ty, tx, reads);
     progress.report(0, ++tilesRead / tiles.length);
     if (tile.chunks.every((c) => !c.data)) return;
@@ -457,6 +589,16 @@ export async function loadTimeSeriesFlood(
           }
         }
         if (!any) continue;
+        wetMinX = Math.min(wetMinX, x0 + x);
+        wetMaxX = Math.max(wetMaxX, x0 + x);
+        wetMinY = Math.min(wetMinY, y0 + y);
+        wetMaxY = Math.max(wetMaxY, y0 + y);
+        const spread = (wetMaxX - wetMinX + 1) * (wetMaxY - wetMinY + 1);
+        if (spread > bounds.windowCells) {
+          throw new Error(
+            `The water spreads over more than ${bounds.windowCells} cells`,
+          );
+        }
         if ((wetCells.length + 1) * frameCount > wetSeries.length) {
           const grown = new Float32Array(wetSeries.length * 2);
           grown.set(wetSeries);
@@ -472,22 +614,16 @@ export async function loadTimeSeriesFlood(
 
   // A window around the wet cells with a one-cell margin, so the shoreline
   // can be drawn up to the cell edge.
-  let wetMinX = Infinity;
-  let wetMinY = Infinity;
-  let wetMaxX = -Infinity;
-  let wetMaxY = -Infinity;
-  for (const c of wetCells) {
-    const x = c % cols;
-    const y = (c - x) / cols;
-    wetMinX = Math.min(wetMinX, x);
-    wetMaxX = Math.max(wetMaxX, x);
-    wetMinY = Math.min(wetMinY, y);
-    wetMaxY = Math.max(wetMaxY, y);
-  }
   const minX = Math.max(wetMinX - 1, 0);
   const minY = Math.max(wetMinY - 1, 0);
   const width = Math.min(wetMaxX + 1, cols - 1) - minX + 1;
   const height = Math.min(wetMaxY + 1, rows - 1) - minY + 1;
+  if (width * height > bounds.windowCells) {
+    throw new Error(
+      `The water spreads over ${width} × ${height} cells; at most ` +
+        `${bounds.windowCells} are read`,
+    );
+  }
 
   // The nodes: the wet cells and their neighbors, as a graph.
   const everWet = new Uint8Array(width * height);
@@ -508,6 +644,12 @@ export async function loadTimeSeriesFlood(
   const neighbors = nodeNeighbors(nodes, nodeAt, width, height);
   const count = nodes.length;
   const layer = layerSize(count);
+  if (limits && layer / TEXTURE_WIDTH > limits.maxTextureSize) {
+    throw new Error(
+      `${count} nodes need ${layer / TEXTURE_WIDTH} texture rows; ` +
+        `the GPU allows ${limits.maxTextureSize}`,
+    );
+  }
 
   // Read while the heights are processed.
   const readingDistance = distanceArray
@@ -519,6 +661,8 @@ export async function loadTimeSeriesFlood(
   const heights = new Float32Array(count * frameCount).fill(NaN);
   const wet = new Uint8Array(count * frameCount);
   const highest = new Float32Array(count).fill(-Infinity);
+  // The nodes wet in any frame.
+  const reached = new Uint8Array(count);
   for (let w = 0; w < wetCells.length; w++) {
     const c = wetCells[w];
     const x = c % cols;
@@ -528,6 +672,7 @@ export async function loadTimeSeriesFlood(
       if (v !== v) continue;
       heights[k * count + n] = v;
       wet[k * count + n] = 1;
+      reached[n] = 1;
       if (v > highest[n]) highest[n] = v;
     }
   }
@@ -570,6 +715,7 @@ export async function loadTimeSeriesFlood(
   const dx = 111_320 * Math.cos((latMid * Math.PI) / 180) * Math.abs(lng.step);
   const dy = 110_950 * Math.abs(lat.step);
   const stored = await readingDistance;
+  signal?.throwIfAborted();
   const distances = stored?.complete ? stored.values : undefined;
   const texels = new Uint16Array(layer * (frameCount + 1) * 2);
   const wetGrid = new Uint8Array(distances ? 0 : width * height);
@@ -610,7 +756,8 @@ export async function loadTimeSeriesFlood(
   }
 
   // The properties: stored ones, then the derived ones, each continued past
-  // the shoreline so the surface never shows a gap.
+  // the shoreline so the surface never shows a gap. A value missing where the
+  // water is stays missing.
   const fields = new Map<string, TimeSeriesFloodField>();
   const properties: Record<string, TimeSeriesFloodProperty> = {};
   const addField = (
@@ -633,12 +780,19 @@ export async function loadTimeSeriesFlood(
           if (v === v && !(v <= maximum[n])) maximum[n] = v;
         }
       }
-      fillNearestValues(maximum, neighbors);
+      fillNearestValues(maximum, neighbors, reached);
     }
+    // The nodes under water, whose own values are kept as they are.
+    const known = frames > 1 ? wet : reached;
     for (let k = 0; k < frames; k++) {
-      fillNearestValues(values.subarray(k * count, (k + 1) * count), neighbors);
+      fillNearestValues(
+        values.subarray(k * count, (k + 1) * count),
+        neighbors,
+        known.subarray(k * count, (k + 1) * count),
+      );
     }
-    fillAcrossFrames(values, count, frames);
+    fillAcrossFrames(values, count, frames, known);
+    const scale = halfFloatScale(range.max - range.min);
     const sources = Array.from({ length: frames }, (_, k) =>
       values.subarray(k * count),
     );
@@ -648,7 +802,7 @@ export async function loadTimeSeriesFlood(
       for (let n = 0; n < count; n++) {
         const v = source[n];
         data[k * layer + n] =
-          v !== v ? HALF_NAN : DataUtils.toHalfFloat(v - range.min);
+          v !== v ? HALF_NAN : DataUtils.toHalfFloat((v - range.min) / scale);
       }
     }
     properties[name] = { ...range, ...description };
@@ -658,6 +812,7 @@ export async function loadTimeSeriesFlood(
       stepwise,
       min: range.min,
       max: range.max,
+      scale,
     });
   };
   let ground: Float32Array | undefined;
@@ -698,6 +853,7 @@ export async function loadTimeSeriesFlood(
         rangeFromAttributes(array.attrs),
       );
     }
+    signal?.throwIfAborted();
     progress.report(2, ++propertiesRead / propertyArrays.length);
   }
 
@@ -792,6 +948,7 @@ export async function loadTimeSeriesFlood(
       true,
     );
   }
+  signal?.throwIfAborted();
   progress.report(2, 1);
 
   // The edges of the cells ever wet, whichever way the axes run.
@@ -823,6 +980,26 @@ export async function loadTimeSeriesFlood(
     fields,
   };
 }
+
+/** The metadata documents of Zarr v3 and v2, which are probed for. */
+const METADATA_KEY = /(^|\/)(zarr\.json|\.zarray|\.zgroup|\.zattrs)$/;
+
+/**
+ * `fetch`, answering 403 for a metadata document as 404, as S3 and GCS
+ * answer for a missing key without the permission to list the bucket: the
+ * probes for metadata in either Zarr version then read it as absent.
+ */
+const refusedMetadataAsMissing =
+  (
+    send: (request: Request) => Promise<Response> = (request) => fetch(request),
+  ) =>
+  async (request: Request) => {
+    const response = await send(request);
+    return response.status === 403 &&
+      METADATA_KEY.test(new URL(request.url).pathname)
+      ? new Response(null, { status: 404 })
+      : response;
+  };
 
 /** The group's `flow` attribute, when it names two arrays. */
 const flowOf = (value: unknown): [string, string] | undefined =>
@@ -926,16 +1103,24 @@ class Progress {
 
 /**
  * Nodes without a value in a frame (the water cannot reach them through the
- * window) take the nearest frame's.
+ * window) take the previous frame's, else the next one's; those set in
+ * `keep` stay as they are.
  */
-function fillAcrossFrames(values: Float32Array, count: number, frames: number) {
+function fillAcrossFrames(
+  values: Float32Array,
+  count: number,
+  frames: number,
+  keep?: Uint8Array,
+) {
   for (const order of [1, -1]) {
     for (let step = 1; step < frames; step++) {
       const k = order > 0 ? step : frames - 1 - step;
       const from = k - order;
       for (let n = 0; n < count; n++) {
         const t = k * count + n;
-        if (Number.isNaN(values[t])) values[t] = values[from * count + n];
+        if (Number.isNaN(values[t]) && !keep?.[t]) {
+          values[t] = values[from * count + n];
+        }
       }
     }
   }
@@ -988,46 +1173,63 @@ async function readAtNodes(
     list.push(n);
   }
   let missingCount = 0;
-  await mapLimit([...byTile], FETCH_CONCURRENCY, async ([key, list]) => {
-    const ty = Math.floor(key / tilesX);
-    const tx = key % tilesX;
-    const tile = await readTile(array, ty, tx, reads);
-    for (const n of list) {
-      const x = (nodes[n] % width) + minX - tx * tileCols;
-      const y = Math.floor(nodes[n] / width) + minY - ty * tileRows;
-      for (let c = 0; c < tile.chunks.length; c++) {
-        const { data, stride } = tile.chunks[c];
-        const k0 = c * tile.timeChunk;
-        const frames = Math.min(tile.timeChunk, frameCount - k0);
-        if (!data) {
-          missingCount += frames;
-          continue;
-        }
-        const base = y * stride[1] + x * stride[2];
-        for (let kk = 0; kk < frames; kk++) {
-          const v = data[base + kk * stride[0]];
-          if (isMissing(v)) missingCount++;
-          else values[(k0 + kk) * count + n] = v * scale + offset;
+  await mapLimit(
+    [...byTile],
+    FETCH_CONCURRENCY,
+    reads.signal,
+    async ([key, list]) => {
+      const ty = Math.floor(key / tilesX);
+      const tx = key % tilesX;
+      const tile = await readTile(array, ty, tx, reads);
+      for (const n of list) {
+        const x = (nodes[n] % width) + minX - tx * tileCols;
+        const y = Math.floor(nodes[n] / width) + minY - ty * tileRows;
+        for (let c = 0; c < tile.chunks.length; c++) {
+          const { data, stride } = tile.chunks[c];
+          const k0 = c * tile.timeChunk;
+          const frames = Math.min(tile.timeChunk, frameCount - k0);
+          if (!data) {
+            missingCount += frames;
+            continue;
+          }
+          const base = y * stride[1] + x * stride[2];
+          for (let kk = 0; kk < frames; kk++) {
+            const v = data[base + kk * stride[0]];
+            if (isMissing(v)) missingCount++;
+            else values[(k0 + kk) * count + n] = v * scale + offset;
+          }
         }
       }
-    }
-  });
+    },
+  );
   return { values, complete: missingCount === 0 };
 }
 
 const FETCH_CONCURRENCY = 8;
-const HALF_FLOAT_MAX = 65504;
 
-/** Runs `fn` over `items`, at most `limit` at a time. */
+/**
+ * Runs `fn` over `items`, at most `limit` at a time; starts none after one
+ * fails or `signal` aborts.
+ */
 async function mapLimit<T>(
   items: T[],
   limit: number,
+  signal: AbortSignal | undefined,
   fn: (item: T) => Promise<void>,
 ): Promise<void> {
   let next = 0;
+  let failed = false;
   await Promise.all(
     Array.from({ length: Math.min(limit, items.length) }, async () => {
-      while (next < items.length) await fn(items[next++]);
+      try {
+        while (next < items.length && !failed) {
+          signal?.throwIfAborted();
+          await fn(items[next++]);
+        }
+      } catch (error) {
+        failed = true;
+        throw error;
+      }
     }),
   );
 }
@@ -1101,6 +1303,8 @@ async function readTile(
           timed ? [tc, ty, tx] : [ty, tx],
           options,
         );
+        // A store or `fetch` may not honour the signal.
+        signal?.throwIfAborted();
         const stride = chunk.stride;
         return {
           data: missed.has(options)

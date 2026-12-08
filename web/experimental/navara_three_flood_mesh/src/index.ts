@@ -12,6 +12,7 @@ export {
   sampleTimeSeriesFlood,
   timeToFrame,
   type TimeSeriesFloodSample,
+  type TimeSeriesFloodSampleOptions,
 } from "./sample";
 export {
   loadTimeSeriesFlood,
