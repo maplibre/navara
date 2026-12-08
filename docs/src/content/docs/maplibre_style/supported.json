@@ -29,6 +29,9 @@
         },
         "fill-layer-blend": {
           "status": "❌"
+        },
+        "fill-rounded-corner-distance": {
+          "status": "❌"
         }
       },
       "layout": {
@@ -65,6 +68,18 @@
           "status": "❌"
         },
         "fill-extrusion-vertical-gradient": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-color": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-direction": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-height": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-shape": {
           "status": "❌"
         }
       },
@@ -406,6 +421,9 @@
         },
         "resampling": {
           "status": "❌"
+        },
+        "raster-layer-blend": {
+          "status": "❌"
         }
       },
       "layout": {
@@ -493,7 +511,29 @@
       "status": "❌"
     },
     "heatmap": {
-      "status": "❌"
+      "status": "❌",
+      "paint": {
+        "heatmap-radius": {
+          "status": "❌"
+        },
+        "heatmap-weight": {
+          "status": "❌"
+        },
+        "heatmap-intensity": {
+          "status": "❌"
+        },
+        "heatmap-color": {
+          "status": "❌"
+        },
+        "heatmap-opacity": {
+          "status": "❌"
+        }
+      },
+      "layout": {
+        "visibility": {
+          "status": "❌"
+        }
+      }
     }
   },
   "source": {
@@ -581,6 +621,9 @@
         },
         "volatile": {
           "status": "⚠️ Ignored; it only hints at caching"
+        },
+        "sparse": {
+          "status": "❌"
         }
       }
     },
@@ -669,10 +712,26 @@
       }
     },
     "image": {
-      "status": "❌"
+      "status": "❌",
+      "properties": {
+        "url": {
+          "status": "❌"
+        },
+        "coordinates": {
+          "status": "❌"
+        }
+      }
     },
     "video": {
-      "status": "❌"
+      "status": "❌",
+      "properties": {
+        "urls": {
+          "status": "❌"
+        },
+        "coordinates": {
+          "status": "❌"
+        }
+      }
     },
     "canvas": {
       "status": "❌"
@@ -947,6 +1006,15 @@
       "status": "✅"
     },
     "join": {
+      "status": "✅"
+    },
+    "bearing": {
+      "status": "❌"
+    },
+    "interpolate-oklab": {
+      "status": "✅"
+    },
+    "interpolate-oklch": {
       "status": "✅"
     }
   },
