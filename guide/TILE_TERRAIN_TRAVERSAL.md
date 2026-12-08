@@ -650,7 +650,8 @@ everything else keeps unexaggerated heights:
   lowest (`LOWEST_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
   GPU would keep. `terrain_height_for_tile` (raster/vector
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
-  `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers),
+  `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
+  the camera's collision detection, `sample_camera_ground`),
   `compute_terrain_height_by_tile_handle` (clamped points, text, billboards),
   `terrain_height_range` (`sampleTerrainHeightRange`, range observers) and
   `sample_terrain_height_within_extent` (non-draped clamped polylines,

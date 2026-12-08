@@ -67,7 +67,11 @@
 //!   carried such a point at least 10 m beyond the near plane, and whose zoom
 //!   runs its 100 ms with no other input or move (outside follow mode, which
 //!   zooms by its own step), takes the camera at least 20% of the way to the
-//!   point, less the near plane (one -100 notch moves 28.6%).
+//!   point, less the near plane (one -100 notch moves 28.6%). Without
+//!   collision detection, below a surface the engine keeps as passed
+//!   (`CameraController::surface_behind`), 20% of the nearer of that way and
+//!   the distance back to the surface, at least 10 m, which the zoom scales
+//!   with then.
 //! - `tilt_keeps_its_pivot`: a frame in which a held gesture tilts or rotates
 //!   the camera (a two-finger move the engine takes for one, a right-button
 //!   or ctrl+left drag; no flight, follow mode or translation in the frame)
@@ -93,6 +97,14 @@
 //!   of the camera's right vector to the plane level at the pivot by more
 //!   than 0.001 degrees (the tilt turns about the pivot's vertical and the
 //!   camera's own right, which keep it).
+//!
+//! The exploration runs with `enableCollisionDetection` on and again with it
+//! off. Without it a zoom may pass any surface, and the distance a step
+//! scales with counts as at least 10 m (a -100 notch then moves 2.86 m or
+//! more), so `zoom_never_passes_the_surface` and
+//! `zoom_in_stays_within_the_point_it_carried` are not checked, nor the
+//! reach states only they count ([`NOT_CHECKED_WITHOUT_COLLISION`]); the
+//! other rules are.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera zoom_exploration`.
@@ -740,8 +752,9 @@ struct Zoom {
     /// The point lay near the view ray ahead as the engine saw it: the frame
     /// must stay outside every surface.
     measured: bool,
-    /// For `zoom_in_keeps_moving`: the pose and the distance to the point.
-    keeps_moving: Option<(Transform, f64)>,
+    /// For `zoom_in_keeps_moving`: the pose, the distance to the point and
+    /// the distance the zoom scales with.
+    keeps_moving: Option<(Transform, f64, f64)>,
     frames: u32,
     interrupted: bool,
     pinch: bool,
@@ -862,6 +875,8 @@ struct Gesture {
 struct Explorer {
     rig: ZoomRig,
     start: Start,
+    /// `enableCollisionDetection`.
+    collision: bool,
     frontend: Frontend,
     /// The buttons and fingers down, as the engine's input layer follows
     /// them to tell the press that starts a gesture.
@@ -899,12 +914,18 @@ struct Explorer {
 
 impl Explorer {
     fn new(start: Start) -> Self {
+        Self::with_collision(start, true)
+    }
+
+    fn with_collision(start: Start, collision: bool) -> Self {
         let mut rig = ZoomRig::with_camera(start.change(start.height));
         rig.app.add_plugins(navara_input::InputPlugin);
+        rig.controller().enable_collision_detection = collision;
         let camera = rig.camera();
         Self {
             rig,
             start,
+            collision,
             frontend: Frontend::new(start, &camera),
             held: navara_input::HeldInputs::default(),
             gesture: None,
@@ -1150,7 +1171,15 @@ impl Explorer {
                     && along - near >= 10.
                     && above(camera.translation, self.start.raise) =>
             {
-                Some((camera, along))
+                let behind = self.rig.controller().surface_behind;
+                let back = behind
+                    .filter(|_| !self.collision)
+                    .map(|point| -(point - camera.translation).dot(camera.forward()))
+                    .filter(|back| *back >= 0.);
+                let scale = back.map_or(along - near, |back| {
+                    (along - near).min(back.max(PASS_THROUGH_MIN_DISTANCE))
+                });
+                Some((camera, along, scale))
             }
             _ => None,
         };
@@ -1354,7 +1383,7 @@ impl Explorer {
             }
         }
         let raise = self.start.raise;
-        if let Some(zoom) = self.zoom.as_ref().filter(|_| checked) {
+        if let Some(zoom) = self.zoom.as_ref().filter(|_| checked && self.collision) {
             let reach = &mut self.reach;
             if input_frame {
                 reach.zoom_in_the_frame_of_a_pitch_change |=
@@ -1410,6 +1439,7 @@ impl Explorer {
                 translated || flying || follows || follows_now || (moved && !input_frame);
         }
         if let Some(zoom) = &self.zoom
+            && self.collision
             && !zoom.interrupted
             && !zoom.disturbed
             && zoom.frames <= 8
@@ -1429,15 +1459,14 @@ impl Explorer {
         if let Some(zoom) = &self.zoom
             && !zoom.interrupted
             && zoom.frames == 7
-            && let Some((start, along)) = zoom.keeps_moving
+            && let Some((start, along, scale)) = zoom.keeps_moving
         {
             self.reach.zoom_in_checked_for_moving = true;
             if self.zoomed_out_since_sample {
                 self.reach.zoom_in_checked_after_a_zoom_out = true;
             }
-            let near = self.rig.near();
             let moved = moved_forward(&start, &after);
-            if moved < 0.2 * (along - near) {
+            if moved < 0.2 * scale {
                 return Err(format!(
                     "zoom_in_keeps_moving: a zoom-in moved {moved} m toward a point {along} m away"
                 ));
@@ -1951,7 +1980,11 @@ impl Explorer {
 }
 
 fn run_case(start: Start, steps: &[Step]) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(start);
+    run_case_with(start, true, steps)
+}
+
+fn run_case_with(start: Start, collision: bool, steps: &[Step]) -> Result<Reach, String> {
+    let mut explorer = Explorer::with_collision(start, collision);
     for (i, step) in steps.iter().enumerate() {
         explorer
             .step(step)
@@ -1977,9 +2010,28 @@ fn exploration_config() -> ProptestConfig {
     config
 }
 
-/// Runs the exploration under `config`: fails on the first case that breaks
-/// a rule, or when too few cases reach a [`Reach`] state.
-fn explore(config: ProptestConfig) -> Result<(), String> {
+/// The reach states only `zoom_never_passes_the_surface` and
+/// `zoom_in_stays_within_the_point_it_carried` count, which are not checked
+/// without collision detection.
+const NOT_CHECKED_WITHOUT_COLLISION: &[&str] = &[
+    "pinch_after_translation",
+    "pinch_after_jump",
+    "zoom_with_a_landed_readback",
+    "zoom_in_the_frame_of_a_rotation",
+    "zoom_in_the_frame_of_a_jump",
+    "zoom_near_raised_terrain",
+    "zoom_toward_a_ball",
+    "zoom_at_a_grazing_view",
+    "zoom_in_the_frame_of_a_pitch_change",
+    "zoom_at_a_level_view",
+    "zoom_in_checked_within_its_point",
+    "zoom_below_the_ellipsoid",
+];
+
+/// Runs the exploration under `config` with `enableCollisionDetection` set
+/// to `collision`: fails on the first case that breaks a rule, or when too
+/// few cases reach a [`Reach`] state it checks.
+fn explore(config: ProptestConfig, collision: bool) -> Result<(), String> {
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
     let mut runner = TestRunner::new(config);
     let cases_reaching = std::cell::RefCell::new(vec![0usize; Reach::NAMES.len()]);
@@ -1989,14 +2041,19 @@ fn explore(config: ProptestConfig) -> Result<(), String> {
     );
     runner
         .run(&strategy, |(start, steps)| {
-            let reach = run_case(start, &steps).map_err(TestCaseError::fail)?;
+            let reach = run_case_with(start, collision, &steps).map_err(TestCaseError::fail)?;
             for (count, reached) in cases_reaching.borrow_mut().iter_mut().zip(reach.flags()) {
                 *count += usize::from(reached);
             }
             Ok(())
         })
         .map_err(|e| e.to_string())?;
-    let per_state = check_reached(&cases_reaching.borrow(), min_cases)?;
+    let except = if collision {
+        &[][..]
+    } else {
+        NOT_CHECKED_WITHOUT_COLLISION
+    };
+    let per_state = check_reached_except(&cases_reaching.borrow(), min_cases, except)?;
     // Written past the test harness's capture so that every run shows it.
     writeln!(std::io::stderr(), "cases per reach state:{per_state}").unwrap();
     Ok(())
@@ -2005,10 +2062,19 @@ fn explore(config: ProptestConfig) -> Result<(), String> {
 /// The count per [`Reach`] state, as printed; an error when fewer than
 /// `min_cases` cases reached a state.
 fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
+    check_reached_except(counts, min_cases, &[])
+}
+
+/// [`check_reached`] leaving out the states `except` names.
+fn check_reached_except(
+    counts: &[usize],
+    min_cases: usize,
+    except: &[&str],
+) -> Result<String, String> {
     let mut rare = vec![];
     let mut per_state = String::new();
     for (name, count) in Reach::NAMES.iter().zip(counts) {
-        if *count < min_cases {
+        if *count < min_cases && !except.contains(name) {
             rare.push(*name);
         }
         per_state.push_str(&format!(" {name}={count}"));
@@ -2027,7 +2093,16 @@ fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
 /// to below it, nor a zoom-in stop short of the point it measured.
 #[test]
 fn zoom_from_above_never_passes_the_surface() {
-    if let Err(e) = explore(exploration_config()) {
+    if let Err(e) = explore(exploration_config(), true) {
+        panic!("{e}");
+    }
+}
+
+/// The same input without collision detection keeps the tilt rules and
+/// `zoom_in_keeps_moving`.
+#[test]
+fn the_tilt_rules_hold_without_collision_detection() {
+    if let Err(e) = explore(exploration_config(), false) {
         panic!("{e}");
     }
 }

@@ -147,19 +147,7 @@ impl CameraFrustum {
     /// - Zone 2 (Mid altitude): near = 100.0, far = 1e8
     /// - Zone 3 (Far/Space): near = 1000.0, far = 1e9
     pub fn adjust_near_far(&mut self, distance: FloatType) -> bool {
-        let base = WGS84_B_64;
-
-        // Ref: https://en.wikipedia.org/wiki/K%C3%A1rm%C3%A1n_line
-        let threshold1 = base + 50_000.0;
-        let threshold2 = base + 100_000.0;
-
-        let (new_near, new_far) = if distance < threshold1 {
-            (1.0, 1e6)
-        } else if distance < threshold2 {
-            (100.0, 1e8)
-        } else {
-            (1000.0, 1e9)
-        };
+        let (new_near, new_far) = Self::auto_near_far(distance);
 
         let changed = (self.near - new_near).abs() > 0.01 || (self.far - new_far).abs() > 1.0;
 
@@ -169,6 +157,24 @@ impl CameraFrustum {
         }
 
         changed
+    }
+
+    /// The near and far plane distances [`Self::adjust_near_far`] picks for a
+    /// camera `distance` from the globe's center.
+    pub fn auto_near_far(distance: FloatType) -> (FloatType, FloatType) {
+        let base = WGS84_B_64;
+
+        // Ref: https://en.wikipedia.org/wiki/K%C3%A1rm%C3%A1n_line
+        let threshold1 = base + 50_000.0;
+        let threshold2 = base + 100_000.0;
+
+        if distance < threshold1 {
+            (1.0, 1e6)
+        } else if distance < threshold2 {
+            (100.0, 1e8)
+        } else {
+            (1000.0, 1e9)
+        }
     }
 }
 
@@ -198,7 +204,7 @@ pub struct CameraController {
     pub enable_look: bool,
     pub enable_translate: bool,
     pub auto_adjust_near_far: bool,
-    /// Distance from the globe center below which zoom and translate stop,
+    /// Distance from the globe center below which zoom, translate and tilt stop,
     /// lowered by [`Self::surface_floor`].
     pub minimum_zoom_distance: FloatType,
     pub maximum_zoom_distance: FloatType,
@@ -208,6 +214,11 @@ pub struct CameraController {
     pub surface_floor: FloatType,
     pub spin_speed: FloatType,
     pub zoom_speed: FloatType,
+    /// Whether the camera is kept from passing through the surface: wheel
+    /// and pinch zoom stop at the near plane distance from the surface at the
+    /// center of the view. Without it they pass it, down to
+    /// [`Self::minimum_camera_radius`].
+    pub enable_collision_detection: bool,
     pub spin_duration: f32,
     pub zoom_duration: f32,
     pub translate_duration: f32,
@@ -242,6 +253,52 @@ pub struct CameraController {
     /// move asks for no sample until it ends (see
     /// [`Self::needs_gesture_sample`]).
     pub camera_animating: bool,
+    /// Without collision detection, a point the frontend measured that a
+    /// zoom carried the camera past along its view ray: the surface behind
+    /// the camera, which zoom scales with both ways while the camera stays on
+    /// that view ray (see [`Self::passed_surface`]).
+    pub surface_behind: Option<Vec3>,
+    /// [`Self::terrain_sample`] arrived after the last programmatic move:
+    /// only then may it become [`Self::surface_behind`].
+    pub sample_since_move: bool,
+    /// With collision detection, how far (meters, along the geodetic normal)
+    /// the camera shown lies above the pose input, camera events, flights
+    /// and follow mode asked for, so that it stays the near plane distance
+    /// above the ground ([`CameraGround`]). It is provisional: removed before
+    /// each frame's step and taken again after it, so a drag rides over a
+    /// ridge and comes back down. An input that carries a terrain sample,
+    /// `moveCamera` and switching collision detection off commit it, making
+    /// the camera shown the pose asked for (see [`crate::CameraSet`]).
+    pub lift: FloatType,
+    /// An input carrying a terrain sample arrived since the last frame:
+    /// [`crate::remove_lift`] commits the lift.
+    pub(crate) commit_lift: bool,
+    /// The camera shown, the pose asked for and the lift: as
+    /// [`crate::apply_lift`] left them, for [`crate::remove_lift`] to take
+    /// the lift off exactly, then as `remove_lift` found them, for
+    /// `apply_lift` to leave a camera nothing moved as it was.
+    pub(crate) lift_frame: Option<LiftFrame>,
+}
+
+/// The camera shown, the pose asked for and the lift between them.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct LiftFrame {
+    /// The camera shown.
+    pub(crate) shown: Transform,
+    /// The pose asked for: the camera shown without its lift.
+    pub(crate) asked: Transform,
+    pub(crate) lift: FloatType,
+}
+
+/// The height (meters above the ellipsoid, exaggerated as drawn) of the
+/// loaded terrain at the camera's longitude and latitude, measured each frame
+/// in [`crate::CameraSet::Ground`] for collision detection. `None` where no
+/// terrain tile with its own mesh covers that point (no terrain layer, or
+/// none loaded there yet), above the highest ground the terrain can reach,
+/// and with collision detection off.
+#[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
+pub struct CameraGround {
+    pub height: Option<FloatType>,
 }
 
 impl CameraController {
@@ -269,6 +326,13 @@ impl CameraController {
     /// (`None`: nothing there), from the camera's present pose or from one
     /// it has moved from along its view ray since, for the zoom.
     pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        // The frontend measured the camera shown, which the input then moves
+        // from: the lift becomes the camera's own pose at the start of the
+        // next frame (`remove_lift`), outside follow mode.
+        self.commit_lift = true;
+        let camera = &self.pose_moved_from(camera);
+        self.keep_passed_sample(camera);
+        self.sample_since_move = true;
         self.terrain_sample = point.and_then(|point| {
             let along = (point - camera.translation).dot(camera.forward());
             (along > 0.).then_some((point, along))
@@ -281,9 +345,27 @@ impl CameraController {
     /// it again from the sample of a gesture move after a programmatic move
     /// (see [`Self::needs_gesture_sample`]).
     pub fn start_gesture(&mut self, point: Option<Vec3>, camera: &Transform) {
+        let camera = self.pose_moved_from(camera);
         self.gesture_anchor = point.map(|point| (point, (point - camera.translation).length()));
         self.gesture_anchor_moved = false;
         self.gesture_anchor_left_view = false;
+    }
+
+    /// The pose the next frame's step moves from, for the camera `shown`:
+    /// `shown` itself where the lift is committed or there is none, else (in
+    /// follow mode, whose target and offset set the pose) the pose asked
+    /// for, without the lift.
+    pub(crate) fn pose_moved_from(&self, shown: &Transform) -> Transform {
+        if self.lift == 0. || !self.enable_follow {
+            return *shown;
+        }
+        match self.lift_frame {
+            Some(last) if last.shown == *shown => last.asked,
+            _ => Transform {
+                translation: crate::collision::lift_along_normal(shown.translation, -self.lift),
+                ..*shown
+            },
+        }
     }
 
     /// Whether the held gesture takes its point again from the sample its
@@ -299,6 +381,51 @@ impl CameraController {
     /// The engine moved the camera by a programmatic move.
     pub(crate) fn engine_moved_camera(&mut self) {
         self.gesture_anchor_moved = true;
+        self.surface_behind = None;
+        self.sample_since_move = false;
+    }
+
+    /// Without collision detection, takes the sample's point as the surface
+    /// behind the camera once a zoom carried the camera past it along the
+    /// view ray, unless a programmatic move came since the sample.
+    pub(crate) fn keep_passed_sample(&mut self, camera: &Transform) {
+        if self.enable_collision_detection || !self.sample_since_move {
+            return;
+        }
+        if let Some((point, _)) = self.terrain_sample
+            && along_view_line_turned(point, camera).is_some_and(|along| along <= 0.)
+        {
+            self.surface_behind = Some(point);
+            self.terrain_sample = None;
+        }
+    }
+
+    /// The distance along the view ray to [`Self::surface_behind`], negative
+    /// behind the camera, while it lies near the view ray's line (see
+    /// [`along_view_line_turned`]); once a turn of the view or a sideways
+    /// move took it further off, it is dropped.
+    pub(crate) fn passed_surface(&mut self, camera: &Transform) -> Option<f64> {
+        let along = self
+            .surface_behind
+            .and_then(|point| along_view_line_turned(point, camera));
+        if along.is_none() {
+            self.surface_behind = None;
+        }
+        along
+    }
+
+    /// Without collision detection, the distance a zoom scales with below the
+    /// surface it passed: back to that surface, at least
+    /// [`PASS_THROUGH_MIN_DISTANCE`]; `None` when no such surface lies
+    /// behind the camera on its view ray.
+    pub(crate) fn passed_surface_behind(&mut self, camera: &Transform) -> Option<f64> {
+        if self.enable_collision_detection {
+            return None;
+        }
+        self.keep_passed_sample(camera);
+        self.passed_surface(camera)
+            .filter(|along| *along <= 0.)
+            .map(|along| (-along).max(PASS_THROUGH_MIN_DISTANCE))
     }
 
     /// The distance to the measured surface a zoom from `camera` scales
@@ -332,18 +459,52 @@ pub enum SampleDistance {
 /// angle), with the ellipsoid's surface at the point standing for the
 /// surface's.
 fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
+    near_view_line(point, camera).filter(|along| *along > 0.)
+}
+
+/// The distance along the view ray to `point` (negative behind the
+/// camera) while `point` lies off the ray's line by at most
+/// [`PASSED_SURFACE_TURN`] times (d + max(d, [`PASS_THROUGH_MIN_DISTANCE`]))
+/// for its distance d along it: 10% of d from 10 m on, 0.5 m plus 5% of d
+/// nearer (0.65 m at 3 m). A tilt or twist that measured nothing turns the
+/// view about a point max(d, 10 m) ahead, so one of up to
+/// [`PASSED_SURFACE_TURN`] rad keeps a surface the camera passed, as do the
+/// twist frames of a pinch; a drag
+/// keeps it only while it moves the camera sideways by less than that
+/// offset, and any programmatic move drops it
+/// ([`CameraController::engine_moved_camera`]).
+fn along_view_line_turned(point: Vec3, camera: &Transform) -> Option<f64> {
     let to_point = point - camera.translation;
     let forward = camera.forward();
     let along = to_point.dot(forward);
-    if along <= 0. {
-        return None;
-    }
+    let off = (to_point - forward * along).length();
+    let pivot = along.abs().max(PASS_THROUGH_MIN_DISTANCE);
+    (off <= PASSED_SURFACE_TURN * (along.abs() + pivot)).then_some(along)
+}
+
+/// Without collision detection, the least distance a zoom input scales
+/// with, so that near a surface the camera moves on in steps of a fixed size
+/// and passes it instead of halving its distance.
+pub(crate) const PASS_THROUGH_MIN_DISTANCE: f64 = 10.;
+
+/// The largest tilt or twist, in radians (about 3 degrees), that keeps
+/// [`CameraController::surface_behind`] (see [`along_view_line_turned`]):
+/// three frames of a tilt of 0.002 of the canvas, with their inertia, turn
+/// the view by about 2 degrees.
+const PASSED_SURFACE_TURN: f64 = 0.05;
+
+/// [`near_view_ray`] ahead of the camera or behind it: the distance along
+/// the view ray, negative behind.
+fn near_view_line(point: Vec3, camera: &Transform) -> Option<f64> {
+    let to_point = point - camera.translation;
+    let forward = camera.forward();
+    let along = to_point.dot(forward);
     let off = (to_point - forward * along).length();
     let normal = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(point)))
         .normalize_or_zero();
     let sin = forward.dot(normal).abs().min(1.);
     let tan = sin / (1. - sin * sin).sqrt().max(sin);
-    (off <= (NEAR_VIEW_RAY * tan * along.max(1.)).max(ON_VIEW_RAY)).then_some(along)
+    (off <= (NEAR_VIEW_RAY * tan * along.abs().max(1.)).max(ON_VIEW_RAY)).then_some(along)
 }
 
 /// How far off the view ray a point the frontend placed on it may lie and
@@ -377,6 +538,7 @@ impl Default for CameraController {
             surface_floor: 0.,
             spin_speed: 2.0,
             zoom_speed: 0.6,
+            enable_collision_detection: true,
             spin_duration: 500.,
             zoom_duration: 100.,
             translate_duration: 500.,
@@ -390,6 +552,11 @@ impl Default for CameraController {
             gesture_anchor_moved: false,
             gesture_anchor_left_view: false,
             camera_animating: false,
+            surface_behind: None,
+            sample_since_move: false,
+            lift: 0.,
+            commit_lift: false,
+            lift_frame: None,
         }
     }
 }
@@ -507,6 +674,12 @@ impl Orbit {
             Some(d) => d,
             None => self.world_quat,
         }
+    }
+
+    /// Where [`crate::system::commit`] puts the camera.
+    pub fn world_position(&self) -> Vec3 {
+        let quat = self.horizon_quat * self.vertical_quat;
+        self.pivot + self.world_quat * (quat * self.local_position)
     }
 
     pub fn set_quat(&mut self, transform: &Transform, world: Quat, center: Vec3, tilt: bool) {

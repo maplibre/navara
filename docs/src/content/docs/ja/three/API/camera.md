@@ -178,22 +178,24 @@ type CameraOptions = {
   enableSpin?: boolean;
   enableZoom?: boolean;
   enableTilt?: boolean;
+  enableCollisionDetection?: boolean;
 };
 ```
 
 | オプション | 型 | デフォルト | 説明 |
 |---|---|---|---|
 | `autoAdjustNearFar` | `boolean` | `true` | カメラの高度に応じてニア/ファークリッピングプレーンを自動調整する |
-| `minimumZoomDistance` | `number` | 約6,356,752 | ズームや移動でカメラが近づける、地球中心からの最小距離（メートル）。[`exaggeration`](../../../three/material/terrain-material/#exaggeration) によって海面が楕円体より下に移る場合は、沈んだ地形にカメラが届くよう、この下限も同じだけ下がります。 |
+| `minimumZoomDistance` | `number` | 約6,356,752 | ズーム、移動、チルトでカメラが近づける、地球中心からの最小距離（メートル）。[`exaggeration`](../../../three/material/terrain-material/#exaggeration) によって海面が楕円体より下に移る場合は、沈んだ地形にカメラが届くよう、この下限も同じだけ下がります。 |
 | `maximumZoomDistance` | `number` | 約63,567,523 | ズームや移動でカメラが離れられる、地球中心からの最大距離（メートル） |
 | `spinSpeed` | `number` | `2.0` | マウスドラッグによる回転速度の倍率 |
-| `zoomSpeed` | `number` | `0.6` | スクロールホイールとピンチによるズーム速度の倍率。follow モード以外では、1 回の入力でカメラが近づくのは、画面中央の地表（画面中央が地球から外れるときは真下の地表）までの距離の半分までです。ズームアウトでも、その距離は最大 2 倍までしか伸びません。ズームインは、その地表からニアプレーンの距離で止まります。楕円体より下で下を向いているカメラは、1 回のズームアウトで楕円体の上に戻ります。 |
+| `zoomSpeed` | `number` | `0.6` | スクロールホイールとピンチによるズーム速度の倍率。follow モード以外では、1 回の入力でカメラが近づくのは、画面中央の地表（画面中央が地球から外れるときは真下の地表）までの距離の半分までです。ズームアウトでも、その距離は最大 2 倍までしか伸びません。ズームインは、その地表からニアプレーンの距離で止まります。楕円体より下では、1 回の入力で少なくとも地表から 10 m のときと同じだけ動き、ズームアウトはズームインと同じだけ戻ります。ただし、前方でそれより近い地表（楕円体より下の地形）が計測されたときは、その地表までの距離が 1 回の移動量を決めます。`enableCollisionDetection` を `false` にすると、地表付近と地表より下ではこの動きが変わります。 |
 | `spinDuration` | `number` | `500` | マウスドラッグを離した後のスピン慣性の持続時間（ミリ秒） |
 | `zoomDuration` | `number` | `100` | スクロールホイールまたはピンチ 1 回の入力でカメラが移動する時間（ミリ秒）。移動する距離は変わりません。`0` 以下ではすぐに移動します。 |
 | `translateDuration` | `number` | `500` | 移動慣性の持続時間（ミリ秒） |
 | `enableSpin` | `boolean` | `true` | ドラッグ／スワイプによる回転（スピン）を有効にするかどうか |
 | `enableZoom` | `boolean` | `true` | スクロールホイールおよびピンチ／スプレッドによるズームを有効にするかどうか |
 | `enableTilt` | `boolean` | `true` | Ctrl+左ドラッグ、右クリックドラッグ、ダブルスワイプ、回転ジェスチャーによるチルトを有効にするかどうか |
+| `enableCollisionDetection` :since[0.3.2] | `boolean` | `true` | カメラを地面より上に保つかどうか。`true` のとき、カメラは経緯度の位置で読み込まれた地形から少なくともニアプレーンの距離（赤道で高度約 29 km、緯度 35° で約 36 km、極で 50 km より下では 1 m）上に保たれます。ドラッグとその慣性、飛行、follow モード、[`setCamera()`](../threeview-functions/#setcamera)、[`lookAt()`](../threeview-functions/#lookat)、[`flyTo()`](../threeview-functions/#flyto)、[`moveCamera()`](../threeview-functions/#movecamera)、[`rotateAroundAxis()`](../threeview-functions/#rotatearoundaxis) がそれより低い位置へ動かすときは、向きを保ったまま真上に持ち上げます。この持ち上げは地面が必要とするあいだだけです。ドラッグは尾根を越えたあと元の高さに戻り、follow モードはオフセットを保ち、低すぎる位置に置かれたカメラは、より細かい地形で地面が下がると指定された高さまで下ります。follow モード以外では、ホイールやピンチのズーム、新しいドラッグ（前のドラッグの慣性中も含む）、`moveCamera()` は表示中のカメラから動き、[`positionGeographic`](#positiongeographic) もその位置を返します。対象は地形だけで、3D Tiles やモデルは含みません。地形レイヤーがないときと [`cameraFreeLook()`](../threeview-functions/#camerafreelook) のあいだは持ち上げません。follow モード中にこのオプションを `false` にすると、カメラはオフセットの位置に戻ります。スクロールホイールとピンチのズームは画面中央の地表からニアプレーンの距離で止まります。`false` のときはカメラを持ち上げず、ホイールとピンチのズームは地形や模型を通り抜けて地表の下まで動きます。視線上の地表（カメラの前方または後方）から約 10 m 以内では、1 回の入力で 10 m 離れているときと同じだけ動きます。通り抜けた地表の下では、ズームインもズームアウトもその地表までの距離（10 m 以上）に応じて動くため、深くなるにつれて 1 回の移動量が少しずつ大きくなり、ズームアウトも同じように戻ります。前方で計測された地表のほうが近いときは、ズームインはその地表までの距離に応じて動きます。そこでのチルトは同じ距離だけ前方の点を中心に回り、ドラッグの移動量もその距離に応じます。通り抜けた地表が視線の延長線から、その地表までの距離の 10%（地表から 10 m 以内では 0.5 m とその距離の 5% の和）より離れると、その地表は使われなくなります。約 3° を超えるチルトやひねり、カメラをそれだけ横に動かすドラッグの後がこれにあたります。`flyTo`、`moveCamera`、`rotateAroundAxis` などのメソッドでカメラが動いたときも同じです。その後は前方の模型か楕円体までの距離で 1 回の移動量が決まるため、楕円体よりずっと高い地形（山地）の下では 1 回で数百 m 動くことがあります。地平線より上を向いているときも、真下の地表の近くからのズームインは、地表から 10 m 上にいるときと同じだけ動きます。カメラは `minimumZoomDistance` で止まります。既定値では、緯度 35° で楕円体の下約 14 km までで、極に近いほど浅くなります。より深く行くには `minimumZoomDistance` を下げてください。地形の下の模型を表示するには、[`hideUnderground`](../globe/#hideunderground) も `false` にしてください。 |
 
 **Example:**
 
@@ -217,13 +219,19 @@ view.camera.options = {
 view.camera.options = {
   maximumZoomDistance: 6_378_137 + 500_000,
 };
+
+// カメラを地面の下まで動かして地下の模型を見る
+view.camera.options = {
+  enableCollisionDetection: false,
+};
+view.globe.hideUnderground = false;
 ```
 
 ## Events
 
 `ThreeViewCamera` は `EventHandler` を継承し、以下のイベントを発行します。`on()` でサブスクライブし、`off()` でアンサブスクライブします。
 
-ユーザー操作とカメラ移動メソッドは、いずれもイベントを発行します。瞬時に完了する呼び出し（`setCamera()`、`lookAt()`、`rotateAroundAxis()`、`duration: 0` の `flyTo()`）は 1 フレーム内で完了するため、`move` と `moveend` をまとめて発行し、`movestart` は発行しません。各イベントは 1 フレームにつき最大 1 回発行されます。
+ユーザー操作とカメラ移動メソッドは、いずれもイベントを発行します。[`enableCollisionDetection`](#options) だけがカメラを動かしたフレーム（静止したカメラの下で地形が読み込まれ、カメラを持ち上げたり元の高さに下ろしたりしたとき）も、`move` と `moveend` をまとめて発行します。瞬時に完了する呼び出し（`setCamera()`、`lookAt()`、`rotateAroundAxis()`、`duration: 0` の `flyTo()`）は 1 フレーム内で完了するため、`move` と `moveend` をまとめて発行し、`movestart` は発行しません。各イベントは 1 フレームにつき最大 1 回発行されます。
 
 ただし follow モードは例外です。`cameraFollow()` または `cameraFreeLook()` が有効な間、カメラは毎フレーム再配置されますが、これらのイベントは発行されません。追従中のカメラを追跡するには、`positionGeographic` / `orientation` をポーリングしてください（view の `preRender` などで）。
 

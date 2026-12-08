@@ -2,7 +2,7 @@ use bevy_app::prelude::*;
 use bevy_ecs::schedule::IntoScheduleConfigs;
 use bevy_ecs::system::Commands;
 use navara_buffer_store::BufferStorePlugin;
-use navara_camera::CameraPlugin;
+use navara_camera::{CameraPlugin, CameraSet};
 use navara_cesium3dtiles::Cesium3dTilesPlugin;
 use navara_data_requester::DataRequesterPlugin;
 use navara_event::EventPlugin;
@@ -57,6 +57,11 @@ impl bevy_app::Plugin for Plugin {
         app.add_plugins(MvtPlugin);
         app.add_plugins(PmTilesPlugin);
         app.add_plugins(WorkerPlugin);
+
+        // The tile traversals see the camera as this frame's step and lift
+        // left it: between `CameraSet::Update` and `CameraSet::Lift` the
+        // camera stands at the pose asked for, without its lift.
+        app.configure_sets(Update, TileSet.after(CameraSet::Lift));
 
         // The draped-vector traverse reads the terrain quadtree by extent to keep its
         // SSE in step with the terrain's subdivision (like raster). Run it after the
@@ -158,6 +163,31 @@ mod test {
                 .iter()
                 .any(|(_, s)| s.system_type() == TypeId::of::<ApplyDeferred>())
         );
+    }
+
+    /// `then` is declared to run after `first`, not ordered by chance.
+    fn assert_declared_before(schedule: &Schedule, first: impl SystemSet, then: impl SystemSet) {
+        let graph = schedule.graph();
+        let key = |set: bevy_ecs::schedule::InternedSystemSet| {
+            bevy_ecs::schedule::NodeId::Set(graph.system_sets.get_key(set).unwrap())
+        };
+        let (first, then) = (key(first.intern()), key(then.intern()));
+        assert!(
+            graph.dependency().graph().contains_edge(first, then),
+            "{first:?} is not declared to run before {then:?}"
+        );
+    }
+
+    /// The camera's step, the ground under it and its lift run in that
+    /// order, and the tile traversals after them, so no traversal sees the
+    /// camera without its lift.
+    #[test]
+    fn the_tile_traversals_see_the_camera_lifted() {
+        let mut app = crate::App::new();
+        let schedule = update_schedule(&mut app);
+        assert_declared_before(schedule, CameraSet::Update, CameraSet::Ground);
+        assert_declared_before(schedule, CameraSet::Ground, CameraSet::Lift);
+        assert_declared_before(schedule, CameraSet::Lift, TileSet);
     }
 
     #[test]

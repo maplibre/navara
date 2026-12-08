@@ -2370,6 +2370,7 @@ dependencies = [
  "bevy_ecs",
  "bevy_log",
  "instant",
+ "martini",
  "navara_buffer_store",
  "navara_camera",
  "navara_component",

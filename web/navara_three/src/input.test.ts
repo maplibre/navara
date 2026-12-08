@@ -240,7 +240,7 @@ describe("registerInputEvents with the terrain sample cache", () => {
       pickSync,
       () => new Promise<WorldPoint | null>(() => {}),
       () => camera,
-      () => now,
+      { now: () => now },
     );
     const view = setup(
       true,

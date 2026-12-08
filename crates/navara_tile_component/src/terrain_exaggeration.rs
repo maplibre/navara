@@ -2,6 +2,11 @@ use bevy_ecs::prelude::*;
 use navara_layer::TerrainLayer;
 use navara_math::FloatType;
 
+/// The height of the highest ground on Earth (meters above the ellipsoid,
+/// unexaggerated): no terrain the globe draws lies above it, exaggerated
+/// ([`TerrainExaggeration::max_surface_height`]).
+pub const MAX_TERRAIN_HEIGHT: FloatType = 8850.0;
+
 /// Vertical exaggeration of the rendered terrain surface.
 ///
 /// Terrain meshes, the per-vertex height buffers and the heights stored on
@@ -62,6 +67,12 @@ impl TerrainExaggeration {
     /// Monotonic non-decreasing, so it maps a min/max pair to a min/max pair.
     pub fn apply(&self, height: FloatType) -> FloatType {
         (height - self.relative_height) * self.scale + self.relative_height
+    }
+
+    /// The highest the drawn terrain can reach: [`MAX_TERRAIN_HEIGHT`]
+    /// exaggerated.
+    pub fn max_surface_height(&self) -> FloatType {
+        self.apply(MAX_TERRAIN_HEIGHT)
     }
 
     /// Height (never positive) the ellipsoid is shrunk by for horizon culling:

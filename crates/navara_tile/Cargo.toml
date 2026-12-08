@@ -38,3 +38,6 @@ navara_worker.workspace = true
 navara_frame.workspace = true
 navara_fog.workspace = true
 navara_event_store.workspace = true
+
+[dev-dependencies]
+martini.workspace = true

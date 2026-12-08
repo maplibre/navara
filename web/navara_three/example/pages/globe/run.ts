@@ -128,6 +128,20 @@ export async function run() {
   const pane = new Pane();
 
   addCameraControl(view, pane);
+  pane
+    .addButton({
+      title: "Underground mall view",
+    })
+    .on("click", () => {
+      view.setCamera({
+        lng: 139.76547,
+        lat: 35.67894,
+        height: 46,
+        heading: 64.3,
+        pitch: -8,
+        roll: 0,
+      });
+    });
   addDateControl(view, pane);
   addGlobeControl(view, pane);
 
@@ -151,6 +165,7 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
   const PARAMS = {
     color: "#" + colorValue.toString(16).padStart(6, "0"),
     hideUnderground: globe.hideUnderground,
+    enableCollisionDetection: true,
     transparent: true,
     opacity: 0.5,
     wireframe: globe.wireframe,
@@ -177,6 +192,12 @@ const addGlobeControl = (view: ThreeView<CustomDescriptions>, pane: Pane) => {
         if (globe) {
           globe.hideUnderground = v.value;
         }
+      },
+    },
+    {
+      name: "enableCollisionDetection",
+      onChange: (v) => {
+        view.camera.options = { enableCollisionDetection: v.value };
       },
     },
     {

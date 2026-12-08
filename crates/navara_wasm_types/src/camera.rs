@@ -206,7 +206,10 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = autoAdjustNearFar)]
     pub auto_adjust_near_far: Option<bool>,
-    /// The minimum distance (in meters) the camera can zoom in to the Earth surface.
+    /// Minimum distance from the Earth's center (in meters) that zooming,
+    /// moving and tilting can bring the camera to. When the terrain
+    /// exaggeration moves sea level below the ellipsoid, the limit is lowered
+    /// by the same amount so the camera can reach the sunken terrain.
     ///
     /// Default: `WGS84_B_64` (Earth's semi-minor axis, ~6,356,752 meters)
     #[wasm_bindgen(js_name = minimumZoomDistance)]
@@ -225,8 +228,13 @@ pub struct CameraControlUpdateEvent {
     /// one input moves the camera at most half way to the surface at the
     /// center of the view (straight down when the view misses the globe), and
     /// zooming out at most doubles that distance. Zooming in stops at the near
-    /// plane distance from that surface. A camera below the ellipsoid that
-    /// looks down comes back above it with one zoom-out.
+    /// plane distance from that surface. Below the ellipsoid, one input
+    /// moves the camera at least as far as it would 10 m from the surface,
+    /// and a zoom-out moves it back as far as a zoom-in moves it on, unless
+    /// a surface is measured nearer ahead (terrain below the ellipsoid):
+    /// then the distance to it scales the step. With
+    /// `enableCollisionDetection` set to `false`, this changes near the
+    /// surface and below it.
     ///
     /// Default: `0.6`
     #[wasm_bindgen(js_name = zoomSpeed)]
@@ -263,6 +271,44 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = enableTilt)]
     pub enable_tilt: Option<bool>,
+    /// Whether the camera is kept above the ground. With `true`, the camera
+    /// stays at least the near plane distance (1 m below about 29 km at the
+    /// equator, 36 km at latitude 35° and 50 km at the poles) above the
+    /// loaded terrain at its longitude and latitude: where a drag, its
+    /// inertia, a flight, follow mode, `setCamera`, `lookAt`, `flyTo`,
+    /// `moveCamera` or `rotateAroundAxis` would take it lower, it is lifted
+    /// straight up, keeping its orientation. The lift lasts only while the
+    /// ground needs it: a drag rides over a ridge and comes back down, follow
+    /// mode keeps its offset, and a camera placed too low settles down to the
+    /// height asked for once finer terrain lowers the ground. Outside follow
+    /// mode, a wheel or pinch zoom, a new drag (also during the inertia of
+    /// the last one) and `moveCamera` start from the camera shown. Only
+    /// terrain counts, not 3D Tiles or models; without a terrain layer,
+    /// or in free look, the camera is not lifted. In follow mode, switching
+    /// it off puts the camera back at its offset. Scroll wheel and pinch zoom
+    /// stop at the near plane distance from the surface at the center of the
+    /// view. With `false`, the camera is never lifted, and wheel and pinch
+    /// zoom pass terrain and models and go on below the surface, down to
+    /// `minimumZoomDistance`: within about 10 m of the surface on the view
+    /// ray, ahead of the camera or behind it, one input moves the camera as
+    /// far as it would 10 m away. Below a surface it passed, zoom in either
+    /// direction scales with the distance back to that surface (at least
+    /// 10 m), so each step grows gradually with the depth and a zoom-out
+    /// moves back the same way; a zoom-in scales with a surface measured
+    /// ahead instead when that one is nearer. Tilts there turn about a point
+    /// as far ahead, and drags scale with that distance. That surface stops
+    /// counting once it lies off the line of the view by more than 10% of
+    /// the distance back to it (within 10 m of it, 0.5 m plus 5% of that
+    /// distance), as after a tilt or twist of more than about 3° or a drag
+    /// that moves the camera that far sideways, and once a method such as
+    /// `flyTo`, `moveCamera` or `rotateAroundAxis` moves the camera. Then the
+    /// distance to a model ahead or to the ellipsoid sets the step instead.
+    /// Looking above the horizon, a zoom-in near the surface below
+    /// the camera also moves as far as from 10 m above it.
+    ///
+    /// Default: `true`
+    #[wasm_bindgen(js_name = enableCollisionDetection)]
+    pub enable_collision_detection: Option<bool>,
 }
 
 #[wasm_bindgen]
@@ -287,6 +333,26 @@ impl From<CameraControlUpdateEvent> for navara_camera::CameraControlUpdateEvent 
             enable_spin: e.enable_spin,
             enable_zoom: e.enable_zoom,
             enable_tilt: e.enable_tilt,
+            enable_collision_detection: e.enable_collision_detection,
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::CameraControlUpdateEvent;
+
+    /// `enableCollisionDetection` set from JS reaches the camera event as
+    /// set, and an unset one stays unset.
+    #[test]
+    fn camera_control_update_carries_collision_detection() {
+        for enabled in [Some(true), Some(false), None] {
+            let event = CameraControlUpdateEvent {
+                enable_collision_detection: enabled,
+                ..Default::default()
+            };
+            let event = navara_camera::CameraControlUpdateEvent::from(event);
+            assert_eq!(event.enable_collision_detection, enabled);
         }
     }
 }
