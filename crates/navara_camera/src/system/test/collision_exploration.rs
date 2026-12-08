@@ -11,11 +11,14 @@
 //!   orientation, at the larger of the twin's height and the ground plus the
 //!   near plane distance (within 1e-6 m). With collision detection off, in
 //!   follow mode's free look and where the ground is unknown, exactly where
-//!   the twin is. The twin takes the camera's lift as its own where the
-//!   engine commits it: an input that carries a terrain sample, a
-//!   `moveCamera`, collision detection switched off. So a drag, its inertia,
-//!   a flight, auto-rotation and follow mode ride over the ground and come
-//!   back down, and never ratchet the camera up.
+//!   the twin is. The twin takes the camera shown as its own pose where the
+//!   engine commits the lift, outside follow mode: an input that carries a
+//!   terrain sample, a `moveCamera`, collision detection switched off. The
+//!   twin's inertia then goes on from the camera shown (its orbit moves by
+//!   the lift too). So a drag, its inertia, a flight, auto-rotation and
+//!   follow mode ride over the ground and come back down, never ratchet the
+//!   camera up, and a press during inertia, or a click in follow mode, does
+//!   not drop the camera back under the ground or keep it lifted.
 //! - `above_ground`: with collision detection on, outside free look, the
 //!   camera is at least the near plane distance above the ground where it is
 //!   known.
@@ -105,9 +108,12 @@ enum Step {
     },
     /// Follow mode on a target that walks west across the ridge for
     /// `frames` frames, then ends; `free_look` puts the camera at the target.
+    /// A click (a press with a terrain sample, released a frame later) at
+    /// frame `click`.
     Follow {
         free_look: bool,
         frames: u8,
+        click: Option<u8>,
     },
     ToggleCollision,
     /// The ground changes under the camera.
@@ -143,10 +149,17 @@ fn generate_step() -> impl Strategy<Value = Step> {
         1 => any::<bool>().prop_map(|animated| Step::FlyTo { animated }),
         2 => (5u8..60, prop::sample::select(vec![-3i8, 3]))
             .prop_map(|(frames, angle)| Step::AutoRotate { frames, angle }),
-        1 => (any::<bool>(), 5u8..40)
-            .prop_map(|(free_look, frames)| Step::Follow { free_look, frames }),
+        2 => (any::<bool>(), 5u8..40)
+            .prop_flat_map(|(free_look, frames)| {
+                prop::option::of(0..frames).prop_map(move |click| Step::Follow {
+                    free_look,
+                    frames,
+                    click,
+                })
+            }),
         1 => Just(Step::ToggleCollision),
-        3 => prop::sample::select(vec![
+        4 => prop::sample::select(vec![
+            GroundChange::Refine,
             GroundChange::Refine,
             GroundChange::Coarsen,
             GroundChange::Unload,
@@ -213,6 +226,11 @@ reach_states! {
     lift_grew_when_still,
     /// An input with a sample committed a lift.
     committed_by_an_input,
+    /// A press with a sample committed a lift while inertia moved the
+    /// camera.
+    committed_in_inertia,
+    /// A click in follow mode while the follow camera was lifted.
+    clicked_in_follow_while_lifted,
     /// `moveCamera` committed a lift.
     committed_by_move_camera,
     /// Collision detection was switched off while lifted.
@@ -297,24 +315,42 @@ impl Explorer {
             .unwrap_or(0.)
     }
 
-    /// The engine makes the lift the camera's own pose: the twin takes the
-    /// camera shown, which the rules found its own pose lifted, so that
+    /// The engine makes the lift the camera's own pose, outside follow mode
+    /// (the follow target and offset set the pose there): the twin takes
+    /// the camera shown, which the rules found its own pose lifted, so that
     /// both continue from the same bits (a point measured exactly the near
-    /// plane distance ahead stays on the same side of it for both).
+    /// plane distance ahead stays on the same side of it for both). Its
+    /// orbit, which inertia rebuilds the camera from, moves by the lift
+    /// too, so that inertia goes on from the camera shown.
     fn commit(&mut self) {
-        if self.lift == 0. {
+        if self.lift == 0. || self.twin.controller().enable_follow {
             return;
         }
+        if self.coasting() {
+            self.reach.committed_in_inertia = true;
+        }
         let shown = self.rig.camera();
-        let mut cameras = self
-            .twin
-            .app
-            .world_mut()
-            .query_filtered::<&mut Transform, With<CameraMarker>>();
-        *cameras
-            .single_mut(self.twin.app.world_mut())
-            .expect("one camera") = shown;
+        let world = self.twin.app.world_mut();
+        let mut cameras =
+            world.query_filtered::<(&mut Transform, &mut Orbit), With<CameraMarker>>();
+        let (mut transform, mut orbit) = cameras.single_mut(world).expect("one camera");
+        let lifted = shown.translation - transform.translation;
+        let turned = orbit.world_quat * (orbit.horizon_quat * orbit.vertical_quat);
+        orbit.local_position += turned.inverse() * lifted;
+        *transform = shown;
         self.lift = 0.;
+    }
+
+    /// Whether spin or zoom inertia still moves the twin.
+    fn coasting(&mut self) -> bool {
+        let (spin_duration, zoom_duration) = {
+            let controller = self.twin.controller();
+            (controller.spin_duration, controller.zoom_inertia_duration())
+        };
+        let mut inertias = self.twin.app.world_mut().query::<&CameraInertia>();
+        let inertia = inertias.single(self.twin.app.world()).expect("one camera");
+        (inertia.spin_time < spin_duration && inertia.spin != Vec3::ZERO)
+            || (inertia.zoom_time < zoom_duration && inertia.zoom != 0.)
     }
 
     /// The point the frontend measures at the center of the camera shown:
@@ -620,7 +656,11 @@ impl Explorer {
                     }
                 }
             }
-            Step::Follow { free_look, frames } => {
+            Step::Follow {
+                free_look,
+                frames,
+                click,
+            } => {
                 let target = |frame: u8| {
                     Some(Vec3::new(
                         RIDGE_LNG + 0.004 - 0.0002 * f64::from(frame),
@@ -642,6 +682,13 @@ impl Explorer {
                 };
                 self.camera_event(start)?;
                 for frame in 1..frames {
+                    let clicks = click == Some(frame);
+                    if clicks {
+                        if self.lift > 0. && !free_look {
+                            self.reach.clicked_in_follow_while_lifted = true;
+                        }
+                        self.press(MouseButton::Left);
+                    }
                     let event = if free_look {
                         CameraEvent::FollowFreeLook {
                             enabled: true,
@@ -655,6 +702,14 @@ impl Explorer {
                         }
                     };
                     self.camera_event(event)?;
+                    if clicks {
+                        self.each(|rig| {
+                            rig.app
+                                .world_mut()
+                                .resource_mut::<ButtonInput<MouseButton>>()
+                                .release(MouseButton::Left);
+                        });
+                    }
                     if self.lift > 0. {
                         self.reach.lifted_in_follow = true;
                     }

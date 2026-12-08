@@ -19,7 +19,7 @@ use navara_math::{FloatType, Transform, Vec3};
 
 use crate::{
     CameraController, CameraEvent, CameraFrustum, CameraGround, CameraMarker, CameraStatus,
-    CameraStatusType, LiftFrame,
+    CameraStatusType, LiftFrame, Orbit,
 };
 
 /// The camera's systems in `Update`, in this order.
@@ -38,20 +38,23 @@ pub enum CameraSet {
 /// the pose asked for. An input that carries a terrain sample (see
 /// [`CameraController::set_terrain_sample`]), a `moveCamera`
 /// ([`CameraEvent::Translate`]) waiting for this frame and collision
-/// detection switched off commit the lift instead: the camera shown becomes
-/// the pose asked for. Neither marks the `Transform` changed.
+/// detection switched off commit the lift instead, outside follow mode
+/// (whose target and offset set the pose): the camera shown becomes the
+/// pose asked for, and the orbit that inertia rebuilds the camera from moves
+/// with it, so a spin or zoom still coasting goes on from the camera shown.
+/// Neither marks the `Transform` changed.
 pub fn remove_lift(
-    mut cameras: Query<(&mut Transform, &mut CameraController), With<CameraMarker>>,
+    mut cameras: Query<(&mut Transform, &mut CameraController, &mut Orbit), With<CameraMarker>>,
     mut events: MessageReader<CameraEvent>,
 ) {
     let translates = events
         .read()
         .any(|event| matches!(event, CameraEvent::Translate { .. }));
-    for (mut transform, mut controller) in &mut cameras {
+    for (mut transform, mut controller, mut orbit) in &mut cameras {
         let controller = controller.bypass_change_detection();
-        if translates || !controller.enable_collision_detection {
-            controller.lift = 0.;
-        }
+        let commits = std::mem::take(&mut controller.commit_lift)
+            || translates
+            || !controller.enable_collision_detection;
         let shown = *transform;
         // The pose the last frame lifted, as it was: taking the lift off by
         // arithmetic would leave rounding that a drag lifted for many frames
@@ -63,6 +66,18 @@ pub fn remove_lift(
                 ..shown
             },
         };
+        if commits && !controller.enable_follow && controller.lift != 0. {
+            let lifted = shown.translation - asked.translation;
+            let turned = orbit.world_quat * (orbit.horizon_quat * orbit.vertical_quat);
+            orbit.local_position += turned.inverse() * lifted;
+            controller.lift = 0.;
+            controller.lift_frame = Some(LiftFrame {
+                shown,
+                asked: shown,
+                lift: 0.,
+            });
+            continue;
+        }
         if controller.lift != 0. {
             *transform.bypass_change_detection() = asked;
         }

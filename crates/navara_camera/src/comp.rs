@@ -270,6 +270,9 @@ pub struct CameraController {
     /// `moveCamera` and switching collision detection off commit it, making
     /// the camera shown the pose asked for (see [`crate::CameraSet`]).
     pub lift: FloatType,
+    /// An input carrying a terrain sample arrived since the last frame:
+    /// [`crate::remove_lift`] commits the lift.
+    pub(crate) commit_lift: bool,
     /// The camera shown, the pose asked for and the lift: as
     /// [`crate::apply_lift`] left them, for [`crate::remove_lift`] to take
     /// the lift off exactly, then as `remove_lift` found them, for
@@ -324,8 +327,10 @@ impl CameraController {
     /// it has moved from along its view ray since, for the zoom.
     pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
         // The frontend measured the camera shown, which the input then moves
-        // from: the lift becomes the camera's own pose.
-        self.lift = 0.;
+        // from: the lift becomes the camera's own pose at the start of the
+        // next frame (`remove_lift`), outside follow mode.
+        self.commit_lift = true;
+        let camera = &self.pose_moved_from(camera);
         self.keep_passed_sample(camera);
         self.sample_since_move = true;
         self.terrain_sample = point.and_then(|point| {
@@ -340,9 +345,27 @@ impl CameraController {
     /// it again from the sample of a gesture move after a programmatic move
     /// (see [`Self::needs_gesture_sample`]).
     pub fn start_gesture(&mut self, point: Option<Vec3>, camera: &Transform) {
+        let camera = self.pose_moved_from(camera);
         self.gesture_anchor = point.map(|point| (point, (point - camera.translation).length()));
         self.gesture_anchor_moved = false;
         self.gesture_anchor_left_view = false;
+    }
+
+    /// The pose the next frame's step moves from, for the camera `shown`:
+    /// `shown` itself where the lift is committed or there is none, else (in
+    /// follow mode, whose target and offset set the pose) the pose asked
+    /// for, without the lift.
+    pub(crate) fn pose_moved_from(&self, shown: &Transform) -> Transform {
+        if self.lift == 0. || !self.enable_follow {
+            return *shown;
+        }
+        match self.lift_frame {
+            Some(last) if last.shown == *shown => last.asked,
+            _ => Transform {
+                translation: crate::collision::lift_along_normal(shown.translation, -self.lift),
+                ..*shown
+            },
+        }
     }
 
     /// Whether the held gesture takes its point again from the sample its
@@ -532,6 +555,7 @@ impl Default for CameraController {
             surface_behind: None,
             sample_since_move: false,
             lift: 0.,
+            commit_lift: false,
             lift_frame: None,
         }
     }

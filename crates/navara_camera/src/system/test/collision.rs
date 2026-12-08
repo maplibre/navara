@@ -278,6 +278,74 @@ fn orbit_follow_over_a_ridge_keeps_its_offset() {
     }
 }
 
+/// A click in follow mode (a press carries a terrain sample) does not make
+/// the lift the follow pose: past the ridge the camera keeps its offset.
+/// It stayed 103 m higher for good.
+#[test]
+fn a_click_in_follow_mode_keeps_its_offset() {
+    let mut pair = pair(RIDGE);
+    let target = |lng: f64| Some(Vec3::new(lng, 35.5718, 0.));
+    both(&mut pair, |rig| {
+        rig.app.world_mut().write_message(CameraEvent::Follow {
+            enabled: true,
+            target: target(139.841),
+            offset: Some(Vec3::new(0., -100., 30.)),
+        });
+        rig.frame(1000. / 60.);
+    });
+    let mut clicked = false;
+    for frame in 0..60 {
+        let lng = 139.841 - 0.0002 * f64::from(frame);
+        if !clicked && pair.0.controller().lift > 100. {
+            pair.0.send_point(None);
+            clicked = true;
+        }
+        both(&mut pair, |rig| {
+            rig.app.world_mut().write_message(CameraEvent::Follow {
+                enabled: true,
+                target: target(lng),
+                offset: None,
+            });
+            rig.frame(1000. / 60.);
+        });
+        assert_lifted_twin(&mut pair, RIDGE, &format!("frame {frame}"));
+    }
+    assert!(clicked, "the follow camera was never lifted 100 m");
+}
+
+/// A press during the inertia of a drag over the ridge (it carries a
+/// terrain sample) makes the camera shown the pose asked for, and the
+/// inertia goes on from there: the next frame asks for a pose within a
+/// frame's move of the camera shown, not the pose under the ridge. It
+/// asked for a pose 200 m below the camera shown again.
+#[test]
+fn a_press_during_inertia_commits_the_lift_the_inertia_goes_on_from() {
+    let mut rig = rig_over(RIDGE, set_camera(139.841, 50., -10.));
+    let mut frames = 0;
+    while rig.controller().lift < 150. && frames < 60 {
+        rig.drag(0.15);
+        frames += 1;
+    }
+    assert!(rig.controller().lift >= 150., "the drag never rose 150 m");
+    rig.app
+        .world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .release(MouseButton::Left);
+    rig.frame(1000. / 60.);
+    let shown = rig.camera();
+    let lift = rig.controller().lift;
+    assert!(lift > 100., "the coast is no longer lifted");
+    rig.send_point(None);
+    rig.frame(1000. / 60.);
+    let after = rig.camera();
+    let asked = height(&after) - rig.controller().lift;
+    assert!(
+        (asked - height(&shown)).abs() < 20.,
+        "pressed at {} m shown ({lift} m lifted), the next frame asks for {asked} m",
+        height(&shown)
+    );
+}
+
 /// Follow mode's free look puts the camera at its target: it is not
 /// lifted, even inside the ridge.
 #[test]
