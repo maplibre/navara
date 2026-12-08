@@ -73,13 +73,7 @@
         "fill-extrusion-roof-color": {
           "status": "❌"
         },
-        "fill-extrusion-roof-direction": {
-          "status": "❌"
-        },
         "fill-extrusion-roof-height": {
-          "status": "❌"
-        },
-        "fill-extrusion-roof-shape": {
           "status": "❌"
         }
       },
@@ -88,6 +82,12 @@
           "status": "✅"
         },
         "fill-extrusion-rounded-corner-distance": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-shape": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-direction": {
           "status": "❌"
         }
       }
@@ -732,9 +732,6 @@
           "status": "❌"
         }
       }
-    },
-    "canvas": {
-      "status": "❌"
     }
   },
   "expression": {
@@ -879,9 +876,6 @@
     "pitch": {
       "status": "❌"
     },
-    "distance-from-center": {
-      "status": "❌"
-    },
     "let": {
       "status": "✅"
     },
@@ -1012,10 +1006,10 @@
       "status": "❌"
     },
     "interpolate-oklab": {
-      "status": "✅"
+      "status": "⚠️ Evaluated, but `color-relief-color` builds no color ramp from it"
     },
     "interpolate-oklch": {
-      "status": "✅"
+      "status": "⚠️ Evaluated, but `color-relief-color` builds no color ramp from it"
     }
   },
   "root": {
