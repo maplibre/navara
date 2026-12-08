@@ -21,16 +21,12 @@ import {
 import { initializeExample } from "../../../../helpers/initialize";
 import { addPlayer } from "../../../../helpers/player";
 
-import {
-  FLOOD,
-  HAZARD_COLORS,
-  SATELLITE_TILEJSON,
-  ARRIVAL_COLORS,
-} from "./data";
+import { SATELLITE_TILEJSON, SCENARIOS, TURBO } from "./data";
 
-// Simulated hours played per second.
-const PLAY_SPEED = 4;
-const START_HOURS = 24;
+const params = new URLSearchParams(location.search);
+const keys = Object.keys(SCENARIOS) as (keyof typeof SCENARIOS)[];
+const key = keys.find((k) => k === params.get("scenario")) ?? keys[0];
+const scenario = SCENARIOS[key];
 
 const view = new ThreeView<
   DefaultDescriptions | { mesh: TimeSeriesFloodMeshConfig }
@@ -49,8 +45,18 @@ view.attribution?.add([
   TERRAIN_DATASETS.reearthQuantizedMesh,
   TILE_DATASETS.gsiSeamlessphoto,
   TILES_3D_DATASETS.reearthBuildings,
-  FLOOD,
+  scenario,
 ]);
+
+// A mesh draws one series: the page loads again with the other scenario.
+addSwitch(
+  keys.map((k) => SCENARIOS[k].label),
+  keys.indexOf(key),
+  (index) => {
+    params.set("scenario", keys[index]);
+    location.replace(`?${params}`);
+  },
+);
 
 const { sun } = defaultPlugin.addDefaultPhotorealScene();
 sun.update({ sun: { shadowCascadeCount: 2, shadowFar: 1e4 } });
@@ -58,15 +64,11 @@ sun.update({ sun: { shadowCascadeCount: 2, shadowFar: 1e4 } });
 view.addMesh<SkyMeshDesc>({ sky: { envMap: true } });
 view.toneMappingExposure = 10;
 
-view.setCamera({
-  lng: 139.5988,
-  lat: 35.8495,
-  height: 600,
-  heading: 0,
-  pitch: -16,
-  roll: 0,
-});
-view.atmosphere.date = new Date("2024-10-21T00:40:00Z");
+view.setCamera({ ...scenario.camera, roll: 0 });
+// About 10 am local solar time at the camera.
+view.atmosphere.date = new Date(
+  Date.UTC(2024, 9, 21, 10) - (scenario.camera.lng / 15) * 3_600_000,
+);
 
 const terrain = view.addSource({
   type: "quantized-mesh",
@@ -114,8 +116,8 @@ view.addLayer({
 // a fractional frame blends two steps.
 const water = view.addMesh<TimeSeriesFloodMeshDesc>({
   timeSeriesFlood: {
-    url: FLOOD.url,
-    color: new Color().setStyle("#5a3f1c"),
+    url: scenario.url,
+    color: new Color().setStyle(scenario.waterColor),
     opacity: 0.98,
     shallowOpacity: 0.5,
     absorption: 0.6,
@@ -125,53 +127,60 @@ const water = view.addMesh<TimeSeriesFloodMeshDesc>({
     showUnderground: 2,
   },
 });
-// Also emitted when a `colorBy` cannot be shown; the surface stays water then.
-water.ref.on("error", (error) => console.error(error));
+const elapsed = addReadout(scenario.since, "Loading 0%");
+water.ref.on("progress", (fraction) => {
+  elapsed.textContent = `Loading ${Math.round(fraction * 100)}%`;
+});
+let loaded = false;
+water.ref.on("error", (error) => {
+  console.error(error);
+  // After the load, a `colorBy` that cannot be shown; the surface stays water.
+  if (!loaded) elapsed.textContent = "Failed to load";
+});
 
 water.ref.on("load", (series) => {
-  const start = series.times[0].getTime();
-  const end = series.times[series.times.length - 1].getTime();
-  const totalHours = (end - start) / 3_600_000;
-  let hours = START_HOURS;
-  const elapsed = addReadout("After the breach");
-  const showHours = (next: number) => {
-    hours = next;
-    const frame = timeToFrame(series, start + hours * 3_600_000);
+  loaded = true;
+  const origin = Date.parse(scenario.origin);
+  const minutesOf = (time: Date) => (time.getTime() - origin) / 60_000;
+  const first = minutesOf(series.times[0]);
+  const last = minutesOf(series.times[series.times.length - 1]);
+  let minutes = scenario.start;
+  const showMinutes = (next: number) => {
+    minutes = next;
+    const frame = timeToFrame(series, origin + minutes * 60_000);
     water.update({ timeSeriesFlood: { frame } });
-    elapsed.textContent = `${Math.round(hours)} h`;
+    elapsed.textContent =
+      minutes < 120
+        ? `${Math.round(minutes)} min`
+        : `${Math.round(minutes / 60)} h`;
   };
-  showHours(START_HOURS);
+  showMinutes(scenario.start);
 
+  // A gradient over the property's range, leaving its outliers out.
+  const heatmap = (
+    property: string,
+    colors: string[],
+  ): TimeSeriesFloodColorBy => ({
+    property,
+    scale: {
+      type: "linear",
+      stops: colors.map((c, i) => [
+        (series.properties[property].high * i) / (colors.length - 1),
+        new Color().setStyle(c),
+      ]),
+    },
+  });
   const colorings: { label: string; colorBy: TimeSeriesFloodColorBy | null }[] =
     [
       { label: "Water", colorBy: null },
-      {
-        label: "Depth",
-        colorBy: {
-          property: "depth",
-          scale: {
-            type: "threshold",
-            breaks: [0.5, 3, 5, 10, 20],
-            colors: HAZARD_COLORS.map((c) => new Color().setStyle(c)),
-          },
-        },
-      },
-      {
-        // Hours from the breach until the water reached each cell.
-        label: "Arrival",
-        colorBy: {
-          property: "arrival",
-          scale: {
-            type: "linear",
-            stops: ARRIVAL_COLORS.map((c, i) => [
-              (series.properties.arrival.high * i) /
-                (ARRIVAL_COLORS.length - 1),
-              new Color().setStyle(c),
-            ]),
-          },
-        },
-      },
+      { label: "Depth", colorBy: heatmap("depth", TURBO) },
+      // Hours from the first step until the water reached each cell; red first.
+      { label: "Arrival", colorBy: heatmap("arrival", [...TURBO].reverse()) },
     ];
+  // Derived from the flow velocity, for a series that has one.
+  if (series.properties.speed) {
+    colorings.push({ label: "Speed", colorBy: heatmap("speed", TURBO) });
+  }
   addSwitch(
     colorings.map((c) => c.label),
     0,
@@ -181,13 +190,13 @@ water.ref.on("load", (series) => {
 
   let playing = false;
   const player = addPlayer({
-    min: 0,
-    max: totalHours,
+    min: first,
+    max: last,
     step: 0.1,
-    value: hours,
+    value: minutes,
     playing,
     onToggle: (next) => (playing = next),
-    onScrub: showHours,
+    onScrub: showMinutes,
   });
 
   let prevTimestamp: number | undefined;
@@ -195,8 +204,9 @@ water.ref.on("load", (series) => {
     requestAnimationFrame(tick);
     if (playing && prevTimestamp !== undefined) {
       const seconds = Math.min(timestamp - prevTimestamp, 100) / 1000;
-      showHours((hours + seconds * PLAY_SPEED) % totalHours);
-      player.setValue(hours);
+      const next = minutes + seconds * scenario.playSpeed;
+      showMinutes(next > last ? first : next);
+      player.setValue(minutes);
     }
     prevTimestamp = timestamp;
   };
