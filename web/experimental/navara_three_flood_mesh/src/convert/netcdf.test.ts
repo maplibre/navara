@@ -3,7 +3,7 @@
 // jsdom's realm would not see.
 import fc from "fast-check";
 import * as h5wasm from "h5wasm";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import {
   AllocationLimitError,
@@ -305,5 +305,55 @@ describe("unpack", () => {
       );
     expect(await read("u8")).toEqual([255, 3]);
     expect(await read("i8")).toEqual([-127, 4]);
+  });
+});
+
+describe("a netCDF-4 file that opens but fails to read", () => {
+  /** A netCDF-4 file of one variable `x`. */
+  const hdf5File = async () => {
+    const { FS } = await h5wasm.ready;
+    const file = new h5wasm.File("/broken.nc", "w");
+    file.create_dataset({ name: "x", data: new Float32Array([1, 2]) });
+    file.close();
+    const bytes = FS.readFile("/broken.nc") as Uint8Array;
+    FS.unlink("/broken.nc");
+    return bytes;
+  };
+  const failing = (error: string) => () => {
+    throw new Error(error);
+  };
+
+  it.each([
+    ["listing its variables", h5wasm.File.prototype, "keys"],
+    ["opening a variable", h5wasm.File.prototype, "get"],
+    ["reading a variable by index", h5wasm.Dataset.prototype, "slice"],
+  ] as const)(
+    "names the file when %s fails in h5wasm",
+    async (_, prototype, method) => {
+      const bytes = await hdf5File();
+      const target = prototype as unknown as Record<string, () => unknown>;
+      const spy = vi
+        .spyOn(target, method)
+        .mockImplementation(failing("H5 call failed"));
+      try {
+        await expect(
+          withNetcdf(
+            { name: "broken.nc", read: () => bytes.slice() },
+            ({ variables }) => variables.get("x")?.read(0),
+          ),
+        ).rejects.toThrow(/^broken\.nc: .*H5 call failed/);
+      } finally {
+        spy.mockRestore();
+      }
+    },
+  );
+
+  it("leaves an error of the code reading the file as it is", async () => {
+    const bytes = await hdf5File();
+    await expect(
+      withNetcdf({ name: "broken.nc", read: () => bytes.slice() }, () => {
+        throw new Error("the converter's own error");
+      }),
+    ).rejects.toThrow(/^the converter's own error$/);
   });
 });

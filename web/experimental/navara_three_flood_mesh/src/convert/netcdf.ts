@@ -138,10 +138,21 @@ const withHdf5 = async <T>(
       error,
     );
   }
+  // h5wasm's own failures on a file that opened name the file; the errors
+  // `visit` throws pass as they are.
+  const named = <R>(read: () => R): R => {
+    try {
+      return read();
+    } catch (error) {
+      throw errorFrom(`${name}: ${(error as Error).message}`, error);
+    }
+  };
   try {
     const variables = new Map<string, NetcdfVariable>();
-    for (const key of file.keys()) {
-      const dataset = file.get(key);
+    const datasets = named(() =>
+      file.keys().map((key) => [key, file.get(key)] as const),
+    );
+    for (const [key, dataset] of datasets) {
       if (!(dataset instanceof h5wasm.Dataset)) continue;
       const values = (value: unknown) => {
         const numbers = numbersOf(value);
@@ -150,19 +161,23 @@ const withHdf5 = async <T>(
         }
         return numbers;
       };
-      const shape = dataset.shape ?? [];
+      const shape = named(() => dataset.shape ?? []);
       variables.set(key, {
         shape,
-        dimensions: dimensionsOf(dataset, key, shape.length),
-        defaultFill: hdf5Fill(dataset.metadata),
-        attributes: attributesOf(dataset.attrs),
+        dimensions: named(() => dimensionsOf(dataset, key, shape.length)),
+        defaultFill: named(() => hdf5Fill(dataset.metadata)),
+        attributes: named(() => attributesOf(dataset.attrs)),
         read: (k) =>
-          values(k === undefined ? dataset.value : dataset.slice([[k, k + 1]])),
+          values(
+            named(() =>
+              k === undefined ? dataset.value : dataset.slice([[k, k + 1]]),
+            ),
+          ),
       });
     }
     return await visit({
       name,
-      attributes: attributesOf(file.attrs),
+      attributes: named(() => attributesOf(file.attrs)),
       variables,
     });
   } finally {
