@@ -10,13 +10,20 @@
 // is followed by a collapsed <details class="src"> holding those lines, and
 // closed by <!-- /code -->. `rev` reads the file at a commit (the working tree
 // when left out); `mark` highlights the lines added since that commit; `open`
-// shows it unfolded. Run it
-// again after the code moves: it replaces what it wrote before.
+// shows it unfolded. Run it again after the code moves: it replaces what it
+// wrote before.
+//
+// The first fill adds `sha=` to the marker, a hash of the lines it read. When
+// a later run reads other lines from the same range (code added or removed
+// above it), it keeps that marker's snippet as it was, names it on stderr, and
+// exits 1 after writing the rest: fix the range, or delete `sha=` to take the
+// new lines.
 //
 // The lines are syntax-highlighted with Shiki (from `web/navara_three`): each
 // token carries its light color in `color` and its dark one in `--shiki-dark`,
 // which the template's CSS switches with the theme.
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 
@@ -126,6 +133,7 @@ async function snippet(spec) {
     throw new Error(`${path} has no lines ${start}-${end}`);
   }
   const texts = lines.map((tokens) => tokens.map((t) => t.content).join(""));
+  const sha = createHash("sha1").update(texts.join("\n")).digest("hex").slice(0, 8);
   const indent = Math.min(
     ...texts.filter((t) => t.trim()).map((t) => t.match(/^ */)[0].length),
   );
@@ -145,17 +153,34 @@ async function snippet(spec) {
     : "";
   const label = summary ? `<span class="what">${escape(summary)}</span> ` : "";
   const open = "open" in options ? " open" : "";
-  return `<details class="src"${open}><summary>${label}<code>${escape(where)}</code>${at}</summary><pre class="code">${rows}</pre></details>`;
+  const html = `<details class="src"${open}><summary>${label}<code>${escape(where)}</code>${at}</summary><pre class="code">${rows}</pre></details>`;
+  if (options.sha && options.sha !== sha) {
+    return { changed: `${where}: its lines changed since sha=${options.sha} (now ${sha})` };
+  }
+  const marker = options.sha
+    ? spec
+    : spec.replace(/\s*("[^"]*")?\s*$/, (quoted) =>
+        quoted.trim() ? ` sha=${sha} ${quoted.trim()}` : ` sha=${sha}`,
+      );
+  return { marker, html };
 }
 
 const MARKER =
   /<!-- code: (.*?) -->(?:<details class="src"[^>]*>[\s\S]*?<\/details><!-- \/code -->)?/g;
 const page = readFileSync(file, "utf8");
 const specs = [...page.matchAll(MARKER)].map((match) => match[1]);
-const html = await Promise.all(specs.map(snippet));
+const results = await Promise.all(specs.map(snippet));
 let i = 0;
 writeFileSync(
   file,
-  page.replace(MARKER, () => `<!-- code: ${specs[i]} -->${html[i++]}<!-- /code -->`),
+  page.replace(MARKER, (whole) => {
+    const { marker, html } = results[i++];
+    return html ? `<!-- code: ${marker} -->${html}<!-- /code -->` : whole;
+  }),
 );
-console.log(`${specs.length} snippets`);
+const changed = results.filter((r) => r.changed).map((r) => r.changed);
+for (const message of changed) {
+  console.error(`${message}: kept as it was; fix the range, or delete sha= to take the new lines`);
+}
+console.log(`${specs.length - changed.length} snippets filled, ${changed.length} kept`);
+if (changed.length > 0) process.exitCode = 1;

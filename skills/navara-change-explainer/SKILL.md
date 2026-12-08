@@ -166,6 +166,11 @@ caption in `<div class="srcs">`, never in a table cell: an opened snippet
 would widen the table. Run the script again after the code moves: it
 replaces what it wrote, and stops at a range the file no longer has.
 
+The first fill adds `sha=` to each marker, a hash of the lines it read. When
+code added or removed above a range brings other lines into it, the next run
+keeps that snippet as it was, names it, and exits 1. Move the range to the
+lines meant, or delete `sha=` to take the new lines.
+
 ## Statecharts
 
 Draw what the reader sees, following the

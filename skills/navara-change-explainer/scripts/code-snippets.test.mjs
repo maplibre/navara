@@ -17,6 +17,10 @@
 //                                         have, and leaves the page as it was"
 //   every token left plain             -> "colors the tokens of a known
 //                                         language, not of an unknown one"
+//   `sha=` not compared                -> "keeps a snippet whose lines changed
+//                                         since it was filled, and fails"
+//   `sha=` not written on a first fill -> "records a hash of the lines on the
+//                                         first fill"
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -149,7 +153,7 @@ describe("code-snippets", () => {
     );
     assert.equal(added.page.match(/<details /g).length, 2);
     assert.equal(added.page.match(/<!-- \/code -->/g).length, 2);
-    assert.match(added.page, /^<p>a<\/p><!-- code: walk\.ts:1-2 -->/);
+    assert.match(added.page, /^<p>a<\/p><!-- code: walk\.ts:1-2 sha=[0-9a-f]{8} -->/);
     assert.match(added.page, /<p>b<\/p>$/);
   });
 
@@ -164,5 +168,29 @@ describe("code-snippets", () => {
   it("colors the tokens of a known language, not of an unknown one", () => {
     assert.match(fill("<!-- code: walk.ts:1 -->").page, /<span style="color:#[0-9A-F]{6};--shiki-dark:#[0-9A-F]{6}">export<\/span>/);
     assert.doesNotMatch(fill("<!-- code: notes.txt:1-2 -->").page, /style=/);
+  });
+  it("records a hash of the lines on the first fill", () => {
+    const { page } = fill('<!-- code: walk.ts:1 open "the head" -->');
+    assert.match(page, /^<!-- code: walk\.ts:1 open sha=[0-9a-f]{8} "the head" -->/);
+  });
+
+  it("keeps a snippet whose lines changed since it was filled, and fails", () => {
+    const first = fill("<!-- code: walk.ts:5-6 -->");
+    // A line added above the range moves other lines into it.
+    writeFileSync(join(first.dir, "walk.ts"), `// header\n${V2}`);
+    const again = fill(first.page + "<!-- code: notes.txt:1 -->", first.dir);
+    assert.equal(again.result.status, 1);
+    assert.match(again.result.stderr, /walk\.ts:5-6: its lines changed since sha=/);
+    assert.ok(again.page.startsWith(first.page), "the changed snippet is kept");
+    assert.match(again.page, /notes\.txt:1 sha=[0-9a-f]{8} -->/, "the others still fill");
+    const taken = fill(again.page.replace(/ sha=[0-9a-f]{8}/, ""), first.dir);
+    assert.equal(taken.result.status, 0, taken.result.stderr);
+    assert.deepEqual(
+      rows(taken.page).map(([n, text]) => [n, text]),
+      [
+        [5, "  // added"],
+        [6, "}"],
+      ],
+    );
   });
 });
