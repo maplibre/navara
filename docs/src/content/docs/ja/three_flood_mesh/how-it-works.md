@@ -3,7 +3,7 @@ title: 仕組み
 description: TimeSeriesFloodMeshDesc が洪水の時系列を保持して描画する仕組み（データ形式、プロパティ、流れ、GPU メモリ）
 sidebar:
   order: 2
-since: nightly
+since: 0.3.2
 ---
 
 洪水の時系列は、緯度経度の等間隔格子上の水面の高さの時系列です。`loadTimeSeriesFlood` はこれを Zarr グループから読み、水が一度でも届くノード（一度でも浸水するセルとその隣のセル）だけを保持します。すべてのフレームを一度に GPU へ送るので、[TimeSeriesFloodMeshDesc](../api/time-series-flood-mesh-desc/) の `frame` を変えても再読み込みや再構築は行われません。2 つのフレームの間では、両方の高さを混ぜ、汀線を各フレームの汀線までの距離に沿って動かします（[frame](../api/time-series-flood-mesh-desc/#frame) を参照）。

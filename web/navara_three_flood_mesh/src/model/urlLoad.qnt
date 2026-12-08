@@ -25,7 +25,7 @@
 // file, regenerate them (this also checks the invariant and counts the
 // observations), from the repository root:
 //
-//   node scripts/quint-traces.mjs web/experimental/navara_three_flood_mesh/src/model/urlLoad.qnt \
+//   node scripts/quint-traces.mjs web/navara_three_flood_mesh/src/model/urlLoad.qnt \
 //     --main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected \
 //     --seed 7 --traces 300 --steps 15
 module urlLoad {

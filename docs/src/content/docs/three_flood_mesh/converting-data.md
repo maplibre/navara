@@ -3,7 +3,7 @@ title: Converting Data
 description: Writing the Zarr group TimeSeriesFloodMeshDesc reads from flood simulation output, with the navara-flood-zarr command or the convert API.
 sidebar:
   order: 4
-since: nightly
+since: 0.3.2
 ---
 
 The `@navaramap/three-flood-mesh/convert` entry writes the Zarr group this package reads, with a precomputed `signed_distance`. It runs in browsers and Node alike and needs neither `three` nor `@navaramap/three`. The inputs are files read on demand: a browser `File`, or a `{ name, read }` pair. The output is an empty, writable zarrita store, such as a `Map` in the browser or a `FileSystemStore` in Node. The `navara-flood-zarr` command (Node) runs the converters over paths, as a configuration file says (see [The Command](#the-command)). The browser entry `@navaramap/three-flood-mesh` includes neither.
@@ -53,7 +53,7 @@ It prints what the converter wrote, and replaces the group at `output` only once
 # With the package installed:
 npx navara-flood-zarr flood.json
 # Without:
-npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
 ```
 
 A module that imports from `@navaramap/three-flood-mesh/convert`, such as one exporting a `VerticalDatum`, needs the package installed in the project. Node looks for that import from the module's own directory upward, where a one-off `npx -p` run has not installed it.

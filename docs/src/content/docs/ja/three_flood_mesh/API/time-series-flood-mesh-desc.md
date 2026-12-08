@@ -3,7 +3,7 @@ title: TimeSeriesFloodMeshDesc
 description: 時系列の洪水の水面を描画するメッシュ Descriptor
 sidebar:
   order: 1
-since: nightly
+since: 0.3.2
 ---
 
 `TimeSeriesFloodMeshDesc` クラスは、洪水シミュレーションの結果のように時間とともに変化する水面を描画するメッシュです。緯度経度の等間隔格子上の水面の高さの時系列を、[Zarr](https://zarr.dev/) ストアから `loadTimeSeriesFlood` で読み込むか、`url` を指定してメッシュ自身に Worker で読み込ませます。すべてのフレームを GPU 上に保持するので、`frame` を変えても再読み込みや再構築は行われません。

@@ -2,7 +2,7 @@ import path from "path";
 
 import { defineConfig, normalizePath } from "vite";
 
-import { commonConfig, composePlugins } from "../../vite.config.common";
+import { commonConfig, composePlugins } from "../vite.config.common";
 
 export default defineConfig((env) => {
   const common = commonConfig("NavaraThreeFloodMesh", env);
@@ -15,7 +15,7 @@ export default defineConfig((env) => {
       ...common.resolve,
       // The depth-convention chunks, inlined `?raw`.
       alias: {
-        "@shaders": normalizePath(path.resolve(__dirname, "../../../shaders")),
+        "@shaders": normalizePath(path.resolve(__dirname, "../../shaders")),
       },
     },
     // One file with the Zarr reader and its compressors inlined: an app's

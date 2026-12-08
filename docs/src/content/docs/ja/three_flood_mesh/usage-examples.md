@@ -3,7 +3,7 @@ title: 使用例
 description: TimeSeriesFloodMeshDesc で洪水の時系列を再生・読み込み・切り替えるレシピ
 sidebar:
   order: 3
-since: nightly
+since: 0.3.2
 ---
 
 ## 洪水シミュレーションの再生

@@ -3,7 +3,7 @@ title: 洪水データの作り方
 description: 洪水シミュレーションの出力を種類ごとに例を挙げて時系列に変換する
 sidebar:
   order: 5
-since: nightly
+since: 0.3.2
 ---
 
 `loadTimeSeriesFlood` は、緯度経度の等間隔格子上の水面の高さを持つ Zarr グループを読みます。そのグループを洪水シミュレーションの出力から書き出すのが `navara-flood-zarr` コマンドです。このページでは、入力の種類ごとに例を挙げて、元のファイルからビューアで再生できる時系列までを説明します。オプションの一覧は [変換関数](../api/converters/) にあります。
@@ -32,7 +32,7 @@ since: nightly
 3. コマンドを実行します。
 
    ```sh
-   npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+   npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
    ```
 
 4. 表示されるレポート（[レポートの見方](#レポートの見方) を参照）を読み、格子・フレーム数・GPU メモリがおかしければオプションを調整します。

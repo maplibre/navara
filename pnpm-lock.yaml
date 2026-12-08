@@ -192,64 +192,6 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
 
-  web/experimental/navara_three_flood_mesh:
-    dependencies:
-      '@navaramap/engine-api':
-        specifier: workspace:*
-        version: link:../../wasm/navara_engine_api
-      '@zarrita/storage':
-        specifier: 0.2.1
-        version: 0.2.1
-      delaunator:
-        specifier: 5.1.0
-        version: 5.1.0
-      earcut:
-        specifier: 3.2.4
-        version: 3.2.4
-      zarrita:
-        specifier: 0.7.7
-        version: 0.7.7
-    devDependencies:
-      '@navaramap/three':
-        specifier: workspace:*
-        version: link:../../navara_three
-      '@navaramap/three-default-descs':
-        specifier: workspace:*
-        version: link:../../navara_three_default_descs
-      '@navaramap/three-default-plugin':
-        specifier: workspace:*
-        version: link:../../navara_three_default_plugin
-      '@navaramap/three-plugins':
-        specifier: workspace:*
-        version: link:../../navara_three_plugins
-      '@navaramap/three-testing':
-        specifier: workspace:*
-        version: link:../navara_three_testing
-      '@types/earcut':
-        specifier: 3.2.4
-        version: 3.2.4
-      '@types/node':
-        specifier: 26.6.11
-        version: 26.6.11
-      '@types/three':
-        specifier: 0.187.0
-        version: 0.187.0
-      fast-check:
-        specifier: 4.11.0
-        version: 4.11.0
-      h5wasm:
-        specifier: 0.10.3
-        version: 0.10.3
-      postprocessing:
-        specifier: 6.39.6
-        version: 6.39.6(three@0.187.0)
-      sharp:
-        specifier: 0.35.6
-        version: 0.35.6(@types/node@26.6.11)
-      three:
-        specifier: 0.187.0
-        version: 0.187.0
-
   web/experimental/navara_three_testing:
     dependencies:
       vite:
@@ -710,6 +652,64 @@ importers:
       '@navaramap/three':
         specifier: workspace:*
         version: link:../navara_three
+
+  web/navara_three_flood_mesh:
+    dependencies:
+      '@navaramap/engine-api':
+        specifier: workspace:*
+        version: link:../wasm/navara_engine_api
+      '@zarrita/storage':
+        specifier: 0.2.1
+        version: 0.2.1
+      delaunator:
+        specifier: 5.1.0
+        version: 5.1.0
+      earcut:
+        specifier: 3.2.4
+        version: 3.2.4
+      zarrita:
+        specifier: 0.7.7
+        version: 0.7.7
+    devDependencies:
+      '@navaramap/three':
+        specifier: workspace:*
+        version: link:../navara_three
+      '@navaramap/three-default-descs':
+        specifier: workspace:*
+        version: link:../navara_three_default_descs
+      '@navaramap/three-default-plugin':
+        specifier: workspace:*
+        version: link:../navara_three_default_plugin
+      '@navaramap/three-plugins':
+        specifier: workspace:*
+        version: link:../navara_three_plugins
+      '@navaramap/three-testing':
+        specifier: workspace:*
+        version: link:../experimental/navara_three_testing
+      '@types/earcut':
+        specifier: 3.2.4
+        version: 3.2.4
+      '@types/node':
+        specifier: 26.6.11
+        version: 26.6.11
+      '@types/three':
+        specifier: 0.187.0
+        version: 0.187.0
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
+      h5wasm:
+        specifier: 0.10.3
+        version: 0.10.3
+      postprocessing:
+        specifier: 6.39.6
+        version: 6.39.6(three@0.187.0)
+      sharp:
+        specifier: 0.35.6
+        version: 0.35.6(@types/node@26.6.11)
+      three:
+        specifier: 0.187.0
+        version: 0.187.0
 
   web/navara_three_plugins:
     dependencies:

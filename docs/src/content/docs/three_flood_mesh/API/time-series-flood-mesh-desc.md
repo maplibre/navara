@@ -3,7 +3,7 @@ title: TimeSeriesFloodMeshDesc
 description: Mesh descriptor that draws a time series of flood water surfaces.
 sidebar:
   order: 1
-since: nightly
+since: 0.3.2
 ---
 
 The `TimeSeriesFloodMeshDesc` class is a mesh descriptor that draws a water surface changing over time, such as the result of a flood simulation. It reads a time series of water-surface heights on a regular latitude/longitude grid from a [Zarr](https://zarr.dev/) store, with `loadTimeSeriesFlood` or, given a `url`, by itself in a worker. Every frame is kept on the GPU, so changing `frame` does not reload or rebuild anything.

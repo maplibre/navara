@@ -1,7 +1,7 @@
-import type { DevPageMeta } from "../../../navara_three/example/helpers/devPageMeta";
+import type { DevPageMeta } from "../../navara_three/example/helpers/devPageMeta";
 
 export default {
-  covers: ["web/experimental/navara_three_flood_mesh/src/**"],
+  covers: ["web/navara_three_flood_mesh/src/**"],
   lookFor:
     "The example plays each dataset's flood with its colorings, time slider and pick panel. `/probe.html` shows the synthetic series of `probeFixture.ts` straight down, colored by `kind` or `value`; `node example/probeCheck.mjs <origin>` compares its colors at the cell centers with sampleTimeSeriesFlood and checks that deleting and adding the mesh gives its textures back.",
   params: {

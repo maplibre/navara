@@ -3,7 +3,7 @@ title: Usage Examples
 description: Recipes for playing, loading, and switching flood series with TimeSeriesFloodMeshDesc.
 sidebar:
   order: 3
-since: nightly
+since: 0.3.2
 ---
 
 ## Playing a Flood Simulation

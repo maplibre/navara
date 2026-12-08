@@ -3,7 +3,7 @@ title: Converters
 description: Options of convertRasters, convertMesh and convertPolygons from @navaramap/three-flood-mesh/convert.
 sidebar:
   order: 3
-since: nightly
+since: 0.3.2
 ---
 
 ## Common Options

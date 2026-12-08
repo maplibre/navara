@@ -111,7 +111,7 @@ the first nightly or release that includes a new `@navaramap/*` package
 
 ## Experimental packages
 
-Packages under `web/experimental/` (e.g. `@navaramap/three-flood-mesh`) are
+Packages under `web/experimental/` (e.g. `@navaramap/three-testing`) are
 published in nightlies only, at the nightly version.
 
 - **Built with the workspace**: they depend on Navara with `workspace:*`,
