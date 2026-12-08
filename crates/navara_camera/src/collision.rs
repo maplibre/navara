@@ -73,7 +73,7 @@ pub fn remove_lift(
 /// nothing moved and whose lift stayed is left as the frame found it, its
 /// `Transform` not marked changed; a frame whose only move is a change of the
 /// lift (finer terrain landing under a still camera) reports
-/// [`CameraStatusType::Change`].
+/// [`CameraStatusType::Change`], except in follow mode, which reports none.
 #[allow(clippy::type_complexity)]
 pub fn apply_lift(
     mut cameras: Query<
@@ -109,7 +109,8 @@ pub fn apply_lift(
                     // put in place without marking it.
                     transform.set_changed();
                 }
-                if unmoved && status.status.is_empty() {
+                // Follow mode moves the camera without reporting it.
+                if unmoved && status.status.is_empty() && !controller.enable_follow {
                     status.status.push(CameraStatusType::Change);
                 }
             }

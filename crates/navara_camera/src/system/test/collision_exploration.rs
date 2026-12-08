@@ -23,8 +23,9 @@
 //!   `Transform` unmarked and the ground and the lift as they were leaves
 //!   the camera's `Transform` unmarked too.
 //! - `lift_reports_a_change`: a frame in which only the lift changed (the
-//!   twin did not move) reports `Change` when the twin reports nothing;
-//!   otherwise the camera reports what its twin does.
+//!   twin did not move) reports `Change` when the twin reports nothing,
+//!   outside follow mode (which reports nothing); otherwise the camera
+//!   reports what its twin does.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera collision_exploration`.
@@ -479,12 +480,14 @@ impl Explorer {
             self.reach.idle_checked_while_lifted |= lift > 0.;
         }
         let (statuses, twin_statuses) = (self.rig.statuses(), self.twin.statuses());
-        let expected = if twin_still && lift_changed && twin_statuses.is_empty() {
+        let following = self.twin.controller().enable_follow;
+        let expected = if twin_still && lift_changed && twin_statuses.is_empty() && !following {
             vec![CameraStatusType::Change]
         } else {
             twin_statuses
         };
-        let rounding = twin_still && !lift_changed && lift != lift_before && expected.is_empty();
+        let rounding =
+            twin_still && !lift_changed && lift != lift_before && expected.is_empty() && !following;
         if statuses != expected && !(rounding && statuses == [CameraStatusType::Change]) {
             return Err(format!(
                 "lift_reports_a_change: reported {statuses:?}, expected {expected:?}"
