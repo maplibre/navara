@@ -269,10 +269,21 @@ pub struct CameraControlUpdateEvent {
     /// Default: `true`
     #[wasm_bindgen(js_name = enableTilt)]
     pub enable_tilt: Option<bool>,
-    /// Whether the camera is kept from passing through the surface. With
-    /// `true`, scroll wheel and pinch zoom stop at the near plane distance
-    /// from the surface at the center of the view. With `false`, they pass
-    /// terrain and models and go on below the surface, down to
+    /// Whether the camera is kept above the ground. With `true`, the camera
+    /// stays at least the near plane distance (1 m up to about 50 km) above
+    /// the loaded terrain at its longitude and latitude: where a drag, its
+    /// inertia, a flight, follow mode, `setCamera`, `lookAt`, `flyTo`,
+    /// `moveCamera` or `rotateAroundAxis` would take it lower, it is lifted
+    /// straight up, keeping its orientation. The lift lasts only while the
+    /// ground needs it: a drag rides over a ridge and comes back down, follow
+    /// mode keeps its offset, and a camera placed too low settles down to the
+    /// height asked for once finer terrain lowers the ground. A wheel or
+    /// pinch zoom, a new drag and `moveCamera` start from the camera shown.
+    /// Only terrain counts, not 3D Tiles or models; without a terrain layer,
+    /// or in free look, the camera is not lifted. Scroll wheel and pinch zoom
+    /// stop at the near plane distance from the surface at the center of the
+    /// view. With `false`, the camera is never lifted, and wheel and pinch
+    /// zoom pass terrain and models and go on below the surface, down to
     /// `minimumZoomDistance`: within about 10 m of the surface on the view
     /// ray, ahead of the camera or behind it, one input moves the camera as
     /// far as it would 10 m away. Below a surface it passed, zoom in either

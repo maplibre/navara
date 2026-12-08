@@ -480,7 +480,7 @@ if (saved) view.setCamera(JSON.parse(saved));
 
 ### setCamera()
 
-Sets the camera position and orientation without animation. The engine applies it on the next frame, so [`getCamera()`](#getcamera) returns the old camera until then.
+Sets the camera position and orientation without animation. The engine applies it on the next frame, so [`getCamera()`](#getcamera) returns the old camera until then. With [`enableCollisionDetection`](../camera/#options) on (the default), a position below the loaded terrain is shown the near plane distance above it, and the camera settles down to the height given once finer terrain lowers the ground there.
 
 **Syntax:**
 
@@ -541,7 +541,7 @@ view.setCamera({
 
 ### moveCamera()
 
-Moves the camera in the specified direction by the specified amount.
+Moves the camera in the specified direction by the specified amount. It moves from the camera shown, which [`enableCollisionDetection`](../camera/#options) can have lifted above the terrain, and keeps it above the terrain.
 
 **Syntax:**
 
@@ -782,7 +782,7 @@ view.lookAt(
 
 ### cameraFollow()
 
-Enables or disables camera follow mode. When enabled, the camera moves centered on the specified target position.
+Enables or disables camera follow mode. When enabled, the camera moves centered on the specified target position. With [`enableCollisionDetection`](../camera/#options) on, the camera rides over terrain in its way and keeps its offset.
 
 **Syntax:**
 
@@ -816,7 +816,7 @@ view.cameraFollow(false);
 
 ### cameraFreeLook()
 
-Enables or disables position-locked free-look. The camera stays planted at the target position while mouse drag rotates orientation in place. Useful for first-person-view "look around" controls where the eye must not move.
+Enables or disables position-locked free-look. The camera stays planted at the target position while mouse drag rotates orientation in place. Useful for first-person-view "look around" controls where the eye must not move. [`enableCollisionDetection`](../camera/#options) does not lift it: the target sets its height.
 
 **Syntax:**
 
