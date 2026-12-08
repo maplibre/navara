@@ -313,6 +313,55 @@ fn a_click_in_follow_mode_keeps_its_offset() {
     assert!(clicked, "the follow camera was never lifted 100 m");
 }
 
+/// Switching collision detection off while follow mode's camera is
+/// lifted over the ridge puts the camera at its follow pose in the next
+/// frame, inside the ridge, and commits nothing into the offset: past the
+/// ridge it keeps its offset.
+#[test]
+fn switching_collision_detection_off_in_follow_mode_puts_the_camera_at_its_offset() {
+    let mut pair = pair(RIDGE);
+    let target = |lng: f64| Some(Vec3::new(lng, 35.5718, 0.));
+    both(&mut pair, |rig| {
+        rig.app.world_mut().write_message(CameraEvent::Follow {
+            enabled: true,
+            target: target(139.841),
+            offset: Some(Vec3::new(0., -100., 30.)),
+        });
+        rig.frame(1000. / 60.);
+    });
+    let mut switched = None;
+    for frame in 0..60 {
+        let lng = 139.841 - 0.0002 * f64::from(frame);
+        if switched.is_none() && pair.0.controller().lift > 100. {
+            switched = Some(height(&pair.0.camera()));
+            both(&mut pair, |rig| {
+                rig.controller().enable_collision_detection = false;
+            });
+        }
+        both(&mut pair, |rig| {
+            rig.app.world_mut().write_message(CameraEvent::Follow {
+                enabled: true,
+                target: target(lng),
+                offset: None,
+            });
+            rig.frame(1000. / 60.);
+        });
+        if switched.is_some() {
+            assert_eq!(
+                pair.0.camera(),
+                pair.1.camera(),
+                "frame {frame}: switched off at {switched:?} m"
+            );
+            assert_eq!(pair.0.controller().lift, 0.);
+        }
+    }
+    assert!(
+        switched.is_some(),
+        "the follow camera was never lifted 100 m"
+    );
+    assert!((height(&pair.0.camera()) - 30.).abs() < 1e-3);
+}
+
 /// A press during the inertia of a drag over the ridge (it carries a
 /// terrain sample) makes the camera shown the pose asked for, and the
 /// inertia goes on from there: the next frame asks for a pose within a

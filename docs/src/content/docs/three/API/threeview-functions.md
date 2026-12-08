@@ -816,7 +816,7 @@ view.cameraFollow(false);
 
 ### cameraFreeLook()
 
-Enables or disables position-locked free-look. The camera stays planted at the target position while mouse drag rotates orientation in place. Useful for first-person-view "look around" controls where the eye must not move. [`enableCollisionDetection`](../camera/#options) does not lift it: the target sets its height.
+Enables or disables position-locked free-look. The camera stays planted at the target position while mouse drag rotates orientation in place. Useful for first-person-view "look around" controls where the eye must not move. [`enableCollisionDetection`](../camera/#options) does not lift it.
 
 **Syntax:**
 

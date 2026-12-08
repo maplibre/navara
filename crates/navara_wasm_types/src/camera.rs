@@ -231,8 +231,8 @@ pub struct CameraControlUpdateEvent {
     /// plane distance from that surface. Below the ellipsoid, one input
     /// moves the camera at least as far as it would 10 m from the surface,
     /// and a zoom-out moves it back as far as a zoom-in moves it on, unless
-    /// a surface is measured nearer ahead (terrain below the ellipsoid),
-    /// which bounds a zoom-in. With
+    /// a surface is measured nearer ahead (terrain below the ellipsoid):
+    /// then the distance to it scales the step. With
     /// `enableCollisionDetection` set to `false`, this changes near the
     /// surface and below it.
     ///
@@ -284,7 +284,8 @@ pub struct CameraControlUpdateEvent {
     /// mode, a wheel or pinch zoom, a new drag (also during the inertia of
     /// the last one) and `moveCamera` start from the camera shown. Only
     /// terrain counts, not 3D Tiles or models; without a terrain layer,
-    /// or in free look, the camera is not lifted. Scroll wheel and pinch zoom
+    /// or in free look, the camera is not lifted. In follow mode, switching
+    /// it off puts the camera back at its offset. Scroll wheel and pinch zoom
     /// stop at the near plane distance from the surface at the center of the
     /// view. With `false`, the camera is never lifted, and wheel and pinch
     /// zoom pass terrain and models and go on below the surface, down to
