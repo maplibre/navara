@@ -274,8 +274,13 @@ pub struct CameraControlUpdateEvent {
     /// terrain and models and go on below the surface, down to
     /// `minimumZoomDistance`: within about 10 m of the surface on the view
     /// ray, ahead of the camera or behind it, one input moves the camera as
-    /// far as it would 10 m away, and a zoom-out from below moves back the
-    /// same way. Looking above the horizon, a zoom-in near the surface below
+    /// far as it would 10 m away. Below a surface it passed, zoom in either
+    /// direction scales with the distance back to that surface (at least
+    /// 10 m), so each step grows gradually with the depth and a zoom-out
+    /// moves back the same way, until a surface measured ahead bounds a
+    /// zoom-in; once the view turns or the camera moves other than by zoom,
+    /// the distance to a model ahead or to the ellipsoid sets the step
+    /// instead. Looking above the horizon, a zoom-in near the surface below
     /// the camera also moves as far as from 10 m above it.
     ///
     /// Default: `true`

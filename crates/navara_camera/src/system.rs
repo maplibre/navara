@@ -248,7 +248,7 @@ pub fn update(
         handle_zoom(
             &transform,
             &mut orbit,
-            &controller,
+            &mut controller,
             frustum,
             &mut inertia,
             &mut mw,
@@ -957,7 +957,7 @@ fn rotate(
 fn handle_zoom(
     transform: &Transform,
     orbit: &mut Orbit,
-    controller: &CameraController,
+    controller: &mut CameraController,
     frustum: &CameraFrustum,
     inertia: &mut CameraInertia,
     mw: &mut MessageReader<MouseWheel>,
@@ -990,6 +990,14 @@ fn handle_zoom(
 
     let zoom = zoom as f64;
     let zooms_in = zoom * controller.zoom_speed < 0.;
+    // Without collision detection, the point measured that a zoom carried the
+    // camera past stands for the surface behind it.
+    controller.keep_passed_sample(transform);
+    let passed = if controller.enable_collision_detection {
+        None
+    } else {
+        controller.passed_surface(transform)
+    };
     let ellipsoid = surface_distance(transform, WGS84_64);
     // Without collision detection a zoom passes the point measured, and from
     // there on scales as if nothing was measured.
@@ -1023,6 +1031,20 @@ fn handle_zoom(
         }
         (_, surface) => surface,
     };
+    // The surface the camera passed scales the zoom both ways from behind, as
+    // the ellipsoid does from below, until a surface measured ahead bounds a
+    // zoom-in; a zoom-out that brings the camera back in front of it makes it
+    // a point ahead again.
+    let surface = match passed {
+        Some(along) if along <= 0. => match sample {
+            Some(SampleDistance::Near(ahead)) if zooms_in => SurfaceDistance::Ahead(ahead),
+            _ => SurfaceDistance::Behind(-along),
+        },
+        Some(along) if !matches!(sample, Some(SampleDistance::Near(_))) => {
+            SurfaceDistance::Ahead(along)
+        }
+        _ => surface,
+    };
     let mut distance = surface.meters();
     if let SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) = surface
         && zooms_in
@@ -1034,7 +1056,9 @@ fn handle_zoom(
     // nothing. A zoom-out along a view ray that misses the globe (looking up,
     // toward the sky or a facade) keeps the distance as it is, so it moves
     // the camera back and down no further than with collision detection.
-    let floored = zooms_in || !matches!(ellipsoid, SurfaceDistance::Down(_));
+    let floored = zooms_in
+        || !matches!(ellipsoid, SurfaceDistance::Down(_))
+        || matches!(surface, SurfaceDistance::Behind(_));
     let least = if !controller.enable_collision_detection && floored {
         PASS_THROUGH_MIN_DISTANCE
     } else {
@@ -1065,7 +1089,9 @@ fn zoom_in_clearance(frustum: &CameraFrustum) -> f64 {
 }
 
 /// Whether the camera has passed the point the frontend last measured: it
-/// lies behind the camera.
+/// lies behind the camera (off the view ray's line, once the view turned;
+/// on it, [`CameraController::keep_passed_sample`] keeps it as the surface
+/// behind the camera).
 fn passed_sample(controller: &CameraController, transform: &Transform) -> bool {
     controller
         .terrain_sample
@@ -4259,13 +4285,14 @@ mod test {
     }
 
     /// Once a zoom without collision detection carries the camera past the
-    /// point the frontend measured, that point no longer counts: the next
-    /// input scales with the ellipsoid ahead. The frontend measures once
-    /// before the first input (a pinch), or serves that point with each wheel
-    /// input while the camera is in front of it and measures the ellipsoid
-    /// again once the camera passed it (`TerrainSampleCache`).
+    /// point the frontend measured, the next input scales with the distance
+    /// back to that point, at least 10 m, until the frontend measures a
+    /// surface ahead, which then bounds it. The frontend measures once before
+    /// the first input (a pinch), or serves that point with each wheel input
+    /// while the camera is in front of it and measures again once the camera
+    /// passed it, here the ellipsoid ahead (`TerrainSampleCache`).
     #[test]
-    fn zoom_without_collision_drops_a_measured_surface_it_passed() {
+    fn zoom_without_collision_past_a_model_scales_with_it_until_a_surface_ahead_is_measured() {
         for served in [false, true] {
             let mut rig = without_collision(ZoomRig::over_tokyo_bay(100.));
             // A model 13 m ahead, passed on the 5th notch (13 m less the near
@@ -4295,17 +4322,124 @@ mod test {
                 moved_forward(&start, &before) > model,
                 "the model is not passed"
             );
-            if served {
+            let distance = if served {
                 serve(&mut rig);
-            }
-            let ground = notch_distance(&mut rig);
+                notch_distance(&mut rig)
+            } else {
+                moved_forward(&start, &before) - model
+            };
             let (_, after) = rig.wheel(-100., 60.);
             assert_notch(
                 moved_forward(&before, &after),
-                ground,
+                distance,
                 &format!("served {served}, past the model"),
             );
         }
+    }
+
+    /// A camera above terrain `raise` meters above the ellipsoid, zoomed in
+    /// without collision detection by notches of -100 until it passes the
+    /// terrain point the frontend measured, as the page serves it: that point
+    /// while the camera is in front of it, nothing once it passed it (the
+    /// terrain is not drawn from below). Returns the rig and the point.
+    fn pass_terrain(raise: f64) -> (ZoomRig, Vec3) {
+        let above = raise + 100.;
+        let mut rig = without_collision(if above > 0. {
+            ZoomRig::over_tokyo_bay(above)
+        } else {
+            ZoomRig::under_tokyo_bay(-above, -41.)
+        });
+        let camera = rig.camera();
+        let (near, _) =
+            line_raised_ellipsoid_crossings(camera.translation, camera.forward(), raise)
+                .expect("the view meets the terrain");
+        let point = camera.translation + camera.forward() * near;
+        for _ in 0..100 {
+            let camera = rig.camera();
+            if (point - camera.translation).dot(camera.forward()) <= 0. {
+                return (rig, point);
+            }
+            rig.send_zoom_point(Some(point));
+            rig.wheel(-100., 60.);
+        }
+        panic!("{raise} m terrain: not passed in 100 notches");
+    }
+
+    /// Without collision detection, right after a zoom carries the camera
+    /// through terrain, the next notch either way moves it as from 10 m away
+    /// (2.86 m for ±100), scaled with the distance back to the point
+    /// measured on the terrain, whatever the terrain's height: over ground
+    /// 40 m above the ellipsoid, under a 2,000 m mountain, and over terrain
+    /// 430 m below the ellipsoid. It scaled with the ellipsoid: 17 m, 872 m
+    /// and 187 m.
+    #[test]
+    fn zoom_without_collision_right_after_passing_terrain_moves_as_from_ten_meters() {
+        for raise in [40., 2000., -430.] {
+            for delta_y in [100., -100.] {
+                let (mut rig, point) = pass_terrain(raise);
+                let before = rig.camera();
+                let back = -(point - before.translation).dot(before.forward());
+                rig.send_zoom_point(None);
+                let (_, after) = rig.wheel(delta_y, 60.);
+                assert_notch(
+                    moved_forward(&before, &after).abs(),
+                    back,
+                    &format!("{raise} m terrain, deltaY {delta_y}"),
+                );
+            }
+        }
+    }
+
+    /// Without collision detection, notches of -100 below terrain the camera
+    /// passed grow with the distance back to the point measured on it, from
+    /// 2.86 m by at most 28.6% a notch (40 m above the ellipsoid, 30
+    /// notches).
+    #[test]
+    fn zoom_without_collision_below_passed_terrain_grows_gradually() {
+        let (mut rig, point) = pass_terrain(40.);
+        let mut last = None;
+        for notch in 1..=30 {
+            let before = rig.camera();
+            let back = -(point - before.translation).dot(before.forward());
+            rig.send_zoom_point(None);
+            let (_, after) = rig.wheel(-100., 60.);
+            let moved = moved_forward(&before, &after);
+            assert_notch(moved, back, &format!("notch {notch}"));
+            if let Some(last) = last {
+                assert!(
+                    moved <= 1.287 * last,
+                    "notch {notch}: moved {moved} m after {last} m"
+                );
+            }
+            last = Some(moved);
+        }
+        assert!(last.is_some_and(|last| last > 100.));
+    }
+
+    /// Without collision detection, once the view turns below terrain the
+    /// camera passed, the point measured on it no longer counts: the next
+    /// notch scales with the ellipsoid again.
+    #[test]
+    fn zoom_without_collision_drops_the_terrain_it_passed_once_the_view_turns() {
+        let (mut rig, _) = pass_terrain(40.);
+        // A notch below the terrain scales with the point measured on it.
+        let before = rig.camera();
+        rig.send_zoom_point(None);
+        let (_, after) = rig.wheel(-100., 60.);
+        assert_notch(moved_forward(&before, &after), 0., "below the terrain");
+        rig.drag(5.);
+        rig.app
+            .world_mut()
+            .resource_mut::<ButtonInput<MouseButton>>()
+            .release(MouseButton::Left);
+        for _ in 0..40 {
+            rig.frame(1000. / 60.);
+        }
+        let before = rig.camera();
+        let distance = notch_distance(&mut rig);
+        rig.send_zoom_point(None);
+        let (_, after) = rig.wheel(-100., 60.);
+        assert_notch(moved_forward(&before, &after), distance, "after the turn");
     }
 
     /// Where a series of wheel events near the surface leaves the camera does

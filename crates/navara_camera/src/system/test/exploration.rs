@@ -49,6 +49,12 @@
 //!   below within ten times the depth (the distance zoom scales with), never
 //!   where the ray leaves the globe on its far side. Not checked in a frame
 //!   a camera event or a flight moves the camera.
+//! - `step_after_passing_a_surface`: without collision detection, the first
+//!   wheel input after a zoom carried the camera past the point the frontend
+//!   last measured, while that point lies within 10 m behind the camera on
+//!   its view ray (no turn, sideways move or programmatic move since, and no
+//!   surface measured ahead since), moves the camera no further than one
+//!   from 10 m away would (within 0.1%).
 //! - `settled`: once the input stops and the inertia ends, the camera stays
 //!   still.
 //!
@@ -297,6 +303,8 @@ reach_states! {
     sample_off_the_ellipsoid,
     /// A camera event or a flight during a tilt gesture.
     camera_event_in_gesture,
+    /// `step_after_passing_a_surface` checked.
+    step_checked_after_passing_a_surface,
     animated_flight,
     /// A left drag that turned the camera.
     spin_drag,
@@ -453,6 +461,12 @@ struct Explorer {
     /// and its distance then.
     pivot: Option<(Vec3, f64)>,
     zoom: ZoomInFlight,
+    /// The point the frontend last sent with an input.
+    last_point: Option<Vec3>,
+    /// Without collision detection, the point a zoom carried the camera past,
+    /// until the first wheel input after it, a turn, a programmatic move or a
+    /// surface measured ahead.
+    passed: Option<Vec3>,
     left_held: bool,
     /// This frame carries a camera event.
     camera_event: bool,
@@ -481,6 +495,8 @@ impl Explorer {
             fingers: None,
             pivot: None,
             zoom: ZoomInFlight::default(),
+            last_point: None,
+            passed: None,
             left_held: false,
             camera_event: false,
             reach: Reach::default(),
@@ -556,10 +572,20 @@ impl Explorer {
             controller.start_gesture(point, &camera);
             controller.set_terrain_sample(point, &camera);
             self.reach.gesture_sample_after_a_move = true;
-            return current;
+        } else {
+            controller.set_terrain_sample(point, &camera);
         }
-        controller.set_terrain_sample(point, &camera);
+        self.sent_point(point, &camera);
         current
+    }
+
+    /// Follows the point the frontend sent: a surface measured ahead ends
+    /// the check after a pass.
+    fn sent_point(&mut self, point: Option<Vec3>, camera: &Transform) {
+        if point.is_some_and(|point| (point - camera.translation).dot(camera.forward()) > 0.) {
+            self.passed = None;
+        }
+        self.last_point = point;
     }
 
     /// A move of a held gesture: the frontend sends a sample with it only
@@ -626,6 +652,7 @@ impl Explorer {
         self.rig.frame(FRAME);
         let translated = translating || self.translating() || event;
         let camera = self.rig.camera();
+        self.follow_pass(&before, &camera, translated);
         let floor = self.rig.controller().minimum_camera_radius();
         let radius = camera.translation.length();
         if radius < floor - 1e-6 {
@@ -689,6 +716,26 @@ impl Explorer {
         Ok(())
     }
 
+    /// Notes the point the frontend last measured once a zoom without
+    /// collision detection carries the camera past it along the view ray,
+    /// and forgets it once the camera turns or moves otherwise.
+    fn follow_pass(&mut self, before: &Transform, after: &Transform, moved: bool) {
+        let turned = before.rotation.angle_between(after.rotation) > 1e-9;
+        if moved || turned {
+            self.passed = None;
+            return;
+        }
+        if self.collision() || self.passed.is_some() {
+            return;
+        }
+        if let Some(point) = self.last_point {
+            let along = |camera: &Transform| (point - camera.translation).dot(camera.forward());
+            if along(before) > 0. && along(after) <= 0. {
+                self.passed = Some(point);
+            }
+        }
+    }
+
     /// `zoom_never_passes_the_surface` over the frame from `before` to
     /// `after`.
     fn check_zoom(
@@ -734,8 +781,35 @@ impl Explorer {
             self.send_sample(sample, false);
         }
         self.zoom_input(false);
+        let camera = self.rig.camera();
+        let after_a_pass = (!self.collision())
+            .then_some(self.passed.take())
+            .flatten()
+            .filter(|point| {
+                let to_point = *point - camera.translation;
+                let along = to_point.dot(camera.forward());
+                let off = (to_point - camera.forward() * along).length();
+                (-10. ..=0.).contains(&along) && off <= 1e-6 * along.abs().max(1.)
+            });
         self.rig.send_wheel(delta);
-        self.frame(false)
+        self.frame(false)?;
+        if after_a_pass.is_some() {
+            let zoom_speed = self.rig.controller().zoom_speed;
+            let bound = zoom_step(f64::from(delta), zoom_speed, PASS_THROUGH_MIN_DISTANCE).abs();
+            let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+            let step = inertias
+                .single(self.rig.app.world())
+                .expect("one camera")
+                .zoom
+                .abs();
+            self.reach.step_checked_after_passing_a_surface = true;
+            if step > 1.001 * bound + 1e-9 {
+                return Err(format!(
+                    "step_after_passing_a_surface: deltaY {delta} right after passing the surface measured moves the camera {step} m, from 10 m away {bound} m"
+                ));
+            }
+        }
+        Ok(())
     }
 
     /// Sends a camera event and runs its frame.

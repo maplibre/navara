@@ -247,6 +247,11 @@ pub struct CameraController {
     /// move asks for no sample until it ends (see
     /// [`Self::needs_gesture_sample`]).
     pub camera_animating: bool,
+    /// Without collision detection, a point the frontend measured that a
+    /// zoom carried the camera past along its view ray: the surface behind
+    /// the camera, which zoom scales with both ways while the camera stays on
+    /// that view ray (see [`Self::passed_surface`]).
+    pub surface_behind: Option<Vec3>,
 }
 
 impl CameraController {
@@ -274,6 +279,7 @@ impl CameraController {
     /// (`None`: nothing there), from the camera's present pose or from one
     /// it has moved from along its view ray since, for the zoom.
     pub fn set_terrain_sample(&mut self, point: Option<Vec3>, camera: &Transform) {
+        self.keep_passed_sample(camera);
         self.terrain_sample = point.and_then(|point| {
             let along = (point - camera.translation).dot(camera.forward());
             (along > 0.).then_some((point, along))
@@ -304,6 +310,35 @@ impl CameraController {
     /// The engine moved the camera by a programmatic move.
     pub(crate) fn engine_moved_camera(&mut self) {
         self.gesture_anchor_moved = true;
+        self.surface_behind = None;
+    }
+
+    /// Without collision detection, takes the sample's point as the surface
+    /// behind the camera once a zoom carried the camera past it along the
+    /// view ray.
+    pub(crate) fn keep_passed_sample(&mut self, camera: &Transform) {
+        if self.enable_collision_detection {
+            return;
+        }
+        if let Some((point, _)) = self.terrain_sample
+            && near_view_line(point, camera).is_some_and(|along| along <= 0.)
+        {
+            self.surface_behind = Some(point);
+            self.terrain_sample = None;
+        }
+    }
+
+    /// The distance along the view ray to [`Self::surface_behind`], negative
+    /// behind the camera, while it lies near the view ray's line; once the
+    /// view turned or the camera moved sideways, it is dropped.
+    pub(crate) fn passed_surface(&mut self, camera: &Transform) -> Option<f64> {
+        let along = self
+            .surface_behind
+            .and_then(|point| near_view_line(point, camera));
+        if along.is_none() {
+            self.surface_behind = None;
+        }
+        along
     }
 
     /// The distance to the measured surface a zoom from `camera` scales
@@ -337,18 +372,21 @@ pub enum SampleDistance {
 /// angle), with the ellipsoid's surface at the point standing for the
 /// surface's.
 fn near_view_ray(point: Vec3, camera: &Transform) -> Option<f64> {
+    near_view_line(point, camera).filter(|along| *along > 0.)
+}
+
+/// [`near_view_ray`] ahead of the camera or behind it: the distance along
+/// the view ray, negative behind.
+fn near_view_line(point: Vec3, camera: &Transform) -> Option<f64> {
     let to_point = point - camera.translation;
     let forward = camera.forward();
     let along = to_point.dot(forward);
-    if along <= 0. {
-        return None;
-    }
     let off = (to_point - forward * along).length();
     let normal = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(point)))
         .normalize_or_zero();
     let sin = forward.dot(normal).abs().min(1.);
     let tan = sin / (1. - sin * sin).sqrt().max(sin);
-    (off <= (NEAR_VIEW_RAY * tan * along.max(1.)).max(ON_VIEW_RAY)).then_some(along)
+    (off <= (NEAR_VIEW_RAY * tan * along.abs().max(1.)).max(ON_VIEW_RAY)).then_some(along)
 }
 
 /// How far off the view ray a point the frontend placed on it may lie and
@@ -396,6 +434,7 @@ impl Default for CameraController {
             gesture_anchor_moved: false,
             gesture_anchor_left_view: false,
             camera_animating: false,
+            surface_behind: None,
         }
     }
 }
