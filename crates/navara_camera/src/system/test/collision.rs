@@ -346,6 +346,23 @@ fn a_press_during_inertia_commits_the_lift_the_inertia_goes_on_from() {
     );
 }
 
+/// The clearance is the near plane of the camera shown: a camera asked
+/// for 35,000 m over ground at 36,000 m (exaggerated) at latitude 35.57°
+/// stands above the radius where the near plane grows to 100 m, so it is
+/// lifted 100 m above the ground, not 1 m.
+#[test]
+fn the_clearance_is_the_near_plane_of_the_camera_shown() {
+    let mut rig = rig_over(Ground::Flat(36_000.), set_camera(139.841, 35_000., -10.));
+    rig.frame(1000. / 60.);
+    let near = rig.near();
+    let shown = height(&rig.camera());
+    assert_eq!(near, 100.);
+    assert!(
+        shown >= 36_000. + near - 1e-6,
+        "shown at {shown} m over ground at 36,000 m with a near plane of {near} m"
+    );
+}
+
 /// Follow mode's free look puts the camera at its target: it is not
 /// lifted, even inside the ridge.
 #[test]

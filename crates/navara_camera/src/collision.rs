@@ -111,8 +111,23 @@ pub fn apply_lift(
     for (mut transform, mut controller, ground, frustum, mut status) in &mut cameras {
         let controller = controller.bypass_change_detection();
         let asked = *transform;
-        let clearance = collision_clearance(controller, frustum, &asked);
-        let lift = lift_needed(controller, ground, &asked, clearance);
+        let mut clearance = collision_clearance(controller, frustum, &asked);
+        let mut lift = lift_needed(controller, ground, &asked, clearance);
+        // The near plane grows with the distance from the globe's center: a
+        // camera lifted across a threshold gets a larger one, which it must
+        // clear in turn (two thresholds at most).
+        for _ in 0..2 {
+            let shown = Transform {
+                translation: lift_along_normal(asked.translation, lift),
+                ..asked
+            };
+            let wider = collision_clearance(controller, frustum, &shown);
+            if wider <= clearance {
+                break;
+            }
+            clearance = wider;
+            lift = lift_needed(controller, ground, &asked, clearance);
+        }
         let frame = controller.lift_frame.take();
         controller.lift = lift;
         let unmoved = frame.is_some_and(|frame| frame.asked == asked);
@@ -144,16 +159,16 @@ pub fn apply_lift(
     }
 }
 
-/// How far above the ground collision detection keeps a camera at `asked`:
-/// the near plane distance `update_frustum` sets for that pose. The one the
-/// last frame left can belong to a pose far away (a `setCamera` from space).
+/// The near plane distance `update_frustum` sets for a camera at `camera`,
+/// which collision detection keeps it above the ground by. The one the last
+/// frame left can belong to a pose far away (a `setCamera` from space).
 pub fn collision_clearance(
     controller: &CameraController,
     frustum: &CameraFrustum,
-    asked: &Transform,
+    camera: &Transform,
 ) -> FloatType {
     if controller.auto_adjust_near_far {
-        CameraFrustum::auto_near_far(asked.translation.length()).0
+        CameraFrustum::auto_near_far(camera.translation.length()).0
     } else {
         frustum.near
     }
