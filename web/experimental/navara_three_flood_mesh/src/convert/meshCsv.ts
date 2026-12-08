@@ -1,6 +1,10 @@
 import type { Input } from "./input";
 import type { MeshSamplingOptions, MeshSeries, MeshStep } from "./mesh";
-import { PropertyCollector, type PropertiesOption } from "./properties";
+import {
+  PropertyCollector,
+  sourcesOf,
+  type PropertiesOption,
+} from "./properties";
 import {
   numberOf,
   readTable,
@@ -35,7 +39,11 @@ export type MeshCsvOptions = MeshSamplingOptions &
     faces?: Input;
     /**
      * The columns of `faces` holding the node ids, an empty field ending a
-     * face of fewer nodes; all its columns but `id` by default.
+     * face of fewer nodes; by default all its columns but `id`, `level`,
+     * `ground`, `depth` and those `properties` names, as a list or as the
+     * sources it renames. A `properties` callback names no column, so with
+     * one, the faces' own columns are taken as node ids unless `faceNodes`
+     * is given.
      */
     faceNodes?: string[];
     /** The column holding the ids of nodes, faces and value rows (`"id"`). */
@@ -63,8 +71,8 @@ export type MeshCsvOptions = MeshSamplingOptions &
     depth?: string;
     /**
      * Properties stored with each node (or face): columns to parse as
-     * numbers, or a callback given the value row merged over the node's row,
-     * keyed by column, with the fields as strings.
+     * numbers, by name or renamed, or a callback given the value row merged
+     * over the node's row, keyed by column, with the fields as strings.
      */
     properties?: PropertiesOption;
   };
@@ -154,7 +162,7 @@ export const readMeshCsv = async (
     ...inRows(ground),
     ...inRows(depth),
     ...(time ? [time] : []),
-    ...(Array.isArray(properties) ? properties.flatMap(inRows) : []),
+    ...((properties && sourcesOf(properties)) ?? []).flatMap(inRows),
   ];
   const byTime = new Map<
     number,
@@ -184,14 +192,17 @@ export const readMeshCsv = async (
         if (found === undefined) throw new Error(`${where}: no id ${key}.`);
         element = found;
       } else {
-        const key = `${fields[xi]},${fields[yi]}`;
+        const x = numberOf(fields[xi]);
+        const y = numberOf(fields[yi]);
+        if (!Number.isFinite(x) || !Number.isFinite(y)) {
+          throw new Error(`${where}: the position is not numbers.`);
+        }
+        // By the numbers, which one position may be written in several ways.
+        const key = `${x},${y}`;
         element = nodeAt.get(key) ?? xs.length;
         if (element === xs.length) {
-          xs.push(numberOf(fields[xi]));
-          ys.push(numberOf(fields[yi]));
-          if (!Number.isFinite(xs[element]) || !Number.isFinite(ys[element])) {
-            throw new Error(`${where}: the position is not numbers.`);
-          }
+          xs.push(x);
+          ys.push(y);
         }
         nodeAt.set(key, element);
       }
@@ -243,8 +254,17 @@ export const readMeshCsv = async (
   let faceList: MeshSeries["faces"];
   if (faceTable) {
     const nodeIndex = nodeTable?.ids ?? new Map<string, number>();
+    // The columns of the face's own values are not its nodes.
+    const own = [
+      id,
+      level,
+      ground,
+      depth,
+      ...((properties && sourcesOf(properties)) ?? []),
+    ];
     const columns =
-      options.faceNodes ?? faceTable.table.header.filter((c) => c !== id);
+      options.faceNodes ??
+      faceTable.table.header.filter((c) => !own.includes(c));
     const indices = columns.map((c) => {
       const i = faceTable.table.index(c);
       if (i === -1) throw new Error(`${faces.name} has no column ${c}.`);

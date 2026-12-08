@@ -343,7 +343,7 @@ import { Color } from "@navaramap/three";
 
 **Type:** `TimeSeriesFloodColorBy | null | undefined`
 
-**Description:** Colors the surface by a property of the series instead of drawing it as water. The colored surface is unlit and reflects nothing, so its colors can be read against a legend, and its opacity is the same at every depth. `null` draws the water again. Changing it cross-fades the colors over `transition` milliseconds.
+**Description:** Colors the surface by a property of the series instead of drawing it as water. The colored surface is unlit and reflects nothing, so its colors can be read against a legend, and its opacity is the same at every depth. `null` draws the water again. Changing it cross-fades the colors over `transition` milliseconds, and to `null` over that of the `colorBy` shown. A `colorBy` naming a property the series does not have, or one without interpolation over more cells than the GPU's textures hold, emits `error`, and the surface is drawn as water.
 
 | Property      | Type                        | Default   | Description                                                                                                                                                                                                                                                                 |
 | ------------- | --------------------------- | --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -351,7 +351,7 @@ import { Color } from "@navaramap/three";
 | `scale`       | `TimeSeriesFloodColorScale` | —         | How a value picks its color (below)                                                                                                                                                                                                                                         |
 | `interpolate` | `boolean \| undefined`      | see below | Whether the value varies smoothly between the cell centers and the frames. Off, each cell shows its own value at frame `Math.floor(frame)`, or at the next frame where the cell is still dry then, inside the moving shoreline. On by default except for a `category` scale |
 | `opacity`     | `number \| undefined`       | `0.85`    | Opacity of the colored surface                                                                                                                                                                                                                                              |
-| `missing`     | `Color \| undefined`        | `#808080` | Color where the property has no value                                                                                                                                                                                                                                       |
+| `missing`     | `Color \| undefined`        | `#808080` | Color where the property has no value, such as a cell under water the simulation gave no value                                                                                                                                                                              |
 | `transition`  | `number \| undefined`       | `300`     | Milliseconds the colors cross-fade over when `colorBy` changes                                                                                                                                                                                                              |
 
 A `TimeSeriesFloodColorScale` is one of:
@@ -418,11 +418,11 @@ water.update({ timeSeriesFlood: { colorBy: null, extent: "frame" } });
 
 The descriptor emits these events, listened to with `handle.ref.on()`. They report the loading of a `url`. Its `series` property holds the series drawn, `undefined` while a `url` loads.
 
-| Event      | Listener                                  | Description                                                               |
-| ---------- | ----------------------------------------- | ------------------------------------------------------------------------- |
-| `progress` | `(fraction: number) => void`              | The loading advances, with a rough share of the work done, from 0 up to 1 |
-| `load`     | `(series: TimeSeriesFloodSeries) => void` | The series has loaded and the surface shows                               |
-| `error`    | `(error: unknown) => void`                | The loading failed                                                        |
+| Event      | Listener                                  | Description                                                                                                                                                                                                                                                                                     |
+| ---------- | ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `progress` | `(fraction: number) => void`              | The loading advances, with a rough share of the work done, from 0 up to 1                                                                                                                                                                                                                       |
+| `load`     | `(series: TimeSeriesFloodSeries) => void` | The series has loaded and the surface shows                                                                                                                                                                                                                                                     |
+| `error`    | `(error: unknown) => void`                | The loading or the creation of the surface failed, such as for a series larger than the GPU's textures hold, or a `colorBy` was dropped because the surface cannot show it: the series lacks its property, its scale is invalid (given with the mesh), or its lookup exceeds the GPU's textures |
 
 **Example:**
 

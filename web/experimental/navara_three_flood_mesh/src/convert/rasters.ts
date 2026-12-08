@@ -2,9 +2,11 @@ import {
   cellCenter,
   cellOffsets,
   Egm2008Geoid,
+  marked,
   type VerticalDatum,
 } from "./datum";
 import {
+  checkGridSize,
   fitGrid,
   gridOfResolution,
   METERS_PER_DEGREE_LAT,
@@ -62,8 +64,8 @@ export type RasterSamplingOptions = {
   tolerance?: FloodTolerance;
   /**
    * Properties stored with each cell: names of the source's fields to take,
-   * or a callback given the fields averaged over the cell's wet source
-   * cells, by name.
+   * by name or renamed, or a callback given the fields averaged over the
+   * cell's wet source cells, by name.
    */
   properties?: PropertiesOption;
   /** Per property, the step to store it at; see `FloodSeries.precision`. */
@@ -148,9 +150,23 @@ type Cells = {
 };
 
 /** The source cells as the cells of a grid in degrees. */
-const sourceCells = ({ width, height, x0, y0, dx, dy }: RasterSeries) => {
-  // One center always fits; the grid may snap to a standard mesh division.
-  const grid = fitGrid(dx, dy, [x0], [y0], 0.5, CENTER_TOLERANCE) as Grid;
+export const sourceCells = ({
+  width,
+  height,
+  x0,
+  y0,
+  dx,
+  dy,
+}: RasterSeries) => {
+  // One center always fits; the grid snaps to a standard mesh division only
+  // while the centers drift off its cells by less than the tolerance.
+  const snapped = fitGrid(dx, dy, [x0], [y0], 0.5, CENTER_TOLERANCE) as Grid;
+  const drifts =
+    (width - 1) * Math.abs(dx / snapped.lngStep - 1) > CENTER_TOLERANCE ||
+    (height - 1) * Math.abs(dy / snapped.latStep - 1) > CENTER_TOLERANCE;
+  const grid = drifts
+    ? (fitGrid(dx, dy, [x0], [y0], 0.5, CENTER_TOLERANCE, false) as Grid)
+    : snapped;
   const count = width * height;
   const x = new Int32Array(count);
   const y = new Int32Array(count);
@@ -219,6 +235,7 @@ const sampledCells = (
   const gx1 = Math.ceil((east - grid.lngOffset) / grid.lngStep);
   const gy0 = Math.floor((south - grid.latOffset) / grid.latStep);
   const gy1 = Math.ceil((north - grid.latOffset) / grid.latStep);
+  checkGridSize(gx1 - gx0, gy1 - gy0, "The source", resolution);
   let guess: [number, number] = [(width - 1) / 2, (height - 1) / 2];
   for (let y = gy0; y < gy1; y++) {
     for (let x = gx0; x < gx1; x++) {
@@ -268,6 +285,24 @@ export const sampleRasters = async (
     throw new Error(
       "Source cells in a projection are sampled at a resolution; give one.",
     );
+  }
+  if (!projection) {
+    for (const [x, y] of [
+      [x0, y0],
+      [x0 + (width - 1) * dx, y0 + (height - 1) * dy],
+    ]) {
+      // Picks and the geoid and terrain tiles address -180 to 180 only.
+      if (x > 180 && x <= 360 && Math.abs(y) <= 90) {
+        throw new Error(
+          `${series.source}: longitude ${x} is not supported; give longitudes from -180 to 180 (subtract 360).`,
+        );
+      }
+      if (Math.abs(x) > 180 || Math.abs(y) > 90) {
+        throw new Error(
+          `${series.source}: the cell at ${x}, ${y} is not in degrees; give the projection.`,
+        );
+      }
+    }
   }
   const toGeographic = (x: number, y: number) =>
     projection ? projection.toGeographic(x, y) : [x, y];
@@ -408,7 +443,9 @@ export const sampleRasters = async (
 
   // The datum and the terrain at the center of every cell ever wet, each
   // sampled at once.
-  const wetCells = [...new Set(steps.flatMap(({ cells }) => [...cells]))];
+  const everWet = new Uint8Array(cellCount);
+  for (const { cells } of steps) for (const i of cells) everWet[i] = 1;
+  const wetCells = marked(everWet);
   const offsets = await cellOffsets(datum, grid, cellX, cellY, wetCells);
   const terrainGround = new Float64Array(cellCount).fill(NaN);
   if (sampleTerrain && storage.stores) {

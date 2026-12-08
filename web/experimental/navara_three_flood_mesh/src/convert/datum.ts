@@ -3,6 +3,7 @@
  * the WGS84 ellipsoid.
  */
 import type { Grid } from "./grid";
+import { errorFrom } from "./input";
 import { sampleRasterDemMostDetailed } from "./rasterDem";
 import type { RasterDemTerrain, TerrainPosition } from "./terrain";
 
@@ -60,7 +61,15 @@ export class TileGeoid extends VerticalDatum {
   }
 
   async offsets(positions: TerrainPosition[]) {
-    const heights = await sampleRasterDemMostDetailed(this.source, positions);
+    let heights: { height: number | undefined }[];
+    try {
+      heights = await sampleRasterDemMostDetailed(this.source, positions);
+    } catch (error) {
+      throw errorFrom(
+        `Reading the geoid ${this.name}: ${(error as Error).message}`,
+        error,
+      );
+    }
     return heights.map(({ height }) => height ?? NaN);
   }
 }
@@ -78,18 +87,24 @@ export class Egm2008Geoid extends TileGeoid {
   }
 }
 
+/** The indices of the nonzero entries of `marks`, ascending. */
+export const marked = (marks: Uint8Array) => {
+  const indices: number[] = [];
+  for (let i = 0; i < marks.length; i++) if (marks[i]) indices.push(i);
+  return indices;
+};
+
 /**
- * `datum`'s offset at the center of each of `cells` on `grid`, indexed by
- * cell as `cellX`, `cellY` are; NaN at the others.
+ * `datum`'s offset at the center of each of `indices`, distinct cells on
+ * `grid`, indexed by cell as `cellX`, `cellY` are; NaN at the others.
  */
 export const cellOffsets = async (
   datum: VerticalDatum,
   grid: Grid,
   cellX: ArrayLike<number>,
   cellY: ArrayLike<number>,
-  cells: Iterable<number>,
+  indices: number[],
 ): Promise<Float64Array> => {
-  const indices = [...new Set(cells)];
   const positions = indices.map((i) => cellCenter(grid, cellX[i], cellY[i]));
   const values = await datum.offsets(positions);
   const offsets = new Float64Array(cellX.length).fill(NaN);

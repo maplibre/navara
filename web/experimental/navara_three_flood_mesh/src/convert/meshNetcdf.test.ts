@@ -6,143 +6,12 @@ import { describe, expect, it } from "vitest";
 
 import { sampleTimeSeriesFlood } from "../sample";
 import { loadTimeSeriesFlood } from "../series";
+import { classic } from "../testing/netcdfFiles";
 
 import { Ellipsoid } from "./datum";
 import { convertMesh } from "./mesh";
+import { meshSeriesOfNetcdf } from "./meshNetcdf";
 import { withNetcdf } from "./netcdf";
-
-type ClassicVariable = {
-  name: string;
-  dimensions: string[];
-  /** 4 int, 5 float, 6 double. */
-  type: 4 | 5 | 6;
-  data: number[];
-  attributes?: Record<string, string | number[]>;
-};
-
-const SIZES = { 4: 4, 5: 4, 6: 8 };
-
-/**
- * A classic netCDF file (CDF-1). A dimension of length 0 is the record
- * dimension, of `records` records.
- */
-const classic = (
-  dimensions: [string, number][],
-  records: number,
-  variables: ClassicVariable[],
-  attributes: Record<string, string | number[]> = {},
-) => {
-  const lengthOf = (name: string) =>
-    dimensions.find(([d]) => d === name)?.[1] as number;
-  const isRecord = (v: ClassicVariable) => lengthOf(v.dimensions[0]) === 0;
-  const sliceBytes = (v: ClassicVariable) =>
-    v.dimensions
-      .filter((d) => lengthOf(d) !== 0)
-      .reduce((a, d) => a * lengthOf(d), 1) * SIZES[v.type];
-  const padded = (n: number) => Math.ceil(n / 4) * 4;
-  const recordVariables = variables.filter(isRecord);
-
-  const build = (begins: number[]) => {
-    const out: number[] = [];
-    const int = (...values: number[]) => {
-      for (const v of values)
-        out.push((v >>> 24) & 255, (v >>> 16) & 255, (v >>> 8) & 255, v & 255);
-    };
-    const text = (value: string) => {
-      int(value.length);
-      out.push(
-        ...new TextEncoder().encode(value.padEnd(padded(value.length), "\0")),
-      );
-    };
-    const attributeList = (list: Record<string, string | number[]>) => {
-      const entries = Object.entries(list);
-      if (!entries.length) return int(0, 0);
-      int(12, entries.length);
-      for (const [key, value] of entries) {
-        text(key);
-        if (typeof value === "string") {
-          int(2);
-          text(value);
-        } else {
-          int(6, value.length);
-          out.push(...bigEndian(new Float64Array(value)));
-        }
-      }
-    };
-    out.push(67, 68, 70, 1);
-    int(records, 10, dimensions.length);
-    for (const [name, length] of dimensions) {
-      text(name);
-      int(length);
-    }
-    attributeList(attributes);
-    int(11, variables.length);
-    variables.forEach((v, i) => {
-      text(v.name);
-      int(
-        v.dimensions.length,
-        ...v.dimensions.map((d) => dimensions.findIndex(([n]) => n === d)),
-      );
-      attributeList(v.attributes ?? {});
-      int(
-        v.type,
-        padded(isRecord(v) ? sliceBytes(v) : sliceBytes(v)),
-        begins[i],
-      );
-    });
-    return out;
-  };
-  const bytesOf = (v: ClassicVariable, values: number[]) =>
-    bigEndian(
-      v.type === 4
-        ? new Int32Array(values)
-        : v.type === 5
-          ? new Float32Array(values)
-          : new Float64Array(values),
-    );
-
-  // The header's length does not depend on where the data begins.
-  const headerLength = build(variables.map(() => 0)).length;
-  const begins: number[] = [];
-  let at = headerLength;
-  for (const v of variables.filter((v) => !isRecord(v))) {
-    begins[variables.indexOf(v)] = at;
-    at += padded(sliceBytes(v));
-  }
-  for (const v of recordVariables) {
-    begins[variables.indexOf(v)] = at;
-    at += padded(sliceBytes(v));
-  }
-  const out = build(begins);
-  for (const v of variables.filter((v) => !isRecord(v))) {
-    const data = bytesOf(v, v.data);
-    out.push(
-      ...data,
-      ...new Array<number>(padded(data.length) - data.length).fill(0),
-    );
-  }
-  for (let r = 0; r < records; r++) {
-    for (const v of recordVariables) {
-      const count = sliceBytes(v) / SIZES[v.type];
-      const data = bytesOf(v, v.data.slice(r * count, (r + 1) * count));
-      out.push(
-        ...data,
-        ...new Array<number>(padded(data.length) - data.length).fill(0),
-      );
-    }
-  }
-  return Uint8Array.from(out);
-};
-
-/** `array` as big-endian bytes. */
-const bigEndian = (array: Float64Array | Float32Array | Int32Array) => {
-  const bytes = new Uint8Array(array.buffer);
-  const size = array.BYTES_PER_ELEMENT;
-  return Array.from(
-    bytes,
-    (_, i) => bytes[i - (i % size) + size - 1 - (i % size)],
-  );
-};
 
 /**
  * A netCDF of triangles in `x`, `y` and `volumes` (a `.sww`) of a 0.002°
@@ -348,6 +217,160 @@ describe("convertMesh from netCDF", () => {
     );
     // The triangle is dry in the second step.
     expect((await levelAt(store, 139.003, 35.0005, 1))?.wet).toBeFalsy();
+  });
+
+  /**
+   * standard: UGRID 1.0, 2D flexible mesh topology: the connectivity is
+   * indexed by `face_dimension` where it names the second dimension, and
+   * counts its nodes from `start_index`.
+   * ref: https://ugrid-conventions.github.io/ugrid-conventions/#2d-flexible-mesh-mixed-triangles-quadrilaterals-etc-topology
+   */
+  it("reads a connectivity stored nodes first, by its face_dimension", async () => {
+    // The square of four nodes and the triangle on its east side, the
+    // table [nMaxFaceNodes, nFaces], 1-based, the triangle's last a fill.
+    const bytes = classic(
+      [
+        ["nNodes", 5],
+        ["nFaces", 2],
+        ["nMax", 4],
+        ["time", 0],
+      ],
+      1,
+      [
+        {
+          name: "mesh",
+          dimensions: [],
+          type: 4,
+          data: [0],
+          attributes: {
+            cf_role: "mesh_topology",
+            topology_dimension: [2],
+            node_coordinates: "lon lat",
+            face_node_connectivity: "faces",
+            face_dimension: "nFaces",
+          },
+        },
+        {
+          name: "lon",
+          dimensions: ["nNodes"],
+          type: 6,
+          data: [139, 139.002, 139.002, 139, 139.004],
+          attributes: { standard_name: "longitude" },
+        },
+        {
+          name: "lat",
+          dimensions: ["nNodes"],
+          type: 6,
+          data: [35, 35, 35.002, 35.002, 35],
+          attributes: { standard_name: "latitude" },
+        },
+        {
+          name: "faces",
+          dimensions: ["nMax", "nFaces"],
+          type: 4,
+          data: [1, 2, 2, 5, 3, 3, 4, -999],
+          attributes: { start_index: [1], _FillValue: [-999] },
+        },
+        {
+          name: "time",
+          dimensions: ["time"],
+          type: 6,
+          data: [0],
+          attributes: { units: "seconds since 2020-01-01" },
+        },
+        {
+          name: "s1",
+          dimensions: ["time", "nFaces"],
+          type: 5,
+          data: [5, 7],
+          attributes: { mesh: "mesh", location: "face" },
+        },
+      ],
+    );
+    const store = new Map<string, Uint8Array>();
+    const info = await convertMesh({
+      ...options,
+      input: { name: "ugrid.nc", read: () => bytes },
+      output: store,
+      level: "s1",
+    });
+    expect(info).toMatchObject({ nodeCount: 5, triangleCount: 3 });
+    expect((await levelAt(store, 139.001, 35.001, 0))?.level).toBeCloseTo(5, 1);
+    expect((await levelAt(store, 139.003, 35.0005, 0))?.level).toBeCloseTo(
+      7,
+      1,
+    );
+  });
+
+  it("refuses a renamed property whose source is missing, as a list of names does", async () => {
+    const bytes = sww();
+    const convert = (properties: string[] | Record<string, string>) =>
+      convertMesh({
+        ...options,
+        input: { name: "a.sww", read: () => bytes },
+        output: new Map(),
+        properties,
+      });
+    await expect(convert(["xmomentm"])).rejects.toThrow(
+      "a.sww has no xmomentm on the nodes.",
+    );
+    await expect(convert({ speed: "xmomentm" })).rejects.toThrow(
+      "a.sww has no xmomentm on the nodes.",
+    );
+  });
+
+  it("reads only the variables renamed properties name", async () => {
+    const bytes = sww();
+    const read: string[] = [];
+    const steps = await withNetcdf(
+      { name: "a.sww", read: () => bytes },
+      (file) => {
+        // A variable on the nodes over time that no property names.
+        file.variables.set("ymomentum", {
+          shape: [2, 4],
+          attributes: {},
+          read: () => new Float64Array(8),
+        });
+        for (const [key, variable] of file.variables) {
+          const original = variable.read;
+          variable.read = (k) => {
+            read.push(key);
+            return original(k);
+          };
+        }
+        const series = meshSeriesOfNetcdf(file, {
+          ...options,
+          input: { name: "a.sww", read: () => bytes },
+          output: new Map(),
+          properties: { momentum: "xmomentum" },
+        });
+        return [series.step(0), series.step(1)] as const;
+      },
+    );
+    expect(read).toContain("xmomentum");
+    expect(read).not.toContain("ymomentum");
+    const [first] = await Promise.all(steps);
+    expect(first.properties.momentum).toEqual([20, 24, 26, 22]);
+  });
+
+  it("stores two properties renamed from one variable, each with its value", async () => {
+    const bytes = sww();
+    const steps = await withNetcdf(
+      { name: "a.sww", read: () => bytes },
+      (file) => {
+        const series = meshSeriesOfNetcdf(file, {
+          ...options,
+          input: { name: "a.sww", read: () => bytes },
+          output: new Map(),
+          properties: { a: "xmomentum", b: "xmomentum" },
+        });
+        return series.step(0);
+      },
+    );
+    expect((await steps).properties).toEqual({
+      a: [20, 24, 26, 22],
+      b: [20, 24, 26, 22],
+    });
   });
 
   it("asks which variable is the level when no default applies", async () => {

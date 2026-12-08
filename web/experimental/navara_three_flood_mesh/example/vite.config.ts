@@ -3,6 +3,10 @@ import { resolve } from "node:path";
 
 import { defineConfig, type Plugin } from "vite";
 
+import { writeFloodZarr } from "../src/convert/zarr";
+
+import { probeSeries } from "./probeFixture";
+
 const PUBLIC_DIR = resolve(import.meta.dirname, "public");
 
 /**
@@ -55,11 +59,37 @@ const publishDatasets = (): Plugin => {
   };
 };
 
+/**
+ * Serves the probe page's synthetic series at `/probe.zarr/`, written on
+ * start as the converter writes a group; a key it did not write answers 404.
+ */
+const serveProbeFixture = (): Plugin => ({
+  name: "serve-flood-probe-fixture",
+  apply: "serve",
+  configureServer(server) {
+    const store = new Map<string, Uint8Array>();
+    const written = writeFloodZarr(store, probeSeries());
+    server.middlewares.use("/probe.zarr", (request, response, next) => {
+      written.then(() => {
+        const key = (request.url ?? "/").split("?")[0];
+        const bytes = store.get(key);
+        if (!bytes) {
+          response.statusCode = 404;
+          response.end();
+          return;
+        }
+        response.setHeader("Content-Type", "application/octet-stream");
+        response.end(bytes);
+      }, next);
+    });
+  },
+});
+
 // A Zarr chunk left out of the store must answer 404, which zarrita reads as
 // empty, not the SPA fallback page.
 export default defineConfig(({ command }) => ({
   appType: "mpa",
-  plugins: [publishDatasets()],
+  plugins: [publishDatasets(), serveProbeFixture()],
   // The package source inlines the depth-convention chunks from here.
   resolve: {
     alias: { "@shaders": resolve(import.meta.dirname, "../../../../shaders") },

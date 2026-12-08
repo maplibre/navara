@@ -1,5 +1,6 @@
-import { boundsOf, fitGrid } from "./grid";
+import { boundsOf, checkGridSize, fitGrid } from "./grid";
 import type { Input } from "./input";
+import { sourcesOf } from "./properties";
 import {
   CENTER_TOLERANCE,
   type RasterSamplingOptions,
@@ -58,8 +59,8 @@ type Group = {
 /**
  * Reads the cells of CSV files, such as of a Japanese standard mesh, as a
  * series on the regular grid they lie on, in their own coordinates. Its fields are the columns `properties` names,
- * or for a callback, every column but the position and the time, parsed as
- * numbers.
+ * as a list or as the sources it renames, or for a callback, every column
+ * but the position and the time, parsed as numbers.
  */
 export const readRastersCsv = async (
   options: RastersCsvOptions,
@@ -92,7 +93,7 @@ export const readRastersCsv = async (
   // Files timed by name and not kept are not read.
   const files = timing.kept(inputs, interval);
 
-  const named = Array.isArray(properties) ? properties : [];
+  const named = (properties && sourcesOf(properties)) ?? [];
   const wanted = [
     ...positions.flat(),
     ...[level, ground, depth, time].filter((c): c is string => !!c),
@@ -199,6 +200,7 @@ export const readRastersCsv = async (
   const [r0, r1] = boundsOf(yList.map(rowOf));
   const width = c1 - c0 + 1;
   const height = r1 - r0 + 1;
+  checkGridSize(width, height, "The cells");
 
   // Each step's rows as source cells, and the ground at them.
   const groundOf = ground

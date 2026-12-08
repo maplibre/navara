@@ -8,7 +8,11 @@ import {
   type Netcdf,
   type NetcdfVariable,
 } from "./netcdf";
-import { PropertyCollector, type PropertiesOption } from "./properties";
+import {
+  PropertyCollector,
+  sourcesOf,
+  type PropertiesOption,
+} from "./properties";
 
 export type MeshNetcdfOptions = MeshSamplingOptions & {
   /**
@@ -36,8 +40,8 @@ export type MeshNetcdfOptions = MeshSamplingOptions & {
   epoch?: Date;
   /**
    * Properties stored with each node (or face): variables on them over time
-   * (or not) to take, or a callback given every such variable's value at a
-   * wet node, by name.
+   * (or not) to take, by name or renamed, or a callback given every such
+   * variable's value at a wet node, by name.
    */
   properties?: PropertiesOption;
 };
@@ -112,18 +116,24 @@ type Topology = {
   defaults: { level?: string; ground?: string };
 };
 
-/** Faces as rings of node indices from a connectivity table. */
+/**
+ * Faces as rings of node indices from a connectivity table of `faceCount`
+ * rows of `width` nodes, or, `transposed`, of `width` rows of a node of
+ * each face.
+ */
 const ringsOf = (
   table: ArrayLike<number>,
+  faceCount: number,
   width: number,
   start: number,
   fill: number | undefined,
+  transposed = false,
 ) => {
   const starts = [0];
   const nodes: number[] = [];
-  for (let f = 0; f * width < table.length; f++) {
+  for (let f = 0; f < faceCount; f++) {
     for (let j = 0; j < width; j++) {
-      const n = table[f * width + j];
+      const n = table[transposed ? j * faceCount + f : f * width + j];
       if (n === fill || n < start) break;
       nodes.push(n - start);
     }
@@ -171,11 +181,22 @@ const ugridOf = (file: Netcdf, mesh?: string): Topology | undefined => {
   const connectivity = variableOf(file, connectivityKey);
   const x = unpack(variableOf(file, xKey), variableOf(file, xKey).read());
   const y = unpack(variableOf(file, yKey), variableOf(file, yKey).read());
+  // The faces along `face_dimension`, which may be the second.
+  const faceDimension = stringAttribute(topology, "face_dimension");
+  const transposed =
+    faceDimension !== undefined &&
+    connectivity.dimensions?.[1] === faceDimension &&
+    connectivity.dimensions[0] !== faceDimension;
+  const [faceCount, width] = transposed
+    ? [connectivity.shape[1], connectivity.shape[0]]
+    : connectivity.shape;
   const faces = ringsOf(
     connectivity.read(),
-    connectivity.shape[1],
+    faceCount,
+    width,
     numberAttribute(connectivity.attributes, "start_index") ?? 0,
     numberAttribute(connectivity.attributes, "_FillValue"),
+    transposed,
   );
   return {
     x,
@@ -211,7 +232,13 @@ const swwOf = (file: Netcdf): Topology | undefined => {
   return {
     x,
     y,
-    faces: ringsOf(volumes.read(), volumes.shape[1], 0, undefined),
+    faces: ringsOf(
+      volumes.read(),
+      volumes.shape[0],
+      volumes.shape[1],
+      0,
+      undefined,
+    ),
     locationOf: (key) => {
       const { shape } = variableOf(file, key);
       return shape[shape.length - 1] === points ? "nodes" : undefined;
@@ -289,17 +316,16 @@ export const meshSeriesOfNetcdf = (
   const collector = properties && new PropertyCollector(properties);
   // The variables a property may come from: those named, or all on the
   // elements for a callback.
+  const named = properties && sourcesOf(properties);
   const sources = [...file.variables.keys()].flatMap((key) => {
-    if (Array.isArray(properties) && !properties.includes(key)) return [];
+    if (named && !named.includes(key)) return [];
     const shape = shapeOf(key);
     return shape
       ? [{ key, shape, values: shape === "static" ? unpacked(key) : undefined }]
       : [];
   });
-  if (Array.isArray(properties)) {
-    const missing = properties.filter(
-      (key) => !sources.some((s) => s.key === key),
-    );
+  if (named) {
+    const missing = named.filter((key) => !sources.some((s) => s.key === key));
     if (missing.length) {
       throw new Error(
         `${file.name} has no ${missing.join(", ")} on the ${valuesOn}.`,

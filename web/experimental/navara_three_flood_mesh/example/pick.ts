@@ -217,7 +217,8 @@ export const addPickPanel = (onClose: () => void) => {
     const where = element(
       "div",
       { opacity: "0.7" },
-      `${content.lat.toFixed(5)}° N · ${content.lng.toFixed(5)}° E`,
+      `${Math.abs(content.lat).toFixed(5)}° ${content.lat < 0 ? "S" : "N"} · ` +
+        `${Math.abs(content.lng).toFixed(5)}° ${content.lng < 0 ? "W" : "E"}`,
     );
     const tone = TONES[content.tone];
     const chip = element(

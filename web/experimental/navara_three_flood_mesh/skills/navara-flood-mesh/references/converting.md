@@ -27,12 +27,12 @@ Then decide:
 
 ## 2. Coordinates, heights and time — the silent failure points
 
-- **Datum** (`datum`): `"egm2008"` (orthometric, Japanese T.P.; default for `rasters`/`mesh`), `"ellipsoid"` (default for `polygons`), or a module default-exporting a subclass of `VerticalDatum` from `@navaramap/three-flood-mesh/convert` (`name` + `offsets(positions)`: the datum's height above the ellipsoid at each `{ lng, lat }`, called once with every wet cell center; `TileGeoid(name, rasterDemSource)` for a geoid served as `raster-dem` tiles). The files almost never say — check the model's report. Wrong datum = water tens of meters off. MLIT flood inundation CSVs (浸水想定) give 標高 in T.P., the default. Sanity checks without documentation: the levels should be about ground (T.P.) + the geoid height (~35–45 m in Japan) when ellipsoidal, and about the ground itself when orthometric. For a model with sea, the quiet offshore level before the wave arrives is its still-water zero. netCDF grids may record how derived grids were made in their `history` / `source` attributes (`ncdump -h`), e.g. a ground grid made as the terrain plus a datum offset.
+- **Datum** (`datum`): `"egm2008"` (orthometric, Japanese T.P.; default for `rasters`/`mesh`), `"ellipsoid"` (default for `polygons`), or a module default-exporting an instance of a subclass of `VerticalDatum` from `@navaramap/three-flood-mesh/convert` (`name` + `offsets(positions)`: the datum's height above the ellipsoid at each `{ lng, lat }`, called once with every wet cell center; `TileGeoid(name, rasterDemSource)` for a geoid served as `raster-dem` tiles). The files almost never say — check the model's report. Wrong datum = water tens of meters off. MLIT flood inundation CSVs (浸水想定) give 標高 in T.P., the default. Sanity checks without documentation: the levels should be about ground (T.P.) + the geoid height (~35–45 m in Japan) when ellipsoidal, and about the ground itself when orthometric. For a model with sea, the quiet offshore level before the wave arrives is its still-water zero. netCDF grids may record how derived grids were made in their `history` / `source` attributes (`ncdump -h`), e.g. a ground grid made as the terrain plus a datum offset.
 - **A constant offset to the datum** (a tsunami model counting from H.W.L. or the initial tide): `datumOffset` (netCDF rasters), added to the levels **and** the ground — there is no separate ground offset, so pick the ground grid on the same zero as the levels (a grid relative to T.P. would come out `datumOffset` too high). Ground stored as a depth below the datum: `groundScale: -1`.
 - **Ground lowered by the earthquake**: tsunami models often subside the ground at the start, while the delivered ground grid is pre-quake. Symptoms: wet cells with a level below the ground, flat water below zero in sheltered areas early on. The derived `depth` is then too small (clamped to 0) and thin water hides under the viewer's terrain. Use a post-quake ground if delivered; otherwise convert as is and document it — do not estimate the subsidence.
 - **Japan Plane Rectangular** (`"projection": "EPSG:6669"`…`"EPSG:6687"`) takes each pair as **easting, northing** — the survey **Y column first, then X** (`"center": ["Y", "X"]`). Swapping them puts the flood in the wrong place without an error. netCDF grids take `x` as easting and `y` as northing (no swap option). Verify the CRS by converting a few grid points and comparing the ground with an independent elevation (e.g. the GSI elevation API): the right zone and order agree within meters, a wrong one by hundreds. Other projections: a module default-exporting `{ name, toGeographic(x, y) { return [lng, lat]; } }`.
 - **Projected coordinates need `resolution`** (meters) for `rasters`; `mesh` always needs it — pick a size near the model's finest elements.
-- **Epoch time zone**: a date without a zone is read as **UTC**. When the data gives a real local date (JST), write the zone: `"epoch": "2026-01-01T09:00:00+09:00"`.
+- **Epoch time zone**: a date without a zone is read as **UTC**. Dates need a 4-digit year (ISO-like `2026-01-01 09:00`, or `toUTCString`'s `Thu, 01 Jan 2026 09:00:00 GMT`); other forms, such as `11/03/11 14:46`, are refused. When the data gives a real local date (JST), write the zone: `"epoch": "2026-01-01T09:00:00+09:00"`.
 - **Elapsed-only times** (minutes since the breach, model steps since the earthquake): the epoch is arbitrary and only places the frames in time. Pick a time and say it is a stand-in, and label playback with the elapsed time (see visualizing.md).
 - **CZML step timing**: steps are timed by the start of `availability`; outputs that stamp the end need `"time": "end"`. Tell which by comparing a packet's `name` (e.g. "破堤後0時間0分経過") with its `availability` start. Trust `availability` for the times: PLATEAU names drop the day and restart at 0時間 after 24 h.
 - **Ground missing** (PLATEAU CZML carries only the water surface): `terrain` samples it from a `raster-dem` source of ellipsoidal heights, e.g.
@@ -52,7 +52,7 @@ Then decide:
 
 ## 3. Write the config
 
-JSON for the common case. Use an `.mjs` module (default export of the same object) when you need a `properties` callback, a custom `VerticalDatum`/`Projection` instance, or a `TerrainSampler`. Command-only spellings: `interval` in seconds or `"30m"`/`"1h"`; `maxLevelError` / `maxErrorShare` instead of `tolerance`; `timePattern` and `epoch` as strings; `properties` as `{ name: "source" }` or `{ name: { source, precision, units, label } }` (or, in a module, a callback with `precision`/`units`/`labels` maps beside it).
+JSON for the common case. Use an `.mjs` module (default export of the same object) when you need a `properties` callback, a custom `VerticalDatum`/`Projection` instance, or a `TerrainSampler`. Command-only spellings: `interval` in seconds or `"30m"`/`"1h"`; `maxLevelError` / `maxErrorShare` instead of `tolerance`; `timePattern` and `epoch` as strings; `properties` as `{ name: "source" }` or `{ name: { source, precision, units, label } }` (or, in a module, a callback with `precision`/`units`/`labels` maps beside it). The API takes the `{ name: "source" }` map too. Rename with it, not with a callback: a renamed CSV column or mesh variable that the input lacks is refused, only the named mesh variables are read, and a faces CSV does not take the renamed column as node ids.
 
 **Grid cells in CSV, each row with two opposite corners:**
 
@@ -83,11 +83,11 @@ JSON for the common case. Use an `.mjs` module (default export of the same objec
 }
 ```
 
-The pattern `_(\d+)m\.csv$` also excludes a maxima file such as `flood_MAX.CSV`. The header row is found by the column names asked for, so lines before it, such as a row count, are skipped. Steps are often denser at the breach onset (e.g. every 10 min, later 30 min or 1 h): `interval: "30m"` drops them, so leave it out when the onset matters. A per-cell maxima file is a ready check of `extent: "max"`. `minDepth` would drop the shallowest rows: leave it unset (convert as is) unless the model itself defines a wet threshold.
+The glob `flood_*m.csv` leaves out a maxima file such as `flood_MAX.CSV`; a file the glob matches but `timePattern` does not is an error, so narrow the glob rather than the pattern. The header row is found by the column names asked for, so lines before it, such as a row count, are skipped. Steps are often denser at the breach onset (e.g. every 10 min, later 30 min or 1 h): `interval: "30m"` drops them, so leave it out when the onset matters. A per-cell maxima file is a ready check of `extent: "max"`. `minDepth` would drop the shallowest rows: leave it unset (convert as is) unless the model itself defines a wet threshold.
 
 **Projected cell centers:** `"center": ["Y", "X"], "projection": "EPSG:6677", "resolution": 25, "level": "level"`.
 
-**One raster per step (netCDF grids of a tsunami model) — a module, because flow components need a callback.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
+**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
 
 ```javascript
 export default {
@@ -106,7 +106,7 @@ export default {
   epoch: "2026-01-01T00:00:00Z",
   interval: 20,
   maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }), // check each sign
+  properties: ({ u, v }) => ({ flow_east: u, flow_north: -v }), // v counts south here; check each sign
   precision: { flow_east: 0.01, flow_north: 0.01 },
   units: { flow_east: "m/s", flow_north: "m/s" },
 };
@@ -176,6 +176,7 @@ GPU textures: 2.0 MB for the water surface, 1.0 MB for speed while shown, 0.1 MB
 | `polygons`: `cell-steps outside the triangulation` > 0 | Outlines overlap or don't follow a grid: set a `resolution`                                     |
 | `mesh`: many triangles "longer than maxEdge dropped"   | `maxEdge` too small, or dry points missing from bare-point input                                |
 | Too many frames / GPU MB too high                      | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames |
+| "N frames: a group holds at most 8192"                 | The same: thin the frames; more would not load in the viewer                                    |
 | Too few frames (motion looks jumpy)                    | Lower `maxLevelError` or `interval`                                                             |
 | Warning about non-finite property values               | Expected for blank cells; otherwise check the source column                                     |
 | Error "matches no file"                                | Glob is relative to the config file                                                             |

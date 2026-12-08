@@ -20,6 +20,58 @@ export type Raster = {
 
 const COLUMN_NAMES = ["x", "lon", "longitude", "easting"];
 const ROW_NAMES = ["y", "lat", "latitude", "northing"];
+const COLUMN_STANDARD_NAMES = [
+  "longitude",
+  "projection_x_coordinate",
+  "grid_longitude",
+];
+const ROW_STANDARD_NAMES = [
+  "latitude",
+  "projection_y_coordinate",
+  "grid_latitude",
+];
+
+const stringAttribute = (variable: NetcdfVariable, key: string) => {
+  const value = variable.attributes[key];
+  return typeof value === "string" ? value.trim() : undefined;
+};
+
+/**
+ * Whether a coordinate variable runs along the columns or the rows, by its
+ * name, `standard_name`, `units` or `axis`.
+ */
+const axisOf = (key: string, variable: NetcdfVariable) => {
+  const standard = stringAttribute(variable, "standard_name");
+  const units = stringAttribute(variable, "units");
+  const axis = stringAttribute(variable, "axis")?.toUpperCase();
+  if (
+    COLUMN_NAMES.includes(key.toLowerCase()) ||
+    COLUMN_STANDARD_NAMES.includes(standard ?? "") ||
+    units === "degrees_east" ||
+    axis === "X"
+  ) {
+    return "column";
+  }
+  if (
+    ROW_NAMES.includes(key.toLowerCase()) ||
+    ROW_STANDARD_NAMES.includes(standard ?? "") ||
+    units === "degrees_north" ||
+    axis === "Y"
+  ) {
+    return "row";
+  }
+  return undefined;
+};
+
+/**
+ * The shape and the dimension names of `variable` without its leading
+ * dimensions of length 1, such as a time of one step, down to two.
+ */
+const squeezed = ({ shape, dimensions }: NetcdfVariable) => {
+  let k = 0;
+  while (shape.length - k > 2 && shape[k] === 1) k++;
+  return { shape: shape.slice(k), dimensions: dimensions?.slice(k) };
+};
 
 /** The first and step of evenly spaced `values`, or an error naming them. */
 const spacingOf = (values: ArrayLike<number>, name: string) => {
@@ -82,7 +134,9 @@ const rasterOf = (
       dy: -dy,
     });
   }
-  const grids = [...variables].filter(([, v]) => v.shape.length === 2);
+  const grids = [...variables].filter(
+    ([, v]) => squeezed(v).shape.length === 2,
+  );
   const found = variable
     ? grids.find(([key]) => key === variable)
     : grids.length === 1
@@ -95,31 +149,59 @@ const rasterOf = (
         : `${name} has ${grids.length} 2-D variables; name one.`,
     );
   }
-  const [, values] = found;
-  const [height, width] = values.shape;
+  const [key, values] = found;
+  const { shape, dimensions } = squeezed(values);
+  /** The coordinate variable of dimension `d`, if the file names it. */
+  const coordinateOf = (d: number) => {
+    const dimension = dimensions?.[d];
+    if (dimension === undefined) return undefined;
+    const along = [...variables].filter(
+      ([, v]) => v.shape.length === 1 && v.dimensions?.[0] === dimension,
+    );
+    return along.find(([k]) => k === dimension) ?? along[0];
+  };
+  const coordinates = [coordinateOf(0), coordinateOf(1)];
+  // The first dimension along the columns: the values are stored x first.
+  const transposed =
+    !!coordinates[0] &&
+    !!coordinates[1] &&
+    axisOf(...coordinates[0]) === "column" &&
+    axisOf(...coordinates[1]) !== "column";
+  const [height, width] = transposed ? [shape[1], shape[0]] : shape;
   const axis = (names: string[], length: number, which: string) => {
+    const named = coordinates[which === "column" ? +!transposed : +transposed];
+    if (named && named[1].shape[0] === length) {
+      return spacingOf(named[1].read(), which);
+    }
     const match = [...variables].find(
-      ([key, v]) =>
-        names.includes(key.toLowerCase()) &&
+      ([k, v]) =>
+        names.includes(k.toLowerCase()) &&
         v.shape.length === 1 &&
         v.shape[0] === length,
     );
-    if (!match) throw new Error(`${name} has no ${which} coordinates.`);
+    if (!match)
+      throw new Error(`${name} has no ${which} coordinates of ${key}.`);
     return spacingOf(match[1].read(), which);
   };
   const columns = axis(COLUMN_NAMES, width, "column");
   const rows = axis(ROW_NAMES, height, "row");
-  return grid(values, width, height, {
-    x0: columns.first,
-    y0: rows.first,
-    dx: columns.step,
-    dy: rows.step,
-  });
+  return grid(
+    values,
+    width,
+    height,
+    {
+      x0: columns.first,
+      y0: rows.first,
+      dx: columns.step,
+      dy: rows.step,
+    },
+    transposed,
+  );
 };
 
 /**
  * The values of `variable` as a raster on `width` × `height` nodes, turned
- * to ascending columns and rows. The fill value is read as NaN, and CF
+ * to ascending columns and rows; stored column by column when `transposed`. The fill value is read as NaN, and CF
  * `scale_factor` and `add_offset` are applied.
  */
 const grid = (
@@ -127,6 +209,7 @@ const grid = (
   width: number,
   height: number,
   placement: { x0: number; y0: number; dx: number; dy: number },
+  transposed = false,
 ): Raster => {
   const unpacked = unpack(variable, variable.read());
   const flipX = placement.dx < 0;
@@ -135,8 +218,9 @@ const grid = (
   for (let r = 0; r < height; r++) {
     const row = flipY ? height - 1 - r : r;
     for (let c = 0; c < width; c++) {
+      const column = flipX ? width - 1 - c : c;
       values[r * width + c] =
-        unpacked[row * width + (flipX ? width - 1 - c : c)];
+        unpacked[transposed ? column * height + row : row * width + column];
     }
   }
   const { x0, y0, dx, dy } = placement;

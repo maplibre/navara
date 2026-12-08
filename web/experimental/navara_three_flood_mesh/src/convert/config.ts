@@ -2,7 +2,8 @@
  * The configuration file `navara-flood-zarr` converts by: the options of
  * `convertRasters`, `convertMesh` or `convertPolygons` as JSON, picked by the
  * shape of the data (`type`), with paths relative to the file. The format of
- * the inputs is their extension's unless `format` gives it. A JavaScript
+ * the inputs is their extension's unless `format` gives it. A key the
+ * converter does not take, at any level, is an error. A JavaScript
  * module default-exporting the same object may hold what JSON cannot: a
  * `properties` callback and a `VerticalDatum` instance.
  */
@@ -31,8 +32,10 @@ type CommonConfig = {
   maxErrorShare?: number;
   /**
    * Properties to store, by name: the source name to take as is, or its
-   * source and precision. A module may give a callback instead, deriving
-   * them (see `PropertiesCallback`), with the precisions in `precision`.
+   * source and precision. A CSV column or mesh variable named as a source
+   * that the input lacks is refused. A module may give a callback instead,
+   * deriving them (see `PropertiesCallback`), with the precisions in
+   * `precision`.
    * `flow_east` and `flow_north` store the flow velocity in m/s.
    */
   properties?: Record<string, PropertyConfig> | PropertiesCallback;
@@ -50,9 +53,10 @@ type CommonConfig = {
 
 /**
  * The terrain to sample the ground height from where the data has none: a
- * `raster-dem` source as `addSource` takes it, of heights above the WGS84
- * ellipsoid, sampled as `sampleTerrainMostDetailed` does; or, in a module, a
- * `TerrainSampler`.
+ * `raster-dem` source shaped like the one `addSource` takes, of heights above
+ * the WGS84 ellipsoid, sampled as `sampleTerrainMostDetailed` does, whose
+ * decoder may also be given by name, which only the converters read; or, in
+ * a module, a `TerrainSampler`.
  */
 export type TerrainConfig = Terrain;
 
@@ -140,7 +144,7 @@ export type RastersConfig = CommonConfig & {
   buildings?: string;
   /** netCDF: height of the level the heights count from, added to them. */
   datumOffset?: number;
-  /** netCDF: the variable read from each file, when it holds more than one. */
+  /** netCDF: the variable read from each level raster holding more than one; the other rasters are each their file's only 2-D variable. */
   variable?: string;
   /** A regular expression whose first group picks the time out of a file name. */
   timePattern?: string;

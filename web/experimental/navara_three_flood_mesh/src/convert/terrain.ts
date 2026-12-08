@@ -46,8 +46,10 @@ export type ElevationDecoderName = {
 }[keyof typeof EngineElevationDecoder];
 
 /**
- * A `raster-dem` source as `addSource` of `@navaramap/three` takes it, of
- * heights above the WGS84 ellipsoid: `url` has `{z}`, `{x}` and `{y}`.
+ * A `raster-dem` source shaped like the one `addSource` of
+ * `@navaramap/three` takes, of heights above the WGS84 ellipsoid: `url` has
+ * `{z}`, `{x}` and `{y}`. The decoder may also be given by name, which only
+ * the converters read.
  */
 export type RasterDemTerrain = {
   type: "raster-dem";

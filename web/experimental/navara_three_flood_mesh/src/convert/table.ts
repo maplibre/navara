@@ -44,12 +44,21 @@ export const timeReader = ({
   if (!time === !timePattern) {
     throw new Error("Give either time or timePattern.");
   }
+  const unit =
+    typeof timeUnit === "number"
+      ? timeUnit
+      : Object.keys(SECONDS_PER_UNIT).includes(timeUnit)
+        ? SECONDS_PER_UNIT[timeUnit]
+        : NaN;
+  if (!(unit > 0 && Number.isFinite(unit))) {
+    throw new Error(
+      `timeUnit ${String(timeUnit)} is none of "seconds", "minutes", "hours" or a positive number of seconds.`,
+    );
+  }
   const secondsOf = (value: string) => {
     const number = numberOf(value);
     if (Number.isFinite(number)) {
       if (!epoch) throw new Error("A numeric time needs an epoch.");
-      const unit =
-        typeof timeUnit === "number" ? timeUnit : SECONDS_PER_UNIT[timeUnit];
       return epoch.getTime() / 1000 + number * unit;
     }
     const date = parseUtc(value);

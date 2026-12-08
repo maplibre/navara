@@ -23,6 +23,7 @@ import {
   Color as ThreeColor,
   DataArrayTexture,
   DataTexture,
+  DataUtils,
   DoubleSide,
   FloatType,
   FrontSide,
@@ -40,7 +41,7 @@ import {
   type WebGLProgramParametersWithUniforms,
 } from "three";
 
-import { layerSize, TEXTURE_WIDTH } from "./layout";
+import { layerSize, TEXTURE_WIDTH, type TextureLimits } from "./layout";
 import { loadInWorker } from "./loadInWorker";
 import type {
   TimeSeriesFloodField,
@@ -52,7 +53,7 @@ const DEFAULT_COLOR = "#5a3f1c";
 /** A flood spreads over land, so it has no room for an ocean's swell. */
 const DEFAULT_WATER_SCALE = "medium";
 
-/** Property textures kept on the GPU beyond the two being shown. */
+/** Property textures kept on the GPU, the ones shown included. */
 const PROPERTY_CACHE = 3;
 /** Entries of a linear scale's lookup texture. */
 const LUT_SIZE = 256;
@@ -199,7 +200,14 @@ export type TimeSeriesFloodMeshEvent = {
   progress: (fraction: number) => void;
   /** Emitted once the series of a `url` has loaded and the surface shows. */
   load: (series: TimeSeriesFloodSeries) => void;
-  /** Emitted when loading the series of a `url` fails. */
+  /**
+   * Emitted when the series of a `url` fails to load, when the surface
+   * cannot be created for it, and when a `colorBy`, given with the mesh or
+   * in an update, is dropped because the surface cannot show it: the series
+   * lacks its property, its scale is refused (given with the mesh; an
+   * update throws), or its nearest-cell lookup exceeds the GPU's textures.
+   * The surface then shows as water.
+   */
   error: (error: unknown) => void;
   needsUpdate: () => void;
 };
@@ -214,14 +222,22 @@ uniform int uProp${s}Type;
 uniform int uProp${s}Nearest;
 uniform int uProp${s}Step;
 out float vProp${s};
+out float vProp${s}Weight;
 `;
 
+// The value is interpolated weighted by whether each node has one, so a
+// missing value is left out rather than spreading over its triangles.
 const slotVertexMain = (s: number) => /* glsl */ `
 vProp${s} = 0.0;
+vProp${s}Weight = 0.0;
 if (uProp${s}Type >= 0 && uProp${s}Nearest == 0) {
-  vProp${s} = nvr_propAt(
+  float v = nvr_propAt(
     uProp${s}Map, texel, k0, k1, uProp${s}Frames, uProp${s}Step == 1 ? 0.0 : t
   );
+  if (!isnan(v)) {
+    vProp${s} = v;
+    vProp${s}Weight = 1.0;
+  }
 }
 `;
 
@@ -232,6 +248,7 @@ uniform float uProp${s}Frames;
 uniform int uProp${s}Type;
 uniform int uProp${s}Nearest;
 uniform int uProp${s}Step;
+uniform float uProp${s}Scale;
 uniform sampler2D uProp${s}Lut;
 uniform vec2 uProp${s}Domain;
 uniform float uProp${s}Edges[${MAX_EDGES}];
@@ -241,6 +258,7 @@ uniform vec3 uProp${s}Other;
 uniform vec3 uProp${s}Missing;
 uniform float uProp${s}Opacity;
 in float vProp${s};
+in float vProp${s}Weight;
 
 vec4 nvr_propShade${s}(float shore) {
   float alpha = uProp${s}Opacity * shore;
@@ -265,11 +283,13 @@ vec4 nvr_propShade${s}(float shore) {
     }
     v = texelFetch(uProp${s}Map, ivec3(texel, uProp${s}Frames == 1.0 ? 0 : int(k)), 0).r;
   } else {
-    v = vProp${s};
+    // Nearer the nodes without a value than those with one: missing.
+    if (vProp${s}Weight <= 0.5) return vec4(uProp${s}Missing / uWaterExposure, alpha);
+    v = vProp${s} / vProp${s}Weight;
   }
   if (isnan(v)) return vec4(uProp${s}Missing / uWaterExposure, alpha);
   vec3 color = nvr_propColor(
-    v + uProp${s}Offset, uProp${s}Type, uProp${s}Lut, uProp${s}Domain,
+    v * uProp${s}Scale + uProp${s}Offset, uProp${s}Type, uProp${s}Lut, uProp${s}Domain,
     uProp${s}Edges, uProp${s}Colors, uProp${s}Count, uProp${s}Other
   );
   return vec4(color / uWaterExposure, alpha);
@@ -288,8 +308,10 @@ in vec2 aWaterCell;
 out float vWaterPhase;
 out vec2 vWaterCell;
 
-// A missing value (NaN) on either side leaves the other.
+// A missing value (NaN) on either side leaves the other, except at the
+// frame itself, where a missing value stays missing.
 float nvr_mixMissing(float a, float b, float t) {
+  if (t == 0.0) return a;
   if (isnan(a)) return b;
   if (isnan(b)) return a;
   return mix(a, b, t);
@@ -387,7 +409,9 @@ vec3 nvr_propColor(
 ) {
   if (type == ${SCALE_TYPE.linear}) {
     float u = clamp((v - domain.x) / (domain.y - domain.x), 0.0, 1.0);
-    return texture(lut, vec2(u, 0.5)).rgb;
+    // Entry i holds the color at i / (size - 1), at the center of texel i.
+    float size = float(${LUT_SIZE});
+    return texture(lut, vec2((u * (size - 1.0) + 0.5) / size, 0.5)).rgb;
   }
   if (type == ${SCALE_TYPE.threshold}) {
     int i = 0;
@@ -461,6 +485,7 @@ const FRAGMENT_OUTPUT = /* glsl */ `
 type SlotUniforms = {
   Map: { value: DataArrayTexture | null };
   Offset: { value: number };
+  Scale: { value: number };
   Frames: { value: number };
   Type: { value: number };
   Nearest: { value: number };
@@ -478,6 +503,7 @@ type SlotUniforms = {
 const createSlotUniforms = (): SlotUniforms => ({
   Map: { value: null },
   Offset: { value: 0 },
+  Scale: { value: 1 },
   Frames: { value: 1 },
   Type: { value: SCALE_TYPE.water },
   Nearest: { value: 0 },
@@ -551,7 +577,11 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
     config: TimeSeriesFloodMeshConfig,
   ) {
     super(view, ctx, config);
-    this.config = config;
+    // Updates are merged into a copy, never into the caller's objects.
+    this.config = {
+      ...config,
+      timeSeriesFlood: config.timeSeriesFlood && { ...config.timeSeriesFlood },
+    };
   }
 
   // The thickness reads the terrain depth, which only the MRT pass has
@@ -582,7 +612,8 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
   }
 
   override onCreate(): void | Promise<void> {
-    const { series, url, variables } = this.style;
+    const { series, url, variables, frame } = this.style;
+    checkFrame(frame);
     if (series) {
       this._series = series;
       super.onCreate();
@@ -599,6 +630,8 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
    * failure as the `error` event.
    */
   private async load(url: string | URL, variables?: TimeSeriesFloodVariables) {
+    // The worker rejects a series these cannot hold before downloading it.
+    const limits = this.textureLimits();
     // The worker decodes on a core the engine's pool then leaves to it.
     const releaseCore = this.ctx.reserveWorkerCore();
     const loading = new AbortController();
@@ -607,6 +640,7 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
     try {
       series = await loadInWorker(url, {
         variables,
+        limits,
         signal: loading.signal,
         onProgress: (fraction) => this.emit("progress", fraction),
       });
@@ -620,7 +654,13 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
     }
     if (this.destroyed) return;
     this._series = series;
-    super.onCreate();
+    try {
+      super.onCreate();
+    } catch (error) {
+      // No surface shows it.
+      this._series = undefined;
+      throw error;
+    }
     this.requestUpdate();
     this.emit("load", series);
   }
@@ -628,17 +668,12 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
   createMesh() {
     const style = this.style;
     const series = this.loaded;
-    const { maxTextureSize, maxLayers } = this.textureLimits();
-    const rows = layerSize(series.nodes.length) / TEXTURE_WIDTH;
-    if (rows > maxTextureSize || series.times.length + 1 > maxLayers) {
-      throw new Error(
-        `TimeSeriesFloodMesh: ${series.nodes.length} nodes over ` +
-          `${series.times.length} frames need ${rows} rows and ` +
-          `${series.times.length + 1} layers; this GPU allows ` +
-          `${maxTextureSize} and ${maxLayers}`,
-      );
+    checkTextureLimits(series, this.textureLimits());
+    // One the series cannot show is dropped, so the surface shows as water.
+    // Created inside `addMesh`, which has not returned the mesh yet.
+    if (style.colorBy && !this.canShow(style.colorBy, true)) {
+      style.colorBy = null;
     }
-    if (style.colorBy) this.checkColorBy(style.colorBy);
     this.uniforms.uWaterSeries.value = createSeriesTexture(series);
     if (series.flow) {
       this.uniforms.uWaterFlow.value = arrayTexture(
@@ -806,9 +841,14 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
 
   /**
    * Shows `colorBy` in slot 0, moving what was shown to slot 1 to fade out,
-   * or the water again when it is `null`.
+   * or the water again when it is `null`; the colors fade over the
+   * `transition` of `colorBy`, or of `outgoing` when it is `null`.
    */
-  private showProperty(colorBy: TimeSeriesFloodColorBy | null, fade: boolean) {
+  private showProperty(
+    colorBy: TimeSeriesFloodColorBy | null,
+    fade: boolean,
+    outgoing?: TimeSeriesFloodColorBy | null,
+  ) {
     const [shown, fading] = this.slots;
     const [content, previous] = this.contents;
     // Whatever fades out next replaces what was still fading.
@@ -823,7 +863,9 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
       shown.Lut.value = null;
     }
 
-    const duration = fade ? (colorBy?.transition ?? DEFAULT_TRANSITION) : 0;
+    const duration = fade
+      ? ((colorBy ?? outgoing)?.transition ?? DEFAULT_TRANSITION)
+      : 0;
     if (duration > 0) {
       this.transition = { start: performance.now(), duration };
       this.uniforms.uPropMix.value = 0;
@@ -855,34 +897,42 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
   }
 
   /**
-   * Throws for a `colorBy` the series cannot show, and uploads the node
-   * lookup a nearest-cell one reads.
+   * Whether the surface can show `colorBy`: its scale is valid, the series
+   * has its property, and the node lookup a nearest-cell one reads fits the
+   * GPU's textures. Emits
+   * `error` when not, after the current task when `later`, so that a
+   * listener attached once `addMesh` returns receives it.
    */
-  private checkColorBy(colorBy: TimeSeriesFloodColorBy) {
+  private canShow(colorBy: TimeSeriesFloodColorBy, later = false) {
     const series = this.loaded;
-    if (!series.fields.has(colorBy.property)) {
-      throw new Error(
-        `TimeSeriesFloodMesh: the series has no property ${JSON.stringify(colorBy.property)}; ` +
-          `it has ${Object.keys(series.properties).join(", ")}`,
-      );
-    }
-    checkScale(colorBy.scale);
-    if (!isNearest(colorBy) || this.uniforms.uWaterNodeAt.value) return;
     const { width, height } = series.grid;
-    const rows = layerSize(width * height) / TEXTURE_WIDTH;
+    const lookupRows = layerSize(width * height) / TEXTURE_WIDTH;
     const { maxTextureSize } = this.textureLimits();
-    if (rows > maxTextureSize) {
-      throw new Error(
-        `TimeSeriesFloodMesh: the nearest-cell lookup over ${width} × ${height} ` +
-          `cells needs ${rows} rows; this GPU allows ${maxTextureSize}. ` +
-          `Interpolate the property instead.`,
-      );
+    let error: unknown;
+    try {
+      // An update checked it already; one given at creation was not.
+      checkScale(colorBy.scale);
+    } catch (refused) {
+      error = refused;
     }
-    this.uniforms.uWaterNodeAt.value = createNodeAtTexture(series);
-    this.uniforms.uWaterGridWidth.value = width;
+    const problem = !series.fields.has(colorBy.property)
+      ? `the series has no property ${JSON.stringify(colorBy.property)}; ` +
+        `it has ${Object.keys(series.properties).join(", ")}`
+      : isNearest(colorBy) && lookupRows > maxTextureSize
+        ? `a colorBy without interpolation looks up the ${width} × ${height} ` +
+          `cells around the water, which need ${lookupRows} texture rows; ` +
+          `this GPU allows ${maxTextureSize}`
+        : undefined;
+    if (problem !== undefined) {
+      error = new Error(`TimeSeriesFloodMesh: ${problem}`);
+    }
+    if (error === undefined) return true;
+    if (later) queueMicrotask(() => this.emit("error", error));
+    else this.emit("error", error);
+    return false;
   }
 
-  /** Fills `slot` with a `colorBy` that `checkColorBy` accepted. */
+  /** Fills `slot` with a `colorBy` that `canShow` accepted. */
   private fillSlot(
     slot: SlotUniforms,
     colorBy: TimeSeriesFloodColorBy,
@@ -890,10 +940,16 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
     const series = this.loaded;
     const field = series.fields.get(colorBy.property);
     if (!field) throw new Error("TimeSeriesFloodMesh: colorBy is unchecked");
+    if (isNearest(colorBy) && !this.uniforms.uWaterNodeAt.value) {
+      // Its size was checked by `canShow`.
+      this.uniforms.uWaterNodeAt.value = createNodeAtTexture(series);
+      this.uniforms.uWaterGridWidth.value = series.grid.width;
+    }
     const { scale } = colorBy;
     const texture = this.textureOf(colorBy.property, field);
     slot.Map.value = texture;
     slot.Offset.value = field.min;
+    slot.Scale.value = field.scale;
     slot.Frames.value = field.frames;
     slot.Step.value = field.stepwise ? 1 : 0;
     slot.Type.value = SCALE_TYPE[scale.type];
@@ -1010,22 +1066,33 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
 
   onUpdateConfig(updates: TimeSeriesFloodMeshUpdate): void {
     const patch = updates.timeSeriesFlood;
-    if (patch && !this._instance) {
-      // Applied as the surface is created, once the series has loaded.
-      // The property is checked once the series has loaded.
-      if (patch.colorBy) checkScale(patch.colorBy.scale);
-      const { series: _, ...appearance } = patch;
-      Object.assign(this.style, appearance);
-    } else if (patch && this._instance) {
+    if (patch) {
+      // `series` may be passed (it must be the same one) but never replaced,
+      // nor given while that of a `url` loads.
       if (patch.series !== undefined && patch.series !== this._series) {
         throw new Error(
           "TimeSeriesFloodMesh: series cannot change; create a new mesh instead",
         );
       }
-      if (patch.colorBy) this.checkColorBy(patch.colorBy);
-      // `series` may be passed (it must be the same one) but never replaced.
+      checkFrame(patch.frame);
+      if (patch.colorBy) checkScale(patch.colorBy.scale);
+    }
+    if (patch && !this._instance) {
+      // Applied as the surface is created, once the series has loaded, which
+      // the property is checked against then.
       const { series: _, ...appearance } = patch;
       Object.assign(this.style, appearance);
+    } else if (patch && this._instance) {
+      const previous = this.style.colorBy ?? null;
+      // One the series cannot show is dropped, so the surface shows as water.
+      const colorBy =
+        patch.colorBy && !this.canShow(patch.colorBy) ? null : patch.colorBy;
+      const { series: _, ...appearance } = patch;
+      Object.assign(
+        this.style,
+        appearance,
+        colorBy !== undefined && { colorBy },
+      );
       this.applyStyle(patch);
       if (patch.color !== undefined) {
         this._instance.material.color.set(patch.color.toHex());
@@ -1042,7 +1109,10 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
       if (Object.values(waves).some((value) => value !== undefined)) {
         this.enhancer?.update({ water: waves });
       }
-      if (patch.colorBy !== undefined) this.showProperty(patch.colorBy, true);
+      // Water stays water; a colorBy is shown again, as it may have changed.
+      if (colorBy !== undefined && (colorBy !== null || previous !== null)) {
+        this.showProperty(colorBy, true, previous);
+      }
       this.emit("needsUpdate");
     }
     super.onUpdateConfig(updates);
@@ -1066,11 +1136,34 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
   override onDestroy(): void {
     this.loading?.abort();
     this.disposeMesh();
+    this._series = undefined;
     super.onDestroy();
   }
 }
 
-/** Throws unless `fillSlot` can show `colorBy` of `series`. */
+/** Throws for a frame that is not a number, which would draw nothing. */
+const checkFrame = (frame: number | undefined) => {
+  if (Number.isNaN(frame)) {
+    throw new RangeError("TimeSeriesFloodMesh: the frame is not a number");
+  }
+};
+
+/** Throws unless the textures of `series` fit `limits`. */
+const checkTextureLimits = (
+  { nodes, times }: TimeSeriesFloodSeries,
+  { maxTextureSize, maxLayers }: TextureLimits,
+) => {
+  const rows = layerSize(nodes.length) / TEXTURE_WIDTH;
+  const layers = times.length + 1;
+  if (rows > maxTextureSize || layers > maxLayers) {
+    throw new Error(
+      `TimeSeriesFloodMesh: ${nodes.length} nodes over ${times.length} ` +
+        `frames need ${rows} texture rows and ${layers} layers; this GPU ` +
+        `allows ${maxTextureSize} and ${maxLayers}`,
+    );
+  }
+};
+
 /** Whether `colorBy` shows each cell's own value, not one interpolated. */
 const isNearest = ({ interpolate, scale }: TimeSeriesFloodColorBy) =>
   !(interpolate ?? scale.type !== "category");
@@ -1079,6 +1172,9 @@ const checkScale = (scale: TimeSeriesFloodColorBy["scale"]) => {
   if (scale.type === "linear") {
     if (scale.stops.length < 2) {
       throw new Error("TimeSeriesFloodMesh: a linear scale needs 2 stops");
+    }
+    if (!scale.stops.every(([value]) => Number.isFinite(value))) {
+      throw new Error("TimeSeriesFloodMesh: a stop's value is not finite");
     }
     return;
   }
@@ -1095,11 +1191,19 @@ const checkScale = (scale: TimeSeriesFloodColorBy["scale"]) => {
       `TimeSeriesFloodMesh: a scale has at most ${MAX_EDGES} breaks or values`,
     );
   }
+  if (!edges.every(Number.isFinite)) {
+    throw new Error(
+      `TimeSeriesFloodMesh: a ${scale.type === "threshold" ? "break" : "value"} is not finite`,
+    );
+  }
   if (
     scale.type === "threshold" &&
     edges.some((edge, i) => i > 0 && edge <= edges[i - 1])
   ) {
     throw new Error("TimeSeriesFloodMesh: breaks must increase");
+  }
+  if (scale.type === "category" && new Set(edges).size < edges.length) {
+    throw new Error("TimeSeriesFloodMesh: a category value is listed twice");
   }
 };
 
@@ -1115,6 +1219,7 @@ const setShowUnderground = (material: MeshLambertMaterial, on: boolean) => {
 const copySlot = (from: SlotUniforms, to: SlotUniforms) => {
   to.Map.value = from.Map.value;
   to.Offset.value = from.Offset.value;
+  to.Scale.value = from.Scale.value;
   to.Frames.value = from.Frames.value;
   to.Type.value = from.Type.value;
   to.Nearest.value = from.Nearest.value;
@@ -1174,9 +1279,12 @@ const createNodeAtTexture = ({ grid, nodes }: TimeSeriesFloodSeries) => {
   return texture;
 };
 
-/** A linear scale's colors over its domain, interpolated in linear RGB. */
+/**
+ * A linear scale's colors over its domain, interpolated in linear RGB, as
+ * half floats, which filter linearly without an extension.
+ */
 const createLut = (stops: [number, Color][]) => {
-  const data = new Float32Array(LUT_SIZE * 4);
+  const data = new Uint16Array(LUT_SIZE * 4);
   const first = stops[0][0];
   const last = stops[stops.length - 1][0];
   for (let i = 0; i < LUT_SIZE; i++) {
@@ -1188,10 +1296,12 @@ const createLut = (stops: [number, Color][]) => {
     const t = v1 > v0 ? Math.min(Math.max((v - v0) / (v1 - v0), 0), 1) : 1;
     const a = c0.toArray();
     const b = c1.toArray();
-    for (let c = 0; c < 3; c++) data[i * 4 + c] = a[c] + (b[c] - a[c]) * t;
-    data[i * 4 + 3] = 1;
+    for (let c = 0; c < 3; c++) {
+      data[i * 4 + c] = DataUtils.toHalfFloat(a[c] + (b[c] - a[c]) * t);
+    }
+    data[i * 4 + 3] = DataUtils.toHalfFloat(1);
   }
-  const texture = new DataTexture(data, LUT_SIZE, 1, RGBAFormat, FloatType);
+  const texture = new DataTexture(data, LUT_SIZE, 1, RGBAFormat, HalfFloatType);
   texture.minFilter = LinearFilter;
   texture.magFilter = LinearFilter;
   texture.generateMipmaps = false;

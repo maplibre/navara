@@ -1,19 +1,22 @@
+import type { TextureLimits } from "./layout";
 import type { LoadWorkerMessage, LoadWorkerRequest } from "./loadWorker";
 import LoadWorkerURL from "./loadWorker?worker&url";
 import type { TimeSeriesFloodSeries, TimeSeriesFloodVariables } from "./series";
 
 /**
  * Loads a series as `loadTimeSeriesFlood` does, in a worker of its own,
- * which `signal` terminates.
+ * which `signal` terminates; rejects one beyond `limits`.
  */
 export const loadInWorker = (
   url: string | URL,
   {
     variables,
+    limits,
     signal,
     onProgress,
   }: {
     variables?: TimeSeriesFloodVariables;
+    limits: TextureLimits;
     signal?: AbortSignal;
     onProgress?: (fraction: number) => void;
   },
@@ -47,5 +50,6 @@ export const loadInWorker = (
     worker.postMessage({
       url: new URL(url, globalThis.location?.href).href,
       variables,
+      limits,
     } satisfies LoadWorkerRequest);
   });

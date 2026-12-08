@@ -12,25 +12,44 @@ export type TimeSeriesFloodSample = {
   /**
    * The values of the series' properties at the point: one that does not
    * change over time wherever it has a value, one that does only where wet.
+   * A value the series is missing there is left out.
    */
   properties: Record<string, number>;
+};
+
+/** How {@link sampleTimeSeriesFlood} reads the properties. */
+export type TimeSeriesFloodSampleOptions = {
+  /**
+   * Whether a fractional frame blends the values of the frames around it, as
+   * a `colorBy` that interpolates shows them. Off, a property that changes
+   * over time takes its value at frame `Math.floor(frame)`, or at the next
+   * frame where the point is still dry then, as a `colorBy` with
+   * `interpolate: false` shows it. On by default.
+   */
+  interpolate?: boolean;
 };
 
 /**
  * The water at `lng`, `lat` (degrees) in `frame`: a fractional frame
  * interpolates to the next one, as the surface does; `"max"` gives each
  * value's maximum over the series, as the surface with `extent: "max"`. A point takes its cell's values.
- * `undefined` where the water never reaches.
+ * `undefined` where the water never reaches, and for a position that is not
+ * a number. Throws a `RangeError` for a frame that is not a number.
  */
 export function sampleTimeSeriesFlood(
   series: TimeSeriesFloodSeries,
   { lng, lat }: { lng: number; lat: number },
   frame: number | "max",
+  { interpolate = true }: TimeSeriesFloodSampleOptions = {},
 ): TimeSeriesFloodSample | undefined {
+  if (Number.isNaN(frame)) throw new RangeError("The frame is not a number");
   const { grid, nodes, texels, heightBases, times } = series;
   const x = Math.round((lng - grid.lng0) / grid.lngStep);
   const y = Math.round((lat - grid.lat0) / grid.latStep);
-  if (x < 0 || y < 0 || x >= grid.width || y >= grid.height) return undefined;
+  // Written so that NaN fails.
+  if (!(x >= 0 && y >= 0 && x < grid.width && y < grid.height)) {
+    return undefined;
+  }
   const n = indexOf(nodes, y * grid.width + x);
   if (n < 0) return undefined;
   const frameCount = times.length;
@@ -51,6 +70,9 @@ export function sampleTimeSeriesFlood(
   }
   const mix = (a: number, b: number) => a + (b - a) * t;
   const wet = mix(half(k0, 1), half(k1, 1)) < 0;
+  // The frame a value is read at without interpolation: the next one where
+  // the point is still dry in the frame shown.
+  const nearest = half(k0, 1) > 0 ? k1 : k0;
   const properties: Record<string, number> = {};
   for (const [name, field] of series.fields) {
     let value: number;
@@ -59,16 +81,18 @@ export function sampleTimeSeriesFlood(
     } else {
       if (!wet) continue;
       const a = DataUtils.fromHalfFloat(field.data[k0 * layer + n]);
-      const b = DataUtils.fromHalfFloat(field.data[k1 * layer + n]);
-      value = field.stepwise
-        ? a
-        : Number.isNaN(a)
-          ? b
-          : Number.isNaN(b)
-            ? a
-            : mix(a, b);
+      if (field.stepwise || t === 0) {
+        // A value missing in the frame shown stays missing.
+        value = a;
+      } else if (!interpolate) {
+        value = DataUtils.fromHalfFloat(field.data[nearest * layer + n]);
+      } else {
+        const b = DataUtils.fromHalfFloat(field.data[k1 * layer + n]);
+        value = Number.isNaN(a) ? b : Number.isNaN(b) ? a : mix(a, b);
+      }
     }
-    if (!Number.isNaN(value)) properties[name] = value + field.min;
+    if (!Number.isNaN(value))
+      properties[name] = value * field.scale + field.min;
   }
   return {
     wet,
@@ -80,12 +104,14 @@ export function sampleTimeSeriesFlood(
 /**
  * The fractional frame showing `time`, between the frames around it,
  * clamped to the first and last frame. The frames need not be evenly spaced.
+ * Throws a `RangeError` for a time that is not a number.
  */
 export function timeToFrame(
   series: TimeSeriesFloodSeries,
   time: Date | number,
 ): number {
   const ms = typeof time === "number" ? time : time.getTime();
+  if (Number.isNaN(ms)) throw new RangeError("The time is not a number");
   const { times } = series;
   if (ms <= times[0].getTime()) return 0;
   const last = times.length - 1;
@@ -102,11 +128,15 @@ export function timeToFrame(
   return lo + (ms - a) / (times[lo + 1].getTime() - a);
 }
 
-/** The time `frame` shows, interpolated between the frames around it. */
+/**
+ * The time `frame` shows, interpolated between the frames around it.
+ * Throws a `RangeError` for a frame that is not a number.
+ */
 export function frameToTime(
   series: TimeSeriesFloodSeries,
   frame: number,
 ): Date {
+  if (Number.isNaN(frame)) throw new RangeError("The frame is not a number");
   const { times } = series;
   const f = Math.min(Math.max(frame, 0), times.length - 1);
   const k = Math.floor(f);

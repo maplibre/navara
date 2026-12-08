@@ -35,7 +35,10 @@ export type RastersNetcdfOptions = RasterSamplingOptions &
      * a simulation starts at; added to the levels and the ground.
      */
     datumOffset?: number;
-    /** The variable read from each file, when it holds more than one. */
+    /**
+     * The variable read from each of `inputs`, when it holds more than one;
+     * the other rasters are each their file's only 2-D variable.
+     */
     variable?: string;
   };
 
@@ -77,8 +80,8 @@ export const readRastersNetcdf = async (
   });
 
   const first = await readRaster(files[0].input, variable);
-  const read = async (input: Input) => {
-    const raster = await readRaster(input, variable);
+  const read = async (input: Input, name?: string) => {
+    const raster = await readRaster(input, name);
     if (!sameGrid(raster, first)) {
       throw new Error(`${input.name} is not on the grid of the others.`);
     }
@@ -117,7 +120,7 @@ export const readRastersNetcdf = async (
         fields[name] = await read(source);
       }
       return {
-        levels: raised(k === 0 ? first.values : await read(input)),
+        levels: raised(k === 0 ? first.values : await read(input, variable)),
         fields,
       };
     },

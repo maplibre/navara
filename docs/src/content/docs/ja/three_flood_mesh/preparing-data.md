@@ -36,7 +36,7 @@ since: nightly
    ```
 
 4. 表示されるレポート（[レポートの見方](#レポートの見方) を参照）を読み、格子・フレーム数・GPU メモリがおかしければオプションを調整します。
-5. Zarr グループを静的ファイルとして配信し、`loadTimeSeriesFlood({ url })` で読み込みます。空のチャンクは書き出されないので、存在しないチャンクにはサーバーが 404 を返す必要があります。どのパスにもページを返す SPA のフォールバックがあると、読み込みに失敗します。
+5. Zarr グループを静的ファイルとして配信し、`loadTimeSeriesFlood({ url })` で読み込みます。空のチャンクは書き出されないので、存在しないチャンクにはサーバーが 404 を返す必要があります。一覧の権限がないバケットは代わりに 403 を返します（[仕組み](../how-it-works/)を参照）。どのパスにもページを返す SPA のフォールバックがあると、読み込みに失敗します。
 
 ### レポートの見方
 
@@ -272,32 +272,32 @@ bathymetry.nc       モデルの基準面から下向きの深さ（m）。陸�
 buildings.nc        建物のあるところで 0 以外
 ```
 
-グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。
+グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。classic netCDF（CDF-1 と CDF-2）はなしで読め、CDF-5 は読みません。
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  datumOffset: 1,
-  buildings: "buildings.nc",
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "datumOffset": 1,
+  "buildings": "buildings.nc",
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "maxLevelError": 0.05,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
-- モジュール：流速のラスターを `flow_east` と `flow_north` にするコールバックは JSON では書けません。この 2 つのプロパティが波を運ぶ流れになり、流速の大きさは読み込み時に導出します。
+- `properties`：流速のラスター `u` と `v` を `flow_east` と `flow_north` として保存します。この 2 つのプロパティが波を運ぶ流れになり、流速の大きさは読み込み時に導出します。符号を反転する成分のように、プロパティを計算するときだけ `properties` のコールバックを書くモジュールが必要です。
 - `flow_east` と `flow_north`：各成分の向きは、ファイルにはまず記録されていません。モデルの資料か質量保存で確認してください。符号が正しいときだけ `dη/dt` と `-div(h v)` が相関します。
 - `resolution`：5 m の各セルが、その中の 2 m の元セルを平均します。セルの水位は、浸水した元セルの平均です。
 - `ground`、`groundScale`、`datumOffset`：水深はモデルの基準面からの深さなので符号を反転し、地盤高と水位の両方を 1 m 上げて T.P. にします。ファイルには記録されていないので、水位の基準はモデルの資料で確認してください。

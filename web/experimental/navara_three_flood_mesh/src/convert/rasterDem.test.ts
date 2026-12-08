@@ -3,6 +3,7 @@
 import sharp from "sharp";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { TileGeoid } from "./datum";
 import { sampleRasterDemMostDetailed, terrainSamplerOf } from "./rasterDem";
 import type { RasterDemTerrain } from "./terrain";
 
@@ -65,6 +66,107 @@ describe("sampleRasterDemMostDetailed", () => {
       "https://dem/4/9/7.png",
       "https://dem/5/16/15.png",
       "https://dem/5/18/15.png",
+    ]);
+  });
+
+  it("fetches no more than 6 tiles at once", async () => {
+    // Every fetch is answered 404 together with the others in flight, so
+    // several finish in one turn and their parents are asked for at once.
+    let inFlight = 0;
+    let most = 0;
+    let pending: (() => void)[] = [];
+    const flush = setInterval(() => {
+      const now = pending;
+      pending = [];
+      for (const answer of now) answer();
+    }, 1);
+    vi.stubGlobal(
+      "fetch",
+      () =>
+        new Promise<Response>((resolve) => {
+          most = Math.max(most, ++inFlight);
+          pending.push(() => {
+            inFlight--;
+            resolve(new Response(null, { status: 404 }));
+          });
+        }),
+    );
+    try {
+      await sampleRasterDemMostDetailed(
+        {
+          type: "raster-dem",
+          url: "https://dem/{z}/{x}/{y}.png",
+          elevationDecoder: "mapbox",
+          maxZoom: 8,
+        },
+        Array.from({ length: 40 }, (_, i) => ({
+          lng: -170 + i * 8.5,
+          lat: (i % 7) * 10 - 30,
+        })),
+      );
+    } finally {
+      clearInterval(flush);
+    }
+    expect(most).toBe(6);
+  });
+
+  it("names the tile and the geoid a failed fetch was for", async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("fetch failed")));
+    const geoid = new TileGeoid("test geoid", {
+      type: "raster-dem",
+      url: "https://geoid/{z}/{x}/{y}.png",
+      elevationDecoder: "mapbox",
+      maxZoom: 3,
+    });
+    await expect(geoid.offsets([{ lng: 0.001, lat: 10 }])).rejects.toThrow(
+      /reading the geoid test geoid: .*https:\/\/geoid\/3\/4\/3\.png.*fetch failed/i,
+    );
+    const terrain = terrainSamplerOf({
+      type: "raster-dem",
+      url: "https://dem/{z}/{x}/{y}.png",
+      elevationDecoder: "mapbox",
+      maxZoom: 3,
+    });
+    await expect(terrain([{ lng: 0.001, lat: 10 }])).rejects.toThrow(
+      /reading the terrain: .*https:\/\/dem\/3\/4\/3\.png.*fetch failed/i,
+    );
+  });
+
+  it("decodes a tile in a browser with its colors as stored", async () => {
+    const options: unknown[] = [];
+    vi.stubGlobal("createImageBitmap", (_: Blob, given: unknown) => {
+      options.push(given);
+      return Promise.resolve({ width: 1, height: 1, close: () => {} });
+    });
+    vi.stubGlobal(
+      "OffscreenCanvas",
+      class {
+        getContext() {
+          return {
+            drawImage: () => {},
+            getImageData: () => ({ data: new Uint8ClampedArray(4) }),
+          };
+        }
+      },
+    );
+    vi.stubGlobal("fetch", () =>
+      Promise.resolve(
+        new Response(new Uint8Array(4), {
+          headers: { "content-type": "image/png" },
+        }),
+      ),
+    );
+    await sampleRasterDemMostDetailed(
+      {
+        type: "raster-dem",
+        url: "https://dem/{z}/{x}/{y}.png",
+        elevationDecoder: "mapbox",
+        maxZoom: 0,
+      },
+      [{ lng: 0, lat: 0 }],
+    );
+    expect(options).toEqual([
+      { colorSpaceConversion: "none", premultiplyAlpha: "none" },
     ]);
   });
 

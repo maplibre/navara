@@ -22,6 +22,10 @@ omits (3D Tiles allows `extensions` / `extras` on every object).
 | GeoJSON | https://datatracker.ietf.org/doc/html/rfc7946 | — |
 | geojson-vt (how MapLibre's `geojson` source tiles: clipping, `buffer`, drilling down) | No text apart from the code; cite a release tag, e.g. https://github.com/maplibre/geojson-vt/blob/v7.0.1/src/clip.ts | geojson-vt itself; fixtures: https://github.com/maplibre/geojson-vt/tree/v7.0.1/test/fixtures |
 | WGS84 geodesy | Karney, "Algorithms for geodesics" (2013), https://doi.org/10.1007/s00190-012-0578-z | GeographicLib (https://geographiclib.sourceforge.io/; `pip install geographiclib` computes reference values by hand; a committed test that runs it makes it a dependency, which the user decides first by navara-engine-dev `references/dependencies.md`), test set https://doi.org/10.5281/zenodo.32156 |
+| CF Conventions 1.11 (netCDF metadata: time units §4.4, missing data §2.5.1, dimensions §2.4) | https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html | `netCDF4-python` / `xarray` (decoding of times and missing values); example files: https://www.unidata.ucar.edu/software/netcdf/examples/files.html |
+| netCDF classic format (CDF-1, CDF-2, CDF-5) and default fill values | https://docs.unidata.ucar.edu/netcdf-c/current/file_format_specifications.html | `netcdf-c` (`ncdump`), `scipy.io.netcdf_file` |
+| UGRID 1.0 (unstructured meshes in netCDF) | https://ugrid-conventions.github.io/ugrid-conventions/ | `xugrid`, `gridded`; samples: https://github.com/Deltares/xugrid/tree/main/tests |
+| CZML | https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide (packets: `wiki/Packet`, positions: `wiki/PositionList`) | CesiumJS `CzmlDataSource`; samples: https://github.com/CesiumGS/cesium/tree/main/Apps/SampleData |
 | URI references | RFC 3986, https://www.rfc-editor.org/rfc/rfc3986 (§3.1 scheme, §5 resolution) | WHATWG `URL` |
 
 What Navara supports of each is in the docs support tables; those, not this

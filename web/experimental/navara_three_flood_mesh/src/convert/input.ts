@@ -6,6 +6,10 @@ export type Input =
     }
   | File;
 
+/** An error saying `message`, with the error it comes from as its `cause`. */
+export const errorFrom = (message: string, cause: unknown): Error =>
+  Object.assign(new Error(message), { cause });
+
 /** The contents of `input`. */
 export const readInput = async (input: Input): Promise<Uint8Array | string> =>
   "read" in input

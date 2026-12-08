@@ -1,7 +1,17 @@
 import { describe, expect, it } from "vitest";
 
+import { HALF_NAN } from "./layout";
 import { sampleTimeSeriesFlood } from "./sample";
-import { decodeTimes, loadTimeSeriesFlood, regularAxis } from "./series";
+import {
+  decodeTimes,
+  loadTimeSeriesFlood,
+  loadTimeSeriesFloodWithin,
+  regularAxis,
+} from "./series";
+import { loadRow, nodeOf, rowCell, writeRow } from "./testing/rowSeries";
+
+/** Its many cases take seconds; the default 5 s fails it on a loaded machine. */
+const SLOW = { timeout: 30_000 };
 
 describe("decodeTimes", () => {
   it("decodes CF units with a zoned reference", () => {
@@ -56,6 +66,10 @@ describe("regularAxis", () => {
 
   it("rejects uneven spacing", () => {
     expect(() => regularAxis([0, 1, 3])).toThrow();
+  });
+
+  it("rejects an axis of one value, whose spacing it cannot tell", () => {
+    expect(() => regularAxis([35])).toThrow(/at least 2/);
   });
 });
 
@@ -133,5 +147,414 @@ describe("loadTimeSeriesFlood", () => {
     expect(
       sampleTimeSeriesFlood(series, { lng: 139.0005, lat: 35.0015 }, 0)?.level,
     ).toBeCloseTo(400.03, 2);
+  });
+});
+
+describe("a property missing at a wet cell", () => {
+  it("stays missing there, while the dry cells past the shoreline take a value", async () => {
+    // Cells 0 to 2 wet; cell 1 has neither a ground height nor a speed.
+    const series = await loadRow(
+      [
+        {
+          cells: [0, 1, 2],
+          level: [10, 10, 10],
+          properties: { ground: [8, NaN, 8], speed: [1, NaN, 2] },
+        },
+      ],
+      { attributes: { ground: "ground" } },
+    );
+    const own = sampleTimeSeriesFlood(series, rowCell(1), 0);
+    expect(own?.wet).toBe(true);
+    expect(own?.properties.depth).toBeUndefined();
+    expect(own?.properties.speed).toBeUndefined();
+    expect(sampleTimeSeriesFlood(series, rowCell(0), 0)?.properties).toEqual(
+      expect.objectContaining({ depth: 2, speed: 1 }),
+    );
+    // The maximum over the frames is missing there too.
+    expect(
+      sampleTimeSeriesFlood(series, rowCell(1), "max")?.properties.speed,
+    ).toBeUndefined();
+    // The dry cell past the shoreline continues its neighbour's value.
+    const dry = nodeOf(series, rowCell(3));
+    expect(dry).toBeGreaterThanOrEqual(0);
+    expect(series.fields.get("speed")?.data[dry]).not.toBe(HALF_NAN);
+  });
+
+  it("stays missing in the frame it is missing in, not taken from another frame", async () => {
+    const series = await loadRow([
+      { cells: [0, 1], level: [10, 10], properties: { speed: [1, NaN] } },
+      { cells: [0, 1], level: [10, 10], properties: { speed: [2, 3] } },
+    ]);
+    expect(series.fields.get("speed")?.frames).toBe(2);
+    expect(
+      sampleTimeSeriesFlood(series, rowCell(1), 0)?.properties.speed,
+    ).toBeUndefined();
+    expect(sampleTimeSeriesFlood(series, rowCell(1), 1)?.properties.speed).toBe(
+      3,
+    );
+  });
+});
+
+describe("a property whose range exceeds half floats", () => {
+  it("keeps its values within half-float precision", async () => {
+    const series = await loadRow([
+      {
+        cells: [0, 1, 2],
+        level: [10, 10, 10],
+        properties: { volume: [0, 50_000, 100_000] },
+      },
+    ]);
+    for (const [x, value] of [
+      [0, 0],
+      [1, 50_000],
+      [2, 100_000],
+    ]) {
+      const sampled = sampleTimeSeriesFlood(series, rowCell(x), 0)?.properties
+        .volume;
+      // A half-float step.
+      expect(Math.abs((sampled ?? NaN) - value)).toBeLessThanOrEqual(
+        value * 2 ** -10,
+      );
+    }
+  });
+});
+
+/** A store that counts its reads of the chunks under `prefix`. */
+const countingStore = (
+  store: Map<string, Uint8Array>,
+  prefix: string,
+  fail?: (read: number) => Error | undefined,
+) => {
+  const counted = { reads: 0 };
+  return {
+    counted,
+    store: {
+      get: async (key: string) => {
+        if (key.startsWith(prefix) && !/(zarr\.json|\.z\w+)$/.test(key)) {
+          const error = fail?.(counted.reads);
+          counted.reads++;
+          if (error) throw error;
+          // Leaves the other reads in flight time to start.
+          await new Promise((resolve) => setTimeout(resolve, 1));
+        }
+        return store.get(key);
+      },
+    },
+  };
+};
+
+/**
+ * A v2 store whose arrays only declare their shapes and chunks: a few bytes
+ * of metadata and no data.
+ */
+const declaredStore = ([frames, rows, cols]: number[], chunks: number[]) => {
+  const store = new Map<string, Uint8Array>();
+  const json = (key: string, value: unknown) =>
+    store.set(key, new TextEncoder().encode(JSON.stringify(value)));
+  const array = (name: string, shape: number[], chunkShape = shape) => {
+    json(`/${name}/.zarray`, {
+      zarr_format: 2,
+      shape,
+      chunks: chunkShape,
+      dtype: "<f4",
+      compressor: null,
+      fill_value: null,
+      order: "C",
+      filters: null,
+    });
+  };
+  json("/.zgroup", { zarr_format: 2 });
+  array("time", [frames]);
+  json("/time/.zattrs", { units: "hours since 2024-01-01" });
+  array("lat", [rows]);
+  array("lon", [cols]);
+  array("water_level", [frames, rows, cols], chunks);
+  return countingStore(store, "/water_level/");
+};
+
+describe("loading a store that declares more than can be shown", () => {
+  it("rejects too many chunks before reading any", async () => {
+    const { store, counted } = declaredStore([1, 1000, 1000], [1, 1, 1]);
+    await expect(loadTimeSeriesFlood({ store })).rejects.toThrow(/chunks/);
+    expect(counted.reads).toBe(0);
+  });
+
+  it("rejects a declared shape far beyond what it can allocate before allocating it", async () => {
+    for (const [shape, chunks, error] of [
+      [[1, 1e5, 1e5], [1, 1, 1], /chunks/],
+      [[1, 1e5, 1e5], [1, 1e5, 1e5], /chunk of/],
+      [[1e6, 2, 2], [1e6, 2, 2], /frames/],
+      // Frames in chunks of one: every chunk of a tile is read at once.
+      [[200, 1024, 1024], [1, 1024, 1024], /200 frames of 1024 × 1024/],
+    ] as const) {
+      const { store, counted } = declaredStore([...shape], [...chunks]);
+      await expect(loadTimeSeriesFlood({ store })).rejects.toThrow(error);
+      expect(counted.reads).toBe(0);
+    }
+  });
+});
+
+describe("loadTimeSeriesFlood and a failing or aborted read", () => {
+  it("rejects when aborted while it reads the properties", async () => {
+    const store = await writeRow([
+      { cells: [0, 1], level: [10, 10], properties: { a: [1, 2], b: [3, 4] } },
+    ]);
+    const controller = new AbortController();
+    const loading = loadTimeSeriesFlood({
+      store,
+      signal: controller.signal,
+      // The distance is stored: the properties start at 6 / 8 of the work.
+      onProgress: (fraction) => {
+        if (fraction > 0.75) controller.abort(new Error("stopped"));
+      },
+    });
+    await expect(loading).rejects.toThrow("stopped");
+  });
+
+  it("reports a failure to read the group's metadata rather than reading on without it", async () => {
+    const data = await writeRow([
+      { cells: [0, 1], level: [10, 10], properties: { a: [1, 2] } },
+    ]);
+    const failing = (path: string) => ({
+      get: async (key: string) => {
+        if (key === path) throw new Error("Unexpected response status 503");
+        return data.get(key);
+      },
+    });
+    await expect(
+      loadTimeSeriesFlood({ store: failing("/zarr.json") }),
+    ).rejects.toThrow("503");
+    await expect(
+      loadTimeSeriesFlood({ store: failing("/water_level/zarr.json") }),
+    ).rejects.toThrow("503");
+  });
+
+  it("stops reading chunks once one fails", async () => {
+    // Water at both ends of a row 40 chunks wide.
+    const { store, counted } = countingStore(
+      await writeRow([{ cells: [0, 5000], level: [10, 10] }]),
+      "/water_level/",
+      (read) => (read === 0 ? new Error("chunk failed") : undefined),
+    );
+    await expect(loadTimeSeriesFlood({ store })).rejects.toThrow(
+      "chunk failed",
+    );
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    // At most the reads already in flight when it failed.
+    expect(counted.reads).toBeLessThanOrEqual(8);
+  });
+});
+
+describe("loading within a GPU's texture limits", () => {
+  it("rejects more frames than texture layers before reading a chunk", async () => {
+    const { store, counted } = countingStore(
+      await writeRow([
+        { cells: [0], level: [10] },
+        { cells: [0], level: [11] },
+      ]),
+      "/water_level/",
+    );
+    await expect(
+      loadTimeSeriesFloodWithin(
+        { store },
+        { maxTextureSize: 16384, maxLayers: 2 },
+      ),
+    ).rejects.toThrow(/2 frames, which need 3 texture layers/);
+    expect(counted.reads).toBe(0);
+  });
+
+  it("loads water spread wider than the nearest-cell lookup holds, which only a colorBy needs", async () => {
+    // 18 nodes take one texture row; the 3003 × 3 cells around them five.
+    const store = await writeRow([{ cells: [0, 3000], level: [10, 10] }]);
+    await expect(
+      loadTimeSeriesFloodWithin({ store }, { maxTextureSize: 2, maxLayers: 8 }),
+    ).resolves.toBeDefined();
+  });
+
+  it("rejects more nodes than texture rows", async () => {
+    const store = await writeRow([{ cells: [0], level: [10] }]);
+    await expect(
+      loadTimeSeriesFloodWithin({ store }, { maxTextureSize: 0, maxLayers: 8 }),
+    ).rejects.toThrow(/9 nodes need 1 texture rows/);
+  });
+});
+
+describe("sampleTimeSeriesFlood at the edge of a grid wet to its border", () => {
+  it("gives nothing just west or east of it, where the next row's cells are wet", async () => {
+    const wet = [10, 11, 12, 13];
+    const series = await loadTimeSeriesFlood({
+      store: v2Store({
+        "0.0.0": wet,
+        "0.0.1": wet,
+        "0.1.0": wet,
+        "0.1.1": wet,
+      }),
+    });
+    const { grid } = series;
+    expect(grid.width).toBe(4);
+    const lat = grid.lat0 + grid.latStep;
+    for (const x of [-1, grid.width]) {
+      expect(
+        sampleTimeSeriesFlood(
+          series,
+          { lng: grid.lng0 + x * grid.lngStep, lat },
+          0,
+        ),
+      ).toBeUndefined();
+    }
+  });
+});
+
+describe("loadTimeSeriesFlood's checks at their boundaries", () => {
+  it("rejects a time coordinate of another length than the frames", async () => {
+    const store = v2Store({ "0.0.0": [10, 11, 12, 13] });
+    store.set(
+      "/time/.zarray",
+      new TextEncoder().encode(
+        JSON.stringify({
+          zarr_format: 2,
+          shape: [2],
+          chunks: [2],
+          dtype: "<f8",
+          compressor: null,
+          fill_value: null,
+          order: "C",
+          filters: null,
+        }),
+      ),
+    );
+    await expect(loadTimeSeriesFlood({ store })).rejects.toThrow(
+      "water_level must be shaped",
+    );
+  });
+
+  it("loads as many frames as the texture layers hold, one fewer than them", async () => {
+    const store = await writeRow([
+      { cells: [0], level: [10] },
+      { cells: [0], level: [11] },
+    ]);
+    await expect(
+      loadTimeSeriesFloodWithin({ store }, { maxTextureSize: 1, maxLayers: 3 }),
+    ).resolves.toBeDefined();
+  });
+
+  it("loads a group without metadata, which names no optional arrays", async () => {
+    const store = v2Store({ "0.0.0": [10, 11, 12, 13] });
+    store.delete("/.zgroup");
+    const series = await loadTimeSeriesFlood({ store });
+    expect(Object.keys(series.properties).sort()).toEqual([
+      "arrival",
+      "duration",
+    ]);
+  });
+
+  it("accepts an axis of two values", () => {
+    expect(regularAxis([1, 2])).toEqual({ start: 1, step: 1 });
+  });
+});
+
+describe("a property spanning both signs beyond half floats", () => {
+  it("keeps its values within half-float precision", async () => {
+    const series = await loadRow([
+      {
+        cells: [0, 1, 2],
+        level: [10, 10, 10],
+        properties: { flux: [-100_000, 0, 100_000] },
+      },
+    ]);
+    for (const [x, value] of [
+      [0, -100_000],
+      [1, 0],
+      [2, 100_000],
+    ]) {
+      const sampled = sampleTimeSeriesFlood(series, rowCell(x), 0)?.properties
+        .flux;
+      // A half-float step of the value above the minimum.
+      expect(Math.abs((sampled ?? NaN) - value)).toBeLessThanOrEqual(
+        (value + 100_000) * 2 ** -10,
+      );
+    }
+  });
+});
+
+describe("a property missing at a wet cell in a later frame", () => {
+  it("stays missing in that frame, and its maximum continues past the shoreline", async () => {
+    const series = await loadRow([
+      { cells: [0, 1], level: [10, 10], properties: { speed: [1, 2] } },
+      { cells: [0, 1], level: [10, 10], properties: { speed: [3, NaN] } },
+    ]);
+    expect(series.fields.get("speed")?.frames).toBe(2);
+    expect(sampleTimeSeriesFlood(series, rowCell(1), 0)?.properties.speed).toBe(
+      2,
+    );
+    expect(
+      sampleTimeSeriesFlood(series, rowCell(1), 1)?.properties.speed,
+    ).toBeUndefined();
+    // The maximum layer, after the two frames, at the dry cell east of the water.
+    const dry = nodeOf(series, rowCell(2));
+    const layer = series.fields.get("speed")?.data.length ?? 0;
+    expect(series.fields.get("speed")?.data[(2 * layer) / 3 + dry]).not.toBe(
+      HALF_NAN,
+    );
+  });
+});
+
+describe("loadTimeSeriesFlood without a GPU", () => {
+  it("loads more frames than a GPU's texture layers hold", SLOW, async () => {
+    const frames = Array.from({ length: 3000 }, (_, k) => ({
+      cells: [0],
+      level: [10 + (k % 7)],
+    }));
+    const series = await loadRow(frames, {
+      seconds: frames.map((_, k) => k * 60),
+    });
+    expect(series.times).toHaveLength(3000);
+  });
+});
+
+describe("loading a url whose metadata a bucket refuses", () => {
+  /** Serves `store` at `http://flood.test/g.zarr/`, answering `status` for the v3 metadata. */
+  const serving =
+    (
+      store: Map<string, Uint8Array>,
+      status: number,
+      body: string | null = null,
+    ) =>
+    async (request: Request) => {
+      const key = new URL(request.url).pathname.replace(/^\/g\.zarr/, "");
+      if (key.endsWith("zarr.json")) return new Response(body, { status });
+      const bytes = store.get(key);
+      return bytes
+        ? new Response(bytes.slice().buffer as ArrayBuffer, { status: 200 })
+        : new Response(null, { status: 404 });
+    };
+
+  it("reads a 403 for absent metadata as absent, as S3 and GCS answer without list permission", async () => {
+    const series = await loadTimeSeriesFlood({
+      url: "http://flood.test/g.zarr/",
+      fetch: serving(v2Store({ "0.0.0": [10, 11, 12, 13] }), 403),
+    });
+    expect(series.times).toHaveLength(1);
+  });
+
+  it("reads a page a single-page app answers for absent metadata as absent", async () => {
+    const series = await loadTimeSeriesFlood({
+      url: "http://flood.test/g.zarr/",
+      fetch: serving(
+        v2Store({ "0.0.0": [10, 11, 12, 13] }),
+        200,
+        "<!doctype html><title>app</title>",
+      ),
+    });
+    expect(series.times).toHaveLength(1);
+  });
+
+  it("rejects a 503", async () => {
+    await expect(
+      loadTimeSeriesFlood({
+        url: "http://flood.test/g.zarr/",
+        fetch: serving(v2Store({ "0.0.0": [10, 11, 12, 13] }), 503),
+      }),
+    ).rejects.toThrow("503");
   });
 });

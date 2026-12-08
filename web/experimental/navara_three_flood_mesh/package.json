@@ -25,6 +25,9 @@
   "sideEffects": false,
   "files": [
     "src",
+    "!src/**/*.test.ts",
+    "!src/testing",
+    "!src/model",
     "dist",
     "skills"
   ],
@@ -33,7 +36,7 @@
     "build": "pnpm type-check && vite build --watch=false && vite build -c vite.config.convert.ts",
     "dev": "vite example",
     "build:example": "vite build example",
-    "test": "vitest --passWithNoTests --watch=false",
+    "test": "vitest --watch=false",
     "lint": "eslint . --fix",
     "lint:check": "eslint .",
     "format": "prettier --write --ignore-path ../../../.gitignore .",
@@ -84,6 +87,7 @@
     "@types/earcut": "3.2.4",
     "@types/node": "26.6.11",
     "@types/three": "0.187.0",
+    "fast-check": "4.11.0",
     "h5wasm": "0.10.3",
     "postprocessing": "6.39.6",
     "sharp": "0.35.6",

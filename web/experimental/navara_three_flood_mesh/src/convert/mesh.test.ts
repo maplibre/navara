@@ -119,6 +119,90 @@ describe("convertMesh", () => {
     expect(await levelAt(store, 139.006, 35.001)).toBeUndefined();
   });
 
+  it("takes the faces' own columns as theirs, not as node ids", async () => {
+    const store = new Map<string, Uint8Array>();
+    await convertMesh({
+      ...options,
+      output: store,
+      nodes,
+      faces: csv("faces.csv", ["id,n1,n2,n3,bed", "t1,a,b,c,1", "t2,a,c,d,2"]),
+      valuesOn: "faces",
+      inputs: [csv("level_0.csv", ["id,level", "t1,10", "t2,20"])],
+      level: "level",
+      ground: "bed",
+    });
+    expect(await levelAt(store, 139.0015, 35.0005)).toBeCloseTo(10, 1);
+  });
+
+  it("takes a renamed property's column of the faces as no node", async () => {
+    const store = new Map<string, Uint8Array>();
+    await convertMesh({
+      ...options,
+      output: store,
+      nodes,
+      faces: csv("faces.csv", [
+        "id,n1,n2,n3,vel",
+        "t1,a,b,c,0.53",
+        "t2,a,c,d,0.61",
+      ]),
+      valuesOn: "faces",
+      inputs: [csv("level_0.csv", ["id,level", "t1,10", "t2,20"])],
+      level: "level",
+      properties: { speed: "vel" },
+    });
+    const sample = sampleTimeSeriesFlood(
+      await loadTimeSeriesFlood({ store }),
+      { lng: 139.0015, lat: 35.0005 },
+      0,
+    );
+    expect(sample?.properties.speed).toBeCloseTo(0.53, 2);
+  });
+
+  it("stores two properties renamed from one column, each with its value", async () => {
+    const store = new Map<string, Uint8Array>();
+    await convertMesh({
+      ...options,
+      output: store,
+      nodes,
+      faces,
+      valuesOn: "faces",
+      inputs: [csv("level_0.csv", ["id,level,vel", "t1,10,0.5", "t2,20,0.7"])],
+      level: "level",
+      properties: { a: "vel", b: "vel" },
+    });
+    const sample = sampleTimeSeriesFlood(
+      await loadTimeSeriesFlood({ store }),
+      { lng: 139.0005, lat: 35.0015 },
+      0,
+    );
+    expect(sample?.properties.a).toBeCloseTo(0.7, 3);
+    expect(sample?.properties.b).toBeCloseTo(0.7, 3);
+  });
+
+  it("reads one position written two ways as one node", async () => {
+    const info = await convertMesh({
+      ...options,
+      output: new Map(),
+      inputs: [
+        csv("points_0.csv", [
+          "lng,lat,level",
+          "139.000,35.000,5",
+          "139.002,35.000,5",
+          "139.000,35.002,5",
+        ]),
+        csv("points_60.csv", [
+          "lng,lat,level",
+          "139,35,6",
+          "139.0020,35,6",
+          "139.0,35.0020,6",
+        ]),
+      ],
+      level: "level",
+      maxEdge: 500,
+    });
+    expect(info.nodeCount).toBe(3);
+  });
+
   it("refuses a resolution that is not a positive length", async () => {
     for (const resolution of [0, undefined]) {
       await expect(

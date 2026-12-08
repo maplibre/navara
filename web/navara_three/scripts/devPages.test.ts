@@ -318,6 +318,39 @@ describe("discoverDevPages", () => {
     expect((await loadDevPages(root)).missingMeta).toEqual(["camera"]);
   });
 
+  it("loads the example page of a package under web/ that has one", async () => {
+    const root = fixture([["camera", "main.ts"]]);
+    const example = path.join(root, "web/experimental/some_pkg/example");
+    mkdirSync(example, { recursive: true });
+    writeFileSync(
+      path.join(root, "web/experimental/some_pkg/package.json"),
+      JSON.stringify({ name: "@scope/some-pkg" }),
+    );
+    writeFileSync(path.join(example, "meta.ts"), meta);
+    // Inside node_modules, which git ignores: not a page.
+    const linked = path.join(root, "web/node_modules/@scope/other/example");
+    mkdirSync(linked, { recursive: true });
+    writeFileSync(
+      path.join(root, "web/node_modules/@scope/other/package.json"),
+      "{}",
+    );
+    writeFileSync(path.join(linked, "meta.ts"), meta);
+    writeFileSync(path.join(root, ".gitignore"), "node_modules\n", {
+      flag: "a",
+    });
+    const { pages } = await loadDevPages(root);
+    expect(
+      pages.map(({ name, dir, url, server }) => ({ name, dir, url, server })),
+    ).toEqual([
+      {
+        name: "@scope/some-pkg",
+        dir: "web/experimental/some_pkg/example",
+        url: "/",
+        server: "pnpm --filter @scope/some-pkg dev",
+      },
+    ]);
+  });
+
   it("reports a meta.ts that fails to load and loads the others", async () => {
     const root = fixture([
       ["good", "main.ts"],
@@ -330,8 +363,26 @@ describe("discoverDevPages", () => {
     const { pages, loadErrors } = await loadDevPages(root);
     expect(pages.map((p) => p.name)).toEqual(["good"]);
     expect(loadErrors).toHaveLength(2);
-    expect(loadErrors).toContain("no-default: meta.ts has no default export");
-    expect(loadErrors.find((e) => e.startsWith("broken: "))).toBeDefined();
+    expect(loadErrors).toContain(
+      `${PAGES_DIR}/no-default: meta.ts has no default export`,
+    );
+    expect(
+      loadErrors.find((e) => e.startsWith(`${PAGES_DIR}/broken: `)),
+    ).toBeDefined();
+  });
+
+  it("names a package example's directory when its meta.ts fails to load", async () => {
+    const root = fixture([["camera", "main.ts"]]);
+    const example = path.join(root, "web/experimental/some_pkg/example");
+    mkdirSync(example, { recursive: true });
+    writeFileSync(
+      path.join(root, "web/experimental/some_pkg/package.json"),
+      JSON.stringify({ name: "@scope/some-pkg" }),
+    );
+    writeFileSync(path.join(example, "meta.ts"), "export const meta = {};");
+    expect((await loadDevPages(root)).loadErrors).toEqual([
+      "web/experimental/some_pkg/example: meta.ts has no default export",
+    ]);
   });
 });
 

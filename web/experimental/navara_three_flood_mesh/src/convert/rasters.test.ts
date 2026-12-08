@@ -6,6 +6,7 @@ import { describe, expect, it } from "vitest";
 
 import { sampleTimeSeriesFlood } from "../sample";
 import { loadTimeSeriesFlood } from "../series";
+import { classic } from "../testing/netcdfFiles";
 
 import { Ellipsoid } from "./datum";
 import { PlaneRectangular } from "./projection";
@@ -170,6 +171,87 @@ describe("readRaster", () => {
     expect(Array.from(raster.values)).toEqual([4, 5, 6, 1, 2, 3]);
   });
 
+  /**
+   * standard: CF 1.11 §2.4 and §4: the axes of a variable are its named
+   * dimensions, in any order, each placed by its coordinate variable.
+   * ref: https://cfconventions.org/Data/cf-conventions/cf-conventions-1.11/cf-conventions.html#dimensions
+   */
+  it("takes the axes by their dimensions, z(x, y) as z(y, x)", async () => {
+    // A square grid stored with x first, its value 10 y + x.
+    const bytes = classic(
+      [
+        ["x", 3],
+        ["y", 3],
+      ],
+      0,
+      [
+        { name: "x", dimensions: ["x"], type: 6, data: [0, 1, 2] },
+        { name: "y", dimensions: ["y"], type: 6, data: [0, 5, 10] },
+        {
+          name: "z",
+          dimensions: ["x", "y"],
+          type: 5,
+          data: [0, 10, 20, 1, 11, 21, 2, 12, 22],
+        },
+      ],
+    );
+    const raster = await readRaster({ name: "xy.nc", read: () => bytes });
+    expect(raster).toMatchObject({ width: 3, height: 3, dx: 1, dy: 5 });
+    expect(Array.from(raster.values)).toEqual([
+      0, 1, 2, 10, 11, 12, 20, 21, 22,
+    ]);
+  });
+
+  it("takes the dimension scales of netCDF-4 as the axes", async () => {
+    const { FS } = await h5wasm.ready;
+    const file = new h5wasm.File("/scales.nc", "w");
+    file.create_dataset({ name: "x", data: new Float64Array([0, 1, 2]) });
+    file.create_dataset({ name: "y", data: new Float64Array([0, 5, 10]) });
+    (file.get("x") as h5wasm.Dataset).make_scale("x");
+    (file.get("y") as h5wasm.Dataset).make_scale("y");
+    const z = file.create_dataset({
+      name: "z",
+      data: new Float32Array([0, 10, 20, 1, 11, 21, 2, 12, 22]),
+      shape: [3, 3],
+    });
+    z.attach_scale(0, "/x");
+    z.attach_scale(1, "/y");
+    file.close();
+    const bytes = FS.readFile("/scales.nc") as Uint8Array;
+    FS.unlink("/scales.nc");
+    const raster = await readRaster({
+      name: "scales.nc",
+      read: () => bytes.slice(),
+    });
+    expect(Array.from(raster.values)).toEqual([
+      0, 1, 2, 10, 11, 12, 20, 21, 22,
+    ]);
+  });
+
+  it("reads a grid with a leading time dimension of one step", async () => {
+    const bytes = classic(
+      [
+        ["time", 0],
+        ["y", 2],
+        ["x", 3],
+      ],
+      1,
+      [
+        { name: "x", dimensions: ["x"], type: 6, data: [0, 1, 2] },
+        { name: "y", dimensions: ["y"], type: 6, data: [0, 1] },
+        {
+          name: "eta",
+          dimensions: ["time", "y", "x"],
+          type: 5,
+          data: [1, 2, 3, 4, 5, 6],
+        },
+      ],
+    );
+    const raster = await readRaster({ name: "eta.nc", read: () => bytes });
+    expect(raster).toMatchObject({ width: 3, height: 2 });
+    expect(Array.from(raster.values)).toEqual([1, 2, 3, 4, 5, 6]);
+  });
+
   it("refuses a file that is not netCDF", async () => {
     await expect(
       readRaster({ name: "a.txt", read: () => "ncols 3" }),
@@ -278,6 +360,69 @@ describe("convertRasters from netCDF", () => {
         3,
       );
     }
+  });
+
+  it("reads variable from the level rasters only, and the ground's only grid", async () => {
+    // 3 × 2 nodes 0.0001° apart; the level files hold two grids.
+    const coordinates = [
+      {
+        name: "lon",
+        dimensions: ["lon"],
+        type: 6 as const,
+        data: [139.00005, 139.00015, 139.00025],
+      },
+      {
+        name: "lat",
+        dimensions: ["lat"],
+        type: 6 as const,
+        data: [35.00005, 35.00015],
+      },
+    ];
+    const dimensions: [string, number][] = [
+      ["lat", 2],
+      ["lon", 3],
+    ];
+    const level = classic(dimensions, 0, [
+      ...coordinates,
+      {
+        name: "eta",
+        dimensions: ["lat", "lon"],
+        type: 5,
+        data: [3, 3, 3, 3, 3, 3],
+      },
+      {
+        name: "u",
+        dimensions: ["lat", "lon"],
+        type: 5,
+        data: [0, 0, 0, 0, 0, 0],
+      },
+    ]);
+    const ground = classic(dimensions, 0, [
+      ...coordinates,
+      {
+        name: "bathy",
+        dimensions: ["lat", "lon"],
+        type: 5,
+        data: [1, 1, 1, 1, 1, 1],
+      },
+    ]);
+    const store = new Map<string, Uint8Array>();
+    await convertRasters({
+      inputs: [{ name: "eta_0.nc", read: () => level }],
+      ground: { name: "bathy.nc", read: () => ground },
+      variable: "eta",
+      output: store,
+      timePattern: /_(\d+)\.nc$/,
+      epoch: new Date(0),
+      datum: new Ellipsoid(),
+    });
+    const sample = sampleTimeSeriesFlood(
+      await loadTimeSeriesFlood({ store }),
+      { lng: 139.00015, lat: 35.00005 },
+      0,
+    );
+    expect(sample?.level).toBeCloseTo(3, 3);
+    expect(sample?.properties.depth).toBeCloseTo(2, 3);
   });
 
   it("writes rasters in degrees cell for cell without a resolution", async () => {

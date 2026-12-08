@@ -10,7 +10,7 @@ since: nightly
 
 **Type:** `(options: TimeSeriesFloodSeriesOptions) => Promise<TimeSeriesFloodSeries>`
 
-**Description:** Loads a water-surface series from a Zarr group. The returned series is passed to the `series` property.
+**Description:** Loads a water-surface series from a Zarr group. The returned series is passed to the `series` property. It rejects when a request fails. The GPU's limits on a series are checked by the mesh that shows it (see [GPU Memory](../../how-it-works/#gpu-memory)).
 
 **Example:**
 
@@ -27,14 +27,14 @@ const series = await loadTimeSeriesFlood({
 
 Give either `url` or `store`.
 
-| Property     | Type                                                     | Description                                                                                                                         |
-| ------------ | -------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| `url`        | `string \| URL`                                          | URL of the Zarr group. A relative URL resolves against the page. A query string, such as an access token, is kept on every request  |
-| `fetch`      | `((request: Request) => Promise<Response>) \| undefined` | With `url`, sends each request instead of `fetch`, such as to add a header or sign the URL. A 404 response reads as a missing chunk |
-| `store`      | `Readable`                                               | A [zarrita](https://zarrita.dev/) store holding the group at its root, such as the `Map` a converter writes                         |
-| `variables`  | `TimeSeriesFloodVariables \| undefined`                  | Names of the arrays to read                                                                                                         |
-| `signal`     | `AbortSignal \| undefined`                               | Aborts the loading, which then rejects with the signal's reason                                                                     |
-| `onProgress` | `((fraction: number) => void) \| undefined`              | Called as the loading advances with a rough share of the work done, from 0 up to 1                                                  |
+| Property     | Type                                                     | Description                                                                                                                                                                                                                          |
+| ------------ | -------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `url`        | `string \| URL`                                          | URL of the Zarr group. A relative URL resolves against the page. A query string, such as an access token, is kept on every request                                                                                                   |
+| `fetch`      | `((request: Request) => Promise<Response>) \| undefined` | With `url`, sends each request instead of `fetch`, such as to add a header or sign the URL. A 404 response reads as a missing chunk, and a 403 for metadata as missing metadata, as S3 and GCS answer without the permission to list |
+| `store`      | `Readable`                                               | A [zarrita](https://zarrita.dev/) store holding the group at its root, such as the `Map` a converter writes                                                                                                                          |
+| `variables`  | `TimeSeriesFloodVariables \| undefined`                  | Names of the arrays to read                                                                                                                                                                                                          |
+| `signal`     | `AbortSignal \| undefined`                               | Aborts the loading, which then rejects with the signal's reason                                                                                                                                                                      |
+| `onProgress` | `((fraction: number) => void) \| undefined`              | Called as the loading advances with a rough share of the work done, from 0 up to 1                                                                                                                                                   |
 
 ### TimeSeriesFloodVariables
 
@@ -62,15 +62,19 @@ A series holds only plain data, so it can be posted from a worker (see [Loading 
 
 ## sampleTimeSeriesFlood
 
-**Type:** `(series: TimeSeriesFloodSeries, position: { lng: number; lat: number }, frame: number | "max") => TimeSeriesFloodSample | undefined`
+**Type:** `(series: TimeSeriesFloodSeries, position: { lng: number; lat: number }, frame: number | "max", options?: { interpolate?: boolean }) => TimeSeriesFloodSample | undefined`
 
-**Description:** The water at a point in degrees, as the surface draws it, for example to show the depth where the user clicks. A point takes its cell's values. A fractional `frame` interpolates to the next frame, as the surface does. `"max"` gives each value's maximum over the series, as the surface shows with `extent: "max"`. Returns `undefined` where the water never reaches.
+**Description:** The water at a point in degrees, as the surface draws it, for example to show the depth where the user clicks. A point takes its cell's values. A fractional `frame` interpolates to the next frame, as the surface does. `"max"` gives each value's maximum over the series, as the surface shows with `extent: "max"`. With `interpolate: false`, a property that changes over time takes the value a `colorBy` without interpolation shows at that frame. Returns `undefined` where the water never reaches and for a position that is not a number, and throws a `RangeError` for a frame that is not a number.
 
-| Property     | Type                     | Description                                                                                                                           |
-| ------------ | ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `wet`        | `boolean`                | Whether the point is under water                                                                                                      |
-| `level`      | `number \| undefined`    | Water-surface height in meters above the WGS84 ellipsoid where wet. `heightOffset` is not added                                       |
-| `properties` | `Record<string, number>` | The values of the series' properties: a property that does not change over time wherever it has a value, one that does only where wet |
+| Option        | Type                   | Default | Description                                                                                                                                                                   |
+| ------------- | ---------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `interpolate` | `boolean \| undefined` | `true`  | Whether a fractional frame blends the values of the frames around it. Off, a value is the one at frame `Math.floor(frame)`, or at the next frame where the point is still dry |
+
+| Property     | Type                     | Description                                                                                                                                                                            |
+| ------------ | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `wet`        | `boolean`                | Whether the point is under water                                                                                                                                                       |
+| `level`      | `number \| undefined`    | Water-surface height in meters above the WGS84 ellipsoid where wet. `heightOffset` is not added                                                                                        |
+| `properties` | `Record<string, number>` | The values of the series' properties: a property that does not change over time wherever it has a value, one that does only where wet. A value the series is missing there is left out |
 
 **Example:**
 
@@ -99,7 +103,7 @@ const depths = series.times.map(
 
 **Type:** `(series: TimeSeriesFloodSeries, time: Date | number) => number` / `(series: TimeSeriesFloodSeries, frame: number) => Date`
 
-**Description:** Convert between a time (a `Date` or epoch milliseconds) and the fractional frame showing it, interpolating between the frames around it, which need not be evenly spaced. Both clamp to the first and last frame.
+**Description:** Convert between a time (a `Date` or epoch milliseconds) and the fractional frame showing it, interpolating between the frames around it, which need not be evenly spaced. Both clamp to the first and last frame, and throw a `RangeError` for a time or frame that is not a number.
 
 **Example:**
 

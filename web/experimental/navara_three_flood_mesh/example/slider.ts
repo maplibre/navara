@@ -50,7 +50,9 @@ export const addTimeSlider = (options: {
   slider.type = "range";
   slider.min = "0";
   slider.max = String(options.max);
-  slider.step = String(step);
+  // Snapped here instead, so that the end is reachable when it is not a
+  // multiple of the step.
+  slider.step = "any";
   slider.value = String(options.value);
   Object.assign(slider.style, {
     flex: "1 1 0",
@@ -76,7 +78,28 @@ export const addTimeSlider = (options: {
     label.textContent = options.format(value);
     options.onChange(value);
   };
-  slider.oninput = () => set(Number(slider.value));
+  const snap = (value: number) =>
+    value >= options.max
+      ? options.max
+      : Math.max(0, Math.min(Math.round(value / step) * step, options.max));
+  slider.oninput = () => set(snap(Number(slider.value)));
+  // With `step` "any", the input moves by a hundredth of its range per key,
+  // which the snapping can round back to where it was.
+  const page = Math.max(step, Math.round(options.max / 10 / step) * step);
+  const KEY_MOVES: Partial<Record<string, number>> = {
+    ArrowRight: step,
+    ArrowUp: step,
+    ArrowLeft: -step,
+    ArrowDown: -step,
+    PageUp: page,
+    PageDown: -page,
+  };
+  slider.onkeydown = (event) => {
+    const move = KEY_MOVES[event.key];
+    if (move === undefined) return;
+    event.preventDefault();
+    set(snap(current + move));
+  };
 
   let pause = () => {};
   let button: HTMLButtonElement | undefined;
@@ -172,6 +195,7 @@ export const addTimeSlider = (options: {
     ...Array.from({ length: Math.floor(options.max / step) + 1 }, (_, i) =>
       options.format(i * step),
     ),
+    options.format(options.max),
   ]) {
     probe.textContent = text;
     widest = Math.max(widest, probe.getBoundingClientRect().width);
