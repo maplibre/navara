@@ -272,7 +272,7 @@ bathymetry.nc       モデルの基準面から下向きの深さ（m）。陸�
 buildings.nc        建物のあるところで 0 以外
 ```
 
-グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。
+グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。classic netCDF（CDF-1 と CDF-2）はなしで読め、CDF-5 は読みません。
 
 ```javascript
 export default {

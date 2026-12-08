@@ -173,7 +173,9 @@ water.update({ timeSeriesFlood: { colorBy: null, extent: "frame" } });
 - `threshold`: one more color than breaks (≤ 32 breaks). `category`: `values` + `colors` + `other` (≤ 32), interpolation off by default. `linear`: `stops` interpolated in linear RGB.
 - `arrival` and `duration` do not change over time: show them with `extent: "max"` to cover every cell the water reaches.
 - The colored surface is unlit with uniform opacity (`colorBy.opacity`, default 0.85), so it reads against a legend. Colors are pre-divided by the exposure so a neutral tone mapping shows them as given.
-- Changing `colorBy` cross-fades over `transition` ms (default 300).
+- Changing `colorBy` cross-fades over `transition` ms (default 300); back to `null` over the shown one's.
+- A `colorBy` naming a property the series lacks, or given with the mesh with an invalid scale (an `update()` with one throws), emits `error` and the surface shows as water: listen to `error` after `load` too.
+- A cell under water whose value is missing shows `colorBy.missing` (default grey), and the sampler leaves that property out; only cells past the shoreline continue their neighbour's value.
 
 ## Picking and charts
 
@@ -200,12 +202,15 @@ const depths = series.times.map(
 
 `undefined` means the water never reaches the point. With a `url` mesh, the series comes from the `load` event (or `water.ref.series`).
 
+To read the value a `colorBy` with `interpolate: false` (the `category` default) shows at a fractional frame, pass `{ interpolate: false }` as the 4th argument: it takes frame `Math.floor(frame)`, or the next frame where the cell is still dry. The default blends the frames, as an interpolating `colorBy` does. A `NaN` frame throws; check a computed frame before passing it.
+
 ## Serving the Zarr group
 
 - Serve the directory as static files. A chunk with no water is **not written**, so the server must answer **404** for it — a single-page-app fallback that returns `index.html` with 200 breaks loading.
 - The browser console logs "Failed to load resource: 404" for those chunks. That is expected, not an error to chase.
+- A bucket without list permission (S3, GCS) answers 403 for missing metadata; it is read as missing, like a 404. Other failures (5xx) reject the load.
 - Vite: set `appType: "mpa"` (the default `"spa"` falls back to `index.html` for extensionless chunk paths). Put the group in `public/` or host it elsewhere with CORS.
 
 ## GPU memory
 
-Every frame is on the GPU: with `R ≈ nodes` rounded up to 2048, water `R × (frames + 1) × 4` B, flow the same, each property shown `R × (frames + 1) × 2` B (static ones `R × 2`), three most recent properties cached. The converter report's `GPU textures` line gives the numbers. Too big → reconvert with a larger `interval` / `maxLevelError`; there is no runtime thinning.
+Every frame is on the GPU: with `R ≈ nodes` rounded up to 2048, water `R × (frames + 1) × 4` B, flow the same, each property shown `R × (frames + 1) × 2` B (static ones `R × 2`), three most recent properties cached (shown ones included), plus the geometry (~96 B per node) and, once a non-interpolated `colorBy` shows, a node lookup of 4 B per cell of the window around the water (rounded up to 2048). The converter report's `GPU textures` line gives the textures. Too big → reconvert with a larger `interval` / `maxLevelError`; there is no runtime thinning. A `url` mesh checks the frames against the GPU's texture layers before downloading the water; a series beyond the GPU fails with `error` (and `addMesh` throws for such a `series` given directly). `loadTimeSeriesFlood` itself checks no GPU limit. A node lookup beyond `MAX_TEXTURE_SIZE` rows only drops a non-interpolated `colorBy` with `error`; interpolate the property instead.

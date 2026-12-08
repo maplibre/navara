@@ -28,9 +28,14 @@ npm install @navaramap/three@nightly @navaramap/three-flood-mesh@nightly
 
 ```typescript
 import ThreeView from "@navaramap/three";
-import { TimeSeriesFloodMeshDesc } from "@navaramap/three-flood-mesh";
+import {
+  TimeSeriesFloodMeshDesc,
+  type TimeSeriesFloodMeshConfig,
+} from "@navaramap/three-flood-mesh";
 
-const view = new ThreeView({ animation: true });
+const view = new ThreeView<{ mesh: TimeSeriesFloodMeshConfig }>({
+  animation: true,
+});
 await view.init();
 view.registerMesh("timeSeriesFlood", TimeSeriesFloodMeshDesc);
 
@@ -54,7 +59,7 @@ The `/convert` entry and the `navara-flood-zarr` command need neither `three` no
 
 ## Building with AI Coding Agents
 
-The package ships the [navara-flood-mesh skill](https://github.com/reearth/navara/tree/main/web/experimental/navara_three_flood_mesh/skills/navara-flood-mesh) for AI coding agents such as Claude Code. It walks an agent from the simulation output to the viewer: inspecting the input, choosing the converter and writing its configuration, reading the report, serving the Zarr group, and playing and coloring it with `TimeSeriesFloodMeshDesc`. For the rest of the scene, it builds on the navara-usage skill of `@navaramap/three` (see [Building with AI Coding Agents](../../guides/introduction/getting-started/#building-with-ai-coding-agents)).
+The package ships the [navara-flood-mesh skill](https://github.com/maplibre/navara/tree/main/web/experimental/navara_three_flood_mesh/skills/navara-flood-mesh) for AI coding agents such as Claude Code. It walks an agent from the simulation output to the viewer: inspecting the input, choosing the converter and writing its configuration, reading the report, serving the Zarr group, and playing and coloring it with `TimeSeriesFloodMeshDesc`. For the rest of the scene, it builds on the navara-usage skill of `@navaramap/three` (see [Building with AI Coding Agents](../../guides/introduction/getting-started/#building-with-ai-coding-agents)).
 
 With pnpm 12.11 or later, run `pnpm approve` after installing to link it into your project's agent skills directory, such as `.claude/skills`. With another package manager, copy `node_modules/@navaramap/three-flood-mesh/skills/navara-flood-mesh` there.
 

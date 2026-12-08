@@ -272,7 +272,7 @@ bathymetry.nc       depth below the model's datum in m, negative on land
 buildings.nc        nonzero where buildings stand
 ```
 
-`ncdump -h` shows how a grid is laid out. A grid in netCDF-4 needs the `h5wasm` package (`npm install h5wasm`).
+`ncdump -h` shows how a grid is laid out. A grid in netCDF-4 needs the `h5wasm` package (`npm install h5wasm`). Classic netCDF (CDF-1 and CDF-2) is read without it, and CDF-5 is not read.
 
 ```javascript
 export default {

@@ -61,9 +61,11 @@ npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
 - Node 22 or later (the command uses `fs.glob`). Paths and glob patterns in the config are relative to the config file.
 - **`sharp`** is an optional peer dependency needed in Node whenever heights are converted over EGM2008 (the default for `rasters` and `mesh`) or terrain is sampled; without it the command fails with "Reading height tiles needs the sharp package". EGM2008 tiles and terrain are fetched over the network.
 - **`h5wasm`** is needed for netCDF-4 (HDF5) files, such as most step grids. Classic netCDF (`.sww`, the legacy `x_range`/`y_range` layout) reads without it.
+- **A module config that imports `@navaramap/three-flood-mesh/convert`** (a custom `VerticalDatum` or `Projection`) needs the package installed in the project: Node resolves that import from the module's own directory upward, and a one-off `npx -p` install is not there.
+- A key the converter does not take is an error naming the nearest valid one; fix the spelling rather than removing the key.
 - It prints nothing until it finishes: about 100 s for 220 CSV files (1.2 GB), seconds for a CZML, minutes for hundreds of large netCDF-4 grids.
-- The output directory is replaced only on success; an existing non-Zarr directory at `output` is refused.
-- Run without arguments for the built-in usage.
+- The output directory is replaced only on success: a directory at `output` holding a Zarr group (`zarr.json` or `.zgroup`) is deleted whole, any other is refused.
+- Run without arguments for the built-in usage; `--version` prints the package's version.
 
 ## Minimal viewer
 

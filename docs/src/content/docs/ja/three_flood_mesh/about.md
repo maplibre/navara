@@ -28,9 +28,14 @@ npm install @navaramap/three@nightly @navaramap/three-flood-mesh@nightly
 
 ```typescript
 import ThreeView from "@navaramap/three";
-import { TimeSeriesFloodMeshDesc } from "@navaramap/three-flood-mesh";
+import {
+  TimeSeriesFloodMeshDesc,
+  type TimeSeriesFloodMeshConfig,
+} from "@navaramap/three-flood-mesh";
 
-const view = new ThreeView({ animation: true });
+const view = new ThreeView<{ mesh: TimeSeriesFloodMeshConfig }>({
+  animation: true,
+});
 await view.init();
 view.registerMesh("timeSeriesFlood", TimeSeriesFloodMeshDesc);
 
@@ -54,7 +59,7 @@ const water = view.addMesh<TimeSeriesFloodMeshDesc>({
 
 ## AI コーディングエージェントとの開発
 
-このパッケージには、Claude Code などの AI コーディングエージェント向けの [navara-flood-mesh スキル](https://github.com/reearth/navara/tree/main/web/experimental/navara_three_flood_mesh/skills/navara-flood-mesh) が同梱されています。入力の確認、変換関数の選択と設定ファイルの作成、レポートの読み方、Zarr グループの配信、`TimeSeriesFloodMeshDesc` での再生と色分けまで、シミュレーション結果からビューアーまでの手順をエージェントに示します。シーンのそれ以外の部分は `@navaramap/three` の navara-usage スキルに従います（[AI コーディングエージェントとの開発](../../guides/introduction/getting-started/#ai-コーディングエージェントとの開発)を参照）。
+このパッケージには、Claude Code などの AI コーディングエージェント向けの [navara-flood-mesh スキル](https://github.com/maplibre/navara/tree/main/web/experimental/navara_three_flood_mesh/skills/navara-flood-mesh) が同梱されています。入力の確認、変換関数の選択と設定ファイルの作成、レポートの読み方、Zarr グループの配信、`TimeSeriesFloodMeshDesc` での再生と色分けまで、シミュレーション結果からビューアーまでの手順をエージェントに示します。シーンのそれ以外の部分は `@navaramap/three` の navara-usage スキルに従います（[AI コーディングエージェントとの開発](../../guides/introduction/getting-started/#ai-コーディングエージェントとの開発)を参照）。
 
 pnpm 12.11 以降では、インストール後に `pnpm approve` を実行すると、プロジェクトのエージェント用 skills ディレクトリ（`.claude/skills` など）にスキルがリンクされます。他のパッケージマネージャーでは、`node_modules/@navaramap/three-flood-mesh/skills/navara-flood-mesh` をそこにコピーしてください。
 
