@@ -29,6 +29,9 @@
         },
         "fill-layer-blend": {
           "status": "❌"
+        },
+        "fill-rounded-corner-distance": {
+          "status": "❌"
         }
       },
       "layout": {
@@ -66,6 +69,12 @@
         },
         "fill-extrusion-vertical-gradient": {
           "status": "❌"
+        },
+        "fill-extrusion-roof-color": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-height": {
+          "status": "❌"
         }
       },
       "layout": {
@@ -73,6 +82,12 @@
           "status": "✅"
         },
         "fill-extrusion-rounded-corner-distance": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-shape": {
+          "status": "❌"
+        },
+        "fill-extrusion-roof-direction": {
           "status": "❌"
         }
       }
@@ -406,6 +421,9 @@
         },
         "resampling": {
           "status": "❌"
+        },
+        "raster-layer-blend": {
+          "status": "❌"
         }
       },
       "layout": {
@@ -493,7 +511,29 @@
       "status": "❌"
     },
     "heatmap": {
-      "status": "❌"
+      "status": "❌",
+      "paint": {
+        "heatmap-radius": {
+          "status": "❌"
+        },
+        "heatmap-weight": {
+          "status": "❌"
+        },
+        "heatmap-intensity": {
+          "status": "❌"
+        },
+        "heatmap-color": {
+          "status": "❌"
+        },
+        "heatmap-opacity": {
+          "status": "❌"
+        }
+      },
+      "layout": {
+        "visibility": {
+          "status": "❌"
+        }
+      }
     }
   },
   "source": {
@@ -581,6 +621,9 @@
         },
         "volatile": {
           "status": "⚠️ Ignored; it only hints at caching"
+        },
+        "sparse": {
+          "status": "❌"
         }
       }
     },
@@ -669,13 +712,26 @@
       }
     },
     "image": {
-      "status": "❌"
+      "status": "❌",
+      "properties": {
+        "url": {
+          "status": "❌"
+        },
+        "coordinates": {
+          "status": "❌"
+        }
+      }
     },
     "video": {
-      "status": "❌"
-    },
-    "canvas": {
-      "status": "❌"
+      "status": "❌",
+      "properties": {
+        "urls": {
+          "status": "❌"
+        },
+        "coordinates": {
+          "status": "❌"
+        }
+      }
     }
   },
   "expression": {
@@ -820,9 +876,6 @@
     "pitch": {
       "status": "❌"
     },
-    "distance-from-center": {
-      "status": "❌"
-    },
     "let": {
       "status": "✅"
     },
@@ -948,6 +1001,15 @@
     },
     "join": {
       "status": "✅"
+    },
+    "bearing": {
+      "status": "❌"
+    },
+    "interpolate-oklab": {
+      "status": "⚠️ Evaluated, but `color-relief-color` builds no color ramp from it"
+    },
+    "interpolate-oklch": {
+      "status": "⚠️ Evaluated, but `color-relief-color` builds no color ramp from it"
     }
   },
   "root": {

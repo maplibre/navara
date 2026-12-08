@@ -1,0 +1,229 @@
+---
+import { scaleLinear } from "d3-scale";
+import supportedStyles from "../content/docs/maplibre_style/supported.json";
+
+type Counts = { supported: number; partial: number; unsupported: number };
+type Node = Counts & { name: string; total: number; ratio: number; note?: string; children: Node[] };
+
+const isObj = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null;
+
+// Children are the sub-objects that carry a `status` or have sub-objects themselves.
+// A parent's own `status` (e.g. `layer.fill`) only summarizes its children, so only leaves are counted.
+function build(name: string, raw: Record<string, unknown>): Node {
+  const kids = Object.entries(raw).filter(
+    ([k, v]) => k !== "status" && isObj(v) && ("status" in v || Object.values(v).some(isObj)),
+  );
+  const node: Node = { name, supported: 0, partial: 0, unsupported: 0, total: 0, ratio: 0, children: [] };
+  const status = typeof raw.status === "string" ? raw.status : undefined;
+
+  if (kids.length === 0) {
+    if (status?.startsWith("✅")) node.supported = 1;
+    else if (status?.startsWith("⚠️")) node.partial = 1;
+    else node.unsupported = 1;
+    // Only a partial item has an explanation worth showing; a bare ✅/❌ is already conveyed by the color.
+    if (status?.startsWith("⚠️") && status.replace("⚠️", "").trim()) node.note = status;
+  } else {
+    node.children = kids.map(([k, v]) => build(k, v as Record<string, unknown>));
+    for (const c of node.children) {
+      node.supported += c.supported;
+      node.partial += c.partial;
+      node.unsupported += c.unsupported;
+    }
+  }
+  node.total = node.supported + node.partial + node.unsupported;
+  node.ratio = node.total ? (node.supported + node.partial * 0.5) / node.total : 0;
+  return node;
+}
+
+const rows = Object.entries(supportedStyles).map(([k, v]) => build(k, v as Record<string, unknown>));
+rows.sort((a, b) => b.ratio - a.ratio || b.total - a.total);
+
+const overall = rows.reduce<Counts>(
+  (a, r) => ({
+    supported: a.supported + r.supported,
+    partial: a.partial + r.partial,
+    unsupported: a.unsupported + r.unsupported,
+  }),
+  { supported: 0, partial: 0, unsupported: 0 },
+);
+const overallTotal = overall.supported + overall.partial + overall.unsupported;
+const overallPct = Math.round(((overall.supported + overall.partial * 0.5) / overallTotal) * 100);
+
+const pct = scaleLinear().domain([0, 1]).range([0, 100]);
+const esc = (s: string) =>
+  s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+
+function bar(n: Node): string {
+  const seg = (cls: string, v: number) =>
+    v ? `<i class="${cls}" style="width:${pct(v / n.total).toFixed(3)}%"></i>` : "";
+  return `<span class="bar">${seg("s", n.supported)}${seg("p", n.partial)}${seg("u", n.unsupported)}</span>`;
+}
+
+function row(n: Node, depth: number): string {
+  const isLeaf = n.children.length === 0;
+  const text = n.note ?? (isLeaf ? "" : `${n.name}: ${n.supported} supported, ${n.partial} partial, ${n.unsupported} not supported`);
+  const title = text ? ` title="${esc(text)}"` : "";
+  // The bar colors already say the status, so only groups show their item count.
+  const val = isLeaf ? "" : `${n.total}`;
+  const head = `<span class="name">${esc(n.name)}</span>${bar(n)}<span class="val">${val}</span>`;
+  if (n.children.length === 0) {
+    return `<div class="row leaf"${title}>${head}</div>`;
+  }
+  const kids = [...n.children].sort((a, b) => b.ratio - a.ratio || b.total - a.total);
+  return `<details class="d${depth}"><summary class="row"${title}>${head}</summary><div class="kids">${kids
+    .map((c) => row(c, depth + 1))
+    .join("")}</div></details>`;
+}
+
+const html = rows.map((r) => row(r, 0)).join("");
+---
+
+<figure class="ml-progress">
+  <figcaption>
+    <strong>{overallPct}%</strong> overall
+    <span class="muted">
+      — {overall.supported} supported, {overall.partial} partial, {overall.unsupported} not supported ({overallTotal} items;
+      partial counts as half). Click a category to see its items.
+    </span>
+  </figcaption>
+  <div class="chart" set:html={html} />
+  <div class="legend">
+    <span><i class="s"></i> Supported</span>
+    <span><i class="p"></i> Partial</span>
+    <span><i class="u"></i> Not supported</span>
+  </div>
+</figure>
+
+<style is:global>
+  .ml-progress {
+    margin: 1.5rem 0;
+    --ml-s: #2e9e5b;
+    --ml-p: #e0a526;
+    --ml-u: #8a8f98;
+  }
+  .ml-progress figcaption {
+    margin-bottom: 0.75rem;
+    font-size: var(--sl-text-lg);
+  }
+  .ml-progress .muted {
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+  }
+  /* Undo Starlight's markdown styles for details/summary and sibling margins */
+  .ml-progress .chart *,
+  .ml-progress .chart *::before,
+  .ml-progress .chart *::after {
+    box-sizing: border-box;
+  }
+  .ml-progress .chart details,
+  .ml-progress .chart summary,
+  .ml-progress .chart .kids,
+  .ml-progress .chart .row,
+  .ml-progress .chart .bar,
+  .ml-progress .chart .bar i,
+  .ml-progress .legend,
+  .ml-progress .legend span,
+  .ml-progress .legend i {
+    margin: 0 !important;
+  }
+  .ml-progress .legend {
+    margin-top: 0.5rem !important;
+  }
+  .ml-progress .chart details {
+    border: 0;
+    padding: 0;
+    background: none;
+  }
+  .ml-progress .chart summary::before,
+  .ml-progress .chart summary::after {
+    content: none;
+    display: none;
+  }
+  .ml-progress .row {
+    display: grid;
+    grid-template-columns: 9rem 1fr 6rem;
+    align-items: center;
+    gap: 0.5rem;
+    padding: 0.18rem 0;
+    font-size: 0.85rem;
+    line-height: 1.3;
+  }
+  .ml-progress summary.row {
+    cursor: pointer;
+    list-style: none;
+    display: grid;
+  }
+  .ml-progress summary.row::-webkit-details-marker {
+    display: none;
+  }
+  .ml-progress summary.row .name::before {
+    content: "▸";
+    display: inline-block;
+    width: 1em;
+    color: var(--sl-color-gray-3);
+  }
+  .ml-progress details[open] > summary.row .name::before {
+    content: "▾";
+  }
+  .ml-progress .leaf .name {
+    padding-left: 1em;
+  }
+  .ml-progress summary.row:hover {
+    background: var(--sl-color-gray-6);
+  }
+  .ml-progress .name {
+    text-align: right;
+    overflow-wrap: anywhere;
+  }
+  .ml-progress .val {
+    color: var(--sl-color-gray-3);
+  }
+  .ml-progress .bar {
+    display: flex;
+    height: 14px;
+    border-radius: 3px;
+    overflow: hidden;
+    background: var(--sl-color-gray-5);
+  }
+  .ml-progress .bar i,
+  .ml-progress .legend i {
+    display: block;
+  }
+  .ml-progress .s {
+    background: var(--ml-s);
+  }
+  .ml-progress .p {
+    background: var(--ml-p);
+  }
+  .ml-progress .u {
+    background: var(--ml-u);
+  }
+  .ml-progress .chart .kids {
+    margin-left: 1.5rem !important;
+    padding-left: 0.5rem;
+    border-left: 2px solid var(--sl-color-gray-5);
+    max-height: 28rem;
+    overflow-y: auto;
+  }
+  .ml-progress .kids .kids {
+    max-height: none;
+    overflow: visible;
+  }
+  .ml-progress .legend {
+    display: flex;
+    gap: 1rem;
+    flex-wrap: wrap;
+    margin-top: 0.5rem;
+    font-size: var(--sl-text-sm);
+  }
+  .ml-progress .legend span {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.4em;
+  }
+  .ml-progress .legend i {
+    width: 0.8em;
+    height: 0.8em;
+    border-radius: 2px;
+  }
+</style>
