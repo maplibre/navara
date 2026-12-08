@@ -108,7 +108,7 @@ view.globe.color = new Color().setStyle("#2d3436");
 
 **Type:** `boolean`
 
-**Description:** 地下のジオメトリを非表示にするかどうか。カメラが地球表面の下に入った場合の表示を制御します。ホイールとピンチのズームでカメラが画面中央の地表を下へ通り抜けるのは、カメラのオプション [`enableCollisionDetection`](../camera/#options) を `false` にしたときだけです。`true` のときは、すでに楕円体より下にいて下を向いているカメラが、ズームアウトで楕円体の上に戻ります。 :since[0.3.2]
+**Description:** 地下のジオメトリを非表示にするかどうか。カメラが地球表面の下に入った場合の表示を制御します。ホイールとピンチのズームでカメラが画面中央の地表を下へ通り抜けるのは、カメラのオプション [`enableCollisionDetection`](../camera/#options) を `false` にしたときだけです。楕円体より下では、ズームアウトはズームインと同じ幅でカメラを戻します。 :since[0.3.2]
 
 **Default:** `true`
 

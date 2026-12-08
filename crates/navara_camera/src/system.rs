@@ -1071,24 +1071,23 @@ fn handle_zoom(
     // nothing. A zoom-out along a view ray that misses the globe (looking up,
     // toward the sky or a facade) keeps the distance as it is, so it moves
     // the camera back and down no further than with collision detection.
+    // From below the ellipsoid (where no terrain lifts the camera above the
+    // ground, or inside a model), the minimum holds with collision detection
+    // too: a zoom either way moves in the same steps and comes out through
+    // the surface instead of shrinking its steps toward it.
     let floored = zooms_in
         || !matches!(ellipsoid, SurfaceDistance::Down(_))
         || matches!(surface, SurfaceDistance::Behind(_));
-    let least = if !controller.enable_collision_detection && floored {
+    let below = matches!(
+        surface,
+        SurfaceDistance::Behind(_) | SurfaceDistance::Depth(_)
+    );
+    let least = if below || (!controller.enable_collision_detection && floored) {
         PASS_THROUGH_MIN_DISTANCE
     } else {
         0.
     };
-    let mut step = zoom_step(zoom, controller.zoom_speed, distance.max(least));
-    // A zoom-out from under the surface first passes it, to as far above it
-    // as the camera was below. Without collision detection it moves back as
-    // far as a zoom-in moves on.
-    if let SurfaceDistance::Behind(distance) = surface
-        && step > 0.
-        && controller.enable_collision_detection
-    {
-        step += 2. * distance;
-    }
+    let step = zoom_step(zoom, controller.zoom_speed, distance.max(least));
 
     if !is_cam_moving {
         cam_st.status.push(CameraStatusType::MoveStart);
@@ -2389,35 +2388,72 @@ mod test {
         }
     }
 
-    /// From below the ellipsoid, one zoom-out of any size brings a camera
-    /// that looks down out through the surface, moving at most three times
-    /// the distance back along its view ray to the surface; a zoom-in moves
-    /// it at most half that distance on.
+    /// From below the ellipsoid, with collision detection as without it, a
+    /// zoom-out moves the camera back as far as a zoom-in would move it on,
+    /// at least as far as from 10 m away: a small input leaves it below, and
+    /// notches of +100 from 30 m below along the view ray come out on the
+    /// 7th (30 m shrinks by 0.714 per notch to 7.8 m, then by 2.86 m: 4.9,
+    /// 2.1, -0.8). It used to jump as far above the surface as it was below
+    /// in one input.
     #[test]
-    fn one_zoom_out_brings_the_camera_up_from_below_the_surface() {
-        for depth in [2000., 1.] {
-            for delta_y in [1., 100., 10_000.] {
-                let mut rig = ZoomRig::under_tokyo_bay(depth, -41.);
+    fn a_zoom_out_from_below_the_surface_moves_back_as_a_zoom_in_moves_on() {
+        for collision in [true, false] {
+            let start = || {
+                let mut rig = ZoomRig::under_tokyo_bay(30. * 41_f64.to_radians().sin(), -41.);
+                rig.controller().enable_collision_detection = collision;
+                rig
+            };
+            let mut rig = start();
+            let behind = distance_behind(&rig.camera());
+            let (before, after) = rig.wheel(1., 60.);
+            let moved = -moved_forward(&before, &after);
+            assert!(
+                moved > 0. && moved < 0.01 * behind && !above_ellipsoid(after.translation),
+                "collision {collision}: deltaY 1 moved {moved} m back from {behind} m below the surface"
+            );
+
+            let mut rig = start();
+            for notch in 1..=7 {
                 let before = rig.camera();
-                let (behind, ahead) = line_ellipsoid_roots(before.translation, before.forward());
-                assert!(behind < 0. && ahead > 0., "the camera is not below");
-                let (_, after) = rig.wheel(delta_y, 60.);
-                let moved = -moved_forward(&before, &after);
-                assert!(
-                    above_ellipsoid(after.translation) && moved <= -3. * behind + 1e-6,
-                    "{depth} m below, deltaY {delta_y}: moved {moved} m back, the surface is {} m behind",
-                    -behind
+                let distance = distance_behind(&before);
+                let (_, after) = rig.wheel(100., 60.);
+                assert_notch(
+                    -moved_forward(&before, &after),
+                    distance,
+                    &format!("collision {collision}, notch {notch}"),
+                );
+                assert_eq!(
+                    above_ellipsoid(after.translation),
+                    notch == 7,
+                    "collision {collision}, notch {notch}: {distance} m below the surface before it"
                 );
             }
-            let mut rig = ZoomRig::under_tokyo_bay(depth, -41.);
-            let (before, after) = rig.wheel(-10_000., 60.);
-            let (behind, _) = line_ellipsoid_roots(before.translation, before.forward());
-            let moved = moved_forward(&before, &after);
-            assert!(
-                moved > 0. && moved <= -behind / 2. + 1e-6,
-                "{depth} m below, zoom-in moved {moved} m on"
-            );
         }
+    }
+
+    /// From below the ellipsoid looking up, with collision detection as
+    /// without it, notches of -100 from 3 m below come out through the
+    /// surface within a few notches: each moves the camera at least as far
+    /// as from 10 m away (2.86 m), not by a share of a depth that shrinks.
+    #[test]
+    fn a_zoom_in_from_below_looking_up_comes_out_through_the_surface() {
+        let notches = |collision: bool| {
+            let mut rig = ZoomRig::under_tokyo_bay(3., 20.);
+            rig.controller().enable_collision_detection = collision;
+            let mut notches = 0;
+            while !above_ellipsoid(rig.camera().translation) && notches < 10 {
+                let (before, after) = rig.wheel(-100., 60.);
+                let moved = moved_forward(&before, &after);
+                assert!(
+                    moved >= 0.999 * ZOOM_REFERENCE_FRACTION * PASS_THROUGH_MIN_DISTANCE,
+                    "collision {collision}: a notch moved {moved} m"
+                );
+                notches += 1;
+            }
+            notches
+        };
+        assert!(notches(true) <= 4);
+        assert_eq!(notches(true), notches(false));
     }
 
     /// From below the ellipsoid looking level or up, the view ray behind
@@ -4202,46 +4238,6 @@ mod test {
             }
         }
         assert!(failures.is_empty(), "{failures:#?}");
-    }
-
-    /// From below the surface, a zoom-out moves the camera back as far as a
-    /// zoom-in would move it on: a small input leaves it below, and notches
-    /// of +100 from 30 m below along the view ray come out on the 7th
-    /// (30 m shrinks by 0.714 per notch to 7.8 m, then by 2.86 m: 4.9, 2.1,
-    /// -0.8).
-    #[test]
-    fn zoom_out_without_collision_from_below_is_continuous() {
-        let start = || {
-            without_collision(ZoomRig::under_tokyo_bay(
-                30. * 41_f64.to_radians().sin(),
-                -41.,
-            ))
-        };
-        let mut rig = start();
-        let behind = distance_behind(&rig.camera());
-        let (before, after) = rig.wheel(1., 60.);
-        let moved = -moved_forward(&before, &after);
-        assert!(
-            moved > 0. && moved < 0.01 * behind && !above_ellipsoid(after.translation),
-            "deltaY 1 moved {moved} m back from {behind} m below the surface"
-        );
-
-        let mut rig = start();
-        for notch in 1..=7 {
-            let before = rig.camera();
-            let distance = distance_behind(&before);
-            let (_, after) = rig.wheel(100., 60.);
-            assert_notch(
-                -moved_forward(&before, &after),
-                distance,
-                &format!("notch {notch}"),
-            );
-            assert_eq!(
-                above_ellipsoid(after.translation),
-                notch == 7,
-                "notch {notch}: {distance} m below the surface before it"
-            );
-        }
     }
 
     /// Without collision detection, a zoom-out that moves the camera away from the

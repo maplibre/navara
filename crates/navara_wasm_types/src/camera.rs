@@ -228,8 +228,9 @@ pub struct CameraControlUpdateEvent {
     /// one input moves the camera at most half way to the surface at the
     /// center of the view (straight down when the view misses the globe), and
     /// zooming out at most doubles that distance. Zooming in stops at the near
-    /// plane distance from that surface. A camera below the ellipsoid that
-    /// looks down comes back above it with one zoom-out. With
+    /// plane distance from that surface. Below the ellipsoid, one input
+    /// moves the camera at least as far as it would 10 m from the surface,
+    /// and a zoom-out moves it back as far as a zoom-in moves it on. With
     /// `enableCollisionDetection` set to `false`, this changes near the
     /// surface and below it.
     ///
