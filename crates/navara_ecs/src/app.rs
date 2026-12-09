@@ -270,9 +270,9 @@ mod test {
         })
     }
 
-    fn raster_layer() -> navara_layer::LayerDescription {
+    fn raster_layer(layer_id: &str) -> navara_layer::LayerDescription {
         navara_layer::LayerDescription::Tiles(Box::new(navara_layer::TilesLayer {
-            layer_id: "L".to_owned(),
+            layer_id: layer_id.to_owned(),
             source_id: Some("s".to_owned()),
             appearance: Some(Appearance::TerrainTile(Default::default())),
             elevation_heatmap_config: None,
@@ -302,11 +302,50 @@ mod test {
         for frames_between in [1, 0] {
             let app = update_the_source_of_a_new_layer(
                 raster_source("https://example.com/a/{z}/{x}/{y}.png"),
-                raster_layer(),
+                raster_layer("L"),
                 raster_source("https://example.com/b/{z}/{x}/{y}.png"),
                 frames_between,
             );
             assert_layer_back(app, |l: &navara_layer::TilesLayer| &l.layer_id);
+        }
+    }
+
+    /// A raster layer deleted and added again with the same id in one JS task
+    /// is replaced: the old entity is torn down and the new one kept.
+    #[test]
+    fn a_raster_layer_deleted_and_added_again_in_one_task_is_replaced() {
+        let mut app = crate::App::new();
+        app.add_source("s", raster_source("https://example.com/a/{z}/{x}/{y}.png"));
+        for id in ["A", "L", "C"] {
+            app.add_layer(id, raster_layer(id));
+            app.link_layer_source(id, "s");
+        }
+        for _ in 0..3 {
+            app.update(0.);
+        }
+        let entities = |app: &mut crate::App, id: &str| {
+            let world = app.app.world_mut();
+            world
+                .query::<(bevy_ecs::entity::Entity, &navara_layer::TilesLayer)>()
+                .iter(world)
+                .filter(|(_, l)| l.layer_id == id)
+                .map(|(e, _)| e)
+                .collect::<Vec<_>>()
+        };
+        let old = entities(&mut app, "L");
+
+        app.delete_layer("L");
+        app.add_layer("L", raster_layer("L"));
+        app.link_layer_source("L", "s");
+        for _ in 0..5 {
+            app.update(0.);
+        }
+
+        let new = entities(&mut app, "L");
+        assert_eq!(new.len(), 1, "one L entity");
+        assert_ne!(new, old, "the old L is torn down");
+        for id in ["A", "C"] {
+            assert_eq!(entities(&mut app, id).len(), 1, "{id} kept");
         }
     }
 

@@ -527,19 +527,21 @@ mod tests {
         Teardown::BeforeFlush,
     ];
 
-    /// Stub of a per-type delete system, like `navara_tile::delete_layer`:
-    /// despawns each raster delete marker and every layer entity it names,
-    /// including one spawned this frame (which has no `Order` yet).
+    /// Stub of a per-type delete system, with `navara_tile::delete_layer`'s
+    /// rule: each raster delete marker despawns the layer entity of its id
+    /// that has an `Order`, or, when none has one, one spawned this frame.
     fn despawn_deleted_tiles_layers(
         mut commands: Commands,
         markers: Query<(Entity, &navara_layer::DeleteRasterTileLayerMarker)>,
-        layers: Query<(Entity, &TilesLayer)>,
+        layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
     ) {
         for (marker_entity, marker) in &markers {
-            for (layer_entity, layer) in &layers {
-                if layer.layer_id == marker.0 {
-                    commands.entity(layer_entity).despawn();
-                }
+            if let Some((layer_entity, _, _)) = layers
+                .iter()
+                .filter(|(_, layer, _)| layer.layer_id == marker.0)
+                .min_by_key(|(_, _, order)| order.is_none())
+            {
+                commands.entity(layer_entity).despawn();
             }
             commands.entity(marker_entity).despawn();
         }

@@ -1319,7 +1319,7 @@ pub fn delete_layer(
     mut rendered_tiles: Query<&mut RenderedTile, With<Rendered>>,
     deleted: Query<(Entity, &DeleteRasterTileLayerMarker)>,
     // A layer spawned this frame has no `Order` yet (`add_order_to_tiles_layer`
-    // runs in the next `PreUpdate`); it is torn down too, and has no slot.
+    // runs in the next `PreUpdate`), and no slot.
     layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
 ) {
     if deleted.is_empty() {
@@ -1327,13 +1327,15 @@ pub fn delete_layer(
     }
 
     for (e, u) in &deleted {
-        let layer_id = u.0.clone();
-        for (le, layer, _) in &layers {
-            if layer.layer_id != layer_id {
-                continue;
-            }
+        // The marker tears down the layer that was there before it: the one
+        // with an `Order`, or one spawned this frame when none has an `Order`.
+        // A layer of the same id added after the delete keeps living.
+        if let Some((le, _, _)) = layers
+            .iter()
+            .filter(|(_, layer, _)| layer.layer_id == u.0)
+            .min_by_key(|(_, _, order)| order.is_none())
+        {
             commands.entity(le).despawn();
-            break;
         }
         commands.entity(e).despawn();
     }
@@ -3295,11 +3297,28 @@ mod delete_layer_tests {
     /// `Order`, is torn down, and the other layers keep their slots.
     #[test]
     fn delete_layer_tears_down_a_layer_without_order() {
+        let (mut app, handle, [ea, ec]) = slotted_app();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        app.world_mut().spawn((raster_layer("C"), Order(1)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(b).is_err(), "B is despawned");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "A and C keep their slots"
+        );
+    }
+
+    /// `delete_layer` and a raster tile with `N` texture slots, one entity each.
+    fn slotted_app<const N: usize>() -> (App, TileHandle, [Entity; N]) {
         let mut app = App::new();
         app.insert_resource(TerrainTileQuadtree::new_with_linear_qt());
-
-        let ea = app.world_mut().spawn_empty().id();
-        let ec = app.world_mut().spawn_empty().id();
+        let slots = [(); N].map(|_| app.world_mut().spawn_empty().id());
         let mut raster_qt = RasterTileQuadtree::new_with_linear_qt();
         raster_qt
             .qt
@@ -3309,32 +3328,72 @@ mod delete_layer_tests {
             .qt
             .get_mut(handle)
             .unwrap()
-            .texture_fragment_entity_ids = Some(vec![Some(ea), Some(ec)]);
+            .texture_fragment_entity_ids = Some(slots.map(Some).to_vec());
         app.insert_resource(raster_qt);
         let mut raster_tc = RasterTileCacheManager::default();
         raster_tc.active_handles.insert(handle);
         app.insert_resource(raster_tc);
-
-        app.world_mut().spawn((raster_layer("A"), Order(0)));
-        let b = app.world_mut().spawn(raster_layer("B")).id();
-        app.world_mut().spawn((raster_layer("C"), Order(1)));
-        app.world_mut()
-            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
-
         app.add_systems(Update, delete_layer);
-        app.update();
+        (app, handle, slots)
+    }
 
-        assert!(app.world().get_entity(b).is_err(), "B is despawned");
-        let tex = app
-            .world()
+    fn slots(app: &App, handle: TileHandle) -> Vec<Option<Entity>> {
+        app.world()
             .resource::<RasterTileQuadtree>()
             .qt
             .get(handle)
             .unwrap()
             .texture_fragment_entity_ids
             .clone()
-            .unwrap();
-        assert_eq!(tex, vec![Some(ea), Some(ec)], "A and C keep their slots");
+            .unwrap()
+    }
+
+    /// A delete followed by an add of the same id in one task tears down the
+    /// layer that was there, with its slot, and keeps the one just added.
+    #[test]
+    fn delete_layer_keeps_a_layer_of_the_same_id_added_after_the_delete() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        // Spawned, then ordered, as in the engine: the layers without an
+        // `Order` are iterated first.
+        let [_, old_l, _] = [("A", 0), ("L", 1), ("C", 2)].map(|(id, order)| {
+            let layer = app.world_mut().spawn(raster_layer(id)).id();
+            app.world_mut().entity_mut(layer).insert(Order(order));
+            layer
+        });
+        let new_l = app.world_mut().spawn(raster_layer("L")).id();
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("L".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(old_l).is_err(), "old L torn down");
+        assert!(app.world().get_entity(new_l).is_ok(), "new L kept");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "L's slot removed"
+        );
+    }
+
+    /// A layer without an `Order` and an ordered one deleted in the same
+    /// frame are both torn down, and only the ordered one's slot is removed.
+    #[test]
+    fn delete_layer_compacts_only_the_slots_of_ordered_layers() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        let n = app.world_mut().spawn(raster_layer("N")).id();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn((raster_layer("B"), Order(1))).id();
+        app.world_mut().spawn((raster_layer("C"), Order(2)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("N".to_string()));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(n).is_err(), "N torn down");
+        assert!(app.world().get_entity(b).is_err(), "B torn down");
+        assert_eq!(slots(&app, handle), vec![Some(ea), Some(ec)]);
     }
 
     /// A layer spawned with a pre-set `Order` (the reset re-add restoring its
