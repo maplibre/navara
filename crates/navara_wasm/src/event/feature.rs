@@ -97,6 +97,8 @@ pub struct ModelMesh {
     gltf_resource: Option<Arc<GltfResourceBase>>,
     #[serde(skip)]
     metadata: Option<Arc<str>>,
+    #[serde(skip)]
+    feature_id_sets: Option<Arc<str>>,
     pub aabb: Aabb,
     #[wasm_bindgen(getter_with_clone)]
     pub geometry: TransferableModelGeometry,
@@ -122,6 +124,13 @@ impl ModelMesh {
     #[wasm_bindgen(getter)]
     pub fn metadata(&self) -> Option<String> {
         self.metadata.as_deref().map(str::to_owned)
+    }
+
+    /// JSON array of the `{ label, featureCount }` feature ID sets the glTF
+    /// content declares.
+    #[wasm_bindgen(getter)]
+    pub fn feature_id_sets(&self) -> Option<String> {
+        self.feature_id_sets.as_deref().map(str::to_owned)
     }
 }
 
@@ -243,6 +252,7 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
                 transform,
                 bin,
                 metadata,
+                feature_id_sets,
                 geometry,
                 active,
                 aabb,
@@ -255,6 +265,7 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
                     bin: bin.as_ref().map(|v| v.handle),
                     gltf_resource: bin.as_ref().and_then(|v| v.gltf_resource.clone()),
                     metadata: metadata.clone(),
+                    feature_id_sets: feature_id_sets.clone(),
                     aabb: aabb.clone().into(),
                     geometry: geometry.into(),
                     active: *active,

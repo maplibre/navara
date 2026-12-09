@@ -1,6 +1,6 @@
 use bevy_ecs::component::Component;
 use navara_core::{CRS, ElevationDecoder, TilingScheme};
-use navara_parser::geojson::GeoJson;
+use navara_parser::{cesium3dtiles::property_table::FeatureIdLabels, geojson::GeoJson};
 
 /// The origin and format of data consumed by one or more layers.
 ///
@@ -307,6 +307,9 @@ pub struct Tiles3dSource {
     pub source_id: String,
     pub url: String,
     pub crs: Option<CRS>,
+    /// The `EXT_mesh_features` sets to expose; `None` exposes the default
+    /// (first) set of each primitive.
+    pub feature_id_labels: Option<FeatureIdLabels>,
 }
 
 /// Single batched 3D model (b3dm) content source.

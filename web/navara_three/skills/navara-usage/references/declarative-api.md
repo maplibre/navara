@@ -59,6 +59,23 @@ Quantized-mesh terrain uses `type: "quantized-mesh"` sources (or `CesiumIonPlugi
 - **`raster` sets visibility and opacity for `hillshade` and `elevationHeatmap` too.** Neither material has an `opacity`: `raster: { opacity: 0.5 }` makes the heatmap semi-transparent and fades the hillshade (0 = shaded as without it), and `raster.show: false` hides either. `raster.color` tints imagery only. A layer with both `hillshade` and `elevationHeatmap` draws only the hillshade.
 - **`elevationHeatmap`: colors come from a per-layer RGBA `colorMap`.** The material itself is unlit and needs no terrain layer or lights; each layer's `colorMap` property supplies the colors as a flattened RGBA Float32Array (`ColorMap.flatten()` produces it with alpha 1; a length that is not a multiple of 4, e.g. an old flattened RGB array, is rejected with a warning and the layer falls back to grayscale, but an RGB array whose length happens to be a multiple of 4 is silently misread). Entries are evenly spaced over `minHeight`..`maxHeight`; for unevenly spaced stops (e.g. a MapLibre-style color ramp) pass `colorStops` (ascending meters, one per entry), which places each color exactly and makes min/max/logarithmic irrelevant to the colors. `layer.update()` and `view.updateLayerById()` both update a colorMap; an update that omits `colorMap`/`colorStops` keeps the current values, and an explicit `colorMap: undefined` switches back to grayscale.
 
+## 3D Tiles feature ID sets
+
+A 3D Tiles 1.1 tile can identify geometry at several levels at once (`EXT_mesh_features` sets, e.g. buildings + their parts), each set with its own property table. **By default each primitive reads only its first set**, with flat properties (CesiumJS's default). To read more, name them on the source:
+
+```typescript
+view.addSource({
+  type: "3d-tiles",
+  url,
+  featureIdLabels: ["building", "part"],
+}); // or "all"
+```
+
+- A set is named by `label`, or `featureId_N` (index in the primitive's `featureIds`) when unlabeled. The labels live only in each tile's glTF (not `tileset.json`): read them from `featureCreated`'s `content.featureIdSets` (`{ label, featureCount }[]`, every declared set whatever is selected).
+- With `featureIdLabels`, properties are **nested per label even for one set** (`properties.building.height`); `readFilteredFeatureProperties` keys are `"<label>"` (the set's row) or `"<label>.<property>"`.
+- Features are those of the set with the most features; the other sets' rows ride along. Sets must nest (crossing sets warn and read the first vertex's row); a feature ID _texture_ set works only alone.
+- `EXT_instance_features` is not read while `featureIdLabels` is set. A label means the set indexing its first declaration's table; a primitive whose same-label set indexes another table lacks it. `source.update({ featureIdLabels })` reloads the tiles; `[]` = the default (first set per primitive, flat), so `update({ featureIdLabels: [] })` returns to it, while omitting the key keeps the value.
+
 ## Update / delete semantics (easy to get wrong)
 
 - **Updates are partial merges:** `Layer.update()`, `Source.update()` and mesh/effect/light handle `.update()` all merge into the current config — omitted materials and omitted fields within a material are preserved (verified: `layer.update({ point: { color } })` keeps `size`/`clampToGround`). Note: `Layer.update()`'s JSDoc says "the entire configuration is replaced" — that text is outdated; trust the merge behavior shown in its own `@example`.

@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
+import { ComponentDatatype } from "@cesium/engine";
 import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
@@ -20,6 +21,7 @@ import {
 import {
   decodePropertyTables,
   featureIdsOfTexels,
+  labeledFeatureRows,
   listFeatureIdSets,
   loadGltf,
   textureFeatureIds,
@@ -78,6 +80,59 @@ describe("decodePropertyTables against CesiumJS: Specs/Data samples", () => {
     );
     expect(tables.reduce((n, t) => n + t.ours.length, 0)).toBe(rows);
     for (const t of tables) expect(t.ours).toEqual(t.cesium);
+  });
+});
+
+// standard: EXT_mesh_features "Feature ID by Vertex" (attribute and implicit)
+// ref: https://github.com/CesiumGS/glTF/tree/3d-tiles-next/extensions/2.0/Vendor/EXT_mesh_features#feature-id-by-vertex
+describe("labeledFeatureRows against CesiumJS: Weather", () => {
+  it("gives each vertex the rows of its implicit perPoint ID and its town attribute ID", async () => {
+    const path = DATA + "Weather/glTF/weather.gltf";
+    const bytes = new Uint8Array(readFileSync(path));
+    const url = pathToFileURL(path).href;
+    const doc = await loadGltf(bytes, url, fileFetch);
+    const ours = labeledFeatureRows(doc, decodePropertyTables(doc), "all");
+
+    // CesiumJS reads the tables and the `_FEATURE_ID_0` accessor.
+    const [town, weather] = await decodeBoth(bytes, url);
+    expect([town.class, weather.class]).toEqual(["town", "weather"]);
+    const { accessors, bufferViews, meshes } = doc.json;
+    const accessor =
+      accessors[meshes[0].primitives[0].attributes._FEATURE_ID_0];
+    const bufferView = bufferViews[accessor.bufferView];
+    expect(bufferView.byteStride).toBeUndefined();
+    const buffer = doc.buffers[bufferView.buffer];
+    if (!buffer) throw new Error("weather.gltf buffer did not load");
+    // Missing from the engine's type definitions.
+    const { createArrayBufferView } = ComponentDatatype as unknown as {
+      createArrayBufferView(
+        componentType: number,
+        buffer: ArrayBufferLike,
+        byteOffset: number,
+        length: number,
+      ): ArrayLike<number>;
+    };
+    const townIds = createArrayBufferView(
+      accessor.componentType,
+      buffer.buffer,
+      buffer.byteOffset +
+        (bufferView.byteOffset ?? 0) +
+        (accessor.byteOffset ?? 0),
+      accessor.count,
+    );
+    const expected = Array.from({ length: accessor.count }, (_, v) => ({
+      perPoint: weather.cesium[v],
+      town: town.cesium[townIds[v]],
+    }));
+
+    expect(ours.undecoded).toEqual([]);
+    expect(expected).toHaveLength(1000);
+    expect(
+      ours.rows.map((row) => ({
+        perPoint: present(row.perPoint as Record<string, unknown>),
+        town: present(row.town as Record<string, unknown>),
+      })),
+    ).toEqual(expected);
   });
 });
 

@@ -115,13 +115,9 @@ function featureIdSampling(
   mesh: Mesh,
   gltfFeatureIds: GltfFeatureIds,
 ): (FeatureIdTextureSampling & { index: number }) | undefined {
-  const set = featureIdTextureSet(mesh);
+  const set = featureIdTextureSet(mesh, gltfFeatureIds);
   // The enhancer supports standard/physical only.
-  if (
-    !set ||
-    !(mesh.material instanceof MeshStandardMaterial) ||
-    set.propertyTable !== gltfFeatureIds.propertyTable
-  ) {
+  if (!set || !(mesh.material instanceof MeshStandardMaterial)) {
     return undefined;
   }
   const texCoord = set.texture.texCoord ?? 0;

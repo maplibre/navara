@@ -136,6 +136,7 @@ mod test {
             render_info: Default::default(),
             bin: None,
             metadata: None,
+            feature_id_sets: None,
             geometry: Default::default(),
             aabb: Default::default(),
             feature_batch_id: 0,
