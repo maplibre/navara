@@ -645,8 +645,8 @@ const heroScenes = [
               the left flows through converging arrows into the globe the
               renderer draws on the right. Pieces are decorative (alt=""); the
               node titles/subs carry the meaning. */}
-          {/* Two grid rows: the titles sit in a shared head row and the visual
-              bodies (source pieces / arrows / globe) in a body row of fixed
+          {/* Three grid rows: the titles and subtitles sit in two shared head
+              rows and the visual bodies (source pieces / arrows / globe) in a body row of fixed
               height. Keeping the bodies in one aligned row is what lets the
               arrows converge on the globe's center regardless of how many lines
               each title wraps to. DOM order = the mobile (single-column) flow;
@@ -2149,7 +2149,7 @@ const heroScenes = [
       }
 
       /* Eyebrow labels: brand primary on light bands, the theme accent (the
-         brand secondary) on dark ones (.lp-arch, .lp-gallery-head). */
+         brand secondary) on the primary band (.lp-arch). */
       .lp-eyebrow {
         font: 500 13px "IBM Plex Mono", monospace;
         color: var(--pri-ink);
@@ -2517,9 +2517,9 @@ const heroScenes = [
         color: inherit;
         background: none;
       }
-      /* Diagram composed from the arch-* line-art SVGs. Two grid rows: a shared
-         head row (titles) and a fixed-height body row (source pieces → arrows →
-         globe). Isolating the bodies in one aligned row keeps the arrow
+      /* Diagram composed from the arch-* line-art SVGs. Three grid rows: a
+         shared title row, a shared subtitle row (each head spans both through a
+         subgrid) and a fixed-height body row (source pieces → arrows → globe). Isolating the bodies in one aligned row keeps the arrow
          convergence, the globe center and the middle source piece on one line,
          no matter how many lines each title wraps to. The arch-* strokes are
          re-inked to the on-band white below, so this reads as clean line art
@@ -2570,7 +2570,9 @@ const heroScenes = [
         letter-spacing: -0.01em;
         line-height: 1.2;
         text-wrap: balance;
-        /* Japanese wraps between phrases, not inside a word. */
+        /* Japanese wraps between phrases, not inside a word: auto-phrase where
+           supported, keep-all (no break inside CJK runs) in WebKit. */
+        word-break: keep-all;
         word-break: auto-phrase;
       }
       .lp-arch-node-sub {
@@ -2686,8 +2688,10 @@ const heroScenes = [
         background: linear-gradient(color-mix(in srgb, black 55%, transparent), transparent);
         pointer-events: none;
       }
+      /* The gallery head always sits on black, so its label keeps the brand
+         secondary whatever the ?color preview does to --acc. */
       .lp-gallery-head .lp-eyebrow {
-        color: var(--acc);
+        color: var(--sec-brand);
       }
       /* Full-bleed image strip with a single overlay label spanning both the
          tutorial and example grids. */

@@ -48,10 +48,12 @@ export function siteHref(locale: string, path = ""): string {
 // always-dark side of the palette (see styles/lp-base.css). --acc-brand is the
 // brand palette's accent, the color hovered and pressed buttons and links light
 // up in on every page; --acc stays the LP theme's accent for its decoration.
+// --sec-brand is the brand palette's secondary, for labels on surfaces that stay
+// black whatever the ?color preview picks.
 const { brand, colors } = lp;
 const brandColor = (id: string): string => {
   const hex = brand.palette.find((c) => c.id === id)?.hex;
   if (!hex) throw new Error(`Brand palette color not defined in lp.json: ${id}`);
   return hex;
 };
-export const lpRootStyle = `--pri:${colors.primary};--pri-ink:${colors.primary};--acc:${colors.accent};--acc-brand:${brandColor("accent")};--sub:${colors.sub};--ml:${colors.maplibre};--acc-hero:${colors.heroAccent}`;
+export const lpRootStyle = `--pri:${colors.primary};--pri-ink:${colors.primary};--acc:${colors.accent};--acc-brand:${brandColor("accent")};--sec-brand:${brandColor("secondary")};--sub:${colors.sub};--ml:${colors.maplibre};--acc-hero:${colors.heroAccent}`;
