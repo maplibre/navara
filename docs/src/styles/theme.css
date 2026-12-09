@@ -11,7 +11,7 @@
 :root {
   /* Base: background navy, text white, accent cream. */
   --nv-navy: #143c6e;
-  --nv-cream: #faf5dc;
+  --nv-cream: #faf0c8;
 
   --sl-color-white: #ffffff;
   --sl-color-gray-1: color-mix(in oklab, var(--nv-navy), white 88%);
@@ -94,7 +94,7 @@ a.sl-link-button.minimal:hover {
   border-radius: 8px;
   background-color: var(--sl-color-accent-high);
   color: var(--sl-color-accent-low);
-  font-family: "Arsenal", "Zen Kaku Gothic New", Arial, sans-serif;
+  font-family: "Inter", "Noto Sans JP", Arial, sans-serif;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.025em;

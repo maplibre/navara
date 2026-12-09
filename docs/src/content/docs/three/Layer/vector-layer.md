@@ -204,7 +204,7 @@ view.addLayer({
   type: "vector",
   source: roads,
   text: {
-    font: "Arsenal",
+    font: "Inter",
     geometryTypes: ["line"],
     placement: "line",
     spacing: 250, // Screen pixels

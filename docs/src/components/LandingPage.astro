@@ -387,7 +387,7 @@ const heroScenes = [
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Arsenal:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -1834,7 +1834,7 @@ const heroScenes = [
       }
       .lp-link-icon {
         flex: none;
-        /* Arsenal / Zen Kaku glyphs sit low in the em box; drop the icon to
+        /* Inter / Noto Sans JP glyphs sit low in the em box; drop the icon to
            its optical center. */
         transform: translateY(1.5px);
       }
@@ -2079,7 +2079,7 @@ const heroScenes = [
         align-items: start;
       }
       .lp-h1 {
-        font: 700 68px/1.12 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 68px/1.12 "Inter", "Noto Sans JP", sans-serif;
         letter-spacing: -0.01em;
         color: var(--on-band);
       }
@@ -2148,10 +2148,11 @@ const heroScenes = [
         color: var(--acc-brand);
       }
 
-      /* Eyebrow labels */
+      /* Eyebrow labels: brand primary on light bands, brand secondary on dark
+         ones (.lp-arch, .lp-gallery-head). */
       .lp-eyebrow {
         font: 500 13px "IBM Plex Mono", monospace;
-        color: color-mix(in oklab, var(--acc), black 25%);
+        color: var(--pri-ink);
         letter-spacing: 0.12em;
       }
       .lp-eyebrow-center {
@@ -2162,7 +2163,7 @@ const heroScenes = [
       }
       .lp-h2 {
         margin: 10px 0 8px;
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
       }
 
       /* Why Navara */
@@ -2173,12 +2174,8 @@ const heroScenes = [
       }
       .lp-why-h2 {
         margin: 16px auto 0;
-        font: 700 64px/1.35 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 64px/1.35 "Inter", "Noto Sans JP", sans-serif;
         text-align: center;
-      }
-      .lp-why-h2 mark {
-        color: inherit;
-        background: linear-gradient(transparent 62%, var(--mark-why) 62%);
       }
       /* the four values are text-only — no rules, just columns and space,
          sitting close under the heading and close to the showcase below */
@@ -2375,10 +2372,10 @@ const heroScenes = [
         color: var(--on-dark);
         font-weight: 640;
         text-shadow:
-          0 0 7px var(--acc),
-          0 0 16px var(--acc),
-          0 0 30px color-mix(in oklab, var(--acc), transparent 35%),
-          0 0 48px color-mix(in oklab, var(--acc), transparent 60%);
+          0 0 7px var(--acc-brand),
+          0 0 16px var(--acc-brand),
+          0 0 30px color-mix(in oklab, var(--acc-brand), transparent 35%),
+          0 0 48px color-mix(in oklab, var(--acc-brand), transparent 60%);
       }
       .lp-api-node:focus-visible {
         outline: 2px solid var(--acc);
@@ -2449,15 +2446,15 @@ const heroScenes = [
         --astro-code-foreground: var(--on-dark);
         --astro-code-color-background: transparent;
         --astro-code-color-text: var(--on-dark);
-        --astro-code-token-keyword: color-mix(in oklab, var(--acc), white 20%);
-        --astro-code-token-function: color-mix(in oklab, var(--acc), white 40%);
-        --astro-code-token-string: color-mix(in oklab, var(--acc), white 60%);
-        --astro-code-token-string-expression: color-mix(in oklab, var(--acc), white 60%);
+        --astro-code-token-keyword: var(--acc);
+        --astro-code-token-function: var(--acc-brand);
+        --astro-code-token-string: color-mix(in oklab, var(--acc), white 50%);
+        --astro-code-token-string-expression: color-mix(in oklab, var(--acc), white 50%);
         --astro-code-token-constant: var(--on-dark);
         --astro-code-token-parameter: var(--on-dark-soft);
         --astro-code-token-punctuation: var(--on-dark-soft);
         --astro-code-token-comment: color-mix(in srgb, var(--on-dark) 45%, transparent);
-        --astro-code-token-link: color-mix(in oklab, var(--acc), white 20%);
+        --astro-code-token-link: var(--acc);
       }
       .lp-hello-code pre {
         margin: 0;
@@ -2512,10 +2509,10 @@ const heroScenes = [
         text-align: center;
       }
       .lp-arch .lp-eyebrow {
-        color: var(--acc);
+        color: var(--sec-brand);
       }
       .lp-arch .lp-h2 mark {
-        /* No highlighter here (unlike .lp-why-h2 mark) — just neutralise the
+        /* No highlighter: just neutralise the
            browser's default yellow mark so the phrase reads as plain text. */
         color: inherit;
         background: none;
@@ -2676,7 +2673,7 @@ const heroScenes = [
         pointer-events: none;
       }
       .lp-gallery-head .lp-eyebrow {
-        color: var(--acc);
+        color: var(--sec-brand);
       }
       /* Full-bleed image strip with a single overlay label spanning both the
          tutorial and example grids. */
@@ -2953,7 +2950,7 @@ const heroScenes = [
       }
       .lp-maplibre-h2 {
         margin: 14px 0 24px;
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
       }
       .lp-maplibre-copy {
         margin-bottom: 36px;
@@ -3068,7 +3065,7 @@ const heroScenes = [
         z-index: 1;
       }
       .lp-outro-h2 {
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
         color: var(--on-dark);
       }
       .lp-outro-ctas {
