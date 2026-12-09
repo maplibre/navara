@@ -1358,6 +1358,10 @@ pub struct ModelInternalMaterial {
     /// The property table the batch IDs index. Only the feature ID sets
     /// referencing it have features.
     pub gltf_property_table: Option<u32>,
+    /// The labels of the `EXT_mesh_features` sets the source exposes
+    /// (`featureIdLabels`), the one giving the batch IDs first; `None` reads
+    /// the default sets.
+    pub gltf_feature_id_labels: Option<Vec<String>>,
 }
 
 /// Where the points of a PNTS tile sit in its bin, which is the whole tile.

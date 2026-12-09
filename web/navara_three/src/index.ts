@@ -1099,6 +1099,8 @@ export default class ThreeView<
     reportFeatureGpuBytes: (bits, bytes) => {
       this._core?.reportFeatureGpuBytes(bits, bytes);
     },
+    reportFeatureIds: (bits, ids) =>
+      this._core?.reportFeatureIds(bits, ids) ?? false,
     readAllBatchedProperties: (featureSetId, f) =>
       this._core?.readAllBatchedProperties(featureSetId, f),
     readFilteredBatchedProperties: (featureSetId, keys, f) =>

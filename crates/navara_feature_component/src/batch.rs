@@ -13,7 +13,9 @@ use navara_material::{
     Appearance, BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
 };
 
-pub use navara_parser::cesium3dtiles::property_table::{PropertyColumnData, PropertyTableData};
+pub use navara_parser::cesium3dtiles::property_table::{
+    ColumnSlice, PropertyColumnData, PropertyTableData,
+};
 use navara_parser::{b3dm::BatchTable as B3dmBatchTable, mvt::MvtLayerData};
 use navara_property::PropertyValue;
 use rustc_hash::FxHashMap;
@@ -236,15 +238,48 @@ pub enum BatchProperty {
     Cesium3dTilesetV11(GltfPropertyTable),
 }
 
-/// Wraps a PropertyTableData with the information needed to resolve
-/// binary data lazily from BufferStore at read time.
+/// An exposed feature ID set of a 3D Tiles 1.1 tile and the property table
+/// its IDs index.
+pub struct GltfFeatureIdSet {
+    pub label: String,
+    /// `None` when the set names no property table.
+    pub table: Option<PropertyTableData>,
+    /// The ID marking vertices that belong to no feature of the set.
+    pub null_feature_id: Option<u64>,
+}
+
+/// [`GltfPropertyTable::rows`] where no vertex gave the set an ID.
+pub const NO_ROW: u32 = u32::MAX;
+
+/// The property tables of a 3D Tiles 1.1 tile, decoded lazily from the GLB
+/// in BufferStore.
 pub struct GltfPropertyTable {
-    pub table: PropertyTableData,
+    /// The exposed sets; the batch ordinals are the IDs of the first.
+    pub sets: Vec<GltfFeatureIdSet>,
+    /// Properties nest under each set's label (the source names
+    /// `featureIdLabels`) instead of being the first set's, flat.
+    pub labeled: bool,
+    /// Number of batch ordinals.
+    pub feature_count: usize,
     /// Handle to the GLB binary in BufferStore.
     pub handle: Handle,
     /// Byte offset where the BIN chunk **data** starts within the full GLB binary
     /// (i.e. after the 8-byte chunk header: chunk_length + chunk_type).
     pub bin_data_start: usize,
+    /// The ID each other set carries on the vertices of an ordinal, at
+    /// `rows[ordinal * (sets.len() - 1) + set - 1]`. Built by
+    /// [`BatchTable::set_feature_ids`] from the IDs the frontend decoded.
+    pub rows: Vec<u32>,
+}
+
+/// Columns of [`GltfPropertyTable::filtered_columns`]: per set, one entry per
+/// key (none for a set without a table), and the positions of the keys that
+/// name the set itself.
+pub struct GltfColumns<'a> {
+    sets: Vec<Vec<Option<ColumnSlice<'a>>>>,
+    whole_rows: Vec<Vec<usize>>,
+    key_count: usize,
+    binary: &'a [u8],
 }
 
 impl GltfPropertyTable {
@@ -254,15 +289,165 @@ impl GltfPropertyTable {
         glb.get(self.bin_data_start..)
     }
 
+    /// The row of `set`'s table for `ordinal`, `None` when no vertex gave it
+    /// one or it is the set's null feature ID.
+    fn row(&self, set: usize, ordinal: usize) -> Option<usize> {
+        let row = match set {
+            0 => ordinal,
+            _ => {
+                let others = self.sets.len() - 1;
+                match *self.rows.get(ordinal * others + set - 1)? {
+                    NO_ROW => return None,
+                    row => row as usize,
+                }
+            }
+        };
+        (self.sets[set].null_feature_id != Some(row as u64)).then_some(row)
+    }
+
+    /// The tables with the row each gives `ordinal`.
+    fn tables_at(
+        &self,
+        ordinal: usize,
+    ) -> impl Iterator<Item = (usize, &GltfFeatureIdSet, &PropertyTableData, usize)> {
+        self.sets
+            .iter()
+            .enumerate()
+            .filter_map(move |(index, set)| {
+                Some((index, set, set.table.as_ref()?, self.row(index, ordinal)?))
+            })
+    }
+
     /// Get all properties for a feature at the given index.
     pub fn get_properties<V: PropertyValue>(
         &self,
         index: usize,
         buf_store: &BufferStore,
     ) -> Option<V> {
-        let binary = self.resolve_binary(buf_store)?;
-        self.table.get_properties(index, binary)
+        self.properties(index, self.resolve_binary(buf_store)?)
     }
+
+    /// All properties of the feature at `ordinal`. `binary` is the BIN chunk.
+    pub fn properties<V: PropertyValue>(&self, ordinal: usize, binary: &[u8]) -> Option<V> {
+        if !self.labeled {
+            let (_, _, table, row) = self.tables_at(ordinal).next()?;
+            return table.get_properties(row, binary);
+        }
+        let mut props = V::empty_map();
+        for (_, set, table, row) in self.tables_at(ordinal) {
+            if let Some(value) = table.get_properties(row, binary) {
+                V::insert(&mut props, set.label.clone(), value);
+            }
+        }
+        Some(V::finalize_map(props))
+    }
+
+    /// Resolve `keys` to columns once, for reading many features with
+    /// [`Self::filtered_properties`]. With labels, a key names
+    /// `<label>.<property>` (neither may contain `.`), or `<label>` for the
+    /// set's whole row.
+    pub fn filtered_columns<'a>(&'a self, keys: &[String], binary: &'a [u8]) -> GltfColumns<'a> {
+        let columns = self.sets.iter().map(|set| {
+            let Some(table) = &set.table else {
+                return Vec::new();
+            };
+            if !self.labeled {
+                return table.filtered_columns(keys, binary);
+            }
+            let set_keys: Vec<String> = keys
+                .iter()
+                .map(|key| {
+                    key.strip_prefix(set.label.as_str())
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        .unwrap_or_default()
+                        .to_owned()
+                })
+                .collect();
+            table.filtered_columns(&set_keys, binary)
+        });
+        let whole_rows = self
+            .sets
+            .iter()
+            .map(|set| {
+                let names_set = |(_, key): &(usize, &String)| self.labeled && **key == set.label;
+                keys.iter()
+                    .enumerate()
+                    .filter(names_set)
+                    .map(|(position, _)| position)
+                    .collect()
+            })
+            .collect();
+        GltfColumns {
+            sets: columns.collect(),
+            whole_rows,
+            key_count: keys.len(),
+            binary,
+        }
+    }
+
+    /// The properties `columns` names of the feature at `ordinal`, in the
+    /// order of their keys.
+    pub fn filtered_properties<V: PropertyValue>(
+        &self,
+        ordinal: usize,
+        columns: &GltfColumns,
+    ) -> Option<Vec<Option<V>>> {
+        if !self.labeled {
+            let (index, _, table, row) = self.tables_at(ordinal).next()?;
+            return table.get_filtered_properties(row, &columns.sets[index]);
+        }
+        let mut values: Vec<Option<V>> = (0..columns.key_count).map(|_| None).collect();
+        for (index, _, table, row) in self.tables_at(ordinal) {
+            let Some(set_values) = table.get_filtered_properties::<V>(row, &columns.sets[index])
+            else {
+                continue;
+            };
+            for (value, set_value) in values.iter_mut().zip(set_values) {
+                if set_value.is_some() {
+                    *value = set_value;
+                }
+            }
+            for &position in &columns.whole_rows[index] {
+                values[position] = table.get_properties(row, columns.binary);
+            }
+        }
+        Some(values)
+    }
+}
+
+/// [`GltfPropertyTable::rows`] from the IDs of each vertex, laid out as
+/// `ids[vertex * set_count + set]`, [`NO_ROW`] for a set the vertex's
+/// primitive lacks: per ordinal (an ID of set 0 below `feature_count`), the
+/// ID each other set carries on its first vertex with one. An ID equal to its
+/// set's entry of `nulls` (`nullFeatureId`) is no ID. The flag tells whether
+/// a later vertex carried another, which happens when the sets do not nest.
+pub fn feature_id_rows(
+    ids: &[u32],
+    set_count: usize,
+    feature_count: usize,
+    nulls: &[Option<u64>],
+) -> (Vec<u32>, bool) {
+    let others = set_count - 1;
+    let mut rows = vec![NO_ROW; feature_count * others];
+    let mut crossing = false;
+    for vertex in ids.chunks_exact(set_count) {
+        let ordinal = vertex[0] as usize;
+        if ordinal >= feature_count || nulls[0] == Some(ordinal as u64) {
+            continue;
+        }
+        let ordinal_rows = &mut rows[ordinal * others..(ordinal + 1) * others];
+        for ((row, &id), null) in ordinal_rows.iter_mut().zip(&vertex[1..]).zip(&nulls[1..]) {
+            if id == NO_ROW || *null == Some(id.into()) {
+                continue;
+            }
+            if *row == NO_ROW {
+                *row = id;
+            } else {
+                crossing |= *row != id;
+            }
+        }
+    }
+    (rows, crossing)
 }
 
 pub struct BatchTableValue {
@@ -423,7 +608,8 @@ impl BatchTable {
             }
             // glTF 1.1 (EXT_structural_metadata) resolves its bulk binary from
             // BufferStore via the handle (already counted); only small column
-            // metadata lives here, so it is not tracked.
+            // metadata lives here, so it is not tracked. Its rows arrive later
+            // through `set_feature_ids`, which counts them.
             BatchProperty::Cesium3dTilesetV11(_) => {}
         }
         acc
@@ -525,6 +711,31 @@ impl BatchTable {
             acc.owned_bytes += delta;
             self.total_bytes += delta;
         }
+    }
+
+    /// Builds the [`GltfPropertyTable::rows`] of batch `key` from the IDs of
+    /// each vertex (see [`feature_id_rows`]). Returns whether the sets cross
+    /// instead of nesting.
+    pub fn set_feature_ids(&mut self, key: u32, ids: &[u32]) -> bool {
+        let Some(Some(BatchTableValue {
+            properties: Some(BatchProperty::Cesium3dTilesetV11(table)),
+            ..
+        })) = self.map.get_mut(&key)
+        else {
+            return false;
+        };
+        let set_count = table.sets.len();
+        let nulls: Vec<Option<u64>> = table.sets.iter().map(|set| set.null_feature_id).collect();
+        debug_assert!(set_count > 1 && ids.len().is_multiple_of(set_count));
+        let (rows, crossing) = feature_id_rows(ids, set_count, table.feature_count, &nulls);
+        let old_bytes = table.rows.capacity() * size_of::<u32>();
+        table.rows = rows;
+        let new_bytes = table.rows.capacity() * size_of::<u32>();
+        if let Some(acc) = self.accounting.get_mut(&key) {
+            acc.owned_bytes = acc.owned_bytes + new_bytes - old_bytes;
+            self.total_bytes = self.total_bytes + new_bytes - old_bytes;
+        }
+        crossing
     }
 
     /// The feature id of `row` in batch `key`, if the source feature had one.
@@ -727,5 +938,332 @@ mod global_batch_id_tests {
 
         // A shared clone destroyed through another path stays a no-op.
         ids.destroy(&mut buf, &mut t);
+    }
+}
+
+#[cfg(test)]
+mod gltf_property_table_tests {
+    use super::*;
+    use proptest::prelude::*;
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    const BIN_DATA_START: usize = 4;
+
+    fn scalar_column(
+        values_range: std::ops::Range<usize>,
+        component_type: &str,
+    ) -> PropertyColumnData {
+        PropertyColumnData {
+            values_range,
+            component_type: component_type.to_owned(),
+            element_type: "SCALAR".to_owned(),
+            no_data: None,
+            string_no_data: None,
+            default: None,
+            string_offsets_range: None,
+            string_offset_type: "UINT32".to_owned(),
+            normalized: false,
+            offset: None,
+            scale: None,
+        }
+    }
+
+    fn table(count: u32, name: &str, column: PropertyColumnData) -> PropertyTableData {
+        PropertyTableData {
+            count,
+            properties: Arc::new(HashMap::from([(name.to_owned(), column)])),
+        }
+    }
+
+    /// A fine "part" set (3 rows of UINT32 `kind`, the ordinals) over a coarse
+    /// "building" set (2 rows of FLOAT32 `height`): parts 0 and 1 sit in
+    /// building 0, part 2 in building 1.
+    fn two_sets(buf: &mut BufferStore, building_null: Option<u64>) -> GltfPropertyTable {
+        let mut bin = vec![0u8; BIN_DATA_START];
+        for kind in [7u32, 8, 9] {
+            bin.extend_from_slice(&kind.to_le_bytes());
+        }
+        for height in [10.5f32, 20.0] {
+            bin.extend_from_slice(&height.to_le_bytes());
+        }
+        let mut table = GltfPropertyTable {
+            sets: vec![
+                GltfFeatureIdSet {
+                    label: "part".to_owned(),
+                    table: Some(table(3, "kind", scalar_column(0..12, "UINT32"))),
+                    null_feature_id: None,
+                },
+                GltfFeatureIdSet {
+                    label: "building".to_owned(),
+                    table: Some(table(2, "height", scalar_column(12..20, "FLOAT32"))),
+                    null_feature_id: building_null,
+                },
+            ],
+            labeled: true,
+            feature_count: 3,
+            handle: buf.new_u8(bin),
+            bin_data_start: BIN_DATA_START,
+            rows: Vec::new(),
+        };
+        // Per vertex: [part, building].
+        table.rows = feature_id_rows(&[0, 0, 1, 0, 2, 1, 2, 1], 2, 3, &[None; 2]).0;
+        table
+    }
+
+    #[test]
+    fn labeled_properties_nest_each_sets_row_under_its_label() {
+        let mut buf = BufferStore::default();
+        let table = two_sets(&mut buf, None);
+
+        let props: serde_json::Value = table.get_properties(1, &buf).unwrap();
+        assert_eq!(props["part"]["kind"].as_u64(), Some(8));
+        assert_eq!(props["building"]["height"].as_f64(), Some(10.5));
+
+        let props: serde_json::Value = table.get_properties(2, &buf).unwrap();
+        assert_eq!(props["part"]["kind"].as_u64(), Some(9));
+        assert_eq!(props["building"]["height"].as_f64(), Some(20.0));
+    }
+
+    #[test]
+    fn labeled_filtered_properties_read_label_dot_property_keys() {
+        let mut buf = BufferStore::default();
+        let table = two_sets(&mut buf, None);
+        let binary = table.resolve_binary(&buf).unwrap();
+
+        let keys = ["building.height", "part.kind", "height", "part.height"].map(String::from);
+        let columns = table.filtered_columns(&keys, binary);
+        let values: Vec<Option<serde_json::Value>> =
+            table.filtered_properties(2, &columns).unwrap();
+        assert_eq!(values[0].as_ref().and_then(|v| v.as_f64()), Some(20.0));
+        assert_eq!(values[1].as_ref().and_then(|v| v.as_u64()), Some(9));
+        assert!(values[2].is_none());
+        assert!(values[3].is_none());
+    }
+
+    /// With labels the root keys are the labels, so a bare label reads the
+    /// set's whole row.
+    #[test]
+    fn labeled_filtered_properties_read_a_bare_label_as_its_sets_row() {
+        let mut buf = BufferStore::default();
+        let table = two_sets(&mut buf, None);
+        let binary = table.resolve_binary(&buf).unwrap();
+
+        let keys = ["building", "part.kind"].map(String::from);
+        let columns = table.filtered_columns(&keys, binary);
+        let values: Vec<Option<serde_json::Value>> =
+            table.filtered_properties(2, &columns).unwrap();
+        assert_eq!(values[0], Some(serde_json::json!({ "height": 20.0 })));
+        assert_eq!(values[1].as_ref().and_then(|v| v.as_u64()), Some(9));
+    }
+
+    // standard: EXT_mesh_features "Feature ID" (nullFeatureId)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    #[test]
+    fn a_null_feature_id_gives_its_set_no_properties() {
+        let mut buf = BufferStore::default();
+        let table = two_sets(&mut buf, Some(1));
+
+        let props: serde_json::Value = table.get_properties(2, &buf).unwrap();
+        assert!(props.get("building").is_none());
+        assert_eq!(props["part"]["kind"].as_u64(), Some(9));
+    }
+
+    /// Before the frontend reports the vertex IDs, only the ordinal's own set
+    /// has a row.
+    #[test]
+    fn other_sets_have_no_row_until_the_ids_arrive() {
+        let mut buf = BufferStore::default();
+        let mut table = two_sets(&mut buf, None);
+        table.rows.clear();
+
+        let props: serde_json::Value = table.get_properties(0, &buf).unwrap();
+        assert!(props.get("building").is_none());
+        assert_eq!(props["part"]["kind"].as_u64(), Some(7));
+    }
+
+    /// Without `featureIdLabels` the one set's properties stay flat.
+    #[test]
+    fn unlabeled_properties_are_the_first_sets_flat() {
+        let mut buf = BufferStore::default();
+        let mut table = two_sets(&mut buf, None);
+        table.sets.truncate(1);
+        table.labeled = false;
+        table.rows.clear();
+
+        let props: serde_json::Value = table.get_properties(1, &buf).unwrap();
+        assert_eq!(props["kind"].as_u64(), Some(8));
+        let binary = table.resolve_binary(&buf).unwrap();
+        let columns = table.filtered_columns(&["kind".to_owned()], binary);
+        let values: Vec<Option<serde_json::Value>> =
+            table.filtered_properties(2, &columns).unwrap();
+        assert_eq!(values[0].as_ref().and_then(|v| v.as_u64()), Some(9));
+    }
+
+    /// The finest set may name no table; filtered reads still give one value
+    /// per key.
+    #[test]
+    fn filtered_properties_give_every_key_when_the_first_set_has_no_table() {
+        let mut buf = BufferStore::default();
+        let mut table = two_sets(&mut buf, None);
+        table.sets[0].table = None;
+        let binary = table.resolve_binary(&buf).unwrap();
+
+        let columns = table.filtered_columns(&["building.height".to_owned()], binary);
+        let values: Vec<Option<serde_json::Value>> =
+            table.filtered_properties(2, &columns).unwrap();
+        assert_eq!(values.len(), 1, "one value per key, got {values:?}");
+        assert_eq!(values[0].as_ref().and_then(|v| v.as_f64()), Some(20.0));
+    }
+
+    // standard: EXT_mesh_features "Feature ID" (nullFeatureId)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    /// Vertices with the finest set's null ID belong to no feature, so the
+    /// parents they carry neither fill a row nor count as crossing.
+    #[test]
+    fn vertices_with_the_primary_null_id_relate_no_sets() {
+        let (rows, crossing) = feature_id_rows(&[0, 5, 0, 6, 1, 6], 2, 2, &[Some(0), None]);
+        assert!(!crossing);
+        assert_eq!(rows, [NO_ROW, 6]);
+    }
+
+    /// Another set's null ID marks a vertex that is in none of its features:
+    /// it fills no row and does not count as crossing.
+    #[test]
+    fn a_secondary_null_id_neither_fills_a_row_nor_crosses() {
+        let nulls = [None, Some(255)];
+        assert_eq!(
+            feature_id_rows(&[0, 255, 0, 7, 0, 7], 2, 1, &nulls),
+            (vec![7], false)
+        );
+        assert_eq!(
+            feature_id_rows(&[0, 7, 0, 255], 2, 1, &nulls),
+            (vec![7], false)
+        );
+    }
+
+    /// A vertex of a primitive without a set carries [`NO_ROW`] for it: the
+    /// other sets still relate, and it never counts as crossing.
+    #[test]
+    fn a_missing_set_on_some_vertices_relates_the_others() {
+        // [part, building, floor]; the second primitive has no building set.
+        let ids = [0, 3, 4, 1, NO_ROW, 7, 0, NO_ROW, 4];
+        let (rows, crossing) = feature_id_rows(&ids, 3, 2, &[None; 3]);
+        assert!(!crossing);
+        assert_eq!(rows, [3, 4, NO_ROW, 7]);
+    }
+
+    #[test]
+    fn set_feature_ids_counts_the_rows_in_the_ledger() {
+        let mut buf = BufferStore::default();
+        let mut table = two_sets(&mut buf, None);
+        table.rows = Vec::new();
+        let mut batch_table = BatchTable::default();
+        let key = batch_table
+            .add(Some(BatchTableValue {
+                properties: Some(BatchProperty::Cesium3dTilesetV11(table)),
+                layer_id: None,
+            }))
+            .unwrap();
+        let before = batch_table.total_bytes();
+
+        assert!(!batch_table.set_feature_ids(key, &[0, 0, 1, 0, 2, 1]));
+        assert_eq!(batch_table.total_bytes(), before + 3 * size_of::<u32>());
+        // A second report replaces the rows instead of adding to them.
+        assert!(!batch_table.set_feature_ids(key, &[0, 1, 1, 1, 2, 1]));
+        assert_eq!(batch_table.total_bytes(), before + 3 * size_of::<u32>());
+
+        batch_table.remove(&key);
+        assert_eq!(batch_table.total_bytes(), before);
+    }
+
+    /// With three sets each ordinal holds two rows; every set reads its own.
+    #[test]
+    fn each_other_set_reads_its_own_row_of_the_ordinal() {
+        let mut buf = BufferStore::default();
+        let mut table = two_sets(&mut buf, None);
+        let floor = GltfFeatureIdSet {
+            label: "floor".to_owned(),
+            table: Some(table.sets[0].table.take().unwrap()),
+            null_feature_id: None,
+        };
+        table.sets.push(floor);
+        // Per vertex: [part, building, floor].
+        table.rows = feature_id_rows(&[0, 0, 2, 1, 0, 1, 2, 1, 0], 3, 3, &[None; 3]).0;
+
+        let props: serde_json::Value = table.get_properties(1, &buf).unwrap();
+        assert_eq!(props["building"]["height"].as_f64(), Some(10.5));
+        assert_eq!(props["floor"]["kind"].as_u64(), Some(8));
+        let props: serde_json::Value = table.get_properties(2, &buf).unwrap();
+        assert_eq!(props["building"]["height"].as_f64(), Some(20.0));
+        assert_eq!(props["floor"]["kind"].as_u64(), Some(7));
+    }
+
+    /// Fine features with, per coarser set, the parent each one sits in, and
+    /// the fine ID of each vertex (some features have no vertex).
+    fn nested_sets() -> impl Strategy<Value = (usize, Vec<Vec<u32>>, Vec<u32>)> {
+        (1usize..40, 1usize..4).prop_flat_map(|(fine, coarse_sets)| {
+            (
+                Just(fine),
+                prop::collection::vec(prop::collection::vec(0u32..50, fine), coarse_sets),
+                prop::collection::vec(0..fine as u32 + 3, 0..200),
+            )
+        })
+    }
+
+    fn vertex_ids(parents: &[Vec<u32>], fine_ids: &[u32]) -> Vec<u32> {
+        let mut ids = Vec::new();
+        for &id in fine_ids {
+            ids.push(id);
+            // An ID past the feature count carries arbitrary parents.
+            ids.extend(
+                parents
+                    .iter()
+                    .map(|p| p.get(id as usize).copied().unwrap_or(id * 7 % 5)),
+            );
+        }
+        ids
+    }
+
+    proptest! {
+        /// When the sets nest, every ordinal with a vertex gets the parent it
+        /// sits in from each coarser set, ordinals without one get none, and
+        /// nothing is reported as crossing.
+        #[test]
+        fn nested_sets_give_each_ordinal_its_parents((fine, parents, fine_ids) in nested_sets()) {
+            let ids = vertex_ids(&parents, &fine_ids);
+            let (rows, crossing) = feature_id_rows(&ids, parents.len() + 1, fine, &vec![None; parents.len() + 1]);
+
+            prop_assert!(!crossing);
+            for ordinal in 0..fine {
+                let has_vertex = fine_ids.contains(&(ordinal as u32));
+                for (set, parent) in parents.iter().enumerate() {
+                    let row = rows[ordinal * parents.len() + set];
+                    prop_assert_eq!(row, if has_vertex { parent[ordinal] } else { NO_ROW });
+                }
+            }
+        }
+
+        /// A vertex giving an ordinal another parent than an earlier vertex
+        /// did is reported, and the earlier parent stays.
+        #[test]
+        fn crossing_sets_are_reported_and_keep_the_first_parent(
+            (fine, parents, fine_ids) in nested_sets(),
+            ordinal in 0usize..40,
+        ) {
+            let ordinal = (ordinal % fine) as u32;
+            let mut ids = vertex_ids(&parents, &fine_ids);
+            let first = parents[0][ordinal as usize];
+            let set_count = parents.len() + 1;
+            let mut vertex = vec![ordinal; set_count];
+            vertex[1..].copy_from_slice(&parents.iter().map(|p| p[ordinal as usize]).collect::<Vec<_>>());
+            ids.extend(&vertex);
+            vertex[1] = first + 1;
+            ids.extend(&vertex);
+
+            let (rows, crossing) = feature_id_rows(&ids, set_count, fine, &vec![None; set_count]);
+            prop_assert!(crossing);
+            prop_assert_eq!(rows[ordinal as usize * parents.len()], first);
+        }
     }
 }

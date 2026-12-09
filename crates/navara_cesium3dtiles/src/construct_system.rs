@@ -7,7 +7,7 @@
 use bevy_ecs::{
     entity::Entity,
     query::{Added, With, Without},
-    system::{Commands, Query, ResMut},
+    system::{Commands, Query, Res, ResMut},
 };
 use navara_buffer_store::BufferStore;
 use navara_component::Deleted;
@@ -21,6 +21,7 @@ use navara_feature_component::{
 use navara_layer::{Cesium3dTilesLayer, LayerId};
 use navara_material::Appearance;
 use navara_memory::TileCost;
+use navara_source::{Source, SourceStore};
 
 use crate::{
     Cesium3dTileContentDataRequesterMarker, Cesium3dTilesTree, RenderedCesium3dTileContent,
@@ -58,6 +59,7 @@ pub fn construct_model_by_cesium3dtiles_layer<T: TileContentParser>(
         (With<T::RenderedMarker>, Added<RenderedCesium3dTileContent>),
     >,
     layers: Query<(Entity, &Cesium3dTilesLayer)>,
+    sources: Res<SourceStore>,
     trees: Query<&Cesium3dTilesTree>,
     mut estimates: ResMut<navara_memory::ReserveEstimates>,
     mut model_index: ResMut<crate::cleanup_system::ModelContentIndex>,
@@ -86,6 +88,11 @@ pub fn construct_model_by_cesium3dtiles_layer<T: TileContentParser>(
             .find(|tree| tree.layer_id == tile.layer_id)
             .and_then(|tree| tree.scope.schema.as_deref());
 
+        let feature_id_labels = match layer.source_id.as_deref().and_then(|id| sources.get(id)) {
+            Some(Source::Tiles3d(source)) => source.feature_id_labels.as_ref(),
+            _ => None,
+        };
+
         // Copy handle before borrowing buf mutably (Handle is Copy/i32)
         let requester_handle = req.handle;
 
@@ -105,6 +112,7 @@ pub fn construct_model_by_cesium3dtiles_layer<T: TileContentParser>(
             tile_transform: tile_transform.map(|t| &t.transform),
             tile_aabb,
             tileset_schema,
+            feature_id_labels,
         };
 
         let parsed = match T::parse(&mut ctx) {

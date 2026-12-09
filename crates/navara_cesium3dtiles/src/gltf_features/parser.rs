@@ -3,11 +3,15 @@
 use bevy_log::warn;
 use navara_core::CRS;
 use navara_feature_component::batch::{
-    BatchProperty, BatchTableValue, FeatureBatchId, GlobalBatchIds, GltfPropertyTable,
+    BatchProperty, BatchTableValue, FeatureBatchId, GlobalBatchIds, GltfFeatureIdSet,
+    GltfPropertyTable,
 };
+use navara_feature_component::model::TileFeatureIdSets;
 use navara_material::ModelInternalMaterial;
 use navara_math::Vec3;
-use navara_parser::cesium3dtiles::property_table::GlbSchemaParser;
+use navara_parser::cesium3dtiles::property_table::{
+    FeatureIdLabels, FeatureIdSet, GlbSchemaParser, primary_first,
+};
 
 use crate::tile_content_parser::{
     ParseContext, ParsedTileContent, TileContentParser, gltf_placement,
@@ -39,9 +43,16 @@ impl TileContentParser for GltfFeaturesParser {
             }
         };
 
-        // Extract feature information from EXT_mesh_features
-        let feature_count = glb_parser.feature_count();
-        let property_table_index = glb_parser.property_table_index();
+        let declared = declared_sets(&glb_parser);
+        let Exposed {
+            sets,
+            feature_count,
+            labeled,
+            property_table_index,
+        } = match ctx.feature_id_labels {
+            Some(labels) => labeled_sets(&glb_parser, labels),
+            None => default_set(&glb_parser),
+        };
 
         // Generate global batch IDs from active feature set
         let mut global_batch_ids = Vec::with_capacity(feature_count as usize);
@@ -50,16 +61,30 @@ impl TileContentParser for GltfFeaturesParser {
             global_batch_ids.push(g_id);
         }
 
-        // Extract and register property table if available
-        let feature_batch_id = if feature_count > 0 {
-            let property_table_data = property_table_index
-                .and_then(|idx| glb_parser.property_table(idx, ctx.tileset_schema));
+        let gltf_feature_id_labels =
+            labeled.then(|| sets.iter().map(|set| set.label.clone()).collect());
 
-            let batch_property = property_table_data.map(|table| {
+        // Extract and register property tables if available
+        let feature_batch_id = if feature_count > 0 {
+            let sets: Vec<GltfFeatureIdSet> = sets
+                .into_iter()
+                .map(|set| GltfFeatureIdSet {
+                    label: set.label,
+                    table: set
+                        .property_table
+                        .and_then(|index| glb_parser.property_table(index, ctx.tileset_schema)),
+                    null_feature_id: set.null_feature_id,
+                })
+                .collect();
+
+            let batch_property = sets.iter().any(|set| set.table.is_some()).then(|| {
                 BatchProperty::Cesium3dTilesetV11(GltfPropertyTable {
-                    table,
+                    sets,
+                    labeled,
+                    feature_count: feature_count as usize,
                     handle: ctx.requester_handle,
                     bin_data_start: glb_parser.bin_data_start,
+                    rows: Vec::new(),
                 })
             });
 
@@ -98,10 +123,134 @@ impl TileContentParser for GltfFeaturesParser {
                         point_cloud_layout: None,
                         gltf_feature_ids: true,
                         gltf_property_table: property_table_index.map(|index| index as u32),
+                        gltf_feature_id_labels,
                     });
                 },
             )),
-            extra_components: None,
+            extra_components: declared.map(|declared| {
+                Box::new(move |entity: &mut bevy_ecs::system::EntityCommands| {
+                    entity.insert(declared);
+                }) as crate::tile_content_parser::ExtraComponentsInserter
+            }),
         })
+    }
+}
+
+/// Every `EXT_mesh_features` set the glTF declares, whatever the source
+/// selects, so an application can choose `featureIdLabels`; `None` without
+/// any.
+fn declared_sets(glb: &GlbSchemaParser) -> Option<TileFeatureIdSets> {
+    let sets: Vec<serde_json::Value> = glb
+        .feature_id_sets(&FeatureIdLabels::All)
+        .into_iter()
+        .map(|set| serde_json::json!({ "label": set.label, "featureCount": set.feature_count }))
+        .collect();
+    (!sets.is_empty()).then(|| TileFeatureIdSets(serde_json::Value::from(sets).to_string().into()))
+}
+
+/// The feature ID sets a tile exposes, the one giving the batch IDs first.
+struct Exposed {
+    sets: Vec<FeatureIdSet>,
+    feature_count: u32,
+    /// Selected by the source's `featureIdLabels`.
+    labeled: bool,
+    /// The property table the default sets read; `None` with labels.
+    property_table_index: Option<usize>,
+}
+
+/// The first set of each primitive or node that reads the first property
+/// table any of them names, as CesiumJS reads by default.
+fn default_set(glb: &GlbSchemaParser) -> Exposed {
+    let property_table_index = glb.property_table_index();
+    let feature_count = glb.feature_count();
+    Exposed {
+        sets: vec![FeatureIdSet {
+            label: String::new(),
+            texture: false,
+            feature_count,
+            property_table: property_table_index,
+            null_feature_id: None,
+        }],
+        feature_count,
+        labeled: false,
+        property_table_index,
+    }
+}
+
+/// The sets `labels` selects. Their IDs are matched per vertex, so a set
+/// read from a texture joins no other.
+fn labeled_sets(glb: &GlbSchemaParser, labels: &FeatureIdLabels) -> Exposed {
+    let mut sets = glb.feature_id_sets(labels);
+    if sets.len() > 1 && sets.iter().any(|set| set.texture) {
+        warn!("Feature ID sets read from a texture cannot combine with other sets; skipped");
+        sets.retain(|set| !set.texture);
+    }
+    primary_first(&mut sets);
+    Exposed {
+        feature_count: sets.first().map_or(0, |set| set.feature_count),
+        sets,
+        labeled: true,
+        property_table_index: None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn parser(feature_ids: serde_json::Value) -> GlbSchemaParser<'static> {
+        GlbSchemaParser {
+            json: json!({
+                "meshes": [{ "primitives": [{
+                    "extensions": { "EXT_mesh_features": { "featureIds": feature_ids } }
+                }] }]
+            }),
+            binary: None,
+            bin_data_start: 0,
+        }
+    }
+
+    fn labels(exposed: &Exposed) -> Vec<&str> {
+        exposed.sets.iter().map(|set| set.label.as_str()).collect()
+    }
+
+    /// Labels the source did not select are listed too.
+    #[test]
+    fn declared_sets_list_every_set_with_its_feature_count() {
+        let glb = parser(json!([
+            { "label": "facade", "texture": { "index": 0 }, "featureCount": 9 },
+            { "attribute": 0, "featureCount": 2 }
+        ]));
+
+        let declared = declared_sets(&glb).unwrap();
+        let declared: serde_json::Value = serde_json::from_str(&declared.0).unwrap();
+        assert_eq!(
+            declared,
+            json!([
+                { "label": "facade", "featureCount": 9 },
+                { "label": "featureId_1", "featureCount": 2 }
+            ])
+        );
+        assert!(declared_sets(&parser(json!([]))).is_none());
+    }
+
+    /// Texture IDs cannot be matched per vertex with another set's.
+    #[test]
+    fn a_texture_set_is_skipped_when_combined_and_read_alone() {
+        let glb = parser(json!([
+            { "label": "facade", "texture": { "index": 0 }, "featureCount": 9 },
+            { "label": "building", "attribute": 0, "featureCount": 2 },
+            { "label": "part", "attribute": 1, "featureCount": 5 }
+        ]));
+
+        let all = labeled_sets(&glb, &FeatureIdLabels::All);
+        assert_eq!(labels(&all), ["part", "building"]);
+        assert_eq!(all.feature_count, 5);
+        assert!(all.labeled);
+
+        let alone = labeled_sets(&glb, &FeatureIdLabels::Labels(vec!["facade".into()]));
+        assert_eq!(labels(&alone), ["facade"]);
+        assert_eq!(alone.feature_count, 9);
     }
 }

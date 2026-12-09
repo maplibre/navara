@@ -14,7 +14,10 @@ import { describe, expect, it } from "vitest";
 import {
   featureIdTextureSet,
   featureIndexAttribute,
+  gltfFeatureIdsOf,
   shareAttributes,
+  NO_FEATURE_ID,
+  vertexFeatureIds,
   vertexGlobalBatchIds,
 } from "./modelBatchIds";
 
@@ -146,7 +149,7 @@ describe("featureIndexAttribute", () => {
         propertyTable: 0,
       });
 
-      expect(featureIdTextureSet(mesh)).toMatchObject({
+      expect(featureIdTextureSet(mesh, { propertyTable: 0 })).toMatchObject({
         featureCount: 4,
         texture: { index: 1 },
       });
@@ -157,7 +160,7 @@ describe("featureIndexAttribute", () => {
         attribute: 0,
       });
 
-      expect(featureIdTextureSet(mesh)).toBeUndefined();
+      expect(featureIdTextureSet(mesh, gltf)).toBeUndefined();
     });
 
     it("gives none when the node's instance set takes precedence", () => {
@@ -168,7 +171,180 @@ describe("featureIndexAttribute", () => {
       );
       withFeatureIds(new Group(), "EXT_instance_features", {}).add(mesh);
 
-      expect(featureIdTextureSet(mesh)).toBeUndefined();
+      expect(featureIdTextureSet(mesh, gltf)).toBeUndefined();
+    });
+
+    it("gives the set of the first label when it reads a texture", () => {
+      const mesh = withSets(new Mesh(geometry()), [
+        { attribute: 0 },
+        { label: "facade", texture: { index: 2 }, propertyTable: 1 },
+      ]);
+
+      expect(
+        featureIdTextureSet(mesh, {
+          propertyTable: undefined,
+          labels: ["facade"],
+        }),
+      ).toMatchObject({ texture: { index: 2 } });
+    });
+  });
+
+  /** A mesh whose primitive declares `sets` in `EXT_mesh_features`. */
+  const withSets = <T extends Object3D>(object: T, sets: object[]) => {
+    object.userData.gltfExtensions = {
+      EXT_mesh_features: { featureIds: sets },
+    };
+    return object;
+  };
+
+  const attribute = (values: number[]) =>
+    new BufferAttribute(new Float32Array(values), 1);
+
+  /** Three vertices: building IDs on set 0, unlabeled part IDs on set 1. */
+  const buildingsAndParts = () => {
+    const g = geometry();
+    g.setAttribute("_feature_id_0", attribute([0, 0, 1]));
+    g.setAttribute("_feature_id_1", attribute([4, 5, 6]));
+    return withSets(new Mesh(g), [
+      { label: "building", attribute: 0, propertyTable: 0 },
+      { attribute: 1, propertyTable: 1 },
+    ]);
+  };
+
+  it("gives no feature IDs to a glTF mesh without feature ID sets", () => {
+    expect(featureIndexAttribute(new Mesh(geometry()), gltf)).toBeUndefined();
+  });
+
+  describe("with labels", () => {
+    // standard: EXT_mesh_features "Feature ID" (label)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    it("reads the set of the first label, an unlabeled one by its index", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["featureId_1", "building"],
+        }),
+      ).toBe(mesh.geometry.attributes._feature_id_1);
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["building"],
+        }),
+      ).toBe(mesh.geometry.attributes._feature_id_0);
+    });
+
+    it("gives no feature IDs to a mesh without the first label's set", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["roof"],
+        }),
+      ).toBeUndefined();
+      expect(
+        featureIndexAttribute(mesh, { propertyTable: undefined, labels: [] }),
+      ).toBeUndefined();
+    });
+
+    it("reads mesh features even on an instanced mesh", () => {
+      const g = geometry();
+      g.setAttribute("_feature_id_0", attribute([0, 1, 2]));
+      g.setAttribute(
+        "_FEATURE_ID_0",
+        new InstancedBufferAttribute(new Float32Array([7, 8]), 1),
+      );
+      const mesh = withSets(new InstancedMesh(g, undefined, 2), [
+        { label: "a", attribute: 0 },
+      ]);
+      mesh.userData.gltfExtensions.EXT_instance_features = {
+        featureIds: [{ attribute: 0 }],
+      };
+
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["a"],
+        }),
+      ).toBe(g.attributes._feature_id_0);
+    });
+  });
+
+  describe("vertexFeatureIds", () => {
+    it("interleaves the IDs of every label per vertex", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        Array.from(
+          vertexFeatureIds(mesh, {
+            propertyTable: undefined,
+            labels: ["featureId_1", "building"],
+          }) ?? [],
+        ),
+      ).toEqual([4, 0, 5, 0, 6, 1]);
+    });
+
+    it("gives an implicit set the vertex index", () => {
+      const g = geometry();
+      g.setAttribute("_feature_id_0", attribute([1, 1, 0]));
+      const mesh = withSets(new Mesh(g), [
+        { label: "coarse", attribute: 0 },
+        { label: "vertex" },
+      ]);
+
+      expect(
+        Array.from(
+          vertexFeatureIds(mesh, {
+            propertyTable: undefined,
+            labels: ["vertex", "coarse"],
+          }) ?? [],
+        ),
+      ).toEqual([0, 1, 1, 1, 2, 0]);
+    });
+
+    it("marks a set the mesh lacks, so the others still relate", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        Array.from(
+          vertexFeatureIds(mesh, {
+            propertyTable: undefined,
+            labels: ["featureId_1", "roof", "building"],
+          }) ?? [],
+        ),
+      ).toEqual([
+        4,
+        NO_FEATURE_ID,
+        0,
+        5,
+        NO_FEATURE_ID,
+        0,
+        6,
+        NO_FEATURE_ID,
+        1,
+      ]);
+    });
+
+    it("gives none for one label or when the mesh lacks the first", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        vertexFeatureIds(mesh, {
+          propertyTable: undefined,
+          labels: ["building"],
+        }),
+      ).toBeUndefined();
+      expect(
+        vertexFeatureIds(mesh, {
+          propertyTable: undefined,
+          labels: ["roof", "building"],
+        }),
+      ).toBeUndefined();
+      expect(
+        vertexFeatureIds(mesh, { propertyTable: undefined }),
+      ).toBeUndefined();
     });
   });
 });
@@ -184,5 +360,19 @@ describe("shareAttributes", () => {
 
     expect(shared.attributes.position).toBe(position);
     expect(source.attributes.batchId).toBeUndefined();
+  });
+});
+
+describe("gltfFeatureIdsOf", () => {
+  it("carries the property table and the labels of glTF content only", () => {
+    expect(
+      gltfFeatureIdsOf({
+        gltfFeatureIds: true,
+        gltfPropertyTable: 1,
+        gltfFeatureIdLabels: ["a"],
+      }),
+    ).toEqual({ propertyTable: 1, labels: ["a"] });
+    expect(gltfFeatureIdsOf({ gltfFeatureIds: false })).toBeUndefined();
+    expect(gltfFeatureIdsOf(undefined)).toBeUndefined();
   });
 });

@@ -34,6 +34,7 @@ export type FeatureIdTextureInfo = {
 };
 
 type FeatureIdSet = {
+  label?: string;
   featureCount?: number;
   nullFeatureId?: number;
   attribute?: number;
@@ -45,15 +46,45 @@ type FeatureIdSet = {
 export type GltfFeatureIds = {
   /** The property table the batch IDs index. */
   propertyTable: number | undefined;
+  /**
+   * The labels of the `EXT_mesh_features` sets the source exposes
+   * (`featureIdLabels`), the one giving the batch IDs first. Without them,
+   * each primitive reads its first set.
+   */
+  labels?: readonly string[];
 };
 
 /** The feature ID mapping of glTF content, from its internal material. */
 export function gltfFeatureIdsOf(
-  internal: { gltfFeatureIds: boolean; gltfPropertyTable?: number } | undefined,
+  internal:
+    | {
+        gltfFeatureIds: boolean;
+        gltfPropertyTable?: number;
+        gltfFeatureIdLabels?: string[];
+      }
+    | undefined,
 ): GltfFeatureIds | undefined {
   return internal?.gltfFeatureIds
-    ? { propertyTable: internal.gltfPropertyTable }
+    ? {
+        propertyTable: internal.gltfPropertyTable,
+        labels: internal.gltfFeatureIdLabels,
+      }
     : undefined;
+}
+
+/**
+ * The `EXT_mesh_features` set of the primitive named `label`: its `label`,
+ * or `featureId_N` with `N` its index, as CesiumJS names it.
+ */
+function labeledFeatureIdSet(
+  object: Object3D,
+  label: string,
+): FeatureIdSet | undefined {
+  const extensions = object.userData.gltfExtensions as
+    Record<string, { featureIds?: FeatureIdSet[] } | undefined> | undefined;
+  return extensions?.EXT_mesh_features?.featureIds?.find(
+    (set, index) => (set.label ?? `featureId_${index}`) === label,
+  );
 }
 
 /** The first feature ID set of a glTF extension `GLTFLoader` kept on `object`. */
@@ -90,17 +121,28 @@ function readsTexture(
 }
 
 /**
- * The default feature ID set of a mesh (see {@link featureIndexAttribute})
- * when it reads the IDs from a texture.
+ * The feature ID set of a mesh giving its batch IDs (see
+ * {@link featureIndexAttribute}) when it reads the IDs from a texture.
  */
 export function featureIdTextureSet(
   mesh: Mesh,
+  gltfFeatureIds: GltfFeatureIds,
 ): FeatureIdTextureSet | undefined {
+  const { labels } = gltfFeatureIds;
+  if (labels) {
+    const set =
+      labels[0] === undefined
+        ? undefined
+        : labeledFeatureIdSet(mesh, labels[0]);
+    return readsTexture(set) ? set : undefined;
+  }
   if (mesh instanceof InstancedMesh && instanceFeatureIdSet(mesh)) {
     return undefined;
   }
   const set = firstFeatureIdSet(mesh, "EXT_mesh_features");
-  return readsTexture(set) ? set : undefined;
+  return readsTexture(set) && set.propertyTable === gltfFeatureIds.propertyTable
+    ? set
+    : undefined;
 }
 
 export function vertexCount(geometry: BufferGeometry): number {
@@ -110,13 +152,12 @@ export function vertexCount(geometry: BufferGeometry): number {
 
 /**
  * The per-vertex or per-instance feature index of a glTF mesh. B3DM content
- * names it `_BATCHID`. A glTF with `gltfFeatureIds` names it with the first
- * feature ID set, as CesiumJS reads by default: that of the node's
- * `EXT_instance_features` for an instanced mesh, else of the primitive's
- * `EXT_mesh_features`. `GLTFLoader` keeps unknown extensions in
- * `userData.gltfExtensions`, and lowercases the names of vertex attributes,
- * not instance attributes. `undefined` when the mesh has none, reads them
- * from a texture, or from a set of another property table.
+ * names it `_BATCHID`. A glTF with `gltfFeatureIds` names it with the set of
+ * its first label, else with the first feature ID set, as CesiumJS reads by
+ * default: that of the node's `EXT_instance_features` for an instanced mesh,
+ * else of the primitive's `EXT_mesh_features`. `GLTFLoader` keeps unknown
+ * extensions in `userData.gltfExtensions`. `undefined` when the mesh has
+ * none, reads them from a texture, or from a set of another property table.
  */
 export function featureIndexAttribute(
   mesh: Mesh,
@@ -126,30 +167,85 @@ export function featureIndexAttribute(
   if (!gltfFeatureIds) {
     return attrs._batchid ?? attrs._feature_id_0;
   }
+  const { labels } = gltfFeatureIds;
+  if (labels) {
+    return labels[0] === undefined
+      ? undefined
+      : vertexIds(mesh, labeledFeatureIdSet(mesh, labels[0]));
+  }
   const instanceSet =
     mesh instanceof InstancedMesh ? instanceFeatureIdSet(mesh) : undefined;
   const set = instanceSet ?? firstFeatureIdSet(mesh, "EXT_mesh_features");
-  if (
-    !set ||
-    set.texture !== undefined ||
-    set.propertyTable !== gltfFeatureIds.propertyTable
-  ) {
-    return undefined;
+  if (set?.propertyTable !== gltfFeatureIds.propertyTable) return undefined;
+  return instanceSet
+    ? instanceIds(mesh as InstancedMesh, instanceSet)
+    : vertexIds(mesh, set);
+}
+
+/**
+ * The feature IDs `set` gives the vertices of `mesh`; `undefined` without a
+ * set or for a set read from a texture. `GLTFLoader` lowercases the names of
+ * vertex attributes.
+ */
+function vertexIds(
+  mesh: Mesh,
+  set: FeatureIdSet | undefined,
+): BufferAttribute | InterleavedBufferAttribute | undefined {
+  if (!set || set.texture !== undefined) return undefined;
+  if (set.attribute !== undefined) {
+    return mesh.geometry.attributes[`_feature_id_${set.attribute}`];
   }
-  const perInstance = instanceSet !== undefined;
-  const n = set.attribute;
-  if (n !== undefined) {
-    return attrs[perInstance ? `_FEATURE_ID_${n}` : `_feature_id_${n}`];
+  // Implicit IDs are the vertex index.
+  return new BufferAttribute(indices(vertexCount(mesh.geometry)), 1);
+}
+
+/** The feature IDs `set` gives the instances of `mesh`. */
+function instanceIds(
+  mesh: InstancedMesh,
+  set: FeatureIdSet,
+): BufferAttribute | InterleavedBufferAttribute | undefined {
+  if (set.attribute !== undefined) {
+    return mesh.geometry.attributes[`_FEATURE_ID_${set.attribute}`];
   }
-  // Implicit IDs are the instance or vertex index.
-  const count = perInstance
-    ? (mesh as InstancedMesh).count
-    : vertexCount(mesh.geometry);
-  const indices = new Float32Array(count);
-  for (let i = 0; i < count; i++) indices[i] = i;
-  return perInstance
-    ? new InstancedBufferAttribute(indices, 1)
-    : new BufferAttribute(indices, 1);
+  // Implicit IDs are the instance index.
+  return new InstancedBufferAttribute(indices(mesh.count), 1);
+}
+
+function indices(count: number): Float32Array {
+  const values = new Float32Array(count);
+  for (let i = 0; i < count; i++) values[i] = i;
+  return values;
+}
+
+/** A vertex ID for a set the vertex's primitive lacks. */
+export const NO_FEATURE_ID = 0xffffffff;
+
+/**
+ * The IDs each of several `labels` gives a vertex of `mesh`, at
+ * `ids[vertex * labels.length + label]` ({@link NO_FEATURE_ID} for a set the
+ * mesh lacks), for the engine to relate the sets. `undefined` with fewer
+ * than two labels, or when the mesh lacks the first, which gives the
+ * features.
+ */
+export function vertexFeatureIds(
+  mesh: Mesh,
+  gltfFeatureIds: GltfFeatureIds | undefined,
+): Uint32Array | undefined {
+  const labels = gltfFeatureIds?.labels;
+  if (!labels || labels.length < 2) return undefined;
+  const sets = labels.map((label) =>
+    vertexIds(mesh, labeledFeatureIdSet(mesh, label)),
+  );
+  if (!sets[0]) return undefined;
+  const count = vertexCount(mesh.geometry);
+  const ids = new Uint32Array(count * sets.length);
+  for (let vertex = 0; vertex < count; vertex++) {
+    for (let set = 0; set < sets.length; set++) {
+      ids[vertex * sets.length + set] =
+        sets[set]?.getX(vertex) ?? NO_FEATURE_ID;
+    }
+  }
+  return ids;
 }
 
 /**

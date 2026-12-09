@@ -12,7 +12,7 @@ use navara_layer::{
     TerrainDataType, TerrainLayer, TilesLayer,
 };
 use navara_material::{Appearance, ElevationHeatmapConfig, HillshadeConfig};
-use navara_parser::geojson::GeoJson;
+use navara_parser::{cesium3dtiles::property_table::FeatureIdLabels, geojson::GeoJson};
 use navara_source::{
     B3dmSource, GeoJsonData, GeoJsonSource, PntsSource, QuantizedMeshSource, RasterDemSource,
     RasterTileSource, Source, Tiles3dSource, VectorTileSource,
@@ -190,6 +190,48 @@ pub struct Tiles3dSourceDescription {
     pub url: Option<String>,
     #[wasm_bindgen(getter_with_clone)]
     pub crs: Option<String>,
+    /// Typed in TypeScript as `string[] | "all"`, which wasm-bindgen cannot
+    /// express.
+    #[wasm_bindgen(skip)]
+    #[serde(
+        rename = "featureIdLabels",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub feature_id_labels: Option<FeatureIdLabelsDescription>,
+}
+
+/// `featureIdLabels` of a `3d-tiles` source: the labels of the
+/// `EXT_mesh_features` sets to expose, or `"all"`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FeatureIdLabelsDescription {
+    Labels(Vec<String>),
+    All(AllKeyword),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum AllKeyword {
+    #[serde(rename = "all")]
+    All,
+}
+
+impl From<FeatureIdLabelsDescription> for FeatureIdLabels {
+    fn from(value: FeatureIdLabelsDescription) -> Self {
+        match value {
+            FeatureIdLabelsDescription::Labels(labels) => Self::Labels(labels),
+            FeatureIdLabelsDescription::All(AllKeyword::All) => Self::All,
+        }
+    }
+}
+
+impl From<&FeatureIdLabels> for FeatureIdLabelsDescription {
+    fn from(value: &FeatureIdLabels) -> Self {
+        match value {
+            FeatureIdLabels::Labels(labels) => Self::Labels(labels.clone()),
+            FeatureIdLabels::All => Self::All(AllKeyword::All),
+        }
+    }
 }
 
 /// Discriminator used to read the `type` tag (and optional caller-provided `id`)
@@ -548,6 +590,17 @@ impl TerrainSourceLayerDescription {
     }
 }
 
+/// `featureIdLabels` of a `3d-tiles` source; an update without it keeps the
+/// previous value.
+fn feature_id_labels(
+    value: Option<FeatureIdLabelsDescription>,
+    old: Option<&Tiles3dSource>,
+) -> Option<FeatureIdLabels> {
+    value
+        .map(Into::into)
+        .or_else(|| old.and_then(|o| o.feature_id_labels.clone()))
+}
+
 /// A `geojson` source's `buffer`: clamped to 0..=512 and rounded to 1/8
 /// pixel, one unit of the index's 4096-unit tile extent. Omitted or NaN keeps
 /// `old`'s value.
@@ -756,6 +809,7 @@ impl SourceDescription {
                     source_id: source_id.to_string(),
                     url: desc.url.or_else(|| old.map(|o| o.url.clone()))?,
                     crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
+                    feature_id_labels: feature_id_labels(desc.feature_id_labels, old),
                 }))
             }
             "b3dm" => {
@@ -998,6 +1052,7 @@ impl From<&Tiles3dSource> for Tiles3dSourceDescription {
             r#type: Some("3d-tiles".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: s.feature_id_labels.as_ref().map(Into::into),
         }
     }
 }
@@ -1008,6 +1063,7 @@ impl From<&B3dmSource> for Tiles3dSourceDescription {
             r#type: Some("b3dm".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: None,
         }
     }
 }
@@ -1018,6 +1074,7 @@ impl From<&PntsSource> for Tiles3dSourceDescription {
             r#type: Some("pnts".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: None,
         }
     }
 }
@@ -1063,6 +1120,26 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn feature_id_labels_are_replaced_by_an_update_and_kept_without_one() {
+        let old = Tiles3dSource {
+            source_id: "s".into(),
+            url: String::new(),
+            crs: None,
+            feature_id_labels: Some(FeatureIdLabels::All),
+        };
+        let labels = FeatureIdLabelsDescription::Labels(vec!["a".into()]);
+        assert_eq!(
+            feature_id_labels(Some(labels), Some(&old)),
+            Some(FeatureIdLabels::Labels(vec!["a".into()]))
+        );
+        assert_eq!(
+            feature_id_labels(None, Some(&old)),
+            Some(FeatureIdLabels::All)
+        );
+        assert_eq!(feature_id_labels(None, None), None);
+    }
+
     /// standard: MapLibre Style Spec sources geojson buffer (0-512 pixels of
     /// a 512-pixel tile) ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
     /// A value out of range, a fraction finer than the index keeps, or NaN
@@ -1095,6 +1172,40 @@ mod tests {
         assert_eq!(geojson_buffer(Some(64.), Some(&old)), Some(64.));
         let readback = GeoJsonSourceDescription::from(&old);
         assert_eq!(readback.buffer, Some(16.));
+    }
+
+    fn parsed_labels(json: serde_json::Value) -> Option<FeatureIdLabels> {
+        let desc: Tiles3dSourceDescription = serde_json::from_value(json).ok()?;
+        desc.feature_id_labels.map(Into::into)
+    }
+
+    #[test]
+    fn feature_id_labels_take_a_list_of_labels_or_all() {
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": ["a", "featureId_1"] })),
+            Some(FeatureIdLabels::Labels(vec![
+                "a".into(),
+                "featureId_1".into()
+            ]))
+        );
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": "all" })),
+            Some(FeatureIdLabels::All)
+        );
+        assert_eq!(parsed_labels(serde_json::json!({})), None);
+        // Any other string is rejected with the description.
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": "a" })),
+            None
+        );
+        let all = serde_json::to_value(Tiles3dSourceDescription {
+            r#type: None,
+            url: None,
+            crs: None,
+            feature_id_labels: Some((&FeatureIdLabels::All).into()),
+        })
+        .unwrap();
+        assert_eq!(all["featureIdLabels"], "all");
     }
 
     fn tiles3d_desc(model: Option<ModelMaterial>) -> Tiles3dLayerDescription {

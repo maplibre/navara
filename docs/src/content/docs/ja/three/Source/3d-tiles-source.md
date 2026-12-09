@@ -9,11 +9,12 @@ sidebar:
 
 ## プロパティ
 
-| プロパティ | 型           | デフォルト | 説明                     |
-| ---------- | ------------ | ---------- | ------------------------ |
-| `type`     | `"3d-tiles"` | （必須）   | Source のタイプ。        |
-| `url`      | `string`     | （必須）   | `tileset.json` の URL。  |
-| `crs`      | `string`     | —          | コンテンツの座標参照系。 |
+| プロパティ        | 型                  | デフォルト | 説明                                                                                       |
+| ----------------- | ------------------- | ---------- | ------------------------------------------------------------------------------------------ |
+| `type`            | `"3d-tiles"`        | （必須）   | Source のタイプ。                                                                          |
+| `url`             | `string`            | （必須）   | `tileset.json` の URL。                                                                    |
+| `crs`             | `string`            | —          | コンテンツの座標参照系。                                                                   |
+| `featureIdLabels` :since[0.3.2] | `string[] \| "all"` | —          | 読み取る Feature ID セット（3D Tiles 1.1）。[Feature ID セット](#feature-id-セット)を参照。 |
 
 ## 対応仕様
 
@@ -53,7 +54,7 @@ Navara が読み取るのは pnts の feature table の一部です。点の色�
 | GLB コンテンツ               | GLB（バイナリ glTF）をコンテンツフォーマットとして使用するタイル。                                                                                                  |
 | glTF コンテンツ              | glTF（JSON 形式の `.gltf`）をコンテンツフォーマットとして使用するタイル。                                                                                           |
 | GLB POINTS プリミティブ      | `mode: POINTS` の glTF メッシュを点群として描画（3D Tiles 1.1 の点群対応）。                                                                                        |
-| `EXT_mesh_features`          | glTF プリミティブごとの最初の FeatureId セットによるフィーチャー識別。頂点単位（attribute または暗黙のインデックス）とテクセル単位（feature ID テクスチャ）に対応。 |
+| `EXT_mesh_features`          | glTF プリミティブごとの最初の FeatureId セット、または [`featureIdLabels`](#feature-id-セット) で指定したセットによるフィーチャー識別。頂点単位（attribute または暗黙のインデックス）とテクセル単位（feature ID テクスチャ）に対応。 |
 | `EXT_structural_metadata`    | glTF アセットに埋め込まれたプロパティテーブルによるフィーチャーごとのメタデータへのアクセス。property texture と property attribute は読みません。                  |
 | `EXT_mesh_gpu_instancing`    | インスタンス化された三角形メッシュを、メッシュごとに 1 回のドローコールで描画。点と線は 1 つだけ描画されます。                                                      |
 | `EXT_instance_features`      | インスタンスごとのフィーチャー識別。インスタンス単位でピッキングやスタイリングができます。                                                                          |
@@ -82,6 +83,51 @@ Implicit tiling には対応していないため、タイルセットは `tiles
 | 1.0 以前のタイルセット（`content.url`、旧形式の b3dm ヘッダー） | ✅                   |
 | `viewerRequestVolume`                                           | ❌                   |
 | `asset.gltfUpAxis`                                              | ⚠️ `Y`（既定値）のみ |
+
+## Feature ID セット :since[0.3.2]
+
+3D Tiles 1.1 のタイルは、同じジオメトリを複数の粒度で同時に識別できます。たとえば建物と、それを構成する部材です。それぞれの粒度は `EXT_mesh_features` の Feature ID セットで、ふつうは個別のプロパティテーブルを持ちます。`featureIdLabels` を指定しなければ、CesiumJS の既定と同じく、glTF プリミティブごとに最初のセットを使います。
+
+`featureIdLabels` には、読み取るセットを `label` で指定します。`label` のないセットの名前は `featureId_N` で、`N` はプリミティブの `featureIds` 内の位置です。`"all"` はすべてのセットを読み取ります。
+
+```typescript
+const tileset = view.addSource({
+  type: "3d-tiles",
+  url: "https://example.com/tileset.json",
+  featureIdLabels: ["building", "part"],
+});
+```
+
+タイルが持つセットは `tileset.json` にはなく、glTF にだけ書かれています。読み込んだタイルは、`featureIdLabels` の指定にかかわらず、`featureCreated` イベントの `content.featureIdSets` でそれを知らせます。アプリはこれを選択肢として示せます。:since[0.3.2]
+
+```typescript
+layer.on("featureCreated", ({ content }) => {
+  content?.featureIdSets; // [{ label: "building", featureCount: 3 }, { label: "part", featureCount: 10 }]
+});
+```
+
+`featureIdLabels` を指定すると、フィーチャーのプロパティはセットごとに label の下にネストされます。読み取るセットが 1 つでも同じです。キーを指定して読み取るときは、セットの行を `"<label>"` で、そのプロパティを `"<label>.<property>"` で指定します。
+
+```typescript
+view.on("featureClick", (info) => {
+  info?.properties?.building; // { height: 12.5 }
+  info?.properties?.part; // { material: "glass" }
+});
+
+layer.on("featureCreated", ({ evaluator }) => {
+  evaluator.readFilteredFeatureProperties(["building.height", "part"], ({ properties }) => {
+    console.log(properties?.["building.height"]); // 12.5
+    console.log(properties?.part); // { material: "glass" }
+  });
+});
+```
+
+フィーチャーは、指定したセットのうちフィーチャー数が最も多いセットのものになります。picking とスタイリングは最も細かい粒度に対して働き、各フィーチャーは、その頂点が持つほかのセットの行も読み取ります。
+
+- セットを組み合わせられるのは、セットが入れ子になっている場合だけです。つまり、最も細かいセットの各フィーチャーが、ほかの各セットのいずれか 1 つのフィーチャーに含まれる必要があります。そうでない場合は警告を出し、フィーチャーは最初の頂点が持つ行を読み取ります。
+- feature ID テクスチャで定義されたセットは、単独なら読み取れますが、複数のセットを指定したときは警告を出してスキップします。
+- フィーチャーを決めるセットを持たないプリミティブには、フィーチャーがありません。`featureIdLabels` を指定している間は `EXT_instance_features` を読みません。
+- `source.update({ featureIdLabels })` でタイルを読み込み直します。`featureIdLabels` を省いた update は現在の値を保つので、プリミティブごとの最初のセットに戻すには、`featureIdLabels` なしで Source を追加し直してください。
 
 ## メタデータ
 

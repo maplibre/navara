@@ -82,6 +82,7 @@ impl TileContentParser for I3dmParser {
                     point_cloud_layout: None,
                     gltf_feature_ids: true,
                     gltf_property_table: None,
+                    gltf_feature_id_labels: None,
                 });
             })),
             extra_components: None,

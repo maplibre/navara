@@ -2015,6 +2015,7 @@ dependencies = [
  "navara_parser",
  "navara_property",
  "navara_tile_component",
+ "proptest",
  "prost",
  "rand",
  "rustc-hash 2.1.3",

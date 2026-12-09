@@ -49,7 +49,30 @@ const params = {
   highlight: HIGHLIGHTS.find((h) => h === query.get("highlight")) ?? "emissive",
   /** Milliseconds the highlight blends over; 0 applies it at once. */
   transition: Number(query.get("transition") ?? 0),
+  /**
+   * The source's `featureIdLabels`: comma-separated labels, `all`, or empty
+   * for the default sets. A dataset sets its own; `?labels=` overrides it.
+   */
+  featureIdLabels: query.get("labels") ?? "",
 };
+
+function parseFeatureIdLabels(text: string): string[] | "all" | undefined {
+  const value = text.trim();
+  if (!value) return undefined;
+  if (value === "all") return "all";
+  return value
+    .split(",")
+    .map((label) => label.trim())
+    .filter(Boolean);
+}
+
+function formatFeatureIdLabels(labels: string[] | "all" | undefined): string {
+  return labels === undefined
+    ? ""
+    : labels === "all"
+      ? "all"
+      : labels.join(",");
+}
 
 // Kept across dataset switches.
 const material = {
@@ -134,6 +157,10 @@ function frameTileset(tileset: TilesetJson) {
 
 /** The last loaded tileset, reloaded when the highlight mode changes. */
 let loaded: { url: string; note: string } | undefined;
+/**
+ * The `featureIdLabels` the source has, so applying them again is a no-op.
+ */
+let appliedLabels = "";
 
 async function load(url: string, note = "") {
   loaded = { url, note };
@@ -146,12 +173,19 @@ async function load(url: string, note = "") {
   params.tileset = "";
   params.picked = "";
   pickedBatchId = undefined;
+  appliedLabels = params.featureIdLabels;
+  resetFeatureIdSwitches();
   pane.refresh();
 
-  source = view.addSource({ type: "3d-tiles", url });
+  source = view.addSource({
+    type: "3d-tiles",
+    url,
+    featureIdLabels: parseFeatureIdLabels(params.featureIdLabels),
+  });
   layer = view.addLayer({ type: "3d-tiles", source, model: modelProps() });
-  layer.on("featureCreated", () => {
+  layer.on("featureCreated", ({ content }) => {
     params.features++;
+    addFeatureIdSwitches(content?.featureIdSets);
   });
   layer.on("tilesetLoaded", ({ metadata }) => {
     params.tileset = metadata ? JSON.stringify(metadata, null, 1) : "";
@@ -210,12 +244,16 @@ async function load(url: string, note = "") {
   pane.refresh();
 }
 
-function loadSelected() {
+/** `keepLabels` keeps the `featureIdLabels` of `?labels=` on the first load. */
+function loadSelected(keepLabels = false) {
   const ds = DATASETS.find((d) => `${d.group}/${d.name}` === params.dataset);
   if (!ds) {
     return;
   }
   params.url = "";
+  if (!keepLabels) {
+    params.featureIdLabels = formatFeatureIdLabels(ds.featureIdLabels);
+  }
   history.replaceState(null, "", `?ds=${encodeURIComponent(params.dataset)}`);
   void load(ds.url, ds.note);
 }
@@ -227,7 +265,7 @@ pane
       DATASETS.map((d) => [`${d.group} / ${d.name}`, `${d.group}/${d.name}`]),
     ),
   })
-  .on("change", loadSelected);
+  .on("change", () => loadSelected());
 pane.addBinding(params, "note", { readonly: true });
 pane.addBinding(params, "asset", { readonly: true, label: "version" });
 pane.addBinding(params, "features", { readonly: true, interval: 500 });
@@ -251,6 +289,11 @@ pane
   .on("change", () => {
     if (loaded) void load(loaded.url, loaded.note);
   });
+/**
+ * Filled with a switch per set as the dataset's tiles load; the switched-on
+ * sets are the source's `featureIdLabels`.
+ */
+const setsFolder = pane.addFolder({ title: "Feature ID sets" });
 pane.addBinding(params, "transition", {
   min: 0,
   max: 3000,
@@ -272,6 +315,101 @@ pane.addButton({ title: "Load custom url" }).on("click", () => {
   history.replaceState(null, "", `?url=${encodeURIComponent(params.url)}`);
   void load(params.url);
 });
+
+/**
+ * One switch per feature ID set the loaded tiles declare
+ * (`content.featureIdSets` of `featureCreated`), added as tiles report them.
+ */
+let featureIdSwitches: Record<string, boolean> = {};
+let switchBindings: { dispose(): void }[] = [];
+/** Set while the switches follow the field, so they do not apply it back. */
+let syncingSwitches = false;
+
+function resetFeatureIdSwitches() {
+  for (const binding of switchBindings) binding.dispose();
+  switchBindings = [];
+  featureIdSwitches = {};
+}
+
+function switchOn(label: string): boolean {
+  const labels = parseFeatureIdLabels(appliedLabels);
+  return labels === "all" || (labels?.includes(label) ?? false);
+}
+
+function addFeatureIdSwitches(
+  sets: { label: string; featureCount: number }[] | undefined,
+) {
+  for (const { label, featureCount } of sets ?? []) {
+    if (Object.prototype.hasOwnProperty.call(featureIdSwitches, label))
+      continue;
+    featureIdSwitches[label] = switchOn(label);
+    switchBindings.push(
+      setsFolder
+        .addBinding(featureIdSwitches, label, {
+          label: `${label} (${featureCount})`,
+        })
+        .on("change", () => {
+          if (syncingSwitches) return;
+          // Out of the handler: applying can reload the page's layer, which
+          // disposes this binding while Tweakpane still dispatches to it.
+          queueMicrotask(applyFeatureIdSwitches);
+        }),
+    );
+  }
+}
+
+function syncFeatureIdSwitches() {
+  syncingSwitches = true;
+  for (const label of Object.keys(featureIdSwitches)) {
+    featureIdSwitches[label] = switchOn(label);
+  }
+  setsFolder.refresh();
+  syncingSwitches = false;
+}
+
+/** The switched-on sets become `featureIdLabels`; none is the default. */
+function applyFeatureIdSwitches() {
+  const on = Object.keys(featureIdSwitches).filter(
+    (label) => featureIdSwitches[label],
+  );
+  setFeatureIdLabels(on.join(","));
+}
+
+/**
+ * Applies `featureIdLabels` through `source.update`, which reloads the tiles.
+ * An update keeps the labels it omits, so returning to the default sets
+ * reloads the source.
+ */
+function setFeatureIdLabels(text: string) {
+  if (text === appliedLabels) return;
+  appliedLabels = text;
+  params.featureIdLabels = text;
+  syncFeatureIdSwitches();
+  // Reopening the URL loads the same sets.
+  const url = new URL(location.href);
+  if (text) url.searchParams.set("labels", text);
+  else url.searchParams.delete("labels");
+  history.replaceState(null, "", url);
+  const labels = parseFeatureIdLabels(text);
+  params.picked = "";
+  pickedBatchId = undefined;
+  pane.refresh();
+  if (labels !== undefined && source) {
+    params.features = 0;
+    source.update({ featureIdLabels: labels });
+    // Holds settle() back until the engine has applied the update, after
+    // which the reloading tiles keep the view from idling. A load in flight
+    // already holds it back, and a new sequence would make that load stale.
+    if (!loads.pending()) {
+      const seq = loads.begin();
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => loads.settle(seq)),
+      );
+    }
+  } else if (loaded) {
+    void load(loaded.url, loaded.note);
+  }
+}
 
 view.on("featureClick", (info) => {
   const hit = info && info.layerId === layer?.id ? info : undefined;
@@ -298,6 +436,7 @@ exposeDebugProbe(
       id: `${d.group}/${d.name}`,
       url: d.url,
       expect: d.expect,
+      featureIdLabels: d.featureIdLabels,
     })),
     expect:
       DATASETS.find((d) => `${d.group}/${d.name}` === params.dataset)?.expect ??
@@ -308,6 +447,8 @@ exposeDebugProbe(
     asset: params.asset,
     tileset: params.tileset,
     picked: params.picked,
+    featureIdLabels: params.featureIdLabels,
+    featureIdSwitches: { ...featureIdSwitches },
     layer: !!layer,
   }),
   {
@@ -324,6 +465,13 @@ exposeDebugProbe(
       layer = undefined;
       source = undefined;
       loads.invalidate();
+    },
+    /** Sets `featureIdLabels` as `?labels=` does, the switches following. */
+    setFeatureIdLabels,
+    /** Flips the switch of one feature ID set as a click does. */
+    setFeatureIdSwitch(label: string, on: boolean) {
+      featureIdSwitches[label] = on;
+      setsFolder.refresh();
     },
     setMaterial(patch: Partial<typeof material>) {
       Object.assign(material, patch);
@@ -342,5 +490,5 @@ exposeDebugProbe(
 if (params.url) {
   void load(params.url);
 } else {
-  loadSelected();
+  loadSelected(query.has("labels"));
 }

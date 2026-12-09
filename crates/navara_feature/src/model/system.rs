@@ -16,7 +16,9 @@ use navara_layer::{LayerId, LayerStore};
 use navara_material::ModelMaterial;
 use navara_math::{Quat, Transform, Vec3};
 
-use navara_feature_component::model::{ModelBin, ModelGeometry, ModelMarker, TileContentMetadata};
+use navara_feature_component::model::{
+    ModelBin, ModelGeometry, ModelMarker, TileContentMetadata, TileFeatureIdSets,
+};
 
 use navara_geometry::TransferableFloatAttribute;
 
@@ -36,6 +38,7 @@ pub fn transfer_mesh(
             // For GLB
             Option<&ModelBin>,
             Option<&TileContentMetadata>,
+            Option<&TileFeatureIdSets>,
             Option<&Transform>,
             Option<&Aabb>,
             // For glTF
@@ -56,6 +59,7 @@ pub fn transfer_mesh(
         mut material,
         bin,
         metadata,
+        feature_id_sets,
         adjustment_transform,
         aabb,
         deleted_marker,
@@ -146,6 +150,7 @@ pub fn transfer_mesh(
                 render_info: ModelRenderInformation { is_rendered: false },
                 bin: bin.cloned(),
                 metadata: metadata.map(|m| m.0.clone()),
+                feature_id_sets: feature_id_sets.map(|s| s.0.clone()),
                 geometry: TransferableModelGeometry {
                     batch_ids: Some(TransferableFloatAttribute {
                         data: global_batch_ids.handle,

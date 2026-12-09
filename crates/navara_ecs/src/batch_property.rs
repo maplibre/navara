@@ -47,6 +47,25 @@ impl App {
         batch_table.gen_global_batch_id()
     }
 
+    /// Hands a 3D Tiles 1.1 model exposing several feature ID sets the IDs
+    /// its vertices carry, `ids[vertex * set_count + set]` with sets in the
+    /// order of `gltfFeatureIdLabels`. Only the frontend has them: it decodes
+    /// the glTF (Draco and meshopt included). Returns whether the sets cross
+    /// instead of nesting.
+    pub fn report_feature_ids(&mut self, renderable_feature_bits: u64, ids: &[u32]) -> bool {
+        let world = self.app.world_mut();
+        let Some(RenderableFeature::Model {
+            feature_batch_id, ..
+        }) = world.get::<RenderableFeature>(Entity::from_bits(renderable_feature_bits))
+        else {
+            return false;
+        };
+        let feature_batch_id = *feature_batch_id;
+        world
+            .get_resource_mut::<BatchTable>()
+            .is_some_and(|mut batch_table| batch_table.set_feature_ids(feature_batch_id, ids))
+    }
+
     /// Get properties by a specified global batch id. Also returns the
     /// feature's canonical global batch id (its first instance's id): a
     /// picked instance of a multi-instance feature carries its own id, while
@@ -361,7 +380,7 @@ impl App {
                     None => {
                         for batch_idx in 0..batch_length {
                             let props: Option<V> =
-                                binary.and_then(|b| gltf_table.table.get_properties(batch_idx, b));
+                                binary.and_then(|b| gltf_table.properties(batch_idx, b));
                             callback(
                                 batch_idx,
                                 global_batch_id(batch_idx, batch_idx as u32),
@@ -371,12 +390,10 @@ impl App {
                         }
                     }
                     Some(keys) => {
-                        let columns = binary.map(|b| gltf_table.table.filtered_columns(keys, b));
+                        let columns = binary.map(|b| gltf_table.filtered_columns(keys, b));
                         for batch_idx in 0..batch_length {
                             let props = columns.as_ref().and_then(|columns| {
-                                gltf_table
-                                    .table
-                                    .get_filtered_properties::<V>(batch_idx, columns)
+                                gltf_table.filtered_properties::<V>(batch_idx, columns)
                             });
                             callback(
                                 batch_idx,
@@ -494,6 +511,7 @@ mod tests {
                 render_info: Default::default(),
                 bin: None,
                 metadata: None,
+                feature_id_sets: None,
                 geometry: Default::default(),
                 aabb: navara_core::Aabb::default(),
                 feature_batch_id,

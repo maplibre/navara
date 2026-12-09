@@ -119,6 +119,8 @@ pub enum RenderableFeature {
         bin: Option<ModelBin>,
         /// [`TileContentMetadata`](crate::model::TileContentMetadata) JSON.
         metadata: Option<std::sync::Arc<str>>,
+        /// [`TileFeatureIdSets`](crate::model::TileFeatureIdSets) JSON.
+        feature_id_sets: Option<std::sync::Arc<str>>,
         geometry: TransferableModelGeometry,
         aabb: Aabb,
         feature_batch_id: u32,

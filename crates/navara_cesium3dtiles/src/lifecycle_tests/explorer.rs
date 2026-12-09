@@ -252,6 +252,7 @@ impl Explorer {
                 source_id: SOURCE_ID.to_string(),
                 url: format!("{HOST}tileset.json"),
                 crs: None,
+                feature_id_labels: None,
             }),
         );
         app.insert_resource(sources);
