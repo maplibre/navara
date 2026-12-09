@@ -49,8 +49,8 @@ view.addLight({ ambient: { intensity: 1 } });
 // Font for the distance label; glyph files load lazily as labels need them.
 view.addFontFamily(
   await fetchFontFamilyFromCss(
-    "Arsenal",
-    "https://fonts.googleapis.com/css2?family=Arsenal:wght@700",
+    "Inter",
+    "https://fonts.googleapis.com/css2?family=Inter:wght@700",
   ),
 );
 
@@ -119,7 +119,7 @@ const addLabel = (midpoint: GeodeticPoint, label: string) => {
     type: "vector",
     source: labelSource,
     text: {
-      font: "Arsenal",
+      font: "Inter",
       color: new Color().setStyle("#ffffff"),
       size: 50,
       sizeInMeters: false,

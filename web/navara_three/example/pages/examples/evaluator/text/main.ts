@@ -16,8 +16,8 @@ await view.init();
 // labels first need them.
 view.addFontFamily(
   await fetchFontFamilyFromCss(
-    "Arsenal",
-    "https://fonts.googleapis.com/css2?family=Arsenal:wght@700",
+    "Inter",
+    "https://fonts.googleapis.com/css2?family=Inter:wght@700",
   ),
 );
 
@@ -41,7 +41,7 @@ const layer = view.addLayer({
   type: "vector",
   source,
   text: {
-    font: "Arsenal",
+    font: "Inter",
     color: new Color().setStyle("#ffffff"),
     size: 32,
     sizeInMeters: false,
