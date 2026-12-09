@@ -100,6 +100,24 @@ describe("loadTimeSeriesFlood", () => {
     expect(reported).toEqual([...reported].sort((a, b) => a - b));
   });
 
+  it("advances its progress through the properties it derives after the last read, then reaches 1", async () => {
+    const log: (number | "read")[] = [];
+    const reading = {
+      get: async (key: string) => {
+        log.push("read");
+        return store.get(key);
+      },
+    };
+    await loadTimeSeriesFlood({
+      store: reading,
+      onProgress: (f) => log.push(f),
+    });
+    const derived = log.slice(log.lastIndexOf("read") + 1);
+    expect(derived.length).toBeGreaterThan(1);
+    expect(derived[0]).toBeLessThan(1);
+    expect(derived[derived.length - 1]).toBe(1);
+  });
+
   it("rejects once aborted", async () => {
     const controller = new AbortController();
     controller.abort();
