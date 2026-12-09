@@ -26,8 +26,8 @@ export type SeaLevelOptions = {
   /**
    * Height in `datum` of the still sea surface the simulation starts at, in
    * the heights the levels are given in (after `datumOffset`). With it, the
-   * depth is stored as the `depth` property: above the ground on land, on
-   * the sea as `seaDepth` says, and 0 where the water is below either. A
+   * depth is stored as the `depth` property: above the ground on land (0
+   * where the water is below it), and on the sea as `seaDepth` says. A
    * cell is the sea where its ground is below the sea level and, with
    * `waterMask`, the mask says water. It needs the ground height.
    */
@@ -35,13 +35,14 @@ export type SeaLevelOptions = {
   /**
    * The depth stored on the sea: `"none"` (the default) leaves it missing,
    * so the depth shows the inundation on land only; `"surface"` stores it
-   * above the sea surface. It needs `seaLevel`.
+   * above the sea surface, 0 below it. It needs `seaLevel`.
    */
   seaDepth?: SeaDepth;
   /**
    * Terrain whose water mask tells the sea from land below the sea level,
    * such as behind seawalls. Without it, every cell whose ground is below
-   * `seaLevel` is the sea, so such land gets too small a depth.
+   * `seaLevel` is the sea, so such land gets no depth (too small a one with
+   * `seaDepth` `"surface"`).
    */
   waterMask?: WaterMask;
 };
