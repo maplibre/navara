@@ -59,9 +59,9 @@ body (or the comment), then ask in the user's language:
    short; judging it is the user's call. Put the reason, translated into
    English and with nothing added, under "Why it is needed" (in a comment,
    as a line `Why it is needed: <reason>` above the attribution line).
-3. Show that line and post only after the user approves it. Change nothing
-   else in the draft after it was shown. A reply asking for changes: revise,
-   then show and ask again.
+3. Show that line and post only after the user approves it. A change to
+   that line repeats this step; any other change to the draft shows the
+   whole revised draft and starts again from question 1.
 
 When you do not post, say so in one line and keep the draft file.
 
