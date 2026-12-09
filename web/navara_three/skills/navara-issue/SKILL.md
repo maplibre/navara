@@ -20,8 +20,8 @@ glance.
    `gh issue list -R maplibre/navara --state all --search "<keywords>"`, and
    `--search '"<exact error text>"'`. If an open one covers it, draft a
    comment with what is new instead of a new issue, and post it only after
-   the user approves. A closed one that matches may be a regression: open a
-   new issue and link it.
+   it passes "Before posting" below. A closed one that matches may be a
+   regression: open a new issue and link it.
 2. Pick the template: something broken or not working as documented is
    `bug_report.md`; anything missing or that should work differently is
    `feature_request.md`. A project for the showcases page goes through the
@@ -31,7 +31,8 @@ glance.
    `<template>` being `bug_report` or `feature_request`.
    Drop its front matter and replace the guidance text under each heading.
 4. Write each section by the rules below.
-5. Show the user the title and body, and file only after they approve:
+5. Show the user the title and body, and file only after it passes
+   "Before posting" below:
    `gh issue create -R maplibre/navara --title "<title>" --body-file issue.md`.
    Leave labels to the maintainers. Attach a screenshot or video with
    `--attach ./shot.png` and reference it in the body as
@@ -39,6 +40,27 @@ glance.
    creates the issue and prints its URL but exits non-zero: check for the
    URL before running it again. A `gh` without `--attach` cannot upload:
    remove the reference and ask the user to add the image after filing.
+
+## Before posting
+
+An issue costs a maintainer's time, so nothing is posted that the user has
+not judged worth it. Before every `gh issue create` or `gh issue comment`,
+even when the user asked for the issue or another skill sends you here, ask
+in the user's language:
+
+1. "Is this issue really needed?" with the options **No** first, then
+   **Yes**, as a choice (in Claude Code, `AskUserQuestion`; mark neither as
+   recommended) or as plain text listing No first, and wait for the reply.
+   No, or anything but a clear yes: do not post.
+2. On Yes: "Why is it needed, in a few words?" Do not post when the reply
+   gives no reason at all: random or repeated characters ("あああ",
+   "asdf"), or only "yes", "ok" or "needed". Any real reason passes, however
+   short; judging it is the user's call. Put the reason, translated into
+   English and with nothing added, under "Why it is needed" (in a comment,
+   as a last line `Why it is needed: <reason>`), and quote that line when
+   you report the posted URL.
+
+When you do not post, say so in one line and keep the draft file.
 
 ## Rules
 
@@ -84,6 +106,7 @@ Bug report:
 | Expected behavior | One sentence; link the docs page when the behavior is documented.                                                                                                                                                                                                                 |
 | Actual behavior   | The exact error and console output in a code block, trimmed to the relevant lines; a screenshot when it is visual; how often it happens ("every time", "3 of 10 loads").                                                                                                          |
 | Environment       | All three items: the version from `npm ls @navaramap/three`, the browser and OS, the `three` version. Write `unknown` for one you cannot get; do not drop it.                                                                                                                     |
+| Why it is needed  | The user's reason from "Before posting".                                                                                                                                                                                                                                          |
 
 Feature request:
 
@@ -93,6 +116,7 @@ Feature request:
 | Proposed solution       | The call you would like to write, as a short API sketch. Not an implementation plan. |
 | Alternatives considered | Workarounds you tried and why they fall short, or "None".                            |
 | Additional context      | Links and related issues, or "None".                                                 |
+| Why it is needed        | The user's reason from "Before posting".                                             |
 
 ## Before you file
 
