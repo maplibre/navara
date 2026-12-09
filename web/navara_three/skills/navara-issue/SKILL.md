@@ -18,9 +18,9 @@ glance.
 
 1. Search first, by keywords and by the exact error text in quotes:
    `gh issue list -R maplibre/navara --state all --search "<keywords>"`, and
-   `--search '"<exact error text>"'`. If an open one covers it, write a
-   comment with what is new instead of a new issue. A closed one that
-   matches may be a regression: open a new issue and link it.
+   `--search '"<exact error text>"'`. If an open one covers it, what you
+   post is a comment on it with what is new, not a new issue. A closed one
+   that matches may be a regression: a new issue that links it.
 2. Ask whether it is needed ("Is it needed" below), and stop when it does
    not pass.
 3. Pick the template: something broken or not working as documented is
@@ -33,9 +33,12 @@ glance.
    Drop its front matter and replace the guidance text under each heading.
 5. Write each section by the rules below. A comment holds only what is new,
    with a line `Why it is needed: <reason>` above the attribution line.
-6. Run "Before you file" below, show the user the title and body (or the
-   comment), and post only after they approve. On a request for changes,
-   revise, show the whole draft again and ask again. Then file:
+6. Run "Before you file" below and settle the attachments (a `gh` without
+   `--attach` in `gh issue create --help` cannot upload: remove the
+   reference and tell the user to add the image after filing). Show the
+   user the title and body (or the comment), and post only after they
+   approve. On a request for changes, revise, show the whole draft again
+   and ask again. Then file:
    `gh issue create -R maplibre/navara --title "<title>" --body-file issue.md`,
    or for a comment
    `gh issue comment <number> -R maplibre/navara --body-file comment.md`.
@@ -43,15 +46,16 @@ glance.
    `--attach ./shot.png` and reference it in the body as
    `![what it shows](./shot.png)`. When an attachment fails, `gh` still
    creates the issue and prints its URL but exits non-zero: check for the
-   URL before running it again. A `gh` without `--attach` cannot upload:
-   remove the reference and ask the user to add the image after filing.
+   URL before running it again.
 
 ## Is it needed
 
 An issue costs a maintainer's time, so none is written that the user has
 not judged worth it. Before drafting an issue or a comment, even when the
 user asked for it or another skill sends you here, name the problem in one
-line and ask in the user's language:
+line, with whether it becomes a new issue or a comment on #N, and ask in
+the user's language. An agent that cannot ask the user drafts nothing and
+reports that line and what it found to whoever started it.
 
 1. "Is this issue really needed?" with the options **No** first, then
    **Yes**, as a choice (in Claude Code, `AskUserQuestion`; mark neither as
@@ -63,7 +67,8 @@ line and ask in the user's language:
    it is the user's call. The reason, translated into English with nothing
    added, goes under "Why it is needed".
 
-When you stop, say in one line that nothing was posted.
+When you stop, or the user does not approve the draft, post nothing, say
+so in one line and keep any draft file.
 
 ## Rules
 
