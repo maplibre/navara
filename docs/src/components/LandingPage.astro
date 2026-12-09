@@ -2149,7 +2149,8 @@ const heroScenes = [
       }
 
       /* Eyebrow labels: brand primary on light bands, the theme accent (the
-         brand secondary) on the primary band (.lp-arch). */
+         brand secondary) on the primary band (.lp-arch), and the fixed brand
+         secondary over the gallery's screenshots (.lp-gallery-head). */
       .lp-eyebrow {
         font: 500 13px "IBM Plex Mono", monospace;
         color: var(--pri-ink);
@@ -2688,7 +2689,8 @@ const heroScenes = [
         background: linear-gradient(color-mix(in srgb, black 55%, transparent), transparent);
         pointer-events: none;
       }
-      /* The gallery head always sits on black, so its label keeps the brand
+      /* The gallery head sits over the first screenshot under a black scrim,
+         neither of which follows the theme, so its label keeps the brand
          secondary whatever the ?color preview does to --acc. */
       .lp-gallery-head .lp-eyebrow {
         color: var(--sec-brand);
@@ -3296,7 +3298,7 @@ const heroScenes = [
         }
         /* Vertical flow on phones, mirroring the original SP diagram: source
            pieces in a row, converging arrows pointing down, then the globe.
-           Drop the desktop two-row grid so the cells auto-place down a single
+           Drop the desktop three-row grid so the cells auto-place down a single
            column in DOM order (head → pieces → arrows → head → globe). */
         .lp-arch-flow {
           /* The wider terrain sits on the left, so the pieces group reads as
