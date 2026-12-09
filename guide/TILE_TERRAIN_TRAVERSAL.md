@@ -154,9 +154,15 @@ their scheme-aware error without this Mercator correction.
 
 A terrain tile's height range (`TerrainTile::max_height`/`min_height`) is
 the span of its mesh's vertex heights, on whichever side of sea level they
-lie; until its own mesh is built, a tile carries its parent's. The SSE
+lie. Until its own mesh is built, a tile keeps the range it last took from
+its parent, which it follows only while it has no terrain data. The SSE
 distance is measured to that range, so a camera above deep water refines
-for its distance to the sea floor, not to the sea surface.
+for its distance to the sea floor, not to the sea surface. Two consumers
+take it up to height 0: a non-texturized vector tile, whose unclamped
+features stand on height 0 above a sea floor
+(`vector_tile_height_range`), and the clamped polyline volume, whose
+near-flat fallback band sits around the rendered height 0
+(`clamp_volume_height_range`).
 
 `traverse_terrain()` (`crates/navara_tile/src/tile/traverse.rs`) walks the terrain
 quadtree from each root and decides, recursively, whether a tile renders, its
