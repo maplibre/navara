@@ -1,8 +1,10 @@
 /**
- * Samples a `raster-dem` source, in Node, where `@navaramap/three` does not
- * run, and in a browser: with the engine's own tile addressing and height
- * interpolation, as its `sampleTerrainMostDetailed` does. The terrain the
- * command samples and the geoid the converters read go through it.
+ * Reads tiled sources in Node, where `@navaramap/three` does not run, and in
+ * a browser, with the engine's own tile addressing: the walk from `maxZoom`
+ * down to the tiles a server has (`sampleTilesMostDetailed`), and on it the
+ * sampling of a `raster-dem` source with the engine's height interpolation,
+ * as its `sampleTerrainMostDetailed` does. The terrain the command samples,
+ * the geoid the converters read and the water mask go through it.
  */
 import type * as Fs from "node:fs";
 import type * as NodeModule from "node:module";
@@ -162,6 +164,125 @@ export const terrainSamplerOf = (terrain: Terrain): TerrainSampler => {
   };
 };
 
+/** A tiled source the converters read tiles of, as `addSource` takes it. */
+export type TileSource = {
+  /** With `{z}`, `{x}` and `{y}`. */
+  url: string;
+  geographic: boolean;
+  tms: boolean;
+  minZoom: number;
+  maxZoom: number;
+  /** Sent with every tile request. */
+  headers?: Record<string, string>;
+  /** Set on the query of every tile URL. */
+  searchParams?: Record<string, string>;
+};
+
+/**
+ * Calls `sample` with the most detailed tile of `source` there is for each
+ * group of `positions` (`[lng, lat]` pairs in radians) in one tile at
+ * `maxZoom`, as `sampleTerrainMostDetailed` of `@navaramap/three` does: a
+ * tile the server does not have (404) falls back to its parents down to
+ * `minZoom`. Each tile is fetched once, `MAX_CONCURRENT_TILE_FETCHES` at a
+ * time, and read by `read`.
+ */
+export const sampleTilesMostDetailed = async <T>(
+  { url, geographic, tms, minZoom, maxZoom, headers, searchParams }: TileSource,
+  positions: Float64Array,
+  read: (response: Response) => Promise<T>,
+  sample: (
+    tile: T,
+    address: { x: number; y: number; level: number; url: string },
+    groupPositions: Float64Array,
+    indices: number[],
+  ) => void,
+): Promise<void> => {
+  await initApi();
+  // Each tile fetched once, its parents only where it is missing. A fetch
+  // that ends hands its slot to the next waiting one.
+  const tiles = new Map<string, Promise<T | null>>();
+  let active = 0;
+  const waiting: (() => void)[] = [];
+  const fetchTile = (address: string) => {
+    let tile = tiles.get(address);
+    if (!tile) {
+      tile = (async () => {
+        if (active < MAX_CONCURRENT_TILE_FETCHES) active++;
+        else await new Promise<void>((resolve) => waiting.push(resolve));
+        try {
+          let response: Response;
+          try {
+            response = await fetch(address, headers && { headers });
+          } catch (error) {
+            throw errorFrom(
+              `Fetching ${address} failed: ${(error as Error).message}`,
+              error,
+            );
+          }
+          if (response.status === 404 || response.status === 410) return null;
+          if (!response.ok) {
+            throw new Error(`Fetching ${address} failed: ${response.status}`);
+          }
+          return await read(response);
+        } finally {
+          const next = waiting.shift();
+          if (next) next();
+          else active--;
+        }
+      })();
+      tiles.set(address, tile);
+    }
+    return tile;
+  };
+
+  const count = positions.length / 2;
+  const tileXYs = terrainPositionsToTiles(geographic, maxZoom, positions);
+  const groups = new Map<string, { x: number; y: number; indices: number[] }>();
+  for (let i = 0; i < count; i++) {
+    const x = tileXYs[i * 2];
+    const y = tileXYs[i * 2 + 1];
+    const key = `${x}/${y}`;
+    const group = groups.get(key);
+    if (group) group.indices.push(i);
+    else groups.set(key, { x, y, indices: [i] });
+  }
+  await Promise.all(
+    [...groups.values()].map(async ({ x, y, indices }) => {
+      const groupFlat = new Float64Array(indices.length * 2);
+      indices.forEach((i, k) =>
+        groupFlat.set(positions.subarray(i * 2, i * 2 + 2), k * 2),
+      );
+      for (let level = maxZoom; level >= minZoom; level--) {
+        const shift = maxZoom - level;
+        const tx = x >> shift;
+        const ty = y >> shift;
+        let address = terrainTileUrl(url, geographic, tms, tx, ty, level);
+        if (searchParams) {
+          const withParams = new URL(address, globalThis.location?.href);
+          for (const [key, value] of Object.entries(searchParams)) {
+            withParams.searchParams.set(key, value);
+          }
+          address = withParams.toString();
+        }
+        const tile = await fetchTile(address);
+        if (tile === null) continue;
+        sample(tile, { x: tx, y: ty, level, url: address }, groupFlat, indices);
+        return;
+      }
+    }),
+  );
+};
+
+/** `positions` in degrees as `[lng, lat]` pairs in radians, as the engine takes them. */
+export const radiansOf = (positions: TerrainPosition[]) => {
+  const flat = new Float64Array(positions.length * 2);
+  positions.forEach(({ lng, lat }, i) => {
+    flat[i * 2] = (lng * Math.PI) / 180;
+    flat[i * 2 + 1] = (lat * Math.PI) / 180;
+  });
+  return flat;
+};
+
 /**
  * Samples `source` at the most detailed zoom it has, as
  * `sampleTerrainMostDetailed` of `@navaramap/three` does: from `maxZoom`, a
@@ -183,91 +304,27 @@ export const sampleRasterDemMostDetailed = async (
   const results = positions.map(() => ({
     height: undefined as number | undefined,
   }));
-  // The engine works in radians.
-  const flat = new Float64Array(positions.length * 2);
-  positions.forEach(({ lng, lat }, i) => {
-    flat[i * 2] = (lng * Math.PI) / 180;
-    flat[i * 2 + 1] = (lat * Math.PI) / 180;
-  });
-
-  // Each tile fetched once, its parents only where it is missing. A fetch
-  // that ends hands its slot to the next waiting one.
-  const tiles = new Map<string, Promise<Uint8Array | null>>();
-  let active = 0;
-  const waiting: (() => void)[] = [];
-  const fetchTile = (address: string) => {
-    let tile = tiles.get(address);
-    if (!tile) {
-      tile = (async () => {
-        if (active < MAX_CONCURRENT_TILE_FETCHES) active++;
-        else await new Promise<void>((resolve) => waiting.push(resolve));
-        try {
-          let response: Response;
-          try {
-            response = await fetch(address);
-          } catch (error) {
-            throw errorFrom(
-              `Fetching ${address} failed: ${(error as Error).message}`,
-              error,
-            );
-          }
-          if (response.status === 404 || response.status === 410) return null;
-          if (!response.ok) {
-            throw new Error(`Fetching ${address} failed: ${response.status}`);
-          }
-          return await rgbaOf(response);
-        } finally {
-          const next = waiting.shift();
-          if (next) next();
-          else active--;
-        }
-      })();
-      tiles.set(address, tile);
-    }
-    return tile;
-  };
-
-  const tileXYs = terrainPositionsToTiles(false, maxZoom, flat);
-  const groups = new Map<string, { x: number; y: number; indices: number[] }>();
-  for (let i = 0; i < positions.length; i++) {
-    const x = tileXYs[i * 2];
-    const y = tileXYs[i * 2 + 1];
-    const key = `${x}/${y}`;
-    const group = groups.get(key);
-    if (group) group.indices.push(i);
-    else groups.set(key, { x, y, indices: [i] });
-  }
-  await Promise.all(
-    [...groups.values()].map(async ({ x, y, indices }) => {
-      const groupFlat = new Float64Array(indices.length * 2);
-      indices.forEach((i, k) =>
-        groupFlat.set(flat.subarray(i * 2, i * 2 + 2), k * 2),
+  await sampleTilesMostDetailed(
+    // Raster-dem sources are always WebMercator.
+    { url, geographic: false, tms, minZoom, maxZoom },
+    radiansOf(positions),
+    rgbaOf,
+    (rgba, { x, y, level }, groupFlat, indices) => {
+      const heights = sampleRasterDemHeights(
+        rgba,
+        decoder,
+        x,
+        y,
+        level,
+        groupFlat,
       );
-      for (let level = maxZoom; level >= minZoom; level--) {
-        const shift = maxZoom - level;
-        const tx = x >> shift;
-        const ty = y >> shift;
-        const rgba = await fetchTile(
-          terrainTileUrl(url, false, tms, tx, ty, level),
-        );
-        if (!rgba) continue;
-        const heights = sampleRasterDemHeights(
-          rgba,
-          decoder,
-          tx,
-          ty,
-          level,
-          groupFlat,
-        );
-        indices.forEach((i, k) => {
-          const height = heights?.[k];
-          if (height !== undefined && Number.isFinite(height)) {
-            results[i].height = height;
-          }
-        });
-        return;
-      }
-    }),
+      indices.forEach((i, k) => {
+        const height = heights?.[k];
+        if (height !== undefined && Number.isFinite(height)) {
+          results[i].height = height;
+        }
+      });
+    },
   );
   return results;
 };

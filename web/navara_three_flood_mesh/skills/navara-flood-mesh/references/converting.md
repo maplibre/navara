@@ -29,6 +29,7 @@ Then decide:
 
 - **Datum** (`datum`): `"egm2008"` (orthometric, Japanese T.P.; default for `rasters`/`mesh`), `"ellipsoid"` (default for `polygons`), or a module default-exporting an instance of a subclass of `VerticalDatum` from `@navaramap/three-flood-mesh/convert` (`name` + `offsets(positions)`: the datum's height above the ellipsoid at each `{ lng, lat }`, called once with every wet cell center; `TileGeoid(name, rasterDemSource)` for a geoid served as `raster-dem` tiles). The files almost never say — check the model's report. Wrong datum = water tens of meters off. MLIT flood inundation CSVs (浸水想定) give 標高 in T.P., the default. Sanity checks without documentation: the levels should be about ground (T.P.) + the geoid height (~35–45 m in Japan) when ellipsoidal, and about the ground itself when orthometric. For a model with sea, the quiet offshore level before the wave arrives is its still-water zero. netCDF grids may record how derived grids were made in their `history` / `source` attributes (`ncdump -h`), e.g. a ground grid made as the terrain plus a datum offset.
 - **A constant offset to the datum** (a tsunami model counting from H.W.L. or the initial tide): `datumOffset` (netCDF rasters), added to the levels **and** the ground — there is no separate ground offset, so pick the ground grid on the same zero as the levels (a grid relative to T.P. would come out `datumOffset` too high). Ground stored as a depth below the datum: `groundScale: -1`.
+- **Tsunami depth on land** (`seaLevel`, every `type`): the sea is wet, so a depth derived from the ground is the sea's own depth there, and a town's few meters sit at the shallow end of a Depth heatmap. Give `seaLevel`, the still sea surface in the levels' heights after `datumOffset` (a model counting from H.W.L. with `datumOffset: 0.917` → `seaLevel: 0.917`). It is one height in `datum`, so over the ellipsoid (the polygons default) the sea surface is flat on the ellipsoid: use it on data whose datum follows the geoid (EGM2008, T.P.). The converter then stores `depth` above the sea surface on the sea and above the ground on land, 0 for a drawdown. A cell is sea where its ground is below `seaLevel` **and**, with `waterMask`, the mask says water, so lakes above sea level stay land. `waterMask` is quantized-mesh terrain with the `watermask` extension, e.g. `{ "type": "quantized-mesh", "url": "https://terrain.reearth.land/cesium-mesh/ellipsoid/{z}/{x}/{y}.terrain" }`, read at the `maxzoom` of its `layer.json` unless `maxZoom` is given. Without it every cell whose ground is below `seaLevel` is sea, and a warning counts them: land behind seawalls then gets too small a depth. It needs the ground (`ground` or `terrain`) and is refused with a `depth` among `properties`.
 - **Ground lowered by the earthquake**: tsunami models often subside the ground at the start, while the delivered ground grid is pre-quake. Symptoms: wet cells with a level below the ground, flat water below zero in sheltered areas early on. The derived `depth` is then too small (clamped to 0) and thin water hides under the viewer's terrain. Use a post-quake ground if delivered; otherwise convert as is and document it — do not estimate the subsidence.
 - **Japan Plane Rectangular** (`"projection": "EPSG:6669"`…`"EPSG:6687"`) takes each pair as **easting, northing** — the survey **Y column first, then X** (`"center": ["Y", "X"]`). Swapping them puts the flood in the wrong place without an error. netCDF grids take `x` as easting and `y` as northing (no swap option). Verify the CRS by converting a few grid points and comparing the ground with an independent elevation (e.g. the GSI elevation API): the right zone and order agree within meters, a wrong one by hundreds. Other projections: a module default-exporting `{ name, toGeographic(x, y) { return [lng, lat]; } }`.
 - **Projected coordinates need `resolution`** (meters) for `rasters`; `mesh` always needs it — pick a size near the model's finest elements.
@@ -87,7 +88,7 @@ The glob `flood_*m.csv` leaves out a maxima file such as `flood_MAX.CSV`; a file
 
 **Projected cell centers:** `"center": ["Y", "X"], "projection": "EPSG:6677", "resolution": 25, "level": "level"`.
 
-**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
+**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `seaLevel`, `projection` and the flow signs come from checks like those below, not from the files:
 
 ```javascript
 export default {
@@ -98,6 +99,11 @@ export default {
   ground: "bathymetry.nc",
   groundScale: -1, // bathymetry stored as depth below the datum
   datumOffset: 1, // the model counts from T.P. +1 m
+  seaLevel: 1, // the still sea at the model's zero, in T.P. as the raised levels
+  waterMask: {
+    type: "quantized-mesh",
+    url: "https://terrain.reearth.land/cesium-mesh/ellipsoid/{z}/{x}/{y}.terrain",
+  },
   buildings: "buildings.nc", // nonzero where the model keeps cells dry
   projection: "EPSG:6674",
   resolution: 5,

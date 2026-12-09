@@ -12,6 +12,7 @@ import type { Projection } from "./projection";
 import type { PropertiesCallback } from "./properties";
 import type { CoordinateColumns } from "./table";
 import type { Terrain } from "./terrain";
+import type { WaterMask } from "./waterMask";
 
 /**
  * A property to store: its source name, or that with the precision to pack
@@ -49,6 +50,14 @@ type CommonConfig = {
    * polygons.
    */
   datum?: string | VerticalDatum;
+  /**
+   * Height in `datum` of the still sea surface, as the levels give it: the
+   * depth is then stored, above the sea surface on the sea; see
+   * `SeaLevelOptions`.
+   */
+  seaLevel?: number;
+  /** Quantized-mesh terrain whose water mask tells the sea; see `WaterMask`. */
+  waterMask?: WaterMask;
 };
 
 /**

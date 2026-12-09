@@ -262,7 +262,7 @@ Points without faces, such as cell centers exported without their mesh, are tria
 
 ## Rasters: Tsunami Grids
 
-Suppose a tsunami simulation writes netCDF grids on a 2 m grid in plane rectangular zone 6: one file per output step, every 10 s and named by the seconds since the earthquake, for the water level and for each component of the flow velocity, besides the static grids of the bathymetry and the buildings. The model counts its heights from a datum 1 m above T.P.:
+Suppose a tsunami simulation writes netCDF grids on a 2 m grid in plane rectangular zone 6: one file per output step, every 10 s and named by the seconds since the earthquake, for the water level and for each component of the flow velocity, besides the static grids of the bathymetry and the buildings. The model counts its heights from a datum 1 m above T.P., where the sea stands still before the tsunami:
 
 ```
 eta/eta_00000.nc    water level in m, missing where dry
@@ -283,6 +283,11 @@ buildings.nc        nonzero where buildings stand
   "ground": "bathymetry.nc",
   "groundScale": -1,
   "datumOffset": 1,
+  "seaLevel": 1,
+  "waterMask": {
+    "type": "quantized-mesh",
+    "url": "https://terrain.reearth.land/cesium-mesh/ellipsoid/{z}/{x}/{y}.terrain"
+  },
   "buildings": "buildings.nc",
   "projection": "EPSG:6674",
   "resolution": 5,
@@ -301,6 +306,7 @@ buildings.nc        nonzero where buildings stand
 - `flow_east` and `flow_north`: the files rarely record which way each component counts. Check it against the model's documentation or by mass continuity: `dη/dt` correlates with `-div(h v)` only when the signs are right.
 - `resolution`: each 5 m cell averages the 2 m source cells within it. The level of a cell is the mean of its wet source cells.
 - `ground`, `groundScale` and `datumOffset`: the bathymetry is a depth below the model's datum, so it is negated, and both the ground and the levels are raised by 1 m to T.P. Check the datum of the levels with the model's documentation, as the files do not record it.
+- `seaLevel` and `waterMask`: the sea is wet, so a depth counted from the ground would be the depth of the sea there, and the few meters of water on land would sit at the shallow end of a Depth heatmap. With the still sea surface, 1 m above T.P. as the raised levels count, the depth is stored above the sea surface on the sea and above the ground on land. The water mask of the terrain tells the sea from land below the sea level, such as behind seawalls, which would otherwise count from the sea surface too.
 - `buildings`: the model keeps the building cells dry. Leaving them out keeps a cell among buildings wet where its streets are.
 - `interval` and `maxLevelError`: a tsunami changes fast, so few steps interpolate within 5 cm. An `interval` of 20 s halves the frames and the GPU memory of steps every 10 s.
 
