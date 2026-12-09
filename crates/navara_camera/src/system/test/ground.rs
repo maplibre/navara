@@ -194,6 +194,64 @@ fn a_tilt_with_nothing_measured_over_the_sea_floor_turns_about_the_floor_ahead()
     }
 }
 
+/// A tilt that measured nothing from just above the sea floor turns about
+/// the floor point on the view ray, nearer than twice the near plane.
+#[test]
+fn a_tilt_with_nothing_measured_just_above_the_sea_floor_turns_about_the_floor() {
+    let mut rig = over(SEA_FLOOR, 1.2, -41., false);
+    let camera = rig.camera();
+    rig.send_point(None);
+    rig.app
+        .world_mut()
+        .resource_mut::<ButtonInput<MouseButton>>()
+        .press(MouseButton::Right);
+    rig.app.world_mut().write_message(MouseMotion {
+        delta: [0., 1.].into(),
+    });
+    rig.frame(1000. / 60.);
+    let (point, _) = rig.controller().gesture_anchor.expect("no pivot");
+    let along = (point - camera.translation).dot(camera.forward());
+    let expected = ahead_to(&camera, SEA_FLOOR);
+    assert!(expected < 2. * rig.near());
+    assert!(
+        (along - expected).abs() < 0.02,
+        "took a pivot {along} m along the view ray, expected {expected} m"
+    );
+}
+
+/// The ground measured stays the ground under the camera while the camera
+/// stands within 10 m sideways of where it was measured, or within the
+/// height above the ground it was measured from when larger, however far it
+/// moved up or down; farther, it is unknown.
+#[test]
+fn the_ground_measured_holds_within_the_height_it_was_measured_from() {
+    let at = CRS::Geographic.to_vec3(
+        WGS84_64,
+        Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, SEA_FLOOR + 50.),
+        0.,
+    );
+    let lle = vec3_to_xyz(at).to_lle(WGS84_64);
+    let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(lle));
+    let east = Vec3::Z.cross(up).normalize();
+    let measured = |height: f64, at: Vec3| CameraGround {
+        height: Some(height),
+        at,
+    };
+    let under = |ground: CameraGround, offset: Vec3| {
+        super::super::ground_under(&ground, &Transform::from_translation(at + offset))
+    };
+    let ground = measured(SEA_FLOOR, at);
+    assert_eq!(under(ground, up * 1000.), Some(SEA_FLOOR));
+    assert_eq!(under(ground, -up * 30.), Some(SEA_FLOOR));
+    assert_eq!(under(ground, east * 40.), Some(SEA_FLOOR));
+    assert_eq!(under(ground, east * 60.), None);
+    // Measured 1 m above the ground: 10 m sideways.
+    let low = measured(SEA_FLOOR + 49., at);
+    assert_eq!(under(low, east * 9.), Some(SEA_FLOOR + 49.));
+    assert_eq!(under(low, east * 11.), None);
+    assert_eq!(under(CameraGround::default(), Vec3::ZERO), None);
+}
+
 /// With collision detection, the camera shown counts, not the pose asked
 /// for under it: `rotateAroundAxis` of a camera asked for 30 m under the
 /// sea floor and shown the near plane distance above it turns about a point

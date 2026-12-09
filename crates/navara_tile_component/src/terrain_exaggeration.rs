@@ -101,6 +101,22 @@ impl TerrainExaggeration {
 mod tests {
     use super::*;
 
+    /// The lowest the drawn terrain can reach is 11,034 m below the
+    /// ellipsoid, below the Challenger Deep (10,935 m below sea level),
+    /// exaggerated.
+    #[test]
+    fn the_lowest_drawn_ground_lies_below_the_deepest_ground_exaggerated() {
+        assert_eq!(
+            TerrainExaggeration::default().min_surface_height(),
+            -11_034.
+        );
+        // Scale 5 around 2000 m.
+        assert_eq!(
+            TerrainExaggeration::new(5., 2000.).min_surface_height(),
+            (MIN_TERRAIN_HEIGHT - 2000.) * 5. + 2000.
+        );
+    }
+
     #[test]
     fn identity_by_default() {
         let e = TerrainExaggeration::default();
