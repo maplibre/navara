@@ -333,21 +333,10 @@ impl<'a> GlbSchemaParser<'a> {
             // Look up type info from the schema class property definition
             let schema_prop = schema_class_props.and_then(|p| p.get(name));
 
-            let (component_type, element_type) = if let Some(sp) = schema_prop {
-                let ct = sp
-                    .get("componentType")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let et = sp
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("SCALAR")
-                    .to_string();
-                (ct, et)
-            } else {
+            let (component_type, element_type) = match schema_prop {
+                Some(sp) => schema_types(sp),
                 // No schema available: infer type from buffer size and feature count
-                infer_component_type(values_range.len(), count)
+                None => infer_component_type(values_range.len(), count),
             };
 
             // Resolve stringOffsets buffer view for STRING properties (per 3D Tiles 1.1 spec)
@@ -401,6 +390,37 @@ impl<'a> GlbSchemaParser<'a> {
                     normalized,
                     offset: prop_offset,
                     scale: prop_scale,
+                    omitted: false,
+                },
+            );
+        }
+
+        // Spec: a class property the table omits is `noData` in every row, so
+        // it reads as its `default`; without one it stays absent, as in CesiumJS.
+        let class_props = schema_class_props.and_then(Value::as_object);
+        for (name, schema_prop) in class_props.into_iter().flatten() {
+            let Some(default) = schema_prop.get("default") else {
+                continue;
+            };
+            if properties.contains_key(name) {
+                continue;
+            }
+            let (component_type, element_type) = schema_types(schema_prop);
+            properties.insert(
+                name.clone(),
+                PropertyColumnData {
+                    values_range: 0..0,
+                    component_type,
+                    element_type,
+                    no_data: None,
+                    string_no_data: None,
+                    default: Some(default.clone()),
+                    string_offsets_range: None,
+                    string_offset_type: "UINT32".to_owned(),
+                    normalized: false,
+                    offset: None,
+                    scale: None,
+                    omitted: true,
                 },
             );
         }
@@ -410,6 +430,19 @@ impl<'a> GlbSchemaParser<'a> {
             properties: Arc::new(properties),
         })
     }
+}
+
+/// `(componentType, type)` of a schema class property.
+fn schema_types(schema_prop: &Value) -> (String, String) {
+    let component_type = schema_prop
+        .get("componentType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let element_type = schema_prop
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("SCALAR");
+    (component_type.to_owned(), element_type.to_owned())
 }
 
 /// Parse an offset or scale value from JSON. Per spec, this can be a single number (SCALAR)
@@ -1106,6 +1139,76 @@ mod tests {
 
         let props: Value = table.get_properties(0, &bin).unwrap();
         assert!((props["height"].as_f64().unwrap() - 10.5).abs() < 1e-6);
+    }
+
+    /// A `building` class whose `year` has a `default` and whose `note` has
+    /// none, and a table of two rows that gives only `height`.
+    fn table_omitting_class_properties(schema: Option<Value>) -> Value {
+        let mut metadata = json!({
+            "propertyTables": [{
+                "class": "building",
+                "count": 2,
+                "properties": { "height": { "values": 0 } }
+            }]
+        });
+        if let Some(schema) = schema {
+            metadata["schema"] = schema;
+        }
+        json!({
+            "extensions": { "EXT_structural_metadata": metadata },
+            "bufferViews": [{ "byteOffset": 0, "byteLength": 8 }]
+        })
+    }
+
+    /// `height` has a `default` too, which its column in the table overrides.
+    fn building_schema_with_defaults() -> Value {
+        json!({
+            "classes": {
+                "building": {
+                    "properties": {
+                        "height": { "type": "SCALAR", "componentType": "FLOAT32", "default": -1.0 },
+                        "year": { "type": "STRING", "required": false, "default": "2022" },
+                        "note": { "type": "STRING" }
+                    }
+                }
+            }
+        })
+    }
+
+    fn assert_omitted_properties_resolve_to_default(table: &PropertyTableData, bin: &[u8]) {
+        for (row, height) in [10.5, 20.0].into_iter().enumerate() {
+            let props: Value = table.get_properties(row, bin).unwrap();
+            assert_eq!(props["height"].as_f64(), Some(height), "row {row}: {props}");
+            assert_eq!(props["year"], "2022", "row {row}: {props}");
+            assert!(props.get("note").is_none(), "row {row}: {props}");
+        }
+        let keys = ["year".to_owned(), "note".to_owned()];
+        let columns = table.filtered_columns(&keys, bin);
+        let values = table.get_filtered_properties::<Value>(1, &columns).unwrap();
+        assert_eq!(values, vec![Some(json!("2022")), None]);
+    }
+
+    // standard: 3D Metadata "Required Properties, No Data Values, and Default Values"
+    // ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification/Metadata#required-properties-no-data-values-and-default-values
+    // standard: EXT_structural_metadata "Property Tables"
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    /// A class property the table omits is `noData` in every row, so it reads
+    /// as its `default`, and stays absent without one.
+    #[test]
+    fn omitted_class_property_reads_as_its_default() {
+        let bin = [10.5f32.to_le_bytes(), 20.0f32.to_le_bytes()].concat();
+
+        let parser = make_parser_with_binary(
+            table_omitting_class_properties(Some(building_schema_with_defaults())),
+            &bin,
+        );
+        let table = parser.property_table(0, None).unwrap();
+        assert_omitted_properties_resolve_to_default(&table, &bin);
+
+        let parser = make_parser_with_binary(table_omitting_class_properties(None), &bin);
+        let tileset_schema = building_schema_with_defaults();
+        let table = parser.property_table(0, Some(&tileset_schema)).unwrap();
+        assert_omitted_properties_resolve_to_default(&table, &bin);
     }
 
     // =========================================================================
