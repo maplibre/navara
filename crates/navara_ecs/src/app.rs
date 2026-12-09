@@ -190,71 +190,124 @@ mod test {
         assert_declared_before(schedule, CameraSet::Lift, TileSet);
     }
 
-    /// Adds a 3D Tiles source and layer, then updates the source as
-    /// `navara_wasm`'s `update_source` does: the source, then a reset of
-    /// every layer that references it. `frames_between` frames run between
-    /// the add and the update. Returns the number of layer entities after 10
-    /// more frames.
-    fn layers_after_a_source_update(app: &mut crate::App, frames_between: usize) -> usize {
-        use navara_core::CRS;
-        use navara_layer::{Cesium3dTilesLayer, LayerDescription};
-        use navara_source::{Source, Tiles3dSource};
-
-        let source = |crs| {
-            Source::Tiles3d(Tiles3dSource {
-                source_id: "s".to_owned(),
-                url: "https://example.com/tileset.json".to_owned(),
-                crs,
-                feature_id_labels: None,
-            })
-        };
-        app.add_source("s", source(None));
-        app.add_layer(
-            "L",
-            LayerDescription::Cesium3dTiles(Cesium3dTilesLayer {
-                layer_id: "L".to_owned(),
-                source_id: Some("s".to_owned()),
-                appearances: vec![],
-                crs: None,
-            }),
-        );
-        app.link_layer_source("L", "s");
+    /// Adds `source` and `layer` "L" on it, then updates the source to
+    /// `updated` as `navara_wasm`'s `update_source` does: the source, then a
+    /// reset of every layer that references it. `frames_between` frames run
+    /// between the add and the update, and 10 after it.
+    fn update_the_source_of_a_new_layer(
+        source: navara_source::Source,
+        layer: navara_layer::LayerDescription,
+        updated: navara_source::Source,
+        frames_between: usize,
+    ) -> crate::App {
+        let mut app = crate::App::new();
+        let source_id = source.source_id().to_owned();
+        app.add_source(&source_id, source);
+        app.add_layer("L", layer);
+        app.link_layer_source("L", &source_id);
         for _ in 0..frames_between {
             app.update(0.);
         }
 
-        app.update_source("s", source(Some(CRS::Geocentric)));
-        for layer_id in app.layers_for_source("s") {
+        app.update_source(&source_id, updated);
+        for layer_id in app.layers_for_source(&source_id) {
             let desc = app.get_layer_description(&layer_id).unwrap();
             app.reset_layer(&layer_id, desc);
         }
         for _ in 0..10 {
             app.update(0.);
         }
+        app
+    }
 
+    /// Layer "L" is back after its reset: one entity of `C`, its index kept,
+    /// and no reload pending.
+    fn assert_layer_back<C: bevy_ecs::component::Component>(
+        mut app: crate::App,
+        layer_id: impl Fn(&C) -> &str,
+    ) {
+        assert!(app.get_layer_index("L").is_some(), "index kept");
         let world = app.app.world_mut();
-        world
-            .query::<&Cesium3dTilesLayer>()
+        let pending = world
+            .resource::<navara_layer_event::LayerReloadQueue>()
+            .pending
+            .len();
+        assert_eq!(pending, 0, "no reload pending");
+        let layers = world
+            .query::<&C>()
             .iter(world)
-            .filter(|l| l.layer_id == "L")
-            .count()
+            .filter(|l| layer_id(l) == "L")
+            .count();
+        assert_eq!(layers, 1, "one layer entity");
     }
 
-    /// A source update in the same JS task as its layer's add brings the
-    /// layer back once torn down.
-    #[test]
-    fn a_source_update_right_after_the_add_brings_the_layer_back() {
-        let mut app = crate::App::new();
-        assert_eq!(layers_after_a_source_update(&mut app, 0), 1);
-        assert!(app.get_layer_index("L").is_some());
+    fn tiles3d_source(crs: Option<navara_core::CRS>) -> navara_source::Source {
+        navara_source::Source::Tiles3d(navara_source::Tiles3dSource {
+            source_id: "s".to_owned(),
+            url: "https://example.com/tileset.json".to_owned(),
+            crs,
+            feature_id_labels: None,
+        })
     }
 
-    /// A source update after the layer spawned brings it back once torn down.
+    fn tiles3d_layer() -> navara_layer::LayerDescription {
+        navara_layer::LayerDescription::Cesium3dTiles(navara_layer::Cesium3dTilesLayer {
+            layer_id: "L".to_owned(),
+            source_id: Some("s".to_owned()),
+            appearances: vec![],
+            crs: None,
+        })
+    }
+
+    fn raster_source(url: &str) -> navara_source::Source {
+        navara_source::Source::RasterTile(navara_source::RasterTileSource {
+            source_id: "s".to_owned(),
+            url: url.to_owned(),
+            tms: false,
+            min_zoom: 0,
+            max_zoom: 10,
+            overscaled_max_zoom: 10,
+        })
+    }
+
+    fn raster_layer() -> navara_layer::LayerDescription {
+        navara_layer::LayerDescription::Tiles(Box::new(navara_layer::TilesLayer {
+            layer_id: "L".to_owned(),
+            source_id: Some("s".to_owned()),
+            appearance: Some(Appearance::TerrainTile(Default::default())),
+            elevation_heatmap_config: None,
+            hillshade_config: None,
+        }))
+    }
+
+    /// A 3D Tiles source update in the same JS task as its layer's add
+    /// brings the layer back once torn down; so does one a frame later.
     #[test]
-    fn a_source_update_after_the_layer_spawned_brings_it_back() {
-        let mut app = crate::App::new();
-        assert_eq!(layers_after_a_source_update(&mut app, 1), 1);
-        assert!(app.get_layer_index("L").is_some());
+    fn a_3d_tiles_source_update_right_after_the_add_brings_the_layer_back() {
+        for frames_between in [1, 0] {
+            let app = update_the_source_of_a_new_layer(
+                tiles3d_source(None),
+                tiles3d_layer(),
+                tiles3d_source(Some(navara_core::CRS::Geocentric)),
+                frames_between,
+            );
+            assert_layer_back(app, |l: &navara_layer::Cesium3dTilesLayer| &l.layer_id);
+        }
+    }
+
+    /// A raster source update in the same JS task as its layer's add brings
+    /// the layer back once torn down; so does one a frame later.
+    #[test]
+    fn a_raster_source_update_right_after_the_add_brings_the_layer_back() {
+        for frames_between in [1, 0] {
+            let app = update_the_source_of_a_new_layer(
+                raster_source("https://example.com/a/{z}/{x}/{y}.png"),
+                raster_layer(),
+                raster_source("https://example.com/b/{z}/{x}/{y}.png"),
+                frames_between,
+            );
+            assert_layer_back(app, |l: &navara_layer::TilesLayer| &l.layer_id);
+        }
     }
 
     #[test]

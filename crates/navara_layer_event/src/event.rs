@@ -528,7 +528,8 @@ mod tests {
     ];
 
     /// Stub of a per-type delete system, like `navara_tile::delete_layer`:
-    /// despawns each raster delete marker and the layer entities it names.
+    /// despawns each raster delete marker and every layer entity it names,
+    /// including one spawned this frame (which has no `Order` yet).
     fn despawn_deleted_tiles_layers(
         mut commands: Commands,
         markers: Query<(Entity, &navara_layer::DeleteRasterTileLayerMarker)>,

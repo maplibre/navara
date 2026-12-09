@@ -1318,7 +1318,9 @@ pub fn delete_layer(
     raster_tc: Res<crate::raster::RasterTileCacheManager>,
     mut rendered_tiles: Query<&mut RenderedTile, With<Rendered>>,
     deleted: Query<(Entity, &DeleteRasterTileLayerMarker)>,
-    layers: Query<(Entity, &TilesLayer, &Order)>,
+    // A layer spawned this frame has no `Order` yet (`add_order_to_tiles_layer`
+    // runs in the next `PreUpdate`); it is torn down too, and has no slot.
+    layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
 ) {
     if deleted.is_empty() {
         return;
@@ -1350,7 +1352,8 @@ pub fn delete_layer(
         deleted.iter().map(|(_, u)| &u.0).collect();
     let deleted_layers: Vec<usize> = layers
         .iter()
-        .sort::<&Order>()
+        .sort::<Option<&Order>>()
+        .filter(|(_, _, order)| order.is_some())
         .enumerate()
         .filter_map(|(i, (_, layer, _))| deleted_ids.contains(&layer.layer_id).then_some(i))
         .collect();
@@ -3286,6 +3289,52 @@ mod delete_layer_tests {
 
         // B's slot is gone; A and C keep their relative order, now at indices 0,1.
         assert_eq!(tex, &vec![Some(ea), Some(ec)]);
+    }
+
+    /// A raster layer deleted in the frame it spawned, before it has an
+    /// `Order`, is torn down, and the other layers keep their slots.
+    #[test]
+    fn delete_layer_tears_down_a_layer_without_order() {
+        let mut app = App::new();
+        app.insert_resource(TerrainTileQuadtree::new_with_linear_qt());
+
+        let ea = app.world_mut().spawn_empty().id();
+        let ec = app.world_mut().spawn_empty().id();
+        let mut raster_qt = RasterTileQuadtree::new_with_linear_qt();
+        raster_qt
+            .qt
+            .initialize_zero(&|(x, y, z)| RasterTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let handle = raster_qt.qt.zero().unwrap().handle();
+        raster_qt
+            .qt
+            .get_mut(handle)
+            .unwrap()
+            .texture_fragment_entity_ids = Some(vec![Some(ea), Some(ec)]);
+        app.insert_resource(raster_qt);
+        let mut raster_tc = RasterTileCacheManager::default();
+        raster_tc.active_handles.insert(handle);
+        app.insert_resource(raster_tc);
+
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        app.world_mut().spawn((raster_layer("C"), Order(1)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.add_systems(Update, delete_layer);
+        app.update();
+
+        assert!(app.world().get_entity(b).is_err(), "B is despawned");
+        let tex = app
+            .world()
+            .resource::<RasterTileQuadtree>()
+            .qt
+            .get(handle)
+            .unwrap()
+            .texture_fragment_entity_ids
+            .clone()
+            .unwrap();
+        assert_eq!(tex, vec![Some(ea), Some(ec)], "A and C keep their slots");
     }
 
     /// A layer spawned with a pre-set `Order` (the reset re-add restoring its
