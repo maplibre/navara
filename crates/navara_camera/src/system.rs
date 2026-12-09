@@ -1273,7 +1273,7 @@ fn over_reference(
 /// [`GROUND_REACH`] keeps the ground too: auto-rotation sends
 /// `rotateAroundAxis` every frame and moves the camera a few meters, and on
 /// real terrain 10 m sideways changes the ground by little.
-fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
+pub(crate) fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
     let height = ground.height?;
     let at = vec3_to_xyz(ground.at).to_lle(WGS84_64);
     let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(at));

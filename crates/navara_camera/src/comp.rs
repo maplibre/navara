@@ -298,8 +298,10 @@ pub(crate) struct LiftFrame {
 /// The height (meters above the ellipsoid, exaggerated as drawn) of the
 /// loaded terrain at the camera's longitude and latitude, measured each frame
 /// in [`crate::CameraSet::Ground`], with collision detection on or off: the
-/// lift keeps the camera above it, and a zoom, a tilt or a rotation that
-/// measured nothing at the center of the view scales with it. `None` where
+/// lift keeps the camera above it, a zoom, a tilt or a rotation that
+/// measured nothing at the center of the view scales with it, and below the
+/// ellipsoid `camera.zoom` measures to it
+/// ([`crate::zoom_target_and_distance`]). `None` where
 /// no terrain tile with its own mesh covers that point (no terrain layer, or
 /// none loaded there yet).
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
