@@ -45,8 +45,8 @@ glance.
 An issue costs a maintainer's time, so nothing is posted that the user has
 not read and judged worth it. Before every `gh issue create` or
 `gh issue comment`, even when the user asked for the issue or another skill
-sends you here, show the user the title and body (or the comment), then ask
-in the user's language:
+sends you here, run "Before you file" below, show the user the title and
+body (or the comment), then ask in the user's language:
 
 1. "Is this issue really needed?" with the options **No** first, then
    **Yes**, as a choice (in Claude Code, `AskUserQuestion`; mark neither as
@@ -58,8 +58,10 @@ in the user's language:
    "asdf"), or only "yes", "ok" or "needed". Any real reason passes, however
    short; judging it is the user's call. Put the reason, translated into
    English and with nothing added, under "Why it is needed" (in a comment,
-   as a line `Why it is needed: <reason>` above the attribution line), and
-   quote that line when you report the posted URL.
+   as a line `Why it is needed: <reason>` above the attribution line).
+3. Show that line and post only after the user approves it. Change nothing
+   else in the draft after it was shown. A reply asking for changes: revise,
+   then show and ask again.
 
 When you do not post, say so in one line and keep the draft file.
 
