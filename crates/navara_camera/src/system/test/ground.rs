@@ -74,33 +74,56 @@ fn collision(on: bool) -> &'static str {
 
 /// Looking up from 50 m above the sea floor (3,450 m below the ellipsoid),
 /// with nothing measured ahead, a zoom-in scales with the height above the
-/// floor, less the near plane distance it keeps from it: it moved 28.6% of
-/// the depth below the ellipsoid (987 m).
+/// floor, which it moves away from: it moved 28.6% of the depth below the
+/// ellipsoid (987 m).
 #[test]
 fn a_zoom_looking_up_over_the_sea_floor_scales_with_the_height_above_it() {
     for on in [true, false] {
         let mut rig = over(SEA_FLOOR, 50., 20., on);
         let above = height(&rig.camera()) - SEA_FLOOR;
-        let near = rig.near();
         rig.send_zoom_point(None);
         let (before, after) = rig.wheel(-100., 60.);
-        assert_notch_of(moved_forward(&before, &after), above - near, collision(on));
+        assert_notch_of(moved_forward(&before, &after), above, collision(on));
     }
 }
 
 /// Spec change (#1105 scaled it by the height above the ellipsoid, 1,700 m):
 /// looking up from 50 m above land 1,650 m above the ellipsoid, with
 /// nothing measured ahead, a zoom-in scales with the height above the
-/// ground, less the near plane distance.
+/// ground.
 #[test]
 fn a_zoom_looking_up_over_land_scales_with_the_height_above_the_ground() {
     for on in [true, false] {
         let mut rig = over(1650., 50., 20., on);
         let above = height(&rig.camera()) - 1650.;
-        let near = rig.near();
         rig.send_zoom_point(None);
         let (before, after) = rig.wheel(-100., 60.);
-        assert_notch_of(moved_forward(&before, &after), above - near, collision(on));
+        assert_notch_of(moved_forward(&before, &after), above, collision(on));
+    }
+}
+
+/// Spec change (it kept the near plane distance from the ground below and
+/// did not move): looking up from the near plane distance above the sea
+/// floor, where collision detection keeps the camera, with nothing measured
+/// ahead, a zoom-in moves away from the floor as far as from 10 m above it.
+#[test]
+fn a_zoom_looking_up_from_the_near_plane_above_the_ground_moves() {
+    for on in [true, false] {
+        let mut rig = over(SEA_FLOOR, 1., 20., on);
+        let above = height(&rig.camera()) - SEA_FLOOR;
+        assert!(
+            (above - rig.near()).abs() < 0.1,
+            "the camera is {above} m up"
+        );
+        rig.send_zoom_point(None);
+        let (before, after) = rig.wheel(-100., 60.);
+        let moved = moved_forward(&before, &after);
+        assert!(
+            moved >= 2.86,
+            "{}: a notch moved the camera {moved} m",
+            collision(on)
+        );
+        assert_notch_of(moved, PASS_THROUGH_MIN_DISTANCE, collision(on));
     }
 }
 
@@ -327,13 +350,12 @@ fn a_zoom_in_the_frame_of_a_jump_ignores_the_ground_left_behind() {
 #[test]
 fn a_zoom_the_frame_after_a_jump_scales_with_the_ground_there() {
     let (mut rig, placed) = jump_off_the_ridge(false);
-    let near = rig.near();
     rig.send_zoom_point(None);
     let (before, after) = rig.wheel(-100., 60.);
     assert!((before.translation - placed.translation).length() < 1e-6);
     assert_notch_of(
         moved_forward(&before, &after),
-        height(&placed) - SEA_FLOOR - near,
+        height(&placed) - SEA_FLOOR,
         "the frame after the jump",
     );
 }

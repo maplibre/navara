@@ -232,7 +232,9 @@ pub struct CameraControlUpdateEvent {
     /// nothing is measured at the center of the view (the sky, or a hole
     /// while tiles load), that surface is the loaded terrain under the
     /// camera, taken as level, or the ellipsoid where no terrain is loaded
-    /// there; when the view misses it, the distance is straight down to it.
+    /// there; when the view misses it, the distance is straight down to it,
+    /// and a zoom-in, which then moves the camera away from it, moves at
+    /// least as far as from 10 m above it.
     /// Below that surface, one input moves the camera at least as far as it
     /// would 10 m from it, and a zoom-out moves it back as far as a zoom-in
     /// moves it on, unless a surface is measured nearer ahead: then the
@@ -308,8 +310,6 @@ pub struct CameraControlUpdateEvent {
     /// `flyTo`, `moveCamera` or `rotateAroundAxis` moves the camera. Then the
     /// distance to a model ahead, or to the loaded terrain under the camera
     /// (the ellipsoid where none is loaded there), sets the step instead.
-    /// Looking above the horizon, a zoom-in near the surface below
-    /// the camera also moves as far as from 10 m above it.
     ///
     /// Default: `true`
     #[wasm_bindgen(js_name = enableCollisionDetection)]

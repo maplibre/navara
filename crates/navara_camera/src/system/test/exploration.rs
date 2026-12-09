@@ -39,9 +39,11 @@
 //! - `zoom_scales_with_the_ground`: over the sea floor, with collision
 //!   detection, a wheel input that left the engine no point moves the
 //!   camera (its zoom step) by at most half the distance to the floor along
-//!   the view ray (straight down when the ray misses it) toward it, and at
-//!   most that distance away from it: the depth below the ellipsoid, and the
-//!   10 m least step of a camera below the surface, do not scale it.
+//!   the view ray toward it, and at most that distance away from it;
+//!   straight down when the ray misses the floor, a zoom-in, moving away
+//!   from it, by at most half of that distance or 10 m, whichever is
+//!   larger. The depth below the ellipsoid, and the 10 m least step of a
+//!   camera below the surface, do not scale it.
 //! - `pivot_on_view_ray`: from its first tilt frame until the drag or the two
 //!   fingers end, a tilt gesture turns around one point, which stays on the
 //!   view ray through frames without movement and through zoom, within 1e-6
@@ -1114,7 +1116,13 @@ impl Explorer {
         } else {
             *before
         };
-        let distance = raised_hit(&seen, ground).unwrap_or_else(|| height_of(&seen) - ground);
+        // Looking past the floor, a zoom-in moves away from it, as far as
+        // from at least 10 m above it.
+        let distance = match raised_hit(&seen, ground) {
+            Some(ahead) => ahead,
+            None if delta < 0. => (height_of(&seen) - ground).max(PASS_THROUGH_MIN_DISTANCE),
+            None => height_of(&seen) - ground,
+        };
         let step = {
             let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
             inertias

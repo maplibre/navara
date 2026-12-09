@@ -1097,8 +1097,13 @@ fn handle_zoom(
         _ => surface,
     };
     let mut distance = surface.meters();
+    // Looking past the surface with nothing measured, a zoom-in moves the
+    // camera away from the surface below it: it keeps no clearance from it,
+    // and moves at least as far as from the least distance above it.
+    let away = zooms_in && sample.is_none() && matches!(surface, SurfaceDistance::Down(_));
     if let SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) = surface
         && zooms_in
+        && !away
     {
         distance = (distance - zoom_in_clearance(frustum)).max(0.);
     }
@@ -1119,7 +1124,7 @@ fn handle_zoom(
         surface,
         SurfaceDistance::Behind(_) | SurfaceDistance::Depth(_)
     );
-    let least = if below || (!controller.enable_collision_detection && floored) {
+    let least = if below || away || (!controller.enable_collision_detection && floored) {
         PASS_THROUGH_MIN_DISTANCE
     } else {
         0.
@@ -3673,9 +3678,9 @@ mod test {
 
     /// The ground below bounds only a zoom-out that looks past the globe: a
     /// zoom-in looking up moves by its share of the distance to the facade
-    /// ahead (or, with nothing measured, to the ground straight down, less
-    /// the near plane), and a zoom-out looking down by its share of the
-    /// distance to the surface ahead.
+    /// ahead (or, with nothing measured, to the ground straight down, at
+    /// least 10 m, which it moves away from), and a zoom-out looking down by
+    /// its share of the distance to the surface ahead.
     #[test]
     fn only_a_zoom_out_looking_past_the_globe_is_bounded_by_the_ground_below() {
         let mut rig = ZoomRig::under_tokyo_bay(-1.7, 20.);
@@ -3692,7 +3697,7 @@ mod test {
         let camera = rig.camera();
         let (down, _) = line_ellipsoid_roots(camera.translation, -camera.translation.normalize());
         let (before, after) = rig.wheel(-100., 60.);
-        let fraction = moved_forward(&before, &after) / (down - near);
+        let fraction = moved_forward(&before, &after) / down.max(PASS_THROUGH_MIN_DISTANCE);
         assert!(
             (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
             "a zoom-in looking up with nothing measured moved {fraction} of the distance down"
