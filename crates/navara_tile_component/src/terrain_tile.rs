@@ -855,6 +855,20 @@ impl Tile for TerrainTile {
     }
 }
 
+/// The terrain tile whose heights stand for the rendered surface at `point`:
+/// the deepest one covering it that has its own mesh (not upsampled from an
+/// ancestor's).
+pub fn terrain_tile_with_mesh_at(
+    qt: &TerrainTileQuadtree,
+    point: &LngLat<FloatType, Radians>,
+) -> Option<TileHandle> {
+    find_contained_child(
+        qt,
+        &|t| t.extent.contains(point) && t.cached_mesh_handle.is_some() && !t.upsampled,
+        &|t| t.extent.contains(point),
+    )
+}
+
 /// Height of the rendered (exaggerated) terrain surface at the given point.
 pub fn compute_terrain_height_at_point(
     qt: &mut TerrainTileQuadtree,
@@ -863,11 +877,7 @@ pub fn compute_terrain_height_at_point(
     exaggeration: &TerrainExaggeration,
     point: &LngLat<FloatType, Radians>,
 ) -> Option<FloatType> {
-    let tile_handle = find_contained_child(
-        qt,
-        &|t| t.extent.contains(point) && t.cached_mesh_handle.is_some() && !t.upsampled,
-        &|t| t.extent.contains(point),
-    )?;
+    let tile_handle = terrain_tile_with_mesh_at(qt, point)?;
     let tile = qt.qt.get_mut(tile_handle)?;
 
     tile.terrain_data

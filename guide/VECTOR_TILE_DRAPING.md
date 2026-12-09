@@ -258,6 +258,12 @@ turns (`DrapeLineRebakeTurns`): each frame grants
 the largest on screen first, and the others keep their last bake while the
 view asks for another frame. A content change still bakes at once.
 
+The zoom a line's width refers to is `getSurfaceZoomLevel`, not the camera's
+zoom: it is measured to where the view ray meets the drawn terrain
+(`ViewSurface`, `crates/navara_tile/src/terrain/view_surface.rs`), so a line
+on a sea floor far below the camera, or seen from below the ellipsoid, keeps
+its width.
+
 ## Scheme cases
 
 The vector data is always WebMercator; only the **terrain** scheme varies. The WM

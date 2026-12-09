@@ -411,7 +411,7 @@ Enabling `transparent` might cause unexpected behavior when using selective effe
 
 **Description:** Specifies the width of the polyline. The unit is pixels.
 
-A line clamped with [`clampToGround`](#clamptoground) is drawn on the ground at its width, and its [`blur`](#blur), in pixels at the zoom level at the center of the view, as MapLibre's `line-width`. In a tilted view its farther parts are therefore drawn thinner. The width follows the zoom level in steps of half a level, so a clamped line is drawn up to about 23% wider or narrower than its width until the zoom level reaches the next step. Where a clamped line is narrower than one texel of the texture the terrain is drawn with, it is drawn one texel wide and faded in proportion to its width.
+A line clamped with [`clampToGround`](#clamptoground) is drawn on the ground at its width, and its [`blur`](#blur), in pixels at the zoom level at the center of the view, as MapLibre's `line-width`. That zoom level is measured to the terrain drawn at the center of the view, such as a sea floor below sea level, and from a camera below the terrain, to the terrain above it. In a tilted view its farther parts are therefore drawn thinner. The width follows the zoom level in steps of half a level, so a clamped line is drawn up to about 23% wider or narrower than its width until the zoom level reaches the next step. Where a clamped line is narrower than one texel of the texture the terrain is drawn with, it is drawn one texel wide and faded in proportion to its width.
 
 **Default:** Required
 

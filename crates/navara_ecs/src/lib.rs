@@ -1232,6 +1232,44 @@ impl App {
         zoom.is_finite().then_some(zoom)
     }
 
+    /// Web Mercator zoom level of the drawn surface at the center of the view:
+    /// as [`Self::get_zoom_level`], with the distance to where the view ray
+    /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
+    /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
+    /// Equal to [`Self::get_zoom_level`] without terrain. `None` where the
+    /// view ray meets no surface.
+    ///
+    /// # Arguments
+    /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.
+    ///   Use 512 for MapLibre-compatible zoom values.
+    pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
+        let world = self.app.world_mut();
+        let hit = world.get_resource::<navara_tile::ViewSurface>()?.hit?;
+        let fov_y = world
+            .query_filtered::<&CameraFrustum, With<CameraMarker>>()
+            .iter(world)
+            .next()?
+            .fov;
+        let viewport_height = world.get_resource::<Window>()?.raw_height();
+        if hit.distance <= 0.
+            || viewport_height <= 0.
+            || !fov_y.is_finite()
+            || fov_y <= 0.
+            || tile_size_px.is_some_and(|t| t <= 0.)
+        {
+            return None;
+        }
+        let zoom = camera_zoom_level(
+            hit.distance,
+            fov_y,
+            viewport_height,
+            hit.latitude,
+            WGS84_A_64,
+            tile_size_px,
+        );
+        zoom.is_finite().then_some(zoom)
+    }
+
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to
     /// achieve a given Web Mercator zoom level at the specified latitude.
     ///

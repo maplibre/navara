@@ -2553,8 +2553,11 @@ export default class ThreeView<
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
-    // Draped lines bake at the view's zoom; the tiles read it from here.
-    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
+    // Draped lines bake at the zoom of the drawn surface at the center of the
+    // view; the tiles read it from here.
+    this._tileTextureCompositor.setLineZoom(
+      this._core?.getSurfaceZoomLevel(512),
+    );
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(

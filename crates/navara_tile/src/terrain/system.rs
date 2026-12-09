@@ -18,7 +18,7 @@ use navara_tile_component::{
 /// replacement keeps its `TileMeshMarker`, so it shows up only as
 /// `mesh_geometry_replaced`. A new upsampled mesh is skipped, since it repeats
 /// its ancestor's heights.
-fn landed_terrain_extents<'a>(
+pub(crate) fn landed_terrain_extents<'a>(
     qt: &'a TerrainTileQuadtree,
     events: &'a EventStore,
     added_meshes: &'a Query<&TileMeshMarker, Added<TileMeshMarker>>,

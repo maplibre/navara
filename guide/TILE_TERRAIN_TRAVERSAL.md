@@ -652,7 +652,8 @@ everything else keeps unexaggerated heights:
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
   `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
   the camera's collision detection, `sample_camera_ground`),
-  `compute_terrain_height_by_tile_handle` (clamped points, text, billboards),
+  `compute_terrain_height_by_tile_handle` (clamped points, text, billboards,
+  the drawn surface at the center of the view, `measure_view_surface`),
   `terrain_height_range` (`sampleTerrainHeightRange`, range observers) and
   `sample_terrain_height_within_extent` (non-draped clamped polylines,
   whose caller pads the range into the extruded volume) return exaggerated

@@ -4,10 +4,12 @@ import type { TileHandle } from "@navaramap/core";
  * Width of draped (clamp-to-ground) lines in the vector bake.
  *
  * A line's width is in CSS pixels at the view's zoom, as MapLibre's
- * `line-width`: a terrain tile spans `512 · 2^zoom · mercatorWidth` pixels of
- * a MapLibre world 512 pixels wide at zoom 0, and its drape render target
- * spans `size` texels, so one pixel of width is `size / (512 · 2^zoom ·
- * mercatorWidth)` texels. Every terrain tile then draws a line at the same
+ * `line-width`. That zoom is the engine's `getSurfaceZoomLevel`, measured to
+ * the terrain drawn at the center of the view rather than to the ellipsoid,
+ * so a line on a sea floor far below the camera keeps its width. A terrain
+ * tile spans `512 · 2^zoom · mercatorWidth` pixels of a MapLibre world 512
+ * pixels wide at zoom 0, and its drape render target spans `size` texels, so
+ * one pixel of width is `size / (512 · 2^zoom · mercatorWidth)` texels. Every terrain tile then draws a line at the same
  * width on the ground, whichever level the terrain picked for it.
  *
  * The zoom is quantized to {@link DRAPE_LINE_ZOOM_STEP}: a tile re-bakes its
