@@ -422,7 +422,12 @@ fn process_camera_event(
 
                 // When distance is specified, convert the target geographic point + orientation + distance
                 // into the camera's own geographic position, then use that for flight interpolation.
-                let effective_pos = if let Some(dist) = distance {
+                // A non-finite target height goes to the flight as it is,
+                // which lands the camera 1 m above the ellipsoid
+                // (`apply_camera_change`).
+                let effective_pos = if let Some(dist) = distance
+                    && pos.z.is_finite()
+                {
                     let heading = -orient.get_heading();
                     let pitch = orient.get_pitch() + 90.0;
                     let roll = orient.get_roll();
@@ -1256,11 +1261,14 @@ fn over_reference(
 /// while a camera at `transform` stands within [`GROUND_REACH`] sideways of
 /// where it was measured, however far up or down; `None` farther and where
 /// the ground is unknown. The ground is measured at the end of each frame's
-/// step, and gestures, their inertia and auto-rotation read it before the
-/// next frame moves the camera, so only a programmatic move earlier in the
-/// same frame (`setCamera`, `lookAt`, a flight, `fitBounds`,
-/// `rotateAroundAxis`, follow mode) can have taken the camera sideways,
-/// onto ground not measured until the frame's end.
+/// step, and gestures and their inertia read it before the next frame moves
+/// the camera; only a programmatic move earlier in the same frame
+/// (`setCamera`, `lookAt`, a flight, `fitBounds`, `rotateAroundAxis`, follow
+/// mode) can have taken the camera sideways, onto ground not measured until
+/// the frame's end. The rule is by distance, so a programmatic move within
+/// [`GROUND_REACH`] keeps the ground too: auto-rotation sends
+/// `rotateAroundAxis` every frame and moves the camera a few meters, and on
+/// real terrain 10 m sideways changes the ground by little.
 fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
     let height = ground.height?;
     let at = vec3_to_xyz(ground.at).to_lle(WGS84_64);
@@ -1271,10 +1279,10 @@ fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
 }
 
 /// How far (meters) sideways of where the ground was measured a camera keeps
-/// that ground (see [`ground_under`]): a frame of auto-rotation about a point
-/// a few hundred meters ahead moves it less, and across 10 m even a 45°
-/// slope changes the ground by no more than the 10 m least step a zoom keeps
-/// near a surface.
+/// that ground, after a programmatic move too (see [`ground_under`]): a
+/// frame of auto-rotation about a point a few hundred meters ahead moves it
+/// less, and across 10 m even a 45° slope changes the ground by no more than
+/// the 10 m least step a zoom keeps near a surface.
 const GROUND_REACH: f64 = 10.;
 
 /// Distance along the view ray of the camera at `transform` to the point
@@ -1560,7 +1568,11 @@ pub(crate) fn apply_camera_change(
 
         let world_quat = calculate_world_quat(target_dir, heading);
 
-        let world_position = if let Some(dist) = distance {
+        // A non-finite target height takes the altitude branch, which lands
+        // the camera 1 m above the ellipsoid.
+        let world_position = if let Some(dist) = distance
+            && pos.z.is_finite()
+        {
             // Distance-based: place camera `dist` meters from the target along the reverse forward direction.
             // Use the full position (including altitude) as the target point so that elevated
             // targets (e.g. a mountain summit at pos.z > 0) are correctly framed.

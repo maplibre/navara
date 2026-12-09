@@ -335,6 +335,113 @@ fn a_non_finite_height_places_the_camera_a_meter_above_the_ellipsoid() {
     }
 }
 
+/// A non-finite height with `distance` (a target point the camera is placed
+/// a distance from) places the camera 1 m above the ellipsoid, as without
+/// `distance`, for `setCamera` and for an instant and an animated `flyTo`,
+/// with and without a terrain layer: it made the target NaN (a debug build
+/// panicked).
+#[test]
+fn a_non_finite_height_with_a_distance_places_the_camera_a_meter_above_the_ellipsoid() {
+    let orientation = Some(CameraOrientation {
+        heading: Some(-70.),
+        pitch: Some(-41.),
+        roll: Some(0.),
+    });
+    let position = Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, FloatType::NAN));
+    let events = [
+        (
+            "setCamera",
+            CameraEvent::Change {
+                position,
+                orientation,
+                distance: Some(1000.),
+            },
+            1,
+        ),
+        (
+            "an instant flyTo",
+            CameraEvent::FlyTo {
+                position,
+                orientation,
+                duration: Some(0.),
+                max_height: None,
+                distance: Some(1000.),
+                easing: None,
+                id: 1,
+            },
+            1,
+        ),
+        (
+            "a flight",
+            CameraEvent::FlyTo {
+                position,
+                orientation,
+                duration: Some(500.),
+                max_height: None,
+                distance: Some(1000.),
+                easing: None,
+                id: 1,
+            },
+            40,
+        ),
+    ];
+    for terrain in [false, true] {
+        for (name, event, frames) in events {
+            let mut rig = rig_over(
+                Ground::Flat(SEA_FLOOR),
+                set_camera(TOKYO_BAY.0, 2000., -41.),
+            );
+            rig.controller().has_terrain = terrain;
+            rig.controller().enable_collision_detection = false;
+            rig.frame(1000. / 60.);
+            rig.app.world_mut().write_message(event);
+            for _ in 0..frames {
+                rig.frame(1000. / 60.);
+            }
+            let camera = rig.camera();
+            assert!(
+                camera.translation.is_finite() && (height(&camera) - 1.).abs() < 1e-6,
+                "{name}, terrain layer {terrain}: the camera stands at {:?}",
+                camera.translation
+            );
+        }
+    }
+}
+
+/// A `setCamera` in the frame of a wheel notch with nothing measured, 50 m
+/// above the sea floor looking up: one 9 m sideways keeps the ground
+/// measured before it (the zoom scales with the 50 m above it), one 11 m
+/// sideways does not (the ellipsoid, 3,450 m above, stands in).
+#[test]
+fn a_set_camera_within_ten_meters_sideways_keeps_the_ground() {
+    // Meters east per degree of longitude at Tokyo Bay.
+    let meters_per_degree = 90_560.;
+    let step_after = |sideways: f64| {
+        let mut rig = over(SEA_FLOOR, 50., 20., true);
+        let camera = rig.camera();
+        rig.app.world_mut().write_message(camera_at(
+            TOKYO_BAY.0 + sideways / meters_per_degree,
+            height(&camera),
+            20.,
+        ));
+        rig.send_zoom_point(None);
+        rig.send_wheel(-100.);
+        rig.frame(1000. / 60.);
+        let mut inertias = rig.app.world_mut().query::<&CameraInertia>();
+        inertias.single(rig.app.world()).expect("one camera").zoom
+    };
+    let kept = step_after(9.);
+    assert!(
+        (kept.abs() - ZOOM_REFERENCE_FRACTION * 50.).abs() < 0.5,
+        "9 m sideways: a step of {kept} m"
+    );
+    let dropped = step_after(11.);
+    assert!(
+        (dropped.abs() - ZOOM_REFERENCE_FRACTION * 3450.).abs() < 5.,
+        "11 m sideways: a step of {dropped} m"
+    );
+}
+
 /// Looking past the ground with a surface measured ahead (a facade 300 m
 /// ahead, 5 degrees up, 50 m above land 1,650 m above the ellipsoid), a
 /// zoom-out moves the camera back and down by its share of the nearer of
