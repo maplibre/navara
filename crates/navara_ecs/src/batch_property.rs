@@ -48,8 +48,9 @@ impl App {
     }
 
     /// Hands a 3D Tiles 1.1 model exposing several feature ID sets the IDs
-    /// its vertices carry, `ids[vertex * set_count + set]` with sets in the
-    /// order of `gltfFeatureIdLabels`. Only the frontend has them: it decodes
+    /// its vertices carry, `ids[i * set_count + set]` with sets in the order
+    /// of `gltfFeatureIdLabels`, in vertex order (a vertex repeating the
+    /// previous one's IDs may be left out). Only the frontend has them: it decodes
     /// the glTF (Draco and meshopt included). Returns whether the sets cross
     /// instead of nesting.
     pub fn report_feature_ids(&mut self, renderable_feature_bits: u64, ids: &[u32]) -> bool {

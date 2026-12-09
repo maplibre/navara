@@ -221,11 +221,12 @@ function indices(count: number): Float32Array {
 export const NO_FEATURE_ID = 0xffffffff;
 
 /**
- * The IDs each of several `labels` gives a vertex of `mesh`, at
- * `ids[vertex * labels.length + label]` ({@link NO_FEATURE_ID} for a set the
- * mesh lacks), for the engine to relate the sets. `undefined` with fewer
- * than two labels, or when the mesh lacks the first, which gives the
- * features.
+ * The IDs each of several `labels` gives the vertices of `mesh`, at
+ * `ids[i * labels.length + label]` ({@link NO_FEATURE_ID} for a set the
+ * mesh lacks), for the engine to relate the sets. A vertex whose IDs repeat
+ * the previous vertex's is left out: the vertices of a feature mostly come
+ * together, and a repeat relates nothing new. `undefined` with fewer than
+ * two labels, or when the mesh lacks the first, which gives the features.
  */
 export function vertexFeatureIds(
   mesh: Mesh,
@@ -238,14 +239,39 @@ export function vertexFeatureIds(
   );
   if (!sets[0]) return undefined;
   const count = vertexCount(mesh.geometry);
-  const ids = new Uint32Array(count * sets.length);
+  const stride = sets.length;
+  const readers = sets.map(idReader);
+  const ids = new Uint32Array(count * stride);
+  let length = 0;
   for (let vertex = 0; vertex < count; vertex++) {
-    for (let set = 0; set < sets.length; set++) {
-      ids[vertex * sets.length + set] =
-        sets[set]?.getX(vertex) ?? NO_FEATURE_ID;
+    let repeat = length > 0;
+    for (let set = 0; set < stride; set++) {
+      const id = readers[set](vertex);
+      if (repeat && ids[length - stride + set] !== id) repeat = false;
+      ids[length + set] = id;
     }
+    if (!repeat) length += stride;
   }
-  return ids;
+  return ids.slice(0, length);
+}
+
+/**
+ * Reads a vertex's ID: straight from the array of a plain one-component
+ * attribute, else through `getX` (interleaved or normalized storage).
+ */
+function idReader(
+  attribute: BufferAttribute | InterleavedBufferAttribute | undefined,
+): (vertex: number) => number {
+  if (!attribute) return () => NO_FEATURE_ID;
+  if (
+    attribute instanceof BufferAttribute &&
+    attribute.itemSize === 1 &&
+    !attribute.normalized
+  ) {
+    const array = attribute.array;
+    return (vertex) => array[vertex];
+  }
+  return (vertex) => attribute.getX(vertex);
 }
 
 /**

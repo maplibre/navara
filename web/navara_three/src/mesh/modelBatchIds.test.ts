@@ -286,6 +286,26 @@ describe("featureIndexAttribute", () => {
       ).toEqual([4, 0, 5, 0, 6, 1]);
     });
 
+    it("leaves out a vertex whose IDs repeat the previous vertex's", () => {
+      const g = new BufferGeometry();
+      g.setAttribute("position", new BufferAttribute(new Float32Array(18), 3));
+      g.setAttribute("_feature_id_0", attribute([0, 0, 0, 0, 1, 0]));
+      g.setAttribute("_feature_id_1", attribute([4, 4, 5, 5, 6, 4]));
+      const mesh = withSets(new Mesh(g), [
+        { label: "building", attribute: 0 },
+        { label: "part", attribute: 1 },
+      ]);
+
+      expect(
+        Array.from(
+          vertexFeatureIds(mesh, {
+            propertyTable: undefined,
+            labels: ["part", "building"],
+          }) ?? [],
+        ),
+      ).toEqual([4, 0, 5, 0, 6, 1, 4, 0]);
+    });
+
     it("gives an implicit set the vertex index", () => {
       const g = geometry();
       g.setAttribute("_feature_id_0", attribute([1, 1, 0]));

@@ -415,8 +415,9 @@ impl GltfPropertyTable {
     }
 }
 
-/// [`GltfPropertyTable::rows`] from the IDs of each vertex, laid out as
-/// `ids[vertex * set_count + set]`, [`NO_ROW`] for a set the vertex's
+/// [`GltfPropertyTable::rows`] from the IDs of the vertices in order, laid
+/// out as `ids[i * set_count + set]` (a repeat of the previous vertex's IDs
+/// changes nothing, so it may be left out), [`NO_ROW`] for a set the vertex's
 /// primitive lacks: per ordinal (an ID of set 0 below `feature_count`), the
 /// ID each other set carries on its first vertex with one. An ID equal to its
 /// set's entry of `nulls` (`nullFeatureId`) is no ID. The flag tells whether

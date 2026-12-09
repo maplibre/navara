@@ -620,8 +620,8 @@ impl Core {
     }
 
     /// The IDs the vertices of a 3D Tiles 1.1 model carry for each set of its
-    /// `gltfFeatureIdLabels`, `ids[vertex * labels + set]`, when it has
-    /// several. Returns whether the sets cross instead of nesting.
+    /// `gltfFeatureIdLabels`, `ids[i * labels + set]` in vertex order, when
+    /// it has several. Returns whether the sets cross instead of nesting.
     #[wasm_bindgen(js_name = reportFeatureIds)]
     pub fn report_feature_ids(&mut self, feature_bits: u64, ids: &[u32]) -> bool {
         self.app.report_feature_ids(feature_bits, ids)
