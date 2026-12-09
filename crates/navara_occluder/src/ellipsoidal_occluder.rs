@@ -109,15 +109,7 @@ fn possibly_shrunk_ellipsoid(
     if !shrinks(ellipsoid, minimum_height) {
         return *ellipsoid;
     }
-    let a = ellipsoid.a + minimum_height;
-    let b = ellipsoid.b + minimum_height;
-    Ellipsoid {
-        a,
-        b,
-        one_over_radii: [1. / a, 1. / a, 1. / b],
-        one_over_radii_squared: [1. / (a * a), 1. / (a * a), 1. / (b * b)],
-        center_tolerance_squared: ellipsoid.center_tolerance_squared,
-    }
+    ellipsoid.offset(minimum_height)
 }
 
 // The detils of this function is: https://cesium.com/blog/2013/05/09/computing-the-horizon-occlusion-point/
