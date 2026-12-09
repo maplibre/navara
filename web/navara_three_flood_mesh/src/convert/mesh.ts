@@ -411,7 +411,7 @@ const sampleMeshAt = async (
   const isSea =
     seaLevel !== undefined &&
     (await seaCellsOf(
-      { seaLevel, waterMask: sea.waterMask },
+      { seaLevel, seaDepth: sea.seaDepth, waterMask: sea.waterMask },
       cellCount,
       wetCells,
       wetCells.map((i) => cellCenter(grid, cellX[i], cellY[i])),
@@ -442,6 +442,7 @@ const sampleMeshAt = async (
                   frameGrounds[f][r],
                   isSea[i] === 1,
                   (seaLevel as number) + offsets[i],
+                  sea.seaDepth,
                 ),
               ),
             ],

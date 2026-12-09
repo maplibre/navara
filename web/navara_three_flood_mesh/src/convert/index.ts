@@ -51,7 +51,7 @@ export {
 } from "./zarr";
 export { Egm2008Geoid, Ellipsoid, TileGeoid, VerticalDatum } from "./datum";
 export { sampleRasterDemMostDetailed } from "./rasterDem";
-export type { SeaLevelOptions } from "./seaLevel";
+export type { SeaDepth, SeaLevelOptions } from "./seaLevel";
 export type { WaterMask } from "./waterMask";
 export type {
   ElevationDecoder,

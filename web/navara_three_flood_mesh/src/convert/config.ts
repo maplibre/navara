@@ -10,6 +10,7 @@
 import type { VerticalDatum } from "./datum";
 import type { Projection } from "./projection";
 import type { PropertiesCallback } from "./properties";
+import type { SeaDepth } from "./seaLevel";
 import type { CoordinateColumns } from "./table";
 import type { Terrain } from "./terrain";
 import type { WaterMask } from "./waterMask";
@@ -52,10 +53,11 @@ type CommonConfig = {
   datum?: string | VerticalDatum;
   /**
    * Height in `datum` of the still sea surface, as the levels give it: the
-   * depth is then stored, above the sea surface on the sea; see
-   * `SeaLevelOptions`.
+   * depth is then stored, above the ground on land; see `SeaLevelOptions`.
    */
   seaLevel?: number;
+  /** The depth stored on the sea, none by default; see `SeaLevelOptions`. */
+  seaDepth?: SeaDepth;
   /** Quantized-mesh terrain whose water mask tells the sea; see `WaterMask`. */
   waterMask?: WaterMask;
 };

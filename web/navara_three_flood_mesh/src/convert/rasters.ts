@@ -491,7 +491,7 @@ export const sampleRastersAt = async (
   const isSea =
     seaLevel !== undefined &&
     (await seaCellsOf(
-      { seaLevel, waterMask: sea.waterMask },
+      { seaLevel, seaDepth: sea.seaDepth, waterMask: sea.waterMask },
       cellCount,
       wetCells,
       centers,
@@ -518,6 +518,7 @@ export const sampleRastersAt = async (
           groundAt(i),
           isSea[i] === 1,
           (seaLevel as number) + offsets[i],
+          sea.seaDepth,
         ),
       );
     }

@@ -75,9 +75,10 @@ export const convertPolygons = async ({
   units,
   labels,
   seaLevel,
+  seaDepth,
   waterMask,
 }: PolygonsOptions): Promise<PolygonsInfo> => {
-  const sea = await prepareSeaLevel({ seaLevel, waterMask });
+  const sea = await prepareSeaLevel({ seaLevel, seaDepth, waterMask });
   const collector = properties && new PropertyCollector(properties);
   const { grid, steps, cells, cellProperties, uncovered, shorelines } =
     readFloodCells(
@@ -147,6 +148,7 @@ export const convertPolygons = async ({
       units,
       labels,
       seaLevel,
+      seaDepth,
       waterMask,
     },
     sea,

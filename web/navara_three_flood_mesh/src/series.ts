@@ -416,8 +416,8 @@ export async function loadTimeSeriesFloodWithin(
       open(names.waterLevel),
       distanceName ? open(distanceName) : undefined,
     ]);
-  // A stored depth (counted from the sea surface at sea) is read, in place of
-  // one the ground would give, also where the list leaves it out.
+  // A stored depth (none or counted from the sea surface at sea) is read, in
+  // place of one the ground would give, also where the list leaves it out.
   const storedDepth =
     !propertyNames.includes("depth") &&
     Array.isArray(groupAttrs.properties) &&
@@ -871,7 +871,9 @@ export async function loadTimeSeriesFloodWithin(
 
   const hoursOf = (k: number) =>
     (times[k].getTime() - times[0].getTime()) / 3_600_000;
-  if (ground && !fields.has("depth")) {
+  // Not where the group stores one, also when it has no value: the sea it
+  // leaves without a depth stays so.
+  if (ground && !readNames.includes("depth")) {
     // Only where wet: the extended heights mean nothing over dry ground.
     const depth = new Float32Array(heights.length);
     for (let k = 0; k < frameCount; k++) {

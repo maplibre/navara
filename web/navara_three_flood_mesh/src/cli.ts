@@ -103,6 +103,7 @@ const COMMON_KEYS = {
   labels: "optional",
   datum: "optional",
   seaLevel: "optional",
+  seaDepth: "optional",
   waterMask: "optional",
 } as const;
 
@@ -641,6 +642,7 @@ const mesh = async (config: MeshConfig, dir: string) => {
       minDepth: config.minDepth,
       datum: await datumOf(config.datum ?? "egm2008", dir),
       seaLevel: config.seaLevel,
+      seaDepth: config.seaDepth,
       waterMask: config.waterMask,
       interval: intervalOf(config),
       tolerance: toleranceOf(config),
@@ -695,6 +697,7 @@ const rasters = async (config: RastersConfig, dir: string) => {
       datum: await datumOf(config.datum ?? "egm2008", dir),
       terrain: config.terrain,
       seaLevel: config.seaLevel,
+      seaDepth: config.seaDepth,
       waterMask: config.waterMask,
       interval: intervalOf(config),
       tolerance: toleranceOf(config),
@@ -748,6 +751,7 @@ const polygons = async (config: PolygonsConfig, dir: string) => {
       datum: await datumOf(config.datum ?? "ellipsoid", dir),
       terrain: config.terrain,
       seaLevel: config.seaLevel,
+      seaDepth: config.seaDepth,
       waterMask: config.waterMask,
       resolution: config.resolution,
       time: config.time,

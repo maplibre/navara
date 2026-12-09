@@ -15,6 +15,7 @@ import { Ellipsoid, VerticalDatum } from "./datum";
 import { convertMesh, sampleMesh } from "./mesh";
 import { convertPolygons } from "./polygons";
 import { convertRasters, sampleRasters } from "./rasters";
+import type { SeaDepth } from "./seaLevel";
 import type { TerrainPosition } from "./terrain";
 import type { WaterMask } from "./waterMask";
 
@@ -24,14 +25,15 @@ const SEA_LEVEL = 1;
  * A row of cells, 0.0001° apart, as `[ground, level]` in the datum: the sea
  * (ground below the sea level) above and below its surface, the sea floor
  * just under the sea level, land, and dry land. Each with the depth stored
- * on it: above the sea surface at sea, above the ground on land.
+ * on it with `seaDepth: "surface"`: above the sea surface at sea, above the
+ * ground on land; and whether it is the sea, which by default has none.
  */
-const CELLS: [number, number, number | undefined][] = [
-  [-10, 1.5, 0.5],
-  [-10, 0.5, 0],
-  [0.5, 2, 1],
-  [2, 3, 1],
-  [5, NaN, undefined],
+const CELLS: [number, number, number | undefined, boolean][] = [
+  [-10, 1.5, 0.5, true],
+  [-10, 0.5, 0, true],
+  [0.5, 2, 1, true],
+  [2, 3, 1, false],
+  [5, NaN, undefined, false],
 ];
 const lngOf = (c: number) => 139.00005 + c * 0.0001;
 const LAT = 35.00005;
@@ -83,8 +85,12 @@ const depthsOf = async (store: Store, lng = lngOf, lat = LAT) => {
   );
 };
 
-const expectDepths = (depths: (number | undefined)[]) => {
-  CELLS.forEach(([, , expected], c) => {
+const expectDepths = (
+  depths: (number | undefined)[],
+  seaDepth: SeaDepth = "none",
+) => {
+  CELLS.forEach(([, , surfaceDepth, sea], c) => {
+    const expected = sea && seaDepth === "none" ? undefined : surfaceDepth;
     if (expected === undefined) expect(depths[c], `cell ${c}`).toBeUndefined();
     else expect(depths[c], `cell ${c}`).toBeCloseTo(expected, 2);
   });
@@ -161,41 +167,59 @@ const sww = () => {
 };
 
 describe("seaLevel", () => {
-  it.each([
+  const DATUMS = [
     ["the ellipsoid", new Ellipsoid(), 0],
     ["a datum whose offset varies per cell", new SlopedDatum(), 0],
     ["levels counting from a datumOffset", new Ellipsoid(), 0.917],
-  ])(
-    "stores the depth above the sea surface on the sea and above the ground on land, over %s",
-    async (_, datum, datumOffset) => {
-      vi.spyOn(console, "warn").mockImplementation(() => {});
-      const store: Store = new Map();
-      await convertRasters({
-        inputs: [
-          raster(
-            "eta_0.nc",
-            CELLS.map(([, level]) => level),
-          ),
-        ],
-        ground: raster(
-          "ground.nc",
-          CELLS.map(([ground]) => ground),
+  ] as const;
+  it.each([
+    ...DATUMS.map(
+      ([name, datum, datumOffset]) =>
+        [
+          `stores the depth above the ground on land and none on the sea by default, over ${name}`,
+          datum,
+          datumOffset,
+          undefined,
+        ] as const,
+    ),
+    ...DATUMS.map(
+      ([name, datum, datumOffset]) =>
+        [
+          `stores the depth above the sea surface on the sea with seaDepth "surface", over ${name}`,
+          datum,
+          datumOffset,
+          "surface",
+        ] as const,
+    ),
+  ])("%s", async (_, datum, datumOffset, seaDepth?: SeaDepth) => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const store: Store = new Map();
+    await convertRasters({
+      inputs: [
+        raster(
+          "eta_0.nc",
+          CELLS.map(([, level]) => level),
         ),
-        datumOffset,
-        seaLevel: SEA_LEVEL + datumOffset,
-        output: store,
-        timePattern: /_(\d+)\.nc$/,
-        epoch: new Date(0),
-        datum,
-      });
-      expectDepths(await depthsOf(store));
-      const series = await loadTimeSeriesFlood({ store });
-      expect(series.properties.depth).toMatchObject({
-        units: "m",
-        label: "Depth",
-      });
-    },
-  );
+      ],
+      ground: raster(
+        "ground.nc",
+        CELLS.map(([ground]) => ground),
+      ),
+      datumOffset,
+      seaLevel: SEA_LEVEL + datumOffset,
+      seaDepth,
+      output: store,
+      timePattern: /_(\d+)\.nc$/,
+      epoch: new Date(0),
+      datum,
+    });
+    expectDepths(await depthsOf(store), seaDepth);
+    const series = await loadTimeSeriesFlood({ store });
+    expect(series.properties.depth).toMatchObject({
+      units: "m",
+      label: "Depth",
+    });
+  });
 
   it("is loaded as stored with a list of properties that leaves it out", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -204,6 +228,7 @@ describe("seaLevel", () => {
       inputs: [raster("eta_0.nc", [1.5, 3])],
       ground: raster("ground.nc", [-10, 2]),
       seaLevel: SEA_LEVEL,
+      seaDepth: "surface",
       output: store,
       timePattern: /_(\d+)\.nc$/,
       epoch: new Date(0),
@@ -243,21 +268,29 @@ describe("seaLevel", () => {
     expect(Number.isFinite(depth ?? NaN)).toBe(false);
   });
 
-  it("takes every cell below the sea level as sea without a water mask, warning once", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    await convertRasters({
-      inputs: [raster("eta_0.nc", [1.5, 3])],
-      ground: raster("ground.nc", [-10, 2]),
-      seaLevel: SEA_LEVEL,
-      output: new Map(),
-      timePattern: /_(\d+)\.nc$/,
-      epoch: new Date(0),
-      datum: new Ellipsoid(),
-    });
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toContain("waterMask");
-    expect(warn.mock.calls[0][0]).toMatch(/\b2 cells below the sea level\b/);
-  });
+  it.each([
+    ["no depth", undefined],
+    ["too small a depth", "surface"],
+  ] as const)(
+    "takes every cell below the sea level as sea without a water mask, warning once that land among them gets %s with seaDepth %s",
+    async (consequence, seaDepth) => {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      await convertRasters({
+        inputs: [raster("eta_0.nc", [1.5, 3])],
+        ground: raster("ground.nc", [-10, 2]),
+        seaLevel: SEA_LEVEL,
+        seaDepth,
+        output: new Map(),
+        timePattern: /_(\d+)\.nc$/,
+        epoch: new Date(0),
+        datum: new Ellipsoid(),
+      });
+      expect(warn).toHaveBeenCalledTimes(1);
+      expect(warn.mock.calls[0][0]).toContain("waterMask");
+      expect(warn.mock.calls[0][0]).toMatch(/\b2 cells below the sea level\b/);
+      expect(warn.mock.calls[0][0]).toContain(`gets ${consequence}.`);
+    },
+  );
 
   it("stores it from CSV cells", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
@@ -340,18 +373,45 @@ describe("seaLevel", () => {
     expectDepths(await depthsOf(store));
   });
 
-  it("stores it from a mesh in netCDF", async () => {
+  it.each([undefined, "surface"] as const)(
+    "stores it from a mesh in netCDF with seaDepth %s",
+    async (seaDepth) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const store: Store = new Map();
+      await convertMesh({
+        input: sww(),
+        seaLevel: SEA_LEVEL,
+        seaDepth,
+        resolution: 2,
+        output: store,
+        epoch: new Date(0),
+        datum: new Ellipsoid(),
+      });
+      expectDepths(await depthsOf(store), seaDepth);
+    },
+  );
+
+  it("leaves a sea of no depth missing on load, not derived from the ground", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const store: Store = new Map();
-    await convertMesh({
-      input: sww(),
+    await convertRasters({
+      inputs: [raster("eta_0.nc", [1.5, 0.5])],
+      ground: raster("ground.nc", [-10, -10]),
       seaLevel: SEA_LEVEL,
-      resolution: 2,
       output: store,
+      timePattern: /_(\d+)\.nc$/,
       epoch: new Date(0),
       datum: new Ellipsoid(),
     });
-    expectDepths(await depthsOf(store));
+    const series = await loadTimeSeriesFlood({ store });
+    expect(series.properties.depth).toBeUndefined();
+    for (const c of [0, 1]) {
+      expect(
+        sampleTimeSeriesFlood(series, { lng: lngOf(c), lat: LAT }, 0)
+          ?.properties.depth,
+        `cell ${c}`,
+      ).toBeUndefined();
+    }
   });
 
   it.each([
@@ -406,24 +466,27 @@ describe("seaLevel", () => {
     });
     expectDepths(await depthsOf(store, lng, 35.0005));
     // A group whose `ground` is a property of its own names no ground; its
-    // stored depth is read even when the list leaves it out.
+    // stored depth is read even when the list leaves it out, so the sea has
+    // none rather than one derived from the ground.
     const listed = await loadTimeSeriesFlood({
       store,
       variables: { properties: [] },
     });
-    expect(
-      sampleTimeSeriesFlood(listed, { lng: lng(0), lat: 35.0005 }, 0)
-        ?.properties.depth,
-    ).toBeCloseTo(0.5, 2);
+    const listedDepth = (c: number) =>
+      sampleTimeSeriesFlood(listed, { lng: lng(c), lat: 35.0005 }, 0)
+        ?.properties.depth;
+    expect(listedDepth(0)).toBeUndefined();
+    expect(listedDepth(3)).toBeCloseTo(1, 2);
   });
 
-  it("stores a drawdown below the sea surface as no depth", async () => {
+  it('stores a drawdown below the sea surface as 0 with seaDepth "surface"', async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const store: Store = new Map();
     await convertRasters({
       inputs: [raster("eta_0.nc", [-3, 0.99])],
       ground: raster("ground.nc", [-10, -10]),
       seaLevel: SEA_LEVEL,
+      seaDepth: "surface",
       output: store,
       timePattern: /_(\d+)\.nc$/,
       epoch: new Date(0),
@@ -523,6 +586,73 @@ describe("seaLevel", () => {
       ).rejects.toThrow(/properties already hold a depth/);
     });
 
+    const throwingRead = () =>
+      vi.fn(() => {
+        throw new Error("read");
+      });
+    const BEFORE_READING = [
+      [
+        "CSV cells",
+        (read: () => string, extra: object) =>
+          convertRasters({
+            inputs: [{ name: "flood_0.csv", read }],
+            center: ["lng", "lat"],
+            level: "level",
+            ground: "ground",
+            output: new Map(),
+            timePattern: /_(\d+)\.csv$/,
+            epoch: new Date(0),
+            datum: new Ellipsoid(),
+            ...extra,
+          }),
+      ],
+      [
+        "a netCDF mesh",
+        (read: () => string, extra: object) =>
+          convertMesh({
+            input: { name: "a.sww", read },
+            resolution: 2,
+            output: new Map(),
+            epoch: new Date(0),
+            datum: new Ellipsoid(),
+            ...extra,
+          }),
+      ],
+      [
+        "CZML polygons",
+        (read: () => string, extra: object) =>
+          convertPolygons({
+            input: { name: "flood.czml", read },
+            terrain: (positions) =>
+              Promise.resolve(positions.map(() => ({ height: 0 }))),
+            output: new Map(),
+            ...extra,
+          }),
+      ],
+    ] as const;
+
+    it.each(BEFORE_READING)(
+      "a sea depth other than none or surface before reading %s",
+      async (_, convert) => {
+        const read = throwingRead();
+        await expect(
+          convert(read, { seaLevel: SEA_LEVEL, seaDepth: "sea" }),
+        ).rejects.toThrow('seaDepth "sea" is not "none" or "surface".');
+        expect(read).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(BEFORE_READING)(
+      "a sea depth without the sea level before reading %s",
+      async (_, convert) => {
+        const read = throwingRead();
+        await expect(convert(read, { seaDepth: "none" })).rejects.toThrow(
+          /seaDepth needs the seaLevel/,
+        );
+        expect(read).not.toHaveBeenCalled();
+      },
+    );
+
     it("a water mask without the sea level", async () => {
       await expect(
         convertRasters({
@@ -552,18 +682,21 @@ describe("waterMask", () => {
   })();
   // Per column, its tile's mask: land, water, the northern half water, none.
   const MASKS = [0, 255, NORTH_HALF_WATER, undefined];
-  /** Per cell, by column and row: ground, level and the depth stored. */
-  const MASKED_CELLS: [number, number, number, number, number][] = [
+  /**
+   * Per cell, by column and row: ground, level and the depth stored, none on
+   * the sea.
+   */
+  const MASKED_CELLS: [number, number, number, number, number | undefined][] = [
     // Land below the sea level, behind a seawall: above the ground.
     [0, 0, -5, 2, 7],
     // A lake above the sea level: above the ground.
     [1, 0, 3, 4, 1],
-    // The sea: above the sea surface.
-    [1, 1, -5, 2, 1],
-    [2, 1, -5, 2, 1],
+    // The sea: none.
+    [1, 1, -5, 2, undefined],
+    [2, 1, -5, 2, undefined],
     [2, 0, -5, 2, 7],
     // No mask in the tile: by the ground alone, the sea.
-    [3, 0, -5, 2, 1],
+    [3, 0, -5, 2, undefined],
   ];
 
   const serve = () =>
@@ -613,13 +746,16 @@ describe("waterMask", () => {
     const store: Store = new Map();
     await convert(store);
     const series = await loadTimeSeriesFlood({ store });
-    for (const [c, r, , , depth] of MASKED_CELLS) {
-      expect(
-        sampleTimeSeriesFlood(series, { lng: COLUMNS[c], lat: ROWS[r] }, 0)
-          ?.properties.depth,
-        `cell ${c}, ${r}`,
-      ).toBeCloseTo(depth, 2);
-    }
+    // To the centimeter the depth is stored at.
+    const stored = MASKED_CELLS.map(([c, r]) => {
+      const depth = sampleTimeSeriesFlood(
+        series,
+        { lng: COLUMNS[c], lat: ROWS[r] },
+        0,
+      )?.properties.depth;
+      return depth === undefined ? undefined : Math.round(depth * 100) / 100;
+    });
+    expect(stored).toEqual(MASKED_CELLS.map(([, , , , depth]) => depth));
     // The cell whose tile has no mask is counted.
     expect(warn).toHaveBeenCalledTimes(1);
     expect(warn.mock.calls[0][0]).toMatch(/\b1 cell below the sea level\b/);

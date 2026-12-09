@@ -341,12 +341,102 @@ describe("navara-flood-zarr", () => {
         0,
       )?.properties.depth;
 
-    it("stores the depth above the sea surface on the sea", async () => {
+    it("stores no depth on the sea by default", async () => {
       const run = await runCli([writeConfig(SEA)], dir);
       expect(run).toMatchObject({ code: 0 });
       expect(run.stderr).toContain("waterMask");
-      expect(await depth()).toBeCloseTo(1, 2);
+      expect(await depth()).toBeUndefined();
     });
+
+    const LAND_MASK = {
+      type: "quantized-mesh",
+      url: "https://qm/{z}/{x}/{y}.terrain",
+    };
+    /** The depth stored inside the cells' square. */
+    const depthInside = async () =>
+      sampleTimeSeriesFlood(
+        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
+        { lng: LNG + 0.0005, lat: LAT + 0.0005 },
+        0,
+      )?.properties.depth;
+
+    /**
+     * Writes a configuration of each type, with `extra`, whose water lies at
+     * sea, and returns its path.
+     */
+    const SEA_CONFIGS = {
+      rasters: (extra: object) => writeConfig({ ...SEA, ...extra }),
+      mesh: (extra: object) =>
+        writeConfig({
+          type: "mesh",
+          inputs: ["sea_*m.csv"],
+          output: "out/flood.zarr",
+          position: ["lng", "lat"],
+          level: "level",
+          ground: "ground",
+          maxEdge: 500,
+          resolution: 20,
+          timePattern: "_(\\d+)m\\.csv$",
+          timeUnit: "minutes",
+          epoch: "2026-01-01T00:00:00Z",
+          datum: "ellipsoid",
+          seaLevel: 1,
+          ...extra,
+        }),
+      polygons: (extra: object) => {
+        writeFileSync(
+          join(dir, "flood.czml"),
+          JSON.stringify([
+            { id: "document", version: "1.0" },
+            {
+              id: "a",
+              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
+              polygon: {
+                positions: {
+                  cartographicDegrees: [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 1],
+                    [0, 0],
+                  ].flatMap(([dx, dy]) => [
+                    LNG + dx * 0.001,
+                    LAT + dy * 0.001,
+                    2,
+                  ]),
+                },
+              },
+            },
+          ]),
+        );
+        // A module, for the terrain sampler: ground 5 m below the sea level.
+        const path = join(dir, "flood.mjs");
+        writeFileSync(
+          path,
+          `export default {
+            type: "polygons",
+            input: "flood.czml",
+            output: "out/flood.zarr",
+            terrain: (positions) => positions.map(() => ({ height: -5 })),
+            seaLevel: 1,
+            ...${JSON.stringify(extra)},
+          };`,
+        );
+        return path;
+      },
+    };
+
+    it.each(Object.keys(SEA_CONFIGS) as (keyof typeof SEA_CONFIGS)[])(
+      "passes the seaDepth of a %s configuration to its converter",
+      async (type) => {
+        const run = await runCli(
+          [SEA_CONFIGS[type]({ seaDepth: "surface" })],
+          dir,
+        );
+        expect(run).toMatchObject({ code: 0 });
+        expect(await depthInside()).toBeCloseTo(1, 2);
+      },
+    );
 
     it("tells the sea by the water mask of quantized-mesh terrain, with its token", async () => {
       const { x, y } = tmsTileOf(LNG, LAT, 14);
@@ -374,89 +464,19 @@ describe("navara-flood-zarr", () => {
       ]);
     });
 
-    const LAND_MASK = {
-      type: "quantized-mesh",
-      url: "https://qm/{z}/{x}/{y}.terrain",
-    };
-    /** The depth stored inside the cells' square. */
-    const depthInside = async () =>
-      sampleTimeSeriesFlood(
-        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
-        { lng: LNG + 0.0005, lat: LAT + 0.0005 },
-        0,
-      )?.properties.depth;
-
-    it("passes the water mask of a mesh configuration to its converter", async () => {
-      const { x, y } = tmsTileOf(LNG, LAT, 14);
-      serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
-      const run = await runCli(
-        [
-          writeConfig({
-            type: "mesh",
-            inputs: ["sea_*m.csv"],
-            output: "out/flood.zarr",
-            position: ["lng", "lat"],
-            level: "level",
-            ground: "ground",
-            maxEdge: 500,
-            resolution: 20,
-            timePattern: "_(\\d+)m\\.csv$",
-            timeUnit: "minutes",
-            epoch: "2026-01-01T00:00:00Z",
-            datum: "ellipsoid",
-            seaLevel: 1,
-            waterMask: LAND_MASK,
-          }),
-        ],
-        dir,
-      );
-      expect(run).toMatchObject({ code: 0 });
-      expect(await depthInside()).toBeCloseTo(7, 2);
-    });
-
-    it("passes the water mask of a polygons configuration to its converter", async () => {
-      const { x, y } = tmsTileOf(LNG, LAT, 14);
-      serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
-      const ring = [
-        [0, 0],
-        [1, 0],
-        [1, 1],
-        [0, 1],
-        [0, 0],
-      ].flatMap(([dx, dy]) => [139 + dx * 0.001, 35 + dy * 0.001, 2]);
-      writeFileSync(
-        join(dir, "flood.czml"),
-        JSON.stringify([
-          { id: "document", version: "1.0" },
-          {
-            id: "a",
-            availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
-            polygon: { positions: { cartographicDegrees: ring } },
-          },
-        ]),
-      );
-      // A module, for the terrain sampler: ground 5 m below the sea level.
-      writeFileSync(
-        join(dir, "flood.mjs"),
-        `export default {
-          type: "polygons",
-          input: "flood.czml",
-          output: "out/flood.zarr",
-          terrain: (positions) => positions.map(() => ({ height: -5 })),
-          seaLevel: 1,
-          waterMask: ${JSON.stringify(LAND_MASK)},
-        };`,
-      );
-      const run = await runCli([join(dir, "flood.mjs")], dir);
-      expect(run).toMatchObject({ code: 0 });
-      expect(
-        sampleTimeSeriesFlood(
-          await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
-          { lng: 139.0005, lat: 35.0005 },
-          0,
-        )?.properties.depth,
-      ).toBeCloseTo(7, 2);
-    });
+    it.each(["mesh", "polygons"] as const)(
+      "passes the water mask of a %s configuration to its converter",
+      async (type) => {
+        const { x, y } = tmsTileOf(LNG, LAT, 14);
+        serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
+        const run = await runCli(
+          [SEA_CONFIGS[type]({ waterMask: LAND_MASK })],
+          dir,
+        );
+        expect(run).toMatchObject({ code: 0 });
+        expect(await depthInside()).toBeCloseTo(7, 2);
+      },
+    );
 
     it.each([
       [
