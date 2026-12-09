@@ -1,18 +1,21 @@
 {
   "colors": {
     "primary": "#143c6e",
-    "accent": "#4FB3C6",
+    "accent": "#c8ebfa",
     "sub": "#ffffff",
     "maplibre": "#285DAA",
-    "heroAccent": "#fdf5dc",
-    "whyUnderline": "#faf5dc"
+    "heroAccent": "#faf0c8"
   },
   "themeVariants": {
-    "current": { "primary": "#143c6e", "sub": "#ffffff", "accent": "#4FB3C6" },
+    "current": { "primary": "#143c6e", "sub": "#ffffff", "accent": "#c8ebfa" },
     "reco-1": { "primary": "#d7b400", "sub": "#fafafa", "accent": "#3c64d2" },
     "reco-2": { "primary": "#c8ebfa", "sub": "#faf0c8", "accent": "#143c6e" },
     "ml-blue": { "primary": "#9baff5", "sub": "#e6f0fa", "accent": "#325abe" },
-    "ml-purple": { "primary": "#b4aaf0", "sub": "#e6e6ff", "accent": "#786ed7" },
+    "ml-purple": {
+      "primary": "#b4aaf0",
+      "sub": "#e6e6ff",
+      "accent": "#786ed7"
+    },
     "earth": { "primary": "#aad7f2", "sub": "#e6f0f0", "accent": "#288241" },
     "sunset": { "primary": "#ffaa8c", "sub": "#f0d7b4", "accent": "#b44632" }
   },
@@ -34,12 +37,20 @@
       { "id": "secondary", "hex": "#c8ebfa" },
       { "id": "accent", "hex": "#faf0c8" }
     ],
+    "viGuidelines": {
+      "en": "https://assets.cms.reearth.io/assets/1d/ec11dc-4339-4144-957b-2b044e55ffa2/Navara_VI_Guidelines_EN_261119.pdf",
+      "ja": "https://assets.cms.reearth.io/assets/1d/3835fd-a81b-4095-9aed-54cbe925e7c3/Navara_VI_Guidelines_JA_261119.pdf"
+    },
     "fonts": [
-      { "id": "latin", "name": "Arsenal", "href": "https://fonts.google.com/specimen/Arsenal" },
+      {
+        "id": "latin",
+        "name": "Inter",
+        "href": "https://fonts.google.com/specimen/Inter"
+      },
       {
         "id": "japanese",
-        "name": "Zen Kaku Gothic New",
-        "href": "https://fonts.google.com/specimen/Zen+Kaku+Gothic+New"
+        "name": "Noto Sans JP",
+        "href": "https://fonts.google.com/noto/specimen/Noto+Sans+JP"
       }
     ]
   },

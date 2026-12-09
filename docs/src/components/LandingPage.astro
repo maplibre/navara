@@ -387,7 +387,7 @@ const heroScenes = [
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Arsenal:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -645,8 +645,8 @@ const heroScenes = [
               the left flows through converging arrows into the globe the
               renderer draws on the right. Pieces are decorative (alt=""); the
               node titles/subs carry the meaning. */}
-          {/* Two grid rows: the titles sit in a shared head row and the visual
-              bodies (source pieces / arrows / globe) in a body row of fixed
+          {/* Three grid rows: the titles and subtitles sit in two shared head
+              rows and the visual bodies (source pieces / arrows / globe) in a body row of fixed
               height. Keeping the bodies in one aligned row is what lets the
               arrows converge on the globe's center regardless of how many lines
               each title wraps to. DOM order = the mobile (single-column) flow;
@@ -1834,7 +1834,7 @@ const heroScenes = [
       }
       .lp-link-icon {
         flex: none;
-        /* Arsenal / Zen Kaku glyphs sit low in the em box; drop the icon to
+        /* Inter / Noto Sans JP glyphs sit low in the em box; drop the icon to
            its optical center. */
         transform: translateY(1.5px);
       }
@@ -2079,7 +2079,7 @@ const heroScenes = [
         align-items: start;
       }
       .lp-h1 {
-        font: 700 68px/1.12 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 68px/1.12 "Inter", "Noto Sans JP", sans-serif;
         letter-spacing: -0.01em;
         color: var(--on-band);
       }
@@ -2148,10 +2148,12 @@ const heroScenes = [
         color: var(--acc-brand);
       }
 
-      /* Eyebrow labels */
+      /* Eyebrow labels: brand primary on light bands, the theme accent (the
+         brand secondary) on the primary band (.lp-arch), and the fixed brand
+         secondary over the gallery's screenshots (.lp-gallery-head). */
       .lp-eyebrow {
         font: 500 13px "IBM Plex Mono", monospace;
-        color: color-mix(in oklab, var(--acc), black 25%);
+        color: var(--pri-ink);
         letter-spacing: 0.12em;
       }
       .lp-eyebrow-center {
@@ -2162,7 +2164,7 @@ const heroScenes = [
       }
       .lp-h2 {
         margin: 10px 0 8px;
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
       }
 
       /* Why Navara */
@@ -2173,12 +2175,8 @@ const heroScenes = [
       }
       .lp-why-h2 {
         margin: 16px auto 0;
-        font: 700 64px/1.35 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 64px/1.35 "Inter", "Noto Sans JP", sans-serif;
         text-align: center;
-      }
-      .lp-why-h2 mark {
-        color: inherit;
-        background: linear-gradient(transparent 62%, var(--mark-why) 62%);
       }
       /* the four values are text-only — no rules, just columns and space,
          sitting close under the heading and close to the showcase below */
@@ -2375,10 +2373,10 @@ const heroScenes = [
         color: var(--on-dark);
         font-weight: 640;
         text-shadow:
-          0 0 7px var(--acc),
-          0 0 16px var(--acc),
-          0 0 30px color-mix(in oklab, var(--acc), transparent 35%),
-          0 0 48px color-mix(in oklab, var(--acc), transparent 60%);
+          0 0 7px var(--acc-brand),
+          0 0 16px var(--acc-brand),
+          0 0 30px color-mix(in oklab, var(--acc-brand), transparent 35%),
+          0 0 48px color-mix(in oklab, var(--acc-brand), transparent 60%);
       }
       .lp-api-node:focus-visible {
         outline: 2px solid var(--acc);
@@ -2449,15 +2447,15 @@ const heroScenes = [
         --astro-code-foreground: var(--on-dark);
         --astro-code-color-background: transparent;
         --astro-code-color-text: var(--on-dark);
-        --astro-code-token-keyword: color-mix(in oklab, var(--acc), white 20%);
-        --astro-code-token-function: color-mix(in oklab, var(--acc), white 40%);
-        --astro-code-token-string: color-mix(in oklab, var(--acc), white 60%);
-        --astro-code-token-string-expression: color-mix(in oklab, var(--acc), white 60%);
+        --astro-code-token-keyword: var(--acc);
+        --astro-code-token-function: var(--acc-brand);
+        --astro-code-token-string: color-mix(in oklab, var(--acc), white 50%);
+        --astro-code-token-string-expression: color-mix(in oklab, var(--acc), white 50%);
         --astro-code-token-constant: var(--on-dark);
         --astro-code-token-parameter: var(--on-dark-soft);
         --astro-code-token-punctuation: var(--on-dark-soft);
         --astro-code-token-comment: color-mix(in srgb, var(--on-dark) 45%, transparent);
-        --astro-code-token-link: color-mix(in oklab, var(--acc), white 20%);
+        --astro-code-token-link: var(--acc);
       }
       .lp-hello-code pre {
         margin: 0;
@@ -2515,14 +2513,14 @@ const heroScenes = [
         color: var(--acc);
       }
       .lp-arch .lp-h2 mark {
-        /* No highlighter here (unlike .lp-why-h2 mark) — just neutralise the
+        /* No highlighter: just neutralise the
            browser's default yellow mark so the phrase reads as plain text. */
         color: inherit;
         background: none;
       }
-      /* Diagram composed from the arch-* line-art SVGs. Two grid rows: a shared
-         head row (titles) and a fixed-height body row (source pieces → arrows →
-         globe). Isolating the bodies in one aligned row keeps the arrow
+      /* Diagram composed from the arch-* line-art SVGs. Three grid rows: a
+         shared title row, a shared subtitle row (each head spans both through a
+         subgrid) and a fixed-height body row (source pieces → arrows → globe). Isolating the bodies in one aligned row keeps the arrow
          convergence, the globe center and the middle source piece on one line,
          no matter how many lines each title wraps to. The arch-* strokes are
          re-inked to the on-band white below, so this reads as clean line art
@@ -2531,8 +2529,9 @@ const heroScenes = [
         --arch-body-h: clamp(320px, 36vw, 400px);
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(120px, 0.86fr) minmax(0, 1.3fr);
-        grid-template-rows: auto var(--arch-body-h);
+        grid-template-rows: auto auto var(--arch-body-h);
         grid-template-areas:
+          "shead .      rhead"
           "shead .      rhead"
           "sbody arrows rbody";
         column-gap: clamp(8px, 3vw, 48px);
@@ -2541,10 +2540,21 @@ const heroScenes = [
         margin: clamp(36px, 6vw, 72px) auto 0;
         color: var(--on-band);
       }
-      /* Titles sit at the bottom of the head row, just above their body. */
+      /* Each head spans a title row and a subtitle row shared by both heads
+         (subgrid), so the titles stay level and the subtitles start on one
+         line however many lines either wraps to. Titles sit at the bottom of
+         their row, subtitles at the top of theirs. */
       .lp-arch-head {
-        align-self: end;
+        display: grid;
+        grid-template-rows: subgrid;
+        row-gap: 10px;
         text-align: center;
+      }
+      .lp-arch-head .lp-arch-node-title {
+        align-self: end;
+      }
+      .lp-arch-head .lp-arch-node-sub {
+        align-self: start;
       }
       .lp-arch-head.is-source {
         grid-area: shead;
@@ -2561,9 +2571,13 @@ const heroScenes = [
         letter-spacing: -0.01em;
         line-height: 1.2;
         text-wrap: balance;
+        /* Japanese wraps between phrases, not inside a word: auto-phrase where
+           supported, keep-all (no break inside CJK runs) in WebKit. */
+        word-break: keep-all;
+        word-break: auto-phrase;
       }
       .lp-arch-node-sub {
-        margin: 10px 0 0;
+        margin: 0;
         font-size: clamp(13px, 1.1vw, 15px);
         line-height: 1.55;
         color: var(--on-band-soft);
@@ -2675,8 +2689,11 @@ const heroScenes = [
         background: linear-gradient(color-mix(in srgb, black 55%, transparent), transparent);
         pointer-events: none;
       }
+      /* The gallery head sits over the first screenshot under a black scrim,
+         neither of which follows the theme, so its label keeps the brand
+         secondary whatever the ?color preview does to --acc. */
       .lp-gallery-head .lp-eyebrow {
-        color: var(--acc);
+        color: var(--sec-brand);
       }
       /* Full-bleed image strip with a single overlay label spanning both the
          tutorial and example grids. */
@@ -2953,7 +2970,7 @@ const heroScenes = [
       }
       .lp-maplibre-h2 {
         margin: 14px 0 24px;
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
       }
       .lp-maplibre-copy {
         margin-bottom: 36px;
@@ -3068,7 +3085,7 @@ const heroScenes = [
         z-index: 1;
       }
       .lp-outro-h2 {
-        font: 700 48px "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 48px "Inter", "Noto Sans JP", sans-serif;
         color: var(--on-dark);
       }
       .lp-outro-ctas {
@@ -3281,7 +3298,7 @@ const heroScenes = [
         }
         /* Vertical flow on phones, mirroring the original SP diagram: source
            pieces in a row, converging arrows pointing down, then the globe.
-           Drop the desktop two-row grid so the cells auto-place down a single
+           Drop the desktop three-row grid so the cells auto-place down a single
            column in DOM order (head → pieces → arrows → head → globe). */
         .lp-arch-flow {
           /* The wider terrain sits on the left, so the pieces group reads as
@@ -3312,7 +3329,10 @@ const heroScenes = [
           grid-area: auto;
         }
         .lp-arch-head {
-          align-self: auto;
+          display: block;
+        }
+        .lp-arch-node-sub {
+          margin-top: 10px;
         }
         /* Grid with equal, freely-shrinking side tracks (minmax(0,1fr)) and an
            auto centre track keeps the middle piece (marker) exactly on the

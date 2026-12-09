@@ -93,8 +93,8 @@ const run = async () => {
   // outline and background stay dark.
   view.addFontFamily(
     await fetchFontFamilyFromCss(
-      "Arsenal",
-      "https://fonts.googleapis.com/css2?family=Arsenal:wght@700",
+      "Inter",
+      "https://fonts.googleapis.com/css2?family=Inter:wght@700",
     ),
   );
   const labelSource = view.addSource({
@@ -124,7 +124,7 @@ const run = async () => {
     type: "vector",
     source: labelSource,
     text: {
-      font: "Arsenal",
+      font: "Inter",
       color: new Color().setStyle("#ffffff"),
       size: 26,
       sizeInMeters: false,

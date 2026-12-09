@@ -28,7 +28,7 @@
   },
   "why": {
     "eyebrow": "WHY NAVARA",
-    "h2Html": "Complexity, made simple<br />and <mark>beautiful</mark>.",
+    "h2Html": "Complexity, made simple<br />and beautiful.",
     "values": [
       {
         "title": "High quality, instantly",
@@ -137,6 +137,14 @@
     },
     "h1": "Brand Assets",
     "lead": "The official Navara brand assets. Use them when you present Navara.",
+    "vi": {
+      "h2": "VI Guidelines",
+      "alt": "Cover of the Navara VI Guidelines",
+      "links": {
+        "en": "English PDF",
+        "ja": "Japanese PDF"
+      }
+    },
     "logos": {
       "h2": "Logos",
       "horizontal": "Horizontal logo",
