@@ -296,7 +296,8 @@ impl GltfPropertyTable {
             0 => ordinal,
             _ => {
                 let others = self.sets.len() - 1;
-                match *self.rows.get(ordinal * others + set - 1)? {
+                let index = ordinal.checked_mul(others)?.checked_add(set - 1)?;
+                match *self.rows.get(index)? {
                     NO_ROW => return None,
                     row => row as usize,
                 }
@@ -415,7 +416,8 @@ impl GltfPropertyTable {
     }
 }
 
-/// [`GltfPropertyTable::rows`] from the IDs of the vertices in order, laid
+/// [`GltfPropertyTable::rows`], as long as the largest ordinal reached needs,
+/// from the IDs of the vertices in order, laid
 /// out as `ids[i * set_count + set]` (a repeat of the previous vertex's IDs
 /// changes nothing, so it may be left out), [`NO_ROW`] for a set the vertex's
 /// primitive lacks: per ordinal (an ID of set 0 below `feature_count`), the
@@ -429,14 +431,22 @@ pub fn feature_id_rows(
     nulls: &[Option<u64>],
 ) -> (Vec<u32>, bool) {
     let others = set_count - 1;
-    let mut rows = vec![NO_ROW; feature_count * others];
+    // Grown to the ordinals the vertices reach: `feature_count` comes from
+    // the glTF and may be far larger than its data.
+    let mut rows = Vec::new();
     let mut crossing = false;
     for vertex in ids.chunks_exact(set_count) {
         let ordinal = vertex[0] as usize;
         if ordinal >= feature_count || nulls[0] == Some(ordinal as u64) {
             continue;
         }
-        let ordinal_rows = &mut rows[ordinal * others..(ordinal + 1) * others];
+        let Some(end) = (ordinal + 1).checked_mul(others) else {
+            continue;
+        };
+        if rows.len() < end {
+            rows.resize(end, NO_ROW);
+        }
+        let ordinal_rows = &mut rows[end - others..end];
         for ((row, &id), null) in ordinal_rows.iter_mut().zip(&vertex[1..]).zip(&nulls[1..]) {
             if id == NO_ROW || *null == Some(id.into()) {
                 continue;
@@ -448,6 +458,7 @@ pub fn feature_id_rows(
             }
         }
     }
+    rows.shrink_to_fit();
     (rows, crossing)
 }
 
@@ -1200,6 +1211,17 @@ mod gltf_property_table_tests {
         assert_eq!(props["floor"]["kind"].as_u64(), Some(7));
     }
 
+    /// The rows grow with the ordinals the vertices reach, not with the
+    /// declared feature count, which a few bytes of glTF can make huge.
+    #[test]
+    fn rows_are_as_long_as_the_ordinals_the_vertices_reach() {
+        let (rows, _) = feature_id_rows(&[0, 1, 5, 2], 2, 0xff_ffff, &[None; 2]);
+        assert_eq!(rows.len(), 6);
+        assert_eq!(rows[5], 2);
+        let (rows, _) = feature_id_rows(&[], 3, 0xff_ffff, &[None; 3]);
+        assert!(rows.is_empty());
+    }
+
     /// Fine features with, per coarser set, the parent each one sits in, and
     /// the fine ID of each vertex (some features have no vertex).
     fn nested_sets() -> impl Strategy<Value = (usize, Vec<Vec<u32>>, Vec<u32>)> {
@@ -1239,10 +1261,27 @@ mod gltf_property_table_tests {
             for ordinal in 0..fine {
                 let has_vertex = fine_ids.contains(&(ordinal as u32));
                 for (set, parent) in parents.iter().enumerate() {
-                    let row = rows[ordinal * parents.len() + set];
+                    let row = rows.get(ordinal * parents.len() + set).copied().unwrap_or(NO_ROW);
                     prop_assert_eq!(row, if has_vertex { parent[ordinal] } else { NO_ROW });
                 }
             }
+        }
+
+        /// Leaving out a vertex whose IDs repeat the previous vertex's, as the
+        /// frontend does, changes neither the rows nor the crossing flag.
+        #[test]
+        fn repeated_vertices_change_nothing(
+            vertices in prop::collection::vec(prop::collection::vec(0u32..6, 3), 0..80),
+        ) {
+            let ids: Vec<u32> = vertices.concat();
+            let mut kept: Vec<u32> = Vec::new();
+            for vertex in &vertices {
+                if !kept.ends_with(vertex) {
+                    kept.extend(vertex);
+                }
+            }
+            let nulls = [None, Some(5), None];
+            prop_assert_eq!(feature_id_rows(&ids, 3, 5, &nulls), feature_id_rows(&kept, 3, 5, &nulls));
         }
 
         /// A vertex giving an ordinal another parent than an earlier vertex

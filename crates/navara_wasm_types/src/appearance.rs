@@ -2508,6 +2508,9 @@ pub struct ModelInternalMaterial {
     #[wasm_bindgen(getter_with_clone, js_name = gltfFeatureIdLabels)]
     #[serde(rename = "gltfFeatureIdLabels")]
     pub gltf_feature_id_labels: Option<Vec<String>>,
+    #[wasm_bindgen(getter_with_clone, js_name = gltfFeatureIdTables)]
+    #[serde(rename = "gltfFeatureIdTables")]
+    pub gltf_feature_id_tables: Option<Vec<u32>>,
 }
 
 impl<'a> From<&'a navara_material::ModelInternalMaterial> for ModelInternalMaterial {
@@ -2527,6 +2530,7 @@ impl<'a> From<&'a navara_material::ModelInternalMaterial> for ModelInternalMater
             gltf_feature_ids: value.gltf_feature_ids,
             gltf_property_table: value.gltf_property_table,
             gltf_feature_id_labels: value.gltf_feature_id_labels.clone(),
+            gltf_feature_id_tables: value.gltf_feature_id_tables.clone(),
         }
     }
 }
@@ -2548,6 +2552,7 @@ impl From<ModelInternalMaterial> for navara_material::ModelInternalMaterial {
             gltf_feature_ids: value.gltf_feature_ids,
             gltf_property_table: value.gltf_property_table,
             gltf_feature_id_labels: value.gltf_feature_id_labels,
+            gltf_feature_id_tables: value.gltf_feature_id_tables,
         }
     }
 }

@@ -126,8 +126,9 @@ Features are those of the set with the most features, so picking and styling act
 
 - Sets combine only when they nest: every feature of the finest set lies within one feature of each other set. Otherwise a warning is logged, and a feature reads the row of the first vertex it has.
 - A set read from a feature ID texture can be read alone, but is skipped with a warning when several sets are named.
-- A primitive without the set that gives the features has no features. `EXT_instance_features` is not read while `featureIdLabels` is set.
-- `source.update({ featureIdLabels })` reloads the tiles. An update that omits `featureIdLabels` keeps the current value, so to go back to the first set of each primitive, add the source again without it.
+- A label names the set that indexes the property table of its first declaration in the tile. A primitive whose set of that label indexes another table does not have the set.
+- A primitive without the set that gives the features has no features, and neither do the vertices whose ID in it is its `nullFeatureId`. `EXT_instance_features` is not read while `featureIdLabels` is set.
+- `source.update({ featureIdLabels })` reloads the tiles. `[]` reads the first set of each primitive, as omitting `featureIdLabels` does, so `source.update({ featureIdLabels: [] })` goes back to it. An update that omits `featureIdLabels` keeps the current value.
 
 ## Metadata
 

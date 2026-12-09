@@ -74,7 +74,7 @@ view.addSource({
 - A set is named by `label`, or `featureId_N` (index in the primitive's `featureIds`) when unlabeled. The labels live only in each tile's glTF (not `tileset.json`): read them from `featureCreated`'s `content.featureIdSets` (`{ label, featureCount }[]`, every declared set whatever is selected).
 - With `featureIdLabels`, properties are **nested per label even for one set** (`properties.building.height`); `readFilteredFeatureProperties` keys are `"<label>"` (the set's row) or `"<label>.<property>"`.
 - Features are those of the set with the most features; the other sets' rows ride along. Sets must nest (crossing sets warn and read the first vertex's row); a feature ID _texture_ set works only alone.
-- `EXT_instance_features` is not read while `featureIdLabels` is set. `source.update({ featureIdLabels })` reloads the tiles, but omitting it keeps the value: re-add the source to return to the default.
+- `EXT_instance_features` is not read while `featureIdLabels` is set. A label means the set indexing its first declaration's table; a primitive whose same-label set indexes another table lacks it. `source.update({ featureIdLabels })` reloads the tiles; `[]` = the default (first set per primitive, flat), so `update({ featureIdLabels: [] })` returns to it, while omitting the key keeps the value.
 
 ## Update / delete semantics (easy to get wrong)
 

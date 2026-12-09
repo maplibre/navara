@@ -198,6 +198,7 @@ fn read_pnts(pnts: &[u8]) -> Option<(ModelInternalMaterial, Vec3, usize)> {
         gltf_feature_ids: false,
         gltf_property_table: None,
         gltf_feature_id_labels: None,
+        gltf_feature_id_tables: None,
     };
     Some((internal, positions_center, binary_offset + binary.len()))
 }

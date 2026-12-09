@@ -249,6 +249,34 @@ describe("featureIndexAttribute", () => {
       ).toBeUndefined();
     });
 
+    it("gives no feature IDs to a set of the label indexing another table", () => {
+      const mesh = buildingsAndParts();
+
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["building"],
+          tables: [1],
+        }),
+      ).toBeUndefined();
+      expect(
+        featureIndexAttribute(mesh, {
+          propertyTable: undefined,
+          labels: ["building"],
+          tables: [0],
+        }),
+      ).toBe(mesh.geometry.attributes._feature_id_0);
+      expect(
+        Array.from(
+          vertexFeatureIds(mesh, {
+            propertyTable: undefined,
+            labels: ["featureId_1", "building"],
+            tables: [1, 7],
+          }) ?? [],
+        ),
+      ).toEqual([4, NO_FEATURE_ID, 5, NO_FEATURE_ID, 6, NO_FEATURE_ID]);
+    });
+
     it("reads mesh features even on an instanced mesh", () => {
       const g = geometry();
       g.setAttribute("_feature_id_0", attribute([0, 1, 2]));

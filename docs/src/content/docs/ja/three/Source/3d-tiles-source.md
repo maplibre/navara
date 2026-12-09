@@ -126,8 +126,9 @@ layer.on("featureCreated", ({ evaluator }) => {
 
 - セットを組み合わせられるのは、セットが入れ子になっている場合だけです。つまり、最も細かいセットの各フィーチャーが、ほかの各セットのいずれか 1 つのフィーチャーに含まれる必要があります。そうでない場合は警告を出し、フィーチャーは最初の頂点が持つ行を読み取ります。
 - feature ID テクスチャで定義されたセットは、単独なら読み取れますが、複数のセットを指定したときは警告を出してスキップします。
-- フィーチャーを決めるセットを持たないプリミティブには、フィーチャーがありません。`featureIdLabels` を指定している間は `EXT_instance_features` を読みません。
-- `source.update({ featureIdLabels })` でタイルを読み込み直します。`featureIdLabels` を省いた update は現在の値を保つので、プリミティブごとの最初のセットに戻すには、`featureIdLabels` なしで Source を追加し直してください。
+- label が指すのは、タイル内でその label が最初に宣言されたときのプロパティテーブルを引くセットです。同じ label のセットが別のテーブルを引くプリミティブには、そのセットはないものとします。
+- フィーチャーを決めるセットを持たないプリミティブにはフィーチャーがなく、そのセットの ID が `nullFeatureId` の頂点もフィーチャーになりません。`featureIdLabels` を指定している間は `EXT_instance_features` を読みません。
+- `source.update({ featureIdLabels })` でタイルを読み込み直します。`[]` は `featureIdLabels` を省いたときと同じくプリミティブごとの最初のセットを読むので、`source.update({ featureIdLabels: [] })` で元に戻せます。`featureIdLabels` を省いた update は現在の値を保ちます。
 
 ## メタデータ
 

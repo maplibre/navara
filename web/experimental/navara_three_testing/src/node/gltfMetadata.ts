@@ -305,8 +305,9 @@ export function accessorScalars(
  * What a feature of a glTF reads under a source's `featureIdLabels`: one
  * object per distinct combination of IDs that a vertex carries, holding for
  * each named set of its primitive (by `label`, else `featureId_N` for the
- * `N`th) the row of that set's property table, without a set whose ID is its
- * `nullFeatureId` or past its table. Sets read from a texture join no other,
+ * `N`th, of the table its first declaration indexes) the row of that set's
+ * property table, without a set whose ID is its `nullFeatureId` or past its
+ * table. Sets read from a texture join no other,
  * and a primitive whose IDs cannot be read lands in `undecoded`.
  */
 export function labeledFeatureRows(
@@ -317,16 +318,28 @@ export function labeledFeatureRows(
   const rows = new Map<string, Record<string, unknown>>();
   const undecoded: string[] = [];
   const named = (label: string) => labels === "all" || labels.includes(label);
-  (doc.json.meshes ?? []).forEach((mesh: Json, m: number) => {
-    (mesh.primitives ?? []).forEach((p: Json, i: number) => {
-      const sets = (
-        (p.extensions?.EXT_mesh_features?.featureIds ?? []) as Json[]
-      )
-        .map((set, n): Json => ({
-          ...set,
-          label: set.label ?? `featureId_${n}`,
-        }))
-        .filter((set) => named(set.label));
+  const labeled = (p: Json): Json[] =>
+    ((p.extensions?.EXT_mesh_features?.featureIds ?? []) as Json[]).map(
+      (set, n): Json => ({ ...set, label: set.label ?? `featureId_${n}` }),
+    );
+  const primitives = ((doc.json.meshes ?? []) as Json[]).map(
+    (mesh) => (mesh.primitives ?? []) as Json[],
+  );
+  // A label's first declaration gives its table; one of another table is
+  // not that set.
+  const firstTable = new Map<string, number | undefined>();
+  for (const p of primitives.flat()) {
+    for (const set of labeled(p)) {
+      if (!firstTable.has(set.label))
+        firstTable.set(set.label, set.propertyTable);
+    }
+  }
+  primitives.forEach((prims, m) => {
+    prims.forEach((p, i) => {
+      const sets = labeled(p).filter(
+        (set) =>
+          named(set.label) && set.propertyTable === firstTable.get(set.label),
+      );
       const combined = sets.length > 1;
       const idsOf = (set: Json): number[] | undefined => {
         if (set.texture !== undefined) return undefined;

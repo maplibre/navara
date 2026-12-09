@@ -228,7 +228,8 @@ impl<'a> GlbSchemaParser<'a> {
 
     /// The `EXT_mesh_features` sets `labels` selects, in declaration order.
     /// The first declaration of a label gives its property table, texture and
-    /// null feature ID, since the label names one set across primitives.
+    /// null feature ID, since the label names one set across primitives; a
+    /// declaration of the label that indexes another table is not that set.
     pub fn feature_id_sets(&self, labels: &FeatureIdLabels) -> Vec<FeatureIdSet> {
         let declarations = self
             .json
@@ -259,7 +260,9 @@ impl<'a> GlbSchemaParser<'a> {
             let feature_count = set.get("featureCount").and_then(Value::as_u64).unwrap_or(0);
             let feature_count = feature_count.min(MAX_FEATURE_COUNT.into()) as u32;
             if let Some(known) = sets.iter_mut().find(|s| s.label == label) {
-                known.feature_count = known.feature_count.max(feature_count);
+                if known.property_table == property_table_of(set) {
+                    known.feature_count = known.feature_count.max(feature_count);
+                }
                 continue;
             }
             sets.push(FeatureIdSet {
@@ -1344,6 +1347,29 @@ mod tests {
                 },
             ]
         );
+    }
+
+    /// A label names the set of the table its first declaration indexes; a
+    /// primitive whose set of that label indexes another table does not use
+    /// it, so its feature count does not count.
+    #[test]
+    fn a_label_counts_only_the_declarations_of_its_first_table() {
+        let parser = make_parser_from_json(json!({
+            "meshes": [{
+                "primitives": [
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 2, "attribute": 0, "propertyTable": 0 }
+                    ] } } },
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 9, "attribute": 0, "propertyTable": 1 }
+                    ] } } }
+                ]
+            }]
+        }));
+        let sets = parser.feature_id_sets(&FeatureIdLabels::All);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].property_table, Some(0));
+        assert_eq!(sets[0].feature_count, 2);
     }
 
     #[test]

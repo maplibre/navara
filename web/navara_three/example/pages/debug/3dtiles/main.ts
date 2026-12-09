@@ -254,7 +254,11 @@ function loadSelected(keepLabels = false) {
   if (!keepLabels) {
     params.featureIdLabels = formatFeatureIdLabels(ds.featureIdLabels);
   }
-  history.replaceState(null, "", `?ds=${encodeURIComponent(params.dataset)}`);
+  const search = new URLSearchParams({ ds: params.dataset });
+  if (keepLabels && params.featureIdLabels) {
+    search.set("labels", params.featureIdLabels);
+  }
+  history.replaceState(null, "", `?${search}`);
   void load(ds.url, ds.note);
 }
 
@@ -350,8 +354,8 @@ function addFeatureIdSwitches(
         })
         .on("change", () => {
           if (syncingSwitches) return;
-          // Out of the handler: applying can reload the page's layer, which
-          // disposes this binding while Tweakpane still dispatches to it.
+          // Out of the handler: applying refreshes the switches, which must
+          // not fire their handlers again inside Tweakpane's dispatch.
           queueMicrotask(applyFeatureIdSwitches);
         }),
     );
@@ -376,9 +380,8 @@ function applyFeatureIdSwitches() {
 }
 
 /**
- * Applies `featureIdLabels` through `source.update`, which reloads the tiles.
- * An update keeps the labels it omits, so returning to the default sets
- * reloads the source.
+ * Applies `featureIdLabels` through `source.update`, which reloads the tiles;
+ * none (`[]`) returns to the default sets.
  */
 function setFeatureIdLabels(text: string) {
   if (text === appliedLabels) return;
@@ -394,9 +397,10 @@ function setFeatureIdLabels(text: string) {
   params.picked = "";
   pickedBatchId = undefined;
   pane.refresh();
-  if (labels !== undefined && source) {
+  if (source) {
     params.features = 0;
-    source.update({ featureIdLabels: labels });
+    // `[]` returns to the default sets.
+    source.update({ featureIdLabels: labels ?? [] });
     // Holds settle() back until the engine has applied the update, after
     // which the reloading tiles keep the view from idling. A load in flight
     // already holds it back, and a new sequence would make that load stale.
@@ -406,8 +410,6 @@ function setFeatureIdLabels(text: string) {
         requestAnimationFrame(() => loads.settle(seq)),
       );
     }
-  } else if (loaded) {
-    void load(loaded.url, loaded.note);
   }
 }
 

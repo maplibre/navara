@@ -52,7 +52,15 @@ export type GltfFeatureIds = {
    * each primitive reads its first set.
    */
   labels?: readonly string[];
+  /**
+   * The property table of each of `labels`, {@link NO_TABLE} for none: a
+   * primitive's set of the label that indexes another table is not that set.
+   */
+  tables?: readonly number[];
 };
+
+/** A `tables` entry for a set without a property table. */
+export const NO_TABLE = 0xffffffff;
 
 /** The feature ID mapping of glTF content, from its internal material. */
 export function gltfFeatureIdsOf(
@@ -61,6 +69,7 @@ export function gltfFeatureIdsOf(
         gltfFeatureIds: boolean;
         gltfPropertyTable?: number;
         gltfFeatureIdLabels?: string[];
+        gltfFeatureIdTables?: Uint32Array | number[];
       }
     | undefined,
 ): GltfFeatureIds | undefined {
@@ -68,22 +77,29 @@ export function gltfFeatureIdsOf(
     ? {
         propertyTable: internal.gltfPropertyTable,
         labels: internal.gltfFeatureIdLabels,
+        tables: internal.gltfFeatureIdTables
+          ? Array.from(internal.gltfFeatureIdTables)
+          : undefined,
       }
     : undefined;
 }
 
 /**
  * The `EXT_mesh_features` set of the primitive named `label`: its `label`,
- * or `featureId_N` with `N` its index, as CesiumJS names it.
+ * or `featureId_N` with `N` its index, as CesiumJS names it. With `table`,
+ * only a set indexing that property table ({@link NO_TABLE} for none).
  */
 function labeledFeatureIdSet(
   object: Object3D,
   label: string,
+  table: number | undefined,
 ): FeatureIdSet | undefined {
   const extensions = object.userData.gltfExtensions as
     Record<string, { featureIds?: FeatureIdSet[] } | undefined> | undefined;
   return extensions?.EXT_mesh_features?.featureIds?.find(
-    (set, index) => (set.label ?? `featureId_${index}`) === label,
+    (set, index) =>
+      (set.label ?? `featureId_${index}`) === label &&
+      (table === undefined || (set.propertyTable ?? NO_TABLE) === table),
   );
 }
 
@@ -133,7 +149,7 @@ export function featureIdTextureSet(
     const set =
       labels[0] === undefined
         ? undefined
-        : labeledFeatureIdSet(mesh, labels[0]);
+        : labeledFeatureIdSet(mesh, labels[0], gltfFeatureIds.tables?.[0]);
     return readsTexture(set) ? set : undefined;
   }
   if (mesh instanceof InstancedMesh && instanceFeatureIdSet(mesh)) {
@@ -171,7 +187,10 @@ export function featureIndexAttribute(
   if (labels) {
     return labels[0] === undefined
       ? undefined
-      : vertexIds(mesh, labeledFeatureIdSet(mesh, labels[0]));
+      : vertexIds(
+          mesh,
+          labeledFeatureIdSet(mesh, labels[0], gltfFeatureIds.tables?.[0]),
+        );
   }
   const instanceSet =
     mesh instanceof InstancedMesh ? instanceFeatureIdSet(mesh) : undefined;
@@ -234,8 +253,9 @@ export function vertexFeatureIds(
 ): Uint32Array | undefined {
   const labels = gltfFeatureIds?.labels;
   if (!labels || labels.length < 2) return undefined;
-  const sets = labels.map((label) =>
-    vertexIds(mesh, labeledFeatureIdSet(mesh, label)),
+  const tables = gltfFeatureIds?.tables;
+  const sets = labels.map((label, i) =>
+    vertexIds(mesh, labeledFeatureIdSet(mesh, label, tables?.[i])),
   );
   if (!sets[0]) return undefined;
   const count = vertexCount(mesh.geometry);

@@ -1362,6 +1362,10 @@ pub struct ModelInternalMaterial {
     /// (`featureIdLabels`), the one giving the batch IDs first; `None` reads
     /// the default sets.
     pub gltf_feature_id_labels: Option<Vec<String>>,
+    /// The property table of each of `gltf_feature_id_labels`, `u32::MAX`
+    /// for none: a primitive's set of the label indexing another table is not
+    /// that set.
+    pub gltf_feature_id_tables: Option<Vec<u32>>,
 }
 
 /// Where the points of a PNTS tile sit in its bin, which is the whole tile.

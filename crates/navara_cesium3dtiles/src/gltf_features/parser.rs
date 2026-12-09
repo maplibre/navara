@@ -54,15 +54,28 @@ impl TileContentParser for GltfFeaturesParser {
             None => default_set(&glb_parser),
         };
 
-        // Generate global batch IDs from active feature set
+        // Generate global batch IDs from active feature set. With labels, the
+        // feature-giving set's null ID is no feature: 0 leaves it unpicked.
+        let primary_null = labeled
+            .then(|| sets.first().and_then(|set| set.null_feature_id))
+            .flatten();
         let mut global_batch_ids = Vec::with_capacity(feature_count as usize);
-        for _ in 0..feature_count {
-            let g_id = ctx.batch_table.gen_global_batch_id().unwrap_or(0);
+        for ordinal in 0..feature_count {
+            let g_id = if primary_null == Some(ordinal.into()) {
+                0
+            } else {
+                ctx.batch_table.gen_global_batch_id().unwrap_or(0)
+            };
             global_batch_ids.push(g_id);
         }
 
         let gltf_feature_id_labels =
             labeled.then(|| sets.iter().map(|set| set.label.clone()).collect());
+        let gltf_feature_id_tables = labeled.then(|| {
+            sets.iter()
+                .map(|set| set.property_table.map_or(u32::MAX, |table| table as u32))
+                .collect()
+        });
 
         // Extract and register property tables if available
         let feature_batch_id = if feature_count > 0 {
@@ -124,6 +137,7 @@ impl TileContentParser for GltfFeaturesParser {
                         gltf_feature_ids: true,
                         gltf_property_table: property_table_index.map(|index| index as u32),
                         gltf_feature_id_labels,
+                        gltf_feature_id_tables,
                     });
                 },
             )),
@@ -197,6 +211,8 @@ fn labeled_sets(glb: &GlbSchemaParser, labels: &FeatureIdLabels) -> Exposed {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use navara_buffer_store::BufferStore;
+    use navara_feature_component::batch::BatchTable;
     use serde_json::json;
 
     fn parser(feature_ids: serde_json::Value) -> GlbSchemaParser<'static> {
@@ -213,6 +229,55 @@ mod tests {
 
     fn labels(exposed: &Exposed) -> Vec<&str> {
         exposed.sets.iter().map(|set| set.label.as_str()).collect()
+    }
+
+    /// A minimal GLB of `json` alone, without a BIN chunk.
+    fn glb(json: serde_json::Value) -> Vec<u8> {
+        let mut text = json.to_string().into_bytes();
+        while !text.len().is_multiple_of(4) {
+            text.push(b' ');
+        }
+        let mut out = Vec::new();
+        out.extend_from_slice(b"glTF");
+        out.extend_from_slice(&2u32.to_le_bytes());
+        out.extend_from_slice(&((12 + 8 + text.len()) as u32).to_le_bytes());
+        out.extend_from_slice(&(text.len() as u32).to_le_bytes());
+        out.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+        out.extend_from_slice(&text);
+        out
+    }
+
+    // standard: EXT_mesh_features "Feature ID" (nullFeatureId)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    /// With labels, the feature-giving set's null ID gets no global batch
+    /// ID, so its vertices are no feature to pick or style.
+    #[test]
+    fn the_primary_null_id_gets_no_global_batch_id() {
+        let mut buf = BufferStore::default();
+        let mut batch_table = BatchTable::default();
+        let requester_handle = buf.new_u8(glb(json!({
+            "asset": { "version": "2.0" },
+            "meshes": [{ "primitives": [{ "extensions": { "EXT_mesh_features": { "featureIds": [
+                { "label": "part", "featureCount": 3, "attribute": 0, "nullFeatureId": 1 }
+            ] } } }] }]
+        })));
+        let labels = FeatureIdLabels::All;
+        let mut ctx = ParseContext {
+            buf: &mut buf,
+            batch_table: &mut batch_table,
+            requester_handle,
+            layer_id: "layer",
+            tile_transform: None,
+            tile_aabb: None,
+            tileset_schema: None,
+            feature_id_labels: Some(&labels),
+        };
+        let parsed = GltfFeaturesParser::parse(&mut ctx).unwrap();
+
+        let ids = buf.get_u32(&parsed.global_batch_ids.handle).unwrap();
+        assert_eq!(ids.len(), 3);
+        assert_eq!(ids[1], 0);
+        assert!(ids[0] != 0 && ids[2] != 0);
     }
 
     /// Labels the source did not select are listed too.

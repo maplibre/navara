@@ -591,14 +591,16 @@ impl TerrainSourceLayerDescription {
 }
 
 /// `featureIdLabels` of a `3d-tiles` source; an update without it keeps the
-/// previous value.
+/// previous value, and `[]` selects the default sets, as omitting it does.
 fn feature_id_labels(
     value: Option<FeatureIdLabelsDescription>,
     old: Option<&Tiles3dSource>,
 ) -> Option<FeatureIdLabels> {
-    value
-        .map(Into::into)
-        .or_else(|| old.and_then(|o| o.feature_id_labels.clone()))
+    match value {
+        Some(FeatureIdLabelsDescription::Labels(labels)) if labels.is_empty() => None,
+        Some(value) => Some(value.into()),
+        None => old.and_then(|o| o.feature_id_labels.clone()),
+    }
 }
 
 /// A `geojson` source's `buffer`: clamped to 0..=512 and rounded to 1/8
@@ -1138,6 +1140,9 @@ mod tests {
             Some(FeatureIdLabels::All)
         );
         assert_eq!(feature_id_labels(None, None), None);
+        // `[]` returns to the default sets, also over a previous selection.
+        let none = FeatureIdLabelsDescription::Labels(Vec::new());
+        assert_eq!(feature_id_labels(Some(none), Some(&old)), None);
     }
 
     /// standard: MapLibre Style Spec sources geojson buffer (0-512 pixels of

@@ -329,6 +329,33 @@ describe("labeledFeatureRows", () => {
     ).toStrictEqual([{ building: { h: 10 } }, {}]);
   });
 
+  it("reads a label only where it indexes the table of its first declaration", async () => {
+    const { doc, tables } = await decode();
+    // A second primitive whose unlabeled set indexes table 0, while
+    // featureId_1 first indexes table 1.
+    const [first] = doc.json.meshes[0].primitives;
+    doc.json.meshes[0].primitives.push({
+      attributes: first.attributes,
+      extensions: {
+        EXT_mesh_features: {
+          featureIds: [
+            first.extensions.EXT_mesh_features.featureIds[0],
+            { attribute: 1, propertyTable: 0 },
+          ],
+        },
+      },
+    });
+
+    expect(labeledFeatureRows(doc, tables, ["featureId_1"]).rows).toStrictEqual(
+      [
+        { featureId_1: { k: 5 } },
+        { featureId_1: { k: 6 } },
+        { featureId_1: { k: 7 } },
+        { featureId_1: { k: 8 } },
+      ],
+    );
+  });
+
   it("lists a primitive whose IDs it cannot read", async () => {
     const { doc, tables } = await decode();
     const texture = labeledFeatureRows(doc, tables, ["facade"]);
