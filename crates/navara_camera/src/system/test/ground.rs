@@ -243,36 +243,115 @@ fn a_tilt_with_nothing_measured_just_above_the_sea_floor_turns_about_the_floor()
 }
 
 /// The ground measured stays the ground under the camera while the camera
-/// stands within 10 m sideways of where it was measured, or within the
-/// height above the ground it was measured from when larger, however far it
-/// moved up or down; farther, it is unknown.
+/// stands within 10 m sideways of where it was measured, however far it
+/// moved up or down; farther (a programmatic move in the frame), it is
+/// unknown, however high above the ground it was measured from.
 #[test]
-fn the_ground_measured_holds_within_the_height_it_was_measured_from() {
+fn the_ground_measured_holds_within_ten_meters_sideways() {
     let at = CRS::Geographic.to_vec3(
         WGS84_64,
-        Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, SEA_FLOOR + 50.),
+        Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, SEA_FLOOR + 5000.),
         0.,
     );
     let lle = vec3_to_xyz(at).to_lle(WGS84_64);
     let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(lle));
     let east = Vec3::Z.cross(up).normalize();
-    let measured = |height: f64, at: Vec3| CameraGround {
-        height: Some(height),
+    let ground = CameraGround {
+        height: Some(SEA_FLOOR),
         at,
     };
     let under = |ground: CameraGround, offset: Vec3| {
         super::super::ground_under(&ground, &Transform::from_translation(at + offset))
     };
-    let ground = measured(SEA_FLOOR, at);
     assert_eq!(under(ground, up * 1000.), Some(SEA_FLOOR));
-    assert_eq!(under(ground, -up * 30.), Some(SEA_FLOOR));
-    assert_eq!(under(ground, east * 40.), Some(SEA_FLOOR));
-    assert_eq!(under(ground, east * 60.), None);
-    // Measured 1 m above the ground: 10 m sideways.
-    let low = measured(SEA_FLOOR + 49., at);
-    assert_eq!(under(low, east * 9.), Some(SEA_FLOOR + 49.));
-    assert_eq!(under(low, east * 11.), None);
+    assert_eq!(under(ground, -up * 4000.), Some(SEA_FLOOR));
+    assert_eq!(under(ground, east * 9.), Some(SEA_FLOOR));
+    assert_eq!(under(ground, east * 11.), None);
+    assert_eq!(under(ground, east * 4500.), None);
     assert_eq!(under(CameraGround::default(), Vec3::ZERO), None);
+}
+
+/// A `setCamera` 4.5 km sideways, from 5,000 m above the sea floor onto
+/// 100 m above the ridge's crest, with a wheel notch with nothing measured in
+/// the same frame: the ground left behind, 5 km below the camera it was
+/// measured from, does not scale the zoom (it moved 2,225 m); the ellipsoid
+/// stands in until the ground under the new place is measured.
+#[test]
+fn a_jump_from_high_above_the_ground_does_not_keep_the_ground_left_behind() {
+    let start = set_camera(RIDGE_LNG + 0.05, SEA_FLOOR + 5000., -41.);
+    let jump = set_camera(RIDGE_LNG, 1600., -41.);
+    let mut placed_rig = rig_over(SEA_RIDGE, start);
+    placed_rig.controller().enable_collision_detection = false;
+    placed_rig.frame(1000. / 60.);
+    placed_rig.app.world_mut().write_message(jump);
+    placed_rig.frame(1000. / 60.);
+    let placed = placed_rig.camera();
+
+    let mut rig = rig_over(SEA_RIDGE, start);
+    rig.controller().enable_collision_detection = false;
+    rig.frame(1000. / 60.);
+    rig.app.world_mut().write_message(jump);
+    rig.send_zoom_point(None);
+    rig.send_wheel(-100.);
+    rig.frame(1000. / 60.);
+    let step = {
+        let mut inertias = rig.app.world_mut().query::<&CameraInertia>();
+        inertias.single(rig.app.world()).expect("one camera").zoom
+    };
+    let near = rig.near();
+    let (to_ellipsoid, _) =
+        line_raised_ellipsoid_crossings(placed.translation, placed.forward(), 0.)
+            .expect("the view ray misses the ellipsoid");
+    let expected = ZOOM_REFERENCE_FRACTION * (to_ellipsoid - near);
+    assert!(
+        (step.abs() - expected).abs() < 1e-3 * expected,
+        "the zoom in the frame of the jump stepped {step} m, expected {expected} m (the ellipsoid)"
+    );
+}
+
+/// A non-finite height in a camera event places the camera 1 m above the
+/// ellipsoid, with and without a terrain layer: with one it left the camera
+/// at NaN (a debug build panicked).
+#[test]
+fn a_non_finite_height_places_the_camera_a_meter_above_the_ellipsoid() {
+    for terrain in [false, true] {
+        let mut rig = rig_over(
+            Ground::Flat(SEA_FLOOR),
+            set_camera(TOKYO_BAY.0, 2000., -41.),
+        );
+        rig.controller().has_terrain = terrain;
+        rig.controller().enable_collision_detection = false;
+        rig.frame(1000. / 60.);
+        rig.app
+            .world_mut()
+            .write_message(set_camera(TOKYO_BAY.0, FloatType::NAN, -41.));
+        rig.frame(1000. / 60.);
+        let camera = rig.camera();
+        assert!(
+            camera.translation.is_finite() && (height(&camera) - 1.).abs() < 1e-6,
+            "terrain layer {terrain}: the camera stands at {:?}",
+            camera.translation
+        );
+    }
+}
+
+/// Looking past the ground with a surface measured ahead (a facade 300 m
+/// ahead, 5 degrees up, 50 m above land 1,650 m above the ellipsoid), a
+/// zoom-out moves the camera back and down by its share of the nearer of
+/// that surface and the ground straight down: 50 m, not the 1,700 m down
+/// to the ellipsoid.
+#[test]
+fn a_zoom_out_looking_past_the_ground_is_bounded_by_the_ground_below() {
+    for on in [true, false] {
+        let mut rig = rig_over(Ground::Flat(1650.), set_camera(TOKYO_BAY.0, 1700., 5.));
+        rig.controller().enable_collision_detection = on;
+        rig.frame(1000. / 60.);
+        let camera = rig.camera();
+        let down = height(&camera) - 1650.;
+        rig.send_zoom_point(Some(camera.translation + camera.forward() * 300.));
+        let (before, after) = rig.wheel(100., 60.);
+        assert_notch_of(moved_forward(&before, &after), down, collision(on));
+    }
 }
 
 /// With collision detection, the camera shown counts, not the pose asked

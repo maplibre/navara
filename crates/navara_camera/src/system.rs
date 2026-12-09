@@ -141,7 +141,8 @@ pub fn update(
                         heading: heading.unwrap_or(current_heading),
                         pitch: pitch.unwrap_or(current_pitch),
                     };
-                    let Some(pose) = fit.solve(&window, frustum) else {
+                    let Some(pose) = fit.solve(&window, frustum, controller.lowest_set_height())
+                    else {
                         flight.ended.push(navara_event_store::CameraFlightEnded {
                             id,
                             completed: false,
@@ -180,7 +181,7 @@ pub fn update(
                 .fit
                 .as_ref()
                 .filter(|fit| flight.current_id() == Some(fit.id))
-                .and_then(|fit| fit.solve(&window, frustum));
+                .and_then(|fit| fit.solve(&window, frustum, controller.lowest_set_height()));
             if let Some(pose) = refit {
                 flight.retarget(pose.position);
             }
@@ -1253,23 +1254,27 @@ fn over_reference(
 
 /// The height of the ground measured under the camera ([`CameraGround`])
 /// while a camera at `transform` stands within [`GROUND_REACH`] sideways of
-/// where it was measured, or within the height above the ground it was
-/// measured from when that is larger: a frame of a gesture, of its inertia
-/// or of auto-rotation moves the camera less, while a programmatic move (a
-/// `setCamera`, a flight) takes it farther, onto ground not measured until
-/// the frame's end. `None` there and where the ground is unknown.
+/// where it was measured, however far up or down; `None` farther and where
+/// the ground is unknown. The ground is measured at the end of each frame's
+/// step, and gestures, their inertia and auto-rotation read it before the
+/// next frame moves the camera, so only a programmatic move earlier in the
+/// same frame (`setCamera`, `lookAt`, a flight, `fitBounds`,
+/// `rotateAroundAxis`, follow mode) can have taken the camera sideways,
+/// onto ground not measured until the frame's end.
 fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
     let height = ground.height?;
     let at = vec3_to_xyz(ground.at).to_lle(WGS84_64);
     let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(at));
     let moved = transform.translation - ground.at;
     let sideways = (moved - up * moved.dot(up)).length();
-    let measured_from = (at.height.val() - height).abs();
-    (sideways <= measured_from.max(GROUND_REACH)).then_some(height)
+    (sideways <= GROUND_REACH).then_some(height)
 }
 
-/// How far (meters) sideways of where the ground was measured a camera near
-/// it keeps that ground (see [`ground_under`]).
+/// How far (meters) sideways of where the ground was measured a camera keeps
+/// that ground (see [`ground_under`]): a frame of auto-rotation about a point
+/// a few hundred meters ahead moves it less, and across 10 m even a 45°
+/// slope changes the ground by no more than the 10 m least step a zoom keeps
+/// near a surface.
 const GROUND_REACH: f64 = 10.;
 
 /// Distance along the view ray of the camera at `transform` to the point
@@ -1573,7 +1578,12 @@ pub(crate) fn apply_camera_change(
             // point along the geodetic surface normal (the exact inverse of
             // the geocentric→geodetic conversion used when reading the pose
             // back).
-            let altitude = lowest.map_or(pos.z, |lowest| pos.z.max(lowest));
+            // A non-finite height lands 1 m above the ellipsoid.
+            let altitude = if pos.z.is_finite() {
+                lowest.map_or(pos.z, |lowest| pos.z.max(lowest))
+            } else {
+                1.
+            };
             CRS::Geographic.to_vec3(WGS84_64, Vec3::new(pos.x, pos.y, altitude), 0.0)
         };
 

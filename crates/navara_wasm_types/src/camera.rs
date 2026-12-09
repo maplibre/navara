@@ -207,8 +207,8 @@ pub struct CameraControlUpdateEvent {
     #[wasm_bindgen(js_name = autoAdjustNearFar)]
     pub auto_adjust_near_far: Option<bool>,
     /// Minimum distance from the Earth's center (in meters) that zooming,
-    /// moving and tilting can bring the camera to. While a terrain layer
-    /// exists, the limit is lowered by 11,034 m, below the deepest ground on
+    /// moving and tilting can bring the camera to. While a terrain layer with
+    /// a source exists, the limit is lowered by 11,034 m, below the deepest ground on
     /// Earth (the Challenger Deep), as the terrain exaggeration draws that
     /// depth, so the camera can reach every sea floor.
     ///
@@ -234,7 +234,10 @@ pub struct CameraControlUpdateEvent {
     /// camera, taken as level, or the ellipsoid where no terrain is loaded
     /// there; when the view misses it, the distance is straight down to it,
     /// and a zoom-in, which then moves the camera away from it, moves at
-    /// least as far as from 10 m above it.
+    /// least as far as from 10 m above it. A zoom-out looking past that
+    /// surface backs the camera down toward it, so it scales with the
+    /// distance straight down when that is nearer than a surface measured
+    /// ahead.
     /// Below that surface, one input moves the camera at least as far as it
     /// would 10 m from it, and a zoom-out moves it back as far as a zoom-in
     /// moves it on, unless a surface is measured nearer ahead: then the

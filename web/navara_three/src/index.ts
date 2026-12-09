@@ -3453,9 +3453,10 @@ export default class ThreeView<
    *   completes, `false` when it is interrupted. Also `false`, without moving
    *   the camera, when there are no positions, the padding leaves no room in
    *   the canvas, the pitch is outside [-90, 0), or no camera at that heading and
-   *   pitch frames them while staying above the ground and seeing every
-   *   position over the Earth's horizon (for example a box spanning a large
-   *   part of a continent at an oblique pitch).
+   *   pitch frames them while seeing every position over the Earth's horizon
+   *   (for example a box spanning a large part of a continent at an oblique
+   *   pitch) and, without a terrain layer that has a source, standing at least
+   *   1 m above the ellipsoid.
    */
   fitBounds(
     target: FitBoundsTarget,

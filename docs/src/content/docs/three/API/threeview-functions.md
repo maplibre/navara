@@ -508,7 +508,7 @@ type CameraPosition = {
 |---|---|---|
 | `lng` | `number` | Longitude (degrees) |
 | `lat` | `number` | Latitude (degrees) |
-| `height` | `number` | Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer, the camera is placed at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
+| `height` | `number` | Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer that has a source, the camera is placed at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
 | `pitch` | `number` | Pitch angle (degrees) |
 | `heading` | `number` | Heading angle (degrees) |
 | `roll` | `number` | Roll angle (degrees) |
@@ -632,7 +632,7 @@ type FlyToEasing =
 - `camPos`: Target position. `lng` and `lat` are required, plus either `height` or `distance`.
   - `lng`: Longitude (degrees), **required**
   - `lat`: Latitude (degrees), **required**
-  - `height`: Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer, the flight ends at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
+  - `height`: Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer that has a source, the flight ends at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
   - `pitch`: Pitch angle (degrees)
   - `heading`: Heading angle (degrees)
   - `roll`: Roll angle (degrees)
@@ -715,7 +715,7 @@ type FitBoundsOptions = FlyToOptions & {
   - `pitch`: Pitch (degrees, from `-90`, straight down, up to but not including `0`). Defaults to the current camera's, or `-90` before the first frame.
   - `duration`, `maxHeight`, `easing`: As in [`flyTo()`](#flyto). `duration: 0` jumps without a flight.
 
-**Returns:** `Promise<boolean>`: as for `flyTo()`, `true` when the flight completed and `false` when it was interrupted. It is also `false`, without moving the camera, when there are no positions, the padding leaves no room in the canvas, the pitch is outside `[-90, 0)`, or no camera at that heading and pitch frames the positions while staying above the ground and seeing all of them over the Earth's horizon. The last case happens with a large extent at an oblique pitch, for example a box spanning most of a continent at `pitch: -45`.
+**Returns:** `Promise<boolean>`: as for `flyTo()`, `true` when the flight completed and `false` when it was interrupted. It is also `false`, without moving the camera, when there are no positions, the padding leaves no room in the canvas, the pitch is outside `[-90, 0)`, or no camera at that heading and pitch frames the positions while seeing all of them over the Earth's horizon (and, without a terrain layer that has a source, standing at least 1 m above the ellipsoid). The last case happens with a large extent at an oblique pitch, for example a box spanning most of a continent at `pitch: -45`.
 
 **Example:**
 

@@ -108,7 +108,7 @@ view.globe.color = new Color().setStyle("#2d3436");
 
 **Type:** `boolean`
 
-**Description:** 地下のジオメトリを非表示にするかどうか。カメラが地球表面の下に入った場合の表示を制御します。カメラが読み込まれた地形より下に入るのは、カメラのオプション [`enableCollisionDetection`](../camera/#options) を `false` にしたときと、持ち上げを行わない [`cameraFreeLook()`](../threeview-functions/#camerafreelook) のときだけです。`true` のときはそれ以外でカメラを地形より上に保ち、ホイールとピンチのズームも画面中央の地表を通り抜けません。地形の下の模型を見るには、`enableCollisionDetection` と `hideUnderground` の両方を `false` にしてください。楕円体より下では、ズームアウトはズームインと同じ幅でカメラを戻します。ただし、前方でそれより近い地表が計測されたときは、その地表までの距離が 1 回の移動量を決めます。 :since[0.3.2]
+**Description:** 地下のジオメトリを非表示にするかどうか。カメラが地球表面の下に入った場合の表示を制御します。カメラが読み込まれた地形より下に入るのは、カメラのオプション [`enableCollisionDetection`](../camera/#options) を `false` にしたときと、持ち上げを行わない [`cameraFreeLook()`](../threeview-functions/#camerafreelook) のときだけです。`true` のときはそれ以外でカメラを地形より上に保ち、ホイールとピンチのズームも画面中央の地表を通り抜けません。地形の下の模型を見るには、`enableCollisionDetection` と `hideUnderground` の両方を `false` にしてください。カメラの真下に読み込まれた地形（そこに地形が読み込まれていなければ楕円体）より下では、ズームアウトはズームインと同じ幅でカメラを戻します。ただし、前方でそれより近い地表が計測されたときは、その地表までの距離が 1 回の移動量を決めます。 :since[0.3.2]
 
 **Default:** `true`
 

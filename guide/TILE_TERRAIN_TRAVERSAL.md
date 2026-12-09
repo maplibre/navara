@@ -624,7 +624,8 @@ everything else keeps unexaggerated heights:
   computed against the same shrunk ellipsoid). The camera's zoom/translate
   floor (`CameraController::minimum_zoom_distance`, a distance from the
   globe center) is lowered so the camera can reach every drawn sea floor:
-  with a terrain layer, `sync_camera_surface_floor` sets
+  with a terrain layer that has data (not the flat ellipsoid layer),
+  `sync_camera_surface_floor` sets
   `CameraController::surface_floor` to the deepest ground the terrain can
   draw (`TerrainExaggeration::min_surface_height`), and without one to the
   displaced sea level, when below 0. Reducing the exaggeration raises the floor without moving the
