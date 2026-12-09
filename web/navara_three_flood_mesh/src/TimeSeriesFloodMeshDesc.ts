@@ -63,6 +63,11 @@ const DEFAULT_HEATMAP_OPACITY = 0.85;
 const DEFAULT_MISSING_COLOR = "#808080";
 const DEFAULT_TRANSITION = 300;
 const SHOW_UNDERGROUND_DEFINE = "NVR_WATER_SHOW_UNDERGROUND";
+/**
+ * The share of a `url`'s progress the worker covers; creating the surface
+ * takes about the rest.
+ */
+const WORKER_PROGRESS = 0.98;
 
 /**
  * What the surface covers:
@@ -195,7 +200,8 @@ export type TimeSeriesFloodMeshUpdate = MeshUpdate & {
 export type TimeSeriesFloodMeshEvent = {
   /**
    * Emitted as the series of a `url` loads, with a rough share of the work
-   * done, from 0 up to 1.
+   * done, from 0 up to 1; it reaches 1 once the surface exists, right
+   * before `load`.
    */
   progress: (fraction: number) => void;
   /** Emitted once the series of a `url` has loaded and the surface shows. */
@@ -642,7 +648,8 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
         variables,
         limits,
         signal: loading.signal,
-        onProgress: (fraction) => this.emit("progress", fraction),
+        onProgress: (fraction) =>
+          this.emit("progress", fraction * WORKER_PROGRESS),
       });
     } catch (error) {
       // Deleted meanwhile: nothing to report.
@@ -662,6 +669,9 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
       throw error;
     }
     this.requestUpdate();
+    this.emit("progress", 1);
+    // Deleted by a listener of the progress.
+    if (this.destroyed) return;
     this.emit("load", series);
   }
 
