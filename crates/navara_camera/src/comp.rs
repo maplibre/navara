@@ -317,7 +317,8 @@ impl CameraController {
     }
 
     /// The lowest height (meters above the ellipsoid) a camera event places
-    /// the camera at: 1 m without a terrain layer; none with one, where
+    /// the camera at: 1 m without a terrain layer that has a source (no
+    /// terrain layer, or the flat ellipsoid one); none with one, where
     /// collision detection keeps the camera above the ground once it is
     /// loaded.
     pub fn lowest_set_height(&self) -> Option<FloatType> {

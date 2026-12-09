@@ -798,7 +798,7 @@ fn gesture_anchor(
     // distance the zoom scales with: back to that surface.
     let behind = controller.passed_surface_behind(transform);
     let seen = over_reference(transform, controller, frustum, ground);
-    let ellipsoid = || {
+    let reference = || {
         if let Some(distance) = behind {
             let point = transform.translation + transform.forward() * distance;
             return (point, distance);
@@ -828,13 +828,15 @@ fn gesture_anchor(
         // asking for one (see [`CameraController::needs_gesture_sample`]).
         // A point on the view ray stands in, taken again each frame: at the
         // nearer of the gesture's distance (a small move, such as a frame of
-        // auto-rotation, keeps the surface about as far) and the ellipsoid's
-        // (a jump far away, such as `setCamera` from 9,500 m to 100 m).
-        let (_, ellipsoid_distance) = ellipsoid();
+        // auto-rotation, keeps the surface about as far) and the reference
+        // surface's (`over_reference`: the ground under the camera, else the
+        // ellipsoid; a jump far away, such as `setCamera` from 9,500 m to
+        // 100 m).
+        let (_, reference_distance) = reference();
         let distance = controller
             .gesture_anchor
-            .map_or(ellipsoid_distance, |(_, distance)| {
-                distance.abs().min(ellipsoid_distance)
+            .map_or(reference_distance, |(_, distance)| {
+                distance.abs().min(reference_distance)
             })
             .max(2. * frustum.near);
         return (
@@ -842,7 +844,7 @@ fn gesture_anchor(
             distance,
         );
     }
-    *controller.gesture_anchor.get_or_insert_with(ellipsoid)
+    *controller.gesture_anchor.get_or_insert_with(reference)
 }
 
 /// The point a tilt turns about: the gesture's anchor, which the camera

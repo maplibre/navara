@@ -632,7 +632,7 @@ type FlyToEasing =
 - `camPos`: Target position. `lng` and `lat` are required, plus either `height` or `distance`.
   - `lng`: Longitude (degrees), **required**
   - `lat`: Latitude (degrees), **required**
-  - `height`: Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer that has a source, the flight ends at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
+  - `height`: Height above the ellipsoid (meters), negative below it. Without a terrain layer that has a source, the flight ends at least 1 m above the ellipsoid, also when `distance` places the camera. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
   - `pitch`: Pitch angle (degrees)
   - `heading`: Heading angle (degrees)
   - `roll`: Roll angle (degrees)

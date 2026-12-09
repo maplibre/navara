@@ -208,9 +208,11 @@ pub struct CameraControlUpdateEvent {
     pub auto_adjust_near_far: Option<bool>,
     /// Minimum distance from the Earth's center (in meters) that zooming,
     /// moving and tilting can bring the camera to. While a terrain layer with
-    /// a source exists, the limit is lowered by 11,034 m, below the deepest ground on
-    /// Earth (the Challenger Deep), as the terrain exaggeration draws that
-    /// depth, so the camera can reach every sea floor.
+    /// a source exists, this distance is lowered by the depth at which the
+    /// terrain exaggeration draws ground 11,034 m below the ellipsoid (deeper
+    /// than the Challenger Deep; 11,034 m without exaggeration), so the
+    /// camera can reach every sea floor. Otherwise, when the exaggeration
+    /// moves sea level below the ellipsoid, it is lowered by the same amount.
     ///
     /// Default: `WGS84_B_64` (Earth's semi-minor axis, ~6,356,752 meters)
     #[wasm_bindgen(js_name = minimumZoomDistance)]
