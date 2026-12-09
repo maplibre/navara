@@ -1212,6 +1212,15 @@ mod tests {
         assert_omitted_properties_resolve_to_default(&table, &bin);
     }
 
+    /// The fixture of [`table_omitting_class_properties`] with no `properties`
+    /// in its table.
+    fn table_without_properties(schema: Option<Value>) -> Value {
+        let mut gltf = table_omitting_class_properties(schema);
+        let table = &mut gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0];
+        table.as_object_mut().unwrap().remove("properties");
+        gltf
+    }
+
     // standard: EXT_structural_metadata "Property Tables" (`properties` is
     // optional: propertyTable.schema.json requires only `class` and `count`)
     // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
@@ -1221,18 +1230,46 @@ mod tests {
     /// reads the class defaults.
     #[test]
     fn table_without_properties_reads_the_class_defaults() {
-        let mut gltf = table_omitting_class_properties(Some(building_schema_with_defaults()));
-        let table = &mut gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0];
-        table.as_object_mut().unwrap().remove("properties");
-        let parser = make_parser_from_json(gltf);
+        let parser = make_parser_from_json(table_without_properties(Some(
+            building_schema_with_defaults(),
+        )));
+        let in_gltf = parser.property_table(0, None).unwrap();
+        let parser = make_parser_from_json(table_without_properties(None));
+        let tileset_schema = building_schema_with_defaults();
+        let in_tileset = parser.property_table(0, Some(&tileset_schema)).unwrap();
+
+        let keys = ["year".to_owned(), "note".to_owned()];
+        for table in [in_gltf, in_tileset] {
+            for row in 0..2 {
+                let props: Value = table.get_properties(row, &[]).unwrap();
+                assert_eq!(
+                    props,
+                    json!({ "height": -1.0, "year": "2022" }),
+                    "row {row}"
+                );
+            }
+            let columns = table.filtered_columns(&keys, &[]);
+            let values = table.get_filtered_properties::<Value>(1, &columns).unwrap();
+            assert_eq!(values, vec![Some(json!("2022")), None]);
+        }
+    }
+
+    // standard: EXT_structural_metadata "Property Tables" (`properties` is
+    // optional: propertyTable.schema.json requires only `class` and `count`)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    /// A table without `properties` whose class has no `default` keeps its
+    /// rows, each with no properties.
+    #[test]
+    fn table_without_properties_or_class_defaults_reads_empty_rows() {
+        let schema = json!({
+            "classes": { "building": { "properties": { "note": { "type": "STRING" } } } }
+        });
+        let parser = make_parser_from_json(table_without_properties(Some(schema)));
         let table = parser.property_table(0, None).unwrap();
+        assert_eq!(table.count, 2);
         for row in 0..2 {
             let props: Value = table.get_properties(row, &[]).unwrap();
-            assert_eq!(
-                props,
-                json!({ "height": -1.0, "year": "2022" }),
-                "row {row}"
-            );
+            assert_eq!(props, json!({}), "row {row}");
         }
     }
 
