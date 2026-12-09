@@ -1,7 +1,10 @@
 // Faults planted by hand in pickOracle.ts, each caught here: judgePicks
 // passing zero picks, ignoring settle, the tileset metadata mismatch or page
 // problems; DEFAULT_BASE following main; checkPick taking the first equal
-// row instead of any whose metadata matches.
+// row instead of any whose metadata matches. The featureIdSets check of
+// `run` (not reached by unit tests) was seen failing on the debug/3dtiles
+// page with the engine's content.featureIdSets dropped by hand: MultipleClasses
+// reported 4 featureIdSets mismatches.
 import { describe, expect, it } from "vitest";
 
 import type { GltfContentInfo } from "../node/metadata.js";
@@ -9,6 +12,7 @@ import type { GltfContentInfo } from "../node/metadata.js";
 import {
   checkPick,
   closestRowDiff,
+  featureIdSetsDiff,
   DEFAULT_BASE,
   help,
   judgePicks,
@@ -159,5 +163,48 @@ describe("checkPick", () => {
       { kind: "row", got: { id: 5 }, want: "(no batch table)" },
     ]);
     expect(checkPick({ batchId: 1 }, []).bad).toEqual([]);
+  });
+});
+
+describe("featureIdSetsDiff", () => {
+  const gltf = (declaredLabels: string[]): GltfContentInfo => ({
+    uri: "a.glb",
+    tables: [],
+    featureIdSets: [],
+    declaredLabels,
+  });
+
+  it("accepts the declared labels in any order, whatever their counts", () => {
+    const content = {
+      featureIdSets: [
+        { label: "b", featureCount: 1 },
+        { label: "a", featureCount: 9 },
+      ],
+    };
+    expect(featureIdSetsDiff(content, gltf(["a", "b"]))).toBeUndefined();
+    expect(featureIdSetsDiff(content, gltf(["b", "a"]))).toBeUndefined();
+    expect(featureIdSetsDiff({}, gltf([]))).toBeUndefined();
+  });
+
+  it("reports a missing, extra or absent label", () => {
+    const one = { featureIdSets: [{ label: "a", featureCount: 1 }] };
+    expect(featureIdSetsDiff(one, gltf(["a", "b"]))).toEqual({
+      kind: "featureIdSets",
+      uri: "a.glb",
+      got: ["a"],
+      want: ["a", "b"],
+    });
+    expect(featureIdSetsDiff(one, gltf(["b"]))).toMatchObject({
+      got: ["a"],
+      want: ["b"],
+    });
+    expect(featureIdSetsDiff(one, gltf([]))).toMatchObject({
+      got: ["a"],
+      want: [],
+    });
+    expect(featureIdSetsDiff(undefined, gltf(["a"]))).toMatchObject({
+      got: [],
+      want: ["a"],
+    });
   });
 });

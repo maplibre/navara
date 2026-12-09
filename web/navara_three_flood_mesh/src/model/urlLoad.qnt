@@ -4,6 +4,9 @@
 // - nothing is created, and no `load` is emitted, once the mesh is deleted;
 // - the worker's core is released exactly once, when the worker ends;
 // - `load` is emitted only when the surface exists;
+// - the progress reaches 1 exactly when the surface is created, even after
+//   the worker reports its own 1, and `load` follows unless a listener of
+//   that 1 deleted the mesh;
 // - `error` is emitted exactly when no surface appears or a `colorBy` is
 //   dropped;
 // - every update given while the series loads applies once it shows;
@@ -12,7 +15,9 @@
 //
 // The worker's result arrives as `done` (fitting the GPU or too large for
 // it) or `workerFails`, or never once the mesh is deleted: `loadInWorker`
-// terminates the worker on abort and after its first result. A `colorBy` is
+// terminates the worker on abort and after its first result. Before it, the
+// worker reports rising fractions, the last of them possibly 1, after which
+// it reports none: its loader drops a fraction no greater than the last. A `colorBy` is
 // none, one naming a property of the series, or one naming a property the
 // series lacks; `frame` stands for every other appearance property.
 //
@@ -26,7 +31,7 @@
 // observations), from the repository root:
 //
 //   node scripts/quint-traces.mjs web/navara_three_flood_mesh/src/model/urlLoad.qnt \
-//     --main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected \
+//     --main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected,reported \
 //     --seed 7 --traces 300 --steps 15
 module urlLoad {
   const DROP_MISSING_COLORBY: bool
@@ -34,6 +39,8 @@ module urlLoad {
   type Phase = Loading | Created | Failed | Deleted
   type ColorBy = NoColor | Valid | Missing
   type Cause = NoCause | TooLarge | WorkerFailed | MissingColorBy
+  // The progress the mesh has emitted: none, below 1, or 1.
+  type Reported = NoProgress | Partial | Complete
 
   pure val COLORBYS = Set(NoColor, Valid, Missing)
   pure val FRAMES = Set(0, 1, 2)
@@ -54,6 +61,11 @@ module urlLoad {
   var errors: int
   // Updates that threw.
   var rejected: int
+  var reported: Reported
+  // The worker has reported its 1.
+  var workerReportedAll: bool
+  // History: the surface was created.
+  var surfaceCreated: bool
   // History: the colorBys dropped, why the surface never appeared, a load
   // emitted after the delete or without a surface, a frame updated before
   // the surface existed.
@@ -74,6 +86,9 @@ module urlLoad {
     loads' = 0,
     errors' = 0,
     rejected' = 0,
+    reported' = NoProgress,
+    workerReportedAll' = false,
+    surfaceCreated' = false,
     drops' = 0,
     cause' = NoCause,
     badLoad' = false,
@@ -85,9 +100,19 @@ module urlLoad {
     shownColorBy' = shownColorBy, shownFrame' = shownFrame,
   }
 
-  // The worker reports its progress; nothing changes.
-  action progress = all {
+  action unchangedProgress = all {
+    reported' = reported, workerReportedAll' = workerReportedAll,
+    surfaceCreated' = surfaceCreated,
+  }
+
+  // The worker reports its progress, `last` its 1, after which it reports
+  // none: the mesh reports a progress below 1.
+  action progress(last: bool): bool = all {
     working,
+    not(workerReportedAll),
+    reported' = Partial,
+    workerReportedAll' = last,
+    surfaceCreated' = surfaceCreated,
     phase' = phase, working' = working, coreReleases' = coreReleases,
     unchangedStyle,
     instance' = instance, loads' = loads, errors' = errors, rejected' = rejected,
@@ -95,31 +120,40 @@ module urlLoad {
     patchedBeforeLoad' = patchedBeforeLoad,
   }
 
-  // The series has loaded: the surface is created with the style.
-  action done(fits: bool): bool = all {
+  // The series has loaded: the surface is created with the style. With
+  // `deleteOnComplete`, a listener of the progress deletes the mesh on 1.
+  action done(fits: bool, deleteOnComplete: bool): bool = all {
     working,
     phase == Loading,
     working' = false,
     coreReleases' = coreReleases + 1,
     rejected' = rejected,
     patchedBeforeLoad' = patchedBeforeLoad,
+    workerReportedAll' = workerReportedAll,
     if (not(fits)) all {
       phase' = Failed, instance' = false, unchangedStyle,
       loads' = loads, errors' = errors + 1, drops' = drops,
-      cause' = TooLarge, badLoad' = badLoad,
+      cause' = TooLarge, badLoad' = badLoad, reported' = reported,
+      surfaceCreated' = surfaceCreated,
     } else if (styleColorBy == Missing and not(DROP_MISSING_COLORBY)) all {
       phase' = Failed, instance' = false, unchangedStyle,
       loads' = loads, errors' = errors + 1, drops' = drops,
-      cause' = MissingColorBy, badLoad' = badLoad,
+      cause' = MissingColorBy, badLoad' = badLoad, reported' = reported,
+      surfaceCreated' = surfaceCreated,
     } else {
       val colorBy = if (styleColorBy == Missing) NoColor else styleColorBy
       val dropped = if (styleColorBy == Missing) 1 else 0
       all {
-        phase' = Created, instance' = true,
+        phase' = if (deleteOnComplete) Deleted else Created,
+        instance' = not(deleteOnComplete),
         styleColorBy' = colorBy, styleFrame' = styleFrame,
         shownColorBy' = colorBy, shownFrame' = styleFrame,
-        loads' = loads + 1, errors' = errors + dropped, drops' = drops + dropped,
+        loads' = if (deleteOnComplete) loads else loads + 1,
+        errors' = errors + dropped, drops' = drops + dropped,
         cause' = cause, badLoad' = badLoad,
+        // Once the surface exists, right before `load`.
+        reported' = Complete,
+        surfaceCreated' = true,
       }
     },
   }
@@ -135,6 +169,7 @@ module urlLoad {
     instance' = false, loads' = loads, errors' = errors + 1, rejected' = rejected,
     drops' = drops, cause' = WorkerFailed, badLoad' = badLoad,
     patchedBeforeLoad' = patchedBeforeLoad,
+    unchangedProgress,
   }
 
   // `update({ timeSeriesFlood: { colorBy, frame } })`, also after `delete()`,
@@ -143,6 +178,7 @@ module urlLoad {
     phase' = phase, working' = working, coreReleases' = coreReleases,
     loads' = loads, rejected' = rejected, cause' = cause, badLoad' = badLoad,
     instance' = instance,
+    unchangedProgress,
     if (instance) {
       if (c == Missing and not(DROP_MISSING_COLORBY)) all {
         // Thrown before anything changes.
@@ -178,6 +214,7 @@ module urlLoad {
     rejected' = rejected + 1,
     drops' = drops, cause' = cause, badLoad' = badLoad,
     patchedBeforeLoad' = patchedBeforeLoad,
+    unchangedProgress,
   }
 
   // `delete()`, at any point: aborts the worker, removes the surface.
@@ -190,11 +227,16 @@ module urlLoad {
     instance' = false, loads' = loads, errors' = errors, rejected' = rejected,
     drops' = drops, cause' = cause, badLoad' = badLoad,
     patchedBeforeLoad' = patchedBeforeLoad,
+    unchangedProgress,
   }
 
   action step = any {
-    progress,
-    { nondet fits = Set(true, false).oneOf() done(fits) },
+    { nondet last = Set(true, false).oneOf() progress(last) },
+    {
+      nondet fits = Set(true, false).oneOf()
+      nondet deleteOnComplete = Set(true, false).oneOf()
+      done(fits, deleteOnComplete)
+    },
     workerFails,
     { nondet c = COLORBYS.oneOf() nondet f = FRAMES.oneOf() update(c, f) },
     updateSeries,
@@ -214,6 +256,11 @@ module urlLoad {
   // surface appeared.
   val errorExactly =
     errors == drops + (if (cause == NoCause) 0 else 1)
+  // The progress reaches 1 when the surface is created, and `load` only
+  // after it.
+  val completeWithSurface =
+    ((reported == Complete) iff surfaceCreated) and
+    (loads == 1 implies reported == Complete)
   // The surface shows the style, every update included.
   val patchesApplied =
     instance implies (shownColorBy == styleColorBy and shownFrame == styleFrame)
@@ -221,7 +268,7 @@ module urlLoad {
   val neverBlank = cause != MissingColorBy
   invariant rules = and {
     coreReleasedOnce, nothingAfterDelete, loadOnlyWithInstance,
-    errorExactly, patchesApplied, neverBlank,
+    errorExactly, patchesApplied, neverBlank, completeWithSurface,
   }
 
   // Reachability probes: each must be observed, or the rules hold
@@ -237,6 +284,13 @@ module urlLoad {
   observation tooLarge = cause == TooLarge
   // Created, then deleted.
   observation createdThenDeleted = phase == Deleted and loads == 1
+  // The worker reported its 1 while the surface does not exist yet.
+  observation workerDoneBeforeSurface = workerReportedAll and phase == Loading
+  // A listener of the progress deleted the mesh on 1, before `load`.
+  observation deletedOnComplete =
+    phase == Deleted and reported == Complete and loads == 0
+  // The worker reported its 1, then the series did not fit the GPU.
+  observation workerDoneThenTooLarge = workerReportedAll and cause == TooLarge
 }
 
 module dropMissing { import urlLoad(DROP_MISSING_COLORBY = true).* }

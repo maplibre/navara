@@ -20,6 +20,8 @@ export type Dataset = {
   expect: DatasetExpect;
   /** What to look for. */
   note?: string;
+  /** The source's `featureIdLabels` the dataset loads with. */
+  featureIdLabels?: string[] | "all";
 };
 
 const specs = (
@@ -65,17 +67,28 @@ const PHILADELPHIA_15X = [
   -4732992.577051421, 4073484.9527697754, 1,
 ];
 
-/** A 3d-tiles-samples `glTF/` sample: one unit quad, placed upright. */
-const gltfSample = (path: string, note: string): Dataset => ({
+/**
+ * A 3d-tiles-samples `glTF/` sample: one unit quad, placed upright. With
+ * `featureIdLabels`, its glTF is the content itself instead of its
+ * tileset.json, since pick-oracle does not follow an external tileset.
+ */
+const gltfSample = (
+  path: string,
+  note: string,
+  featureIdLabels?: Dataset["featureIdLabels"],
+): Dataset => ({
   group: "3d-tiles-samples glTF",
   name: path.split("/")[1],
   url: placed(
-    `${SAMPLES}/glTF/${path}/tileset.json`,
+    featureIdLabels
+      ? `${SAMPLES}/glTF/${path}/${path.split("/")[1]}.gltf`
+      : `${SAMPLES}/glTF/${path}/tileset.json`,
     PHILADELPHIA_15X,
     [0.5, 0, 0.5, 0.5, 0, 0, 0, 0.1, 0, 0, 0, 0.5],
   ),
   note,
   expect: "renders",
+  featureIdLabels,
 });
 
 export const DATASETS: Dataset[] = [
@@ -305,6 +318,16 @@ export const DATASETS: Dataset[] = [
   gltfSample(
     "EXT_structural_metadata/FeatureIdTextureAndPropertyTable",
     "Feature IDs per texel: click a region for its row",
+  ),
+  gltfSample(
+    "EXT_structural_metadata/MultipleFeatureIdsAndProperties",
+    "Two feature ID sets over one table, the second in reverse: a click shows featureId_0 and featureId_1 rows (3 - n)",
+    "all",
+  ),
+  gltfSample(
+    "EXT_structural_metadata/MultipleClasses",
+    "Two feature ID sets, one table each: a click shows a featureId_0 row of class A and a featureId_1 row of class B",
+    "all",
   ),
   gltfSample(
     "EXT_structural_metadata/SimplePropertyTexture",

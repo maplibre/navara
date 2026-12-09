@@ -12,6 +12,7 @@ use navara_core::{Aabb, CRS};
 use navara_feature_component::batch::{BatchTable, FeatureBatchId, GlobalBatchIds};
 use navara_material::ModelMaterial;
 use navara_math::{PI_OVER_TWO, Quat, Transform, Vec3};
+use navara_parser::cesium3dtiles::property_table::FeatureIdLabels;
 
 /// Callback to modify the model appearance after creation.
 pub type AppearanceModifier = Box<dyn FnOnce(&mut ModelMaterial) + Send + Sync>;
@@ -62,6 +63,8 @@ pub struct ParseContext<'a> {
     pub tile_aabb: Option<&'a Aabb>,
     /// Tileset-level schema for 3D Tiles 1.1 property resolution
     pub tileset_schema: Option<&'a serde_json::Value>,
+    /// The source's `featureIdLabels`, read by glTF content.
+    pub feature_id_labels: Option<&'a FeatureIdLabels>,
 }
 
 /// Trait that each tile content format implements to define

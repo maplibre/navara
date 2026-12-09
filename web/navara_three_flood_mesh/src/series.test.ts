@@ -311,6 +311,153 @@ describe("loadTimeSeriesFlood and a failing or aborted read", () => {
     await expect(loading).rejects.toThrow("stopped");
   });
 
+  for (const [what, array] of [
+    ["the stored distance", "signed_distance"],
+    // The first property's statistics come before it.
+    ["a property", "b"],
+  ] as const) {
+    it(`advances its progress within the read of ${what} over several chunks`, async () => {
+      // Water at both ends of a row 40 chunks wide: the nodes lie in two of
+      // its chunks.
+      const data = await writeRow(
+        [0, 1].map((k) => ({
+          cells: [0, 5000],
+          level: [10, 10 + k],
+          properties: { a: [1, 2 + k], b: [3, 4 + k] },
+        })),
+      );
+      const log: (number | "read")[] = [];
+      let previous = Promise.resolve();
+      // One chunk of the array after the other, each a task apart.
+      const store = {
+        get: async (key: string) => {
+          if (!key.startsWith(`/${array}/c`)) return data.get(key);
+          const read = previous.then(
+            () => new Promise<void>((resolve) => setTimeout(resolve, 1)),
+          );
+          previous = read;
+          await read;
+          log.push("read");
+          return data.get(key);
+        },
+      };
+      await loadTimeSeriesFlood({ store, onProgress: (f) => log.push(f) });
+      const first = log.indexOf("read");
+      const last = log.lastIndexOf("read");
+      expect(last).toBeGreaterThan(first);
+      expect(
+        log.slice(first, last).filter((e) => typeof e === "number"),
+      ).not.toEqual([]);
+    });
+  }
+
+  for (const [what, properties, attributes] of [
+    // Nothing over every frame to derive: the reads end the planned work.
+    ["no field over every frame to derive", { rate: [1, 2] }, {}],
+    // A depth stored without a value is derived from the ground after all.
+    [
+      "a field derived beyond its plan",
+      { ground: [9, 9], depth: [NaN, NaN], rate: [1, 2] },
+      { ground: "ground" },
+    ],
+  ] as const) {
+    it(`reports 1 only after its work, with ${what}`, async () => {
+      const store = await writeRow(
+        [0, 1, 2].map((k) => ({
+          cells: [0, 1],
+          level: [10 + k, 10],
+          properties: Object.fromEntries(
+            Object.entries(properties).map(([name, values]) => [
+              name,
+              [...values],
+            ]),
+          ),
+        })),
+        { attributes },
+      );
+      const reported: number[] = [];
+      // Aborting on 1 rejects unless 1 comes after the work's last check.
+      const controller = new AbortController();
+      await loadTimeSeriesFlood({
+        store,
+        signal: controller.signal,
+        onProgress: (f) => {
+          reported.push(f);
+          if (f === 1) controller.abort(new Error("1 came before the end"));
+        },
+      });
+      expect(reported.filter((f) => f >= 1)).toEqual([1]);
+    });
+  }
+
+  it("plans no derivation it does not report: of a single frame, the depth", async () => {
+    const store = await writeRow(
+      [{ cells: [0, 1], level: [10, 10], properties: { ground: [9, 9] } }],
+      { attributes: { ground: "ground" } },
+    );
+    const reported: number[] = [];
+    await loadTimeSeriesFlood({ store, onProgress: (f) => reported.push(f) });
+    expect(reported[reported.length - 1]).toBe(1);
+    expect(reported[reported.length - 2]).toBeGreaterThan(0.99);
+  });
+
+  it("advances its progress during the statistics of the last stored property over every frame", async () => {
+    const data = await writeRow(
+      [0, 1, 2].map((k) => ({
+        cells: [0, 1],
+        level: [10 + k, 10],
+        properties: { a: [k, 1], rate: [k, 2] },
+      })),
+    );
+    const log: (number | "read")[] = [];
+    const store = {
+      get: async (key: string) => {
+        log.push("read");
+        return data.get(key);
+      },
+    };
+    await loadTimeSeriesFlood({ store, onProgress: (f) => log.push(f) });
+    const afterReads = log.slice(log.lastIndexOf("read") + 1);
+    expect(
+      afterReads.filter((e) => typeof e === "number" && e < 1).length,
+    ).toBeGreaterThan(1);
+  });
+
+  it("reports 1 only at the end, even when it derives a field it did not plan", async () => {
+    // A depth stored without a value is derived from the ground after all.
+    const store = await writeRow(
+      [0, 1, 2].map((k) => ({
+        cells: [0, 1],
+        level: [10 + k, 10],
+        properties: { ground: [9, 9], depth: [NaN, NaN] },
+      })),
+      { attributes: { ground: "ground" } },
+    );
+    const reported: number[] = [];
+    const series = await loadTimeSeriesFlood({
+      store,
+      onProgress: (f) => reported.push(f),
+    });
+    expect(series.fields.has("depth")).toBe(true);
+    expect(reported.filter((f) => f >= 1)).toEqual([1]);
+    expect(reported[reported.length - 1]).toBe(1);
+  });
+
+  it("reports its progress in rises of at least 0.5 %, but for the last, however many frames it derives", async () => {
+    const store = await writeRow(
+      Array.from({ length: 400 }, (_, k) => ({
+        cells: [0, 1],
+        level: [10 + k / 100, 10],
+        properties: { a: [k, 1] },
+      })),
+    );
+    const reported: number[] = [];
+    await loadTimeSeriesFlood({ store, onProgress: (f) => reported.push(f) });
+    expect(reported[reported.length - 1]).toBe(1);
+    const rises = reported.slice(1, -1).map((f, i) => f - reported[i]);
+    expect(rises.filter((rise) => rise < 0.005)).toEqual([]);
+  });
+
   it("reports a failure to read the group's metadata rather than reading on without it", async () => {
     const data = await writeRow([
       { cells: [0, 1], level: [10, 10], properties: { a: [1, 2] } },

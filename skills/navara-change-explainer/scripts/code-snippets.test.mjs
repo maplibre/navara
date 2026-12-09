@@ -57,6 +57,8 @@ function repo() {
   git("init", "-q");
   git("config", "user.email", "test@example.com");
   git("config", "user.name", "test");
+  // The user's global signing (such as through 1Password) would stop the commit.
+  git("config", "commit.gpgsign", "false");
   writeFileSync(join(dir, "walk.ts"), V1);
   writeFileSync(join(dir, "notes.txt"), "one\ntwo\n");
   git("add", ".");

@@ -322,7 +322,22 @@ export type QuantizedMeshSource = SourceBase &
 
 /** A `3d-tiles` source: a 3D Tiles tileset (`tileset.json`). */
 export type Tiles3dSource = SourceBase &
-  WithColorSupport<Layer<Tiles3dSourceDescription & { type: "3d-tiles" }>>;
+  WithColorSupport<
+    Layer<
+      Tiles3dSourceDescription & {
+        type: "3d-tiles";
+        /**
+         * The `EXT_mesh_features` feature ID sets to expose (3D Tiles 1.1), by
+         * `label`, or `featureId_N` for the `N`th set of a primitive without
+         * one; `"all"` exposes every set. Features are those of the set with
+         * the most features, and their properties nest under each set's
+         * label. When omitted, each primitive exposes its first set and the
+         * properties are flat.
+         */
+        featureIdLabels?: string[] | "all";
+      }
+    >
+  >;
 
 /** A `b3dm` source: a single Batched 3D Model tile. */
 export type B3dmSource = SourceBase &

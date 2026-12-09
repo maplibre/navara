@@ -1,4 +1,5 @@
 import { Color } from "@navaramap/three";
+import fc from "fast-check";
 import { DataUtils, HalfFloatType, type DataTexture } from "three";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -103,6 +104,114 @@ describe("TimeSeriesFloodMeshDesc loading a url", () => {
     const { addMesh } = createFakeView({ maxTextureSize: 4096, maxLayers: 8 });
     addMesh({ url: "/flood.zarr" });
     expect(lastWorker().limits).toEqual({ maxTextureSize: 4096, maxLayers: 8 });
+  });
+
+  /** The mesh's events in order, with the progress and whether a surface exists. */
+  const record = (desc: TimeSeriesFloodMeshDesc) => {
+    const log: (number | "load" | "error")[] = [];
+    const withSurface: number[] = [];
+    desc.on("progress", (fraction) => {
+      log.push(fraction);
+      if (desc.raw) withSurface.push(fraction);
+    });
+    desc.on("load", () => log.push("load"));
+    desc.on("error", () => log.push("error"));
+    return { log, withSurface };
+  };
+
+  it("reports a progress below 1 until the surface exists, then 1 right before load", async () => {
+    const { addMesh } = createFakeView();
+    const { desc } = addMesh({ url: "/flood.zarr" });
+    const { log, withSurface } = record(desc);
+    lastWorker().progress(0.5);
+    lastWorker().progress(1);
+    expect(log.every((event) => typeof event === "number" && event < 1)).toBe(
+      true,
+    );
+    lastWorker().done(series);
+    await flush();
+    expect(log.slice(-2)).toEqual([1, "load"]);
+    expect(withSurface).toEqual([1]);
+  });
+
+  it("emits no load once a progress listener deletes the mesh on 1", async () => {
+    const { addMesh } = createFakeView();
+    const { desc, events } = addMesh({ url: "/flood.zarr" });
+    desc.on("progress", (fraction) => {
+      if (fraction === 1) desc.onDestroy();
+    });
+    lastWorker().done(series);
+    await flush();
+    expect(events.loads).toBe(0);
+    expect(desc.raw).toBeUndefined();
+    expect(desc.series).toBeUndefined();
+  });
+
+  it("reports no progress of 1 when the surface cannot be created, only error", async () => {
+    // Two frames need three texture layers.
+    const { addMesh } = createFakeView({ maxLayers: 2 });
+    const { desc } = addMesh({ url: "/flood.zarr" });
+    const { log } = record(desc);
+    lastWorker().progress(1);
+    lastWorker().done(series);
+    await flush();
+    expect(desc.raw).toBeUndefined();
+    expect(log).not.toContain(1);
+    expect(log[log.length - 1]).toBe("error");
+  });
+
+  /**
+   * The progress never decreases, stays below 1 while no surface exists, and
+   * reaches 1 only once a surface does, right before `load`, whatever the
+   * worker reports and however the loading ends. The worker's fractions
+   * rise, as its loader drops one no greater than the last.
+   */
+  it("never decreases, and reaches 1 only with the surface, right before load", async () => {
+    let tooLarge: TimeSeriesFloodSeries | undefined;
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(fc.double({ min: 0, max: 1, noNaN: true }), {
+          maxLength: 6,
+        }),
+        fc.boolean(),
+        fc.constantFrom("fits", "tooLarge", "fails", "deleted"),
+        async (fractions, reachesOne, end) => {
+          // Two frames need three texture layers; three need four.
+          tooLarge ??= await loadRow([
+            { cells: [0], level: [10] },
+            { cells: [0], level: [10] },
+            { cells: [0], level: [10] },
+          ]);
+          const { addMesh } = createFakeView({ maxLayers: 3 });
+          const { desc } = addMesh({ url: "/flood.zarr" });
+          const { log, withSurface } = record(desc);
+          const rising = [...fractions].sort((a, b) => a - b);
+          if (reachesOne && rising[rising.length - 1] !== 1) rising.push(1);
+          for (const fraction of rising) lastWorker().progress(fraction);
+          if (end === "fits") lastWorker().done(series);
+          else if (end === "tooLarge") lastWorker().done(tooLarge);
+          else if (end === "fails") lastWorker().fail(new Error("failed"));
+          else desc.onDestroy();
+          await flush();
+          const progress = log.filter((e) => typeof e === "number");
+          expect(progress).toEqual([...progress].sort((a, b) => a - b));
+          expect(progress.every((f) => f >= 0 && f <= 1)).toBe(true);
+          const loaded = end === "fits";
+          expect({
+            ones: progress.filter((f) => f === 1).length,
+            loads: log.filter((e) => e === "load").length,
+            beforeLoad: log[log.indexOf("load") - 1] ?? null,
+            withSurface,
+          }).toEqual({
+            ones: loaded ? 1 : 0,
+            loads: loaded ? 1 : 0,
+            beforeLoad: loaded ? 1 : null,
+            withSurface: loaded ? [1] : [],
+          });
+        },
+      ),
+      { seed: 7, numRuns: 200 },
+    );
   });
 
   it("forgets the series once deleted", async () => {

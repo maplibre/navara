@@ -619,6 +619,14 @@ impl Core {
             .report_feature_gpu_bytes(feature_bits, gpu_bytes as u64);
     }
 
+    /// The IDs the vertices of a 3D Tiles 1.1 model carry for each set of its
+    /// `gltfFeatureIdLabels`, `ids[i * labels + set]` in vertex order, when
+    /// it has several. Returns whether the sets cross instead of nesting.
+    #[wasm_bindgen(js_name = reportFeatureIds)]
+    pub fn report_feature_ids(&mut self, feature_bits: u64, ids: &[u32]) -> bool {
+        self.app.report_feature_ids(feature_bits, ids)
+    }
+
     /// Reports the drape render-target GPU footprint of a terrain tile (the
     /// clamp-to-ground vector layers baked onto it), measured on the JS side
     /// where the render targets are lazily allocated. Scales with terrain

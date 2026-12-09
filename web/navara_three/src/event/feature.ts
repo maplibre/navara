@@ -231,6 +231,13 @@ export async function processRenderableFeatureAdded(
     // undercounts Draco content). Draco decode inflates geometry markedly.
     if (model && r) {
       featureHandler.reportFeatureGpuBytes(ev.bits, sumModelGpuBytes(r));
+      // Before `featureCreated` below, so evaluators read every set.
+      const ids = r instanceof ModelMesh ? r._takeFeatureIds() : undefined;
+      if (ids && featureHandler.reportFeatureIds(ev.bits, ids)) {
+        console.warn(
+          "Feature ID sets of featureIdLabels do not nest: a feature of the finest set lies in several features of another, and reads the first.",
+        );
+      }
     }
     if (!model && r instanceof Mesh) {
       reportFeatureJsBytes(

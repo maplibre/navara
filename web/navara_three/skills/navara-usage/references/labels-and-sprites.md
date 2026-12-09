@@ -4,7 +4,7 @@ The `text` / `billboard` / `point` materials of a `vector` layer follow MapLibre
 
 ## Text from feature properties, fonts
 
-- `text` labels sourced from feature properties are set via the evaluator: return `text` from the evaluate callback (add `show: false` to hide a feature without one). Register a Google Font first (`fetchFontFamilyFromCss` is exported from `@navaramap/three`): `view.addFontFamily(await fetchFontFamilyFromCss("Arsenal", "https://fonts.googleapis.com/css2?family=Arsenal:wght@700"))`, then reference it as `text: { font: "Arsenal", ... }`.
+- `text` labels sourced from feature properties are set via the evaluator: return `text` from the evaluate callback (add `show: false` to hide a feature without one). Register a Google Font first (`fetchFontFamilyFromCss` is exported from `@navaramap/three`): `view.addFontFamily(await fetchFontFamilyFromCss("Inter", "https://fonts.googleapis.com/css2?family=Inter:wght@700"))`, then reference it as `text: { font: "Inter", ... }`.
 
 ## Billboard images
 

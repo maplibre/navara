@@ -14,6 +14,56 @@ fn property_table_of(set: &Value) -> Option<usize> {
     Some(set.get("propertyTable")?.as_u64()? as usize)
 }
 
+/// Which `EXT_mesh_features` feature ID sets a 3D Tiles source exposes (the
+/// source's `featureIdLabels`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeatureIdLabels {
+    /// The sets with these labels.
+    Labels(Vec<String>),
+    /// Every set.
+    All,
+}
+
+impl FeatureIdLabels {
+    fn matches(&self, label: &str) -> bool {
+        match self {
+            Self::Labels(labels) => labels.iter().any(|l| l == label),
+            Self::All => true,
+        }
+    }
+}
+
+/// One `EXT_mesh_features` feature ID set of a glTF, unified across its
+/// primitives by label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeatureIdSet {
+    /// Its `label`, or `featureId_{N}` with `N` its index in the primitive's
+    /// `featureIds`, as CesiumJS names it.
+    pub label: String,
+    /// Whether the IDs come from a feature ID texture.
+    pub texture: bool,
+    /// Largest `featureCount` among its declarations, at most the rows of its
+    /// property table and [`MAX_FEATURE_COUNT`].
+    pub feature_count: u32,
+    /// Index into `EXT_structural_metadata.propertyTables`.
+    pub property_table: Option<usize>,
+    pub null_feature_id: Option<u64>,
+}
+
+/// Moves the set whose IDs become the batch ordinals to the front: the one
+/// with the most features, since one feature of a coarser set spans several
+/// of it. Ties keep declaration order.
+pub fn primary_first(sets: &mut [FeatureIdSet]) {
+    let primary = sets
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, set)| (set.feature_count, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index);
+    if let Some(primary) = primary {
+        sets[..=primary].rotate_right(1);
+    }
+}
+
 /// Parses a GLB binary and provides methods for extracting 3D Tiles 1.1
 /// feature metadata from EXT_mesh_features and EXT_structural_metadata.
 pub struct GlbSchemaParser<'a> {
@@ -174,6 +224,64 @@ impl<'a> GlbSchemaParser<'a> {
     /// `propertyTable` of the first default feature ID set with one.
     pub fn property_table_index(&self) -> Option<usize> {
         self.default_feature_id_sets().find_map(property_table_of)
+    }
+
+    /// The `EXT_mesh_features` sets `labels` selects, in declaration order.
+    /// The first declaration of a label gives its property table, texture and
+    /// null feature ID, since the label names one set across primitives; a
+    /// declaration of the label that indexes another table is not that set.
+    pub fn feature_id_sets(&self, labels: &FeatureIdLabels) -> Vec<FeatureIdSet> {
+        let declarations = self
+            .json
+            .get("meshes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|mesh| mesh.get("primitives")?.as_array())
+            .flatten()
+            .filter_map(|primitive| {
+                primitive
+                    .get("extensions")?
+                    .get("EXT_mesh_features")?
+                    .get("featureIds")?
+                    .as_array()
+            })
+            .flat_map(|sets| sets.iter().enumerate());
+
+        let mut sets: Vec<FeatureIdSet> = Vec::new();
+        for (index, set) in declarations {
+            let label = set
+                .get("label")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("featureId_{index}"), str::to_owned);
+            if !labels.matches(&label) {
+                continue;
+            }
+            let feature_count = set.get("featureCount").and_then(Value::as_u64).unwrap_or(0);
+            let feature_count = feature_count.min(MAX_FEATURE_COUNT.into()) as u32;
+            if let Some(known) = sets.iter_mut().find(|s| s.label == label) {
+                if known.property_table == property_table_of(set) {
+                    known.feature_count = known.feature_count.max(feature_count);
+                }
+                continue;
+            }
+            sets.push(FeatureIdSet {
+                label,
+                texture: set.get("texture").is_some(),
+                feature_count,
+                property_table: property_table_of(set),
+                null_feature_id: set.get("nullFeatureId").and_then(Value::as_u64),
+            });
+        }
+        for set in &mut sets {
+            if let Some(rows) = set
+                .property_table
+                .and_then(|index| self.property_table_rows(index))
+            {
+                set.feature_count = set.feature_count.min(rows as u32);
+            }
+        }
+        sets
     }
 
     /// Extracts PropertyTable data from EXT_structural_metadata.
@@ -1170,5 +1278,150 @@ mod tests {
         let map = props.as_object().unwrap();
         assert!((map["height"].as_f64().unwrap() - 20.0).abs() < 1e-6);
         assert_eq!(map["age"].as_u64(), Some(12));
+    }
+
+    // =========================================================================
+    // feature_id_sets / primary_first
+    // =========================================================================
+
+    /// A building set over a finer, unlabeled part set, then a texture set in
+    /// a second primitive that also redeclares "building" with more features.
+    fn labeled_sets_gltf() -> Value {
+        json!({
+            "meshes": [{
+                "primitives": [
+                    {
+                        "extensions": {
+                            "EXT_mesh_features": {
+                                "featureIds": [
+                                    { "featureCount": 2, "attribute": 0, "propertyTable": 0, "label": "building", "nullFeatureId": 9 },
+                                    { "featureCount": 5, "attribute": 1, "propertyTable": 1 }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "extensions": {
+                            "EXT_mesh_features": {
+                                "featureIds": [
+                                    { "featureCount": 3, "attribute": 0, "propertyTable": 0, "label": "building" },
+                                    { "featureCount": 4, "texture": { "index": 0 }, "label": "facade" }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }]
+        })
+    }
+
+    // standard: EXT_mesh_features "Feature ID" (label)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    #[test]
+    fn feature_id_sets_are_named_by_label_or_by_their_index_and_unified_across_primitives() {
+        let parser = make_parser_from_json(labeled_sets_gltf());
+        let sets = parser.feature_id_sets(&FeatureIdLabels::All);
+        assert_eq!(
+            sets,
+            vec![
+                FeatureIdSet {
+                    label: "building".into(),
+                    texture: false,
+                    feature_count: 3,
+                    property_table: Some(0),
+                    null_feature_id: Some(9),
+                },
+                FeatureIdSet {
+                    label: "featureId_1".into(),
+                    texture: false,
+                    feature_count: 5,
+                    property_table: Some(1),
+                    null_feature_id: None,
+                },
+                FeatureIdSet {
+                    label: "facade".into(),
+                    texture: true,
+                    feature_count: 4,
+                    property_table: None,
+                    null_feature_id: None,
+                },
+            ]
+        );
+    }
+
+    /// A label names the set of the table its first declaration indexes; a
+    /// primitive whose set of that label indexes another table does not use
+    /// it, so its feature count does not count.
+    #[test]
+    fn a_label_counts_only_the_declarations_of_its_first_table() {
+        let parser = make_parser_from_json(json!({
+            "meshes": [{
+                "primitives": [
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 2, "attribute": 0, "propertyTable": 0 }
+                    ] } } },
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 9, "attribute": 0, "propertyTable": 1 }
+                    ] } } }
+                ]
+            }]
+        }));
+        let sets = parser.feature_id_sets(&FeatureIdLabels::All);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].property_table, Some(0));
+        assert_eq!(sets[0].feature_count, 2);
+    }
+
+    #[test]
+    fn feature_id_sets_keep_only_the_given_labels() {
+        let parser = make_parser_from_json(labeled_sets_gltf());
+        let labels = FeatureIdLabels::Labels(vec!["featureId_1".into(), "missing".into()]);
+        let sets = parser.feature_id_sets(&labels);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].label, "featureId_1");
+    }
+
+    /// As CesiumJS, a set has at most as many features as its table has rows.
+    #[test]
+    fn feature_id_set_count_is_capped_by_its_property_table() {
+        let mut gltf = labeled_sets_gltf();
+        gltf["extensions"] = json!({
+            "EXT_structural_metadata": { "propertyTables": [{ "class": "c", "count": 1 }] }
+        });
+        let parser = make_parser_from_json(gltf);
+        let sets = parser.feature_id_sets(&FeatureIdLabels::Labels(vec!["building".into()]));
+        assert_eq!(sets[0].feature_count, 1);
+    }
+
+    fn set(label: &str, feature_count: u32) -> FeatureIdSet {
+        FeatureIdSet {
+            label: label.into(),
+            texture: false,
+            feature_count,
+            property_table: None,
+            null_feature_id: None,
+        }
+    }
+
+    fn labels(sets: &[FeatureIdSet]) -> Vec<&str> {
+        sets.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    #[test]
+    fn primary_first_moves_the_finest_set_to_the_front_keeping_the_rest_in_order() {
+        let mut sets = vec![set("a", 2), set("b", 3), set("c", 9), set("d", 1)];
+        primary_first(&mut sets);
+        assert_eq!(labels(&sets), ["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn primary_first_breaks_ties_by_declaration_order() {
+        let mut sets = vec![set("a", 2), set("b", 5), set("c", 5)];
+        primary_first(&mut sets);
+        assert_eq!(labels(&sets), ["b", "a", "c"]);
+
+        let mut none: Vec<FeatureIdSet> = Vec::new();
+        primary_first(&mut none);
+        assert!(none.is_empty());
     }
 }

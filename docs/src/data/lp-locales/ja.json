@@ -28,7 +28,7 @@
   },
   "why": {
     "eyebrow": "WHY NAVARA",
-    "h2Html": "難しいことを簡単に、<br />そして<mark>美しく</mark>。",
+    "h2Html": "難しいことを簡単に、<br />そして美しく。",
     "values": [
       {
         "title": "すぐに、高品質に",
@@ -137,6 +137,14 @@
     },
     "h1": "ブランドアセット",
     "lead": "Navara の公式ブランドアセットです。Navara を紹介する際にご利用ください。",
+    "vi": {
+      "h2": "VI ガイドライン",
+      "alt": "Navara VI ガイドラインの表紙",
+      "links": {
+        "en": "英語版 PDF",
+        "ja": "日本語版 PDF"
+      }
+    },
     "logos": {
       "h2": "ロゴ",
       "horizontal": "横型ロゴ",

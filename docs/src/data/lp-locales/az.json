@@ -28,7 +28,7 @@
   },
   "why": {
     "eyebrow": "Niyə Navara",
-    "h2Html": "Mürəkkəb olanı sadə<br />və <mark>gözəl</mark> edin.",
+    "h2Html": "Mürəkkəb olanı sadə<br />və gözəl edin.",
     "values": [
       {
         "title": "Dərhal yüksək keyfiyyət",
@@ -137,6 +137,14 @@
     },
     "h1": "Brend materialları",
     "lead": "Navaranın rəsmi brend materialları. Navaranı təqdim edərkən onlardan istifadə edin.",
+    "vi": {
+      "h2": "VI təlimatları",
+      "alt": "Navara VI təlimatlarının üz qabığı",
+      "links": {
+        "en": "İngiliscə PDF",
+        "ja": "Yaponca PDF"
+      }
+    },
     "logos": {
       "h2": "Loqolar",
       "horizontal": "Üfüqi loqo",

@@ -71,6 +71,8 @@ const createModel = (
       emissiveIntensity?: number;
     };
     featureIdTextures?: ReadonlyMap<Mesh, FeatureIdTextureSource>;
+    /** `feature_id_sets` JSON of the engine's model mesh. */
+    featureIdSets?: string;
   } = {},
 ) => {
   const scene = new Group();
@@ -88,6 +90,7 @@ const createModel = (
     geometry: { batch_ids: { size: 1, data: 0 } },
     material: { ...options.material, show: true },
     batch_length: BATCH_LENGTH,
+    feature_id_sets: options.featureIdSets,
   } as unknown as NavaraModelMesh;
   return new ModelMesh(
     ctx,
@@ -398,5 +401,20 @@ describe("ModelMesh transitions", () => {
       );
       expect(onChange.mock.calls).toEqual([[true], [false]]);
     });
+  });
+});
+
+describe("ModelMesh content", () => {
+  it("lists the feature ID sets the engine reports", () => {
+    const sets = [
+      { label: "building", featureCount: 3 },
+      { label: "featureId_1", featureCount: 10 },
+    ];
+    const model = createModel([batchedMesh()], {
+      featureIdSets: JSON.stringify(sets),
+    });
+
+    expect(model.content?.featureIdSets).toEqual(sets);
+    expect(createModel([batchedMesh()]).content?.featureIdSets).toBeUndefined();
   });
 });
