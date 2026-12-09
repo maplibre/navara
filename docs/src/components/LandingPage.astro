@@ -2148,8 +2148,8 @@ const heroScenes = [
         color: var(--acc-brand);
       }
 
-      /* Eyebrow labels: brand primary on light bands, brand secondary on dark
-         ones (.lp-arch, .lp-gallery-head). */
+      /* Eyebrow labels: brand primary on light bands, the theme accent (the
+         brand secondary) on dark ones (.lp-arch, .lp-gallery-head). */
       .lp-eyebrow {
         font: 500 13px "IBM Plex Mono", monospace;
         color: var(--pri-ink);
@@ -2509,7 +2509,7 @@ const heroScenes = [
         text-align: center;
       }
       .lp-arch .lp-eyebrow {
-        color: var(--sec-brand);
+        color: var(--acc);
       }
       .lp-arch .lp-h2 mark {
         /* No highlighter: just neutralise the
@@ -2528,8 +2528,9 @@ const heroScenes = [
         --arch-body-h: clamp(320px, 36vw, 400px);
         display: grid;
         grid-template-columns: minmax(0, 1fr) minmax(120px, 0.86fr) minmax(0, 1.3fr);
-        grid-template-rows: auto var(--arch-body-h);
+        grid-template-rows: auto auto var(--arch-body-h);
         grid-template-areas:
+          "shead .      rhead"
           "shead .      rhead"
           "sbody arrows rbody";
         column-gap: clamp(8px, 3vw, 48px);
@@ -2538,10 +2539,21 @@ const heroScenes = [
         margin: clamp(36px, 6vw, 72px) auto 0;
         color: var(--on-band);
       }
-      /* Titles sit at the bottom of the head row, just above their body. */
+      /* Each head spans a title row and a subtitle row shared by both heads
+         (subgrid), so the titles stay level and the subtitles start on one
+         line however many lines either wraps to. Titles sit at the bottom of
+         their row, subtitles at the top of theirs. */
       .lp-arch-head {
-        align-self: end;
+        display: grid;
+        grid-template-rows: subgrid;
+        row-gap: 10px;
         text-align: center;
+      }
+      .lp-arch-head .lp-arch-node-title {
+        align-self: end;
+      }
+      .lp-arch-head .lp-arch-node-sub {
+        align-self: start;
       }
       .lp-arch-head.is-source {
         grid-area: shead;
@@ -2558,9 +2570,11 @@ const heroScenes = [
         letter-spacing: -0.01em;
         line-height: 1.2;
         text-wrap: balance;
+        /* Japanese wraps between phrases, not inside a word. */
+        word-break: auto-phrase;
       }
       .lp-arch-node-sub {
-        margin: 10px 0 0;
+        margin: 0;
         font-size: clamp(13px, 1.1vw, 15px);
         line-height: 1.55;
         color: var(--on-band-soft);
@@ -2673,7 +2687,7 @@ const heroScenes = [
         pointer-events: none;
       }
       .lp-gallery-head .lp-eyebrow {
-        color: var(--sec-brand);
+        color: var(--acc);
       }
       /* Full-bleed image strip with a single overlay label spanning both the
          tutorial and example grids. */
@@ -3309,7 +3323,10 @@ const heroScenes = [
           grid-area: auto;
         }
         .lp-arch-head {
-          align-self: auto;
+          display: block;
+        }
+        .lp-arch-node-sub {
+          margin-top: 10px;
         }
         /* Grid with equal, freely-shrinking side tracks (minmax(0,1fr)) and an
            auto centre track keeps the middle piece (marker) exactly on the
