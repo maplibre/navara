@@ -264,6 +264,130 @@ export function decodePropertyTables(
   });
 }
 
+/** Bytes and reader of each glTF accessor `componentType`. */
+const ACCESSOR_COMPONENT: Record<
+  number,
+  [number, (dv: DataView, o: number) => number]
+> = {
+  5120: [1, (dv, o) => dv.getInt8(o)],
+  5121: [1, (dv, o) => dv.getUint8(o)],
+  5122: [2, (dv, o) => dv.getInt16(o, true)],
+  5123: [2, (dv, o) => dv.getUint16(o, true)],
+  5125: [4, (dv, o) => dv.getUint32(o, true)],
+  5126: [4, (dv, o) => dv.getFloat32(o, true)],
+};
+
+/**
+ * The values of a `SCALAR` accessor, or `undefined` when it has no buffer
+ * view (Draco), is sparse, or its buffer view is not available.
+ */
+export function accessorScalars(
+  doc: GltfDocument,
+  index: number,
+): number[] | undefined {
+  const accessor: Json | undefined = doc.json.accessors?.[index];
+  if (!accessor || accessor.bufferView === undefined || accessor.sparse) {
+    return undefined;
+  }
+  const bytes = bufferViewBytes(doc, accessor.bufferView);
+  const component = ACCESSOR_COMPONENT[accessor.componentType];
+  if (!bytes || !component) return undefined;
+  const [size, get] = component;
+  const stride = doc.json.bufferViews[accessor.bufferView].byteStride ?? size;
+  const dv = view(bytes);
+  const offset = accessor.byteOffset ?? 0;
+  return Array.from({ length: accessor.count }, (_, i) =>
+    get(dv, offset + i * stride),
+  );
+}
+
+/**
+ * What a feature of a glTF reads under a source's `featureIdLabels`: one
+ * object per distinct combination of IDs that a vertex carries, holding for
+ * each named set of its primitive (by `label`, else `featureId_N` for the
+ * `N`th) the row of that set's property table, without a set whose ID is its
+ * `nullFeatureId` or past its table. Sets read from a texture join no other,
+ * and a primitive whose IDs cannot be read lands in `undecoded`.
+ */
+export function labeledFeatureRows(
+  doc: GltfDocument,
+  tables: DecodedPropertyTable[],
+  labels: string[] | "all",
+): { rows: Record<string, unknown>[]; undecoded: string[] } {
+  const rows = new Map<string, Record<string, unknown>>();
+  const undecoded: string[] = [];
+  const named = (label: string) => labels === "all" || labels.includes(label);
+  (doc.json.meshes ?? []).forEach((mesh: Json, m: number) => {
+    (mesh.primitives ?? []).forEach((p: Json, i: number) => {
+      const sets = (
+        (p.extensions?.EXT_mesh_features?.featureIds ?? []) as Json[]
+      )
+        .map((set, n): Json => ({
+          ...set,
+          label: set.label ?? `featureId_${n}`,
+        }))
+        .filter((set) => named(set.label));
+      const combined = sets.length > 1;
+      const idsOf = (set: Json): number[] | undefined => {
+        if (set.texture !== undefined) return undefined;
+        if (set.attribute === undefined) {
+          const count = doc.json.accessors?.[p.attributes?.POSITION]?.count;
+          return Array.from({ length: count ?? 0 }, (_, v) => v);
+        }
+        const accessor = p.attributes?.[`_FEATURE_ID_${set.attribute}`];
+        return accessor === undefined
+          ? undefined
+          : accessorScalars(doc, accessor);
+      };
+      const columns: { set: Json; ids: number[] }[] = [];
+      for (const set of sets) {
+        if (combined && set.texture !== undefined) continue;
+        const ids = idsOf(set);
+        if (!ids) {
+          undecoded.push(`meshes[${m}].primitives[${i}]`);
+          return;
+        }
+        columns.push({ set, ids });
+      }
+      if (!columns.length) return;
+      const count = Math.min(...columns.map((c) => c.ids.length));
+      for (let v = 0; v < count; v++) {
+        const row: Record<string, unknown> = {};
+        for (const { set, ids } of columns) {
+          const id = ids[v];
+          if (id === set.nullFeatureId) continue;
+          const value = tables.find((t) => t.index === set.propertyTable)?.rows[
+            id
+          ];
+          if (value !== undefined) row[set.label] = value;
+        }
+        rows.set(JSON.stringify(row), row);
+      }
+    });
+  });
+  return { rows: [...rows.values()], undecoded };
+}
+
+/**
+ * The labels of the `EXT_mesh_features` sets the glTF declares, each once,
+ * in declaration order: a set's `label`, or `featureId_N` for the `N`th set
+ * of a primitive without one, as CesiumJS names it.
+ */
+export function declaredFeatureIdLabels(doc: GltfDocument): string[] {
+  const labels: string[] = [];
+  for (const mesh of (doc.json.meshes ?? []) as Json[]) {
+    for (const p of (mesh.primitives ?? []) as Json[]) {
+      const sets = (p.extensions?.EXT_mesh_features?.featureIds ??
+        []) as Json[];
+      sets.forEach((set, n) => {
+        const label: string = set.label ?? `featureId_${n}`;
+        if (!labels.includes(label)) labels.push(label);
+      });
+    }
+  }
+  return labels;
+}
+
 /** One feature ID set of `EXT_mesh_features` or `EXT_instance_features`. */
 export type FeatureIdSetInfo = {
   extension: "EXT_mesh_features" | "EXT_instance_features";

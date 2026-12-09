@@ -35,8 +35,9 @@ and variable-length arrays; noData, default, normalized, offset and scale
 resolved per the class, with the table's offset/scale overriding it), and
 resolves tileset, tile, content and group metadata (3D Tiles 1.1, and 1.0
 3DTILES_metadata). It clicks a grid and requires every picked feature to
-equal one decoded row and its content.metadata the entities of that row's
-content.
+equal one decoded row, its content.metadata the entities of that row's
+content, and the labels of its content.featureIdSets those of the
+EXT_mesh_features sets that content's glTF declares.
 
 Not followed: external tilesets (a content that is a tileset.json) and CMPT
 (composite) contents are not decoded, so their features have no row and a
@@ -60,7 +61,9 @@ feature; else "pass". Exit 1
 on any failure (errors or failed requests of the page's own load included),
 else 2 on any "not run", else 0.
 
-The probe's page state must give "datasetUrls" ([{ id, url }]), "tileset"
+The probe's page state must give "datasetUrls" ([{ id, url, featureIdLabels? }],
+the last being the dataset's source option, which nests a glTF row per
+feature ID set label), "tileset"
 and "picked" (JSON strings); its actions select(id), setMaterial(m) and
 settle(ms), which resolves true once the view is idle (waitIdle).
 
@@ -163,6 +166,28 @@ function metaDiff(
     }
   }
   return { bad, checked };
+}
+
+/**
+ * The picked feature's `content.featureIdSets` must name the
+ * `EXT_mesh_features` sets its glTF content declares, each once (their
+ * feature counts are the engine's, so they are not compared). `undefined`
+ * when they match.
+ */
+export function featureIdSetsDiff(
+  content: Record<string, any> | undefined,
+  gltf: GltfContentInfo,
+): Record<string, unknown> | undefined {
+  const want = [...(gltf.declaredLabels ?? [])].sort();
+  const sets = content?.featureIdSets as { label: string }[] | undefined;
+  const got = (sets ?? []).map((s) => s.label).sort();
+  if (
+    want.length === got.length &&
+    want.every((label, i) => label === got[i])
+  ) {
+    return undefined;
+  }
+  return { kind: "featureIdSets", uri: gltf.uri, got, want };
 }
 
 /**
@@ -269,7 +294,11 @@ export async function run(argv: string[]) {
       verdicts.push(judge(loadProblems));
       console.log(`page load: ${loadProblems.join("; ")}`);
     }
-    const datasetUrls: { id: string; url: string }[] = await page.evaluate(
+    const datasetUrls: {
+      id: string;
+      url: string;
+      featureIdLabels?: string[] | "all";
+    }[] = await page.evaluate(
       () => (globalThis as any).__navaraProbe.state().page.datasetUrls ?? [],
     );
     // Before any dataset runs, so a mistyped id never follows a full run.
@@ -282,11 +311,15 @@ export async function run(argv: string[]) {
       );
     }
     for (const id of positionals) {
-      const listed = datasetUrls.find((d) => d.id === id)?.url;
-      const tsUrl = listed ?? `${values.base}/${id}/tileset.json`;
+      const dataset = datasetUrls.find((d) => d.id === id);
+      const tsUrl = dataset?.url ?? `${values.base}/${id}/tileset.json`;
       let want: TilesetExpectations;
       try {
-        want = await collectTilesetExpectations(tsUrl);
+        want = await collectTilesetExpectations(
+          tsUrl,
+          fetch,
+          dataset?.featureIdLabels,
+        );
       } catch (e) {
         // Judged with the other datasets, so their findings still count.
         const verdict = judge(
@@ -320,11 +353,25 @@ export async function run(argv: string[]) {
       const bad: Record<string, unknown>[] = [];
       const rowsHit = new Set<number>();
       let metaChecked = 0;
+      let featureIdSetsChecked = 0;
       for (const [bid, o] of seen) {
         const r = checkPick(o, want.rows);
         if (r.row >= 0) rowsHit.add(r.row);
         metaChecked += r.metaChecked;
         for (const b of r.bad) bad.push({ bid, ...b });
+        // The content of the matched row, or the only one there is.
+        const gltf =
+          r.row >= 0
+            ? want.gltf.find((g) => g.uri === want.rows[r.row].uri)
+            : want.gltf.length === 1 &&
+                want.rows.every((row) => row.uri === want.gltf[0].uri)
+              ? want.gltf[0]
+              : undefined;
+        if (gltf) {
+          featureIdSetsChecked++;
+          const diff = featureIdSetsDiff(o.content, gltf);
+          if (diff) bad.push({ bid, ...diff });
+        }
       }
       const textures = textureCoverage(want.gltf, seen.size);
       if (textures && !textures.ok) {
@@ -338,9 +385,10 @@ export async function run(argv: string[]) {
         problems: problems(),
       });
       verdicts.push(verdict);
-      const undecoded = want.gltf.flatMap((g) =>
-        g.tables.flatMap((t) => t.undecoded.map((u) => `${g.uri}#${u}`)),
-      );
+      const undecoded = want.gltf.flatMap((g) => [
+        ...g.tables.flatMap((t) => t.undecoded.map((u) => `${g.uri}#${u}`)),
+        ...(g.labeledUndecoded ?? []).map((u) => `${g.uri}#${u}`),
+      ]);
       console.log(
         JSON.stringify({
           id,
@@ -350,6 +398,7 @@ export async function run(argv: string[]) {
           picked: seen.size,
           rowsHit: rowsHit.size,
           metaChecked,
+          featureIdSetsChecked,
           tilesetMeta,
           ...(textures && { featureIdTexture: textures }),
           ...(undecoded.length && { undecoded: undecoded.slice(0, 5) }),
