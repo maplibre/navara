@@ -415,7 +415,8 @@ view.on("featureClick", (info) => {
   const hit = info && info.layerId === layer?.id ? info : undefined;
   params.picked = hit
     ? JSON.stringify(
-        { batchId: hit.batchId, ...hit.properties, content: hit.content },
+        // Properties last: the pane shows the end of the text.
+        { content: hit.content, batchId: hit.batchId, ...hit.properties },
         null,
         1,
       )
