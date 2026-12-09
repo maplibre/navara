@@ -13,12 +13,11 @@ use serde_json::{Value, json};
 use super::expectation::Outside;
 use super::explorer::{BUDGETS, Explorer, Reach};
 use super::known_bugs::KnownBugs;
+use super::scene::{Scene, Volume};
 use super::steps::{Step, apply_step, generate_step};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`. Under it
-/// the exploration finds each known bug when that bug alone is unmasked,
-/// but `LayerStoreReAdd` and `KeptBesideFailedDropped`, which only their
-/// known-bug tests reproduce.
+/// the exploration finds each known bug when that bug alone is unmasked.
 const PR_SEED: u64 = 4;
 const PR_CASES: u32 = 128;
 const MAX_STEPS: usize = 48;
@@ -139,14 +138,14 @@ fn generate_start() -> impl Strategy<Value = Start> {
 /// Runs `start`'s and then `steps` under `BUDGETS[budget]`, then settles and
 /// checks the drawn tiles against the expectation.
 pub(super) fn run_case(
-    add_under_replace: bool,
+    scene: Scene,
     budget: usize,
     masked: KnownBugs,
     start: Start,
     steps: &[Step],
 ) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(add_under_replace, budget, masked);
-    let mut outside = Outside::new(add_under_replace);
+    let mut explorer = Explorer::new(scene, budget, masked);
+    let mut outside = Outside::new(scene);
     let mut case_trace = CaseTrace::start(&explorer);
     let mut trace = vec![];
     if !start.steps().is_empty() {
@@ -202,18 +201,34 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
     let steps = any::<bool>().prop_flat_map(|with_failures| {
         prop::collection::vec(generate_step(with_failures), 1..MAX_STEPS)
     });
-    let strategy = (any::<bool>(), 0..BUDGETS.len(), generate_start(), steps);
+    // Changing what a case draws changes every case at the PR seed: run the
+    // unmask checks of mod.rs ("Faults seen caught") again after it.
+    let volume = prop_oneof![Just(Volume::Sphere), Just(Volume::Box)];
+    let strategy = (
+        any::<bool>(),
+        0..BUDGETS.len(),
+        generate_start(),
+        steps,
+        volume,
+    );
     EXPLORING.set(true);
-    let result = runner.run(&strategy, |(add_under_replace, budget, start, steps)| {
-        let reach = run_case(add_under_replace, budget, masked, start, &steps)
-            .map_err(TestCaseError::fail)?;
-        let mut counts = cases_reaching.get();
-        for (count, reached) in counts.iter_mut().zip(reach.flags()) {
-            *count += usize::from(reached);
-        }
-        cases_reaching.set(counts);
-        Ok(())
-    });
+    let result = runner.run(
+        &strategy,
+        |(add_under_replace, budget, start, steps, volume)| {
+            let scene = Scene {
+                add_under_replace,
+                volume,
+            };
+            let reach =
+                run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
+            let mut counts = cases_reaching.get();
+            for (count, reached) in counts.iter_mut().zip(reach.flags()) {
+                *count += usize::from(reached);
+            }
+            cases_reaching.set(counts);
+            Ok(())
+        },
+    );
     EXPLORING.set(false);
     result.map_err(|e| e.to_string())?;
     let per_state = check_reached(&cases_reaching.get(), min_cases)?;
@@ -281,7 +296,7 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
 fn it_should_draw_the_pooled_tiles_under_a_failed_selected_tile() {
     use Step::*;
     let steps = [
-        Fail("c2.glb"),
+        Fail("c2"),
         AddLayer(0),
         Look(3),
         Load,
@@ -290,7 +305,7 @@ fn it_should_draw_the_pooled_tiles_under_a_failed_selected_tile() {
         Look(1),
     ];
     run_case(
-        false,
+        Scene::spheres(false),
         1,
         KnownBugs::masked_unless_env(),
         Start::Cold,
@@ -314,7 +329,7 @@ fn it_should_not_compare_a_failed_selection_after_memory_pressure() {
         ZoomOutOverFailure(0),
     ];
     let masked = KnownBugs::masked_unless_env();
-    run_case(false, 0, masked, Start::Cold, &steps).unwrap();
+    run_case(Scene::spheres(false), 0, masked, Start::Cold, &steps).unwrap();
 }
 
 /// `c2` fails while `c2a` and `c2b` are fetched and built but their models
@@ -323,9 +338,9 @@ fn it_should_not_compare_a_failed_selection_after_memory_pressure() {
 #[test]
 fn it_should_keep_no_tile_whose_model_is_not_rendered_under_a_failed_selected_tile() {
     use Step::*;
-    let mut explorer = Explorer::new(false, 1, KnownBugs::masked_unless_env());
-    let mut outside = Outside::new(false);
-    for step in [Fail("c2.glb"), AddLayer(0), Look(3)] {
+    let mut explorer = Explorer::new(Scene::spheres(false), 1, KnownBugs::masked_unless_env());
+    let mut outside = Outside::new(Scene::spheres(false));
+    for step in [Fail("c2"), AddLayer(0), Look(3)] {
         apply_step(&mut explorer, &mut outside, step).unwrap();
     }
     for _ in 0..8 {

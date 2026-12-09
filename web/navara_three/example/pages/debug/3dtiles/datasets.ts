@@ -91,6 +91,71 @@ const gltfSample = (
   featureIdLabels,
 });
 
+/** Notes by dataset name, the 1.0 variant under `<name> (1.0)`. */
+const IMPLICIT_NOTES: Record<string, string> = {
+  ImplicitMultipleContents:
+    "Implicit tiling with `contents`: the root's contents are skipped",
+  "ImplicitMultipleContents (1.0)":
+    "Contents in `3DTILES_multiple_contents`, which Navara does not read: nothing is fetched",
+  ImplicitRootTile:
+    "An octree root without content files at the Earth's center: nothing is fetched",
+  ImplicitChildTile:
+    "An implicit child of an explicit root, no content files: nothing is fetched",
+};
+
+/**
+ * A REPLACE root over two children: BatchedColors, explicit, and the root
+ * of ImplicitTileset (1.1) with its URIs made absolute.
+ */
+const implicitBesideExplicit = `data:application/json,${encodeURIComponent(
+  JSON.stringify({
+    asset: { version: "1.1" },
+    geometricError: 1000,
+    root: {
+      boundingVolume: {
+        region: [-1.31973, 0.69883, -1.31963, 0.69892, 0, 88],
+      },
+      geometricError: 500,
+      refine: "REPLACE",
+      children: [
+        {
+          boundingVolume: {
+            region: [
+              -1.3197004795898053, 0.6988582109, -1.3196595204101946,
+              0.6988897891, 0, 20,
+            ],
+          },
+          geometricError: 70,
+          content: {
+            uri: `${CESIUM_SPECS}/Batched/BatchedColors/tileset.json`,
+          },
+        },
+        {
+          boundingVolume: {
+            region: [
+              -1.3197209591796106, 0.6988424218, -1.3196390408203893,
+              0.6989055782, 0, 88,
+            ],
+          },
+          geometricError: 70,
+          refine: "ADD",
+          content: {
+            uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/content/{level}/{x}/{y}.b3dm`,
+          },
+          implicitTiling: {
+            subdivisionScheme: "QUADTREE",
+            subtreeLevels: 2,
+            availableLevels: 2,
+            subtrees: {
+              uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/subtrees/{level}.{x}.{y}.subtree`,
+            },
+          },
+        },
+      ],
+    },
+  }),
+)}`;
+
 export const DATASETS: Dataset[] = [
   ...specs("Batched", [
     "BatchedColors",
@@ -271,6 +336,54 @@ export const DATASETS: Dataset[] = [
     ["Composite", "CompositeOfComposite"],
     "CMPT: skipped",
     "unsupported:cmpt (Composite)",
+  ),
+  ...[
+    "ImplicitTileset",
+    "ImplicitTilesetWithJsonSubtree",
+    "ImplicitMultipleContents",
+    "ImplicitRootTile",
+    "ImplicitChildTile",
+  ].flatMap((name) =>
+    (["1.1", "1.0"] as const).map((version): Dataset => {
+      const id = version === "1.1" ? name : `${name} (1.0)`;
+      return {
+        group: "Implicit",
+        name: id,
+        url: `${CESIUM_SPECS}/Implicit/${name}/tileset_${version}.json`,
+        expect: "unsupported:Implicit tiling",
+        note:
+          IMPLICIT_NOTES[id] ??
+          IMPLICIT_NOTES[name] ??
+          "Implicit tiling: the root's content is skipped",
+      };
+    }),
+  ),
+  {
+    group: "Implicit",
+    name: "ImplicitMultipleContents (1.0 content)",
+    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/tileset_1.0_content.json`,
+    expect: "unsupported:Implicit tiling",
+    note: "Contents in `3DTILES_multiple_contents`, which Navara does not read: nothing is fetched",
+  },
+  {
+    group: "Implicit",
+    name: "Implicit beside explicit",
+    url: implicitBesideExplicit,
+    expect: "renders",
+    note: "An implicit tile beside an explicit one: the implicit content is skipped and BatchedColors renders",
+  },
+  ...(["SparseImplicitQuadtree", "SparseImplicitOctree"] as const).map(
+    (name): Dataset => ({
+      group: "3d-tiles-samples 1.1",
+      name,
+      url: placed(
+        `${SAMPLES}/1.1/${name}/tileset.json`,
+        PHILADELPHIA_15X,
+        [0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5],
+      ),
+      expect: "unsupported:Implicit tiling",
+      note: "Implicit tiling: the root's content is skipped",
+    }),
   ),
   {
     group: "3d-tiles-samples 1.0",
