@@ -424,21 +424,20 @@ describe("loadTimeSeriesFlood and a failing or aborted read", () => {
   });
 
   it("reports 1 only at the end, even when it derives a field it did not plan", async () => {
-    // A depth stored without a value is derived from the ground after all.
+    // A rate stored without a value is derived after all.
     const store = await writeRow(
       [0, 1, 2].map((k) => ({
         cells: [0, 1],
         level: [10 + k, 10],
-        properties: { ground: [9, 9], depth: [NaN, NaN] },
+        properties: { rate: [NaN, NaN] },
       })),
-      { attributes: { ground: "ground" } },
     );
     const reported: number[] = [];
     const series = await loadTimeSeriesFlood({
       store,
       onProgress: (f) => reported.push(f),
     });
-    expect(series.fields.has("depth")).toBe(true);
+    expect(series.fields.has("rate")).toBe(true);
     expect(reported.filter((f) => f >= 1)).toEqual([1]);
     expect(reported[reported.length - 1]).toBe(1);
   });

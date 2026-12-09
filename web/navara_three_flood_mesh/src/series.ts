@@ -553,7 +553,7 @@ export async function loadTimeSeriesFloodWithin(
   // flow's two components.
   const severalFrames = frameCount > 1;
   const derivedFields =
-    (groundName && severalFrames && !propertyNames.includes("depth") ? 1 : 0) +
+    (groundName && severalFrames && !readNames.includes("depth") ? 1 : 0) +
     (flowNames
       ? 2 + (severalFrames && !propertyNames.includes("speed") ? 1 : 0)
       : 0) +
@@ -873,7 +873,8 @@ export async function loadTimeSeriesFloodWithin(
       progress.report(2, (propertiesRead + done) / propertyArrays.length);
     // The share of one shown over several frames is half reading, half its
     // frames' statistics.
-    const fills = frames > 1 && propertyNames.includes(name);
+    const shown = propertyNames.includes(name) || name === storedDepth;
+    const fills = frames > 1 && shown;
     const { values } = await readAtNodes(
       array,
       nodes,
@@ -898,7 +899,7 @@ export async function loadTimeSeriesFloodWithin(
       }
       flowValues.set(name, timed);
     }
-    if (propertyNames.includes(name) || name === storedDepth) {
+    if (shown) {
       let filled = 0;
       addField(
         name,
