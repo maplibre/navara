@@ -1,6 +1,11 @@
 import { Color } from "@navaramap/three";
 import fc from "fast-check";
-import { DataUtils, HalfFloatType, type DataTexture } from "three";
+import {
+  Color as ThreeColor,
+  DataUtils,
+  HalfFloatType,
+  type DataTexture,
+} from "three";
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { TimeSeriesFloodSeries } from "./series";
@@ -350,6 +355,58 @@ describe("TimeSeriesFloodMeshDesc updates", () => {
         }),
       ).toThrow();
     }
+  });
+});
+
+describe("the cells without a value of a colorBy", () => {
+  /**
+   * The missing color of slot `s` (0 shown, 1 fading out) as the shader reads
+   * it: red, green, blue and an alpha of 0 where it draws nothing.
+   */
+  const missingOf = (desc: TimeSeriesFloodMeshDesc, s = 0) =>
+    (
+      desc as unknown as {
+        slots: { Missing: { value: { toArray(): number[] } } }[];
+      }
+    ).slots[s].Missing.value.toArray();
+  const rgb = (style: string) => new ThreeColor(color(style).toHex()).toArray();
+
+  it("are drawn grey without a missing color, in the one given, and not at all with null", () => {
+    const { addMesh } = createFakeView();
+    expect(missingOf(addMesh({ series, colorBy: byArrival() }).desc)).toEqual([
+      ...rgb("#808080"),
+      1,
+    ]);
+    expect(
+      missingOf(
+        addMesh({
+          series,
+          colorBy: { ...byArrival(), missing: color("#ff0000") },
+        }).desc,
+      ),
+    ).toEqual([...rgb("#ff0000"), 1]);
+    expect(
+      missingOf(
+        addMesh({ series, colorBy: { ...byArrival(), missing: null } }).desc,
+      )[3],
+    ).toBe(0);
+  });
+
+  it("are hidden and shown again by an update, the colorBy fading out keeping its own", () => {
+    const { addMesh } = createFakeView();
+    const { desc } = addMesh({ series, colorBy: byArrival("arrival", 0) });
+    desc.onUpdateConfig({
+      timeSeriesFlood: {
+        colorBy: { ...byArrival("arrival", 500), missing: null },
+      },
+    });
+    expect(missingOf(desc, 0)[3]).toBe(0);
+    expect(missingOf(desc, 1)[3]).toBe(1);
+    desc.onUpdateConfig({
+      timeSeriesFlood: { colorBy: byArrival("duration", 500) },
+    });
+    expect(missingOf(desc, 0)).toEqual([...rgb("#808080"), 1]);
+    expect(missingOf(desc, 1)[3]).toBe(0);
   });
 });
 
