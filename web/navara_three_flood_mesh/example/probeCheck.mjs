@@ -246,7 +246,9 @@ for (const [property, interpolate] of [
       if (want === "none") {
         if (missing) {
           comparedHidden++;
-          if (frame === 0) missingCells.push(cell);
+          if (frame === 0 && !missingCells.includes(cell)) {
+            missingCells.push(cell);
+          }
         }
         if (!(height < SURFACE)) {
           findings.push(`${context}: depth at ${height} m, not the globe's`);
