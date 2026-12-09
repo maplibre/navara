@@ -190,6 +190,73 @@ mod test {
         assert_declared_before(schedule, CameraSet::Lift, TileSet);
     }
 
+    /// Adds a 3D Tiles source and layer, then updates the source as
+    /// `navara_wasm`'s `update_source` does: the source, then a reset of
+    /// every layer that references it. `frames_between` frames run between
+    /// the add and the update. Returns the number of layer entities after 10
+    /// more frames.
+    fn layers_after_a_source_update(app: &mut crate::App, frames_between: usize) -> usize {
+        use navara_core::CRS;
+        use navara_layer::{Cesium3dTilesLayer, LayerDescription};
+        use navara_source::{Source, Tiles3dSource};
+
+        let source = |crs| {
+            Source::Tiles3d(Tiles3dSource {
+                source_id: "s".to_owned(),
+                url: "https://example.com/tileset.json".to_owned(),
+                crs,
+                feature_id_labels: None,
+            })
+        };
+        app.add_source("s", source(None));
+        app.add_layer(
+            "L",
+            LayerDescription::Cesium3dTiles(Cesium3dTilesLayer {
+                layer_id: "L".to_owned(),
+                source_id: Some("s".to_owned()),
+                appearances: vec![],
+                crs: None,
+            }),
+        );
+        app.link_layer_source("L", "s");
+        for _ in 0..frames_between {
+            app.update(0.);
+        }
+
+        app.update_source("s", source(Some(CRS::Geocentric)));
+        for layer_id in app.layers_for_source("s") {
+            let desc = app.get_layer_description(&layer_id).unwrap();
+            app.reset_layer(&layer_id, desc);
+        }
+        for _ in 0..10 {
+            app.update(0.);
+        }
+
+        let world = app.app.world_mut();
+        world
+            .query::<&Cesium3dTilesLayer>()
+            .iter(world)
+            .filter(|l| l.layer_id == "L")
+            .count()
+    }
+
+    /// A source update in the same JS task as its layer's add brings the
+    /// layer back once torn down.
+    #[test]
+    fn a_source_update_right_after_the_add_brings_the_layer_back() {
+        let mut app = crate::App::new();
+        assert_eq!(layers_after_a_source_update(&mut app, 0), 1);
+        assert!(app.get_layer_index("L").is_some());
+    }
+
+    /// A source update after the layer spawned brings it back once torn down.
+    #[test]
+    fn a_source_update_after_the_layer_spawned_brings_it_back() {
+        let mut app = crate::App::new();
+        assert_eq!(layers_after_a_source_update(&mut app, 1), 1);
+        assert!(app.get_layer_index("L").is_some());
+    }
+
     #[test]
     fn layer_updates_run_after_the_feature_transfer() {
         let mut app = crate::App::new();

@@ -65,9 +65,10 @@ pub struct LiveLayer(pub String);
 pub struct PendingReload {
     pub layer_id: String,
     pub desc: LayerDescription,
-    /// Set once this layer's [`LiveLayer`] tag has been observed, so the re-add
-    /// waits for teardown to actually start (guards the rare case of a reset
-    /// queued before the layer entity has even spawned).
+    /// Set once this layer's entity is known to exist: its teardown marker was
+    /// spawned, or its [`LiveLayer`] tag was observed. The re-add waits for it,
+    /// so a reset queued before the layer entity spawned is not re-added before
+    /// that entity is torn down.
     pub seen_alive: bool,
     /// The layer's order index captured before teardown, restored on re-add so
     /// `get_layer_index` stays stable across a source update (teardown otherwise
@@ -198,9 +199,12 @@ pub fn process_update_terrain_events(
     }
 }
 
+/// Runs after [`process_add_events`] (with a sync point between), so the
+/// layer entities a delete marker names have spawned when the marker does.
 pub fn process_delete_events(
     mut commands: Commands,
     mut layer_desc_store: ResMut<LayerDescStore>,
+    mut reload_queue: ResMut<LayerReloadQueue>,
     mut events: MessageReader<DeleteLayerEvent>,
 ) {
     for ev in events.read() {
@@ -209,6 +213,15 @@ pub fn process_delete_events(
             Some(l) => l,
             None => continue,
         };
+        // The marker spawned below tears down the layer's entity, which exists
+        // by now, so its reset may re-add once no `LiveLayer` is left.
+        if let Some(reload) = reload_queue
+            .pending
+            .iter_mut()
+            .find(|reload| reload.layer_id == layer_id.0)
+        {
+            reload.seen_alive = true;
+        }
         let id = layer_id.0.clone();
         match layer_desc {
             LayerDescription::GeoJson(_) => {
@@ -250,12 +263,12 @@ pub fn process_delete_events(
 ///
 /// The teardown signal is the layer entity's [`LiveLayer`] tag, which exists
 /// continuously from add until the per-crate delete system despawns the entity.
-/// A queued reload re-adds once that tag has been **seen alive and then gone**:
-/// its absence means the old entity was despawned (so the delete system ran and
-/// the typed marker was consumed), and requiring it to have been seen first
-/// guards the rare case of a reset queued before the layer entity has spawned.
-/// Because the tag is continuous (not a brief marker), this observation can't be
-/// missed regardless of per-crate delete scheduling.
+/// A queued reload re-adds once its entity is known to have existed
+/// ([`PendingReload::seen_alive`]) and no `LiveLayer` of it is left.
+/// [`process_delete_events`] records that when it spawns the teardown marker,
+/// after [`process_add_events`] spawned the entity, so the re-add depends
+/// neither on where the per-crate delete system runs nor on the reset arriving
+/// after the layer spawned.
 pub fn flush_layer_reloads(
     mut queue: ResMut<LayerReloadQueue>,
     mut layer_desc_store: ResMut<LayerDescStore>,
@@ -494,6 +507,147 @@ mod tests {
             layer_count, 1,
             "exactly one layer entity should exist after the reset (old torn down, new re-added)"
         );
+    }
+
+    /// Where a layer type's delete system runs: each type places its own.
+    #[derive(Debug, Clone, Copy)]
+    enum Teardown {
+        PreUpdate,
+        PostUpdate,
+        /// In `Update`, unordered with the layer event systems.
+        Update,
+        /// In `Update`, after the delete marker spawned and before the flush.
+        BeforeFlush,
+    }
+
+    const TEARDOWNS: [Teardown; 4] = [
+        Teardown::PreUpdate,
+        Teardown::PostUpdate,
+        Teardown::Update,
+        Teardown::BeforeFlush,
+    ];
+
+    /// Stub of a per-type delete system, like `navara_tile::delete_layer`:
+    /// despawns each raster delete marker and the layer entities it names.
+    fn despawn_deleted_tiles_layers(
+        mut commands: Commands,
+        markers: Query<(Entity, &navara_layer::DeleteRasterTileLayerMarker)>,
+        layers: Query<(Entity, &TilesLayer)>,
+    ) {
+        for (marker_entity, marker) in &markers {
+            for (layer_entity, layer) in &layers {
+                if layer.layer_id == marker.0 {
+                    commands.entity(layer_entity).despawn();
+                }
+            }
+            commands.entity(marker_entity).despawn();
+        }
+    }
+
+    fn layer_app(teardown: Teardown) -> App {
+        use bevy_app::{PostUpdate, PreUpdate};
+
+        let mut app = App::new();
+        app.add_plugins(crate::LayerPlugin);
+        app.init_resource::<LayerDescStore>();
+        match teardown {
+            Teardown::PreUpdate => app.add_systems(PreUpdate, despawn_deleted_tiles_layers),
+            Teardown::PostUpdate => app.add_systems(PostUpdate, despawn_deleted_tiles_layers),
+            Teardown::Update => app.add_systems(Update, despawn_deleted_tiles_layers),
+            Teardown::BeforeFlush => app.add_systems(
+                Update,
+                despawn_deleted_tiles_layers
+                    .after(process_delete_events)
+                    .before(flush_layer_reloads),
+            ),
+        };
+        app
+    }
+
+    /// `App::add_layer`: store the description and request the spawn.
+    fn add_layer(app: &mut App, layer_id: &str) {
+        app.world_mut()
+            .resource_mut::<LayerDescStore>()
+            .add(layer_id.to_owned(), tiles_desc(layer_id));
+        app.world_mut().write_message(AddLayerEvent {
+            desc: tiles_desc(layer_id),
+            restore_order: None,
+        });
+    }
+
+    /// `App::reset_layer`: request the teardown and queue the re-add.
+    fn reset_layer(app: &mut App, layer_id: &str) {
+        app.world_mut().write_message(DeleteLayerEvent {
+            layer_id: navara_layer::LayerId(layer_id.to_owned()),
+            reset: true,
+        });
+        queue_reload(app, layer_id);
+    }
+
+    /// Exactly one layer entity, its description stored, and an empty reload
+    /// queue; otherwise the parts that differ.
+    fn re_added(app: &mut App, layer_id: &str) -> Result<(), String> {
+        let layers = app
+            .world_mut()
+            .query::<&TilesLayer>()
+            .iter(app.world())
+            .filter(|l| l.layer_id == layer_id)
+            .count();
+        let stored = app
+            .world()
+            .resource::<LayerDescStore>()
+            .get(layer_id)
+            .is_some();
+        let pending = app.world().resource::<LayerReloadQueue>().pending.len();
+        if (layers, stored, pending) == (1, true, 0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{layers} layer entities, description stored: {stored}, {pending} reloads pending"
+            ))
+        }
+    }
+
+    /// Runs `setup` and a few frames on an app per [`Teardown`], and lists
+    /// those where the layer was not re-added.
+    fn teardowns_not_re_added(setup: impl Fn(&mut App)) -> Vec<String> {
+        TEARDOWNS
+            .into_iter()
+            .filter_map(|teardown| {
+                let mut app = layer_app(teardown);
+                setup(&mut app);
+                for _ in 0..6 {
+                    app.update();
+                }
+                re_added(&mut app, "L")
+                    .err()
+                    .map(|e| format!("{teardown:?}: {e}"))
+            })
+            .collect()
+    }
+
+    /// A reset queued before its layer spawned (a source update in the same
+    /// JS task as the add) re-adds the layer once torn down, wherever the
+    /// layer type's delete system runs.
+    #[test]
+    fn reset_queued_before_spawn_re_adds_once_torn_down() {
+        let failed = teardowns_not_re_added(|app| {
+            add_layer(app, "L");
+            reset_layer(app, "L");
+        });
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// A reset of a layer that is already alive re-adds it once torn down,
+    /// wherever the layer type's delete system runs.
+    #[test]
+    fn reset_of_a_live_layer_re_adds_once_torn_down() {
+        let failed = teardowns_not_re_added(|app| {
+            add_layer(app, "L");
+            app.update();
+            reset_layer(app, "L");
+        });
+        assert!(failed.is_empty(), "{failed:#?}");
     }
 
     fn tiles_layer_component(id: &str) -> TilesLayer {
