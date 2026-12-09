@@ -319,10 +319,11 @@ impl<'a> GlbSchemaParser<'a> {
                 .and_then(|cls| cls.get("properties"))
         });
 
-        let props_obj = table.get("properties").and_then(|p| p.as_object())?;
+        // `properties` is optional: a table without it omits every class property.
+        let props_obj = table.get("properties").and_then(Value::as_object);
 
         let mut properties = HashMap::new();
-        for (name, prop) in props_obj {
+        for (name, prop) in props_obj.into_iter().flatten() {
             let values_bv_index = match prop.get("values").and_then(|v| v.as_u64()) {
                 Some(idx) => idx as usize,
                 None => continue,
@@ -1209,6 +1210,30 @@ mod tests {
         let tileset_schema = building_schema_with_defaults();
         let table = parser.property_table(0, Some(&tileset_schema)).unwrap();
         assert_omitted_properties_resolve_to_default(&table, &bin);
+    }
+
+    // standard: EXT_structural_metadata "Property Tables" (`properties` is
+    // optional: propertyTable.schema.json requires only `class` and `count`)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    // standard: 3D Metadata "Required Properties, No Data Values, and Default Values"
+    // ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification/Metadata#required-properties-no-data-values-and-default-values
+    /// A table without `properties` omits every class property, so each row
+    /// reads the class defaults.
+    #[test]
+    fn table_without_properties_reads_the_class_defaults() {
+        let mut gltf = table_omitting_class_properties(Some(building_schema_with_defaults()));
+        let table = &mut gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0];
+        table.as_object_mut().unwrap().remove("properties");
+        let parser = make_parser_from_json(gltf);
+        let table = parser.property_table(0, None).unwrap();
+        for row in 0..2 {
+            let props: Value = table.get_properties(row, &[]).unwrap();
+            assert_eq!(
+                props,
+                json!({ "height": -1.0, "year": "2022" }),
+                "row {row}"
+            );
+        }
     }
 
     // =========================================================================
