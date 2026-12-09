@@ -423,8 +423,10 @@ fn process_camera_event(
                 // When distance is specified, convert the target geographic point + orientation + distance
                 // into the camera's own geographic position, then use that for flight interpolation.
                 // A non-finite target height goes to the flight as it is,
-                // which lands the camera 1 m above the ellipsoid
-                // (`apply_camera_change`).
+                // as without `distance`: the flight's height is then
+                // non-finite at every t, so every frame of an animated
+                // flight, from the first on, places the camera 1 m above the
+                // ellipsoid (`apply_camera_change`).
                 let effective_pos = if let Some(dist) = distance
                     && pos.z.is_finite()
                 {

@@ -309,11 +309,13 @@ fn a_jump_from_high_above_the_ground_does_not_keep_the_ground_left_behind() {
     );
 }
 
-/// A non-finite height in a camera event places the camera 1 m above the
-/// ellipsoid, with and without a terrain layer: with one it left the camera
-/// at NaN (a debug build panicked).
-#[test]
-fn a_non_finite_height_places_the_camera_a_meter_above_the_ellipsoid() {
+/// The non-finite heights a camera event can carry.
+const NON_FINITE: [FloatType; 3] = [FloatType::NAN, FloatType::INFINITY, FloatType::NEG_INFINITY];
+
+/// Plays `event` on a camera over the sea floor, with a terrain layer or
+/// without, for `frames` frames, and asserts that every frame places the
+/// camera 1 m above the ellipsoid.
+fn assert_each_frame_a_meter_above_the_ellipsoid(name: &str, event: CameraEvent, frames: usize) {
     for terrain in [false, true] {
         let mut rig = rig_over(
             Ground::Flat(SEA_FLOOR),
@@ -322,89 +324,80 @@ fn a_non_finite_height_places_the_camera_a_meter_above_the_ellipsoid() {
         rig.controller().has_terrain = terrain;
         rig.controller().enable_collision_detection = false;
         rig.frame(1000. / 60.);
-        rig.app
-            .world_mut()
-            .write_message(set_camera(TOKYO_BAY.0, FloatType::NAN, -41.));
-        rig.frame(1000. / 60.);
-        let camera = rig.camera();
-        assert!(
-            camera.translation.is_finite() && (height(&camera) - 1.).abs() < 1e-6,
-            "terrain layer {terrain}: the camera stands at {:?}",
-            camera.translation
-        );
+        rig.app.world_mut().write_message(event);
+        for frame in 0..frames {
+            rig.frame(1000. / 60.);
+            let camera = rig.camera();
+            assert!(
+                camera.translation.is_finite() && (height(&camera) - 1.).abs() < 1e-6,
+                "{name}, terrain layer {terrain}, frame {frame}: the camera stands at {:?}",
+                camera.translation
+            );
+        }
     }
 }
 
-/// A non-finite height with `distance` (a target point the camera is placed
-/// a distance from) places the camera 1 m above the ellipsoid, as without
-/// `distance`, for `setCamera` and for an instant and an animated `flyTo`,
-/// with and without a terrain layer: it made the target NaN (a debug build
-/// panicked).
-#[test]
-fn a_non_finite_height_with_a_distance_places_the_camera_a_meter_above_the_ellipsoid() {
+fn non_finite_events(distance: Option<FloatType>) -> Vec<(String, CameraEvent, usize)> {
     let orientation = Some(CameraOrientation {
         heading: Some(-70.),
         pitch: Some(-41.),
         roll: Some(0.),
     });
-    let position = Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, FloatType::NAN));
-    let events = [
-        (
-            "setCamera",
-            CameraEvent::Change {
-                position,
-                orientation,
-                distance: Some(1000.),
-            },
-            1,
-        ),
-        (
-            "an instant flyTo",
-            CameraEvent::FlyTo {
-                position,
-                orientation,
-                duration: Some(0.),
-                max_height: None,
-                distance: Some(1000.),
-                easing: None,
-                id: 1,
-            },
-            1,
-        ),
-        (
-            "a flight",
-            CameraEvent::FlyTo {
-                position,
-                orientation,
-                duration: Some(500.),
-                max_height: None,
-                distance: Some(1000.),
-                easing: None,
-                id: 1,
-            },
-            40,
-        ),
-    ];
-    for terrain in [false, true] {
-        for (name, event, frames) in events {
-            let mut rig = rig_over(
-                Ground::Flat(SEA_FLOOR),
-                set_camera(TOKYO_BAY.0, 2000., -41.),
-            );
-            rig.controller().has_terrain = terrain;
-            rig.controller().enable_collision_detection = false;
-            rig.frame(1000. / 60.);
-            rig.app.world_mut().write_message(event);
-            for _ in 0..frames {
-                rig.frame(1000. / 60.);
-            }
-            let camera = rig.camera();
-            assert!(
-                camera.translation.is_finite() && (height(&camera) - 1.).abs() < 1e-6,
-                "{name}, terrain layer {terrain}: the camera stands at {:?}",
-                camera.translation
-            );
-        }
+    let fly_to = |position, duration| CameraEvent::FlyTo {
+        position,
+        orientation,
+        duration: Some(duration),
+        max_height: None,
+        distance,
+        easing: None,
+        id: 1,
+    };
+    NON_FINITE
+        .iter()
+        .flat_map(|height| {
+            let position = Some(Vec3::new(TOKYO_BAY.0, TOKYO_BAY.1, *height));
+            [
+                (
+                    format!("setCamera to {height}"),
+                    CameraEvent::Change {
+                        position,
+                        orientation,
+                        distance,
+                    },
+                    1,
+                ),
+                (
+                    format!("an instant flyTo to {height}"),
+                    fly_to(position, 0.),
+                    1,
+                ),
+                (format!("a flight to {height}"), fly_to(position, 500.), 40),
+            ]
+        })
+        .collect()
+}
+
+/// A non-finite height (NaN or ±infinity) in `setCamera`, an instant
+/// `flyTo` and a flight places the camera 1 m above the ellipsoid, in every
+/// frame of the flight from the first on (its height is non-finite at every
+/// t), with and without a terrain layer: with one, a NaN left the camera at
+/// NaN (a debug build panicked).
+#[test]
+fn a_non_finite_height_places_the_camera_a_meter_above_the_ellipsoid() {
+    for (name, event, frames) in non_finite_events(None) {
+        assert_each_frame_a_meter_above_the_ellipsoid(&name, event, frames);
+    }
+}
+
+/// A non-finite height with `distance` (a target point the camera is placed
+/// a distance from) ignores the distance: the camera stands 1 m above the
+/// ellipsoid, as without `distance`, for `setCamera`, an instant `flyTo` and
+/// every frame of a flight from the first on, with and without a terrain
+/// layer. A NaN made the target NaN (a debug build panicked).
+#[test]
+fn a_non_finite_height_with_a_distance_places_the_camera_a_meter_above_the_ellipsoid() {
+    for (name, event, frames) in non_finite_events(Some(1000.)) {
+        assert_each_frame_a_meter_above_the_ellipsoid(&name, event, frames);
     }
 }
 
