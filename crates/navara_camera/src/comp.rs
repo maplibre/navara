@@ -212,6 +212,8 @@ pub struct CameraController {
     /// sea level is moved to by the terrain exaggeration, so the camera can
     /// follow terrain sunk below the ellipsoid. Kept in sync by the tile plugin.
     pub surface_floor: FloatType,
+    /// Whether a terrain layer exists. Kept in sync by the tile plugin.
+    pub has_terrain: bool,
     pub spin_speed: FloatType,
     pub zoom_speed: FloatType,
     /// Whether the camera is kept from passing through the surface: wheel
@@ -299,12 +301,23 @@ pub(crate) struct LiftFrame {
 #[derive(Component, Clone, Copy, Debug, Default, PartialEq)]
 pub struct CameraGround {
     pub height: Option<FloatType>,
+    /// Where the camera stood (world space) when [`Self::height`] was
+    /// measured.
+    pub at: Vec3,
 }
 
 impl CameraController {
     /// Distance from the globe center the camera may not go below.
     pub fn minimum_camera_radius(&self) -> FloatType {
         self.minimum_zoom_distance + self.surface_floor
+    }
+
+    /// The lowest height (meters above the ellipsoid) a camera event places
+    /// the camera at: 1 m without a terrain layer; none with one, where
+    /// collision detection keeps the camera above the ground once it is
+    /// loaded.
+    pub fn lowest_set_height(&self) -> Option<FloatType> {
+        (!self.has_terrain).then_some(1.)
     }
 
     /// Whether a move from `from` to `to` (positions from the globe center)
@@ -536,6 +549,7 @@ impl Default for CameraController {
             minimum_zoom_distance: WGS84_B_64,
             maximum_zoom_distance: WGS84_B_64 * 10.0,
             surface_floor: 0.,
+            has_terrain: false,
             spin_speed: 2.0,
             zoom_speed: 0.6,
             enable_collision_detection: true,

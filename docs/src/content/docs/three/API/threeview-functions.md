@@ -508,7 +508,7 @@ type CameraPosition = {
 |---|---|---|
 | `lng` | `number` | Longitude (degrees) |
 | `lat` | `number` | Latitude (degrees) |
-| `height` | `number` | Height above the ellipsoid (meters). When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
+| `height` | `number` | Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer, the camera is placed at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
 | `pitch` | `number` | Pitch angle (degrees) |
 | `heading` | `number` | Heading angle (degrees) |
 | `roll` | `number` | Roll angle (degrees) |
@@ -632,7 +632,7 @@ type FlyToEasing =
 - `camPos`: Target position. `lng` and `lat` are required, plus either `height` or `distance`.
   - `lng`: Longitude (degrees), **required**
   - `lat`: Latitude (degrees), **required**
-  - `height`: Height above the ellipsoid (meters). When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
+  - `height`: Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer, the flight ends at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
   - `pitch`: Pitch angle (degrees)
   - `heading`: Heading angle (degrees)
   - `roll`: Roll angle (degrees)

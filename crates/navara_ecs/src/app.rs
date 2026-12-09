@@ -20,7 +20,7 @@ use navara_occluder::OccluderPlugin;
 use navara_pmtiles::PmTilesPlugin;
 use navara_source::SourcePlugin;
 use navara_texture_fragment::TextureFragmentPlugin;
-use navara_tile::{TilePlugin, TileSet};
+use navara_tile::{CameraTerrainSet, TilePlugin, TileSet};
 use navara_vector_tile::{VectorTilePlugin, VectorTileSet};
 use navara_window::WindowPlugin;
 use navara_worker::WorkerPlugin;
@@ -76,6 +76,12 @@ impl bevy_app::Plugin for Plugin {
         // requesters whose re-created shared-fetch consumers then wait forever
         // (terrain never renders when the DEM source lacks low-zoom tiles).
         app.configure_sets(Update, navara_layer_event::LayerEventSet.before(TileSet));
+        // A camera event in the frame a terrain layer is added sees the layer
+        // (a `setCamera` below the ellipsoid keeps its height).
+        app.configure_sets(
+            Update,
+            navara_layer_event::LayerEventSet.before(CameraTerrainSet),
+        );
 
         // A layer update (in `VectorTileSet::Prepare`) applies to the
         // `LayerStore`'s features, so it must see a feature transferred in the
@@ -188,6 +194,20 @@ mod test {
         assert_declared_before(schedule, CameraSet::Update, CameraSet::Ground);
         assert_declared_before(schedule, CameraSet::Ground, CameraSet::Lift);
         assert_declared_before(schedule, CameraSet::Lift, TileSet);
+    }
+
+    /// The camera learns of a terrain layer the layer events spawned in the
+    /// same frame, before its step.
+    #[test]
+    fn the_camera_sees_a_terrain_layer_added_in_the_same_frame() {
+        let mut app = crate::App::new();
+        let schedule = update_schedule(&mut app);
+        assert_runs_before(
+            schedule,
+            navara_layer_event::LayerEventSet,
+            CameraTerrainSet,
+        );
+        assert_declared_before(schedule, CameraTerrainSet, CameraSet::Update);
     }
 
     #[test]

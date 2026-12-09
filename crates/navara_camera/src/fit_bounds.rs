@@ -520,6 +520,7 @@ mod test {
                 roll: Some(0.),
             }),
             None,
+            Some(1.),
         );
         transform
     }

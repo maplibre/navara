@@ -1,8 +1,8 @@
 //! Exploration of collision detection with the ground: camera input,
 //! programmatic moves and ground changes in any order, played on a camera
 //! with collision detection over a mocked ground ([`super::collision`]) and
-//! on its twin without the collision systems, which shows the pose asked
-//! for.
+//! on its twin without the lift over the same ground, which shows the pose
+//! asked for.
 //!
 //! Rules, after every frame:
 //!
@@ -29,6 +29,14 @@
 //!   twin did not move) reports `Change` when the twin reports nothing,
 //!   outside follow mode (which reports nothing); otherwise the camera
 //!   reports what its twin does.
+//! - `set_camera_keeps_its_height`: a `setCamera` or an instant `flyTo`
+//!   places the pose asked for (the twin) at the height asked, also below
+//!   the ellipsoid, while a terrain layer exists; without one, at least 1 m
+//!   above the ellipsoid.
+//!
+//! The ground is a ridge on level ground at the ellipsoid, or 3,500 m below
+//! it on the sea floor, where the camera starts below the ellipsoid; ground
+//! changes keep its base.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera collision_exploration`.
@@ -39,7 +47,7 @@ use bevy_ecs::change_detection::Tick;
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
 
-use super::collision::{Ground, RIDGE_LNG, height, rig_over, transform_changed_at};
+use super::collision::{Ground, RIDGE_LNG, height, rig_over, transform_changed_at, twin_over};
 use super::*;
 
 const PR_SEED: u64 = 7;
@@ -49,14 +57,23 @@ const MIN_CASES_PER_STATE: usize = 3;
 const FRAME: f64 = 1000. / 60.;
 
 /// The ridge, and the same ridge as coarser terrain draws it: higher.
-const RIDGE: Ground = Ground::Ridge {
-    base: 0.,
-    height: 300.,
-};
-const COARSE_RIDGE: Ground = Ground::Ridge {
-    base: 40.,
-    height: 340.,
-};
+const RIDGE: Ground = ridge(0.);
+const COARSE_RIDGE: Ground = coarse_ridge(0.);
+/// The sea floor 3,500 m below the ellipsoid, as in the Nankai Trough.
+const SEA_FLOOR: f64 = -3500.;
+
+/// The ridge rising 300 m from level ground at `base`.
+const fn ridge(base: f64) -> Ground {
+    Ground::Ridge { base, height: 300. }
+}
+
+/// [`ridge`] as coarser terrain draws it: 40 m higher.
+const fn coarse_ridge(base: f64) -> Ground {
+    Ground::Ridge {
+        base: base + 40.,
+        height: 340.,
+    }
+}
 
 #[derive(Clone, Copy, Debug)]
 enum Start {
@@ -66,6 +83,9 @@ enum Start {
     OnTheCrest,
     /// 2,000 m up, looking 41° down.
     High,
+    /// 3,450 m below the ellipsoid, 50 m above the sea floor east of its
+    /// ridge, looking 10° down toward the ridge.
+    Deep,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -89,14 +109,17 @@ enum Step {
         direction: u8,
         amount: u8,
     },
-    /// `setCamera` 100 m above the ellipsoid at a longitude near the ridge.
+    /// `setCamera` at a longitude near the ridge, 100 m above the
+    /// ellipsoid or, `below`, 1,000 m below it: above the sea floor, under
+    /// level ground at the ellipsoid.
     SetCamera {
         lng: i8,
+        below: bool,
     },
     /// `lookAt` a point on the ridge from 100 m south and 20 m up.
     LookAt,
-    /// `flyTo` 50 m above the ellipsoid across the ridge, at once or over
-    /// 500 ms.
+    /// `flyTo` 50 m above the ground's base across the ridge, at once or
+    /// over 500 ms.
     FlyTo {
         animated: bool,
     },
@@ -128,7 +151,7 @@ enum GroundChange {
     Coarsen,
     /// The terrain layer goes away.
     Unload,
-    /// The terrain comes back.
+    /// The terrain layer comes back.
     Load,
     /// The exaggeration doubles the ridge.
     Exaggerate,
@@ -146,7 +169,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         2 => Just(Step::Release),
         1 => (0u8..4, prop::sample::select(vec![5u8, 50]))
             .prop_map(|(direction, amount)| Step::MoveCamera { direction, amount }),
-        1 => (-3i8..=3).prop_map(|lng| Step::SetCamera { lng }),
+        1 => ((-3i8..=3), any::<bool>()).prop_map(|(lng, below)| Step::SetCamera { lng, below }),
         1 => Just(Step::LookAt),
         1 => any::<bool>().prop_map(|animated| Step::FlyTo { animated }),
         2 => (5u8..60, prop::sample::select(vec![-3i8, 3]))
@@ -174,19 +197,27 @@ fn generate_step() -> impl Strategy<Value = Step> {
 }
 
 fn generate_start() -> impl Strategy<Value = (Start, Ground)> {
-    (
-        prop_oneof![
-            3 => Just(Start::Low),
-            2 => Just(Start::OnTheCrest),
-            1 => Just(Start::High),
-        ],
-        prop_oneof![
-            3 => Just(RIDGE),
-            2 => Just(COARSE_RIDGE),
-            1 => Just(Ground::Flat(-50.)),
+    prop_oneof![
+        6 => (
+            prop_oneof![
+                3 => Just(Start::Low),
+                2 => Just(Start::OnTheCrest),
+                1 => Just(Start::High),
+            ],
+            prop_oneof![
+                3 => Just(RIDGE),
+                2 => Just(COARSE_RIDGE),
+                1 => Just(Ground::Flat(-50.)),
+                1 => Just(Ground::Unknown),
+            ],
+        ),
+        3 => prop_oneof![
+            3 => Just(ridge(SEA_FLOOR)),
+            1 => Just(coarse_ridge(SEA_FLOOR)),
             1 => Just(Ground::Unknown),
-        ],
-    )
+        ]
+        .prop_map(|ground| (Start::Deep, ground)),
+    ]
 }
 
 /// Declares [`Reach`] with one flag per state and its names.
@@ -242,14 +273,24 @@ reach_states! {
     free_look_under_the_ground,
     /// `idle_stays_still` checked a lifted camera.
     idle_checked_while_lifted,
+    /// `set_camera_keeps_its_height` checked a camera placed below the
+    /// ellipsoid with a terrain layer.
+    set_below_the_ellipsoid_with_terrain,
+    /// `set_camera_keeps_its_height` checked a camera event below the
+    /// ellipsoid without a terrain layer.
+    set_below_the_ellipsoid_without_terrain,
+    /// A camera below the ellipsoid was lifted above the sea floor.
+    lifted_below_the_ellipsoid,
 }
 
 struct Explorer {
     /// The camera with collision detection.
     rig: ZoomRig,
-    /// Its twin, without the collision systems: the pose asked for.
+    /// Its twin, without the lift ([`twin_over`]): the pose asked for.
     twin: ZoomRig,
     ground: Ground,
+    /// Where the ground's level part lies: the ellipsoid, or the sea floor.
+    base: f64,
     /// The lift the last frame left, as the rules expect it.
     lift: f64,
     left_held: bool,
@@ -261,21 +302,27 @@ struct Explorer {
 
 impl Explorer {
     fn new(start: Start, ground: Ground) -> Self {
-        let camera = match start {
-            Start::Low => super::collision::set_camera(139.841, 50., -10.),
-            Start::OnTheCrest => super::collision::set_camera(RIDGE_LNG, 100., -10.),
-            Start::High => super::collision::set_camera(139.841, 2000., -41.),
+        let (camera, base) = match start {
+            Start::Low => (super::collision::set_camera(139.841, 50., -10.), 0.),
+            Start::OnTheCrest => (super::collision::set_camera(RIDGE_LNG, 100., -10.), 0.),
+            Start::High => (super::collision::set_camera(139.841, 2000., -41.), 0.),
+            Start::Deep => (below_the_ellipsoid(139.841, SEA_FLOOR + 50.), SEA_FLOOR),
         };
         let mut explorer = Self {
             rig: rig_over(ground, camera),
-            twin: ZoomRig::with_camera(camera),
+            twin: twin_over(ground, camera),
             ground,
+            base,
             lift: 0.,
             left_held: false,
             right_held: false,
             input: false,
             reach: Reach::default(),
         };
+        // A terrain layer exists while the ground is known; the start's
+        // camera event ran before the camera knew it.
+        let terrain = ground != Ground::Unknown;
+        explorer.each(|rig| rig.controller().has_terrain = terrain);
         explorer.lift = explorer.expected_lift();
         explorer
     }
@@ -441,9 +488,37 @@ impl Explorer {
         self.frame()
     }
 
+    /// The ground changes; a terrain layer exists while it is known.
     fn set_ground(&mut self, ground: Ground) {
         self.ground = ground;
-        self.rig.app.world_mut().insert_resource(ground);
+        let terrain = ground != Ground::Unknown;
+        self.each(|rig| {
+            rig.app.world_mut().insert_resource(ground);
+            rig.controller().has_terrain = terrain;
+        });
+    }
+
+    /// A `setCamera` or an instant `flyTo` that places the pose asked for
+    /// at `height` meters above the ellipsoid, then the rules.
+    fn place(&mut self, event: CameraEvent, height: f64) -> Result<(), String> {
+        self.camera_event(event)?;
+        let terrain = self.twin.controller().has_terrain;
+        let expected = if terrain { height } else { height.max(1.) };
+        let asked = super::collision::height(&self.twin.camera());
+        if (asked - expected).abs() > 1e-6 {
+            return Err(format!(
+                "set_camera_keeps_its_height: placed at {asked} m, asked {height} m, with{} a terrain layer",
+                if terrain { "" } else { "out" }
+            ));
+        }
+        if height < 0. {
+            if terrain {
+                self.reach.set_below_the_ellipsoid_with_terrain = true;
+            } else {
+                self.reach.set_below_the_ellipsoid_without_terrain = true;
+            }
+        }
+        Ok(())
     }
 
     /// One frame on both cameras, then the rules.
@@ -542,6 +617,7 @@ impl Explorer {
         if free_look && let Some(ground) = self.ground.under(&shown) {
             reach.free_look_under_the_ground |= s.height.val() < ground;
         }
+        reach.lifted_below_the_ellipsoid |= lift > 0. && s.height.val() < 0.;
         Ok(())
     }
 
@@ -618,9 +694,11 @@ impl Explorer {
                     direction: CamDirType::Standard(direction),
                 })?;
             }
-            Step::SetCamera { lng } => {
+            Step::SetCamera { lng, below } => {
                 let lng = RIDGE_LNG + 0.001 * f64::from(lng);
-                self.camera_event(super::collision::set_camera(lng, 100., -10.))?;
+                let height = if below { -1000. } else { 100. };
+                let event = super::collision::set_camera(lng, height, -10.);
+                self.place(event, height)?;
             }
             Step::LookAt => self.camera_event(CameraEvent::LookAt {
                 target: Vec3::new(RIDGE_LNG, 35.5718, 0.),
@@ -632,15 +710,21 @@ impl Explorer {
                 } else {
                     RIDGE_LNG + 0.006
                 };
-                self.camera_event(CameraEvent::FlyTo {
-                    position: Some(Vec3::new(lng, 35.5718, 50.)),
+                let height = self.base + 50.;
+                let event = CameraEvent::FlyTo {
+                    position: Some(Vec3::new(lng, 35.5718, height)),
                     orientation: None,
                     duration: Some(if animated { 500. } else { 0. }),
-                    max_height: Some(50.),
+                    max_height: Some(height),
                     distance: None,
                     easing: None,
                     id: 1,
-                })?;
+                };
+                if animated {
+                    self.camera_event(event)?;
+                } else {
+                    self.place(event, height)?;
+                }
             }
             Step::AutoRotate { frames, angle } => {
                 for _ in 0..frames {
@@ -744,22 +828,23 @@ impl Explorer {
                 self.frame()?;
             }
             Step::Ground(change) => {
+                let base = self.base;
                 let ground = match (change, self.ground) {
-                    (GroundChange::Refine, _) => RIDGE,
-                    (GroundChange::Coarsen, _) => COARSE_RIDGE,
+                    (GroundChange::Refine, _) => ridge(base),
+                    (GroundChange::Coarsen, _) => coarse_ridge(base),
                     (GroundChange::Unload, _) => Ground::Unknown,
-                    (GroundChange::Load, _) => RIDGE,
+                    (GroundChange::Load, _) => ridge(base),
                     (GroundChange::Exaggerate, Ground::Ridge { base, height }) => Ground::Ridge {
                         base,
                         height: 2. * height,
                     },
                     (GroundChange::Exaggerate, ground) => ground,
                     (GroundChange::Settle, _) => {
-                        self.set_ground(COARSE_RIDGE);
+                        self.set_ground(coarse_ridge(base));
                         for _ in 0..3 {
                             self.frame()?;
                         }
-                        RIDGE
+                        ridge(base)
                     }
                 };
                 self.set_ground(ground);
@@ -785,6 +870,27 @@ impl Explorer {
             self.frame()?;
         }
         Ok(())
+    }
+}
+
+/// `setCamera` `height` meters above the ellipsoid (below it too) at `lng`
+/// over Tokyo Bay, looking 10° down at heading -70°: as a camera 1 km from a
+/// target it looks at, which places it below the ellipsoid whether or not
+/// the camera knows of a terrain layer yet.
+fn below_the_ellipsoid(lng: f64, height: f64) -> CameraEvent {
+    let distance = 1000.;
+    CameraEvent::Change {
+        position: Some(Vec3::new(
+            lng,
+            35.5718,
+            height + distance * (-10f64).to_radians().sin(),
+        )),
+        orientation: Some(CameraOrientation {
+            heading: Some(-70.),
+            pitch: Some(-10.),
+            roll: Some(0.),
+        }),
+        distance: Some(distance),
     }
 }
 

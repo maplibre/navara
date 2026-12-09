@@ -84,15 +84,16 @@ pub fn update_height_observers(
     }
 }
 
-/// Measures the loaded terrain under the camera for collision detection:
-/// [`CameraGround`] is the height of the deepest terrain tile with its own
-/// mesh at the longitude and latitude of the pose this frame asked for
+/// Measures the loaded terrain under the camera, for collision detection and
+/// for the surface the camera's zoom, tilt and rotation measure to where
+/// nothing was measured at the center of the view: [`CameraGround`] is the
+/// height of the deepest terrain tile with its own mesh at the longitude and
+/// latitude of the pose this frame asked for
 /// ([`compute_terrain_height_at_point`], exaggerated as drawn). It runs every
 /// frame, between the camera's step and its lift (`CameraSet::Ground`), and
-/// queries nothing with collision detection off or above the highest ground
-/// the terrain can reach plus the clearance. Filling the tile's decode cache
-/// changes nothing drawn, so neither the quadtree nor the buffer store is
-/// marked changed.
+/// queries nothing above the highest ground the terrain can reach plus the
+/// clearance. Filling the tile's decode cache changes nothing drawn, so
+/// neither the quadtree nor the buffer store is marked changed.
 #[allow(clippy::type_complexity)]
 pub fn sample_camera_ground(
     mut qt: ResMut<TerrainTileQuadtree>,
@@ -114,7 +115,7 @@ pub fn sample_camera_ground(
         let below_the_highest_ground = lle.height.val()
             < exaggeration.max_surface_height()
                 + collision_clearance(controller, frustum, transform);
-        let height = (controller.enable_collision_detection && below_the_highest_ground)
+        let height = below_the_highest_ground
             .then(|| {
                 compute_terrain_height_at_point(
                     qt.bypass_change_detection(),
@@ -125,7 +126,10 @@ pub fn sample_camera_ground(
                 )
             })
             .flatten();
-        ground.set_if_neq(CameraGround { height });
+        ground.set_if_neq(CameraGround {
+            height,
+            at: transform.translation,
+        });
     }
 }
 
@@ -196,24 +200,29 @@ pub fn sync_terrain_exaggeration(
     }
 }
 
-/// Lower the camera's zoom floor to where the exaggeration moves sea level,
-/// so the camera can reach terrain sunk below the ellipsoid.
-#[allow(clippy::type_complexity)]
+/// Tells the camera whether a terrain layer exists
+/// ([`CameraController::has_terrain`]), and lowers its floor
+/// ([`CameraController::surface_floor`]) so the camera can reach the terrain
+/// drawn below the ellipsoid: with a terrain layer, to the deepest ground it
+/// can draw ([`TerrainExaggeration::min_surface_height`]); without one, to
+/// where the exaggeration moves sea level. Never above the ellipsoid. Writes
+/// a controller only when a value changes.
 pub fn sync_camera_surface_floor(
     exaggeration: Res<TerrainExaggeration>,
-    mut controllers: ParamSet<(
-        Query<&mut CameraController>,
-        Query<&mut CameraController, Added<CameraController>>,
-    )>,
+    layers: Query<(), With<TerrainLayer>>,
+    mut controllers: Query<&mut CameraController>,
 ) {
-    let floor = exaggeration.apply(0.).min(0.);
-    if exaggeration.is_changed() {
-        for mut controller in &mut controllers.p0() {
-            controller.surface_floor = floor;
-        }
+    let has_terrain = !layers.is_empty();
+    let floor = if has_terrain {
+        exaggeration.min_surface_height()
     } else {
-        for mut controller in &mut controllers.p1() {
+        exaggeration.apply(0.)
+    }
+    .min(0.);
+    for mut controller in &mut controllers {
+        if controller.surface_floor != floor || controller.has_terrain != has_terrain {
             controller.surface_floor = floor;
+            controller.has_terrain = has_terrain;
         }
     }
 }
@@ -630,6 +639,47 @@ mod tests {
         );
     }
 
+    /// With a terrain layer, the camera's floor lies as deep as the deepest
+    /// ground the terrain can draw (11,034 m below the ellipsoid,
+    /// exaggerated), and the camera knows a terrain layer exists; without
+    /// one, the floor is where the exaggeration moves sea level.
+    #[test]
+    fn with_a_terrain_layer_the_camera_floor_reaches_the_deepest_ground() {
+        let mut app = App::new();
+        app.init_resource::<TerrainExaggeration>()
+            .add_systems(Update, sync_camera_surface_floor);
+        let camera = app.world_mut().spawn(CameraController::default()).id();
+        let controller = |app: &App| {
+            let controller = app.world().get::<CameraController>(camera).unwrap();
+            (controller.surface_floor, controller.has_terrain)
+        };
+
+        app.update();
+        assert_eq!(controller(&app), (0., false));
+
+        let layer = app.world_mut().spawn(TerrainLayer::default()).id();
+        app.update();
+        assert_eq!(controller(&app), (-11_034., true));
+
+        // Scale 5 around 2000 m draws the deepest ground at -63,170 m.
+        *app.world_mut().resource_mut::<TerrainExaggeration>() =
+            TerrainExaggeration::new(5., 2000.);
+        app.update();
+        assert_eq!(controller(&app), (-63_170., true));
+
+        // Never above the ellipsoid: scale 0 around 2000 m draws all ground
+        // at 2000 m.
+        *app.world_mut().resource_mut::<TerrainExaggeration>() =
+            TerrainExaggeration::new(0., 2000.);
+        app.update();
+        assert_eq!(controller(&app), (0., true));
+
+        app.world_mut().despawn(layer);
+        *app.world_mut().resource_mut::<TerrainExaggeration>() = TerrainExaggeration::default();
+        app.update();
+        assert_eq!(controller(&app), (0., false));
+    }
+
     /// A terrain tile's data that answers every height query with `height`
     /// and counts the queries.
     #[derive(Debug, Clone)]
@@ -768,10 +818,10 @@ mod tests {
         assert_eq!(ground(&app, camera), None);
     }
 
-    /// Above the highest ground the terrain can reach plus the clearance, and
-    /// with collision detection off, nothing is queried.
+    /// Above the highest ground the terrain can reach plus the clearance,
+    /// nothing is queried.
     #[test]
-    fn nothing_is_queried_above_the_highest_ground_or_with_collision_detection_off() {
+    fn nothing_is_queried_above_the_highest_ground() {
         let highest = TerrainExaggeration::default().max_surface_height();
         let (mut app, camera, queries) = ground_app(highest + 1.5, Some(100.));
         app.update();
@@ -782,15 +832,21 @@ mod tests {
         app.update();
         assert_eq!(ground(&app, camera), Some(100.));
         assert_eq!(queries.load(Ordering::Relaxed), 1);
+    }
 
+    /// Spec change (it was not measured): with collision detection off, the
+    /// ground under the camera is measured too, for the zoom, tilt and
+    /// rotation that scale with it.
+    #[test]
+    fn the_ground_is_measured_with_collision_detection_off_too() {
         let (mut app, camera, queries) = ground_app(500., Some(100.));
         app.world_mut()
             .get_mut::<CameraController>(camera)
             .unwrap()
             .enable_collision_detection = false;
         app.update();
-        assert_eq!(ground(&app, camera), None);
-        assert_eq!(queries.load(Ordering::Relaxed), 0);
+        assert_eq!(ground(&app, camera), Some(100.));
+        assert_eq!(queries.load(Ordering::Relaxed), 1);
     }
 
     /// Sampling the ground every frame marks neither the quadtree nor the
