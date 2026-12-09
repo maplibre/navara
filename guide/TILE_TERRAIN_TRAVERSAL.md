@@ -152,6 +152,12 @@ the largest ground scale across the tile, keeping refinement conservative.
 Use the original tile extent, excluding polar caps. Geographic tiles retain
 their scheme-aware error without this Mercator correction.
 
+A terrain tile's height range (`TerrainTile::max_height`/`min_height`) is
+the span of its mesh's vertex heights, on whichever side of sea level they
+lie; until its own mesh is built, a tile carries its parent's. The SSE
+distance is measured to that range, so a camera above deep water refines
+for its distance to the sea floor, not to the sea surface.
+
 `traverse_terrain()` (`crates/navara_tile/src/tile/traverse.rs`) walks the terrain
 quadtree from each root and decides, recursively, whether a tile renders, its
 children render, or nothing renders yet. It is a screen-space-error (SSE)
