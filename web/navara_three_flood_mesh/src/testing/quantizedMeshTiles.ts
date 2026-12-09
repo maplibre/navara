@@ -65,11 +65,14 @@ export const serveQuantizedMesh = (
     extensions: ["octvertexnormals", "watermask"],
   },
 ) => {
-  const requests: { url: string; accept?: string }[] = [];
+  const requests: { url: string; accept?: string; authorization?: string }[] =
+    [];
   vi.stubGlobal("fetch", (url: string, init?: RequestInit) => {
+    const headers = init?.headers as Record<string, string> | undefined;
     requests.push({
       url,
-      accept: (init?.headers as Record<string, string> | undefined)?.Accept,
+      accept: headers?.Accept,
+      authorization: headers?.Authorization,
     });
     if (url.split("?")[0] === "https://qm/layer.json") {
       return Promise.resolve(new Response(JSON.stringify(layer)));

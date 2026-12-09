@@ -645,6 +645,19 @@ describe("waterMask", () => {
     }
   });
 
+  it("sends its token with the layer and tile requests", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const requests = serve();
+    await convert(new Map(), { ...QUANTIZED_MESH, token: "secret" });
+    expect(requests.length).toBe(1 + COLUMNS.length);
+    for (const { url, authorization } of requests) {
+      expect({ url, authorization }).toEqual({
+        url,
+        authorization: "Bearer secret",
+      });
+    }
+  });
+
   it("reads the tiles at the maxZoom given, without the layer", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     // The z13 tiles holding the cells.

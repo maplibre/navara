@@ -27,6 +27,8 @@ export type WaterMask = {
   maxZoom?: number;
   tms?: boolean;
   geographic?: boolean;
+  /** Sent as a bearer token with the `layer.json` and tile requests. */
+  token?: string;
 };
 
 // The rendering fetch's content negotiation, asking for the water mask, and
@@ -57,11 +59,14 @@ const layerUrlOf = (url: string) => {
 };
 
 /** The layer's `maxzoom`, refusing a layer without a mask. */
-const layerMaxZoomOf = async (url: string) => {
+const layerMaxZoomOf = async (
+  url: string,
+  headers: Record<string, string> | undefined,
+) => {
   const layerUrl = layerUrlOf(url);
   let layer: { maxzoom?: unknown; extensions?: unknown };
   try {
-    const response = await fetch(layerUrl);
+    const response = await fetch(layerUrl, headers && { headers });
     if (!response.ok) throw new Error(String(response.status));
     layer = (await response.json()) as typeof layer;
   } catch (error) {
@@ -98,7 +103,10 @@ export const resolveWaterMask = async (
       'waterMask must be a "quantized-mesh" source with its url.',
     );
   }
-  const { url, minZoom = 0, tms = true, geographic = true } = mask;
+  const { url, minZoom = 0, tms = true, geographic = true, token } = mask;
+  const authorization = token
+    ? { Authorization: `Bearer ${token}` }
+    : undefined;
   // Relative to the page in a browser, as the engine fetches tiles.
   try {
     new URL(url, globalThis.location?.href);
@@ -120,7 +128,7 @@ export const resolveWaterMask = async (
   zoomOf("minZoom", minZoom);
   const maxZoom = zoomOf(
     "maxZoom",
-    mask.maxZoom ?? (await layerMaxZoomOf(url)),
+    mask.maxZoom ?? (await layerMaxZoomOf(url, authorization)),
   );
   if (minZoom > maxZoom) {
     throw new Error(
@@ -133,7 +141,7 @@ export const resolveWaterMask = async (
     tms,
     minZoom,
     maxZoom,
-    headers: { Accept: ACCEPT },
+    headers: { Accept: ACCEPT, ...authorization },
     searchParams: SEARCH_PARAMS,
   };
 };

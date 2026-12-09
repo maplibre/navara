@@ -348,9 +348,11 @@ describe("navara-flood-zarr", () => {
       expect(await depth()).toBeCloseTo(1, 2);
     });
 
-    it("tells the sea by the water mask of quantized-mesh terrain", async () => {
+    it("tells the sea by the water mask of quantized-mesh terrain, with its token", async () => {
       const { x, y } = tmsTileOf(LNG, LAT, 14);
-      serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
+      const requests = serveQuantizedMesh({
+        [`14/${x}/${y}`]: quantizedMeshTile(0),
+      });
       const run = await runCli(
         [
           writeConfig({
@@ -358,6 +360,7 @@ describe("navara-flood-zarr", () => {
             waterMask: {
               type: "quantized-mesh",
               url: "https://qm/{z}/{x}/{y}.terrain",
+              token: "secret",
             },
           }),
         ],
@@ -365,6 +368,10 @@ describe("navara-flood-zarr", () => {
       );
       expect(run).toMatchObject({ code: 0 });
       expect(await depth()).toBeCloseTo(7, 2);
+      expect(requests.map(({ authorization }) => authorization)).toEqual([
+        "Bearer secret",
+        "Bearer secret",
+      ]);
     });
 
     const LAND_MASK = {

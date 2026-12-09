@@ -194,6 +194,7 @@ const WATER_MASK_KEYS: KeysOf<WaterMask> = {
   maxZoom: "optional",
   tms: "optional",
   geographic: "optional",
+  token: "optional",
 };
 
 const DECODER_KEYS: KeysOf<ElevationDecoder> = {
