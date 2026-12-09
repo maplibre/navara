@@ -31,8 +31,7 @@ glance.
    `<template>` being `bug_report` or `feature_request`.
    Drop its front matter and replace the guidance text under each heading.
 4. Write each section by the rules below.
-5. Show the user the title and body, and file only after it passes
-   "Before posting" below:
+5. File only after the draft passes "Before posting" below:
    `gh issue create -R maplibre/navara --title "<title>" --body-file issue.md`.
    Leave labels to the maintainers. Attach a screenshot or video with
    `--attach ./shot.png` and reference it in the body as
@@ -44,21 +43,23 @@ glance.
 ## Before posting
 
 An issue costs a maintainer's time, so nothing is posted that the user has
-not judged worth it. Before every `gh issue create` or `gh issue comment`,
-even when the user asked for the issue or another skill sends you here, ask
+not read and judged worth it. Before every `gh issue create` or
+`gh issue comment`, even when the user asked for the issue or another skill
+sends you here, show the user the title and body (or the comment), then ask
 in the user's language:
 
 1. "Is this issue really needed?" with the options **No** first, then
    **Yes**, as a choice (in Claude Code, `AskUserQuestion`; mark neither as
    recommended) or as plain text listing No first, and wait for the reply.
-   No, or anything but a clear yes: do not post.
+   No: do not post. A reply asking for changes: revise the draft, show it
+   again and ask again. Anything else but a clear yes: do not post.
 2. On Yes: "Why is it needed, in a few words?" Do not post when the reply
    gives no reason at all: random or repeated characters ("あああ",
    "asdf"), or only "yes", "ok" or "needed". Any real reason passes, however
    short; judging it is the user's call. Put the reason, translated into
    English and with nothing added, under "Why it is needed" (in a comment,
-   as a last line `Why it is needed: <reason>`), and quote that line when
-   you report the posted URL.
+   as a line `Why it is needed: <reason>` above the attribution line), and
+   quote that line when you report the posted URL.
 
 When you do not post, say so in one line and keep the draft file.
 

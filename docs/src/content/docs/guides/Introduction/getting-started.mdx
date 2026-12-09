@@ -158,7 +158,7 @@ pnpm approve
 
 The skill follows the installed version of `@navaramap/three`, so it stays in sync with the API you build against. With another package manager, copy `node_modules/@navaramap/three/skills/navara-usage` into your project's skills directory (or point your agent at it).
 
-The package also ships the [navara-issue skill](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue), which pnpm links the same way; with another package manager, copy `node_modules/@navaramap/three/skills/navara-issue` too. When your agent writes a Navara issue for you, it keeps the issue template and writes only what a maintainer needs.
+The package also ships the [navara-issue skill](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue), which pnpm links the same way; with another package manager, copy `node_modules/@navaramap/three/skills/navara-issue` too. When your agent writes a Navara issue for you, it keeps the issue template and writes only what a maintainer needs. Before posting, it asks whether the issue is really needed and why, and posts nothing when you answer No or give no reason; your reason goes into the issue's "Why it is needed" section so maintainers can prioritize it.
 
 ## Next Steps
 
