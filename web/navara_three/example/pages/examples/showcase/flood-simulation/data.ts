@@ -51,12 +51,14 @@ export const SCENARIOS = {
   },
   /**
    * Tsunami case SD07 at Minami, Tokushima, converted with navara-flood-zarr
-   * from its grids of water level, ground and flow velocity. Its steps run
-   * from 10 to 40 minutes after the earthquake, timed from 2026-01-01.
+   * from its grids of water level, ground and flow velocity, with the depth
+   * stored above the ground on land and none on the sea (`seaLevel` at the
+   * H.W.L.). Its steps run from 10 to 40 minutes after the earthquake, timed
+   * from 2026-01-01.
    */
   minami: {
     label: "Minami tsunami",
-    url: "https://assets.cms.reearth.io/assets/e0/6c21fd-140e-461e-b696-3e83f2548947/minami-tsunami-sd07-flow.zarr",
+    url: "https://assets.cms.reearth.io/assets/bf/fb650f-2856-4462-b023-188d63a23320/minami-tsunami-sd07-land.zarr",
     attribution:
       "Tsunami Simulation Data: Provided by the Earthquake Engineering Laboratory at Tokushima University",
     since: "After the earthquake",
