@@ -853,6 +853,10 @@ export async function loadTimeSeriesFloodWithin(
   };
   let ground: Float32Array | undefined;
   let groundFrames = 1;
+  // Where a depth is stored, the derived speed, arrival and duration count
+  // only the wet nodes that have one: a converter may store the depth on
+  // land only, leaving the sea out.
+  let measured = wet;
   const flowValues = new Map<string, Float32Array>();
   let propertiesRead = 0;
   for (const [name, array] of propertyArrays) {
@@ -885,6 +889,12 @@ export async function loadTimeSeriesFloodWithin(
         );
       }
       flowValues.set(name, timed);
+    }
+    if (name === "depth" && propertyNames.includes(name)) {
+      measured = wet.slice();
+      for (let t = 0; t < measured.length; t++) {
+        if (Number.isNaN(values[frames === 1 ? t % count : t])) measured[t] = 0;
+      }
     }
     if (propertyNames.includes(name)) {
       let filled = 0;
@@ -951,6 +961,9 @@ export async function loadTimeSeriesFloodWithin(
         derivedFrame,
       );
     if (!fields.has("speed")) {
+      for (let t = 0; t < speed.length; t++) {
+        if (!measured[t]) speed[t] = NaN;
+      }
       addField(
         "speed",
         speed,
@@ -969,7 +982,7 @@ export async function loadTimeSeriesFloodWithin(
       const hours = hoursOf(k);
       const span = k + 1 < frameCount ? hoursOf(k + 1) - hours : 0;
       for (let n = 0; n < count; n++) {
-        if (!wet[k * count + n]) continue;
+        if (!measured[k * count + n]) continue;
         if (Number.isNaN(arrival[n])) arrival[n] = hours;
         duration[n] += span;
       }

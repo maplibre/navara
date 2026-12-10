@@ -68,7 +68,7 @@ A feature ID texture is read only on primitives with a lit material (not `KHR_ma
 :::
 
 :::note
-Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`.
+Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`. The content of a tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension even when it cannot be read, is skipped, and the rest of the tileset still renders. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
 :::
 
 ### Tileset features
@@ -76,12 +76,13 @@ Implicit tiling is not supported, so a tileset must describe its tile hierarchy 
 | Feature                                               | Support                   |
 | ----------------------------------------------------- | ------------------------- |
 | `refine` (`ADD` / `REPLACE`)                          | ✅                        |
-| Tile `transform`                                      | ✅                        |
+| Tile `transform`                                      | ⚠️ not composed right when a parent's scale differs per axis and its child is rotated |
 | b3dm `RTC_CENTER` and glTF `CESIUM_RTC`               | ✅                        |
 | `data:` URI content                                   | ✅                        |
 | Multiple contents per tile (`contents`)               | ✅                        |
 | Pre-1.0 tilesets (`content.url`, legacy b3dm headers) | ✅                        |
 | `viewerRequestVolume`                                 | ❌                        |
+| Implicit tiling | ❌ (`implicitTiling`, `3DTILES_implicit_tiling`) |
 | `asset.gltfUpAxis`                                    | ⚠️ `Y` (the default) only |
 
 ## Feature ID sets :since[0.3.2]
@@ -132,7 +133,7 @@ Features are those of the set with the most features, so picking and styling act
 
 ## Metadata
 
-Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`.
+Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`. The per-feature values of `EXT_structural_metadata` property tables resolve with their class the same way: a class property that a table omits reads as its `default` in every row, and is left out of the feature's properties when it has none.
 
 - Tile, content and group metadata arrive with each feature set in the layer's `featureCreated` event, as `content.metadata: { tile?, content?, group? }` where `content.type` is `"3d-tiles"`. Each picked feature carries the same `content` in the view's `featureClick` / `featureHover` / `featureEnter` events.
 - Tileset metadata and the schema arrive once per load in the layer's `tilesetLoaded` event, and stay readable as `layer.tileset`.

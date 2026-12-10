@@ -61,6 +61,12 @@
 //! starts one job per requested entity, settles it once, and reports no
 //! failure after a removal (`web/navara_core/src/event/JobDispatcher.test.ts`).
 //!
+//! A case explores one variant of the test tileset ([`scene::Scene`]): the
+//! ADD tile at the root or under a REPLACE one, and every bounding volume a
+//! sphere or a box ([`scene::Volume`]), the box turned off the east and
+//! north axes so that the OBB distance and frustum paths decide the
+//! selection.
+//!
 //! A case starts cold or after earlier activity ([`exploration::Start`]).
 //! Known bugs are masked by their exact symptom ([`known_bugs::KnownBug`]),
 //! so the settled selection is compared in every other case; half the
@@ -101,6 +107,13 @@
 //!
 //! # Extending
 //!
+//! Steps, checks and the expectation name tiles; only [`scene`] knows the
+//! URLs the tileset is served at ([`scene::Spec::url_of`],
+//! [`scene::Spec::tile_at`], [`scene::Spec::tile_of_content`],
+//! [`scene::Spec::payload`]). Serving the same
+//! tree another way (implicit tiling: subtree files and template URIs)
+//! changes those, and the expectation stays as it is.
+//!
 //! A new outside event is a [`steps::Step`] variant with a weight in
 //! [`steps::generate_step`] and an arm in [`steps::apply_step`]; when it
 //! changes what a settled view draws, also update [`expectation::Outside`].
@@ -113,7 +126,10 @@
 //!
 //! Each planted by hand on the harness, or on the engine where the row says
 //! so, and run at the PR seed; "probe" means the reach check failed,
-//! "unmask" a `NAVARA_UNMASK_KNOWN_BUGS` run.
+//! "unmask" a `NAVARA_UNMASK_KNOWN_BUGS` run. Adding box volumes changed
+//! every case the PR seed draws; since then the unmask row and the
+//! engine rows on `Obb` and `box` were run again, the other rows and the
+//! list below them were seen on the cases before.
 //!
 //! | Fault | Caught by |
 //! | --- | --- |
@@ -127,7 +143,7 @@
 //! | No warm starts / no `ZoomOutOverFailure` / a probe not recorded | probe of that state |
 //! | The expectation counts a content whose model is not reported rendered as loaded | `it_should_keep_no_tile_whose_model_is_not_rendered_under_a_failed_selected_tile` |
 //! | Every case may fail paths | unmask `AddChildRefetch` |
-//! | Each known bug but `LayerStoreReAdd` and `KeptBesideFailedDropped` | unmask of that bug |
+//! | Each known bug | unmask of that bug |
 //! | The mock never answers `c2.glb` (hidden by a mask on every ADD child) | "not idle once settled" |
 //! | The `MetadataFetchLeak` mask off for layers deleted before their tileset.json loaded | "held after delete" |
 //! | The `LayerStoreReAdd` mask off for a model landing in the delete frame | "held after delete" |
@@ -141,9 +157,11 @@
 //! | Engine: the traversal spawns a content without linking it from its slot (`rendered_tile_id`) | "content not linked once: the content … is in no tree of its layer" |
 //! | Engine: the pool purge keeps the entries the traversal revived | "content not linked once: the pool holds the visible or touched …" |
 //! | Engine: the traversal prunes a subtree that holds only pooled contents | "pooled content not revivable: the pool holds …, which is in no tree of its layer" |
+//! | Engine: `Obb::distance_to_point` skips the up axis | "settled off the selection" |
+//! | Engine: `Obb::is_on_or_forward_plane` drops the third axis, or the first | "settled off the selection" |
+//! | Engine: a `box` volume reads its y axis from the z fields, or swaps the center's y and z | "settled off the selection" |
 //!
-//! Not caught at the PR seed: `LayerStoreReAdd` and `KeptBesideFailedDropped`
-//! unmasked (their known-bug tests fail), the mock frontend skipping fetches the engine
+//! Not caught at the PR seed: the mock frontend skipping fetches the engine
 //! dropped (the engine aborts every drop in the frame it makes it), the
 //! reach check failing only at zero (every state is above the minimum),
 //! no `ReselectOverFailure` (`settled_kept_on_reselect` is still reached,
@@ -151,8 +169,10 @@
 //! a refining ADD tile counted as a selected failed tile (it changes only
 //! how far the masks reach), the three masks above widened back to every
 //! case (equivalent at the PR seed, and no other known bug's reproduction
-//! has their symptom), and every pooled content counted as
-//! evictable (no case settles over the budget with a young pool entry).
+//! has their symptom), every pooled content counted as
+//! evictable (no case settles over the budget with a young pool entry), and
+//! an expectation that takes a box's reach toward a frustum plane to be the
+//! sphere's radius (no camera spot puts a box between the two).
 //!
 //! # Retiring a known bug
 //!

@@ -6,7 +6,7 @@ use proptest::sample::select;
 
 use super::expectation::{INITIAL_SPOT, Outside, SPOTS};
 use super::explorer::{BUDGETS, Explorer};
-use super::scene::PATHS;
+use super::scene::{Scene, tileset};
 
 /// Frames of a [`Step::Load`]; a layer added into an idle view draws after
 /// six.
@@ -18,9 +18,9 @@ const LOAD_FRAMES: usize = 8;
 /// unmasked; the nested root `n` above spot 4, which shares that bug, is
 /// left out, since every case it reaches is masked.
 const CLOSE_UPS: [(usize, &str, usize); 3] = [
-    (2, "c1.glb", INITIAL_SPOT),
-    (3, "c2.glb", INITIAL_SPOT),
-    (INITIAL_SPOT, "r.glb", 0),
+    (2, "c1", INITIAL_SPOT),
+    (3, "c2", INITIAL_SPOT),
+    (INITIAL_SPOT, "r", 0),
 ];
 
 #[derive(Clone, Copy, Debug)]
@@ -38,8 +38,9 @@ pub(super) enum Step {
     Deliver(u8),
     /// The server answers every outstanding fetch in one burst.
     DeliverAll,
-    /// The path fails for good: its outstanding fetches fail now, later ones
-    /// when the server answers them.
+    /// The content of the tile, or the root tileset.json
+    /// ([`super::scene::TILESET`]), fails for good: its outstanding fetches
+    /// fail now, later ones when the server answers them.
     Fail(&'static str),
     /// The frontend renders a model it was told about, picked by index.
     Report(u8),
@@ -85,7 +86,7 @@ pub(super) fn generate_step(with_failures: bool) -> BoxedStrategy<Step> {
     }
     prop_oneof![
         27 => steps,
-        1 => select(PATHS).prop_map(Step::Fail),
+        1 => select(tileset(Scene::spheres(false)).names()).prop_map(Step::Fail),
         12 => (0..CLOSE_UPS.len()).prop_map(Step::ZoomOutOverFailure),
         // Close-ups under a child of the root again: the kept tiles of a
         // failed root are masked, so only these reach a compared selection
@@ -130,7 +131,7 @@ pub(super) fn apply_step(
                 explorer.respond(e, &url);
             }
         }
-        Step::Fail(path) => explorer.fail_path(path),
+        Step::Fail(name) => explorer.fail(name),
         Step::Report(i) => {
             let unreported = explorer.unreported();
             if !unreported.is_empty() {

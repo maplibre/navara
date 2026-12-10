@@ -46,7 +46,8 @@ impl Obb {
     /// bounded by `MAX_ANGULAR_STEP_RAD` ensures the chord between adjacent
     /// samples stays close to the underlying arc, and the box is then
     /// inflated by `outer_radius * (1 - cos(half_diag))` to account for the
-    /// surface bulge between samples.
+    /// surface bulge between samples, with `outer_radius` from the largest
+    /// radius of curvature `a²/b`.
     pub fn from_oriented_extent(
         extent: Extent<FloatType, Radians>,
         min_height: FloatType,
@@ -130,7 +131,10 @@ impl Obb {
         let lng_step = lng_span / lng_segments as FloatType;
         let lat_step = lat_span / lat_segments as FloatType;
         let half_diag = (lng_step * lng_step + lat_step * lat_step).sqrt() * 0.5;
-        let outer_radius = ellipsoid.semi_major_axis() + max_height.max(0.0);
+        // The largest radius of curvature, a²/b at the poles: per radian of
+        // latitude the meridian bulges more there than a sphere of radius a.
+        let a = ellipsoid.semi_major_axis();
+        let outer_radius = a * a / ellipsoid.semi_minor_axis() + max_height.max(0.0);
         let padding = outer_radius * (1.0 - half_diag.cos());
 
         let mid_e = (min_e + max_e) * 0.5;
@@ -444,6 +448,36 @@ mod tests {
                 probe.lat.val(),
                 dist
             );
+        }
+    }
+
+    /// Near a pole the meridian curves with a radius above the semi-major
+    /// axis (up to a²/b), so the surface between two latitude samples bulges
+    /// more than a sphere of radius a predicts. The shrunk counterexample of
+    /// `region_volume_encloses_any_region` (navara_cesium3dtiles): a narrow
+    /// region at 70°S whose edge midpoints lay 3.7 m outside.
+    #[test]
+    fn from_oriented_extent_contains_a_narrow_region_near_the_pole() {
+        let (west, south) = (0.0, -1.2192511385340317);
+        let (east, north) = (0.0001, south + 0.04999183691519917);
+        let extent = Extent {
+            west: Angle::new(west),
+            south: Angle::new(south),
+            east: Angle::new(east),
+            north: Angle::new(north),
+        };
+        let obb = Obb::from_oriented_extent(extent, 0.0, 0.0);
+        for lng in [west, (west + east) / 2.0, east] {
+            for lat in [south, (south + north) / 2.0, north] {
+                let p = WGS84_64.lle_to_xyz(LLE {
+                    lng: Angle::new(lng),
+                    lat: Angle::new(lat),
+                    height: Meters::new(0.0),
+                });
+                let p = Vec3::new(p.x.val(), p.y.val(), p.z.val());
+                let dist = obb.distance_to_point(p);
+                assert!(dist < 1e-3, "lng={lng}, lat={lat} is {dist} m outside");
+            }
         }
     }
 
