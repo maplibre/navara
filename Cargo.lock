@@ -1846,6 +1846,7 @@ name = "navara_cesiumtiles"
 version = "0.1.0"
 dependencies = [
  "cesiumtiles",
+ "proptest",
  "serde",
  "serde_json",
  "serde_repr",
