@@ -415,6 +415,33 @@ describe("seaLevel", () => {
   });
 
   it.each([
+    ["listed", undefined],
+    ["left out of the properties", { properties: [] }],
+  ])(
+    "leaves the sea of no depth out of the arrival and duration, with the depth %s",
+    async (_, variables) => {
+      vi.spyOn(console, "warn").mockImplementation(() => {});
+      const store: Store = new Map();
+      await convertRasters({
+        inputs: [raster("eta_0.nc", [1.5, 3]), raster("eta_60.nc", [2, 3.5])],
+        ground: raster("ground.nc", [-10, 2]),
+        seaLevel: SEA_LEVEL,
+        output: store,
+        timePattern: /_(\d+)\.nc$/,
+        epoch: new Date(0),
+        datum: new Ellipsoid(),
+      });
+      const series = await loadTimeSeriesFlood({ store, variables });
+      const at = (c: number) =>
+        sampleTimeSeriesFlood(series, { lng: lngOf(c), lat: LAT }, 0)
+          ?.properties;
+      expect(at(0)?.arrival, "sea").toBeUndefined();
+      expect(at(0)?.duration, "sea").toBeUndefined();
+      expect(at(1)?.arrival, "land").toBe(0);
+    },
+  );
+
+  it.each([
     ["", undefined],
     [", with a property of its own named ground", ["ground"]],
   ])("stores it from polygons over terrain%s", async (_, properties) => {
