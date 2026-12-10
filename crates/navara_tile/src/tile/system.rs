@@ -1980,7 +1980,7 @@ pub fn add_order_to_tiles_layer(
     for (entity, layer) in &tiles_layers {
         // A delete and an add of the same id in one task leave the added layer
         // without a stored index (the delete removes it); it takes a fresh one,
-        // as a fresh add does.
+        // unique and below every layer added in a later frame.
         let order = match layer_desc_store.get_order(&layer.layer_id) {
             Some(&order) => order,
             None => layer_desc_store.reserve_index(),
@@ -3429,8 +3429,8 @@ mod delete_layer_tests {
     }
 
     /// A new tiles layer missing from `LayerDescStore` (deleted and added again
-    /// in one task) takes a fresh index: above the layers already added, and
-    /// below and distinct from the layers added after it.
+    /// in one task) takes a fresh index: unique, and below every layer added
+    /// in a later frame.
     #[test]
     fn add_order_gives_a_layer_missing_from_the_store_a_fresh_index() {
         let mut app = App::new();
