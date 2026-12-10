@@ -816,7 +816,8 @@ impl Tile for TerrainTile {
         self.rebuild_bounds();
     }
 
-    /// Until its own DEM lands, a tile borrows the parent's height range.
+    /// While it has no terrain data (its DEM not yet requested, no upsample
+    /// prepared), a tile follows the parent's height range.
     fn inherits_parent_heights(&self) -> bool {
         self.terrain_data.is_none()
     }
