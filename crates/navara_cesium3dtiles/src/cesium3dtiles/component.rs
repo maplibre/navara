@@ -894,7 +894,18 @@ mod tests {
         );
     }
 
+    /// A fixed seed for PR runs; a deep run sets `PROPTEST_RNG_SEED`.
+    fn region_config() -> proptest::prelude::ProptestConfig {
+        let mut config = proptest::prelude::ProptestConfig::default();
+        if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+            config.rng_seed = proptest::test_runner::RngSeed::Fixed(0);
+        }
+        config
+    }
+
     proptest::proptest! {
+        #![proptest_config(region_config())]
+
         /// Any region within one hemisphere of longitude, away from the
         /// poles, is enclosed by its volume, and the volume is not much
         /// larger: past the samples by at most the bulge of the ellipsoid
