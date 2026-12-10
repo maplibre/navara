@@ -242,6 +242,18 @@ impl Cesium3dTileContent {
             .is_some_and(|slot| slot.kind != ContentKind::Json)
     }
 
+    /// Whether the tile has no content to draw or descend into.
+    pub fn is_empty(&self) -> bool {
+        self.contents.is_empty()
+    }
+
+    /// Whether the tile's content holds the tiles under it, which the
+    /// traversal always descends into, as CesiumJS does:
+    /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L56-L66>
+    pub fn is_placeholder(&self) -> bool {
+        self.tileset_slot().is_some()
+    }
+
     /// The slot of a nested tileset.json.
     pub fn tileset_slot(&self) -> Option<&ContentSlot> {
         self.contents

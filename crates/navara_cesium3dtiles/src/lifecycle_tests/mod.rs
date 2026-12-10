@@ -66,6 +66,9 @@
 //! sphere or a box ([`scene::Volume`]), the box turned off the east and
 //! north axes so that the OBB distance and frustum paths decide the
 //! selection.
+//! A second exploration runs the same with one tile without content
+//! (`it_should_keep_the_lifecycle_invariants_with_a_tile_without_content`),
+//! so that the first keeps the cases of its seed.
 //!
 //! A case starts cold or after earlier activity ([`exploration::Start`]).
 //! Known bugs are masked by their exact symptom ([`known_bugs::KnownBug`]),
@@ -129,7 +132,8 @@
 //! "unmask" a `NAVARA_UNMASK_KNOWN_BUGS` run. Adding box volumes changed
 //! every case the PR seed draws; since then the unmask row and the
 //! engine rows on `Obb` and `box` were run again, the other rows and the
-//! list below them were seen on the cases before.
+//! list below them were seen on the cases before. The unmask row was run
+//! again after tiles without content stopped refining by themselves.
 //!
 //! | Fault | Caught by |
 //! | --- | --- |
@@ -160,6 +164,7 @@
 //! | Engine: `Obb::distance_to_point` skips the up axis | "settled off the selection" |
 //! | Engine: `Obb::is_on_or_forward_plane` drops the third axis, or the first | "settled off the selection" |
 //! | Engine: a `box` volume reads its y axis from the z fields, or swaps the center's y and z | "settled off the selection" |
+//! | Engine: a tile without content refines whatever its error (the traversal before it selected by its error) | "settled off the selection", in the exploration with a tile without content |
 //!
 //! Not caught at the PR seed: the mock frontend skipping fetches the engine
 //! dropped (the engine aborts every drop in the frame it makes it), the

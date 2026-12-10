@@ -29,8 +29,7 @@ pub(super) struct Scene {
     /// The ADD tile is `c2` under the REPLACE root, else the root itself.
     pub(super) add_under_replace: bool,
     pub(super) volume: Volume,
-    /// A tile without content, as implicit tiling makes many of. The
-    /// exploration has none: its expectation does not model them.
+    /// A tile without content, as implicit tiling makes many of.
     pub(super) empty: Option<&'static str>,
 }
 
@@ -57,7 +56,7 @@ pub(super) struct Spec {
     /// child.
     pub(super) nested: bool,
     /// The tile has no content.
-    empty: bool,
+    pub(super) empty: bool,
     pub(super) children: Vec<Spec>,
 }
 
@@ -215,6 +214,14 @@ impl Spec {
             tile["children"] = Value::Array(children);
         }
         tile
+    }
+
+    /// The tile without content, if any.
+    pub(super) fn empty_tile(&self) -> Option<&Spec> {
+        if self.empty {
+            return Some(self);
+        }
+        self.children.iter().find_map(Spec::empty_tile)
     }
 
     pub(super) fn find(&self, name: &str) -> Option<&Spec> {

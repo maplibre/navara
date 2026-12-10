@@ -357,9 +357,8 @@ fn mark_leaves(
     tile.state.is_data_loaded = is_data_ready;
     tile.state.touched = true;
 
-    // Tiles with unrenderable content (JSON tilesets) should always be traversed through to find actual renderable content faster.
-    let can_unconditionally_refine = matches!(tile.refine, Refine::Replace)
-        && (!tile.is_renderable_content() || parent_geometric_error < tile.geometric_error);
+    let can_unconditionally_refine = tile.is_placeholder()
+        || (matches!(tile.refine, Refine::Replace) && parent_geometric_error < tile.geometric_error);
 
     if !within_frustum && !can_unconditionally_refine {
         // To avoid showing an unexpected parent tile, select the direct culled tile.
@@ -372,7 +371,9 @@ fn mark_leaves(
         return TraversalResult::Selected;
     }
 
-    let is_activated = tile.is_active(rendered_tiles, features, renderable_features);
+    // An empty tile has nothing to wait for before it stands in for its children.
+    let is_activated =
+        tile.is_empty() || tile.is_active(rendered_tiles, features, renderable_features);
     let geometric_error = tile.geometric_error;
 
     let children = children_of(
@@ -393,6 +394,8 @@ fn mark_leaves(
 
         let mut all_children_rendered = true;
         let mut any_child_in_frustum = false;
+        let mut any_child_with_content = false;
+        let mut any_child_within_frustum = false;
         for (i, child_tile_meta) in children.tiles.iter().enumerate() {
             match tile.children.as_ref().unwrap().get(i) {
                 Some(_) => {}
@@ -406,7 +409,7 @@ fn mark_leaves(
             let tile_children = tile.children.as_mut().unwrap();
             let child_tile = tile_children.get_mut(i).unwrap();
 
-            match mark_leaves(
+            let result = mark_leaves(
                 selection,
                 nested_map,
                 rendered_tiles,
@@ -422,7 +425,10 @@ fn mark_leaves(
                     },
                     meets_sse_ancestors: meets_sse,
                 },
-            ) {
+            );
+            any_child_with_content |= !child_tile.is_empty();
+            any_child_within_frustum |= child_tile.state.is_visible;
+            match result {
                 TraversalResult::Selected => {
                     if hide_children {
                         child_tile.state.leaf = false;
@@ -433,8 +439,15 @@ fn mark_leaves(
                         child_tile.state.leaf = true;
                     }
 
-                    if !child_tile.is_renderable_content()
-                        || !child_tile.is_rendered(rendered_tiles, features, renderable_features)
+                    // An empty child holds back no refinement, as in CesiumJS:
+                    // https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289
+                    if !child_tile.is_empty()
+                        && (!child_tile.is_renderable_content()
+                            || !child_tile.is_rendered(
+                                rendered_tiles,
+                                features,
+                                renderable_features,
+                            ))
                     {
                         all_children_rendered = false;
                     }
@@ -456,6 +469,10 @@ fn mark_leaves(
             }
         }
 
+        // Empty children alone stand in for the tile only where one is in view.
+        if !any_child_with_content && !any_child_within_frustum {
+            all_children_rendered = false;
+        }
         tile.state.are_all_children_loaded = all_children_rendered;
 
         if matches!(tile.refine, Refine::Add) {

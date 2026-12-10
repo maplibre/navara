@@ -88,10 +88,13 @@ pub(super) struct Reach {
     /// The settled selection was compared on box volumes and drew tiles
     /// under the root.
     compared_refined_boxes: bool,
+    /// The settled selection was compared on a tree with a tile without
+    /// content whose parent drew tiles under it.
+    compared_past_empty: bool,
 }
 
 impl Reach {
-    pub(super) const NAMES: [&str; 16] = [
+    pub(super) const NAMES: [&str; 17] = [
         "drawn",
         "pooled",
         "evicted",
@@ -108,6 +111,7 @@ impl Reach {
         "deleted_as_model_landed",
         "settled_over_budget",
         "compared_refined_boxes",
+        "compared_past_empty",
     ];
 
     /// Adds what settling reached: it runs long enough to evict, answers
@@ -121,7 +125,7 @@ impl Reach {
     }
 
     /// The flags in the order of [`Reach::NAMES`].
-    pub(super) fn flags(&self) -> [bool; 16] {
+    pub(super) fn flags(&self) -> [bool; 17] {
         [
             self.drawn,
             self.pooled,
@@ -139,10 +143,11 @@ impl Reach {
             self.deleted_as_model_landed,
             self.settled_over_budget,
             self.compared_refined_boxes,
+            self.compared_past_empty,
         ]
     }
 
-    fn from_flags(f: [bool; 16]) -> Self {
+    fn from_flags(f: [bool; 17]) -> Self {
         Self {
             drawn: f[0],
             pooled: f[1],
@@ -160,6 +165,7 @@ impl Reach {
             deleted_as_model_landed: f[13],
             settled_over_budget: f[14],
             compared_refined_boxes: f[15],
+            compared_past_empty: f[16],
         }
     }
 }
@@ -1141,6 +1147,13 @@ impl Explorer {
                     target.kept.iter().any(|k| target.tiles.contains(k));
                 compared.compared_refined_boxes |= self.spec.volume == Volume::Box
                     && target.tiles.iter().any(|t| *t != self.spec.name);
+                compared.compared_past_empty |= self.spec.empty_tile().is_some_and(|empty| {
+                    let parent = self.spec.ancestors(empty.name).unwrap().first().map(|p| p.name);
+                    target.tiles.iter().any(|t| {
+                        let ancestors = self.spec.ancestors(t).unwrap();
+                        parent.is_none_or(|p| ancestors.iter().any(|a| a.name == p))
+                    })
+                });
             }
         }
         self.reach.add_settled(compared);

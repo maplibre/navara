@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use proptest::prelude::*;
+use proptest::sample::select;
 use proptest::test_runner::{RngSeed, TestRunner};
 use serde_json::{Value, json};
 
 use super::expectation::Outside;
 use super::explorer::{BUDGETS, Explorer, Reach};
 use super::known_bugs::KnownBugs;
-use super::scene::{Scene, Volume};
+use super::scene::{Scene, Volume, tileset};
 use super::steps::{Step, apply_step, generate_step};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`. Under it
@@ -135,6 +136,31 @@ fn generate_start() -> impl Strategy<Value = Start> {
     ]
 }
 
+/// Which tile of a case's tileset has no content.
+#[derive(Clone, Copy)]
+enum Empties {
+    /// None: the cases of the PR seed stay those [`Just`] draws nothing for.
+    None,
+    /// One of the tiles but the nested tileset's, whose content is what
+    /// makes it nested.
+    One,
+}
+
+impl Empties {
+    fn strategy(self) -> BoxedStrategy<Option<&'static str>> {
+        if let Self::None = self {
+            return Just(None).boxed();
+        }
+        let spec = tileset(Scene::spheres(false));
+        let names: Vec<_> = spec
+            .names()
+            .into_iter()
+            .filter(|name| spec.find(name).is_some_and(|tile| !tile.nested))
+            .collect();
+        select(names).prop_map(Some).boxed()
+    }
+}
+
 /// Runs `start`'s and then `steps` under `BUDGETS[budget]`, then settles and
 /// checks the drawn tiles against the expectation.
 pub(super) fn run_case(
@@ -192,9 +218,15 @@ fn exploration_config() -> ProptestConfig {
     config
 }
 
-/// Runs the exploration under `config`: fails on the first case that breaks
-/// an invariant, or when too few cases reach a [`Reach`] state.
-fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
+/// Runs the exploration under `config` on the test tilesets `empty`
+/// draws: fails on the first case that breaks an invariant, or when too
+/// few cases reach a [`Reach`] state (`compared_past_empty` only where
+/// `empty` draws tiles without content).
+fn explore(
+    config: ProptestConfig,
+    masked: KnownBugs,
+    empty: Empties,
+) -> Result<(), String> {
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
     let mut runner = TestRunner::new(config);
     let cases_reaching = std::cell::Cell::new([0usize; Reach::NAMES.len()]);
@@ -210,15 +242,16 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
         generate_start(),
         steps,
         volume,
+        empty.strategy(),
     );
     EXPLORING.set(true);
     let result = runner.run(
         &strategy,
-        |(add_under_replace, budget, start, steps, volume)| {
+        |(add_under_replace, budget, start, steps, volume, empty)| {
             let scene = Scene {
                 add_under_replace,
                 volume,
-                empty: None,
+                empty,
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
@@ -232,18 +265,25 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
     );
     EXPLORING.set(false);
     result.map_err(|e| e.to_string())?;
-    let per_state = check_reached(&cases_reaching.get(), min_cases)?;
+    let skipped: &[&str] = match empty {
+        Empties::None => &["compared_past_empty"],
+        Empties::One => &[],
+    };
+    let per_state = check_reached(&cases_reaching.get(), min_cases, skipped)?;
     // Written past the test harness's capture so that every run shows it.
     writeln!(std::io::stderr(), "cases per reach state:{per_state}").unwrap();
     Ok(())
 }
 
 /// The count per [`Reach`] state, as printed; an error when fewer than
-/// `min_cases` cases reached a state.
-fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
+/// `min_cases` cases reached a state not `skipped`.
+fn check_reached(counts: &[usize], min_cases: usize, skipped: &[&str]) -> Result<String, String> {
     let mut rare = vec![];
     let mut per_state = String::new();
     for (name, count) in Reach::NAMES.iter().zip(counts) {
+        if skipped.contains(name) {
+            continue;
+        }
         if *count < min_cases {
             rare.push(*name);
         }
@@ -259,7 +299,16 @@ fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
 
 #[test]
 fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
-    if let Err(e) = explore(exploration_config(), KnownBugs::masked_unless_env()) {
+    if let Err(e) = explore(exploration_config(), KnownBugs::masked_unless_env(), Empties::None) {
+        panic!("{e}");
+    }
+}
+
+/// The same on a tileset with a tile without content, as implicit tiling
+/// makes many of: it selects by its error and lets its parent refine.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_with_a_tile_without_content() {
+    if let Err(e) = explore(exploration_config(), KnownBugs::masked_unless_env(), Empties::One) {
         panic!("{e}");
     }
 }
@@ -267,11 +316,11 @@ fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
 #[test]
 fn it_should_fail_when_a_reach_state_falls_below_its_minimum() {
     let at_minimum = [MIN_CASES_PER_STATE; Reach::NAMES.len()];
-    check_reached(&at_minimum, MIN_CASES_PER_STATE).unwrap();
+    check_reached(&at_minimum, MIN_CASES_PER_STATE, &[]).unwrap();
     for (i, name) in Reach::NAMES.iter().enumerate() {
         let mut counts = at_minimum;
         counts[i] -= 1;
-        let e = check_reached(&counts, MIN_CASES_PER_STATE).unwrap_err();
+        let e = check_reached(&counts, MIN_CASES_PER_STATE, &[]).unwrap_err();
         assert!(e.contains(&format!("reached [{name:?}]")), "{e}");
     }
 }
@@ -286,7 +335,7 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
-    let e = explore(config, KnownBugs::masked_unless_env()).unwrap_err();
+    let e = explore(config, KnownBugs::masked_unless_env(), Empties::None).unwrap_err();
     assert!(e.starts_with("fewer than 1 cases reached"), "{e}");
 }
 

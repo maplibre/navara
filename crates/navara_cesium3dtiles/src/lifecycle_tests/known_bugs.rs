@@ -321,7 +321,6 @@ fn it_should_mask_nothing_in_a_case_without_the_bugs_symptom() {
 /// parent refine:
 /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
 #[test]
-#[ignore = "bug: a 3D Tiles tile without content or children keeps its REPLACE parent drawn over its siblings"]
 fn it_should_refine_a_replace_parent_past_an_empty_child() {
     let full = drawn_at(Scene::spheres(false), 2);
     assert!(full.contains("c1b") && !full.contains("c1"), "{full:?}");
@@ -339,7 +338,6 @@ fn it_should_refine_a_replace_parent_past_an_empty_child() {
 /// where only tileset and implicit content refine whatever their error:
 /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L56-L66>
 #[test]
-#[ignore = "bug: a 3D Tiles tile without content is refined whatever its screen-space error"]
 fn it_should_not_refine_an_empty_tile_that_meets_its_error() {
     let full = drawn_at(Scene::spheres(false), INITIAL_SPOT);
     assert!(full.contains("c1") && !full.contains("c1a"), "{full:?}");
