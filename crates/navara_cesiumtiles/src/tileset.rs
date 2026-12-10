@@ -2,7 +2,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cesiumtiles::tileset::{BoundingVolume, Statistics};
+pub use cesiumtiles::tileset::BoundingVolume;
+use cesiumtiles::tileset::Statistics;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 

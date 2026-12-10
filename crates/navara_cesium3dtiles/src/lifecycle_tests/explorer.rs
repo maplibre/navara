@@ -1409,6 +1409,15 @@ impl Explorer {
     }
 }
 
+/// The tiles a layer draws at `spot` once every fetch is answered.
+pub(super) fn drawn_at(scene: Scene, spot: usize) -> BTreeSet<&'static str> {
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(spot);
+    explorer.keep_up(20).unwrap();
+    explorer.drawn(explorer.layers[explorer.slots[0].unwrap()].entity)
+}
+
 /// The first layer's tileset.json fails; the second layer's request is
 /// answered after that, and its tree is not built yet: only the first
 /// layer may settle without a tree.

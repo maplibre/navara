@@ -175,8 +175,10 @@ pub struct Cesium3dTileContent {
     /// source orientation) sources, so the envelope stays tight against
     /// curved ellipsoid patches.
     pub bounding_volume: Option<BoundingVolume>,
-    /// Tile transform (inherited from parent if identity).
-    pub transform: Option<Transform>,
+    /// World transform: the tile's own `transform` composed onto its parent's.
+    pub transform: Transform,
+    /// The tile's `geometricError`, in meters.
+    pub geometric_error: f64,
     /// Per-frame traversal state.
     pub state: Cesium3dTileContentState,
 }
@@ -221,99 +223,14 @@ impl Cesium3dTileContent {
             (None, None) => SmallVec::new(),
         };
 
-        // Per 3D Tiles 1.1 spec, `tile.transform` is defined relative to the parent
-        // tile's coordinate system. Accumulate down the chain so that this struct's
-        // `transform` field always holds the world-space transform.
-        let own = Transform::from_matrix(Mat4::from_cols_array(
-            &tile.transform.map(|v| v as FloatType),
-        ));
-        let parent_world = parent
-            .and_then(|p| p.transform)
-            .unwrap_or(Transform::IDENTITY);
-        let tile_transform = parent_world.mul_transform(own);
-        let bv = &tile.bounding_volume;
-        let bounding_volume = match (bv.region, bv.sphere, bv.box_) {
-            (Some([west, south, east, north, min_height, max_height]), _, _) => {
-                Some(BoundingVolume::Obb(Obb::from_oriented_extent(
-                    Extent::from_points(&[
-                        LngLat::new(south as FloatType, west as FloatType),
-                        LngLat::new(north as FloatType, east as FloatType),
-                    ]),
-                    min_height as FloatType,
-                    max_height as FloatType,
-                )))
-            }
-            (_, Some([cx, cy, cz, radius]), _) => {
-                // 3D Tiles spec: tile.transform applies to box/sphere volumes (but not to region).
-                // Use the largest unit-axis length under the transform as the radius scale
-                // so non-uniform scales stay conservative.
-                let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
-                let center_transformed = tile_transform.transform_point(center);
-                let sx = tile_transform.transform_vector(Vec3::X).length();
-                let sy = tile_transform.transform_vector(Vec3::Y).length();
-                let sz = tile_transform.transform_vector(Vec3::Z).length();
-                let scale = sx.max(sy).max(sz);
-                Some(BoundingVolume::Sphere(BoundingSphere::new(
-                    center_transformed,
-                    (radius as FloatType) * scale,
-                )))
-            }
-            (
-                _,
-                _,
-                Some(
-                    [
-                        cx,
-                        cy,
-                        cz,
-                        xdir0,
-                        xdir1,
-                        xdir2,
-                        ydir0,
-                        ydir1,
-                        ydir2,
-                        zdir0,
-                        zdir1,
-                        zdir2,
-                    ],
-                ),
-            ) => {
-                // Preserve the source axes through the tile transform instead of
-                // taking an axis-aligned hull — the box bounding volume *is*
-                // oriented in 3D Tiles, and collapsing it to an AABB would
-                // reintroduce the envelope slack that this OBB pipeline exists
-                // to eliminate.
-                let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
-                let x_axis = Vec3::new(xdir0 as FloatType, xdir1 as FloatType, xdir2 as FloatType);
-                let y_axis = Vec3::new(ydir0 as FloatType, ydir1 as FloatType, ydir2 as FloatType);
-                let z_axis = Vec3::new(zdir0 as FloatType, zdir1 as FloatType, zdir2 as FloatType);
-
-                let center_transformed = tile_transform.transform_point(center);
-                let x_transformed = tile_transform.transform_vector(x_axis);
-                let y_transformed = tile_transform.transform_vector(y_axis);
-                let z_transformed = tile_transform.transform_vector(z_axis);
-
-                Some(BoundingVolume::Obb(Obb::new(
-                    center_transformed,
-                    [x_transformed, y_transformed, z_transformed],
-                )))
-            }
-            _ => None,
-        };
-        let default_refine = Refine::Replace;
+        let transform = world_transform(&tile.transform, parent);
         Self {
             contents,
             children: None,
-            bounding_volume,
-            refine: match tile
-                .refine
-                .as_ref()
-                .unwrap_or(parent.map_or(&default_refine, |p| &p.refine))
-            {
-                Refine::Replace => Refine::Replace,
-                Refine::Add => Refine::Add,
-            },
-            transform: Some(tile_transform),
+            bounding_volume: bounding_volume(&tile.bounding_volume, &transform),
+            refine: inherited_refine(tile.refine, parent),
+            transform,
+            geometric_error: tile.geometric_error,
             state: Cesium3dTileContentState::default(),
         }
     }
@@ -387,6 +304,86 @@ impl Cesium3dTileContent {
     }
 }
 
+/// World transform of a tile: per 3D Tiles 1.1 its own `transform` is
+/// relative to its parent's coordinate system, so it composes onto the
+/// parent's world transform.
+pub(crate) fn world_transform(own: &[f64; 16], parent: Option<&Cesium3dTileContent>) -> Transform {
+    let own = Transform::from_matrix(Mat4::from_cols_array(&own.map(|v| v as FloatType)));
+    parent
+        .map_or(Transform::IDENTITY, |p| p.transform)
+        .mul_transform(own)
+}
+
+/// A tile's own `refine`, else its parent's, else REPLACE.
+pub(crate) fn inherited_refine(
+    own: Option<Refine>,
+    parent: Option<&Cesium3dTileContent>,
+) -> Refine {
+    own.or(parent.map(|p| p.refine)).unwrap_or(Refine::Replace)
+}
+
+/// World-space volume of a tile's `boundingVolume`, under its world
+/// `transform`; `None` when it has none.
+pub(crate) fn bounding_volume(
+    volume: &cesium3dtiles::tileset::BoundingVolume,
+    transform: &Transform,
+) -> Option<BoundingVolume> {
+    match (volume.region, volume.sphere, volume.box_) {
+        (Some(region), _, _) => Some(region_volume(region)),
+        (_, Some(sphere), _) => Some(sphere_volume(sphere, transform)),
+        (_, _, Some(box_)) => Some(box_volume(box_, transform)),
+        _ => None,
+    }
+}
+
+/// An OBB aligned with the local east-north-up frame at the center of a
+/// `region`. The transform does not apply to a region.
+pub(crate) fn region_volume(
+    [west, south, east, north, min_height, max_height]: [f64; 6],
+) -> BoundingVolume {
+    BoundingVolume::Obb(Obb::from_oriented_extent(
+        Extent::from_points(&[
+            LngLat::new(south as FloatType, west as FloatType),
+            LngLat::new(north as FloatType, east as FloatType),
+        ]),
+        min_height as FloatType,
+        max_height as FloatType,
+    ))
+}
+
+/// A `sphere` under `transform`, its radius scaled by the largest axis scale
+/// so that a non-uniform scale stays conservative.
+pub(crate) fn sphere_volume(
+    [cx, cy, cz, radius]: [f64; 4],
+    transform: &Transform,
+) -> BoundingVolume {
+    let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
+    let scale = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|axis| transform.transform_vector(axis).length())
+        .into_iter()
+        .fold(0., FloatType::max);
+    BoundingVolume::Sphere(BoundingSphere::new(
+        transform.transform_point(center),
+        (radius as FloatType) * scale,
+    ))
+}
+
+/// A `box` under `transform`, keeping its axes: a box volume is oriented, and
+/// an axis-aligned hull of it would be loose.
+pub(crate) fn box_volume(box_: [f64; 12], transform: &Transform) -> BoundingVolume {
+    let v = |i: usize| {
+        Vec3::new(
+            box_[i] as FloatType,
+            box_[i + 1] as FloatType,
+            box_[i + 2] as FloatType,
+        )
+    };
+    BoundingVolume::Obb(Obb::new(
+        transform.transform_point(v(0)),
+        [v(3), v(6), v(9)].map(|axis| transform.transform_vector(axis)),
+    ))
+}
+
 /// One content of a tile, with the entities that load and render it.
 #[derive(Debug)]
 pub struct ContentSlot {
@@ -408,7 +405,8 @@ pub struct ContentSlot {
 }
 
 impl ContentSlot {
-    /// `None` for a content without a URI or in an unsupported format.
+    /// A slot for a content of the tileset JSON, with its metadata. `None`
+    /// for a content without a URI or in an unsupported format.
     fn new(
         content: &cesium3dtiles::tileset::Content,
         tile_metadata: Option<&Value>,
@@ -416,6 +414,14 @@ impl ContentSlot {
     ) -> Option<Self> {
         // Legacy tilesets name the content URI `url`.
         let uri = content.uri.as_ref().or(content.url.as_ref())?;
+        let mut slot = Self::from_uri(uri)?;
+        slot.metadata = content_metadata(tile_metadata, content, scope);
+        Some(slot)
+    }
+
+    /// A slot for the content at `uri`, without metadata. `None` for an
+    /// unsupported format.
+    pub(crate) fn from_uri(uri: &str) -> Option<Self> {
         let Some(kind) = ContentKind::from_uri(uri) else {
             // TODO: support other formats like cmpt.
             // The tile is kept so its children still render.
@@ -428,11 +434,11 @@ impl ContentSlot {
             return None;
         };
         Some(Self {
-            uri: uri.clone(),
+            uri: uri.to_owned(),
             kind,
             data_requester_id: None,
             rendered_tile_id: None,
-            metadata: content_metadata(tile_metadata, content, scope),
+            metadata: None,
         })
     }
 }

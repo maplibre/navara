@@ -1,8 +1,10 @@
 //! The bugs the exploration masks so that it keeps looking for new ones,
-//! each with a deterministic test that reproduces it.
+//! each with a deterministic test that reproduces it, and the bugs of
+//! tilesets it does not explore (tiles without content), each with a test.
 
+use super::expectation::INITIAL_SPOT;
 use super::exploration::{Start, run_case};
-use super::explorer::Reach;
+use super::explorer::{Reach, drawn_at};
 use super::scene::Scene;
 use super::steps::Step::{self, *};
 
@@ -311,4 +313,41 @@ fn it_should_mask_nothing_in_a_case_without_the_bugs_symptom() {
         hiding.is_empty(),
         "(mask, bug) pairs whose mask hides the other bug's reproduction: {hiding:?}"
     );
+}
+
+/// An empty tile holds back no refinement: a REPLACE parent with a child
+/// without content or children gives way to its other children, as when
+/// that child is drawn. As in CesiumJS, where an empty tile always lets its
+/// parent refine:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+#[test]
+#[ignore = "bug: a 3D Tiles tile without content or children keeps its REPLACE parent drawn over its siblings"]
+fn it_should_refine_a_replace_parent_past_an_empty_child() {
+    let full = drawn_at(Scene::spheres(false), 2);
+    assert!(full.contains("c1b") && !full.contains("c1"), "{full:?}");
+    let with_empty = Scene {
+        empty: Some("c1b"),
+        ..Scene::spheres(false)
+    };
+    let mut expected = full;
+    expected.remove("c1b");
+    assert_eq!(drawn_at(with_empty, 2), expected);
+}
+
+/// An empty tile refines by its screen-space error like any other tile:
+/// where it meets it, the tiles under it are not drawn. As in CesiumJS,
+/// where only tileset and implicit content refine whatever their error:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L56-L66>
+#[test]
+#[ignore = "bug: a 3D Tiles tile without content is refined whatever its screen-space error"]
+fn it_should_not_refine_an_empty_tile_that_meets_its_error() {
+    let full = drawn_at(Scene::spheres(false), INITIAL_SPOT);
+    assert!(full.contains("c1") && !full.contains("c1a"), "{full:?}");
+    let with_empty = Scene {
+        empty: Some("c1"),
+        ..Scene::spheres(false)
+    };
+    let mut expected = full;
+    expected.remove("c1");
+    assert_eq!(drawn_at(with_empty, INITIAL_SPOT), expected);
 }

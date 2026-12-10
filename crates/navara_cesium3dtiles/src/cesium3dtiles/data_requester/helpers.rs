@@ -2,11 +2,11 @@ use bevy_ecs::{component::Component, entity::Entity, system::Commands};
 use bevy_log::error;
 use navara_buffer_store::BufferStore;
 use navara_component::Priority;
-use navara_data_requester::{DataRequester, RequestOrder};
+use navara_data_requester::{DataRequester, DataRequesterExtension, RequestOrder};
 use url::Url;
 
 use crate::{
-    Cesium3dTileContent, TileOrderByDistance,
+    Cesium3dTileContent, Cesium3dTilesNestedTreeMap, TileOrderByDistance,
     b3dm::B3dmDataRequesterMarker,
     cesium3dtiles::{ContentKind, resolve_content_url, types::Cesium3dTileContentRequesterQuery},
     glb::GlbDataRequesterMarker,
@@ -91,4 +91,48 @@ pub(crate) fn request_tile_content(
         };
         slot.data_requester_id = Some(entity.id());
     }
+}
+
+/// Spawns the data requester of the nested `tileset.json` of `tile`, unless
+/// one is alive or the tileset is already loaded.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn request_nested_tileset(
+    commands: &mut Commands,
+    buf: &mut BufferStore,
+    base_url: &Url,
+    tile: &mut Cesium3dTileContent,
+    requesters: &Cesium3dTileContentRequesterQuery,
+    nested_map: &Cesium3dTilesNestedTreeMap,
+    priority: Priority,
+    layer_id: Entity,
+) {
+    let request_order = RequestOrder(TileOrderByDistance {
+        distance_from_camera: tile.state.distance_from_camera,
+        sse: tile.state.sse,
+    });
+    let Some(slot) = tile.contents.first_mut() else {
+        return;
+    };
+    if slot.kind != ContentKind::Json
+        || slot
+            .data_requester_id
+            .is_some_and(|id| requesters.contains(id) || nested_map.contains(&id))
+    {
+        return;
+    }
+    // Fails only for a relative URI inside a `data:` tileset.
+    let Ok(url) = resolve_content_url(base_url, &slot.uri) else {
+        return;
+    };
+    let e = commands
+        .spawn((
+            Cesium3dTilesMetadataDataRequesterMarker(layer_id),
+            Cesium3dTilesNestedMetadataDataRequesterMarker,
+            Cesium3dTileContentDataRequesterMarker,
+            priority,
+            request_order,
+            DataRequester::from_store(url.into(), buf, DataRequesterExtension::Json),
+        ))
+        .id();
+    slot.data_requester_id = Some(e);
 }
