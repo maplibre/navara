@@ -169,6 +169,9 @@ water.ref.on("load", (series) => {
         new Color().setStyle(c),
       ]),
     },
+    // Nothing where the value is missing, such as the sea of a tsunami that
+    // stores no depth there, so the terrain's own water shows.
+    missing: null,
   });
   const colorings: { label: string; colorBy: TimeSeriesFloodColorBy | null }[] =
     [
