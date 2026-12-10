@@ -1068,8 +1068,8 @@ impl Core {
     /// Web Mercator zoom level of the drawn surface at the center of the view:
     /// as `getZoomLevel`, measured to where the view ray meets the drawn
     /// terrain instead of the ellipsoid (from below the drawn ground, to the
-    /// ground above the camera). Equal to `getZoomLevel` without terrain.
-    /// Draped lines are baked at it. Returns `undefined` where the view ray
+    /// ground above the camera). Equal to `getZoomLevel` without terrain
+    /// while the camera is above the ellipsoid. Draped lines are baked at it. Returns `undefined` where the view ray
     /// meets no surface.
     #[wasm_bindgen(js_name = getSurfaceZoomLevel)]
     pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {

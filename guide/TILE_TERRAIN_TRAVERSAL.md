@@ -647,13 +647,12 @@ everything else keeps unexaggerated heights:
   which runs before their terrain height is known, tests the anchor (without
   the height offset, like the GPU) at the highest possible ground
   (`MAX_TERRAIN_HEIGHT` exaggerated) against the ellipsoid shrunk to the
-  lowest (`LOWEST_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
+  lowest (`MIN_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
   GPU would keep. `terrain_height_for_tile` (raster/vector
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
   `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
   the camera's collision detection, `sample_camera_ground`),
-  `compute_terrain_height_by_tile_handle` (clamped points, text, billboards,
-  the drawn surface at the center of the view, `measure_view_surface`),
+  `compute_terrain_height_by_tile_handle` (clamped points, text, billboards),
   `terrain_height_range` (`sampleTerrainHeightRange`, range observers) and
   `sample_terrain_height_within_extent` (non-draped clamped polylines,
   whose caller pads the range into the extruded volume) return exaggerated

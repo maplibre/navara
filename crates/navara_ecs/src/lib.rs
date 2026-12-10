@@ -51,6 +51,8 @@ use navara_worker::{
 mod app;
 mod batch_property;
 mod memory;
+#[cfg(test)]
+mod surface_zoom_test;
 
 pub use batch_property::*;
 pub use memory::*;
@@ -1236,8 +1238,10 @@ impl App {
     /// as [`Self::get_zoom_level`], with the distance to where the view ray
     /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
     /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
-    /// Equal to [`Self::get_zoom_level`] without terrain. `None` where the
-    /// view ray meets no surface.
+    /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
+    /// above the ellipsoid; below it, the depth is used where
+    /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
+    /// where the view ray meets no surface.
     ///
     /// # Arguments
     /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.

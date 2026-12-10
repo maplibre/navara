@@ -76,11 +76,7 @@ impl<F: Float + One<F>> Ellipsoid<F> {
             a,
             b,
             one_over_radii: [F::one() / a, F::one() / a, F::one() / b],
-            one_over_radii_squared: [
-                F::one() / (a * a),
-                F::one() / (a * a),
-                F::one() / (b * b),
-            ],
+            one_over_radii_squared: [F::one() / (a * a), F::one() / (a * a), F::one() / (b * b)],
             center_tolerance_squared: self.center_tolerance_squared,
         }
     }

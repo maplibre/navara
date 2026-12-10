@@ -247,14 +247,6 @@ pub fn resolve_absolute_heights_and_build_positions(
     }
 }
 
-/// Lowest unexaggerated terrain height (meters) for visibility testing of
-/// clamp-to-ground features whose actual terrain height is not yet known:
-/// below the Challenger Deep (-10935 m). The highest is
-/// [`navara_tile_component::MAX_TERRAIN_HEIGHT`], above Everest (8849 m).
-// TODO: Use the min/max height of the loaded terrain tiles instead, so the
-// pre-check culls more points before the terrain height lookup.
-const LOWEST_TERRAIN_HEIGHT: FloatType = -11000.0;
-
 /// Rust-side equivalent of `nvr_pxToWorld` in `shaders/glsl/chunks/pixelToWorld.glsl`.
 /// If the shader changes, update this function.
 fn pixel_to_world(
@@ -303,7 +295,9 @@ pub fn is_point_visible(
 ) -> bool {
     // For clamp-to-ground, terrain height is unknown. Model the possible height range
     // as a sphere centered at the midpoint, with radius covering the full range.
-    let min = exaggeration.apply(LOWEST_TERRAIN_HEIGHT);
+    // TODO: Use the min/max height of the loaded terrain tiles instead, so the
+    // pre-check culls more points before the terrain height lookup.
+    let min = exaggeration.min_surface_height();
     let max = exaggeration.max_surface_height();
     let height_radius = (max - min) / 2.0;
     let world_pos = crs.to_vec3(
