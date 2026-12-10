@@ -405,7 +405,8 @@ pub struct ContentSlot {
 }
 
 impl ContentSlot {
-    /// `None` for a content without a URI or in an unsupported format.
+    /// A slot for a content of the tileset JSON, with its metadata. `None`
+    /// for a content without a URI or in an unsupported format.
     fn new(
         content: &cesium3dtiles::tileset::Content,
         tile_metadata: Option<&Value>,
@@ -413,6 +414,14 @@ impl ContentSlot {
     ) -> Option<Self> {
         // Legacy tilesets name the content URI `url`.
         let uri = content.uri.as_ref().or(content.url.as_ref())?;
+        let mut slot = Self::from_uri(uri)?;
+        slot.metadata = content_metadata(tile_metadata, content, scope);
+        Some(slot)
+    }
+
+    /// A slot for the content at `uri`, without metadata. `None` for an
+    /// unsupported format.
+    pub(crate) fn from_uri(uri: &str) -> Option<Self> {
         let Some(kind) = ContentKind::from_uri(uri) else {
             // TODO: support other formats like cmpt.
             // The tile is kept so its children still render.
@@ -425,11 +434,11 @@ impl ContentSlot {
             return None;
         };
         Some(Self {
-            uri: uri.clone(),
+            uri: uri.to_owned(),
             kind,
             data_requester_id: None,
             rendered_tile_id: None,
-            metadata: content_metadata(tile_metadata, content, scope),
+            metadata: None,
         })
     }
 }
