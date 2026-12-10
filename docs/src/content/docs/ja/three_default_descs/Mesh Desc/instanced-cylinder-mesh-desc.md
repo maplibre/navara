@@ -187,6 +187,48 @@ sidebar:
 
 **Default:** `undefined`
 
+## モーション用プロパティ :since[0.3.2]
+
+`cylinders` 設定オブジェクト内で指定します。[モーション](../../motion-desc/about/)がこのメッシュを動かしている間だけ使われます（[モーションで動かされている間](#モーションで動かされている間) を参照）。
+
+### motionInstance
+
+**Type:** `CylinderChildConfig | undefined`
+
+**Description:** 各オブジェクトに描く円柱。フィールドは `children` と同じで、`radius`、`height` と `color`、そしてオブジェクトの座標系での `position`、`rotation`、`scale`、`matrix`（メートル）です。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。オブジェクト自身の `color` は、ここで指定した `color` より優先されます。
+
+**Default:** `{}`（オブジェクトの位置に既定の円柱）
+
+**Example:**
+
+```typescript
+{
+  cylinders: {
+    motionInstance: { radius: 0.3, height: 1.7 },
+  }
+}
+```
+
+### minimumPixelSize
+
+**Type:** `number | undefined`
+
+**Description:** モーションがこのメッシュを動かしている間の、画面上の円柱の直径の最小値（ピクセル）です。これより小さくなる円柱はオブジェクトの位置を中心に拡大され、遠くからでも見えます。
+
+**Default:** `0`
+
+## モーションで動かされている間 :since[0.3.2]
+
+[モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとに円柱を 1 つ、モーションがそのオブジェクトを置く位置に描きます。
+
+- 各円柱は [`motionInstance`](#motioninstance) で、少なくとも [`minimumPixelSize`](#minimumpixelsize) の大きさで描かれます。共有マテリアルプロパティはそのまま適用されます。
+- `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
+- `handle.update()` で渡した `children` は保持されますが、描かれません。
+- メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
+- `pickable` のとき、円柱のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+
+モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
+
 ## Config
 
 ### effectIds

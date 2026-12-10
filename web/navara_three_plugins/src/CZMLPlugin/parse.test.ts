@@ -906,3 +906,288 @@ describe("parseCZML", () => {
     expect(parseCZML([line("always")]).clock.interval).toBeUndefined();
   });
 });
+
+describe("parseCZML moving packets", () => {
+  const T2 = "2011-03-04T01:00:00+09:00";
+  const ms = (iso: string) => Date.parse(iso);
+
+  it("reads a sampled position with ISO times or seconds from its epoch", () => {
+    const { moving, groups, skipped } = parseCZML(
+      [
+        {
+          id: "iso",
+          position: {
+            cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 10],
+          },
+          point: { pixelSize: 6, color: { rgba: [255, 0, 0, 255] } },
+        },
+        {
+          id: "epoch",
+          position: {
+            epoch: T0,
+            cartographicRadians: [0, Math.PI / 2, 0, 5, 60, Math.PI, 0, 5],
+          },
+          point: { pixelSize: 6 },
+        },
+      ],
+      BASE,
+    );
+
+    expect(groups).toHaveLength(0);
+    expect(skipped.size).toBe(0);
+    expect(moving).toHaveLength(1);
+    const [group] = moving;
+    expect(group.ids).toEqual(["iso", "epoch"]);
+    expect(group.times).toEqual([
+      [ms(T0), ms(T1)],
+      [ms(T0), ms(T0) + 60_000],
+    ]);
+    expect(group.positions[0]).toEqual([139, 35, 0, 140, 36, 10]);
+    expect(group.positions[1]).toEqual([90, 0, 5, 180, 0, 5]);
+    expect(group.color[0]).toEqual([255, 0, 0, 255]);
+    expect(group.model).toEqual([-1, -1]);
+    expect(group.pixelSize).toBe(6);
+  });
+
+  it("reads LINEAR and LAGRANGE of degree 1 as lines and leaves out other interpolations", () => {
+    const at = (position: Record<string, unknown>): CZMLPacket => ({
+      id: JSON.stringify(position),
+      position: {
+        cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0],
+        ...position,
+      },
+      point: {},
+    });
+    const { moving, skipped } = parseCZML([
+      at({}),
+      at({ interpolationAlgorithm: "LINEAR" }),
+      at({ interpolationAlgorithm: "LAGRANGE" }),
+      at({ interpolationAlgorithm: "LAGRANGE", interpolationDegree: 1 }),
+      at({ interpolationAlgorithm: "LAGRANGE", interpolationDegree: 5 }),
+      at({ interpolationAlgorithm: "HERMITE" }),
+      at({ referenceFrame: "INERTIAL" }),
+    ]);
+
+    expect(moving[0].ids).toHaveLength(4);
+    expect(Object.fromEntries(skipped)).toEqual({
+      "point position with LAGRANGE interpolation of degree 5": 1,
+      "point position with HERMITE interpolation of degree 1": 1,
+      "point position in the INERTIAL frame": 1,
+    });
+  });
+
+  it("reads a model with its glTF resolved against the document, scale, minimum size and color", () => {
+    const model = (gltf: unknown, extra: Record<string, unknown> = {}) => ({
+      id: String(gltf),
+      position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+      model: { gltf, ...extra },
+    });
+    const { moving, skipped } = parseCZML(
+      [
+        model("ball.glb", { scale: 2, minimumPixelSize: 4 }),
+        model("../models/car.glb", { color: { rgba: [0, 255, 0, 255] } }),
+        model("https://other.example/bus.glb"),
+        model({ uri: "data:model/gltf-binary;base64,AAAA" }),
+        model("ball.glb", { scale: 2, minimumPixelSize: 4 }),
+        model("http://["),
+      ],
+      BASE,
+    );
+
+    expect(Object.fromEntries(skipped)).toEqual({
+      "model gltf that is not a URL": 1,
+    });
+    const [group] = moving;
+    expect(group.models).toEqual([
+      { url: "https://example/docs/ball.glb", scale: 2, minimumPixelSize: 4 },
+      { url: "https://example/models/car.glb", scale: 1, minimumPixelSize: 0 },
+      { url: "https://other.example/bus.glb", scale: 1, minimumPixelSize: 0 },
+      {
+        url: "data:model/gltf-binary;base64,AAAA",
+        scale: 1,
+        minimumPixelSize: 0,
+      },
+    ]);
+    expect(group.model).toEqual([0, 1, 2, 3, 0]);
+    expect(group.color[1]).toEqual([0, 255, 0, 255]);
+    expect(group.pixelSize).toBeUndefined();
+  });
+
+  it("turns a model along its velocity with velocityReference and to the east without an orientation", () => {
+    const packet = (id: string, orientation?: unknown): CZMLPacket => ({
+      id,
+      position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+      model: { gltf: "ball.glb" },
+      orientation,
+    });
+    const { moving, skipped } = parseCZML(
+      [
+        packet("velocity", { velocityReference: "#position" }),
+        packet("none"),
+        packet("empty", { interpolationAlgorithm: "LAGRANGE" }),
+        packet("quaternion", { unitQuaternion: [0, 0, 0, 1] }),
+      ],
+      BASE,
+    );
+
+    expect(moving.map((g) => [g.heading, g.ids])).toEqual([
+      ["direction", ["velocity"]],
+      [90, ["none", "empty", "quaternion"]],
+    ]);
+    expect(Object.fromEntries(skipped)).toEqual({
+      "orientation other than velocityReference": 1,
+    });
+  });
+
+  it("draws a packet with a model and a point by its model, and keeps a constant-position model left out", () => {
+    const { moving, skipped } = parseCZML(
+      [
+        {
+          id: "both",
+          position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+          model: { gltf: "ball.glb" },
+          point: {},
+        },
+        {
+          id: "still",
+          position: { cartographicDegrees: [139, 35, 0] },
+          model: { gltf: "ball.glb" },
+        },
+        {
+          id: "hidden",
+          position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+          model: { gltf: "ball.glb", show: false },
+        },
+      ],
+      BASE,
+    );
+
+    expect(moving.flatMap((g) => g.ids)).toEqual(["both"]);
+    expect(Object.fromEntries(skipped)).toEqual({
+      "point of a packet drawn by its model": 1,
+      model: 1,
+    });
+  });
+
+  it("draws a packet by its point when its model cannot be read", () => {
+    const { moving, skipped } = parseCZML(
+      [
+        {
+          id: "sampled-gltf",
+          position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+          model: { gltf: { reference: "other#gltf" } },
+          point: { pixelSize: 6 },
+        },
+      ],
+      BASE,
+    );
+
+    expect(moving.flatMap((g) => g.ids)).toEqual(["sampled-gltf"]);
+    expect(moving[0].models).toEqual([]);
+    expect(moving[0].pixelSize).toBe(6);
+    expect(Object.fromEntries(skipped)).toEqual({
+      "model without a constant gltf": 1,
+    });
+  });
+
+  it("drops a sample whose value is not a number instead of placing it at 0", () => {
+    const { moving } = parseCZML([
+      {
+        id: "gap",
+        position: {
+          epoch: T0,
+          cartographicDegrees: [0, 139.7, 35.6, 10, 10, null, 35.6, 10],
+        },
+        point: {},
+      },
+    ]);
+    expect(moving[0].positions[0].slice(3)).toEqual([Number.NaN, 35.6, 10]);
+  });
+
+  it("counts a translucent moving color and a sampled cartesian position as left out", () => {
+    const at = { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] };
+    const { moving, skipped } = parseCZML([
+      { id: "a", position: at, point: { color: { rgba: [255, 0, 0, 128] } } },
+      {
+        id: "b",
+        position: at,
+        model: { gltf: "https://x/b.glb", color: { rgba: [0, 0, 255, 0] } },
+      },
+      {
+        id: "c",
+        position: { cartesian: [T0, 1, 2, 3, T1, 4, 5, 6] },
+        model: { gltf: "https://x/c.glb" },
+      },
+    ]);
+    expect(moving.flatMap((g) => g.ids)).toEqual(["a", "b"]);
+    expect(Object.fromEntries(skipped)).toEqual({
+      "moving point color opacity": 1,
+      "model color opacity": 1,
+      "model position that is not cartographic": 1,
+    });
+  });
+
+  it("spans the moving packets with the clock and the bounds of a document that has none", () => {
+    const { clock, bounds } = parseCZML([
+      {
+        id: "a",
+        availability: `${T1}/${T2}`,
+        position: {
+          cartographicDegrees: [T0, 139, 35, 0, T2, 140, 36, 0],
+        },
+        point: {},
+      },
+    ]);
+    expect(clock.interval).toEqual({ start: new Date(T1), stop: new Date(T2) });
+    expect(bounds).toEqual({ west: 139, south: 35, east: 140, north: 36 });
+  });
+
+  it("spans and bounds only the moving samples it draws, at any sample count", () => {
+    const t0 = Date.parse(T0);
+    const many = 200_000;
+    const long: number[] = [];
+    for (let i = 0; i < many; i++) long.push(i, 139 + i * 1e-7, 35, 0);
+    const { clock, bounds } = parseCZML([
+      {
+        id: "long",
+        position: { epoch: T0, cartographicDegrees: long },
+        point: {},
+      },
+      {
+        id: "gap",
+        position: {
+          epoch: T0,
+          cartographicDegrees: [0, 139.5, 35.5, 0, 1e7, null, 50, 0],
+        },
+        point: {},
+      },
+      {
+        id: "never",
+        availability: "2030-01-01T00:00:00Z/2030-01-02T00:00:00Z",
+        position: {
+          epoch: T0,
+          cartographicDegrees: [0, 139.5, 35.5, 0, 10, 139.6, 35.6, 0],
+        },
+        point: {},
+      },
+    ]);
+    expect(clock.interval).toEqual({
+      start: new Date(t0),
+      stop: new Date(t0 + (many - 1) * 1000),
+    });
+    expect(bounds?.west).toBe(139);
+    expect(Number.isFinite(bounds?.east)).toBe(true);
+    expect(bounds?.north).toBe(35.6);
+  });
+
+  it("spans unsorted moving samples by their earliest and latest time", () => {
+    const { clock } = parseCZML([
+      {
+        id: "backwards",
+        position: { cartographicDegrees: [T2, 140, 36, 0, T0, 139, 35, 0] },
+        point: {},
+      },
+    ]);
+    expect(clock.interval).toEqual({ start: new Date(T0), stop: new Date(T2) });
+  });
+});

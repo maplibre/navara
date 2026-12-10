@@ -1369,6 +1369,65 @@ function polylineGroundVolume(
 
 `[min, max]` heights in meters, relative to the ellipsoid
 
+## Moving Objects :since[0.3.2]
+
+Functions that pack moving objects' sampled positions for the GPU, for a custom [motion](../../../three/core/motion/) that moves objects the way `sampledPositions` does.
+
+### packMovingObjects(tracks) :since[0.3.2]
+
+Packs the samples of moving objects into the texels a vertex shader reads, and keeps them for evaluating an object's position on the CPU. Samples are ordered by time; of two at the same time the later one wins, and a sample with a non-finite value is dropped. An object is shown from its first to its last sample, within its availability. Between two samples its position is interpolated linearly in ECEF.
+
+**Syntax:**
+
+```typescript
+function packMovingObjects(
+  tracks: readonly MovingObjectTrack[],
+): MovingObjectSampleSet
+
+type MovingObjectTrack = {
+  times: ArrayLike<number>; // Unix ms
+  positions: ArrayLike<number>; // lng, lat, height per sample
+  availability?: readonly [number, number]; // Unix ms
+};
+```
+
+**Parameters:**
+
+- `tracks`: One entry per object. An object whose `positions` do not hold three values per time is not shown, with a warning
+
+**Returns:**
+
+A `MovingObjectSampleSet`. Call its `dispose()` when done: its samples live in WASM memory.
+
+| Member | Description |
+| --- | --- |
+| `epochMs` | Unix ms of the earliest sample. Times in the texels are seconds from it |
+| `objectCount`, `sampleCount`, `maxSampleCount` | Number of objects, of samples, and of samples of the object that has the most |
+| `sampleTexels` | Three RGBA texels per sample: (RTE high xyz, time high), (RTE low xyz, time low), (heading, 0, 0, 0). A time is split in two halves whose sum is the time |
+| `recordTexels` | Two RGBA texels per object: (first sample, sample count, start high, end high), (start low, end low, 0, 0) |
+| `positionAt(index, timeMs)` | Position and heading (`lng`, `lat`, `height`, `heading` in degrees clockwise from north) of object `index` at `timeMs`, or `undefined` while it is not shown |
+| `dispose()` | Frees the samples |
+
+**Throws:**
+
+When the samples exceed 2^24.
+
+**Example:**
+
+```typescript
+import { packMovingObjects } from "@navaramap/three";
+
+const set = packMovingObjects([
+  {
+    times: [Date.UTC(2026, 6, 16, 9, 0), Date.UTC(2026, 6, 16, 9, 1)],
+    positions: [139.766, 35.681, 40, 139.768, 35.679, 40],
+  },
+]);
+const position = set.positionAt(0, Date.UTC(2026, 6, 16, 9, 0, 30));
+// lng ≈ 139.767, lat ≈ 35.68, height ≈ 40
+set.dispose();
+```
+
 ## Types
 
 ### LatLngHeight

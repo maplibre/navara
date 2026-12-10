@@ -20,7 +20,8 @@ navara_three (core)
   └── three_default_descs (default Descriptor implementations)
         ├── Mesh Desc (3D meshes)
         ├── Effect Desc (post-processing)
-        └── Light Desc (lighting)
+        ├── Light Desc (lighting)
+        └── Motion Desc (moving the instances of meshes over time)
 ```
 
 ## Installation
@@ -138,3 +139,23 @@ view.addLight({ ambient: { intensity: 0.3 } });
 ```
 
 See the [Light Desc Reference](../../../three_default_descs/light-desc/about/) for details.
+
+### Motion Descs :since[0.3.2]
+
+Descriptors that move the instances of other meshes over time, such as people or vehicles moving along timed positions. They are added with `view.addMotion()`, and the meshes in their `targets` draw the objects.
+
+```typescript
+import {
+  InstancedPointMeshDesc,
+  SampledPositionMotionDesc,
+} from "@navaramap/three-default-descs";
+
+view.registerMesh("points", InstancedPointMeshDesc);
+view.registerMotion("sampledPositions", SampledPositionMotionDesc);
+
+// Use after registration
+const points = view.addMesh({ points: { pixelSize: 8 } });
+view.addMotion({ sampledPositions: { objects, time: Date.now() }, targets: [points] });
+```
+
+See the [Motion Desc Reference](../../three_default_descs/motion-desc/about/) for details.

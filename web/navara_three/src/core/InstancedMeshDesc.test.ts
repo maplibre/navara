@@ -1,0 +1,255 @@
+import {
+  BoxGeometry,
+  Color as ThreeColor,
+  MeshBasicMaterial,
+  Scene,
+  ShaderLib,
+  type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
+} from "three";
+import invariant from "tiny-invariant";
+import { beforeAll, describe, expect, it, vi } from "vitest";
+
+import { Color } from "../Color";
+import type ThreeView from "../index";
+import { initTestEngine } from "../test-utils/engine";
+import type { PickedFeature } from "../type";
+
+import {
+  InstancedMeshDesc,
+  type InstancedChildConfig,
+  type InstancedMeshConfig,
+  type InstancedMeshUpdate,
+} from "./InstancedMeshDesc";
+import type { MotionBinding, MotionTarget } from "./MotionDesc";
+import type { ViewContext } from "./ViewContext";
+
+// `BaseDesc` generates its id in the engine WASM.
+beforeAll(initTestEngine);
+
+type Child = InstancedChildConfig & { color?: Color };
+
+class TestInstancedDesc
+  extends InstancedMeshDesc<
+    BoxGeometry,
+    MeshBasicMaterial,
+    InstancedMeshConfig & { children?: Child[] },
+    InstancedMeshUpdate,
+    Child
+  >
+  implements MotionTarget
+{
+  constructor(
+    view: ThreeView,
+    ctx: ViewContext,
+    private config: InstancedMeshConfig & { children?: Child[] },
+  ) {
+    super(view, ctx, config);
+  }
+  protected getChildConfigs(): Child[] {
+    return this.config.children ?? [];
+  }
+  protected createGeometry(): BoxGeometry {
+    return new BoxGeometry(1, 1, 1);
+  }
+  protected createMaterial(): MeshBasicMaterial {
+    return new MeshBasicMaterial();
+  }
+  protected getInstanceColor(config: Child): ThreeColor | undefined {
+    return config.color ? new ThreeColor(config.color.raw) : undefined;
+  }
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.moveInstances(
+      binding,
+      { scale: { x: 2, y: 2, z: 2 } },
+      { batchIds: () => [101, 102, 103] },
+    );
+  }
+}
+
+const RED = new Color().setStyle("#ff0000");
+
+function setup(children: Child[] = [{}, {}]) {
+  const resolvers = new Map<string, (b: number) => PickedFeature | undefined>();
+  const ctx = {
+    scenes: {
+      opaque: new Scene(),
+      transparent: new Scene(),
+      mrt: new Scene(),
+      skyEnvMap: new Scene(),
+      draped: new Scene(),
+    },
+    emit: vi.fn(),
+    on: vi.fn(),
+    off: vi.fn(),
+    applyShadowMaterial: vi.fn(),
+    registerPickableMesh: vi.fn(),
+    selectiveEffectRegistry: { slotCount: 0, computeMask: () => 0 },
+    _mrtPassRequired: false,
+    registerPickResolver: vi.fn(
+      (key: string, r: (b: number) => PickedFeature | undefined) =>
+        resolvers.set(key, r),
+    ),
+    unregisterPickResolver: vi.fn((key: string) => resolvers.delete(key)),
+  } as unknown as ViewContext;
+  const view = { buffers: {} } as unknown as ThreeView;
+  const desc = new TestInstancedDesc(view, ctx, { children });
+  desc.onCreate();
+  const mesh = desc.raw;
+  invariant(mesh, "created");
+  return { desc, mesh, resolvers };
+}
+
+const binding: MotionBinding = {
+  motionId: "motion",
+  shader: {
+    vertex:
+      "bool nvr_motion(int o, out vec3 h, out vec3 l, out mat3 a) { h = vec3(0.0); l = vec3(0.0); a = mat3(1.0); return true; }",
+    uniforms: { nvr_test: { value: 1 } },
+    defines: { NVR_TEST: 1 },
+    cacheKey: "test",
+  },
+  objects: Int32Array.from([4, 7, 9]),
+  object: (i) => ({
+    id: `o${i}`,
+    properties: { i },
+    color: i === 7 ? RED : undefined,
+  }),
+};
+
+/** The vertex source the material compiles to now. */
+function compile(material: MeshBasicMaterial): string {
+  const shader = {
+    vertexShader: ShaderLib.basic.vertexShader,
+    fragmentShader: ShaderLib.basic.fragmentShader,
+    uniforms: {},
+    defines: {},
+  } as unknown as WebGLProgramParametersWithUniforms;
+  material.onBeforeCompile(shader, {} as WebGLRenderer);
+  return shader.vertexShader;
+}
+
+describe("InstancedMeshDesc moved by a motion", () => {
+  it("draws one instance per object, each following its object in every pass", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+
+    expect(desc.count).toBe(3);
+    expect(mesh.count).toBe(3);
+    expect(
+      Array.from(mesh.geometry.getAttribute("nvr_motionObject").array),
+    ).toEqual([4, 7, 9]);
+    const color = new ThreeColor();
+    mesh.getColorAt(1, color);
+    expect(color.getHexString()).toBe("ff0000");
+    expect(mesh.frustumCulled).toBe(false);
+    invariant(mesh.customDepthMaterial, "depth material");
+
+    for (const material of [mesh.material, mesh.customDepthMaterial]) {
+      const vertex = compile(material as MeshBasicMaterial);
+      expect(vertex).toContain("bool nvr_motion(int o");
+      expect(vertex).toContain(
+        "#define instanceMatrix nvr_motionInstanceMatrix",
+      );
+      expect(vertex).not.toContain("#include <project_vertex>");
+    }
+  });
+
+  it("resolves a pick of an instance into its object", () => {
+    const { desc, resolvers } = setup();
+    desc.bindMotion(binding);
+    expect(resolvers.get(desc.id)?.(102)).toEqual({
+      batchId: 102,
+      featureId: "o7",
+      properties: { i: 7 },
+      layerId: desc.id,
+    });
+    expect(resolvers.get(desc.id)?.(5)).toBeUndefined();
+  });
+
+  it("refuses the instance methods while moved", () => {
+    const { desc } = setup();
+    desc.bindMotion(binding);
+    expect(() => desc.add({})).toThrow(/moved by motion "motion"/);
+    expect(() => desc.replaceAll([])).toThrow(/moved by motion/);
+    expect(() => desc.clear()).toThrow(/moved by motion/);
+  });
+
+  it("draws its own children again, with the shader it had, once unbound", () => {
+    const { desc, mesh, resolvers } = setup([{}, {}]);
+    const before = compile(mesh.material);
+    const key = mesh.material.customProgramCacheKey();
+
+    desc.bindMotion(binding);
+    desc.bindMotion(undefined);
+
+    expect(desc.count).toBe(2);
+    expect(mesh.geometry.getAttribute("nvr_motionObject")).toBeUndefined();
+    expect(mesh.customDepthMaterial).toBeUndefined();
+    expect(mesh.frustumCulled).toBe(true);
+    expect(compile(mesh.material)).toBe(before);
+    expect(mesh.material.customProgramCacheKey()).toBe(key);
+    expect(resolvers.has(desc.id)).toBe(false);
+    expect(() => desc.add({})).not.toThrow();
+  });
+
+  it("keeps the motion's uniforms in the map of a program compiled while unbound", () => {
+    // three reuses a cached program with the uniform map of the program
+    // compiled last, so the unbound program's map serves a rebind too.
+    const { desc, mesh } = setup();
+    const uniformsOf = () => {
+      const shader = {
+        vertexShader: ShaderLib.basic.vertexShader,
+        fragmentShader: ShaderLib.basic.fragmentShader,
+        uniforms: {} as Record<string, { value: unknown }>,
+        defines: {},
+      };
+      mesh.material.onBeforeCompile(
+        shader as unknown as WebGLProgramParametersWithUniforms,
+        {} as WebGLRenderer,
+      );
+      return shader.uniforms;
+    };
+    desc.bindMotion(binding);
+    uniformsOf();
+    desc.bindMotion(undefined);
+    const unbound = uniformsOf();
+
+    desc.bindMotion({
+      ...binding,
+      shader: { ...binding.shader, uniforms: { nvr_test: { value: 3 } } },
+    });
+    expect(unbound.nvr_test.value).toBe(3);
+    expect(unbound.nvr_motionCameraHigh.value).toBeDefined();
+    expect(unbound.nvr_motionRadius.value).toBeGreaterThan(0);
+  });
+
+  it("keeps instances added with add when a motion that never moved it lets go", () => {
+    const { desc } = setup([{}]);
+    desc.add({});
+    desc.bindMotion(undefined);
+    expect(desc.count).toBe(2);
+  });
+
+  it("reads a rebound motion's uniforms through the program it already compiled", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+    const shader = {
+      vertexShader: ShaderLib.basic.vertexShader,
+      fragmentShader: ShaderLib.basic.fragmentShader,
+      uniforms: {} as Record<string, { value: unknown }>,
+      defines: {},
+    };
+    mesh.material.onBeforeCompile(
+      shader as unknown as WebGLProgramParametersWithUniforms,
+      {} as WebGLRenderer,
+    );
+    expect(shader.uniforms.nvr_test.value).toBe(1);
+
+    desc.bindMotion({
+      ...binding,
+      shader: { ...binding.shader, uniforms: { nvr_test: { value: 2 } } },
+    });
+    expect(shader.uniforms.nvr_test.value).toBe(2);
+  });
+});

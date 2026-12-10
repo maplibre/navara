@@ -1,3 +1,4 @@
+import type { MotionObject } from "@navaramap/three";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CZMLPacket } from "./parse";
@@ -92,6 +93,34 @@ function makeFakeLayer() {
 function makeFakeView() {
   const layers: FakeLayer[] = [];
   const sources: { delete: ReturnType<typeof vi.fn> }[] = [];
+  type FakeHandle = {
+    update: ReturnType<typeof vi.fn>;
+    delete: ReturnType<typeof vi.fn>;
+    ref: {
+      destroyed: boolean;
+      handlers: Map<string, (e: unknown) => void>;
+      on: ReturnType<typeof vi.fn>;
+    };
+  };
+  const fakeHandle = (): FakeHandle => {
+    const handlers = new Map<string, (e: unknown) => void>();
+    const handle: FakeHandle = {
+      update: vi.fn(),
+      delete: vi.fn(() => {
+        handle.ref.destroyed = true;
+      }),
+      ref: {
+        destroyed: false,
+        handlers,
+        on: vi.fn((event: string, h: (e: unknown) => void) => {
+          handlers.set(event, h);
+        }),
+      },
+    };
+    return handle;
+  };
+  const meshes: FakeHandle[] = [];
+  const motions: FakeHandle[] = [];
   const frameHandlers = new Set<() => void>();
   const view = {
     on: vi.fn((_event: "preUpdate", handler: () => void) => {
@@ -114,8 +143,18 @@ function makeFakeView() {
       layers.push(layer);
       return layer;
     }),
+    addMesh: vi.fn((_desc: unknown) => {
+      const mesh = fakeHandle();
+      meshes.push(mesh);
+      return mesh;
+    }),
+    addMotion: vi.fn((_desc: unknown) => {
+      const motion = fakeHandle();
+      motions.push(motion);
+      return motion;
+    }),
   };
-  return { view, layers, sources };
+  return { view, layers, sources, meshes, motions };
 }
 
 function initPlugin(view: unknown) {
@@ -978,5 +1017,209 @@ describe("deleting", () => {
     expect(layers.map((layer) => layer.delete.mock.calls.length)).toEqual([
       1, 1,
     ]);
+  });
+});
+
+describe("CZMLDocument moving packets", () => {
+  const MOVING: CZMLPacket[] = [
+    { id: "document", version: "1.0" },
+    {
+      id: "walker",
+      position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+      point: { pixelSize: 5, color: { rgba: [255, 0, 0, 255] } },
+    },
+    {
+      id: "ball",
+      availability: `${T0}/${T2}`,
+      position: { cartographicDegrees: [T0, 139, 35, 0, T2, 140, 36, 0] },
+      model: { gltf: "ball.glb", scale: 2, minimumPixelSize: 3 },
+      orientation: { velocityReference: "#position" },
+    },
+  ];
+
+  type MotionConfig = {
+    sampledPositions: {
+      objects: {
+        id: string;
+        times: number[];
+        properties: Record<string, unknown>;
+      }[];
+      time?: number;
+      heading: number | "direction";
+    };
+    targets: { mesh: unknown; filter: (object: MotionObject) => boolean }[];
+  };
+  type MeshConfig = {
+    points?: { pixelSize: number };
+    gltfModels?: {
+      url: string;
+      motionInstance: { scale: { x: number; y: number; z: number } };
+      minimumPixelSize: number;
+    };
+    pickable: boolean;
+  };
+
+  it("adds one motion per group, moving a points mesh and a mesh per glTF", async () => {
+    const { view, meshes, motions } = makeFakeView();
+    const plugin = initPlugin(view);
+    const doc = await plugin.load({ data: MOVING });
+
+    expect(doc.motions).toHaveLength(2);
+    expect(motions).toHaveLength(2);
+    // Each group has a points mesh; the model group adds its glTF.
+    expect(doc.meshes).toHaveLength(3);
+    const configs = view.addMotion.mock.calls.map(
+      ([config]) => config as MotionConfig,
+    );
+    const point = configs.find((c) => c.sampledPositions.heading === 0);
+    const model = configs.find(
+      (c) => c.sampledPositions.heading === "direction",
+    );
+    expect(point?.sampledPositions.objects.map((o) => o.id)).toEqual([
+      "walker",
+    ]);
+    expect(point?.sampledPositions.objects[0].properties).toEqual({
+      id: "walker",
+      model: "point",
+    });
+    expect(model?.sampledPositions.objects[0].properties).toEqual({
+      id: "ball",
+      model: "0",
+    });
+    expect(model?.sampledPositions.objects[0].times).toEqual([
+      Date.parse(T0),
+      Date.parse(T2),
+    ]);
+    expect(model?.sampledPositions.time).toBe(Date.parse(T0));
+
+    const meshConfigs = view.addMesh.mock.calls.map(
+      ([config]) => config as MeshConfig,
+    );
+    expect(meshConfigs.map((c) => c.points?.pixelSize)).toContain(5);
+    const gltf = meshConfigs.find((c) => c.gltfModels)?.gltfModels;
+    expect(gltf).toEqual({
+      url: new URL("ball.glb", document.baseURI).href,
+      motionInstance: { scale: { x: 2, y: 2, z: 2 } },
+      minimumPixelSize: 3,
+    });
+    expect(meshConfigs.every((c) => c.pickable)).toBe(true);
+    expect(
+      model?.targets.map((t) => [
+        meshes.indexOf(t.mesh as (typeof meshes)[number]) >= 0,
+        ...["point", "0", "missing"].map((key) =>
+          t.filter({ id: key, properties: { model: key } }),
+        ),
+      ]),
+    ).toEqual([
+      [true, true, false, false],
+      [true, false, true, false],
+    ]);
+  });
+
+  it("replaces the glTF of every model with the load option", async () => {
+    const { view } = makeFakeView();
+    const plugin = initPlugin(view);
+    await plugin.load({ data: MOVING, model: { url: "other.glb" } });
+    const urls = view.addMesh.mock.calls.flatMap(([config]) => {
+      const gltf = (config as MeshConfig).gltfModels;
+      return gltf ? [gltf.url] : [];
+    });
+    expect(urls).toEqual(["other.glb"]);
+  });
+
+  it("removes what it added when a motion cannot be added, and rejects", async () => {
+    const { view, layers, sources, meshes, motions } = makeFakeView();
+    view.addMotion.mockImplementationOnce((_desc: unknown) => {
+      const motion = {
+        update: vi.fn(),
+        delete: vi.fn(),
+        ref: { destroyed: false, handlers: new Map(), on: vi.fn() },
+      };
+      motions.push(motion);
+      return motion;
+    });
+    view.addMotion.mockImplementationOnce(() => {
+      throw new Error('Unknown motion type "sampledPositions"');
+    });
+    const plugin = initPlugin(view);
+
+    await expect(plugin.load({ data: [...MOVING, LINE] })).rejects.toThrow(
+      "sampledPositions",
+    );
+    expect(layers.every((l) => l.delete.mock.calls.length === 1)).toBe(true);
+    expect(sources.every((s) => s.delete.mock.calls.length === 1)).toBe(true);
+    expect(meshes.every((m) => m.delete.mock.calls.length === 1)).toBe(true);
+    expect(motions.every((m) => m.delete.mock.calls.length === 1)).toBe(true);
+    expect(layers.length + meshes.length + motions.length).toBeGreaterThan(3);
+    expect(view.on).not.toHaveBeenCalled();
+  });
+
+  it("draws the packets of a glTF that does not load as points", async () => {
+    const { view, meshes, motions } = makeFakeView();
+    const plugin = initPlugin(view);
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    await plugin.load({ data: MOVING });
+    const gltfIndex = view.addMesh.mock.calls.findIndex(
+      ([config]) => (config as MeshConfig).gltfModels,
+    );
+    const motion = motions[view.addMotion.mock.calls.length - 1];
+    meshes[gltfIndex].ref.handlers.get("error")?.(new Error("404"));
+    const calls = motion.update.mock.calls;
+    const [update] = calls[calls.length - 1] as [MotionConfig];
+    const configs = view.addMotion.mock.calls;
+    const [config] = configs[configs.length - 1] as [MotionConfig];
+    const model = { id: "ball", properties: { model: "0" } };
+    expect(config.targets[0].filter(model)).toBe(false);
+    expect(update.targets[0].filter(model)).toBe(true);
+    expect(
+      update.targets[0].filter({ id: "point", properties: { model: "point" } }),
+    ).toBe(true);
+    expect(
+      update.targets[0].filter({ id: "other", properties: { model: "other" } }),
+    ).toBe(false);
+    expect(update.targets[1].filter).toBe(config.targets[1].filter);
+  });
+
+  it("gives the motions the document time when it is set or plays, and deletes them with it", async () => {
+    const { view, meshes, motions } = makeFakeView();
+    const plugin = initPlugin(view);
+    setNow(0);
+    const doc = await plugin.load({ data: MOVING });
+
+    doc.setTime(Date.parse(T1));
+    for (const motion of motions) {
+      expect(motion.update).toHaveBeenLastCalledWith({
+        sampledPositions: { time: Date.parse(T1) },
+      });
+    }
+
+    doc.play({ speed: 2 });
+    setNow(1000);
+    view.frame();
+    for (const motion of motions) {
+      expect(motion.update).toHaveBeenLastCalledWith({
+        sampledPositions: { time: Date.parse(T1) + 2000 },
+      });
+    }
+
+    doc.delete();
+    for (const motion of motions) expect(motion.delete).toHaveBeenCalledOnce();
+    for (const mesh of meshes) expect(mesh.delete).toHaveBeenCalledOnce();
+  });
+
+  it("keeps the motions' time when the document plays by samples it does not have", async () => {
+    const { view, motions } = makeFakeView();
+    const plugin = initPlugin(view);
+    setNow(0);
+    const doc = await plugin.load({ data: MOVING });
+    doc.setTime(Date.parse(T1));
+    doc.play({ sampleDuration: 500 });
+    setNow(1000);
+    view.frame();
+    for (const motion of motions) {
+      for (const [update] of motion.update.mock.calls) {
+        expect(Number.isFinite(update.sampledPositions.time)).toBe(true);
+      }
+    }
   });
 });

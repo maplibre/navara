@@ -83,6 +83,109 @@ view.addMesh<MarchingCubesDesc>({
 
 `InstancedMeshDesc` adds `add/removeAt/updateAt/clear/replaceAll/count` for per-instance management. Meshes can override `getPassKey()` to choose which scene/pass they render in.
 
+**Objects that move over time** (people, vehicles, aircraft with timed positions): add a motion instead of updating instances per frame. A motion (`view.addMotion`, the fourth descriptor kind) moves the instances of the meshes in its `targets` and draws nothing itself; the built-in `sampledPositions` takes `objects: [{ id, times (Unix ms), positions (lng, lat, h per sample), availability?, properties?, color? }]` and moves every target with `handle.update({ sampledPositions: { time } })`, O(1) on the CPU per frame. Samples are joined linearly in ECEF; outside the samples and `availability` an object is hidden. `handle.ref.getPosition(id, time?)` gives the same position on the CPU (camera follow).
+
+```typescript
+const buses = view.addMesh({
+  gltfModels: {
+    url: "bus.glb",
+    motionInstance: { scale: { x: 2, y: 2, z: 2 } },
+  },
+  pickable: true,
+});
+const people = view.addMesh({ points: { pixelSize: 6 }, pickable: true });
+const flow = view.addMotion({
+  sampledPositions: { objects, time },
+  targets: [
+    { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
+    { mesh: people, filter: ({ properties }) => properties.kind === "walk" },
+  ],
+});
+flow.update({ sampledPositions: { time: nextTime } }); // every target follows
+```
+
+- Targets: `points`, `spheres`, `boxes`, `cylinders`, `planes`, `gltfModels`. Each draws one instance per selected object; `motionInstance` (its child config) places, sizes and turns the instance in the object's frame (+Y up, +Z ahead, +X to its left, glTF faces +Z), and `minimumPixelSize` keeps it visible from afar. An object's `color` tints its instance.
+- A mesh follows one motion at a time (a second throws). While moved, its instance methods (`add`, `replaceAll`, …) throw and its own placement is ignored; removing it from `targets` (or deleting the motion) brings its `children` back.
+- Changing a target's look (`buses.update({ gltfModels: { … } })`) or the motion's `targets` never repacks the samples; changing `objects` does.
+- Motions move pose only. A value that changes the look over time is a feature evaluator transition ([feature-evaluator.md](feature-evaluator.md)).
+- Pass a mesh handle for all objects, or `{ mesh, filter }` for a subset. The predicate receives a `MotionObject` at binding and source rebuild. Pass a new function in `motion.update({ targets })` to change the selection.
+- Models draw every triangle per object (no LOD); glTF node animations keep playing, skinned glTFs are not moved. Picks report the object's `id` as `featureId`, its `properties`, and the target mesh id as `layerId`.
+- A custom target implements `bindMotion` with `applyInstanceMotion` (or `moveInstances` in an `InstancedMeshDesc`). Docs: https://navara.world/docs/three/core/motion/ and https://navara.world/docs/three_default_descs/motion-desc/sampled-position-motion-desc/
+
+## Custom motion
+
+A motion that places objects by a rule rather than by samples subclasses `MotionDesc`: `createSource()` returns the GLSL and the objects, and per-frame state lives in uniforms.
+
+```typescript
+import ThreeView, {
+  MotionDesc,
+  type MotionConfig,
+  type MotionSource,
+  type MotionUpdate,
+  type ViewContext,
+} from "@navaramap/three";
+
+type Orbit = { count: number; period: number };
+type OrbitMotionConfig = MotionConfig & { orbit?: Orbit };
+
+class OrbitMotionDesc extends MotionDesc<
+  OrbitMotionConfig,
+  MotionUpdate & { orbit?: Partial<Orbit> }
+> {
+  private orbit: Orbit;
+  private uniforms = { orbitAngle: { value: 0 } /* center, axes, radius … */ };
+  private lastTime?: number;
+  constructor(view: ThreeView, ctx: ViewContext, config: OrbitMotionConfig) {
+    super(view, ctx, config);
+    if (!config.orbit) throw new Error("orbit config is required");
+    this.orbit = config.orbit;
+  }
+  protected createSource(): MotionSource {
+    const count = this.orbit.count;
+    return {
+      shader: {
+        // defines bool nvr_motionPose(int object, out vec3 positionHigh, out vec3 positionLow, out mat3 axes)
+        vertex: POSE,
+        uniforms: this.uniforms,
+        defines: { ORBIT_COUNT: count },
+        cacheKey: `orbit|${count}`, // must differ whenever vertex or defines do
+      },
+      objects: Int32Array.from({ length: count }, (_, i) => i),
+      object: (index) => ({ id: index, properties: {} }),
+    };
+  }
+  protected disposeSource(): void {}
+  override onUpdateConfig(
+    updates: MotionUpdate & { orbit?: Partial<Orbit> },
+  ): void {
+    super.onUpdateConfig(updates);
+    if (!updates.orbit) return;
+    this.orbit = { ...this.orbit, ...updates.orbit };
+    this.rebuild(); // count is a define: new source, targets rebound
+  }
+  update(time: number): void {
+    // advance by the frame's delta: a new period changes speed, not position
+    if (this.lastTime !== undefined)
+      this.uniforms.orbitAngle.value +=
+        (((time - this.lastTime) / 1000) * 2 * Math.PI) / this.orbit.period;
+    this.lastTime = time;
+  }
+}
+view.registerMotion("orbit", OrbitMotionDesc); // after init()
+view.animation = true; // update(time) runs only on frames that render
+view.addMotion<OrbitMotionDesc>({
+  orbit: { count: 24, period: 110 },
+  targets: [people],
+});
+```
+
+- **The config key must be optional** (`orbit?:`), as for custom meshes: `registerMotion` takes a constructor of `MotionConfig`, so a required key fails to type-check. Throw in the constructor when it is missing.
+- `nvr_motionPose` writes the ECEF position split as `encodePositionRTE` splits it, and `axes` as unit columns (+X left, +Y up, +Z ahead: a glTF model faces +Z); it returns `false` to hide the object. The base class hides everything while the motion is not `visible`.
+- **`update(time)` runs only before a frame that renders**, and the view renders only frames with a change: a motion that moves by time alone needs `view.animation = true` (a `this.requestUpdate()` from inside `update` is dropped). A motion the app drives with `motion.update(...)` every frame needs neither: drive it from `view.on("preUpdate", ...)`, which fires every frame before the view decides whether to render (an update made in `preRender` or `postRender` is dropped the same way).
+- Changing a uniform's `value` moves the objects without recompiling; a change to the objects or `defines` calls `this.rebuild()` (targets get the new source, then the old one is disposed).
+- `objects` lists all object indices in draw order. The base class applies each target’s optional filter to that list.
+- Runnable reference: `example/pages/examples/mesh/custom-motion/` (Navara repo).
+
 ## Picking for custom meshes
 
 Simple cases: wrap with `PickableMeshWrapper` / `PickableInstancedMeshWrapper`. Custom shaders must implement the `PickableMesh` interface and encode the 24-bit `batchId` as RGB in their fragment shader:

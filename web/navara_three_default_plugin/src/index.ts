@@ -57,6 +57,10 @@ import {
   type InstancedCylinderMeshConfig,
   InstancedGltfModelMeshDesc,
   type InstancedGltfModelMeshConfig,
+  InstancedPointMeshDesc,
+  type InstancedPointMeshConfig,
+  SampledPositionMotionDesc,
+  type SampledPositionMotionConfig,
   AerialPerspectiveEffectDesc,
   BuildingWindowsEffectDesc,
   CloudsEffectDesc,
@@ -134,6 +138,10 @@ export class DefaultPlugin extends Plugin<
     view.registerMesh("planes", InstancedPlaneMeshDesc);
     view.registerMesh("cylinders", InstancedCylinderMeshDesc);
     view.registerMesh("gltfModels", InstancedGltfModelMeshDesc);
+    view.registerMesh("points", InstancedPointMeshDesc);
+
+    // Register motions
+    view.registerMotion("sampledPositions", SampledPositionMotionDesc);
 
     // Register lights
     view.registerLight("sun", SunLightDesc);
@@ -261,6 +269,7 @@ export type DefaultDescriptions = {
   mesh: DefaultMeshDescription;
   light: DefaultLightDescription;
   effect: DefaultEffectDescription;
+  motion: DefaultMotionDescription;
 };
 
 export type DefaultLightDescription =
@@ -309,4 +318,7 @@ export type DefaultMeshDescription =
   | InstancedSphereMeshConfig
   | InstancedPlaneMeshConfig
   | InstancedCylinderMeshConfig
-  | InstancedGltfModelMeshConfig;
+  | InstancedGltfModelMeshConfig
+  | InstancedPointMeshConfig;
+
+export type DefaultMotionDescription = SampledPositionMotionConfig;

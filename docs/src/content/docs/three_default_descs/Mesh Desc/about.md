@@ -9,6 +9,8 @@ sidebar:
 
 All mesh descriptors inherit from [`MeshDesc`](../mesh-desc-base), which provides common properties such as `position`, `rotation`, `scale`, `matrix`, `matrixWorld`, `geodetic`, and `pickable`. See the [MeshDesc](../mesh-desc-base) page for details on transform composition, picking, and coordinate transformation.
 
+To move objects over time, such as people or vehicles, add a [motion](../../motion-desc/about/) that moves the instances of a points, spheres, boxes, cylinders, planes or glTF models mesh. :since[0.3.2]
+
 ## Available Mesh Descriptor Types
 
 The following MeshDescriptor types are available in navara_three:
@@ -22,6 +24,7 @@ The following MeshDescriptor types are available in navara_three:
 | [InstancedCylinderMeshDesc](../instanced-cylinder-mesh-desc) | A GPU-instanced Descriptor that renders multiple cylinders in a single draw call |
 | [GLTFModelDesc](../gltf-model-desc) | A Descriptor that loads and displays GLTF/GLB format 3D models |
 | [InstancedGltfModelMeshDesc](../instanced-gltf-model-mesh-desc) | A GPU-instanced Descriptor that renders multiple copies of a GLTF/GLB model |
+| [InstancedPointMeshDesc](../instanced-point-mesh-desc) | A Descriptor that draws circles of a fixed size on screen, at given positions or where a motion places them :since[0.3.2] |
 | [GlowGlobeMeshDesc](../glow-globe-mesh-desc) | A Descriptor that displays a Fresnel-effect glow around the globe |
 | [PlaneMeshDesc](../plane-mesh-desc) | A Descriptor that draws plane geometry |
 | [PolygonMeshDesc](../polygon-mesh-desc) | A Descriptor that draws a single polygon from positions, flat or extruded, or clamped to the terrain |

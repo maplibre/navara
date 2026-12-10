@@ -122,6 +122,50 @@ Properties for each individual model instance, specified in the `children` array
 
 **Default:** `undefined`
 
+## Motion Properties :since[0.3.2]
+
+Specified in the `gltfModels` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
+
+### motionInstance
+
+**Type:** `ModelChildConfig | undefined`
+
+**Description:** The model drawn for each object. Its fields are those of `children`: `color` (a tint), and `position`, `rotation`, `scale` and `matrix` in the object's frame (meters), where +Y is up, +Z points the way the object faces and +X to its left. An object's own `color` takes precedence over the `color` given here.
+
+**Default:** `{}` (the default model at the object's position)
+
+**Example:**
+
+```typescript
+{
+  gltfModels: {
+    motionInstance: { scale: { x: 2, y: 2, z: 2 } },
+  }
+}
+```
+
+### minimumPixelSize
+
+**Type:** `number | undefined`
+
+**Description:** While a motion moves this mesh, the smallest diameter, in pixels, of a model's bounding sphere on screen. A model that would be smaller is scaled up about its object's position, so it stays visible from far away.
+
+**Default:** `0`
+
+## Moved by a motion :since[0.3.2]
+
+While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one model per object the motion selects for it, where the motion places that object, instead of its `children`:
+
+- Each model is [`motionInstance`](#motioninstance), at least [`minimumPixelSize`](#minimumpixelsize) across. The shared properties still apply.
+- `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
+- `children` given to `handle.update()` are kept but not drawn.
+- The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
+- With `pickable`, a pick of a model reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
+- Animations of the model's nodes keep playing. A frame of playback writes one matrix per node, whatever the number of models.
+- A glTF with skinned meshes cannot be moved: it keeps drawing its `children`, and a warning is logged.
+
+Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
+
 ## Config
 
 ### pickable

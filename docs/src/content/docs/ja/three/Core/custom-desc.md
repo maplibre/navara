@@ -17,8 +17,11 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | インスタンスメッシュ | `InstancedMeshDesc` | `createGeometry()` + `createMaterial()` | `view.registerMesh()`   |
 | エフェクト           | `EffectDesc`        | `createPass()`                          | `view.registerEffect()` |
 | ライト               | `LightDesc`         | `createLight()`                         | `view.registerLight()`  |
+| モーション           | `MotionDesc`        | `createSource()`                        | `view.registerMotion()` |
 
 すべての基底クラスは `BaseDesc` を継承しており、共通のライフサイクルを持ちます。
+
+モーションは、他のメッシュのインスタンスを時間とともに動かす Descriptor で、自身は何も描きません。書き方と、モーションが動かせるメッシュの作り方は [Motion](../../../three/core/motion/) を参照してください。 :since[0.3.2]
 
 ## 共通のライフサイクル
 
@@ -87,6 +90,7 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | `ctx.findEffect(key)`   | `key` で登録されたアクティブなエフェクト Descriptor（例: `"mrt"`）      |
 | `ctx.findLight(key)`    | `key` で登録されたアクティブなライト Descriptor（例: `"sun"`）          |
 | `ctx.findMesh(key)`     | `key` で登録されたアクティブなメッシュ Descriptor（例: `"gltfModel"`）  |
+| `ctx.findMotion(key)`   | `key` で登録されたアクティブなモーション Descriptor（例: `"sampledPositions"`） |
 
 シーンの既存設定を重複して持たずに引き継ぐために使います。たとえばカスタムのライティングエフェクトは、独自オプションを増やす代わりに `ctx.findLight("sun")` から太陽の強度と色を読めます。該当する Descriptor が無ければ `undefined` を返します。
 
@@ -834,7 +838,7 @@ export class MyPointLightDesc extends LightDesc<
 
 ## BaseHandle
 
-`view.addMesh()` / `view.addEffect()` / `view.addLight()` から返される `BaseHandle<T>` は、オブジェクトを制御するためのハンドルです。
+`view.addMesh()` / `view.addEffect()` / `view.addLight()` / `view.addMotion()` から返される `BaseHandle<T>` は、オブジェクトを制御するためのハンドルです。
 
 | プロパティ / メソッド | 型        | 説明                                         |
 | --------------------- | --------- | -------------------------------------------- |

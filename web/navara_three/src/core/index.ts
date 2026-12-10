@@ -42,10 +42,27 @@ export {
   type EffectDescConstructor,
 } from "./EffectDescRegistry";
 export {
+  MotionDesc,
+  isMotionTarget,
+  type MotionBinding,
+  type MotionConfig,
+  type MotionObject,
+  type MotionShader,
+  type MotionSource,
+  type MotionTarget,
+  type MotionTargetConfig,
+  type MotionUpdate,
+} from "./MotionDesc";
+export {
+  MotionDescRegistry,
+  type MotionDescConstructor,
+} from "./MotionDescRegistry";
+export {
   BaseHandle,
   MeshHandle,
   LightHandle,
   EffectHandle,
+  MotionHandle,
 } from "./BaseHandle";
 export * from "./ViewContext";
 export { SelectiveEffectRegistry } from "./SelectiveEffectRegistry";
