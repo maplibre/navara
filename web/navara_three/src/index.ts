@@ -2538,8 +2538,9 @@ export default class ThreeView<
     }, delayMs);
   }
 
-  /** Ask for the next frame for draped lines waiting for a re-bake turn,
-   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  /** Ask for the next frame for draped lines waiting for a re-bake turn or
+   * for the zoom they bake at to settle, through a timer as
+   * {@link _scheduleDeclutterFrame} does. */
   private _scheduleLineFrame() {
     if (this._lineFrame !== undefined) return;
     this._lineFrame = setTimeout(() => {
@@ -2558,6 +2559,10 @@ export default class ThreeView<
     this._tileTextureCompositor.setLineZoom(
       this._core?.getSurfaceZoomLevel(512),
     );
+    // The engine measures it again in the next update, which emits nothing.
+    if (this._core && !this._core.isSurfaceZoomSettled()) {
+      this._scheduleLineFrame();
+    }
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(

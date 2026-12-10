@@ -1274,6 +1274,17 @@ impl App {
         zoom.is_finite().then_some(zoom)
     }
 
+    /// Whether [`Self::get_surface_zoom_level`] is final for the camera and
+    /// terrain as they are. While it is not, the next update measures the
+    /// surface again without emitting an event, so a frontend that renders on
+    /// change asks for another frame to read it.
+    pub fn surface_zoom_settled(&self) -> bool {
+        self.app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()
+            .is_none_or(|surface| surface.settled())
+    }
+
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to
     /// achieve a given Web Mercator zoom level at the specified latitude.
     ///

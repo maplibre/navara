@@ -1076,6 +1076,15 @@ impl Core {
         self.app.get_surface_zoom_level(tile_size_px)
     }
 
+    /// Whether `getSurfaceZoomLevel` is final for the camera and terrain as
+    /// they are. While it is not, the next update measures again without
+    /// emitting an event: a view that renders on change asks for another
+    /// frame.
+    #[wasm_bindgen(js_name = isSurfaceZoomSettled)]
+    pub fn is_surface_zoom_settled(&self) -> bool {
+        self.app.surface_zoom_settled()
+    }
+
     /// Compute camera viewing distance required to achieve a target zoom level.
     ///
     /// This is the inverse of `getZoomLevel`. Given a Web Mercator zoom level

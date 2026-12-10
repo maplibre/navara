@@ -39,6 +39,15 @@ pub struct ViewSurface {
     incomplete: bool,
 }
 
+impl ViewSurface {
+    /// Whether [`Self::hit`] is final for the camera and terrain as they
+    /// are: `false` while the next frame measures again (see
+    /// [`measure_view_surface`]), which no engine event announces.
+    pub fn settled(&self) -> bool {
+        !self.incomplete
+    }
+}
+
 /// Growth of the distance between two samples of the march along the view
 /// ray, from where the ray enters the highest ground the terrain can draw.
 const MARCH_STEP: FloatType = 1.25;
@@ -1030,7 +1039,7 @@ mod tests {
                     "pitch {pitch}: frame {frames} decoded {} tiles",
                     tiles_read(&reads) - before
                 );
-                if !app.world().resource::<ViewSurface>().incomplete {
+                if app.world().resource::<ViewSurface>().settled() {
                     break;
                 }
                 assert!(frames < 50, "pitch {pitch}: no end");
@@ -1063,7 +1072,7 @@ mod tests {
         let (mut app, reads) = tiled_app(transform, ShapedTerrain::new(flat_ground, (0., 5000.)));
         app.update();
         assert!((1..=MAX_DECODES).contains(&tiles_read(&reads)));
-        assert!(!app.world().resource::<ViewSurface>().incomplete);
+        assert!(app.world().resource::<ViewSurface>().settled());
         let total: usize = reads
             .iter()
             .map(|count| count.load(Ordering::Relaxed))
@@ -1202,20 +1211,26 @@ mod tests {
     }
 
     /// Keeping the last measurement changes nothing: after any sequence of
-    /// camera moves, tiles landing over the view or elsewhere, tiles losing
-    /// their mesh, exaggeration changes and frames where nothing happens,
-    /// the kept surface equals a fresh measurement. 25 fixed seeds of 120
-    /// steps; each kind of step is reached at least 100 times.
+    /// camera moves (grazing ones included), tiles landing over the view or
+    /// elsewhere, tiles losing their mesh, exaggeration changes and frames
+    /// where nothing happens, the kept surface, once settled, equals a fresh
+    /// measurement. Most tiles fill a height cache on their first read and
+    /// some never do, so measurements run out of their decode budget and
+    /// settle over the following frames. 25 fixed seeds of 120 steps; each
+    /// kind of step is reached at least 100 times, and an unsettled
+    /// measurement at least 25 times.
     #[test]
     fn the_kept_measurement_equals_a_fresh_one() {
-        let grounds: [Ground; 3] = [
+        let grounds: [Ground; 4] = [
             (floor, (FLOOR, 0.)),
             (deep, (-2500., -2500.)),
             (high, (0., 300.)),
+            (high, (FLOOR, 3000.)),
         ];
         // Steps of each kind: camera moves, landings, mesh losses,
         // exaggeration changes, frames where nothing happens.
         let mut reached = [0usize; 5];
+        let mut unsettled = 0;
         for run in 0..25u64 {
             let mut seed: u64 = 0x5eed_1234_abcd_0001 ^ run.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             let mut next = move || {
@@ -1224,8 +1239,30 @@ mod tests {
                     .wrapping_add(1_442_695_040_888_963_407);
                 (seed >> 11) as FloatType / (1u64 << 53) as FloatType
             };
+            let terrain = |next: &mut dyn FnMut() -> FloatType| {
+                let (height, range) = grounds[(next() * 4.) as usize];
+                ShapedTerrain {
+                    cache: next() < 0.85,
+                    ..ShapedTerrain::new(height, range)
+                }
+            };
             let (mut app, _) =
                 surface_app(camera(138.6, 200., 0., -30.), Some((cliff, (-1500., 100.))));
+            // Level-14 tiles under the views, ranging from below the deepest
+            // to above the highest ground, so that grazing views meet more
+            // tiles within range than one measurement decodes.
+            let (x0, y1) = tile_coords(138.5, LAT - 0.05, 14);
+            let (x1, y0) = tile_coords(138.7, LAT + 0.05, 14);
+            for x in x0..=x1 {
+                for y in y0..=y1 {
+                    let height = [floor, deep, high][(next() * 3.) as usize];
+                    let terrain = ShapedTerrain {
+                        cache: next() < 0.85,
+                        ..ShapedTerrain::new(height, (-2600., 3000.))
+                    };
+                    add_tile_with(&mut app, (x, y, 14), terrain);
+                }
+            }
             let mut landed: Vec<(TileHandle, Entity)> = Vec::new();
             for step in 0..120 {
                 let kind = match (next() * 5.) as usize {
@@ -1236,7 +1273,7 @@ mod tests {
                                 138.55 + 0.1 * next(),
                                 20. + 5000. * next(),
                                 360. * next(),
-                                -90. + 85. * next(),
+                                -2. - 88. * next() * next(),
                             ),
                         );
                         0
@@ -1246,8 +1283,8 @@ mod tests {
                         let lat = LAT - 0.03 + 0.06 * next();
                         let z = 12 + (next() * 4.) as usize;
                         let (x, y) = tile_coords(lng, lat, z);
-                        let (height, range) = grounds[(next() * 3.) as usize];
-                        let (handle, _) = add_tile(&mut app, (x, y, z), height, range);
+                        let terrain = terrain(&mut next);
+                        let (handle, _) = add_tile_with(&mut app, (x, y, z), terrain);
                         let marker = app
                             .world_mut()
                             .spawn(TileMeshMarker {
@@ -1279,10 +1316,18 @@ mod tests {
                 };
                 reached[kind] += 1;
                 app.update();
+                let mut frames = 0;
+                while !app.world().resource::<ViewSurface>().settled() {
+                    unsettled += 1;
+                    frames += 1;
+                    assert!(frames < 20, "run {run}, step {step}: never settles");
+                    app.update();
+                }
                 let kept = app.world().resource::<ViewSurface>().hit;
                 assert_eq!(kept, fresh_measurement(&mut app), "run {run}, step {step}");
             }
         }
         assert!(reached.iter().all(|&n| n >= 100), "{reached:?}");
+        assert!(unsettled >= 25, "{unsettled} unsettled measurements");
     }
 }
