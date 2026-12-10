@@ -15,7 +15,7 @@ import { initializeExample } from "../../../../helpers/initialize";
 
 import { WALK_GROUPS, loadTraffic } from "./data";
 
-const view = new ThreeView<DefaultDescriptions>({ shadow: true });
+const view = new ThreeView<DefaultDescriptions>();
 
 const defaultPlugin = new DefaultPlugin();
 view.addPlugin(defaultPlugin);
@@ -66,7 +66,7 @@ const traffic = await loadTraffic(MOTION_DATASETS.marunouchiTraffic.url);
 
 // The meshes that draw the moving objects; a motion places their instances.
 const cars = view.addMesh<InstancedGltfModelMeshDesc>({
-  gltfModels: { url: LOCAL_DATASETS.carGLB.url, castShadow: true },
+  gltfModels: { url: LOCAL_DATASETS.carGLB.url },
 });
 // One mesh per group of people, each playing the walk a quarter of a stride
 // after the one before, so that the crowd does not step in time.
@@ -74,7 +74,6 @@ const people = Array.from({ length: WALK_GROUPS }, (_, group) =>
   view.addMesh<InstancedGltfModelMeshDesc>({
     gltfModels: {
       url: LOCAL_DATASETS.personGLB.url,
-      castShadow: true,
       animationActiveClip: `walk${group}`,
       animationAutoPlay: true,
     },

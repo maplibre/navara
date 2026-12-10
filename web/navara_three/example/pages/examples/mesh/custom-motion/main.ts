@@ -114,9 +114,9 @@ class OrbitMotionDesc extends MotionDesc<OrbitMotionConfig, OrbitMotionUpdate> {
   }
 }
 
-const view = new ThreeView<DefaultDescriptions | { motion: OrbitMotionConfig }>(
-  { shadow: true },
-);
+const view = new ThreeView<
+  DefaultDescriptions | { motion: OrbitMotionConfig }
+>();
 
 const defaultPlugin = new DefaultPlugin();
 view.addPlugin(defaultPlugin);
@@ -147,7 +147,6 @@ view.addLayer({ type: "raster", source: basemap });
 const people = view.addMesh<InstancedGltfModelMeshDesc>({
   gltfModels: {
     url: LOCAL_DATASETS.personGLB.url,
-    castShadow: true,
     animationActiveClip: "walk0",
     animationAutoPlay: true,
   },
