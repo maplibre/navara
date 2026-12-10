@@ -29,7 +29,7 @@ The surface can be colored by numeric properties of the cells (see `colorBy`), s
 
 A property is packed as the smallest integer type its range fits at the precision it is converted with (see [Converters](../api/converters/#common-options)): a byte, a 16-bit integer, or float32 without a precision. Its `actual_range` and `robust_range` attributes, when present, give `series.properties` the range of its values and their 2nd and 98th percentiles, so they need not be measured on load.
 
-The ground height named by the group's `ground` attribute (or `variables.ground`) is read to derive `depth` and is not offered as a property itself, unless `variables.properties` lists it. Besides the stored properties, `loadTimeSeriesFlood` derives these, each unless the store already has one of the same name:
+The ground height named by the group's `ground` attribute (or `variables.ground`) is read to derive `depth` and is not offered as a property itself, unless `variables.properties` lists it. A `depth` the store has is read in place of the derived one, also when `variables.properties` leaves it out. Besides the stored properties, `loadTimeSeriesFlood` derives these, each unless the store already has one of the same name:
 
 | Property   | Shape              | Content                                                                                                                                                                                                           |
 | ---------- | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |

@@ -61,13 +61,15 @@ export type TimeSeriesFloodVariables = {
   /**
    * Arrays of the properties to load, `[time, lat, lng]` or `[lat, lng]`,
    * each with CF `scale_factor` and `add_offset` applied. The group's
-   * `properties` attribute lists them when absent.
+   * `properties` attribute lists them when absent. A `depth` the group stores
+   * is read in place of the one derived from the ground, also when the list
+   * leaves it out.
    */
   properties?: string[];
   /**
    * The property holding the ground height above the WGS84 ellipsoid, which
-   * the `depth` property is derived from. Named by the group's `ground`
-   * attribute when absent.
+   * the `depth` property is derived from unless the group stores one. Named
+   * by the group's `ground` attribute when absent.
    */
   ground?: string;
   /**
@@ -163,7 +165,8 @@ export type TimeSeriesFloodSeries = {
   readonly bounds: TimeSeriesFloodBounds;
   /**
    * The properties the surface can be colored by: those stored with the
-   * series, and, derived from it, `depth` (meters, with a ground height),
+   * series, and, derived from it, `depth` (meters, with a ground height and
+   * unless stored),
    * `speed` (m/s, with a flow), `arrival` and `duration` (hours since the
    * first frame and hours wet) and `rate` (meters per hour the level changes
    * by).
@@ -413,9 +416,18 @@ export async function loadTimeSeriesFloodWithin(
       open(names.waterLevel),
       distanceName ? open(distanceName) : undefined,
     ]);
+  // A stored depth (none or counted from the sea surface at sea) is read, in
+  // place of one the ground would give, also where the list leaves it out.
+  const storedDepth =
+    !propertyNames.includes("depth") &&
+    Array.isArray(groupAttrs.properties) &&
+    groupAttrs.properties.includes("depth")
+      ? "depth"
+      : undefined;
   const readNames = [
     ...new Set([
       ...propertyNames,
+      ...(storedDepth ? [storedDepth] : []),
       ...(groundName ? [groundName] : []),
       ...(flowNames ?? []),
     ]),
@@ -541,7 +553,7 @@ export async function loadTimeSeriesFloodWithin(
   // flow's two components.
   const severalFrames = frameCount > 1;
   const derivedFields =
-    (groundName && severalFrames && !propertyNames.includes("depth") ? 1 : 0) +
+    (groundName && severalFrames && !readNames.includes("depth") ? 1 : 0) +
     (flowNames
       ? 2 + (severalFrames && !propertyNames.includes("speed") ? 1 : 0)
       : 0) +
@@ -865,7 +877,8 @@ export async function loadTimeSeriesFloodWithin(
       progress.report(2, (propertiesRead + done) / propertyArrays.length);
     // The share of one shown over several frames is half reading, half its
     // frames' statistics.
-    const fills = frames > 1 && propertyNames.includes(name);
+    const shown = propertyNames.includes(name) || name === storedDepth;
+    const fills = frames > 1 && shown;
     const { values } = await readAtNodes(
       array,
       nodes,
@@ -890,13 +903,13 @@ export async function loadTimeSeriesFloodWithin(
       }
       flowValues.set(name, timed);
     }
-    if (name === "depth" && propertyNames.includes(name)) {
+    if (name === "depth" && shown) {
       measured = wet.slice();
       for (let t = 0; t < measured.length; t++) {
         if (Number.isNaN(values[frames === 1 ? t % count : t])) measured[t] = 0;
       }
     }
-    if (propertyNames.includes(name)) {
+    if (shown) {
       let filled = 0;
       addField(
         name,
@@ -914,7 +927,9 @@ export async function loadTimeSeriesFloodWithin(
 
   const hoursOf = (k: number) =>
     (times[k].getTime() - times[0].getTime()) / 3_600_000;
-  if (ground && !fields.has("depth")) {
+  // Not where the group stores one, also when it has no value: the sea it
+  // leaves without a depth stays so.
+  if (ground && !readNames.includes("depth")) {
     // Only where wet: the extended heights mean nothing over dry ground.
     const depth = new Float32Array(heights.length);
     for (let k = 0; k < frameCount; k++) {

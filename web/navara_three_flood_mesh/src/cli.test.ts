@@ -21,6 +21,7 @@ import FileSystemStore from "@zarrita/storage/fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClosableStore, main } from "./cli";
+import { sampleTimeSeriesFlood } from "./sample";
 import { loadTimeSeriesFlood } from "./series";
 
 // Moving a finished conversion into place fails while this is set.
@@ -294,6 +295,178 @@ describe("navara-flood-zarr", () => {
       expect(existsSync(join(dir, "out"))).toBe(false);
     },
   );
+
+  describe("with a sea level", () => {
+    // One cell whose ground is below the sea level: the sea.
+    const LNG = 139.0005;
+    const LAT = 35.0005;
+    const SEA = {
+      ...BASE,
+      inputs: ["sea_*m.csv"],
+      ground: "ground",
+      timePattern: "_(\\d+)m\\.csv$",
+      seaLevel: 1,
+    };
+    beforeEach(() => {
+      const rows = ["lng,lat,level,ground"];
+      for (const lat of [LAT, LAT + 0.001]) {
+        for (const lng of [LNG, LNG + 0.001]) rows.push(`${lng},${lat},2,-5`);
+      }
+      writeFileSync(join(dir, "sea_0m.csv"), rows.join("\n"));
+    });
+
+    const depth = async () =>
+      sampleTimeSeriesFlood(
+        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
+        { lng: LNG, lat: LAT },
+        0,
+      )?.properties.depth;
+
+    it("stores no depth on the sea by default", async () => {
+      const run = await runCli([writeConfig(SEA)], dir);
+      expect(run).toMatchObject({ code: 0 });
+      expect(run.stderr).toContain("taken as the sea");
+      expect(await depth()).toBeUndefined();
+    });
+
+    /** The depth stored inside the cells' square. */
+    const depthInside = async () =>
+      sampleTimeSeriesFlood(
+        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
+        { lng: LNG + 0.0005, lat: LAT + 0.0005 },
+        0,
+      )?.properties.depth;
+
+    /**
+     * Writes a configuration of each type, with `extra`, whose water lies at
+     * sea, and returns its path.
+     */
+    const SEA_CONFIGS = {
+      rasters: (extra: object) => writeConfig({ ...SEA, ...extra }),
+      mesh: (extra: object) =>
+        writeConfig({
+          type: "mesh",
+          inputs: ["sea_*m.csv"],
+          output: "out/flood.zarr",
+          position: ["lng", "lat"],
+          level: "level",
+          ground: "ground",
+          maxEdge: 500,
+          resolution: 20,
+          timePattern: "_(\\d+)m\\.csv$",
+          timeUnit: "minutes",
+          epoch: "2026-01-01T00:00:00Z",
+          datum: "ellipsoid",
+          seaLevel: 1,
+          ...extra,
+        }),
+      polygons: (extra: object) => {
+        writeFileSync(
+          join(dir, "flood.czml"),
+          JSON.stringify([
+            { id: "document", version: "1.0" },
+            {
+              id: "a",
+              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
+              polygon: {
+                positions: {
+                  cartographicDegrees: [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 1],
+                    [0, 0],
+                  ].flatMap(([dx, dy]) => [
+                    LNG + dx * 0.001,
+                    LAT + dy * 0.001,
+                    2,
+                  ]),
+                },
+              },
+            },
+          ]),
+        );
+        // A module, for the terrain sampler: ground 5 m below the sea level.
+        const path = join(dir, "flood.mjs");
+        writeFileSync(
+          path,
+          `export default {
+            type: "polygons",
+            input: "flood.czml",
+            output: "out/flood.zarr",
+            terrain: (positions) => positions.map(() => ({ height: -5 })),
+            seaLevel: 1,
+            ...${JSON.stringify(extra)},
+          };`,
+        );
+        return path;
+      },
+    };
+
+    it.each(Object.keys(SEA_CONFIGS) as (keyof typeof SEA_CONFIGS)[])(
+      "passes the seaDepth of a %s configuration to its converter",
+      async (type) => {
+        const run = await runCli(
+          [SEA_CONFIGS[type]({ seaDepth: "surface" })],
+          dir,
+        );
+        expect(run).toMatchObject({ code: 0 });
+        expect(await depthInside()).toBeCloseTo(1, 2);
+      },
+    );
+
+    it.each([
+      [
+        "mesh",
+        {
+          type: "mesh",
+          inputs: ["flood_*m.csv"],
+          output: "out/flood.zarr",
+          position: ["lng", "lat"],
+          level: "level",
+          maxEdge: 500,
+          resolution: 50,
+          timePattern: "_(\\d+)m\\.csv$",
+          timeUnit: "minutes",
+          epoch: "2026-01-01T00:00:00Z",
+          datum: "ellipsoid",
+        },
+      ],
+      [
+        "polygons",
+        { type: "polygons", input: "flood.czml", output: "out/flood.zarr" },
+      ],
+    ])(
+      "passes the sea level of a %s configuration to its converter",
+      async (_, config) => {
+        writeFileSync(
+          join(dir, "flood.czml"),
+          JSON.stringify([
+            { id: "document", version: "1.0" },
+            {
+              id: "a",
+              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
+              polygon: {
+                positions: {
+                  cartographicDegrees: [
+                    139, 35, 2, 139.001, 35, 2, 139.001, 35.001, 2, 139, 35.001,
+                    2, 139, 35, 2,
+                  ],
+                },
+              },
+            },
+          ]),
+        );
+        // Neither has the ground the depth on land counts from.
+        const run = await runCli(
+          [writeConfig({ ...config, seaLevel: 1 })],
+          dir,
+        );
+        expect(run.code).toBe(1);
+        expect(run.stderr).toContain("seaLevel needs the ground height");
+      },
+    );
+  });
 
   it("names an unknown key far from every valid one without a suggestion", async () => {
     const run = await runCli([writeConfig({ ...BASE, zzzzzzzz: 1 })], dir);

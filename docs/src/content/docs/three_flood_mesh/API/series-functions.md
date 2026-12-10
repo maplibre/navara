@@ -38,16 +38,16 @@ Give either `url` or `store`.
 
 ### TimeSeriesFloodVariables
 
-| Property         | Type                                         | Default         | Description                                                                                                                                                |
-| ---------------- | -------------------------------------------- | --------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `waterLevel`     | `string \| undefined`                        | `"water_level"` | Water-surface heights                                                                                                                                      |
-| `time`           | `string \| undefined`                        | `"time"`        | Time coordinate                                                                                                                                            |
-| `lat`            | `string \| undefined`                        | `"lat"`         | Latitude coordinate                                                                                                                                        |
-| `lng`            | `string \| undefined`                        | `"lon"`         | Longitude coordinate                                                                                                                                       |
-| `signedDistance` | `string \| undefined`                        | —               | Precomputed signed distance to the shoreline. The group's `signed_distance` attribute names it when absent                                                 |
-| `properties`     | `string[] \| undefined`                      | —               | Property arrays to load. The group's `properties` attribute lists them when absent                                                                         |
-| `ground`         | `string \| undefined`                        | —               | The array holding the ground height above the WGS84 ellipsoid, which `depth` is derived from. The group's `ground` attribute names it when absent          |
-| `flow`           | `[east: string, north: string] \| undefined` | —               | The arrays of the flow velocity, eastward and northward in m/s (see [Flow](../../how-it-works/#flow)). The group's `flow` attribute names them when absent |
+| Property         | Type                                         | Default         | Description                                                                                                                                                                           |
+| ---------------- | -------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waterLevel`     | `string \| undefined`                        | `"water_level"` | Water-surface heights                                                                                                                                                                 |
+| `time`           | `string \| undefined`                        | `"time"`        | Time coordinate                                                                                                                                                                       |
+| `lat`            | `string \| undefined`                        | `"lat"`         | Latitude coordinate                                                                                                                                                                   |
+| `lng`            | `string \| undefined`                        | `"lon"`         | Longitude coordinate                                                                                                                                                                  |
+| `signedDistance` | `string \| undefined`                        | —               | Precomputed signed distance to the shoreline. The group's `signed_distance` attribute names it when absent                                                                            |
+| `properties`     | `string[] \| undefined`                      | —               | Property arrays to load. The group's `properties` attribute lists them when absent. A `depth` the group stores is read in place of the derived one, also when this list leaves it out |
+| `ground`         | `string \| undefined`                        | —               | The array holding the ground height above the WGS84 ellipsoid, which `depth` is derived from. The group's `ground` attribute names it when absent                                     |
+| `flow`           | `[east: string, north: string] \| undefined` | —               | The arrays of the flow velocity, eastward and northward in m/s (see [Flow](../../how-it-works/#flow)). The group's `flow` attribute names them when absent                            |
 
 ### TimeSeriesFloodSeries
 
