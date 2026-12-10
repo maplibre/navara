@@ -26,7 +26,7 @@
   "minami": {
     "label": "Tsunami SD07 (Minami, Tokushima)",
     "url": "https://assets.cms.reearth.io/assets/bf/fb650f-2856-4462-b023-188d63a23320/minami-tsunami-sd07-land.zarr",
-    "notes": "Built from the GMT grids of tsunami case SD07 (\"type\": \"rasters\"), timed as model steps of 0.02 s from the earthquake, with the levels and the ground (hwl) taken to count from the H.W.L., T.P. +0.917 m, the building cells left out, the flow velocity from its vx and vy grids (vy counts south), and the depth stored above the ground on land and none on the sea (\"seaLevel\": 0.917, the still sea at the H.W.L.). Starts 30 min in, with the town flooded.",
+    "notes": "Built from the GMT grids of tsunami case SD07 (\"type\": \"rasters\"), timed as model steps of 0.02 s from the earthquake, with the levels and the ground (hwl) taken to count from the H.W.L., T.P. +0.917 m, the building cells left out, the flow velocity from its vx and vy grids (vy counts south), and the depth stored above the ground on land and none where the ground lies below the H.W.L. (\"seaLevel\": 0.917): the sea and a few low pockets inland. Starts 30 min in, with the town flooded.",
     "attribution": "Tsunami Simulation Data: Provided by the Earthquake Engineering Laboratory at Tokushima University",
     "since": "after the earthquake",
     "origin": "2026-01-01T00:00:00Z",

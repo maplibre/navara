@@ -52,9 +52,9 @@ export const SCENARIOS = {
   /**
    * Tsunami case SD07 at Minami, Tokushima, converted with navara-flood-zarr
    * from its grids of water level, ground and flow velocity, with the depth
-   * stored above the ground on land and none on the sea (`seaLevel` at the
-   * H.W.L.). Its steps run from 10 to 40 minutes after the earthquake, timed
-   * from 2026-01-01.
+   * stored above the ground on land and none where the ground lies below
+   * the H.W.L. (`seaLevel`): the sea and a few low pockets inland. Its steps
+   * run from 10 to 40 minutes after the earthquake, timed from 2026-01-01.
    */
   minami: {
     label: "Minami tsunami",

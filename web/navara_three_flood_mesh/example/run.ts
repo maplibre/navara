@@ -274,7 +274,7 @@ export const run = async (view: ThreeView<CustomDescriptions>) => {
     setMarker({ lng, lat, height });
     refreshPick();
     // A series without a depth has one over the terrain once it is sampled.
-    if (point.timeline.depth) return;
+    if (point.timeline.depth || "depth" in series.properties) return;
     void view
       .sampleTerrainMostDetailed(terrain, [{ lng, lat }])
       .then(([{ height: ground }]) => {
@@ -483,23 +483,30 @@ const depthOver = (level: number | undefined, ground: number | undefined) =>
     : undefined;
 
 /**
- * The depth at a point in every frame, or the water level where the series
- * has no depth and the terrain height is not known, for the chart.
+ * The depth at a point in every frame, for the chart: the series' own, or
+ * over `ground`; otherwise the water level, as where the series stores no
+ * depth at the point (the sea of a tsunami stored with its depth on land).
  */
 const timelineAt = (
   series: TimeSeriesFloodSeries,
   position: { lng: number; lat: number },
   ground?: number,
 ) => {
-  const own = "depth" in series.properties;
-  const values = series.times.map((_, k) => {
-    const sample = sampleTimeSeriesFlood(series, position, k);
-    if (own) return sample?.properties.depth;
-    return ground === undefined
-      ? sample?.level
-      : depthOver(sample?.level, ground);
-  });
-  return { depth: own || ground !== undefined, values };
+  const samples = series.times.map((_, k) =>
+    sampleTimeSeriesFlood(series, position, k),
+  );
+  if ("depth" in series.properties) {
+    const depths = samples.map((sample) => sample?.properties.depth);
+    if (depths.some((depth) => depth !== undefined)) {
+      return { depth: true, values: depths };
+    }
+  } else if (ground !== undefined) {
+    return {
+      depth: true,
+      values: samples.map((sample) => depthOver(sample?.level, ground)),
+    };
+  }
+  return { depth: false, values: samples.map((sample) => sample?.level) };
 };
 
 /** The pick panel's content for a point at `frame`. */
@@ -605,6 +612,9 @@ const threshold = (
     property,
     scale: { type: "threshold", breaks, colors: styles.map(colorOf) },
     interpolate,
+    // Nothing where the value is missing, such as the sea of a tsunami that
+    // stores no depth there, so the terrain's own water shows.
+    missing: null,
   },
   legend: {
     title,
@@ -641,6 +651,7 @@ const linear = (
         colorOf(style),
       ]),
     },
+    missing: null,
   },
   legend: {
     title,
