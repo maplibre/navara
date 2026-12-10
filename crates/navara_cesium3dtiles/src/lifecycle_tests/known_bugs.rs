@@ -55,6 +55,11 @@ known_bugs! {
     /// A selected tile that failed fetches again the tiles under it that
     /// were loaded before and are not any more.
     RefetchUnderFailed,
+    /// A REPLACE tile that failed and is selected, since its children in
+    /// view have no data, fetches under it: it preloads the tiles under its
+    /// culled children, and fetches again a nested tileset or subtree that
+    /// failed once its request was released.
+    PreloadUnderFailed,
 }
 
 /// The set of masked [`KnownBug`]s.
@@ -108,14 +113,14 @@ impl KnownBugs {
     }
 }
 
-/// The case that reproduces `bug`: `(add_under_replace, budget, steps)`.
-fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
+/// The case that reproduces `bug`: `(scene, budget, steps)`.
+fn reproduction(bug: KnownBug) -> (Scene, usize, &'static [Step]) {
     match bug {
-        KnownBug::MetadataFetchLeak => (false, 0, &[AddLayer(0), DeleteLayer(0)]),
+        KnownBug::MetadataFetchLeak => (Scene::spheres(false), 0, &[AddLayer(0), DeleteLayer(0)]),
         // `transfer_mesh` runs in another chain than the delete and re-adds
         // the entry for a model that lands in the frame of the delete.
         KnownBug::LayerStoreReAdd => (
-            false,
+            Scene::spheres(false),
             0,
             &[
                 AddLayer(0),
@@ -131,23 +136,35 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         // `mark_rendered_tiles` reads the pool before the frame's cleanup
         // fills it, so a content can enter the pool in the pass that prunes
         // its node.
-        KnownBug::PooledOutsideTree => (false, 0, &[AddLayer(0), Load, SetBudget(1), Look(6)]),
+        KnownBug::PooledOutsideTree => (
+            Scene::spheres(false),
+            0,
+            &[AddLayer(0), Load, SetBudget(1), Look(6)],
+        ),
         // A culled ADD child under a refined REPLACE tile loses `touched`
         // once it rendered, is destroyed, and is fetched again: the view
         // never settles.
-        KnownBug::AddChildRefetch => (true, 0, &[Look(2), AddLayer(0)]),
+        KnownBug::AddChildRefetch => (Scene::spheres(true), 0, &[Look(2), AddLayer(0)]),
         // A REPLACE tile hands over only once every child rendered, so a
         // child that failed for good keeps it drawn over the loaded
         // siblings.
-        KnownBug::FailedChildParent => (false, 0, &[Look(2), Fail("c1a"), AddLayer(0)]),
+        KnownBug::FailedChildParent => (
+            Scene::spheres(false),
+            0,
+            &[Look(2), Fail("c1a"), AddLayer(0)],
+        ),
         // The delete hides the layer's contents and the cleanup pools them
         // like any hidden tile; with the tree gone only byte pressure evicts
         // them.
-        KnownBug::PoolOnDelete => (false, 1, &[AddLayer(0), Load, DeleteLayer(0)]),
+        KnownBug::PoolOnDelete => (
+            Scene::spheres(false),
+            1,
+            &[AddLayer(0), Load, DeleteLayer(0)],
+        ),
         // The close-up draws `c1b` alone; zoomed out, `c1` is selected and
         // failed, so `c1b`, still loaded, stays drawn in its stead.
         KnownBug::KeptBesideFailedDropped => (
-            false,
+            Scene::spheres(false),
             0,
             &[Fail("c1"), Fail("c1a"), AddLayer(0), Look(2), Load, Look(1)],
         ),
@@ -156,15 +173,17 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         // same happens under `n`, the root of the tileset nested in `c3`
         // (`Fail("n"), Look(4), Load, Look(1)`), while a failed `c1` keeps
         // its children.
-        KnownBug::KeptUnderFailedRootDropped => {
-            (false, 0, &[AddLayer(0), Fail("r"), Load, Look(0)])
-        }
+        KnownBug::KeptUnderFailedRootDropped => (
+            Scene::spheres(false),
+            0,
+            &[AddLayer(0), Fail("r"), Load, Look(0)],
+        ),
         // `c2` fails and `c2a`, `c2b` drawn close up stand in for it at the
         // initial spot; zoomed out, `r` takes over and they are pooled; back
         // at the initial spot `c2` is selected again, and they are still
         // loaded but not drawn.
         KnownBug::KeptNotRedrawnOnReselect => (
-            false,
+            Scene::spheres(false),
             1,
             &[
                 Fail("c2"),
@@ -183,7 +202,7 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         // dropped; back at the initial spot, `c2` is selected again and
         // fetches them.
         KnownBug::RefetchUnderFailed => (
-            false,
+            Scene::spheres(false),
             0,
             &[
                 Fail("c2"),
@@ -196,18 +215,31 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
                 Look(1),
             ],
         ),
+        // `r` and the root subtree of the implicit `c1` fail; at `c1`'s
+        // close-up nothing in view has data, so the failed `r` is selected,
+        // and it preloads its culled children: `c3`'s nested tileset, and
+        // then `n` under it, once the second layer's close-up is drawn
+        // under the tight budget.
+        KnownBug::PreloadUnderFailed => (
+            Scene {
+                implicit: true,
+                ..Scene::spheres(true)
+            },
+            2,
+            &[
+                ZoomOutOverFailure(0),
+                ZoomOutOverFailure(2),
+                ToggleLayer(0),
+                ZoomOutOverFailure(0),
+                ZoomOutOverFailure(0),
+            ],
+        ),
     }
 }
 
 fn reproduce(bug: KnownBug, masked: KnownBugs) -> Result<Reach, String> {
-    let (add_under_replace, budget, steps) = reproduction(bug);
-    run_case(
-        Scene::spheres(add_under_replace),
-        budget,
-        masked,
-        Start::Cold,
-        steps,
-    )
+    let (scene, budget, steps) = reproduction(bug);
+    run_case(scene, budget, masked, Start::Cold, steps)
 }
 
 #[test]
@@ -271,6 +303,18 @@ fn it_should_fetch_nothing_under_a_failed_selected_tile() {
 }
 
 #[test]
+#[ignore = "bug: a failed REPLACE 3D Tiles tile selected for want of data in view fetches the tiles under its culled children"]
+fn it_should_preload_nothing_under_a_failed_selected_tile() {
+    // The case deletes a layer under the tight budget, which shows
+    // `PoolOnDelete` first.
+    reproduce(
+        KnownBug::PreloadUnderFailed,
+        KnownBugs::only(KnownBug::PoolOnDelete),
+    )
+    .unwrap();
+}
+
+#[test]
 #[should_panic = "is no known bug"]
 fn it_should_reject_an_unknown_name_to_unmask() {
     KnownBugs::masked_unless("PoolOnDelete,PoolOnDelet");
@@ -325,7 +369,7 @@ fn it_should_refine_a_replace_parent_past_an_empty_child() {
     let full = drawn_at(Scene::spheres(false), 2);
     assert!(full.contains("c1b") && !full.contains("c1"), "{full:?}");
     let with_empty = Scene {
-        empty: Some("c1b"),
+        empty: &["c1b"],
         ..Scene::spheres(false)
     };
     let mut expected = full;
@@ -342,7 +386,7 @@ fn it_should_not_refine_an_empty_tile_that_meets_its_error() {
     let full = drawn_at(Scene::spheres(false), INITIAL_SPOT);
     assert!(full.contains("c1") && !full.contains("c1a"), "{full:?}");
     let with_empty = Scene {
-        empty: Some("c1"),
+        empty: &["c1"],
         ..Scene::spheres(false)
     };
     let mut expected = full;

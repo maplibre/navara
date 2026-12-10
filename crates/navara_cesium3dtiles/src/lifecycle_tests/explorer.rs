@@ -38,8 +38,8 @@ use super::scene::{GLB_BYTES, Scene, Spec, TILESET, Volume, tileset};
 use crate::{
     Cesium3dTileContent, Cesium3dTileContentLayerId, Cesium3dTilesMetadataDataRequesterMarker,
     Cesium3dTilesNestedMetadataDataRequesterMarker, Cesium3dTilesNestedTreeMap,
-    Cesium3dTilesPlugin, Cesium3dTilesRetentionPool, Cesium3dTilesTree, ModelContentIndex,
-    RenderedCesium3dTileContent,
+    Cesium3dTilesPlugin, Cesium3dTilesRetentionPool, Cesium3dTilesSubtreeDataRequesterMarker,
+    Cesium3dTilesTree, ModelContentIndex, RenderedCesium3dTileContent,
 };
 
 const SOURCE_ID: &str = "tiles";
@@ -91,10 +91,15 @@ pub(super) struct Reach {
     /// The settled selection was compared on a tree with a tile without
     /// content whose parent drew tiles under it.
     compared_past_empty: bool,
+    /// A subtree of implicit tiling below the root one loaded.
+    child_subtree_loaded: bool,
+    /// The settled selection was compared and drew implicit tiles below
+    /// the implicit root.
+    compared_implicit: bool,
 }
 
 impl Reach {
-    pub(super) const NAMES: [&str; 17] = [
+    pub(super) const NAMES: [&str; 19] = [
         "drawn",
         "pooled",
         "evicted",
@@ -112,6 +117,8 @@ impl Reach {
         "settled_over_budget",
         "compared_refined_boxes",
         "compared_past_empty",
+        "child_subtree_loaded",
+        "compared_implicit",
     ];
 
     /// Adds what settling reached: it runs long enough to evict, answers
@@ -125,7 +132,7 @@ impl Reach {
     }
 
     /// The flags in the order of [`Reach::NAMES`].
-    pub(super) fn flags(&self) -> [bool; 17] {
+    pub(super) fn flags(&self) -> [bool; 19] {
         [
             self.drawn,
             self.pooled,
@@ -144,10 +151,12 @@ impl Reach {
             self.settled_over_budget,
             self.compared_refined_boxes,
             self.compared_past_empty,
+            self.child_subtree_loaded,
+            self.compared_implicit,
         ]
     }
 
-    fn from_flags(f: [bool; 17]) -> Self {
+    fn from_flags(f: [bool; 19]) -> Self {
         Self {
             drawn: f[0],
             pooled: f[1],
@@ -166,6 +175,8 @@ impl Reach {
             settled_over_budget: f[14],
             compared_refined_boxes: f[15],
             compared_past_empty: f[16],
+            child_subtree_loaded: f[17],
+            compared_implicit: f[18],
         }
     }
 }
@@ -192,7 +203,7 @@ struct Layer {
 
 pub(super) struct Explorer {
     app: App,
-    spec: Spec,
+    pub(super) spec: Spec,
     camera: Entity,
     frames: usize,
     next_layer: usize,
@@ -218,8 +229,10 @@ pub(super) struct Explorer {
     failing_urls: BTreeSet<String>,
     /// Models announced to the frontend and not removed since.
     shown: BTreeSet<Entity>,
-    /// Every nested-tileset requester seen, with its layer.
+    /// Every nested-tileset and subtree requester seen, with its layer.
     nested_requesters: BTreeMap<Entity, Entity>,
+    /// The URL of every subtree requester seen.
+    subtree_urls: BTreeMap<Entity, String>,
     /// Active models whose content was not visible after the last frame.
     ghosts: BTreeSet<Entity>,
     /// The retention pool's entries after the last frame.
@@ -289,6 +302,7 @@ impl Explorer {
             failing_urls: BTreeSet::new(),
             shown: BTreeSet::new(),
             nested_requesters: BTreeMap::new(),
+            subtree_urls: BTreeMap::new(),
             ghosts: BTreeSet::new(),
             pooled: BTreeSet::new(),
             pooled_outside_tree: BTreeSet::new(),
@@ -610,7 +624,17 @@ impl Explorer {
             if world
                 .get::<Cesium3dTilesNestedMetadataDataRequesterMarker>(e)
                 .is_some()
+                || world
+                    .get::<Cesium3dTilesSubtreeDataRequesterMarker>(e)
+                    .is_some()
             {
+                if world
+                    .get::<Cesium3dTilesSubtreeDataRequesterMarker>(e)
+                    .is_some()
+                {
+                    self.subtree_urls
+                        .insert(e, self.outstanding[&e].url.clone());
+                }
                 let layer = world
                     .get::<Cesium3dTilesMetadataDataRequesterMarker>(e)
                     .unwrap()
@@ -665,6 +689,10 @@ impl Explorer {
         let nested_map = world.resource::<Cesium3dTilesNestedTreeMap>();
         for requester in self.nested_requesters.keys() {
             self.reach.nested_loaded |= nested_map.contains(requester);
+        }
+        for (requester, fetch) in &self.subtree_urls {
+            self.reach.child_subtree_loaded |=
+                !fetch.ends_with("/0.0.0.subtree") && nested_map.subtree(requester).is_some();
         }
         let mut drawn = false;
         let mut loaded = vec![];
@@ -846,10 +874,12 @@ impl Explorer {
                 ));
             }
             for (requester, owner) in &self.nested_requesters {
-                if *owner == layer.entity && nested_map.contains(requester) {
+                if *owner == layer.entity
+                    && (nested_map.contains(requester) || nested_map.subtree(requester).is_some())
+                {
                     return Err(format!(
                         "held after delete: deleted {name} still holds the nested \
-                         tileset of {requester:?}"
+                         tileset or subtree of {requester:?}"
                     ));
                 }
             }
@@ -925,6 +955,7 @@ impl Explorer {
         &self,
         fetched: &[(Entity, String)],
     ) -> Result<(), String> {
+        let frustum = self.app.world().get::<CameraFrustum>(self.camera).unwrap();
         for (owner, url) in fetched {
             let Some(layer) = self.live_layers().find(|l| l.entity == *owner) else {
                 continue;
@@ -939,9 +970,13 @@ impl Explorer {
             let ancestors = self.spec.ancestors(tile.name).unwrap();
             let refetch = self.masked.masks(KnownBug::RefetchUnderFailed)
                 && self.ever_loaded.contains(&(layer.entity, tile.name));
-            if let Some(a) = ancestors.iter().find(|a| failed.contains(&a.name))
+            if let Some(i) = ancestors.iter().position(|a| failed.contains(&a.name))
                 && !refetch
+                && !(self.masked.masks(KnownBug::PreloadUnderFailed)
+                    && (!in_view(frustum, if i == 0 { tile } else { ancestors[i - 1] })
+                        || (tile.nested && self.failing_urls.contains(url))))
             {
+                let a = ancestors[i];
                 return Err(format!(
                     "fetched under a failed tile: {} fetched {url} under the selected {}, \
                      which failed for good",
@@ -1147,8 +1182,19 @@ impl Explorer {
                     target.kept.iter().any(|k| target.tiles.contains(k));
                 compared.compared_refined_boxes |= self.spec.volume == Volume::Box
                     && target.tiles.iter().any(|t| *t != self.spec.name);
+                compared.compared_implicit |= target.tiles.iter().any(|t| {
+                    self.spec
+                        .find(t)
+                        .and_then(|spec| spec.implicit)
+                        .is_some_and(|at| at.level > 0)
+                });
                 compared.compared_past_empty |= self.spec.empty_tile().is_some_and(|empty| {
-                    let parent = self.spec.ancestors(empty.name).unwrap().first().map(|p| p.name);
+                    let parent = self
+                        .spec
+                        .ancestors(empty.name)
+                        .unwrap()
+                        .first()
+                        .map(|p| p.name);
                     target.tiles.iter().any(|t| {
                         let ancestors = self.spec.ancestors(t).unwrap();
                         parent.is_none_or(|p| ancestors.iter().any(|a| a.name == p))
@@ -1419,6 +1465,47 @@ impl Explorer {
             ));
         }
         Ok(())
+    }
+}
+
+impl Explorer {
+    /// [`Explorer::keep_up`], but the server never answers the fetches whose
+    /// URL contains one of `held`.
+    pub(super) fn keep_up_holding(&mut self, frames: usize, held: &[&str]) -> Result<(), String> {
+        for _ in 0..frames {
+            self.frame()?;
+            for (e, url) in self.outstanding() {
+                if !held.iter().any(|h| url.contains(h)) {
+                    self.respond(e, &url);
+                }
+            }
+            for feature in self.unreported() {
+                self.report(feature);
+            }
+        }
+        Ok(())
+    }
+
+    /// Puts the camera at `position` looking at `target`, with `up` and a
+    /// vertical field of view of `fov_deg`.
+    pub(super) fn look_from(
+        &mut self,
+        position: navara_math::Vec3,
+        target: navara_math::Vec3,
+        up: navara_math::Vec3,
+        fov_deg: f64,
+    ) {
+        let transform = navara_math::Transform::from_translation(position).looking_at(target, up);
+        let frustum = CameraFrustum::new(&transform, 1., 1e9, fov_deg.to_radians(), 1.);
+        self.app
+            .world_mut()
+            .entity_mut(self.camera)
+            .insert((transform, frustum));
+    }
+
+    /// The tiles the layer in `slot` draws now.
+    pub(super) fn drawn_by_slot(&self, slot: usize) -> BTreeSet<&'static str> {
+        self.drawn(self.layers[self.slots[slot].unwrap()].entity)
     }
 }
 

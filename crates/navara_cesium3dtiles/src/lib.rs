@@ -98,6 +98,7 @@ impl Plugin for Cesium3dTilesPlugin {
                 // Phase 1: Tree construction
                 cesium3dtiles::system::request_metadata,
                 cesium3dtiles::system::construct_cesium_3d_tiles_tree,
+                cesium3dtiles::system::load_cesium_3d_tiles_subtrees,
                 // Phase 2: Tile selection
                 cesium3dtiles::system::traverse_cesium_3d_tiles_tree,
                 cesium3dtiles::data_requester::systems::filter_requestable_data_requester,

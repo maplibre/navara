@@ -93,14 +93,10 @@ const gltfSample = (
 
 /** Notes by dataset name, the 1.0 variant under `<name> (1.0)`. */
 const IMPLICIT_NOTES: Record<string, string> = {
+  ImplicitTilesetWithJsonSubtree:
+    "Implicit tiling with a JSON subtree: two levels of b3dm",
   ImplicitMultipleContents:
-    "Implicit tiling with `contents`: the root's contents are skipped",
-  "ImplicitMultipleContents (1.0)":
-    "Contents in `3DTILES_multiple_contents`, which Navara does not read: nothing is fetched",
-  ImplicitRootTile:
-    "An octree root without content files at the Earth's center: nothing is fetched",
-  ImplicitChildTile:
-    "An implicit child of an explicit root, no content files: nothing is fetched",
+    "Implicit tiling with `contents` and a subtree whose external buffer holds the second content's availability",
 };
 
 /**
@@ -337,40 +333,44 @@ export const DATASETS: Dataset[] = [
     "CMPT: skipped",
     "unsupported:cmpt (Composite)",
   ),
-  ...[
-    "ImplicitTileset",
-    "ImplicitTilesetWithJsonSubtree",
-    "ImplicitMultipleContents",
-    "ImplicitRootTile",
-    "ImplicitChildTile",
-  ].flatMap((name) =>
-    (["1.1", "1.0"] as const).map((version): Dataset => {
-      const id = version === "1.1" ? name : `${name} (1.0)`;
-      return {
-        group: "Implicit",
-        name: id,
-        url: `${CESIUM_SPECS}/Implicit/${name}/tileset_${version}.json`,
-        expect: "unsupported:Implicit tiling",
-        note:
-          IMPLICIT_NOTES[id] ??
-          IMPLICIT_NOTES[name] ??
-          "Implicit tiling: the root's content is skipped",
-      };
-    }),
+  // ImplicitRootTile and ImplicitChildTile are left out: they have no
+  // subtree or content files, as CesiumJS reads them in unit tests only.
+  ...["ImplicitTileset", "ImplicitTilesetWithJsonSubtree"].flatMap((name) =>
+    (["1.1", "1.0"] as const).map((version): Dataset => ({
+      group: "Implicit",
+      name: version === "1.1" ? name : `${name} (1.0)`,
+      url: `${CESIUM_SPECS}/Implicit/${name}/tileset_${version}.json`,
+      expect: "renders",
+      note:
+        IMPLICIT_NOTES[name] ??
+        "Implicit tiling: two levels of b3dm from a binary subtree",
+    })),
   ),
   {
     group: "Implicit",
-    name: "ImplicitMultipleContents (1.0 content)",
-    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/tileset_1.0_content.json`,
-    expect: "unsupported:Implicit tiling",
-    note: "Contents in `3DTILES_multiple_contents`, which Navara does not read: nothing is fetched",
+    name: "ImplicitMultipleContents",
+    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/tileset_1.1.json`,
+    expect: "renders",
+    note: IMPLICIT_NOTES.ImplicitMultipleContents,
   },
+  ...(
+    [
+      ["ImplicitMultipleContents (1.0)", "tileset_1.0.json"],
+      ["ImplicitMultipleContents (1.0 content)", "tileset_1.0_content.json"],
+    ] as const
+  ).map(([name, file]): Dataset => ({
+    group: "Implicit",
+    name,
+    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/${file}`,
+    expect: "unsupported:3DTILES_multiple_contents",
+    note: "Contents in `3DTILES_multiple_contents`, which Navara does not read: only the subtree is fetched",
+  })),
   {
     group: "Implicit",
     name: "Implicit beside explicit",
     url: implicitBesideExplicit,
     expect: "renders",
-    note: "An implicit tile beside an explicit one: the implicit content is skipped and BatchedColors renders",
+    note: "An implicit tile beside an explicit one: both render",
   },
   ...(["SparseImplicitQuadtree", "SparseImplicitOctree"] as const).map(
     (name): Dataset => ({
@@ -381,8 +381,8 @@ export const DATASETS: Dataset[] = [
         PHILADELPHIA_15X,
         [0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5],
       ),
-      expect: "unsupported:Implicit tiling",
-      note: "Implicit tiling: the root's content is skipped",
+      expect: "renders",
+      note: "A sparse implicit tree with child subtrees at level 3",
     }),
   ),
   {

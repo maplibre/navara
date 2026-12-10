@@ -68,7 +68,7 @@ A feature ID texture is read only on primitives with a lit material (not `KHR_ma
 :::
 
 :::note
-Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`. The content of a tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension even when it cannot be read, is skipped, and the rest of the tileset still renders. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
+A tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension, is subdivided as its subtrees say, in the binary or the JSON format, with their external buffers. As in CesiumJS, each tile's bounding volume is the root's `region` or `box` divided for its level, its geometric error is the root's halved at each level, and its contents are the root's template URIs filled with its coordinates. The metadata of subtrees is not read, so the `TILE_*` and `CONTENT_*` semantics that give tighter bounding volumes or other geometric errors do not apply: such a tileset loads more tiles than CesiumJS does. A subtree that fails to load or parse leaves nothing under its tile, and the rest of the tileset still renders. A tile whose `3DTILES_implicit_tiling` cannot be read, or whose bounding volume is a `sphere` or an S2 cell, which cannot be subdivided here, is drawn without content or tiles under it. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
 :::
 
 ### Tileset features
@@ -82,7 +82,9 @@ Implicit tiling is not supported, so a tileset must describe its tile hierarchy 
 | Multiple contents per tile (`contents`)               | ✅                        |
 | Pre-1.0 tilesets (`content.url`, legacy b3dm headers) | ✅                        |
 | `viewerRequestVolume`                                 | ❌                        |
-| Implicit tiling | ❌ (`implicitTiling`, `3DTILES_implicit_tiling`) |
+| Implicit tiling (`implicitTiling`, `3DTILES_implicit_tiling`) | ⚠️ the metadata of subtrees is not read |
+| `3DTILES_bounding_volume_S2`                          | ❌                        |
+| 1.0 `3DTILES_multiple_contents`                       | ❌                        |
 | `asset.gltfUpAxis`                                    | ⚠️ `Y` (the default) only |
 
 ## Feature ID sets :since[0.3.2]

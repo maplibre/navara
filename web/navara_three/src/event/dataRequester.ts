@@ -11,6 +11,7 @@ import type {
 import { embedI3dmGltf } from "../loaders/embedI3dmGltf";
 import { embedTilesetSchema } from "../loaders/embedTilesetSchema";
 import { packGltf } from "../loaders/packGltf";
+import { packSubtree } from "../loaders/packSubtree";
 import { getImageDataFromBlob } from "../tasks/getImageDataFromBlob";
 
 import type { EventContext } from "./context";
@@ -41,6 +42,7 @@ const EMBED_REFERENCES: Partial<
   gltf: packGltf,
   i3dm: embedI3dmGltf,
   json: embedTilesetSchema,
+  subtree: packSubtree,
 };
 
 /**

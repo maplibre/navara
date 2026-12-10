@@ -608,6 +608,8 @@ mod memory_budget_tests {
                 bounding_volume: None,
                 transform: navara_math::Transform::IDENTITY,
                 geometric_error: 0.,
+                implicit: None,
+                skipped_content: false,
                 state: Default::default(),
             },
             max_sse: 2.,

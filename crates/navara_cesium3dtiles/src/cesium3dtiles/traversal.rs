@@ -65,8 +65,9 @@ use navara_feature_component::{
 use navara_fog::{DynamicSseTerm, Fog};
 use navara_math::Vec3;
 use navara_memory::SseDegrade;
-use navara_parser::cesium3dtiles::tileset::Refine;
+use navara_parser::cesium3dtiles::{implicit::Subtree, tileset::Refine};
 use navara_window::Window;
+use smallvec::SmallVec;
 use url::Url;
 
 use crate::{
@@ -79,7 +80,9 @@ use crate::{
 
 use super::{
     Cesium3dTileContent, Cesium3dTileContentMetadata, Cesium3dTilesTree, ContentKind, ContentSlot,
-    TilesetMetadataScope, request_nested_tileset, request_tile_content,
+    ImplicitRoot, SubtreeRef, TilesetMetadataScope,
+    implicit::{ImplicitChild, implicit_children},
+    request_nested_tileset, request_subtree, request_tile_content,
     types::Cesium3dTileContentRequesterQuery,
 };
 
@@ -135,7 +138,7 @@ pub fn select_tiles(
         nested_map.as_ref(),
         rendered_tiles,
         tileset,
-        root_meta,
+        Some(root_meta),
         root,
         FromParent {
             // The root tile has no parent.
@@ -213,34 +216,122 @@ struct TilesetRef<'a> {
 
 /// The tiles under a tile, and the tileset they belong to.
 struct Children<'a> {
-    tiles: &'a [Cesium3dTileContentMetadata],
+    source: ChildSource<'a>,
     tileset: TilesetRef<'a>,
 }
 
+// Built on the stack for one tile's children: boxing the larger variant
+// would allocate per tile and frame.
+#[allow(clippy::large_enum_variant)]
+enum ChildSource<'a> {
+    /// Tiles of a tileset JSON.
+    Json(&'a [Cesium3dTileContentMetadata]),
+    /// Tiles of an implicit tree, those of a subtree with the subtree's
+    /// availability.
+    Implicit {
+        tiles: SmallVec<[ImplicitChild; 8]>,
+        root: Arc<ImplicitRoot>,
+        subtree: Option<&'a Subtree>,
+    },
+}
+
+impl<'a> Children<'a> {
+    fn len(&self) -> usize {
+        match &self.source {
+            ChildSource::Json(tiles) => tiles.len(),
+            ChildSource::Implicit { tiles, .. } => tiles.len(),
+        }
+    }
+
+    /// The tileset JSON of the `i`-th child; `None` for an implicit one.
+    fn meta(&self, i: usize) -> Option<&'a Cesium3dTileContentMetadata> {
+        match &self.source {
+            ChildSource::Json(tiles) => tiles.get(i),
+            ChildSource::Implicit { .. } => None,
+        }
+    }
+
+    /// The runtime tile of the `i`-th child of `parent`.
+    fn make(
+        &self,
+        i: usize,
+        parent: &Cesium3dTileContent,
+        scope: &TilesetMetadataScope,
+    ) -> Cesium3dTileContent {
+        match &self.source {
+            ChildSource::Json(tiles) => Cesium3dTileContent::new(&tiles[i], Some(parent), scope),
+            ChildSource::Implicit {
+                tiles,
+                root,
+                subtree,
+            } => match (tiles[i].subtree, subtree) {
+                (Some(subtree_ref), Some(subtree)) => {
+                    root.tile(tiles[i].coords, subtree_ref, subtree)
+                }
+                _ => root.placeholder(tiles[i].coords),
+            },
+        }
+    }
+}
+
 /// The children of `tile`: the root of its nested tileset once loaded, which
-/// makes the traversal continue across the tileset boundary, or else `own`,
-/// its children in the tileset JSON.
+/// makes the traversal continue across the tileset boundary; in an implicit
+/// tree, the tiles its loaded subtree makes available under it; or else
+/// `own`, its children in the tileset JSON.
 fn children_of<'a>(
     tile: &Cesium3dTileContent,
     own: &'a [Cesium3dTileContentMetadata],
     nested_map: &'a Cesium3dTilesNestedTreeMap,
     tileset: TilesetRef<'a>,
 ) -> Children<'a> {
-    match tile
+    if let Some(sub) = tile
         .tileset_requester_id()
         .and_then(|id| nested_map.get(&id))
     {
-        Some(sub) => Children {
-            tiles: std::slice::from_ref(&sub.metadata.root),
+        return Children {
+            source: ChildSource::Json(std::slice::from_ref(&sub.metadata.root)),
             tileset: TilesetRef {
                 base_url: &sub.base_url,
                 is_v1_1: sub.is_v1_1,
             },
-        },
-        None => Children {
-            tiles: own,
+        };
+    }
+    let Some(implicit) = &tile.implicit else {
+        return Children {
+            source: ChildSource::Json(own),
             tileset,
+        };
+    };
+    let subtree_ref = match implicit.subtree {
+        Some(subtree_ref) => Some(subtree_ref),
+        // A placeholder: its subtree, rooted at the same coordinates.
+        None => tile.subtree_requester_id().map(|key| SubtreeRef {
+            key,
+            root: implicit.coords,
+        }),
+    };
+    let subtree = subtree_ref.and_then(|r| nested_map.subtree(&r.key).map(|s| (r, s)));
+    let tiles = match (implicit.subtree, subtree) {
+        (_, None) => SmallVec::new(),
+        // The placeholder's only child is the subtree's root tile.
+        (None, Some((subtree_ref, _))) => SmallVec::from_elem(
+            ImplicitChild {
+                coords: implicit.coords,
+                subtree: Some(subtree_ref),
+            },
+            1,
+        ),
+        (Some(_), Some((subtree_ref, subtree))) => {
+            implicit_children(implicit, subtree_ref, subtree)
+        }
+    };
+    Children {
+        source: ChildSource::Implicit {
+            tiles,
+            root: Arc::clone(&implicit.root),
+            subtree: subtree.map(|(_, s)| s),
         },
+        tileset,
     }
 }
 
@@ -273,7 +364,7 @@ fn mark_leaves(
     nested_map: &Cesium3dTilesNestedTreeMap,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     tileset: TilesetRef,
-    tile_meta: &Cesium3dTileContentMetadata,
+    tile_meta: Option<&Cesium3dTileContentMetadata>,
     tile: &mut Cesium3dTileContent,
     from_parent: FromParent,
 ) -> TraversalResult {
@@ -349,36 +440,43 @@ fn mark_leaves(
                 .is_some_and(|(_, d)| matches!(d.status, DataRequesterStatus::Success))
         })
     } else {
-        // A JSON tile is "data ready" the moment its tileset metadata is in the map.
+        // A placeholder is "data ready" the moment its tileset or subtree is in the map.
         tile.tileset_requester_id()
             .is_some_and(|id| nested_map.contains(&id))
+            || tile
+                .subtree_requester_id()
+                .is_some_and(|id| nested_map.subtree(&id).is_some())
     };
 
     tile.state.is_data_loaded = is_data_ready;
     tile.state.touched = true;
+    let meets_sse = (sse as f64) <= effective_max_sse;
 
     let can_unconditionally_refine = tile.is_placeholder()
-        || (matches!(tile.refine, Refine::Replace) && parent_geometric_error < tile.geometric_error);
+        || (matches!(tile.refine, Refine::Replace)
+            && (tile.skipped_content || parent_geometric_error < tile.geometric_error));
 
     if !within_frustum && !can_unconditionally_refine {
         // To avoid showing an unexpected parent tile, select the direct culled tile.
         return TraversalResult::Selected;
     }
 
-    let meets_sse = (sse as f64) <= effective_max_sse;
-
     if meets_sse && !can_unconditionally_refine && !were_children_loaded {
         return TraversalResult::Selected;
     }
 
-    // An empty tile has nothing to wait for before it stands in for its children.
-    let is_activated =
-        tile.is_empty() || tile.is_active(rendered_tiles, features, renderable_features);
+    // An empty tile has nothing to wait for before it stands in for its
+    // children; one whose content is skipped never stands in for them.
+    let is_activated = (tile.is_empty() && !tile.skipped_content)
+        || tile.is_active(rendered_tiles, features, renderable_features);
     let geometric_error = tile.geometric_error;
+    let is_placeholder = tile.is_placeholder();
 
     let children = children_of(
         tile,
-        tile_meta.children.as_deref().unwrap_or(&[]),
+        tile_meta
+            .and_then(|meta| meta.children.as_deref())
+            .unwrap_or(&[]),
         nested_map,
         tileset,
     );
@@ -387,20 +485,19 @@ fn mark_leaves(
     let hide_children =
         (meets_sse && is_activated) || (meets_sse_ancestors && is_ancestor_activated);
 
-    if !children.tiles.is_empty() {
+    if children.len() > 0 {
         if tile.children.is_none() {
-            tile.children = Some(Vec::with_capacity(children.tiles.len()));
+            tile.children = Some(Vec::with_capacity(children.len()));
         }
 
         let mut all_children_rendered = true;
         let mut any_child_in_frustum = false;
-        let mut any_child_with_content = false;
         let mut any_child_within_frustum = false;
-        for (i, child_tile_meta) in children.tiles.iter().enumerate() {
+        for i in 0..children.len() {
             match tile.children.as_ref().unwrap().get(i) {
                 Some(_) => {}
                 None => {
-                    let c = Cesium3dTileContent::new(child_tile_meta, Some(tile), scope);
+                    let c = children.make(i, tile, scope);
                     let tile_children = tile.children.as_mut().unwrap();
                     tile_children.push(c);
                 }
@@ -414,7 +511,7 @@ fn mark_leaves(
                 nested_map,
                 rendered_tiles,
                 children.tileset,
-                child_tile_meta,
+                children.meta(i),
                 child_tile,
                 FromParent {
                     geometric_error,
@@ -426,7 +523,6 @@ fn mark_leaves(
                     meets_sse_ancestors: meets_sse,
                 },
             );
-            any_child_with_content |= !child_tile.is_empty();
             any_child_within_frustum |= child_tile.state.is_visible;
             match result {
                 TraversalResult::Selected => {
@@ -439,15 +535,8 @@ fn mark_leaves(
                         child_tile.state.leaf = true;
                     }
 
-                    // An empty child holds back no refinement, as in CesiumJS:
-                    // https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289
-                    if !child_tile.is_empty()
-                        && (!child_tile.is_renderable_content()
-                            || !child_tile.is_rendered(
-                                rendered_tiles,
-                                features,
-                                renderable_features,
-                            ))
+                    if child_tile.is_renderable_content()
+                        && !child_tile.is_rendered(rendered_tiles, features, renderable_features)
                     {
                         all_children_rendered = false;
                     }
@@ -455,6 +544,13 @@ fn mark_leaves(
                 TraversalResult::ChildrenSelected => {
                     any_child_in_frustum = true;
                 }
+            }
+            // A child without content holds back no refinement; a placeholder
+            // or a child whose content is skipped does until what stands in
+            // for it is drawn.
+            if child_tile.is_placeholder() || child_tile.skipped_content {
+                all_children_rendered &=
+                    stands_in(child_tile, rendered_tiles, features, renderable_features);
             }
         }
 
@@ -469,8 +565,10 @@ fn mark_leaves(
             }
         }
 
-        // Empty children alone stand in for the tile only where one is in view.
-        if !any_child_with_content && !any_child_within_frustum {
+        // Children stand in for the tile only where one is in view, as in
+        // CesiumJS; a placeholder is gone through whatever is in view:
+        // https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L147-L149
+        if !any_child_within_frustum && !is_placeholder {
             all_children_rendered = false;
         }
         tile.state.are_all_children_loaded = all_children_rendered;
@@ -489,6 +587,38 @@ fn mark_leaves(
     }
 
     TraversalResult::Selected
+}
+
+/// Whether what stands in for `tile`, which has no content to draw, is
+/// drawn this frame, as CesiumJS's empty traversal decides it: the nearest
+/// contents under it, through the tiles without content this frame reached,
+/// are drawn. A placeholder whose tileset or subtree has not loaded
+/// holds back; a tile this frame did not reach holds back nothing, since
+/// nothing fetches it. Visibility does not matter.
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+fn stands_in(
+    tile: &Cesium3dTileContent,
+    rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
+    features: &Query<&FeatureId>,
+    renderable_features: &Query<&RenderableFeature>,
+) -> bool {
+    if !tile.state.touched {
+        return true;
+    }
+    if tile.is_renderable_content() {
+        return tile.is_rendered(rendered_tiles, features, renderable_features);
+    }
+    // A tile without content that meets its error leaves its children
+    // unreached, and so holds back nothing.
+    let children = tile.children.as_deref().unwrap_or(&[]);
+    // Children kept from before its tileset or subtree was released are
+    // not loaded this frame.
+    if tile.is_placeholder() && (!tile.state.is_data_loaded || children.is_empty()) {
+        return false;
+    }
+    children
+        .iter()
+        .all(|child| stands_in(child, rendered_tiles, features, renderable_features))
 }
 
 /// Marks a culled-but-touched sibling as a leaf so it is preloaded/rendered
@@ -592,14 +722,18 @@ fn mark_rendered_tiles(
             toggle_rendered_tile_visible(rendered_tiles, tile, false, touched);
         }
     } else if touched && leaf {
-        // A nested tileset, once loaded, is descended into as the children.
+        // A nested tileset or a subtree, once loaded, is descended into as
+        // the children.
         request_nested_tileset(
+            commands, buf, base_url, tile, requesters, nested_map, priority, layer_id,
+        );
+        request_subtree(
             commands, buf, base_url, tile, requesters, nested_map, priority, layer_id,
         );
     }
 
     if !touched {
-        remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map);
+        remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map, false);
     }
 
     tile.reset_state();
@@ -632,9 +766,8 @@ fn mark_rendered_tiles(
         })
     });
 
-    let children = match tile.children.as_mut() {
-        Some(c) => c,
-        None => return self_active,
+    let Some(children) = tile.children.as_mut() else {
+        return self_active;
     };
 
     let mut children_active = false;
@@ -665,6 +798,8 @@ fn mark_rendered_tiles(
     if !touched && !children_active {
         tile.state.are_all_children_loaded = false;
         tile.children = None;
+        // Now that the tiles derived from it are gone.
+        remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map, false);
     }
 
     self_active || children_active
@@ -680,16 +815,22 @@ fn mark_rendered_tiles(
 /// Runtime state for nested tiles (their `Cesium3dTileContent` subtree) is
 /// stored as `tile.children` and is dropped by `mark_rendered_tiles` via its
 /// out-of-touch prune (`!touched && !children_active`) — no extra work here.
+///
+/// A subtree is kept while the tile has children unless `with_children`:
+/// the tiles derived from it name it by its key.
 fn remove_resources_if_no_rendered_tile(
     commands: &mut Commands,
     tile: &mut Cesium3dTileContent,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     nested_map: &mut Cesium3dTilesNestedTreeMap,
+    with_children: bool,
 ) {
+    let has_children = tile.children.is_some();
     for slot in &mut tile.contents {
         if slot
             .rendered_tile_id
             .is_some_and(|id| rendered_tiles.contains(id))
+            || (slot.kind == ContentKind::Subtree && has_children && !with_children)
         {
             continue;
         }
@@ -700,8 +841,14 @@ fn remove_resources_if_no_rendered_tile(
             .get_entity(data_requester_id)
             .as_mut()
             .map(|e| e.insert(Deleted));
-        if slot.kind == ContentKind::Json {
-            let _ = nested_map.remove(&data_requester_id);
+        match slot.kind {
+            ContentKind::Json => {
+                let _ = nested_map.remove(&data_requester_id);
+            }
+            ContentKind::Subtree => {
+                let _ = nested_map.remove_subtree(&data_requester_id);
+            }
+            _ => {}
         }
     }
 }
@@ -725,7 +872,7 @@ pub fn mark_rendered_tiles_invisible(
     nested_map: &mut Cesium3dTilesNestedTreeMap,
 ) {
     toggle_rendered_tile_visible(rendered_tiles, tile, false, false);
-    remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map);
+    remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map, true);
 
     let children = match &mut tile.children {
         Some(c) => c,
@@ -884,6 +1031,8 @@ mod prune_tests {
             bounding_volume: None,
             transform: Transform::IDENTITY,
             geometric_error: 0.,
+            implicit: None,
+            skipped_content: false,
             state: Default::default(),
         }
     }
@@ -903,6 +1052,8 @@ mod prune_tests {
             bounding_volume: None,
             transform: Transform::IDENTITY,
             geometric_error: 0.,
+            implicit: None,
+            skipped_content: false,
             state: Default::default(),
         }
     }
@@ -1063,6 +1214,8 @@ mod prune_tests {
             bounding_volume: None,
             transform: Transform::IDENTITY,
             geometric_error: 0.,
+            implicit: None,
+            skipped_content: false,
             state: Default::default(),
         };
         root.state.touched = true;

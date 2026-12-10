@@ -354,7 +354,10 @@ fn split_chunks(bytes: &[u8]) -> Result<(&[u8], &[u8]), SubtreeError> {
         .and_then(|length| json_end.checked_add(length))
         .filter(|end| *end <= bytes.len())
         .ok_or_else(|| error("shorter than its binary chunk"))?;
-    Ok((&bytes[HEADER_LENGTH..json_end], &bytes[json_end..binary_end]))
+    Ok((
+        &bytes[HEADER_LENGTH..json_end],
+        &bytes[json_end..binary_end],
+    ))
 }
 
 #[cfg(test)]
@@ -405,16 +408,63 @@ mod tests {
 
         let root = TileCoords::ROOT;
         assert!(subtree.tile_available(QUAD, root, root.child(3)));
-        let available: Vec<_> = [root, root.child(0), root.child(1), root.child(2), root.child(3)]
-            .into_iter()
-            .map(|c| subtree.content_available(QUAD, root, c, 0))
-            .collect();
+        let available: Vec<_> = [
+            root,
+            root.child(0),
+            root.child(1),
+            root.child(2),
+            root.child(3),
+        ]
+        .into_iter()
+        .map(|c| subtree.content_available(QUAD, root, c, 0))
+        .collect();
         assert_eq!(available, [true, false, false, true, true]);
         let children: Vec<_> = (0..16)
             .map(|i| root.child(i / 4).child(i % 4))
             .filter(|c| subtree.child_subtree_available(QUAD, root, *c))
             .collect();
         assert_eq!(children, [root.child(0).child(2)]);
+    }
+
+    /// The subtrees of the CesiumJS test data, written out here: the binary
+    /// one of `ImplicitTileset` (its JSON chunk byte for byte), the JSON one
+    /// of `ImplicitTilesetWithJsonSubtree`, and that of
+    /// `ImplicitMultipleContents` once its external `availability.bin` is
+    /// packed into the binary chunk (`packSubtree`).
+    /// <https://github.com/CesiumGS/cesium/tree/49f9cfe7c2c06a853748df48f7dd11e240e541cc/Specs/Data/Cesium3DTiles/Implicit>
+    /// standard: 3D Tiles 1.1 §Subtree Binary Format, §Subtree JSON Format
+    #[test]
+    fn it_should_read_the_subtrees_of_the_cesium_test_data() {
+        let json = r#"{"tileAvailability":{"constant":1},"contentAvailability":[{"constant":1}],"childSubtreeAvailability":{"constant":0}}    "#;
+        let mut binary = b"subt".to_vec();
+        binary.extend(1u32.to_le_bytes());
+        binary.extend(120u64.to_le_bytes());
+        binary.extend(0u64.to_le_bytes());
+        binary.extend(json.as_bytes());
+        assert_eq!(binary.len(), 144);
+        let every_tile = Subtree {
+            tiles: Availability::Constant(true),
+            contents: vec![Availability::Constant(true)],
+            child_subtrees: Availability::Constant(false),
+        };
+        assert_eq!(Subtree::parse(&binary, QUAD, 2, 1).unwrap(), every_tile);
+        assert_eq!(
+            Subtree::parse(json.as_bytes(), QUAD, 2, 1).unwrap(),
+            every_tile
+        );
+
+        let packed = json!({
+            "buffers": [{ "byteLength": 8 }],
+            "bufferViews": [{ "buffer": 0, "byteOffset": 0, "byteLength": 1 }],
+            "tileAvailability": { "constant": 1 },
+            "contentAvailability": [{ "constant": 1 }, { "bitstream": 0 }],
+            "childSubtreeAvailability": { "constant": 0 }
+        });
+        let subtree = Subtree::parse(&binary_subtree(&packed, &[0x1e]), QUAD, 2, 2).unwrap();
+        // `sky` has content at level 1 only.
+        let root = TileCoords::ROOT;
+        assert!(!subtree.content_available(QUAD, root, root, 1));
+        assert!((0..4).all(|i| subtree.content_available(QUAD, root, root.child(i), 1)));
     }
 
     /// standard: 3D Tiles 1.1 §Subtree JSON Format; 3DTILES_implicit_tiling
@@ -465,7 +515,10 @@ mod tests {
             "childSubtreeAvailability": { "constant": 0 }
         });
         let e = Subtree::parse(&serde_json::to_vec(&external).unwrap(), QUAD, 1, 0);
-        assert_eq!(e.unwrap_err().to_string(), "invalid subtree: buffer 0 is external");
+        assert_eq!(
+            e.unwrap_err().to_string(),
+            "invalid subtree: buffer 0 is external"
+        );
 
         // 21 tiles need 3 bytes.
         let short = json!({
