@@ -36,9 +36,9 @@ pub(crate) fn request_hillshade_data_requester(
 
     // The hillshade array must match `tiles_len`. Filter systems clear rejected
     // slots to None (rather than removing) so layer-index alignment is preserved
-    // across frames. When a layer is added between calls, `add_order_to_tiles_layer`
-    // assigns it the highest Order, so extending with trailing Nones keeps
-    // existing layer indices intact; `delete_layer` handles shrinking.
+    // across frames. A layer added on top gets its slot from the trailing Nones;
+    // `insert_slots_of_ordered_layers` and `delete_layer` insert and remove the
+    // slots of layers below others.
     let hill_ids = leaf
         .hillshade_entity_ids
         .get_or_insert_with(|| vec![None; tiles_len]);

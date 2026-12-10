@@ -362,6 +362,73 @@ mod tests {
         urls
     }
 
+    /// A middle layer reset (its teardown, then the re-add at its old `Order`)
+    /// is requested into its own slot on a tile already loaded: slot `i`
+    /// holds the image of the layer at sorted position `i`, and the layer
+    /// above it keeps its fragment instead of being requested again.
+    #[test]
+    fn reset_of_a_middle_layer_is_requested_into_its_own_slot() {
+        use bevy_ecs::{schedule::IntoScheduleConfigs, system::RunSystemOnce};
+        let (mut app, handle) = app_with_root(TerrainTileQuadtree::new_with_linear_qt());
+        app.insert_resource(TargetHandle(handle));
+        let layer = |id: &str| {
+            let (layer, _) = raster_layer(id, 0, 20);
+            let source = navara_source::Source::RasterTile(navara_source::RasterTileSource {
+                source_id: id.to_string(),
+                url: format!("https://example.com/{id}/{{z}}/{{x}}/{{y}}.png"),
+                tms: false,
+                min_zoom: 0,
+                max_zoom: 20,
+                overscaled_max_zoom: 20,
+            });
+            (layer, source)
+        };
+        for (i, id) in ["A", "B", "C"].into_iter().enumerate() {
+            spawn_layer(&mut app, layer(id), Order(i));
+        }
+        app.add_systems(
+            Update,
+            (
+                crate::tile::system::insert_slots_of_ordered_layers,
+                run_traverse_system,
+            )
+                .chain(),
+        );
+        app.update();
+        let slot_urls = |app: &mut App| -> Vec<Option<String>> {
+            let ids = app
+                .world()
+                .resource::<RasterTileQuadtree>()
+                .qt
+                .get(handle)
+                .unwrap();
+            let ids = ids.texture_fragment_entity_ids.clone().unwrap();
+            ids.iter()
+                .map(|e| {
+                    e.and_then(|e| app.world().get::<TextureFragment>(e))
+                        .map(|t| t.url.clone())
+                })
+                .collect()
+        };
+        let before = slot_urls(&mut app);
+
+        app.world_mut()
+            .spawn(navara_layer::DeleteRasterTileLayerMarker("B".to_string()));
+        app.world_mut()
+            .run_system_once(crate::tile::system::delete_layer)
+            .unwrap();
+        app.world_mut().spawn((layer("B").0, Order(1)));
+        app.update();
+
+        let after = slot_urls(&mut app);
+        assert!(
+            after[1].as_deref().is_some_and(|u| u.contains("/B/")),
+            "slot 1 holds B: {after:?}"
+        );
+        assert_eq!(after[2], before[2], "C keeps its fragment in slot 2");
+        assert_eq!(after.len(), 3);
+    }
+
     #[test]
     fn traverse_raster_marks_root_visited_and_borrows_terrain_height() {
         let (mut app, handle) = app_with_root(terrain_qt_with_root_height(1000., -50.));
