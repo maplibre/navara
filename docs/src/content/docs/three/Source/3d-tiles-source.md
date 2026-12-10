@@ -75,7 +75,7 @@ Implicit tiling is not supported, so a tileset must describe its tile hierarchy 
 
 | Feature                                               | Support                   |
 | ----------------------------------------------------- | ------------------------- |
-| `refine` (`ADD` / `REPLACE`)                          | ✅                        |
+| `refine` (`ADD` / `REPLACE`)                          | ⚠️ a `REPLACE` tile with a child without content stays drawn over its other children |
 | Tile `transform`                                      | ⚠️ not composed right when a parent's scale differs per axis and its child is rotated |
 | b3dm `RTC_CENTER` and glTF `CESIUM_RTC`               | ✅                        |
 | `data:` URI content                                   | ✅                        |

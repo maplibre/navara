@@ -1409,6 +1409,33 @@ impl Explorer {
     }
 }
 
+/// The tiles a layer draws at `spot` once every fetch is answered.
+fn drawn_at(scene: Scene, spot: usize) -> BTreeSet<&'static str> {
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(spot);
+    explorer.keep_up(20).unwrap();
+    explorer.drawn(explorer.layers[explorer.slots[0].unwrap()].entity)
+}
+
+/// An empty tile holds back no refinement: a REPLACE parent with an empty
+/// child gives way to its other children, as when that child is drawn. As
+/// in CesiumJS, where an empty tile always lets its parent refine:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+#[test]
+#[ignore = "bug: an empty 3D Tiles tile keeps its REPLACE parent drawn over its siblings"]
+fn it_should_refine_a_replace_parent_past_an_empty_child() {
+    let full = drawn_at(Scene::spheres(false), 2);
+    assert!(full.contains("c1b") && !full.contains("c1"), "{full:?}");
+    let with_empty = Scene {
+        empty: Some("c1b"),
+        ..Scene::spheres(false)
+    };
+    let mut expected = full;
+    expected.remove("c1b");
+    assert_eq!(drawn_at(with_empty, 2), expected);
+}
+
 /// The first layer's tileset.json fails; the second layer's request is
 /// answered after that, and its tree is not built yet: only the first
 /// layer may settle without a tree.

@@ -218,6 +218,7 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
             let scene = Scene {
                 add_under_replace,
                 volume,
+                empty: None,
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;

@@ -29,6 +29,9 @@ pub(super) struct Scene {
     /// The ADD tile is `c2` under the REPLACE root, else the root itself.
     pub(super) add_under_replace: bool,
     pub(super) volume: Volume,
+    /// A tile without content, as implicit tiling makes many of. The
+    /// exploration has none: its expectation does not model them.
+    pub(super) empty: Option<&'static str>,
 }
 
 impl Scene {
@@ -36,6 +39,7 @@ impl Scene {
         Self {
             add_under_replace,
             volume: Volume::Sphere,
+            empty: None,
         }
     }
 }
@@ -52,6 +56,8 @@ pub(super) struct Spec {
     /// The content is `<name>.json`, a nested tileset whose root is the only
     /// child.
     pub(super) nested: bool,
+    /// The tile has no content.
+    empty: bool,
     pub(super) children: Vec<Spec>,
 }
 
@@ -64,6 +70,7 @@ fn leaf(name: &'static str, y_km: f64) -> Spec {
         geometric_error: 0.,
         add: false,
         nested: false,
+        empty: false,
         children: vec![],
     }
 }
@@ -77,6 +84,7 @@ fn mid(name: &'static str, y_km: f64, add: bool, children: Vec<Spec>) -> Spec {
         geometric_error: 100.,
         add,
         nested: false,
+        empty: false,
         children,
     }
 }
@@ -93,6 +101,7 @@ pub(super) fn tileset(scene: Scene) -> Spec {
         geometric_error: 1000.,
         add: !add_under_replace,
         nested: false,
+        empty: false,
         children: vec![
             mid(
                 "c0",
@@ -129,12 +138,22 @@ pub(super) fn tileset(scene: Scene) -> Spec {
         ],
     };
     root.set_volume(scene.volume);
+    if let Some(name) = scene.empty {
+        root.set_empty(name);
+    }
     root
 }
 
 impl Spec {
     fn content_uri(&self) -> String {
         format!("{}.{}", self.name, if self.nested { "json" } else { "glb" })
+    }
+
+    fn set_empty(&mut self, name: &str) {
+        self.empty |= self.name == name;
+        for child in &mut self.children {
+            child.set_empty(name);
+        }
     }
 
     fn set_volume(&mut self, volume: Volume) {
@@ -184,8 +203,10 @@ impl Spec {
             "boundingVolume": self.volume_json(),
             "geometricError": self.geometric_error,
             "refine": if self.add { "ADD" } else { "REPLACE" },
-            "content": { "uri": self.content_uri() },
         });
+        if !self.empty {
+            tile["content"] = json!({ "uri": self.content_uri() });
+        }
         if !self.nested && !self.children.is_empty() {
             let mut children = vec![];
             for child in &self.children {
