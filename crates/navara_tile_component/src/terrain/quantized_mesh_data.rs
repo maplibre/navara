@@ -51,6 +51,10 @@ impl QuantizedMeshData {
 }
 
 impl TerrainData for QuantizedMeshData {
+    fn has_height_cache(&self) -> bool {
+        self.heights_handle.is_some()
+    }
+
     fn data_requester_entity_id(&self) -> Option<Entity> {
         self.data_requester_entity_id
     }
@@ -253,5 +257,71 @@ impl TerrainData for QuantizedMeshData {
 
     fn tiling_scheme(&self) -> navara_core::TilingScheme {
         self.tiling_scheme.clone()
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use bevy_ecs::{system::SystemState, world::World};
+    use navara_buffer_store::BufferStore;
+    use navara_core::{Angle, LngLat, TileXYZ};
+    use navara_data_requester::{DataRequester, DataRequesterExtension};
+    use quantized_mesh::{
+        EdgeIndices, QuantizedMeshEncoder, QuantizedMeshHeader, QuantizedVertices,
+    };
+
+    use super::{QuantizedMeshData, TerrainData};
+    use crate::{TerrainDataRequesterMarker, TerrainTile, TileTerrainDataRequesterQuery};
+
+    /// The height cache flag follows the cache: false until a height read
+    /// decodes the mesh, true after it, false again once the data is
+    /// destroyed.
+    #[test]
+    fn the_height_cache_flag_follows_a_read_and_destroy() {
+        let mut world = World::new();
+        let mut buf = BufferStore::default();
+        // Two triangles over the tile, every vertex at 100 m.
+        let header = QuantizedMeshHeader {
+            min_height: 100.,
+            max_height: 100.,
+            ..Default::default()
+        };
+        let vertices = QuantizedVertices {
+            u: vec![0, 32767, 0, 32767],
+            v: vec![0, 0, 32767, 32767],
+            height: vec![0; 4],
+        };
+        let mesh = QuantizedMeshEncoder::new(
+            header,
+            vertices,
+            vec![0, 1, 2, 1, 3, 2],
+            EdgeIndices::default(),
+        )
+        .encode();
+        let bytes = buf.new_u8(mesh);
+        let tile = TerrainTile::new(TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+        let requester = world
+            .spawn((
+                TerrainDataRequesterMarker(Default::default()),
+                DataRequester::new(bytes, String::new(), DataRequesterExtension::Png),
+            ))
+            .id();
+        let mut state: SystemState<TileTerrainDataRequesterQuery> = SystemState::new(&mut world);
+        let requesters = state.get(&world).unwrap();
+        let mut data = QuantizedMeshData {
+            data_requester_entity_id: Some(requester),
+            ..Default::default()
+        };
+
+        assert!(!data.has_height_cache());
+        let point = LngLat {
+            lng: Angle::new(0.1),
+            lat: Angle::new(0.1),
+        };
+        let height = data.compute_height_at_point(&tile.extent, &mut buf, &requesters, &point);
+        assert!(height.is_some_and(|h| (h - 100.).abs() < 1.), "{height:?}");
+        assert!(data.has_height_cache());
+        data.destroy(&mut buf);
+        assert!(!data.has_height_cache());
     }
 }

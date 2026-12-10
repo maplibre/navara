@@ -658,7 +658,11 @@ everything else keeps unexaggerated heights:
   whose caller pads the range into the extruded volume) return exaggerated
   heights. On a change the terrain, raster and vector
   traversals rerun, and the observer and clamp systems recompute, from
-  `Res<TerrainExaggeration>::is_changed`.
+  `Res<TerrainExaggeration>::is_changed`. The drawn surface at the center of
+  the view (`measure_view_surface`) reads heights through
+  `compute_terrain_height_by_tile_handle` too, compares them with the tiles'
+  height ranges exaggerated, and measures again when the exaggeration
+  changes.
 
 Raw everywhere else is the invariant that makes this safe: worker-built
 positions, the `heights` buffers upsampling rebuilds positions from,

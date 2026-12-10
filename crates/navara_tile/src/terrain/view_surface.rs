@@ -34,6 +34,9 @@ pub struct ViewSurface {
     read_extent: Option<ReadBounds>,
     /// The terrain tiles the measurement read.
     read_tiles: Vec<TileHandle>,
+    /// The measurement passed over tiles whose heights it could not decode
+    /// within its budget, and decoded others: the next frame measures again.
+    incomplete: bool,
 }
 
 /// Growth of the distance between two samples of the march along the view
@@ -42,9 +45,9 @@ const MARCH_STEP: FloatType = 1.25;
 /// Halvings of the step the ray crossed the ground in, leaving 1/32 of it:
 /// far finer than the half zoom level draped lines are baked in steps of.
 const BISECTIONS: usize = 5;
-/// Most terrain tiles whose heights one measurement reads, which decodes them
-/// into the tile's height cache the first time.
-const MAX_HEIGHT_READ_TILES: usize = 4;
+/// Most terrain tiles whose heights one measurement decodes into their height
+/// cache; reading a tile whose cache is filled decodes nothing.
+const MAX_DECODES: usize = 4;
 /// How far (meters) the march reaches above the highest and below the lowest
 /// ground the terrain can draw, so that it has room to step where the two
 /// coincide (an exaggeration of scale 0 draws all ground at one height).
@@ -63,19 +66,21 @@ const FIRST_SAMPLE: FloatType = 1.;
 /// the step it crossed the ground in [`BISECTIONS`] times. A sample reads a
 /// tile's heights (decoding them into its cache) only where the ray lies
 /// within the tile's height range; above or below it, the range answers. It
-/// reads the heights of [`MAX_HEIGHT_READ_TILES`] tiles at most; past them,
-/// a ray within a tile's height range counts as meeting the ground there.
+/// decodes the heights of [`MAX_DECODES`] tiles at most. Past them, a tile
+/// whose height cache is empty stands as its lowest ground, and the view is
+/// measured again in the next frame, as long as the last measurement decoded
+/// some tile: a still view reaches the drawn distance within a few frames.
 ///
 /// Ground narrower than a step, about a quarter of its distance from the
 /// camera, can lie between two samples: the march then measures to the ground
 /// behind it (a 1.6 km wide ridge 12 km away is measured as the floor 24 km
 /// away, one zoom level off).
 ///
-/// It measures again only when the camera moved, the exaggeration changed, a
-/// terrain tile landed over a point the last measurement read, or a tile it
-/// read lost its mesh, so a still view costs no height read. Filling a tile's
-/// height cache changes nothing drawn, so neither the quadtree nor the buffer
-/// store is marked changed.
+/// Otherwise it measures again only when the camera moved, the exaggeration
+/// changed, a terrain tile landed over a point the last measurement read, or a
+/// tile it read lost its mesh, so a still view costs no height read. A height read
+/// fills the tile's height cache without marking the quadtree or the buffer
+/// store changed, so a measurement starts no traversal.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_view_surface(
     mut surface: ResMut<ViewSurface>,
@@ -94,7 +99,8 @@ pub fn measure_view_surface(
     };
     let pose = (*camera, *exaggeration);
     let removed = removed_meshes.read().count() > 0;
-    let stale = surface.measured != Some(pose)
+    let stale = surface.incomplete
+        || surface.measured != Some(pose)
         || surface.read_extent.is_some_and(|read| {
             landed_terrain_extents(&qt, &events, &added_meshes, &meshes)
                 .any(|landed| read.overlaps(&landed))
@@ -116,7 +122,9 @@ pub fn measure_view_surface(
         exaggeration: *exaggeration,
         points: Vec::new(),
         tiles: Vec::new(),
-        height_tiles: Vec::new(),
+        decoding: Vec::new(),
+        decoded: false,
+        passed_over: false,
     };
     let hit = view_surface_hit(camera, &mut ground);
     *surface = ViewSurface {
@@ -124,6 +132,7 @@ pub fn measure_view_surface(
         measured: Some(pose),
         read_extent: ReadBounds::of(&ground.points),
         read_tiles: ground.tiles,
+        incomplete: ground.passed_over && ground.decoded,
     };
 }
 
@@ -291,8 +300,12 @@ struct DrawnGround<'a, 'w, 's, 'q> {
     exaggeration: TerrainExaggeration,
     points: Vec<LngLat<FloatType, Radians>>,
     tiles: Vec<TileHandle>,
-    /// The tiles whose heights were read.
-    height_tiles: Vec<TileHandle>,
+    /// The tiles read while their height cache was empty.
+    decoding: Vec<TileHandle>,
+    /// A read filled a tile's height cache.
+    decoded: bool,
+    /// A tile whose heights were not decoded stood as its lowest ground.
+    passed_over: bool,
 }
 
 impl DrawnGround<'_, '_, '_, '_> {
@@ -327,23 +340,36 @@ impl DrawnGround<'_, '_, '_, '_> {
     }
 
     fn height_in(&mut self, handle: TileHandle, point: &LngLat<FloatType, Radians>) -> FloatType {
-        if !self.height_tiles.contains(&handle) {
-            self.height_tiles.push(handle);
-        }
-        compute_terrain_height_by_tile_handle(
+        let cold = !self.has_height_cache(handle);
+        let height = compute_terrain_height_by_tile_handle(
             self.qt,
             self.buf,
             self.requesters,
             &self.exaggeration,
             handle,
             point,
-        )
+        );
+        if cold {
+            if !self.decoding.contains(&handle) {
+                self.decoding.push(handle);
+            }
+            self.decoded |= self.has_height_cache(handle);
+        }
+        height
+    }
+
+    fn has_height_cache(&self, handle: TileHandle) -> bool {
+        self.qt
+            .qt
+            .get(handle)
+            .and_then(|tile| tile.terrain_data.as_ref())
+            .is_some_and(|data| data.has_height_cache())
     }
 
     /// Whether the drawn ground lies above `position`. Reads the heights of
-    /// the tile there only where `position` lies within its height range, and
-    /// only while fewer than [`MAX_HEIGHT_READ_TILES`] tiles were read; past
-    /// them, the ground counts as above.
+    /// the tile there only where `position` lies within its height range; once
+    /// [`MAX_DECODES`] tiles were decoded, a tile whose cache is empty stands
+    /// as its lowest ground, which lies below `position` there.
     fn is_above(&mut self, position: Vec3) -> bool {
         let lle = CRS::Geocentric.to_lle(WGS84_64, position, 0.);
         let point = LngLat::new(lle.lat.val(), lle.lng.val());
@@ -353,10 +379,12 @@ impl DrawnGround<'_, '_, '_, '_> {
             Some((_, _, highest)) if height >= highest => false,
             Some((_, lowest, _)) if height < lowest => true,
             Some((handle, ..))
-                if !self.height_tiles.contains(&handle)
-                    && self.height_tiles.len() >= MAX_HEIGHT_READ_TILES =>
+                if self.decoding.len() >= MAX_DECODES
+                    && !self.decoding.contains(&handle)
+                    && !self.has_height_cache(handle) =>
             {
-                true
+                self.passed_over = true;
+                false
             }
             Some((handle, ..)) => self.height_in(handle, &point) > height,
         }
@@ -387,12 +415,29 @@ mod tests {
     };
 
     /// Terrain data whose ground (unexaggerated) is `height` of the
-    /// longitude in degrees, between `range`, counting the height reads.
+    /// longitude in degrees, between `range` (none where it is NaN),
+    /// counting the height reads. With `cache`, the first read fills its
+    /// height cache, as raster-DEM and quantized-mesh data do; without it,
+    /// the cache stays empty, as when the DEM can no longer be decoded.
     #[derive(Debug, Clone)]
     struct ShapedTerrain {
         height: fn(FloatType) -> FloatType,
         range: (FloatType, FloatType),
         reads: Arc<AtomicUsize>,
+        cache: bool,
+        cached: bool,
+    }
+
+    impl ShapedTerrain {
+        fn new(height: fn(FloatType) -> FloatType, range: (FloatType, FloatType)) -> Self {
+            Self {
+                height,
+                range,
+                reads: Arc::default(),
+                cache: false,
+                cached: false,
+            }
+        }
     }
 
     impl TerrainData for ShapedTerrain {
@@ -425,14 +470,18 @@ mod tests {
             point: &LngLat<FloatType, Radians>,
         ) -> Option<FloatType> {
             self.reads.fetch_add(1, Ordering::Relaxed);
+            self.cached = self.cache;
             Some((self.height)(point.lng.val().to_degrees()))
         }
+        fn has_height_cache(&self) -> bool {
+            self.cached
+        }
         fn current_max_height(&self) -> Option<FloatType> {
-            Some(self.range.1)
+            (!self.range.1.is_nan()).then_some(self.range.1)
         }
         fn set_current_max_height(&mut self, _: FloatType) {}
         fn current_min_height(&self) -> Option<FloatType> {
-            Some(self.range.0)
+            (!self.range.0.is_nan()).then_some(self.range.0)
         }
         fn set_current_min_height(&mut self, _: FloatType) {}
         fn destroy(&mut self, _: &mut BufferStore) {}
@@ -511,10 +560,7 @@ mod tests {
 
     /// The tile app with a camera at `transform` and, with `terrain`, the
     /// root tile drawn with a mesh of that ground. Returns the height reads.
-    fn surface_app(
-        transform: Transform,
-        terrain: Option<Ground>,
-    ) -> (App, Arc<AtomicUsize>) {
+    fn surface_app(transform: Transform, terrain: Option<Ground>) -> (App, Arc<AtomicUsize>) {
         let mut app = App::new();
         app.init_resource::<EventStore>()
             .init_resource::<BufferStore>()
@@ -527,9 +573,8 @@ mod tests {
             let root = qt.qt.zero().unwrap().handle();
             let tile = qt.qt.get_mut(root).unwrap();
             tile.terrain_data = Some(Box::new(ShapedTerrain {
-                height,
-                range,
                 reads: reads.clone(),
+                ..ShapedTerrain::new(height, range)
             }));
             tile.cached_mesh_handle = Some(CachedMeshHandle {
                 vertices: 0,
@@ -771,29 +816,38 @@ mod tests {
         (x as usize, y as usize)
     }
 
-    /// Adds the tile at `coords` (and its ancestors), drawn with a mesh of
-    /// the ground `height` in `range`. Returns its handle and height reads.
+    /// Lands the tile at `coords` (creating it and its ancestors where they
+    /// do not exist yet, as the traversal does), drawn with a mesh of the
+    /// ground `height` in `range`. Returns its handle and height reads.
     fn add_tile(
         app: &mut App,
         coords: (usize, usize, usize),
         height: fn(FloatType) -> FloatType,
         range: (FloatType, FloatType),
     ) -> (TileHandle, Arc<AtomicUsize>) {
+        add_tile_with(app, coords, ShapedTerrain::new(height, range))
+    }
+
+    /// [`add_tile`] with the given terrain data.
+    fn add_tile_with(
+        app: &mut App,
+        coords: (usize, usize, usize),
+        terrain: ShapedTerrain,
+    ) -> (TileHandle, Arc<AtomicUsize>) {
         let mut qt = app.world_mut().resource_mut::<TerrainTileQuadtree>();
-        let handle = qt
-            .qt
-            .initialize_leaf(coords, &|(x, y, z)| {
-                TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
-            })
-            .unwrap();
+        let handle = match qt.qt.leaf(coords) {
+            Some(leaf) => leaf.handle(),
+            None => qt
+                .qt
+                .initialize_leaf(coords, &|(x, y, z)| {
+                    TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+                })
+                .unwrap(),
+        };
         link_to_parents(&mut qt, coords);
         let tile = qt.qt.get_mut(handle).unwrap();
-        let reads = Arc::new(AtomicUsize::new(0));
-        tile.terrain_data = Some(Box::new(ShapedTerrain {
-            height,
-            range,
-            reads: reads.clone(),
-        }));
+        let reads = terrain.reads.clone();
+        tile.terrain_data = Some(Box::new(terrain));
         tile.cached_mesh_handle = Some(CachedMeshHandle {
             vertices: 0,
             indices: 0,
@@ -882,33 +936,146 @@ mod tests {
         }
     }
 
-    /// Where the view ray runs within the height range of many tiles, the
-    /// heights of [`MAX_HEIGHT_READ_TILES`] of them at most are read.
-    #[test]
-    fn a_measurement_reads_the_heights_of_a_few_tiles_at_most() {
-        // Looking east at a grazing pitch over level-14 tiles whose height
-        // range reaches above the camera, so that every sample lies within
-        // a tile's range; the ray meets the ground about 57 km away, a few
-        // dozen tiles on.
+    fn ground_1000(_: FloatType) -> FloatType {
+        1000.
+    }
+
+    /// The tile app with a camera at `transform` over level-14 tiles from
+    /// lng 138.6 to 139.4 around [`LAT`], each `terrain`. Returns each
+    /// tile's height reads.
+    fn tiled_app(transform: Transform, terrain: ShapedTerrain) -> (App, Vec<Arc<AtomicUsize>>) {
         const Z: usize = 14;
-        let (mut app, _) = surface_app(camera(138.6, 3000., 90., -3.), None);
+        let (mut app, _) = surface_app(transform, None);
         let (x0, y) = tile_coords(138.6, LAT, Z);
         let (x1, _) = tile_coords(139.4, LAT, Z);
         let mut reads = Vec::new();
         for x in x0..=x1 {
             for y in y - 1..=y + 1 {
-                reads.push(add_tile(&mut app, (x, y, Z), flat_ground, (0., 5000.)).1);
+                let terrain = ShapedTerrain {
+                    reads: Arc::default(),
+                    ..terrain.clone()
+                };
+                reads.push(add_tile_with(&mut app, (x, y, Z), terrain).1);
             }
         }
-        assert!(distance(&mut app).is_some());
-        let read = reads
+        (app, reads)
+    }
+
+    fn tiles_read(reads: &[Arc<AtomicUsize>]) -> usize {
+        reads
             .iter()
             .filter(|count| count.load(Ordering::Relaxed) > 0)
-            .count();
-        assert!(
-            (1..=MAX_HEIGHT_READ_TILES).contains(&read),
-            "{read} tiles read"
-        );
+            .count()
+    }
+
+    /// Where the view ray meets the ellipsoid moved to `height`: the drawn
+    /// distance over level ground at that height.
+    fn level_ground_distance(transform: &Transform, height: FloatType) -> FloatType {
+        let ray = Ray {
+            origin: transform.translation,
+            direction: transform.forward(),
+        };
+        ray_ellipsoid(&ray, WGS84_64.offset(height)).start
+    }
+
+    /// Where a low view ray runs within the height range of many tiles, a
+    /// frame decodes the heights of [`MAX_DECODES`] tiles at most, and a still
+    /// view measures again each frame until it reaches the drawn distance
+    /// (within 1%), then reads nothing more. No frame on the way measures a
+    /// distance shorter than the drawn one. The cases, with the frames they
+    /// take: 3,000 m at -5 degrees over ground at 1,000 m in tiles ranging to
+    /// 3,200 m (3); 3,000 m at -3 degrees over ground at 0 in tiles ranging to
+    /// 5,000 m (4); 8,000 m at -20 degrees over ground at 0 in tiles without a
+    /// height range (2).
+    #[test]
+    fn a_still_view_decodes_a_few_tiles_a_frame_and_reaches_the_drawn_distance() {
+        for (height, pitch, ground, range, ground_height, max_frames) in [
+            (
+                3000.,
+                -5.,
+                ground_1000 as fn(FloatType) -> FloatType,
+                (1000., 3200.),
+                1000.,
+                3,
+            ),
+            (3000., -3., flat_ground, (0., 5000.), 0., 4),
+            (
+                8000.,
+                -20.,
+                flat_ground,
+                (FloatType::NAN, FloatType::NAN),
+                0.,
+                2,
+            ),
+        ] {
+            let transform = camera(138.6, height, 90., pitch);
+            let terrain = ShapedTerrain {
+                cache: true,
+                ..ShapedTerrain::new(ground, range)
+            };
+            let (mut app, reads) = tiled_app(transform, terrain);
+            let expected = level_ground_distance(&transform, ground_height);
+            let mut frames = 0;
+            loop {
+                let before = tiles_read(&reads);
+                app.update();
+                frames += 1;
+                let measured = surface(&mut app).map(|(distance, _)| distance);
+                assert!(
+                    measured.is_none_or(|distance| distance >= 0.99 * expected),
+                    "pitch {pitch}: frame {frames} measured {measured:?} of {expected}"
+                );
+                assert!(
+                    tiles_read(&reads) - before <= MAX_DECODES,
+                    "pitch {pitch}: frame {frames} decoded {} tiles",
+                    tiles_read(&reads) - before
+                );
+                if !app.world().resource::<ViewSurface>().incomplete {
+                    break;
+                }
+                assert!(frames < 50, "pitch {pitch}: no end");
+            }
+            let measured = surface(&mut app).map(|(distance, _)| distance);
+            assert_near(measured, expected, 1e-2);
+            assert!(frames <= max_frames, "pitch {pitch}: {frames} frames");
+            let total: usize = reads
+                .iter()
+                .map(|count| count.load(Ordering::Relaxed))
+                .sum();
+            app.update();
+            app.update();
+            let after: usize = reads
+                .iter()
+                .map(|count| count.load(Ordering::Relaxed))
+                .sum();
+            assert_eq!(
+                after, total,
+                "pitch {pitch}: a converged still view reads again"
+            );
+        }
+    }
+
+    /// Tiles whose heights never decode do not keep a still view measuring:
+    /// once a measurement decoded nothing, the next frame reads nothing.
+    #[test]
+    fn tiles_that_never_decode_do_not_keep_a_still_view_measuring() {
+        let transform = camera(138.6, 3000., 90., -3.);
+        let (mut app, reads) = tiled_app(transform, ShapedTerrain::new(flat_ground, (0., 5000.)));
+        app.update();
+        assert!((1..=MAX_DECODES).contains(&tiles_read(&reads)));
+        assert!(!app.world().resource::<ViewSurface>().incomplete);
+        let total: usize = reads
+            .iter()
+            .map(|count| count.load(Ordering::Relaxed))
+            .sum();
+        for _ in 0..5 {
+            app.update();
+        }
+        let after: usize = reads
+            .iter()
+            .map(|count| count.load(Ordering::Relaxed))
+            .sum();
+        assert_eq!(after, total);
     }
 
     fn cliff_camera(height: FloatType) -> Transform {
@@ -948,11 +1115,8 @@ mod tests {
     fn set_root_terrain(app: &mut App, height: fn(FloatType) -> FloatType, level: FloatType) {
         let mut qt = app.world_mut().resource_mut::<TerrainTileQuadtree>();
         let root = qt.qt.zero().unwrap().handle();
-        qt.qt.get_mut(root).unwrap().terrain_data = Some(Box::new(ShapedTerrain {
-            height,
-            range: (level, level),
-            reads: Arc::default(),
-        }));
+        qt.qt.get_mut(root).unwrap().terrain_data =
+            Some(Box::new(ShapedTerrain::new(height, (level, level))));
     }
 
     fn root_handle(app: &App) -> TileHandle {
@@ -1022,7 +1186,9 @@ mod tests {
             exaggeration: *exaggeration,
             points: Vec::new(),
             tiles: Vec::new(),
-            height_tiles: Vec::new(),
+            decoding: Vec::new(),
+            decoded: false,
+            passed_over: false,
         };
         view_surface_hit(&camera, &mut ground)
     }
@@ -1038,71 +1204,85 @@ mod tests {
     /// Keeping the last measurement changes nothing: after any sequence of
     /// camera moves, tiles landing over the view or elsewhere, tiles losing
     /// their mesh, exaggeration changes and frames where nothing happens,
-    /// the kept surface equals a fresh measurement. Fixed seed, 300 steps.
+    /// the kept surface equals a fresh measurement. 25 fixed seeds of 120
+    /// steps; each kind of step is reached at least 100 times.
     #[test]
     fn the_kept_measurement_equals_a_fresh_one() {
-        let mut seed: u64 = 0x5eed_1234_abcd_0001;
-        let mut next = move || {
-            seed = seed
-                .wrapping_mul(6_364_136_223_846_793_005)
-                .wrapping_add(1_442_695_040_888_963_407);
-            (seed >> 11) as FloatType / (1u64 << 53) as FloatType
-        };
-        let (mut app, _) =
-            surface_app(camera(138.6, 200., 0., -30.), Some((cliff, (-1500., 100.))));
         let grounds: [Ground; 3] = [
             (floor, (FLOOR, 0.)),
             (deep, (-2500., -2500.)),
             (high, (0., 300.)),
         ];
-        let mut landed: Vec<(TileHandle, Entity)> = Vec::new();
-        for step in 0..300 {
-            match (next() * 5.) as usize {
-                0 => move_camera(
-                    &mut app,
-                    camera(
-                        138.55 + 0.1 * next(),
-                        20. + 5000. * next(),
-                        360. * next(),
-                        -90. + 85. * next(),
-                    ),
-                ),
-                1 => {
-                    let lng = 138.55 + 0.1 * next();
-                    let lat = LAT - 0.03 + 0.06 * next();
-                    let z = 12 + (next() * 4.) as usize;
-                    let (x, y) = tile_coords(lng, lat, z);
-                    let (height, range) = grounds[(next() * 3.) as usize];
-                    let (handle, _) = add_tile(&mut app, (x, y, z), height, range);
-                    let marker = app
-                        .world_mut()
-                        .spawn(TileMeshMarker {
-                            handle,
-                            ready_parent_tile_handle: None,
-                        })
-                        .id();
-                    landed.push((handle, marker));
-                }
-                2 if !landed.is_empty() => {
-                    let (handle, marker) =
-                        landed.swap_remove((next() * landed.len() as FloatType) as usize);
-                    app.world_mut()
-                        .resource_mut::<TerrainTileQuadtree>()
-                        .qt
-                        .get_mut(handle)
-                        .unwrap()
-                        .cached_mesh_handle = None;
-                    app.world_mut().despawn(marker);
-                }
-                3 => {
-                    *app.world_mut().resource_mut::<TerrainExaggeration>() =
-                        TerrainExaggeration::new(0.5 + 2.5 * next(), -1000. + 2000. * next());
-                }
-                _ => {}
+        // Steps of each kind: camera moves, landings, mesh losses,
+        // exaggeration changes, frames where nothing happens.
+        let mut reached = [0usize; 5];
+        for run in 0..25u64 {
+            let mut seed: u64 = 0x5eed_1234_abcd_0001 ^ run.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut next = move || {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 11) as FloatType / (1u64 << 53) as FloatType
+            };
+            let (mut app, _) =
+                surface_app(camera(138.6, 200., 0., -30.), Some((cliff, (-1500., 100.))));
+            let mut landed: Vec<(TileHandle, Entity)> = Vec::new();
+            for step in 0..120 {
+                let kind = match (next() * 5.) as usize {
+                    0 => {
+                        move_camera(
+                            &mut app,
+                            camera(
+                                138.55 + 0.1 * next(),
+                                20. + 5000. * next(),
+                                360. * next(),
+                                -90. + 85. * next(),
+                            ),
+                        );
+                        0
+                    }
+                    1 => {
+                        let lng = 138.55 + 0.1 * next();
+                        let lat = LAT - 0.03 + 0.06 * next();
+                        let z = 12 + (next() * 4.) as usize;
+                        let (x, y) = tile_coords(lng, lat, z);
+                        let (height, range) = grounds[(next() * 3.) as usize];
+                        let (handle, _) = add_tile(&mut app, (x, y, z), height, range);
+                        let marker = app
+                            .world_mut()
+                            .spawn(TileMeshMarker {
+                                handle,
+                                ready_parent_tile_handle: None,
+                            })
+                            .id();
+                        landed.push((handle, marker));
+                        1
+                    }
+                    2 if !landed.is_empty() => {
+                        let (handle, marker) =
+                            landed.swap_remove((next() * landed.len() as FloatType) as usize);
+                        app.world_mut()
+                            .resource_mut::<TerrainTileQuadtree>()
+                            .qt
+                            .get_mut(handle)
+                            .unwrap()
+                            .cached_mesh_handle = None;
+                        app.world_mut().despawn(marker);
+                        2
+                    }
+                    3 => {
+                        *app.world_mut().resource_mut::<TerrainExaggeration>() =
+                            TerrainExaggeration::new(0.5 + 2.5 * next(), -1000. + 2000. * next());
+                        3
+                    }
+                    _ => 4,
+                };
+                reached[kind] += 1;
+                app.update();
+                let kept = app.world().resource::<ViewSurface>().hit;
+                assert_eq!(kept, fresh_measurement(&mut app), "run {run}, step {step}");
             }
-            app.update();
-            let kept = app.world().resource::<ViewSurface>().hit;
-            assert_eq!(kept, fresh_measurement(&mut app), "step {step}");
         }
+        assert!(reached.iter().all(|&n| n >= 100), "{reached:?}");
     }
 }
