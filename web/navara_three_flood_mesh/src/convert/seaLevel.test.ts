@@ -1,23 +1,16 @@
 // @vitest-environment node
-// The engine's WASM, which samples the water mask, is read as Node reads it.
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { sampleTimeSeriesFlood } from "../sample";
 import { loadTimeSeriesFlood } from "../series";
 import { classic } from "../testing/netcdfFiles";
-import {
-  quantizedMeshTile,
-  serveQuantizedMesh,
-  tmsTileOf,
-} from "../testing/quantizedMeshTiles";
 
 import { Ellipsoid, VerticalDatum } from "./datum";
-import { convertMesh, sampleMesh } from "./mesh";
+import { convertMesh } from "./mesh";
 import { convertPolygons } from "./polygons";
-import { convertRasters, sampleRasters } from "./rasters";
+import { convertRasters } from "./rasters";
 import type { SeaDepth } from "./seaLevel";
 import type { TerrainPosition } from "./terrain";
-import type { WaterMask } from "./waterMask";
 
 const SEA_LEVEL = 1;
 
@@ -98,7 +91,6 @@ const expectDepths = (
 
 afterEach(() => {
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 
 /**
@@ -272,7 +264,7 @@ describe("seaLevel", () => {
     ["no depth", undefined],
     ["too small a depth", "surface"],
   ] as const)(
-    "takes every cell below the sea level as sea without a water mask, warning once that land among them gets %s with seaDepth %s",
+    "takes every cell below the sea level as sea, warning once that land among them gets %s with seaDepth %s",
     async (consequence, seaDepth) => {
       const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
       await convertRasters({
@@ -286,7 +278,7 @@ describe("seaLevel", () => {
         datum: new Ellipsoid(),
       });
       expect(warn).toHaveBeenCalledTimes(1);
-      expect(warn.mock.calls[0][0]).toContain("waterMask");
+      expect(warn.mock.calls[0][0]).toContain("taken as the sea");
       expect(warn.mock.calls[0][0]).toMatch(/\b2 cells below the sea level\b/);
       expect(warn.mock.calls[0][0]).toContain(`gets ${consequence}.`);
     },
@@ -680,468 +672,15 @@ describe("seaLevel", () => {
       },
     );
 
-    it("a water mask without the sea level", async () => {
-      await expect(
-        convertRasters({
-          ...options,
-          ground: raster("ground.nc", [-10, 2]),
-          waterMask: {
-            type: "quantized-mesh",
-            url: "https://qm/{z}/{x}/{y}.terrain",
-          },
-        }),
-      ).rejects.toThrow(/waterMask needs the seaLevel/);
-    });
-  });
-});
-
-describe("waterMask", () => {
-  // Cells 0.022° apart, each column in a z14 tile of its own, in two rows of
-  // one tile row: the south row in the tile's southern half, the north row in
-  // its northern half.
-  const COLUMNS = [139.005, 139.027, 139.049, 139.071];
-  const ROWS = [34.994, 34.999];
-  const NORTH_HALF_WATER = (() => {
-    const mask = new Uint8Array(256 * 256);
-    // Rows from the north: the northern half water.
-    mask.fill(255, 0, 128 * 256);
-    return mask;
-  })();
-  // Per column, its tile's mask: land, water, the northern half water, none.
-  const MASKS = [0, 255, NORTH_HALF_WATER, undefined];
-  /**
-   * Per cell, by column and row: ground, level and the depth stored, none on
-   * the sea.
-   */
-  const MASKED_CELLS: [number, number, number, number, number | undefined][] = [
-    // Land below the sea level, behind a seawall: above the ground.
-    [0, 0, -5, 2, 7],
-    // A lake above the sea level: above the ground.
-    [1, 0, 3, 4, 1],
-    // The sea: none.
-    [1, 1, -5, 2, undefined],
-    [2, 1, -5, 2, undefined],
-    [2, 0, -5, 2, 7],
-    // No mask in the tile: by the ground alone, the sea.
-    [3, 0, -5, 2, undefined],
-  ];
-
-  const serve = () =>
-    serveQuantizedMesh(
-      Object.fromEntries(
-        COLUMNS.map((lng, k) => {
-          const { x, y } = tmsTileOf(lng, ROWS[0], 14);
-          return [`14/${x}/${y}`, quantizedMeshTile(MASKS[k])];
-        }),
-      ),
-    );
-
-  const QUANTIZED_MESH: WaterMask = {
-    type: "quantized-mesh",
-    url: "https://qm/{z}/{x}/{y}.terrain",
-  };
-
-  const convert = (store: Store, waterMask = QUANTIZED_MESH) =>
-    convertRasters({
-      inputs: [
-        {
-          name: "flood_0.csv",
-          read: () =>
-            [
-              "lng,lat,level,ground",
-              ...MASKED_CELLS.map(
-                ([c, r, ground, level]) =>
-                  `${COLUMNS[c]},${ROWS[r]},${level},${ground}`,
-              ),
-            ].join("\n"),
-        },
-      ],
-      center: ["lng", "lat"],
-      level: "level",
-      ground: "ground",
-      seaLevel: SEA_LEVEL,
-      waterMask,
-      output: store,
-      timePattern: /_(\d+)\.csv$/,
-      epoch: new Date(0),
-      datum: new Ellipsoid(),
-    });
-
-  it("takes as sea the cells below the sea level the mask says are water", async () => {
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    serve();
-    const store: Store = new Map();
-    await convert(store);
-    const series = await loadTimeSeriesFlood({ store });
-    // To the centimeter the depth is stored at.
-    const stored = MASKED_CELLS.map(([c, r]) => {
-      const depth = sampleTimeSeriesFlood(
-        series,
-        { lng: COLUMNS[c], lat: ROWS[r] },
-        0,
-      )?.properties.depth;
-      return depth === undefined ? undefined : Math.round(depth * 100) / 100;
-    });
-    expect(stored).toEqual(MASKED_CELLS.map(([, , , , depth]) => depth));
-    // The cell whose tile has no mask is counted.
-    expect(warn).toHaveBeenCalledTimes(1);
-    expect(warn.mock.calls[0][0]).toMatch(/\b1 cell below the sea level\b/);
-    expect(warn.mock.calls[0][0]).toContain("no water mask");
-  });
-
-  it("reads the tiles at the layer's maxzoom, asking for the water mask", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const requests = serve();
-    await convert(new Map());
-    expect(requests[0].url).toBe("https://qm/layer.json");
-    const tiles = requests.slice(1);
-    expect(tiles.map(({ url }) => url).sort()).toEqual(
-      COLUMNS.map((lng) => {
-        const { x, y } = tmsTileOf(lng, ROWS[0], 14);
-        return `https://qm/14/${x}/${y}.terrain?extensions=watermask`;
-      }).sort(),
-    );
-    for (const { accept } of tiles) {
-      expect(accept).toMatch(
-        /^application\/vnd\.quantized-mesh;extensions=watermask\b/,
-      );
-    }
-  });
-
-  it("sends its token with the layer and tile requests", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const requests = serve();
-    await convert(new Map(), { ...QUANTIZED_MESH, token: "secret" });
-    expect(requests.length).toBe(1 + COLUMNS.length);
-    for (const { url, authorization } of requests) {
-      expect({ url, authorization }).toEqual({
-        url,
-        authorization: "Bearer secret",
-      });
-    }
-  });
-
-  it("reads the tiles at the maxZoom given, without the layer", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    // The z13 tiles holding the cells.
-    const tiles = Object.fromEntries(
-      COLUMNS.map((lng) => {
-        const { x, y } = tmsTileOf(lng, ROWS[0], 13);
-        return [`13/${x}/${y}`, quantizedMeshTile(255)];
-      }),
-    );
-    const requests = serveQuantizedMesh(tiles);
-    await convert(new Map(), { ...QUANTIZED_MESH, maxZoom: 13 });
-    expect(requests.map(({ url }) => url).sort()).toEqual(
-      Object.keys(tiles)
-        .map((address) => `https://qm/${address}.terrain?extensions=watermask`)
-        .sort(),
-    );
-  });
-
-  it.each([
-    [
-      "a layer without the water mask extension",
-      { maxzoom: 14, extensions: ["octvertexnormals"] },
-      /no watermask extension/,
-    ],
-    [
-      "a layer without its maxzoom",
-      { extensions: ["watermask"] },
-      /has no maxzoom; give the waterMask its maxZoom/,
-    ],
-  ])("refuses %s", async (_, layer, error) => {
-    serveQuantizedMesh({}, layer);
-    await expect(convert(new Map())).rejects.toThrow(error);
-  });
-
-  it("asks for the maxZoom of a layer it cannot read", async () => {
-    vi.stubGlobal("fetch", () =>
-      Promise.resolve(new Response(null, { status: 404 })),
-    );
-    await expect(convert(new Map())).rejects.toThrow(
-      /layer\.json failed: 404; give the waterMask its maxZoom/,
-    );
-  });
-
-  it("refuses a tile that is not quantized-mesh", async () => {
-    const { x, y } = tmsTileOf(COLUMNS[0], ROWS[0], 14);
-    serveQuantizedMesh({ [`14/${x}/${y}`]: new Uint8Array([1, 2, 3]) });
-    await expect(convert(new Map())).rejects.toThrow(
-      new RegExp(
-        `14/${x}/${y}\\.terrain\\?extensions=watermask is not quantized-mesh`,
-      ),
-    );
-  });
-
-  it("refuses a water mask of another source type", async () => {
-    await expect(
-      convert(new Map(), {
-        ...QUANTIZED_MESH,
-        type: "raster-dem" as "quantized-mesh",
-      }),
-    ).rejects.toThrow(/waterMask must be a "quantized-mesh" source/);
-  });
-
-  it.each([
-    ["given", { maxZoom: 3, minZoom: 5 }, {}],
-    ["read from the layer", { minZoom: 15 }, undefined],
-  ])("refuses a minZoom above the maxZoom %s", async (_, zooms, layer) => {
-    serveQuantizedMesh({}, layer);
-    await expect(
-      convert(new Map(), { ...QUANTIZED_MESH, ...zooms }),
-    ).rejects.toThrow(
-      /The waterMask minZoom (5|15) is above its maxZoom (3|14)\./,
-    );
-  });
-
-  it.each([
-    ["minZoom", { minZoom: -1, maxZoom: 14 }, undefined, "-1"],
-    ["maxZoom", { maxZoom: Number.NaN }, undefined, "NaN"],
-    ["maxZoom", { maxZoom: 1.5 }, undefined, "1.5"],
-    ["maxZoom", {}, { maxzoom: 1.5, extensions: ["watermask"] }, "1.5"],
-  ])(
-    "refuses a %s that is not a non-negative integer (%j, layer %j)",
-    async (key, zooms, layer, value) => {
-      serveQuantizedMesh({}, layer);
-      await expect(
-        convert(new Map(), { ...QUANTIZED_MESH, ...zooms }),
-      ).rejects.toThrow(
-        `The waterMask ${key} ${value} is not a non-negative integer.`,
-      );
-    },
-  );
-
-  it.each(["/terrain/{z}/{x}/{y}.terrain", "https://[qm/{z}/{x}/{y}.terrain"])(
-    "refuses the url %s that is not absolute",
-    async (url) => {
-      await expect(
-        convert(new Map(), { ...QUANTIZED_MESH, url }),
-      ).rejects.toThrow(`The waterMask url ${url} is not an absolute URL.`);
-    },
-  );
-
-  it("refuses a bad layer before reading the CSV input", async () => {
-    serveQuantizedMesh({}, { maxzoom: 14, extensions: [] });
-    const read = vi.fn(() => {
-      throw new Error("read");
-    });
-    await expect(
-      convertRasters({
-        inputs: [{ name: "flood_0.csv", read }],
-        center: ["lng", "lat"],
-        level: "level",
-        ground: "ground",
-        seaLevel: SEA_LEVEL,
-        waterMask: QUANTIZED_MESH,
-        output: new Map(),
-        timePattern: /_(\d+)\.csv$/,
-        epoch: new Date(0),
-        datum: new Ellipsoid(),
-      }),
-    ).rejects.toThrow(/no watermask extension/);
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it("refuses a bad layer before reading the netCDF mesh", async () => {
-    serveQuantizedMesh({}, { maxzoom: 14, extensions: [] });
-    const read = vi.fn(() => {
-      throw new Error("read");
-    });
-    await expect(
-      convertMesh({
-        input: { name: "a.sww", read },
-        seaLevel: SEA_LEVEL,
-        waterMask: QUANTIZED_MESH,
-        resolution: 2,
-        output: new Map(),
-        epoch: new Date(0),
-        datum: new Ellipsoid(),
-      }),
-    ).rejects.toThrow(/no watermask extension/);
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it("refuses a bad layer before reading the CZML", async () => {
-    serveQuantizedMesh({}, { maxzoom: 14, extensions: [] });
-    const read = vi.fn(() => {
-      throw new Error("read");
-    });
-    await expect(
-      convertPolygons({
-        input: { name: "flood.czml", read },
-        terrain: (positions) =>
-          Promise.resolve(positions.map(() => ({ height: 0 }))),
-        seaLevel: SEA_LEVEL,
-        waterMask: QUANTIZED_MESH,
-        output: new Map(),
-      }),
-    ).rejects.toThrow(/no watermask extension/);
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it("refuses a sea level that is not a number before reading the input", async () => {
-    const read = vi.fn(() => {
-      throw new Error("read");
-    });
-    await expect(
-      convertRasters({
-        inputs: [{ name: "flood_0.csv", read }],
-        center: ["lng", "lat"],
-        level: "level",
-        ground: "ground",
-        seaLevel: Number.NaN,
-        output: new Map(),
-        timePattern: /_(\d+)\.csv$/,
-        epoch: new Date(0),
-        datum: new Ellipsoid(),
-      }),
-    ).rejects.toThrow(/seaLevel NaN is not a height/);
-    expect(read).not.toHaveBeenCalled();
-  });
-
-  it("refuses a url without the tile placeholders", async () => {
-    await expect(
-      convert(new Map(), { ...QUANTIZED_MESH, url: "https://qm/terrain" }),
-    ).rejects.toThrow(/https:\/\/qm\/terrain lacks \{z\}, \{x\}, \{y\}/);
-  });
-
-  it("reads the layer beside the tiles, keeping only a query without placeholders", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const requests = serveQuantizedMesh({});
-    await convert(new Map(), {
-      ...QUANTIZED_MESH,
-      url: "https://qm/tiles?z={z}&x={x}&y={y}&key=abc",
-    }).catch(() => {});
-    expect(requests[0].url).toBe("https://qm/layer.json?key=abc");
-  });
-
-  it("refuses a bad layer before reading any step", async () => {
-    serveQuantizedMesh({}, { maxzoom: 14, extensions: [] });
-    const step = vi.fn(() => ({ levels: [1.5, 3], fields: {} }));
-    await expect(
-      sampleRasters(
-        {
-          source: "spy",
-          width: 2,
-          height: 1,
-          x0: lngOf(0),
-          y0: LAT,
-          dx: 1e-4,
-          dy: 1e-4,
-          ground: [-10, 2],
-          times: [0],
-          step,
-        },
-        {
-          output: new Map(),
-          seaLevel: SEA_LEVEL,
-          waterMask: QUANTIZED_MESH,
-          datum: new Ellipsoid(),
-        },
-      ),
-    ).rejects.toThrow(/no watermask extension/);
-    expect(step).not.toHaveBeenCalled();
-  });
-
-  it("refuses a bad layer before reading any step of a mesh", async () => {
-    serveQuantizedMesh({}, { maxzoom: 14, extensions: [] });
-    const step = vi.fn(() => ({
-      index: [0, 1, 2],
-      levels: [1, 1, 1],
-      properties: {},
-    }));
-    await expect(
-      sampleMesh(
-        {
-          source: "spy",
-          x: [139, 139.001, 139],
-          y: [35, 35, 35.001],
-          faces: {
-            starts: Int32Array.from([0, 3]),
-            nodes: Int32Array.from([0, 1, 2]),
-          },
-          valuesOn: "nodes",
-          ground: [-10, -10, -10],
-          times: [0],
-          step,
-        },
-        {
-          output: new Map(),
-          resolution: 10,
-          seaLevel: SEA_LEVEL,
-          waterMask: QUANTIZED_MESH,
-          datum: new Ellipsoid(),
-        },
-      ),
-    ).rejects.toThrow(/no watermask extension/);
-    expect(step).not.toHaveBeenCalled();
-  });
-});
-
-describe("waterMask on meshes and polygons", () => {
-  /** Serves a tile of land wherever `CELLS` lie, at z14 of `layer.json`. */
-  const serveLand = () => {
-    const { x, y } = tmsTileOf(lngOf(0), LAT, 14);
-    serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
-  };
-  const LAND: WaterMask = {
-    type: "quantized-mesh",
-    url: "https://qm/{z}/{x}/{y}.terrain",
-  };
-
-  it("tells the sea by the mask on a mesh", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    serveLand();
-    const store: Store = new Map();
-    await convertMesh({
-      input: sww(),
-      seaLevel: SEA_LEVEL,
-      waterMask: LAND,
-      resolution: 2,
-      output: store,
-      epoch: new Date(0),
-      datum: new Ellipsoid(),
-    });
-    // Below the sea level, but land by the mask: above the ground.
-    expect((await depthsOf(store))[0]).toBeCloseTo(11.5, 2);
-  });
-
-  it("tells the sea by the mask on polygons", async () => {
-    vi.spyOn(console, "warn").mockImplementation(() => {});
-    const { x, y } = tmsTileOf(139.0005, 35.0005, 14);
-    serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
-    const store: Store = new Map();
-    await convertPolygons({
-      input: {
-        name: "flood.czml",
-        read: () =>
-          JSON.stringify([
-            { id: "document", version: "1.0" },
-            {
-              id: "a",
-              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
-              polygon: {
-                positions: {
-                  cartographicDegrees: [
-                    139, 35, 1.5, 139.001, 35, 1.5, 139.001, 35.001, 1.5, 139,
-                    35.001, 1.5, 139, 35, 1.5,
-                  ],
-                },
-              },
-            },
-          ]),
+    it.each(BEFORE_READING)(
+      "a sea level that is not a number before reading %s",
+      async (_, convert) => {
+        const read = throwingRead();
+        await expect(convert(read, { seaLevel: Number.NaN })).rejects.toThrow(
+          /seaLevel NaN is not a height/,
+        );
+        expect(read).not.toHaveBeenCalled();
       },
-      terrain: (positions) =>
-        Promise.resolve(positions.map(() => ({ height: -10 }))),
-      seaLevel: SEA_LEVEL,
-      waterMask: LAND,
-      output: store,
-    });
-    const series = await loadTimeSeriesFlood({ store });
-    expect(
-      sampleTimeSeriesFlood(series, { lng: 139.0005, lat: 35.0005 }, 0)
-        ?.properties.depth,
-    ).toBeCloseTo(11.5, 2);
+    );
   });
 });

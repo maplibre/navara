@@ -23,11 +23,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ClosableStore, main } from "./cli";
 import { sampleTimeSeriesFlood } from "./sample";
 import { loadTimeSeriesFlood } from "./series";
-import {
-  quantizedMeshTile,
-  serveQuantizedMesh,
-  tmsTileOf,
-} from "./testing/quantizedMeshTiles";
 
 // Moving a finished conversion into place fails while this is set.
 const moving = vi.hoisted(() => ({ fails: false }));
@@ -271,18 +266,6 @@ describe("navara-flood-zarr", () => {
     ],
     [
       {
-        seaLevel: 1,
-        waterMask: {
-          type: "quantized-mesh",
-          url: "https://example.com/{z}/{x}/{y}.terrain",
-          maxzoom: 14,
-        },
-      },
-      '"maxzoom"',
-      '"maxZoom"',
-    ],
-    [
-      {
         terrain: {
           type: "raster-dem",
           url: "https://example.com/{z}/{x}/{y}.png",
@@ -314,8 +297,7 @@ describe("navara-flood-zarr", () => {
   );
 
   describe("with a sea level", () => {
-    // One cell whose ground is below the sea level: the sea by its ground
-    // alone, land by a water mask of land.
+    // One cell whose ground is below the sea level: the sea.
     const LNG = 139.0005;
     const LAT = 35.0005;
     const SEA = {
@@ -332,7 +314,6 @@ describe("navara-flood-zarr", () => {
       }
       writeFileSync(join(dir, "sea_0m.csv"), rows.join("\n"));
     });
-    afterEach(() => vi.unstubAllGlobals());
 
     const depth = async () =>
       sampleTimeSeriesFlood(
@@ -344,14 +325,10 @@ describe("navara-flood-zarr", () => {
     it("stores no depth on the sea by default", async () => {
       const run = await runCli([writeConfig(SEA)], dir);
       expect(run).toMatchObject({ code: 0 });
-      expect(run.stderr).toContain("waterMask");
+      expect(run.stderr).toContain("taken as the sea");
       expect(await depth()).toBeUndefined();
     });
 
-    const LAND_MASK = {
-      type: "quantized-mesh",
-      url: "https://qm/{z}/{x}/{y}.terrain",
-    };
     /** The depth stored inside the cells' square. */
     const depthInside = async () =>
       sampleTimeSeriesFlood(
@@ -435,46 +412,6 @@ describe("navara-flood-zarr", () => {
         );
         expect(run).toMatchObject({ code: 0 });
         expect(await depthInside()).toBeCloseTo(1, 2);
-      },
-    );
-
-    it("tells the sea by the water mask of quantized-mesh terrain, with its token", async () => {
-      const { x, y } = tmsTileOf(LNG, LAT, 14);
-      const requests = serveQuantizedMesh({
-        [`14/${x}/${y}`]: quantizedMeshTile(0),
-      });
-      const run = await runCli(
-        [
-          writeConfig({
-            ...SEA,
-            waterMask: {
-              type: "quantized-mesh",
-              url: "https://qm/{z}/{x}/{y}.terrain",
-              token: "secret",
-            },
-          }),
-        ],
-        dir,
-      );
-      expect(run).toMatchObject({ code: 0 });
-      expect(await depth()).toBeCloseTo(7, 2);
-      expect(requests.map(({ authorization }) => authorization)).toEqual([
-        "Bearer secret",
-        "Bearer secret",
-      ]);
-    });
-
-    it.each(["mesh", "polygons"] as const)(
-      "passes the water mask of a %s configuration to its converter",
-      async (type) => {
-        const { x, y } = tmsTileOf(LNG, LAT, 14);
-        serveQuantizedMesh({ [`14/${x}/${y}`]: quantizedMeshTile(0) });
-        const run = await runCli(
-          [SEA_CONFIGS[type]({ waterMask: LAND_MASK })],
-          dir,
-        );
-        expect(run).toMatchObject({ code: 0 });
-        expect(await depthInside()).toBeCloseTo(7, 2);
       },
     );
 

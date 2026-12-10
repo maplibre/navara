@@ -41,7 +41,6 @@ import {
   type RastersInfo,
   type ElevationDecoder,
   type RasterDemTerrain,
-  type WaterMask,
 } from "./convert";
 import { describeGrid } from "./convert/grid";
 import { formatOf } from "./convert/input";
@@ -104,7 +103,6 @@ const COMMON_KEYS = {
   datum: "optional",
   seaLevel: "optional",
   seaDepth: "optional",
-  waterMask: "optional",
 } as const;
 
 const TIME_KEYS = {
@@ -186,16 +184,6 @@ const TERRAIN_KEYS: KeysOf<RasterDemTerrain> = {
   minZoom: "optional",
   maxZoom: "optional",
   tms: "optional",
-};
-
-const WATER_MASK_KEYS: KeysOf<WaterMask> = {
-  type: "required",
-  url: "required",
-  minZoom: "optional",
-  maxZoom: "optional",
-  tms: "optional",
-  geographic: "optional",
-  token: "optional",
 };
 
 const DECODER_KEYS: KeysOf<ElevationDecoder> = {
@@ -286,9 +274,6 @@ const checkConfig = (config: Record<string, unknown>, path: string) => {
         `${at}: terrain.elevationDecoder`,
       );
     }
-  }
-  if (isPlainObject(config.waterMask)) {
-    checkKeys(config.waterMask, WATER_MASK_KEYS, `${at}: waterMask`);
   }
 };
 
@@ -643,7 +628,6 @@ const mesh = async (config: MeshConfig, dir: string) => {
       datum: await datumOf(config.datum ?? "egm2008", dir),
       seaLevel: config.seaLevel,
       seaDepth: config.seaDepth,
-      waterMask: config.waterMask,
       interval: intervalOf(config),
       tolerance: toleranceOf(config),
       ...propertiesOf(config),
@@ -698,7 +682,6 @@ const rasters = async (config: RastersConfig, dir: string) => {
       terrain: config.terrain,
       seaLevel: config.seaLevel,
       seaDepth: config.seaDepth,
-      waterMask: config.waterMask,
       interval: intervalOf(config),
       tolerance: toleranceOf(config),
       ...propertiesOf(config),
@@ -752,7 +735,6 @@ const polygons = async (config: PolygonsConfig, dir: string) => {
       terrain: config.terrain,
       seaLevel: config.seaLevel,
       seaDepth: config.seaDepth,
-      waterMask: config.waterMask,
       resolution: config.resolution,
       time: config.time,
       interval: intervalOf(config),

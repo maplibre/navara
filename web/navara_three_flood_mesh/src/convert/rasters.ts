@@ -24,7 +24,6 @@ import {
   checkSeaLevel,
   depthOf,
   prepareSeaLevel,
-  type PreparedSeaLevel,
   seaCellsOf,
   withDepth,
   type SeaLevelOptions,
@@ -142,13 +141,13 @@ export type RastersOptions = RastersCsvOptions | RastersNetcdfOptions;
 export const convertRasters = async (
   options: RastersOptions,
 ): Promise<RastersInfo> => {
-  const sea = await prepareSeaLevel(options);
-  return sampleRastersAt(
+  // Throws for the sea level before the input is read.
+  prepareSeaLevel(options);
+  return sampleRasters(
     formatOf(options.inputs, options.format, ["csv", "netcdf"]) === "csv"
       ? await readRastersCsv(options as RastersCsvOptions)
       : await readRastersNetcdf(options as RastersNetcdfOptions),
     options,
-    sea,
   );
 };
 
@@ -278,17 +277,6 @@ const sampledCells = (
 export const sampleRasters = async (
   series: RasterSeries,
   options: RasterSamplingOptions,
-): Promise<RastersInfo> =>
-  sampleRastersAt(series, options, await prepareSeaLevel(options));
-
-/**
- * `sampleRasters` with the sea level of `options` already checked, as the
- * converters check it before reading the input.
- */
-export const sampleRastersAt = async (
-  series: RasterSeries,
-  options: RasterSamplingOptions,
-  sea: PreparedSeaLevel,
 ): Promise<RastersInfo> => {
   const {
     output,
@@ -303,7 +291,7 @@ export const sampleRastersAt = async (
     units,
     labels,
   } = options;
-  const { seaLevel } = sea;
+  const { seaLevel, seaDepth } = prepareSeaLevel(options);
   const { width, height, x0, y0, dx, dy, excluded } = series;
   if (resolution === undefined && projection) {
     throw new Error(
@@ -474,13 +462,10 @@ export const sampleRastersAt = async (
   const wetCells = marked(everWet);
   const offsets = await cellOffsets(datum, grid, cellX, cellY, wetCells);
   const terrainGround = new Float64Array(cellCount).fill(NaN);
-  const sampled = !!sampleTerrain && (storage.stores || seaLevel !== undefined);
-  const centers =
-    sampled || seaLevel !== undefined
-      ? wetCells.map((i) => cellCenter(grid, cellX[i], cellY[i]))
-      : [];
-  if (sampled) {
-    const heights = await sampleTerrain(centers);
+  if (sampleTerrain && (storage.stores || seaLevel !== undefined)) {
+    const heights = await sampleTerrain(
+      wetCells.map((i) => cellCenter(grid, cellX[i], cellY[i])),
+    );
     wetCells.forEach((i, k) => {
       terrainGround[i] = heights[k]?.height ?? NaN;
     });
@@ -490,14 +475,7 @@ export const sampleRastersAt = async (
     cellGround ? cellGround[i] + offsets[i] : terrainGround[i];
   const isSea =
     seaLevel !== undefined &&
-    (await seaCellsOf(
-      { seaLevel, seaDepth: sea.seaDepth, waterMask: sea.waterMask },
-      cellCount,
-      wetCells,
-      centers,
-      groundAt,
-      offsets,
-    ));
+    seaCellsOf({ seaLevel, seaDepth }, cellCount, wetCells, groundAt, offsets);
 
   const frames: FloodFrame[] = steps.map(({ cells, levels, values }) => {
     const n = cells.length;
@@ -518,7 +496,7 @@ export const sampleRastersAt = async (
           groundAt(i),
           isSea[i] === 1,
           (seaLevel as number) + offsets[i],
-          sea.seaDepth,
+          seaDepth,
         ),
       );
     }

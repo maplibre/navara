@@ -5,13 +5,6 @@
  * from the sea floor at sea.
  */
 import { DEPTH_PROPERTY } from "./table";
-import type { TerrainPosition } from "./terrain";
-import {
-  resolveWaterMask,
-  sampleWaterMask,
-  type ResolvedWaterMask,
-  type WaterMask,
-} from "./waterMask";
 
 const DEPTH_PRECISION = 0.01;
 const SEA_DEPTHS = ["none", "surface"] as const;
@@ -28,8 +21,9 @@ export type SeaLevelOptions = {
    * the heights the levels are given in (after `datumOffset`). With it, the
    * depth is stored as the `depth` property: above the ground on land (0
    * where the water is below it), and on the sea as `seaDepth` says. A
-   * cell is the sea where its ground is below the sea level and, with
-   * `waterMask`, the mask says water. It needs the ground height.
+   * cell is the sea where its ground is below the sea level, so land below
+   * it, such as behind seawalls, gets no depth (too small a one with
+   * `seaDepth` `"surface"`). It needs the ground height.
    */
   seaLevel?: number;
   /**
@@ -38,34 +32,22 @@ export type SeaLevelOptions = {
    * above the sea surface, 0 below it. It needs `seaLevel`.
    */
   seaDepth?: SeaDepth;
-  /**
-   * Terrain whose water mask tells the sea from land below the sea level,
-   * such as behind seawalls. Without it, every cell whose ground is below
-   * `seaLevel` is the sea, so such land gets no depth (too small a one with
-   * `seaDepth` `"surface"`).
-   */
-  waterMask?: WaterMask;
 };
 
-/** The sea level and its water mask, checked before the input is read. */
+/** The sea level, checked, with its default `seaDepth`. */
 export type PreparedSeaLevel = {
   seaLevel?: number;
   seaDepth: SeaDepth;
-  waterMask?: ResolvedWaterMask;
 };
 
 /**
- * Checks what of `options` does not depend on the input, and resolves the
- * water mask, reading its `layer.json` when it needs one.
+ * Checks what of `options` does not depend on the input, so the converters
+ * throw before they read it.
  */
-export const prepareSeaLevel = async ({
+export const prepareSeaLevel = ({
   seaLevel,
   seaDepth,
-  waterMask,
-}: SeaLevelOptions): Promise<PreparedSeaLevel> => {
-  if (waterMask !== undefined && seaLevel === undefined) {
-    throw new Error("waterMask needs the seaLevel it tells the sea below.");
-  }
+}: SeaLevelOptions): PreparedSeaLevel => {
   if (seaDepth !== undefined && !SEA_DEPTHS.includes(seaDepth)) {
     throw new Error(
       `seaDepth ${JSON.stringify(seaDepth)} is not "none" or "surface".`,
@@ -77,11 +59,7 @@ export const prepareSeaLevel = async ({
   if (seaLevel !== undefined && !Number.isFinite(seaLevel)) {
     throw new Error(`seaLevel ${String(seaLevel)} is not a height in meters.`);
   }
-  return {
-    seaLevel,
-    seaDepth: seaDepth ?? "none",
-    waterMask: waterMask && (await resolveWaterMask(waterMask)),
-  };
+  return { seaLevel, seaDepth: seaDepth ?? "none" };
 };
 
 /**
@@ -108,40 +86,27 @@ export const checkSeaLevel = (
 
 /**
  * Whether each of `cells` is the sea, by its ground above the WGS84
- * ellipsoid, the datum's offset there and the water mask at `centers`, one
- * per cell; indexed as `ground` and `offsets` are, of `count` cells. Warns
- * once of the cells without the ground, whose depth is unknown.
+ * ellipsoid and the datum's offset there; indexed as `ground` and `offsets`
+ * are, of `count` cells. Warns once of the cells without the ground, whose
+ * depth is unknown, and once of those taken as the sea.
  */
-export const seaCellsOf = async (
-  {
-    seaLevel,
-    seaDepth,
-    waterMask,
-  }: { seaLevel: number; seaDepth: SeaDepth; waterMask?: ResolvedWaterMask },
+export const seaCellsOf = (
+  { seaLevel, seaDepth }: { seaLevel: number; seaDepth: SeaDepth },
   count: number,
   cells: number[],
-  centers: TerrainPosition[],
   ground: (i: number) => number,
   offsets: ArrayLike<number>,
-): Promise<Uint8Array> => {
+): Uint8Array => {
   const sea = new Uint8Array(count);
-  const below: number[] = [];
-  const belowCenters: TerrainPosition[] = [];
   let unknown = 0;
-  cells.forEach((i, k) => {
+  let below = 0;
+  for (const i of cells) {
     if (Number.isNaN(ground(i))) unknown++;
     else if (ground(i) < seaLevel + offsets[i]) {
-      below.push(i);
-      belowCenters.push(centers[k]);
+      sea[i] = 1;
+      below++;
     }
-  });
-  const water = waterMask && (await sampleWaterMask(waterMask, belowCenters));
-  let byGround = 0;
-  below.forEach((i, k) => {
-    const isWater = water?.[k];
-    if (isWater === undefined) byGround++;
-    if (isWater !== false) sea[i] = 1;
-  });
+  }
   if (unknown) {
     console.warn(
       unknown === 1
@@ -149,14 +114,10 @@ export const seaCellsOf = async (
         : `${unknown} wet cells have no ground height; their depth is unknown.`,
     );
   }
-  if (byGround) {
-    const one = byGround === 1;
-    const cellsBelow = `${byGround} cell${one ? "" : "s"} below the sea level`;
-    const are = one ? "is" : "are";
+  if (below) {
+    const one = below === 1;
     console.warn(
-      (waterMask
-        ? `${cellsBelow} where the terrain has no water mask ${are} taken as the sea`
-        : `Without waterMask, ${cellsBelow} ${are} taken as the sea`) +
+      `${below} cell${one ? "" : "s"} below the sea level ${one ? "is" : "are"} taken as the sea` +
         `; land among them, such as behind seawalls, gets ${seaDepth === "none" ? "no depth" : "too small a depth"}.`,
     );
   }

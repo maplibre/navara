@@ -1,13 +1,7 @@
 import Delaunator from "delaunator";
 import earcut from "earcut";
 
-import {
-  cellCenter,
-  cellOffsets,
-  Egm2008Geoid,
-  marked,
-  type VerticalDatum,
-} from "./datum";
+import { cellOffsets, Egm2008Geoid, marked, type VerticalDatum } from "./datum";
 import {
   forEachCellIn,
   boundsOf,
@@ -26,7 +20,6 @@ import {
   checkSeaLevel,
   depthOf,
   prepareSeaLevel,
-  type PreparedSeaLevel,
   seaCellsOf,
   withDepth,
   type SeaLevelOptions,
@@ -121,29 +114,19 @@ export type MeshSeries = {
  * is, so the water thins out towards them.
  */
 export const convertMesh = async (options: MeshOptions): Promise<MeshInfo> => {
-  const sea = await prepareSeaLevel(options);
+  // Throws for the sea level before the input is read.
+  prepareSeaLevel(options);
   return "input" in options
     ? withNetcdf(options.input, (file) =>
-        sampleMeshAt(meshSeriesOfNetcdf(file, options), options, sea),
+        sampleMesh(meshSeriesOfNetcdf(file, options), options),
       )
-    : sampleMeshAt(await readMeshCsv(options), options, sea);
+    : sampleMesh(await readMeshCsv(options), options);
 };
 
 /** Samples `series` on the grid and writes it to `options.output`. */
 export const sampleMesh = async (
   series: MeshSeries,
   options: MeshSamplingOptions,
-): Promise<MeshInfo> =>
-  sampleMeshAt(series, options, await prepareSeaLevel(options));
-
-/**
- * `sampleMesh` with the sea level of `options` already checked, as the
- * converters check it before reading the input.
- */
-const sampleMeshAt = async (
-  series: MeshSeries,
-  options: MeshSamplingOptions,
-  sea: PreparedSeaLevel,
 ): Promise<MeshInfo> => {
   const {
     output,
@@ -158,7 +141,7 @@ const sampleMeshAt = async (
     units,
     labels,
   } = options;
-  const { seaLevel } = sea;
+  const { seaLevel, seaDepth } = prepareSeaLevel(options);
   const { faces, valuesOn, ground: grounds } = series;
   checkSeaLevel(options, !!grounds, series.properties?.names ?? []);
   if (valuesOn === "faces" && !faces) {
@@ -410,14 +393,13 @@ const sampleMeshAt = async (
   checkSeaLevel(options, true, written);
   const isSea =
     seaLevel !== undefined &&
-    (await seaCellsOf(
-      { seaLevel, seaDepth: sea.seaDepth, waterMask: sea.waterMask },
+    seaCellsOf(
+      { seaLevel, seaDepth },
       cellCount,
       wetCells,
-      wetCells.map((i) => cellCenter(grid, cellX[i], cellY[i])),
       (i) => cellGround[i] + offsets[i],
       offsets,
-    ));
+    );
   const storage = groundStorage(grounds && GROUND_PROPERTY, written, {
     precision,
     units,
@@ -442,7 +424,7 @@ const sampleMeshAt = async (
                   frameGrounds[f][r],
                   isSea[i] === 1,
                   (seaLevel as number) + offsets[i],
-                  sea.seaDepth,
+                  seaDepth,
                 ),
               ),
             ],

@@ -13,7 +13,6 @@ import type { PropertiesCallback } from "./properties";
 import type { SeaDepth } from "./seaLevel";
 import type { CoordinateColumns } from "./table";
 import type { Terrain } from "./terrain";
-import type { WaterMask } from "./waterMask";
 
 /**
  * A property to store: its source name, or that with the precision to pack
@@ -58,8 +57,6 @@ type CommonConfig = {
   seaLevel?: number;
   /** The depth stored on the sea, none by default; see `SeaLevelOptions`. */
   seaDepth?: SeaDepth;
-  /** Quantized-mesh terrain whose water mask tells the sea; see `WaterMask`. */
-  waterMask?: WaterMask;
 };
 
 /**

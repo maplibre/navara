@@ -3,7 +3,7 @@ import { Ellipsoid, type VerticalDatum } from "./datum";
 import { boundsOf } from "./grid";
 import { decodeText, readInput, type Input } from "./input";
 import { PropertyCollector, type PropertiesOption } from "./properties";
-import { sampleRastersAt, type RastersInfo } from "./rasters";
+import { sampleRasters, type RastersInfo } from "./rasters";
 import { prepareSeaLevel, type SeaLevelOptions } from "./seaLevel";
 import type { Terrain } from "./terrain";
 import type { FloodStore, FloodTolerance } from "./zarr";
@@ -76,9 +76,9 @@ export const convertPolygons = async ({
   labels,
   seaLevel,
   seaDepth,
-  waterMask,
 }: PolygonsOptions): Promise<PolygonsInfo> => {
-  const sea = await prepareSeaLevel({ seaLevel, seaDepth, waterMask });
+  // Throws for the sea level before the input is read.
+  prepareSeaLevel({ seaLevel, seaDepth });
   const collector = properties && new PropertyCollector(properties);
   const { grid, steps, cells, cellProperties, uncovered, shorelines } =
     readFloodCells(
@@ -117,7 +117,7 @@ export const convertPolygons = async ({
     return values;
   };
 
-  const info = await sampleRastersAt(
+  const info = await sampleRasters(
     {
       source: input.name,
       width,
@@ -149,9 +149,7 @@ export const convertPolygons = async ({
       labels,
       seaLevel,
       seaDepth,
-      waterMask,
     },
-    sea,
   );
   return { ...info, uncovered };
 };
