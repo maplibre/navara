@@ -623,9 +623,12 @@ everything else keeps unexaggerated heights:
   when that is negative (`Tile::is_occluded_by_horizon`, the occludee point
   computed against the same shrunk ellipsoid). The camera's zoom/translate
   floor (`CameraController::minimum_zoom_distance`, a distance from the
-  globe center) is lowered by the same sinking: `sync_camera_surface_floor`
-  sets `CameraController::surface_floor` to the displaced sea level when it
-  is below 0. Reducing the exaggeration raises the floor without moving the
+  globe center) is lowered so the camera can reach every drawn sea floor:
+  with a terrain layer that has data (not the flat ellipsoid layer),
+  `sync_camera_surface_floor` sets
+  `CameraController::surface_floor` to the deepest ground the terrain can
+  draw (`TerrainExaggeration::min_surface_height`), and without one to the
+  displaced sea level, when below 0. Reducing the exaggeration raises the floor without moving the
   camera, so translate and follow-zoom keep accepting moves away from the
   globe center below it (`CameraController::sinks_below_floor`), as zoom does.
   The atmosphere's ground (`Atmosphere.ellipsoid`, shared by every takram
@@ -647,11 +650,12 @@ everything else keeps unexaggerated heights:
   which runs before their terrain height is known, tests the anchor (without
   the height offset, like the GPU) at the highest possible ground
   (`MAX_TERRAIN_HEIGHT` exaggerated) against the ellipsoid shrunk to the
-  lowest (`LOWEST_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
+  lowest (`MIN_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
   GPU would keep. `terrain_height_for_tile` (raster/vector
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
   `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
-  the camera's collision detection, `sample_camera_ground`),
+  the camera's collision detection and the surface its zoom, tilt and
+  rotation fall back to, `sample_camera_ground`),
   `compute_terrain_height_by_tile_handle` (clamped points, text, billboards),
   `terrain_height_range` (`sampleTerrainHeightRange`, range observers) and
   `sample_terrain_height_within_extent` (non-draped clamped polylines,

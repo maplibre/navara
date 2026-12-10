@@ -1,11 +1,13 @@
-use navara_core::{Ellipsoid, Ray, WGS84_64, east_north_up_to_fixed_frame, ray_ellipsoid};
+use navara_core::{
+    Ellipsoid, Ray, WGS84_64, east_north_up_to_fixed_frame, ray_ellipsoid, vec3_to_xyz,
+};
 use navara_math::{
     EPSILON3, EPSILON10, EqualEpsilon, FloatType, PI_OVER_TWO, Quat, TWO_PI, Transform, Vec2, Vec3,
     zero_to_two_pi,
 };
 use navara_window::Window;
 
-use crate::CameraFrustum;
+use crate::{CameraFrustum, CameraGround, collision::lift_along_normal, system::ground_under};
 
 // Ref: https://github.com/CesiumGS/cesium/blob/0e9a425b475cd3cfdd90f35e9cdbdda453e448d8/packages/engine/Source/Scene/Camera.js#L3035
 pub fn get_pick_ray_from_camera(
@@ -158,6 +160,48 @@ pub fn calc_camera_target_and_distance(
     }
 
     None
+}
+
+/// The point `camera.zoom` measures to from the camera at `transform`, and
+/// the distance (meters) to it, with `ground` measured under the camera.
+///
+/// Above the ellipsoid: where the view ray meets the ellipsoid
+/// ([`calc_camera_target_and_distance`]), whatever the ground. Below it, the
+/// ground under the camera ([`CameraGround`], while the camera stands within
+/// 10 m sideways of where it was measured) stands in for the ellipsoid,
+/// taken as parallel to it, as for zoom gestures: a camera 50 m above the
+/// sea floor reads as one 50 m above the ellipsoid. Above the horizon, the
+/// view misses either surface (`None`).
+///
+/// Under that surface (collision detection off), or below the ellipsoid
+/// where no ground is known, the view ray meets the surface only on its
+/// way out, for a downward view on the far side of the globe (about
+/// 12,700 km). There the camera takes the point straight above it, at the
+/// depth below that surface: the distance back to the only surface known,
+/// the one zoom gestures scale with below it. Looking straight down, the
+/// zoom then runs on across the ellipsoid where no ground is known, and it
+/// falls gradually with the depth.
+pub fn zoom_target_and_distance(
+    transform: &Transform,
+    ground: &CameraGround,
+) -> Option<(Vec3, f64)> {
+    let height = vec3_to_xyz(transform.translation)
+        .to_lle(WGS84_64)
+        .height
+        .val();
+    if height > 0. {
+        return calc_camera_target_and_distance(transform, WGS84_64);
+    }
+    let surface = ground_under(ground, transform).unwrap_or(0.);
+    let above = height - surface;
+    if above > 0. {
+        let over = Transform {
+            translation: lift_along_normal(transform.translation, -surface),
+            ..*transform
+        };
+        return calc_camera_target_and_distance(&over, WGS84_64);
+    }
+    Some((lift_along_normal(transform.translation, -height), -above))
 }
 
 #[cfg(test)]

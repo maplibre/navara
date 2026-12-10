@@ -26,6 +26,7 @@ use crate::{
     CamDirType, CameraController, CameraDirection, CameraEvent, CameraFlight, CameraGround,
     CameraInertia, CameraOrientation, CameraStatus, CameraStatusType, PASS_THROUGH_MIN_DISTANCE,
     SampleDistance, StartFlyResult,
+    collision::{collision_clearance, lift_along_normal, lifts},
     fit_bounds::{ActiveFit, FitBoundsTargets, current_orientation},
     follow::handle_follow,
     helpers::{
@@ -76,6 +77,7 @@ pub fn update(
             &mut Orbit,
             &mut CameraFlight,
             &mut CameraStatus,
+            &CameraGround,
         ),
         With<CameraMarker>,
     >,
@@ -100,6 +102,7 @@ pub fn update(
         mut orbit,
         mut flight,
         mut cam_st,
+        ground,
     ) in query.iter_mut()
     {
         if !controller.enabled {
@@ -138,7 +141,8 @@ pub fn update(
                         heading: heading.unwrap_or(current_heading),
                         pitch: pitch.unwrap_or(current_pitch),
                     };
-                    let Some(pose) = fit.solve(&window, frustum) else {
+                    let Some(pose) = fit.solve(&window, frustum, controller.lowest_set_height())
+                    else {
                         flight.ended.push(navara_event_store::CameraFlightEnded {
                             id,
                             completed: false,
@@ -161,6 +165,7 @@ pub fn update(
                 &mut flight,
                 &mut cam_st,
                 &mut controller,
+                ground,
                 is_cam_moving,
             );
         }
@@ -176,7 +181,7 @@ pub fn update(
                 .fit
                 .as_ref()
                 .filter(|fit| flight.current_id() == Some(fit.id))
-                .and_then(|fit| fit.solve(&window, frustum));
+                .and_then(|fit| fit.solve(&window, frustum, controller.lowest_set_height()));
             if let Some(pose) = refit {
                 flight.retarget(pose.position);
             }
@@ -192,6 +197,7 @@ pub fn update(
                 &Some(position),
                 &Some(orientation),
                 None,
+                controller.lowest_set_height(),
             );
             controller.engine_moved_camera();
 
@@ -236,6 +242,7 @@ pub fn update(
             &window,
             &transform,
             frustum,
+            ground,
             &mut orbit,
             &mut controller,
             &mut inertia,
@@ -252,6 +259,7 @@ pub fn update(
             &mut orbit,
             &mut controller,
             frustum,
+            ground,
             &mut inertia,
             &mut mw,
             &touch_control,
@@ -271,6 +279,7 @@ pub fn update(
             is_ctrl,
             &transform,
             frustum,
+            ground,
             is_cam_moving,
             &mut cam_st,
         );
@@ -344,6 +353,7 @@ fn process_camera_event(
     flight: &mut CameraFlight,
     cam_st: &mut CameraStatus,
     controller: &mut CameraController,
+    ground: &CameraGround,
     is_cam_moving: bool,
 ) {
     match ce {
@@ -365,6 +375,7 @@ fn process_camera_event(
                 position,
                 orientation,
                 *distance,
+                controller.lowest_set_height(),
             );
 
             // stop camera movement when changing position or orientation
@@ -411,7 +422,14 @@ fn process_camera_event(
 
                 // When distance is specified, convert the target geographic point + orientation + distance
                 // into the camera's own geographic position, then use that for flight interpolation.
-                let effective_pos = if let Some(dist) = distance {
+                // A non-finite target height goes to the flight as it is,
+                // as without `distance`: the flight's height is then
+                // non-finite at every t, so every frame of an animated
+                // flight, from the first on, places the camera 1 m above the
+                // ellipsoid (`apply_camera_change`).
+                let effective_pos = if let Some(dist) = distance
+                    && pos.z.is_finite()
+                {
                     let heading = -orient.get_heading();
                     let pitch = orient.get_pitch() + 90.0;
                     let roll = orient.get_roll();
@@ -469,6 +487,7 @@ fn process_camera_event(
                             &Some(effective_pos),
                             &Some(orient),
                             None,
+                            controller.lowest_set_height(),
                         );
                         inertia.stop_all(controller);
                         cam_st.status.push(CameraStatusType::Change);
@@ -502,7 +521,9 @@ fn process_camera_event(
             }
             // don't rotate if the camera is moving
             if !is_cam_moving {
-                rotate_around_axis(window, transform, orbit, frustum, axis, angle);
+                rotate_around_axis(
+                    window, transform, orbit, frustum, controller, ground, axis, angle,
+                );
                 cam_st.status.push(CameraStatusType::Rotate);
             }
         }
@@ -581,6 +602,7 @@ fn handle_orbit_spin(
     window: &Window,
     transform: &Transform,
     frustum: &CameraFrustum,
+    ground: &CameraGround,
     orbit: &mut Orbit,
     controller: &mut CameraController,
     inertia: &mut CameraInertia,
@@ -609,7 +631,7 @@ fn handle_orbit_spin(
     let world = orbit.get_default_world_quat();
     orbit.set_quat(transform, world, Vec3::ZERO, false);
 
-    let (_, effective_distance) = gesture_anchor(controller, window, transform, frustum);
+    let (_, effective_distance) = gesture_anchor(controller, window, transform, frustum, ground);
 
     let ratio = effective_distance.abs() / controller.minimum_zoom_distance;
 
@@ -628,6 +650,8 @@ fn get_fixed_rotation_axis_and_pivot(
     window: &Window,
     transform: &Transform,
     frustum: &CameraFrustum,
+    controller: &CameraController,
+    ground: &CameraGround,
     orbit: &mut Orbit,
 ) -> (Vec3, Vec3) {
     // Use fixed axis and pivot if they exist, otherwise calculate new ones
@@ -639,7 +663,8 @@ fn get_fixed_rotation_axis_and_pivot(
         // Calculate new fixed axis and pivot based on screen center intersection
         let center_2d = Vec2::new(window.raw_width() / 2., window.raw_height() / 2.);
         let ray = get_pick_ray_from_camera(window, transform, frustum, center_2d);
-        if let Some(t) = pivot_distance(transform, WGS84_64) {
+        let seen = over_reference(transform, controller, frustum, ground);
+        if let Some(t) = pivot_distance(&seen, WGS84_64) {
             let hit = ray.get_point(t);
             let n_xyz = WGS84_64.geodetic_surface_normal_from_vec3(vec3_to_xyz(hit));
             let n = xyz_to_vec3(n_xyz).normalize_or_zero();
@@ -676,11 +701,14 @@ fn signed_angle_around(v_from: Vec3, v_to: Vec3, axis: Vec3) -> f64 {
     s.atan2(c)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn rotate_around_axis(
     window: &Window,
     transform: &mut Transform,
     orbit: &mut Orbit,
     frustum: &CameraFrustum,
+    controller: &CameraController,
+    ground: &CameraGround,
     axis: &Option<Vec3>,
     angle: &FloatType,
 ) {
@@ -705,7 +733,8 @@ fn rotate_around_axis(
 
     // If no rotation axis is specified, obtain the intersection of the screen center and the ground surface as the pivot,
     // and use the surface normal at the intersection point as the rotation axis.
-    let (axis, pivot_point) = get_fixed_rotation_axis_and_pivot(window, transform, frustum, orbit);
+    let (axis, pivot_point) =
+        get_fixed_rotation_axis_and_pivot(window, transform, frustum, controller, ground, orbit);
     if axis.length_squared() < EPSILON6 {
         return;
     }
@@ -754,35 +783,38 @@ fn rotate_around_axis(
 
 /// The point a gesture's tilt turns about and the distance its drag scales
 /// with ([`CameraController::gesture_anchor`]), kept from where the gesture
-/// first needs them when it measured nothing: the ellipsoid where the view
-/// ray meets it, else the point along the ray as far ahead as the ground
-/// is below (a view past the globe); with the distance to the surface a
-/// zoom scales with.
+/// first needs them when it measured nothing: the surface
+/// ([`over_reference`]) where the view ray meets it, else the point along
+/// the ray as far ahead as the surface is below (a view past the globe);
+/// with the distance to the surface a zoom scales with.
 fn gesture_anchor(
     controller: &mut CameraController,
     window: &Window,
     transform: &Transform,
     frustum: &CameraFrustum,
+    ground: &CameraGround,
 ) -> (Vec3, f64) {
     // Below a surface a zoom without collision detection passed, the
     // distance the zoom scales with: back to that surface.
     let behind = controller.passed_surface_behind(transform);
-    let ellipsoid = || {
+    let seen = over_reference(transform, controller, frustum, ground);
+    let reference = || {
         if let Some(distance) = behind {
             let point = transform.translation + transform.forward() * distance;
             return (point, distance);
         }
-        let surface = surface_distance(transform, WGS84_64);
+        let surface = surface_distance(&seen, WGS84_64);
         let distance = surface.meters();
         let on_view_ray =
             transform.translation + transform.forward() * distance.max(2. * frustum.near);
         let point = match surface {
-            // From below the ellipsoid the view ray meets it behind the camera
+            // From below the surface the view ray meets it behind the camera
             // or, ahead, only where it leaves the globe on its far side: the
             // point as far along the view ray as the zoom scales with.
             SurfaceDistance::Behind(_) | SurfaceDistance::Depth(_) => on_view_ray,
             SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) => {
-                let center = ellipsoid_view_center(window, transform, frustum, WGS84_64);
+                let center = ellipsoid_view_center(window, &seen, frustum, WGS84_64)
+                    + (transform.translation - seen.translation);
                 let ahead =
                     (center - transform.translation).dot(transform.forward()) > frustum.near;
                 if ahead { center } else { on_view_ray }
@@ -796,13 +828,15 @@ fn gesture_anchor(
         // asking for one (see [`CameraController::needs_gesture_sample`]).
         // A point on the view ray stands in, taken again each frame: at the
         // nearer of the gesture's distance (a small move, such as a frame of
-        // auto-rotation, keeps the surface about as far) and the ellipsoid's
-        // (a jump far away, such as `setCamera` from 9,500 m to 100 m).
-        let (_, ellipsoid_distance) = ellipsoid();
+        // auto-rotation, keeps the surface about as far) and the reference
+        // surface's (`over_reference`: the ground under the camera, else the
+        // ellipsoid; a jump far away, such as `setCamera` from 9,500 m to
+        // 100 m).
+        let (_, reference_distance) = reference();
         let distance = controller
             .gesture_anchor
-            .map_or(ellipsoid_distance, |(_, distance)| {
-                distance.abs().min(ellipsoid_distance)
+            .map_or(reference_distance, |(_, distance)| {
+                distance.abs().min(reference_distance)
             })
             .max(2. * frustum.near);
         return (
@@ -810,7 +844,7 @@ fn gesture_anchor(
             distance,
         );
     }
-    *controller.gesture_anchor.get_or_insert_with(ellipsoid)
+    *controller.gesture_anchor.get_or_insert_with(reference)
 }
 
 /// The point a tilt turns about: the gesture's anchor, which the camera
@@ -827,8 +861,9 @@ fn tilt_pivot(
     window: &Window,
     transform: &Transform,
     frustum: &CameraFrustum,
+    ground: &CameraGround,
 ) -> Vec3 {
-    let (point, distance) = gesture_anchor(controller, window, transform, frustum);
+    let (point, distance) = gesture_anchor(controller, window, transform, frustum, ground);
     if controller.gesture_anchor_moved {
         // The stand-in lies on the view ray, and the anchor is taken again.
         controller.gesture_anchor_left_view = false;
@@ -850,7 +885,10 @@ fn tilt_pivot(
             Some(SampleDistance::Near(along)) if along > frustum.near => along,
             _ => controller
                 .passed_surface_behind(transform)
-                .unwrap_or_else(|| surface_distance(transform, WGS84_64).meters()),
+                .unwrap_or_else(|| {
+                    let seen = over_reference(transform, controller, frustum, ground);
+                    surface_distance(&seen, WGS84_64).meters()
+                }),
         }
         .max(2. * frustum.near)
     };
@@ -897,6 +935,7 @@ fn handle_tilt(
     is_ctrl: bool,
     transform: &Transform,
     frustum: &CameraFrustum,
+    ground: &CameraGround,
     is_cam_moving: bool,
     cam_st: &mut CameraStatus,
 ) {
@@ -926,7 +965,7 @@ fn handle_tilt(
 
     // The point the gesture started on, the same every frame: taken again
     // as the view turns, it would move with it.
-    let center = tilt_pivot(controller, window, transform, frustum);
+    let center = tilt_pivot(controller, window, transform, frustum, ground);
     let enu_quat = Quat::from_mat4(&east_north_up_to_fixed_frame(center, ellipsoid));
 
     orbit.set_quat(transform, enu_quat, center, true);
@@ -970,6 +1009,7 @@ fn handle_zoom(
     orbit: &mut Orbit,
     controller: &mut CameraController,
     frustum: &CameraFrustum,
+    ground: &CameraGround,
     inertia: &mut CameraInertia,
     mw: &mut MessageReader<MouseWheel>,
     touch_control: &Option<TouchControl>,
@@ -1009,13 +1049,18 @@ fn handle_zoom(
     } else {
         controller.passed_surface(transform)
     };
-    let ellipsoid = surface_distance(transform, WGS84_64);
+    // What stands for the surface where nothing was measured: the ground
+    // under the camera, else the ellipsoid.
+    let reference = surface_distance(
+        &over_reference(transform, controller, frustum, ground),
+        WGS84_64,
+    );
     // Without collision detection a zoom passes the point measured, and from
     // there on scales as if nothing was measured.
     let sample = controller
         .zoom_distance(transform)
         .filter(|_| controller.enable_collision_detection || !passed_sample(controller, transform));
-    let surface = match (sample, ellipsoid) {
+    let surface = match (sample, reference) {
         // Looking past the globe, a zoom-out backs the camera down toward the
         // ground, which can be nearer than the surface measured ahead.
         (Some(SampleDistance::Near(ahead)), SurfaceDistance::Down(down)) if !zooms_in => {
@@ -1024,15 +1069,15 @@ fn handle_zoom(
         (Some(SampleDistance::Near(ahead)), _) => SurfaceDistance::Ahead(ahead),
         // A move since the sample took its point off the view ray or past
         // the camera: the distance it had bounds the zoom where it is nearer.
-        (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Ahead(ellipsoid)) => {
-            SurfaceDistance::Ahead(arrived.min(ellipsoid))
+        (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Ahead(reference)) => {
+            SurfaceDistance::Ahead(arrived.min(reference))
         }
         // Looking past the globe as well, either way: the ground below
         // scales the zoom, and the surface measured may be nearer.
         (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Down(down)) => {
             SurfaceDistance::Down(arrived.min(down))
         }
-        // Below the ellipsoid as well, for a zoom-in: a zoom-out backs away
+        // Below the surface as well, for a zoom-in: a zoom-out backs away
         // from what the point measured.
         (Some(SampleDistance::Moved(arrived)), SurfaceDistance::Depth(depth)) if zooms_in => {
             SurfaceDistance::Depth(arrived.min(depth))
@@ -1043,7 +1088,7 @@ fn handle_zoom(
         (_, surface) => surface,
     };
     // The surface the camera passed scales the zoom both ways from behind, as
-    // the ellipsoid does from below, until a surface measured ahead bounds a
+    // the ground does from below, until a surface measured ahead bounds a
     // zoom-in; a zoom-out that brings the camera back in front of it makes it
     // a point ahead again.
     let surface = match passed {
@@ -1062,8 +1107,13 @@ fn handle_zoom(
         _ => surface,
     };
     let mut distance = surface.meters();
+    // Looking past the surface with nothing measured, a zoom-in moves the
+    // camera away from the surface below it: it keeps no clearance from it,
+    // and moves at least as far as from the least distance above it.
+    let away = zooms_in && sample.is_none() && matches!(surface, SurfaceDistance::Down(_));
     if let SurfaceDistance::Ahead(_) | SurfaceDistance::Down(_) = surface
         && zooms_in
+        && !away
     {
         distance = (distance - zoom_in_clearance(frustum)).max(0.);
     }
@@ -1072,18 +1122,19 @@ fn handle_zoom(
     // nothing. A zoom-out along a view ray that misses the globe (looking up,
     // toward the sky or a facade) keeps the distance as it is, so it moves
     // the camera back and down no further than with collision detection.
-    // From below the ellipsoid (where no terrain lifts the camera above the
-    // ground, or inside a model), the minimum holds with collision detection
-    // too: a zoom either way moves in the same steps and comes out through
-    // the surface instead of shrinking its steps toward it.
+    // From below the surface (below the ellipsoid where no ground is known,
+    // or inside a model; collision detection keeps the camera above the
+    // ground it knows), the minimum holds with collision detection too: a
+    // zoom either way moves in the same steps and comes out through the
+    // surface instead of shrinking its steps toward it.
     let floored = zooms_in
-        || !matches!(ellipsoid, SurfaceDistance::Down(_))
+        || !matches!(reference, SurfaceDistance::Down(_))
         || matches!(surface, SurfaceDistance::Behind(_));
     let below = matches!(
         surface,
         SurfaceDistance::Behind(_) | SurfaceDistance::Depth(_)
     );
-    let least = if below || (!controller.enable_collision_detection && floored) {
+    let least = if below || away || (!controller.enable_collision_detection && floored) {
         PASS_THROUGH_MIN_DISTANCE
     } else {
         0.
@@ -1144,8 +1195,9 @@ fn zoom_step(delta: f64, zoom_speed: f64, distance: f64) -> f64 {
     limit * (input * rate).tanh() * distance
 }
 
-/// Distance from the camera to the ellipsoid surface that zoom and drag
-/// rotation scale with.
+/// Distance from the camera to the surface that zoom and drag rotation scale
+/// with where nothing was measured: the ellipsoid, for the camera
+/// [`over_reference`] moves so that the ellipsoid stands for the ground.
 #[derive(Clone, Copy)]
 enum SurfaceDistance {
     /// To the surface ahead along the view ray.
@@ -1171,16 +1223,77 @@ impl SurfaceDistance {
     }
 }
 
-/// Below the ellipsoid, the view ray behind the camera counts as coming out
-/// through the surface within this many times the depth (when it rises about
-/// 6 degrees or more), so one zoom input moves the camera at most 30 times
-/// its depth.
+/// Below the surface, the view ray behind the camera counts as coming out
+/// through it within this many times the depth (when it rises about 6
+/// degrees or more), so one zoom input moves the camera at most 30 times its
+/// depth.
 const MAX_EXIT_PER_DEPTH: f64 = 10.;
+
+/// `transform` moved straight along the geodetic normal so that the
+/// ellipsoid stands for the surface a zoom, a tilt and a rotation scale with
+/// where the frontend measured nothing at the center of the view: the
+/// ground under the camera, parallel to the ellipsoid ([`ground_under`]),
+/// else the ellipsoid itself (the camera as it is). Where the camera is
+/// lifted above the ground ([`crate::collision::lifts`]), the camera shown
+/// counts, at least the clearance above the ground, while the pose asked
+/// for may lie below it: a camera lifted over a ridge is never below the
+/// surface.
+fn over_reference(
+    transform: &Transform,
+    controller: &CameraController,
+    frustum: &CameraFrustum,
+    ground: &CameraGround,
+) -> Transform {
+    let Some(ground) = ground_under(ground, transform) else {
+        return *transform;
+    };
+    let height = vec3_to_xyz(transform.translation)
+        .to_lle(WGS84_64)
+        .height
+        .val();
+    let mut above = height - ground;
+    if lifts(controller) {
+        above = above.max(collision_clearance(controller, frustum, transform));
+    }
+    Transform {
+        translation: lift_along_normal(transform.translation, above - height),
+        ..*transform
+    }
+}
+
+/// The height of the ground measured under the camera ([`CameraGround`])
+/// while a camera at `transform` stands within [`GROUND_REACH`] sideways of
+/// where it was measured, however far up or down; `None` farther and where
+/// the ground is unknown. The ground is measured at the end of each frame's
+/// step, and gestures and their inertia read it before the next frame moves
+/// the camera; only a programmatic move earlier in the same frame
+/// (`setCamera`, `lookAt`, a flight, `fitBounds`, `rotateAroundAxis`, follow
+/// mode) can have taken the camera sideways, onto ground not measured until
+/// the frame's end. The rule is by distance, so a programmatic move within
+/// [`GROUND_REACH`] keeps the ground too: auto-rotation sends
+/// `rotateAroundAxis` every frame and moves the camera a few meters, and on
+/// real terrain 10 m sideways changes the ground by little.
+pub(crate) fn ground_under(ground: &CameraGround, transform: &Transform) -> Option<f64> {
+    let height = ground.height?;
+    let at = vec3_to_xyz(ground.at).to_lle(WGS84_64);
+    let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(at));
+    let moved = transform.translation - ground.at;
+    let sideways = (moved - up * moved.dot(up)).length();
+    (sideways <= GROUND_REACH).then_some(height)
+}
+
+/// How far (meters) sideways of where the ground was measured a camera keeps
+/// that ground, after a programmatic move too (see [`ground_under`]): a
+/// frame of auto-rotation about a point a few hundred meters ahead moves it
+/// less, and across 10 m even a 45° slope changes the ground by no more than
+/// the 10 m least step a zoom keeps near a surface.
+const GROUND_REACH: f64 = 10.;
 
 /// Distance along the view ray of the camera at `transform` to the point
 /// rotation turns around: where the ray meets the ellipsoid, or from below
 /// it, where the ray meets it again only on the far side of the globe, the
-/// distance zoom scales with. `None` when the ray misses the globe.
+/// distance zoom scales with. `None` when the ray misses the globe. Callers
+/// pass the camera [`over_reference`] moved.
 fn pivot_distance(transform: &Transform, ellipsoid: Ellipsoid<f64>) -> Option<f64> {
     match surface_distance(transform, ellipsoid) {
         SurfaceDistance::Ahead(distance)
@@ -1402,6 +1515,9 @@ fn after_inertia(
 /// - `cc.position.z`: camera height above the ground point (along normal)
 /// - `cc.heading`: rotation around the local up axis (degrees)
 /// - `cc.pitch`: tilt around the camera's right axis (degrees)
+/// - `lowest`: the lowest height a position places the camera at
+///   ([`CameraController::lowest_set_height`])
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn apply_camera_change(
     window: &Window,
     frustum: &CameraFrustum,
@@ -1410,6 +1526,7 @@ pub(crate) fn apply_camera_change(
     position: &Option<Vec3>,
     orientation: &Option<CameraOrientation>,
     distance: Option<FloatType>,
+    lowest: Option<FloatType>,
 ) {
     let orient = orientation.unwrap_or_default();
 
@@ -1455,7 +1572,11 @@ pub(crate) fn apply_camera_change(
 
         let world_quat = calculate_world_quat(target_dir, heading);
 
-        let world_position = if let Some(dist) = distance {
+        // A non-finite target height takes the altitude branch, which lands
+        // the camera 1 m above the ellipsoid.
+        let world_position = if let Some(dist) = distance
+            && pos.z.is_finite()
+        {
             // Distance-based: place camera `dist` meters from the target along the reverse forward direction.
             // Use the full position (including altitude) as the target point so that elevated
             // targets (e.g. a mountain summit at pos.z > 0) are correctly framed.
@@ -1473,7 +1594,12 @@ pub(crate) fn apply_camera_change(
             // point along the geodetic surface normal (the exact inverse of
             // the geocentric→geodetic conversion used when reading the pose
             // back).
-            let altitude = pos.z.max(1.0);
+            // A non-finite height lands 1 m above the ellipsoid.
+            let altitude = if pos.z.is_finite() {
+                lowest.map_or(pos.z, |lowest| pos.z.max(lowest))
+            } else {
+                1.
+            };
             CRS::Geographic.to_vec3(WGS84_64, Vec3::new(pos.x, pos.y, altitude), 0.0)
         };
 
@@ -1687,6 +1813,7 @@ mod test {
     mod collision;
     mod collision_exploration;
     mod exploration;
+    mod ground;
     mod zoom_exploration;
 
     use bevy_ecs::{schedule::IntoScheduleConfigs, world::Mut};
@@ -1780,6 +1907,7 @@ mod test {
                     roll: Some(0.0),
                 }),
                 None,
+                Some(1.),
             );
 
             // Extract start options exactly like CameraFlight::fly_to.
@@ -1805,6 +1933,7 @@ mod test {
                     roll: Some(ext_roll),
                 }),
                 None,
+                Some(1.),
             );
 
             let pos_err = (re_transform.translation - transform.translation).length();
@@ -1861,6 +1990,7 @@ mod test {
             &Some(Vec3::new(139.7671, 35.6812, 1000.0)),
             &Some(CameraOrientation::default()),
             None,
+            Some(1.),
         );
 
         process_camera_event(
@@ -1873,6 +2003,7 @@ mod test {
             &mut flight,
             &mut cam_st,
             &mut controller,
+            &CameraGround::default(),
             is_cam_moving,
         );
 
@@ -3573,9 +3704,9 @@ mod test {
 
     /// The ground below bounds only a zoom-out that looks past the globe: a
     /// zoom-in looking up moves by its share of the distance to the facade
-    /// ahead (or, with nothing measured, to the ground straight down, less
-    /// the near plane), and a zoom-out looking down by its share of the
-    /// distance to the surface ahead.
+    /// ahead (or, with nothing measured, to the ground straight down, at
+    /// least 10 m, which it moves away from), and a zoom-out looking down by
+    /// its share of the distance to the surface ahead.
     #[test]
     fn only_a_zoom_out_looking_past_the_globe_is_bounded_by_the_ground_below() {
         let mut rig = ZoomRig::under_tokyo_bay(-1.7, 20.);
@@ -3592,7 +3723,7 @@ mod test {
         let camera = rig.camera();
         let (down, _) = line_ellipsoid_roots(camera.translation, -camera.translation.normalize());
         let (before, after) = rig.wheel(-100., 60.);
-        let fraction = moved_forward(&before, &after) / (down - near);
+        let fraction = moved_forward(&before, &after) / down.max(PASS_THROUGH_MIN_DISTANCE);
         assert!(
             (fraction - ZOOM_REFERENCE_FRACTION).abs() < 1e-6,
             "a zoom-in looking up with nothing measured moved {fraction} of the distance down"

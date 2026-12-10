@@ -174,18 +174,22 @@ pub fn collision_clearance(
     }
 }
 
+/// Whether the camera is lifted above the ground: with collision detection,
+/// outside follow mode's free look, which puts the camera at its target.
+pub(crate) fn lifts(controller: &CameraController) -> bool {
+    controller.enable_collision_detection && !(controller.enable_follow && controller.free_look)
+}
+
 /// How far `asked` must rise to stand `clearance` above the ground: 0 above
-/// it (within [`LIFT_TOLERANCE`]), where the ground is unknown, with
-/// collision detection off, and in follow mode's free look, which puts the
-/// camera at its target.
+/// it (within [`LIFT_TOLERANCE`]), where the ground is unknown, and where
+/// the camera is not lifted ([`lifts`]).
 fn lift_needed(
     controller: &CameraController,
     ground: &CameraGround,
     asked: &Transform,
     clearance: FloatType,
 ) -> FloatType {
-    if !controller.enable_collision_detection || (controller.enable_follow && controller.free_look)
-    {
+    if !lifts(controller) {
         return 0.;
     }
     let Some(ground) = ground.height else {

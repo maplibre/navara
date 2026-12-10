@@ -21,19 +21,29 @@
 //! (`Core.needsGestureSample`). As the engine's input layer does
 //! (`Core.input`), the first button or finger down starts a gesture with its
 //! point, and a gesture move's point takes it again. The frontend measures
-//! the ellipsoid, terrain 30 m above it, or the ellipsoid and a facade
-//! ahead of the start, which a view looking above the horizon meets too.
-//! Cases start above and below the ellipsoid, looking below and above the
-//! horizon.
+//! the ellipsoid, terrain 30 m above it, the ellipsoid and a facade ahead
+//! of the start, which a view looking above the horizon meets too, or the
+//! sea floor 3,500 m below the ellipsoid, the only surface there, whose
+//! height the engine knows under the camera (`CameraGround`). Cases start
+//! above and below the ellipsoid, near the sea floor, looking below and
+//! above the horizon.
 //!
 //! Rules, each failure message starting with its name:
 //!
 //! - `floor`: the camera never goes under `minimum_camera_radius()`.
 //! - `zoom_never_passes_the_surface`: a frame that only zooms (the camera
 //!   turns by less than 1e-6 rad, no translation runs, no camera event or
-//!   flight moves it) and starts above the ellipsoid ends above it, unless a
-//!   wheel or pinch input sent without collision detection still moves the
-//!   camera.
+//!   flight moves it) and starts above the surface the engine knows (the
+//!   sea floor, else the ellipsoid) ends above it, unless a wheel or pinch
+//!   input sent without collision detection still moves the camera.
+//! - `zoom_scales_with_the_ground`: over the sea floor, with collision
+//!   detection, a wheel input that left the engine no point moves the
+//!   camera (its zoom step) by at most half the distance to the floor along
+//!   the view ray toward it, and at most that distance away from it;
+//!   straight down when the ray misses the floor, a zoom-in, moving away
+//!   from it, by at most half of that distance or 10 m, whichever is
+//!   larger. The depth below the ellipsoid, and the 10 m least step of a
+//!   camera below the surface, do not scale it.
 //! - `pivot_on_view_ray`: from its first tilt frame until the drag or the two
 //!   fingers end, a tilt gesture turns around one point, which stays on the
 //!   view ray through frames without movement and through zoom, within 1e-6
@@ -44,10 +54,14 @@
 //!   new one.
 //! - `pivot_near`: a gesture's point the engine takes itself because nothing
 //!   was measured (`CameraController::gesture_anchor` set in a frame) lies
-//!   where the view ray meets the ellipsoid from above, as far along the ray
-//!   as the surface is straight down when the ray misses the globe, or from
-//!   below within ten times the depth (the distance zoom scales with), never
-//!   where the ray leaves the globe on its far side. Without collision
+//!   where the view ray meets the surface the engine knows (the sea floor,
+//!   else the ellipsoid) from above, as far along the ray as the surface is
+//!   straight down when the ray misses it, or from below within ten times
+//!   the depth (the distance zoom scales with), never where the ray leaves
+//!   it on its far side; within 0.1% over the sea floor, a level surface
+//!   there. With collision detection, a camera less than the near plane
+//!   distance above the sea floor counts as that high, as the camera shown
+//!   stands. Without collision
 //!   detection, below a surface the camera passed (the point
 //!   `step_after_passing_a_surface` holds), it lies as far along the ray as
 //!   the distance back to that point, at least 10 m. Not checked in a frame
@@ -103,7 +117,12 @@ enum Start {
     /// 2,000 m below the ellipsoid with `minimumZoomDistance` raised to
     /// 300 m below the camera.
     AboveFloor,
+    /// `above` meters over the sea floor ([`SEA_FLOOR`]) at `pitch`.
+    OverTheSeaFloor { above: f64, pitch: f64 },
 }
+
+/// The sea floor of [`Surface::SeaFloor`], 3,500 m below the ellipsoid.
+const SEA_FLOOR: f64 = -3500.;
 
 /// What the frontend measures at the center of the view.
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +134,9 @@ enum Surface {
     /// The ellipsoid and a vertical facade this many meters ahead of the
     /// start, facing the camera, standing on the ellipsoid.
     Facade(f64),
+    /// Terrain [`SEA_FLOOR`] meters above the ellipsoid everywhere, and
+    /// nothing above it; the engine knows its height under the camera.
+    SeaFloor,
 }
 
 /// A pose `setCamera` places the camera at, over the start's place.
@@ -293,26 +315,40 @@ fn generate_step() -> impl Strategy<Value = Step> {
 fn generate_start() -> impl Strategy<Value = (Start, Surface, bool)> {
     let above = |height, pitch| Just(Start::Above { height, pitch });
     let below = |depth, pitch| Just(Start::Below { depth, pitch });
-    (
-        prop_oneof![
-            3 => above(3., -41.),
-            3 => above(8., -41.),
-            1 => above(30., -41.),
-            1 => above(2000., -41.),
-            2 => above(8., 20.),
-            1 => above(2000., 10.),
-            1 => below(30., -41.),
-            1 => below(2000., -41.),
-            1 => below(30., 20.),
-            4 => Just(Start::AboveFloor),
-        ],
-        prop_oneof![
-            3 => Just(Surface::Ellipsoid),
-            1 => Just(Surface::Raised(30.)),
-            3 => Just(Surface::Facade(30.)),
-        ],
-        any::<bool>(),
-    )
+    let over_the_sea_floor = |above, pitch| Just(Start::OverTheSeaFloor { above, pitch });
+    prop_oneof![
+        8 => (
+            prop_oneof![
+                3 => above(3., -41.),
+                3 => above(8., -41.),
+                1 => above(30., -41.),
+                1 => above(2000., -41.),
+                2 => above(8., 20.),
+                1 => above(2000., 10.),
+                1 => below(30., -41.),
+                1 => below(2000., -41.),
+                1 => below(30., 20.),
+                4 => Just(Start::AboveFloor),
+            ],
+            prop_oneof![
+                3 => Just(Surface::Ellipsoid),
+                1 => Just(Surface::Raised(30.)),
+                3 => Just(Surface::Facade(30.)),
+                1 => Just(Surface::SeaFloor),
+            ],
+            any::<bool>(),
+        ),
+        // Near the sea floor, below the ellipsoid.
+        4 => (
+            prop_oneof![
+                1 => over_the_sea_floor(8., -41.),
+                1 => over_the_sea_floor(30., 20.),
+            ],
+            Just(Surface::SeaFloor),
+            // `zoom_scales_with_the_ground` checks with collision detection.
+            prop_oneof![3 => Just(true), 1 => Just(false)],
+        ),
+    ]
 }
 
 /// Declares [`Reach`] with one flag per state and its names.
@@ -387,6 +423,12 @@ reach_states! {
     /// A left drag that turned the camera.
     spin_drag,
     at_floor,
+    /// `zoom_scales_with_the_ground` checked a zoom-in.
+    zoom_in_checked_over_the_sea_floor,
+    /// `zoom_scales_with_the_ground` checked a zoom-out.
+    zoom_out_checked_over_the_sea_floor,
+    /// `pivot_near` checked a point taken over the sea floor.
+    gesture_over_the_sea_floor,
 }
 
 /// The frontend's terrain sample cache, `TerrainSampleCache.get` in
@@ -428,10 +470,11 @@ impl Frontend {
                 let ahead = (start.forward() - up * start.forward().dot(up)).normalize();
                 Some((start.translation + ahead * distance, -ahead))
             }
-            Surface::Ellipsoid | Surface::Raised(_) => None,
+            Surface::Ellipsoid | Surface::Raised(_) | Surface::SeaFloor => None,
         };
         let terrain = match surface {
             Surface::Raised(height) => height,
+            Surface::SeaFloor => SEA_FLOOR,
             Surface::Ellipsoid | Surface::Facade(_) => 0.,
         };
         Self {
@@ -533,6 +576,9 @@ struct ZoomInFlight {
 struct Explorer {
     rig: ZoomRig,
     frontend: Frontend,
+    /// The height of the ground the engine knows under the camera: the sea
+    /// floor; `None` where it knows none.
+    ground: Option<f64>,
     mouse_held: bool,
     fingers: Option<[Vec2; 2]>,
     /// The point the tilt gesture in progress took at its first tilt frame,
@@ -572,13 +618,31 @@ impl Explorer {
                 rig.controller().minimum_zoom_distance = radius - 300.;
                 rig
             }
+            Start::OverTheSeaFloor { above, pitch } => {
+                ZoomRig::under_tokyo_bay(-SEA_FLOOR - above, pitch)
+            }
         };
         rig.app.add_plugins(navara_input::InputPlugin);
         rig.controller().enable_collision_detection = collision;
+        // The sampler of the tile crate, between the camera's step and its
+        // frustum, without the lift.
+        let ground = matches!(surface, Surface::SeaFloor).then_some(SEA_FLOOR);
+        if let Some(height) = ground {
+            rig.app
+                .insert_resource(super::collision::Ground::Flat(height))
+                .add_systems(
+                    bevy_app::Update,
+                    super::collision::mock_ground
+                        .after(update)
+                        .before(update_frustum),
+                );
+            rig.frame(FRAME);
+        }
         let frontend = Frontend::new(surface, &rig.camera());
         Self {
             rig,
             frontend,
+            ground,
             mouse_held: false,
             fingers: None,
             pivot: None,
@@ -770,7 +834,26 @@ impl Explorer {
                 return None;
             }
         }
-        expected_ellipsoid_pivot_distance(camera)
+        let Some(ground) = self.ground else {
+            return expected_ellipsoid_pivot_distance(camera);
+        };
+        let depth = ground - height_of(camera);
+        // The camera shown stands at least the near plane distance above
+        // the ground, lifted; this rig runs without the lift.
+        let seen = if self.collision() {
+            let near = self.rig.near();
+            if depth > -near {
+                if depth >= 0. {
+                    return None;
+                }
+                raised_along_normal(camera, depth + near)
+            } else {
+                *camera
+            }
+        } else {
+            *camera
+        };
+        expected_pivot_distance_over(&seen, ground)
     }
 
     /// A right-button tilt of `dy` for a frame, pressing the button first.
@@ -880,6 +963,7 @@ impl Explorer {
             if let Some(expected) = expected {
                 let wrong = match expected {
                     Expected::Exactly(d) => (distance - d).abs() > 1e-6 * d.max(1.),
+                    Expected::Within(d) => (distance - d).abs() > 1e-3 * d + 0.01,
                     Expected::AtMost(d) => distance > d,
                 };
                 if wrong {
@@ -888,7 +972,9 @@ impl Explorer {
                     ));
                 }
             }
-            if !above_ellipsoid(before.translation) {
+            if self.ground.is_some() {
+                self.reach.gesture_over_the_sea_floor = true;
+            } else if !above_ellipsoid(before.translation) {
                 self.reach.gesture_from_below = true;
             } else if view_ray_hit(&before).is_none() {
                 self.reach.gesture_looking_above_the_horizon = true;
@@ -963,13 +1049,14 @@ impl Explorer {
     ) -> Result<(), String> {
         let zoom = self.zoom;
         let zoom_only = !translated && before.rotation.angle_between(after.rotation) < 1e-6;
-        if zoom_only && !zoom.without_collision && above_ellipsoid(before.translation) {
-            let surface = view_ray_hit(before).unwrap_or_else(|| distance_down(before));
+        let ground = self.ground.unwrap_or(0.);
+        if zoom_only && !zoom.without_collision && above_raised(before.translation, ground) {
+            let surface = raised_hit(before, ground).unwrap_or_else(|| height_of(before) - ground);
             if surface < NEAR_SURFACE {
                 self.reach.wheel_near_surface_checked |= zoom.wheel;
                 self.reach.pinch_near_surface_checked |= zoom.pinch;
             }
-            if !above_ellipsoid(after.translation) {
+            if !above_raised(after.translation, ground) {
                 let input = match (zoom.wheel, zoom.pinch) {
                     (true, true) => "a wheel and a pinch",
                     (false, true) => "a pinch",
@@ -977,7 +1064,7 @@ impl Explorer {
                     (false, false) => "a frame without zoom input",
                 };
                 return Err(format!(
-                    "zoom_never_passes_the_surface: {input} took the camera below the ellipsoid"
+                    "zoom_never_passes_the_surface: {input} took the camera below the surface {ground} m above the ellipsoid"
                 ));
             }
         }
@@ -999,9 +1086,62 @@ impl Explorer {
         }
         self.zoom_input(false);
         let passed = self.passed_before_zoom();
+        let before = self.rig.camera();
+        let unmeasured = self.rig.controller().terrain_sample.is_none();
+        let applies = !self.flying() && !self.rig.controller().enable_follow;
         self.rig.send_wheel(delta);
         self.frame(false)?;
+        if let Some(ground) = self.ground
+            && unmeasured
+            && applies
+            && self.collision()
+        {
+            self.check_ground_step(&before, ground, delta)?;
+        }
         self.check_passed_step(passed, Some(delta))
+    }
+
+    /// `zoom_scales_with_the_ground` for the wheel input of `delta` sent
+    /// from `before`.
+    fn check_ground_step(
+        &mut self,
+        before: &Transform,
+        ground: f64,
+        delta: f32,
+    ) -> Result<(), String> {
+        let near = self.rig.near();
+        let above = height_of(before) - ground;
+        let seen = if above < near {
+            raised_along_normal(before, near - above)
+        } else {
+            *before
+        };
+        // Looking past the floor, a zoom-in moves away from it, as far as
+        // from at least 10 m above it.
+        let distance = match raised_hit(&seen, ground) {
+            Some(ahead) => ahead,
+            None if delta < 0. => (height_of(&seen) - ground).max(PASS_THROUGH_MIN_DISTANCE),
+            None => height_of(&seen) - ground,
+        };
+        let step = {
+            let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+            inertias
+                .single(self.rig.app.world())
+                .expect("one camera")
+                .zoom
+        };
+        let (limit, reach) = if delta < 0. {
+            (0.5, &mut self.reach.zoom_in_checked_over_the_sea_floor)
+        } else {
+            (1., &mut self.reach.zoom_out_checked_over_the_sea_floor)
+        };
+        *reach = true;
+        if step.abs() > limit * distance * 1.001 + 0.01 {
+            return Err(format!(
+                "zoom_scales_with_the_ground: a wheel input of {delta} with nothing measured set a step of {step} m, {distance} m from the sea floor"
+            ));
+        }
+        Ok(())
     }
 
     /// Before a zoom input, with its sample sent: the distance back to the
@@ -1356,7 +1496,53 @@ fn pose_event(pose: Pose) -> CameraEvent {
 #[derive(Debug)]
 enum Expected {
     Exactly(f64),
+    /// Within 0.1% and 1 cm: the level ground the engine measures to lies
+    /// within millimeters of the raised ellipsoid that stands for it here.
+    Within(f64),
     AtMost(f64),
+}
+
+/// The height of `camera` above the ellipsoid.
+fn height_of(camera: &Transform) -> f64 {
+    vec3_to_xyz(camera.translation)
+        .to_lle(WGS84_64)
+        .height
+        .val()
+}
+
+/// `camera` moved `by` meters up its local vertical.
+fn raised_along_normal(camera: &Transform, by: f64) -> Transform {
+    let lle = vec3_to_xyz(camera.translation).to_lle(WGS84_64);
+    let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(lle));
+    Transform {
+        translation: camera.translation + up * by,
+        ..*camera
+    }
+}
+
+/// Whether `point` lies outside the ellipsoid raised by `raise` meters.
+fn above_raised(point: Vec3, raise: f64) -> bool {
+    let p = point / Vec3::new(WGS84_A + raise, WGS84_A + raise, WGS84_B + raise);
+    p.dot(p) > 1.
+}
+
+/// Distance along the view ray of `camera` to the ellipsoid raised by
+/// `raise` meters, when the ray meets it ahead from above.
+fn raised_hit(camera: &Transform, raise: f64) -> Option<f64> {
+    line_raised_ellipsoid_crossings(camera.translation, camera.forward(), raise)
+        .map(|(near, _)| near)
+        .filter(|near| *near > 0.)
+}
+
+/// [`expected_ellipsoid_pivot_distance`] over the ground `ground` meters
+/// above the ellipsoid, level there.
+fn expected_pivot_distance_over(camera: &Transform, ground: f64) -> Option<Expected> {
+    let above = height_of(camera) - ground;
+    if above > 0. {
+        let distance = raised_hit(camera, ground).unwrap_or(above);
+        return Some(Expected::Within(distance));
+    }
+    Some(Expected::AtMost(10.1 * (-above).max(1e-3)))
 }
 
 /// The distance the point a gesture takes from `camera` with nothing

@@ -139,8 +139,13 @@ export class ThreeViewCamera extends EventHandler<CameraEvent> {
 
   /**
    * Effective Web Mercator zoom level the camera is viewing the surface at
-   * (fractional). Computed engine-side from the camera's ellipsoid height (not
-   * terrain), FOV and viewport.
+   * (fractional). Computed engine-side from the distance along the view to the
+   * ellipsoid (not terrain), FOV and viewport. Below the ellipsoid, the loaded
+   * terrain under the camera, taken as level, stands in for the ellipsoid: 50 m
+   * above the sea floor reads as 50 m above the ellipsoid. Below that terrain,
+   * or below the ellipsoid where no terrain is loaded under the camera, the
+   * distance is the depth below it, whichever way the camera looks.
+   * `undefined` while the view looks above the horizon.
    */
   get zoom(): number | undefined {
     return this._core?.getZoomLevel();
