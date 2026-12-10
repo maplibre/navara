@@ -25,9 +25,7 @@ use navara_memory::{
     reset_pending_evicted_gpu_bytes, update_sse_pressure,
 };
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
-use navara_tile_component::{
-    MinZoomDescentBudget, Tile, VectorTile, VectorTileQuadtree, terrain_height_for_tile,
-};
+use navara_tile_component::{MinZoomDescentBudget, Tile, VectorTile, VectorTileQuadtree};
 use navara_window::Window;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -37,7 +35,7 @@ use crate::tile::system::keep_drawn_descendants_tests::{
     traverse,
 };
 use crate::tile::system::{clear_caches, enforce_memory_budget, update_tiles};
-use crate::tile::traverse::raise_aabb;
+use crate::tile::traverse::{raise_aabb, vector_tile_height_range};
 use crate::{
     VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
     layer::{resource::LayerResources, tile_cache_manager::TileCacheManager},
@@ -490,8 +488,12 @@ impl Explorer {
             .get::<TileCacheManager>(self.scene.tile_cache_manager)
             .unwrap();
         let coords = TileXYZ { x, y, z };
-        let (max_height, min_height) =
-            terrain_height_for_tile(world.resource(), world.resource(), coords);
+        let (max_height, min_height) = vector_tile_height_range(
+            world.resource(),
+            world.resource(),
+            coords,
+            self.variant.texturized,
+        );
         let mut tile = VectorTile::new(coords, 0., 0.);
         tile.update_heights(max_height, min_height);
         tile.update_tile_occludee_point(&WGS84_64, occluder);

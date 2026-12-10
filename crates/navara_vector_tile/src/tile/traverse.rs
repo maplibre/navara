@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use navara_component::Priority;
 use std::ops::Range;
 
-use navara_core::{Aabb, Ellipsoid};
+use navara_core::{Aabb, Ellipsoid, TileXYZ};
 
 use navara_buffer_store::BufferStore;
 use navara_feature_component::{id::FeatureId, render::RenderableFeature};
@@ -140,8 +140,12 @@ pub fn traverse_tile(
 
     // Borrow the terrain elevation so the SSE matches the terrain's subdivision
     // depth instead of treating the tile as flat at sea level.
-    let (max_height, min_height) =
-        terrain_height_for_tile(terrain_tile_qt, terrain_exaggeration, tile.coords);
+    let (max_height, min_height) = vector_tile_height_range(
+        terrain_tile_qt,
+        terrain_exaggeration,
+        tile.coords,
+        is_texturized,
+    );
     begin_traverse_tile(ellipsoid, occluder, camera, tile, max_height, min_height);
 
     let is_culled_by_occlusion = tile.is_occluded_by_horizon(occluder);
@@ -1179,10 +1183,11 @@ fn queue_drawn_descendants(
             continue;
         };
         // As `begin_traverse_tile` sets a tile up for the horizon test.
-        let (max_height, min_height) = terrain_height_for_tile(
+        let (max_height, min_height) = vector_tile_height_range(
             culling.terrain_tile_qt,
             culling.terrain_exaggeration,
             tile.coords,
+            culling.is_texturized,
         );
         tile.update_heights(max_height, min_height);
         tile.update_tile_occludee_point(culling.ellipsoid, culling.occluder);
@@ -1512,6 +1517,24 @@ fn record_drape_source(
             .entry(handle)
             .or_insert(tile.ready_parent_tile_handle);
         tile.ready_parent_tile_handle = drape_source;
+    }
+}
+
+/// Height range `(max, min)` the bounds of the vector tile `coords` span: the
+/// rendered terrain's, which a texturized source drapes on. A non-texturized
+/// source may hold features it does not clamp, which stand on height 0, above
+/// a sea floor, so its range reaches height 0.
+pub(crate) fn vector_tile_height_range(
+    terrain_tile_qt: &TerrainTileQuadtree,
+    exaggeration: &TerrainExaggeration,
+    coords: TileXYZ,
+    is_texturized: bool,
+) -> (FloatType, FloatType) {
+    let (max, min) = terrain_height_for_tile(terrain_tile_qt, exaggeration, coords);
+    if is_texturized {
+        (max, min)
+    } else {
+        (max.max(0.), min)
     }
 }
 
@@ -1896,5 +1919,71 @@ mod test {
 
         assert!(!frustum.intersection_with_aabb(tile.aabb()));
         assert!(frustum.intersection_with_aabb(&raise_aabb(tile.aabb(), FEATURE_HEIGHT_MARGIN)));
+    }
+
+    /// Features a non-texturized source does not clamp stand on height 0,
+    /// above a sea floor. The camera stands 10 m above the equator at lng 0°
+    /// and looks level to the north through a 10° wide view; the z16 tile
+    /// about 5 km north lies over a sea floor at -3600..-3100 m, far below
+    /// the view. Its features at height 0 are in view, so the tile is too;
+    /// a texturized source drapes on the floor and keeps the floor's range.
+    #[test]
+    fn a_non_texturized_tile_over_a_sea_floor_reaches_height_zero() {
+        use navara_core::{Angle, LLE, Meters, WGS84_64, xyz_to_vec3};
+        use navara_mesh::CachedMeshHandle;
+        use navara_tile_component::TerrainTile;
+
+        let at = |lat: FloatType, height: FloatType| {
+            xyz_to_vec3(WGS84_64.lle_to_xyz(LLE {
+                lng: Angle::new(0.),
+                lat: Angle::new(lat.to_radians()),
+                height: Meters::new(height),
+            }))
+        };
+        let position = at(0., 10.);
+        let camera =
+            Transform::from_translation(position).looking_at(at(0.045, 10.), position.normalize());
+        let frustum = navara_camera::CameraFrustum::new(&camera, 0.1, 1e6, 10f64.to_radians(), 1.);
+
+        // A sea floor under the whole globe: the root tile's mesh stands in
+        // for every tile below it.
+        let mut terrain = TerrainTileQuadtree::new_with_linear_qt();
+        terrain
+            .qt
+            .initialize_zero(&|(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, -3100., -3600.));
+        let root = terrain.qt.zero().unwrap().handle();
+        terrain.qt.get_mut(root).unwrap().cached_mesh_handle = Some(CachedMeshHandle {
+            vertices: 0,
+            indices: 0,
+            uvs: 0,
+            heights: None,
+            normals: None,
+            watermask: None,
+        });
+
+        let coords = TileXYZ {
+            x: 32768,
+            y: 32759,
+            z: 16,
+        };
+        let exaggeration = TerrainExaggeration::default();
+        let tile = |is_texturized| {
+            let (max, min) =
+                vector_tile_height_range(&terrain, &exaggeration, coords, is_texturized);
+            let mut tile = VectorTile::new(coords, 0., 0.);
+            tile.update_heights(max, min);
+            tile
+        };
+
+        assert!(!is_outside_frustum(
+            &tile(false),
+            &frustum,
+            false,
+            FEATURE_HEIGHT_MARGIN
+        ));
+        assert_eq!(
+            vector_tile_height_range(&terrain, &exaggeration, coords, true),
+            (-3100., -3600.)
+        );
     }
 }
