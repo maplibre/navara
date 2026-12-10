@@ -1318,8 +1318,9 @@ pub fn delete_layer(
     raster_tc: Res<crate::raster::RasterTileCacheManager>,
     mut rendered_tiles: Query<&mut RenderedTile, With<Rendered>>,
     deleted: Query<(Entity, &DeleteRasterTileLayerMarker)>,
-    // A layer spawned this frame has no `Order` yet (`add_order_to_tiles_layer`
-    // runs in the next `PreUpdate`), and no slot.
+    // A layer spawned this frame may have no `Order` yet
+    // (`add_order_to_tiles_layer` runs in the next `PreUpdate`); the compaction
+    // below counts only layers with an `Order`.
     layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
 ) {
     if deleted.is_empty() {
