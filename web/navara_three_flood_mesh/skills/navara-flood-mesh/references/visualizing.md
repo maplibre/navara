@@ -175,7 +175,8 @@ water.update({ timeSeriesFlood: { colorBy: null, extent: "frame" } });
 - The colored surface is unlit with uniform opacity (`colorBy.opacity`, default 0.85), so it reads against a legend. Colors are pre-divided by the exposure so a neutral tone mapping shows them as given.
 - Changing `colorBy` cross-fades over `transition` ms (default 300); back to `null` over the shown one's.
 - A `colorBy` naming a property the series lacks, or given with the mesh with an invalid scale (an `update()` with one throws), emits `error` and the surface shows as water: listen to `error` after `load` too.
-- A cell under water whose value is missing shows `colorBy.missing` (default grey), and the sampler leaves that property out; only cells past the shoreline continue their neighbour's value.
+- A cell under water whose value is missing shows `colorBy.missing` (default grey), and the sampler leaves that property out; only cells past the shoreline continue their neighbour's value. `missing: null` draws nothing there (no depth either). For tsunami data over a terrain that draws water (Re:Earth Terrain's water mask), color by `depth`, `speed`, `arrival` or `duration` with `missing: null`: the sea, where the group stores no `depth`, then shows the terrain's water instead of a second surface. `rate` and stored properties keep their values on the sea.
+- With a stored `depth`, the derived `speed`, `arrival` and `duration` count only the wet cells and frames where the depth has a value, so the sea gets none of them.
 
 ## Picking and charts
 

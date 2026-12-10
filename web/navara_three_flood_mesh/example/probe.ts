@@ -4,7 +4,11 @@
  * globe, colored by its properties with unblended, unlit colors. A script
  * drives it through `window.__navaraProbe` (see `probeCheck.mjs`).
  */
-import ThreeView, { Color, geodeticToVector3 } from "@navaramap/three";
+import ThreeView, {
+  Color,
+  geodeticToVector3,
+  vector3ToGeodetic,
+} from "@navaramap/three";
 import { exposeDebugProbe, waitIdle } from "@navaramap/three-testing";
 
 import {
@@ -43,10 +47,10 @@ export const PALETTE = {
 };
 const COLOR_BYS: Record<
   string,
-  (interpolate?: boolean) => TimeSeriesFloodColorBy
+  (interpolate?: boolean, hideMissing?: boolean) => TimeSeriesFloodColorBy
 > = {
-  // Each kind its color, the missing one cyan.
-  kind: (interpolate) => ({
+  // Each kind its color, the missing one cyan, or none when hidden.
+  kind: (interpolate, hideMissing) => ({
     property: "kind",
     scale: {
       type: "category",
@@ -58,11 +62,11 @@ const COLOR_BYS: Record<
     },
     interpolate,
     opacity: 1,
-    missing: color(PALETTE.cyan),
+    missing: hideMissing ? null : color(PALETTE.cyan),
     transition: 0,
   }),
   // Below 10, from 10, from 20.
-  value: (interpolate) => ({
+  value: (interpolate, hideMissing) => ({
     property: "value",
     scale: {
       type: "threshold",
@@ -71,7 +75,7 @@ const COLOR_BYS: Record<
     },
     interpolate,
     opacity: 1,
-    missing: color(PALETTE.cyan),
+    missing: hideMissing ? null : color(PALETTE.cyan),
     transition: 0,
   }),
 };
@@ -81,6 +85,7 @@ type Style = {
   extent: TimeSeriesFloodExtent;
   colorBy: string | null;
   interpolate?: boolean;
+  hideMissing?: boolean;
 };
 let style: Style = { frame: 0, extent: "frame", colorBy: "kind" };
 const state = {
@@ -98,7 +103,9 @@ let loading: Promise<void> = Promise.resolve();
 const timeSeriesFlood = () => ({
   frame: style.frame,
   extent: style.extent,
-  colorBy: style.colorBy ? COLOR_BYS[style.colorBy](style.interpolate) : null,
+  colorBy: style.colorBy
+    ? COLOR_BYS[style.colorBy](style.interpolate, style.hideMissing)
+    : null,
 });
 
 const add = () => {
@@ -148,9 +155,15 @@ const screenOf = (x: number, y: number) => {
 exposeDebugProbe(view, () => ({ ...state, style }), {
   setFrame: (frame: number) => update({ frame }),
   setExtent: (extent: TimeSeriesFloodExtent) => update({ extent }),
-  /** Colors by `kind` (category) or `value` (threshold), or as water. */
-  setColorBy: (colorBy: string | null, interpolate?: boolean) =>
-    update({ colorBy, interpolate }),
+  /**
+   * Colors by `kind` (category) or `value` (threshold), or as water; with
+   * `hideMissing`, draws nothing where the value is missing.
+   */
+  setColorBy: (
+    colorBy: string | null,
+    interpolate?: boolean,
+    hideMissing?: boolean,
+  ) => update({ colorBy, interpolate, hideMissing }),
   /** Deletes the mesh. */
   remove: () => {
     water?.delete();
@@ -175,6 +188,11 @@ exposeDebugProbe(view, () => ({ ...state, style }), {
         screen: screenOf(x, y),
       };
     }),
+  /** The height in meters of what the depth buffer holds at a screen position. */
+  heightAt: ([x, y]: number[]) => {
+    const picked = view.pickDepthPosition(x, y);
+    return picked ? vector3ToGeodetic(picked).height : null;
+  },
   /** `sampleTimeSeriesFlood` at a cell center. */
   sample: (
     position: { lng: number; lat: number },

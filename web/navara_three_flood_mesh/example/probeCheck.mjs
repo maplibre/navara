@@ -10,10 +10,17 @@
 //    leaves that cell out and shows the cell's own value at its center.
 // 2. Seen failing: the nearest-cell colors compared with the interpolated
 //    sample (the sampler before `interpolate`) must disagree somewhere.
-// 3. Cycle: deleting and adding the mesh five times gives the WebGL
+// 3. Hidden: with `missing: null`, the cells without a value show the black
+//    globe, and the depth there is the globe's, while the cells with one keep
+//    their colors and the water's depth; drawn as water, those cells are there.
+// 4. Cycle: deleting and adding the mesh five times gives the WebGL
 //    textures and buffers back, logs no error, and no `load` follows a delete.
 //
-//   node example/probeCheck.mjs http://localhost:5343
+//   node example/probeCheck.mjs http://localhost:5343 [screenshot directory]
+//
+// With a directory, it saves there the value colors at frame 0 with the
+// missing cell in its color (`missing.png`) and hidden (`hidden.png`), and
+// the frame drawn as water (`water.png`).
 //
 // Exit: 0 pass, 1 findings, 2 nothing it could judge (no cell compared).
 // test: none, a page check run by hand against a dev server (navara-page-testing).
@@ -39,6 +46,7 @@ const probe = (expression, ...args) =>
     [expression.toString(), args],
   );
 
+const shots = process.argv[3];
 const settle = () =>
   probe(async (p) => {
     await p.actions.settle(20000);
@@ -157,6 +165,9 @@ for (const [property, interpolate] of [
     );
     await settle();
     const pixel = await capture();
+    if (shots && property === "value" && interpolate && frame === 0) {
+      await page.screenshot({ path: `${shots}/missing.png` });
+    }
     const expected = await expectedAt(property, frame, interpolate);
     const planted = interpolate
       ? undefined
@@ -186,6 +197,85 @@ if (plantedMismatches === 0) {
   findings.push(
     "the interpolated sample agrees with every nearest-cell color: the oracle cannot tell the samplers apart",
   );
+}
+
+// Hidden: the globe is at height 0 and the water at 10 m or more.
+const SURFACE = 5;
+const heightAt = (screen) => probe((p, s) => p.actions.heightAt(s), screen);
+let comparedHidden = 0;
+/** Missing cells drawn as water, then hidden, each at frame 0. */
+const missingCells = [];
+for (const [property, interpolate] of [
+  ["kind", false],
+  ["value", true],
+  ["value", false],
+]) {
+  for (const frame of [0, "max"]) {
+    await probe(
+      (p, property, interpolate, frame) => {
+        p.actions.setColorBy(property, interpolate, true);
+        if (frame === "max") p.actions.setExtent("max");
+        else {
+          p.actions.setExtent("frame");
+          p.actions.setFrame(frame);
+        }
+      },
+      property,
+      interpolate,
+      frame,
+    );
+    await settle();
+    const pixel = await capture();
+    if (shots && property === "value" && interpolate && frame === 0) {
+      await page.screenshot({ path: `${shots}/hidden.png` });
+    }
+    const expected = await expectedAt(property, frame, interpolate);
+    for (const cell of cells) {
+      const key = `${cell.x},${cell.y}`;
+      const missing = expected.get(key) === "cyan";
+      // The center of a cell without a value is hidden whatever its
+      // neighbours hold; the others are compared where their neighbours agree.
+      if (interpolate && !missing && !uniform(expected, cell)) continue;
+      const want = missing ? "none" : expected.get(key);
+      const drawn = classify(pixel(cell.screen));
+      const height = await heightAt(cell.screen);
+      const context = `hidden ${property} interpolate=${interpolate} frame=${frame} cell ${key}`;
+      if (drawn !== want) {
+        findings.push(`${context}: drawn ${drawn}, expected ${want}`);
+      }
+      if (want === "none") {
+        if (missing) {
+          comparedHidden++;
+          if (frame === 0 && !missingCells.includes(cell)) {
+            missingCells.push(cell);
+          }
+        }
+        if (!(height < SURFACE)) {
+          findings.push(`${context}: depth at ${height} m, not the globe's`);
+        }
+      } else if (!(height >= SURFACE)) {
+        findings.push(`${context}: depth at ${height} m, not the water's`);
+      }
+    }
+  }
+}
+if (comparedHidden === 0) {
+  findings.push("no hidden cell without a value was compared");
+}
+await probe((p) => {
+  p.actions.setExtent("frame");
+  p.actions.setFrame(0);
+  p.actions.setColorBy(null);
+});
+await settle();
+if (shots) await page.screenshot({ path: `${shots}/water.png` });
+for (const cell of missingCells) {
+  const height = await heightAt(cell.screen);
+  if (!(height >= SURFACE)) {
+    findings.push(
+      `water cell ${cell.x},${cell.y}: depth at ${height} m, not the water's`,
+    );
+  }
 }
 
 // Cycle: the WebGL resources without the mesh, before and after five adds
@@ -254,6 +344,8 @@ console.log(
       compared,
       comparedBesideMissing,
       plantedMismatches,
+      comparedHidden,
+      waterCellsChecked: missingCells.length,
       resources: { before, after },
       loads: state.loads,
       added: state.added,
