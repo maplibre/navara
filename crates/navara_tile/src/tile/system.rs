@@ -58,8 +58,8 @@ use super::{
 };
 
 use navara_layer::{
-    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, TerrainLayer, TilesLayer,
-    UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
+    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, LayerDescStore, TerrainLayer,
+    TilesLayer, UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
 };
 
 /// System parameter that groups BufferStore and DataManager to reduce parameter count
@@ -1318,20 +1318,25 @@ pub fn delete_layer(
     raster_tc: Res<crate::raster::RasterTileCacheManager>,
     mut rendered_tiles: Query<&mut RenderedTile, With<Rendered>>,
     deleted: Query<(Entity, &DeleteRasterTileLayerMarker)>,
-    layers: Query<(Entity, &TilesLayer, &Order)>,
+    // A layer spawned this frame may have no `Order` yet
+    // (`add_order_to_tiles_layer` runs in the next `PreUpdate`); the compaction
+    // below counts only layers with an `Order`.
+    layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
 ) {
     if deleted.is_empty() {
         return;
     }
 
     for (e, u) in &deleted {
-        let layer_id = u.0.clone();
-        for (le, layer, _) in &layers {
-            if layer.layer_id != layer_id {
-                continue;
-            }
+        // The marker tears down the layer that was there before it: the one
+        // with an `Order`, or one spawned this frame when none has an `Order`.
+        // A layer of the same id added after the delete keeps living.
+        if let Some((le, _, _)) = layers
+            .iter()
+            .filter(|(_, layer, _)| layer.layer_id == u.0)
+            .min_by_key(|(_, _, order)| order.is_none())
+        {
             commands.entity(le).despawn();
-            break;
         }
         commands.entity(e).despawn();
     }
@@ -1350,7 +1355,8 @@ pub fn delete_layer(
         deleted.iter().map(|(_, u)| &u.0).collect();
     let deleted_layers: Vec<usize> = layers
         .iter()
-        .sort::<&Order>()
+        .sort::<Option<&Order>>()
+        .filter(|(_, _, order)| order.is_some())
         .enumerate()
         .filter_map(|(i, (_, layer, _))| deleted_ids.contains(&layer.layer_id).then_some(i))
         .collect();
@@ -1963,22 +1969,23 @@ pub fn handle_tile_worker_task_completed(
     tc.is_updated_in_this_frame = true;
 }
 
-/// Assigns a fresh topmost `Order` to newly added tiles layers. A layer spawned
-/// WITH an `Order` already — the reset re-add restoring its pre-teardown
-/// z-position (see `AddLayerEvent::restore_order`) — is left untouched, so a
-/// source update does not move the layer to the top like a user add would.
+/// Gives each newly added tiles layer its render `Order`: its index in
+/// `LayerDescStore`, the add order that `get_layer_index` reports and a reset
+/// restores, so a source update keeps the layer's place among the others.
 pub fn add_order_to_tiles_layer(
     mut commands: Commands,
-    tiles_layers: Query<Entity, (Added<TilesLayer>, Without<Order>)>,
-    existing_orders: Query<&Order, With<TilesLayer>>,
+    mut layer_desc_store: ResMut<LayerDescStore>,
+    tiles_layers: Query<(Entity, &TilesLayer), Added<TilesLayer>>,
 ) {
-    // Find the maximum existing order value
-    let max_order = existing_orders.iter().map(|o| o.0).max().unwrap_or(0);
-
-    // Assign incremental order values to each new layer
-    for (i, entity) in tiles_layers.iter().enumerate() {
-        let order_value = max_order + i + 1;
-        commands.entity(entity).insert(Order(order_value));
+    for (entity, layer) in &tiles_layers {
+        // A delete and an add of the same id in one task leave the added layer
+        // without a stored index (the delete removes it); it takes a fresh one,
+        // unique and below every layer added in a later frame.
+        let order = match layer_desc_store.get_order(&layer.layer_id) {
+            Some(&order) => order,
+            None => layer_desc_store.reserve_index(),
+        };
+        commands.entity(entity).insert(Order(order));
     }
 }
 
@@ -3221,6 +3228,7 @@ mod memory_budget_tests {
 mod delete_layer_tests {
     use super::*;
     use bevy_app::{App, Update};
+    use navara_layer::LayerDescription;
     use navara_material::{Appearance, RasterMaterial};
     use navara_tile_component::{RasterTile, RasterTileQuadtree};
 
@@ -3288,32 +3296,166 @@ mod delete_layer_tests {
         assert_eq!(tex, &vec![Some(ea), Some(ec)]);
     }
 
-    /// A layer spawned with a pre-set `Order` (the reset re-add restoring its
-    /// pre-teardown z-position) must keep it; only order-less layers get the
-    /// fresh topmost value — which must also count the restored order in `max`.
+    /// A raster layer deleted in the frame it spawned, before it has an
+    /// `Order`, is torn down, and the other layers keep their slots.
     #[test]
-    fn add_order_skips_layers_with_restored_order() {
+    fn delete_layer_tears_down_a_layer_without_order() {
+        let (mut app, handle, [ea, ec]) = slotted_app();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        app.world_mut().spawn((raster_layer("C"), Order(1)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(b).is_err(), "B is despawned");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "A and C keep their slots"
+        );
+    }
+
+    /// `delete_layer` and a raster tile with `N` texture slots, one entity each.
+    fn slotted_app<const N: usize>() -> (App, TileHandle, [Entity; N]) {
         let mut app = App::new();
-        // A reset re-add restoring Order(5) plus a plain user add, same frame.
-        let restored = app
-            .world_mut()
-            .spawn((raster_layer("reset"), Order(5)))
-            .id();
-        let added = app.world_mut().spawn(raster_layer("user-add")).id();
+        app.insert_resource(TerrainTileQuadtree::new_with_linear_qt());
+        let slots = [(); N].map(|_| app.world_mut().spawn_empty().id());
+        let mut raster_qt = RasterTileQuadtree::new_with_linear_qt();
+        raster_qt
+            .qt
+            .initialize_zero(&|(x, y, z)| RasterTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let handle = raster_qt.qt.zero().unwrap().handle();
+        raster_qt
+            .qt
+            .get_mut(handle)
+            .unwrap()
+            .texture_fragment_entity_ids = Some(slots.map(Some).to_vec());
+        app.insert_resource(raster_qt);
+        let mut raster_tc = RasterTileCacheManager::default();
+        raster_tc.active_handles.insert(handle);
+        app.insert_resource(raster_tc);
+        app.add_systems(Update, delete_layer);
+        (app, handle, slots)
+    }
+
+    fn slots(app: &App, handle: TileHandle) -> Vec<Option<Entity>> {
+        app.world()
+            .resource::<RasterTileQuadtree>()
+            .qt
+            .get(handle)
+            .unwrap()
+            .texture_fragment_entity_ids
+            .clone()
+            .unwrap()
+    }
+
+    /// A delete followed by an add of the same id in one task tears down the
+    /// layer that was there, with its slot, and keeps the one just added.
+    #[test]
+    fn delete_layer_keeps_a_layer_of_the_same_id_added_after_the_delete() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        // Spawned, then ordered, as in the engine: the layers without an
+        // `Order` are iterated first.
+        let [_, old_l, _] = [("A", 0), ("L", 1), ("C", 2)].map(|(id, order)| {
+            let layer = app.world_mut().spawn(raster_layer(id)).id();
+            app.world_mut().entity_mut(layer).insert(Order(order));
+            layer
+        });
+        let new_l = app.world_mut().spawn(raster_layer("L")).id();
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("L".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(old_l).is_err(), "old L torn down");
+        assert!(app.world().get_entity(new_l).is_ok(), "new L kept");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "L's slot removed"
+        );
+    }
+
+    /// A layer without an `Order` and an ordered one deleted in the same
+    /// frame are both torn down, and only the ordered one's slot is removed.
+    #[test]
+    fn delete_layer_compacts_only_the_slots_of_ordered_layers() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        let n = app.world_mut().spawn(raster_layer("N")).id();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn((raster_layer("B"), Order(1))).id();
+        app.world_mut().spawn((raster_layer("C"), Order(2)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("N".to_string()));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(n).is_err(), "N torn down");
+        assert!(app.world().get_entity(b).is_err(), "B torn down");
+        assert_eq!(slots(&app, handle), vec![Some(ea), Some(ec)]);
+    }
+
+    /// A new tiles layer's `Order` is its index in `LayerDescStore`: a reset
+    /// re-add (whose index the reset restored) goes back below the layers
+    /// added after it, and a fresh add goes on top.
+    #[test]
+    fn add_order_gives_each_new_layer_its_stored_index() {
+        let mut app = App::new();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B", "C"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.world_mut().spawn((raster_layer("B"), Order(1)));
+        let re_added = app.world_mut().spawn(raster_layer("A")).id();
+        let added = app.world_mut().spawn(raster_layer("C")).id();
 
         app.add_systems(Update, add_order_to_tiles_layer);
         app.update();
 
         assert_eq!(
-            app.world().get::<Order>(restored),
-            Some(&Order(5)),
-            "restored z-order must survive the assign system"
+            app.world().get::<Order>(re_added),
+            Some(&Order(0)),
+            "A below B"
         );
-        assert_eq!(
-            app.world().get::<Order>(added),
-            Some(&Order(6)),
-            "fresh order goes on top of the restored one"
+        assert_eq!(app.world().get::<Order>(added), Some(&Order(2)), "C on top");
+    }
+
+    /// A new tiles layer missing from `LayerDescStore` (deleted and added again
+    /// in one task) takes a fresh index: unique, and below every layer added
+    /// in a later frame.
+    #[test]
+    fn add_order_gives_a_layer_missing_from_the_store_a_fresh_index() {
+        let mut app = App::new();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.add_systems(Update, add_order_to_tiles_layer);
+        let a = app.world_mut().spawn((raster_layer("A"), Order(0))).id();
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        let l = app.world_mut().spawn(raster_layer("L")).id();
+        app.update();
+        app.world_mut().resource_mut::<LayerDescStore>().add(
+            "C".to_owned(),
+            LayerDescription::Tiles(Box::new(raster_layer("C"))),
         );
+        let c = app.world_mut().spawn(raster_layer("C")).id();
+        app.update();
+
+        let [a, b, l, c] = [a, b, l, c].map(|e| app.world().get::<Order>(e).unwrap().0);
+        assert!(a < b && b < l && l < c, "A {a} < B {b} < L {l} < C {c}");
     }
 
     /// Deleting a middle layer must also compact raster tiles in the retention
