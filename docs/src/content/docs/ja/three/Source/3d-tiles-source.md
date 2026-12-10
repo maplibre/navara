@@ -132,7 +132,7 @@ layer.on("featureCreated", ({ evaluator }) => {
 
 ## メタデータ
 
-Navara は tileset・タイル・コンテンツ・グループのメタデータを、3D Tiles 1.1 の core と 1.0 の `3DTILES_metadata` 拡張のどちらで書かれていても読み、各値を tileset の `schema` で解決します。`normalized`・`offset`・`scale` を適用し、`noData` の値はそのプロパティの `default`（なければ `null`）に置き換え、省略されたプロパティには `default` を補います。
+Navara は tileset・タイル・コンテンツ・グループのメタデータを、3D Tiles 1.1 の core と 1.0 の `3DTILES_metadata` 拡張のどちらで書かれていても読み、各値を tileset の `schema` で解決します。`normalized`・`offset`・`scale` を適用し、`noData` の値はそのプロパティの `default`（なければ `null`）に置き換え、省略されたプロパティには `default` を補います。`EXT_structural_metadata` のプロパティテーブルから読むフィーチャーごとの値も、そのクラスで同じように解決します。テーブルが省略したクラスのプロパティは、どの行でも `default` の値になり、`default` がなければフィーチャーのプロパティに含まれません。
 
 - タイル・コンテンツ・グループのメタデータは、レイヤーの `featureCreated` イベントでフィーチャーセットごとに `content.metadata: { tile?, content?, group? }` として届きます（`content.type` は `"3d-tiles"`）。ビューの `featureClick` / `featureHover` / `featureEnter` イベントでも、ピックしたフィーチャーに同じ `content` が付きます。
 - tileset のメタデータと schema は、読み込みごとに 1 回レイヤーの `tilesetLoaded` イベントで届き、その後も `layer.tileset` から読めます。

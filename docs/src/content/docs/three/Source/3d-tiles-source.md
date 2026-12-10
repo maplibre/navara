@@ -132,7 +132,7 @@ Features are those of the set with the most features, so picking and styling act
 
 ## Metadata
 
-Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`.
+Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`. The per-feature values of `EXT_structural_metadata` property tables resolve with their class the same way: a class property that a table omits reads as its `default` in every row, and is left out of the feature's properties when it has none.
 
 - Tile, content and group metadata arrive with each feature set in the layer's `featureCreated` event, as `content.metadata: { tile?, content?, group? }` where `content.type` is `"3d-tiles"`. Each picked feature carries the same `content` in the view's `featureClick` / `featureHover` / `featureEnter` events.
 - Tileset metadata and the schema arrive once per load in the layer's `tilesetLoaded` event, and stay readable as `layer.tileset`.
