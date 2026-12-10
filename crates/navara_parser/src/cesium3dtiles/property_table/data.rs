@@ -45,6 +45,8 @@ pub struct PropertyColumnData {
     /// Scale factor: `finalValue = offset + scale * value`.
     /// For SCALAR: single-element vec. For VEC/MAT: one element per component.
     pub scale: Option<Vec<f64>>,
+    /// The table omits this class property: every row is `noData`.
+    pub omitted: bool,
 }
 
 impl PropertyTableData {
@@ -132,7 +134,7 @@ fn read_column_value<V: PropertyValue>(
     string_offsets: Option<&[u8]>,
     index: usize,
 ) -> Option<V> {
-    if is_no_data(col, values, index) {
+    if col.omitted || is_no_data(col, values, index) {
         return Some(no_data_value(col));
     }
     if col.element_type == "STRING" {
@@ -525,6 +527,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
 
@@ -548,6 +551,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
 
@@ -575,6 +579,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
 
@@ -642,6 +647,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
 
@@ -678,6 +684,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
         let table = PropertyTableData {
@@ -714,6 +721,7 @@ mod tests {
                 normalized: false,
                 offset: None,
                 scale: None,
+                omitted: false,
             },
         );
 
@@ -895,6 +903,7 @@ mod tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -934,6 +943,7 @@ mod tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -963,6 +973,7 @@ mod tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -988,6 +999,7 @@ mod tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1013,6 +1025,7 @@ mod tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1063,6 +1076,7 @@ mod tests {
             normalized: true,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1091,6 +1105,7 @@ mod tests {
             normalized: false,
             offset: Some(vec![100.0]),
             scale: Some(vec![2.0]),
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1118,6 +1133,7 @@ mod tests {
             normalized: true,
             offset: Some(vec![10.0]),
             scale: Some(vec![100.0]),
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1145,6 +1161,7 @@ mod tests {
             normalized: false,
             offset: Some(vec![10.0, 20.0, 30.0]),
             scale: Some(vec![2.0, 3.0, 4.0]),
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];
@@ -1171,6 +1188,7 @@ mod tests {
             normalized: true,
             offset: None,
             scale: None,
+            omitted: false,
         };
 
         let values = &binary[col.values_range.clone()];

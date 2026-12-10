@@ -978,6 +978,7 @@ mod gltf_property_table_tests {
             normalized: false,
             offset: None,
             scale: None,
+            omitted: false,
         }
     }
 
