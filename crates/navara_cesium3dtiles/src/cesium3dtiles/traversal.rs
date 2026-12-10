@@ -70,21 +70,18 @@ use navara_window::Window;
 use url::Url;
 
 use crate::{
-    Cesium3dTileContentDataRequesterMarker, Cesium3dTilesNestedTreeMap, Cesium3dTilesRetentionPool,
-    RenderedCesium3dTileContent, TileOrderByDistance, b3dm::RenderedCesium3dTileContentB3dmMarker,
-    cesium3dtiles::Cesium3dTilesNestedMetadataDataRequesterMarker,
+    Cesium3dTilesNestedTreeMap, Cesium3dTilesRetentionPool, RenderedCesium3dTileContent,
+    TileOrderByDistance, b3dm::RenderedCesium3dTileContentB3dmMarker,
     glb::RenderedCesium3dTileContentGlbMarker,
     gltf_features::RenderedCesium3dTileContentGltfFeaturesMarker,
     i3dm::RenderedCesium3dTileContentI3dmMarker, pnts::RenderedCesium3dTileContentPntsMarker,
 };
 
 use super::{
-    Cesium3dTileContent, Cesium3dTileContentMetadata, Cesium3dTilesMetadataDataRequesterMarker,
-    ContentKind, ContentSlot, TilesetMetadataScope, request_tile_content, resolve_content_url,
+    Cesium3dTileContent, Cesium3dTileContentMetadata, ContentKind, ContentSlot,
+    TilesetMetadataScope, request_nested_tileset, request_tile_content,
     types::Cesium3dTileContentRequesterQuery,
 };
-
-use navara_data_requester::{DataRequester, DataRequesterExtension, RequestOrder};
 
 /// Result of traversing a single tile in the tree.
 ///
@@ -540,34 +537,10 @@ fn mark_rendered_tiles(
             toggle_rendered_tile_visible(rendered_tiles, tile, false, touched);
         }
     } else if touched && leaf {
-        // JSON tile. Spawn the metadata DataRequester when there is no live
-        // in-flight request AND the subtree isn't already cached. The
-        // "loaded and recurse into nested" case is handled by the
-        // children-pivot below; there's nothing to do here when the
-        // tileset is already loaded.
-        if let Some(slot) = tile.contents.first_mut()
-            && slot.kind == ContentKind::Json
-            && !slot.data_requester_id.is_some_and(|id| {
-                requesters.contains(id) || nested_map.contains(&id)
-            })
-            // Fails only for a relative URI inside a `data:` tileset.
-            && let Ok(url) = resolve_content_url(base_url, &slot.uri)
-        {
-            let e = commands
-                .spawn((
-                    Cesium3dTilesMetadataDataRequesterMarker(layer_id),
-                    Cesium3dTilesNestedMetadataDataRequesterMarker,
-                    Cesium3dTileContentDataRequesterMarker,
-                    priority,
-                    RequestOrder(TileOrderByDistance {
-                        distance_from_camera: tile.state.distance_from_camera,
-                        sse: tile.state.sse,
-                    }),
-                    DataRequester::from_store(url.into(), buf, DataRequesterExtension::Json),
-                ))
-                .id();
-            slot.data_requester_id = Some(e);
-        }
+        // A nested tileset, once loaded, is descended into as the children.
+        request_nested_tileset(
+            commands, buf, base_url, tile, requesters, nested_map, priority, layer_id,
+        );
     }
 
     if !touched {
