@@ -78,7 +78,7 @@ use crate::{
 };
 
 use super::{
-    Cesium3dTileContent, Cesium3dTileContentMetadata, ContentKind, ContentSlot,
+    Cesium3dTileContent, Cesium3dTileContentMetadata, Cesium3dTilesTree, ContentKind, ContentSlot,
     TilesetMetadataScope, request_nested_tileset, request_tile_content,
     types::Cesium3dTileContentRequesterQuery,
 };
@@ -102,70 +102,105 @@ pub enum TraversalResult {
 /// Drives [`mark_leaves`] and [`mark_rendered_tiles`] for one root tree.
 /// Nested tilesets are descended in-line via the
 /// [`Cesium3dTilesNestedTreeMap`] pivot inside both phases.
-#[allow(clippy::too_many_arguments)]
 pub fn select_tiles(
     commands: &mut Commands,
     buf: &mut ResMut<BufferStore>,
     nested_map: &mut ResMut<Cesium3dTilesNestedTreeMap>,
-    layer_id: Entity,
-    max_sse: f32,
-    base_url: &Arc<Url>,
-    tile_meta: &Cesium3dTileContentMetadata,
-    tile: &mut Cesium3dTileContent,
-    camera_position: Vec3,
-    frustum: &CameraFrustum,
-    requesters: &Cesium3dTileContentRequesterQuery,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
-    features: &Query<&FeatureId>,
-    renderable_features: &Query<&RenderableFeature>,
-    pool: &Cesium3dTilesRetentionPool,
-    window: &Window,
-    fog: &Fog,
-    dynamic_sse: DynamicSseTerm,
-    degrade: SseDegrade,
-    is_v1_1: bool,
-    scope: &TilesetMetadataScope,
+    frame: &Frame,
+    tree: &mut Cesium3dTilesTree,
+    root_meta: &Cesium3dTileContentMetadata,
 ) {
-    let dynamic_sse = dynamic_sse.for_max_sse(max_sse as f64);
-
-    let tileset = TilesetRef { base_url, is_v1_1 };
-    let traversal_result = mark_leaves(
-        nested_map.as_ref(),
+    let Cesium3dTilesTree {
+        layer_id,
+        base_url,
+        root,
         max_sse,
-        tileset,
-        tile_meta,
-        tile,
-        camera_position,
-        frustum,
-        requesters,
-        window,
-        fog,
-        dynamic_sse,
-        degrade,
-        rendered_tiles,
-        features,
-        renderable_features,
-        f64::MAX, // Root tile has no parent
+        is_v1_1,
         scope,
-        false,
-        false,
+        ..
+    } = tree;
+    let selection = Selection {
+        frame,
+        max_sse: *max_sse,
+        dynamic_sse: frame.dynamic_sse.for_max_sse(*max_sse as f64),
+        scope,
+    };
+    let tileset = TilesetRef {
+        base_url,
+        is_v1_1: *is_v1_1,
+    };
+    let traversal_result = mark_leaves(
+        &selection,
+        nested_map.as_ref(),
+        rendered_tiles,
+        tileset,
+        root_meta,
+        root,
+        FromParent {
+            // The root tile has no parent.
+            geometric_error: f64::MAX,
+            is_ancestor_activated: false,
+            meets_sse_ancestors: false,
+        },
     );
 
     if matches!(traversal_result, TraversalResult::Selected) {
-        tile.state.leaf = true;
+        root.state.leaf = true;
     }
 
+    let loading = Loading {
+        layer_id: *layer_id,
+        requesters: frame.requesters,
+        pool: frame.pool,
+    };
     mark_rendered_tiles(
+        &loading,
         commands,
         buf,
-        layer_id,
-        tileset,
         nested_map,
-        tile,
-        requesters,
         rendered_tiles,
-        pool,
+        tileset,
+        root,
     );
+}
+
+/// What the traversal reads in one frame, the same for every tree.
+pub struct Frame<'a, 'w, 's> {
+    pub camera_position: Vec3,
+    pub frustum: &'a CameraFrustum,
+    pub window: &'a Window,
+    pub fog: &'a Fog,
+    pub dynamic_sse: DynamicSseTerm,
+    pub degrade: SseDegrade,
+    pub requesters: &'a Cesium3dTileContentRequesterQuery<'static, 'w, 's>,
+    pub features: &'a Query<'w, 's, &'static FeatureId>,
+    pub renderable_features: &'a Query<'w, 's, &'static RenderableFeature>,
+    pub pool: &'a Cesium3dTilesRetentionPool,
+}
+
+/// What [`mark_leaves`] reads, the same for every tile of a tree.
+struct Selection<'a, 'w, 's> {
+    frame: &'a Frame<'a, 'w, 's>,
+    max_sse: f32,
+    /// The frame's term, rescaled for `max_sse`.
+    dynamic_sse: DynamicSseTerm,
+    scope: &'a TilesetMetadataScope,
+}
+
+/// What [`mark_rendered_tiles`] reads, the same for every tile of a tree.
+struct Loading<'a, 'w, 's> {
+    layer_id: Entity,
+    requesters: &'a Cesium3dTileContentRequesterQuery<'static, 'w, 's>,
+    pool: &'a Cesium3dTilesRetentionPool,
+}
+
+/// What a tile's selection takes from its parent's.
+#[derive(Clone, Copy)]
+struct FromParent {
+    geometric_error: f64,
+    is_ancestor_activated: bool,
+    meets_sse_ancestors: bool,
 }
 
 /// The tileset a tile belongs to.
@@ -233,28 +268,37 @@ fn children_of<'a>(
 /// tileset's root tile as a single synthetic child instead of the empty
 /// `tile_meta.children`. This is what makes traversal continuous across the
 /// nested-tileset boundary.
-#[allow(clippy::too_many_arguments)]
 fn mark_leaves(
+    selection: &Selection,
     nested_map: &Cesium3dTilesNestedTreeMap,
-    max_sse: f32,
+    rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     tileset: TilesetRef,
     tile_meta: &Cesium3dTileContentMetadata,
     tile: &mut Cesium3dTileContent,
-    camera_position: Vec3,
-    frustum: &CameraFrustum,
-    requesters: &Cesium3dTileContentRequesterQuery,
-    window: &Window,
-    fog: &Fog,
-    dynamic_sse: DynamicSseTerm,
-    degrade: SseDegrade,
-    rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
-    features: &Query<&FeatureId>,
-    renderable_features: &Query<&RenderableFeature>,
-    parent_geometric_error: f64,
-    scope: &TilesetMetadataScope,
-    is_ancestor_activated: bool,
-    meets_sse_ancestors: bool,
+    from_parent: FromParent,
 ) -> TraversalResult {
+    let &Selection {
+        frame,
+        max_sse,
+        dynamic_sse,
+        scope,
+    } = selection;
+    let &Frame {
+        camera_position,
+        frustum,
+        window,
+        fog,
+        degrade,
+        requesters,
+        features,
+        renderable_features,
+        ..
+    } = frame;
+    let FromParent {
+        geometric_error: parent_geometric_error,
+        is_ancestor_activated,
+        meets_sse_ancestors,
+    } = from_parent;
     let were_children_loaded = tile.state.are_all_children_loaded;
 
     tile.reset_state();
@@ -363,29 +407,21 @@ fn mark_leaves(
             let child_tile = tile_children.get_mut(i).unwrap();
 
             match mark_leaves(
+                selection,
                 nested_map,
-                max_sse,
+                rendered_tiles,
                 children.tileset,
                 child_tile_meta,
                 child_tile,
-                camera_position,
-                frustum,
-                requesters,
-                window,
-                fog,
-                dynamic_sse,
-                degrade,
-                rendered_tiles,
-                features,
-                renderable_features,
-                geometric_error,
-                scope,
-                if meets_sse_ancestors {
-                    is_ancestor_activated
-                } else {
-                    is_activated
+                FromParent {
+                    geometric_error,
+                    is_ancestor_activated: if meets_sse_ancestors {
+                        is_ancestor_activated
+                    } else {
+                        is_activated
+                    },
+                    meets_sse_ancestors: meets_sse,
                 },
-                meets_sse,
             ) {
                 TraversalResult::Selected => {
                     if hide_children {
@@ -485,18 +521,20 @@ fn mark_for_preload(tile: &mut Cesium3dTileContent) {
 /// place without re-parsing the subtree or refetching content — the retention
 /// pool's core guarantee. Only a subtree with NO visible/touched/pooled
 /// rendered entity is pruned, so pruning never orphans a pool entry.
-#[allow(clippy::too_many_arguments)]
 fn mark_rendered_tiles(
+    loading: &Loading,
     commands: &mut Commands,
     buf: &mut ResMut<BufferStore>,
-    layer_id: Entity,
-    tileset: TilesetRef,
     nested_map: &mut Cesium3dTilesNestedTreeMap,
-    tile: &mut Cesium3dTileContent,
-    requesters: &Cesium3dTileContentRequesterQuery,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
-    pool: &Cesium3dTilesRetentionPool,
+    tileset: TilesetRef,
+    tile: &mut Cesium3dTileContent,
 ) -> bool {
+    let &Loading {
+        layer_id,
+        requesters,
+        pool,
+    } = loading;
     let TilesetRef { base_url, is_v1_1 } = tileset;
     let touched_last_frame = tile.state.touched_last_frame;
     tile.state.touched_last_frame = tile.state.touched;
@@ -585,18 +623,16 @@ fn mark_rendered_tiles(
     let mut children_active = false;
     for child_tile in children.iter_mut() {
         children_active |= mark_rendered_tiles(
+            loading,
             commands,
             buf,
-            layer_id,
+            nested_map,
+            rendered_tiles,
             TilesetRef {
                 base_url: &child_base_url,
                 is_v1_1: child_is_v1_1,
             },
-            nested_map,
             child_tile,
-            requesters,
-            rendered_tiles,
-            pool,
         );
     }
 
@@ -898,19 +934,22 @@ mod prune_tests {
         {
             let (mut commands, mut buf, mut nested_map, requesters, mut rendered_tiles) =
                 state.get_mut(app.world_mut()).unwrap();
+            let loading = Loading {
+                layer_id,
+                requesters: &requesters,
+                pool: &pool,
+            };
             mark_rendered_tiles(
+                &loading,
                 &mut commands,
                 &mut buf,
-                layer_id,
+                &mut nested_map,
+                &mut rendered_tiles,
                 TilesetRef {
                     base_url: &base_url,
                     is_v1_1: false,
                 },
-                &mut nested_map,
                 &mut root,
-                &requesters,
-                &mut rendered_tiles,
-                &pool,
             );
         }
         state.apply(app.world_mut());

@@ -36,11 +36,14 @@
 
 use crate::{
     Cesium3dTilesNestedSubtreeMetadata, Cesium3dTilesNestedTreeMap, RenderedCesium3dTileContent,
-    TileOrderByDistance, b3dm::RenderedCesium3dTileContentB3dmMarker,
+    TileOrderByDistance,
+    b3dm::RenderedCesium3dTileContentB3dmMarker,
     cesium3dtiles::Cesium3dTilesNestedMetadataDataRequesterMarker,
-    cesium3dtiles::traversal::select_tiles, glb::RenderedCesium3dTileContentGlbMarker,
+    cesium3dtiles::traversal::{Frame, select_tiles},
+    glb::RenderedCesium3dTileContentGlbMarker,
     gltf_features::RenderedCesium3dTileContentGltfFeaturesMarker,
-    i3dm::RenderedCesium3dTileContentI3dmMarker, pnts::RenderedCesium3dTileContentPntsMarker,
+    i3dm::RenderedCesium3dTileContentI3dmMarker,
+    pnts::RenderedCesium3dTileContentPntsMarker,
 };
 use bevy_ecs::{
     change_detection::DetectChanges,
@@ -266,7 +269,7 @@ pub fn traverse_cesium_3d_tiles_tree(
     window: Res<Window>,
     mut tiles: Query<(&Cesium3dTilesMetadata, &mut Cesium3dTilesTree)>,
     camera: Query<(&CameraMarker, Ref<Transform>, Ref<CameraFrustum>)>,
-    requesters: Cesium3dTileContentRequesterQuery,
+    requesters: Cesium3dTileContentRequesterQuery<'static, '_, '_>,
     changed_requesters: ChangedCesium3dTileContentRequesterQuery,
     mut rendered_tiles: ParamSet<(
         Query<&mut RenderedCesium3dTileContent>,
@@ -278,9 +281,9 @@ pub fn traverse_cesium_3d_tiles_tree(
             )>,
         >,
     )>,
-    features: Query<&FeatureId>,
+    features: Query<&'static FeatureId>,
     mut renderable_features: ParamSet<(
-        Query<&RenderableFeature>,
+        Query<&'static RenderableFeature>,
         Query<(), (Changed<RenderableFeature>, With<ModelMarker>)>,
     )>,
     fog_query: Query<(Ref<Fog>, Ref<DynamicSse>)>,
@@ -332,30 +335,26 @@ pub fn traverse_cesium_3d_tiles_tree(
                 pressure.max,
             );
             let dynamic_sse = dynamic_sse.term(camera_pos, camera.forward(), camera_height);
-            // Reborrow so the fields borrow disjointly.
-            let tree = &mut *tree;
+            let frame = Frame {
+                camera_position: camera_pos,
+                frustum: &frustum,
+                window: &window,
+                fog: &fog,
+                dynamic_sse,
+                degrade,
+                requesters: &requesters,
+                features: &features,
+                renderable_features: &renderable_features,
+                pool: &pool,
+            };
             select_tiles(
                 &mut commands,
                 &mut buf,
                 &mut nested_map,
-                tree.layer_id,
-                tree.max_sse,
-                &tree.base_url,
-                &metadata.0.root,
-                &mut tree.root,
-                camera_pos,
-                &frustum,
-                &requesters,
                 &mut rendered_tiles,
-                &features,
-                &renderable_features,
-                &pool,
-                &window,
-                &fog,
-                dynamic_sse,
-                degrade,
-                tree.is_v1_1,
-                &tree.scope,
+                &frame,
+                &mut tree,
+                &metadata.0.root,
             );
         }
     }
