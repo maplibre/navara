@@ -4,7 +4,11 @@ import { boundsOf } from "./grid";
 import { decodeText, readInput, type Input } from "./input";
 import { PropertyCollector, type PropertiesOption } from "./properties";
 import { sampleRasters, type RastersInfo } from "./rasters";
-import { prepareSeaLevel, type SeaLevelOptions } from "./seaLevel";
+import {
+  checkSeaLevel,
+  prepareSeaLevel,
+  type SeaLevelOptions,
+} from "./seaLevel";
 import type { Terrain } from "./terrain";
 import type { FloodStore, FloodTolerance } from "./zarr";
 
@@ -77,8 +81,10 @@ export const convertPolygons = async ({
   seaLevel,
   seaDepth,
 }: PolygonsOptions): Promise<PolygonsInfo> => {
-  // Throws for the sea level before the input is read.
+  // Throws for the sea level before the input is read: the ground comes
+  // from the terrain alone.
   prepareSeaLevel({ seaLevel, seaDepth });
+  checkSeaLevel({ seaLevel }, !!terrain, []);
   const collector = properties && new PropertyCollector(properties);
   const { grid, steps, cells, cellProperties, uncovered, shorelines } =
     readFloodCells(
