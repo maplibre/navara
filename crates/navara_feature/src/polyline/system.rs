@@ -316,8 +316,9 @@ pub fn update_height_by_terrain(
 /// Height range `(min, max)` of the volume a clamped polyline extrudes through
 /// the terrain: the terrain's range, taken up to the rendered height 0 and
 /// padded upward, or a fixed band around the rendered height 0 when that
-/// range is near-flat or the terrain is not loaded. Taking the range up to 0
-/// keeps a near-flat sea floor, far below the band, inside the volume.
+/// range is near-flat or the terrain is not loaded. Taken up to the rendered
+/// height 0, a sea floor more than about 1.5 km below it counts as relief
+/// instead of falling back to the band.
 fn clamp_volume_height_range(
     terrain: Option<(FloatType, FloatType)>,
     exaggeration: &TerrainExaggeration,

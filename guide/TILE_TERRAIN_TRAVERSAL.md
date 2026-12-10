@@ -158,11 +158,13 @@ lie. Until its own mesh is built, a tile keeps the range it last took from
 its parent, which it follows only while it has no terrain data. The SSE
 distance is measured to that range, so a camera above deep water refines
 for its distance to the sea floor, not to the sea surface. Two consumers
-take it up to height 0: a non-texturized vector tile, whose unclamped
-features stand on height 0 above a sea floor
-(`vector_tile_height_range`), and the clamped polyline volume, whose
-near-flat fallback band sits around the rendered height 0
-(`clamp_volume_height_range`).
+take it higher: the tiles of a vector source without clamped polygons or
+polylines reach height 0, where its unclamped features stand above a sea
+floor (`vector_tile_height_range`; a draped source keeps the terrain's
+range, so its tiles follow the terrain tiles they drape onto), and the
+clamped polyline volume reaches the rendered height 0, so that a sea floor
+more than about 1.5 km below it counts as relief rather than falling back
+to the band around it (`clamp_volume_height_range`).
 
 `traverse_terrain()` (`crates/navara_tile/src/tile/traverse.rs`) walks the terrain
 quadtree from each root and decides, recursively, whether a tile renders, its
