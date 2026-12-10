@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use cesiumtiles::tileset::{BoundingVolume, ImplicitTiling, Statistics};
+use cesiumtiles::tileset::{BoundingVolume, Statistics};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
@@ -113,6 +113,12 @@ pub struct Tile {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub implicit_tiling: Option<ImplicitTiling>,
 
+    /// Why the tile's 1.0 `3DTILES_implicit_tiling` could not be read. The
+    /// tile is still implicit ([`Tile::is_implicit`]): its content URIs are
+    /// templates.
+    #[serde(skip)]
+    pub unreadable_implicit_tiling: Option<String>,
+
     /// An array of objects that define child tiles. Each child tile content is fully enclosed by its parent tile's bounding volume and, generally, has a geometricError less than its parent tile's geometricError. For leaf tiles, there are no children, and this property may not be defined.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub children: Option<Vec<Tile>>,
@@ -144,11 +150,99 @@ impl Default for Tile {
             contents: None,
             metadata: None,
             implicit_tiling: None,
+            unreadable_implicit_tiling: None,
             children: None,
             extensions: None,
             extra: None,
             extras: None,
         }
+    }
+}
+
+/// How a tile is subdivided: each tile splits into four children
+/// (`QUADTREE`) or eight (`OCTREE`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum SubdivisionScheme {
+    Quadtree,
+    Octree,
+}
+
+/// Where the subtree files are.
+/// Same with cesiumtiles-rs `Subtrees`, but reads the spec's `extras`, and
+/// unknown fields are ignored.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct Subtrees {
+    /// A template URI pointing to subtree files, substituted with the subtree root's `{level}`, `{x}`, `{y}` and, for `OCTREE`, `{z}`. Relative paths are relative to the tileset JSON.
+    pub uri: String,
+
+    /// Dictionary object with extension-specific objects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<HashMap<String, Value>>,
+
+    /// Application-specific data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras: Option<Value>,
+}
+
+/// The implicit subdivision of a tile: tile and content availability are in
+/// subtree files instead of `children`.
+/// Same with cesiumtiles-rs `ImplicitTiling`, but reads the spec's `extras`
+/// and the `maximumLevel` of early drafts, and unknown fields are ignored.
+#[derive(Serialize, Deserialize, Debug, Clone)]
+#[serde(rename_all = "camelCase", try_from = "ImplicitTilingJson")]
+pub struct ImplicitTiling {
+    pub subdivision_scheme: SubdivisionScheme,
+
+    /// The number of distinct levels in each subtree.
+    pub subtree_levels: u32,
+
+    /// The number of levels in the tree with available tiles.
+    pub available_levels: u32,
+
+    pub subtrees: Subtrees,
+
+    /// Dictionary object with extension-specific objects.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<HashMap<String, Value>>,
+
+    /// Application-specific data.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extras: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ImplicitTilingJson {
+    subdivision_scheme: SubdivisionScheme,
+    subtree_levels: u32,
+    available_levels: Option<u32>,
+    /// The last level, in early drafts of `3DTILES_implicit_tiling`.
+    maximum_level: Option<u32>,
+    subtrees: Subtrees,
+    extensions: Option<HashMap<String, Value>>,
+    #[serde(default)]
+    extras: Option<Value>,
+}
+
+impl TryFrom<ImplicitTilingJson> for ImplicitTiling {
+    type Error = &'static str;
+
+    fn try_from(json: ImplicitTilingJson) -> Result<Self, Self::Error> {
+        // As CesiumJS reads it: `availableLevels`, else `maximumLevel + 1`.
+        let available_levels = json
+            .available_levels
+            .or(json.maximum_level.map(|level| level.saturating_add(1)))
+            .ok_or("missing field `availableLevels`")?;
+        Ok(Self {
+            subdivision_scheme: json.subdivision_scheme,
+            subtree_levels: json.subtree_levels,
+            available_levels,
+            subtrees: json.subtrees,
+            extensions: json.extensions,
+            extras: json.extras,
+        })
     }
 }
 
@@ -248,6 +342,9 @@ pub struct Tileset {
     pub extra: Option<Value>,
 }
 
+/// The 3D Tiles 1.0 extension that 1.1 moved into `tile.implicitTiling`.
+const IMPLICIT_TILING_EXTENSION: &str = "3DTILES_implicit_tiling";
+
 /// The 3D Tiles 1.0 extension that 1.1 moved into the core. On an object that
 /// carries it, it takes precedence over the core fields, as in CesiumJS:
 /// <https://github.com/CesiumGS/cesium/blob/main/packages/engine/Source/Scene/findContentMetadata.js>
@@ -299,7 +396,8 @@ pub enum GroupRef {
 }
 
 impl Tileset {
-    /// Parses a tileset JSON, moving 1.0 `3DTILES_metadata` into the 1.1 core fields.
+    /// Parses a tileset JSON, moving the 1.0 extensions `3DTILES_metadata` and
+    /// `3DTILES_implicit_tiling` into the 1.1 core fields.
     pub fn from_slice(json: &[u8]) -> serde_json::Result<Self> {
         #[derive(Deserialize, Default)]
         struct Extension {
@@ -317,15 +415,30 @@ impl Tileset {
             tileset.groups = extension.groups.map(Groups::Dictionary);
             tileset.metadata = extension.metadata.or(extension.tileset);
         }
-        tileset.root.upgrade_metadata_extension();
+        tileset.root.upgrade_1_0_extensions();
         Ok(tileset)
     }
 }
 
 impl Tile {
-    fn upgrade_metadata_extension(&mut self) {
+    /// Whether the tile is subdivided implicitly, read or not.
+    pub fn is_implicit(&self) -> bool {
+        self.implicit_tiling.is_some() || self.unreadable_implicit_tiling.is_some()
+    }
+
+    fn upgrade_1_0_extensions(&mut self) {
         if let Some(metadata) = take_metadata_extension(&mut self.extensions) {
             self.metadata = metadata;
+        }
+        if let Some(implicit) = self
+            .extensions
+            .as_mut()
+            .and_then(|e| e.remove(IMPLICIT_TILING_EXTENSION))
+        {
+            match serde_json::from_value(implicit) {
+                Ok(implicit) => self.implicit_tiling = Some(implicit),
+                Err(e) => self.unreadable_implicit_tiling = Some(e.to_string()),
+            }
         }
         for content in self
             .content
@@ -335,7 +448,7 @@ impl Tile {
             content.upgrade_metadata_extension();
         }
         for child in self.children.iter_mut().flatten() {
-            child.upgrade_metadata_extension();
+            child.upgrade_1_0_extensions();
         }
     }
 }
@@ -416,6 +529,164 @@ mod tests {
         assert_eq!(tileset.metadata.unwrap().class_, "c");
         assert!(matches!(tileset.groups, Some(Groups::Array(g)) if g.len() == 1));
         assert!(tileset.root.content.unwrap().metadata.is_some());
+    }
+
+    /// `implicitTiling` and its `subtrees` may carry `extras` and
+    /// `extensions`, as every 3D Tiles object may.
+    /// standard: 3D Tiles 1.1 §Implicit Tiling, schema `tile.implicitTiling.schema.json` (extends `rootProperty`)
+    /// ref: https://github.com/CesiumGS/3d-tiles/blob/main/specification/schema/tile.implicitTiling.schema.json
+    #[test]
+    fn it_should_parse_implicit_tiling_with_extras() {
+        let tileset = Tileset::from_slice(
+            br#"{
+                "asset": {"version": "1.1"},
+                "geometricError": 100,
+                "root": {
+                    "boundingVolume": {"region": [0, 0, 0.1, 0.1, 0, 10]},
+                    "geometricError": 10,
+                    "content": {"uri": "content/{level}/{x}/{y}.glb"},
+                    "implicitTiling": {
+                        "subdivisionScheme": "QUADTREE",
+                        "subtreeLevels": 2,
+                        "availableLevels": 3,
+                        "subtrees": {"uri": "subtrees/{level}/{x}/{y}.subtree", "extras": {"a": 1}},
+                        "extras": {"b": 2},
+                        "extensions": {"EXT_x": {}}
+                    }
+                }
+            }"#,
+        )
+        .unwrap();
+
+        let implicit = tileset.root.implicit_tiling.unwrap();
+        assert_eq!(implicit.subdivision_scheme, SubdivisionScheme::Quadtree);
+        assert_eq!(implicit.subtree_levels, 2);
+        assert_eq!(implicit.available_levels, 3);
+        assert_eq!(implicit.subtrees.uri, "subtrees/{level}/{x}/{y}.subtree");
+        assert_eq!(implicit.extras, Some(serde_json::json!({"b": 2})));
+    }
+
+    /// 3D Tiles 1.0 tilesets carry implicit tiling as the
+    /// `3DTILES_implicit_tiling` extension, which 1.1 moved into the core.
+    /// standard: 3DTILES_implicit_tiling (3D Tiles 1.0 extension)
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/extensions/3DTILES_implicit_tiling
+    #[test]
+    fn it_should_read_implicit_tiling_from_the_1_0_extension() {
+        let tileset = Tileset::from_slice(
+            br#"{
+                "asset": {"version": "1.0"},
+                "geometricError": 100,
+                "extensionsUsed": ["3DTILES_implicit_tiling"],
+                "extensionsRequired": ["3DTILES_implicit_tiling"],
+                "root": {
+                    "boundingVolume": {"box": [0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2]},
+                    "geometricError": 200,
+                    "children": [{
+                        "boundingVolume": {"box": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]},
+                        "geometricError": 100,
+                        "content": {"uri": "content/{level}/{x}/{y}/{z}.b3dm"},
+                        "extensions": {"3DTILES_implicit_tiling": {
+                            "subdivisionScheme": "OCTREE",
+                            "subtreeLevels": 3,
+                            "availableLevels": 6,
+                            "subtrees": {"uri": "subtrees/{level}/{x}/{y}/{z}.subtree"}
+                        }}
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(tileset.root.implicit_tiling.is_none());
+        let child = &tileset.root.children.unwrap()[0];
+        let implicit = child.implicit_tiling.as_ref().unwrap();
+        assert_eq!(implicit.subdivision_scheme, SubdivisionScheme::Octree);
+        assert_eq!(implicit.available_levels, 6);
+        assert!(child.extensions.as_ref().is_none_or(|e| e.is_empty()));
+    }
+
+    /// Early drafts of the extension name the depth `maximumLevel`, the
+    /// last level, where `availableLevels` counts the levels; CesiumJS reads
+    /// both, so a tileset written with either loads.
+    /// ref: https://github.com/CesiumGS/cesium/blob/49f9cfe7c2c06a853748df48f7dd11e240e541cc/packages/engine/Source/Scene/ImplicitTileset.js#L210-L214
+    #[test]
+    fn it_should_read_the_maximum_level_of_early_implicit_tiling_drafts() {
+        let tileset = Tileset::from_slice(
+            br#"{
+                "asset": {"version": "1.0"},
+                "geometricError": 100,
+                "root": {
+                    "boundingVolume": {"box": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]},
+                    "geometricError": 10,
+                    "extensions": {"3DTILES_implicit_tiling": {
+                        "subdivisionScheme": "QUADTREE",
+                        "subtreeLevels": 2,
+                        "maximumLevel": 4,
+                        "subtrees": {"uri": "subtrees/{level}/{x}/{y}.subtree"}
+                    }}
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert_eq!(tileset.root.implicit_tiling.unwrap().available_levels, 5);
+
+        // Without either, the tree has no depth: the tileset is malformed.
+        let without_levels = serde_json::json!({
+            "subdivisionScheme": "QUADTREE",
+            "subtreeLevels": 2,
+            "subtrees": {"uri": "s.subtree"}
+        });
+        assert!(serde_json::from_value::<ImplicitTiling>(without_levels).is_err());
+    }
+
+    /// A tile whose 1.0 `3DTILES_implicit_tiling` cannot be read is still
+    /// implicit, so the tileset loads with the tile marked, not failed:
+    /// Navara skips the content of implicit tiles and draws the rest.
+    #[test]
+    fn it_should_mark_a_tile_whose_1_0_implicit_tiling_is_unreadable() {
+        let tileset = Tileset::from_slice(
+            br#"{
+                "asset": {"version": "1.0"},
+                "geometricError": 100,
+                "root": {
+                    "boundingVolume": {"box": [0, 0, 0, 2, 0, 0, 0, 2, 0, 0, 0, 2]},
+                    "geometricError": 200,
+                    "content": {"uri": "r.b3dm"},
+                    "children": [{
+                        "boundingVolume": {"box": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]},
+                        "geometricError": 100,
+                        "content": {"uri": "content/{level}/{x}/{y}.b3dm"},
+                        "extensions": {"3DTILES_implicit_tiling": {"subdivisionScheme": "QUADTREE"}}
+                    }]
+                }
+            }"#,
+        )
+        .unwrap();
+
+        assert!(!tileset.root.is_implicit());
+        let child = &tileset.root.children.unwrap()[0];
+        assert!(child.implicit_tiling.is_none());
+        assert!(child.is_implicit());
+        assert!(child.unreadable_implicit_tiling.is_some());
+    }
+
+    /// A malformed 1.1 `implicitTiling` is a malformed core field: the
+    /// tileset fails, as on main, unlike the 1.0 extension above.
+    #[test]
+    fn it_should_fail_a_tileset_whose_implicit_tiling_is_malformed() {
+        let result = Tileset::from_slice(
+            br#"{
+                "asset": {"version": "1.1"},
+                "geometricError": 100,
+                "root": {
+                    "boundingVolume": {"box": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1]},
+                    "geometricError": 10,
+                    "implicitTiling": {"subdivisionScheme": "QUADTREE"}
+                }
+            }"#,
+        );
+        assert!(result.is_err());
     }
 
     #[test]

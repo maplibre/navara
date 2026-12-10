@@ -68,7 +68,7 @@ A feature ID texture is read only on primitives with a lit material (not `KHR_ma
 :::
 
 :::note
-Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`.
+Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`. The content of a tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension even when it cannot be read, is skipped, and the rest of the tileset still renders. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
 :::
 
 ### Tileset features
@@ -76,12 +76,13 @@ Implicit tiling is not supported, so a tileset must describe its tile hierarchy 
 | Feature                                               | Support                   |
 | ----------------------------------------------------- | ------------------------- |
 | `refine` (`ADD` / `REPLACE`)                          | ✅                        |
-| Tile `transform`                                      | ✅                        |
+| Tile `transform`                                      | ⚠️ not composed right when a parent's scale differs per axis and its child is rotated |
 | b3dm `RTC_CENTER` and glTF `CESIUM_RTC`               | ✅                        |
 | `data:` URI content                                   | ✅                        |
 | Multiple contents per tile (`contents`)               | ✅                        |
 | Pre-1.0 tilesets (`content.url`, legacy b3dm headers) | ✅                        |
 | `viewerRequestVolume`                                 | ❌                        |
+| Implicit tiling | ❌ (`implicitTiling`, `3DTILES_implicit_tiling`) |
 | `asset.gltfUpAxis`                                    | ⚠️ `Y` (the default) only |
 
 ## Feature ID sets :since[0.3.2]

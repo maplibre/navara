@@ -14,7 +14,7 @@ use navara_camera::CameraFrustum;
 use navara_core::WGS84_A_64;
 use navara_math::{Transform, Vec3};
 
-use super::scene::{Spec, tileset};
+use super::scene::{Scene, Spec, Volume, tileset};
 
 /// The max SSE `Cesium3dTilesTree::new` falls back to without a model
 /// appearance.
@@ -60,15 +60,43 @@ pub(super) fn camera_at(spot: usize) -> (Transform, CameraFrustum) {
     (transform, frustum)
 }
 
+/// The distance from `p` to the tile's volume, 0 inside it.
+fn distance(spec: &Spec, p: Vec3) -> f64 {
+    let d = p - spec.center();
+    match spec.volume {
+        Volume::Sphere => (d.length() - spec.radius()).max(0.),
+        Volume::Box => {
+            let mut sq = 0.;
+            for axis in spec.half_axes() {
+                let outside = (d.dot(axis.normalize()).abs() - axis.length()).max(0.);
+                sq += outside * outside;
+            }
+            sq.sqrt()
+        }
+    }
+}
+
+/// How far the tile's volume reaches from its center along `normal`.
+fn reach_along(spec: &Spec, normal: Vec3) -> f64 {
+    match spec.volume {
+        Volume::Sphere => spec.radius(),
+        Volume::Box => spec.half_axes().iter().map(|a| a.dot(normal).abs()).sum(),
+    }
+}
+
 fn sse(camera: &(Transform, CameraFrustum), spec: &Spec) -> f64 {
     let position = camera.0.transform_point(Vec3::ZERO);
-    let distance = (position.distance(spec.center()) - spec.radius()).max(1.);
+    let distance = distance(spec, position).max(1.);
     spec.geometric_error / (distance * (2. * (camera.1.fov * 0.5).tan() / WINDOW_HEIGHT))
 }
 
+/// Whether some of the tile's volume is on the inner side of every plane
+/// of the frustum (the conservative test: a volume outside the frustum
+/// near a corner counts as in view).
 pub(super) fn in_view(frustum: &CameraFrustum, spec: &Spec) -> bool {
     for plane in &frustum.planes {
-        if plane.get_distance_to_point(spec.center()) < -spec.radius() {
+        let normal = plane.normal.as_dvec3();
+        if plane.get_distance_to_point(spec.center()) < -reach_along(spec, normal) {
             return false;
         }
     }
@@ -200,16 +228,16 @@ struct LayerHistory {
 /// the moment a selected tile becomes failed, which is what the rule's
 /// exception refers to; the selection itself is computed here.
 pub(super) struct Outside {
-    add_under_replace: bool,
+    scene: Scene,
     spot: usize,
     /// By layer id.
     layers: BTreeMap<String, LayerHistory>,
 }
 
 impl Outside {
-    pub(super) fn new(add_under_replace: bool) -> Self {
+    pub(super) fn new(scene: Scene) -> Self {
         Self {
-            add_under_replace,
+            scene,
             spot: INITIAL_SPOT,
             layers: BTreeMap::new(),
         }
@@ -243,7 +271,7 @@ impl Outside {
     /// longer selected. Nothing under it is fetched while it stays
     /// selected, so what is loaded now is what it keeps.
     fn update_kept(&mut self, layer: &str, loaded: &BTreeSet<&'static str>) {
-        let spec = tileset(self.add_under_replace);
+        let spec = tileset(self.scene);
         let camera = camera_at(self.spot);
         let Some(history) = self.layers.get_mut(layer) else {
             return;
@@ -292,7 +320,7 @@ impl Outside {
             failed: &history.failed,
             kept: &history.kept,
         };
-        let spec = tileset(self.add_under_replace);
+        let spec = tileset(self.scene);
         let mut selected_failed = vec![];
         let target = match select(&spec, &inputs, &mut selected_failed) {
             Selection::Tiles(tiles) => tiles.into_iter().collect(),
