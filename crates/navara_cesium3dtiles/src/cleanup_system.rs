@@ -607,6 +607,7 @@ mod memory_budget_tests {
                 refine: navara_parser::cesium3dtiles::tileset::Refine::Replace,
                 bounding_volume: None,
                 transform: navara_math::Transform::IDENTITY,
+                geometric_error: 0.,
                 state: Default::default(),
             },
             max_sse: 2.,

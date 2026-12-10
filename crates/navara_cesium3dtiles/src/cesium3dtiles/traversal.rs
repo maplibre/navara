@@ -241,7 +241,7 @@ fn mark_leaves(
             // produced. `.max(1.0)` only guards against the camera-inside-
             // volume case where distance collapses to 0.
             let distance_from_camera = bv.distance_to_point(camera_position).max(1.0);
-            let mut sse = (tile_meta.geometric_error)
+            let mut sse = tile.geometric_error
                 / (distance_from_camera * (frustum.sse_denominator / window.raw_height()));
             // Distance-weighted LOD fog relaxation, mirroring
             // `Tile::calc_sse`: far tiles tolerate a larger error and stay
@@ -284,7 +284,7 @@ fn mark_leaves(
 
     // Tiles with unrenderable content (JSON tilesets) should always be traversed through to find actual renderable content faster.
     let can_unconditionally_refine = matches!(tile.refine, Refine::Replace)
-        && (!tile.is_renderable_content() || parent_geometric_error < tile_meta.geometric_error);
+        && (!tile.is_renderable_content() || parent_geometric_error < tile.geometric_error);
 
     if !within_frustum && !can_unconditionally_refine {
         // To avoid showing an unexpected parent tile, select the direct culled tile.
@@ -298,6 +298,7 @@ fn mark_leaves(
     }
 
     let is_activated = tile.is_active(rendered_tiles, features, renderable_features);
+    let geometric_error = tile.geometric_error;
 
     // Choose the children metadata source. For loaded JSON tiles, treat the
     // nested tileset's root as a single synthetic child of this tile.
@@ -354,7 +355,7 @@ fn mark_leaves(
                 rendered_tiles,
                 features,
                 renderable_features,
-                tile_meta.geometric_error,
+                geometric_error,
                 child_is_v1_1,
                 scope,
                 if meets_sse_ancestors {
@@ -829,6 +830,7 @@ mod prune_tests {
             refine: Refine::Replace,
             bounding_volume: None,
             transform: Transform::IDENTITY,
+            geometric_error: 0.,
             state: Default::default(),
         }
     }
@@ -847,6 +849,7 @@ mod prune_tests {
             refine: Refine::Replace,
             bounding_volume: None,
             transform: Transform::IDENTITY,
+            geometric_error: 0.,
             state: Default::default(),
         }
     }
@@ -1001,6 +1004,7 @@ mod prune_tests {
             refine: Refine::Add,
             bounding_volume: None,
             transform: Transform::IDENTITY,
+            geometric_error: 0.,
             state: Default::default(),
         };
         root.state.touched = true;

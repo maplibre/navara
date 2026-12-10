@@ -177,6 +177,8 @@ pub struct Cesium3dTileContent {
     pub bounding_volume: Option<BoundingVolume>,
     /// World transform: the tile's own `transform` composed onto its parent's.
     pub transform: Transform,
+    /// The tile's `geometricError`, in meters.
+    pub geometric_error: f64,
     /// Per-frame traversal state.
     pub state: Cesium3dTileContentState,
 }
@@ -228,6 +230,7 @@ impl Cesium3dTileContent {
             bounding_volume: bounding_volume(&tile.bounding_volume, &transform),
             refine: inherited_refine(tile.refine, parent),
             transform,
+            geometric_error: tile.geometric_error,
             state: Cesium3dTileContentState::default(),
         }
     }
