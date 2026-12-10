@@ -129,7 +129,6 @@ pub fn select_tiles(
     is_v1_1: bool,
     scope: &TilesetMetadataScope,
 ) {
-    let mut rendered_tiles_count = 0;
     let dynamic_sse = dynamic_sse.for_max_sse(max_sse as f64);
 
     let traversal_result = mark_leaves(
@@ -169,7 +168,6 @@ pub fn select_tiles(
         requesters,
         rendered_tiles,
         pool,
-        &mut rendered_tiles_count,
         is_v1_1,
     );
 }
@@ -475,7 +473,6 @@ fn mark_rendered_tiles(
     requesters: &Cesium3dTileContentRequesterQuery,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     pool: &Cesium3dTilesRetentionPool,
-    rendered_tiles_count: &mut u32,
     is_v1_1: bool,
 ) -> bool {
     let touched_last_frame = tile.state.touched_last_frame;
@@ -504,7 +501,6 @@ fn mark_rendered_tiles(
                     is_v1_1,
                 );
                 if is_visible {
-                    *rendered_tiles_count += 1;
                     is_rendered = true;
                 }
             } else if state.is_visible {
@@ -599,7 +595,6 @@ fn mark_rendered_tiles(
             requesters,
             rendered_tiles,
             pool,
-            rendered_tiles_count,
             child_is_v1_1,
         );
     }
@@ -776,7 +771,7 @@ fn update_or_spawn_rendered_tile(
                 touched: true,
             },
             super::TileTransform {
-                transform: tile.transform.unwrap_or_default(),
+                transform: tile.transform,
             },
         ));
         let needs_aabb = match slot.kind {
@@ -811,10 +806,6 @@ fn update_or_spawn_rendered_tile(
     }
 }
 
-/// Constructs the full URL for a child tile content.
-///
-/// Handles relative URL resolution and query parameter inheritance from
-/// the parent tileset URL.
 #[cfg(test)]
 mod prune_tests {
     use super::*;
@@ -837,7 +828,7 @@ mod prune_tests {
             children: None,
             refine: Refine::Replace,
             bounding_volume: None,
-            transform: Some(Transform::IDENTITY),
+            transform: Transform::IDENTITY,
             state: Default::default(),
         }
     }
@@ -855,7 +846,7 @@ mod prune_tests {
             children: Some(vec![child]),
             refine: Refine::Replace,
             bounding_volume: None,
-            transform: Some(Transform::IDENTITY),
+            transform: Transform::IDENTITY,
             state: Default::default(),
         }
     }
@@ -904,7 +895,6 @@ mod prune_tests {
         {
             let (mut commands, mut buf, mut nested_map, requesters, mut rendered_tiles) =
                 state.get_mut(app.world_mut()).unwrap();
-            let mut count = 0;
             mark_rendered_tiles(
                 &mut commands,
                 &mut buf,
@@ -915,7 +905,6 @@ mod prune_tests {
                 &requesters,
                 &mut rendered_tiles,
                 &pool,
-                &mut count,
                 false,
             );
         }
@@ -1011,7 +1000,7 @@ mod prune_tests {
             children: None,
             refine: Refine::Add,
             bounding_volume: None,
-            transform: Some(Transform::IDENTITY),
+            transform: Transform::IDENTITY,
             state: Default::default(),
         };
         root.state.touched = true;

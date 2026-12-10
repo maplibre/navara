@@ -175,8 +175,8 @@ pub struct Cesium3dTileContent {
     /// source orientation) sources, so the envelope stays tight against
     /// curved ellipsoid patches.
     pub bounding_volume: Option<BoundingVolume>,
-    /// Tile transform (inherited from parent if identity).
-    pub transform: Option<Transform>,
+    /// World transform: the tile's own `transform` composed onto its parent's.
+    pub transform: Transform,
     /// Per-frame traversal state.
     pub state: Cesium3dTileContentState,
 }
@@ -227,9 +227,7 @@ impl Cesium3dTileContent {
         let own = Transform::from_matrix(Mat4::from_cols_array(
             &tile.transform.map(|v| v as FloatType),
         ));
-        let parent_world = parent
-            .and_then(|p| p.transform)
-            .unwrap_or(Transform::IDENTITY);
+        let parent_world = parent.map_or(Transform::IDENTITY, |p| p.transform);
         let tile_transform = parent_world.mul_transform(own);
         let bv = &tile.bounding_volume;
         let bounding_volume = match (bv.region, bv.sphere, bv.box_) {
@@ -300,20 +298,15 @@ impl Cesium3dTileContent {
             }
             _ => None,
         };
-        let default_refine = Refine::Replace;
         Self {
             contents,
             children: None,
             bounding_volume,
-            refine: match tile
+            refine: tile
                 .refine
-                .as_ref()
-                .unwrap_or(parent.map_or(&default_refine, |p| &p.refine))
-            {
-                Refine::Replace => Refine::Replace,
-                Refine::Add => Refine::Add,
-            },
-            transform: Some(tile_transform),
+                .or(parent.map(|p| p.refine))
+                .unwrap_or(Refine::Replace),
+            transform: tile_transform,
             state: Cesium3dTileContentState::default(),
         }
     }

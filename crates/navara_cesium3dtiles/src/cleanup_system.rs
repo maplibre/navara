@@ -606,7 +606,7 @@ mod memory_budget_tests {
                 children: None,
                 refine: navara_parser::cesium3dtiles::tileset::Refine::Replace,
                 bounding_volume: None,
-                transform: None,
+                transform: navara_math::Transform::IDENTITY,
                 state: Default::default(),
             },
             max_sse: 2.,
