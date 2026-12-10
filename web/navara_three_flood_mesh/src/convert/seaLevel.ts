@@ -23,7 +23,8 @@ export type SeaLevelOptions = {
    * where the water is below it), and on the sea as `seaDepth` says. A
    * cell is the sea where its ground is below the sea level, so land below
    * it, such as behind seawalls, gets no depth (too small a one with
-   * `seaDepth` `"surface"`). It needs the ground height.
+   * `seaDepth` `"surface"`). It needs the ground height; a wet cell
+   * without one gets no depth.
    */
   seaLevel?: number;
   /**
