@@ -78,8 +78,8 @@ pub fn tile_triangles_with_heights<F: Fn(usize, usize) -> FloatType>(
     parent_max_height: FloatType,
     mercator_v: bool,
 ) -> ReturnedConstructedTerrainMesh {
-    let mut max_height: f64 = 0.0;
-    let mut min_height: f64 = 9999.0;
+    let mut max_height = f64::NEG_INFINITY;
+    let mut min_height = f64::INFINITY;
     let mut heights = vec![];
     let mut height = |x: usize, y: usize| -> FloatType {
         let image_x = x * (terrain_w - 1) / segments;

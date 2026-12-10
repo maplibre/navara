@@ -816,7 +816,8 @@ impl Tile for TerrainTile {
         self.rebuild_bounds();
     }
 
-    /// Until its own DEM lands, a tile borrows the parent's height range.
+    /// While it has no terrain data (its DEM not yet requested, no upsample
+    /// prepared), a tile follows the parent's height range.
     fn inherits_parent_heights(&self) -> bool {
         self.terrain_data.is_none()
     }
@@ -2920,5 +2921,115 @@ mod exaggeration_bounds_tests {
         tile.set_exaggeration(TerrainExaggeration::new(5., 2000.));
         tile.update_tile_occludee_point(&WGS84_64, &occluder);
         assert!(!tile.is_occluded_by_horizon(&occluder));
+    }
+}
+
+#[cfg(test)]
+mod sea_floor_refinement_tests {
+    use martini::Martini;
+    use navara_camera::CameraFrustum;
+    use navara_core::{LLE, MAPBOX_ELEVATION_DECODER, Meters, xyz_to_vec3};
+    use navara_fog::{DynamicSseTerm, Fog};
+    use navara_window::Window;
+
+    use super::*;
+    use crate::{RasterDEMData, TerrainConstructContext};
+
+    const DEM_MAX_ZOOM: usize = 10;
+    const OVERSCALED_MAX_ZOOM: usize = 24;
+    const MAX_SSE: f64 = 2.;
+
+    /// The level at which the column of tiles under a camera `camera_height`
+    /// above the DEM tile over the Nankai Trough first meets the SSE, given
+    /// that tile's DEM `grid`; `OVERSCALED_MAX_ZOOM` when none does. Every
+    /// level carries the range of the DEM tile's mesh, as descendants
+    /// inherit it (`Tile::traversable_children`).
+    fn refined_level(grid: &[f32], camera_height: f64) -> usize {
+        let coords = TileXYZ {
+            x: 905,
+            y: 409,
+            z: DEM_MAX_ZOOM,
+        };
+        let extent = TilingScheme::default().tile_extent(coords);
+        let width = grid.len().isqrt();
+        let mesh = RasterDEMData::new(MAPBOX_ELEVATION_DECODER).construct_terrain_mesh_from_grid(
+            WGS84_64,
+            &TerrainConstructContext {
+                coords,
+                extent,
+                max_height: 0.,
+            },
+            grid,
+            &mut Martini::new(width as u32 + 1),
+        );
+
+        // Over the north-west-most tile of every level down to the limit.
+        let depth = OVERSCALED_MAX_ZOOM - DEM_MAX_ZOOM;
+        let leaf = TilingScheme::default().tile_extent(TileXYZ {
+            x: coords.x << depth,
+            y: coords.y << depth,
+            z: OVERSCALED_MAX_ZOOM,
+        });
+        let camera_lle = LLE {
+            lng: (leaf.west + leaf.east) * 0.5,
+            lat: (leaf.south + leaf.north) * 0.5,
+            height: Meters::new(camera_height),
+        };
+        let camera = Transform::from_translation(xyz_to_vec3(camera_lle.to_xyz(WGS84_64)));
+        let frustum = CameraFrustum::new(&Transform::default(), 1., 1e8, 1., 1.);
+        let window = Window {
+            width: 1000.,
+            height: 1000.,
+            pixel_ratio: 1.,
+        };
+
+        (DEM_MAX_ZOOM..OVERSCALED_MAX_ZOOM)
+            .find(|&z| {
+                let level = z - DEM_MAX_ZOOM;
+                let tile = TerrainTile::new(
+                    TileXYZ {
+                        x: coords.x << level,
+                        y: coords.y << level,
+                        z,
+                    },
+                    mesh.max_height,
+                    mesh.min_height,
+                );
+                let distance = tile.calc_distance_from_camera(&camera, &WGS84_64);
+                let sse = tile.calc_sse(
+                    &frustum,
+                    &window,
+                    &WGS84_64,
+                    65.,
+                    distance,
+                    &Fog::disabled(),
+                    DynamicSseTerm::NONE,
+                );
+                sse <= MAX_SSE
+            })
+            .unwrap_or(OVERSCALED_MAX_ZOOM)
+    }
+
+    /// A camera just above the sea over a sea floor refines as deep as a
+    /// camera the same height above land: the SSE distance is measured to the
+    /// top of the floor, not to sea level, so the column under the camera
+    /// stops where the floor's distance asks rather than at the overscale
+    /// limit.
+    #[test]
+    fn a_camera_above_deep_water_refines_like_one_above_land() {
+        let width = 16usize;
+        let floor: Vec<f32> = (0..width * width)
+            .map(|i| {
+                let (x, y) = ((i % width) as f32, (i / width) as f32);
+                -3300. + (x * 0.7).sin() * 200. + (y * 0.4).cos() * 100.
+            })
+            .collect();
+        let land: Vec<f32> = floor.iter().map(|h| h + 4000.).collect();
+
+        let over_sea = refined_level(&floor, 1.);
+        let over_land = refined_level(&land, 4001.);
+
+        assert!(over_land < OVERSCALED_MAX_ZOOM, "{over_land}");
+        assert_eq!(over_sea, over_land);
     }
 }

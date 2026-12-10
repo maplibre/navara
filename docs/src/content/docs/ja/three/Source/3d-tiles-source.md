@@ -68,7 +68,7 @@ feature ID テクスチャを読むのは、ライティングされるマテリ
 :::
 
 :::note
-Implicit tiling には対応していないため、タイルセットは `tileset.json` で明示的なタイル階層を記述する必要があります。
+Implicit tiling には対応していないため、タイルセットは `tileset.json` で明示的なタイル階層を記述する必要があります。`implicitTiling` を持つタイルと、3D Tiles 1.0 の `3DTILES_implicit_tiling` 拡張を持つタイル（拡張の中身が読めない場合も含む）のコンテンツは読み込まず、タイルセットの残りはそのまま描画します。ただし `implicitTiling` の中身が壊れているときは、タイルのほかのフィールドが壊れているときと同じく、タイルセット全体を読み込めません。
 :::
 
 ### タイルセットの機能
@@ -76,12 +76,13 @@ Implicit tiling には対応していないため、タイルセットは `tiles
 | 機能                                                            | 対応状況             |
 | --------------------------------------------------------------- | -------------------- |
 | `refine`（`ADD` / `REPLACE`）                                   | ✅                   |
-| タイルの `transform`                                            | ✅                   |
+| タイルの `transform`                                            | ⚠️ 親のスケールが軸ごとに違い、子が回転しているときは正しく合成されない |
 | b3dm の `RTC_CENTER` と glTF の `CESIUM_RTC`                    | ✅                   |
 | `data:` URI のコンテンツ                                        | ✅                   |
 | タイルごとの複数のコンテンツ（`contents`）                      | ✅                   |
 | 1.0 以前のタイルセット（`content.url`、旧形式の b3dm ヘッダー） | ✅                   |
 | `viewerRequestVolume`                                           | ❌                   |
+| Implicit tiling | ❌（`implicitTiling`、`3DTILES_implicit_tiling`） |
 | `asset.gltfUpAxis`                                              | ⚠️ `Y`（既定値）のみ |
 
 ## Feature ID セット :since[0.3.2]
