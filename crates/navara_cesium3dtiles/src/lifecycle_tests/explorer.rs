@@ -34,7 +34,7 @@ use super::expectation::{
     Failure, INITIAL_SPOT, Outside, Target, WINDOW_HEIGHT, camera_at, in_view,
 };
 use super::known_bugs::{KnownBug, KnownBugs};
-use super::scene::{GLB_BYTES, HOST, Spec, tileset};
+use super::scene::{GLB_BYTES, Scene, Spec, TILESET, Volume, tileset};
 use crate::{
     Cesium3dTileContent, Cesium3dTileContentLayerId, Cesium3dTilesMetadataDataRequesterMarker,
     Cesium3dTilesNestedMetadataDataRequesterMarker, Cesium3dTilesNestedTreeMap,
@@ -85,10 +85,13 @@ pub(super) struct Reach {
     deleted_as_model_landed: bool,
     /// The view settled over the memory budget.
     settled_over_budget: bool,
+    /// The settled selection was compared on box volumes and drew tiles
+    /// under the root.
+    compared_refined_boxes: bool,
 }
 
 impl Reach {
-    pub(super) const NAMES: [&str; 15] = [
+    pub(super) const NAMES: [&str; 16] = [
         "drawn",
         "pooled",
         "evicted",
@@ -104,6 +107,7 @@ impl Reach {
         "started_beside_drawn_layer",
         "deleted_as_model_landed",
         "settled_over_budget",
+        "compared_refined_boxes",
     ];
 
     /// Adds what settling reached: it runs long enough to evict, answers
@@ -117,7 +121,7 @@ impl Reach {
     }
 
     /// The flags in the order of [`Reach::NAMES`].
-    pub(super) fn flags(&self) -> [bool; 15] {
+    pub(super) fn flags(&self) -> [bool; 16] {
         [
             self.drawn,
             self.pooled,
@@ -134,10 +138,11 @@ impl Reach {
             self.started_beside_drawn_layer,
             self.deleted_as_model_landed,
             self.settled_over_budget,
+            self.compared_refined_boxes,
         ]
     }
 
-    fn from_flags(f: [bool; 15]) -> Self {
+    fn from_flags(f: [bool; 16]) -> Self {
         Self {
             drawn: f[0],
             pooled: f[1],
@@ -154,6 +159,7 @@ impl Reach {
             started_beside_drawn_layer: f[12],
             deleted_as_model_landed: f[13],
             settled_over_budget: f[14],
+            compared_refined_boxes: f[15],
         }
     }
 }
@@ -226,7 +232,7 @@ pub(super) struct Explorer {
 }
 
 impl Explorer {
-    pub(super) fn new(add_under_replace: bool, budget: usize, masked: KnownBugs) -> Self {
+    pub(super) fn new(scene: Scene, budget: usize, masked: KnownBugs) -> Self {
         let mut app = App::new();
         app.add_plugins((
             FramePlugin,
@@ -250,7 +256,7 @@ impl Explorer {
             SOURCE_ID.to_string(),
             Source::Tiles3d(Tiles3dSource {
                 source_id: SOURCE_ID.to_string(),
-                url: format!("{HOST}tileset.json"),
+                url: tileset(scene).url_of(TILESET),
                 crs: None,
                 feature_id_labels: None,
             }),
@@ -262,7 +268,7 @@ impl Explorer {
             .id();
         let mut explorer = Self {
             app,
-            spec: tileset(add_under_replace),
+            spec: tileset(scene),
             camera,
             frames: 0,
             next_layer: 0,
@@ -397,9 +403,11 @@ impl Explorer {
         loaded
     }
 
-    /// The server fails `path` for good; its outstanding fetches fail now.
-    pub(super) fn fail_path(&mut self, path: &str) {
-        let url = format!("{HOST}{path}");
+    /// The server fails the content of the tile `name`, or the root
+    /// tileset.json for [`TILESET`], for good; its outstanding fetches fail
+    /// now.
+    pub(super) fn fail(&mut self, name: &str) {
+        let url = self.spec.url_of(name);
         self.failing_urls.insert(url.clone());
         for (e, fetch_url) in self.outstanding() {
             if fetch_url == url {
@@ -416,7 +424,7 @@ impl Explorer {
         let handle = self.outstanding.remove(&e).unwrap().handle;
         self.answered.push(e);
         if self.failing_urls.contains(url) {
-            self.reach.failed_content |= url.ends_with(".glb");
+            self.reach.failed_content |= self.spec.tile_at(url).is_some_and(|t| !t.nested);
             self.record_failures(handle, url);
             self.app
                 .world_mut()
@@ -437,8 +445,6 @@ impl Explorer {
     /// its request for the tile of `url` failed, with what it has loaded now,
     /// or, for tileset.json, that it builds no tree.
     fn record_failures(&mut self, handle: Handle, url: &str) {
-        let path = url.strip_prefix(HOST).unwrap();
-        let (name, _) = path.rsplit_once('.').unwrap();
         let world = self.app.world();
         let mut waiting = BTreeSet::new();
         for entity in world.iter_entities() {
@@ -454,7 +460,7 @@ impl Explorer {
                 waiting.extend(owner);
             }
         }
-        let Some(tile) = self.spec.find(name).map(|s| s.name) else {
+        let Some(tile) = self.spec.tile_at(url).map(|s| s.name) else {
             for layer in &mut self.layers {
                 layer.metadata_failed |=
                     layer.deleted_at.is_none() && waiting.contains(&layer.entity);
@@ -672,8 +678,9 @@ impl Explorer {
     fn tree_contents(&self, layer: Entity) -> Vec<(&'static str, Entity)> {
         fn walk(spec: &Spec, tile: &Cesium3dTileContent, out: &mut Vec<(&'static str, Entity)>) {
             for slot in &tile.contents {
-                let name = slot.uri.rsplit_once('.').map_or(&*slot.uri, |(n, _)| n);
-                if let (Some(e), Some(found)) = (slot.rendered_tile_id, spec.find(name)) {
+                if let (Some(e), Some(found)) =
+                    (slot.rendered_tile_id, spec.tile_of_content(&slot.uri))
+                {
                     out.push((found.name, e));
                 }
             }
@@ -919,21 +926,18 @@ impl Explorer {
             let Some(failed) = self.selected_failed.get(&layer.id) else {
                 continue;
             };
-            let path = url.strip_prefix(HOST).unwrap();
-            let (name, _) = path.rsplit_once('.').unwrap();
             // tileset.json is above every tile.
-            let Some(ancestors) = self.spec.ancestors(name) else {
+            let Some(tile) = self.spec.tile_at(url) else {
                 continue;
             };
+            let ancestors = self.spec.ancestors(tile.name).unwrap();
             let refetch = self.masked.masks(KnownBug::RefetchUnderFailed)
-                && self
-                    .ever_loaded
-                    .contains(&(layer.entity, self.spec.find(name).unwrap().name));
+                && self.ever_loaded.contains(&(layer.entity, tile.name));
             if let Some(a) = ancestors.iter().find(|a| failed.contains(&a.name))
                 && !refetch
             {
                 return Err(format!(
-                    "fetched under a failed tile: {} fetched {path} under the selected {}, \
+                    "fetched under a failed tile: {} fetched {url} under the selected {}, \
                      which failed for good",
                     layer.id, a.name
                 ));
@@ -1135,6 +1139,8 @@ impl Explorer {
                 compared.compared_add_under_replace |= self.spec.children.iter().any(|c| c.add);
                 compared.compared_kept_under_failed |=
                     target.kept.iter().any(|k| target.tiles.contains(k));
+                compared.compared_refined_boxes |= self.spec.volume == Volume::Box
+                    && target.tiles.iter().any(|t| *t != self.spec.name);
             }
         }
         self.reach.add_settled(compared);
@@ -1157,15 +1163,12 @@ impl Explorer {
     /// masked).
     fn is_culled_add_child_refetched(&self, layer: Entity, url: &str) -> bool {
         let frustum = self.app.world().get::<CameraFrustum>(self.camera).unwrap();
-        let Some(name) = url.strip_prefix(HOST).and_then(|p| p.strip_suffix(".glb")) else {
-            return false;
-        };
-        let Some(child) = self.spec.find(name) else {
+        let Some(child) = self.spec.tile_at(url).filter(|t| !t.nested) else {
             return false;
         };
         let under_replace = self
             .spec
-            .ancestors(name)
+            .ancestors(child.name)
             .unwrap()
             .first()
             .is_some_and(|p| !p.add);
@@ -1274,9 +1277,9 @@ impl Explorer {
                 .any(|c| has_failed(c) || (c.nested && has_failed(&c.children[0])))
         };
         let refetched_add_child = |spec: &Spec| {
-            spec.children.iter().any(|c| {
-                self.is_culled_add_child_refetched(layer, &format!("{HOST}{}", c.content_uri()))
-            })
+            spec.children
+                .iter()
+                .any(|c| self.is_culled_add_child_refetched(layer, &self.spec.url_of(c.name)))
         };
         let kept_by_root = |name: &str| {
             let ancestors = self.spec.ancestors(name).unwrap();
@@ -1411,10 +1414,10 @@ impl Explorer {
 /// layer may settle without a tree.
 #[test]
 fn it_should_skip_only_the_layer_whose_own_tileset_json_failed() {
-    let mut explorer = Explorer::new(false, 0, KnownBugs::NONE);
+    let mut explorer = Explorer::new(Scene::spheres(false), 0, KnownBugs::NONE);
     explorer.add_layer(0);
     explorer.frame().unwrap();
-    explorer.fail_path("tileset.json");
+    explorer.fail(TILESET);
     explorer.frame().unwrap();
     explorer.add_layer(1);
     explorer.frame().unwrap();

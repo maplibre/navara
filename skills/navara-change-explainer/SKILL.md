@@ -1,12 +1,18 @@
 ---
 name: navara-change-explainer
 description: >
-  Explain a change to a person as one page they can read in a few minutes and
-  judge, from the outside in: how to use it, what it does, why it is needed,
-  how it works (diagrams down to the code), why this design, how it was
+  Explain a change on one page a developer can skim and then trace from
+  usage to implementation: what it does, why it is needed, how modules
+  work together (diagrams down to the code), why this design, how it was
   tested, and the points to review. Use when asked to
   explain a branch, a PR or an API design to a human, to make a change easy to
-  understand or review, or to draw how a feature works.
+  understand or review, or to draw how a feature works. It runs in a fresh
+  Sonnet agent that never saw the conversation: pass in the arguments the
+  branch and commit range, the plan and design-note paths, the decisions,
+  open questions and user feedback, the reader's language, and the Artifact
+  URL to update.
+model: sonnet
+context: fork
 ---
 
 # Change explainer
@@ -15,23 +21,35 @@ The reader is a person who has to understand a change and decide about it:
 the author before a PR, a reviewer, a maintainer. They never saw the session.
 The page does the explaining; the chat reply only links to it.
 
+This skill runs in a forked agent without the conversation that made the
+change. Take the range, the design files, the decisions and open questions,
+the language and the Artifact URL from the arguments; read the plan and
+design files whole. When one of them is missing, say so in the hand-off
+instead of guessing it.
+
 Publish the page as a private Artifact (a plain HTML page; start from
 [references/template.html](references/template.html)), written in the
-reader's language. Keep republishing the same file as the change moves, so
-the link stays the same.
+reader's language. Write it to a directory of its own named after the
+branch (`<scratchpad>/explainer-<branch>/page.html`), never over another
+page's file: a file republishes the Artifact it was first published to, so
+a reused path replaces another change's page. With a URL in the arguments,
+publish to it (`url`); without one, create a new Artifact. Keep
+republishing the same file as the change moves, so the link stays the
+same.
 
 Write as a native writer of that language would, not as a translation of
 this skill or of the code:
 
-- Keep API names and code identifiers in code font, and the terms the
-  field uses in English (`transition`, feature set); translating them only
-  adds a word the reader must map back.
+- Use the same technical terms as the implementation in prose, headings,
+  and diagrams. Keep identifiers in code font and established English terms
+  such as pose, binding, object index, and vertex shader in English when
+  writing in Japanese. Explain what a term means here when the reader
+  needs it, then keep using the original term.
 - Phrase headings, table columns and labels the way the language does. In
   Japanese, a test table reads 確認したこと／目的／方法／結果, not
   何を／なぜ／どう, and "running" is 実行中, not 走行中.
-- Where a concept has no natural word in the language, describe what happens
-  in plain words (feature が現れる) instead of coining one (入場する), and
-  name the API option in code font where it is meant (`enter`).
+- Explain what happens in the reader's language while keeping the technical
+  term, as in 「`enter` は feature が現れるときの挙動を決めます」.
 
 ## Gather before writing
 
@@ -42,9 +60,16 @@ this skill or of the code:
   touches: they state the contract the reader evaluates.
 - The internals from `guide/`, the design history from the plan files and
   design notes of the work (rejected approaches, prior art, measurements).
+- Trace a representative use case across the call sites and implementations
+  that make it work, including unchanged code where it connects changed
+  pieces. At each module boundary, identify what is passed, which side
+  consumes it, and when. Follow it to the visible result.
 - The test results: run the tests, or take them from the PR's checks, and
   note the commit they ran at. A test nobody ran is written as not run, never
   as passing.
+- While tracing, list what the code does that the docs and types leave
+  unsaid at the edges of the API: duplicate ids, empty input, a value out
+  of range, a call during loading. Each is an open question for the reader.
 - Check every statement against the code and keep its `file:line` for a
   [code snippet](#code-snippets). A mismatch between docs, types and code
   is a finding, not something to smooth over in the text.
@@ -69,9 +94,10 @@ In this order, leaving out a section the change has nothing for (ids as in
    first.
 1. **How to use** (`#use`): what the reader sees of the change, by its kind.
    An API: one minimal snippet per use case, taken from docs or examples that
-   run. A bug fix: the behavior before and after (a repro, a screenshot). A
-   performance change: the measurements before and after. An internal change:
-   say that callers see no change.
+   run. Include the setup or registration the call depends on, a usable
+   configuration, and what the reader sees. A bug fix: the behavior before
+   and after (a repro, a screenshot). A performance change: the measurements
+   before and after. An internal change: say that callers see no change.
 2. **What it does** (`#what`): the behavior from outside. A table of the
    public API added or changed (name, package, role) and the key types; then
    the rules the reader must know to predict behavior, as a table of "when"
@@ -84,14 +110,43 @@ In this order, leaving out a section the change has nothing for (ids as in
 3. **Why it is needed** (`#why`): the problem, and what a user could not do,
    or did at what cost, without the change.
 4. **How it works** (`#how`), three levels down:
-   1. the whole: a `flowchart` of the data or control flow across the layers
-      the change touches (app → public API → internals → GPU or events);
-   2. one operation and the states: a `sequenceDiagram` of a typical call,
-      with the frame or event in which each step happens, and a
-      `stateDiagram-v2` for each thing with a lifecycle (see
+   1. the whole: a `flowchart` that names the modules and the data or control
+      passed between them, from the public call to the observable result;
+   2. a concrete operation from `#use`: follow an input value, index, or
+      instance through the handoffs in a `sequenceDiagram` and explain
+      what each receiver does with it. For example, a Motion target with
+      `objects = [4, 9]` writes 9 into instance slot 1, whose vertex shader
+      calls `nvr_motion(9, …)`. Explain when setup, compilation, and frame
+      updates happen if they differ, and cover fallbacks or cleanup that
+      change the result. Use a `stateDiagram-v2` for a lifecycle (see
       [Statecharts](#statecharts));
-   3. the code: each step of the sequence → the function that does it, as a
-      [code snippet](#code-snippets) whose summary says what to read there.
+   3. the code: put the relevant [code snippets](#code-snippets) next to
+      each handoff and say what the reader should look for. For a shader,
+      show where its source is returned, where the material inserts it, and
+      how the draw consumes its attributes or uniforms. Apply the same
+      producer-to-consumer trace to other integration mechanisms.
+   4. the mechanisms: every mechanism a reader cannot picture from those
+      diagrams gets a heading of its own and is taken apart. These are data
+      laid out for the GPU or in a buffer (which texel holds what), an
+      encoding (a value split into high and low halves, quantized), a
+      search, an interpolation, a cache, a change of coordinates; and every
+      internal name the glossary of section 2 lists (an evaluation pass, a
+      record). In order:
+      1. the question it answers, in one sentence ("where is object k at
+         time t?"), and the technique's common name when it has one
+         (binary search, a float split into high and low halves);
+      2. one small worked example with values taken from the code or a test
+         (two objects, three samples, t = 12.5 s), used by every step;
+      3. the steps as a numbered list, each with its input, what it does
+         and the value it gives for the example;
+      4. a [mechanism figure](references/figures.md): a canvas whose input
+         the reader moves (t, an index) while the drawing and the step
+         values follow;
+      5. the code snippet of each step.
+
+   Give each substantial interaction a heading a reader can jump to. Use a
+   table when different consumers handle the same data differently. Keep
+   the explanation in the page readable with the code snippets collapsed.
 5. **Why this design** (`#design`): the approaches considered (option, what
    it was, why it was not taken; include those implemented and then
    replaced), and the prior art, each with what was taken from it. It comes
@@ -247,9 +302,9 @@ fix, or an open question when it may be intended.
 
 ## Check before publishing
 
-Fill the code snippets, then render every diagram and look at the result,
-once per section that has one (`#how`, and `#what` when its rules are a
-flowchart):
+Fill the code snippets, then render every diagram and figure and look at
+the result, once per section that has one (`#how`, and `#what` when its
+rules are a flowchart):
 
 ```bash
 node skills/navara-change-explainer/scripts/code-snippets.mjs page.html
@@ -258,9 +313,12 @@ node skills/navara-change-explainer/scripts/render-check.mjs page.html \
 ```
 
 It parses each `pre.mermaid` with Mermaid (Playwright from
-`web/navara_three`), prints `ok` or the parse error per diagram, and
-screenshots the section. Read the screenshot: a diagram that parses can still
-have overlapping labels.
+`web/navara_three`), checks each mechanism figure, prints `ok` or what is
+wrong per diagram and figure, and screenshots the section; it exits 1 on a
+parse error, a script error, a blank figure or a control that changes
+nothing. Read the screenshot: a diagram that parses can still have
+overlapping labels, and a figure that responds can still cut off its
+labels.
 
 A generated statechart goes into the page as `chart.mmd` is, and only when
 `statechart.mjs` exited with 0.
@@ -272,9 +330,13 @@ either, before the hand-off:
 
 1. Write 5 to 10 questions the reader needs answered to judge the change,
    spread over the levels: some answered by sections 1 to 3, How to use,
-   What it does and Why ("What does a caller see when …?"), some by How it
-   works and Why this design ("Why was … not taken?"), some by the tests and
-   Review points.
+   What it does and Why ("What does a caller need to set up, and what do
+   they see?"), some by How it works and Why this design ("For the input in
+   the example, what does this module hand the next one and when is it
+   consumed?"), some by the tests and Review points. Ask one question per
+   mechanism for a step's value at an input the page does not show ("at
+   t = 40 s, between which two samples is object 1, and what is u?"):
+   a reader who can answer it understood the steps, not only their words.
    Note each answer, the section that should give it and the `file:line` that
    settles it; they stay out of the brief.
 2. Copy the page and delete every section from `#how` on, with the header's

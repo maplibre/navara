@@ -83,6 +83,15 @@ td:first-child { min-width: 11em; }
 .rp.good, .rp.fixed { border-color: var(--ok); }
 .rp ol { margin: 0; padding-left: 1.4em; display: grid; gap: 4px; }
 .ask { background: var(--accent-soft); padding: 10px 14px; border-radius: 8px; font-weight: 500; }
+/* Mechanism figures (references/figures.md): a canvas the reader drives, with the values it shows. */
+.mech { margin: 0; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; display: grid; gap: 10px; }
+.mech canvas { width: 100%; height: 180px; display: block; }
+.mech .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; font-size: 0.88rem; }
+.mech input[type="range"] { flex: 1 1 220px; accent-color: var(--accent); }
+.mech output { font-family: var(--font-mono); font-size: 0.84rem; }
+.mech figcaption { font-size: 0.85rem; color: var(--muted); }
+ol.steps { margin: 0; padding-left: 1.4em; display: grid; gap: 6px; max-width: 80ch; }
+ol.steps output { font-family: var(--font-mono); font-size: 0.88em; background: var(--code-bg); padding: 1px 5px; border-radius: 4px; }
 @media (max-width: 520px) { h1 { font-size: 1.6rem; } }
 </style>
 
@@ -107,8 +116,8 @@ td:first-child { min-width: 11em; }
   <h2>How to use</h2>
   <p class="prose">The section's point in one sentence.</p>
   <h3>A use case</h3>
-<pre class="code"><span class="c">// A minimal snippet that runs</span>
-layer.forceUpdate();</pre>
+  <p class="prose">What to initialize or register, which settings the example uses, and what the reader sees.</p>
+  <!-- code: examples/feature.ts:10-24 open "Set up the feature and call the API" -->
 </section>
 
 <section id="what">
@@ -149,25 +158,114 @@ layer.forceUpdate();</pre>
 
 <section id="how">
   <h2>How it works</h2>
-  <p class="prose">The section's point in one sentence.</p>
-  <h3>The whole</h3>
+  <p class="prose">How the public call reaches the module that produces the visible result.</p>
+  <h3>How the modules work together</h3>
+  <!-- Replace the participant and edge labels with actual module names and payloads. -->
   <div class="diagram">
 <pre class="mermaid">
 flowchart LR
-  App["Application"] --> Api["Public API"] --> Core["Internals"] --> Gpu["GPU"]
+  App["Application"] -->|configuration| Api["Public API"]
+  Api -->|input| Producer["Producing module"]
+  Producer -->|data or command| Consumer["Consuming module"]
+  Consumer --> Result["Visible result"]
 </pre>
   </div>
-  <p class="caption">What the reader should notice in the diagram.</p>
-  <h3>One operation</h3>
+  <h3>Trace one input from the usage example</h3>
+  <p class="prose">Show one value from the example at each handoff. Identify the type or field that carries it and the effect when the receiver uses it.</p>
   <div class="diagram">
 <pre class="mermaid">
 sequenceDiagram
   participant App as Application
-  participant Render as Render loop
-  App->>Render: a call
-  Render-->>App: an event
+  participant Producer as Producing module
+  participant Consumer as Consuming module
+  App->>Producer: The public call and example input
+  Producer->>Consumer: The prepared payload
+  Consumer->>Consumer: Consume the payload at the relevant phase
 </pre>
   </div>
+  <p class="prose">Explain when these steps run and what happens on the next update. Give a fallback or another consumer its own heading when the path differs.</p>
+  <div class="srcs">
+    <!-- code: src/producer.ts:10-24 mark=main "Build the payload from the public input" -->
+    <!-- code: src/consumer.ts:35-49 "Use the payload to produce the result" -->
+  </div>
+  <h3>Mechanism: where an object is at time t</h3>
+  <!-- One heading per mechanism a reader cannot picture from the diagrams above. The values come from the code or a test. -->
+  <p class="prose">The question the mechanism answers, in one sentence, with the technique's common name (here a binary search, then linear interpolation), and the worked example every step below uses: one object with samples at 0 s, 10 s and 30 s.</p>
+  <ol class="steps">
+    <li><b>Find the interval.</b> The search finds the last sample at or before t: <output aria-live="polite" data-out="interval"></output>.</li>
+    <li><b>The fraction.</b> u = (t − start) / (end − start) = <output aria-live="polite" data-out="u"></output>.</li>
+    <li><b>The position.</b> The two positions mixed by u: <output aria-live="polite" data-out="x"></output>.</li>
+  </ol>
+  <figure class="mech" id="mech-time">
+    <canvas aria-label="Samples on a time axis, the cursor at t and the interval it falls in"></canvas>
+    <div class="controls">
+      <label for="mech-time-t">t</label>
+      <input type="range" id="mech-time-t" aria-label="t" min="0" max="30" step="0.5" value="12.5">
+      <output aria-live="polite" data-out="t"></output>
+    </div>
+    <figcaption>Move t: the highlighted interval and u follow. Below 0 s or past 30 s the object is not shown.</figcaption>
+  </figure>
+  <div class="srcs">
+    <!-- code: src/search.glsl:10-24 "Step 1: the search for the interval" -->
+    <!-- code: src/search.glsl:25-31 "Steps 2 and 3: the fraction and the mix" -->
+  </div>
+  <script>
+  (() => {
+    // The worked example: sample times (s) and positions (m), as in the steps.
+    const times = [0, 10, 30];
+    const xs = [0, 40, 100];
+    const fig = document.getElementById("mech-time");
+    const canvas = fig.querySelector("canvas");
+    const input = fig.querySelector("input");
+    const out = (name) => document.querySelectorAll(`[data-out="${name}"]`);
+    const show = (name, text) => out(name).forEach((o) => (o.textContent = text));
+    const color = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    function draw() {
+      const t = Number(input.value);
+      const dpr = window.devicePixelRatio || 1;
+      const w = canvas.clientWidth || 600, h = canvas.clientHeight || 180;
+      canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr);
+      const ctx = canvas.getContext("2d");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      ctx.fillStyle = color("--surface"); ctx.fillRect(0, 0, w, h);
+      const px = (s) => 24 + (s / 30) * (w - 48);
+      const i = times.findLastIndex((s) => s <= t);
+      const inside = i >= 0 && i < times.length - 1;
+      if (inside) {
+        ctx.fillStyle = color("--accent-soft");
+        ctx.fillRect(px(times[i]), 30, px(times[i + 1]) - px(times[i]), 70);
+      }
+      ctx.strokeStyle = color("--muted"); ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(24, 65); ctx.lineTo(w - 24, 65); ctx.stroke();
+      ctx.font = "12px " + color("--font-mono");
+      times.forEach((s, k) => {
+        ctx.fillStyle = color("--fg");
+        ctx.beginPath(); ctx.arc(px(s), 65, 5, 0, Math.PI * 2); ctx.fill();
+        ctx.textAlign = k === 0 ? "left" : k === times.length - 1 ? "right" : "center";
+        ctx.fillText(`${s} s · x=${xs[k]}`, px(s), 120);
+      });
+      ctx.strokeStyle = color("--accent"); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(px(t), 20); ctx.lineTo(px(t), 110); ctx.stroke();
+      ctx.fillStyle = color("--accent");
+      ctx.textAlign = px(t) > w - 90 ? "right" : "left";
+      ctx.fillText(`t = ${t} s`, px(t) + (px(t) > w - 90 ? -4 : 4), 16);
+      show("t", `${t} s`);
+      if (!inside && t !== times.at(-1)) {
+        show("interval", "none"); show("u", "-"); show("x", "not shown");
+        return;
+      }
+      const k = Math.min(i, times.length - 2);
+      const u = (t - times[k]) / (times[k + 1] - times[k]);
+      show("interval", `samples ${k} and ${k + 1} (${times[k]} s to ${times[k + 1]} s)`);
+      show("u", u.toFixed(3));
+      show("x", `${(xs[k] + (xs[k + 1] - xs[k]) * u).toFixed(1)} m`);
+    }
+    input.addEventListener("input", draw);
+    matchMedia("(prefers-color-scheme: dark)").addEventListener("change", draw);
+    addEventListener("resize", draw);
+    draw();
+  })();
+  </script>
   <h3>States</h3>
   <div class="diagram">
 <pre class="mermaid">
@@ -183,10 +281,6 @@ stateDiagram-v2
   <ul class="notes">
     <li><b>Transitions left out:</b> what the chart does not draw.</li>
   </ul>
-  <h3>In the code</h3>
-  <div class="srcs">
-    <!-- code: src/file.ts:10-24 mark=main "a call: what the function decides" -->
-  </div>
 </section>
 
 <section id="design">

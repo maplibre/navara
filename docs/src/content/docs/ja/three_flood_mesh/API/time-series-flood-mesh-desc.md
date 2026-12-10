@@ -351,7 +351,7 @@ import { Color } from "@navaramap/three";
 | `scale`       | `TimeSeriesFloodColorScale` | —         | 値から色を決める方法（下記）                                                                                                                                                                                                                       |
 | `interpolate` | `boolean \| undefined`      | 下記参照  | セル中心の間とフレームの間で値を滑らかに変化させるかどうか。オフにすると、各セルはフレーム `Math.floor(frame)` の自身の値を表示します。そのフレームでまだ乾いている、移動中の汀線の内側のセルは次のフレームの値です。`category` 以外では既定でオン |
 | `opacity`     | `number \| undefined`       | `0.85`    | 色分けした水面の不透明度                                                                                                                                                                                                                           |
-| `missing`     | `Color \| undefined`        | `#808080` | プロパティに値がないところの色。シミュレーションが値を与えていない浸水セルなど                                                                                                                                                                     |
+| `missing`     | `Color \| null \| undefined` | `#808080` | プロパティに値がないところの色。シミュレーションが値を与えていない浸水セルなど。`null` にするとそこには何も描かず、下にあるもの、たとえば地形が海に描く水面が見えます |
 | `transition`  | `number \| undefined`       | `300`     | `colorBy` を変えたときに色がクロスフェードするミリ秒数                                                                                                                                                                                             |
 
 `TimeSeriesFloodColorScale` は次のいずれかです。

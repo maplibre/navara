@@ -1,6 +1,7 @@
+import { DataUtils } from "three";
 import { describe, expect, it } from "vitest";
 
-import { HALF_NAN } from "./layout";
+import { HALF_NAN, layerSize } from "./layout";
 import { sampleTimeSeriesFlood } from "./sample";
 import {
   decodeTimes,
@@ -192,6 +193,118 @@ describe("a property missing at a wet cell", () => {
     expect(sampleTimeSeriesFlood(series, rowCell(1), 1)?.properties.speed).toBe(
       3,
     );
+  });
+});
+
+describe("a stored depth missing at a wet cell", () => {
+  // Cell 0 is the sea, whose depth is never stored; cell 2 is wet from frame
+  // 1 but has a depth only from frame 2. Every wet cell has a flow, the
+  // sea's faster than the land's.
+  const land = { flow_east: 3, flow_north: 4 };
+  const sea = { flow_east: 6, flow_north: 8 };
+  const frame = (depth: number[]) => {
+    const cells = depth.map((_, x) => x);
+    const flow = cells.map((x) => (x === 0 ? sea : land));
+    return {
+      cells,
+      level: cells.map(() => 10),
+      properties: {
+        depth,
+        flow_east: flow.map((f) => f.flow_east),
+        flow_north: flow.map((f) => f.flow_north),
+      },
+    };
+  };
+  const FRAMES = [
+    frame([NaN, 1]),
+    frame([NaN, 2, NaN]),
+    frame([NaN, 1, 0.5]),
+    frame([NaN, 1, 0.5]),
+  ];
+
+  it("gives no speed where the depth is missing, and counts the arrival and duration from the frames with one", async () => {
+    const series = await loadRow(FRAMES);
+    const at = (x: number, frame: number | "max") =>
+      sampleTimeSeriesFlood(series, rowCell(x), frame)?.properties;
+    for (const frame of [0, 1, 2, 3, "max" as const]) {
+      expect({ frame, speed: at(0, frame)?.speed }).toEqual({
+        frame,
+        speed: undefined,
+      });
+    }
+    expect(at(0, "max")).not.toHaveProperty("arrival");
+    expect(at(0, "max")).not.toHaveProperty("duration");
+    expect(at(2, 1)?.speed).toBeUndefined();
+    expect(at(2, 2)?.speed).toBe(5);
+    expect(at(2, "max")).toMatchObject({ arrival: 2, duration: 1 });
+    expect(at(1, "max")).toMatchObject({ arrival: 0, duration: 3, speed: 5 });
+    // The waves still follow the sea's own flow.
+    const n = nodeOf(series, rowCell(0));
+    const texel = (layerSize(series.nodes.length) + n) * 2;
+    expect(
+      [series.flow?.[texel], series.flow?.[texel + 1]].map((v) =>
+        DataUtils.fromHalfFloat(v ?? NaN),
+      ),
+    ).toEqual([6, 8]);
+  });
+
+  it("does so with a depth stored without time", async () => {
+    const series = await loadRow([frame([NaN, 1]), frame([NaN, 1])]);
+    expect(series.fields.get("depth")?.frames).toBe(1);
+    const sea = sampleTimeSeriesFlood(series, rowCell(0), 1)?.properties;
+    for (const name of ["speed", "arrival", "duration"]) {
+      expect(sea).not.toHaveProperty(name);
+    }
+    expect(sampleTimeSeriesFlood(series, rowCell(1), 1)?.properties).toEqual(
+      expect.objectContaining({ speed: 5, arrival: 0, duration: 1 }),
+    );
+  });
+
+  it("leaves a stored speed and arrival as stored", async () => {
+    const series = await loadRow(
+      FRAMES.map((f) => ({
+        ...f,
+        properties: {
+          ...f.properties,
+          speed: f.cells.map(() => 7),
+          arrival: f.cells.map(() => 0.25),
+        },
+      })),
+    );
+    expect(sampleTimeSeriesFlood(series, rowCell(0), 1)?.properties).toEqual(
+      expect.objectContaining({ speed: 7, arrival: 0.25 }),
+    );
+  });
+});
+
+describe("a depth derived from the ground", () => {
+  it("leaves the speed, arrival and duration of a wet cell without a ground as they are", async () => {
+    const series = await loadRow(
+      [
+        {
+          cells: [0, 1],
+          level: [10, 10],
+          properties: {
+            ground: [NaN, 8],
+            flow_east: [3, 3],
+            flow_north: [4, 4],
+          },
+        },
+        {
+          cells: [0, 1],
+          level: [10, 10],
+          properties: {
+            ground: [NaN, 8],
+            flow_east: [3, 3],
+            flow_north: [4, 4],
+          },
+        },
+      ],
+      { attributes: { ground: "ground" } },
+    );
+    const sea = sampleTimeSeriesFlood(series, rowCell(0), 0)?.properties;
+    expect(sea).not.toHaveProperty("depth");
+    expect(sea).toMatchObject({ speed: 5, arrival: 0, duration: 1 });
   });
 });
 

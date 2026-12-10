@@ -3,6 +3,7 @@
 
 use super::exploration::{Start, run_case};
 use super::explorer::Reach;
+use super::scene::Scene;
 use super::steps::Step::{self, *};
 
 /// Declares [`KnownBug`] and derives [`KnownBug::ALL`] from it, so that no
@@ -136,7 +137,7 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         // A REPLACE tile hands over only once every child rendered, so a
         // child that failed for good keeps it drawn over the loaded
         // siblings.
-        KnownBug::FailedChildParent => (false, 0, &[Look(2), Fail("c1a.glb"), AddLayer(0)]),
+        KnownBug::FailedChildParent => (false, 0, &[Look(2), Fail("c1a"), AddLayer(0)]),
         // The delete hides the layer's contents and the cleanup pools them
         // like any hidden tile; with the tree gone only byte pressure evicts
         // them.
@@ -146,22 +147,15 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
         KnownBug::KeptBesideFailedDropped => (
             false,
             0,
-            &[
-                Fail("c1.glb"),
-                Fail("c1a.glb"),
-                AddLayer(0),
-                Look(2),
-                Load,
-                Look(1),
-            ],
+            &[Fail("c1"), Fail("c1a"), AddLayer(0), Look(2), Load, Look(1)],
         ),
         // The root `r` fails; from the initial spot its children are drawn,
         // and zoomed out `r` is selected, so they stay drawn in its stead. The
         // same happens under `n`, the root of the tileset nested in `c3`
-        // (`Fail("n.glb"), Look(4), Load, Look(1)`), while a failed `c1` keeps
+        // (`Fail("n"), Look(4), Load, Look(1)`), while a failed `c1` keeps
         // its children.
         KnownBug::KeptUnderFailedRootDropped => {
-            (false, 0, &[AddLayer(0), Fail("r.glb"), Load, Look(0)])
+            (false, 0, &[AddLayer(0), Fail("r"), Load, Look(0)])
         }
         // `c2` fails and `c2a`, `c2b` drawn close up stand in for it at the
         // initial spot; zoomed out, `r` takes over and they are pooled; back
@@ -171,7 +165,7 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
             false,
             1,
             &[
-                Fail("c2.glb"),
+                Fail("c2"),
                 AddLayer(0),
                 Look(3),
                 Load,
@@ -190,7 +184,7 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
             false,
             0,
             &[
-                Fail("c2.glb"),
+                Fail("c2"),
                 AddLayer(0),
                 Look(3),
                 Load,
@@ -205,7 +199,13 @@ fn reproduction(bug: KnownBug) -> (bool, usize, &'static [Step]) {
 
 fn reproduce(bug: KnownBug, masked: KnownBugs) -> Result<Reach, String> {
     let (add_under_replace, budget, steps) = reproduction(bug);
-    run_case(add_under_replace, budget, masked, Start::Cold, steps)
+    run_case(
+        Scene::spheres(add_under_replace),
+        budget,
+        masked,
+        Start::Cold,
+        steps,
+    )
 }
 
 #[test]
