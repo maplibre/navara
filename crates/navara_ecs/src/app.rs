@@ -193,13 +193,14 @@ mod test {
     /// Adds `source` and `layer` "L" on it, then updates the source to
     /// `updated` as `navara_wasm`'s `update_source` does: the source, then a
     /// reset of every layer that references it. `frames_between` frames run
-    /// between the add and the update, and 10 after it.
+    /// between the add and the update, and 10 after it. Returns the app and
+    /// the layer's entity at the update, if it had spawned.
     fn update_the_source_of_a_new_layer(
         source: navara_source::Source,
         layer: navara_layer::LayerDescription,
         updated: navara_source::Source,
         frames_between: usize,
-    ) -> crate::App {
+    ) -> (crate::App, Option<bevy_ecs::entity::Entity>) {
         let mut app = crate::App::new();
         let source_id = source.source_id().to_owned();
         app.add_source(&source_id, source);
@@ -208,6 +209,12 @@ mod test {
         for _ in 0..frames_between {
             app.update(0.);
         }
+        let world = app.app.world_mut();
+        let before = world
+            .query::<(bevy_ecs::entity::Entity, &navara_layer_event::LiveLayer)>()
+            .iter(world)
+            .find(|(_, l)| l.0 == "L")
+            .map(|(e, _)| e);
 
         app.update_source(&source_id, updated);
         for layer_id in app.layers_for_source(&source_id) {
@@ -217,13 +224,13 @@ mod test {
         for _ in 0..10 {
             app.update(0.);
         }
-        app
+        (app, before)
     }
 
-    /// Layer "L" is back after its reset: one entity of `C`, its index kept,
-    /// and no reload pending.
+    /// Layer "L" is back after its reset: one entity of `C`, not the one
+    /// `before` the reset, its index kept, and no reload pending.
     fn assert_layer_back<C: bevy_ecs::component::Component>(
-        mut app: crate::App,
+        (mut app, before): (crate::App, Option<bevy_ecs::entity::Entity>),
         layer_id: impl Fn(&C) -> &str,
     ) {
         assert!(app.get_layer_index("L").is_some(), "index kept");
@@ -233,12 +240,18 @@ mod test {
             .pending
             .len();
         assert_eq!(pending, 0, "no reload pending");
-        let layers = world
-            .query::<&C>()
+        let layers: Vec<_> = world
+            .query::<(bevy_ecs::entity::Entity, &C)>()
             .iter(world)
-            .filter(|l| layer_id(l) == "L")
-            .count();
-        assert_eq!(layers, 1, "one layer entity");
+            .filter(|(_, l)| layer_id(l) == "L")
+            .map(|(e, _)| e)
+            .collect();
+        assert_eq!(layers.len(), 1, "one layer entity");
+        assert_ne!(
+            Some(layers[0]),
+            before,
+            "the layer was torn down and re-added"
+        );
     }
 
     fn tiles3d_source(crs: Option<navara_core::CRS>) -> navara_source::Source {
@@ -285,13 +298,13 @@ mod test {
     #[test]
     fn a_3d_tiles_source_update_right_after_the_add_brings_the_layer_back() {
         for frames_between in [1, 0] {
-            let app = update_the_source_of_a_new_layer(
+            let reset = update_the_source_of_a_new_layer(
                 tiles3d_source(None),
                 tiles3d_layer(),
                 tiles3d_source(Some(navara_core::CRS::Geocentric)),
                 frames_between,
             );
-            assert_layer_back(app, |l: &navara_layer::Cesium3dTilesLayer| &l.layer_id);
+            assert_layer_back(reset, |l: &navara_layer::Cesium3dTilesLayer| &l.layer_id);
         }
     }
 
@@ -300,14 +313,93 @@ mod test {
     #[test]
     fn a_raster_source_update_right_after_the_add_brings_the_layer_back() {
         for frames_between in [1, 0] {
-            let app = update_the_source_of_a_new_layer(
+            let reset = update_the_source_of_a_new_layer(
                 raster_source("https://example.com/a/{z}/{x}/{y}.png"),
                 raster_layer("L"),
                 raster_source("https://example.com/b/{z}/{x}/{y}.png"),
                 frames_between,
             );
-            assert_layer_back(app, |l: &navara_layer::TilesLayer| &l.layer_id);
+            assert_layer_back(reset, |l: &navara_layer::TilesLayer| &l.layer_id);
         }
+    }
+
+    /// Raster layers A then B, each on its own source, added in one JS task;
+    /// A's source is updated `frames_between` frames later, and 10 frames
+    /// run. Returns A's and B's render `Order` and `get_layer_index`.
+    fn raster_orders_after_updating_the_lower_source(
+        frames_between: usize,
+    ) -> [(usize, Option<usize>); 2] {
+        let source = |id: &str, url: &str| match raster_source(url) {
+            navara_source::Source::RasterTile(s) => {
+                navara_source::Source::RasterTile(navara_source::RasterTileSource {
+                    source_id: id.to_owned(),
+                    ..s
+                })
+            }
+            _ => unreachable!(),
+        };
+        let layer = |id: &str, source_id: &str| match raster_layer(id) {
+            navara_layer::LayerDescription::Tiles(mut l) => {
+                l.source_id = Some(source_id.to_owned());
+                navara_layer::LayerDescription::Tiles(l)
+            }
+            _ => unreachable!(),
+        };
+        let mut app = crate::App::new();
+        for (layer_id, source_id) in [("A", "a"), ("B", "b")] {
+            app.add_source(
+                source_id,
+                source(source_id, "https://example.com/{z}/{x}/{y}.png"),
+            );
+            app.add_layer(layer_id, layer(layer_id, source_id));
+            app.link_layer_source(layer_id, source_id);
+        }
+        for _ in 0..frames_between {
+            app.update(0.);
+        }
+        app.update_source("a", source("a", "https://example.com/v2/{z}/{x}/{y}.png"));
+        for layer_id in app.layers_for_source("a") {
+            let desc = app.get_layer_description(&layer_id).unwrap();
+            app.reset_layer(&layer_id, desc);
+        }
+        for _ in 0..10 {
+            app.update(0.);
+        }
+        let indices = ["A", "B"].map(|id| app.get_layer_index(id));
+        let world = app.app.world_mut();
+        let mut orders = world.query::<(&navara_layer::TilesLayer, &navara_component::Order)>();
+        let order = |id: &str| {
+            orders
+                .iter(world)
+                .find(|(l, _)| l.layer_id == id)
+                .map(|(_, o)| o.0)
+                .unwrap()
+        };
+        let [a, b] = ["A", "B"].map(order);
+        [(a, indices[0]), (b, indices[1])]
+    }
+
+    /// A raster layer reset keeps its place below the raster layers added
+    /// after it, whether the reset comes before it got its render order (in
+    /// the same task as the add, or the frame after) or later.
+    #[test]
+    fn a_raster_layer_reset_stays_below_the_layers_added_after_it() {
+        let wrong: Vec<_> = [0, 1, 3]
+            .map(|frames_between| {
+                (
+                    frames_between,
+                    raster_orders_after_updating_the_lower_source(frames_between),
+                )
+            })
+            .into_iter()
+            .filter(|(_, [(a, index_a), (b, index_b)])| {
+                !(a < b && (*index_a, *index_b) == (Some(0), Some(1)))
+            })
+            .collect();
+        assert!(
+            wrong.is_empty(),
+            "(frames between, [(A order, A index), (B order, B index)]): {wrong:?}"
+        );
     }
 
     /// A raster layer deleted and added again with the same id in one JS task

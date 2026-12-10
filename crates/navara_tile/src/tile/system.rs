@@ -58,8 +58,8 @@ use super::{
 };
 
 use navara_layer::{
-    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, TerrainLayer, TilesLayer,
-    UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
+    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, LayerDescStore, TerrainLayer,
+    TilesLayer, UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
 };
 
 /// System parameter that groups BufferStore and DataManager to reduce parameter count
@@ -1969,22 +1969,33 @@ pub fn handle_tile_worker_task_completed(
     tc.is_updated_in_this_frame = true;
 }
 
-/// Assigns a fresh topmost `Order` to newly added tiles layers. A layer spawned
-/// WITH an `Order` already — the reset re-add restoring its pre-teardown
-/// z-position (see `AddLayerEvent::restore_order`) — is left untouched, so a
-/// source update does not move the layer to the top like a user add would.
+/// Gives each newly added tiles layer its render `Order`: its index in
+/// `LayerDescStore`, the add order that `get_layer_index` reports and a reset
+/// restores, so a source update keeps the layer's place among the others.
 pub fn add_order_to_tiles_layer(
     mut commands: Commands,
-    tiles_layers: Query<Entity, (Added<TilesLayer>, Without<Order>)>,
+    layer_desc_store: Res<LayerDescStore>,
+    tiles_layers: Query<(Entity, &TilesLayer), Added<TilesLayer>>,
     existing_orders: Query<&Order, With<TilesLayer>>,
 ) {
-    // Find the maximum existing order value
-    let max_order = existing_orders.iter().map(|o| o.0).max().unwrap_or(0);
-
-    // Assign incremental order values to each new layer
-    for (i, entity) in tiles_layers.iter().enumerate() {
-        let order_value = max_order + i + 1;
-        commands.entity(entity).insert(Order(order_value));
+    let mut top = existing_orders.iter().map(|o| o.0).max();
+    let mut unstored = Vec::new();
+    for (entity, layer) in &tiles_layers {
+        match layer_desc_store.get_order(&layer.layer_id) {
+            Some(&order) => {
+                commands.entity(entity).insert(Order(order));
+                top = top.max(Some(order));
+            }
+            None => unstored.push(entity),
+        }
+    }
+    // A delete and an add of the same id in one task leave the added layer
+    // without a stored description (the delete removes it); it goes on top,
+    // as a fresh add does.
+    for entity in unstored {
+        let order = top.map_or(0, |top| top + 1);
+        commands.entity(entity).insert(Order(order));
+        top = Some(order);
     }
 }
 
@@ -3227,6 +3238,7 @@ mod memory_budget_tests {
 mod delete_layer_tests {
     use super::*;
     use bevy_app::{App, Update};
+    use navara_layer::LayerDescription;
     use navara_material::{Appearance, RasterMaterial};
     use navara_tile_component::{RasterTile, RasterTileQuadtree};
 
@@ -3397,31 +3409,60 @@ mod delete_layer_tests {
         assert_eq!(slots(&app, handle), vec![Some(ea), Some(ec)]);
     }
 
-    /// A layer spawned with a pre-set `Order` (the reset re-add restoring its
-    /// pre-teardown z-position) must keep it; only order-less layers get the
-    /// fresh topmost value — which must also count the restored order in `max`.
+    /// A new tiles layer's `Order` is its index in `LayerDescStore`: a reset
+    /// re-add (whose index the reset restored) goes back below the layers
+    /// added after it, and a fresh add goes on top.
     #[test]
-    fn add_order_skips_layers_with_restored_order() {
+    fn add_order_gives_each_new_layer_its_stored_index() {
         let mut app = App::new();
-        // A reset re-add restoring Order(5) plus a plain user add, same frame.
-        let restored = app
-            .world_mut()
-            .spawn((raster_layer("reset"), Order(5)))
-            .id();
-        let added = app.world_mut().spawn(raster_layer("user-add")).id();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B", "C"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.world_mut().spawn((raster_layer("B"), Order(1)));
+        let re_added = app.world_mut().spawn(raster_layer("A")).id();
+        let added = app.world_mut().spawn(raster_layer("C")).id();
 
         app.add_systems(Update, add_order_to_tiles_layer);
         app.update();
 
         assert_eq!(
-            app.world().get::<Order>(restored),
-            Some(&Order(5)),
-            "restored z-order must survive the assign system"
+            app.world().get::<Order>(re_added),
+            Some(&Order(0)),
+            "A below B"
         );
+        assert_eq!(app.world().get::<Order>(added), Some(&Order(2)), "C on top");
+    }
+
+    /// A new tiles layer missing from `LayerDescStore` (deleted and added again
+    /// in one task) goes on top of the others.
+    #[test]
+    fn add_order_puts_a_layer_missing_from_the_store_on_top() {
+        let mut app = App::new();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let stored = app.world_mut().spawn(raster_layer("B")).id();
+        let missing = app.world_mut().spawn(raster_layer("L")).id();
+
+        app.add_systems(Update, add_order_to_tiles_layer);
+        app.update();
+
+        assert_eq!(app.world().get::<Order>(stored), Some(&Order(1)));
         assert_eq!(
-            app.world().get::<Order>(added),
-            Some(&Order(6)),
-            "fresh order goes on top of the restored one"
+            app.world().get::<Order>(missing),
+            Some(&Order(2)),
+            "L above B, added in the same frame"
         );
     }
 
