@@ -16,8 +16,7 @@ impl LayerDescStore {
     }
 
     pub fn add(&mut self, layer_id: String, desc: LayerDescription) {
-        let index = self.next_index;
-        self.next_index += 1;
+        let index = self.reserve_index();
         self.order.insert(layer_id.clone(), index);
         self.map.insert(layer_id, desc);
     }
@@ -40,6 +39,13 @@ impl LayerDescStore {
         }
     }
 
+    /// An order index no layer has had and no later add gets.
+    pub fn reserve_index(&mut self) -> usize {
+        let index = self.next_index;
+        self.next_index += 1;
+        index
+    }
+
     pub fn update(&mut self, layer_id: String, desc: LayerDescription) {
         self.map.insert(layer_id, desc);
     }
@@ -55,5 +61,42 @@ impl LayerDescStore {
 
     pub fn get_order(&self, layer_id: &str) -> Option<&usize> {
         self.order.get(layer_id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::TilesLayer;
+
+    fn desc(id: &str) -> LayerDescription {
+        LayerDescription::Tiles(Box::new(TilesLayer {
+            layer_id: id.to_owned(),
+            source_id: None,
+            appearance: None,
+            elevation_heatmap_config: None,
+            hillshade_config: None,
+        }))
+    }
+
+    /// Adds and reserved indices share one sequence: each index is taken once,
+    /// in call order.
+    #[test]
+    fn reserved_indices_are_unique_and_below_later_adds() {
+        let mut store = LayerDescStore::new();
+        store.add("A".to_owned(), desc("A"));
+        let first = store.reserve_index();
+        store.add("B".to_owned(), desc("B"));
+        let second = store.reserve_index();
+
+        assert_eq!(
+            [
+                store.get_order("A"),
+                Some(&first),
+                store.get_order("B"),
+                Some(&second)
+            ],
+            [Some(&0), Some(&1), Some(&2), Some(&3)]
+        );
     }
 }

@@ -1974,28 +1974,18 @@ pub fn handle_tile_worker_task_completed(
 /// restores, so a source update keeps the layer's place among the others.
 pub fn add_order_to_tiles_layer(
     mut commands: Commands,
-    layer_desc_store: Res<LayerDescStore>,
+    mut layer_desc_store: ResMut<LayerDescStore>,
     tiles_layers: Query<(Entity, &TilesLayer), Added<TilesLayer>>,
-    existing_orders: Query<&Order, With<TilesLayer>>,
 ) {
-    let mut top = existing_orders.iter().map(|o| o.0).max();
-    let mut unstored = Vec::new();
     for (entity, layer) in &tiles_layers {
-        match layer_desc_store.get_order(&layer.layer_id) {
-            Some(&order) => {
-                commands.entity(entity).insert(Order(order));
-                top = top.max(Some(order));
-            }
-            None => unstored.push(entity),
-        }
-    }
-    // A delete and an add of the same id in one task leave the added layer
-    // without a stored description (the delete removes it); it goes on top,
-    // as a fresh add does.
-    for entity in unstored {
-        let order = top.map_or(0, |top| top + 1);
+        // A delete and an add of the same id in one task leave the added layer
+        // without a stored index (the delete removes it); it takes a fresh one,
+        // as a fresh add does.
+        let order = match layer_desc_store.get_order(&layer.layer_id) {
+            Some(&order) => order,
+            None => layer_desc_store.reserve_index(),
+        };
         commands.entity(entity).insert(Order(order));
-        top = Some(order);
     }
 }
 
@@ -3439,9 +3429,10 @@ mod delete_layer_tests {
     }
 
     /// A new tiles layer missing from `LayerDescStore` (deleted and added again
-    /// in one task) goes on top of the others.
+    /// in one task) takes a fresh index: above the layers already added, and
+    /// below and distinct from the layers added after it.
     #[test]
-    fn add_order_puts_a_layer_missing_from_the_store_on_top() {
+    fn add_order_gives_a_layer_missing_from_the_store_a_fresh_index() {
         let mut app = App::new();
         let mut store = LayerDescStore::new();
         for id in ["A", "B"] {
@@ -3451,19 +3442,20 @@ mod delete_layer_tests {
             );
         }
         app.insert_resource(store);
-        app.world_mut().spawn((raster_layer("A"), Order(0)));
-        let stored = app.world_mut().spawn(raster_layer("B")).id();
-        let missing = app.world_mut().spawn(raster_layer("L")).id();
-
         app.add_systems(Update, add_order_to_tiles_layer);
+        let a = app.world_mut().spawn((raster_layer("A"), Order(0))).id();
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        let l = app.world_mut().spawn(raster_layer("L")).id();
+        app.update();
+        app.world_mut().resource_mut::<LayerDescStore>().add(
+            "C".to_owned(),
+            LayerDescription::Tiles(Box::new(raster_layer("C"))),
+        );
+        let c = app.world_mut().spawn(raster_layer("C")).id();
         app.update();
 
-        assert_eq!(app.world().get::<Order>(stored), Some(&Order(1)));
-        assert_eq!(
-            app.world().get::<Order>(missing),
-            Some(&Order(2)),
-            "L above B, added in the same frame"
-        );
+        let [a, b, l, c] = [a, b, l, c].map(|e| app.world().get::<Order>(e).unwrap().0);
+        assert!(a < b && b < l && l < c, "A {a} < B {b} < L {l} < C {c}");
     }
 
     /// Deleting a middle layer must also compact raster tiles in the retention

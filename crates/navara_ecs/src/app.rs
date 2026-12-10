@@ -402,6 +402,85 @@ mod test {
         );
     }
 
+    /// Every raster layer's id and render `Order`, by `Order`.
+    fn raster_orders(app: &mut crate::App) -> Vec<(usize, String)> {
+        let world = app.app.world_mut();
+        let mut orders: Vec<_> = world
+            .query::<(&navara_layer::TilesLayer, &navara_component::Order)>()
+            .iter(world)
+            .map(|(l, o)| (o.0, l.layer_id.clone()))
+            .collect();
+        orders.sort();
+        orders
+    }
+
+    fn assert_distinct_orders(orders: &[(usize, String)]) {
+        assert!(
+            orders.windows(2).all(|w| w[0].0 != w[1].0),
+            "two raster layers share an order: {orders:?}"
+        );
+    }
+
+    fn add_raster_layer(app: &mut crate::App, id: &str, source_id: &str) {
+        let navara_layer::LayerDescription::Tiles(mut layer) = raster_layer(id) else {
+            unreachable!()
+        };
+        layer.source_id = Some(source_id.to_owned());
+        app.add_layer(id, navara_layer::LayerDescription::Tiles(layer));
+        app.link_layer_source(id, source_id);
+    }
+
+    fn run_frames(app: &mut crate::App, n: usize) {
+        for _ in 0..n {
+            app.update(0.);
+        }
+    }
+
+    /// Raster layers keep distinct render orders when one is deleted and added
+    /// again in the task of another add, and a later add goes on top.
+    #[test]
+    fn a_raster_layer_deleted_and_added_again_next_to_another_add_keeps_a_distinct_order() {
+        let mut app = crate::App::new();
+        app.add_source("s", raster_source("https://example.com/s/{z}/{x}/{y}.png"));
+        add_raster_layer(&mut app, "A", "s");
+        add_raster_layer(&mut app, "X", "s");
+        run_frames(&mut app, 3);
+        app.delete_layer("X");
+        add_raster_layer(&mut app, "X", "s");
+        add_raster_layer(&mut app, "Y", "s");
+        run_frames(&mut app, 3);
+        add_raster_layer(&mut app, "Z", "s");
+        run_frames(&mut app, 3);
+
+        let orders = raster_orders(&mut app);
+        assert_distinct_orders(&orders);
+        assert_eq!(orders.last().unwrap().1, "Z", "Z on top: {orders:?}");
+    }
+
+    /// Raster layers keep distinct render orders when one is deleted and added
+    /// again in the task of another layer's reset.
+    #[test]
+    fn a_raster_layer_deleted_and_added_again_next_to_a_reset_keeps_a_distinct_order() {
+        let mut app = crate::App::new();
+        let mut a_source = raster_source("https://example.com/a/{z}/{x}/{y}.png");
+        if let navara_source::Source::RasterTile(s) = &mut a_source {
+            s.source_id = "a".to_owned();
+        }
+        app.add_source("a", a_source.clone());
+        app.add_source("s", raster_source("https://example.com/s/{z}/{x}/{y}.png"));
+        add_raster_layer(&mut app, "A", "a");
+        add_raster_layer(&mut app, "X", "s");
+        run_frames(&mut app, 3);
+        app.update_source("a", a_source);
+        let desc = app.get_layer_description("A").unwrap();
+        app.reset_layer("A", desc);
+        app.delete_layer("X");
+        add_raster_layer(&mut app, "X", "s");
+        run_frames(&mut app, 10);
+
+        assert_distinct_orders(&raster_orders(&mut app));
+    }
+
     /// A raster layer deleted and added again with the same id in one JS task
     /// is replaced: the old entity is torn down and the new one kept.
     #[test]
