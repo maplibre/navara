@@ -158,6 +158,22 @@ for (const effect of view.effects) {
 }
 ```
 
+### motions :since[0.3.2]
+
+**Type:** `Iterable<MotionHandle>`
+
+**Read-only** (getter)
+
+The motions added with [`addMotion()`](../threeview-functions/#addmotion) and not deleted, in the order they were added. Each one is the handle `addMotion()` returned.
+
+**Example:**
+
+```tsx
+for (const motion of view.motions) {
+  console.log(motion.id, motion.visible);
+}
+```
+
 ### buffers
 
 **Type:** `ResolvedGBufferOptions`

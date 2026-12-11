@@ -1,0 +1,27 @@
+import type { DevPageMeta } from "../../../helpers/devPageMeta";
+
+export default {
+  covers: [
+    "web/navara_three/src/core/MotionDesc.ts",
+    "web/navara_three/src/mesh/instanceMotion.ts",
+    "web/navara_three_default_descs/src/motions/**",
+    "web/navara_three_default_descs/src/meshes/Instanced*MeshDesc.ts",
+    "shaders/glsl/chunks/moving_object_*",
+    "shaders/glsl/chunks/sampled_position_motion_pars_vertex.glsl",
+    "shaders/glsl/movingObjectEvaluate.*",
+    "crates/navara_wasm_api/src/moving_object.rs",
+    "web/navara_three_plugins/src/CZMLPlugin/**",
+  ],
+  lookFor:
+    "Objects circling Tokyo Station move as the time slider plays: one `sampledPositions` motion moves a car mesh, a lantern mesh and the walkers' mesh, each taking the objects of its `kind`. Each faces the way it moves and casts a shadow, a click picks the object's id, and `?direct=1` draws the same positions without the evaluation pass.",
+  params: {
+    direct:
+      "`1` hides EXT_color_buffer_float from the view, so the objects are evaluated per vertex.",
+    n: "Number of objects (default 2000).",
+    target:
+      "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders` or `planes`.",
+    case: "`long-span` adds an object sampled a year before the others, so the times the GPU compares are a year from the epoch.",
+    czml: "URL of a CZML document to show instead, paused at its start (`window.movingObjects.doc`).",
+  },
+  evidenceFor: [],
+} satisfies DevPageMeta;

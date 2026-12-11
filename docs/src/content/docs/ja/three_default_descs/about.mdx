@@ -20,7 +20,8 @@ navara_three（コア）
   └── three_default_descs（デフォルトDescriptor実装）
         ├── Mesh Desc（3D メッシュ）
         ├── Effect Desc（ポストプロセッシング）
-        └── Light Desc（照明）
+        ├── Light Desc（照明）
+        └── Motion Desc（メッシュのインスタンスを時間とともに動かす）
 ```
 
 ## インストール
@@ -138,3 +139,23 @@ view.addLight({ ambient: { intensity: 0.3 } });
 ```
 
 詳細は [Light Desc Reference](../../../three_default_descs/light-desc/about/) を参照してください。
+
+### モーション :since[0.3.2]
+
+時刻ごとの位置に沿って動く人や車両のように、他のメッシュのインスタンスを時間とともに動かすDescriptorです。`view.addMotion()` で追加し、`targets` のメッシュがオブジェクトを描きます。
+
+```typescript
+import {
+  InstancedPointMeshDesc,
+  SampledPositionMotionDesc,
+} from "@navaramap/three-default-descs";
+
+view.registerMesh("points", InstancedPointMeshDesc);
+view.registerMotion("sampledPositions", SampledPositionMotionDesc);
+
+// 登録後に使用
+const points = view.addMesh({ points: { pixelSize: 8 } });
+view.addMotion({ sampledPositions: { objects, time: Date.now() }, targets: [points] });
+```
+
+詳細は [Motion Desc Reference](../../../three_default_descs/motion-desc/about/) を参照してください。

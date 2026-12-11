@@ -158,6 +158,22 @@ for (const effect of view.effects) {
 }
 ```
 
+### motions :since[0.3.2]
+
+**Type:** `Iterable<MotionHandle>`
+
+**読み取り専用**（getter）
+
+[`addMotion()`](../threeview-functions/#addmotion) で追加し、まだ削除していないモーションを、追加した順に返します。それぞれが `addMotion()` の返したハンドルです。
+
+**Example:**
+
+```tsx
+for (const motion of view.motions) {
+  console.log(motion.id, motion.visible);
+}
+```
+
 ### buffers
 
 **Type:** `ResolvedGBufferOptions`

@@ -39,12 +39,14 @@ export type Descriptions = {
   mesh?: object;
   light?: object;
   effect?: object;
+  motion?: object;
 };
 
 export type EmptyDescriptions = {
   mesh: undefined;
   light: undefined;
   effect: undefined;
+  motion: undefined;
 };
 
 export type OmitType<T> = T extends unknown ? Omit<T, "type"> : never;

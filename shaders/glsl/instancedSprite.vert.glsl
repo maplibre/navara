@@ -6,7 +6,14 @@
 #include "chunks/batch_texture_pars_vertex.glsl"
 #include "chunks/quad_orientation.glsl"
 
-#ifdef USE_RTE
+#ifdef USE_MOTION
+    // A motion places each instance (RTE); the material inserts the motion's
+    // GLSL (MotionShader.vertex) in place of the pragma.
+    attribute float nvr_motionObject;
+    #pragma nvr_motion
+    vec3 instancePositionLOW;
+    vec3 instancePositionHIGH;
+#elif defined(USE_RTE)
     attribute vec3 instancePositionLOW;
     attribute vec3 instancePositionHIGH;
 #else
@@ -115,6 +122,12 @@ void main() {
     float nvr_batchOutlineBlur = uOutlineBlur;
     vColor = uColor;
     #include "chunks/batch_texture_vertex.glsl"
+#ifdef USE_MOTION
+    mat3 nvr_motionAxes;
+    if (!nvr_motion(int(nvr_motionObject), instancePositionHIGH, instancePositionLOW, nvr_motionAxes)) {
+        nvr_vShow = 0.0;
+    }
+#endif
 #ifdef BILLBOARD
     vOutlineColor = nvr_batchOutlineColor;
     vOutline = vec3(

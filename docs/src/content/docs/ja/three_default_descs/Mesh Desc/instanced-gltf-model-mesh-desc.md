@@ -122,6 +122,50 @@ GLTF の内容に基づき、2 つの内部レンダリングパスのいずれ�
 
 **Default:** `undefined`
 
+## モーション用プロパティ :since[0.3.2]
+
+`gltfModels` 設定オブジェクト内で指定します。[モーション](../../motion-desc/about/)がこのメッシュを動かしている間だけ使われます（[モーションで動かされている間](#モーションで動かされている間) を参照）。
+
+### motionInstance
+
+**Type:** `ModelChildConfig | undefined`
+
+**Description:** 各オブジェクトに描くモデル。フィールドは `children` と同じで、`color`（モデルに掛ける色）、そしてオブジェクトの座標系での `position`、`rotation`、`scale`、`matrix`（メートル）です。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。オブジェクト自身の `color` は、ここで指定した `color` より優先されます。
+
+**Default:** `{}`（オブジェクトの位置に既定のモデル）
+
+**Example:**
+
+```typescript
+{
+  gltfModels: {
+    motionInstance: { scale: { x: 2, y: 2, z: 2 } },
+  }
+}
+```
+
+### minimumPixelSize
+
+**Type:** `number | undefined`
+
+**Description:** モーションがこのメッシュを動かしている間の、画面上のモデルのバウンディング球の直径の最小値（ピクセル）です。これより小さくなるモデルはオブジェクトの位置を中心に拡大され、遠くからでも見えます。
+
+**Default:** `0`
+
+## モーションで動かされている間 :since[0.3.2]
+
+[モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとにモデルを 1 つ、モーションがそのオブジェクトを置く位置に描きます。
+
+- 各モデルは [`motionInstance`](#motioninstance) で、少なくとも [`minimumPixelSize`](#minimumpixelsize) の大きさで描かれます。共有プロパティはそのまま適用されます。
+- `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
+- `handle.update()` で渡した `children` は保持されますが、描かれません。
+- メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
+- `pickable` のとき、モデルのピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+- モデルのノードのアニメーションは再生され続けます。再生の 1 フレームで書き換える行列は、モデルの数によらずノードごとに 1 つです。
+- スキンメッシュを含む glTF は動かせません。`children` を描き続け、警告がログに出ます。
+
+モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
+
 ## Config
 
 ### pickable

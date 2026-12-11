@@ -84,15 +84,19 @@ import {
   type MeshConfig,
   type LightConfig,
   type EffectConfig,
+  type MotionConfig,
+  type MotionDesc,
   type MeshDescConstructor,
   type LightDescConstructor,
   type EffectDescConstructor,
+  type MotionDescConstructor,
   UnknownTypeError,
 } from "./core";
 import {
   MeshHandle,
   LightHandle,
   EffectHandle,
+  MotionHandle,
   type AnyMeshDesc,
   type BaseHandle,
 } from "./core/BaseHandle";
@@ -2178,10 +2182,8 @@ export default class ThreeView<
     }
     releaseBatchTransitions(this._renderer);
 
-    // Delete every descriptor, so each disposes what it created. Newest
-    // first: the built-in passes (MRT, final) are added before the effects
-    // that read their buffers.
-    for (const handle of [...this.layersManager.getHandles()].reverse()) {
+    // Delete every descriptor, so each disposes what it created.
+    for (const handle of this.layersManager.handlesToDispose()) {
       try {
         handle.delete();
       } catch (error) {
@@ -2726,6 +2728,11 @@ export default class ThreeView<
     return this._iterateAddedEffects();
   }
 
+  /** The motions currently added with `addMotion()`, in insertion order. */
+  get motions(): Iterable<MotionHandle> {
+    return this.layersManager.getMotionDescs();
+  }
+
   private *_iterateAddedEffects(): Generator<EffectHandle> {
     for (const handle of this.layersManager.getEffectDescs()) {
       if (!this._renderPassEffects.has(handle)) yield handle;
@@ -2771,7 +2778,7 @@ export default class ThreeView<
    * hooks must not fire while the descriptor has no instance yet.
    */
   private _trackAsyncCreate(
-    kind: "mesh" | "light" | "effect",
+    kind: "mesh" | "light" | "effect" | "motion",
     desc: { emit: (event: never, ...args: never[]) => void },
     result: void | Promise<void>,
     wire: () => void,
@@ -2924,6 +2931,42 @@ export default class ThreeView<
 
     // Return handle for imperative access
     return l as LightHandle<L>;
+  }
+
+  /**
+   * Adds a motion: what moves the instances of the meshes in its `targets`
+   * over time. The motion kind is determined by the nested key (e.g.
+   * `{ sampledPositions: { objects, time }, targets: [spheres] }`).
+   * @param config - Motion configuration object
+   * @returns A MotionHandle for controlling the added motion
+   */
+  addMotion<L extends MotionDesc = MotionDesc>(
+    config: OmitType<MotionConfig | NonNullable<D["motion"]>>,
+  ): MotionHandle<L> {
+    const motionType = this.registries.motion.findTypeFromConfig(config);
+    if (!motionType) {
+      throw new UnknownTypeError("motion", config);
+    }
+    const motionDesc = this.registries.motion.create(motionType, config);
+    const l = new MotionHandle(motionDesc);
+
+    this._trackAsyncCreate("motion", motionDesc, motionDesc.onCreate(), () => {
+      if (motionDesc.destroyed) return;
+      if (motionDesc.update) {
+        this._hookUntilDeleted(
+          l,
+          "preRender",
+          motionDesc.update.bind(motionDesc),
+        );
+      }
+      motionDesc.on("needsUpdate", this.forceUpdate);
+      l.on("deleted", () => motionDesc.off("needsUpdate", this.forceUpdate));
+      this.forceUpdate();
+    });
+
+    l.on("deleted", this.forceUpdate);
+    this.layersManager.add(l);
+    return l as MotionHandle<L>;
   }
 
   /**
@@ -3239,6 +3282,15 @@ export default class ThreeView<
    */
   registerEffect(name: string, effectClass: EffectDescConstructor): void {
     this.registries.effect.register(name, effectClass);
+  }
+
+  /**
+   * Registers a custom motion descriptor type for use with addMotion().
+   * @param name - Unique name to identify this motion type in descriptor configurations
+   * @param motionClass - The motion descriptor class constructor
+   */
+  registerMotion(name: string, motionClass: MotionDescConstructor): void {
+    this.registries.motion.register(name, motionClass);
   }
 
   /**
@@ -3913,6 +3965,12 @@ export default class ThreeView<
    */
   private resolvePickedFeature(batchId: number): PickedFeature {
     const prop = this._core?.readPropertyByGlobalBatchId(batchId);
+    if (prop?.layerId === undefined) {
+      const resolved = (
+        this.viewContext as ViewContext | undefined
+      )?._resolvePick(batchId);
+      if (resolved) return resolved;
+    }
     if (prop) {
       return {
         properties: prop.properties,

@@ -311,6 +311,48 @@ import { Matrix4 } from "three";
 }
 ```
 
+## Motion Properties :since[0.3.2]
+
+Specified in the `boxes` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
+
+### motionInstance
+
+**Type:** `BoxChildConfig | undefined`
+
+**Description:** The box drawn for each object. Its fields are those of `children`: `width`, `height`, `depth` and `color`, and `position`, `rotation`, `scale` and `matrix` in the object's frame (meters), where +Y is up, +Z points the way the object faces and +X to its left. An object's own `color` takes precedence over the `color` given here.
+
+**Default:** `{}` (the default box at the object's position)
+
+**Example:**
+
+```typescript
+{
+  boxes: {
+    motionInstance: { width: 2, height: 1.5, depth: 4.5 },
+  }
+}
+```
+
+### minimumPixelSize
+
+**Type:** `number | undefined`
+
+**Description:** While a motion moves this mesh, the smallest diameter, in pixels, of a box on screen. A box that would be smaller is scaled up about its object's position, so it stays visible from far away.
+
+**Default:** `0`
+
+## Moved by a motion :since[0.3.2]
+
+While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one box per object the motion selects for it, where the motion places that object, instead of its `children`:
+
+- Each box is [`motionInstance`](#motioninstance), at least [`minimumPixelSize`](#minimumpixelsize) across. The shared material properties still apply.
+- `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
+- `children` given to `handle.update()` are kept but not drawn.
+- The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
+- With `pickable`, a pick of a box reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
+
+Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
+
 ## Config
 
 ### effectIds

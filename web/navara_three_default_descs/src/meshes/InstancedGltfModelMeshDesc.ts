@@ -7,7 +7,10 @@ import {
   encodePositionRTE,
   setupRTEBeforeRender,
   RTE_ONE_UNIFORM,
+  applyInstanceMotion,
   type MeshConfig,
+  type MotionBinding,
+  type MotionTarget,
   type MeshUpdate,
   type PassKey,
   type RTEUserData,
@@ -19,6 +22,7 @@ import RteUniformParsVertex from "@shaders/glsl/chunks/rte_uniform_pars_vertex.g
 import {
   AnimationAction,
   AnimationMixer,
+  Box3,
   BufferGeometry,
   Cache,
   Color as ThreeColor,
@@ -34,6 +38,7 @@ import {
   Quaternion,
   ShaderChunk,
   SkinnedMesh,
+  Sphere,
   Texture,
   Vector3,
   type NormalBufferAttributes,
@@ -80,6 +85,18 @@ export type InstancedModelsDescription = {
   animationAutoPlay?: boolean;
 
   children?: ModelChildConfig[];
+
+  /**
+   * While a motion moves the models: each one's place in its object's frame
+   * (+Y up, +Z ahead, +X to its left), scale and tint. An object's own
+   * `color` replaces the tint given here. The model's own axes: +Y up, +Z ahead.
+   */
+  motionInstance?: ModelChildConfig;
+  /**
+   * While a motion moves the models: smallest diameter of a model's bounding
+   * sphere on screen in pixels.
+   */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -168,7 +185,10 @@ type Anim = {
  *   `InstancedMesh`. All instances share one `AnimationMixer` running on the
  *   source scene; per-frame, we re-sample each source mesh's `matrixWorld` and
  *   rewrite every instance's matrix as `T_i * sourceLocal_s`. Node-TRS and
- *   morph-target animations both play back correctly.
+ *   morph-target animations both play back correctly. While a motion moves
+ *   the models, the instances hold `T` alone and each `InstancedMesh`'s
+ *   `matrixWorld` holds the node's matrix, so a frame writes one matrix per
+ *   node.
  * - **Skinned path (per-instance clone fallback):** because three.js's core
  *   `InstancedMesh` cannot apply skinning, skinned GLTFs fall back to one
  *   `SkeletonUtils.clone` per instance, each with its own `AnimationMixer`.
@@ -178,12 +198,15 @@ type Anim = {
  * Limitations:
  * - Skinned-path picking is currently unsupported (`batchIds` is empty).
  */
-export class InstancedGltfModelMeshDesc extends MeshDesc<
-  InstancedGltfModelMeshConfig,
-  InstancedGltfModelMeshUpdate,
-  Group,
-  InstancedGltfModelEvent
-> {
+export class InstancedGltfModelMeshDesc
+  extends MeshDesc<
+    InstancedGltfModelMeshConfig,
+    InstancedGltfModelMeshUpdate,
+    Group,
+    InstancedGltfModelEvent
+  >
+  implements MotionTarget
+{
   private config: InstancedGltfModelMeshConfig;
   private loader = createGltfLoader();
   private gltf: GLTF | null = null;
@@ -209,6 +232,16 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   private lastUpdateTime?: number;
 
   private pickWrapper?: PickableMultiInstancedMeshWrapper;
+
+  private motionBinding?: MotionBinding;
+  private motionUndo?: () => void;
+  /**
+   * While set, materials compile with the motion's placement, not the
+   * anchor's, and an instance's matrix is its `T` alone.
+   */
+  private moving = false;
+  /** Lets the motion's own writes through the guard of the instance methods. */
+  private writingMotion = false;
 
   // RTE (Relative-To-Eye) state
   // `raw.matrixWorld` is decomposed into an anchor translation (encoded into
@@ -357,6 +390,8 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
     material.onBeforeCompile = (shader, renderer) => {
       prevOnBeforeCompile?.call(material, shader, renderer);
 
+      // Set even while moved: three hands a reused program the uniform map
+      // of the program compiled last.
       shader.uniforms.u_cameraPositionHigh = this.rteUserData
         .cameraPositionHigh ?? { value: new Vector3() };
       shader.uniforms.u_cameraPositionLow = this.rteUserData
@@ -366,6 +401,8 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
       shader.uniforms.modelViewMatrixRTE = this.rteUserData
         .modelViewMatrixRTE ?? { value: new Matrix4() };
       shader.uniforms.u_rteOne = RTE_ONE_UNIFORM;
+      // A motion's placement replaces the anchor's.
+      if (this.moving) return;
 
       shader.vertexShader = createReplacer(shader.vertexShader)
         .replace(
@@ -387,7 +424,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
         ).source;
     };
     material.customProgramCacheKey = () =>
-      (prevCacheKey?.() ?? "") + "_nvr_rte_gltf";
+      (prevCacheKey?.() ?? "") + (this.moving ? "" : "_nvr_rte_gltf");
     material.needsUpdate = true;
 
     this.rtePatchedMaterials.add(material);
@@ -541,6 +578,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
     this.configs = [...initialConfigs];
 
     this.applyMaterialOverrides(root);
+    if (this.motionBinding) this.applyMotion();
 
     const cfg = this.config.gltfModels;
     if (cfg?.animationAutoPlay && cfg.animationActiveClip) {
@@ -701,11 +739,15 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
     _T.decompose(obj.position, obj.quaternion, obj.scale);
   }
 
-  /** Write instance slot `i` into every sub-mesh as `T_i * sourceLocal_s`. */
+  /**
+   * Write instance slot `i` into every sub-mesh as `T_i * sourceLocal_s`, or
+   * as `T_i` while moved (the sub-mesh's `matrixWorld` then holds the node's).
+   */
   private writeInstanceAt(i: number, config: ModelChildConfig): void {
     this.composeInstanceTransform(config, _T);
     for (const { inst, sourceLocal } of this.subMeshes) {
-      _composed.multiplyMatrices(_T, sourceLocal);
+      if (this.moving) _composed.copy(_T);
+      else _composed.multiplyMatrices(_T, sourceLocal);
       inst.setMatrixAt(i, _composed);
     }
     this.writeColorAt(i, config);
@@ -744,6 +786,13 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
         inst.setMatrixAt(i, _composed);
       }
       inst.instanceMatrix.needsUpdate = true;
+    }
+  }
+
+  /** While moved: each sub-mesh's matrix is its node's, for every instance. */
+  private followNodes(): void {
+    for (const { inst, sourceMesh } of this.subMeshes) {
+      inst.matrixWorld.copy(sourceMesh.matrixWorld);
     }
   }
 
@@ -804,10 +853,100 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
     this.anims.push(this.createAnim(scene));
   }
 
+  // ---------- Motion ----------
+
+  /**
+   * Whether a motion moves the models. Meanwhile the instance methods
+   * (`add`, `removeAt`, `updateAt`, `clear`, `replaceAll`) throw.
+   */
+  get movedByMotion(): boolean {
+    return this.motionUndo !== undefined;
+  }
+
+  /** Moves one model per object of `binding`; `undefined` draws `children` again. */
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
+    this.applyMotion();
+  }
+
+  private applyMotion(): void {
+    const wasMoving = this.motionUndo !== undefined;
+    this.motionUndo?.();
+    this.motionUndo = undefined;
+    this.moving = false;
+    this.ctx.unregisterPickResolver(this.id);
+    const binding = this.motionBinding;
+    if (!this.gltf || !this.raw) return;
+    if (this.hasSkinned) {
+      if (binding) {
+        console.warn(
+          `InstancedGltfModelMeshDesc: "${this.id}" has skinned meshes, which a motion cannot move`,
+        );
+      }
+      return;
+    }
+    this.writingMotion = true;
+    try {
+      if (!binding) {
+        if (wasMoving) this.replaceAll(this.config.gltfModels?.children ?? []);
+        return;
+      }
+      const template = this.config.gltfModels?.motionInstance ?? {};
+      this.moving = true;
+      this.replaceAll(
+        Array.from(binding.objects, (object) => {
+          const color = binding.object(object).color;
+          return color ? { ...template, color } : template;
+        }),
+      );
+    } finally {
+      this.writingMotion = false;
+    }
+    const radius = new Box3()
+      .setFromObject(this.gltf.scene)
+      .getBoundingSphere(new Sphere()).radius;
+    this.motionUndo = applyInstanceMotion(
+      this.subMeshes.map((s) => s.inst),
+      binding,
+      {
+        radius,
+        minimumPixelSize: this.config.gltfModels?.minimumPixelSize,
+        modelMatrixIsLocal: true,
+      },
+    );
+    this.followNodes();
+    const pick = this.pickWrapper;
+    if (pick) {
+      const instances = new Map<number, number>();
+      pick.batchIds.forEach((b, i) => instances.set(b, i));
+      this.ctx.registerPickResolver(this.id, (batchId) => {
+        const i = instances.get(batchId);
+        if (i === undefined) return undefined;
+        const object = binding.object(binding.objects[i]);
+        return {
+          batchId,
+          featureId: object.id,
+          properties: object.properties,
+          layerId: this.id,
+        };
+      });
+    }
+    this.emit("needsUpdate");
+  }
+
+  private assertNotMoved(): void {
+    if (this.motionUndo && !this.writingMotion) {
+      throw new Error(
+        `Mesh "${this.id}": its models are moved by motion "${this.motionBinding?.motionId}"`,
+      );
+    }
+  }
+
   // ---------- Public instance API ----------
 
   /** Add a new instance. Returns its index. */
   add(config: ModelChildConfig): number {
+    this.assertNotMoved();
     if (this.hasSkinned) {
       const root = this.raw;
       invariant(root, "Must be created before add()");
@@ -835,6 +974,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   }
 
   removeAt(index: number): void {
+    this.assertNotMoved();
     if (index < 0 || index >= this.configs.length) {
       throw new Error(`Index ${index} out of bounds`);
     }
@@ -869,6 +1009,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   }
 
   updateAt(index: number, config: Partial<ModelChildConfig>): void {
+    this.assertNotMoved();
     if (index < 0 || index >= this.configs.length) {
       throw new Error(`Index ${index} out of bounds`);
     }
@@ -885,6 +1026,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   }
 
   clear(): void {
+    this.assertNotMoved();
     if (this.hasSkinned) {
       for (let i = 0; i < this.anims.length; i++) {
         this.anims[i].mixer.stopAllAction();
@@ -907,6 +1049,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   }
 
   replaceAll(configs: ModelChildConfig[]): void {
+    this.assertNotMoved();
     if (this.hasSkinned) {
       this.clear();
       const root = this.raw;
@@ -1014,7 +1157,8 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
 
     if (!this.hasSkinned) {
       this.gltf?.scene.updateMatrixWorld(true);
-      this.resampleAndRewriteAll();
+      if (this.moving) this.followNodes();
+      else this.resampleAndRewriteAll();
       this.syncMorphTargets();
     }
 
@@ -1061,7 +1205,7 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
         this.playAnimation(u.animationActiveClip);
       }
 
-      if (u.children !== undefined) {
+      if (u.children !== undefined && !this.movedByMotion) {
         this.replaceAll(u.children);
       }
 
@@ -1069,6 +1213,13 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
         ...this.config.gltfModels,
         ...u,
       } as InstancedModelsDescription;
+
+      if (
+        this.motionBinding &&
+        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
+      ) {
+        this.applyMotion();
+      }
 
       if (
         u.emissiveColor !== undefined ||
@@ -1097,6 +1248,10 @@ export class InstancedGltfModelMeshDesc extends MeshDesc<
   }
 
   override onDestroy(): void {
+    this.motionUndo?.();
+    this.motionUndo = undefined;
+    this.motionBinding = undefined;
+    this.ctx.unregisterPickResolver(this.id);
     if (this.pickWrapper) {
       this.ctx.unregisterPickableMesh(this.id);
       this.pickWrapper = undefined;

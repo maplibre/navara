@@ -1,6 +1,6 @@
 ---
 title: Showing CZML
-description: How CZMLPlugin shows labels, points, billboards, flood polygons, heights, draping and translucent shapes.
+description: How CZMLPlugin shows labels, points, billboards, moving points and models, flood polygons, heights, draping and translucent shapes.
 sidebar:
   order: 9
 since: 0.3.2
@@ -33,6 +33,14 @@ A `point` is drawn as a circle `pixelSize` screen pixels across, and a `billboar
 
 A `scale` of 1 draws the image at its own pixel size. `pixelOffset`, `horizontalOrigin` and `verticalOrigin` place the billboard around its position, and `rotation` turns it about the point its origins put on the position. With `sizeInMeters`, a pixel of the image is a meter. `width` and `height` are not supported: a billboard keeps the aspect of its image. Like labels, points and billboards are not decluttered.
 
+## Moving points and models
+
+A packet whose `position` is a list of timed samples moves its `point` or its `model` through them. A [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) motion moves them, and a [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) mesh and a [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) mesh per glTF draw them ([`CZMLDocument.motions`](../api/#motions) and [`CZMLDocument.meshes`](../api/#meshes)). The samples are joined in straight lines (`LINEAR`, or `LAGRANGE` of degree 1, which is the same line). Before its first sample, after its last and outside its `availability` the packet is not shown. All moving packets move with the document's time on the GPU, so documents with thousands of moving packets play without re-evaluating anything per frame.
+
+A `model` is drawn from its `gltf`, resolved like a billboard `image`, at its `scale`, never smaller than `minimumPixelSize`, and tinted by its `color`. With `orientation.velocityReference` it faces the way it moves. Without an orientation its front (+Z of the glTF) faces east. Use the `model` option of `load()` to draw another glTF, or another tint, for every model of the document. A model whose glTF does not load is drawn as a point instead. A packet with both a `model` and a `point` is drawn by its model.
+
+The `heightReference` of a moving point or model is not applied: it stands at the heights of its samples. The opacity of their `color` is not applied either: they are drawn opaque. A `model` whose position is constant, and moving labels and billboards, are left out.
+
 ## Flood polygons
 
 A flood simulation exported as CZML typically has one set of polygons per time step: each packet has an `availability`, `perPositionHeight` with the water level as the height of every position, and `holes`. Some also give an `extrudedHeight`, and are then filled from it up to the water surface. The plugin shows such a document one time step at a time, switching from one set of polygons to the next when the time it is shown at passes the end of a step. The water surface does not move between two steps.
@@ -49,4 +57,4 @@ To play a flood with a water surface that rises continuously, convert the simula
 - **Translucent polylines are blended.** When any polyline color of a document has an opacity below 1, the polyline layer is drawn with [`transparent`](../../../three/material/polyline-material/#transparent).
 - **Translucent points and billboards are blended.** Billboards are always drawn with [`transparent`](../../../three/material/billboard-material/#transparent), as their images carry an alpha. When any point color of a document has an opacity below 1, the point layer is drawn with [`transparent`](../../../three/material/point-material/#transparent).
 - **Labels have an opaque background.** The alpha of `backgroundColor` is not applied.
-- **Picking returns the packet id.** The `properties.id` of a picked feature is the `id` of its packet.
+- **Picking returns the packet id.** The `properties.id` of a picked feature is the `id` of its packet. A moving point or model also reports it as `featureId`, and reports in `properties.model` the index of its glTF among the document's models as text (`"0"`, `"1"`), or `"point"` for a point.

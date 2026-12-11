@@ -3,7 +3,7 @@ name: navara-usage
 description: >
   Best practices for building 3D map applications with Navara (@navaramap/three).
   Use whenever writing or reviewing code that uses ThreeView, sources/layers/materials,
-  plugins, mesh/effect/light descriptors, feature evaluation, picking, or geodetic math —
+  plugins, mesh/effect/light/motion descriptors, feature evaluation, picking, or geodetic math —
   in application code, examples, or documentation code snippets.
 ---
 
@@ -63,9 +63,9 @@ When `DefaultPlugin` is used, parameterize the view as `new ThreeView<DefaultDes
 
 ## Invariants (apply everywhere)
 
-- **Init order.** `addPlugin()` after `init()` throws. `registerMesh()` / `registerEffect()` / `registerLight()` and WASM-backed math (`degreeToRadian`, `geodeticToVector3`, `EllipsoidGeodesic`, …) throw before `init()`. Sources, layers, meshes, effects and lights are added after `await view.init()`.
+- **Init order.** `addPlugin()` after `init()` throws. `registerMesh()` / `registerEffect()` / `registerLight()` / `registerMotion()` and WASM-backed math (`degreeToRadian`, `geodeticToVector3`, `EllipsoidGeodesic`, …) throw before `init()`. Sources, layers, meshes, effects, lights and motions are added after `await view.init()`.
 - **Init-only options** cannot change after `init()`: `shadow`, `maxSse`, `segments`, `useNormal`, `workerPoolSize` (page-wide: only the first view's value counts, see [references/view-and-camera.md](references/view-and-camera.md)).
-- **Every `update()` is a partial merge.** `Layer.update()`, `Source.update()` and mesh/effect/light handle `.update()` merge into the current config; omitted fields are preserved.
+- **Every `update()` is a partial merge.** `Layer.update()`, `Source.update()` and mesh/effect/light/motion handle `.update()` merge into the current config; omitted fields are preserved.
 - **Layer render order = add order** (e.g. add terrain before the raster basemap draped on it).
 - **Units:** every public lat/lng API takes **degrees** — `setCamera`/`flyTo`/`fitBounds`, `geodetic`, terrain sampling, `geodeticToVector3`/`vector3ToGeodetic`, `EllipsoidGeodesic` (headings in degrees too). Mesh `position` is ECEF meters. Three.js-level angles stay **radians** (Euler `rotation` fields, `rotateAroundAxis`/`rotateAround` — that's what `degreeToRadian` is still for); batch IDs are 24-bit.
 - **Normals need a light.** A surface that carries normals renders black while the scene has no light → [references/lighting.md](references/lighting.md).
@@ -98,7 +98,7 @@ The gotchas, verified behavior and patterns live in `references/`, one file per 
 
 **Tier 4, Custom descriptors** — your own meshes/effects/lights with access to the render pipeline.
 
-- [custom-desc.md](references/custom-desc.md) — descriptor lifecycle, pass ordering, picking for custom meshes.
+- [custom-desc.md](references/custom-desc.md) — descriptor lifecycle, pass ordering, picking for custom meshes; motions (`addMotion`, `sampledPositions`) that move meshes over time, built-in and custom.
 - [gbuffer.md](references/gbuffer.md) — reading or writing the depth/normal/shadow G-buffers (MRT) from custom shaders and effects.
 
 Tuning a custom shader or effect for quality vs. speed, or adding a `quality` option: the navara-shader-quality skill. Making a page or plugin testable (probe, sweeps, A/B captures): the navara-page-testing skill. Both ship with `@navaramap/three-testing`, which is published in nightly builds only.

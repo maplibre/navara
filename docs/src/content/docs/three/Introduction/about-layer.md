@@ -11,7 +11,7 @@ In navara_three, elements displayed in the 3D scene are managed as "layers" and 
 
 ## Descriptor Types
 
-navara_three has 4 types of Descriptors:
+navara_three has 5 types of Descriptors:
 
 | Descriptor Type   | Description                                                    | Method                                                            |
 | ----------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -19,6 +19,7 @@ navara_three has 4 types of Descriptors:
 | **Mesh Desc**     | Adds 3D mesh objects to the scene                             | `addMesh()`                                                       |
 | **Effect Desc**   | Applies post-processing effects                               | `addEffect()`                                                     |
 | **Light Desc**    | Manages scene lighting                                        | `addLight()`                                                      |
+| **Motion Desc** :since[0.3.2] | Moves the instances of other meshes over time ([Motion](../../../three/core/motion/)) | `addMotion()` |
 
 ## Layer Data Structure
 
@@ -178,6 +179,7 @@ The handle class returned from `view.addLayer()` / `view.addMesh()` / `view.addE
 | -------------------------- | --------------- | --------------------------------------------------------------------- |
 | Layer                      | `Layer`         | `update()`, `delete()`, `forceUpdate()`, feature events               |
 | Mesh / Effect / Light Desc | `BaseHandle<T>` | `update()`, `delete()`, `visible`, `ref` (access to the base instance) |
+| Motion Desc | `MotionHandle<T>` | `update()`, `delete()`, `visible`, `ref` (access to the base instance) |
 
 ### Layer
 

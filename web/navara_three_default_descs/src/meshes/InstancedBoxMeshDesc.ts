@@ -7,6 +7,8 @@ import {
   type InstancedChildConfig,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
+  type MotionBinding,
+  type MotionTarget,
   type ViewContext,
 } from "@navaramap/three";
 import {
@@ -46,6 +48,14 @@ export type SharedBoxMaterialConfig = {
 /** The `boxes` config object containing shared material props and children. */
 export type BoxesDescription = SharedBoxMaterialConfig & {
   children?: BoxChildConfig[];
+  /**
+   * While a motion moves the boxes: each one's place in its object's frame
+   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
+   * `color` replaces the color given here.
+   */
+  motionInstance?: BoxChildConfig;
+  /** While a motion moves the boxes: smallest diameter on screen in pixels. */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -57,15 +67,19 @@ export type InstancedBoxMeshConfig = InstancedMeshConfig &
 
 export type InstancedBoxMeshUpdate = InstancedMeshUpdate & Description;
 
-export class InstancedBoxMeshDesc extends InstancedMeshDesc<
-  BoxGeometry,
-  MeshLambertMaterial,
-  InstancedBoxMeshConfig,
-  InstancedBoxMeshUpdate,
-  BoxChildConfig
-> {
+export class InstancedBoxMeshDesc
+  extends InstancedMeshDesc<
+    BoxGeometry,
+    MeshLambertMaterial,
+    InstancedBoxMeshConfig,
+    InstancedBoxMeshUpdate,
+    BoxChildConfig
+  >
+  implements MotionTarget
+{
   private config: InstancedBoxMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
+  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -83,6 +97,15 @@ export class InstancedBoxMeshDesc extends InstancedMeshDesc<
   /** Per-instance batch IDs when picking is enabled. */
   get batchIds(): readonly number[] {
     return this.pickWrapper?.batchIds ?? [];
+  }
+
+  /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
+    this.moveInstances(binding, this.boxesConfig?.motionInstance ?? {}, {
+      minimumPixelSize: this.boxesConfig?.minimumPixelSize,
+      batchIds: this.pickWrapper ? () => this.batchIds : undefined,
+    });
   }
 
   private get boxesConfig(): BoxesDescription | undefined {
@@ -204,7 +227,7 @@ export class InstancedBoxMeshDesc extends InstancedMeshDesc<
       }
 
       // Replace all instances if children provided
-      if (boxesUpdate.children !== undefined) {
+      if (boxesUpdate.children !== undefined && !this.movedByMotion) {
         this.replaceAll(boxesUpdate.children);
       }
 
@@ -218,6 +241,14 @@ export class InstancedBoxMeshDesc extends InstancedMeshDesc<
         ...this.config.boxes,
         ...boxesUpdate,
       };
+
+      if (
+        this.motionBinding &&
+        (boxesUpdate.motionInstance !== undefined ||
+          boxesUpdate.minimumPixelSize !== undefined)
+      ) {
+        this.bindMotion(this.motionBinding);
+      }
     }
 
     super.onUpdateConfig(updates);

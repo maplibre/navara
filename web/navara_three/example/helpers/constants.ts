@@ -429,8 +429,8 @@ export const GEOJSON_DATASETS = {
 } satisfies Record<string, Dataset>;
 
 /**
- * CZML datasets: shapes that stay in place while their style changes over
- * time.
+ * CZML datasets: shapes whose style changes over time, and objects whose
+ * position does.
  */
 export const CZML_DATASETS = {
   // 64 grid cells around Tokyo Station; height and color sampled 45 times.
@@ -445,6 +445,12 @@ export const CZML_DATASETS = {
     attribution:
       "Weekday pedestrian traffic volume in Nishi-Shinjuku - MLIT PLATEAU",
   },
+  // 5,000 people moving around Shibuya over 24 hours; 127,821 position
+  // samples, drawn as `model` (yellow_ball.glb) packets.
+  plateauShibuyaPeopleFlow: {
+    url: "https://assets.cms.plateau.reearth.io/assets/fa/eabbc5-b24a-45bf-ba7b-2a0af1fdf8fb/uc_pv1_13100_tokyo/13113_shibuya/czml/bw_20201016_shibuya5000.czml",
+    attribution: "People flow in Shibuya, October 16, 2020 - MLIT PLATEAU",
+  },
   // One extruded polygon per 2° grid cell of the NASA GISTEMP v4 surface
   // temperature anomaly; height and color sampled every 5 years. Built by
   // scripts/build-gistemp-czml.ts.
@@ -452,6 +458,20 @@ export const CZML_DATASETS = {
     url: "https://assets.cms.reearth.io/assets/60/686cad-dfdd-4d55-9933-7c94b63be264/gistemp-warming.czml",
     attribution: "Surface temperature anomaly: NASA GISS/GISTEMP v4",
     attributionUrl: "https://data.giss.nasa.gov/gistemp/",
+  },
+} satisfies Record<string, Dataset>;
+
+/**
+ * Positions sampled over time, for motions.
+ */
+export const MOTION_DATASETS = {
+  // 2,400 cars and 8,000 people moving through the streets around Tokyo Station for
+  // 3 minutes, as random walks over OpenStreetMap. Built by
+  // scripts/build-city-traffic.ts.
+  marunouchiTraffic: {
+    url: "https://assets.cms.reearth.io/assets/7d/663cc4-3625-4cf5-9dc9-34500b72296d/traffic.json",
+    attribution: "© OpenStreetMap contributors",
+    attributionUrl: "https://www.openstreetmap.org/copyright",
   },
 } satisfies Record<string, Dataset>;
 
@@ -516,6 +536,14 @@ export const LOCAL_DATASETS = {
     attribution:
       "themaayur - SKETCHFAB Standard(https://sketchfab.com/licenses)",
     attributionUrl: withBase("glTF/steel_drum/license.txt"),
+  },
+  // A person 1.7 m tall that walks, and a car 4.6 m long, built by
+  // scripts/build-motion-models.ts.
+  personGLB: {
+    url: withBase("glTF/motion/person.glb"),
+  },
+  carGLB: {
+    url: withBase("glTF/motion/car.glb"),
   },
   soldierGLTF: {
     url: withBase("glTF/Soldier/Soldier.glb"),

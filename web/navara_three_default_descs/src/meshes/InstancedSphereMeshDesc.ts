@@ -7,6 +7,8 @@ import {
   type InstancedChildConfig,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
+  type MotionBinding,
+  type MotionTarget,
   type ViewContext,
 } from "@navaramap/three";
 import {
@@ -47,6 +49,14 @@ export type SharedSphereConfig = {
 
 export type SpheresDescription = SharedSphereConfig & {
   children?: SphereChildConfig[];
+  /**
+   * While a motion moves the spheres: each one's place in its object's frame
+   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
+   * `color` replaces the color given here.
+   */
+  motionInstance?: SphereChildConfig;
+  /** While a motion moves the spheres: smallest diameter on screen in pixels. */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -58,15 +68,19 @@ export type InstancedSphereMeshConfig = InstancedMeshConfig &
 
 export type InstancedSphereMeshUpdate = InstancedMeshUpdate & Description;
 
-export class InstancedSphereMeshDesc extends InstancedMeshDesc<
-  SphereGeometry,
-  MeshLambertMaterial,
-  InstancedSphereMeshConfig,
-  InstancedSphereMeshUpdate,
-  SphereChildConfig
-> {
+export class InstancedSphereMeshDesc
+  extends InstancedMeshDesc<
+    SphereGeometry,
+    MeshLambertMaterial,
+    InstancedSphereMeshConfig,
+    InstancedSphereMeshUpdate,
+    SphereChildConfig
+  >
+  implements MotionTarget
+{
   private config: InstancedSphereMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
+  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -82,6 +96,15 @@ export class InstancedSphereMeshDesc extends InstancedMeshDesc<
 
   get batchIds(): readonly number[] {
     return this.pickWrapper?.batchIds ?? [];
+  }
+
+  /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
+    this.moveInstances(binding, this.spheresConfig?.motionInstance ?? {}, {
+      minimumPixelSize: this.spheresConfig?.minimumPixelSize,
+      batchIds: this.pickWrapper ? () => this.batchIds : undefined,
+    });
   }
 
   private get spheresConfig(): SpheresDescription | undefined {
@@ -199,7 +222,7 @@ export class InstancedSphereMeshDesc extends InstancedMeshDesc<
       if (u.receiveShadow !== undefined)
         this.raw.receiveShadow = u.receiveShadow;
 
-      if (u.children !== undefined) {
+      if (u.children !== undefined && !this.movedByMotion) {
         this.replaceAll(u.children);
       }
 
@@ -211,6 +234,13 @@ export class InstancedSphereMeshDesc extends InstancedMeshDesc<
         ...this.config.spheres,
         ...u,
       };
+
+      if (
+        this.motionBinding &&
+        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
+      ) {
+        this.bindMotion(this.motionBinding);
+      }
     }
 
     super.onUpdateConfig(updates);

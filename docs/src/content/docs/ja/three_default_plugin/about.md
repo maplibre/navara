@@ -35,7 +35,7 @@ view.addPlugin(plugin);
 await view.init({ canvas: document.getElementById("canvas") });
 ```
 
-プラグインの `init()` は `three_default_descs` のすべてのDescriptorを登録します。利用できるDescriptorは [Mesh Descriptor](../../three_default_descs/mesh-desc/about/)、[Effect Descriptor](../../three_default_descs/effect-desc/about/)、[Light Descriptor](../../three_default_descs/light-desc/about/) を、追加するときのキー（例: `BoxMeshDesc` なら `box`）は各Descriptorのページを参照してください。
+プラグインの `init()` は `three_default_descs` のすべてのDescriptorを登録します。利用できるDescriptorは [Mesh Descriptor](../../three_default_descs/mesh-desc/about/)、[Effect Descriptor](../../three_default_descs/effect-desc/about/)、[Light Descriptor](../../three_default_descs/light-desc/about/)、[Motion Descriptor](../../three_default_descs/motion-desc/about/) を、追加するときのキー（例: `BoxMeshDesc` なら `box`）は各Descriptorのページを参照してください。
 
 ### addDefaultPhotorealScene()
 

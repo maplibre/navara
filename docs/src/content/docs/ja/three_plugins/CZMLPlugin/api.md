@@ -22,14 +22,15 @@ new CZMLPlugin();
 load(options: CZMLLoadOptions): Promise<CZMLDocument>
 ```
 
-CZML ドキュメントを読み込み、そのポリゴン、ポリライン、ラベル、ポイント、ビルボードを表示します。`view.init()` の**後**に呼び出してください。それ以外の場合、呼び出しは reject されます。
+CZML ドキュメントを読み込み、そのポリゴン、ポリライン、ラベル、ポイント、ビルボードと、移動するポイントとモデルを表示します。`view.init()` の**後**に呼び出してください。それ以外の場合、呼び出しは reject されます。
 
-`options` は次のいずれかです。
+`options` は `url` と `data` のどちらか 1 つと、省略可能な `model` を持ちます。
 
 | プロパティ | 型                      | 説明                                         |
 | ---------- | ----------------------- | -------------------------------------------- |
 | `url`      | `string`                | 取得する CZML ドキュメントの URL。           |
 | `data`     | `readonly CZMLPacket[]` | パース済みの CZML ドキュメントのパケット。   |
+| `model`    | `CZMLModelOptions \| undefined` | 位置がサンプルされたパケットの `model` の上書き（[CZMLModelOptions](#czmlmodeloptions) を参照）。 |
 
 ドキュメントの形状は `vector` レイヤーになります。レイヤーは、同じ方法で描画される形状のグループごとに 1 つです。
 
@@ -38,6 +39,8 @@ CZML ドキュメントを読み込み、そのポリゴン、ポリライン、
 - ラベル。フォントファミリーと背景色の組み合わせごとに 1 グループ
 - ポイント
 - ビルボードと、`sizeInMeters` を持つビルボード
+
+`position` が時刻ごとにサンプルされ、`point` か `model` を描くパケットは、レイヤーではなく [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) モーションで動かされます。モーションは、`pixelSize` が同じポイントのグループと、向きの決め方が同じモデルのグループごとに 1 つです。各モーションは、ポイント用の [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) メッシュと、モデルの glTF ごとの [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) メッシュを動かします（[移動するポイントとモデル](../showing-czml/#移動するポイントとモデル) を参照）。
 
 `polygon`、`polyline`、`label`、`point`、`billboard` のうち複数を持つパケットは、それぞれのグループに形状を追加します。プラグインが表示できないものは除外され、理由ごとに 1 回、除外されたパケットの数を示す `console.warn` が出ます。`availability` やサンプル時刻をパースできないパケットも同じように除外されます。パースできない clock の `interval` や `currentTime` も同様に無視されます。
 
@@ -136,6 +139,28 @@ if (doc.bounds) {
 
 **Description:** ドキュメントを表示している [`Layer`](../../../three/api/desc-types/#layer) ハンドルです。[`load()`](#loadoptions) に挙げた形状のグループごとに 1 つです。
 
+### motions
+
+**Type:** `readonly MotionHandle<SampledPositionMotionDesc>[]`
+
+**Description:** 位置がサンプルされたパケットを動かす [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) モーションです。[`load()`](#loadoptions) に挙げたグループごとに 1 つです。ドキュメントは再生中と時刻を動かしたときに、モーションへ自身の時刻を渡します。`motion.ref.getPosition(id)` は、その `id` のパケットの位置を返します。
+
+**Example:**
+
+```typescript
+// ドキュメントが表示している時刻での、パケット "bus-1" の位置。
+const p = doc.motions
+  .map((motion) => motion.ref.getPosition("bus-1"))
+  .find((position) => position !== undefined);
+if (p) view.setCamera({ lng: p.lng, lat: p.lat, height: 300, heading: p.heading, pitch: -30, roll: 0 });
+```
+
+### meshes
+
+**Type:** `readonly MeshHandle[]`
+
+**Description:** 位置がサンプルされたパケットを描くメッシュです。モーションごとに、[`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) メッシュと、glTF ごとの [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) メッシュがあります。`pixelSize`、`castShadow`、`minimumPixelSize` など、ポイントやモデルの描き方を変えるのに使います。
+
 ### play(options)
 
 ```typescript
@@ -211,15 +236,25 @@ slider.addEventListener("input", () => {
 delete(): void
 ```
 
-ドキュメントのレイヤーとソースをビューから削除します。
+ドキュメントのレイヤー、ソース、モーション、メッシュをビューから削除します。
 
 ## 型
 
 ### CZMLLoadOptions
 
 ```typescript
-type CZMLLoadOptions = { url: string } | { data: readonly CZMLPacket[] };
+type CZMLLoadOptions = ({ url: string } | { data: readonly CZMLPacket[] }) & {
+  model?: CZMLModelOptions;
+};
 ```
+
+### CZMLModelOptions
+
+| プロパティ  | 型                    | 説明                                                                       |
+| ----------- | --------------------- | -------------------------------------------------------------------------- |
+| `url`       | `string \| undefined` | 各パケットの `gltf` の代わりに描く glTF の URL。                           |
+| `color`     | `Color \| undefined`  | 各パケットの `color` の代わりに掛ける色。                                  |
+| `pixelSize` | `number \| undefined` | glTF を読み込めなかったパケットを描く点の直径（ピクセル）。既定値 `8`。    |
 
 ### CZMLPacket
 
