@@ -730,3 +730,28 @@ fn a_lift_keeps_longitude_and_latitude_and_adds_to_the_height() {
         }
     }
 }
+
+/// A press carrying a sample (as every mouse down and touch start does) on
+/// a camera at rest that collision lifted commits the lift without moving
+/// the camera: its `Transform` keeps its value and its lift becomes 0,
+/// while [`CameraController::lifted`], the lift that moved it in all, stays.
+#[test]
+fn a_press_at_rest_commits_the_lift_without_moving_the_camera() {
+    let mut rig = on_the_crest();
+    rig.frame(1000. / 60.);
+    let before = rig.camera();
+    let lift = rig.controller().lift;
+    assert!(lift > 150., "lift {lift}");
+    let lifted = rig.controller().lifted();
+    rig.send_point(None);
+    rig.frame(1000. / 60.);
+    assert_eq!(rig.camera(), before, "the press moved the camera");
+    assert_eq!(rig.controller().lift, 0., "the lift was not committed");
+    assert_eq!(rig.controller().lifted(), lifted);
+    move_off_the_ridge(&mut rig);
+    assert_eq!(
+        rig.controller().lifted(),
+        lifted,
+        "a lift that moved nothing"
+    );
+}

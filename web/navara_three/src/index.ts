@@ -2538,8 +2538,9 @@ export default class ThreeView<
     }, delayMs);
   }
 
-  /** Ask for the next frame for draped lines waiting for a re-bake turn,
-   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  /** Ask for the next frame for draped lines waiting for a re-bake turn or
+   * for the zoom they bake at to settle, through a timer as
+   * {@link _scheduleDeclutterFrame} does. */
   private _scheduleLineFrame() {
     if (this._lineFrame !== undefined) return;
     this._lineFrame = setTimeout(() => {
@@ -2553,8 +2554,16 @@ export default class ThreeView<
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
-    // Draped lines bake at the view's zoom; the tiles read it from here.
-    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
+    // Draped lines bake at the zoom of the drawn surface at the center of the
+    // view; the tiles read it from here.
+    this._tileTextureCompositor.setLineZoom(
+      this._core?.getSurfaceZoomLevel(512),
+    );
+    // The engine measures it again in a later update that may emit nothing:
+    // the next one, or the one that ends a drag or tilt's hold.
+    if (this._core && !this._core.isSurfaceZoomSettled()) {
+      this._scheduleLineFrame();
+    }
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(

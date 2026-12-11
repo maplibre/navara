@@ -50,6 +50,13 @@ pub trait TerrainData: Debug + Sync + Send {
     ) -> ReturnedConstructedTerrainMesh;
     fn data_requester_entity_id(&self) -> Option<Entity>;
     fn set_data_requester_entity_id(&mut self, e: Option<Entity>);
+    /// Whether the heights [`Self::compute_height_at_point`] reads are
+    /// decoded already, so that a read decodes nothing. `false` by default;
+    /// raster-DEM and quantized-mesh data return `true` once a read has
+    /// filled their height cache, until [`Self::destroy`].
+    fn has_height_cache(&self) -> bool {
+        false
+    }
     /// Compute a terrain height at specified point.
     fn compute_height_at_point(
         &mut self,

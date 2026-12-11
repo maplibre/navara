@@ -66,6 +66,21 @@ pub const UNIT_SPHERE_64: Ellipsoid<f64> = Ellipsoid {
 };
 
 impl<F: Float + One<F>> Ellipsoid<F> {
+    /// This ellipsoid with both semi-axes lengthened by `height` (shortened
+    /// when negative): close to the surface `height` above it, and on it at
+    /// the equator and the poles.
+    pub fn offset(&self, height: F) -> Self {
+        let a = self.a + height;
+        let b = self.b + height;
+        Self {
+            a,
+            b,
+            one_over_radii: [F::one() / a, F::one() / a, F::one() / b],
+            one_over_radii_squared: [F::one() / (a * a), F::one() / (a * a), F::one() / (b * b)],
+            center_tolerance_squared: self.center_tolerance_squared,
+        }
+    }
+
     pub fn semi_major_axis(&self) -> F {
         self.a
     }

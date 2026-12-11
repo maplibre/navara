@@ -51,6 +51,8 @@ use navara_worker::{
 mod app;
 mod batch_property;
 mod memory;
+#[cfg(test)]
+mod surface_zoom_test;
 
 pub use batch_property::*;
 pub use memory::*;
@@ -1213,6 +1215,62 @@ impl App {
             tile_size,
         );
         zoom.is_finite().then_some(zoom)
+    }
+
+    /// Web Mercator zoom level of the drawn surface at the center of the view:
+    /// as [`Self::get_zoom_level`], with the distance to where the view ray
+    /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
+    /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
+    /// While a user's drag or tilt moves the camera, until it comes to rest,
+    /// the distance is to the height of the surface the motion started on
+    /// ([`navara_tile::ViewSurface`]).
+    /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
+    /// above the ellipsoid; below it, the depth is used where
+    /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
+    /// where the view ray meets no surface, or, during such a motion, does
+    /// not meet that height.
+    ///
+    /// # Arguments
+    /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.
+    ///   Use 512 for MapLibre-compatible zoom values.
+    pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
+        let world = self.app.world_mut();
+        let hit = world.get_resource::<navara_tile::ViewSurface>()?.hit?;
+        let fov_y = world
+            .query_filtered::<&CameraFrustum, With<CameraMarker>>()
+            .iter(world)
+            .next()?
+            .fov;
+        let viewport_height = world.get_resource::<Window>()?.raw_height();
+        if hit.distance <= 0.
+            || viewport_height <= 0.
+            || !fov_y.is_finite()
+            || fov_y <= 0.
+            || tile_size_px.is_some_and(|t| t <= 0.)
+        {
+            return None;
+        }
+        let zoom = camera_zoom_level(
+            hit.distance,
+            fov_y,
+            viewport_height,
+            hit.latitude,
+            WGS84_A_64,
+            tile_size_px,
+        );
+        zoom.is_finite().then_some(zoom)
+    }
+
+    /// Whether [`Self::get_surface_zoom_level`] is final for the camera and
+    /// terrain as they are. While it is not, a later update measures the
+    /// surface again possibly without emitting an event (the next one, or the
+    /// one that ends a drag or tilt's hold), so a frontend that renders on
+    /// change asks for another frame to read it.
+    pub fn surface_zoom_settled(&self) -> bool {
+        self.app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()
+            .is_none_or(|surface| surface.settled())
     }
 
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to
