@@ -29,6 +29,12 @@
 //!   twin did not move) reports `Change` when the twin reports nothing,
 //!   outside follow mode (which reports nothing); otherwise the camera
 //!   reports what its twin does.
+//! - `lifted_counts_the_lift_that_moved_the_camera`: the running total
+//!   `CameraController::lifted` changes in a frame by exactly the change of
+//!   the lift, which raises the camera shown over the twin, from the lift
+//!   left before the frame, or from none when the engine commits that lift
+//!   into the pose in the frame (within 1e-5 m, the lift's rounding): a
+//!   commit, which moves no camera, never changes it.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_camera collision_exploration`.
@@ -256,6 +262,8 @@ struct Explorer {
     right_held: bool,
     /// An input reached the camera since the last frame.
     input: bool,
+    /// The engine commits the lift into the pose in the next frame.
+    committing: bool,
     reach: Reach,
 }
 
@@ -274,6 +282,7 @@ impl Explorer {
             left_held: false,
             right_held: false,
             input: false,
+            committing: false,
             reach: Reach::default(),
         };
         explorer.lift = explorer.expected_lift();
@@ -329,6 +338,7 @@ impl Explorer {
         if self.lift == 0. || self.twin.controller().enable_follow {
             return;
         }
+        self.committing = true;
         if self.coasting() {
             self.reach.committed_in_inertia = true;
         }
@@ -454,8 +464,24 @@ impl Explorer {
         let changed_before = transform_changed_at(&mut self.rig);
         let twin_changed_before = transform_changed_at(&mut self.twin);
         let flying = self.flying();
+        let (lifted_before, engine_lift_before) = {
+            let controller = self.rig.controller();
+            (controller.lifted(), controller.lift)
+        };
+        let committing = std::mem::take(&mut self.committing);
         self.rig.frame(FRAME);
         self.twin.frame(FRAME);
+        let (lifted, engine_lift) = {
+            let controller = self.rig.controller();
+            (controller.lifted(), controller.lift)
+        };
+        let left = if committing { 0. } else { engine_lift_before };
+        if ((lifted - lifted_before) - (engine_lift - left)).abs() > 1e-5 {
+            return Err(format!(
+                "lifted_counts_the_lift_that_moved_the_camera: {lifted_before} m became {lifted} m as the lift went from {engine_lift_before} m{} to {engine_lift} m",
+                if committing { ", committed," } else { "" }
+            ));
+        }
         let input = std::mem::take(&mut self.input);
         let lift = self.expected_lift();
         self.lift = lift;

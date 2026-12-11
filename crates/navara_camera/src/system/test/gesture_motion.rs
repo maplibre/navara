@@ -316,3 +316,39 @@ fn a_drag_holds_with_a_spin_duration_of_a_frame() {
     assert!(!rig.moving(), "a frame without input");
     assert_eq!(rig.camera(), before);
 }
+
+/// With `spinDuration` no longer than a frame, a tilt holds as a drag does:
+/// each frame of a right drag, and a two-finger swipe or twist frame, moves
+/// the camera and holds, and the first frame without input ends the hold.
+#[test]
+fn a_tilt_holds_with_a_spin_duration_of_a_frame() {
+    let mut rig = ZoomRig::reporting_over_tokyo_bay(9500.);
+    rig.controller().spin_duration = 10.;
+    rig.hold_button(MouseButton::Right);
+    rig.frame(FRAME);
+    for frame in 0..5 {
+        let before = rig.camera();
+        rig.mouse_move([0., 5.]);
+        assert_ne!(
+            rig.camera(),
+            before,
+            "right drag frame {frame} moved nothing"
+        );
+        assert!(rig.moving(), "right drag frame {frame} holds nothing");
+    }
+    rig.frame(FRAME);
+    assert!(!rig.moving(), "a frame without input");
+    rig.release_buttons();
+    rig.frame(FRAME);
+    for gesture in [
+        navara_input::TouchGesture::DoubleSwipe,
+        navara_input::TouchGesture::Rotate,
+    ] {
+        let before = rig.camera();
+        rig.touch(gesture, navara_math::Vec2::new(0.001, 0.001));
+        assert_ne!(rig.camera(), before, "{gesture:?} moved nothing");
+        assert!(rig.moving(), "{gesture:?} holds nothing");
+        rig.frame(FRAME);
+        assert!(!rig.moving(), "{gesture:?}: a frame without input");
+    }
+}

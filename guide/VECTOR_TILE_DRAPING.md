@@ -268,13 +268,14 @@ inertia, to the frame the camera comes to rest), the zoom is measured to the
 height of the surface the motion started on instead. A pan in a valley would
 otherwise carry the view ray back and forth between the near floor and the
 far slopes, and re-bake the lines each time the zoom crossed a step. That
-height rises and falls with the collision lift, so a drag the lift carries
-over the slopes keeps its zoom too. The frame the camera comes to
-rest measures the drawn terrain again, and the view re-bakes once. That frame
-moves no camera when the inertia is shorter than a frame, so
-`isSurfaceZoomSettled` is false while the height is held, and the view asks
-for another frame. A wheel zoom or a programmatic move ends the hold, and a
-pinch keeps it.
+height rises and falls as the collision lift moves the camera
+(`CameraController::lifted`), so a drag the lift carries over the slopes
+keeps its zoom too; a lift committed into the camera's pose moves no camera
+and changes nothing. The frame the camera comes to rest measures the drawn
+terrain again, and the view re-bakes once. That frame moves no camera when
+the inertia is shorter than a frame, so `isSurfaceZoomSettled` is false for
+the whole motion, and the view asks for another frame. A wheel zoom or a
+programmatic move ends the hold, and a pinch keeps it.
 
 ## Scheme cases
 

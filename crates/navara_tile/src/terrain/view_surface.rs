@@ -67,9 +67,10 @@ struct Hold {
 impl ViewSurface {
     /// Whether [`Self::hit`] is final for the camera and terrain as they
     /// are: `false` while the next frame measures again (see
-    /// [`measure_view_surface`]), which no engine event announces, and while
-    /// a gesture motion holds the height, as the frame the motion ends in
-    /// measures the drawn surface again and may move no camera.
+    /// [`measure_view_surface`]), which no engine event announces, and for
+    /// the whole of a gesture motion, also while its hold still waits for a
+    /// settled measurement to take the height from, as the frame the motion
+    /// ends in measures the drawn surface again and may move no camera.
     pub fn settled(&self) -> bool {
         !self.incomplete && self.hold.is_none()
     }
