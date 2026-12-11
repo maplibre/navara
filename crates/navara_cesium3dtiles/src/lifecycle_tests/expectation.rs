@@ -125,7 +125,9 @@ struct Inputs<'a> {
 /// failed), or no child is in view, the tile is the finest data. A nested
 /// tileset's tile is a pass-through. A selected tile that failed is stood
 /// in for by the uppermost loaded tiles in view under it, and draws nothing
-/// else.
+/// else. A tile without content selects like the others and draws nothing,
+/// and counts as data for its parent, as in CesiumJS:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
 /// `selected_failed` collects the selected tiles that failed.
 fn select(spec: &Spec, inputs: &Inputs, selected_failed: &mut Vec<&'static str>) -> Selection {
     if spec.nested {
@@ -141,14 +143,15 @@ fn select(spec: &Spec, inputs: &Inputs, selected_failed: &mut Vec<&'static str>)
         return own(spec, inputs, true, selected_failed);
     }
     let mut tiles = vec![];
+    let mut with_data = false;
     // A failed child counts as selected even where this tile ends up drawn
     // as the finest data: the tiles it keeps once known give it data.
     for child in &spec.children {
         if let Selection::Tiles(t) = select(child, inputs, selected_failed) {
             tiles.extend(t);
+            with_data = true;
         }
     }
-    let with_data = !tiles.is_empty();
     if spec.add {
         // An ADD tile that refines is drawn with its children, not instead
         // of them: its failure keeps nothing.
@@ -172,6 +175,9 @@ fn own(
     selected: bool,
     selected_failed: &mut Vec<&'static str>,
 ) -> Selection {
+    if spec.empty {
+        return Selection::Tiles(vec![]);
+    }
     if !inputs.failed.contains(spec.name) {
         return Selection::Tiles(vec![spec.name]);
     }

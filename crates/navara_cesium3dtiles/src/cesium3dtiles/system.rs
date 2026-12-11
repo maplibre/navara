@@ -38,8 +38,10 @@ use crate::{
     Cesium3dTilesNestedSubtreeMetadata, Cesium3dTilesNestedTreeMap, RenderedCesium3dTileContent,
     TileOrderByDistance,
     b3dm::RenderedCesium3dTileContentB3dmMarker,
-    cesium3dtiles::Cesium3dTilesNestedMetadataDataRequesterMarker,
     cesium3dtiles::traversal::{Frame, select_tiles},
+    cesium3dtiles::{
+        Cesium3dTilesNestedMetadataDataRequesterMarker, Cesium3dTilesSubtreeDataRequesterMarker,
+    },
     glb::RenderedCesium3dTileContentGlbMarker,
     gltf_features::RenderedCesium3dTileContentGltfFeaturesMarker,
     i3dm::RenderedCesium3dTileContentI3dmMarker,
@@ -146,7 +148,11 @@ pub fn construct_cesium_3d_tiles_tree(
             &DataRequester,
             Option<&Cesium3dTilesNestedMetadataDataRequesterMarker>,
         ),
-        (Changed<DataRequester>, Without<Deleted>),
+        (
+            Changed<DataRequester>,
+            Without<Deleted>,
+            Without<Cesium3dTilesSubtreeDataRequesterMarker>,
+        ),
     >,
     layers: Query<&Cesium3dTilesLayer>,
     mut events: ResMut<EventStore>,
@@ -222,6 +228,43 @@ pub fn construct_cesium_3d_tiles_tree(
             });
             commands.spawn((LayerId(layer.layer_id.clone()), metadata, tree));
         }
+    }
+}
+
+/// Parses each loaded subtree of implicit tiling into
+/// [`Cesium3dTilesNestedTreeMap`], keyed by its requester, which is kept
+/// alive like that of a nested tileset. A subtree that cannot be parsed
+/// leaves its placeholder without children.
+#[allow(clippy::type_complexity)]
+pub fn load_cesium_3d_tiles_subtrees(
+    mut buf: ResMut<BufferStore>,
+    mut nested_map: ResMut<Cesium3dTilesNestedTreeMap>,
+    requesters: Query<
+        (
+            Entity,
+            &DataRequester,
+            &Cesium3dTilesSubtreeDataRequesterMarker,
+        ),
+        (Changed<DataRequester>, Without<Deleted>),
+    >,
+) {
+    for (e, req, marker) in &requesters {
+        if !matches!(req.status, DataRequesterStatus::Success) {
+            continue;
+        }
+        let Some(bytes) = buf.get_u8(&req.handle) else {
+            continue;
+        };
+        match navara_parser::cesium3dtiles::implicit::Subtree::parse(
+            bytes,
+            marker.scheme,
+            marker.subtree_levels,
+            marker.content_count,
+        ) {
+            Ok(subtree) => nested_map.insert_subtree(e, subtree),
+            Err(err) => error!("{err}: {}", req.url),
+        }
+        buf.remove(&req.handle);
     }
 }
 

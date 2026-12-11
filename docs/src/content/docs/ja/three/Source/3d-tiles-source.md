@@ -68,21 +68,23 @@ feature ID テクスチャを読むのは、ライティングされるマテリ
 :::
 
 :::note
-Implicit tiling には対応していないため、タイルセットは `tileset.json` で明示的なタイル階層を記述する必要があります。`implicitTiling` を持つタイルと、3D Tiles 1.0 の `3DTILES_implicit_tiling` 拡張を持つタイル（拡張の中身が読めない場合も含む）のコンテンツは読み込まず、タイルセットの残りはそのまま描画します。ただし `implicitTiling` の中身が壊れているときは、タイルのほかのフィールドが壊れているときと同じく、タイルセット全体を読み込めません。
+`implicitTiling` を持つタイルと、3D Tiles 1.0 の `3DTILES_implicit_tiling` 拡張を持つタイルは、subtree の内容に従って分割します。subtree はバイナリ形式でも JSON 形式でもよく、外部の buffer も読みます。CesiumJS と同じく、各タイルの bounding volume はルートの `region` または `box` をそのレベルに合わせて分割したもの、geometric error はルートの値をレベルごとに半分にしたもの、コンテンツはルートのテンプレート URI にタイルの座標を入れたものになります。subtree のメタデータは読まないため、より狭い bounding volume や別の geometric error を与える `TILE_*` と `CONTENT_*` の semantic は反映されません。そのようなタイルセットでは、CesiumJS より多くのタイルを読み込みます。読み込みや解析に失敗した subtree の下には何も描かず、タイルセットの残りはそのまま描画します。`3DTILES_implicit_tiling` の中身が読めないタイルと、bounding volume が `sphere` または S2 セルで分割できないタイルは、コンテンツも下のタイルも持たないタイルとして扱います。`implicitTiling` の中身が壊れているときは、タイルのほかのフィールドが壊れているときと同じく、タイルセット全体を読み込めません。
 :::
 
 ### タイルセットの機能
 
 | 機能                                                            | 対応状況             |
 | --------------------------------------------------------------- | -------------------- |
-| `refine`（`ADD` / `REPLACE`）                                   | ⚠️ コンテンツのないタイルは、screen-space error によらず子へ進む。コンテンツも子もない子を持つ `REPLACE` のタイルは、ほかの子と重なって描かれたままになる |
+| `refine`（`ADD` / `REPLACE`）                                   | ✅                        |
 | タイルの `transform`                                            | ⚠️ 親のスケールが軸ごとに違い、子が回転しているときは正しく合成されない |
 | b3dm の `RTC_CENTER` と glTF の `CESIUM_RTC`                    | ✅                   |
 | `data:` URI のコンテンツ                                        | ✅                   |
 | タイルごとの複数のコンテンツ（`contents`）                      | ✅                   |
 | 1.0 以前のタイルセット（`content.url`、旧形式の b3dm ヘッダー） | ✅                   |
 | `viewerRequestVolume`                                           | ❌                   |
-| Implicit tiling | ❌（`implicitTiling`、`3DTILES_implicit_tiling`） |
+| Implicit tiling（`implicitTiling`、`3DTILES_implicit_tiling`） | ⚠️ subtree のメタデータは読まない |
+| `3DTILES_bounding_volume_S2`                                    | ❌                        |
+| 1.0 の `3DTILES_multiple_contents`                              | ❌                        |
 | `asset.gltfUpAxis`                                              | ⚠️ `Y`（既定値）のみ |
 
 ## Feature ID セット :since[0.3.2]

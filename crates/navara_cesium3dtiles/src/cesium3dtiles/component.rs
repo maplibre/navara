@@ -47,6 +47,9 @@ use smallvec::SmallVec;
 use std::{collections::HashMap, sync::Arc};
 use url::{ParseError, Url};
 
+use super::implicit::{ImplicitRoot, ImplicitTile};
+use navara_parser::cesium3dtiles::implicit::TileCoords;
+
 /// Type alias for tile metadata from the tileset.json.
 ///
 /// This is the static metadata that doesn't change at runtime.
@@ -179,6 +182,13 @@ pub struct Cesium3dTileContent {
     pub transform: Transform,
     /// The tile's `geometricError`, in meters.
     pub geometric_error: f64,
+    /// Where the tile is in an implicit tree: the implicit root tile of the
+    /// tileset JSON, and every tile derived from its subtrees.
+    pub implicit: Option<ImplicitTile>,
+    /// The tile has content, none of it in a format Navara reads: it is
+    /// skipped, and under `REPLACE` the tiles under it are drawn whatever its
+    /// error.
+    pub skipped_content: bool,
     /// Per-frame traversal state.
     pub state: Cesium3dTileContentState,
 }
@@ -194,16 +204,13 @@ impl Cesium3dTileContent {
             .metadata
             .as_ref()
             .map(|m| resolve_metadata_entity(schema, &m.class_, m.properties.as_ref()));
+        let transform = world_transform(&tile.transform, parent);
+        let refine = inherited_refine(tile.refine, parent);
+        if tile.is_implicit() {
+            return Self::implicit_root(tile, transform, refine, scope);
+        }
         let new_slot = |content| ContentSlot::new(content, tile_metadata.as_ref(), scope);
         let contents = match (&tile.content, &tile.contents) {
-            // Implicit tiling is not supported: its content URIs are templates.
-            (Some(_), _) | (None, Some(_)) if tile.is_implicit() => {
-                warn!("Implicit tiling in 3D Tiles is not supported, skipping the tile's content");
-                if let Some(e) = &tile.unreadable_implicit_tiling {
-                    warn!("3DTILES_implicit_tiling cannot be read: {e}");
-                }
-                SmallVec::new()
-            }
             (Some(content), _) => new_slot(content).into_iter().collect(),
             (None, Some(contents)) => contents
                 .iter()
@@ -222,24 +229,97 @@ impl Cesium3dTileContent {
                 .collect(),
             (None, None) => SmallVec::new(),
         };
+        let skipped_content = contents.is_empty()
+            && (tile.content.is_some()
+                || tile.contents.is_some()
+                || tile
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|e| e.contains_key("3DTILES_multiple_contents")));
 
-        let transform = world_transform(&tile.transform, parent);
         Self {
             contents,
             children: None,
             bounding_volume: bounding_volume(&tile.bounding_volume, &transform),
-            refine: inherited_refine(tile.refine, parent),
+            refine,
             transform,
             geometric_error: tile.geometric_error,
+            implicit: None,
+            skipped_content,
             state: Cesium3dTileContentState::default(),
         }
     }
 
-    /// True for B3DM/PNTS/GLB, false for nested tileset.json or an empty tile.
+    /// The placeholder of the tile with `implicitTiling`, whose content is
+    /// its root subtree; a tile without content when it cannot be
+    /// subdivided.
+    fn implicit_root(
+        tile: &cesium3dtiles::tileset::Tile,
+        transform: Transform,
+        refine: Refine,
+        scope: &TilesetMetadataScope,
+    ) -> Self {
+        let root = match &tile.implicit_tiling {
+            Some(implicit) => ImplicitRoot::new(tile, implicit, transform, refine, scope),
+            None => Err("3DTILES_implicit_tiling cannot be read"),
+        };
+        let root = root.map_err(|e| {
+            warn!(
+                "Implicit tiling in 3D Tiles: {e}, skipping the tile's content and the tiles under it{}",
+                tile.unreadable_implicit_tiling
+                    .as_ref()
+                    .map_or(String::new(), |e| format!(": {e}"))
+            );
+        });
+        let mut placeholder = match root {
+            Ok(root) => Arc::new(root).placeholder(TileCoords::ROOT),
+            Err(()) => Self {
+                contents: SmallVec::new(),
+                children: None,
+                bounding_volume: None,
+                refine,
+                transform,
+                geometric_error: tile.geometric_error,
+                implicit: None,
+                skipped_content: true,
+                state: Cesium3dTileContentState::default(),
+            },
+        };
+        // The tile's own volume, which a sphere or S2 cell can be.
+        placeholder.bounding_volume = bounding_volume(&tile.bounding_volume, &transform);
+        placeholder
+    }
+
+    /// True for B3DM/PNTS/GLB, false for a nested tileset.json, a subtree
+    /// or an empty tile.
     pub fn is_renderable_content(&self) -> bool {
         self.contents
             .first()
-            .is_some_and(|slot| slot.kind != ContentKind::Json)
+            .is_some_and(|slot| !matches!(slot.kind, ContentKind::Json | ContentKind::Subtree))
+    }
+
+    /// Whether the tile has no content to draw or descend into.
+    pub fn is_empty(&self) -> bool {
+        self.contents.is_empty()
+    }
+
+    /// Whether the tile's content holds the tiles under it, which the
+    /// traversal always descends into, as CesiumJS does:
+    /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L56-L66>
+    pub fn is_placeholder(&self) -> bool {
+        self.contents
+            .first()
+            .is_some_and(|slot| matches!(slot.kind, ContentKind::Json | ContentKind::Subtree))
+    }
+
+    /// Key of the loaded subtree in
+    /// [`Cesium3dTilesNestedTreeMap`](super::Cesium3dTilesNestedTreeMap)
+    /// of a placeholder of implicit tiling.
+    pub fn subtree_requester_id(&self) -> Option<Entity> {
+        self.contents
+            .first()
+            .filter(|slot| slot.kind == ContentKind::Subtree)
+            .and_then(|slot| slot.data_requester_id)
     }
 
     /// The slot of a nested tileset.json.
@@ -407,7 +487,7 @@ pub struct ContentSlot {
 impl ContentSlot {
     /// A slot for a content of the tileset JSON, with its metadata. `None`
     /// for a content without a URI or in an unsupported format.
-    fn new(
+    pub(crate) fn new(
         content: &cesium3dtiles::tileset::Content,
         tile_metadata: Option<&Value>,
         scope: &TilesetMetadataScope,
@@ -491,6 +571,8 @@ pub enum ContentKind {
     /// JSON glTF, which the frontend packs into a GLB, so it is then handled
     /// as [`Self::Glb`].
     Gltf,
+    /// A subtree of implicit tiling, the content of its placeholder tile.
+    Subtree,
 }
 
 impl ContentKind {
@@ -544,6 +626,7 @@ impl ContentKind {
             Self::Pnts => DataRequesterExtension::Pnts,
             Self::Glb => DataRequesterExtension::Glb,
             Self::Gltf => DataRequesterExtension::Gltf,
+            Self::Subtree => DataRequesterExtension::Subtree,
         }
     }
 }
@@ -1073,33 +1156,43 @@ mod tests {
         assert!(matches!(tile(Some("add"), None), Refine::Add));
     }
 
-    /// Implicit tiling is not supported (docs support table): the content of
-    /// an implicit tile is a template URI, so it is not fetched as written.
+    /// The content of a tile with `implicitTiling` (or the 1.0 extension) is
+    /// its root subtree, as in CesiumJS; one whose extension cannot be read,
+    /// or whose volume cannot be subdivided, has none, and keeps its volume.
+    /// standard: 3D Tiles 1.1 §Implicit Tiling, Implicit Root Tile
     #[test]
-    fn implicit_tile_content_is_skipped() {
+    fn it_should_make_an_implicit_root_tile_the_placeholder_of_its_root_subtree() {
         let implicit = serde_json::json!({
             "subdivisionScheme": "QUADTREE",
             "subtreeLevels": 2,
             "availableLevels": 2,
             "subtrees": { "uri": "subtrees/{level}.{x}.{y}.subtree" },
         });
+        let region = serde_json::json!({ "region": [-1.3197, 0.69884, -1.3196, 0.69890, 0, 88] });
+        let sphere = serde_json::json!({ "sphere": [0, 0, 0, 10] });
         let cases = [
-            ("1.1", "implicitTiling", implicit.clone()),
+            ("1.1", "implicitTiling", implicit.clone(), &region, true),
             (
                 "1.0",
                 "extensions",
                 serde_json::json!({ "3DTILES_implicit_tiling": implicit }),
+                &region,
+                true,
             ),
             // Unreadable, the tile is still implicit.
             (
                 "1.0",
                 "extensions",
                 serde_json::json!({ "3DTILES_implicit_tiling": { "subdivisionScheme": "QUADTREE" } }),
+                &region,
+                false,
             ),
+            // A sphere cannot be subdivided.
+            ("1.1", "implicitTiling", implicit.clone(), &sphere, false),
         ];
-        for (version, key, value) in cases {
+        for (version, key, value, volume, subdivided) in cases {
             let mut root = serde_json::json!({
-                "boundingVolume": { "region": [-1.3197, 0.69884, -1.3196, 0.69890, 0, 88] },
+                "boundingVolume": volume,
                 "geometricError": 70,
                 "refine": "ADD",
                 "content": { "uri": "content/{level}/{x}/{y}.b3dm" },
@@ -1116,7 +1209,22 @@ mod tests {
             .unwrap();
             let root =
                 Cesium3dTileContent::new(&tileset.root, None, &TilesetMetadataScope::new(&tileset));
-            assert!(root.contents.is_empty(), "{value}");
+            let uris: Vec<_> = root
+                .contents
+                .iter()
+                .map(|slot| (slot.uri.as_str(), slot.kind))
+                .collect();
+            if subdivided {
+                assert_eq!(
+                    uris,
+                    [("subtrees/0.0.0.subtree", ContentKind::Subtree)],
+                    "{value}"
+                );
+                assert!(root.is_placeholder() && !root.is_renderable_content());
+            } else {
+                assert!(uris.is_empty(), "{value}");
+                assert!(root.implicit.is_none(), "{value}");
+            }
             assert!(root.bounding_volume.is_some(), "{value}");
         }
     }

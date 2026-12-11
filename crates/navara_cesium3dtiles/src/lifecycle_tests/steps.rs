@@ -6,7 +6,6 @@ use proptest::sample::select;
 
 use super::expectation::{INITIAL_SPOT, Outside, SPOTS};
 use super::explorer::{BUDGETS, Explorer};
-use super::scene::{Scene, tileset};
 
 /// Frames of a [`Step::Load`]; a layer added into an idle view draws after
 /// six.
@@ -68,7 +67,8 @@ pub(super) enum Step {
 
 /// The steps of a case; only some cases fail paths, since a failure hides
 /// a bug that leaves the same settled state as a known bug of failures.
-pub(super) fn generate_step(with_failures: bool) -> BoxedStrategy<Step> {
+/// `names` are the tiles a failure may name: [`super::scene::Spec::names`].
+pub(super) fn generate_step(with_failures: bool, names: Vec<&'static str>) -> BoxedStrategy<Step> {
     let steps = prop_oneof![
         2 => (0..2usize).prop_map(Step::ToggleLayer),
         2 => (0..SPOTS.len()).prop_map(Step::Look),
@@ -86,7 +86,7 @@ pub(super) fn generate_step(with_failures: bool) -> BoxedStrategy<Step> {
     }
     prop_oneof![
         27 => steps,
-        1 => select(tileset(Scene::spheres(false)).names()).prop_map(Step::Fail),
+        1 => select(names).prop_map(Step::Fail),
         12 => (0..CLOSE_UPS.len()).prop_map(Step::ZoomOutOverFailure),
         // Close-ups under a child of the root again: the kept tiles of a
         // failed root are masked, so only these reach a compared selection

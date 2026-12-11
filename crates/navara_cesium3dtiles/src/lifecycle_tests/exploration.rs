@@ -7,13 +7,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 use proptest::prelude::*;
+use proptest::sample::select;
 use proptest::test_runner::{RngSeed, TestRunner};
 use serde_json::{Value, json};
 
-use super::expectation::Outside;
+use super::expectation::{INITIAL_SPOT, Outside};
 use super::explorer::{BUDGETS, Explorer, Reach};
 use super::known_bugs::KnownBugs;
-use super::scene::{Scene, Volume};
+use super::scene::{Scene, Volume, tileset};
 use super::steps::{Step, apply_step, generate_step};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`. Under it
@@ -135,6 +136,36 @@ fn generate_start() -> impl Strategy<Value = Start> {
     ]
 }
 
+/// Which tile of a case's tileset has no content.
+#[derive(Clone, Copy)]
+enum Empties {
+    /// None: the cases of the PR seed stay those [`Just`] draws nothing for.
+    None,
+    /// One of the tiles but the nested tileset's, whose content is what
+    /// makes it nested.
+    One,
+}
+
+impl Empties {
+    fn strategy(self) -> BoxedStrategy<&'static [&'static str]> {
+        if let Self::None = self {
+            return Just(&[][..]).boxed();
+        }
+        let spec = tileset(Scene::spheres(false));
+        let names: Vec<_> = spec
+            .names()
+            .into_iter()
+            .filter(|name| spec.find(name).is_some_and(|tile| !tile.nested))
+            .collect();
+        // One slice per name, made once per exploration.
+        let singles: &'static [[&'static str; 1]] =
+            Vec::leak(names.iter().map(|name| [*name]).collect());
+        select((0..singles.len()).collect::<Vec<_>>())
+            .prop_map(move |i| &singles[i][..])
+            .boxed()
+    }
+}
+
 /// Runs `start`'s and then `steps` under `BUDGETS[budget]`, then settles and
 /// checks the drawn tiles against the expectation.
 pub(super) fn run_case(
@@ -192,14 +223,27 @@ fn exploration_config() -> ProptestConfig {
     config
 }
 
-/// Runs the exploration under `config`: fails on the first case that breaks
-/// an invariant, or when too few cases reach a [`Reach`] state.
-fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
+/// Runs the exploration under `config` on the test tilesets `empty` draws,
+/// `c1` an implicit tree where `implicit`: fails on the first case that
+/// breaks an invariant, or when too few cases reach a [`Reach`] state (the
+/// states of tiles without content and implicit tiling only in the
+/// explorations that have them).
+fn explore(
+    config: ProptestConfig,
+    masked: KnownBugs,
+    empty: Empties,
+    implicit: bool,
+) -> Result<(), String> {
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
     let mut runner = TestRunner::new(config);
     let cases_reaching = std::cell::Cell::new([0usize; Reach::NAMES.len()]);
-    let steps = any::<bool>().prop_flat_map(|with_failures| {
-        prop::collection::vec(generate_step(with_failures), 1..MAX_STEPS)
+    let names = tileset(Scene {
+        implicit,
+        ..Scene::spheres(false)
+    })
+    .names();
+    let steps = any::<bool>().prop_flat_map(move |with_failures| {
+        prop::collection::vec(generate_step(with_failures, names.clone()), 1..MAX_STEPS)
     });
     // Changing what a case draws changes every case at the PR seed: run the
     // unmask checks of mod.rs ("Faults seen caught") again after it.
@@ -210,15 +254,18 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
         generate_start(),
         steps,
         volume,
+        empty.strategy(),
     );
     EXPLORING.set(true);
     let result = runner.run(
         &strategy,
-        |(add_under_replace, budget, start, steps, volume)| {
+        |(add_under_replace, budget, start, steps, volume, empty)| {
             let scene = Scene {
                 add_under_replace,
                 volume,
-                empty: None,
+                empty,
+                implicit,
+                unsupported: None,
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
@@ -232,18 +279,28 @@ fn explore(config: ProptestConfig, masked: KnownBugs) -> Result<(), String> {
     );
     EXPLORING.set(false);
     result.map_err(|e| e.to_string())?;
-    let per_state = check_reached(&cases_reaching.get(), min_cases)?;
+    let mut skipped = vec![];
+    if matches!(empty, Empties::None) && !implicit {
+        skipped.push("compared_past_empty");
+    }
+    if !implicit {
+        skipped.extend(["child_subtree_loaded", "compared_implicit"]);
+    }
+    let per_state = check_reached(&cases_reaching.get(), min_cases, &skipped)?;
     // Written past the test harness's capture so that every run shows it.
     writeln!(std::io::stderr(), "cases per reach state:{per_state}").unwrap();
     Ok(())
 }
 
 /// The count per [`Reach`] state, as printed; an error when fewer than
-/// `min_cases` cases reached a state.
-fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
+/// `min_cases` cases reached a state not `skipped`.
+fn check_reached(counts: &[usize], min_cases: usize, skipped: &[&str]) -> Result<String, String> {
     let mut rare = vec![];
     let mut per_state = String::new();
     for (name, count) in Reach::NAMES.iter().zip(counts) {
+        if skipped.contains(name) {
+            continue;
+        }
         if *count < min_cases {
             rare.push(*name);
         }
@@ -259,7 +316,41 @@ fn check_reached(counts: &[usize], min_cases: usize) -> Result<String, String> {
 
 #[test]
 fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
-    if let Err(e) = explore(exploration_config(), KnownBugs::masked_unless_env()) {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::None,
+        false,
+    ) {
+        panic!("{e}");
+    }
+}
+
+/// The same on a tileset with a tile without content, as implicit tiling
+/// makes many of: it selects by its error and lets its parent refine.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_with_a_tile_without_content() {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::One,
+        false,
+    ) {
+        panic!("{e}");
+    }
+}
+
+/// The same with `c1` the root of an implicit tree: its subtrees load,
+/// fail and are released like nested tilesets, and its tiles select by
+/// the volumes and errors implicit tiling derives.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset() {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::None,
+        true,
+    ) {
         panic!("{e}");
     }
 }
@@ -267,11 +358,11 @@ fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
 #[test]
 fn it_should_fail_when_a_reach_state_falls_below_its_minimum() {
     let at_minimum = [MIN_CASES_PER_STATE; Reach::NAMES.len()];
-    check_reached(&at_minimum, MIN_CASES_PER_STATE).unwrap();
+    check_reached(&at_minimum, MIN_CASES_PER_STATE, &[]).unwrap();
     for (i, name) in Reach::NAMES.iter().enumerate() {
         let mut counts = at_minimum;
         counts[i] -= 1;
-        let e = check_reached(&counts, MIN_CASES_PER_STATE).unwrap_err();
+        let e = check_reached(&counts, MIN_CASES_PER_STATE, &[]).unwrap_err();
         assert!(e.contains(&format!("reached [{name:?}]")), "{e}");
     }
 }
@@ -286,7 +377,7 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
-    let e = explore(config, KnownBugs::masked_unless_env()).unwrap_err();
+    let e = explore(config, KnownBugs::masked_unless_env(), Empties::None, false).unwrap_err();
     assert!(e.starts_with("fewer than 1 cases reached"), "{e}");
 }
 
@@ -355,4 +446,189 @@ fn it_should_keep_no_tile_whose_model_is_not_rendered_under_a_failed_selected_ti
     assert_eq!(target.selected_failed, ["c2"]);
     assert!(target.kept.is_empty(), "{:?}", target.kept);
     explorer.settle_and_check(&mut outside).unwrap();
+}
+
+/// A tile whose content Navara does not read is skipped and the tiles
+/// under it are drawn, as the support table says: where `c1` is drawn,
+/// `c1a` and `c1b` are once `c1` is a cmpt.
+#[test]
+fn it_should_draw_the_tiles_under_a_tile_with_unsupported_content() {
+    let full = super::explorer::drawn_at(Scene::spheres(false), INITIAL_SPOT);
+    assert!(full.contains("c1") && !full.contains("c1a"), "{full:?}");
+    let skipped = Scene {
+        unsupported: Some("c1"),
+        ..Scene::spheres(false)
+    };
+    let mut expected = full;
+    expected.remove("c1");
+    expected.extend(["c1a", "c1b"]);
+    assert_eq!(super::explorer::drawn_at(skipped, INITIAL_SPOT), expected);
+}
+
+/// A REPLACE tile stays drawn until the contents under a child placeholder
+/// whose subtree's root has none are loaded: at `c1`'s close-up, `i100`
+/// waits for the tiles under the empty `i211`, as in CesiumJS, whose empty
+/// traversal goes through the placeholder to the nearest contents:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+#[test]
+fn it_should_keep_a_replace_tile_drawn_until_the_contents_past_an_empty_subtree_root_load() {
+    let scene = Scene {
+        implicit: true,
+        ..Scene::spheres(false)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up_holding(20, &["/content/3/"]).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("i100"), "{drawn:?}");
+    explorer.keep_up(20).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(
+        drawn.contains("i322") && !drawn.contains("i100"),
+        "{drawn:?}"
+    );
+}
+
+/// The same through two levels without content below the placeholder:
+/// with `i000` and `i100` empty, the REPLACE root `r` stays drawn until
+/// the tiles under the empty `i211` load.
+#[test]
+fn it_should_keep_a_replace_tile_drawn_past_two_levels_without_content() {
+    let scene = Scene {
+        implicit: true,
+        empty: &["i000", "i100"],
+        ..Scene::spheres(true)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up_holding(30, &["/content/3/"]).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("r"), "{drawn:?}");
+    explorer.keep_up(20).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("i322") && !drawn.contains("r"), "{drawn:?}");
+}
+
+/// A REPLACE tile stays drawn while the tiles under a child whose content
+/// is skipped load: with `c1` a cmpt, `r` waits for `c1a` and `c1b`.
+#[test]
+fn it_should_keep_a_replace_tile_drawn_while_the_tiles_under_a_skipped_child_load() {
+    let scene = Scene {
+        unsupported: Some("c1"),
+        ..Scene::spheres(true)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(INITIAL_SPOT);
+    explorer
+        .keep_up_holding(30, &["c1a.glb", "c1b.glb"])
+        .unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("r"), "{drawn:?}");
+}
+
+/// A REPLACE tile refines past a placeholder whose subtree root has no
+/// content once the contents under that root are drawn, whether in view
+/// or not: looking down at the quadrant of the empty `i202` that has no
+/// tile, `i101` gives way, as CesiumJS's empty traversal ignores
+/// visibility.
+#[test]
+fn it_should_refine_past_an_empty_subtree_root_whose_contents_are_out_of_view() {
+    let scene = Scene {
+        implicit: true,
+        empty: &["i202"],
+        ..Scene::spheres(false)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    let i202 = explorer.spec.find("i202").unwrap();
+    let [h0, h1, h2] = i202.half_axes();
+    // The quadrant (3, 1, 4): east along x, south along y of i202.
+    let target = i202.center() + h0 * 0.5 - h1 * 0.5;
+    let position = target + h2.normalize() * (h2.length() + 1000.);
+    explorer.look_from(position, target, h0.normalize(), 2.);
+    explorer.keep_up(40).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(!drawn.contains("i101"), "{drawn:?}");
+}
+
+/// A REPLACE tile stays drawn while the subtree of a child placeholder has
+/// not loaded, as while a nested tileset has not: at `c1`'s close-up, `r`
+/// waits for `c1`'s root subtree.
+#[test]
+fn it_should_keep_a_replace_tile_drawn_while_a_child_subtree_loads() {
+    let scene = Scene {
+        implicit: true,
+        ..Scene::spheres(true)
+    };
+    let mut explorer = Explorer::new(scene, 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer
+        .keep_up_holding(30, &["c1/subtrees/0.0.0"])
+        .unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("r"), "{drawn:?}");
+}
+
+/// A placeholder whose subtree root has no content and is out of view
+/// holds back nothing, as nothing fetches the tiles under it: drawn at
+/// `c1`'s close-up, the tiles under the empty `i000` are left at `c2`'s,
+/// where `r` gives way to `c2`'s children.
+#[test]
+fn it_should_refine_past_an_empty_subtree_root_out_of_view() {
+    let scene = Scene {
+        implicit: true,
+        empty: &["i000"],
+        ..Scene::spheres(true)
+    };
+    // The retention pool keeps the tiles under `i000`; masked, so that
+    // `PooledOutsideTree` does not show first.
+    let mut explorer = Explorer::new(scene, 1, KnownBugs::masked_unless_env());
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up(40).unwrap();
+    explorer.look(3);
+    explorer.keep_up(40).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(!drawn.contains("r"), "{drawn:?}");
+}
+
+/// A placeholder whose nested tileset was released holds back its REPLACE
+/// parent until the tileset loads again, even where the tiles under it
+/// are kept in the retention pool: back at `c3`'s close-up with `c3.json`
+/// held, `r` is drawn.
+#[test]
+fn it_should_keep_a_replace_tile_drawn_while_a_released_nested_tileset_loads_again() {
+    // Masked, so that `PooledOutsideTree` does not show first.
+    let mut explorer = Explorer::new(Scene::spheres(true), 1, KnownBugs::masked_unless_env());
+    explorer.add_layer(0);
+    explorer.look(4);
+    explorer.keep_up(40).unwrap();
+    explorer.look(1);
+    explorer.keep_up(40).unwrap();
+    explorer.idle().unwrap();
+    explorer.keep_up(5).unwrap();
+    explorer.look(6);
+    explorer.keep_up(10).unwrap();
+    explorer.look(4);
+    explorer.keep_up_holding(30, &["c3.json"]).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    assert!(drawn.contains("r"), "{drawn:?}");
+}
+
+/// An ADD tile whose content is skipped selects by its error like a tile
+/// without content: zoomed out, where the ADD root `r` meets it, nothing
+/// under it is drawn once `r` is a cmpt.
+#[test]
+fn it_should_select_an_add_tile_with_unsupported_content_by_its_error() {
+    let full = super::explorer::drawn_at(Scene::spheres(false), 0);
+    assert_eq!(full, ["r"].into(), "{full:?}");
+    let skipped = Scene {
+        unsupported: Some("r"),
+        ..Scene::spheres(false)
+    };
+    assert_eq!(super::explorer::drawn_at(skipped, 0), Default::default());
 }
