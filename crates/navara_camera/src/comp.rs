@@ -253,6 +253,20 @@ pub struct CameraController {
     /// move asks for no sample until it ends (see
     /// [`Self::needs_gesture_sample`]).
     pub camera_animating: bool,
+    /// Whether a user's drag or tilt (a left or right drag, Ctrl with the
+    /// left button, one finger, or two fingers that swipe or twist) moves
+    /// the camera: from the end of the first frame its turn moves the camera
+    /// until the end of the frame the camera comes to rest, the last of its
+    /// inertia run out (a frame that moves the camera and reports
+    /// [`CameraStatusType::MoveEnd`]), whether or not a button or finger is
+    /// still down, so a drag paused past its inertia (`spin_duration`) ends
+    /// one motion and its next move starts another, a frame later at the
+    /// earliest. A wheel zoom or a programmatic move ends it, and none starts
+    /// in the frame of a programmatic move; a pinch keeps it, as two fingers
+    /// alternate between pinch and twist frames. While it lasts, the drawn
+    /// surface measured at the center of the view keeps the height it had
+    /// when the motion started (`navara_tile::ViewSurface`).
+    pub gesture_moving: bool,
     /// Without collision detection, a point the frontend measured that a
     /// zoom carried the camera past along its view ray: the surface behind
     /// the camera, which zoom scales with both ways while the camera stays on
@@ -383,6 +397,25 @@ impl CameraController {
         self.gesture_anchor_moved = true;
         self.surface_behind = None;
         self.sample_since_move = false;
+        self.gesture_moving = false;
+    }
+
+    /// Follows [`Self::gesture_moving`] at the end of a frame's step, with
+    /// `moving` whether any inertia is left and `interrupted` whether a
+    /// wheel zoom or a programmatic move moved the camera in the frame.
+    pub(crate) fn follow_gesture_motion(
+        &mut self,
+        inertia: &CameraInertia,
+        moving: bool,
+        interrupted: bool,
+    ) {
+        // Only a drag or a tilt sets the spin; a zoom or a translation clears it.
+        let turning = inertia.spin != Vec3::ZERO && inertia.spin_time < self.spin_duration;
+        if interrupted || !moving {
+            self.gesture_moving = false;
+        } else if turning {
+            self.gesture_moving = true;
+        }
     }
 
     /// Without collision detection, takes the sample's point as the surface
@@ -552,6 +585,7 @@ impl Default for CameraController {
             gesture_anchor_moved: false,
             gesture_anchor_left_view: false,
             camera_animating: false,
+            gesture_moving: false,
             surface_behind: None,
             sample_since_move: false,
             lift: 0.,

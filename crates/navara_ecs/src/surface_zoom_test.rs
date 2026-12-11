@@ -46,3 +46,62 @@ fn without_terrain_the_surface_zoom_is_the_camera_zoom() {
     }
     assert_eq!((met, missed), (10, 2));
 }
+
+/// Without terrain the surface a drag holds is sea level, the ellipsoid: the
+/// surface zoom stays the camera's zoom through a mouse drag and its
+/// inertia, with the camera and tile plugins running together, and the
+/// motion ends once the camera comes to rest.
+#[test]
+fn without_terrain_a_drag_keeps_the_surface_zoom_the_camera_zoom() {
+    use navara_input::{ButtonState, Input, MouseButton, MouseButtonInput, MouseMoveInput};
+    let mut app = crate::App::new();
+    app.resize(1280., 720., 1.);
+    app.update(0.);
+    app.change_camera(
+        Some(vec![138.6, 34.85, 5000.]),
+        Some(-25.),
+        Some(200.),
+        Some(0.),
+        None,
+    );
+    let mut now = 16.;
+    app.update(now);
+    let moving = |app: &mut crate::App| {
+        let world = app.app.world_mut();
+        world
+            .query::<&navara_camera::CameraController>()
+            .single(world)
+            .unwrap()
+            .gesture_moving
+    };
+    let button = |state| {
+        Input::MouseButton(MouseButtonInput {
+            button: MouseButton::Left,
+            state,
+        })
+    };
+    app.trigger_event(Input::MouseAnchor(MouseMoveInput { x: 0.9, y: 0.5 }));
+    app.trigger_event(button(ButtonState::Pressed));
+    let mut frames_moving = 0;
+    for frame in 0..90 {
+        if frame < 20 {
+            app.trigger_event(Input::MouseMove(MouseMoveInput {
+                x: 0.9 + 0.005 * frame as f32,
+                y: 0.5,
+            }));
+        } else if frame == 20 {
+            app.trigger_event(button(ButtonState::Released));
+        }
+        now += 16.;
+        app.update(now);
+        frames_moving += usize::from(moving(&mut app));
+        assert_eq!(
+            app.get_surface_zoom_level(Some(512.)),
+            app.get_zoom_level(Some(512.)),
+            "frame {frame}"
+        );
+        assert!(app.surface_zoom_settled(), "frame {frame}");
+    }
+    assert!(frames_moving > 20, "{frames_moving} frames held");
+    assert!(!moving(&mut app), "held after the camera came to rest");
+}

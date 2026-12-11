@@ -1238,10 +1238,14 @@ impl App {
     /// as [`Self::get_zoom_level`], with the distance to where the view ray
     /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
     /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
+    /// While a user's drag or tilt moves the camera, until it comes to rest,
+    /// the distance is to the height of the surface the motion started on
+    /// ([`navara_tile::ViewSurface`]).
     /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
     /// above the ellipsoid; below it, the depth is used where
     /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
-    /// where the view ray meets no surface.
+    /// where the view ray meets no surface, or, during such a motion, does
+    /// not meet that height.
     ///
     /// # Arguments
     /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.

@@ -262,7 +262,17 @@ The zoom a line's width refers to is `getSurfaceZoomLevel`, not the camera's
 zoom: it is measured to where the view ray meets the drawn terrain
 (`ViewSurface`, `crates/navara_tile/src/terrain/view_surface.rs`), so a line
 on a sea floor far below the camera, or seen from below the ellipsoid, keeps
-its width.
+its width. While a user's drag or tilt moves the camera
+(`CameraController::gesture_motion`: from its first move, through its
+inertia, to the frame the camera comes to rest), the zoom is measured to the
+height of the surface the motion started on instead. A pan in a valley would
+otherwise carry the view ray back and forth between the near floor and the
+far slopes, and re-bake the lines each time the zoom crossed a step. That
+height rises and falls with the collision lift, so a drag the lift carries
+over the slopes keeps its zoom too. The frame the camera comes to
+rest measures the drawn terrain again: that frame moves the camera, so the
+view renders it and re-bakes once. A wheel zoom or a programmatic move ends
+the hold, and a pinch keeps it.
 
 ## Scheme cases
 

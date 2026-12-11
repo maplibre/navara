@@ -1,6 +1,6 @@
 use bevy_ecs::prelude::*;
 use navara_buffer_store::BufferStore;
-use navara_camera::CameraMarker;
+use navara_camera::{CameraController, CameraMarker};
 use navara_core::{CRS, Extent, LngLat, Radians, Ray, WGS84_64, ray_ellipsoid};
 use navara_event_store::EventStore;
 use navara_math::{FloatType, Transform, Vec3};
@@ -20,6 +20,11 @@ pub struct SurfaceHit {
     pub distance: FloatType,
     /// Latitude (radians) of the point the distance is measured to.
     pub latitude: FloatType,
+    /// Height (meters above the ellipsoid) of the surface met.
+    pub(crate) height: FloatType,
+    /// Whether the camera lies below that surface, and [`Self::distance`] is
+    /// its depth from it.
+    pub(crate) under_ground: bool,
 }
 
 /// The drawn surface at the center of the view, measured by
@@ -28,8 +33,11 @@ pub struct SurfaceHit {
 pub struct ViewSurface {
     /// `None` where the view ray meets no surface.
     pub hit: Option<SurfaceHit>,
-    /// The camera pose and the exaggeration [`Self::hit`] was measured for.
+    /// The camera pose and the exaggeration the last measurement of the
+    /// drawn surface was made for.
     measured: Option<(Transform, TerrainExaggeration)>,
+    /// The collision lift ([`CameraController::lift`]) of that camera.
+    measured_lift: FloatType,
     /// Bounds of the points the measurement read the ground at.
     read_extent: Option<ReadBounds>,
     /// The terrain tiles the measurement read.
@@ -37,6 +45,20 @@ pub struct ViewSurface {
     /// The measurement passed over tiles whose heights it could not decode
     /// within its budget, and decoded others: the next frame measures again.
     incomplete: bool,
+    /// The surface held while a gesture moves the camera.
+    hold: Option<Hold>,
+}
+
+/// The surface held while a gesture moves the camera (see
+/// [`measure_view_surface`]).
+#[derive(Clone, Copy, Debug)]
+struct Hold {
+    /// The exaggeration it was measured with.
+    exaggeration: TerrainExaggeration,
+    /// The surface the motion started on, and the collision lift of the
+    /// camera it was measured for; `None` while it waits for a settled
+    /// measurement that meets one.
+    start: Option<(SurfaceHit, FloatType)>,
 }
 
 impl ViewSurface {
@@ -45,6 +67,16 @@ impl ViewSurface {
     /// [`measure_view_surface`]), which no engine event announces.
     pub fn settled(&self) -> bool {
         !self.incomplete
+    }
+
+    /// Measures the drawn surface for `camera`, raised by `lift`, afresh.
+    fn measure(&mut self, camera: &Transform, lift: FloatType, mut ground: DrawnGround) {
+        self.hit = view_surface_hit(camera, &mut ground);
+        self.measured = Some((*camera, ground.exaggeration));
+        self.measured_lift = lift;
+        self.read_extent = ReadBounds::of(&ground.points);
+        self.read_tiles = ground.tiles;
+        self.incomplete = ground.passed_over && ground.decoded;
     }
 }
 
@@ -90,6 +122,27 @@ const FIRST_SAMPLE: FloatType = 1.;
 /// tile it read lost its mesh, so a still view costs no height read. A height read
 /// fills the tile's height cache without marking the quadtree or the buffer
 /// store changed, so a measurement starts no traversal.
+///
+/// While a user's drag or tilt moves the camera
+/// ([`CameraController::gesture_moving`], from its first move until the
+/// camera comes to rest), the surface keeps the height of the one the
+/// motion started on, as measured for the camera of the frame before: the
+/// distance is to where the view ray meets that height (the ellipsoid
+/// offset to it), without reading the terrain, so ground the ray sweeps
+/// across does not make it jump. From below that height the ray meets it
+/// only where it rises to it, and a motion that started with the camera
+/// below the drawn ground keeps the camera's depth below it, as at rest;
+/// otherwise the ray meets nothing. The height rises and falls with the
+/// collision lift ([`CameraController::lift`]) since that measurement, as
+/// MapLibre raises the center elevation a gesture holds, so a drag the lift
+/// carries over the slopes keeps its distance; a lift the camera's pose
+/// takes in (a pinch's sample commits it) lowers the height again by that
+/// much. When that measurement met nothing, had not settled or no longer
+/// stands (a tile landed over the points it read, or lost its mesh, in the
+/// motion's first frame), and after an exaggeration change, the surface is
+/// measured as at rest until a settled measurement meets one, whose height
+/// it then keeps. The frame the motion ends measures the drawn surface
+/// again.
 #[allow(clippy::too_many_arguments)]
 pub fn measure_view_surface(
     mut surface: ResMut<ViewSurface>,
@@ -101,48 +154,121 @@ pub fn measure_view_surface(
     added_meshes: Query<&TileMeshMarker, Added<TileMeshMarker>>,
     meshes: Query<&TileMeshMarker>,
     mut removed_meshes: RemovedComponents<TileMeshMarker>,
-    cameras: Query<&Transform, With<CameraMarker>>,
+    cameras: Query<(&Transform, Option<&CameraController>), With<CameraMarker>>,
 ) {
-    let Some(camera) = cameras.iter().next() else {
+    let Some((camera, controller)) = cameras.iter().next() else {
         return;
     };
-    let pose = (*camera, *exaggeration);
+    let gesture_moving = controller.is_some_and(|controller| controller.gesture_moving);
+    let lift = controller.map_or(0., |controller| controller.lift);
+    let exaggeration = *exaggeration;
     let removed = removed_meshes.read().count() > 0;
-    let stale = surface.incomplete
-        || surface.measured != Some(pose)
-        || surface.read_extent.is_some_and(|read| {
-            landed_terrain_extents(&qt, &events, &added_meshes, &meshes)
-                .any(|landed| read.overlaps(&landed))
-        })
-        || (removed
-            && surface.read_tiles.iter().any(|&handle| {
-                !qt.qt
-                    .get(handle)
-                    .is_some_and(|tile| tile.cached_mesh_handle.is_some() && !tile.upsampled)
-            }));
-    if !stale {
-        return;
-    }
+    let tiles_changed = surface.read_extent.is_some_and(|read| {
+        landed_terrain_extents(&qt, &events, &added_meshes, &meshes)
+            .any(|landed| read.overlaps(&landed))
+    }) || (removed
+        && surface.read_tiles.iter().any(|&handle| {
+            !qt.qt
+                .get(handle)
+                .is_some_and(|tile| tile.cached_mesh_handle.is_some() && !tile.upsampled)
+        }));
+    let qt = qt.bypass_change_detection();
+    let buf = buf.bypass_change_detection();
 
-    let mut ground = DrawnGround {
-        qt: qt.bypass_change_detection(),
-        buf: buf.bypass_change_detection(),
-        requesters: &requesters,
-        exaggeration: *exaggeration,
-        points: Vec::new(),
-        tiles: Vec::new(),
-        decoding: Vec::new(),
-        decoded: false,
-        passed_over: false,
+    let released = if gesture_moving {
+        let kept = surface
+            .hold
+            .is_some_and(|hold| hold.exaggeration == exaggeration);
+        if !kept {
+            // The measurement of the frame before the motion's first move,
+            // which had none, while it stands for that frame's camera; after
+            // an exaggeration change it was made with another.
+            let standing = surface
+                .measured
+                .is_some_and(|(_, measured)| measured == exaggeration)
+                && !surface.incomplete
+                && !tiles_changed;
+            surface.hold = Some(Hold {
+                exaggeration,
+                start: surface
+                    .hit
+                    .filter(|_| standing)
+                    .map(|hit| (hit, surface.measured_lift)),
+            });
+        }
+        if let Some((start, start_lift)) = surface.hold.and_then(|hold| hold.start) {
+            surface.hit = held_hit(camera, &start, lift - start_lift);
+            return;
+        }
+        false
+    } else {
+        surface.hold.take().is_some()
     };
-    let hit = view_surface_hit(camera, &mut ground);
-    *surface = ViewSurface {
-        hit,
-        measured: Some(pose),
-        read_extent: ReadBounds::of(&ground.points),
-        read_tiles: ground.tiles,
-        incomplete: ground.passed_over && ground.decoded,
+
+    let stale = released
+        || surface.incomplete
+        || surface.measured != Some((*camera, exaggeration))
+        || tiles_changed;
+    if stale {
+        surface.measure(
+            camera,
+            lift,
+            DrawnGround::new(qt, buf, &requesters, exaggeration),
+        );
+    }
+    // A motion that waits holds the first surface a settled measurement meets.
+    let surface = &mut *surface;
+    if let Some(hold) = surface.hold.as_mut()
+        && hold.start.is_none()
+        && !surface.incomplete
+        && let Some(hit) = surface.hit
+    {
+        hold.start = Some((hit, surface.measured_lift));
+        surface.hit = held_hit(camera, &hit, lift - surface.measured_lift);
+    }
+}
+
+/// Where the view ray of `camera` meets the height of `start`, the surface a
+/// gesture motion started on, raised by `raised` (see
+/// [`measure_view_surface`]).
+fn held_hit(camera: &Transform, start: &SurfaceHit, raised: FloatType) -> Option<SurfaceHit> {
+    let ray = Ray {
+        origin: camera.transform_point(Vec3::ZERO),
+        direction: camera.forward().try_normalize()?,
     };
+    let height = start.height + raised;
+    let shell = WGS84_64.offset(height);
+    let met = ray_ellipsoid(&ray, shell);
+    let hit = |distance: FloatType| {
+        (distance.is_finite() && distance > 0.).then(|| SurfaceHit {
+            distance,
+            latitude: CRS::Geocentric
+                .to_lle(WGS84_64, ray.get_point(distance), 0.)
+                .lat
+                .val(),
+            height,
+            under_ground: false,
+        })
+    };
+    if met.start > 0. {
+        // From above the height: where the ray meets it, if it does.
+        return hit(met.start);
+    }
+    if start.under_ground {
+        let camera_lle = CRS::Geocentric.to_lle(WGS84_64, ray.origin, 0.);
+        let depth = height - camera_lle.height.val();
+        return (depth > 0.).then(|| SurfaceHit {
+            distance: depth,
+            latitude: camera_lle.lat.val(),
+            height,
+            under_ground: true,
+        });
+    }
+    // From below it, a ray that rises leaves it where it reaches the
+    // height; any other leaves it only past the far side of the globe.
+    let radii = Vec3::from_array(shell.one_over_radii);
+    let rises = (radii * ray.origin).dot(radii * ray.direction) > 0.;
+    if rises { hit(met.end) } else { None }
 }
 
 /// Where the view ray of `camera` first meets the drawn ground (see
@@ -165,6 +291,8 @@ fn view_surface_hit(camera: &Transform, ground: &mut DrawnGround) -> Option<Surf
                 return Some(SurfaceHit {
                     distance: below - height,
                     latitude: camera_lle.lat.val(),
+                    height: below,
+                    under_ground: true,
                 });
             }
             height - below
@@ -231,6 +359,8 @@ fn view_surface_hit(camera: &Transform, ground: &mut DrawnGround) -> Option<Surf
     Some(SurfaceHit {
         distance: far,
         latitude: crossing.lat.val(),
+        height: crossing.height.val(),
+        under_ground: false,
     })
 }
 
@@ -254,6 +384,8 @@ fn sea_level_hit(
             .to_lle(WGS84_64, ray.get_point(distance), 0.)
             .lat
             .val(),
+        height: sea_level,
+        under_ground: false,
     })
 }
 
@@ -317,7 +449,26 @@ struct DrawnGround<'a, 'w, 's, 'q> {
     passed_over: bool,
 }
 
-impl DrawnGround<'_, '_, '_, '_> {
+impl<'a, 'w, 's, 'q> DrawnGround<'a, 'w, 's, 'q> {
+    fn new(
+        qt: &'a mut TerrainTileQuadtree,
+        buf: &'a mut BufferStore,
+        requesters: &'a TileTerrainDataRequesterQuery<'w, 's, 'q>,
+        exaggeration: TerrainExaggeration,
+    ) -> Self {
+        Self {
+            qt,
+            buf,
+            requesters,
+            exaggeration,
+            points: Vec::new(),
+            tiles: Vec::new(),
+            decoding: Vec::new(),
+            decoded: false,
+            passed_over: false,
+        }
+    }
+
     /// The terrain tile drawn at `point`, with the lowest and highest ground
     /// in it; `None` where the surface there is flat at sea level: no terrain
     /// tile with its own mesh covers it, or the one that does has no terrain
@@ -411,8 +562,10 @@ mod tests {
     use super::*;
     use bevy_app::{App, Update};
     use martini::Martini;
-    use navara_camera::calc_camera_target_and_distance;
-    use navara_core::{Ellipsoid, TileRegion, TileXYZ, vec3_to_xyz, xyz_to_vec3};
+    use navara_camera::{CameraController, calc_camera_target_and_distance};
+    use navara_core::{
+        Ellipsoid, TileRegion, TileXYZ, WGS84_A_64, WGS84_B_64, vec3_to_xyz, xyz_to_vec3,
+    };
     use navara_geometry::{
         ReturnedConstructedTerrainMesh, UpsamplableTerrainGeometry, UpsampledTerrainGeometry,
     };
@@ -1180,6 +1333,278 @@ mod tests {
         assert_near(distance(&mut app), 20., 1e-6);
     }
 
+    /// Sets the camera's [`CameraController::gesture_moving`], giving the
+    /// camera a controller first when it has none.
+    fn set_moving(app: &mut App, moving: bool) {
+        let world = app.world_mut();
+        let camera = world
+            .query_filtered::<Entity, With<CameraMarker>>()
+            .single(world)
+            .unwrap();
+        if let Some(mut controller) = world.get_mut::<CameraController>(camera) {
+            controller.gesture_moving = moving;
+            return;
+        }
+        let mut controller = CameraController::default();
+        controller.gesture_moving = moving;
+        world.entity_mut(camera).insert(controller);
+    }
+
+    /// The distance along the view ray of `camera` to `height` as a motion
+    /// holds it: from outside the ellipsoid with its radii grown by
+    /// `height`, where the ray enters it; from inside, where the ray leaves
+    /// it if it rises; `None` otherwise.
+    fn to_height(camera: &Transform, height: FloatType) -> Option<FloatType> {
+        let radii = Vec3::new(
+            WGS84_A_64 + height,
+            WGS84_A_64 + height,
+            WGS84_B_64 + height,
+        );
+        let (o, d) = (camera.translation / radii, camera.forward() / radii);
+        let (a, b, c) = (d.dot(d), 2. * o.dot(d), o.dot(o) - 1.);
+        let discriminant = b * b - 4. * a * c;
+        if discriminant < 0. {
+            return None;
+        }
+        let root = discriminant.sqrt();
+        let (near, far) = ((-b - root) / (2. * a), (-b + root) / (2. * a));
+        if c > 0. {
+            (near > 0.).then_some(near)
+        } else {
+            (b > 0.).then_some(far)
+        }
+    }
+
+    /// Longitude (degrees) `meters` east of [`CLIFF_EDGE`].
+    fn east_of_edge(meters: FloatType) -> FloatType {
+        CLIFF_EDGE + meters / (111_320. * LAT.to_radians().cos())
+    }
+
+    /// A camera `height` meters up, `east` meters east of [`CLIFF_EDGE`],
+    /// looking west at `pitch`.
+    fn over_cliff(east: FloatType, height: FloatType, pitch: FloatType) -> Transform {
+        camera(east_of_edge(east), height, 270., pitch)
+    }
+
+    /// The valley case: a drag carries the view ray from the land on a
+    /// cliff over its edge, where it meets a floor 1,600 m lower. During the
+    /// motion the distance is to the height of the land the motion started
+    /// on, reading no heights; at rest it is measured again, once.
+    #[test]
+    fn during_a_motion_the_distance_is_to_the_height_it_started_on() {
+        let (mut app, reads) =
+            surface_app(over_cliff(500., 150., -25.), Some((cliff, (-1500., 100.))));
+        assert_near(distance(&mut app), 50. / 25_f64.to_radians().sin(), 2e-2);
+        set_moving(&mut app, true);
+        let read = reads.load(Ordering::Relaxed);
+        for east in [400., 300., 200., 100., 20.] {
+            let camera = over_cliff(east, 150., -25.);
+            move_camera(&mut app, camera);
+            assert_near(distance(&mut app), to_height(&camera, 100.).unwrap(), 2e-2);
+        }
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            read,
+            "a held frame read heights"
+        );
+
+        set_moving(&mut app, false);
+        assert_near(distance(&mut app), 1650. / 25_f64.to_radians().sin(), 1e-2);
+        assert_eq!(surface(&mut app).map(|(d, _)| d), fresh_distance(&mut app));
+        let read = reads.load(Ordering::Relaxed);
+        app.update();
+        app.update();
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            read,
+            "a still view read again"
+        );
+    }
+
+    fn fresh_distance(app: &mut App) -> Option<FloatType> {
+        fresh_measurement(app).map(|hit| hit.distance)
+    }
+
+    /// A motion that starts while the view ray meets no surface holds the
+    /// height of the first surface a measurement meets: looking above the
+    /// horizon, then down at the land, then over the cliff's edge.
+    #[test]
+    fn a_motion_started_on_no_surface_holds_the_first_surface_it_meets() {
+        let (mut app, _) = surface_app(over_cliff(500., 150., 10.), Some((cliff, (-1500., 100.))));
+        assert_eq!(distance(&mut app), None);
+        set_moving(&mut app, true);
+        assert_eq!(distance(&mut app), None);
+        move_camera(&mut app, over_cliff(500., 150., -25.));
+        assert_near(distance(&mut app), 50. / 25_f64.to_radians().sin(), 2e-2);
+        let camera = over_cliff(20., 150., -25.);
+        move_camera(&mut app, camera);
+        assert_near(distance(&mut app), to_height(&camera, 100.).unwrap(), 2e-2);
+    }
+
+    /// A tile landing over the points the last measurement read, in the
+    /// frame a motion starts, leaves that measurement standing for nothing:
+    /// the motion keeps the height of the surface measured with the tile,
+    /// a trough 3,600 m below the ellipsoid in place of a floor at 1,580 m.
+    #[test]
+    fn a_tile_landing_as_a_motion_starts_gives_it_the_surface_measured_with_it() {
+        let at = |north: FloatType| camera_at(138.6, LAT + north / 111_000., 20., 0., -90.);
+        let (mut app, _) = surface_app(at(0.), Some((floor, (FLOOR, FLOOR))));
+        assert_near(distance(&mut app), 1600., 1e-2);
+        set_root_terrain(&mut app, trough, -3600.);
+        let handle = root_handle(&app);
+        land(&mut app, handle);
+        set_moving(&mut app, true);
+        move_camera(&mut app, at(30.));
+        assert_near(distance(&mut app), 3620., 1e-2);
+        set_root_terrain(&mut app, floor, FLOOR);
+        move_camera(&mut app, at(60.));
+        assert_near(distance(&mut app), 3620., 1e-2);
+    }
+
+    /// A motion that starts while the measurement has not settled (heights
+    /// left to decode) follows the drawn surface until it settles, then
+    /// holds its height: over ground 1,000 m high that the measurement
+    /// reaches in a few frames, and then over sea level west of it.
+    #[test]
+    fn a_motion_started_before_the_measurement_settles_holds_the_settled_height() {
+        let transform = camera(138.6, 3000., 90., -5.);
+        let terrain = ShapedTerrain {
+            cache: true,
+            ..ShapedTerrain::new(ground_1000, (1000., 3200.))
+        };
+        let (mut app, _) = tiled_app(transform, terrain);
+        app.update();
+        assert!(!app.world().resource::<ViewSurface>().settled());
+        set_moving(&mut app, true);
+        for _ in 0..10 {
+            if app.world().resource::<ViewSurface>().settled() {
+                break;
+            }
+            app.update();
+        }
+        assert!(app.world().resource::<ViewSurface>().settled());
+        assert_near(
+            surface(&mut app).map(|(d, _)| d),
+            level_ground_distance(&transform, 1000.),
+            1e-2,
+        );
+        let west = camera(138.0, 3000., 90., -5.);
+        move_camera(&mut app, west);
+        assert_near(distance(&mut app), to_height(&west, 1000.).unwrap(), 1e-2);
+    }
+
+    /// Ground 100 m high west of [`CLIFF_EDGE`], rising 1 m per 10 m east
+    /// of it.
+    fn rising(lng: FloatType) -> FloatType {
+        let east = (lng - CLIFF_EDGE) * 111_320. * LAT.to_radians().cos();
+        100. + 0.1 * east.max(0.)
+    }
+
+    /// During a motion a view ray that misses the height held meets nothing,
+    /// though the drawn ground rises to meet it: from 50 m above the foot of
+    /// a slope, the ray meets the slope 88 m east, about 109 m high, and once
+    /// tilted above the horizon of that height (about 0.2 degrees down) it
+    /// meets the slope 490 m further but not the height held.
+    #[test]
+    fn during_a_motion_a_view_ray_past_the_held_height_meets_nothing() {
+        let at = |pitch| camera(CLIFF_EDGE, 150., 90., pitch);
+        let (mut app, _) = surface_app(at(-25.), Some((rising, (100., 5000.))));
+        assert_near(distance(&mut app), 88.3 / 25_f64.to_radians().cos(), 2e-2);
+        set_moving(&mut app, true);
+        for pitch in [-0.1, 0., 10.] {
+            move_camera(&mut app, at(pitch));
+            assert_eq!(distance(&mut app), None, "pitch {pitch}");
+        }
+        move_camera(&mut app, at(-25.));
+        assert_near(distance(&mut app), 88.3 / 25_f64.to_radians().cos(), 2e-2);
+    }
+
+    /// Below the height held, a view ray that rises meets it where it rises
+    /// to it, and one that does not meets nothing: looking up at the cliff's
+    /// face from 100 m above the floor, then moved along the face and
+    /// tilted down.
+    #[test]
+    fn below_the_held_height_only_a_rising_view_ray_meets_it() {
+        let at = |north: FloatType, pitch| {
+            camera_at(
+                east_of_edge(-1000.),
+                LAT + north / 111_000.,
+                -1400.,
+                90.,
+                pitch,
+            )
+        };
+        let (mut app, _) = surface_app(at(0., 5.), Some((cliff, (-1500., 100.))));
+        // The face is met where the ray has risen about 87 m.
+        assert_near(distance(&mut app), 1000. / 5_f64.to_radians().cos(), 2e-2);
+        set_moving(&mut app, true);
+        let camera = at(200., 5.);
+        move_camera(&mut app, camera);
+        let held = to_height(&camera, -1400. + 1000. * 5_f64.to_radians().tan()).unwrap();
+        assert_near(distance(&mut app), held, 2e-2);
+        move_camera(&mut app, at(200., -10.));
+        assert_eq!(distance(&mut app), None);
+    }
+
+    /// A motion that starts with the camera below the drawn ground under it
+    /// keeps its depth below the height held, whichever way it looks, as at
+    /// rest: from 50 m under the land, moved over the floor beyond the edge.
+    #[test]
+    fn a_motion_started_under_the_ground_keeps_its_depth() {
+        let (mut app, _) = surface_app(over_cliff(500., 50., -25.), Some((cliff, (-1500., 100.))));
+        assert_near(distance(&mut app), 50., 1e-6);
+        set_moving(&mut app, true);
+        for pitch in [-25., 30.] {
+            move_camera(&mut app, over_cliff(-500., 50., pitch));
+            assert_near(distance(&mut app), 50., 1e-6);
+        }
+    }
+
+    /// An exaggeration changed during a motion takes the height held again,
+    /// from the surface measured with it: straight down from 400 m over the
+    /// land, which an exaggeration of 2 raises to 200 m, then over the
+    /// floor.
+    #[test]
+    fn an_exaggeration_changed_during_a_motion_takes_the_height_again() {
+        let (mut app, _) = surface_app(over_cliff(500., 400., -90.), Some((cliff, (-1500., 100.))));
+        assert_near(distance(&mut app), 300., 1e-2);
+        set_moving(&mut app, true);
+        assert_near(distance(&mut app), 300., 1e-2);
+        *app.world_mut().resource_mut::<TerrainExaggeration>() = TerrainExaggeration::new(2., 0.);
+        assert_near(distance(&mut app), 200., 1e-2);
+        move_camera(&mut app, over_cliff(-500., 400., -90.));
+        assert_near(distance(&mut app), 200., 1e-2);
+    }
+
+    /// Sets the camera's [`CameraController::lift`], giving the camera a
+    /// controller first when it has none.
+    fn set_lift(app: &mut App, lift: FloatType) {
+        set_moving(app, false);
+        let world = app.world_mut();
+        let mut controllers = world.query::<&mut CameraController>();
+        controllers.single_mut(world).unwrap().lift = lift;
+    }
+
+    /// The collision lift raises the height held with the camera, as
+    /// MapLibre raises the center elevation a gesture holds: a camera lifted
+    /// 10 m when the motion starts and 40 m more as it passes over the edge
+    /// keeps its distance, and a lift that becomes part of the camera's pose
+    /// (a pinch's sample commits it) lowers the height back by that much.
+    #[test]
+    fn during_a_motion_the_held_height_rises_with_the_collision_lift() {
+        let (mut app, _) = surface_app(over_cliff(500., 160., -25.), Some((cliff, (-1500., 100.))));
+        set_lift(&mut app, 10.);
+        assert_near(distance(&mut app), 60. / 25_f64.to_radians().sin(), 2e-2);
+        set_moving(&mut app, true);
+        move_camera(&mut app, over_cliff(20., 200., -25.));
+        set_lift(&mut app, 50.);
+        set_moving(&mut app, true);
+        assert_near(distance(&mut app), 60. / 25_f64.to_radians().sin(), 2e-2);
+        set_lift(&mut app, 0.);
+        set_moving(&mut app, true);
+        assert_near(distance(&mut app), 110. / 25_f64.to_radians().sin(), 2e-2);
+    }
+
     /// A fresh measurement of the world as it stands: the camera, the
     /// exaggeration and the tiles.
     fn fresh_measurement(app: &mut App) -> Option<SurfaceHit> {
@@ -1188,17 +1613,7 @@ mod tests {
         let (mut qt, mut buf, requesters, exaggeration, cameras) =
             state.get_mut(app.world_mut()).unwrap();
         let camera = *cameras.single().unwrap();
-        let mut ground = DrawnGround {
-            qt: &mut qt,
-            buf: &mut buf,
-            requesters: &requesters,
-            exaggeration: *exaggeration,
-            points: Vec::new(),
-            tiles: Vec::new(),
-            decoding: Vec::new(),
-            decoded: false,
-            passed_over: false,
-        };
+        let mut ground = DrawnGround::new(&mut qt, &mut buf, &requesters, *exaggeration);
         view_surface_hit(&camera, &mut ground)
     }
 
@@ -1210,15 +1625,53 @@ mod tests {
         300.
     }
 
+    /// The distance along the view ray of `camera` to the height of
+    /// `start`, the surface a motion started on, as the motion holds it:
+    /// [`to_height`], and from inside the height, for a motion that started
+    /// under the ground, the camera's depth below it.
+    fn held_distance(camera: &Transform, start: &SurfaceHit) -> Option<FloatType> {
+        let radii = Vec3::new(
+            WGS84_A_64 + start.height,
+            WGS84_A_64 + start.height,
+            WGS84_B_64 + start.height,
+        );
+        let inside = (camera.translation / radii).length_squared() <= 1.;
+        if start.under_ground && inside {
+            let height = CRS::Geocentric
+                .to_lle(WGS84_64, camera.translation, 0.)
+                .height
+                .val();
+            return (start.height > height).then_some(start.height - height);
+        }
+        to_height(camera, start.height)
+    }
+
+    /// The surface a gesture motion holds, as the property below models it.
+    #[derive(Clone, Copy, Debug)]
+    enum ModelHold {
+        /// Waits for a settled measurement that meets a surface.
+        Waiting,
+        Held(SurfaceHit),
+    }
+
     /// Keeping the last measurement changes nothing: after any sequence of
-    /// camera moves (grazing ones included), tiles landing over the view or
-    /// elsewhere, tiles losing their mesh, exaggeration changes and frames
-    /// where nothing happens, the kept surface, once settled, equals a fresh
-    /// measurement. Most tiles fill a height cache on their first read and
-    /// some never do, so measurements run out of their decode budget and
-    /// settle over the following frames. 25 fixed seeds of 120 steps; each
-    /// kind of step is reached at least 100 times, and an unsettled
-    /// measurement at least 25 times.
+    /// camera moves (grazing ones and ones above the horizon included), tiles
+    /// landing over the view or elsewhere, tiles losing their mesh,
+    /// exaggeration changes, gesture
+    /// motions starting or ending and frames where nothing happens, the kept
+    /// surface, once settled, equals a fresh measurement outside a motion.
+    /// During one it is the distance to the height of the surface measured
+    /// for the camera before the motion's first move ([`held_distance`]), or,
+    /// while that met nothing, of the first surface a settled measurement
+    /// meets; an exaggeration change takes the height again from the surface
+    /// measured with it. A motion starts with a camera move, as a drag's
+    /// first frame moves the camera. Most tiles fill a height cache on their
+    /// first read and some never do, so measurements run out of their decode
+    /// budget and settle over the following frames. 25 fixed seeds of 120
+    /// steps; each kind of step is reached at least 100 times, an unsettled
+    /// measurement at least 25 times, a held distance at least 300 times, a
+    /// held view ray meeting nothing, a motion started on no surface and a
+    /// motion started under the ground at least 5 times each.
     #[test]
     fn the_kept_measurement_equals_a_fresh_one() {
         let grounds: [Ground; 4] = [
@@ -1228,9 +1681,13 @@ mod tests {
             (high, (FLOOR, 3000.)),
         ];
         // Steps of each kind: camera moves, landings, mesh losses,
-        // exaggeration changes, frames where nothing happens.
-        let mut reached = [0usize; 5];
+        // exaggeration changes, frames where nothing happens, motions
+        // starting or ending.
+        let mut reached = [0usize; 6];
         let mut unsettled = 0;
+        // Held distances checked, held rays meeting nothing, motions started
+        // on no surface, motions started under the ground.
+        let (mut held, mut held_none, mut waited, mut under) = (0, 0, 0, 0);
         for run in 0..25u64 {
             let mut seed: u64 = 0x5eed_1234_abcd_0001 ^ run.wrapping_mul(0x9e37_79b9_7f4a_7c15);
             let mut next = move || {
@@ -1245,6 +1702,17 @@ mod tests {
                     cache: next() < 0.85,
                     ..ShapedTerrain::new(height, range)
                 }
+            };
+            // One in ten looks above the horizon, at no surface.
+            let random_camera = |next: &mut dyn FnMut() -> FloatType| {
+                let (lng, height, heading) =
+                    (138.55 + 0.1 * next(), 20. + 5000. * next(), 360. * next());
+                let pitch = if next() < 0.1 {
+                    10.
+                } else {
+                    -2. - 88. * next() * next()
+                };
+                camera(lng, height, heading, pitch)
             };
             let (mut app, _) =
                 surface_app(camera(138.6, 200., 0., -30.), Some((cliff, (-1500., 100.))));
@@ -1263,19 +1731,20 @@ mod tests {
                     add_tile_with(&mut app, (x, y, 14), terrain);
                 }
             }
+            // The app runs a frame before the steps, as it does every frame
+            // from its start.
+            for _ in 0..20 {
+                app.update();
+                if app.world().resource::<ViewSurface>().settled() {
+                    break;
+                }
+            }
             let mut landed: Vec<(TileHandle, Entity)> = Vec::new();
+            let mut motion: Option<ModelHold> = None;
             for step in 0..120 {
-                let kind = match (next() * 5.) as usize {
+                let kind = match (next() * 6.) as usize {
                     0 => {
-                        move_camera(
-                            &mut app,
-                            camera(
-                                138.55 + 0.1 * next(),
-                                20. + 5000. * next(),
-                                360. * next(),
-                                -2. - 88. * next() * next(),
-                            ),
-                        );
+                        move_camera(&mut app, random_camera(&mut next));
                         0
                     }
                     1 => {
@@ -1310,7 +1779,25 @@ mod tests {
                     3 => {
                         *app.world_mut().resource_mut::<TerrainExaggeration>() =
                             TerrainExaggeration::new(0.5 + 2.5 * next(), -1000. + 2000. * next());
+                        // Taken again from the surface measured with it.
+                        if let Some(hold) = motion.as_mut() {
+                            *hold = ModelHold::Waiting;
+                        }
                         3
+                    }
+                    5 => {
+                        if motion.take().is_none() {
+                            // The camera has settled, so this measures what
+                            // the motion starts on without decoding.
+                            let start = fresh_measurement(&mut app);
+                            waited += usize::from(start.is_none());
+                            under += usize::from(start.is_some_and(|hit| hit.under_ground));
+                            let hold = start.map_or(ModelHold::Waiting, ModelHold::Held);
+                            motion = Some(hold);
+                            move_camera(&mut app, random_camera(&mut next));
+                        }
+                        set_moving(&mut app, motion.is_some());
+                        5
                     }
                     _ => 4,
                 };
@@ -1324,10 +1811,50 @@ mod tests {
                     app.update();
                 }
                 let kept = app.world().resource::<ViewSurface>().hit;
-                assert_eq!(kept, fresh_measurement(&mut app), "run {run}, step {step}");
+                let Some(hold) = motion.as_mut() else {
+                    assert_eq!(kept, fresh_measurement(&mut app), "run {run}, step {step}");
+                    continue;
+                };
+                if let ModelHold::Waiting = hold {
+                    // The first settled measurement that meets a surface.
+                    match fresh_measurement(&mut app) {
+                        Some(hit) => *hold = ModelHold::Held(hit),
+                        None => {
+                            assert_eq!(kept, None, "run {run}, step {step}: waiting");
+                            continue;
+                        }
+                    }
+                }
+                let ModelHold::Held(start) = *hold else {
+                    unreachable!()
+                };
+                let camera = app
+                    .world_mut()
+                    .query_filtered::<&Transform, With<CameraMarker>>()
+                    .single(app.world())
+                    .copied()
+                    .unwrap();
+                held += 1;
+                match (kept.map(|hit| hit.distance), held_distance(&camera, &start)) {
+                    (None, None) => held_none += 1,
+                    (Some(kept), Some(expected)) => assert!(
+                        (kept - expected).abs() <= 1e-6 * expected,
+                        "run {run}, step {step}: held {kept}, expected {expected}"
+                    ),
+                    (kept, expected) => {
+                        panic!("run {run}, step {step}: held {kept:?}, expected {expected:?}")
+                    }
+                }
             }
         }
         assert!(reached.iter().all(|&n| n >= 100), "{reached:?}");
         assert!(unsettled >= 25, "{unsettled} unsettled measurements");
+        eprintln!(
+            "steps {reached:?}, unsettled {unsettled}, held {held}, held meeting nothing {held_none}, started on no surface {waited}, started under the ground {under}"
+        );
+        assert!(
+            held >= 300 && held_none >= 5 && waited >= 5 && under >= 5,
+            "held {held}, held meeting nothing {held_none}, started on no surface {waited}, started under the ground {under}"
+        );
     }
 }
