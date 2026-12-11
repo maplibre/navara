@@ -66,20 +66,26 @@ impl TileCoords {
 
     /// The index of the tile within its level in Morton order: the bits of
     /// x, y and, in an octree, z interleaved.
+    /// Bits above `level` are ignored. `level` is at most 32 in a quadtree
+    /// and 21 in an octree, the most a `u64` index holds.
     pub fn morton_index(self, scheme: SubdivisionScheme) -> u64 {
-        let mut index = 0u64;
-        for bit in 0..self.level {
-            let (x, y, z) = (
-                u64::from((self.x >> bit) & 1),
-                u64::from((self.y >> bit) & 1),
-                u64::from((self.z >> bit) & 1),
-            );
-            index |= match scheme {
-                SubdivisionScheme::Quadtree => (x | (y << 1)) << (2 * bit),
-                SubdivisionScheme::Octree => (x | (y << 1) | (z << 2)) << (3 * bit),
-            };
+        debug_assert!(
+            self.level * scheme.bits_per_level() <= u64::BITS,
+            "a level-{} Morton index does not fit in a u64",
+            self.level
+        );
+        let mask = (1u64 << self.level.min(32)) - 1;
+        let (x, y, z) = (
+            u64::from(self.x) & mask,
+            u64::from(self.y) & mask,
+            u64::from(self.z) & mask,
+        );
+        match scheme {
+            SubdivisionScheme::Quadtree => spread_by_one(x) | (spread_by_one(y) << 1),
+            SubdivisionScheme::Octree => {
+                spread_by_two(x) | (spread_by_two(y) << 1) | (spread_by_two(z) << 2)
+            }
         }
-        index
     }
 
     /// Substitutes `{level}`, `{x}`, `{y}` and `{z}` in a template URI.
@@ -90,6 +96,30 @@ impl TileCoords {
             .replace("{y}", &self.y.to_string())
             .replace("{z}", &self.z.to_string())
     }
+}
+
+/// The low 32 bits of `v` with a zero between each two: CesiumJS
+/// `insertOneSpacing` over 64 bits.
+/// ref: https://github.com/CesiumGS/cesium/blob/068c05c/packages/engine/Source/Core/MortonOrder.js#L28-L34
+fn spread_by_one(v: u64) -> u64 {
+    let v = v & 0xFFFF_FFFF;
+    let v = (v | (v << 16)) & 0x0000_FFFF_0000_FFFF;
+    let v = (v | (v << 8)) & 0x00FF_00FF_00FF_00FF;
+    let v = (v | (v << 4)) & 0x0F0F_0F0F_0F0F_0F0F;
+    let v = (v | (v << 2)) & 0x3333_3333_3333_3333;
+    (v | (v << 1)) & 0x5555_5555_5555_5555
+}
+
+/// The low 21 bits of `v` with two zeros between each two: CesiumJS
+/// `insertTwoSpacing` over 64 bits.
+/// ref: https://github.com/CesiumGS/cesium/blob/068c05c/packages/engine/Source/Core/MortonOrder.js#L51-L57
+fn spread_by_two(v: u64) -> u64 {
+    let v = v & 0x1F_FFFF;
+    let v = (v | (v << 32)) & 0x001F_0000_0000_FFFF;
+    let v = (v | (v << 16)) & 0x001F_0000_FF00_00FF;
+    let v = (v | (v << 8)) & 0x100F_00F0_0F00_F00F;
+    let v = (v | (v << 4)) & 0x10C3_0C30_C30C_30C3;
+    (v | (v << 2)) & 0x1249_2492_4924_9249
 }
 
 /// Which elements of a bitstream are available.
@@ -562,6 +592,20 @@ mod tests {
         level_offset + path.iter().fold(0, |m, i| m * b + u64::from(*i))
     }
 
+    /// An octree index past level 21 needs more than 64 bits.
+    #[test]
+    #[cfg(debug_assertions)]
+    #[should_panic(expected = "does not fit in a u64")]
+    fn it_should_reject_an_octree_level_past_21() {
+        TileCoords {
+            level: 22,
+            x: 0,
+            y: 0,
+            z: 0,
+        }
+        .morton_index(OCT);
+    }
+
     proptest! {
         /// standard: 3D Tiles 1.1 §Availability
         #[test]
@@ -576,6 +620,26 @@ mod tests {
             let path: Vec<_> = path.iter().map(|i| i % b).collect();
             let coords = path.iter().fold(root, |c, i| c.child(*i));
             prop_assert_eq!(tile_index(scheme, root, coords), expected_index(scheme, &path));
+        }
+
+        /// The Morton index interleaves the bits of x, y and z, x lowest,
+        /// over the tile's level.
+        /// standard: 3D Tiles 1.1 §Availability
+        #[test]
+        fn it_should_interleave_the_bits_of_the_coordinates(
+            octree in any::<bool>(),
+            level in 0u32..=32,
+            x in any::<u32>(),
+            y in any::<u32>(),
+            z in any::<u32>(),
+        ) {
+            let (scheme, dims, level) = if octree { (OCT, 3, level.min(21)) } else { (QUAD, 2, level) };
+            let expected = (0..level).fold(0u64, |index, bit| {
+                [x, y, z][..dims as usize].iter().enumerate().fold(index, |index, (d, c)| {
+                    index | (u64::from((c >> bit) & 1) << (bit * dims + d as u32))
+                })
+            });
+            prop_assert_eq!(TileCoords { level, x, y, z }.morton_index(scheme), expected);
         }
 
         /// A malformed subtree is an error, never a panic.
