@@ -82,7 +82,12 @@ it `n/a: <reason>`; do not drop it silently.
    sources ([references/spec-sources.md](references/spec-sources.md)) of
    the standard specs involved, and the existing tests and models of the
    systems the change touches. A spec missing from spec-sources gets a row
-   in this change. The plan names what it read.
+   in this change. For a standard spec, look up the reference
+   implementation's unit tests for the feature: the cases ported from them
+   are conformance tests
+   ([references/test-selection.md](references/test-selection.md)), each set
+   a criterion row with the cases left out and why. The plan names what it
+   read.
 3. List assumptions and what is out of scope.
 4. List the **open decisions**: each design choice the user owns (public API
    shape, what a test should expect, trade-offs between criteria), with the
@@ -110,8 +115,10 @@ it `n/a: <reason>`; do not drop it silently.
    it later shows up as a deviation.
 
    Under it, `Read:` lists the spec-sources rows, support table rows,
-   tests and models and, when an option changes the public API,
-   api-design.md sections the plan relied on.
+   tests and models, the reference implementation's unit tests for the
+   feature (files at a pinned commit, or `reference tests: none, <why>`)
+   and, when an option changes the public API, api-design.md sections the
+   plan relied on.
 6. **Present the plan and end the turn**, written in the language the user
    writes in. Do not start stage 2 until the user approves it in a later
    message. A delegated agent whose brief says the
