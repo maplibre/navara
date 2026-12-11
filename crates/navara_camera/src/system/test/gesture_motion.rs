@@ -294,3 +294,25 @@ fn no_motion_starts_in_the_frame_of_a_programmatic_move() {
     rig.release_buttons();
     rig.run_to_rest();
 }
+
+/// With `spinDuration` (a public camera option) no longer than a frame, a
+/// continuous left drag moves the camera in every frame, and each frame it
+/// moves holds; the first frame without input, which has no inertia left,
+/// comes to rest and moves nothing.
+#[test]
+fn a_drag_holds_with_a_spin_duration_of_a_frame() {
+    let mut rig = ZoomRig::reporting_over_tokyo_bay(9500.);
+    rig.controller().spin_duration = 10.;
+    rig.hold_button(MouseButton::Left);
+    rig.frame(FRAME);
+    for frame in 0..5 {
+        let before = rig.camera();
+        rig.mouse_move([20., 0.]);
+        assert_ne!(rig.camera(), before, "frame {frame} moved nothing");
+        assert!(rig.moving(), "frame {frame} of the drag holds nothing");
+    }
+    let before = rig.camera();
+    rig.frame(FRAME);
+    assert!(!rig.moving(), "a frame without input");
+    assert_eq!(rig.camera(), before);
+}

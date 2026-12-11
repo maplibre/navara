@@ -49,8 +49,9 @@ fn without_terrain_the_surface_zoom_is_the_camera_zoom() {
 
 /// Without terrain the surface a drag holds is sea level, the ellipsoid: the
 /// surface zoom stays the camera's zoom through a mouse drag and its
-/// inertia, with the camera and tile plugins running together, and the
-/// motion ends once the camera comes to rest.
+/// inertia, with the camera and tile plugins running together. It is not
+/// settled while the drag holds it, and settles in the frame the motion
+/// ends, once the camera comes to rest.
 #[test]
 fn without_terrain_a_drag_keeps_the_surface_zoom_the_camera_zoom() {
     use navara_input::{ButtonState, Input, MouseButton, MouseButtonInput, MouseMoveInput};
@@ -100,7 +101,11 @@ fn without_terrain_a_drag_keeps_the_surface_zoom_the_camera_zoom() {
             app.get_zoom_level(Some(512.)),
             "frame {frame}"
         );
-        assert!(app.surface_zoom_settled(), "frame {frame}");
+        assert_eq!(
+            app.surface_zoom_settled(),
+            !moving(&mut app),
+            "frame {frame}"
+        );
     }
     assert!(frames_moving > 20, "{frames_moving} frames held");
     assert!(!moving(&mut app), "held after the camera came to rest");

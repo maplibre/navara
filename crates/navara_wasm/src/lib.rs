@@ -1081,9 +1081,9 @@ impl Core {
     }
 
     /// Whether `getSurfaceZoomLevel` is final for the camera and terrain as
-    /// they are. While it is not, the next update measures again without
-    /// emitting an event: a view that renders on change asks for another
-    /// frame.
+    /// they are. While it is not, a later update measures again possibly
+    /// without emitting an event (the next one, or the one that ends a drag
+    /// or tilt's hold): a view that renders on change asks for another frame.
     #[wasm_bindgen(js_name = isSurfaceZoomSettled)]
     pub fn is_surface_zoom_settled(&self) -> bool {
         self.app.surface_zoom_settled()

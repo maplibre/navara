@@ -1279,8 +1279,9 @@ impl App {
     }
 
     /// Whether [`Self::get_surface_zoom_level`] is final for the camera and
-    /// terrain as they are. While it is not, the next update measures the
-    /// surface again without emitting an event, so a frontend that renders on
+    /// terrain as they are. While it is not, a later update measures the
+    /// surface again possibly without emitting an event (the next one, or the
+    /// one that ends a drag or tilt's hold), so a frontend that renders on
     /// change asks for another frame to read it.
     pub fn surface_zoom_settled(&self) -> bool {
         self.app

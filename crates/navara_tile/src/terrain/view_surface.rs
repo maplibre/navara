@@ -28,15 +28,18 @@ pub struct SurfaceHit {
 }
 
 /// The drawn surface at the center of the view, measured by
-/// [`measure_view_surface`].
+/// [`measure_view_surface`]; while a user's drag or tilt moves the camera,
+/// the height of the one the motion started on.
 #[derive(Resource, Default, Debug)]
 pub struct ViewSurface {
-    /// `None` where the view ray meets no surface.
+    /// Where the view ray meets the drawn surface, or, while a drag or tilt
+    /// moves the camera, the height held; `None` where it meets neither.
     pub hit: Option<SurfaceHit>,
     /// The camera pose and the exaggeration the last measurement of the
     /// drawn surface was made for.
     measured: Option<(Transform, TerrainExaggeration)>,
-    /// The collision lift ([`CameraController::lift`]) of that camera.
+    /// How far the collision lift had moved that camera up
+    /// ([`CameraController::lifted`]).
     measured_lift: FloatType,
     /// Bounds of the points the measurement read the ground at.
     read_extent: Option<ReadBounds>,
@@ -64,16 +67,19 @@ struct Hold {
 impl ViewSurface {
     /// Whether [`Self::hit`] is final for the camera and terrain as they
     /// are: `false` while the next frame measures again (see
-    /// [`measure_view_surface`]), which no engine event announces.
+    /// [`measure_view_surface`]), which no engine event announces, and while
+    /// a gesture motion holds the height, as the frame the motion ends in
+    /// measures the drawn surface again and may move no camera.
     pub fn settled(&self) -> bool {
-        !self.incomplete
+        !self.incomplete && self.hold.is_none()
     }
 
-    /// Measures the drawn surface for `camera`, raised by `lift`, afresh.
-    fn measure(&mut self, camera: &Transform, lift: FloatType, mut ground: DrawnGround) {
+    /// Measures the drawn surface for `camera`, which the collision lift
+    /// moved up by `lifted` in all, afresh.
+    fn measure(&mut self, camera: &Transform, lifted: FloatType, mut ground: DrawnGround) {
         self.hit = view_surface_hit(camera, &mut ground);
         self.measured = Some((*camera, ground.exaggeration));
-        self.measured_lift = lift;
+        self.measured_lift = lifted;
         self.read_extent = ReadBounds::of(&ground.points);
         self.read_tiles = ground.tiles;
         self.incomplete = ground.passed_over && ground.decoded;
@@ -132,17 +138,18 @@ const FIRST_SAMPLE: FloatType = 1.;
 /// across does not make it jump. From below that height the ray meets it
 /// only where it rises to it, and a motion that started with the camera
 /// below the drawn ground keeps the camera's depth below it, as at rest;
-/// otherwise the ray meets nothing. The height rises and falls with the
-/// collision lift ([`CameraController::lift`]) since that measurement, as
-/// MapLibre raises the center elevation a gesture holds, so a drag the lift
-/// carries over the slopes keeps its distance; a lift the camera's pose
-/// takes in (a pinch's sample commits it) lowers the height again by that
-/// much. When that measurement met nothing, had not settled or no longer
-/// stands (a tile landed over the points it read, or lost its mesh, in the
-/// motion's first frame), and after an exaggeration change, the surface is
-/// measured as at rest until a settled measurement meets one, whose height
-/// it then keeps. The frame the motion ends measures the drawn surface
-/// again.
+/// otherwise the ray meets nothing. The height rises and falls as the
+/// collision lift has moved the camera since that measurement
+/// ([`CameraController::lifted`]), as MapLibre raises the center elevation a
+/// gesture holds, so a drag the lift carries over the slopes keeps its
+/// distance; a commit of the lift into the camera's pose moves no camera and
+/// leaves the height as it is. When that measurement met nothing, had not
+/// settled or no longer stands (a tile landed over the points it read, or
+/// lost its mesh, in the motion's first frame), and after an exaggeration
+/// change, the surface is measured as at rest until a settled measurement
+/// meets one, whose height it then keeps. The frame the motion ends measures
+/// the drawn surface again; until then the surface is not
+/// [settled](ViewSurface::settled).
 #[allow(clippy::too_many_arguments)]
 pub fn measure_view_surface(
     mut surface: ResMut<ViewSurface>,
@@ -160,7 +167,7 @@ pub fn measure_view_surface(
         return;
     };
     let gesture_moving = controller.is_some_and(|controller| controller.gesture_moving);
-    let lift = controller.map_or(0., |controller| controller.lift);
+    let lifted = controller.map_or(0., |controller| controller.lifted());
     let exaggeration = *exaggeration;
     let removed = removed_meshes.read().count() > 0;
     let tiles_changed = surface.read_extent.is_some_and(|read| {
@@ -197,7 +204,7 @@ pub fn measure_view_surface(
             });
         }
         if let Some((start, start_lift)) = surface.hold.and_then(|hold| hold.start) {
-            surface.hit = held_hit(camera, &start, lift - start_lift);
+            surface.hit = held_hit(camera, &start, lifted - start_lift);
             return;
         }
         false
@@ -212,7 +219,7 @@ pub fn measure_view_surface(
     if stale {
         surface.measure(
             camera,
-            lift,
+            lifted,
             DrawnGround::new(qt, buf, &requesters, exaggeration),
         );
     }
@@ -224,7 +231,7 @@ pub fn measure_view_surface(
         && let Some(hit) = surface.hit
     {
         hold.start = Some((hit, surface.measured_lift));
-        surface.hit = held_hit(camera, &hit, lift - surface.measured_lift);
+        surface.hit = held_hit(camera, &hit, lifted - surface.measured_lift);
     }
 }
 
@@ -723,6 +730,15 @@ mod tests {
     /// The tile app with a camera at `transform` and, with `terrain`, the
     /// root tile drawn with a mesh of that ground. Returns the height reads.
     fn surface_app(transform: Transform, terrain: Option<Ground>) -> (App, Arc<AtomicUsize>) {
+        let (mut app, reads) = terrain_app(terrain);
+        app.world_mut().spawn((CameraMarker, transform));
+        app.add_systems(Update, measure_view_surface);
+        (app, reads)
+    }
+
+    /// The app of [`surface_app`] without a camera or systems: the root tile
+    /// drawn with a mesh of `terrain`. Returns its height reads.
+    fn terrain_app(terrain: Option<Ground>) -> (App, Arc<AtomicUsize>) {
         let mut app = App::new();
         app.init_resource::<EventStore>()
             .init_resource::<BufferStore>()
@@ -748,10 +764,15 @@ mod tests {
             });
         }
         app.insert_resource(qt);
-        app.world_mut().spawn((CameraMarker, transform));
-        app.init_resource::<ViewSurface>()
-            .add_systems(Update, measure_view_surface);
+        app.init_resource::<ViewSurface>();
         (app, reads)
+    }
+
+    /// Whether the last measurement of the drawn surface decoded every
+    /// height it needed (see [`ViewSurface::settled`], which a hold makes
+    /// false too).
+    fn complete(app: &App) -> bool {
+        !app.world().resource::<ViewSurface>().incomplete
     }
 
     /// Where the view ray meets the drawn surface: its distance and latitude
@@ -1474,15 +1495,15 @@ mod tests {
         };
         let (mut app, _) = tiled_app(transform, terrain);
         app.update();
-        assert!(!app.world().resource::<ViewSurface>().settled());
+        assert!(!complete(&app));
         set_moving(&mut app, true);
         for _ in 0..10 {
-            if app.world().resource::<ViewSurface>().settled() {
+            if complete(&app) {
                 break;
             }
             app.update();
         }
-        assert!(app.world().resource::<ViewSurface>().settled());
+        assert!(complete(&app));
         assert_near(
             surface(&mut app).map(|(d, _)| d),
             level_ground_distance(&transform, 1000.),
@@ -1588,21 +1609,162 @@ mod tests {
     /// The collision lift raises the height held with the camera, as
     /// MapLibre raises the center elevation a gesture holds: a camera lifted
     /// 10 m when the motion starts and 40 m more as it passes over the edge
-    /// keeps its distance, and a lift that becomes part of the camera's pose
-    /// (a pinch's sample commits it) lowers the height back by that much.
+    /// keeps its distance, and so does one the lift lowers again. While the
+    /// height is held, the surface is not settled: the frame the motion ends
+    /// in measures again and may move no camera.
     #[test]
     fn during_a_motion_the_held_height_rises_with_the_collision_lift() {
         let (mut app, _) = surface_app(over_cliff(500., 160., -25.), Some((cliff, (-1500., 100.))));
         set_lift(&mut app, 10.);
         assert_near(distance(&mut app), 60. / 25_f64.to_radians().sin(), 2e-2);
+        assert!(app.world().resource::<ViewSurface>().settled());
         set_moving(&mut app, true);
         move_camera(&mut app, over_cliff(20., 200., -25.));
         set_lift(&mut app, 50.);
         set_moving(&mut app, true);
         assert_near(distance(&mut app), 60. / 25_f64.to_radians().sin(), 2e-2);
+        assert!(!app.world().resource::<ViewSurface>().settled());
+        move_camera(&mut app, over_cliff(20., 150., -25.));
         set_lift(&mut app, 0.);
         set_moving(&mut app, true);
-        assert_near(distance(&mut app), 110. / 25_f64.to_radians().sin(), 2e-2);
+        assert_near(distance(&mut app), 60. / 25_f64.to_radians().sin(), 2e-2);
+        set_moving(&mut app, false);
+        app.update();
+        assert!(app.world().resource::<ViewSurface>().settled());
+    }
+
+    /// The pose the camera's step asks for in the next frame, put in place
+    /// between `remove_lift` and the ground sample, as the step does.
+    #[derive(Resource, Default)]
+    struct Step(Option<Transform>);
+
+    fn step(mut asked: ResMut<Step>, mut cameras: Query<&mut Transform, With<CameraMarker>>) {
+        if let Some(pose) = asked.0.take() {
+            *cameras.single_mut().unwrap() = pose;
+        }
+    }
+
+    /// The cliff's tile app with the camera's collision systems around a
+    /// step, in the order the app runs them: the lift taken off (or
+    /// committed), the step, the ground under the pose sampled, the lift
+    /// taken again, then the measurement. The camera, asked for at `asked`,
+    /// keeps a clearance of 50 m (its near plane).
+    fn lifting_app(asked: Transform) -> App {
+        use navara_camera::{
+            CameraEvent, CameraFrustum, CameraGround, CameraStatus, Orbit, apply_lift, remove_lift,
+        };
+        let (mut app, _) = terrain_app(Some((cliff, (-1500., 100.))));
+        let mut controller = CameraController::default();
+        controller.auto_adjust_near_far = false;
+        app.world_mut().spawn((
+            CameraMarker,
+            asked,
+            controller,
+            Orbit::default(),
+            CameraGround::default(),
+            CameraFrustum::new(&asked, 50., 1e6, 50_f64.to_radians(), 1.),
+            CameraStatus::default(),
+        ));
+        app.init_resource::<Step>()
+            .add_message::<CameraEvent>()
+            .add_systems(
+                Update,
+                (
+                    remove_lift,
+                    step,
+                    super::super::system::sample_camera_ground,
+                    apply_lift,
+                    measure_view_surface,
+                )
+                    .chain(),
+            );
+        app
+    }
+
+    /// Runs a frame of [`lifting_app`] whose step asks for `asked`, if any;
+    /// returns the distance measured and the camera shown.
+    fn lifting_frame(app: &mut App, asked: Option<Transform>) -> (Option<FloatType>, Transform) {
+        app.world_mut().resource_mut::<Step>().0 = asked;
+        let distance = distance(app);
+        let shown = *app
+            .world_mut()
+            .query_filtered::<&Transform, With<CameraMarker>>()
+            .single(app.world())
+            .unwrap();
+        (distance, shown)
+    }
+
+    /// The sample an input carries (a mouse down, a touch start, a pinch
+    /// move), which commits the lift in the next frame.
+    fn send_sample(app: &mut App) {
+        let world = app.world_mut();
+        let mut cameras =
+            world.query_filtered::<(&Transform, &mut CameraController), With<CameraMarker>>();
+        let (camera, mut controller) = cameras.single_mut(world).unwrap();
+        let camera = *camera;
+        controller.set_terrain_sample(None, &camera);
+    }
+
+    /// With the real collision systems: a camera asked for 60 m up over land
+    /// 100 m high is shown lifted to 150 m. A mouse down's sample commits
+    /// that lift while the camera is at rest, moving no camera, and the drag
+    /// that follows (20 m along the land, then over the floor beyond the
+    /// edge) holds the height of the land, 100 m: a commit never changes
+    /// the height held.
+    #[test]
+    fn a_lift_committed_before_a_motion_keeps_the_held_height() {
+        let held = 50. / 25_f64.to_radians().sin();
+        let mut app = lifting_app(over_cliff(500., 60., -25.));
+        let (measured, shown) = lifting_frame(&mut app, None);
+        assert!(
+            (height_of(&shown) - 150.).abs() < 1e-6,
+            "{}",
+            height_of(&shown)
+        );
+        assert_near(measured, held, 2e-2);
+        send_sample(&mut app);
+        let (measured, committed) = lifting_frame(&mut app, None);
+        assert_eq!(committed, shown, "the commit moved the camera");
+        assert_near(measured, held, 2e-2);
+        set_moving(&mut app, true);
+        for east in [480., -500.] {
+            let (measured, _) = lifting_frame(&mut app, Some(over_cliff(east, 150., -25.)));
+            assert_near(measured, held, 2e-2);
+        }
+    }
+
+    /// With the real collision systems, during a drag that starts lifted 90
+    /// m over the land: the lift that comes off over the floor beyond the
+    /// edge lowers the camera, and the height held with it; the lift taken
+    /// again back on the land raises both; a pinch's sample that commits
+    /// the lift mid-motion moves no camera and leaves the height held as it
+    /// was. The distance stays the one the drag started with throughout.
+    #[test]
+    fn during_a_motion_the_held_height_follows_only_the_lift_that_moves_the_camera() {
+        let held = 50. / 25_f64.to_radians().sin();
+        let mut app = lifting_app(over_cliff(500., 60., -25.));
+        assert_near(lifting_frame(&mut app, None).0, held, 2e-2);
+        set_moving(&mut app, true);
+        for (east, shown_height) in [(480., 150.), (-500., 60.), (480., 150.)] {
+            let (measured, shown) = lifting_frame(&mut app, Some(over_cliff(east, 60., -25.)));
+            assert!(
+                (height_of(&shown) - shown_height).abs() < 1e-6,
+                "{east} m east: shown at {} m",
+                height_of(&shown)
+            );
+            assert_near(measured, held, 2e-2);
+        }
+        send_sample(&mut app);
+        let (measured, shown) = lifting_frame(&mut app, None);
+        assert!((height_of(&shown) - 150.).abs() < 1e-6);
+        assert_near(measured, held, 2e-2);
+    }
+
+    fn height_of(camera: &Transform) -> FloatType {
+        CRS::Geocentric
+            .to_lle(WGS84_64, camera.translation, 0.)
+            .height
+            .val()
     }
 
     /// A fresh measurement of the world as it stands: the camera, the
@@ -1804,13 +1966,20 @@ mod tests {
                 reached[kind] += 1;
                 app.update();
                 let mut frames = 0;
-                while !app.world().resource::<ViewSurface>().settled() {
+                while !complete(&app) {
                     unsettled += 1;
                     frames += 1;
                     assert!(frames < 20, "run {run}, step {step}: never settles");
                     app.update();
                 }
                 let kept = app.world().resource::<ViewSurface>().hit;
+                // The frame a motion ends in may move no camera, so a held
+                // surface is not final.
+                assert_eq!(
+                    app.world().resource::<ViewSurface>().settled(),
+                    motion.is_none(),
+                    "run {run}, step {step}: settled"
+                );
                 let Some(hold) = motion.as_mut() else {
                     assert_eq!(kept, fresh_measurement(&mut app), "run {run}, step {step}");
                     continue;

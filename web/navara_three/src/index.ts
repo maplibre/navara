@@ -2559,7 +2559,8 @@ export default class ThreeView<
     this._tileTextureCompositor.setLineZoom(
       this._core?.getSurfaceZoomLevel(512),
     );
-    // The engine measures it again in the next update, which emits nothing.
+    // The engine measures it again in a later update that may emit nothing:
+    // the next one, or the one that ends a drag or tilt's hold.
     if (this._core && !this._core.isSurfaceZoomSettled()) {
       this._scheduleLineFrame();
     }

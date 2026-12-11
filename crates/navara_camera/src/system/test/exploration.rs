@@ -71,7 +71,8 @@
 //! - `gesture_motion_ends_at_rest`: no gesture motion
 //!   (`CameraController::gesture_moving`) outlasts the frame the last
 //!   inertia (spin, zoom or translation) runs out in, buttons or fingers
-//!   down or not.
+//!   down or not (with the default inertia, longer than a frame, which a
+//!   drag or tilt frame always leaves running).
 //! - `gesture_motion_ends_on_a_wheel_or_a_programmatic_move`: a frame that
 //!   carries a wheel event, or that a translation, a camera event other than
 //!   a drag or a follow switched off, or a flight moved the camera in, ends
