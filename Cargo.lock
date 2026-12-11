@@ -51,6 +51,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "approx"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b26ef1abb587d09002f7f3167b3fffc877cbcbb4639fb6c1a701579b4510757a"
+dependencies = [
+ "paste",
+]
+
+[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -306,7 +315,7 @@ version = "0.20.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "17b8450e5d05ddd0cbba76e439c769f030a354a685630b919301071943487294"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "bevy_reflect",
  "derive_more",
  "glam 0.33.12",
@@ -1018,7 +1027,7 @@ version = "0.7.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c180387602f8ab649c98dd5e9540e42cdb40a62455fc4790f4d80e15d31daac5"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "num-traits",
  "rstar 0.10.0",
  "rstar 0.11.0",
@@ -1614,7 +1623,7 @@ dependencies = [
 name = "martini"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "image",
  "navara_math",
 ]
@@ -1715,7 +1724,7 @@ version = "0.34.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df76ea0ff5c7e6b88689085804d6132ded0ddb9de5ca5b8aeb9eeadc0508a70a"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "glam 0.14.0",
  "glam 0.15.2",
  "glam 0.16.0",
@@ -1758,7 +1767,7 @@ dependencies = [
 name = "navara_b3dm"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "binrw",
  "navara_bin",
  "navara_glb",
@@ -1792,7 +1801,7 @@ dependencies = [
 name = "navara_camera"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_app",
  "bevy_ecs",
  "bevy_input",
@@ -1810,7 +1819,7 @@ dependencies = [
 name = "navara_cesium3dtiles"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -1866,7 +1875,7 @@ dependencies = [
 name = "navara_core"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_ecs",
  "bevy_log",
  "navara_math",
@@ -1968,7 +1977,7 @@ dependencies = [
 name = "navara_feature"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -2082,7 +2091,7 @@ dependencies = [
 name = "navara_geojson_vt"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "geojson",
  "navara_quadtree",
  "proptest",
@@ -2095,7 +2104,7 @@ dependencies = [
 name = "navara_geometry"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_ecs",
  "bevy_log",
  "earcutr",
@@ -2111,7 +2120,7 @@ dependencies = [
 name = "navara_glb"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "binrw",
  "navara_bin",
  "serde",
@@ -2184,7 +2193,7 @@ dependencies = [
 name = "navara_math"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_ecs",
  "bevy_math",
  "bevy_transform",
@@ -2269,7 +2278,7 @@ dependencies = [
 name = "navara_occluder"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -2319,7 +2328,7 @@ dependencies = [
 name = "navara_pnts"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "binrw",
  "navara_bin",
  "serde",
@@ -2330,7 +2339,7 @@ dependencies = [
 name = "navara_property"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "serde",
  "serde_json",
 ]
@@ -2404,7 +2413,7 @@ dependencies = [
 name = "navara_tile_component"
 version = "0.1.0"
 dependencies = [
- "approx",
+ "approx 0.7.0",
  "bevy_app",
  "bevy_ecs",
  "bevy_log",
@@ -3391,7 +3400,7 @@ version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c99284beb21666094ba2b75bbceda012e610f5479dfcc2d6e2426f53197ffd95"
 dependencies = [
- "approx",
+ "approx 0.5.1",
  "num-complex",
  "num-traits",
  "paste",
