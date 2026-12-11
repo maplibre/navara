@@ -262,8 +262,9 @@ pub struct CameraController {
     /// `spin_duration` no longer than a frame, the frame after the last
     /// input, which moves nothing), whether or not a button or finger is
     /// still down, so a drag paused past its inertia ends one motion and its
-    /// next move starts another, a frame later at the earliest. A wheel zoom or a programmatic move ends it, and none starts
-    /// in the frame of a programmatic move; a pinch keeps it, as two fingers
+    /// next move starts another, a frame later at the earliest. A wheel zoom
+    /// or a programmatic move ends it, and none starts in the frame of a
+    /// programmatic move; a pinch keeps it, as two fingers
     /// alternate between pinch and twist frames. While it lasts, the drawn
     /// surface measured at the center of the view keeps the height it had
     /// when the motion started (`navara_tile::ViewSurface`).
