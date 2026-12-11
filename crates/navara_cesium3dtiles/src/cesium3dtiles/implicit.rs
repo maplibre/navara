@@ -310,23 +310,6 @@ mod tests {
         TileCoords { level, x, y, z }
     }
 
-    fn assert_close(actual: &[f64], expected: &[f64]) {
-        for (a, e) in actual.iter().zip(expected) {
-            assert!((a - e).abs() < 1e-12, "{actual:?} != {expected:?}");
-        }
-    }
-
-    /// standard: 3D Tiles 1.1 §Implicit Tiling, Subdivision Rules
-    #[test]
-    fn it_should_subdivide_a_region_by_level() {
-        let root = [-PI, -PI / 2., PI, PI / 2., 0., 1000.];
-        let quad = subdivide_region(root, 0.25, coords(2, 1, 3, 0), false);
-        assert_close(&quad, &[-PI / 2., PI / 4., 0., PI / 2., 0., 1000.]);
-        let oct = subdivide_region(root, 0.25, coords(2, 1, 3, 2), true);
-        assert_close(&oct, &[-PI / 2., PI / 4., 0., PI / 2., 500., 750.]);
-        assert_eq!(subdivide_region(root, 1., TileCoords::ROOT, true), root);
-    }
-
     /// The eastmost tile of a global region ends at π at every level,
     /// where `west + width` can round past it.
     #[test]
@@ -341,14 +324,6 @@ mod tests {
                 "level {level}: {west} {east}"
             );
         }
-    }
-
-    #[test]
-    fn it_should_subdivide_a_region_across_the_antimeridian() {
-        let root = [3., 0., -3., 0.1, 0., 10.];
-        let width = (2. * PI - 6.) / 2.;
-        let [west, _, east, ..] = subdivide_region(root, 0.5, coords(1, 1, 0, 0), false);
-        assert_close(&[west, east], &[wrap_longitude(3. + width), -3.]);
     }
 
     /// A tile at level `l` has the root's error over `2^l`, the root's
@@ -431,15 +406,161 @@ mod tests {
         assert_eq!(child_placeholder.contents[0].uri, "s/3.0.0.subtree");
         assert_eq!(child_placeholder.geometric_error, 12.5);
     }
+}
 
-    /// standard: 3D Tiles 1.1 §Implicit Tiling, Subdivision Rules
+/// Cases ported from the CesiumJS spec (Apache-2.0), with their inputs and
+/// expected values:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Scene/Implicit3DTileContentSpec.js>
+/// Cases of what Navara does not do (S2, metadata semantics, releasing
+/// tiles, argument checks) are not ported.
+#[cfg(test)]
+mod cesium_specs {
+    use navara_parser::cesium3dtiles::implicit::Availability;
+
+    use super::*;
+
+    fn coords(level: u32, x: u32, y: u32, z: u32) -> TileCoords {
+        TileCoords { level, x, y, z }
+    }
+
+    fn assert_close(actual: &[f64], expected: &[f64], epsilon: f64) {
+        for (a, e) in actual.iter().zip(expected) {
+            assert!((a - e).abs() <= epsilon, "{actual:?} != {expected:?}");
+        }
+    }
+
+    /// `deriveBoundingBox(box, level, x, y, z)`.
+    fn derive_box(box_: [f64; 12], level: u32, x: u32, y: u32, z: Option<u32>) -> [f64; 12] {
+        let at = coords(level, x, y, z.unwrap_or(0));
+        subdivide_box(box_, 0.5f64.powi(level as i32), at, z.is_some())
+    }
+
+    /// `deriveBoundingRegion(region, level, x, y, z)`.
+    fn derive_region(region: [f64; 6], level: u32, x: u32, y: u32, z: Option<u32>) -> [f64; 6] {
+        let at = coords(level, x, y, z.unwrap_or(0));
+        subdivide_region(region, 0.5f64.powi(level as i32), at, z.is_some())
+    }
+
+    /// `_deriveBoundingBox`: "subdivides like a quadtree if z is not
+    /// given", "subdivides like an octree if z is given" and "handles
+    /// rotation and non-uniform scaling correctly".
     #[test]
-    fn it_should_subdivide_a_box_by_level() {
-        // Centered at (1, 2, 3), half axes 4, 6 and 8 along x, y and z.
-        let root = [1., 2., 3., 4., 0., 0., 0., 6., 0., 0., 0., 8.];
-        let quad = subdivide_box(root, 0.5, coords(1, 1, 0, 0), false);
-        assert_close(&quad, &[3., -1., 3., 2., 0., 0., 0., 3., 0., 0., 0., 8.]);
-        let oct = subdivide_box(root, 0.25, coords(2, 0, 3, 1), true);
-        assert_close(&oct, &[-2., 6.5, 1., 1., 0., 0., 0., 1.5, 0., 0., 0., 2.]);
+    fn it_should_derive_bounding_boxes() {
+        let tile = [1., 3., 0., 4., 0., 0., 0., 2., 0., 0., 0., 1.];
+        assert_eq!(
+            derive_box(tile, 2, 1, 0, None),
+            [0., 1.5, 0., 1., 0., 0., 0., 0.5, 0., 0., 0., 1.]
+        );
+        assert_eq!(
+            derive_box(tile, 2, 1, 0, Some(2)),
+            [0., 1.5, 0.25, 1., 0., 0., 0., 0.5, 0., 0., 0., 0.25]
+        );
+        let rotated = [1., 2., 3., 0., 4., 0., 0., 0., 2., 1., 0., 0.];
+        assert_eq!(
+            derive_box(rotated, 2, 1, 0, Some(2)),
+            [1.25, 1., 1.5, 0., 1., 0., 0., 0., 0.5, 0.25, 0., 0.]
+        );
+    }
+
+    /// `_deriveBoundingRegion`: "subdivides like a quadtree if z is not
+    /// given", "deriveVolume subdivides like an octree if z is given" and
+    /// "handles the IDL", to `CesiumMath.EPSILON9`.
+    #[test]
+    fn it_should_derive_bounding_regions() {
+        let degrees = |w: f64, s: f64, e: f64, n: f64, min, max| {
+            [
+                w.to_radians(),
+                s.to_radians(),
+                e.to_radians(),
+                n.to_radians(),
+                min,
+                max,
+            ]
+        };
+        let tile = degrees(-1., -2., 3., 2., 0., 20.);
+        let quad = derive_region(tile, 2, 1, 3, None);
+        assert_close(&quad, &degrees(0., 1., 1., 2., 0., 20.), 1e-9);
+        let oct = derive_region(tile, 2, 1, 3, Some(2));
+        assert_close(&oct, &degrees(0., 1., 1., 2., 10., 15.), 1e-9);
+        let idl = degrees(90., -45., -90., 45., 0., 20.);
+        let child = derive_region(idl, 1, 1, 0, None);
+        assert_close(&child, &degrees(180., -45., -90., 0., 0., 20.), 1e-9);
+    }
+
+    /// "templates content URIs for each tile with content", "divides the
+    /// geometricError by 2 for each level of the tree" and "propagates
+    /// transform", on the spec's tile and subtree (tiles `11010`, contents
+    /// `01010`, child subtrees `1111000011110000`).
+    #[test]
+    fn it_should_derive_tiles_of_the_spec_subtree() {
+        let json = serde_json::json!({
+            "asset": { "version": "1.1" },
+            "geometricError": 1000,
+            "root": {
+                "geometricError": 800,
+                "refine": "ADD",
+                "boundingVolume": { "box": [0, 0, 0, 256, 0, 0, 0, 256, 0, 0, 0, 256] },
+                "transform": [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 10, 0, 0, 1],
+                "content": { "uri": "https://example.com/{level}/{x}/{y}.b3dm" },
+                "implicitTiling": {
+                    "subdivisionScheme": "QUADTREE",
+                    "subtreeLevels": 2,
+                    "availableLevels": 2,
+                    "subtrees": { "uri": "https://example.com/{level}/{x}/{y}.subtree" }
+                }
+            }
+        });
+        let tileset = navara_parser::cesium3dtiles::tileset::Tileset::from_slice(
+            &serde_json::to_vec(&json).unwrap(),
+        )
+        .unwrap();
+        let scope = TilesetMetadataScope::new(&tileset);
+        let placeholder = Cesium3dTileContent::new(&tileset.root, None, &scope);
+        let implicit = placeholder.implicit.as_ref().unwrap();
+        // The bits of the spec's descriptors, the first the lowest.
+        let subtree = Subtree {
+            tiles: Availability::Bitstream([0b0_1011].into()),
+            contents: vec![Availability::Bitstream([0b0_1010].into())],
+            child_subtrees: Availability::Bitstream([0b1111, 0b1111].into()),
+        };
+        let subtree_ref = SubtreeRef {
+            key: Entity::from_raw_u32(1).unwrap(),
+            root: TileCoords::ROOT,
+        };
+        // Preorder over levels 0 and 1, as `gatherTilesPreorder`.
+        let root = implicit.root.tile(TileCoords::ROOT, subtree_ref, &subtree);
+        let mut tiles = vec![(TileCoords::ROOT, root)];
+        let mut placeholders = vec![];
+        for child in implicit_children(tiles[0].1.implicit.as_ref().unwrap(), subtree_ref, &subtree)
+        {
+            let tile = implicit.root.tile(child.coords, subtree_ref, &subtree);
+            for grandchild in
+                implicit_children(tile.implicit.as_ref().unwrap(), subtree_ref, &subtree)
+            {
+                assert!(grandchild.subtree.is_none());
+                placeholders.push(implicit.root.placeholder(grandchild.coords));
+            }
+            tiles.push((child.coords, tile));
+        }
+        let at: Vec<_> = tiles.iter().map(|(c, _)| (c.level, c.x, c.y)).collect();
+        assert_eq!(at, [(0, 0, 0), (1, 0, 0), (1, 0, 1)]);
+        let uris: Vec<_> = tiles
+            .iter()
+            .map(|(_, t)| t.contents.first().map(|s| s.uri.as_str()))
+            .collect();
+        assert_eq!(
+            uris,
+            [
+                None,
+                Some("https://example.com/1/0/0.b3dm"),
+                Some("https://example.com/1/0/1.b3dm")
+            ]
+        );
+        for tile in tiles.iter().map(|(_, t)| t).chain(&placeholders) {
+            let level = tile.implicit.as_ref().unwrap().coords.level;
+            assert_eq!(tile.geometric_error, 800. / 2f64.powi(level as i32));
+            assert_eq!(tile.transform, placeholder.transform);
+        }
+        assert_eq!(placeholders.len(), 8);
     }
 }

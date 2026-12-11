@@ -594,3 +594,403 @@ mod tests {
         }
     }
 }
+
+/// Cases ported from the CesiumJS specs (Apache-2.0), with their inputs and
+/// expected values:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Scene/ImplicitSubtreeSpec.js>
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Scene/ImplicitTileCoordinatesSpec.js>
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Core/MortonOrderSpec.js>
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Scene/ImplicitAvailabilityBitstreamSpec.js>
+///
+/// The subtrees are built from the same descriptions as CesiumJS's
+/// `ImplicitTilingTester.generateSubtreeBuffers`, with every buffer in the
+/// binary chunk: the shape the engine gets once `packSubtree` embedded the
+/// external ones. Cases of APIs Navara does not have (ancestors, parent
+/// Morton index, argument checks, metadata, glTF subtrees) are not ported.
+#[cfg(test)]
+mod cesium_specs {
+    use serde_json::{Value, json};
+
+    use super::*;
+
+    const QUAD: SubdivisionScheme = SubdivisionScheme::Quadtree;
+    const OCT: SubdivisionScheme = SubdivisionScheme::Octree;
+
+    /// An availability descriptor of `ImplicitTilingTester`: a string of
+    /// bits, the first the lowest, or a constant.
+    #[derive(Clone, Copy)]
+    enum Desc {
+        Bits(&'static str),
+        Constant(u8),
+        /// The bitstream of the tile availability's buffer view.
+        SharesTileBuffer,
+    }
+
+    /// The subtree `ImplicitTilingTester.generateSubtreeBuffers` builds:
+    /// one 8-byte aligned buffer view per bitstream, in the order tile,
+    /// contents, child subtrees. `contents: None` leaves out
+    /// `contentAvailability`; one content is written as an object, as the
+    /// tester does; `legacy` names the bitstream `bufferView`.
+    fn generate(tile: Desc, contents: Option<&[Desc]>, child: Desc, legacy: bool) -> Vec<u8> {
+        let key = if legacy { "bufferView" } else { "bitstream" };
+        let mut binary = vec![];
+        let mut views = vec![];
+        let availability = |desc: Desc, binary: &mut Vec<u8>, views: &mut Vec<Value>| match desc {
+            Desc::Constant(c) => json!({ "constant": c }),
+            Desc::SharesTileBuffer => json!({ key: 0 }),
+            Desc::Bits(bits) => {
+                let byte_length = bits.len().div_ceil(8);
+                let mut bytes = vec![0u8; byte_length.next_multiple_of(8)];
+                for (i, bit) in bits.bytes().enumerate() {
+                    bytes[i / 8] |= (bit - b'0') << (i % 8);
+                }
+                views.push(json!({
+                    "buffer": 0,
+                    "byteOffset": binary.len(),
+                    "byteLength": byte_length,
+                }));
+                binary.extend(bytes);
+                json!({ key: views.len() - 1 })
+            }
+        };
+        let tile = availability(tile, &mut binary, &mut views);
+        let contents = contents.map(|contents| {
+            contents
+                .iter()
+                .map(|d| availability(*d, &mut binary, &mut views))
+                .collect::<Vec<_>>()
+        });
+        let child = availability(child, &mut binary, &mut views);
+        let mut subtree = json!({
+            "tileAvailability": tile,
+            "childSubtreeAvailability": child,
+        });
+        if !views.is_empty() {
+            subtree["buffers"] = json!([{ "byteLength": binary.len() }]);
+            subtree["bufferViews"] = Value::Array(views);
+        }
+        match contents.as_deref() {
+            Some([one]) => subtree["contentAvailability"] = one.clone(),
+            Some(many) => subtree["contentAvailability"] = Value::Array(many.to_vec()),
+            None => {}
+        }
+        let mut json = serde_json::to_vec(&subtree).unwrap();
+        json.resize(json.len().next_multiple_of(8), b' ');
+        let mut bytes = b"subt".to_vec();
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend((json.len() as u64).to_le_bytes());
+        bytes.extend((binary.len() as u64).to_le_bytes());
+        bytes.extend(json);
+        bytes.extend(binary);
+        bytes
+    }
+
+    /// `ImplicitTileCoordinates.fromTileIndex`: the level whose range holds
+    /// `index`, then the Morton index within it deinterleaved.
+    fn from_tile_index(scheme: SubdivisionScheme, index: u64) -> TileCoords {
+        let b = u64::from(scheme.branching_factor());
+        let (mut level, mut offset) = (0, 0);
+        while index >= offset + b.pow(level) {
+            offset += b.pow(level);
+            level += 1;
+        }
+        from_morton_index(scheme, level, index - offset)
+    }
+
+    /// `ImplicitTileCoordinates.fromMortonIndex` (`MortonOrder.decode2D` /
+    /// `decode3D`).
+    fn from_morton_index(scheme: SubdivisionScheme, level: u32, morton: u64) -> TileCoords {
+        let dims = scheme.bits_per_level();
+        let mut c = [0u32; 3];
+        for bit in 0..level {
+            for (d, c) in c.iter_mut().enumerate().take(dims as usize) {
+                *c |= (((morton >> (bit * dims + d as u32)) & 1) as u32) << bit;
+            }
+        }
+        TileCoords {
+            level,
+            x: c[0],
+            y: c[1],
+            z: c[2],
+        }
+    }
+
+    fn expanded(desc: Desc, length: u64) -> Vec<bool> {
+        match desc {
+            Desc::Bits(bits) => bits.bytes().map(|b| b == b'1').collect(),
+            Desc::Constant(c) => vec![c == 1; length as usize],
+            Desc::SharesTileBuffer => unreachable!(),
+        }
+    }
+
+    /// The spec's `expectTileAvailability`, `expectContentAvailability`
+    /// and `expectChildSubtreeAvailability`: by index, and by the
+    /// coordinates `fromTileIndex` / `fromMortonIndex` give that index.
+    fn expect_availability(
+        subtree: &Subtree,
+        scheme: SubdivisionScheme,
+        levels: u32,
+        tile: Desc,
+        contents: &[Desc],
+        child: Desc,
+    ) {
+        let b = u64::from(scheme.branching_factor());
+        let tile_bits = (b.pow(levels) - 1) / (b - 1);
+        let root = TileCoords::ROOT;
+        for (i, expected) in expanded(tile, tile_bits).into_iter().enumerate() {
+            let coords = from_tile_index(scheme, i as u64);
+            assert_eq!(subtree.tiles.get(i as u64), expected, "tile {i}");
+            assert_eq!(
+                subtree.tile_available(scheme, root, coords),
+                expected,
+                "tile {coords:?}"
+            );
+        }
+        for (c, desc) in contents.iter().enumerate() {
+            for (i, expected) in expanded(*desc, tile_bits).into_iter().enumerate() {
+                let coords = from_tile_index(scheme, i as u64);
+                assert_eq!(
+                    subtree.contents[c].get(i as u64),
+                    expected,
+                    "content {c} {i}"
+                );
+                assert_eq!(subtree.content_available(scheme, root, coords, c), expected);
+            }
+        }
+        for (i, expected) in expanded(child, b.pow(levels)).into_iter().enumerate() {
+            let coords = from_morton_index(scheme, levels, i as u64);
+            assert_eq!(subtree.child_subtrees.get(i as u64), expected, "child {i}");
+            assert_eq!(
+                subtree.child_subtree_available(scheme, root, coords),
+                expected,
+                "child {coords:?}"
+            );
+        }
+    }
+
+    const TILES: Desc = Desc::Bits("11010");
+    const CONTENTS: Desc = Desc::Bits("11000");
+    const CHILDREN: Desc = Desc::Bits("1111000010100000");
+
+    /// "gets availability from internal buffer", "gets availability from
+    /// external buffer" and "gets availability from JSON and external
+    /// buffers" (the same bits, embedded).
+    #[test]
+    fn it_should_get_availability_from_the_binary_chunk() {
+        let bytes = generate(TILES, Some(&[CONTENTS]), CHILDREN, false);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        expect_availability(&subtree, QUAD, 2, TILES, &[CONTENTS], CHILDREN);
+    }
+
+    /// "gets availability from JSON constants".
+    #[test]
+    fn it_should_get_availability_from_json_constants() {
+        let json = json!({
+            "tileAvailability": { "constant": 1 },
+            "contentAvailability": { "constant": 1 },
+            "childSubtreeAvailability": { "constant": 0 },
+        });
+        let subtree = Subtree::parse(&serde_json::to_vec(&json).unwrap(), QUAD, 2, 1).unwrap();
+        let (tiles, contents, children) =
+            (Desc::Bits("11111"), Desc::Bits("11111"), Desc::Constant(0));
+        expect_availability(&subtree, QUAD, 2, tiles, &[contents], children);
+    }
+
+    /// "gets availability with bufferViews" (backwards compatibility).
+    #[test]
+    fn it_should_get_availability_with_buffer_views() {
+        let bytes = generate(TILES, Some(&[CONTENTS]), CHILDREN, true);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        expect_availability(&subtree, QUAD, 2, TILES, &[CONTENTS], CHILDREN);
+    }
+
+    /// "tile and content availability can share the same buffer".
+    #[test]
+    fn it_should_share_the_tile_buffer_with_the_content() {
+        let bytes = generate(TILES, Some(&[Desc::SharesTileBuffer]), CHILDREN, false);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        expect_availability(&subtree, QUAD, 2, TILES, &[TILES], CHILDREN);
+    }
+
+    /// "missing contentAvailability is interpreted as 0s".
+    #[test]
+    fn it_should_read_a_missing_content_availability_as_zeros() {
+        let bytes = generate(TILES, None, CHILDREN, false);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        expect_availability(&subtree, QUAD, 2, TILES, &[Desc::Constant(0)], CHILDREN);
+    }
+
+    /// "availability works for quadtrees" and "availability works for
+    /// octrees".
+    #[test]
+    fn it_should_read_availability_of_quadtrees_and_octrees() {
+        let (one, zero) = (Desc::Constant(1), Desc::Constant(0));
+        let bytes = generate(one, Some(&[one]), zero, false);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        expect_availability(&subtree, QUAD, 2, one, &[one], zero);
+
+        let (tiles, contents) = (Desc::Bits("110101111"), Desc::Bits("110101011"));
+        let bytes = generate(tiles, Some(&[contents]), one, false);
+        let subtree = Subtree::parse(&bytes, OCT, 2, 1).unwrap();
+        expect_availability(&subtree, OCT, 2, tiles, &[contents], one);
+    }
+
+    /// "handles subtree with constant-only data".
+    #[test]
+    fn it_should_read_a_constant_only_subtree() {
+        let (one, zero) = (Desc::Constant(1), Desc::Constant(0));
+        let bytes = generate(one, Some(&[zero]), zero, false);
+        let subtree = Subtree::parse(&bytes, OCT, 2, 1).unwrap();
+        expect_availability(&subtree, OCT, 2, one, &[zero], zero);
+    }
+
+    /// "computes level offset" (level 2 of an octree starts at 9),
+    /// "getTileIndex computes bit index for a tile in the subtree" and
+    /// "getChildSubtreeIndex computes bit index for a tile in the subtree".
+    #[test]
+    fn it_should_index_tiles_and_child_subtrees_in_the_subtree() {
+        let root = TileCoords::ROOT;
+        let at = |level, x, y, z| TileCoords { level, x, y, z };
+        assert_eq!(tile_index(OCT, root, at(2, 0, 0, 0)), 9);
+
+        let tiles = Desc::Bits("11000");
+        let children = Desc::Bits("100000000000000");
+        let bytes = generate(tiles, Some(&[tiles]), children, false);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let full = at(1, 0, 0, 0);
+        assert_eq!(tile_index(QUAD, root, full), 1);
+        assert!(subtree.tile_available(QUAD, root, full));
+        assert!(subtree.content_available(QUAD, root, full, 0));
+        let empty = at(1, 1, 1, 0);
+        assert_eq!(tile_index(QUAD, root, empty), 4);
+        assert!(!subtree.tile_available(QUAD, root, empty));
+        assert!(!subtree.content_available(QUAD, root, empty, 0));
+        assert!(subtree.child_subtree_available(QUAD, root, at(2, 0, 0, 0)));
+        assert!(!subtree.child_subtree_available(QUAD, root, at(2, 1, 1, 0)));
+    }
+
+    /// `ImplicitTileCoordinatesSpec`: "getChildCoordinates works as
+    /// expected", "mortonIndex works as expected", "tileIndex works as
+    /// expected" and "getTemplateValues works as expected", for quadtrees
+    /// and octrees.
+    #[test]
+    fn it_should_compute_coordinates_and_indices() {
+        let at = |level, x, y, z| TileCoords { level, x, y, z };
+        let quad: Vec<_> = (0..4).map(|i| at(1, 0, 0, 0).child(i)).collect();
+        assert_eq!(
+            quad,
+            [
+                at(2, 0, 0, 0),
+                at(2, 1, 0, 0),
+                at(2, 0, 1, 0),
+                at(2, 1, 1, 0)
+            ]
+        );
+        let oct: Vec<_> = (0..8).map(|i| at(1, 0, 1, 1).child(i)).collect();
+        assert_eq!(
+            oct,
+            [
+                at(2, 0, 2, 2),
+                at(2, 1, 2, 2),
+                at(2, 0, 3, 2),
+                at(2, 1, 3, 2),
+                at(2, 0, 2, 3),
+                at(2, 1, 2, 3),
+                at(2, 0, 3, 3),
+                at(2, 1, 3, 3),
+            ]
+        );
+        assert_eq!(at(4, 5, 11, 0).morton_index(QUAD), 155);
+        assert_eq!(at(6, 7, 15, 32).morton_index(OCT), 132315);
+        assert_eq!(tile_index(QUAD, TileCoords::ROOT, at(4, 5, 11, 0)), 240);
+        assert_eq!(tile_index(OCT, TileCoords::ROOT, at(6, 7, 15, 32)), 169764);
+        assert_eq!(from_tile_index(QUAD, 63), at(3, 0, 7, 0));
+        assert_eq!(from_tile_index(OCT, 52), at(2, 3, 1, 2));
+        assert_eq!(at(4, 3, 2, 1).expand("{level}/{x}/{y}/{z}"), "4/3/2/1");
+    }
+
+    /// `MortonOrderSpec`: "encode2D works" and "encode3D works", as the
+    /// Morton index of a tile at a level deep enough for the inputs.
+    #[test]
+    fn it_should_encode_morton_indices() {
+        let quad = |x, y| {
+            TileCoords {
+                level: 16,
+                x,
+                y,
+                z: 0,
+            }
+            .morton_index(QUAD)
+        };
+        let cases2 = [
+            ((0, 0), 0),
+            ((1, 0), 1),
+            ((0, 1), 2),
+            ((1, 1), 3),
+            ((2, 0), 4),
+            ((3, 0), 5),
+            ((2, 1), 6),
+            ((3, 1), 7),
+            ((7, 5), 55),
+            ((65535, 65535), 4294967295),
+            ((65535, 0), 1431655765),
+            ((0, 65535), 2863311530),
+        ];
+        for ((x, y), expected) in cases2 {
+            assert_eq!(quad(x, y), expected, "encode2D({x}, {y})");
+        }
+        let oct = |x, y, z| TileCoords { level: 10, x, y, z }.morton_index(OCT);
+        let cases3 = [
+            ((0, 0, 0), 0),
+            ((1, 0, 0), 1),
+            ((0, 1, 0), 2),
+            ((1, 1, 0), 3),
+            ((0, 0, 1), 4),
+            ((1, 0, 1), 5),
+            ((0, 1, 1), 6),
+            ((1, 1, 1), 7),
+            ((1, 3, 3), 55),
+            ((1023, 1023, 1023), 1073741823),
+            ((1023, 0, 0), 153391689),
+            ((0, 1023, 0), 306783378),
+            ((0, 0, 1023), 613566756),
+        ];
+        for ((x, y, z), expected) in cases3 {
+            assert_eq!(oct(x, y, z), expected, "encode3D({x}, {y}, {z})");
+        }
+    }
+
+    /// `ImplicitAvailabilityBitstreamSpec`: "reads bits from constant" and
+    /// "reads bits from bitstream".
+    #[test]
+    fn it_should_read_bits() {
+        assert!((0..21).all(|i| Availability::Constant(true).get(i)));
+        let bits = Availability::Bitstream([0xfa, 0x01].into());
+        let read: Vec<_> = (0..9).map(|i| bits.get(i)).collect();
+        assert_eq!(
+            read,
+            [false, true, false, true, true, true, true, true, true]
+        );
+    }
+
+    /// "throws on mismatched bitLength and bitstream.length", there 17 bits
+    /// in 2 bytes: here the 21 tiles of a 3-level quadtree subtree in 2.
+    #[test]
+    fn it_should_reject_a_bitstream_shorter_than_its_bits() {
+        let json = json!({
+            "buffers": [{ "byteLength": 8 }],
+            "bufferViews": [{ "buffer": 0, "byteLength": 2 }],
+            "tileAvailability": { "bitstream": 0 },
+            "childSubtreeAvailability": { "constant": 0 },
+        });
+        let mut bytes = b"subt".to_vec();
+        let mut text = serde_json::to_vec(&json).unwrap();
+        text.resize(text.len().next_multiple_of(8), b' ');
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend((text.len() as u64).to_le_bytes());
+        bytes.extend(8u64.to_le_bytes());
+        bytes.extend(text);
+        bytes.extend([0xff, 0x02, 0, 0, 0, 0, 0, 0]);
+        assert!(Subtree::parse(&bytes, QUAD, 3, 0).is_err());
+    }
+}
