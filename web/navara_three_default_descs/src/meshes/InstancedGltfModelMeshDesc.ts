@@ -8,6 +8,7 @@ import {
   setupRTEBeforeRender,
   RTE_ONE_UNIFORM,
   applyInstanceMotion,
+  checkInstanceMotion,
   type MeshConfig,
   type MotionBinding,
   type MotionTarget,
@@ -234,6 +235,16 @@ export class InstancedGltfModelMeshDesc
   private pickWrapper?: PickableMultiInstancedMeshWrapper;
 
   private motionBinding?: MotionBinding;
+  /** The binding {@link checkMotion} accepted for the loaded model, not checked again when moved. */
+  private checkedMotion?: MotionBinding;
+  /** The last refusal logged, so binding the same motion again does not repeat it. */
+  private loggedRefusal?: string;
+  /**
+   * The instances are a motion's (one per object), set once they replace
+   * `children` and kept until those come back, so a bind that throws after
+   * the replacement still gives them back.
+   */
+  private showsMotionInstances = false;
   private motionUndo?: () => void;
   /**
    * While set, materials compile with the motion's placement, not the
@@ -863,6 +874,59 @@ export class InstancedGltfModelMeshDesc
     return this.motionUndo !== undefined;
   }
 
+  /**
+   * Throws when a motion cannot move the model's meshes with `binding`
+   * (`checkInstanceMotion`), or the model has skinned meshes. Before the
+   * model loads, the check runs when it is moved.
+   */
+  override checkMotion(binding: MotionBinding): void {
+    if (!this.gltf || !this.raw) return;
+    this.checkMeshes(binding);
+    this.checkedMotion = binding;
+  }
+
+  protected override motionMeshes(): InstancedMesh[] {
+    return this.subMeshes.map((s) => s.inst);
+  }
+
+  private checkMeshes(binding: MotionBinding): void {
+    if (this.hasSkinned) {
+      throw new Error(
+        "- it has skinned meshes, which a motion cannot move: use a glTF without skins, or leave this mesh out of `targets`",
+      );
+    }
+    // Compile the shader the meshes draw with while moved, without the anchor's projection.
+    const moving = this.moving;
+    this.moving = true;
+    try {
+      checkInstanceMotion(this.ctx, this.motionMeshes(), binding);
+    } finally {
+      this.moving = moving;
+    }
+  }
+
+  /**
+   * The motion's binding, or `undefined` when the meshes refuse it. Loaded
+   * or rebuilt after `checkMotion` ran, nothing can throw to the caller, so
+   * a refusal is reported.
+   */
+  private acceptedBinding(): MotionBinding | undefined {
+    const binding = this.motionBinding;
+    const checked = this.checkedMotion;
+    this.checkedMotion = undefined;
+    if (!binding || binding === checked) return binding;
+    try {
+      this.checkMeshes(binding);
+      this.loggedRefusal = undefined;
+      return binding;
+    } catch (error) {
+      const message = `Motion "${binding.motionId}" cannot move mesh "${this.id}":\n${(error as Error).message}`;
+      if (message !== this.loggedRefusal) console.error(message);
+      this.loggedRefusal = message;
+      return undefined;
+    }
+  }
+
   /** Moves one model per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
     this.motionBinding = binding;
@@ -870,25 +934,19 @@ export class InstancedGltfModelMeshDesc
   }
 
   private applyMotion(): void {
-    const wasMoving = this.motionUndo !== undefined;
     this.motionUndo?.();
     this.motionUndo = undefined;
     this.moving = false;
     this.ctx.unregisterPickResolver(this.id);
-    const binding = this.motionBinding;
     if (!this.gltf || !this.raw) return;
-    if (this.hasSkinned) {
-      if (binding) {
-        console.warn(
-          `InstancedGltfModelMeshDesc: "${this.id}" has skinned meshes, which a motion cannot move`,
-        );
-      }
-      return;
-    }
+    const binding = this.acceptedBinding();
     this.writingMotion = true;
     try {
       if (!binding) {
-        if (wasMoving) this.replaceAll(this.config.gltfModels?.children ?? []);
+        if (this.showsMotionInstances) {
+          this.replaceAll(this.config.gltfModels?.children ?? []);
+          this.showsMotionInstances = false;
+        }
         return;
       }
       const template = this.config.gltfModels?.motionInstance ?? {};
@@ -899,6 +957,7 @@ export class InstancedGltfModelMeshDesc
           return color ? { ...template, color } : template;
         }),
       );
+      this.showsMotionInstances = true;
     } finally {
       this.writingMotion = false;
     }
@@ -912,6 +971,7 @@ export class InstancedGltfModelMeshDesc
         radius,
         minimumPixelSize: this.config.gltfModels?.minimumPixelSize,
         modelMatrixIsLocal: true,
+        label: this.id,
       },
     );
     this.followNodes();

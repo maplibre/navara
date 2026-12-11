@@ -8,10 +8,14 @@ import {
   Matrix4,
   Quaternion,
   Vector3,
+  type Object3D,
 } from "three";
 import invariant from "tiny-invariant";
 
-import { applyInstanceMotion } from "../mesh/instanceMotion";
+import {
+  applyInstanceMotion,
+  checkInstanceMotion,
+} from "../mesh/instanceMotion";
 import type { PickedFeature } from "../type";
 
 import {
@@ -103,6 +107,16 @@ export abstract class InstancedMeshDesc<
   };
   /** Lets the motion's own writes through the guard of the instance methods. */
   private writingMotion = false;
+  /** The binding {@link checkMotion} accepted for the current mesh, not checked again when moved. */
+  private checkedMotion?: MotionBinding;
+  /** The last refusal logged, so binding the same motion again does not repeat it. */
+  private loggedRefusal?: string;
+  /**
+   * The instances are a motion's (one per object), set once they replace
+   * the descriptor's own and kept until those come back, so a bind that
+   * throws after the replacement still gives them back.
+   */
+  private showsMotionInstances = false;
 
   /** Create the shared geometry for all instances. */
   protected abstract createGeometry(): TGeometry;
@@ -325,6 +339,35 @@ export abstract class InstancedMeshDesc<
     return this.motion !== undefined;
   }
 
+  override checkMotion(binding: MotionBinding): void {
+    super.checkMotion(binding);
+    if (this.raw) this.checkedMotion = binding;
+  }
+
+  /**
+   * `binding`, or `undefined` when the mesh refuses it. Moved later than
+   * `checkMotion` ran (a rebuilt mesh), nothing can throw to the caller, so
+   * a refusal is reported.
+   */
+  private acceptedBinding(
+    mesh: Object3D,
+    binding: MotionBinding | undefined,
+  ): MotionBinding | undefined {
+    const checked = this.checkedMotion;
+    this.checkedMotion = undefined;
+    if (!binding || binding === checked) return binding;
+    try {
+      checkInstanceMotion(this.ctx, [mesh], binding);
+      this.loggedRefusal = undefined;
+      return binding;
+    } catch (error) {
+      const message = `Motion "${binding.motionId}" cannot move mesh "${this.id}":\n${(error as Error).message}`;
+      if (message !== this.loggedRefusal) console.error(message);
+      this.loggedRefusal = message;
+      return undefined;
+    }
+  }
+
   /**
    * For a subclass that implements `MotionTarget`: draw one instance per
    * object of `binding`, each placed in its object's frame by `instance`
@@ -332,18 +375,21 @@ export abstract class InstancedMeshDesc<
    * descriptor's own instances ({@link getChildConfigs}) again.
    */
   protected moveInstances(
-    binding: MotionBinding | undefined,
+    motion: MotionBinding | undefined,
     instance: ChildConfig,
     options: InstancedMotionOptions = {},
   ): void {
-    const wasMoving = this.motion !== undefined;
     this.stopMotion();
     if (!this.raw) return;
+    const binding = this.acceptedBinding(this.raw, motion);
     this.writingMotion = true;
     try {
       if (!binding) {
         // Instances added with `add` stay unless a motion replaced them.
-        if (wasMoving) this.replaceAll(this.getChildConfigs());
+        if (this.showsMotionInstances) {
+          this.replaceAll(this.getChildConfigs());
+          this.showsMotionInstances = false;
+        }
         return;
       }
       const base = instance as ChildConfig & { color?: unknown };
@@ -353,6 +399,7 @@ export abstract class InstancedMeshDesc<
           return (color ? { ...base, color } : base) as ChildConfig;
         }),
       );
+      this.showsMotionInstances = true;
     } finally {
       this.writingMotion = false;
     }
@@ -361,6 +408,7 @@ export abstract class InstancedMeshDesc<
     const undo = applyInstanceMotion([mesh], binding, {
       radius: mesh.geometry.boundingSphere?.radius ?? 0,
       minimumPixelSize: options.minimumPixelSize,
+      label: this.id,
     });
     this.motion = { binding, undo };
     if (options.batchIds) {

@@ -91,6 +91,7 @@ function setup(children: Child[] = [{}, {}]) {
         resolvers.set(key, r),
     ),
     unregisterPickResolver: vi.fn((key: string) => resolvers.delete(key)),
+    getRenderer: () => ({ properties: { get: () => ({}) } }),
   } as unknown as ViewContext;
   const view = { buffers: {} } as unknown as ThreeView;
   const desc = new TestInstancedDesc(view, ctx, { children });
@@ -128,6 +129,85 @@ function compile(material: MeshBasicMaterial): string {
   material.onBeforeCompile(shader, {} as WebGLRenderer);
   return shader.vertexShader;
 }
+
+/** Makes the mesh's material project without `<project_vertex>`, which a motion refuses. */
+function breakShader(mesh: { material: unknown }): ReturnType<typeof vi.fn> {
+  const hook = vi.fn((shader: WebGLProgramParametersWithUniforms) => {
+    shader.vertexShader = shader.vertexShader.replace(
+      "#include <project_vertex>",
+      "gl_Position = vec4(0.0);",
+    );
+  });
+  (mesh.material as MeshBasicMaterial).onBeforeCompile = hook;
+  return hook;
+}
+
+describe("InstancedMeshDesc checked by a motion", () => {
+  it("checks nothing before its mesh exists; the bind checks it", () => {
+    const ctx = { getRenderer: vi.fn() } as unknown as ViewContext;
+    const desc = new TestInstancedDesc({} as ThreeView, ctx, {});
+    expect(() => desc.checkMotion(binding)).not.toThrow();
+    expect(ctx.getRenderer).not.toHaveBeenCalled();
+  });
+
+  it("throws for a binding its mesh cannot draw, naming the reason", () => {
+    const { desc, mesh } = setup();
+    breakShader(mesh);
+    expect(() => desc.checkMotion(binding)).toThrow(
+      /#include <project_vertex>/,
+    );
+  });
+
+  it("does not check a binding again when the check before it passed", () => {
+    const { desc, mesh } = setup();
+    const hook = vi.spyOn(
+      mesh.material as MeshBasicMaterial,
+      "onBeforeCompile",
+    );
+    desc.checkMotion(binding);
+    expect(hook).toHaveBeenCalledTimes(1);
+    desc.bindMotion(binding);
+    expect(hook).toHaveBeenCalledTimes(1);
+    expect(mesh.count).toBe(3);
+  });
+
+  it("logs a binding refused when moved, once, and draws its own instances", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { desc, mesh } = setup();
+      breakShader(mesh);
+      desc.bindMotion(binding);
+      desc.bindMotion(binding);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toMatch(
+        new RegExp(`Motion "motion" cannot move mesh "${desc.id}"`),
+      );
+      expect(desc.movedByMotion).toBe(false);
+      expect(mesh.count).toBe(2);
+      expect(mesh.customDepthMaterial).toBeUndefined();
+    } finally {
+      error.mockRestore();
+    }
+  });
+});
+
+describe("InstancedMeshDesc let go after a bind that threw", () => {
+  it("draws its own instances again", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+    expect(mesh.count).toBe(3);
+    const throwing: MotionBinding = {
+      ...binding,
+      object: () => {
+        throw new Error("no object");
+      },
+    };
+    expect(() => desc.bindMotion(throwing)).toThrow("no object");
+    desc.bindMotion(undefined);
+    expect(mesh.count).toBe(2);
+    expect(desc.movedByMotion).toBe(false);
+  });
+});
 
 describe("InstancedMeshDesc moved by a motion", () => {
   it("draws one instance per object, each following its object in every pass", () => {

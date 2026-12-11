@@ -308,10 +308,13 @@ orbit.update({ targets: [] }); // 球は再び自身の children を描く
 ```typescript
 interface MotionTarget {
   bindMotion(binding: MotionBinding | undefined): void;
+  checkMotion?(binding: MotionBinding): void;
 }
 ```
 
 モーションは、メッシュを動かし始めたときと、メッシュに渡すものが変わったときに `bindMotion(binding)` を呼び、止めるときに `bindMotion(undefined)` を呼びます。`undefined` を受け取ったメッシュは、再び自身のインスタンスを描きます。
+
+モーションは各 `bindMotion(binding)` の前に、同じ binding で `checkMotion(binding)` を呼びます。メッシュがその binding を描けないとき、`checkMotion` は何も変えずに例外を投げます。このとき `addMotion` と `update({ targets })` は、モーションとメッシュの名前と理由の一覧を含むエラーを投げ、その呼び出しのどの target も動かしません。オブジェクト（`sampledPositions.objects`）も差し替える update では、代わりに `console.warn` で警告し、その target を外します。`checkMotion` を持たない target は、`bindMotion` で例外を投げることでしか拒否できません。そのときモーションはエラーを `console.error` でログに出し、そのメッシュを手放して `targets` から外します。ほかの target はそのまま動きます。
 
 | `MotionBinding` のフィールド | 型                                | 説明                                                                                                                                                                                                                |
 | ---------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -320,7 +323,24 @@ interface MotionTarget {
 | `objects`                    | `Int32Array`                      | インスタンスごとの、追従するオブジェクト                                                                                                                                                                            |
 | `object(index)`              | `(index: number) => MotionObject` | `index`（`objects` の値）のオブジェクト。その `id`、`properties`、`color` に使う                                                                                                                                    |
 
-`InstancedMesh` のシェーダーの処理は、2 つのヘルパーが行います。
+`InstancedMesh` のシェーダーの処理は 2 つのヘルパーが行い、`checkInstanceMotion` がそれを検査します。
+
+### 動かすメッシュの要件
+
+モーションが動かすメッシュは、次の要件を満たします。満たさないメッシュは `checkInstanceMotion` が理由ごとの直し方とともに拒否します。モーションの追加後に作られたり作り直されたりしたメッシュ（後から読み込まれる glTF モデルなど）は、その時点で検査されます。拒否は `console.error` でログに出て、メッシュは自身のインスタンスを描きます。動かしている間に影を落とし始めたメッシュは、影の描画時に検査されます。拒否はログに出て、モーションが手放すまでメッシュは非表示になります。
+
+| 要件 | 理由 |
+| --- | --- |
+| メッシュが `InstancedMesh` である | モーションは各インスタンスを `instanceMatrix` で配置する |
+| マテリアルが組み込みのマテリアルか、頂点シェーダーに `#include <common>`、`void main() {`、`#include <project_vertex>` を持つ `ShaderMaterial` である。`RawShaderMaterial` は拒否される | モーションは `<common>` の後に GLSL を挿入し、`<project_vertex>` の代わりに動かした位置を投影する |
+| 追加した頂点コードが `modelMatrix` と `modelViewMatrix` を読まない | どちらもモーションが配置した位置を含まない。`#include <worldpos_vertex>` の後の `worldPosition` か、`#include <project_vertex>` の後の `mvPosition` を読む |
+| 追加した頂点コードが `instanceMatrix` と `normalMatrix` を `main()` の中でだけ読む | モーションは `main()` の先頭でこれらを置き換える |
+| メッシュが独自の `customDepthMaterial` を持たない | モーションは影を自身の深度マテリアルで描く。マテリアルの `alphaTest`、`alphaMap`、`map`、`displacementMap` は影にも適用される |
+| 複数のマテリアルで影を落とすメッシュでは、影の切り抜き（`alphaTest` と `map` または `alphaMap`）と変位（`displacementMap`）がマテリアル間で同じである | モーションはメッシュに深度マテリアルを 1 つだけ与え、three はそれをすべてのマテリアル向けに 1 度だけコンパイルする。そろわないときは、マテリアルごとにメッシュを分ける |
+| 影を落とすメッシュでは、追加した頂点コードが `transformed` を動かさない | そのコードは影の描画では実行されない。`displacementMap` を使うか、`castShadow` を `false` にする |
+| 動かしている間は、マテリアルの `onBeforeCompile` とそれが作るシェーダーを変えない | 検査はモーションがメッシュを束縛するときに行われ、three は各プログラムを 1 度だけコンパイルする。変えるときは、メッシュを `targets` から外して変更し、戻す。戻したときに再び検査される |
+
+`MeshDesc` は、`motionMeshes()` が返すメッシュ（`raw` がメッシュならそれ、そうでなければその下の `InstancedMesh`）に対して、これらの検査で `checkMotion` を実装しています。`bindMotion` が別のメッシュを動かす target は `motionMeshes()` を、自前のシェーダーでインスタンスを置く target（`points`）は `checkMotion` を override します。組み込みの `spheres`、`boxes`、`cylinders`、`planes`、`gltfModels` の Descriptor もこれで検査されます。
 
 ### InstancedMeshDesc のサブクラスでは
 
@@ -349,7 +369,9 @@ class MyInstancedDesc
 
 ### 任意の InstancedMesh では
 
-`applyInstanceMotion(meshes, binding, options)` は、各メッシュのインスタンス `i` をオブジェクト `binding.objects[i]` に追従させ、その `instanceMatrix` でオブジェクトの座標系に配置します。影を含むすべてのパスでメッシュを動かし、元に戻す関数を返します。先にメッシュのインスタンス数を `binding.objects.length` にしておき、マテリアルを共有するメッシュはまとめて渡します。
+`applyInstanceMotion(meshes, binding, options)` は、各メッシュのインスタンス `i` をオブジェクト `binding.objects[i]` に追従させ、その `instanceMatrix` でオブジェクトの座標系に配置します。影を含むすべてのパスでメッシュを動かし、元に戻す関数を返します。先にメッシュのインスタンス数を `binding.objects.length` にしておき、マテリアルを共有するメッシュはまとめて渡します。`InstancedMesh` でないメッシュ、`RawShaderMaterial`、独自の `customDepthMaterial`、影の切り抜きや変位がマテリアル間で異なる影を落とすメッシュ、オブジェクト数と異なるインスタンス数に対しては、何も変えずに例外を投げます。
+
+`checkInstanceMotion(ctx, meshes, binding)` は、さらに three がコンパイルするシェーダーのソースに各マテリアル自身の `onBeforeCompile` を適用し、その結果から描画時と同じ方法で動かした頂点シェーダーを作って、[要件](#動かすメッシュの要件)と照らし合わせます。コンパイルはせず、マテリアルも変えません。`MeshDesc` の `checkMotion` がこれを呼びます。`checkMotion` を override するときは、その中から呼びます。メッシュを動かしている間は別のシェーダーを作る `onBeforeCompile` は、呼び出し時点の状態で検査されるので、先に動かしている状態にしておきます。
 
 ```typescript
 import {
@@ -364,6 +386,7 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
   private instanced?: InstancedMesh; // createMesh() で作る
   private undo?: () => void;
 
+  // MeshDesc の checkMotion が、createMesh() が返す InstancedMesh（raw）を検査する
   bindMotion(binding: MotionBinding | undefined): void {
     this.undo?.();
     this.undo = undefined;
@@ -373,6 +396,7 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
     this.undo = applyInstanceMotion([mesh], binding, {
       radius: 1, // minimumPixelSize のための、インスタンス 1 つの半径（インスタンス自身の単位）
       minimumPixelSize: 4,
+      label: this.id, // 報告するエラーでメッシュを名指しする
     });
   }
 }

@@ -9,6 +9,9 @@ import {
   Mesh,
   MeshBasicMaterial,
   VectorKeyframeTrack,
+  type Material,
+  type WebGLProgramParametersWithUniforms,
+  type WebGLRenderer,
 } from "three";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
@@ -18,6 +21,12 @@ import { InstancedGltfModelMeshDesc } from "./InstancedGltfModelMeshDesc";
 const motion = vi.hoisted(() => ({
   options: undefined as Record<string, unknown> | undefined,
   undone: 0,
+  /** Each `checkInstanceMotion` call's meshes. */
+  checks: [] as { meshes: unknown[] }[],
+  /** What the stubbed check throws, while set. */
+  refusal: undefined as string | undefined,
+  /** The vertex shader each checked mesh's material compiles to during the check. */
+  checkedVertex: [] as string[],
 }));
 /** The scene the stubbed loader returns. */
 const loaded = vi.hoisted(() => ({
@@ -69,6 +78,23 @@ vi.mock("@navaramap/three", () => {
     encodePositionRTE: () => {},
     setupRTEBeforeRender: () => () => {},
     RTE_ONE_UNIFORM: { value: 1 },
+    checkInstanceMotion: (
+      _ctx: unknown,
+      meshes: unknown[],
+      _binding: unknown,
+    ) => {
+      motion.checks.push({ meshes });
+      for (const mesh of meshes as { material: Material }[]) {
+        const shader = {
+          vertexShader:
+            "#include <common>\nvoid main() {\n#include <worldpos_vertex>\n#include <project_vertex>\n}",
+          uniforms: {},
+        } as unknown as WebGLProgramParametersWithUniforms;
+        mesh.material.onBeforeCompile(shader, {} as WebGLRenderer);
+        motion.checkedVertex.push(shader.vertexShader);
+      }
+      if (motion.refusal) throw new Error(motion.refusal);
+    },
     applyInstanceMotion: (
       _meshes: unknown,
       _binding: unknown,
@@ -143,6 +169,101 @@ describe("InstancedGltfModelMeshDesc moved by a motion", () => {
   beforeEach(() => {
     motion.options = undefined;
     motion.undone = 0;
+    motion.checks = [];
+    motion.refusal = undefined;
+    motion.checkedVertex = [];
+  });
+
+  it("checks the shader it compiles while moved, without its own anchor projection", async () => {
+    const { desc, parts } = await setup();
+    const own = parts[0].material as Material;
+    const ownKey = own.customProgramCacheKey();
+    desc.checkMotion(binding);
+    expect(motion.checkedVertex.length).toBeGreaterThan(0);
+    for (const vertex of motion.checkedVertex) {
+      expect(vertex).toContain("#include <project_vertex>");
+    }
+    // The check leaves the model drawing at its anchor.
+    expect(own.customProgramCacheKey()).toBe(ownKey);
+  });
+
+  it("checks its meshes once for a binding the motion checked, and names itself", async () => {
+    const { desc, parts } = await setup();
+    desc.checkMotion(binding);
+    expect(motion.checks).toHaveLength(1);
+    expect(motion.checks[0].meshes).toEqual(parts);
+    desc.bindMotion(binding);
+    expect(motion.checks).toHaveLength(1);
+    expect(motion.options?.label).toBe(desc.id);
+  });
+
+  it("reports a refusal found after the motion checked and keeps its own instances", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { desc, parts } = await setup();
+      motion.refusal = "- no";
+      desc.bindMotion(binding);
+      expect(error).toHaveBeenCalledWith(
+        `Motion "motion" cannot move mesh "${desc.id}":\n- no`,
+      );
+      expect(desc.movedByMotion).toBe(false);
+      expect(parts[0].count).toBe(1);
+      expect(motion.options).toBeUndefined();
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("checks nothing before the model loads; the bind after the load checks it", async () => {
+    loaded.gltf = model();
+    const desc = new InstancedGltfModelMeshDesc(
+      {} as ThreeView,
+      {
+        applyShadowMaterial: vi.fn(),
+        registerPickableMesh: vi.fn(),
+        registerPickResolver: vi.fn(),
+        unregisterPickResolver: vi.fn(),
+      } as unknown as ViewContext,
+      { gltfModels: { url: "model.glb" } },
+    );
+    desc.checkMotion(binding);
+    expect(motion.checks).toHaveLength(0);
+  });
+
+  it("logs a refusal once while the same motion binds it again", async () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { desc } = await setup();
+      motion.refusal = "- no";
+      desc.bindMotion(binding);
+      desc.bindMotion(binding);
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(motion.checks).toHaveLength(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("draws its children again when let go after a bind that threw", async () => {
+    const { desc, parts } = await setup();
+    desc.bindMotion(binding);
+    expect(parts[0].count).toBe(3);
+    const throwing: MotionBinding = {
+      ...binding,
+      object: () => {
+        throw new Error("no object");
+      },
+    };
+    expect(() => desc.bindMotion(throwing)).toThrow("no object");
+    desc.bindMotion(undefined);
+    expect(parts[0].count).toBe(1);
+    expect(desc.movedByMotion).toBe(false);
+  });
+
+  it("refuses a model with skinned meshes", async () => {
+    const { desc } = await setup();
+    (desc as unknown as { hasSkinned: boolean }).hasSkinned = true;
+    expect(() => desc.checkMotion(binding)).toThrow(/skinned meshes/);
   });
 
   it("writes one matrix per node a frame while a clip plays, none per instance", async () => {

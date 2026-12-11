@@ -31,7 +31,7 @@ A mesh that a motion can move is a target. Listing any other mesh in `targets` t
 | [InstancedPlaneMeshDesc](../../mesh-desc/instanced-plane-mesh-desc) | `planes` | The plane of its `motionInstance` | ✅ |
 | [InstancedGltfModelMeshDesc](../../mesh-desc/instanced-gltf-model-mesh-desc) | `gltfModels` | The glTF model, placed by its `motionInstance` | ✅ |
 
-A `points` instance is always `pixelSize` pixels across, so it has no `minimumPixelSize`. A glTF with skinned meshes cannot be moved: it keeps drawing its `children`, and a warning is logged.
+A `points` instance is always `pixelSize` pixels across, so it has no `minimumPixelSize`. A glTF with skinned meshes cannot be moved: `addMotion` throws if the model has loaded, and a model that loads later logs an error and keeps drawing its `children`.
 
 While a motion moves a target:
 

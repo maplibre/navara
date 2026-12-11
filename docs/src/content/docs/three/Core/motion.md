@@ -309,10 +309,13 @@ A mesh descriptor that a motion can move implements `MotionTarget`:
 ```typescript
 interface MotionTarget {
   bindMotion(binding: MotionBinding | undefined): void;
+  checkMotion?(binding: MotionBinding): void;
 }
 ```
 
 The motion calls `bindMotion(binding)` when it starts moving the mesh, or when what it hands the mesh changes, and `bindMotion(undefined)` when it stops. With `undefined`, the mesh draws its own instances again.
+
+Before each `bindMotion(binding)`, the motion calls `checkMotion(binding)` with the same binding. It throws, without changing anything, when the mesh cannot draw that binding. `addMotion` and `update({ targets })` then throw an error that names the motion and the mesh and lists the reasons, and no target of that call is moved. An update that also replaces the objects (`sampledPositions.objects`) warns with `console.warn` instead and drops the target. A target without `checkMotion` can only refuse by throwing from `bindMotion`: the motion logs that error with `console.error`, lets the mesh go and drops it from `targets`, and the other targets still move.
 
 | Field of `MotionBinding` | Type                              | Description                                                                                                                                                                                                                           |
 | ------------------------ | --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -321,7 +324,24 @@ The motion calls `bindMotion(binding)` when it starts moving the mesh, or when w
 | `objects`                | `Int32Array`                      | The object each instance follows, by instance                                                                                                                                                                                         |
 | `object(index)`          | `(index: number) => MotionObject` | The object at `index` (a value of `objects`), for its `id`, `properties` and `color`                                                                                                                                                  |
 
-Two helpers do the shader work for an `InstancedMesh`.
+Two helpers do the shader work for an `InstancedMesh`, and `checkInstanceMotion` checks it.
+
+### Requirements of a moved mesh
+
+A mesh that a motion moves meets these requirements. `checkInstanceMotion` refuses a mesh that does not, with the fix for each reason. A mesh that is created or rebuilt after the motion was added (a glTF model that loads later) is checked then: a refusal is logged with `console.error`, and the mesh draws its own instances. A mesh that starts casting a shadow while moved is checked when its shadow is drawn: a refusal is logged, and the mesh is hidden until the motion lets it go.
+
+| Requirement | Why |
+| --- | --- |
+| The mesh is an `InstancedMesh` | The motion places each instance through its `instanceMatrix` |
+| The material is a built-in material, or a `ShaderMaterial` whose vertex shader has `#include <common>`, `void main() {` and `#include <project_vertex>`. A `RawShaderMaterial` is refused | The motion inserts its GLSL after `<common>` and projects the moved position in place of `<project_vertex>` |
+| Vertex code you add does not read `modelMatrix` or `modelViewMatrix` | Neither holds where the motion places the instance. Read `worldPosition` after `#include <worldpos_vertex>`, or `mvPosition` after `#include <project_vertex>` |
+| Vertex code you add reads `instanceMatrix` and `normalMatrix` only inside `main()` | The motion replaces them at the start of `main()` |
+| The mesh has no `customDepthMaterial` of its own | The motion draws the shadow with its own depth material, which still applies the material's `alphaTest`, `alphaMap`, `map` and `displacementMap` |
+| On a mesh that casts a shadow with several materials, they cut the shadow out (`alphaTest` with `map` or `alphaMap`) and displace it (`displacementMap`) alike | The motion gives the mesh one depth material, which three compiles once for every material it draws. Draw each material with its own mesh otherwise |
+| On a mesh that casts a shadow, vertex code you add does not move `transformed` | That code does not run for the shadow. Use `displacementMap`, or set `castShadow` to `false` |
+| While the mesh is moved, the material's `onBeforeCompile` and the shader it makes do not change | The check runs when the motion binds the mesh, and three compiles each program once. To change it, remove the mesh from `targets`, change it, and add the mesh back, which checks it again |
+
+`MeshDesc` implements `checkMotion` with these checks on the meshes its `motionMeshes()` returns: `raw` when it is a mesh, otherwise the `InstancedMesh`es under it. A target whose `bindMotion` moves other meshes overrides `motionMeshes()`, and a target that places instances with its own shader (`points`) overrides `checkMotion`. The built-in `spheres`, `boxes`, `cylinders`, `planes` and `gltfModels` Descriptors check through it.
 
 ### In an InstancedMeshDesc subclass
 
@@ -350,7 +370,9 @@ class MyInstancedDesc
 
 ### For any InstancedMesh
 
-`applyInstanceMotion(meshes, binding, options)` makes instance `i` of each mesh follow object `binding.objects[i]`, with its `instanceMatrix` placing it in the object's frame. It moves the mesh in every pass, shadows included, and returns the function that undoes it. Set the meshes' instance count to `binding.objects.length` first, and pass meshes that share materials together.
+`applyInstanceMotion(meshes, binding, options)` makes instance `i` of each mesh follow object `binding.objects[i]`, with its `instanceMatrix` placing it in the object's frame. It moves the mesh in every pass, shadows included, and returns the function that undoes it. Set the meshes' instance count to `binding.objects.length` first, and pass meshes that share materials together. It throws, before changing anything, for a mesh that is not an `InstancedMesh`, a `RawShaderMaterial`, an own `customDepthMaterial`, a shadow caster whose materials cut out or displace the shadow differently, or an instance count that is not the number of objects.
+
+`checkInstanceMotion(ctx, meshes, binding)` also runs each material's own `onBeforeCompile` on the shader source three would compile, makes the moved vertex shader from the result as drawing does, and checks it against the [requirements](#requirements-of-a-moved-mesh), without compiling or changing the material. `MeshDesc`'s `checkMotion` calls it; call it yourself from a `checkMotion` you override. An `onBeforeCompile` that makes a different shader while the mesh is moved is checked as it is during the call, so put it in its moved state first.
 
 ```typescript
 import {
@@ -365,6 +387,7 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
   private instanced?: InstancedMesh; // created in createMesh()
   private undo?: () => void;
 
+  // MeshDesc's checkMotion checks raw, the InstancedMesh createMesh() returns.
   bindMotion(binding: MotionBinding | undefined): void {
     this.undo?.();
     this.undo = undefined;
@@ -374,6 +397,7 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
     this.undo = applyInstanceMotion([mesh], binding, {
       radius: 1, // radius of one instance in its own units, for minimumPixelSize
       minimumPixelSize: 4,
+      label: this.id, // names the mesh in the errors it reports
     });
   }
 }

@@ -289,6 +289,9 @@ export class InstancedPointMeshDesc
     this.build();
   }
 
+  /** Its own shader places the points, so the checks of three's chunks do not apply. */
+  override checkMotion(): void {}
+
   /** Draws one point per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
     this.binding = binding;

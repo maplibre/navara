@@ -31,7 +31,7 @@ since: 0.3.2
 | [InstancedPlaneMeshDesc](../../mesh-desc/instanced-plane-mesh-desc) | `planes` | `motionInstance` の平面 | ✅ |
 | [InstancedGltfModelMeshDesc](../../mesh-desc/instanced-gltf-model-mesh-desc) | `gltfModels` | `motionInstance` で配置した glTF モデル | ✅ |
 
-`points` のインスタンスは常に直径 `pixelSize` ピクセルなので、`minimumPixelSize` はありません。スキンメッシュを含む glTF は動かせません。`children` を描き続け、警告がログに出ます。
+`points` のインスタンスは常に直径 `pixelSize` ピクセルなので、`minimumPixelSize` はありません。スキンメッシュを含む glTF は動かせません。モデルが読み込み済みなら `addMotion` が例外を投げ、後から読み込まれたモデルはエラーをログに出して `children` を描き続けます。
 
 モーションがターゲットを動かしている間は、次のようになります。
 

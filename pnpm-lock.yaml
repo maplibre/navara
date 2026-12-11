@@ -526,6 +526,9 @@ importers:
       dayjs:
         specifier: 1.11.23
         version: 1.11.23
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       lucide-react:
         specifier: 1.86.0
         version: 1.86.0(@types/react@19.3.3)(react@19.3.1)

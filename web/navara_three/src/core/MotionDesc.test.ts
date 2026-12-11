@@ -22,8 +22,18 @@ beforeAll(initTestEngine);
 class FakeTarget {
   destroyed = false;
   readonly bindings: (MotionBinding | undefined)[] = [];
+  readonly checked: MotionBinding[] = [];
+  /** What {@link checkMotion} throws, while set. */
+  refusal?: string;
+  /** What {@link bindMotion} throws for a binding, while set. */
+  bindError?: string;
   constructor(readonly id: string) {}
+  checkMotion(binding: MotionBinding): void {
+    this.checked.push(binding);
+    if (this.refusal) throw new Error(this.refusal);
+  }
   bindMotion(binding: MotionBinding | undefined): void {
+    if (binding && this.bindError) throw new Error(this.bindError);
     this.bindings.push(binding);
   }
   onDestroy(): void {
@@ -373,6 +383,7 @@ describe("MotionDesc targets", () => {
     desc.rebuildNow();
     desc.onDestroy();
     expect(target.bindings).toHaveLength(1);
+    expect(target.checked).toHaveLength(1);
   });
 
   it("lets another motion take a target once the first one leaves it", () => {
@@ -429,5 +440,160 @@ describe("MotionDesc targets", () => {
     expect(() => motion({ targets: [plain] }).onCreate()).toThrow(
       /cannot be moved by a motion/,
     );
+  });
+
+  it("checks each target with the binding it then hands it, filtering once", () => {
+    const { addTarget, motion } = setup();
+    const { target, handle } = addTarget("t");
+    const filter = vi.fn(() => true);
+    motion({ targets: [{ mesh: handle, filter }] }).onCreate();
+    expect(target.checked).toEqual([target.last]);
+    expect(filter).toHaveBeenCalledTimes(KINDS.length);
+  });
+
+  it("throws a target's refusal on create, naming both, and binds nothing", () => {
+    const { addTarget, motion } = setup();
+    const good = addTarget("good");
+    const bad = addTarget("bad");
+    bad.target.refusal = "- it reads `modelMatrix`";
+    const desc = motion({ targets: [good.handle, bad.handle] });
+    expect(() => desc.onCreate()).toThrow(
+      `Motion "${desc.id}" cannot move mesh "${bad.handle.id}":\n- it reads \`modelMatrix\``,
+    );
+    expect(good.target.bindings).toHaveLength(0);
+    expect(bad.target.bindings).toHaveLength(0);
+    expect(desc.disposed).toHaveLength(1);
+
+    // Nothing holds the targets: another motion takes them.
+    bad.target.refusal = undefined;
+    motion({ targets: [good.handle, bad.handle] }).onCreate();
+    expect(good.target.bindings).toHaveLength(1);
+  });
+
+  it("applies nothing of an update with a target that refuses", () => {
+    const { addTarget, motion } = setup();
+    const kept = addTarget("kept");
+    const bad = addTarget("bad");
+    bad.target.refusal = "- no";
+    const desc = motion({ targets: [kept.handle] });
+    desc.onCreate();
+
+    expect(() =>
+      desc.onUpdateConfig({ visible: false, targets: [bad.handle] }),
+    ).toThrow(/cannot move mesh/);
+    expect(desc.visible).toBe(true);
+    expect(kept.target.bindings).toHaveLength(1);
+    expect(kept.target.last?.motionId).toBe(desc.id);
+    expect(bad.target.bindings).toHaveLength(0);
+
+    // The refused mesh is free for another motion.
+    bad.target.refusal = undefined;
+    motion({ targets: [bad.handle] }).onCreate();
+    expect(bad.target.bindings).toHaveLength(1);
+  });
+
+  it("warns of a target that refuses a rebuilt source and lets it go", () => {
+    const error = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { addTarget, motion } = setup();
+      const kept = addTarget("kept");
+      const bad = addTarget("bad");
+      const desc = motion({ targets: [kept.handle, bad.handle] });
+      desc.onCreate();
+
+      bad.target.refusal = "- no";
+      desc.rebuildNow();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toMatch(
+        new RegExp(`cannot move mesh "${bad.handle.id}"`),
+      );
+      expect(bad.target.last).toBeUndefined();
+      expect(kept.target.last?.shader.uniforms.nvr_generation.value).toBe(2);
+
+      // Its later rebuilds leave it alone.
+      bad.target.refusal = undefined;
+      desc.rebuildNow();
+      expect(bad.target.bindings).toHaveLength(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("checks again for a new filter and a new source, and not for an unchanged target", () => {
+    const { addTarget, motion } = setup();
+    const { target, handle } = addTarget("t");
+    const desc = motion({ targets: [handle] });
+    desc.onCreate();
+    desc.onUpdateConfig({ targets: [handle] });
+    expect(target.checked).toHaveLength(1);
+    desc.onUpdateConfig({ targets: [{ mesh: handle, filter: () => true }] });
+    expect(target.checked).toHaveLength(2);
+    desc.rebuildNow();
+    expect(target.checked).toHaveLength(3);
+    expect(target.checked[2]).toBe(target.last);
+  });
+
+  it("checks nothing while it has no source", () => {
+    const { addTarget, motion } = setup();
+    const { target, handle } = addTarget("t");
+    const desc = motion({ targets: [handle] });
+    desc.kinds = [];
+    vi.spyOn(
+      desc as unknown as { createSource(): MotionSource | undefined },
+      "createSource",
+    ).mockReturnValue(undefined);
+    desc.onCreate();
+    expect(target.checked).toHaveLength(0);
+  });
+
+  it("warns of a refusal of an update that also replaces the objects, and drops that target", () => {
+    const error = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const { addTarget, motion } = setup();
+      const kept = addTarget("kept");
+      const bad = addTarget("bad");
+      bad.target.refusal = "- no";
+      const desc = motion({ targets: [kept.handle] });
+      desc.onCreate();
+      expect(() =>
+        desc.replaceObjects({ targets: [kept.handle, bad.handle] }, ["train"]),
+      ).not.toThrow();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(bad.target.bindings).toHaveLength(0);
+      expect(objectsOf(kept.target.last)).toEqual([0]);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
+  it("lets go of a target whose bind throws, binding the others", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const { addTarget, motion } = setup();
+      const before = addTarget("before");
+      const bad = addTarget("bad");
+      const after = addTarget("after");
+      bad.target.bindError = "draws 3 instances for 4 objects";
+      const desc = motion({
+        targets: [before.handle, bad.handle, after.handle],
+      });
+      expect(() => desc.onCreate()).not.toThrow();
+      expect(error).toHaveBeenCalledTimes(1);
+      expect(String(error.mock.calls[0][0])).toMatch(
+        new RegExp(`dropped mesh "${bad.handle.id}"`),
+      );
+      expect(objectsOf(before.target.last)).toEqual([0, 1, 2, 3]);
+      expect(objectsOf(after.target.last)).toEqual([0, 1, 2, 3]);
+      expect(bad.target.last).toBeUndefined();
+
+      // No motion keeps it, and later rebuilds leave it alone.
+      desc.rebuildNow();
+      expect(error).toHaveBeenCalledTimes(1);
+      bad.target.bindError = undefined;
+      motion({ targets: [bad.handle] }).onCreate();
+      expect(objectsOf(bad.target.last)).toEqual([0, 1, 2, 3]);
+    } finally {
+      error.mockRestore();
+    }
   });
 });

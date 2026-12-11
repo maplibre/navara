@@ -52,7 +52,7 @@ export type MotionBinding = {
 /**
  * A mesh descriptor a motion can move: one instance per object it is given,
  * placed by the motion's GLSL. `applyInstanceMotion` does the shader work
- * for an `InstancedMesh`.
+ * for an `InstancedMesh`, and `checkInstanceMotion` the check.
  */
 export type MotionTarget = {
   /**
@@ -60,6 +60,14 @@ export type MotionTarget = {
    * `undefined`, return to drawing the descriptor's own instances.
    */
   bindMotion(binding: MotionBinding | undefined): void;
+  /**
+   * Throws, changing nothing, when this mesh cannot draw `binding`; the
+   * message lists the reasons. The motion calls it before
+   * {@link bindMotion} with the same binding, so `addMotion` and
+   * `update({ targets })` throw it. An update that also replaces what the
+   * motion moves warns with `console.warn` instead and drops the target.
+   */
+  checkMotion?(binding: MotionBinding): void;
 };
 
 export function isMotionTarget(value: unknown): value is MotionTarget {
@@ -174,6 +182,8 @@ export abstract class MotionDesc<
   >();
   private source?: MotionSource;
   private visibleUniform = { value: 1 };
+  /** Counts `targets` updates, so one a filter makes while checking wins. */
+  private targetsVersion = 0;
 
   constructor(
     view: ThreeView,
@@ -198,16 +208,30 @@ export abstract class MotionDesc<
 
   onCreate(): void {
     this.validate(this.targetEntries);
-    this._instance = { visible: this.visible };
     this.visibleUniform.value = this.visible ? 1 : 0;
-    this.rebuild();
+    this.source = this.createSource();
+    let checked: Map<TargetEntry, MotionBinding | undefined>;
+    try {
+      checked = this.checkTargets(this.targetEntries, true, true);
+    } catch (error) {
+      if (this.source) this.disposeSource(this.source);
+      this.source = undefined;
+      throw error;
+    }
+    this._instance = { visible: this.visible };
+    this.bindTargets(this.targetEntries, true, checked);
+    this.requestUpdate();
   }
 
-  /** Replaces the source and hands every target the new one. */
+  /**
+   * Replaces the source and hands every target the new one. A target that
+   * refuses it is reported and dropped from `targets`.
+   */
   protected rebuild(): void {
     const previous = this.source;
     this.source = this.createSource();
-    this.bindTargets(this.targetEntries, true);
+    const checked = this.checkTargets(this.targetEntries, true, false);
+    this.bindTargets(this.targetEntries, true, checked);
     if (previous) this.disposeSource(previous);
     this.requestUpdate();
   }
@@ -221,8 +245,15 @@ export abstract class MotionDesc<
     replaceSource?: () => void,
   ): void {
     // A rejected `targets` throws before anything of the update applies.
-    const entries = updates.targets?.map(entryOf);
+    let entries = updates.targets?.map(entryOf);
     if (entries) this.validate(entries);
+    const version = entries ? ++this.targetsVersion : this.targetsVersion;
+    const checked =
+      entries && !replaceSource && this._instance
+        ? this.checkTargets(entries, false, true)
+        : undefined;
+    // A filter updated `targets` while they were checked: that update wins.
+    if (this.targetsVersion !== version) entries = undefined;
     super.onUpdateConfig(updates);
     this.visibleUniform.value = this.visible ? 1 : 0;
     if (entries) this.targetEntries = entries;
@@ -230,7 +261,7 @@ export abstract class MotionDesc<
       replaceSource();
       this.rebuild();
     } else if (entries && this._instance) {
-      this.bindTargets(entries, false);
+      this.bindTargets(entries, false, checked);
     }
   }
 
@@ -274,7 +305,58 @@ export abstract class MotionDesc<
     }
   }
 
-  private bindTargets(entries: readonly TargetEntry[], force: boolean): void {
+  /** Whether {@link bindTargets} would hand `entry` a binding. */
+  private needsBinding(entry: TargetEntry, force: boolean): boolean {
+    const desc = entry.handle.ref;
+    const owner = boundBy.get(desc);
+    if (desc.destroyed || (owner && owner !== this)) return false;
+    const bound = this.bound.get(desc);
+    return !(
+      bound &&
+      !force &&
+      bound.source === this.source &&
+      bound.entry.filter === entry.filter
+    );
+  }
+
+  /**
+   * The bindings {@link bindTargets} hands `entries`, each checked by its
+   * target. With `strict` the first refusal throws; otherwise each is
+   * reported and its entry dropped from `targets`.
+   */
+  private checkTargets(
+    entries: readonly TargetEntry[],
+    force: boolean,
+    strict: boolean,
+  ): Map<TargetEntry, MotionBinding | undefined> {
+    const checked = new Map<TargetEntry, MotionBinding | undefined>();
+    for (const entry of entries) {
+      if (!this.needsBinding(entry, force)) continue;
+      const binding = this.bindingFor(entry);
+      const target = entry.handle.ref as unknown as MotionTarget;
+      let reason: string | undefined;
+      try {
+        if (binding) target.checkMotion?.(binding);
+      } catch (error) {
+        reason = error instanceof Error ? error.message : String(error);
+      }
+      if (reason !== undefined) {
+        const message = `Motion "${this.id}" cannot move mesh "${entry.handle.id}":\n${reason}`;
+        if (strict) throw new Error(message);
+        console.warn(message);
+        this.targetEntries = this.targetEntries.filter((e) => e !== entry);
+        continue;
+      }
+      checked.set(entry, binding);
+    }
+    return checked;
+  }
+
+  private bindTargets(
+    entries: readonly TargetEntry[],
+    force: boolean,
+    checked: ReadonlyMap<TargetEntry, MotionBinding | undefined> = new Map(),
+  ): void {
     const source = this.source;
     const next = new Map<MeshDesc, TargetEntry>();
     for (const entry of entries) next.set(entry.handle.ref, entry);
@@ -313,10 +395,36 @@ export abstract class MotionDesc<
         this.bound.set(desc, { entry, source, onDeleted });
         boundBy.set(desc, this);
       }
-      const binding = this.bindingFor(entry);
+      const binding = checked.has(entry)
+        ? checked.get(entry)
+        : this.bindingFor(entry);
       if (this.source === source && this.bound.get(desc)?.entry === entry) {
-        (desc as unknown as MotionTarget).bindMotion(binding);
+        try {
+          (desc as unknown as MotionTarget).bindMotion(binding);
+        } catch (error) {
+          this.release(desc, entry, error);
+        }
       }
+    }
+  }
+
+  /**
+   * Lets go of a target whose `bindMotion` threw (one without `checkMotion`
+   * can refuse only there), so that no motion keeps it, and drops it from
+   * `targets`; the other targets still bind.
+   */
+  private release(desc: MeshDesc, entry: TargetEntry, error: unknown): void {
+    console.error(
+      `Motion "${this.id}" dropped mesh "${entry.handle.id}" from its targets: binding it threw`,
+      error,
+    );
+    this.targetEntries = this.targetEntries.filter((e) => e !== entry);
+    const bound = this.bound.get(desc);
+    if (!bound) return;
+    try {
+      this.unbind(desc, bound);
+    } catch {
+      // unbind clears the bookkeeping before it calls into the target.
     }
   }
 

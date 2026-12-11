@@ -3,12 +3,20 @@ import {
   headingPitchRollToFixedFrame,
   type GeodeticPlacement,
 } from "@navaramap/three-api";
-import { Euler, Matrix4, Object3D, Vector3, type Mesh } from "three";
+import {
+  Euler,
+  Matrix4,
+  Object3D,
+  Vector3,
+  type InstancedMesh,
+  type Mesh,
+} from "three";
 import invariant from "tiny-invariant";
 
 import type ThreeView from "../index";
 import { applyLitOption } from "../material";
 import type { GBufferName } from "../material/gbufferLayout";
+import { checkInstanceMotion } from "../mesh/instanceMotion";
 import type { Scenes } from "../scene";
 
 import {
@@ -18,6 +26,7 @@ import {
   type BaseDescConfigUpdate,
 } from "./BaseDesc";
 import { ConflictingTransformError } from "./errors";
+import type { MotionBinding } from "./MotionDesc";
 import type { ViewContext } from "./ViewContext";
 
 export type MeshConfig = {
@@ -474,6 +483,33 @@ export abstract class MeshDesc<
         : never;
     }
     return;
+  }
+
+  /**
+   * For a subclass that implements `MotionTarget`: throws, changing
+   * nothing, when a motion cannot move {@link motionMeshes} with `binding`
+   * (`checkInstanceMotion`). Before the mesh exists it checks nothing; the
+   * bind checks it then.
+   */
+  checkMotion(binding: MotionBinding): void {
+    const meshes = this.motionMeshes();
+    if (meshes.length > 0) checkInstanceMotion(this.ctx, meshes, binding);
+  }
+
+  /**
+   * The meshes `bindMotion` moves: `raw` when it is a mesh, otherwise the
+   * `InstancedMesh`es under it, or `raw` when it holds none. Override when
+   * `bindMotion` moves others.
+   */
+  protected motionMeshes(): Object3D[] {
+    const raw: Object3D | undefined = this.raw;
+    if (!raw) return [];
+    if ((raw as Mesh).isMesh) return [raw];
+    const instanced: Object3D[] = [];
+    raw.traverse((object) => {
+      if ((object as InstancedMesh).isInstancedMesh) instanced.push(object);
+    });
+    return instanced.length > 0 ? instanced : [raw];
   }
 
   onCreate() {
