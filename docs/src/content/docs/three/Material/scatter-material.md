@@ -78,7 +78,7 @@ Along a line, [`heading`](#heading) is measured from the line's direction. A row
 
 ## Levels of detail and impostors
 
-A model file can hold levels of detail as `MSFT_lod`, finest first. A level of `T` triangles finer than the coarsest is drawn only for instances at least `√(T / 0.25)` pixels tall on screen (at the default [`quality`](#quality)), so a detailed level costs nothing for small instances. The [`navara-forest-tiles lods`](../../../forest_tiles/levels-of-detail/) command writes such a file from a detailed model.
+A model file can hold levels of detail as `MSFT_lod`, finest first. A level of `T` triangles finer than the coarsest is drawn only for instances at least `√(T / 0.25)` pixels tall on screen (at the default [`quality`](#quality)), so a detailed level costs nothing for small instances. The [`navara-scatter-tiles lods`](../../../scatter_tiles/levels-of-detail/) command writes such a file from a detailed model.
 
 With [`impostor`](#impostor), instances under 64 pixels tall (at the default [`quality`](#quality)) are drawn as impostors, and taller ones as the model's coarsest level, however many triangles it has: a flat image of the model, seen from the direction closest to the camera's, lit by the model's normals. The images are made from the finest level when the model loads, two textures of 1024 × 1024 pixels per model. They use each part's base color, color texture, vertex colors and alpha test, and the parts' roughness and metalness averaged over their surfaces, so a model whose look depends on other material features differs as an impostor. Neighboring levels and the impostor dither over each other across 1.5 times the switch height, or switch at once halfway through it with [`dither`](#dither) `false`.
 
@@ -549,4 +549,4 @@ To read a property nested in another, give the path of keys. Vector tiles have n
 
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [TreesPlugin](../../../three_plugins/treesplugin/)
-- [Levels of detail for models](../../../forest_tiles/levels-of-detail/)
+- [Levels of detail for models](../../../scatter_tiles/levels-of-detail/)

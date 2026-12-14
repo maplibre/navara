@@ -189,25 +189,6 @@ importers:
         specifier: 1.65.1
         version: 1.65.1
 
-  web/experimental/navara_forest_tiles:
-    dependencies:
-      '@gltf-transform/core':
-        specifier: 4.2.1
-        version: 4.2.1
-      '@gltf-transform/extensions':
-        specifier: 4.2.1
-        version: 4.2.1
-      '@gltf-transform/functions':
-        specifier: 4.2.1
-        version: 4.2.1(@types/node@26.6.6)
-      meshoptimizer:
-        specifier: 1.1.1
-        version: 1.1.1
-    devDependencies:
-      '@types/node':
-        specifier: 26.6.6
-        version: 26.6.6
-
   web/experimental/navara_three_flood_mesh:
     dependencies:
       '@navaramap/engine-api':
@@ -467,6 +448,25 @@ importers:
       '@types/node':
         specifier: 26.6.11
         version: 26.6.11
+
+  web/navara_scatter_tiles:
+    dependencies:
+      '@gltf-transform/core':
+        specifier: 4.2.1
+        version: 4.2.1
+      '@gltf-transform/extensions':
+        specifier: 4.2.1
+        version: 4.2.1
+      '@gltf-transform/functions':
+        specifier: 4.2.1
+        version: 4.2.1(@types/node@26.6.6)
+      meshoptimizer:
+        specifier: 1.1.1
+        version: 1.1.1
+    devDependencies:
+      '@types/node':
+        specifier: 26.6.6
+        version: 26.6.6
 
   web/navara_three:
     dependencies:

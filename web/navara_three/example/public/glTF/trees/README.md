@@ -12,7 +12,7 @@ Generated with [EZ-Tree](https://github.com/dgreenheck/ez-tree) 1.1.0 from its
 Oak Medium, Pine Medium, Aspen Medium and Ash Medium presets, exported as GLB.
 Their textures were then cut to the bark's color and normal maps and the
 leaves' map at 512 px, and levels of detail were added with
-`navara-forest-tiles lods --triangles 12000,3000,800`.
+`navara-scatter-tiles lods --triangles 12000,3000,800`.
 
 - The leaf textures come with EZ-Tree, under its MIT license:
 

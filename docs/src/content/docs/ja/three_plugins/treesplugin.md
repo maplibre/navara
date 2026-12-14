@@ -79,7 +79,7 @@ trees.addLayer({
 
 ## 遠くの森
 
-遠くの木はインポスターとして描画されます（[詳細度のレベルとインポスター](../../three/material/scatter-material/#詳細度のレベルとインポスター)を参照）。詳細な木のモデルには詳細度のレベルも必要で、[`navara-forest-tiles lods`](../../forest_tiles/levels-of-detail/) コマンドがそれを書き出します。詳細なモデルの密な森はカメラの近くで数百万の三角形を描画し、[`quality`](../../three/material/scatter-material/#quality) を下げるとその数が減ります。
+遠くの木はインポスターとして描画されます（[詳細度のレベルとインポスター](../../three/material/scatter-material/#詳細度のレベルとインポスター)を参照）。詳細な木のモデルには詳細度のレベルも必要で、[`navara-scatter-tiles lods`](../../scatter_tiles/levels-of-detail/) コマンドがそれを書き出します。詳細なモデルの密な森はカメラの近くで数百万の三角形を描画し、[`quality`](../../three/material/scatter-material/#quality) を下げるとその数が減ります。
 
 浅い角度から見た森では、高さ 48 ピクセル未満の木が 1 ピクセルあたり約 6 層の樹冠になるまで間引かれます。それでも背後にあるものは隠れます。
 
@@ -165,4 +165,4 @@ treesGrowIn(trees: ScatterMaterial, properties: Record<string, unknown> | undefi
 - [ScatterMaterial](../../three/material/scatter-material/)
 - [Vector Layer](../../three/layer/vector-layer/)
 - [scatterModelTopColor()](../../three/api/scatter-model-top-color/)
-- [モデルの LOD](../../forest_tiles/levels-of-detail/)
+- [モデルの LOD](../../scatter_tiles/levels-of-detail/)

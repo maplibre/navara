@@ -22,6 +22,7 @@ use super::pos_converter::PosConverter;
 use crate::line_placement::{
     ALWAYS_SHOWN, AlongLine, LinePath, push_anchor_line_data, tangent_to_bearing,
 };
+use crate::property_path::{number_text, value_at, value_text};
 use crate::scatter::{heading_with_model, inside_rings};
 
 // ============================================================================
@@ -444,15 +445,6 @@ fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) ->
         .or(value.bool_value.map(|b| b.to_string()))
 }
 
-/// A number in its shortest decimal form: `3`, not `3.0`.
-fn number_text(n: f64) -> String {
-    if n.fract() == 0.0 && n.abs() < 1e15 {
-        format!("{}", n as i64)
-    } else {
-        format!("{n}")
-    }
-}
-
 /// The text of the value at `path` in feature `tags`, as [`tag_text`] gives
 /// it. The first key names a tag; each further key reads into the JSON object
 /// that the value so far holds as a string, since vector tiles store nested
@@ -470,27 +462,7 @@ fn path_text(
     if rest.is_empty() {
         return Some(text);
     }
-    let mut value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    for key in rest {
-        value = match value {
-            serde_json::Value::Object(mut object) => object.remove(key)?,
-            serde_json::Value::String(s) => match serde_json::from_str(&s).ok()? {
-                serde_json::Value::Object(mut object) => object.remove(key)?,
-                _ => return None,
-            },
-            _ => return None,
-        };
-    }
-    match value {
-        serde_json::Value::String(s) => Some(s),
-        serde_json::Value::Bool(b) => Some(b.to_string()),
-        serde_json::Value::Number(n) => n
-            .as_i64()
-            .map(|i| i.to_string())
-            .or_else(|| n.as_u64().map(|u| u.to_string()))
-            .or_else(|| n.as_f64().map(number_text)),
-        _ => None,
-    }
+    value_text(&value_at(&serde_json::Value::String(text), rest)?)
 }
 
 /// A scatter instance's heading, carried as an anchor's bearing, and the scale band it

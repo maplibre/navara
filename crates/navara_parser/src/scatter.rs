@@ -180,10 +180,21 @@ pub fn heading_with_model(bearing: f32, model: u8) -> f32 {
     }
 }
 
+/// A stable random number for a position, from the bits of its coordinates.
+pub fn seed_at(x: f64, y: f64) -> u64 {
+    mix(x.to_bits() ^ mix(y.to_bits()))
+}
+
+/// A number in `[0, 1)` drawn from `seed`, independent of the draws with
+/// other `salt`s.
+pub fn unit_draw(seed: u64, salt: u64) -> f64 {
+    unit(mix(seed ^ salt))
+}
+
 /// A stable heading in degrees for a position, from the bits of its
 /// coordinates.
 pub fn bearing_at(x: f64, y: f64) -> f32 {
-    turn_degrees(unit(mix(x.to_bits() ^ mix(y.to_bits()))) * 360.0)
+    turn_degrees(unit(seed_at(x, y)) * 360.0)
 }
 
 /// `degrees` wrapped into `[0, 360)` as an `f32`. Wrapped after the cast too:

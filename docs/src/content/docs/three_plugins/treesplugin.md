@@ -79,7 +79,7 @@ trees.addLayer({
 
 ## Far forests
 
-Far trees are drawn as impostors (see [Levels of detail and impostors](../../three/material/scatter-material/#levels-of-detail-and-impostors)). A detailed tree model also needs levels of detail, which the [`navara-forest-tiles lods`](../../forest_tiles/levels-of-detail/) command writes. A dense forest of detailed models draws millions of triangles near the camera, and a lower [`quality`](../../three/material/scatter-material/#quality) draws fewer of them.
+Far trees are drawn as impostors (see [Levels of detail and impostors](../../three/material/scatter-material/#levels-of-detail-and-impostors)). A detailed tree model also needs levels of detail, which the [`navara-scatter-tiles lods`](../../scatter_tiles/levels-of-detail/) command writes. A dense forest of detailed models draws millions of triangles near the camera, and a lower [`quality`](../../three/material/scatter-material/#quality) draws fewer of them.
 
 In a forest seen at a grazing angle, trees under 48 pixels tall thin out to about six layers of crowns on each pixel, which still hides what lies behind them.
 
@@ -165,4 +165,4 @@ Whether the trees grow in a feature with `properties`, as the engine places them
 - [ScatterMaterial](../../three/material/scatter-material/)
 - [Vector Layer](../../three/layer/vector-layer/)
 - [scatterModelTopColor()](../../three/api/scatter-model-top-color/)
-- [Levels of detail for models](../../forest_tiles/levels-of-detail/)
+- [Levels of detail for models](../../scatter_tiles/levels-of-detail/)

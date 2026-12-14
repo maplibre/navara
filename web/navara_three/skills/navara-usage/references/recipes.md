@@ -94,7 +94,7 @@ view.setCamera({
 | -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
 | `TreesPlugin.addLayer` over OpenMapTiles `landcover`, each model listing `values: ["wood"]` for `modelProperty: "class"`                     | A `scatter` layer with tree defaults, trees only in the forest polygons (the other polygons cost nothing). Its only material is `scatter`, so it keeps refining past the source's `maxZoom` and is dense near the camera |
 | `canopy: true` on the same call                                                                                                              | A draped fill colored like the trees seen from above, shown only where they grow: it carries the forest far away, where a tile draws few trees                                                                           |
-| A tree model with `MSFT_lod` levels (`navara-forest-tiles lods`, `@navaramap/forest-tiles`)                                                  | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                                                            |
+| A tree model with `MSFT_lod` levels (`navara-scatter-tiles lods`, `@navaramap/scatter-tiles`)                                                | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                                                            |
 | `addDefaultPhotorealScene()` + `sun.update({ sun: { castShadow: true } })`, `shadow: true`, a `terrain` layer with `ellipsoid.receiveShadow` | Lit trees and their shadows on the ground                                                                                                                                                                                |
 
 ```typescript
@@ -143,6 +143,6 @@ const forest = trees.addLayer({
 
 - Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `modelProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
 - Wind: `wind: 0.03` with `new ThreeView({ animation: true })`; without `animation` the trees only sway while the camera moves.
-- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-forest-tiles <config>` instead.
+- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-scatter-tiles <config>` instead. Its config takes the `scatter` fields (`url`/`models`, `modelProperty`, `size`, `sizeVariation`, `heading`, `maxPerTile`), plus `sizeProperty` and `headingProperty` for each tree's own height and heading.
 
 <!-- Future recipes: add sections here following the same Goal / Composition / Snippet / Variants shape. -->
