@@ -144,12 +144,26 @@ enum Empties {
     /// One of the tiles but the nested tileset's, whose content is what
     /// makes it nested.
     One,
+    /// Levels of the implicit tree without content between `c1` and a
+    /// child subtree, so that the tiles without content above a placeholder
+    /// are gone through after the placeholder was.
+    ImplicitLevels,
 }
 
 impl Empties {
     fn strategy(self) -> BoxedStrategy<&'static [&'static str]> {
-        if let Self::None = self {
-            return Just(&[][..]).boxed();
+        match self {
+            Self::None => return Just(&[][..]).boxed(),
+            Self::ImplicitLevels => {
+                const LEVELS: &[&[&str]] = &[
+                    &["i000"],
+                    &["i000", "i100"],
+                    &["i000", "i101"],
+                    &["i000", "i100", "i101"],
+                ];
+                return select(LEVELS).boxed();
+            }
+            Self::One => {}
         }
         let spec = tileset(Scene::spheres(false));
         let names: Vec<_> = spec
@@ -349,6 +363,20 @@ fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset() {
         exploration_config(),
         KnownBugs::masked_unless_env(),
         Empties::None,
+        true,
+    ) {
+        panic!("{e}");
+    }
+}
+
+/// The same with levels of that implicit tree without content above its
+/// child subtrees, as PLATEAU's trees have.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset_with_levels_without_content() {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::ImplicitLevels,
         true,
     ) {
         panic!("{e}");
