@@ -27,14 +27,19 @@ import {
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
-import type { MotionBinding } from "../core/MotionDesc";
 import type { ViewContext } from "../core/ViewContext";
+import { setupMaterialForMRT } from "../material/overrideMaterialsForMRT";
 import { setupSelectiveEffectUniforms } from "../material/selectiveEffectMaterialSetup";
 import {
   compileMaterial,
   compileShaders,
   lastParameters,
 } from "../test-utils/compileShaders";
+import {
+  matrixReads,
+  testBinding as binding,
+  withoutMotion,
+} from "../test-utils/motionShader";
 
 import { applyInstanceMotion, checkInstanceMotion } from "./instanceMotion";
 import { PickableInstancedMeshWrapper } from "./pickableMeshWrapper";
@@ -44,19 +49,6 @@ vi.mock("@navaramap/three-api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@navaramap/three-api")>()),
   encodePositionRTE: vi.fn(),
 }));
-
-const binding: MotionBinding = {
-  motionId: "motion",
-  shader: {
-    vertex:
-      "bool nvr_motion(int o, out vec3 h, out vec3 l, out mat3 a) { h = vec3(0.0); l = vec3(0.0); a = mat3(1.0); return true; }",
-    uniforms: {},
-    defines: {},
-    cacheKey: "test",
-  },
-  objects: Int32Array.from([0, 1]),
-  object: (i) => ({ id: i, properties: {} }),
-};
 
 function compile(
   material: MeshBasicMaterial | MeshStandardMaterial,
@@ -121,15 +113,16 @@ describe("applyInstanceMotion on the meshes of a glTF", () => {
     expect(vertex).not.toContain("mat3 local = mat3(own);");
   });
 
-  it("turns tangents to view space without the mesh's own world matrix", () => {
+  it("leaves three's normal and tangent chunk to read the moved matrices", () => {
     const material = new MeshStandardMaterial();
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
     applyInstanceMotion([mesh], binding, { radius: 1 });
     const vertex = compile(material, "standard").vertexShader;
+    expect(vertex).toContain("#include <defaultnormal_vertex>");
     expect(vertex).toContain(
-      "transformedTangent = ( viewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+      "#define modelViewMatrix nvr_motionModelViewMatrix",
     );
-    expect(vertex).not.toContain("modelViewMatrix * vec4( transformedTangent");
+    expect(vertex).toContain("#define normalMatrix nvr_motionNormalMatrix");
   });
 
   it("gives a geometry two meshes share back without the object index", () => {
@@ -177,6 +170,30 @@ type CompileHook = (
 const checkOf = (mesh: Object3D) => () =>
   checkInstanceMotion(checkingContext().ctx, [mesh], binding);
 
+describe("the moved vertex shader", () => {
+  it.each([
+    MeshBasicMaterial,
+    MeshLambertMaterial,
+    MeshStandardMaterial,
+    MeshPhysicalMaterial,
+    MeshDepthMaterial,
+  ])(
+    "is $name's own source with the motion's right after <common> and one line at the start of main()",
+    (Material) => {
+      const material = new Material();
+      const own = compileMaterial(material);
+      const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
+      applyInstanceMotion([mesh], binding, { radius: 1 });
+      const vertex = compileMaterial(material);
+      expect(vertex.match(/nvr_motionSetup\(\)\)/g)).toHaveLength(1);
+      expect(withoutMotion(vertex)).toBe(own);
+      // After <common>, whose definitions the motion's GLSL may use.
+      expect(vertex).toContain(`#include <common>\n${binding.shader.vertex}\n`);
+      expect(vertex).toMatch(/void main\(\) \{\n[^\n]*nvr_motionSetup\(\)\)/);
+    },
+  );
+});
+
 describe("checkInstanceMotion", () => {
   it("refuses a mesh that is not an InstancedMesh", () => {
     const mesh = new Mesh(new BoxGeometry(), new MeshBasicMaterial());
@@ -202,24 +219,62 @@ describe("checkInstanceMotion", () => {
     expect(checkOf(mesh)).toThrow(/customDepthMaterial/);
   });
 
-  it("refuses a vertex shader that projects without <project_vertex>", () => {
-    const material = new ShaderMaterial({
-      vertexShader: [
-        "#include <common>",
-        "void main() {",
-        "  gl_Position = projectionMatrix * viewMatrix * instanceMatrix * vec4(position, 1.0);",
-        "}",
-      ].join("\n"),
-    });
+  // The vertex shader the docs show for a ShaderMaterial a motion can move.
+  const minimalVertex = [
+    "varying vec3 vNormal;",
+    "void main() {",
+    "  vNormal = normalize(normalMatrix * mat3(instanceMatrix) * normal);",
+    "  gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);",
+    "}",
+  ].join("\n");
+
+  it("moves a ShaderMaterial written without three's chunks", () => {
+    const material = new ShaderMaterial({ vertexShader: minimalVertex });
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
-    expect(checkOf(mesh)).toThrow(/#include <project_vertex>/);
+    expect(checkOf(mesh)).not.toThrow();
+    applyInstanceMotion([mesh], binding, { radius: 1 });
+    const vertex = compileMaterial(material);
+    expect(vertex).toContain("#define instanceMatrix nvr_motionInstanceMatrix");
+    expect(vertex.startsWith(`\n${binding.shader.vertex}`)).toBe(true);
+    expect(withoutMotion(vertex)).toBe(minimalVertex);
   });
 
-  it("refuses a vertex shader without <common> or main()", () => {
-    const noCommon = withVertex((v) => v.replace("#include <common>", ""));
-    expect(checkOf(new InstancedMesh(new BoxGeometry(), noCommon, 2))).toThrow(
-      /#include <common>/,
-    );
+  it("moves the minimal ShaderMaterial set up for the G-buffer, its matrices read after the motion's", () => {
+    const material = new ShaderMaterial({
+      vertexShader: minimalVertex,
+      fragmentShader: "varying vec3 vNormal;\nvoid main() {}",
+    });
+    setupMaterialForMRT(material, { normal: "vNormal" });
+    const own = material.vertexShader;
+    const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
+    mesh.castShadow = true;
+    expect(checkOf(mesh)).not.toThrow();
+    applyInstanceMotion([mesh], binding, { radius: 1 });
+    const vertex = compileMaterial(material);
+    expect(withoutMotion(vertex)).toBe(own);
+    const reads = matrixReads(vertex);
+    const pi = reads.expanded.indexOf("#define PI 3.141592653589793");
+    expect(pi).toBeGreaterThanOrEqual(0);
+    expect(reads.start).toBeGreaterThan(pi);
+    expect(reads.before).toEqual([]);
+  });
+
+  it.each(["instanceMatrix", "modelViewMatrix", "modelMatrix", "normalMatrix"])(
+    "refuses %s read before <common>, where the moved matrices do not reach yet, with its line",
+    (name) => {
+      const material = withVertex(
+        (v) => `mat3 nvr_own() { return mat3(${name}); }\n${v}`,
+      );
+      const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
+      expect(checkOf(mesh)).toThrow(
+        new RegExp(
+          `reads \`${name}\` before \`#include <common>\` \\(line 1\\)`,
+        ),
+      );
+    },
+  );
+
+  it("refuses a vertex shader without main()", () => {
     const noMain = withVertex((v) =>
       v.replace("void main() {", "void nvr_main() {"),
     );
@@ -229,7 +284,7 @@ describe("checkInstanceMotion", () => {
   });
 
   it.each(["modelMatrix", "modelViewMatrix"])(
-    "refuses own code that reads %s, with its line",
+    "accepts own code that reads %s, which holds the moved place",
     (name) => {
       const material = withVertex((v) =>
         v.replace(
@@ -238,7 +293,8 @@ describe("checkInstanceMotion", () => {
         ),
       );
       const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
-      expect(checkOf(mesh)).toThrow(new RegExp(`\`${name}\` \\(line \\d+\\)`));
+      mesh.castShadow = true;
+      expect(checkOf(mesh)).not.toThrow();
     },
   );
 
@@ -250,13 +306,14 @@ describe("checkInstanceMotion", () => {
         "   over two lines */",
         "void main() {",
         "  #include <begin_vertex>",
-        "  vec4 w = modelMatrix * vec4(transformed, 1.0);",
+        "  transformed.y += 1.0;",
         "  #include <project_vertex>",
         "}",
       ].join("\n"),
     });
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
-    expect(checkOf(mesh)).toThrow("`modelMatrix` (line 6)");
+    mesh.castShadow = true;
+    expect(checkOf(mesh)).toThrow("`transformed` (line 6)");
   });
 
   it.each([
@@ -286,12 +343,14 @@ describe("checkInstanceMotion", () => {
     expect(checkOf(mesh)).not.toThrow();
     applyInstanceMotion([mesh], binding, { radius: 1 });
     const vertex = compileMaterial(material);
-    expect(vertex).toContain("nvr_motionSetup()");
-    expect(vertex).toContain("vec4 mvPosition = vec4(mat3(viewMatrix)");
+    expect(vertex).toMatch(
+      /void {2}main \( \) \{\n[^\n]*nvr_motionSetup\(\)\)/,
+    );
+    expect(vertex).toContain("\t#include  <project_vertex>");
   });
 
-  it.each(["instanceMatrix", "normalMatrix"])(
-    "refuses %s read before main(), where the motion's replacement does not reach",
+  it.each(["instanceMatrix", "normalMatrix", "modelViewMatrix"])(
+    "accepts %s read in a function before main(), which reads the moved matrix",
     (name) => {
       const material = withVertex((v) =>
         v.replace(
@@ -300,7 +359,12 @@ describe("checkInstanceMotion", () => {
         ),
       );
       const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
-      expect(checkOf(mesh)).toThrow(new RegExp(`\`${name}\``));
+      expect(checkOf(mesh)).not.toThrow();
+      applyInstanceMotion([mesh], binding, { radius: 1 });
+      const vertex = compileMaterial(material);
+      expect(vertex.indexOf(`#define ${name} `)).toBeLessThan(
+        vertex.indexOf("mat3 nvr_own()"),
+      );
     },
   );
 
@@ -426,7 +490,7 @@ describe("checkInstanceMotion", () => {
 
   it("lists a problem two meshes share once", () => {
     const material = withVertex((v) =>
-      v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);"),
+      v.replace("void main() {", "void nvr_main() {"),
     );
     const a = new InstancedMesh(new BoxGeometry(), material, 2);
     const b = new InstancedMesh(new BoxGeometry(), material, 2);
@@ -437,9 +501,7 @@ describe("checkInstanceMotion", () => {
       message = (error as Error).message;
     }
     expect(message.split("\n")).toEqual([
-      expect.stringMatching(
-        /^- its vertex shader has no `#include <project_vertex>`/,
-      ),
+      expect.stringMatching(/^- its vertex shader has no `void main\(\) \{`/),
     ]);
   });
 
@@ -588,9 +650,7 @@ describe("checkInstanceMotion", () => {
 
 describe("refusals after a check", () => {
   const broken = () =>
-    withVertex((v) =>
-      v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);"),
-    );
+    withVertex((v) => v.replace("void main() {", "void nvr_main() {"));
 
   it("still reports and hides a refusal found while drawing after a check passed", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -598,9 +658,7 @@ describe("refusals after a check", () => {
       // A hook whose output changes after the bind, as a swapped one would.
       let broke = false;
       const material = withVertex((v) =>
-        broke
-          ? v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);")
-          : v,
+        broke ? v.replace("void main() {", "void nvr_main() {") : v,
       );
       const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
       checkInstanceMotion(checkingContext().ctx, [mesh], binding);
@@ -617,9 +675,7 @@ describe("refusals after a check", () => {
   it("forgets a refused program once the material's programs are freed", () => {
     let broke = true;
     const material = withVertex((v) =>
-      broke
-        ? v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);")
-        : v,
+      broke ? v.replace("void main() {", "void nvr_main() {") : v,
     );
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -642,9 +698,7 @@ describe("refusals after a check", () => {
   it("compiles a refused program afresh on the next bind, so a fixed hook moves the mesh", () => {
     let broke = true;
     const material = withVertex((v) =>
-      broke
-        ? v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);")
-        : v,
+      broke ? v.replace("void main() {", "void nvr_main() {") : v,
     );
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
@@ -743,36 +797,13 @@ describe("refusals after a check", () => {
     const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
     expect(checkOf(mesh)).not.toThrow();
   });
-
-  it("replaces <worldpos_vertex> and <defaultnormal_vertex> outside comments", () => {
-    const material = new ShaderMaterial({
-      vertexShader: [
-        "#include <common>",
-        "// #include <worldpos_vertex> and #include <defaultnormal_vertex> below",
-        "void main() {",
-        "  #include <begin_vertex>",
-        "  #include <defaultnormal_vertex>",
-        "  #include <worldpos_vertex>",
-        "  #include <project_vertex>",
-        "}",
-      ].join("\n"),
-    });
-    const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
-    applyInstanceMotion([mesh], binding, { radius: 1 });
-    const vertex = compileMaterial(material);
-    expect(vertex).toContain(
-      "// #include <worldpos_vertex> and #include <defaultnormal_vertex> below",
-    );
-    expect(vertex).not.toMatch(/^\s*#include <worldpos_vertex>/m);
-    expect(vertex).not.toMatch(/^\s*#include <defaultnormal_vertex>/m);
-  });
 });
 
 describe("a material whose hook changes between binds", () => {
-  const readsModelMatrix: CompileHook = (shader) => {
+  const withoutMain: CompileHook = (shader) => {
     shader.vertexShader = shader.vertexShader.replace(
-      "#include <worldpos_vertex>",
-      "#include <worldpos_vertex>\nvec4 nvr_own = modelMatrix * vec4(position, 1.0);",
+      "void main() {",
+      "void nvr_main() {",
     );
   };
 
@@ -782,8 +813,8 @@ describe("a material whose hook changes between binds", () => {
       const material = new MeshStandardMaterial();
       const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
       applyInstanceMotion([mesh], binding, { radius: 1 })();
-      material.onBeforeCompile = readsModelMatrix;
-      expect(checkOf(mesh)).toThrow(/reads `modelMatrix`/);
+      material.onBeforeCompile = withoutMain;
+      expect(checkOf(mesh)).toThrow(/void main\(\) \{/);
       applyInstanceMotion([mesh], binding, { radius: 1 });
       compileShaders(mesh);
       expect(error).toHaveBeenCalledTimes(1);
@@ -976,7 +1007,7 @@ describe("applyInstanceMotion refusals", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const broken = withVertex((v) =>
-        v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);"),
+        v.replace("void main() {", "void nvr_main() {"),
       );
       const mesh = new InstancedMesh(new BoxGeometry(), broken, 2);
       const undo = applyInstanceMotion([mesh], binding, { radius: 1 });
@@ -1057,7 +1088,7 @@ describe("applyInstanceMotion refusals", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
       const broken = withVertex((v) =>
-        v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);"),
+        v.replace("void main() {", "void nvr_main() {"),
       );
       const moved = new InstancedMesh(new BoxGeometry(), broken, 2);
       const undo = applyInstanceMotion([moved], binding, {
@@ -1072,7 +1103,7 @@ describe("applyInstanceMotion refusals", () => {
       undo();
       expect(moved.count).toBe(2);
       expect(String(error.mock.calls[0][0])).toMatch(
-        /Motion "motion" cannot move mesh "buses":\n- .*#include <project_vertex>/,
+        /Motion "motion" cannot move mesh "buses":\n- .*`void main\(\) \{`/,
       );
     } finally {
       error.mockRestore();

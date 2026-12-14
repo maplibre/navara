@@ -64,12 +64,13 @@ a broken shader never reaches a frame:
   bind.
 - `motionVertex` (`mesh/instanceMotion.ts`) makes the moved vertex shader
   from the source after the material's own hook, and lists why it cannot:
-  a required anchor (`<common>`, `void main() {`, `<project_vertex>`) it
-  does not find, and code three did not write (three's `#include`s are not
-  expanded there): `modelMatrix`, `modelViewMatrix`, `instanceMatrix` or
-  `normalMatrix` before `main()`, and statements that move `transformed`.
-  Anchors are found in the source with comments blanked and replaced at
-  the same offsets. Drawing and the check both call it on the hook's
+  no `void main() {`, a read of `instanceMatrix`, `modelViewMatrix`,
+  `modelMatrix` or `normalMatrix` before `#include <common>` (where the
+  `#define`s do not reach yet), and statements in code three did not write
+  (three's `#include`s are not expanded there) that move `transformed`. It replaces
+  nothing: the motion's GLSL goes after `#include <common>` (so it can use
+  three's common definitions), or at the start of a shader without it, and
+  one line goes after `void main() {`, both found with comments blanked. Drawing and the check both call it on the hook's
   output, so they decide alike for a hook that reads only what the check
   hands it (below); a hook that reads other program parameters (such as
   `instancing`) can still be refused at draw time.
@@ -142,14 +143,23 @@ a broken shader never reaches a frame:
   installed as getters through the patch, so a rebind that keeps the same
   program still reads the new motion's values. Unbound, the wrapper adds
   nothing and the material keeps its own program cache key.
-- In the vertex stage: `nvr_motion` gives the frame; `main()` starts by
-  replacing `instanceMatrix` with `frame × instanceMatrix` and `normalMatrix`
-  with the view rotation (`#define`s after the original attribute is read),
-  and `project_vertex` projects relative to the camera of the pass. The
-  instance's own matrix is therefore its place in the object's frame, which
-  is how `motionInstance` (radius, size, offset) and glTF node animation
-  keep working. `worldpos_vertex` takes the absolute position, so CSM
-  receivers sample the right cascade.
+- In the vertex stage: `nvr_motion` gives the frame, and `main()` starts
+  with `nvr_motionSetup()`, which fills four globals from the original
+  `instanceMatrix` and `modelMatrix`; `#define`s after it make every later
+  read of three's matrices, functions before `main()` included, read them:
+  `instanceMatrix` is `frame × instanceMatrix`, `modelViewMatrix` the view
+  rotation translated by the object's offset from the camera of the pass
+  (relative to the eye, from the high and low parts), `modelMatrix` the
+  object's absolute position in f32 and `normalMatrix` the view rotation.
+  three's `project_vertex`, `worldpos_vertex` and `defaultnormal_vertex` run
+  unchanged, so a shader not built from chunks moves too; CSM receivers
+  sample the right cascade from the absolute `worldPosition`. The
+  instance's own matrix is its place in the object's frame, which is how
+  `motionInstance` (radius, size, offset) and glTF node animation keep
+  working. A hidden object returns before the rest of `main()`, and the
+  matrices are filled once there rather than on first read: running a
+  hidden object's vertices to the end, or checking a flag at each read,
+  each cost a few percent of GPU time with 20000 objects.
 - Every pass draws the same place: the main and pick passes share the
   material (picking only toggles a uniform), and a patched
   `MeshDepthMaterial` is the `customDepthMaterial` for the shadow map.

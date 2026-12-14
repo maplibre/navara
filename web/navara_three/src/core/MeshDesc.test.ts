@@ -463,8 +463,8 @@ describe("MeshDesc checkMotion", () => {
     const material = new MeshBasicMaterial();
     material.onBeforeCompile = (shader) => {
       shader.vertexShader = shader.vertexShader.replace(
-        "#include <project_vertex>",
-        "gl_Position = vec4(0.0);",
+        "void main() {",
+        "void nvr_main() {",
       );
     };
     return material;
@@ -501,8 +501,6 @@ describe("MeshDesc checkMotion", () => {
     expect(() => ok.checkMotion(binding)).not.toThrow();
     const broken = new GroupDesc(checkingCtx(), brokenMaterial());
     broken.onCreate();
-    expect(() => broken.checkMotion(binding)).toThrow(
-      /#include <project_vertex>/,
-    );
+    expect(() => broken.checkMotion(binding)).toThrow(/void main\(\) \{/);
   });
 });

@@ -136,7 +136,7 @@ for (const motion of view.motions) {
 
 | フィールド | 型                                 | 説明                                                                                    |
 | ---------- | ---------------------------------- | --------------------------------------------------------------------------------------- |
-| `vertex`   | `string`                           | すべてのターゲットの頂点シェーダーに挿入される GLSL。`nvr_motionPose`（下記）を定義する |
+| `vertex`   | `string`                           | すべてのターゲットの頂点シェーダーに挿入される GLSL。`#include <common>` の後、`<common>` のないシェーダーでは先頭に入る。シェーダーが `<common>` を含むターゲットでは、`PI` など `<common>` の定義を使える。組み込みのマテリアルと、`setupMaterialForMRT` で設定したマテリアルは含むが、`points` ターゲットのシェーダーは含まない。`nvr_motionPose`（下記）を定義する |
 | `uniforms` | `Record<string, IUniform>`         | `vertex` が読む uniform。`value` を変えると、再コンパイルせずにオブジェクトが動く       |
 | `defines`  | `Record<string, number \| string>` | `vertex` が読む define                                                                  |
 | `cacheKey` | `string`                           | `vertex` か `defines` が異なるプログラムを区別するキー                                  |
@@ -332,15 +332,29 @@ interface MotionTarget {
 | 要件 | 理由 |
 | --- | --- |
 | メッシュが `InstancedMesh` である | モーションは各インスタンスを `instanceMatrix` で配置する |
-| マテリアルが組み込みのマテリアルか、頂点シェーダーに `#include <common>`、`void main() {`、`#include <project_vertex>` を持つ `ShaderMaterial` である。`RawShaderMaterial` は拒否される | モーションは `<common>` の後に GLSL を挿入し、`<project_vertex>` の代わりに動かした位置を投影する |
-| 追加した頂点コードが `modelMatrix` と `modelViewMatrix` を読まない | どちらもモーションが配置した位置を含まない。`#include <worldpos_vertex>` の後の `worldPosition` か、`#include <project_vertex>` の後の `mvPosition` を読む |
-| 追加した頂点コードが `instanceMatrix` と `normalMatrix` を `main()` の中でだけ読む | モーションは `main()` の先頭でこれらを置き換える |
+| マテリアルが組み込みのマテリアルか、頂点シェーダーに `void main() {` を持つ `ShaderMaterial` である。`RawShaderMaterial` は拒否される | モーションは `main()` の先頭でインスタンスを配置する。モーションの GLSL は、three がほかのマテリアルに宣言する行列と attribute を読む |
+| 頂点シェーダーが頂点の位置を `instanceMatrix` と `modelViewMatrix` から求める。`#include <common>` があるときは、その後で求める | モーションは動かした位置を[これらの行列](#動かしている間の頂点シェーダーの行列)で渡す。`#include <common>` より前ではまだメッシュ自身の値なので、そこで読むと拒否される（検査は three が `#include` を展開する前のソースを読むので、そこで include した chunk の中の読み取りは見つけられない）。独自の uniform から求めた位置（メッシュ自身の位置を基準にした投影など）は誤った場所に描かれ、検査でも見つけられない |
 | メッシュが独自の `customDepthMaterial` を持たない | モーションは影を自身の深度マテリアルで描く。マテリアルの `alphaTest`、`alphaMap`、`map`、`displacementMap` は影にも適用される |
 | 複数のマテリアルで影を落とすメッシュでは、影の切り抜き（`alphaTest` と `map` または `alphaMap`）と変位（`displacementMap`）がマテリアル間で同じである | モーションはメッシュに深度マテリアルを 1 つだけ与え、three はそれをすべてのマテリアル向けに 1 度だけコンパイルする。そろわないときは、マテリアルごとにメッシュを分ける |
-| 影を落とすメッシュでは、追加した頂点コードが `transformed` を動かさない | そのコードは影の描画では実行されない。`displacementMap` を使うか、`castShadow` を `false` にする |
+| 影を落とすメッシュでは、追加した頂点コードが頂点を動かさない。`transformed` も、three の chunk を使わないシェーダーでは投影する位置も動かさない | モーションは影を自身の `MeshDepthMaterial` で描き、そのコードは実行されない。`displacementMap` を使うか、`castShadow` を `false` にする。検査が見つけるのは `transformed` を動かすコードだけ |
 | 動かしている間は、マテリアルの `onBeforeCompile` とそれが作るシェーダーを変えない | 検査はモーションがメッシュを束縛するときに行われ、three は各プログラムを 1 度だけコンパイルする。変えるときは、メッシュを `targets` から外して変更し、戻す。戻したときに再び検査される |
 
 `MeshDesc` は、`motionMeshes()` が返すメッシュ（`raw` がメッシュならそれ、そうでなければその下の `InstancedMesh`）に対して、これらの検査で `checkMotion` を実装しています。`bindMotion` が別のメッシュを動かす target は `motionMeshes()` を、自前のシェーダーでインスタンスを置く target（`points`）は `checkMotion` を override します。組み込みの `spheres`、`boxes`、`cylinders`、`planes`、`gltfModels` の Descriptor もこれで検査されます。
+
+### 動かしている間の頂点シェーダーの行列
+
+メッシュを動かしている間、モーションの GLSL はマテリアルの頂点シェーダーの `#include <common>` の直後（`<common>` がなければ先頭）に置かれ、three の行列はその後のコード全体（`main()` より前の関数も含む）で動かした値を持ちます。three の chunk（`<project_vertex>`、`<worldpos_vertex>`、`<defaultnormal_vertex>`）はこれをそのまま読み、追加したコードからも読めます。
+
+| 名前 | 動かしている間に持つ値 |
+| --- | --- |
+| `instanceMatrix` | ワールドの軸でのインスタンスの配置。物体の軸 × `minimumPixelSize` のための拡大 × インスタンス自身の `instanceMatrix`（`modelMatrixIsLocal` ではさらにメッシュの `matrixWorld`） |
+| `modelViewMatrix` | ビューの回転に、そのパスのカメラ（通常のカメラ、影ではライトのカメラ）から見た物体の位置の平行移動を加えたもの。high と low に分けて求めるので、原点から遠くでもセンチメートルの精度を保つ |
+| `modelMatrix` | 地球上の物体の位置（ECEF、メートル）への平行移動 |
+| `normalMatrix` | ビューの回転 |
+
+`modelMatrix` は位置を 32 ビット浮動小数点数で持つため、地球の半径では 0.5 m 程度に丸まります。その誤差を許す値（影のための `worldPosition`）に使い、投影には `modelViewMatrix` を使います。
+
+モーションの GLSL より後のコードは、メッシュ自身の行列を読めません。動かしている間、これらの名前は動かした値だけを持ちます。`nvr_mo` または `NVR_MO` で始まる名前は Motion と組み込みのモーションが使うので、シェーダーで宣言しないでください。
 
 ### InstancedMeshDesc のサブクラスでは
 
@@ -401,6 +415,38 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
   }
 }
 ```
+
+### モーションが動かせる ShaderMaterial
+
+モーションが動かせる最小の頂点シェーダーは、頂点を `instanceMatrix` と `modelViewMatrix` で投影し、法線を `normalMatrix` と `instanceMatrix` で回します。
+
+```typescript
+import { setupMaterialForMRT } from "@navaramap/three";
+import { ShaderMaterial } from "three";
+
+const material = new ShaderMaterial({
+  vertexShader: /* glsl */ `
+    varying vec3 vNormal;
+    void main() {
+      vNormal = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    varying vec3 vNormal;
+    void main() {
+      float light = 0.4 + 0.6 * max(dot(normalize(vNormal), vec3(0.0, 0.0, 1.0)), 0.0);
+      gl_FragColor = vec4(vec3(0.2, 0.8, 1.0) * light, 1.0);
+    }`,
+});
+// vNormal を G-buffer に書き、#include <common> と対数深度の chunk を加える
+setupMaterialForMRT(material, { normal: "vNormal" });
+```
+
+- `void main() {`：モーションはその先頭でインスタンスを配置する。
+- `projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0)`：動かした位置は、これらの行列を通してだけ頂点に届く。
+- `normalMatrix * mat3(instanceMatrix) * normal`：動かしたインスタンスのビュー空間の法線。インスタンス自身の `instanceMatrix` がどの軸も同じ倍率で拡大するときに限る。軸ごとに倍率が違うときは、それを補正する three の `<defaultnormal_vertex>` を使う。
+
+`setupMaterialForMRT` は、`#include <common>` を持たない頂点シェーダーの先頭にそれを加えます。そのためモーションの GLSL はそこに入り、自分で書いたコードはすべて動かした行列を読みます。頂点シェーダーで three の機能（フォグ、モーフターゲット）を使うときは、組み込みのシェーダーと同じく three の chunk で組みます。`main()` より前に `#include <common>`、その中に `<begin_vertex>` と `<project_vertex>` を置きます。
 
 ## 関連リソース
 

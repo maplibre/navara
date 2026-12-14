@@ -19,7 +19,7 @@ export default {
       "`1` hides EXT_color_buffer_float from the view, so the objects are evaluated per vertex.",
     n: "Number of objects (default 2000).",
     target:
-      "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders` or `planes`.",
+      "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders`, `planes`, or `chunkless`, a `ShaderMaterial` that projects through `modelViewMatrix` and `instanceMatrix` itself, with only the chunks `setupMaterialForMRT` adds (`<common>` and logarithmic depth).",
     case: "`long-span` adds an object sampled a year before the others, so the times the GPU compares are a year from the epoch.",
     czml: "URL of a CZML document to show instead, paused at its start (`window.movingObjects.doc`).",
   },

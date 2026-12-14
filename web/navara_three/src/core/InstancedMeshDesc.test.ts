@@ -130,12 +130,12 @@ function compile(material: MeshBasicMaterial): string {
   return shader.vertexShader;
 }
 
-/** Makes the mesh's material project without `<project_vertex>`, which a motion refuses. */
+/** Takes `main()` out of the mesh's material, which a motion refuses. */
 function breakShader(mesh: { material: unknown }): ReturnType<typeof vi.fn> {
   const hook = vi.fn((shader: WebGLProgramParametersWithUniforms) => {
     shader.vertexShader = shader.vertexShader.replace(
-      "#include <project_vertex>",
-      "gl_Position = vec4(0.0);",
+      "void main() {",
+      "void nvr_main() {",
     );
   });
   (mesh.material as MeshBasicMaterial).onBeforeCompile = hook;
@@ -153,9 +153,7 @@ describe("InstancedMeshDesc checked by a motion", () => {
   it("throws for a binding its mesh cannot draw, naming the reason", () => {
     const { desc, mesh } = setup();
     breakShader(mesh);
-    expect(() => desc.checkMotion(binding)).toThrow(
-      /#include <project_vertex>/,
-    );
+    expect(() => desc.checkMotion(binding)).toThrow(/void main\(\) \{/);
   });
 
   it("does not check a binding again when the check before it passed", () => {
@@ -231,7 +229,7 @@ describe("InstancedMeshDesc moved by a motion", () => {
       expect(vertex).toContain(
         "#define instanceMatrix nvr_motionInstanceMatrix",
       );
-      expect(vertex).not.toContain("#include <project_vertex>");
+      expect(vertex).toContain("nvr_motionSetup())");
     }
   });
 

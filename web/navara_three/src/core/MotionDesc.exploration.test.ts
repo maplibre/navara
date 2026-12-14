@@ -97,8 +97,7 @@ type HookKind = "ok" | "broken" | "displace";
 
 const EDITS: Record<HookKind, (vertex: string) => string> = {
   ok: (v) => v,
-  broken: (v) =>
-    v.replace("#include <project_vertex>", "gl_Position = vec4(0.0);"),
+  broken: (v) => v.replace("void main() {", "void nvr_main() {"),
   displace: (v) =>
     v.replace(
       "#include <begin_vertex>",

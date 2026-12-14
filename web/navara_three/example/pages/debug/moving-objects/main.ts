@@ -18,6 +18,10 @@ import { Pane } from "tweakpane";
 
 import { TILE_DATASETS } from "../../../helpers/constants";
 
+import { ChunklessMeshDesc, type ChunklessConfig } from "./chunklessTarget";
+
+type Descriptions = DefaultDescriptions | { mesh: ChunklessConfig };
+
 const ASSETS = import.meta.env.BASE_URL;
 const params = new URLSearchParams(location.search);
 const COUNT = Number(params.get("n") ?? 2000);
@@ -70,7 +74,7 @@ function makeObjects(): SampledPositionObject[] {
 }
 
 const run = async () => {
-  const view = new ThreeView<DefaultDescriptions>({
+  const view = new ThreeView<Descriptions>({
     shadow: true,
     useNormal: true,
   });
@@ -79,6 +83,7 @@ const run = async () => {
   const czml = new CZMLPlugin();
   view.addPlugin(czml);
   await view.init();
+  view.registerMesh("chunkless", ChunklessMeshDesc);
   if (params.get("direct") === "1") {
     // Debug only: the view keeps its renderer private.
     const renderer = (view as unknown as { _renderer: WebGLRenderer })
@@ -135,7 +140,8 @@ const run = async () => {
     speed: 60,
     picked: "",
   };
-  const walkers = addWalkers(view);
+  const objects = makeObjects();
+  const walkers = addWalkers(view, objects.length);
   const cars = view.addMesh<InstancedGltfModelMeshDesc>({
     gltfModels: {
       url: `${ASSETS}glTF/car/scene.gltf`,
@@ -155,7 +161,7 @@ const run = async () => {
     pickable: true,
   });
   const handle = view.addMotion<SampledPositionMotionDesc>({
-    sampledPositions: { objects: makeObjects(), time: state.time },
+    sampledPositions: { objects, time: state.time },
     targets: [
       { mesh: cars, filter: ({ properties }) => properties.kind === "car" },
       {
@@ -222,9 +228,13 @@ const run = async () => {
   });
 };
 
-/** The mesh of `?target=` that draws the walkers. */
-function addWalkers(view: ThreeView<DefaultDescriptions>): MeshHandle {
+/** The mesh of `?target=` that draws the walkers, out of `count` objects. */
+function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
   switch (TARGET) {
+    case "chunkless":
+      return view.addMesh<ChunklessMeshDesc>({
+        chunkless: { capacity: count },
+      });
     case "spheres":
       return view.addMesh({
         spheres: {

@@ -6,7 +6,6 @@ import {
   Material,
   MeshDepthMaterial,
   RGBADepthPacking,
-  ShaderChunk,
   Vector2,
   Vector3,
   type IUniform,
@@ -21,7 +20,6 @@ import {
 
 import type { MotionBinding } from "../core/MotionDesc";
 import type { ViewContext } from "../core/ViewContext";
-import { createReplacer } from "../utils/replacer";
 
 /** Per-mesh state the patched vertex stage reads besides the motion's. */
 type MotionMeshUniforms = {
@@ -77,6 +75,9 @@ type MaterialPatch = {
   refused: Set<string>;
 };
 
+// The material's own code after this reads three's matrices as the moved
+// ones; until `nvr_motionSetup()` runs at the start of `main`, they hold
+// nothing.
 const PARS = /* glsl */ `
 attribute float nvr_motionObject;
 uniform vec3 nvr_motionCameraHigh;
@@ -91,11 +92,16 @@ uniform float nvr_motionMinPixelSize;
 vec3 nvr_motionHigh;
 vec3 nvr_motionLow;
 mat4 nvr_motionInstanceMatrix;
+mat4 nvr_motionModelViewMatrix;
+mat4 nvr_motionModelMatrix;
 mat3 nvr_motionNormalMatrix;
 
-// The object's frame times the instance's own matrix (and, under
-// NVR_MOTION_MODEL_LOCAL, the mesh's model matrix after it), which places the
-// instance in that frame. Returns whether the object is shown.
+// instanceMatrix: the object's axes times the instance's own matrix (and,
+// under NVR_MOTION_MODEL_LOCAL, the mesh's model matrix after it), which
+// places the instance in the object's frame. modelViewMatrix: the pass's view
+// rotation, translated by the object's offset from the pass's camera relative
+// to the eye. modelMatrix: the object's position in f32. normalMatrix: the
+// view rotation. Returns whether the object is shown.
 bool nvr_motionSetup() {
     mat3 axes;
     if (!nvr_motion(int(nvr_motionObject), nvr_motionHigh, nvr_motionLow, axes)) {
@@ -122,50 +128,31 @@ bool nvr_motionSetup() {
         vec4(axes[2] * s, 0.0),
         vec4(0.0, 0.0, 0.0, 1.0)
     ) * own;
-    nvr_motionNormalMatrix = mat3(viewMatrix);
+    vec3 offset = (nvr_motionHigh - nvr_motionCameraHigh) * nvr_motionRteOne
+        + (nvr_motionLow - nvr_motionCameraLow);
+    mat3 view = mat3(viewMatrix);
+    nvr_motionModelViewMatrix = mat4(
+        vec4(view[0], 0.0), vec4(view[1], 0.0), vec4(view[2], 0.0),
+        vec4(view * offset, 1.0)
+    );
+    nvr_motionModelMatrix = mat4(1.0);
+    nvr_motionModelMatrix[3] = vec4(nvr_motionHigh + nvr_motionLow, 1.0);
+    nvr_motionNormalMatrix = view;
     return true;
 }
-`;
-
-// After this, the material's own chunks read the moved instance matrix, and
-// normals skip the mesh's own world matrix.
-const MAIN_SETUP = /* glsl */ `void main() {
-    // A hidden object's vertices go outside the clip volume.
-    if (!nvr_motionSetup()) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }
 #define instanceMatrix nvr_motionInstanceMatrix
+#define modelViewMatrix nvr_motionModelViewMatrix
+#define modelMatrix nvr_motionModelMatrix
 #define normalMatrix nvr_motionNormalMatrix
 `;
 
-// Relative to the camera of the pass, as in project_vertex_rte_model.glsl,
-// with the motion's position in place of the mesh's.
-const PROJECT = /* glsl */ `
-vec3 nvr_motionOffset = (nvr_motionHigh - nvr_motionCameraHigh) * nvr_motionRteOne
-    + (nvr_motionLow - nvr_motionCameraLow);
-vec4 nvr_motionLocal = instanceMatrix * vec4(transformed, 1.0);
-vec4 mvPosition = vec4(mat3(viewMatrix) * (nvr_motionLocal.xyz + nvr_motionOffset), 1.0);
-gl_Position = projectionMatrix * mvPosition;
-vec3 absTransformed = (nvr_motionHigh + nvr_motionLow) + nvr_motionLocal.xyz;
-`;
+// A hidden object's vertices go outside the clip volume.
+const SETUP = /* glsl */ `
+    if (!nvr_motionSetup()) { gl_Position = vec4(2.0, 2.0, 2.0, 1.0); return; }`;
 
-// Tangents, like normals, skip the mesh's own world matrix.
-const DEFAULTNORMAL = createReplacer(ShaderChunk.defaultnormal_vertex).replace(
-  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
-  "transformedTangent = ( viewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
-).source;
-
-const WORLDPOS = createReplacer(ShaderChunk.worldpos_vertex)
-  .replace(
-    "vec4 worldPosition = vec4( transformed, 1.0 );",
-    "vec4 worldPosition = vec4( absTransformed, 1.0 );",
-  )
-  .replace("worldPosition = modelMatrix * worldPosition;", "")
-  .replace("worldPosition = instanceMatrix * worldPosition;", "").source;
-
-const COMMON = /^[ \t]*#include +<common>/m;
 const MAIN = /void\s+main\s*\(\s*(?:void\s*)?\)\s*\{/;
-const PROJECT_VERTEX = /^[ \t]*#include +<project_vertex>/m;
-const DEFAULTNORMAL_VERTEX = /^[ \t]*#include +<defaultnormal_vertex>/m;
-const WORLDPOS_VERTEX = /^[ \t]*#include +<worldpos_vertex>/m;
+// After it, the motion's GLSL can use three's common definitions (`PI`).
+const COMMON = /^[ \t]*#include +<common>/m;
 
 /** `source` with its comments blanked, so offsets and line numbers still hold. */
 function withoutComments(source: string): string {
@@ -177,37 +164,6 @@ function withoutComments(source: string): string {
 
 const lineAt = (source: string, index: number) =>
   source.slice(0, index).split("\n").length;
-
-/**
- * Where the motion's GLSL goes. A shader without a required anchor cannot be
- * moved, and `missing` says why and how to fix it.
- */
-function anchorsOf(
-  binding: MotionBinding,
-): { pattern: RegExp; replacement: string; missing?: string }[] {
-  return [
-    {
-      pattern: COMMON,
-      replacement: `#include <common>\n${binding.shader.vertex}\n${PARS}`,
-      missing:
-        "its vertex shader has no `#include <common>`, after which the motion's GLSL goes: build it from three's shader chunks",
-    },
-    {
-      pattern: MAIN,
-      replacement: MAIN_SETUP,
-      missing:
-        "its vertex shader has no `void main() {`, where the motion places the instance: write `main` without parameters or a return type other than `void`",
-    },
-    {
-      pattern: PROJECT_VERTEX,
-      replacement: PROJECT,
-      missing:
-        "its vertex shader has no `#include <project_vertex>`, which the motion replaces to project the moved position: project through that chunk instead of writing `gl_Position`",
-    },
-    { pattern: DEFAULTNORMAL_VERTEX, replacement: DEFAULTNORMAL },
-    { pattern: WORLDPOS_VERTEX, replacement: WORLDPOS },
-  ];
-}
 
 /** Statements that move `transformed`, other than three's own declaration. */
 const DISPLACEMENT = [
@@ -222,9 +178,12 @@ const DECLARED =
 /**
  * The motion's vertex shader made from `vertex` (the source after the
  * material's own compile hook), and why it cannot be moved. Drawing and the
- * check both make it here, so what the check accepts is what is drawn.
- * three's `#include`s are not expanded yet at that point, so every name
- * found is in code three did not write.
+ * check both make it here, so what the check accepts is what is drawn. It
+ * replaces nothing: the motion's GLSL goes after `#include <common>`, or at
+ * the start of a shader without it, and one line at the start of `main()`
+ * places the instance. three's `#include`s are not
+ * expanded yet at that point, so a statement found is in code three did not
+ * write.
  */
 function motionVertex(
   vertex: string,
@@ -239,27 +198,24 @@ function motionVertex(
   const code = withoutComments(vertex);
   const problems: string[] = [];
   const displacement: string[] = [];
-  const found: { index: number; length: number; replacement: string }[] = [];
-  for (const { pattern, replacement, missing } of anchorsOf(binding)) {
-    const match = pattern.exec(code);
-    if (match) {
-      found.push({ index: match.index, length: match[0].length, replacement });
-    } else if (missing) {
-      problems.push(missing);
-    }
-  }
-  for (const match of code.matchAll(/\b(modelMatrix|modelViewMatrix)\b/g)) {
+  const main = MAIN.exec(code);
+  if (!main) {
     problems.push(
-      `its vertex shader reads \`${match[1]}\` (line ${lineAt(code, match.index)}), which leaves out where the motion places the instance: read \`worldPosition\` after \`#include <worldpos_vertex>\`, or \`mvPosition\` after \`#include <project_vertex>\``,
+      "its vertex shader has no `void main() {`, at the start of which the motion places the instance: write `main` without parameters or a return type other than `void`",
     );
   }
-  const main = MAIN.exec(code);
-  const beforeMain = main ? code.slice(0, main.index) : "";
-  for (const match of beforeMain.matchAll(
-    /\b(instanceMatrix|normalMatrix)\b/g,
-  )) {
+  const common = COMMON.exec(code);
+  const at =
+    common && main && common.index < main.index
+      ? common.index + common[0].length
+      : 0;
+  for (const match of code
+    .slice(0, at)
+    .matchAll(
+      /\b(instanceMatrix|modelViewMatrix|modelMatrix|normalMatrix)\b/g,
+    )) {
     problems.push(
-      `its vertex shader reads \`${match[1]}\` before \`main()\` (line ${lineAt(code, match.index)}), where the motion's matrix does not replace it: read it inside \`main()\``,
+      `its vertex shader reads \`${match[1]}\` before \`#include <common>\` (line ${lineAt(code, match.index)}), where the motion's matrices do not reach yet: read it after \`#include <common>\``,
     );
   }
   const moves = DISPLACEMENT.flatMap((pattern) => [...code.matchAll(pattern)])
@@ -273,14 +229,19 @@ function motionVertex(
       `its vertex shader moves \`transformed\` (line ${lineAt(code, index)}) while the mesh casts a shadow, which the motion draws with a depth material that does not run this code: set \`castShadow\` to false, or displace with \`displacementMap\`, which the shadow follows`,
     );
   }
-  if (problems.length > 0) return { vertex, problems, displacement };
-  let out = vertex;
-  for (const { index, length, replacement } of found.sort(
-    (a, b) => b.index - a.index,
-  )) {
-    out = out.slice(0, index) + replacement + out.slice(index + length);
-  }
-  return { vertex: out, problems, displacement };
+  if (!main || problems.length > 0) return { vertex, problems, displacement };
+  const end = main.index + main[0].length;
+  return {
+    vertex: [
+      vertex.slice(0, at),
+      `\n${binding.shader.vertex}\n${PARS}`,
+      vertex.slice(at, end),
+      SETUP,
+      vertex.slice(end),
+    ].join(""),
+    problems,
+    displacement,
+  };
 }
 
 /** Depth materials {@link applyInstanceMotion} gave a mesh. */
@@ -299,7 +260,7 @@ function meshProblems(mesh: Object3D): string[] {
   const materials = [instanced.material].flat();
   if (materials.some((material) => material.type === "RawShaderMaterial")) {
     problems.push(
-      `${name}uses a RawShaderMaterial, which has none of three's shader chunks the motion's GLSL goes into: use a ShaderMaterial or a built-in material`,
+      `${name}uses a RawShaderMaterial, for which three declares none of the matrices and attributes the motion's GLSL reads: use a ShaderMaterial or a built-in material`,
     );
   }
   if (instanced.castShadow) problems.push(...shadowProblems(instanced));

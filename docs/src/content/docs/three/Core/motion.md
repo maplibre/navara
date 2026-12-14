@@ -136,7 +136,7 @@ Call `this.rebuild()` when the objects change: every target gets the new source,
 
 | Field      | Type                               | Description                                                                                |
 | ---------- | ---------------------------------- | ------------------------------------------------------------------------------------------ |
-| `vertex`   | `string`                           | GLSL inserted into the vertex shader of every target. It defines `nvr_motionPose` (below)  |
+| `vertex`   | `string`                           | GLSL inserted into the vertex shader of every target, after `#include <common>`, or at the start of a shader without it. It can use `PI` and the other definitions of `<common>` on every target whose shader includes it: built-in materials and materials set up with `setupMaterialForMRT` do, but the `points` target's shader does not. It defines `nvr_motionPose` (below)  |
 | `uniforms` | `Record<string, IUniform>`         | Uniforms that `vertex` reads. Changing their `value` moves the objects without recompiling |
 | `defines`  | `Record<string, number \| string>` | Defines that `vertex` reads                                                                |
 | `cacheKey` | `string`                           | Tells apart programs whose `vertex` or `defines` differ                                    |
@@ -333,15 +333,29 @@ A mesh that a motion moves meets these requirements. `checkInstanceMotion` refus
 | Requirement | Why |
 | --- | --- |
 | The mesh is an `InstancedMesh` | The motion places each instance through its `instanceMatrix` |
-| The material is a built-in material, or a `ShaderMaterial` whose vertex shader has `#include <common>`, `void main() {` and `#include <project_vertex>`. A `RawShaderMaterial` is refused | The motion inserts its GLSL after `<common>` and projects the moved position in place of `<project_vertex>` |
-| Vertex code you add does not read `modelMatrix` or `modelViewMatrix` | Neither holds where the motion places the instance. Read `worldPosition` after `#include <worldpos_vertex>`, or `mvPosition` after `#include <project_vertex>` |
-| Vertex code you add reads `instanceMatrix` and `normalMatrix` only inside `main()` | The motion replaces them at the start of `main()` |
+| The material is a built-in material, or a `ShaderMaterial` whose vertex shader has `void main() {`. A `RawShaderMaterial` is refused | The motion places the instance at the start of `main()`, and its GLSL reads the matrices and attributes three declares for every other material |
+| The vertex shader places the vertex through `instanceMatrix` and `modelViewMatrix`, after `#include <common>` when it has one | The motion hands the moved place through [these matrices](#matrices-in-a-moved-vertex-shader). Before `#include <common>` they are still the mesh's own, so a read there is refused (the check reads the source before three expands its `#include`s, so it cannot see a read inside a chunk you include there). A position computed from uniforms of your own (such as a projection relative to the mesh's own position) is drawn in the wrong place, and the check cannot tell |
 | The mesh has no `customDepthMaterial` of its own | The motion draws the shadow with its own depth material, which still applies the material's `alphaTest`, `alphaMap`, `map` and `displacementMap` |
 | On a mesh that casts a shadow with several materials, they cut the shadow out (`alphaTest` with `map` or `alphaMap`) and displace it (`displacementMap`) alike | The motion gives the mesh one depth material, which three compiles once for every material it draws. Draw each material with its own mesh otherwise |
-| On a mesh that casts a shadow, vertex code you add does not move `transformed` | That code does not run for the shadow. Use `displacementMap`, or set `castShadow` to `false` |
+| On a mesh that casts a shadow, vertex code you add does not move the vertex: neither `transformed` nor, in a shader written without three's chunks, the position it projects | The motion draws the shadow with a `MeshDepthMaterial` of its own, which runs none of that code. Use `displacementMap`, or set `castShadow` to `false`. The check finds only a moved `transformed` |
 | While the mesh is moved, the material's `onBeforeCompile` and the shader it makes do not change | The check runs when the motion binds the mesh, and three compiles each program once. To change it, remove the mesh from `targets`, change it, and add the mesh back, which checks it again |
 
 `MeshDesc` implements `checkMotion` with these checks on the meshes its `motionMeshes()` returns: `raw` when it is a mesh, otherwise the `InstancedMesh`es under it. A target whose `bindMotion` moves other meshes overrides `motionMeshes()`, and a target that places instances with its own shader (`points`) overrides `checkMotion`. The built-in `spheres`, `boxes`, `cylinders`, `planes` and `gltfModels` Descriptors check through it.
+
+### Matrices in a moved vertex shader
+
+While a mesh is moved, the motion's GLSL goes right after `#include <common>` in the material's vertex shader (at its start when it has none), and three's matrices hold the moved values in all the code after it, functions before `main()` included. Three's own chunks (`<project_vertex>`, `<worldpos_vertex>`, `<defaultnormal_vertex>`) read them as they are, and so can code you add.
+
+| Name | Holds while moved |
+| --- | --- |
+| `instanceMatrix` | The instance's place in the world's axes: the object's axes, times the scale for `minimumPixelSize`, times the instance's own `instanceMatrix` (and the mesh's `matrixWorld` with `modelMatrixIsLocal`) |
+| `modelViewMatrix` | The view's rotation, translated by the object's position relative to the camera of the pass (the main camera, or the light's for a shadow), computed in high and low parts so that it keeps centimeter precision far from the origin |
+| `modelMatrix` | A translation to the object's position on the Earth (ECEF, meters) |
+| `normalMatrix` | The view's rotation |
+
+`modelMatrix` holds the position in 32-bit floats, which at the Earth's radius round it to about half a meter: use it for values that tolerate that (`worldPosition` for shadows), and project through `modelViewMatrix`.
+
+The code after the motion's GLSL cannot read the mesh's own matrices: while it is moved, these names hold only the moved values. Names that start with `nvr_mo` or `NVR_MO` are taken by Motion and the built-in motions, so do not declare them in your shader.
 
 ### In an InstancedMeshDesc subclass
 
@@ -402,6 +416,38 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
   }
 }
 ```
+
+### A ShaderMaterial a motion can move
+
+The smallest vertex shader a motion can move projects the vertex through `instanceMatrix` and `modelViewMatrix`, and turns the normal by `normalMatrix` and `instanceMatrix`:
+
+```typescript
+import { setupMaterialForMRT } from "@navaramap/three";
+import { ShaderMaterial } from "three";
+
+const material = new ShaderMaterial({
+  vertexShader: /* glsl */ `
+    varying vec3 vNormal;
+    void main() {
+      vNormal = normalize(normalMatrix * mat3(instanceMatrix) * normal);
+      gl_Position = projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0);
+    }`,
+  fragmentShader: /* glsl */ `
+    varying vec3 vNormal;
+    void main() {
+      float light = 0.4 + 0.6 * max(dot(normalize(vNormal), vec3(0.0, 0.0, 1.0)), 0.0);
+      gl_FragColor = vec4(vec3(0.2, 0.8, 1.0) * light, 1.0);
+    }`,
+});
+// Writes vNormal to the G-buffer, and adds #include <common> and the logarithmic depth chunks.
+setupMaterialForMRT(material, { normal: "vNormal" });
+```
+
+- `void main() {`: the motion places the instance at its start.
+- `projectionMatrix * modelViewMatrix * instanceMatrix * vec4(position, 1.0)`: the moved place reaches the vertex only through these matrices.
+- `normalMatrix * mat3(instanceMatrix) * normal`: the view-space normal of the moved instance, when the instance's own `instanceMatrix` scales every axis alike. For a scale that differs by axis, use three's `<defaultnormal_vertex>`, which corrects for it.
+
+`setupMaterialForMRT` adds `#include <common>` at the start of a vertex shader that does not have it, so the motion's GLSL goes there and all the code you write reads the moved matrices. For three's features in the vertex shader (fog, morph targets), build it from three's chunks as the built-in shaders do: `#include <common>` before `main()`, and `<begin_vertex>` and `<project_vertex>` in it.
 
 ## Related Resources
 
