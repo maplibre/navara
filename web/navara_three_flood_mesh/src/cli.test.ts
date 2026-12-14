@@ -329,6 +329,28 @@ describe("navara-flood-zarr", () => {
       expect(await depth()).toBeUndefined();
     });
 
+    it("notes a group with a ground but no depth, naming seaLevel and seaDepth", async () => {
+      // Water only at sea, whose depth seaDepth leaves out by default.
+      const run = await runCli([writeConfig(SEA)], dir);
+      expect(run.code).toBe(0);
+      expect(run.stderr).toMatch(
+        /^notice: the group has a ground height but no depth/m,
+      );
+      expect(run.stderr).toMatch(/^ {2}cause: likely the config$/m);
+      expect(run.stderr).toMatch(
+        /^ {2}try: every wet cell's ground lies below "seaLevel"/m,
+      );
+      expect(run.stderr).toMatch(
+        /^ {2}try: to color the sea by depth, set "seaDepth": "surface"/m,
+      );
+      expect(run.stderr).not.toMatch(/^error:/m);
+      const checked = await runCli(["check", output()], dir);
+      expect(checked.code).toBe(0);
+      expect(checked.stderr).toMatch(
+        /^notice: the group has a ground height but no depth/m,
+      );
+    });
+
     /** The depth stored inside the cells' square. */
     const depthInside = async () =>
       sampleTimeSeriesFlood(
@@ -504,6 +526,122 @@ describe("navara-flood-zarr", () => {
     const run = await runCli([join(dir, "broken.json")], dir);
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("broken.json");
+  });
+
+  it("fails on an error of the check, keeping the existing group, and writes it with --warn-only", async () => {
+    mkdirSync(output(), { recursive: true });
+    writeFileSync(join(output(), "zarr.json"), "{}");
+    writeFileSync(join(output(), "old.txt"), "old");
+    // A ground 37 m above every level, as for levels on another datum.
+    for (const minutes of [0, 10, 20]) {
+      const rows = ["lng,lat,level,ground"];
+      for (let j = 0; j < 3; j++) {
+        for (let i = 0; i < 3; i++) {
+          rows.push(
+            `${139.0005 + i * 0.001},${35.0005 + j * 0.001},${10 + minutes / 10},47`,
+          );
+        }
+      }
+      writeFileSync(join(dir, `high_${minutes}m.csv`), rows.join("\n"));
+    }
+    const config = writeConfig({
+      ...BASE,
+      inputs: ["high_*m.csv"],
+      ground: "ground",
+    });
+    const run = await runCli([config], dir);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toMatch(
+      /^error: the water lies more than 0.5 m below the ground/m,
+    );
+    expect(run.stderr).toMatch(
+      /^ {2}try: the source's ground and levels count from different zeros/m,
+    );
+    expect(run.stderr).toContain(
+      "The check found 1 error; the group was not written. Fix it, or pass --warn-only to write it anyway.",
+    );
+    expect(readFileSync(join(output(), "old.txt"), "utf8")).toBe("old");
+    expect(leftovers()).toEqual([]);
+
+    const warned = await runCli(["--warn-only", config], dir);
+    expect(warned.code).toBe(0);
+    expect(warned.stderr).toMatch(
+      /^warning: the water lies more than 0.5 m below the ground/m,
+    );
+    expect(existsSync(join(output(), "old.txt"))).toBe(false);
+    expect(leftovers()).toEqual([]);
+
+    // The same check on the group written.
+    const checked = await runCli(["check", output()], dir);
+    expect(checked.code).toBe(1);
+    expect(checked.stderr).toContain(
+      "The check found 1 error. Fix it, or pass --warn-only to accept it.",
+    );
+    const accepted = await runCli(["check", "--warn-only", output()], dir);
+    expect(accepted.code).toBe(0);
+  });
+
+  it("checks the group against both device profiles by default", async () => {
+    const run = await runCli([writeConfig(BASE)], dir);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toMatch(
+      /^check: desktop: 1 of 8192 texture rows, 4 of 2048 layers, /m,
+    );
+    expect(run.stderr).toMatch(
+      /^check: mobile: 1 of 4096 texture rows, 4 of 256 layers, /m,
+    );
+  });
+
+  it("checks a profile --profile names twice once", async () => {
+    const run = await runCli(
+      ["--profile=mobile,mobile", writeConfig(BASE)],
+      dir,
+    );
+    expect(run.code).toBe(0);
+    expect(run.stderr.match(/^check: mobile: /gm)).toHaveLength(1);
+  });
+
+  it("checks only the profiles --profile names", async () => {
+    const run = await runCli(["--profile=mobile", writeConfig(BASE)], dir);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toMatch(/^check: mobile: /m);
+    expect(run.stderr).not.toMatch(/^check: desktop: /m);
+    const checked = await runCli(["check", output(), "--profile=desktop"], dir);
+    expect(checked.code).toBe(0);
+    expect(checked.stderr).toMatch(/^check: desktop: /m);
+    expect(checked.stderr).not.toMatch(/^check: mobile: /m);
+  });
+
+  it.each([
+    [
+      ["--profile=tablet"],
+      'Unknown profile "tablet"; --profile takes desktop, mobile.',
+    ],
+    [["--profile="], "--profile needs desktop, mobile."],
+    [["--profile=,mobile"], "--profile needs desktop, mobile."],
+    [
+      ["--profile", "mobile"],
+      '--profile takes its names after "=", such as --profile=mobile.',
+    ],
+    [["check"], "check needs a group directory or URL."],
+    [["check", "a", "b"], "check takes one group; remove b."],
+    [["--warn-only"], "Give a configuration file."],
+  ])("refuses %j", async (args, message) => {
+    const run = await runCli(args, dir);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(message);
+  });
+
+  it("prints the usage for --help after a subcommand or a file", async () => {
+    for (const args of [
+      ["check", "--help"],
+      [writeConfig(BASE), "-h"],
+    ]) {
+      const run = await runCli(args, dir);
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain("Usage: navara-flood-zarr");
+    }
+    expect(existsSync(join(dir, "out"))).toBe(false);
   });
 
   it("prints the package version for --version", async () => {

@@ -140,6 +140,21 @@ netCDF rasters of a tsunami simulation, storing the flow velocity from its raste
 }
 ```
 
+### Checking the Group
+
+Before it replaces `output`, the command loads the new group as the viewer would and checks it. It fails, leaving `output` as it was, when the viewer could not show the group on a device profile, or when the data looks wrong:
+
+- `desktop` and `mobile`: the frames and the cells the water reaches, with their neighbors, must fit the textures of the least capable desktops (Windows and macOS) and phones (Android) in [Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS), and the textures must fit 1024 MB and 512 MB of GPU memory. A phone shows at most 255 frames.
+- Water below the ground in most of the wet cells, as when the levels and the ground are on different vertical datums or in different units.
+- A ground height without any value where the water is.
+
+It also notes, without failing, a group with a ground height but no depth, as when every wet cell lies below `seaLevel` and `seaDepth` leaves the sea without one, and a flow component running against the spreading water, as when a model's axis counts south or west, or the two components are swapped. Water filling ponds uphill, as rain on the grid does, also runs against its spread. Each problem comes with its likely cause, a setting or the source data, and what to try. `--warn-only` reports the problems as warnings and writes the group anyway, and `--profile=desktop` or `--profile=mobile` checks one profile only. `navara-flood-zarr check` runs the same check on a group already written, given its directory or URL.
+
+```sh
+npx navara-flood-zarr flood.json --profile=desktop
+npx navara-flood-zarr check https://example.com/flood.zarr
+```
+
 ## Using the API
 
 In Node, through the API, over files:

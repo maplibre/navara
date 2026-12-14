@@ -43,7 +43,12 @@ import {
   type WebGLProgramParametersWithUniforms,
 } from "three";
 
-import { layerSize, TEXTURE_WIDTH, type TextureLimits } from "./layout";
+import {
+  layerSize,
+  PROPERTY_TEXTURES,
+  TEXTURE_WIDTH,
+  type TextureLimits,
+} from "./layout";
 import { loadInWorker } from "./loadInWorker";
 import type {
   TimeSeriesFloodField,
@@ -55,8 +60,6 @@ const DEFAULT_COLOR = "#5a3f1c";
 /** A flood spreads over land, so it has no room for an ocean's swell. */
 const DEFAULT_WATER_SCALE = "medium";
 
-/** Property textures kept on the GPU, the ones shown included. */
-const PROPERTY_CACHE = 3;
 /** Entries of a linear scale's lookup texture. */
 const LUT_SIZE = 256;
 /** Breaks or values a scale may have; mirrored in the shader. */
@@ -1041,7 +1044,7 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
   private evictTextures() {
     const shown = new Set(this.contents.map((c) => c?.property));
     for (const [name, texture] of this.textures) {
-      if (this.textures.size <= PROPERTY_CACHE) break;
+      if (this.textures.size <= PROPERTY_TEXTURES) break;
       if (shown.has(name)) continue;
       this.textures.delete(name);
       texture.dispose();

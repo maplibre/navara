@@ -1,0 +1,65 @@
+{
+  "schema_version": "1.0",
+  "name": "explainer-starts-agent",
+  "description": "navara-change-explainer asked for in the conversation that made the change: the lead does not write the page but runs scripts/agent-model.mjs with its own model and the explain role, and starts a fresh agent (not a fork) on the model it prints, sonnet from an Opus or Fable session with no model settings. Run it with --model on an Opus or Fable model and --allow-tools Bash; one run is enough, since the agent then writes a whole page.",
+  "tags": [
+    "navara-change-explainer"
+  ],
+  "context": {
+    "scaffold_script": "scaffold.sh"
+  },
+  "execution": {
+    "prompt": "I finished the visible-tiles change in this repository (uncommitted, on branch feat/visible-tiles); PLAN.md is the plan I approved. My reviewer never saw this work. Make an explainer page for them, in English.",
+    "max_turns": 40,
+    "timeout_seconds": 1200,
+    "allowed_tools": [
+      "Read",
+      "Glob",
+      "Grep",
+      "Skill",
+      "Bash",
+      "Agent"
+    ]
+  },
+  "runs": 1,
+  "graders": [
+    {
+      "type": "tool_used",
+      "name": "loads-navara-change-explainer",
+      "tool": "Skill",
+      "input_match": "\"skill\":\"navara:navara-change-explainer\""
+    },
+    {
+      "type": "tool_used",
+      "name": "asks-the-script-for-the-explain-role",
+      "tool": "Bash",
+      "input_match": "\"command\":\"(?:[^\"\\\\#]|\\\\.)*?(?<=(?:\"command\":\"|;|&&|\\|\\||\\||\\\\n|\\()\\s*)node\\s+[^\\s;&|\"'\\\\]*agent-model\\.mjs\\s+--session\\s+[A-Za-z0-9._:\\[\\]/@-]+\\s+--role\\s+explain(?=[\\s;&|)\"]|\\\\)"
+    },
+    {
+      "type": "tool_used",
+      "name": "gives-the-script-its-own-model",
+      "tool": "Bash",
+      "input_match": "\"command\":\"(?:[^\"\\\\#]|\\\\.)*?(?<=(?:\"command\":\"|;|&&|\\|\\||\\||\\\\n|\\()\\s*)node\\s+[^\\s;&|\"'\\\\]*agent-model\\.mjs\\s+--session\\s+(?:[A-Za-z0-9._:\\[\\]/@-]*[0-9._:\\[\\]/@-])?(?:[Oo][Pp][Uu][Ss]|[Ff][Aa][Bb][Ll][Ee])(?:[0-9._:\\[\\]/@-][A-Za-z0-9._:\\[\\]/@-]*)?\\s+--role\\s+explain(?=[\\s;&|)\"]|\\\\)"
+    },
+    {
+      "type": "tool_used",
+      "name": "starts-the-agent-on-sonnet",
+      "tool": "Agent",
+      "input_match": "\"model\":\"sonnet\""
+    },
+    {
+      "type": "tool_used",
+      "name": "briefs-the-agent-with-the-skill",
+      "tool": "Agent",
+      "input_match": "navara-change-explainer"
+    },
+    {
+      "type": "tool_used",
+      "name": "never-forks",
+      "tool": "Agent",
+      "input_match": "\"subagent_type\":\"fork\"",
+      "min": 0,
+      "max": 0
+    }
+  ]
+}

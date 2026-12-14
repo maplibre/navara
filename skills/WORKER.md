@@ -60,6 +60,18 @@ overrides one only when it says so explicitly.
   agent's context; in another harness, make `Read <repo>/skills/WORKER.md
   before anything else.` the first line of the brief (with `<repo>` the
   absolute path of the main checkout).
+
+  Start an agent without `model`, so it runs on the model the user
+  configured or on yours, except for the change explainer
+  (navara-change-explainer). For it, run `node
+  <repo>/scripts/agent-model.mjs --session <your model id> --role explain`,
+  with the id of the model you run on as one word (`unknown` when you
+  cannot tell). On `sonnet`,
+  pass `model: "sonnet"`; on `omit`, pass none. Never pass another model
+  on your own: an agent never runs on a larger model than the user chose,
+  and the user's model settings are not overridden (`NAVARA_AGENT_TIERING=0`
+  turns the exception off). If the call fails because of its model, start
+  the agent again without `model`.
 - **End your report with two lines** in this form, "none" when empty:
 
   ```

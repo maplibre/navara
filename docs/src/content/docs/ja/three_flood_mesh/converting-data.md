@@ -140,6 +140,21 @@ npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
 }
 ```
 
+### グループの検査
+
+コマンドは `output` を置き換える前に、新しいグループをビューアと同じ方法で読み込んで検査します。次の場合はコマンドが失敗し、`output` は元のまま残ります。端末のプロファイルでビューアが表示できない場合と、データがおかしく見える場合です。
+
+- `desktop` と `mobile`：フレーム数と、水の届くセルとその隣のセルの数が、[Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS) で最も性能の低いデスクトップ（Windows と macOS）とスマートフォン（Android）のテクスチャに収まり、テクスチャが GPU メモリの 1024 MB と 512 MB に収まること。スマートフォンで表示できるのは 255 フレームまでです。
+- 濡れたセルの大半で水面が地面より低い。水位と地面の鉛直基準面や単位が違う場合などです。
+- 水のあるセルに地面の高さの値が一つもない。
+
+次の二つは、失敗にはせずに知らせます。一つは、地面の高さがあるのに水深が一つもないグループです。濡れたセルがすべて `seaLevel` より低く、`seaDepth` の既定で海に水深を入れない場合などです。もう一つは、流れの成分が水の広がる向きと逆の場合です。モデルの軸が南向きや西向きの場合や、二つの成分が入れ替わっている場合に起きます。ただし、雨が格子に降って水たまりが上り坂へ満ちる場合も、流れは広がる向きと逆になります。問題ごとに、考えられる原因（設定か元データか）と試すことを示します。`--warn-only` を付けると問題を警告として表示し、グループを書き出します。`--profile=desktop` か `--profile=mobile` を付けると、そのプロファイルだけを検査します。書き出し済みのグループは、ディレクトリか URL を `navara-flood-zarr check` に渡して同じ検査ができます。
+
+```sh
+npx navara-flood-zarr flood.json --profile=desktop
+npx navara-flood-zarr check https://example.com/flood.zarr
+```
+
 ## API の使い方
 
 Node で、API でファイルに対して変換する場合：
