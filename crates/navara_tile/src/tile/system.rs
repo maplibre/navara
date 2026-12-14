@@ -1312,52 +1312,32 @@ pub fn update_layer(
 }
 
 /// The per-layer slot arrays indexed by sorted-layer position (`Order`):
-/// the hillshade arrays of rendered terrain tiles and the texture arrays of
-/// live raster tiles. Adding or removing a layer in the middle of the sorted
-/// list shifts the slots of every array here, or the two sides fall out of
-/// alignment and `resolve_raster_texture` reads the wrong layer.
+/// the hillshade array of every terrain tile and the texture array of every
+/// raster tile in the quadtrees. Adding or removing a layer in the middle of
+/// the sorted list shifts the slots of each of them, whatever the tile's
+/// render or visit state: a tile skipped on one side and not the other would
+/// keep another layer's entity in a slot, and its own requester would never
+/// be marked `Deleted`.
 #[derive(SystemParam)]
-pub struct LayerSlotArrays<'w, 's> {
+pub struct LayerSlotArrays<'w> {
     qt: ResMut<'w, TerrainTileQuadtree>,
     raster_qt: ResMut<'w, navara_tile_component::RasterTileQuadtree>,
-    raster_tc: Res<'w, crate::raster::RasterTileCacheManager>,
-    rendered_tiles: Query<'w, 's, &'static RenderedTile, With<Rendered>>,
 }
 
-impl LayerSlotArrays<'_, '_> {
-    /// Calls `f` once per array.
-    ///
-    /// The raster side covers `active_handles` (the visited tiles, including
-    /// the ancestors `resolve_raster_texture` falls back to) and the retention
-    /// pool: retained tiles keep their quadtree node and fragments for a cheap
-    /// revisit, so a stale slot layout would resolve another layer's texture
-    /// once the camera returns. A revisited handle transiently sits in both
-    /// sets (until `enforce_memory_budget` purges its retained entry) and is
-    /// visited once, or the slot arithmetic shifts it twice.
+impl LayerSlotArrays<'_> {
+    /// Calls `f` once per array: a pass over every tile of both quadtrees,
+    /// run only when a layer is deleted or ordered below others.
     fn for_each(&mut self, mut f: impl FnMut(&mut Vec<Option<Entity>>)) {
-        for rendered_tile in &self.rendered_tiles {
-            let tile = self.qt.qt.get_mut(rendered_tile.tile_handle).unwrap();
+        self.qt.qt.for_each_mut(&mut |tile| {
             if let Some(hill) = tile.hillshade_entity_ids.as_mut() {
                 f(hill);
             }
-        }
-
-        let active_handles = &self.raster_tc.active_handles;
-        for handle in active_handles.iter().chain(
-            self.raster_tc
-                .retained
-                .keys()
-                .filter(|h| !active_handles.contains(h)),
-        ) {
-            if let Some(tex) = self
-                .raster_qt
-                .qt
-                .get_mut(*handle)
-                .and_then(|t| t.texture_fragment_entity_ids.as_mut())
-            {
+        });
+        self.raster_qt.qt.for_each_mut(&mut |tile| {
+            if let Some(tex) = tile.texture_fragment_entity_ids.as_mut() {
                 f(tex);
             }
-        }
+        });
     }
 }
 
@@ -3641,15 +3621,17 @@ mod delete_layer_tests {
     }
 
     /// The slot arrays `delete_layer` compacts, in this order: the hillshade
-    /// array of a rendered terrain tile, and the texture arrays of an active,
-    /// an active-and-retained and a retained raster tile, and of a retained
-    /// one last visited when only the first layer existed.
-    const SLOT_ARRAYS: [&str; 5] = [
+    /// array of a rendered terrain tile, the texture arrays of an active, an
+    /// active-and-retained and a retained raster tile, and of a retained one
+    /// last visited when only the first layer existed, and the hillshade
+    /// array of a terrain tile requested but never rendered.
+    const SLOT_ARRAYS: [&str; 6] = [
         "hillshade",
         "active",
         "active+retained",
         "retained",
         "short retained",
+        "unrendered hillshade",
     ];
 
     /// Raster layers `L0..L{n}` added in order, each with one entity in every
@@ -3659,36 +3641,46 @@ mod delete_layer_tests {
     /// `Update`.
     struct SlotScene {
         app: App,
-        terrain: TileHandle,
+        /// The rendered terrain tile, then the unrendered one.
+        terrain: [TileHandle; 2],
+        /// The rendered terrain tile's `RenderedTile` entity.
+        rendered: Entity,
         raster: [TileHandle; 4],
         /// `entities[array][layer]`
-        entities: [Vec<Entity>; 5],
+        entities: [Vec<Entity>; 6],
     }
 
     impl SlotScene {
         fn new(n: usize) -> Self {
             let mut app = App::new();
-            let entities = [n, n, n, n, 1].map(|len| {
+            let entities = [n, n, n, n, 1, n].map(|len| {
                 (0..len)
                     .map(|_| app.world_mut().spawn_empty().id())
                     .collect::<Vec<_>>()
             });
             let slots = |a: &[Entity]| Some(a.iter().copied().map(Some).collect());
 
+            let terrain_init =
+                |(x, y, z): (usize, usize, usize)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.);
             let mut qt = TerrainTileQuadtree::new_with_linear_qt();
-            qt.qt
-                .initialize_zero(&|(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.));
-            let terrain = qt.qt.zero().unwrap().handle();
-            qt.qt.get_mut(terrain).unwrap().hillshade_entity_ids = slots(&entities[0]);
+            qt.qt.initialize_zero(&terrain_init);
+            qt.qt.initialize_children((0, 0, 0), &terrain_init);
+            let terrain = [(0, 0, 0), (0, 0, 1)].map(|coords| qt.qt.leaf(coords).unwrap().handle());
+            for (handle, ids) in terrain.iter().zip([&entities[0], &entities[5]]) {
+                qt.qt.get_mut(*handle).unwrap().hillshade_entity_ids = slots(ids);
+            }
             app.insert_resource(qt);
-            app.world_mut().spawn((
-                RenderedTile {
-                    tile_handle: terrain,
-                    terrain_mesh_constructor: None,
-                    terrain_mesh_upsampler: None,
-                },
-                Rendered,
-            ));
+            let rendered = app
+                .world_mut()
+                .spawn((
+                    RenderedTile {
+                        tile_handle: terrain[0],
+                        terrain_mesh_constructor: None,
+                        terrain_mesh_upsampler: None,
+                    },
+                    Rendered,
+                ))
+                .id();
 
             let init =
                 |(x, y, z): (usize, usize, usize)| RasterTile::new(TileXYZ { x, y, z }, 0., 0.);
@@ -3727,6 +3719,7 @@ mod delete_layer_tests {
             let mut scene = Self {
                 app,
                 terrain,
+                rendered,
                 raster,
                 entities,
             };
@@ -3768,15 +3761,12 @@ mod delete_layer_tests {
         }
 
         /// The arrays of [`SLOT_ARRAYS`], in that order.
-        fn arrays(&self) -> [Vec<Option<Entity>>; 5] {
+        fn arrays(&self) -> [Vec<Option<Entity>>; 6] {
             let qt = self.app.world().resource::<TerrainTileQuadtree>();
             let raster_qt = self.app.world().resource::<RasterTileQuadtree>();
-            let hill = qt
-                .qt
-                .get(self.terrain)
-                .unwrap()
-                .hillshade_entity_ids
-                .clone();
+            let [hill, unrendered] = self
+                .terrain
+                .map(|h| qt.qt.get(h).unwrap().hillshade_entity_ids.clone().unwrap());
             let [r0, r1, r2, r3] = self.raster.map(|h| {
                 raster_qt
                     .qt
@@ -3786,13 +3776,23 @@ mod delete_layer_tests {
                     .clone()
                     .unwrap()
             });
-            [hill.unwrap(), r0, r1, r2, r3]
+            [hill, r0, r1, r2, r3, unrendered]
+        }
+
+        /// Takes `Rendered` off the rendered terrain tile, or puts it back.
+        fn set_rendered(&mut self, rendered: bool) {
+            let mut tile = self.app.world_mut().entity_mut(self.rendered);
+            if rendered {
+                tile.insert(Rendered);
+            } else {
+                tile.remove::<Rendered>();
+            }
         }
 
         /// Expected arrays: one slot per live layer in add order, holding the
         /// layer's original entity, or empty for a layer added again or one
         /// the array never held.
-        fn expected(&self, live: &[usize], readded: &[usize]) -> [Vec<Option<Entity>>; 5] {
+        fn expected(&self, live: &[usize], readded: &[usize]) -> [Vec<Option<Entity>>; 6] {
             std::array::from_fn(|a| {
                 live.iter()
                     .map(|l| {
@@ -3832,17 +3832,54 @@ mod delete_layer_tests {
         scene.add(&[1]);
         scene.frame();
 
-        let [_, _, both, retained, _] = scene.arrays();
-        let [_, _, expected_both, expected_retained, _] = scene.expected(&[0, 1, 2], &[1]);
+        let [_, _, both, retained, ..] = scene.arrays();
+        let [_, _, expected_both, expected_retained, ..] = scene.expected(&[0, 1, 2], &[1]);
         assert_eq!(retained, expected_retained, "retained tile");
         assert_eq!(both, expected_both, "tile active and retained");
+    }
+
+    /// A terrain tile first rendered between a middle layer's teardown and
+    /// its re-add holds the same slots as one rendered throughout: the layer
+    /// above keeps its own hillshade entity, not the reset layer's old one.
+    #[test]
+    fn a_terrain_tile_rendered_during_a_reset_keeps_its_slots_aligned() {
+        let mut scene = SlotScene::new(3);
+        scene.set_rendered(false);
+        scene.delete(&[1]);
+        scene.frame();
+        scene.set_rendered(true);
+        scene.add(&[1]);
+        scene.frame();
+
+        let [hill, ..] = scene.arrays();
+        let [expected, ..] = scene.expected(&[0, 1, 2], &[1]);
+        assert_eq!(hill, expected, "slot 1 empty, L2 keeps slot 2");
+    }
+
+    /// Deleting a layer removes its hillshade slot from terrain tiles that
+    /// hold one without being rendered (requested, or split before their
+    /// mesh landed), and marks the removed requester `Deleted`.
+    #[test]
+    fn delete_layer_compacts_hillshade_slots_of_unrendered_terrain_tiles() {
+        let mut scene = SlotScene::new(3);
+        scene.delete(&[1]);
+        scene.frame();
+
+        let [.., unrendered] = scene.arrays();
+        let [.., expected] = scene.expected(&[0, 2], &[]);
+        assert_eq!(unrendered, expected, "L1's slot removed");
+        let removed = scene.entities[5][1];
+        assert!(
+            scene.app.world().get::<Deleted>(removed).is_some(),
+            "L1's requester marked Deleted"
+        );
     }
 
     /// Deleting layers and adding them again at their stored orders restores
     /// every slot array (the deleted layers' slots empty, or appended by the
     /// request helpers when on top), whatever the layers, frames and order
-    /// of the deletes and re-adds, with a layer added on top or another layer
-    /// deleted in the frame of the re-add.
+    /// of the deletes and re-adds, with a layer added on top, another layer
+    /// deleted in the frame of the re-add, or a tile rendered in between.
     #[test]
     fn deleting_and_readding_layers_at_their_order_restores_every_slot_array() {
         const N: usize = 4;
@@ -3853,6 +3890,9 @@ mod delete_layer_tests {
             PerFrameDescending,
             WithDeleteOf(usize),
             WithAddOnTop,
+            /// The rendered terrain tile is not rendered at the teardown and
+            /// is again at the re-add.
+            RenderedInBetween,
         }
         let mut cases = 0;
         for subset in 1..(1u32 << N) {
@@ -3862,6 +3902,7 @@ mod delete_layer_tests {
                 Schedule::PerFrameAscending,
                 Schedule::PerFrameDescending,
                 Schedule::WithAddOnTop,
+                Schedule::RenderedInBetween,
             ];
             schedules.extend(
                 (0..N)
@@ -3887,8 +3928,15 @@ mod delete_layer_tests {
                         }
                     }
                     _ => {
+                        let flips = matches!(schedule, Schedule::RenderedInBetween);
+                        if flips {
+                            scene.set_rendered(false);
+                        }
                         scene.delete(&reset);
                         scene.frame();
+                        if flips {
+                            scene.set_rendered(true);
+                        }
                         scene.add(&reset);
                         if let Schedule::WithDeleteOf(other) = schedule {
                             scene.delete(&[other]);
@@ -3913,9 +3961,9 @@ mod delete_layer_tests {
                 cases += 1;
             }
         }
-        // 15 subsets × 4 schedules, and one `WithDeleteOf` per layer a subset
+        // 15 subsets × 5 schedules, and one `WithDeleteOf` per layer a subset
         // leaves out: 4 × 3 + 6 × 2 + 4 × 1.
-        assert_eq!(cases, 15 * 4 + 28, "cases run");
+        assert_eq!(cases, 15 * 5 + 28, "cases run");
     }
 
     #[test]

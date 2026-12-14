@@ -376,9 +376,8 @@ mod tests {
         assert!(captured.hill_ids[1].is_some());
     }
 
-    /// When a layer is added after the tile already has shorter arrays, the
-    /// function must extend them (not panic). The new hillshade layer is always
-    /// appended by `add_order_to_tiles_layer`, so trailing Nones preserve
+    /// When a layer is added on top after the tile already has shorter arrays,
+    /// the function must extend them (not panic): trailing Nones preserve the
     /// existing layer-to-index alignment.
     #[test]
     fn new_layer_with_shorter_existing_arrays_extends_without_panic() {
