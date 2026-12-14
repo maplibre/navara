@@ -41,7 +41,7 @@
  * });
  *
  * // Both are plain layers: update or delete each.
- * forest.trees.update({ scatter: { density: 150 } });
+ * forest.trees.update({ type: "vector", scatter: { density: 150 } });
  * forest.canopy?.delete();
  * ```
  */
@@ -77,7 +77,8 @@ export type TreesCanopy = boolean | { color?: Color };
 
 /**
  * A layer of trees: a `vector` layer description whose only material is
- * `trees`, so the layer keeps refining past the source's `maxZoom`.
+ * `scatter`, given as `trees`, so the layer keeps refining past the
+ * source's `maxZoom`.
  */
 export type TreesLayerDescription = Omit<
   VectorLayer,
@@ -137,27 +138,59 @@ function valueAt(
 }
 
 /**
+ * Text of the value at `path` in `properties`, as the engine reads
+ * `modelProperty` (`navara_parser::property_path`, whose cases
+ * `property_path_cases.json` both run). A number read from a vector tile as
+ * float32 reaches JavaScript widened, so its text can differ from the
+ * engine's (`0.1` reads `0.10000000149011612`).
+ *
+ * @internal
+ */
+export function propertyText(
+  properties: Record<string, unknown> | undefined,
+  path: readonly string[],
+): string | undefined {
+  return path.length > 0 ? valueText(valueAt(properties, path)) : undefined;
+}
+
+/**
  * Whether trees grow in a feature with `properties`, as the engine places
- * them: every feature unless `modelProperty` is set, then those a model of
- * positive weight grows in: its `values` list the feature's value, or it has
- * no `values`. A `modelProperty` path reads into nested objects.
+ * them. Without `modelProperty`, one model (or `url`) grows in every
+ * feature. Otherwise those a model of positive weight grows in: its
+ * `values` list the feature's value of `modelProperty`, or it has no
+ * `values`; without `modelProperty` no feature has a value to list. A
+ * `modelProperty` path reads into nested objects.
  */
 export function treesGrowIn(
   trees: TreesMaterial,
   properties: Record<string, unknown> | undefined,
 ): boolean {
-  const { modelProperty, models } = trees;
-  if (modelProperty === undefined) return true;
-  const path = pathOf(modelProperty);
+  const { modelProperty, models = [] } = trees;
+  if (modelProperty == null && models.length <= 1) return true;
   const value =
-    path.length > 0 ? valueText(valueAt(properties, path)) : undefined;
-  return (models ?? []).some(
+    modelProperty == null
+      ? undefined
+      : propertyText(properties, pathOf(modelProperty));
+  return models.some(
     (model) =>
       (model.weight ?? 1) > 0 &&
       (!model.values?.length ||
         (value !== undefined && model.values.includes(value))),
   );
 }
+
+/** Whether the trees are scattered inside polygons at all. */
+const fillsPolygons = ({ geometryTypes, density }: TreesMaterial) =>
+  (geometryTypes?.includes("polygon") ?? true) && (density ?? 1) > 0;
+
+/** The fields of the trees that decide where the canopy shows. */
+const PLACEMENT_FIELDS = [
+  "modelProperty",
+  "models",
+  "url",
+  "geometryTypes",
+  "density",
+] as const;
 
 /**
  * The trees' color seen from above: their models' colors mixed by weight in
@@ -204,8 +237,8 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
    * Must be called after `view.init()`.
    *
    * Without a `color`, the canopy layer stays hidden until its models load,
-   * and stays hidden when none can. It shows only the features the trees
-   * grow in ({@link treesGrowIn}), read when its features are created.
+   * and stays hidden when none can. It shows only the polygons the trees
+   * grow in ({@link treesGrowIn}), and follows `trees.update()`.
    */
   addLayer(desc: TreesLayerDescription): TreesLayers {
     const view = this.view;
@@ -228,29 +261,65 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
       type: "vector",
       polygon: { clampToGround: true, color, show: color !== undefined },
     });
-    if (trees.modelProperty !== undefined) {
+    // The trees' fields as the engine holds them: an update merges its
+    // fields into them.
+    let current: TreesMaterial = trees;
+    const evaluate = ({ evaluator }: { evaluator: FeatureEvaluator }) => {
+      const fills = fillsPolygons(current);
       // A nested path reads only its top-level property.
-      const [property] = pathOf(trees.modelProperty);
-      const evaluate = ({ evaluator }: { evaluator: FeatureEvaluator }) =>
-        evaluator.evaluate(
-          ({ properties }) => ({ show: treesGrowIn(trees, properties) }),
-          { filters: property === undefined ? [] : [property] },
-        );
-      canopyLayer.on("featureCreated", evaluate);
-      canopyLayer.on("featureUpdated", evaluate);
-    }
-    if (color === undefined) {
-      let deleted = false;
-      canopyLayer.once("deleted", () => (deleted = true));
-      void canopyColor(trees).then((top) => {
-        if (top && !deleted) {
+      const property =
+        current.modelProperty == null
+          ? undefined
+          : pathOf(current.modelProperty)[0];
+      evaluator.evaluate(
+        ({ properties }) => ({
+          show: fills && treesGrowIn(current, properties),
+        }),
+        { filters: property === undefined ? [] : [property] },
+      );
+    };
+    canopyLayer.on("featureCreated", evaluate);
+    canopyLayer.on("featureUpdated", evaluate);
+
+    let deleted = false;
+    let colorRequest = 0;
+    canopyLayer.once("deleted", () => (deleted = true));
+    const recolor = () => {
+      const request = ++colorRequest;
+      void canopyColor(current).then((top) => {
+        if (top && !deleted && request === colorRequest) {
           canopyLayer.update({
             type: "vector",
             polygon: { color: top, show: true },
           });
         }
       });
-    }
+    };
+    if (color === undefined) recolor();
+
+    treesLayer.on("updated", (layer) => {
+      const scatter = "scatter" in layer ? layer.scatter : undefined;
+      if (deleted || !scatter) return;
+      // The engine keeps a field that an update leaves `undefined` or
+      // `null` (the fields read here clear no other way).
+      const given = Object.fromEntries(
+        Object.entries(scatter).filter(([, value]) => value != null),
+      ) as TreesMaterial;
+      const changed = PLACEMENT_FIELDS.filter(
+        (field) =>
+          field in given &&
+          JSON.stringify(given[field]) !== JSON.stringify(current[field]),
+      );
+      current = { ...current, ...given };
+      if (changed.length === 0) return;
+      canopyLayer.forceUpdate();
+      if (
+        color === undefined &&
+        changed.some((field) => field === "models" || field === "url")
+      ) {
+        recolor();
+      }
+    });
     return { trees: treesLayer, canopy: canopyLayer };
   }
 }

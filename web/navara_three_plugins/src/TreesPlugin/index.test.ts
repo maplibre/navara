@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 
-import { TREE_DEFAULTS, TreesPlugin, treesGrowIn } from "./index";
+import cases from "../../../../crates/navara_parser/src/property_path_cases.json";
+
+import { TREE_DEFAULTS, TreesPlugin, propertyText, treesGrowIn } from "./index";
 
 // The real @navaramap/three loads WASM at import. The plugin needs `Plugin`
 // as a base class, `Color` and `scatterModelTopColor` at run time.
@@ -36,6 +38,7 @@ function fakeView() {
   const layers: {
     desc: Record<string, unknown>;
     updates: Record<string, unknown>[];
+    forceUpdate: ReturnType<typeof vi.fn>;
     handlers: Map<string, Handler[]>;
     emit(event: string, arg?: unknown): void;
   }[] = [];
@@ -53,6 +56,7 @@ function fakeView() {
         on,
         once: on,
         update: (u: Record<string, unknown>) => layer.updates.push(u),
+        forceUpdate: vi.fn(),
       };
       layers.push(layer);
       return layer;
@@ -126,7 +130,9 @@ describe("TreesPlugin", () => {
       sourceLayers: ["landcover"],
       polygon: { clampToGround: true, color, show: true },
     });
-    expect(layers[1].handlers.size).toBe(0);
+    expect(evaluateOn(layers[1], {})).toMatchObject({
+      values: { show: true },
+    });
   });
 
   it("colors the canopy by the models' top colors mixed by weight, shown once loaded", async () => {
@@ -216,11 +222,120 @@ describe("TreesPlugin", () => {
   });
 });
 
+describe("TreesPlugin canopy after trees.update", () => {
+  async function forest() {
+    const { trees, layers } = await plugin();
+    trees.addLayer({
+      source: "s",
+      trees: {
+        modelProperty: "class",
+        models: [{ url: "a.glb", values: ["wood"] }],
+      },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      canopy: { color: {} as any },
+    });
+    const [treesLayer, canopy] = layers;
+    return { treesLayer, canopy };
+  }
+
+  it("re-reads the trees' merged fields", async () => {
+    const { treesLayer, canopy } = await forest();
+    treesLayer.emit("updated", {
+      type: "vector",
+      scatter: { models: [{ url: "a.glb", values: ["grass"] }] },
+    });
+    expect(canopy.forceUpdate).toHaveBeenCalledOnce();
+    expect(evaluateOn(canopy, { class: "grass" })).toMatchObject({
+      values: { show: true },
+    });
+    expect(evaluateOn(canopy, { class: "wood" })).toMatchObject({
+      values: { show: false },
+    });
+  });
+
+  it("is not re-evaluated when no field it reads changed", async () => {
+    const { treesLayer, canopy } = await forest();
+    treesLayer.emit("updated", { type: "vector", scatter: { size: 5 } });
+    treesLayer.emit("updated", { type: "vector", point: { show: true } });
+    expect(canopy.forceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("keeps a field an update leaves undefined or null, as the engine", async () => {
+    const { treesLayer, canopy } = await forest();
+    treesLayer.emit("updated", {
+      type: "vector",
+      scatter: { modelProperty: undefined, models: null, density: 200 },
+    });
+    expect(evaluateOn(canopy, { class: "grass" })).toMatchObject({
+      values: { show: false },
+    });
+  });
+
+  it("is not re-evaluated for an equal list given again", async () => {
+    const { treesLayer, canopy } = await forest();
+    treesLayer.emit("updated", {
+      type: "vector",
+      scatter: { models: [{ url: "a.glb", values: ["wood"] }] },
+    });
+    expect(canopy.forceUpdate).not.toHaveBeenCalled();
+  });
+
+  it("hides where the trees no longer fill polygons", async () => {
+    for (const scatter of [{ geometryTypes: ["point"] }, { density: 0 }]) {
+      const { treesLayer, canopy } = await forest();
+      treesLayer.emit("updated", { type: "vector", scatter });
+      expect(evaluateOn(canopy, { class: "wood" })).toMatchObject({
+        values: { show: false },
+      });
+    }
+  });
+
+  it("recolors after the models change, the older result dropped", async () => {
+    topColors.set("oak.glb", [0, 0.4, 0]);
+    topColors.set("pine.glb", [0.4, 0, 0]);
+    const { trees, layers } = await plugin();
+    trees.addLayer({ source: "s", trees: { url: "oak.glb" }, canopy: true });
+    layers[0].emit("updated", { type: "vector", scatter: { url: "pine.glb" } });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const colors = layers[1].updates.map((u) =>
+      (u as { polygon: { color: { toArray(): number[] } } }).polygon.color
+        .toArray()
+        .slice(0, 3),
+    );
+    expect(colors).toEqual([[0.4, 0, 0]]);
+  });
+});
+
+describe("propertyText", () => {
+  it("reads every shared case as the engine's reader does", () => {
+    const read = cases.cases.map(({ path }) => [
+      path,
+      propertyText(cases.properties, path),
+    ]);
+    const listed = cases.cases.map(({ path, text }) => [
+      path,
+      text ?? undefined,
+    ]);
+    expect(read).toEqual(listed);
+  });
+});
+
 describe("treesGrowIn", () => {
   const models = [{ url: "a.glb", values: ["wood", "3", "true"] }];
 
   it("is every feature without modelProperty", () => {
     expect(treesGrowIn({ url: "a.glb" }, undefined)).toBe(true);
+    // One model is no choice: its values are not read.
+    expect(treesGrowIn({ models }, { class: "grass" })).toBe(true);
+  });
+
+  it("is no feature for models that list values, without modelProperty", () => {
+    // As the engine: with no property, no feature has a value to match.
+    const trees = { models: [...models, { url: "b.glb", values: ["x"] }] };
+    expect(treesGrowIn(trees, { class: "wood" })).toBe(false);
+    expect(
+      treesGrowIn({ models: [...trees.models, { url: "c.glb" }] }, {}),
+    ).toBe(true);
   });
 
   it("matches the value's text as the engine does", () => {

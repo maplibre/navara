@@ -87,6 +87,19 @@ mod tests {
         assert_eq!(text(&[]), None);
     }
 
+    /// The cases every reader of a property path agrees on (TreesPlugin's
+    /// canopy runs them too).
+    #[test]
+    fn the_shared_cases_read_as_listed() {
+        let table: Value = serde_json::from_str(include_str!("property_path_cases.json")).unwrap();
+        let properties = table["properties"].as_object().unwrap();
+        for case in table["cases"].as_array().unwrap() {
+            let path: Vec<String> = serde_json::from_value(case["path"].clone()).unwrap();
+            let text = property_at(properties, &path).and_then(|v| value_text(&v));
+            assert_eq!(text.as_deref(), case["text"].as_str(), "{path:?}");
+        }
+    }
+
     #[test]
     fn numbers_read_in_their_shortest_form() {
         assert_eq!(number_text(3.0), "3");
