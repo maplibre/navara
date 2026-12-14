@@ -90,26 +90,28 @@ view.setCamera({
 
 **Composition:**
 
-| Piece                                                                                                                                        | What it contributes                                                                                                                                                                   |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A `vector` layer with `trees` over OpenMapTiles `landcover`, each model listing `values: ["wood"]` for `modelProperty: "class"`              | Trees only in the forest polygons; the other polygons cost nothing. A layer whose only material is `trees` keeps refining past the source's `maxZoom`, so it is dense near the camera |
-| A second `vector` layer over the same source layer: a draped `polygon` colored by `treeCanopyColor(url)`, shown only where `class` is `wood` | The canopy fill that carries the forest far away, where a tile draws few trees                                                                                                        |
-| A tree model with `MSFT_lod` levels (`navara-forest-tiles lods`, `@navaramap/forest-tiles`)                                                  | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                         |
-| `addDefaultPhotorealScene()` + `sun.update({ sun: { castShadow: true } })`, `shadow: true`, a `terrain` layer with `ellipsoid.receiveShadow` | Lit trees and their shadows on the ground                                                                                                                                             |
+| Piece                                                                                                                                        | What it contributes                                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TreesPlugin.addLayer` over OpenMapTiles `landcover`, each model listing `values: ["wood"]` for `modelProperty: "class"`                     | A `scatter` layer with tree defaults, trees only in the forest polygons (the other polygons cost nothing). Its only material is `scatter`, so it keeps refining past the source's `maxZoom` and is dense near the camera |
+| `canopy: true` on the same call                                                                                                              | A draped fill colored like the trees seen from above, shown only where they grow: it carries the forest far away, where a tile draws few trees                                                                           |
+| A tree model with `MSFT_lod` levels (`navara-forest-tiles lods`, `@navaramap/forest-tiles`)                                                  | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                                                            |
+| `addDefaultPhotorealScene()` + `sun.update({ sun: { castShadow: true } })`, `shadow: true`, a `terrain` layer with `ellipsoid.receiveShadow` | Lit trees and their shadows on the ground                                                                                                                                                                                |
 
 ```typescript
-import ThreeView, { Color, treeCanopyColor } from "@navaramap/three";
+import ThreeView from "@navaramap/three";
 import {
   DefaultPlugin,
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
-import { TileJsonPlugin } from "@navaramap/three-plugins";
+import { TileJsonPlugin, TreesPlugin } from "@navaramap/three-plugins";
 
 const view = new ThreeView<DefaultDescriptions>({ container, shadow: true });
 const defaultPlugin = new DefaultPlugin();
 view.addPlugin(defaultPlugin);
 const tilejson = new TileJsonPlugin();
 view.addPlugin(tilejson);
+const trees = new TreesPlugin();
+view.addPlugin(trees);
 await view.init();
 view.addLayer({ type: "terrain", ellipsoid: { receiveShadow: true } });
 const scene = defaultPlugin.addDefaultPhotorealScene();
@@ -119,39 +121,22 @@ const tiles = await tilejson.addSource({
   type: "vector-tile",
   url: "https://tiles.openfreemap.org/planet",
 });
-const url = "https://example.com/models/oak.glb";
 
-// The canopy fill: its own layer, so the trees layer keeps its detail.
-const fill = view.addLayer({
-  type: "vector",
-  source: tiles,
-  sourceLayers: ["landcover"],
-  polygon: {
-    clampToGround: true,
-    color: (await treeCanopyColor(url)) ?? new Color().setStyle("#3f6b3a"),
-  },
-});
-fill.on("featureUpdated", ({ evaluator }) => {
-  evaluator.evaluate(
-    ({ properties }) => ({ show: properties?.class === "wood" }),
-    {
-      filters: ["class"],
-    },
-  );
-});
-
-view.addLayer({
-  type: "vector",
+const forest = trees.addLayer({
   source: tiles,
   sourceLayers: ["landcover"],
   trees: {
     modelProperty: "class",
-    models: [{ url, values: ["wood"], size: 14 }],
+    models: [
+      { url: "https://example.com/models/oak.glb", values: ["wood"], size: 14 },
+    ],
     density: 300,
     castShadow: true,
     receiveShadow: true,
   },
+  canopy: true,
 });
+// Later: forest.trees.update({ type: "vector", scatter: { quality: "medium" } });
 ```
 
 **Variants:**

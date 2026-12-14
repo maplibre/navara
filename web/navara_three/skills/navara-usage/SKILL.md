@@ -81,7 +81,7 @@ The gotchas, verified behavior and patterns live in `references/`, one file per 
 
 - [view-and-camera.md](references/view-and-camera.md) — embedding the view in a page (`container`, resizing, several views), asset bundling, camera moves and camera events.
 - [declarative-api.md](references/declarative-api.md) — sources and layers (basemaps, terrain, 3D Tiles, GeoJSON, vector tiles), update/delete semantics, layer events, built-in mesh/effect/light descriptors.
-- [vector-styling.md](references/vector-styling.md) — vector points (pixel vs meter size, `sizeInMeters`), polylines (width, dashes) and polygons; `geometryTypes`; `clampToGround`; several layers over one source; `trees` (forests: density, levels of detail, impostors, species, wind, canopy fill).
+- [vector-styling.md](references/vector-styling.md) — vector points (pixel vs meter size, `sizeInMeters`), polylines (width, dashes) and polygons; `geometryTypes`; `clampToGround`; several layers over one source; `scatter` and `TreesPlugin` (forests: density, levels of detail, impostors, species, wind, canopy fill).
 - [labels-and-sprites.md](references/labels-and-sprites.md) — text labels, icons (`billboard`) and point sprites: fonts, facing/rotation, anchor/offset, outlines, along-line placement, decluttering.
 - [lighting.md](references/lighting.md) — lights, sun and shadows, `atmosphere.date`, something renders black, deferred lighting (`view.lit`, `aerialPerspective.irradiance`).
 - [water-and-weather.md](references/water-and-weather.md) — water (waves, reflections), snow and rain.

@@ -58,7 +58,7 @@ Each species is a quadtree with `ADD` refinement. A tile draws at most `maxTrees
 
 ## Levels of detail
 
-`navara-forest-tiles lods <model.gltf | model.glb> <out.glb> [--node <name>] [--triangles 150000,30000,6000]` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first, for the `trees` material of a Navara vector layer. It prints the triangles of each level.
+`navara-forest-tiles lods <model.gltf | model.glb> <out.glb> [--node <name>] [--triangles 150000,30000,6000]` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first, for a `scatter` layer of Navara, such as the trees of `TreesPlugin`. It prints the triangles of each level.
 
 - Leaves (primitives with an alpha material, or of at least 200 separate pieces of at most 64 triangles, such as needles modeled as geometry) are simplified inside each leaf's outline, then thinned: an even share of the leaves is kept, each grown around its center by `1 / √share` (at most 4×), so the crown keeps about its cover. Branches and trunks are simplified by edge collapse, and small detached pieces are dropped.
 - `BLEND` materials become `MASK` (cutoff 0.5), and `KHR_materials_*` extensions are dropped.

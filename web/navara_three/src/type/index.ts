@@ -142,9 +142,9 @@ export type VariableAnchor = {
 };
 
 /**
- * One model of a mixed scatter — an entry of `models` on the `scatter` (or
- * `trees`) material: the model's URL, its share of the instances relative to
- * the other entries' weights (default `1`), the values of the material's
+ * One model of a mixed scatter — an entry of `models` on the `scatter`
+ * material: the model's URL, its share of the instances relative to the other
+ * entries' weights (default `1`), the values of the material's
  * `modelProperty` of the features it is placed in (every feature when
  * absent), and its own height and spread over the material's `size` and
  * `sizeVariation`.

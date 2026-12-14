@@ -12,7 +12,8 @@ export default {
     "web/navara_three/src/mesh/scatter.ts",
     "web/navara_three/src/mesh/impostor.ts",
     "web/navara_three/src/mesh/scatterHeading.ts",
-    "web/navara_three/src/mesh/treeCanopyColor.ts",
+    "web/navara_three/src/mesh/modelTopColor.ts",
+    "web/navara_three_plugins/src/TreesPlugin/index.ts",
   ],
   lookFor:
     "A walkable forest on terrain in the Bois de Boulogne, Paris: trees scattered over OpenMapTiles landcover from the Trees dropdown, standing on the ground, thinning and switching to impostors with distance without popping; the Street trees and Street lamps rows along the transportation lines; frame time in the readout while walking (fox), flying (pigeon) or with the free camera.",
@@ -29,6 +30,8 @@ export default {
     notrees: "The forest fill only",
     nowood: "No fill and no trees",
     nofill: "Trees without the forest fill",
+    canopy:
+      "TreesPlugin's canopy fill under the trees, colored by the models, instead of the fill color",
     modelProperty: "The landcover property the models' values match",
     osmZoom: "OSM raster max zoom",
     streettrees: "Start with the street trees on",

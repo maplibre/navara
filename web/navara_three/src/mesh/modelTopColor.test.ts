@@ -7,7 +7,7 @@ import {
 } from "three";
 import { describe, expect, it } from "vitest";
 
-import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
+import { topColorOf, type ModelPart } from "./modelTopColor";
 
 /** Two triangles over the square `corners` (counterclockwise seen from the side it faces). */
 function quad(
@@ -28,7 +28,7 @@ function quad(
   };
 }
 
-describe("canopyColorOf", () => {
+describe("topColorOf", () => {
   it("averages what faces up, weighted by the area it shows from above", () => {
     // Seen from +Y: counterclockwise in x-z means a -Z, +X turn order.
     const up = (y: number, size: number) => [
@@ -50,7 +50,7 @@ describe("canopyColorOf", () => {
       0xff0000,
     );
     const under = quad([...up(8, 3)].reverse(), 0xff0000);
-    const color = canopyColorOf({ parts: [green, blue, side, under] });
+    const color = topColorOf({ parts: [green, blue, side, under] });
     const expected = new ThreeColor(0, 0.8, 0.2); // linear
     const actual = new ThreeColor().setHex(color?.toHex() ?? 0);
     expect(actual.r).toBeCloseTo(expected.r, 2);
@@ -69,7 +69,7 @@ describe("canopyColorOf", () => {
       ],
       0xffffff,
     );
-    const color = canopyColorOf({ parts: [roof] });
+    const color = topColorOf({ parts: [roof] });
     const actual = new ThreeColor().setHex(color?.toHex() ?? 0);
     expect(actual.g).toBeCloseTo(0.5, 2);
   });
@@ -86,6 +86,6 @@ describe("canopyColorOf", () => {
       0x00ff00,
       new Matrix4().makeRotationX(Math.PI),
     );
-    expect(canopyColorOf({ parts: [flipped] })).toBeUndefined();
+    expect(topColorOf({ parts: [flipped] })).toBeUndefined();
   });
 });

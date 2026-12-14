@@ -619,8 +619,7 @@ pub struct ScatterModel {
 ///
 /// The instances come from one world-anchored pattern, so a tile at any zoom
 /// draws a subset of the instances of the tiles finer than it (see
-/// `navara_parser::scatter`). A point feature is one instance. The `trees`
-/// layer material is this one with [`ScatterMaterial::trees`] defaults.
+/// `navara_parser::scatter`). A point feature is one instance.
 #[derive(Debug, Clone, PartialEq, Component)]
 pub struct ScatterMaterial {
     pub show: bool,
@@ -717,19 +716,6 @@ impl Default for ScatterMaterial {
             cast_shadow: false,
             receive_shadow: false,
             lit: None,
-        }
-    }
-}
-
-impl ScatterMaterial {
-    /// The defaults of the `trees` layer material: 12 m trees of ±30 %
-    /// height, drawn far away as impostors.
-    pub fn trees() -> Self {
-        Self {
-            size: Some(12.0),
-            size_variation: 0.3,
-            impostor: true,
-            ..Self::default()
         }
     }
 }

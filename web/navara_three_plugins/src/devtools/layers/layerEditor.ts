@@ -105,18 +105,6 @@ export const COMMON: Record<string, string[]> = {
     "receiveShadow",
     "showBoundingBox",
   ],
-  trees: [
-    "show",
-    "url",
-    "density",
-    "size",
-    "sizeVariation",
-    "wind",
-    "quality",
-    "color",
-    "castShadow",
-    "receiveShadow",
-  ],
   scatter: [
     "show",
     "url",

@@ -11,7 +11,7 @@ import {
 
 import { Color } from "../Color";
 
-/** One mesh of a tree model, placed in model space. */
+/** One mesh of a model, placed in model space. */
 export type ModelPart = {
   geometry: BufferGeometry;
   material: Material;
@@ -46,10 +46,8 @@ function averageTextureColor(texture: Texture): ThreeColor {
     : color.setRGB(r / n / 255, g / n / 255, b / n / 255);
 }
 
-/** The color of a tree model seen from above: see `treeCanopyColor`. */
-export function canopyColorOf(model: {
-  parts: ModelPart[];
-}): Color | undefined {
+/** The color of a model seen from above: see `scatterModelTopColor`. */
+export function topColorOf(model: { parts: ModelPart[] }): Color | undefined {
   const a = new Vector3();
   const b = new Vector3();
   const c = new Vector3();

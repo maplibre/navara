@@ -6,7 +6,7 @@ import {
   DefaultPlugin,
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
-import { TileJsonPlugin } from "@navaramap/three-plugins";
+import { TileJsonPlugin, TreesPlugin } from "@navaramap/three-plugins";
 
 import { initializeExample } from "../../../../helpers/initialize";
 
@@ -20,6 +20,8 @@ const defaultPlugin = new DefaultPlugin();
 view.addPlugin(defaultPlugin);
 const tilejson = new TileJsonPlugin();
 view.addPlugin(tilejson);
+const trees = new TreesPlugin();
+view.addPlugin(trees);
 
 await view.init();
 
@@ -59,8 +61,7 @@ const tiles = await tilejson.addSource({
 
 // Trees grow in the forest polygons of OpenMapTiles `landcover`: each model
 // lists the `class` values it is placed in, so grass and farmland stay empty.
-view.addLayer({
-  type: "vector",
+trees.addLayer({
   source: tiles,
   sourceLayers: ["landcover"],
   trees: {

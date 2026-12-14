@@ -35,18 +35,6 @@ export const RELOAD = {
     creaseNormalAngle: "",
     maxSse: "",
   },
-  trees: {
-    url: "",
-    models: "",
-    modelProperty: "",
-    geometryTypes: "",
-    density: "",
-    spacing: "",
-    offsets: "",
-    heading: "",
-    maxPerTile: "",
-    impostor: "",
-  },
   scatter: {
     url: "",
     models: "",

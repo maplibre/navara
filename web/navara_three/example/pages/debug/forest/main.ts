@@ -8,6 +8,7 @@ import {
   DevtoolsPlugin,
   PersonViewPlugin,
   TileJsonPlugin,
+  TreesPlugin,
 } from "@navaramap/three-plugins";
 
 import {
@@ -30,6 +31,7 @@ import { createControlsHelp, watchFrameTime, type Mode } from "./controls";
 //   &notrees (the forest fill only)  &nowood (no fill, no trees)
 //   &modelProperty=subclass (the landcover property the models' values match)
 //   &osmZoom=17 (OSM raster max zoom)  &nofill (trees without the forest fill)
+//   &canopy (TreesPlugin's canopy fill, colored by the models, instead of &fill)
 //   &streettrees  &streetlamps (start with the rows along streets on)
 //   &lampHeading=0 (the lamps' heading from the street's direction)
 //   &noimpostor (draw far street lamps in full instead of as impostors)
@@ -68,6 +70,8 @@ const devtools = new DevtoolsPlugin();
 view.addPlugin(devtools);
 const tilejson = new TileJsonPlugin();
 view.addPlugin(tilejson);
+const treesPlugin = new TreesPlugin();
+view.addPlugin(treesPlugin);
 
 // The forest polygons are OpenMapTiles landcover with class "wood"; their
 // `subclass` tells a managed forest (landuse=forest) from a natural wood
@@ -156,7 +160,8 @@ const treesOf = (models: TreeModel[]) => ({
   receiveShadow: true,
 });
 
-const showFill = !params.has("nowood") && !params.has("nofill");
+const showFill =
+  !params.has("nowood") && !params.has("nofill") && !params.has("canopy");
 const showTrees = !params.has("nowood") && !params.has("notrees");
 
 view.addPlugin(
@@ -279,21 +284,20 @@ let preset = Math.max(
   Math.min(Math.trunc(Number(params.get("preset"))) || 0, PRESETS.length - 1),
 );
 const addTrees = () =>
-  view.addLayer({
-    type: "vector",
+  treesPlugin.addLayer({
     source: openmaptiles,
     sourceLayers: ["landcover"],
     trees: treesOf(PRESETS[preset].models),
-  } as never);
-let treesLayer = showTrees ? addTrees() : undefined;
+    canopy: params.has("canopy"),
+  });
+let forest = showTrees ? addTrees() : undefined;
 
 // Along lines, instances stand `spacing` meters apart, in a row `offsets`
 // meters beside the line (negative: left of it). `density: 0` keeps the
 // polygons of the transportation layer (squares, piers) empty.
 const STREETS = ["minor", "tertiary", "secondary", "primary"];
 const addStreetTrees = () =>
-  view.addLayer({
-    type: "vector",
+  treesPlugin.addLayer({
     source: openmaptiles,
     sourceLayers: ["transportation"],
     trees: {
@@ -306,7 +310,7 @@ const addStreetTrees = () =>
       castShadow: !params.has("noshadow"),
       receiveShadow: true,
     },
-  } as never);
+  }).trees;
 let streetTreesLayer = params.has("streettrees") ? addStreetTrees() : undefined;
 
 // One row on the right of the line. `heading` turns each lamp from the
@@ -414,13 +418,14 @@ if (showTrees) {
     preset,
     (index) => {
       preset = index;
-      treesLayer?.delete();
-      treesLayer = addTrees();
+      forest?.trees.delete();
+      forest?.canopy?.delete();
+      forest = addTrees();
     },
   );
   addSelect("Quality", [...QUALITIES], QUALITIES.indexOf(quality), (index) => {
     quality = QUALITIES[index];
-    treesLayer?.update({ trees: { quality } } as never);
+    forest?.trees.update({ type: "vector", scatter: { quality } });
   });
 }
 

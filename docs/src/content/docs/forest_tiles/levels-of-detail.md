@@ -1,12 +1,12 @@
 ---
 title: Levels of Detail
-description: Turning a detailed tree model into one GLB holding its levels of detail for TreesMaterial.
+description: Turning a detailed tree model into one GLB holding its levels of detail for a scatter layer.
 sidebar:
   order: 3
 since: nightly
 ---
 
-`navara-forest-tiles lods` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first. [`TreesMaterial`](../../three/material/scatter-material/#levels-of-detail-and-impostors) reads them and draws each tree with the level its height on screen calls for, so a model of a million triangles can stand in a forest.
+`navara-forest-tiles lods` turns a detailed tree model into one GLB holding its levels of detail as `MSFT_lod`, finest first. A [`scatter`](../../three/material/scatter-material/#levels-of-detail-and-impostors) layer, such as the trees of [`TreesPlugin`](../../three_plugins/treesplugin/), reads them and draws each tree with the level its height on screen calls for, so a model of a million triangles can stand in a forest.
 
 ```bash
 npx navara-forest-tiles lods island_tree/main.gltf island.glb
@@ -19,8 +19,8 @@ LOD2: 5459 triangles
 ```
 
 ```typescript
-view.addLayer({
-  type: "vector",
+// `trees` is a TreesPlugin added to the view.
+trees.addLayer({
   source: tiles,
   sourceLayers: ["forest"],
   trees: { url: "https://example.com/models/island.glb" },
@@ -39,7 +39,7 @@ navara-forest-tiles lods <model.gltf | model.glb> <out.glb>
 | `--triangles` | Triangles of each level, finest first. Default `150000,30000,6000`. Each part of the model gets its share, so the totals land close to these numbers.                            |
 | `--node`      | The model's root node, by name, when the file holds several models side by side (for example three variants of one tree). Its translation is dropped, so the model stands at the origin. |
 
-TreesMaterial draws the coarsest level for trees from 64 pixels tall on screen, and smaller trees as impostors. A finer level of `T` triangles is drawn only for trees at least `√(T / 0.25)` pixels tall, so the triangle counts set where the finer levels switch. With the defaults the levels switch at 64, about 345 and about 775 pixels.
+A `scatter` layer draws the coarsest level for trees from 64 pixels tall on screen, and smaller trees as impostors. A finer level of `T` triangles is drawn only for trees at least `√(T / 0.25)` pixels tall, so the triangle counts set where the finer levels switch. With the defaults the levels switch at 64, about 345 and about 775 pixels.
 
 ## How the Levels Are Made
 

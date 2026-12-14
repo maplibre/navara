@@ -1,12 +1,12 @@
 ---
 title: Levels of Detail
-description: 詳細な木のモデルを、TreesMaterial 用の詳細度のレベルを含む 1 つの GLB に変換します。
+description: 詳細な木のモデルを、scatter レイヤー用の詳細度のレベルを含む 1 つの GLB に変換します。
 sidebar:
   order: 3
 since: nightly
 ---
 
-`navara-forest-tiles lods` は、詳細な木のモデルを、詳細度のレベルを `MSFT_lod` として含む 1 つの GLB に変換します（最も細かいものが先頭）。[`TreesMaterial`](../../three/material/trees-material/#遠くの森) はそれを読み込み、画面上の高さに合ったレベルで各木を描画します。そのため 100 万三角形のモデルでも森に立てられます。
+`navara-forest-tiles lods` は、詳細な木のモデルを、詳細度のレベルを `MSFT_lod` として含む 1 つの GLB に変換します（最も細かいものが先頭）。[`TreesPlugin`](../../three_plugins/treesplugin/#遠くの森) の木など、[`scatter`](../../three/material/scatter-material/#詳細度のレベルとインポスター) レイヤーはそれを読み込み、画面上の高さに合ったレベルで各木を描画します。そのため 100 万三角形のモデルでも森に立てられます。
 
 ```bash
 npx navara-forest-tiles lods island_tree/main.gltf island.glb
@@ -19,8 +19,8 @@ LOD2: 5459 triangles
 ```
 
 ```typescript
-view.addLayer({
-  type: "vector",
+// `trees` はビューに追加した TreesPlugin です。
+trees.addLayer({
   source: tiles,
   sourceLayers: ["forest"],
   trees: { url: "https://example.com/models/island.glb" },
@@ -39,7 +39,7 @@ navara-forest-tiles lods <model.gltf | model.glb> <out.glb>
 | `--triangles` | 各レベルの三角形数（最も細かいものが先頭）。デフォルト `150000,30000,6000`。モデルの各パーツに割合で配分されるため、合計はこの数に近くなります。 |
 | `--node`      | ファイルに複数のモデルが並んでいる場合（例：1 本の木の 3 つのバリエーション）に、モデルのルートノードを名前で指定します。その平行移動は取り除かれ、モデルは原点に立ちます。 |
 
-TreesMaterial は、画面上で高さ 64 ピクセル以上の木を最も粗いレベルで描画し、それより小さい木をインポスターとして描画します。より細かい `T` 個の三角形のレベルは、`√(T / 0.25)` ピクセル以上の高さの木にだけ描画されるため、三角形数が細かいレベルの切り替え位置を決めます。デフォルトでは 64、およそ 345、およそ 775 ピクセルで切り替わります。
+`scatter` レイヤーは、画面上で高さ 64 ピクセル以上の木を最も粗いレベルで描画し、それより小さい木をインポスターとして描画します。より細かい `T` 個の三角形のレベルは、`√(T / 0.25)` ピクセル以上の高さの木にだけ描画されるため、三角形数が細かいレベルの切り替え位置を決めます。デフォルトでは 64、およそ 345、およそ 775 ピクセルで切り替わります。
 
 ## レベルの作り方
 

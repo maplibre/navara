@@ -507,8 +507,7 @@ impl From<&ScatterModel> for navara_material::ScatterModel {
 }
 
 /// glTF models scattered over polygons, placed along lines and at points,
-/// each model instanced once per tile. The `trees` layer material takes the same fields
-/// with tree defaults (`size` 12, `sizeVariation` 0.3, `impostor` on).
+/// each model instanced once per tile.
 #[wasm_bindgen]
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ScatterMaterial {
@@ -554,12 +553,12 @@ pub struct ScatterMaterial {
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub heading: Option<Option<f32>>,
     /// Height of an instance in meters. The model's own height when absent
-    /// (`12` for trees). An update with `null` or `undefined` clears it.
+    /// An update with `null` or `undefined` clears it.
     #[wasm_bindgen(skip)]
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub size: Option<Option<f32>>,
     /// Spread of heights around `size`, as a fraction: each instance is
-    /// `size * (1 ± sizeVariation)`. Defaults to `0` (`0.3` for trees).
+    /// `size * (1 ± sizeVariation)`. Defaults to `0`.
     #[wasm_bindgen(js_name = sizeVariation)]
     #[serde(rename = "sizeVariation")]
     pub size_variation: Option<f32>,
@@ -575,7 +574,7 @@ pub struct ScatterMaterial {
     pub wind: Option<f32>,
     /// Draw far instances as a baked image of the model (an impostor)
     /// instead of its triangles. Read when a tile is built. Defaults to
-    /// `false` (`true` for trees).
+    /// `false`.
     pub impostor: Option<bool>,
     /// Fade instances in and out with a dither pattern as they thin out with
     /// distance or switch between levels of detail and the impostor. `false`

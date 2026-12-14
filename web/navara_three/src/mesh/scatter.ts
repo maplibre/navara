@@ -33,6 +33,7 @@ import {
   type ModelMaterial,
   type ModelMeshMaterial,
 } from "./model";
+import { topColorOf, type ModelPart } from "./modelTopColor";
 import { headingWithoutModel, modelOfHeading } from "./scatterHeading";
 import {
   HANDOVER,
@@ -53,7 +54,6 @@ import {
   THIN_FULL,
   THIN_SPACING,
 } from "./scatterSort";
-import { canopyColorOf, type ModelPart } from "./treeCanopyColor";
 
 /**
  * A model, loaded once per URL and shared by every tile: its levels of
@@ -1620,17 +1620,20 @@ function entriesOf(
 }
 
 /**
- * The color of a tree model seen from above, to paint the forest it stands
- * in with a draped canopy polygon under the trees, which carries the forest
- * where few trees are drawn. It is the average base color of the model's
- * upward-facing surfaces (finest level), weighted by the area they show from
- * above (texture and vertex colors averaged in) and darkened by the cosine of
- * their tilt, so trunk sides and the undersides of crowns count for nothing.
- * It matches the trees' hue, not their lighting: crowns seen from the side
- * render darker than flat ground under most lights. `undefined` when the
- * model cannot be loaded or shows nothing from above.
+ * The color of a scatter model seen from above, to paint the polygons it is
+ * scattered over with a draped fill under the instances, which carries them
+ * where few are drawn (a forest's canopy far away). It is the average base
+ * color of the model's upward-facing surfaces (finest level), weighted by the
+ * area they show from above (texture and vertex colors averaged in) and
+ * darkened by the cosine of their tilt, so the sides and undersides count for
+ * nothing. It matches the model's hue, not its lighting: a tree crown seen
+ * from the side renders darker than flat ground under most lights. The model
+ * loads once for this and for the scatter layers that draw it. `undefined`
+ * when the model cannot be loaded or shows nothing from above.
  */
-export async function treeCanopyColor(url: string): Promise<Color | undefined> {
+export async function scatterModelTopColor(
+  url: string,
+): Promise<Color | undefined> {
   const model = await loadScatterModel(url);
-  return model && canopyColorOf({ parts: model.levels[0] });
+  return model && topColorOf({ parts: model.levels[0] });
 }

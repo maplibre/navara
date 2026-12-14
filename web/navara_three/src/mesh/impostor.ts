@@ -20,7 +20,7 @@ import {
   type WebGLRenderer,
 } from "three";
 
-import type { ModelPart } from "./treeCanopyColor";
+import type { ModelPart } from "./modelTopColor";
 
 /**
  * A model drawn from the views of the upper hemisphere into two atlases,

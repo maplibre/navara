@@ -226,10 +226,6 @@ pub struct VectorLayerDescription {
     /// sources only.
     #[wasm_bindgen(getter_with_clone)]
     pub scatter: Option<ScatterMaterial>,
-    /// `scatter` with tree defaults (`ScatterMaterial::trees`). Vector-tile
-    /// sources only.
-    #[wasm_bindgen(getter_with_clone)]
-    pub trees: Option<ScatterMaterial>,
 }
 
 /// Merge a partial material update (`$new`) onto the previous internal material
@@ -284,27 +280,7 @@ impl VectorLayerDescription {
         merge_appearance!(result, self.text.take(), old, Text);
         merge_appearance!(result, self.polyline.take(), old, Polyline);
         merge_appearance!(result, self.polygon.take(), old, Polygon);
-        // `trees` is `scatter` with tree defaults: the defaults only fill a
-        // new material, an update merges onto the layer's current one.
-        // `scatter` comes last, so it wins when a description has both.
-        for (new_material, defaults) in [
-            (self.trees.take(), navara_material::ScatterMaterial::trees()),
-            (
-                self.scatter.take(),
-                navara_material::ScatterMaterial::default(),
-            ),
-        ] {
-            let Some(new_material) = new_material else {
-                continue;
-            };
-            let old_material = old.iter().find_map(|a| match a {
-                Appearance::Scatter(old_material) => Some(old_material),
-                _ => None,
-            });
-            let merged = new_material.merge(old_material.unwrap_or(&defaults));
-            result.retain(|a| !matches!(a, Appearance::Scatter(_)));
-            result.push(Appearance::Scatter(merged));
-        }
+        merge_appearance!(result, self.scatter.take(), old, Scatter);
         result
     }
 
@@ -1553,34 +1529,31 @@ mod tests {
         serde_json::from_str(json).unwrap()
     }
 
-    // `trees` is `scatter` with tree defaults; a bare `scatter` keeps the
-    // model's own size and draws no impostors.
+    // A new scatter takes the material's defaults: the model's own size and
+    // no impostors unless asked for.
     #[test]
-    fn trees_is_scatter_with_tree_defaults() {
-        let trees = vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None);
+    fn a_new_scatter_takes_the_material_defaults() {
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
         assert_eq!(
-            only_scatter(&trees),
+            only_scatter(&scatter),
             &navara_material::ScatterMaterial {
                 url: "a.glb".into(),
-                ..navara_material::ScatterMaterial::trees()
+                ..navara_material::ScatterMaterial::default()
             }
         );
-        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
-        let scatter = only_scatter(&scatter);
-        assert_eq!(scatter.size, None);
-        assert_eq!(scatter.size_variation, 0.0);
-        assert!(!scatter.impostor);
-        // Asked for, a scatter draws impostors too.
         let asked =
             vector_desc(r#"{"scatter": {"url": "a.glb", "impostor": true}}"#).appearances(None);
         assert!(only_scatter(&asked).impostor);
     }
 
-    // An update merges onto the layer's current material: a `scatter` update
-    // of a trees layer keeps the tree defaults it does not name.
+    // An update merges onto the layer's current material, so it keeps the
+    // fields it does not name (the defaults a plugin such as TreesPlugin set).
     #[test]
-    fn a_scatter_update_keeps_the_trees_defaults() {
-        let old = geojson_desc(vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None));
+    fn a_scatter_update_keeps_the_fields_it_does_not_name() {
+        let old = geojson_desc(
+            vector_desc(r#"{"scatter": {"url": "a.glb", "size": 12, "impostor": true}}"#)
+                .appearances(None),
+        );
         let updated = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
         let m = only_scatter(&updated);
         assert_eq!(m.density, 50.0);
@@ -1590,31 +1563,31 @@ mod tests {
 
     #[test]
     fn dither_is_on_until_an_update_turns_it_off() {
-        let first = vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None);
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
         assert!(only_scatter(&first).dither);
-        let off =
-            vector_desc(r#"{"trees": {"dither": false}}"#).appearances(Some(&geojson_desc(first)));
+        let off = vector_desc(r#"{"scatter": {"dither": false}}"#)
+            .appearances(Some(&geojson_desc(first)));
         assert!(!only_scatter(&off).dither);
         let kept =
-            vector_desc(r#"{"trees": {"density": 50}}"#).appearances(Some(&geojson_desc(off)));
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(off)));
         assert!(!only_scatter(&kept).dither);
     }
 
     #[test]
     fn quality_is_ultra_until_an_update_sets_it_and_an_unknown_name_keeps_it() {
         use navara_material::Quality;
-        let first = vector_desc(r#"{"trees": {"url": "a.glb"}}"#).appearances(None);
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
         assert_eq!(only_scatter(&first).quality, Quality::Ultra);
         let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
         assert_eq!(only_scatter(&scatter).quality, Quality::Ultra);
-        let medium = vector_desc(r#"{"trees": {"quality": "medium"}}"#)
+        let medium = vector_desc(r#"{"scatter": {"quality": "medium"}}"#)
             .appearances(Some(&geojson_desc(first)));
         assert_eq!(only_scatter(&medium).quality, Quality::Medium);
         let kept =
-            vector_desc(r#"{"trees": {"density": 50}}"#).appearances(Some(&geojson_desc(medium)));
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(medium)));
         assert_eq!(only_scatter(&kept).quality, Quality::Medium);
-        let unknown =
-            vector_desc(r#"{"trees": {"quality": "best"}}"#).appearances(Some(&geojson_desc(kept)));
+        let unknown = vector_desc(r#"{"scatter": {"quality": "best"}}"#)
+            .appearances(Some(&geojson_desc(kept)));
         assert_eq!(only_scatter(&unknown).quality, Quality::Medium);
         let low = vector_desc(r#"{"scatter": {"quality": "low"}}"#)
             .appearances(Some(&geojson_desc(unknown)));
@@ -1629,8 +1602,10 @@ mod tests {
     #[test]
     fn a_scatter_update_clears_optional_fields_with_null() {
         let old = geojson_desc(
-            vector_desc(r#"{"trees": {"url": "a.glb", "spacing": 25, "heading": 90}}"#)
-                .appearances(None),
+            vector_desc(
+                r#"{"scatter": {"url": "a.glb", "size": 12, "spacing": 25, "heading": 90}}"#,
+            )
+            .appearances(None),
         );
         let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
         let kept = only_scatter(&kept);

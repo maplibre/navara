@@ -8,7 +8,7 @@ since: 0.3.2
 
 `ScatterMaterial` は、glTF モデルを `vector` レイヤー上にインスタンス描画します。ポリゴンの内側に散らして、ラインに沿って列状に配置し、ポイントにはそれぞれ 1 つのモデルを置きます。岩、茂み、街灯、ベンチ、駐車中の車など、どのような小物も同じように扱えます。`vector-tile` ソースの [vector レイヤー](../../../three/layer/vector-layer/) の `scatter` キーで設定します。
 
-森には `trees` キーを使います。同じフィールドを木向けのデフォルトで受け取ります（[TreesMaterial](../../../three/material/trees-material/) を参照）。
+森には [TreesPlugin](../../../three_plugins/treesplugin/) が、木向けのデフォルトを持つ `scatter` レイヤーを追加します。
 
 ```typescript
 import ThreeView from "@navaramap/three";
@@ -37,7 +37,7 @@ view.addLayer({
 
 各インスタンスは固有の位置・向き・高さを持ち、どのタイル、どのズームレベル、何度再読み込みしても変わりません。インスタンスは地形に沿って立ち、クリックするとそのインスタンスが属するフィーチャーがピックされます。ラインには [`spacing`](#spacing) を設定したときだけインスタンスを描画します（[ラインに沿った配置](#ラインに沿った配置)を参照）。
 
-1 つのタイルが描画するインスタンスは最大 [`maxPerTile`](#maxpertile) 個で、より細かいタイルのインスタンスを均等に間引いたものです。そのためズームインするとインスタンスが増えるだけです。マテリアルが `scatter`（または `trees`）だけのレイヤーで、URL を持つ `vector-tile` ソースの場合は、すべてのインスタンスを描画するまで（1 ヘクタールあたり 300 個ではズーム 17）ソースの `maxZoom` を超えて細かいタイルを読み込みます。`scatter` を他のマテリアルと組み合わせたレイヤーや PMTiles ソースでは `maxZoom` で止まります。
+1 つのタイルが描画するインスタンスは最大 [`maxPerTile`](#maxpertile) 個で、より細かいタイルのインスタンスを均等に間引いたものです。そのためズームインするとインスタンスが増えるだけです。マテリアルが `scatter` だけのレイヤーで、URL を持つ `vector-tile` ソースの場合は、すべてのインスタンスを描画するまで（1 ヘクタールあたり 300 個ではズーム 17）ソースの `maxZoom` を超えて細かいタイルを読み込みます。`scatter` を他のマテリアルと組み合わせたレイヤーや PMTiles ソースでは `maxZoom` で止まります。
 
 インスタンスは距離に応じて間引かれます。同じレベルのインスタンス同士が画面上で 8 ピクセルより近づくと、そのインスタンスはディザで消えていきます（[`dither`](#dither) を `false` にすると一度に消えます）。[`impostor`](#impostor) がない場合は、画面上の高さが 2 ピクセル未満のインスタンスも消えていきます。画面外にあるインスタンスは、高さが 2 ピクセル以上で、その影がビュー内に落ちるほどビューに近い間（高さの 6 倍以内、地平線から 10° の高さにある太陽の影の長さ）だけ影を落とします。
 
@@ -52,7 +52,7 @@ view.addLayer({
   type: "vector",
   source: tiles,
   sourceLayers: ["transportation"],
-  trees: {
+  scatter: {
     modelProperty: "class",
     models: [{ url: "https://example.com/models/oak.glb", values: ["minor", "tertiary"] }],
     spacing: 12,
@@ -260,7 +260,7 @@ view.addLayer({
 
 **Description:** 小さなインスタンスを、モデルの三角形ではなくモデルの画像として描画します（[詳細度のレベルとインポスター](#詳細度のレベルとインポスター)を参照）。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
 
-**Default:** `false`（`trees` では `true`）
+**Default:** `false`（[TreesPlugin](../../../three_plugins/treesplugin/) では `true`）
 
 **Example:**
 
@@ -445,7 +445,7 @@ view.addLayer({
 
 **Description:** インスタンスの高さ（メートル）。モデルはこの高さに拡大縮小されます。未設定の場合、モデルは元の高さのままです。`undefined` または `null` で更新すると未設定に戻ります。
 
-**Default:** `undefined`（モデルの元の高さ。`trees` では `12`）
+**Default:** `undefined`（モデルの元の高さ。[TreesPlugin](../../../three_plugins/treesplugin/) では `12`）
 
 **Example:**
 
@@ -464,7 +464,7 @@ view.addLayer({
 
 **Description:** [`size`](#size) を中心とした高さのばらつき（割合）。各インスタンスの高さは `size × (1 ± sizeVariation)` です。
 
-**Default:** `0`（`trees` では `0.3`）
+**Default:** `0`（[TreesPlugin](../../../three_plugins/treesplugin/) では `0.3`）
 
 **Example:**
 
@@ -536,5 +536,5 @@ view.addLayer({
 ## 関連リソース
 
 - [Vector Layer](../../../three/layer/vector-layer/)
-- [TreesMaterial](../../../three/material/trees-material/)
+- [TreesPlugin](../../../three_plugins/treesplugin/)
 - [モデルの LOD](../../../forest_tiles/levels-of-detail/)

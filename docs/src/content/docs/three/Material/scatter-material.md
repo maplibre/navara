@@ -8,7 +8,7 @@ since: 0.3.2
 
 `ScatterMaterial` draws glTF models instanced over a `vector` layer: scattered inside its polygons, in rows along its lines, and one model at each point. Rocks, bushes, lamp posts, benches, parked cars or any other prop work the same way. It is set with the `scatter` key of a [vector layer](../../../three/layer/vector-layer/) over a `vector-tile` source.
 
-For forests, use the `trees` key: it takes the same fields with tree defaults (see [TreesMaterial](../../../three/material/trees-material/)).
+For forests, [TreesPlugin](../../../three_plugins/treesplugin/) adds a `scatter` layer with tree defaults.
 
 ```typescript
 import ThreeView from "@navaramap/three";
@@ -37,7 +37,7 @@ view.addLayer({
 
 Each instance has a position, a heading and a height of its own that stay the same on every tile, every zoom level and every reload. Instances follow the terrain, and a click picks the feature an instance belongs to. Lines draw instances only when [`spacing`](#spacing) is set (see [Along lines](#along-lines)).
 
-A tile draws at most [`maxPerTile`](#maxpertile) instances: an even share of the instances of the finer tiles, so zooming in only adds instances. A layer whose only material is `scatter` (or `trees`), on a `vector-tile` source with a URL, keeps loading finer tiles past the source's `maxZoom` until it draws every instance (zoom 17 at 300 per hectare). A layer that mixes `scatter` with other materials, or a PMTiles source, stops at `maxZoom`.
+A tile draws at most [`maxPerTile`](#maxpertile) instances: an even share of the instances of the finer tiles, so zooming in only adds instances. A layer whose only material is `scatter`, on a `vector-tile` source with a URL, keeps loading finer tiles past the source's `maxZoom` until it draws every instance (zoom 17 at 300 per hectare). A layer that mixes `scatter` with other materials, or a PMTiles source, stops at `maxZoom`.
 
 Instances thin out with distance: each one dithers out once the instances of its level come closer than 8 pixels on screen (or disappears at once, with [`dither`](#dither) `false`). Without an [`impostor`](#impostor), an instance shorter than 2 pixels on screen also fades out. An instance out of view casts its shadow only while it is at least 2 pixels tall and close enough to the view for its shadow to fall in it (within 6 times its height, the shadow of a sun 10° above the horizon).
 
@@ -52,7 +52,7 @@ view.addLayer({
   type: "vector",
   source: tiles,
   sourceLayers: ["transportation"],
-  trees: {
+  scatter: {
     modelProperty: "class",
     models: [{ url: "https://example.com/models/oak.glb", values: ["minor", "tertiary"] }],
     spacing: 12,
@@ -260,7 +260,7 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 
 **Description:** Draws small instances as an image of the model instead of its triangles (see [Levels of detail and impostors](#levels-of-detail-and-impostors)). Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
 
-**Default:** `false` (`true` for `trees`)
+**Default:** `false` (`true` with [TreesPlugin](../../../three_plugins/treesplugin/))
 
 **Example:**
 
@@ -445,7 +445,7 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 
 **Description:** Height of an instance in meters. The model is scaled to it. When unset, the model keeps its own height. An update with `undefined` or `null` unsets it.
 
-**Default:** `undefined` (the model's own height; `12` for `trees`)
+**Default:** `undefined` (the model's own height, `12` with [TreesPlugin](../../../three_plugins/treesplugin/))
 
 **Example:**
 
@@ -464,7 +464,7 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 
 **Description:** Spread of the heights around [`size`](#size), as a fraction: each instance is `size × (1 ± sizeVariation)`.
 
-**Default:** `0` (`0.3` for `trees`)
+**Default:** `0` (`0.3` with [TreesPlugin](../../../three_plugins/treesplugin/))
 
 **Example:**
 
@@ -536,5 +536,5 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 ## Related Resources
 
 - [Vector Layer](../../../three/layer/vector-layer/)
-- [TreesMaterial](../../../three/material/trees-material/)
+- [TreesPlugin](../../../three_plugins/treesplugin/)
 - [Levels of detail for models](../../../forest_tiles/levels-of-detail/)
