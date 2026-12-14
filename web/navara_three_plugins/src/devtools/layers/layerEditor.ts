@@ -597,7 +597,6 @@ function sameValue(a: unknown, b: unknown): boolean {
   return false;
 }
 
-/** Typed arrays as plain arrays, for display. */
 /**
  * The value of a `list` field (a JSON list) or a `path` field (a JSON
  * string, or a list of strings) typed as `text`; `undefined` when it is not
@@ -619,6 +618,7 @@ export function parseJsonField(kind: "list" | "path", text: string): unknown {
   return isPath ? parsed : undefined;
 }
 
+/** Typed arrays as plain arrays, for display. */
 function listValue(value: unknown): unknown {
   return ArrayBuffer.isView(value)
     ? Array.from(value as unknown as Iterable<number>)
