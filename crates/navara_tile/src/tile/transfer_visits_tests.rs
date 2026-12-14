@@ -27,10 +27,34 @@
 //! - `poolHoldsDrawnTiles`: every pooled tile has a mesh (a tile without one
 //!   leaves the view with its task);
 //! - `renderedTilesAreCached`: every rendered tile is the one its handle's
-//!   cache entry names.
+//!   cache entry names;
+//! - `failureHandledWithinAFrame` (checked at the end of every frame): a
+//!   tile refers to a task the worker tore down, and `failed_mesh_tasks`
+//!   (which asks for a run every frame while it holds one) keeps a torn-down
+//!   task, for no frame after the one that left them so, whatever else
+//!   changes: a still camera brings no other run.
 //!
 //! A deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_tile transfer_visits`.
+//!
+//! # Faults seen caught
+//!
+//! Each planted by hand on the engine and run at the PR seed.
+//!
+//! | Fault | Caught by |
+//! | --- | --- |
+//! | Reported failures bring no visit (`failed_mesh_tasks` left out of the visits) | `sameAsExaminingEveryWaitingTile` |
+//! | Landed upsample results bring no visit | `sameAsExaminingEveryWaitingTile` |
+//! | Landed construct results bring no visit | `sameAsExaminingEveryWaitingTile` |
+//! | Tiles flagged `RemeshPending` are not visited | `sameAsExaminingEveryWaitingTile` |
+//! | Newly selected tiles are not visited | `sameAsExaminingEveryWaitingTile` |
+//! | A failed task leaves `failed_mesh_tasks` before the worker tore it down | `sameAsExaminingEveryWaitingTile` |
+//! | `clear_caches` pools a tile without a mesh | `poolHoldsDrawnTiles` |
+//! | `destroy_terrain_tile` leaves the rendered-tile entity alive | a panic in the run (`Option::unwrap` on `None`); an orphan rendered tile spawned by hand trips `renderedTilesAreCached` |
+//! | A reported failure asks for no run (`handle_tile_worker_task_failed` without raising `is_updated_in_this_frame`) | `failureHandledWithinAFrame` |
+//! | A failure asks for a run only in the frame it is reported | `failureHandledWithinAFrame` |
+//! | `failed_mesh_tasks` keeps a task after the worker tore it down | `failureHandledWithinAFrame` |
+//! | Visits in entity order only (both apps share the order) | not this exploration: `remesh_tests::transfer_mesh_visits_the_nearer_tile_first` |
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -136,6 +160,9 @@ enum Action {
     /// The tile's DEM lands before the traversal selects it (a prefetch or
     /// a ladder request), so it constructs its first mesh unflagged.
     LandedBeforeSelected(usize),
+    /// The platform reports the n-th task it has not answered failed, then
+    /// frames run with nothing else changing (a still camera).
+    FailThenStill(usize),
 }
 
 #[derive(Clone, Debug)]
@@ -165,6 +192,7 @@ fn action() -> impl Strategy<Value = Action> {
         1 => (0..SLOTS.len()).prop_map(Action::Leave),
         1 => (0..FETCHING_SLOTS).prop_map(Action::Land),
         1 => (0..FETCHING_SLOTS).prop_map(Action::LandedBeforeSelected),
+        1 => (0..16usize).prop_map(Action::FailThenStill),
     ]
 }
 
@@ -184,11 +212,57 @@ fn case() -> impl Strategy<Value = Case> {
         })
 }
 
-/// The tiles in view, and whether the next frame traverses them.
+/// The tiles in view, whether the next frame traverses them, and whether
+/// the last one did.
 #[derive(Resource, Default)]
 struct View {
     slots: BTreeSet<usize>,
     traverse: bool,
+    traversed: bool,
+}
+
+/// What waited on a task the worker tore down at the end of the last frame,
+/// what still waited on it a frame later (`failureHandledWithinAFrame`), and
+/// how many frames without a traversal followed such a state.
+#[derive(Resource, Default)]
+struct Liveness {
+    waiting: BTreeSet<(Option<Entity>, Entity)>,
+    stuck: Vec<(Option<Entity>, Entity)>,
+    still_frames_after_a_failure: usize,
+}
+
+/// The rendered tiles referring to a task the worker tore down, and the
+/// entries of `failed_mesh_tasks` holding one (without a tile), checked
+/// against the end of the previous frame.
+fn check_failures_handled(
+    mut liveness: ResMut<Liveness>,
+    view: Res<View>,
+    tc: Res<TileCacheManager>,
+    tiles: Query<(Entity, &RenderedTile)>,
+    tasks: Query<(), With<WorkerTaskMarker>>,
+) {
+    let mut waiting: BTreeSet<(Option<Entity>, Entity)> = tiles
+        .iter()
+        .flat_map(|(e, t)| {
+            [t.terrain_mesh_constructor, t.terrain_mesh_upsampler]
+                .into_iter()
+                .flatten()
+                .map(move |task| (Some(e), task))
+        })
+        .filter(|&(_, task)| !tasks.contains(task))
+        .collect();
+    waiting.extend(
+        tc.failed_mesh_tasks
+            .iter()
+            .filter(|&&(_, task)| !tasks.contains(task))
+            .map(|&(_, task)| (None, task)),
+    );
+    if !liveness.waiting.is_empty() && !view.traversed {
+        liveness.still_frames_after_a_failure += 1;
+    }
+    let stuck: Vec<_> = waiting.intersection(&liveness.waiting).copied().collect();
+    liveness.stuck.extend(stuck);
+    liveness.waiting = waiting;
 }
 
 /// What the mocked platform was given and has answered.
@@ -225,7 +299,8 @@ fn mock_traverse(
     mut qt: ResMut<TerrainTileQuadtree>,
     frame: Res<FrameManager>,
 ) {
-    if !std::mem::take(&mut view.traverse) {
+    view.traversed = std::mem::take(&mut view.traverse);
+    if !view.traversed {
         return;
     }
     tc.begin_traversal(frame.rendered_frame());
@@ -268,6 +343,7 @@ fn new_app(case: &Case, examine_every_waiting_tile: bool) -> App {
     app.init_resource::<navara_event_store::EventStore>();
     app.init_resource::<View>();
     app.init_resource::<Platform>();
+    app.init_resource::<Liveness>();
     app.insert_resource(MemoryLedger {
         budget_bytes: Some(u64::MAX),
         ..Default::default()
@@ -354,6 +430,7 @@ fn new_app(case: &Case, examine_every_waiting_tile: bool) -> App {
                 attach_terrain_mesh_cost,
                 clear_caches,
                 give_tasks,
+                check_failures_handled,
             )
                 .chain(),
         );
@@ -368,6 +445,7 @@ fn new_app(case: &Case, examine_every_waiting_tile: bool) -> App {
                 mirror_worker_teardown,
                 clear_caches,
                 give_tasks,
+                check_failures_handled,
             )
                 .chain(),
         );
@@ -664,6 +742,12 @@ fn apply(app: &mut App, case: &Case, action: &Action) {
                 frame(app, true);
             }
         }
+        Action::FailThenStill(n) => {
+            apply(app, case, &Action::Fail(n));
+            for _ in 0..2 {
+                frame(app, false);
+            }
+        }
         Action::LandedBeforeSelected(slot) => {
             let mut view = app.world_mut().resource_mut::<View>();
             if !view.slots.contains(&slot) {
@@ -826,6 +910,9 @@ enum Reach {
     DestroyedWithoutMesh,
     /// A tile with a mesh left the view and was pooled.
     Pooled,
+    /// A frame without a traversal followed one that left a tile referring
+    /// to a torn-down task.
+    FailureHandledInAStillFrame,
 }
 
 fn reached(
@@ -947,7 +1034,7 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
     for (step, action) in case.actions.iter().enumerate() {
         apply(&mut visits, case, action);
         apply(&mut every, case, action);
-        if let Action::Fail(_) = action {
+        if let Action::Fail(_) | Action::FailThenStill(_) = action {
             let platform = visits.world().resource::<Platform>();
             failed.extend(platform.answered.iter().copied());
         }
@@ -960,6 +1047,18 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
             action
         );
         check_invariants(&mut visits)?;
+        let mut liveness = visits.world_mut().resource_mut::<Liveness>();
+        let stuck = std::mem::take(&mut liveness.stuck);
+        if liveness.still_frames_after_a_failure > 0 {
+            reach.insert(Reach::FailureHandledInAStillFrame);
+        }
+        prop_assert!(
+            stuck.is_empty(),
+            "failureHandledWithinAFrame: after step {} ({:?}), still waiting a frame later on torn-down tasks (tile, task): {:?}",
+            step,
+            action,
+            stuck
+        );
         reached(&before, &after, &failed, reach);
         reached_in(&mut visits, reach);
         before = after;
@@ -1019,6 +1118,7 @@ fn transfer_visits_leave_the_same_world_as_examining_every_waiting_tile() {
         Reach::RemeshStarted,
         Reach::DestroyedWithoutMesh,
         Reach::Pooled,
+        Reach::FailureHandledInAStillFrame,
     ] {
         let n = counts.get(&r).copied().unwrap_or(0);
         assert!(
