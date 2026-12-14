@@ -138,7 +138,10 @@ same `RetainedEntry { retained_at, cost }`:
 
 With the budget disabled these systems destroy unvisited tiles exactly as
 before; with it enabled they *deactivate* into the pool instead (the entity and
-its buffers stay alive, rendering stops). A drawn tile is pooled only past the
+its buffers stay alive, rendering stops). A terrain tile whose first mesh is
+not built yet is destroyed either way, with its pending mesh task and data
+requests: pooled, its task would stay queued ahead of the tiles in view, and a
+revisit builds it as a new tile anyway. A drawn tile is pooled only past the
 one-frame revisit grace (`eviction::is_past_revisit_grace`: it missed the latest
 traversal and the one before), so a tile that flickers out of the traversal
 for a single frame stays drawn.

@@ -2123,11 +2123,13 @@ fn terrain_mesh_cost(mesh: &Mesh, buf: &BufferStore, drape: u64) -> (TerrainTile
 
 /// Clears tile caches for tiles that are no longer visible.
 ///
-/// When a memory budget is set, non-visited tiles are deactivated and moved
-/// to the retention pool instead of being destroyed; `enforce_memory_budget`
-/// evicts them later if the budget is exceeded. Retained terrain tiles keep
-/// their quadtree nodes, so they stay valid as upsample sources and for
-/// height queries.
+/// When a memory budget is set, non-visited tiles with a mesh are deactivated
+/// and moved to the retention pool instead of being destroyed;
+/// `enforce_memory_budget` evicts them later if the budget is exceeded.
+/// Retained terrain tiles keep their quadtree nodes, so they stay valid as
+/// upsample sources and for height queries. A tile whose first mesh is not
+/// built yet is destroyed either way, with its pending mesh task and data
+/// requests.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn clear_caches(
     mut commands: Commands,
@@ -2224,7 +2226,14 @@ pub fn clear_caches(
             "a cached tile keeps its node and its RenderedTile until it is destroyed"
         );
 
-        if ledger.enabled() {
+        // A tile without a mesh yet goes with its pending task and requests:
+        // pooled, its task would stay queued ahead of the tiles in view, and
+        // a revisit builds it as a new tile anyway.
+        let has_mesh = tc
+            .rendered_tile_caches
+            .get(&handle)
+            .is_some_and(|cache| cache.mesh_entity.is_some());
+        if ledger.enabled() && has_mesh {
             // Retain: hide the mesh but keep the entity, the quadtree nodes,
             // and the terrain data alive so a revisit reactivates the tile
             // without refetching.
@@ -3221,6 +3230,125 @@ mod memory_budget_tests {
         assert!(tc.rendered_tile_caches.is_empty());
         let qt = app.world().resource::<TerrainTileQuadtree>();
         assert!(qt.qt.get(setup.handle).is_none());
+    }
+
+    /// Gives the tile of `setup` a mesh task in flight (`kind`: an upsample or
+    /// a construct) and a DEM request, as a selected tile has while its mesh
+    /// is built. Returns the task and the requester.
+    fn give_pending_task(app: &mut App, setup: &Setup, kind: &str) -> (Entity, Entity) {
+        use navara_data_requester::DataRequesterExtension;
+        use navara_tile_component::{RasterDEMData, TerrainDataRequesterMarker};
+
+        let task = match kind {
+            "upsample" => app
+                .world_mut()
+                .spawn((WorkerTaskMarker, UpsampleTerrainMeshMarker))
+                .id(),
+            _ => app
+                .world_mut()
+                .spawn((WorkerTaskMarker, ConstructTerrainMeshMarker))
+                .id(),
+        };
+        {
+            let mut rendered = app
+                .world_mut()
+                .get_mut::<RenderedTile>(setup.rendered_tile_entity)
+                .unwrap();
+            match kind {
+                "upsample" => rendered.terrain_mesh_upsampler = Some(task),
+                _ => rendered.terrain_mesh_constructor = Some(task),
+            }
+        }
+        let requester = app
+            .world_mut()
+            .spawn((
+                TerrainDataRequesterMarker(setup.handle),
+                DataRequester::new(
+                    0,
+                    "https://example.com/0/0/0.png".to_string(),
+                    DataRequesterExtension::Png,
+                ),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<TerrainTileQuadtree>()
+            .qt
+            .get_mut(setup.handle)
+            .unwrap()
+            .terrain_data = Some(Box::new(RasterDEMData {
+            data_requester_entity_id: Some(requester),
+            ..Default::default()
+        }));
+        (task, requester)
+    }
+
+    /// A tile that leaves the view before its first mesh is built is
+    /// destroyed under a memory budget too, with its pending mesh task and
+    /// its DEM request: a revisit builds it as a new tile, while pooled its
+    /// task would stay queued ahead of the tiles in view.
+    #[test]
+    fn clear_caches_destroys_a_tile_that_leaves_before_its_mesh_is_built() {
+        for kind in ["upsample", "construct"] {
+            let mut app = new_app(Some(u64::MAX));
+            let setup = setup(&mut app, 100);
+            app.world_mut().despawn(setup.mesh_entity);
+            app.world_mut()
+                .resource_mut::<TileCacheManager>()
+                .rendered_tile_caches
+                .get_mut(&setup.handle)
+                .unwrap()
+                .mesh_entity = None;
+            let (task, requester) = give_pending_task(&mut app, &setup, kind);
+            app.add_systems(Update, clear_caches);
+
+            app.update();
+
+            assert!(
+                app.world().get_entity(setup.rendered_tile_entity).is_err(),
+                "{kind}: the rendered tile is destroyed, not pooled"
+            );
+            let tc = app.world().resource::<TileCacheManager>();
+            assert!(!tc.retained.contains_key(&setup.handle), "{kind}");
+            assert!(
+                !tc.rendered_tile_caches.contains_key(&setup.handle),
+                "{kind}"
+            );
+            assert!(
+                app.world()
+                    .resource::<TerrainTileQuadtree>()
+                    .qt
+                    .get(setup.handle)
+                    .is_none(),
+                "{kind}: its node is dropped"
+            );
+            assert!(
+                app.world().get::<Deleted>(task).is_some(),
+                "{kind}: its mesh task is cancelled"
+            );
+            assert!(
+                app.world().get::<Deleted>(requester).is_some(),
+                "{kind}: its DEM request is cancelled"
+            );
+        }
+    }
+
+    /// A tile with a mesh is pooled when it leaves the view, a re-mesh task
+    /// in flight and its data included: drawn again, it needs no work.
+    #[test]
+    fn clear_caches_pools_a_drawn_tile_with_its_pending_task() {
+        let mut app = new_app(Some(u64::MAX));
+        let setup = setup(&mut app, 100);
+        let (task, requester) = give_pending_task(&mut app, &setup, "construct");
+        app.add_systems(Update, clear_caches);
+
+        app.update();
+
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(tc.retained.contains_key(&setup.handle));
+        assert!(app.world().get_entity(setup.rendered_tile_entity).is_ok());
+        assert!(app.world().get::<Deleted>(task).is_none());
+        assert!(app.world().get::<Deleted>(requester).is_none());
+        assert!(!app.world().get::<Mesh>(setup.mesh_entity).unwrap().active);
     }
 }
 
