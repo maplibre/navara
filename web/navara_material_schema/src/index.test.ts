@@ -21,6 +21,7 @@ describe("MATERIAL_SCHEMA", () => {
   it("reads each layer type's materials from the layer descriptions", () => {
     expect(MATERIAL_SCHEMA.layers.vector).toEqual([
       "point",
+      "heatmap",
       "billboard",
       "text",
       "polyline",

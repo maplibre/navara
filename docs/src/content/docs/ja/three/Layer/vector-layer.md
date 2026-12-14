@@ -26,6 +26,7 @@ sidebar:
 | [TextMaterial](../../../three/material/text-material/)                 | `text`      | Point（ラベル表示）            |
 | [PolylineMaterial](../../../three/material/polyline-material/)         | `polyline`  | LineString, MultiLineString   |
 | [PolygonMaterial](../../../three/material/polygon-material/)           | `polygon`   | Polygon, MultiPolygon         |
+| [HeatmapMaterial](../../../three/material/heatmap-material/)           | `heatmap`   | Point（密度ヒートマップ） |
 
 デフォルトでは、各マテリアルは上記のジオメトリのみを描画します。`geometryTypes` オプションでマテリアルごとに対応範囲を広げると、1 つのソースジオメトリを複数の表現で同時に描画できます。詳細は [geometryTypes による表現の派生](#geometrytypes-による表現の派生) を参照してください。
 

@@ -81,7 +81,10 @@ impl TraversalConfig {
             && appearances.iter().all(|a| {
                 matches!(
                     a,
-                    Appearance::Text(_) | Appearance::Billboard(_) | Appearance::Point(_)
+                    Appearance::Text(_)
+                        | Appearance::Billboard(_)
+                        | Appearance::Point(_)
+                        | Appearance::Heatmap(_)
                 )
             });
         let max_sse = if symbols_only {
@@ -223,7 +226,9 @@ impl VectorTileSourceCache {
 
 #[cfg(test)]
 mod tests {
-    use navara_material::{BillboardMaterial, PolygonMaterial, PolylineMaterial, TextMaterial};
+    use navara_material::{
+        BillboardMaterial, HeatmapMaterial, PolygonMaterial, PolylineMaterial, TextMaterial,
+    };
 
     use super::*;
 
@@ -238,6 +243,18 @@ mod tests {
             Appearance::Billboard(BillboardMaterial::default()),
         ];
         assert_eq!(config(&labels).max_sse(), 2.0 * SYMBOL_SSE_SCALE);
+    }
+
+    #[test]
+    fn heatmap_layers_are_traversed_at_maplibres_tile_size() {
+        let heatmap = [Appearance::Heatmap(HeatmapMaterial::default())];
+        assert_eq!(config(&heatmap).max_sse(), 2.0 * SYMBOL_SSE_SCALE);
+        // Mixed with a line, the heatmap shares the geometry's finer tiles.
+        let mixed = [
+            Appearance::Heatmap(HeatmapMaterial::default()),
+            Appearance::Polyline(PolylineMaterial::default()),
+        ];
+        assert_eq!(config(&mixed).max_sse(), 2.0);
     }
 
     #[test]

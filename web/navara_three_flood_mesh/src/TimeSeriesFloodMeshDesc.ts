@@ -16,6 +16,7 @@ import {
 } from "@navaramap/three";
 import DepthConventionChunk from "@shaders/glsl/chunks/depth_convention.glsl?raw";
 import DepthParsChunk from "@shaders/glsl/chunks/depth_pars_fragment.glsl?raw";
+import DepthViewDistanceChunk from "@shaders/glsl/chunks/depth_view_distance.glsl?raw";
 import {
   Box3,
   BufferAttribute,
@@ -385,10 +386,9 @@ const VERTEX_MAIN = /* glsl */ `
 
 // The view's depth convention and depth/distance conversions. `?raw` keeps
 // the chunk's include, which this package has no GLSL plugin to resolve.
-const DEPTH_PARS = createReplacer(DepthParsChunk).replace(
-  "#include depth_convention;",
-  DepthConventionChunk,
-).source;
+const DEPTH_PARS = createReplacer(DepthParsChunk)
+  .replace("#include depth_convention;", DepthConventionChunk)
+  .replace("#include depth_view_distance;", DepthViewDistanceChunk).source;
 
 const FRAGMENT_PARS = /* glsl */ `
 ${DEPTH_PARS}

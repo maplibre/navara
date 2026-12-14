@@ -136,6 +136,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "cloud-fog": {
     waitTime: 10000,
   },
+  "debug-heatmap": {
+    // GSI terrain and photo tiles under the heatmap.
+    waitTime: 15000,
+  },
   "debug-deferred-lighting": {
     // Quantized-mesh terrain plus the PLATEAU building tileset.
     waitTime: 20000,

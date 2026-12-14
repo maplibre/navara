@@ -28,6 +28,7 @@ import {
 import { hasZoomRange, inZoomRange } from "../utils/zoomRange";
 
 import { parseColorReliefStops, toColorReliefRamp } from "./colorRelief";
+import { toMapLibreColor, toStraightRGBA } from "./mapLibreColor";
 import { CONSTRUCTION_ZOOM, resolveSymbolOrientation } from "./symbolAlignment";
 import { lineCapOf, toNavaraColor } from "./toEvaluatedValue";
 
@@ -104,6 +105,21 @@ export function colorReliefLayerFollowsZoom(styleLayer: StyleLayer): boolean {
   return (
     expressionUsesZoom(paint["color-relief-opacity"]) ||
     expressionUsesZoom(paint.resampling)
+  );
+}
+
+/**
+ * Whether a heatmap layer's layer-level paint (`heatmap-intensity`,
+ * `heatmap-opacity`) depends on zoom, so its description must be rebuilt as
+ * the zoom changes. `heatmap-color` reads only `heatmap-density`;
+ * `heatmap-radius` and `heatmap-weight` are evaluated per feature.
+ */
+export function heatmapLayerFollowsZoom(styleLayer: StyleLayer): boolean {
+  if (styleLayer.type !== "heatmap") return false;
+  const paint = (styleLayer.paint ?? {}) as Record<string, unknown>;
+  return (
+    expressionUsesZoom(paint["heatmap-intensity"]) ||
+    expressionUsesZoom(paint["heatmap-opacity"])
   );
 }
 
@@ -633,6 +649,32 @@ function createHillshadeLayer(
 }
 
 /**
+ * A color expression of one input (`["elevation"]`, `["heatmap-density"]`) as a
+ * function of that input at `zoom`, or `undefined` (after a warning) when it
+ * does not compile.
+ */
+function compileRampInput(
+  engine: StyleEngine,
+  styleLayer: StyleLayer,
+  spec: NonNullable<ReturnType<StyleEngine["getPaintSpec"]>>,
+  property: string,
+  expr: ValueExpression,
+  zoom: number,
+  input: "elevation" | "heatmapDensity",
+): ((value: number) => unknown) | undefined {
+  try {
+    const evaluate = engine.createValueFn(expr, spec);
+    return (value) => evaluate({ properties: undefined, zoom, [input]: value });
+  } catch (err) {
+    console.warn(
+      `${styleLayer.type} layer "${styleLayer.id}": failed to compile ${property}:`,
+      err,
+    );
+    return undefined;
+  }
+}
+
+/**
  * Create layer description for color-relief layer.
  * Converts MapLibre color-relief to Navara elevation heatmap.
  */
@@ -681,24 +723,16 @@ function createColorReliefLayer(
   const colorSpec = engine?.getPaintSpec("color-relief", "color-relief-color");
   let evaluateAt: ((elevation: number) => unknown) | undefined;
   if (engine && colorSpec && colorExpression !== undefined) {
-    try {
-      const evaluateColor = engine.createValueFn(
-        colorExpression as ValueExpression,
-        colorSpec,
-      );
-      evaluateAt = (elevation) =>
-        evaluateColor({
-          properties: undefined,
-          zoom: zoom ?? CONSTRUCTION_ZOOM,
-          elevation,
-        });
-    } catch (err) {
-      console.warn(
-        `Color-relief layer "${styleLayer.id}": failed to compile color-relief-color:`,
-        err,
-      );
-      return null;
-    }
+    evaluateAt = compileRampInput(
+      engine,
+      styleLayer,
+      colorSpec,
+      "color-relief-color",
+      colorExpression as ValueExpression,
+      zoom ?? CONSTRUCTION_ZOOM,
+      "elevation",
+    );
+    if (!evaluateAt) return null;
   }
 
   // Expected format: ["interpolate", ["linear"], ["elevation"], stop1, color1, stop2, color2, ...]
@@ -737,6 +771,82 @@ function createColorReliefLayer(
   };
 
   return layerDesc;
+}
+
+/** Entries of a heatmap `colorMap`: MapLibre's ramp texture width. */
+const HEATMAP_RAMP_SIZE = 256;
+
+/**
+ * `heatmap-color` evaluated at density `i / 255` for each of the 256 ramp
+ * entries, as MapLibre's `renderColorRamp` does, as straight-alpha sRGB RGBA;
+ * `undefined` when it does not compile.
+ * standard: maplibre-gl-js src/util/color_ramp.ts renderColorRamp
+ * ref: https://github.com/maplibre/maplibre-gl-js/blob/main/src/util/color_ramp.ts
+ */
+function heatmapColorMap(
+  engine: StyleEngine,
+  styleLayer: StyleLayer,
+  zoom: number,
+): Float32Array | undefined {
+  const spec = engine.getPaintSpec("heatmap", "heatmap-color");
+  if (!spec) return undefined;
+  const paint = (styleLayer.paint ?? {}) as Record<string, unknown>;
+  const expr = (paint["heatmap-color"] ?? spec.default) as ValueExpression;
+  const evaluate = compileRampInput(
+    engine,
+    styleLayer,
+    spec,
+    "heatmap-color",
+    expr,
+    zoom,
+    "heatmapDensity",
+  );
+  if (!evaluate) return undefined;
+  const colorMap = new Float32Array(HEATMAP_RAMP_SIZE * 4);
+  for (let i = 0; i < HEATMAP_RAMP_SIZE; i++) {
+    const c = toMapLibreColor(evaluate(i / (HEATMAP_RAMP_SIZE - 1)));
+    if (c) colorMap.set(toStraightRGBA(c), i * 4);
+  }
+  return colorMap;
+}
+
+/**
+ * Create layer description for heatmap layer. `heatmap-radius` and
+ * `heatmap-weight` are evaluated per feature (toEvaluatedValue); the layer
+ * values here are their defaults, which a feature's negative radius follows.
+ * Intensity, opacity and the color ramp are
+ * evaluated at `zoom` (see {@link heatmapLayerFollowsZoom}).
+ */
+function createHeatmapLayer(
+  source: Source,
+  styleLayer: StyleLayer,
+  engine?: StyleEngine,
+  zoom = CONSTRUCTION_ZOOM,
+): LayerDescription | null {
+  if (styleLayer.type !== "heatmap") return null;
+  const spec = PAINT_SPECS_BY_TYPE.heatmap;
+  const number = (key: "heatmap-intensity" | "heatmap-opacity"): number =>
+    finiteOr(
+      engine
+        ? evaluateLayerProperty(engine, styleLayer, "paint", key, zoom)
+        : undefined,
+      spec[key].default,
+    );
+  const geometryTypes = getAllGeometryTypesUnlessFiltered(styleLayer);
+  const colorMap = engine && heatmapColorMap(engine, styleLayer, zoom);
+  return {
+    type: "vector",
+    source,
+    ...getSourceLayersField(styleLayer),
+    heatmap: {
+      radius: spec["heatmap-radius"].default,
+      weight: spec["heatmap-weight"].default,
+      intensity: Math.max(number("heatmap-intensity"), 0),
+      opacity: Math.min(Math.max(number("heatmap-opacity"), 0), 1),
+      ...(colorMap && { colorMap }),
+      ...(geometryTypes && { geometryTypes }),
+    },
+  };
 }
 
 /**
@@ -982,6 +1092,8 @@ export function toLayerDescription(
       return createLineLayer(source, styleLayer);
     case "circle":
       return createCircleLayer(source, styleLayer);
+    case "heatmap":
+      return createHeatmapLayer(source, styleLayer, engine, zoom);
     case "raster":
       return createRasterLayer(source, styleLayer, zoom);
     case "hillshade":

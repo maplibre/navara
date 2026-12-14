@@ -18,9 +18,9 @@ use navara_source::{
     RasterTileSource, Source, Tiles3dSource, VectorTileSource,
 };
 use navara_wasm_types::{
-    BillboardMaterial, ElevationDecoder, ElevationHeatmapMaterial, HillshadeMaterial,
-    ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, RasterMaterial,
-    TerrainMaterial, TextMaterial,
+    BillboardMaterial, ElevationDecoder, ElevationHeatmapMaterial, HeatmapMaterial,
+    HillshadeMaterial, ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial,
+    RasterMaterial, TerrainMaterial, TextMaterial,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -264,6 +264,9 @@ pub struct VectorLayerDescription {
     pub source_layers: Option<Vec<String>>,
     #[wasm_bindgen(getter_with_clone)]
     pub point: Option<PointMaterial>,
+    /// Draws the layer's points as a heatmap, as MapLibre's `heatmap` layer.
+    #[wasm_bindgen(getter_with_clone)]
+    pub heatmap: Option<HeatmapMaterial>,
     #[wasm_bindgen(getter_with_clone)]
     pub billboard: Option<BillboardMaterial>,
     #[wasm_bindgen(getter_with_clone)]
@@ -322,6 +325,7 @@ impl VectorLayerDescription {
         // doesn't mention keep their current state.
         let mut result = old.to_vec();
         merge_appearance!(result, self.point.take(), old, Point);
+        merge_appearance!(result, self.heatmap.take(), old, Heatmap);
         merge_appearance!(result, self.billboard.take(), old, Billboard);
         merge_appearance!(result, self.text.take(), old, Text);
         merge_appearance!(result, self.polyline.take(), old, Polyline);
@@ -1313,6 +1317,44 @@ mod tests {
         assert!(
             result.iter().any(|a| matches!(a, Appearance::Polygon(_))),
             "unrelated polygon appearance must be kept"
+        );
+        assert_eq!(result.len(), 2, "no duplicate appearances");
+    }
+
+    /// A heatmap update merges onto the previous heatmap: fields it leaves
+    /// out keep their value, and a point appearance of the same layer is not
+    /// touched, as with every other vector material.
+    #[test]
+    fn vector_update_merges_heatmap_and_keeps_points() {
+        let old = geojson_desc(vec![
+            Appearance::Point(navara_material::PointMaterial::default()),
+            Appearance::Heatmap(navara_material::HeatmapMaterial {
+                radius: 60.0,
+                ..Default::default()
+            }),
+        ]);
+        let mut desc = VectorLayerDescription {
+            heatmap: Some(serde_json::from_str(r#"{"intensity": 2.0}"#).unwrap()),
+            ..Default::default()
+        };
+
+        let result = desc.appearances(Some(&old));
+
+        let heatmap = result
+            .iter()
+            .find_map(|a| match a {
+                Appearance::Heatmap(m) => Some(m),
+                _ => None,
+            })
+            .expect("expected a heatmap appearance");
+        assert_eq!(
+            heatmap.radius, 60.0,
+            "radius kept by an intensity-only update"
+        );
+        assert_eq!(heatmap.intensity, 2.0);
+        assert_eq!(
+            *find_point(&result),
+            navara_material::PointMaterial::default()
         );
         assert_eq!(result.len(), 2, "no duplicate appearances");
     }

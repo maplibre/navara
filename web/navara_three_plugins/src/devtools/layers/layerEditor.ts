@@ -116,6 +116,7 @@ export const COMMON: Record<string, string[]> = {
     "showBoundingBox",
   ],
   hillshade: ["exaggeration"],
+  heatmap: ["show", "radius", "weight", "intensity", "opacity"],
   elevationHeatmap: [
     "minHeight",
     "maxHeight",

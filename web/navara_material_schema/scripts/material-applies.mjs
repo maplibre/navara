@@ -28,6 +28,7 @@ export const RELOAD = {
     outline: "",
     outlineShow: "Applies at once when the layer was added with an outline.",
   },
+  heatmap: { geometryTypes: "" },
   model: {
     size: "",
     height: "Applies at once to point clouds.",

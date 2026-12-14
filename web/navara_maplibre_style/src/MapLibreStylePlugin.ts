@@ -36,6 +36,7 @@ import {
 } from "./adapters/toEvaluatedValue";
 import {
   colorReliefLayerFollowsZoom,
+  heatmapLayerFollowsZoom,
   getSymbolPlacement,
   hillshadeLayerFollowsZoom,
   isLayerVisible,
@@ -135,10 +136,14 @@ type MapLibreStylePluginOptions = {
  * The zoom-following part of a layer's materials, comparable across zooms
  * (the source is not): a symbol layer's text/billboard, or a color-relief
  * layer's opacity and resampling, or a raster layer's visibility inside its
- * `minzoom`/`maxzoom`. `Color` keeps its value in a private field, which JSON
- * cannot see.
+ * `minzoom`/`maxzoom`, or a heatmap layer's material. `Color` keeps its
+ * value in a private field, which JSON cannot see.
  */
 function serializeMaterials(layerDesc: LayerDescription): string {
+  if (layerDesc.type === "vector" && layerDesc.heatmap) {
+    // `colorMap` is a typed array, which JSON writes as an index object.
+    return JSON.stringify(layerDesc.heatmap);
+  }
   if ("text" in layerDesc || "billboard" in layerDesc) {
     return JSON.stringify(
       [layerDesc.text, layerDesc.billboard],
@@ -405,6 +410,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     return (
       symbolLayerFollowsZoom(styleLayer) ||
       colorReliefLayerFollowsZoom(styleLayer) ||
+      heatmapLayerFollowsZoom(styleLayer) ||
       hillshadeLayerFollowsZoom(styleLayer) ||
       rasterLayerFollowsZoomRange(styleLayer)
     );
@@ -987,6 +993,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
     "fill-extrusion",
     "line",
     "circle",
+    "heatmap",
     "symbol",
     "raster",
     "hillshade",
@@ -1091,6 +1098,7 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
       styleLayer.type === "fill-extrusion" ||
       styleLayer.type === "line" ||
       styleLayer.type === "circle" ||
+      styleLayer.type === "heatmap" ||
       styleLayer.type === "symbol"
     ) {
       this.setupFeatureEvaluation(layer, styleLayer);
@@ -1390,8 +1398,8 @@ export class MapLibreStylePlugin extends Plugin<ThreeView, ViewContext> {
    * changes apply at once. A `<name>-transition`
    * name sets the timing of the property's later changes. `null` or
    * `undefined` resets the property to its default. A new value on a fill,
-   * fill-extrusion, line, circle or symbol layer re-evaluates every loaded
-   * feature of the layer once.
+   * fill-extrusion, line, circle, heatmap or symbol layer re-evaluates every
+   * loaded feature of the layer once.
    *
    * @param layerId - The `id` of the style layer
    * @param name - A paint property of the layer's type, or its `-transition`

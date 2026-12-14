@@ -16,6 +16,7 @@ export const LAYOUT_SPECS_BY_TYPE = {
   symbol: v8.layout_symbol,
   line: v8.layout_line,
   circle: v8.layout_circle,
+  heatmap: v8.layout_heatmap,
   fill: v8.layout_fill,
   "fill-extrusion": v8["layout_fill-extrusion"],
   raster: v8.layout_raster,

@@ -50,6 +50,7 @@ const MATERIALS = {
   model: ["ModelMaterial", "ModelMaterial"],
   raster: ["RasterMaterial", "RasterMaterial"],
   terrain: ["TerrainMaterial", "TerrainMaterial"],
+  heatmap: ["HeatmapMaterial", "HeatmapMaterial"],
   elevationHeatmap: ["ElevationHeatmapMaterial", "ElevationHeatmapConfig"],
   hillshade: ["HillshadeMaterial", "HillshadeConfig"],
 };

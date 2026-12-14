@@ -131,6 +131,7 @@ import {
   type FitBoundsPadding,
   type FitBoundsTarget,
 } from "./fitBounds";
+import { HeatmapLayers } from "./heatmap/HeatmapLayers";
 import { InMemoryBufferStore } from "./inMemoryBufferStore";
 import { registerInputEvents } from "./input";
 import { Layer, type FeatureSetContent, type LayerEvent } from "./layer";
@@ -140,6 +141,7 @@ import {
   TransparentPassEffectDesc,
 } from "./layers/effect";
 import { FinalCopyEffectDesc } from "./layers/effect/FinalCopyEffectDesc";
+import { HeatmapEffectDesc } from "./layers/effect/HeatmapEffectDesc";
 import { LayersManager } from "./layersManager";
 import { disposeTexture } from "./loaders";
 import {
@@ -848,6 +850,9 @@ export default class ThreeView<
   // ColorMap atlas for elevation heatmap layers
   // Manages 2D texture containing all layers' colorMaps
   private _colorMapAtlas = new ColorMapAtlas();
+  private _heatmaps = new HeatmapLayers(
+    (layerId) => this._core?.getLayerIndex(layerId) ?? 0,
+  );
   private _initialized = false;
 
   /**
@@ -1524,6 +1529,7 @@ export default class ThreeView<
         // debugNormal: true,
       },
     });
+    const heatmap = this.addEffect<HeatmapEffectDesc>({ heatmap: {} });
     const transparent = this.addEffect<TransparentPassEffectDesc>({
       transparent: {},
     });
@@ -1533,6 +1539,7 @@ export default class ThreeView<
     this._renderPassEffects = new Set<EffectHandle>([
       this.skyEnvMap,
       this.mrtPass,
+      heatmap,
       transparent,
       final,
     ]);
@@ -1883,6 +1890,7 @@ export default class ThreeView<
       this._uniforms,
       this._dispatcher,
     );
+    this.viewContext._heatmaps = this._heatmaps;
     this.registries = new Registries(this, this.viewContext);
 
     this.viewContext.on("gbufferRequirementsChanged", this._syncGBuffers);
@@ -2205,6 +2213,7 @@ export default class ThreeView<
 
     // Elevation heatmap colorMap atlas texture and stored colorMaps
     this._colorMapAtlas.dispose();
+    this._heatmaps.dispose();
 
     // Drop declutter participants so the manager doesn't retain removed
     // meshes' GPU/font resources past this view's lifetime.
@@ -2352,6 +2361,27 @@ export default class ThreeView<
     // Vertical fov in radians (raw.fov is kept in sync with the engine).
     this._uniforms.fov.value = fovY;
     this._uniforms.screenHeightPx.value = viewport?.height ?? 0;
+  }
+
+  /**
+   * Syncs a vector layer's `heatmap.colorMap` into its heatmap ramp. An
+   * update without `colorMap` keeps the current ramp; an explicit
+   * `undefined` or empty array goes back to MapLibre's default ramp.
+   */
+  private _syncHeatmapColorMap(layerId: string, l: LayerDescription) {
+    // An update names only the material it changes, with no `type`.
+    if (!("heatmap" in l) || !l.heatmap || !("colorMap" in l.heatmap)) return;
+    const v: unknown = l.heatmap.colorMap;
+    const colorMap =
+      v instanceof Float32Array
+        ? v
+        : Array.isArray(v)
+          ? Float32Array.from(v as number[])
+          : undefined;
+    this._heatmaps.setColorMap(
+      layerId,
+      colorMap?.length ? colorMap : undefined,
+    );
   }
 
   /**
@@ -2702,10 +2732,15 @@ export default class ThreeView<
     this.layersManager.add(layer);
 
     this._syncColorMap(layerId, l);
+    this._syncHeatmapColorMap(layerId, l);
     // `layer.update()` and `updateLayerById()` both emit "updated".
-    layer.on("updated", (desc) => this._syncColorMap(layerId, desc));
+    layer.on("updated", (desc) => {
+      this._syncColorMap(layerId, desc);
+      this._syncHeatmapColorMap(layerId, desc);
+    });
     layer.on("deleted", () => {
       this._syncColorMap(layerId, undefined);
+      this._heatmaps.removeLayer(layerId);
       this.emit("layerRemoved", layer);
     });
     this.emit("layerAdded", layer, l);
@@ -3209,6 +3244,7 @@ export default class ThreeView<
   private registerBuiltInEffects(): void {
     this.registerEffect("skyEnvMap", SkyEnvMapEffectDesc);
     this.registerEffect("mrt", MRTPassEffectDesc);
+    this.registerEffect("heatmap", HeatmapEffectDesc);
     this.registerEffect("transparent", TransparentPassEffectDesc);
 
     this.registerEffect("final", FinalCopyEffectDesc);

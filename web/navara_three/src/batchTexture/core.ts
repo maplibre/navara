@@ -63,6 +63,9 @@ function scalarDefault(key: BatchScalarKey): number {
     case "offsetX":
     case "offsetY":
       return 0.0;
+    // Negative: follow the material's weight. 0 is a styled empty kernel.
+    case "weight":
+      return -1.0;
   }
 }
 
@@ -678,6 +681,7 @@ function acceptsBatchAttribute(
     case "lineBlur":
     case "lineDash":
     case "size":
+    case "weight":
       return typeof value === "number" && state.supported.has(attribute);
   }
 }
@@ -931,7 +935,8 @@ function writeBatchAttribute(
     case "lineWidth":
     case "lineBlur":
     case "lineDash":
-    case "size": {
+    case "size":
+    case "weight": {
       const slot = ensureScalarSlot(state, attribute);
       enableDefine(material, SCALAR_USE_DEFINE[attribute]);
       writeSlot(

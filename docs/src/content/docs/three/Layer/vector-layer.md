@@ -26,6 +26,7 @@ Specify one or more, depending on the geometry types present:
 | [TextMaterial](../../../three/material/text-material/)                 | `text`      | Point (label display)         |
 | [PolylineMaterial](../../../three/material/polyline-material/)         | `polyline`  | LineString, MultiLineString   |
 | [PolygonMaterial](../../../three/material/polygon-material/)           | `polygon`   | Polygon, MultiPolygon         |
+| [HeatmapMaterial](../../../three/material/heatmap-material/)           | `heatmap`   | Point (density heatmap) |
 
 By default each material renders only the geometry listed above. The `geometryTypes` option widens this per material, so one source geometry can render as several representations at once. See [Deriving representations with geometryTypes](#deriving-representations-with-geometrytypes).
 

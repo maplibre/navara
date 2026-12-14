@@ -24,6 +24,7 @@ import type { FeatureInfo } from "../evaluations";
 import type { FeatureSetContent } from "../layer";
 import type {
   FinalCopyPassConfig,
+  HeatmapPassConfig,
   MRTPassConfig,
   SkyEnvMapPassConfig,
   TransparentPassConfig,
@@ -51,6 +52,7 @@ export type OmitType<T> = T extends unknown ? Omit<T, "type"> : never;
 
 export type BuiltInEffectDescription =
   | FinalCopyPassConfig
+  | HeatmapPassConfig
   | MRTPassConfig
   | SkyEnvMapPassConfig
   | TransparentPassConfig;

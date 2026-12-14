@@ -1,6 +1,6 @@
 {
   "layers": {
-    "vector": ["point", "billboard", "text", "polyline", "polygon"],
+    "vector": ["point", "heatmap", "billboard", "text", "polyline", "polygon"],
     "raster": ["raster", "hillshade", "elevationHeatmap"],
     "terrain": ["terrain"],
     "3d-tiles": ["model"]
@@ -1518,6 +1518,51 @@
         "doc": "Speed in m/s of the current carrying the waves on the watermask's water along `waveDirection`. Default: 0.",
         "default": 0,
         "applies": "live"
+      }
+    ],
+    "heatmap": [
+      { "name": "show", "kind": "boolean", "default": true, "applies": "live" },
+      {
+        "name": "radius",
+        "kind": "number",
+        "doc": "Radius of influence in screen pixels, as MapLibre's `heatmap-radius`: a kernel has faded to about 1% of its peak this far from its point, so it spans about twice this. The kernel lies on the ground and the radius is measured face-on at its own distance from the camera. Defaults to `30`.",
+        "default": 30,
+        "applies": "live"
+      },
+      {
+        "name": "weight",
+        "kind": "number",
+        "doc": "How much one point adds to the density, as `heatmap-weight`. Defaults to `1`.",
+        "default": 1,
+        "applies": "live"
+      },
+      {
+        "name": "intensity",
+        "kind": "number",
+        "doc": "Multiplies every kernel, as `heatmap-intensity`. Defaults to `1`.",
+        "default": 1,
+        "applies": "live"
+      },
+      {
+        "name": "opacity",
+        "kind": "number",
+        "doc": "Opacity of the colored density, as `heatmap-opacity`. Defaults to `1`.",
+        "default": 1,
+        "applies": "live"
+      },
+      {
+        "name": "colorMap",
+        "kind": "list",
+        "doc": "Color ramp over density 0 to 1: flattened straight-alpha RGBA, 4 floats per entry, entries evenly spaced (see `ColorMap.flatten()`). Defaults to MapLibre's default `heatmap-color` ramp. An empty array clears it.",
+        "applies": "live"
+      },
+      {
+        "name": "geometryTypes",
+        "kind": "enumList",
+        "doc": "Source geometry types whose vertices become kernels: `\"point\"`, `\"line\"`, `\"polygon\"`. Defaults to `[\"point\"]`.",
+        "default": ["point"],
+        "options": ["point", "line", "polygon"],
+        "applies": "reload"
       }
     ],
     "elevationHeatmap": [

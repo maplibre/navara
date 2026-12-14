@@ -13,6 +13,7 @@ pub use crate::line_placement::{LineAnchors, PointPlacement, PolygonAnchors};
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
 pub enum LayerParseKind {
     Point,
+    Heatmap,
     Billboard,
     Text,
     Polyline,
@@ -28,7 +29,14 @@ impl LayerParseKind {
             LayerParseKind::Text => 2,
             LayerParseKind::Polyline => 3,
             LayerParseKind::Polygon => 4,
+            LayerParseKind::Heatmap => 5,
         }
+    }
+
+    /// Whether the kind marks vertices (a point marker or a heatmap kernel)
+    /// rather than labeling a line or polygon once.
+    pub fn is_marker(self) -> bool {
+        matches!(self, LayerParseKind::Point | LayerParseKind::Heatmap)
     }
 
     /// Inverse of [`LayerParseKind::as_u8`]; returns `None` for unknown tags.
@@ -39,6 +47,7 @@ impl LayerParseKind {
             2 => Some(LayerParseKind::Text),
             3 => Some(LayerParseKind::Polyline),
             4 => Some(LayerParseKind::Polygon),
+            5 => Some(LayerParseKind::Heatmap),
             _ => None,
         }
     }
@@ -80,15 +89,13 @@ impl PointEmitter {
     /// Where this emitter anchors on a line string: text and billboards label
     /// it once, point markers mark its vertices.
     pub fn line_anchors(&self) -> LineAnchors {
-        self.placement
-            .line_anchors(self.kind != LayerParseKind::Point)
+        self.placement.line_anchors(!self.kind.is_marker())
     }
 
     /// Where this emitter anchors on a polygon: text and billboards label it
     /// once, point markers mark its vertices.
     pub fn polygon_anchors(&self) -> PolygonAnchors {
-        self.placement
-            .polygon_anchors(self.kind != LayerParseKind::Point)
+        self.placement.polygon_anchors(!self.kind.is_marker())
     }
 }
 

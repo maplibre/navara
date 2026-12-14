@@ -87,7 +87,7 @@ export type InstancedSpriteOptions = {
   pairGroup?: number;
 };
 
-type PositionsInfo = {
+export type PositionsInfo = {
   position:
     | Float32Array<ArrayBufferLike>
     | {
@@ -1129,71 +1129,7 @@ export class InstancedSpriteMesh
   private extractPositions(
     m: NavaraPointMesh | NavaraBillboardMesh,
   ): PositionsInfo | null {
-    const { buf } = this.ctx;
-    const g = m.geometry;
-
-    const batchIdsData = g.batch_ids;
-    const batchIDs = buf.removeF32(batchIdsData.data);
-    const batchIDSize = batchIdsData.size;
-
-    // Only present for along-line placement, where the engine resampled the
-    // line and knows each anchor's tangent and scale band.
-    const bearings = g.bearings ? buf.removeF32(g.bearings.data) : null;
-    const scaleBands = g.scale_bands ? buf.removeF32(g.scale_bands.data) : null;
-
-    const positionData = g.position;
-    const position = positionData
-      ? buf.removeF32(positionData.data)
-      : undefined;
-
-    if (position && positionData) {
-      const positionSize = positionData.size;
-      const nPositions = position.length / positionSize;
-
-      return {
-        position,
-        batchIDs,
-        batchIDSize,
-        positionSize,
-        nPositions,
-        RTE: false,
-        bearings,
-        scaleBands,
-      };
-    }
-
-    const positionHighData = g.position_3d_high;
-    const positionLowData = g.position_3d_low;
-    const positionHigh = positionHighData
-      ? buf.removeF32(positionHighData.data)
-      : undefined;
-    const positionLow = positionLowData
-      ? buf.removeF32(positionLowData.data)
-      : undefined;
-
-    if (positionHigh && positionLow && positionHighData && positionLowData) {
-      const positionLowSize = positionLowData.size;
-      const positionHighSize = positionHighData.size;
-      invariant(
-        positionLowSize === positionHighSize,
-        "Position high and low size mismatch",
-      );
-
-      const nPositions = positionHigh.length / positionHighSize;
-
-      return {
-        position: { high: positionHigh, low: positionLow },
-        batchIDs,
-        batchIDSize,
-        positionSize: positionHighSize,
-        nPositions,
-        RTE: true,
-        bearings,
-        scaleBands,
-      };
-    }
-
-    return null;
+    return extractPointPositions(this.ctx.buf, m);
   }
 
   private _ensureAtlas(): BillboardAtlas {
@@ -1993,3 +1929,75 @@ type AtlasImageSource = {
   key: string;
   load?: () => Promise<AtlasImage | undefined>;
 };
+
+/**
+ * Take the anchor positions, batch IDs and along-line data of a point-like
+ * mesh event out of the buffer store.
+ */
+export function extractPointPositions(
+  buf: EventContext["buf"],
+  m: NavaraPointMesh | NavaraBillboardMesh,
+): PositionsInfo | null {
+  const g = m.geometry;
+
+  const batchIdsData = g.batch_ids;
+  const batchIDs = buf.removeF32(batchIdsData.data);
+  const batchIDSize = batchIdsData.size;
+
+  // Only present for along-line placement, where the engine resampled the
+  // line and knows each anchor's tangent and scale band.
+  const bearings = g.bearings ? buf.removeF32(g.bearings.data) : null;
+  const scaleBands = g.scale_bands ? buf.removeF32(g.scale_bands.data) : null;
+
+  const positionData = g.position;
+  const position = positionData ? buf.removeF32(positionData.data) : undefined;
+
+  if (position && positionData) {
+    const positionSize = positionData.size;
+    const nPositions = position.length / positionSize;
+
+    return {
+      position,
+      batchIDs,
+      batchIDSize,
+      positionSize,
+      nPositions,
+      RTE: false,
+      bearings,
+      scaleBands,
+    };
+  }
+
+  const positionHighData = g.position_3d_high;
+  const positionLowData = g.position_3d_low;
+  const positionHigh = positionHighData
+    ? buf.removeF32(positionHighData.data)
+    : undefined;
+  const positionLow = positionLowData
+    ? buf.removeF32(positionLowData.data)
+    : undefined;
+
+  if (positionHigh && positionLow && positionHighData && positionLowData) {
+    const positionLowSize = positionLowData.size;
+    const positionHighSize = positionHighData.size;
+    invariant(
+      positionLowSize === positionHighSize,
+      "Position high and low size mismatch",
+    );
+
+    const nPositions = positionHigh.length / positionHighSize;
+
+    return {
+      position: { high: positionHigh, low: positionLow },
+      batchIDs,
+      batchIDSize,
+      positionSize: positionHighSize,
+      nPositions,
+      RTE: true,
+      bearings,
+      scaleBands,
+    };
+  }
+
+  return null;
+}

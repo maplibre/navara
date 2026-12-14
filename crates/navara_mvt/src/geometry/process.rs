@@ -76,6 +76,13 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
                 m.placement,
                 m.spacing,
             )),
+            Appearance::Heatmap(m) => point_emitters.push(point_emitter(
+                LayerParseKind::Heatmap,
+                0.0,
+                &m.geometry_types,
+                Placement::Point,
+                0.0,
+            )),
             Appearance::Billboard(m) => point_emitters.push(point_emitter(
                 LayerParseKind::Billboard,
                 m.height,
@@ -122,6 +129,7 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
 pub(crate) fn to_appearance_kind(kind: LayerParseKind) -> GeometryAppearanceKind {
     match kind {
         LayerParseKind::Point => GeometryAppearanceKind::Point,
+        LayerParseKind::Heatmap => GeometryAppearanceKind::Heatmap,
         LayerParseKind::Billboard => GeometryAppearanceKind::Billboard,
         LayerParseKind::Text => GeometryAppearanceKind::Text,
         LayerParseKind::Polyline => GeometryAppearanceKind::Polyline,

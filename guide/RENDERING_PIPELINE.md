@@ -26,6 +26,7 @@ built-ins registered by `ThreeView` are:
 | ------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | `skyEnvMap`   | `SkyEnvMapPass`        | renders the sky to a cube map for reflections (before `mrt`)                                     |
 | `mrt`         | `CustomRenderPass`     | the G-buffer pass — everything in section 2                                                      |
+| `heatmap`     | `HeatmapPass`          | draws the heatmap layers (`HeatmapLayers`) over the frame, after `mrt` and before `transparent`  |
 | `transparent` | transparent-scene pass | renders the `transparent` scene after every depth-based screen-space effect, before tone mapping |
 | `final`       | `FinalCopyEffectDesc`  | copies the result out                                                                            |
 
@@ -47,6 +48,16 @@ therefore use `insertBefore: ["transparent"]` — the pass is a built-in, so the
 anchor always resolves. Purely screen-space effects that should cover the
 whole frame (vignette, color grading, AA) insert after it instead
 (`insertBefore: ["smaa", "fxaa", "final"]`).
+
+Each heatmap layer has its own scene of kernel meshes (`HeatmapLayers.scene`),
+outside `Scenes`. `HeatmapPass` adds a layer's kernels into a quarter-resolution
+density target (half float where the GPU can blend into it, else 8 bits),
+then composites the density through the layer's color ramp, layers in style
+order. The kernels test their centers against the globe depth copy instead of
+the depth buffer, and the color pass drops pixels where that copy is empty,
+so a kernel's flat disc never shows past the globe's limb. The pass writes no depth or G-buffer data, so a
+buffer-reading effect placed after it shades the heatmap's pixels as the
+surface behind them.
 
 ## 2. Scenes and pass routing
 

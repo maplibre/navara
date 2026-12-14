@@ -511,27 +511,27 @@
       "status": "❌"
     },
     "heatmap": {
-      "status": "❌",
+      "status": "⚠️ Drawn above all but transparent layers; kernels are flat discs on terrain",
       "paint": {
         "heatmap-radius": {
-          "status": "❌"
+          "status": "⚠️ Sized at each kernel's own depth, not the view center's zoom"
         },
         "heatmap-weight": {
-          "status": "❌"
+          "status": "✅"
         },
         "heatmap-intensity": {
-          "status": "❌"
+          "status": "✅"
         },
         "heatmap-color": {
-          "status": "❌"
+          "status": "✅"
         },
         "heatmap-opacity": {
-          "status": "❌"
+          "status": "✅"
         }
       },
       "layout": {
         "visibility": {
-          "status": "❌"
+          "status": "✅"
         }
       }
     }
@@ -985,7 +985,7 @@
       "status": "❌"
     },
     "heatmap-density": {
-      "status": "❌"
+      "status": "✅"
     },
     "elevation": {
       "status": "✅"
