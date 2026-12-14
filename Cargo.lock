@@ -2652,6 +2652,7 @@ dependencies = [
  "navara_parser",
  "navara_tile_component",
  "navara_worker_component",
+ "proptest",
  "rustc-hash 2.1.3",
  "serde",
 ]
