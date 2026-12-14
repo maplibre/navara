@@ -100,11 +100,34 @@ export type TreesLayers = {
 
 /** Text of a feature property as the engine matches it to `values`. */
 const valueText = (value: unknown): string | undefined =>
-  typeof value === "string" ||
-  typeof value === "number" ||
-  typeof value === "boolean"
-    ? String(value)
-    : undefined;
+  typeof value === "number"
+    ? numberText(value)
+    : typeof value === "string" || typeof value === "boolean"
+      ? String(value)
+      : undefined;
+
+/**
+ * A number's text as the engine writes it: its shortest digits as a plain
+ * decimal, never with an exponent (`0.0000001`, not `1e-7`).
+ */
+function numberText(n: number): string {
+  const text = String(n);
+  const exponent = /^(-?)(\d)(?:\.(\d+))?e([+-]\d+)$/.exec(text);
+  if (!exponent) return text;
+  const [, sign, whole, fraction = "", power] = exponent;
+  const digits = whole + fraction;
+  const e = Number(power);
+  return e > 0
+    ? sign + digits.padEnd(e + 1, "0")
+    : `${sign}0.${"0".repeat(-e - 1)}${digits}`;
+}
+
+/** `fields` without those that are `undefined` or `null`, which an update
+ * leaves as they are. */
+const definedFields = <T extends object>(fields: T): T =>
+  Object.fromEntries(
+    Object.entries(fields).filter(([, value]) => value != null),
+  ) as T;
 
 /** The path of keys `modelProperty` names. */
 const pathOf = (modelProperty: string | readonly string[]) =>
@@ -251,7 +274,13 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
     const treesLayer = view.addLayer({
       ...rest,
       type: "vector",
-      scatter: { ...TREE_DEFAULTS, ...trees },
+      // A field left `undefined` keeps its default.
+      scatter: {
+        ...TREE_DEFAULTS,
+        ...(Object.fromEntries(
+          Object.entries(trees).filter(([, value]) => value !== undefined),
+        ) as TreesMaterial),
+      },
     });
     if (!canopy) return { trees: treesLayer };
 
@@ -284,14 +313,35 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
     let deleted = false;
     let colorRequest = 0;
     canopyLayer.once("deleted", () => (deleted = true));
+    // The plugin shows the fill once it has a color and hides it when it
+    // has none, until the user sets `show` themselves.
+    let shown = color !== undefined;
+    let userSetShow = false;
+    let updating = false;
+    canopyLayer.on("updated", (layer) => {
+      if (updating) return;
+      const polygon = "polygon" in layer ? layer.polygon : undefined;
+      if (polygon?.show != null) userSetShow = true;
+    });
     const recolor = () => {
       const request = ++colorRequest;
       void canopyColor(current).then((top) => {
-        if (top && !deleted && request === colorRequest) {
+        if (deleted || request !== colorRequest) return;
+        const has = top !== undefined;
+        const toggle = !userSetShow && has !== shown;
+        if (!has && !toggle) return;
+        if (toggle) shown = has;
+        updating = true;
+        try {
           canopyLayer.update({
             type: "vector",
-            polygon: { color: top, show: true },
+            polygon: {
+              ...(top && { color: top }),
+              ...(toggle && { show: has }),
+            },
           });
+        } finally {
+          updating = false;
         }
       });
     };
@@ -302,9 +352,7 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
       if (deleted || !scatter) return;
       // The engine keeps a field that an update leaves `undefined` or
       // `null` (the fields read here clear no other way).
-      const given = Object.fromEntries(
-        Object.entries(scatter).filter(([, value]) => value != null),
-      ) as TreesMaterial;
+      const given = definedFields(scatter);
       const changed = PLACEMENT_FIELDS.filter(
         (field) =>
           field in given &&

@@ -101,7 +101,7 @@ const forest = trees.addLayer({
 });
 ```
 
-- `canopy: true` は、木を上から見た色で塗ります。各モデルの [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) を重みで混ぜた色です。塗りはモデルが読み込まれるまで非表示で、どのモデルも読み込めない場合は非表示のままです。
+- `canopy: true` は、木を上から見た色で塗ります。各モデルの [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) を重みで混ぜた色です。塗りはモデルが読み込まれるまで非表示で、どのモデルも読み込めない場合は非表示になります。塗りの `show` を自分で設定した後は、プラグインは `show` を変えません。
 - `canopy: { color }` は色を指定します。
 - 塗りは木が生えるポリゴンだけに表示されます。`geometryTypes` に `"polygon"` がない場合や `density` が 0 の場合は表示されず、`modelProperty` がある場合はいずれかのモデルが生える地物だけに表示されます（ネストしたパスも含みます）。
 - 塗りは `trees.update()` に従います。木が生える場所が変わると塗りも更新され、モデルが変わると色も変わります。
@@ -159,7 +159,7 @@ addLayer(desc: TreesLayerDescription): TreesLayers
 treesGrowIn(trees: ScatterMaterial, properties: Record<string, unknown> | undefined): boolean
 ```
 
-`properties` を持つ地物に木が生えるかどうかを、エンジンの配置と同じ規則で返します。モデルが 1 つ（または `url`）で `modelProperty` がなければ、すべての地物に生えます。それ以外では、重みが正のモデルが地物の `modelProperty` の値を `values` に含むとき、またはそのモデルに `values` がないときに生えます。`modelProperty` がない場合、地物には `values` と比べる値がありません。`modelProperty` のパスは、エンジンと同じくネストしたオブジェクトと JSON テキストの中を読みます。ベクタータイルが 32 ビット浮動小数点数で保存した数値は、JavaScript では拡張された値（`0.1` は `0.10000000149011612`）になるため、そのようなプロパティはテキストか整数の値で照合してください。
+`properties` を持つ地物に木が生えるかどうかを、エンジンの配置と同じ規則で返します。モデルが 1 つ（または `url`）で `modelProperty` がなければ、すべての地物に生えます。それ以外では、重みが正のモデルが地物の `modelProperty` の値を `values` に含むとき、またはそのモデルに `values` がないときに生えます。`modelProperty` がない場合、地物には `values` と比べる値がありません。`modelProperty` のパスは、エンジンと同じくネストしたオブジェクトと JSON テキストの中を読みます。ベクタータイルが 32 ビット浮動小数点数で保存した数値は、JavaScript では拡張された値（`0.1` は `0.10000000149011612`）になるため、そのようなプロパティはテキストか整数の値で照合してください。2^53 を超える整数も、JavaScript では同じように桁が失われます。
 
 ## 関連リソース
 

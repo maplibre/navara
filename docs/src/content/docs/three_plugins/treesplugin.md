@@ -101,7 +101,7 @@ const forest = trees.addLayer({
 });
 ```
 
-- `canopy: true` colors the fill like the trees seen from above: the [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) of each model, mixed by their weights. The fill stays hidden until the models load, and stays hidden when none can be loaded.
+- `canopy: true` colors the fill like the trees seen from above: the [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) of each model, mixed by their weights. The fill stays hidden until the models load, and is hidden when none can be loaded. Once you set the fill's `show` yourself, the plugin leaves it to you.
 - `canopy: { color }` sets the color.
 - The fill shows only the polygons the trees grow in: none when `geometryTypes` leaves out `"polygon"` or `density` is 0, and with `modelProperty` only the features a model grows in, nested paths included.
 - The fill follows `trees.update()`: a change of where the trees grow updates it, and a change of their models recolors it.
@@ -159,7 +159,7 @@ The tree defaults of the table above, as a `scatter` material.
 treesGrowIn(trees: ScatterMaterial, properties: Record<string, unknown> | undefined): boolean
 ```
 
-Whether the trees grow in a feature with `properties`, as the engine places them. With one model (or `url`) and no `modelProperty`, they grow in every feature. Otherwise they grow in a feature when a model of positive weight lists the feature's value of `modelProperty` in `values`, or has no `values`; without `modelProperty` a feature has no value to list. A `modelProperty` path reads into nested objects, and into JSON text, as the engine does. A number that a vector tile stores as a 32-bit float reaches JavaScript widened (`0.1` as `0.10000000149011612`), so match such a property by text or integer values.
+Whether the trees grow in a feature with `properties`, as the engine places them. With one model (or `url`) and no `modelProperty`, they grow in every feature. Otherwise they grow in a feature when a model of positive weight lists the feature's value of `modelProperty` in `values`, or has no `values`; without `modelProperty` a feature has no value to list. A `modelProperty` path reads into nested objects, and into JSON text, as the engine does. A number that a vector tile stores as a 32-bit float reaches JavaScript widened (`0.1` as `0.10000000149011612`), so match such a property by text or integer values. Integers past 2^53 lose digits in JavaScript the same way.
 
 ## Related Resources
 

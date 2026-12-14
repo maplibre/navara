@@ -168,6 +168,37 @@ describe("TreesPlugin", () => {
     ]);
   });
 
+  it("leaves the canopy's show to the user once they set it", async () => {
+    topColors.set("oak.glb", [0, 0.4, 0]);
+    const { trees, layers } = await plugin();
+    trees.addLayer({ source: "s", trees: { url: "oak.glb" }, canopy: true });
+    layers[1].emit("updated", { type: "vector", polygon: { show: false } });
+    await vi.waitFor(() => expect(layers[1].updates).toHaveLength(1));
+    expect(layers[1].updates[0]).not.toHaveProperty("polygon.show");
+  });
+
+  it("hides the canopy when the trees' new models cannot load", async () => {
+    topColors.set("oak.glb", [0, 0.4, 0]);
+    const { trees, layers } = await plugin();
+    trees.addLayer({ source: "s", trees: { url: "oak.glb" }, canopy: true });
+    await vi.waitFor(() => expect(layers[1].updates).toHaveLength(1));
+    layers[0].emit("updated", {
+      type: "vector",
+      scatter: { url: "missing.glb" },
+    });
+    await vi.waitFor(() => expect(layers[1].updates).toHaveLength(2));
+    expect(layers[1].updates[1]).toEqual({
+      type: "vector",
+      polygon: { show: false },
+    });
+  });
+
+  it("keeps a tree default that the trees leave undefined", async () => {
+    const { trees, layers } = await plugin();
+    trees.addLayer({ source: "s", trees: { url: "a.glb", size: undefined } });
+    expect(layers[0].desc.scatter).toMatchObject({ size: 12 });
+  });
+
   it("keeps the canopy hidden when no model loads, and after it is deleted", async () => {
     topColors.set("oak.glb", [0, 0.4, 0]);
     const { trees, layers } = await plugin();
