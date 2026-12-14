@@ -630,9 +630,10 @@ pub struct ScatterMaterial {
     /// stable random number in proportion to the weights. Used instead of
     /// `url` when not empty. Default empty.
     pub models: Vec<ScatterModel>,
-    /// The feature property whose value chooses among `models` (see
-    /// `ScatterModel::values`). Default `None`: by weight alone.
-    pub model_property: Option<String>,
+    /// The path of the feature property whose value chooses among `models`
+    /// (see `ScatterModel::values`): one key for a top-level property, more
+    /// to read into nested objects. Default `None`: by weight alone.
+    pub model_property: Option<Vec<String>>,
     /// Source geometry the instances come from: one per point feature,
     /// rows along lines (with `spacing`), and scattered inside polygons.
     /// Default all three.

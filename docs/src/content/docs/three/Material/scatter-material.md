@@ -313,9 +313,9 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 
 ### modelProperty
 
-**Type:** `string | undefined`
+**Type:** `string | string[] | undefined`
 
-**Description:** Feature property whose value chooses among [`models`](#models). A model is placed in the features whose value is in its `values`, and a model without `values` in every feature. A feature whose value matches no model gets no instances. Numbers match as their shortest decimal text (`3`, `2.5`), and booleans as `true` or `false`. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
+**Description:** Feature property whose value chooses among [`models`](#models): a key, or a path of keys into nested objects. A model is placed in the features whose value is in its `values`, and a model without `values` in every feature. A feature whose value matches no model gets no instances. Numbers match as their shortest decimal text (`3`, `2.5`), and booleans as `true` or `false`. Applies to tiles loaded after [`layer.update()`](../../../three/layer/about/#updating-and-deleting).
 
 **Default:** `undefined` (models by weight alone)
 
@@ -329,6 +329,18 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
       { url: "https://example.com/models/bench.glb", values: ["park"] },
       { url: "https://example.com/models/rock.glb", values: ["scrub", "heath"] }
     ]
+  }
+}
+```
+
+To read a property nested in another, give the path of keys. Vector tiles have no nested objects, so tools such as tippecanoe store one as JSON text, and the path reads into that text too. A path that does not reach a string, number or boolean matches no model.
+
+```typescript
+// Features with { "attrs": { "species": "oak" } }, or "attrs" as that JSON text.
+{
+  scatter: {
+    modelProperty: ["attrs", "species"],
+    models: [{ url: "https://example.com/models/oak.glb", values: ["oak"] }]
   }
 }
 ```

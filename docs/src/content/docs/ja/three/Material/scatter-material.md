@@ -313,9 +313,9 @@ view.addLayer({
 
 ### modelProperty
 
-**Type:** `string | undefined`
+**Type:** `string | string[] | undefined`
 
-**Description:** [`models`](#models) の中から選ぶためのフィーチャーのプロパティ。モデルは値が自分の `values` にあるフィーチャーに配置され、`values` のないモデルはすべてのフィーチャーに配置されます。どのモデルにも値が一致しないフィーチャーにはインスタンスが配置されません。数値は最短の 10 進表記（`3`、`2.5`）、真偽値は `true` または `false` として照合します。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
+**Description:** [`models`](#models) の中から選ぶためのフィーチャーのプロパティ。キー、またはネストしたオブジェクトへのキーのパスです。モデルは値が自分の `values` にあるフィーチャーに配置され、`values` のないモデルはすべてのフィーチャーに配置されます。どのモデルにも値が一致しないフィーチャーにはインスタンスが配置されません。数値は最短の 10 進表記（`3`、`2.5`）、真偽値は `true` または `false` として照合します。[`layer.update()`](../../../three/layer/about/#更新と削除) の後に読み込まれるタイルに適用されます。
 
 **Default:** `undefined`（重みだけでモデルを選ぶ）
 
@@ -329,6 +329,18 @@ view.addLayer({
       { url: "https://example.com/models/bench.glb", values: ["park"] },
       { url: "https://example.com/models/rock.glb", values: ["scrub", "heath"] }
     ]
+  }
+}
+```
+
+別のプロパティの中にあるプロパティを読むには、キーのパスを指定します。ベクタータイルにはネストしたオブジェクトがないため、tippecanoe などのツールはそれを JSON テキストとして保存します。パスはそのテキストの中も読みます。文字列、数値、真偽値に届かないパスは、どのモデルにも一致しません。
+
+```typescript
+// { "attrs": { "species": "oak" } }、または "attrs" がその JSON テキストであるフィーチャー。
+{
+  scatter: {
+    modelProperty: ["attrs", "species"],
+    models: [{ url: "https://example.com/models/oak.glb", values: ["oak"] }]
   }
 }
 ```

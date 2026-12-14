@@ -100,9 +100,10 @@ fn unit(h: u64) -> f64 {
 /// Which model of a mixed scatter each instance draws (`ScatterMaterial::models`).
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct ModelRule {
-    /// The feature property whose value chooses among the models; `None`
-    /// to pick by weight alone.
-    pub property: Option<String>,
+    /// The path of the feature property whose value chooses among the
+    /// models (see `path_text` in `mvt::parse`); `None` to pick by weight
+    /// alone.
+    pub property: Option<Vec<String>>,
     /// The models, in the material's order: an instance's model is its index.
     pub models: Vec<ModelChoice>,
 }
@@ -736,7 +737,7 @@ mod tests {
 
     fn rule(property: Option<&str>, species: &[(f32, &[&str])]) -> ModelRule {
         ModelRule {
-            property: property.map(str::to_string),
+            property: property.map(|p| vec![p.to_string()]),
             models: species
                 .iter()
                 .map(|(weight, values)| ModelChoice {

@@ -105,11 +105,42 @@ const valueText = (value: unknown): string | undefined =>
     ? String(value)
     : undefined;
 
+/** The path of keys `modelProperty` names. */
+const pathOf = (modelProperty: string | readonly string[]) =>
+  typeof modelProperty === "string" ? [modelProperty] : modelProperty;
+
+/**
+ * The value at `path` in `properties`. Each key reads into the object the
+ * value so far is, or holds as JSON text (vector tiles store nested objects
+ * as JSON text). `undefined` when a key is missing or a value on the way is
+ * not an object.
+ */
+function valueAt(
+  properties: Record<string, unknown> | undefined,
+  path: readonly string[],
+): unknown {
+  let value: unknown = properties;
+  for (const key of path) {
+    if (typeof value === "string") {
+      try {
+        value = JSON.parse(value);
+      } catch {
+        return undefined;
+      }
+    }
+    if (typeof value !== "object" || value === null || Array.isArray(value)) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[key];
+  }
+  return value;
+}
+
 /**
  * Whether trees grow in a feature with `properties`, as the engine places
  * them: every feature unless `modelProperty` is set, then those a model of
  * positive weight grows in: its `values` list the feature's value, or it has
- * no `values`.
+ * no `values`. A `modelProperty` path reads into nested objects.
  */
 export function treesGrowIn(
   trees: TreesMaterial,
@@ -117,7 +148,9 @@ export function treesGrowIn(
 ): boolean {
   const { modelProperty, models } = trees;
   if (modelProperty === undefined) return true;
-  const value = valueText(properties?.[modelProperty]);
+  const path = pathOf(modelProperty);
+  const value =
+    path.length > 0 ? valueText(valueAt(properties, path)) : undefined;
   return (models ?? []).some(
     (model) =>
       (model.weight ?? 1) > 0 &&
@@ -196,11 +229,12 @@ export class TreesPlugin extends Plugin<ThreeView, ViewContext> {
       polygon: { clampToGround: true, color, show: color !== undefined },
     });
     if (trees.modelProperty !== undefined) {
-      const property = trees.modelProperty;
+      // A nested path reads only its top-level property.
+      const [property] = pathOf(trees.modelProperty);
       const evaluate = ({ evaluator }: { evaluator: FeatureEvaluator }) =>
         evaluator.evaluate(
           ({ properties }) => ({ show: treesGrowIn(trees, properties) }),
-          { filters: [property] },
+          { filters: property === undefined ? [] : [property] },
         );
       canopyLayer.on("featureCreated", evaluate);
       canopyLayer.on("featureUpdated", evaluate);

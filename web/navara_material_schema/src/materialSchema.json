@@ -1214,8 +1214,8 @@
       },
       {
         "name": "modelProperty",
-        "kind": "string",
-        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`). By weight alone when absent.",
+        "kind": "list",
+        "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`): a key, or a path of keys (`[\"attrs\", \"species\"]`) into nested objects, which vector tiles store as JSON text. By weight alone when absent.",
         "applies": "reload"
       },
       {

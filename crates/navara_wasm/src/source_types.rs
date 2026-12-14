@@ -1561,6 +1561,26 @@ mod tests {
         assert!(m.impostor);
     }
 
+    // `modelProperty` is a key or a path of keys into nested objects; an
+    // update without it keeps the layer's.
+    #[test]
+    fn model_property_is_a_key_or_a_path() {
+        let key = vector_desc(r#"{"scatter": {"modelProperty": "class"}}"#).appearances(None);
+        assert_eq!(
+            only_scatter(&key).model_property,
+            Some(vec!["class".to_string()])
+        );
+        let path = geojson_desc(
+            vector_desc(r#"{"scatter": {"modelProperty": ["attrs", "species"]}}"#)
+                .appearances(None),
+        );
+        let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&path));
+        assert_eq!(
+            only_scatter(&kept).model_property,
+            Some(vec!["attrs".to_string(), "species".to_string()])
+        );
+    }
+
     #[test]
     fn dither_is_on_until_an_update_turns_it_off() {
         let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);

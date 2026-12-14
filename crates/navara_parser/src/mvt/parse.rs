@@ -427,16 +427,9 @@ fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) ->
     if let Some(s) = &value.string_value {
         return Some(s.clone());
     }
-    let number = |n: f64| {
-        if n.fract() == 0.0 && n.abs() < 1e15 {
-            format!("{}", n as i64)
-        } else {
-            format!("{n}")
-        }
-    };
     value
         .double_value
-        .map(number)
+        .map(number_text)
         // Format an f32 as f32: widening first gives `0.10000000149011612`.
         .or(value.float_value.map(|f| {
             if f.fract() == 0.0 && f.abs() < 1e15 {
@@ -449,6 +442,55 @@ fn tag_text(tags: &[u32], keys: &[String], values: &[tile::Value], key: &str) ->
         .or(value.uint_value.map(|u| u.to_string()))
         .or(value.sint_value.map(|i| i.to_string()))
         .or(value.bool_value.map(|b| b.to_string()))
+}
+
+/// A number in its shortest decimal form: `3`, not `3.0`.
+fn number_text(n: f64) -> String {
+    if n.fract() == 0.0 && n.abs() < 1e15 {
+        format!("{}", n as i64)
+    } else {
+        format!("{n}")
+    }
+}
+
+/// The text of the value at `path` in feature `tags`, as [`tag_text`] gives
+/// it. The first key names a tag; each further key reads into the JSON object
+/// that the value so far holds as a string, since vector tiles store nested
+/// objects as JSON text. `None` when a key is missing, a value on the way is
+/// not a JSON object, or the value at the end is not a string, number or
+/// boolean.
+fn path_text(
+    tags: &[u32],
+    keys: &[String],
+    values: &[tile::Value],
+    path: &[String],
+) -> Option<String> {
+    let (first, rest) = path.split_first()?;
+    let text = tag_text(tags, keys, values, first)?;
+    if rest.is_empty() {
+        return Some(text);
+    }
+    let mut value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    for key in rest {
+        value = match value {
+            serde_json::Value::Object(mut object) => object.remove(key)?,
+            serde_json::Value::String(s) => match serde_json::from_str(&s).ok()? {
+                serde_json::Value::Object(mut object) => object.remove(key)?,
+                _ => return None,
+            },
+            _ => return None,
+        };
+    }
+    match value {
+        serde_json::Value::String(s) => Some(s),
+        serde_json::Value::Bool(b) => Some(b.to_string()),
+        serde_json::Value::Number(n) => n
+            .as_i64()
+            .map(|i| i.to_string())
+            .or_else(|| n.as_u64().map(|u| u.to_string()))
+            .or_else(|| n.as_f64().map(number_text)),
+        _ => None,
+    }
 }
 
 /// A scatter instance's heading, carried as an anchor's bearing, and the scale band it
@@ -717,7 +759,7 @@ impl<'a> MvtFeatureProcessor<'a> {
                 .model_rule
                 .as_ref()
                 .and_then(|r| r.property.as_deref());
-            layer.model_value = property.and_then(|p| tag_text(&tags, self.keys, self.values, p));
+            layer.model_value = property.and_then(|p| path_text(&tags, self.keys, self.values, p));
         }
         self.pending_tags = Some(tags);
     }
@@ -2606,6 +2648,51 @@ mod test {
         assert_eq!(text(0.1).as_deref(), Some("0.1"));
         assert_eq!(text(2.5).as_deref(), Some("2.5"));
         assert_eq!(text(3.0).as_deref(), Some("3"));
+    }
+
+    // A path reads into nested objects, which vector tiles store as JSON
+    // text: in the tag's string, and in strings nested again.
+    #[test]
+    fn a_path_reads_into_the_json_text_of_a_tag() {
+        let keys = vec!["attrs".to_string(), "class".to_string()];
+        let text_of = |attrs: &str, path: &[&str]| {
+            let values = vec![
+                tile::Value {
+                    string_value: Some(attrs.to_string()),
+                    ..Default::default()
+                },
+                tile::Value {
+                    int_value: Some(3),
+                    ..Default::default()
+                },
+            ];
+            let path: Vec<String> = path.iter().map(|k| k.to_string()).collect();
+            path_text(&[0, 0, 1, 1], &keys, &values, &path)
+        };
+        let attrs = r#"{"species":"oak","age":3.0,"old":true,"tree":{"leaf":"needle"},"inner":"{\"kind\":\"pine\"}"}"#;
+        assert_eq!(text_of(attrs, &["class"]).as_deref(), Some("3"));
+        assert_eq!(text_of(attrs, &["attrs"]).as_deref(), Some(attrs));
+        assert_eq!(
+            text_of(attrs, &["attrs", "species"]).as_deref(),
+            Some("oak")
+        );
+        assert_eq!(text_of(attrs, &["attrs", "age"]).as_deref(), Some("3"));
+        assert_eq!(text_of(attrs, &["attrs", "old"]).as_deref(), Some("true"));
+        assert_eq!(
+            text_of(attrs, &["attrs", "tree", "leaf"]).as_deref(),
+            Some("needle")
+        );
+        assert_eq!(
+            text_of(attrs, &["attrs", "inner", "kind"]).as_deref(),
+            Some("pine")
+        );
+        // A missing key, an object at the end, a key into a number, or text
+        // that is not JSON match nothing.
+        assert_eq!(text_of(attrs, &["attrs", "missing"]), None);
+        assert_eq!(text_of(attrs, &["attrs", "tree"]), None);
+        assert_eq!(text_of(attrs, &["class", "x"]), None);
+        assert_eq!(text_of("oak", &["attrs", "species"]), None);
+        assert_eq!(text_of(attrs, &[]), None);
     }
 
     #[test]

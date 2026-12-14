@@ -198,6 +198,22 @@ describe("TreesPlugin", () => {
     });
     expect(canopy.handlers.get("featureUpdated")).toHaveLength(1);
   });
+
+  it("reads only the top-level property of a nested modelProperty", async () => {
+    const { trees, layers } = await plugin();
+    trees.addLayer({
+      source: "s",
+      trees: {
+        modelProperty: ["attrs", "class"],
+        models: [{ url: "a.glb", values: ["wood"] }],
+      },
+      // eslint-disable-next-line @typescript-eslint/no-explicit-any
+      canopy: { color: {} as any },
+    });
+    expect(
+      evaluateOn(layers[1], { attrs: JSON.stringify({ class: "wood" }) }),
+    ).toEqual({ values: { show: true }, options: { filters: ["attrs"] } });
+  });
 });
 
 describe("treesGrowIn", () => {
@@ -225,6 +241,27 @@ describe("treesGrowIn", () => {
       expect(treesGrowIn(trees, { class: "grass" })).toBe(true);
       expect(treesGrowIn(trees, {})).toBe(true);
     }
+  });
+
+  it("reads a path into nested objects, also in JSON text, as the engine does", () => {
+    const trees = { modelProperty: ["attrs", "tree", "species"], models };
+    const nested = { attrs: { tree: { species: "wood" } } };
+    expect(treesGrowIn(trees, nested)).toBe(true);
+    expect(treesGrowIn(trees, { attrs: JSON.stringify(nested.attrs) })).toBe(
+      true,
+    );
+    expect(
+      treesGrowIn(trees, { attrs: { tree: JSON.stringify({ species: 3 }) } }),
+    ).toBe(true);
+    expect(treesGrowIn(trees, { attrs: { tree: { species: "grass" } } })).toBe(
+      false,
+    );
+    expect(treesGrowIn(trees, { attrs: "not json" })).toBe(false);
+    expect(treesGrowIn(trees, { attrs: { tree: [1] } })).toBe(false);
+    expect(
+      treesGrowIn({ ...trees, modelProperty: ["attrs", "tree"] }, nested),
+    ).toBe(false);
+    expect(treesGrowIn({ ...trees, modelProperty: [] }, nested)).toBe(false);
   });
 
   it("skips models of weight 0", () => {

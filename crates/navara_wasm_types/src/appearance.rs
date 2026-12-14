@@ -506,6 +506,32 @@ impl From<&ScatterModel> for navara_material::ScatterModel {
     }
 }
 
+/// A feature property: a key, or a path of keys into nested objects.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PropertyPath {
+    Key(String),
+    Path(Vec<String>),
+}
+
+impl From<&PropertyPath> for Vec<String> {
+    fn from(value: &PropertyPath) -> Self {
+        match value {
+            PropertyPath::Key(key) => vec![key.clone()],
+            PropertyPath::Path(path) => path.clone(),
+        }
+    }
+}
+
+impl From<&[String]> for PropertyPath {
+    fn from(path: &[String]) -> Self {
+        match path {
+            [key] => PropertyPath::Key(key.clone()),
+            _ => PropertyPath::Path(path.to_vec()),
+        }
+    }
+}
+
 /// glTF models scattered over polygons, placed along lines and at points,
 /// each model instanced once per tile.
 #[wasm_bindgen]
@@ -522,10 +548,12 @@ pub struct ScatterMaterial {
     #[wasm_bindgen(getter_with_clone)]
     pub models: Option<Vec<ScatterModel>>,
     /// The feature property whose value chooses among `models` (see
-    /// `ScatterModel.values`). By weight alone when absent.
-    #[wasm_bindgen(getter_with_clone, js_name = modelProperty)]
+    /// `ScatterModel.values`): a key, or a path of keys (`["attrs",
+    /// "species"]`) into nested objects, which vector tiles store as JSON
+    /// text. By weight alone when absent.
+    #[wasm_bindgen(skip)]
     #[serde(rename = "modelProperty")]
-    pub model_property: Option<String>,
+    pub model_property: Option<PropertyPath>,
     /// Source geometry the instances come from: `"point"` (one per point
     /// feature), `"line"` (rows along lines, with `spacing`) and `"polygon"`
     /// (scattered inside, by `density`). Defaults to all three.
@@ -627,7 +655,7 @@ impl<'a> From<&'a navara_material::ScatterMaterial> for ScatterMaterial {
                     })
                     .collect(),
             ),
-            model_property: value.model_property.clone(),
+            model_property: value.model_property.as_deref().map(Into::into),
             geometry_types: Some(geometry_type_names(&value.geometry_types)),
             density: Some(value.density),
             spacing: Some(value.spacing),
@@ -680,6 +708,24 @@ impl ScatterMaterial {
         self.size.flatten()
     }
 
+    /// See the `model_property` field.
+    #[wasm_bindgen(
+        getter,
+        js_name = modelProperty,
+        unchecked_return_type = "string | string[] | undefined"
+    )]
+    pub fn model_property(&self) -> JsValue {
+        serde_wasm_bindgen::to_value(&self.model_property).unwrap_or(JsValue::UNDEFINED)
+    }
+
+    #[wasm_bindgen(setter, js_name = modelProperty)]
+    pub fn set_model_property(
+        &mut self,
+        #[wasm_bindgen(unchecked_param_type = "string | string[] | undefined")] value: JsValue,
+    ) {
+        self.model_property = serde_wasm_bindgen::from_value(value).ok().flatten();
+    }
+
     #[wasm_bindgen(setter)]
     pub fn set_size(&mut self, size: Option<f32>) {
         self.size = Some(size);
@@ -700,7 +746,8 @@ impl ScatterMaterial {
             ),
             model_property: self
                 .model_property
-                .clone()
+                .as_ref()
+                .map(Into::into)
                 .or_else(|| other.model_property.clone()),
             geometry_types: parse_geometry_types(&self.geometry_types)
                 .unwrap_or_else(|| other.geometry_types.clone()),

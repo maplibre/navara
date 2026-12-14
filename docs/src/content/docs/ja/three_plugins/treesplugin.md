@@ -103,7 +103,7 @@ const forest = trees.addLayer({
 
 - `canopy: true` は、木を上から見た色で塗ります。各モデルの [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) を重みで混ぜた色です。塗りはモデルが読み込まれるまで非表示で、どのモデルも読み込めない場合は非表示のままです。
 - `canopy: { color }` は色を指定します。
-- `modelProperty` がある場合、塗りは木が生える地物だけに表示されます。
+- `modelProperty` がある場合、塗りは木が生える地物だけに表示されます（ネストしたパスも含みます）。
 
 塗りが専用のレイヤーなのは、`maxZoom` を超えてタイルを読み込むのが、マテリアルが `scatter` だけのレイヤーだからです。
 
@@ -158,7 +158,7 @@ addLayer(desc: TreesLayerDescription): TreesLayers
 treesGrowIn(trees: ScatterMaterial, properties: Record<string, unknown> | undefined): boolean
 ```
 
-`properties` を持つ地物に木が生えるかどうかを、エンジンの配置と同じ規則で返します。`modelProperty` がなければ、すべての地物に生えます。ある場合は、重みが正のモデルが地物の値を `values` に含むとき、またはそのモデルに `values` がないときに生えます。
+`properties` を持つ地物に木が生えるかどうかを、エンジンの配置と同じ規則で返します。`modelProperty` がなければ、すべての地物に生えます。ある場合は、重みが正のモデルが地物の値を `values` に含むとき、またはそのモデルに `values` がないときに生えます。`modelProperty` のパスは、エンジンと同じくネストしたオブジェクトと JSON テキストの中を読みます。
 
 ## 関連リソース
 

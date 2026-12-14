@@ -103,7 +103,7 @@ const forest = trees.addLayer({
 
 - `canopy: true` colors the fill like the trees seen from above: the [`scatterModelTopColor()`](../../three/api/scatter-model-top-color/) of each model, mixed by their weights. The fill stays hidden until the models load, and stays hidden when none can be loaded.
 - `canopy: { color }` sets the color.
-- With `modelProperty`, the fill shows only the features the trees grow in.
+- With `modelProperty`, the fill shows only the features the trees grow in, nested paths included.
 
 The fill is a layer of its own because a layer whose only material is `scatter` is the one that loads tiles past `maxZoom`.
 
@@ -158,7 +158,7 @@ The tree defaults of the table above, as a `scatter` material.
 treesGrowIn(trees: ScatterMaterial, properties: Record<string, unknown> | undefined): boolean
 ```
 
-Whether the trees grow in a feature with `properties`, as the engine places them. Without `modelProperty`, they grow in every feature. With it, they grow in a feature when a model of positive weight lists the feature's value in `values`, or has no `values`.
+Whether the trees grow in a feature with `properties`, as the engine places them. Without `modelProperty`, they grow in every feature. With it, they grow in a feature when a model of positive weight lists the feature's value in `values`, or has no `values`. A `modelProperty` path reads into nested objects, and into JSON text, as the engine does.
 
 ## Related Resources
 
