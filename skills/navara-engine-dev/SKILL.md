@@ -76,21 +76,22 @@ named exports.
   Logic already in TypeScript that a second frontend would also need is
   moved when a change rewrites it anyway; otherwise it is recorded as a
   follow-up, not moved in passing.
-- **A subsystem's state, and the decisions taken from it, live in the
-  subsystem's class, not in `ThreeView`.** `ThreeView`
-  (`web/navara_three/src/index.ts`) wires the engine, the renderer and the
-  subsystems together and runs the frame loop: it passes each subsystem
-  what it needs, values from the engine included, and acts on its answer.
-  `DeclutterManager.update()`, for one, returns whether placement needs
-  another frame (`"throttled"`, `"animating"`), and `ThreeView` only turns
-  that into a frame request. The owner is the class that reads and writes
-  the data, not one that merely holds the objects involved:
+- **Frontend code goes in its subsystem's class, not in `ThreeView`.**
+  This is the TypeScript that the rule above keeps in the frontend.
+  `ThreeView` (`web/navara_three/src/index.ts`) wires the engine, the
+  renderer and the subsystems together, runs the frame loop and keeps
+  what they share, such as the frame request; it passes each subsystem
+  what it needs, values from the engine included. The subsystem keeps its
+  state and makes its decisions, down to whether and when it needs
+  another frame: `TileTextureCompositor.setLineZoom(zoom, settled)` takes
+  the engine's values, `needsLineFrame` answers, and `ThreeView` only
+  asks for the frame. The owner is the class that reads and writes the
+  data, not one that merely holds the objects involved:
   `TexturizedSceneByTileCoordinates` holds the draped meshes of each tile,
   `TileTextureCompositor` bakes them and keeps the bake's state. When no
   class owns the data, add one beside the subsystem, so it is read and
-  unit-tested without a view. Code already in `ThreeView` is moved out
-  when a change rewrites it anyway; otherwise it is recorded as a
-  follow-up, not moved in passing.
+  unit-tested without a view. Code already in `ThreeView` is moved out on
+  the terms the rule above sets for logic already in TypeScript.
 - **Design for how many objects a path touches, and how large each is.**
   Before writing a loop, a copy or a serialization, name what it iterates
   and how often it runs (per frame, per update, per load). Features are
