@@ -969,6 +969,8 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
 
 /// The minimum number of cases that must reach each state.
 const MIN_CASES: usize = 3;
+/// The case count of the PR runs; a deep run sets `PROPTEST_CASES`.
+const PR_CASES: u32 = 128;
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`.
 const PR_SEED: u64 = 0x7472_616e_7366_6572;
 
@@ -978,16 +980,20 @@ const PR_SEED: u64 = 0x7472_616e_7366_6572;
 #[test]
 fn transfer_visits_leave_the_same_world_as_examining_every_waiting_tile() {
     let mut config = Config {
-        cases: 128,
         source_file: Some(file!()),
         ..Config::default()
     };
+    if std::env::var_os("PROPTEST_CASES").is_none() {
+        config.cases = PR_CASES;
+    }
     if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
         config.rng_seed = RngSeed::Fixed(PR_SEED);
     }
     let reach_counts = std::sync::Mutex::new(BTreeMap::<Reach, usize>::new());
+    let cases_run = std::sync::atomic::AtomicUsize::new(0);
     let mut runner = TestRunner::new(config);
     let result = runner.run(&case(), |case| {
+        cases_run.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let mut reach = BTreeSet::new();
         let result = run(&case, &mut reach);
         let mut counts = reach_counts.lock().unwrap();
@@ -1000,7 +1006,10 @@ fn transfer_visits_leave_the_same_world_as_examining_every_waiting_tile() {
         panic!("{e}");
     }
     let counts = reach_counts.into_inner().unwrap();
-    println!("transfer visits reached (cases): {counts:?}");
+    println!(
+        "transfer visits: {} cases, reached (cases): {counts:?}",
+        cases_run.into_inner()
+    );
     for r in [
         Reach::BuiltByUpsample,
         Reach::BuiltByConstruct,
