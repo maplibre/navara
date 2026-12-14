@@ -1256,7 +1256,10 @@ pub fn transfer_mesh(
 /// reported failed. The worker tears a failed task down, which leaves its
 /// tile referring to a task that is gone; `transfer_mesh` visits the tile to
 /// drop that reference. Runs before the worker plugin handles the failure
-/// (`Update`), while the task still names its tile.
+/// (`Update`), while the task still names its tile. As a completion does, a
+/// failure starts a run, and one in each frame until `transfer_mesh` has
+/// dropped it: the worker tears the task down in the frame the failure is
+/// reported, before or after that frame's run.
 pub fn handle_tile_worker_task_failed(
     mut failed: MessageReader<WorkerTaskFailedEvent>,
     mut tc: ResMut<TileCacheManager>,
@@ -1274,6 +1277,9 @@ pub fn handle_tile_worker_task_failed(
             continue;
         };
         tc.failed_mesh_tasks.push((tile, task));
+    }
+    if !tc.failed_mesh_tasks.is_empty() {
+        tc.is_updated_in_this_frame = true;
     }
 }
 
@@ -5879,6 +5885,99 @@ mod remesh_tests {
                 .count(),
             1
         );
+    }
+
+    /// `navara_worker::system::handle_failed_event` then `remove`: the worker
+    /// tears down a task the platform reports failed.
+    fn tear_down_failed_tasks(
+        mut commands: Commands,
+        mut failed: MessageReader<WorkerTaskFailedEvent>,
+    ) {
+        for event in failed.read() {
+            if let Ok(mut task) = commands.get_entity(event.delegator_id) {
+                task.despawn();
+            }
+        }
+    }
+
+    /// A failure the platform reports starts a run by itself: with nothing
+    /// else changing (a still camera), the tile waiting on the failed upsample
+    /// drops it within the next frames and turns to its own DEM, whether the
+    /// worker tears the task down before or after `transfer_mesh` runs. Then
+    /// no further run is asked for.
+    #[test]
+    fn a_reported_failure_brings_its_tile_to_a_run_with_a_still_camera() {
+        for teardown_first in [true, false] {
+            let mut app = new_app();
+            app.add_message::<WorkerTaskFailedEvent>();
+            let selected = selected_under_real_root(&mut app, 1);
+            app.add_systems(bevy_app::PreUpdate, handle_tile_worker_task_failed);
+            if teardown_first {
+                app.add_systems(Update, (tear_down_failed_tasks, transfer_mesh).chain());
+            } else {
+                app.add_systems(Update, (transfer_mesh, tear_down_failed_tasks).chain());
+            }
+            update_tiles(&mut app);
+            let upsamplers = upsampler_entities(&mut app);
+            assert_eq!(
+                upsamplers.len(),
+                selected.len(),
+                "precondition: each selected tile is upsampling"
+            );
+            settle_new_tiles(&mut app);
+
+            let failed = upsamplers[0];
+            let tile = app
+                .world()
+                .get::<UpsampleTerrainMeshParameters>(failed)
+                .unwrap()
+                .tile_handle;
+            let rendered_tile_entity = app
+                .world()
+                .resource::<TileCacheManager>()
+                .rendered_tile_caches[&tile]
+                .rendered_tile_entity;
+            app.world_mut().write_message(WorkerTaskFailedEvent {
+                delegator_id: failed,
+            });
+            // Frames in which nothing else changes: `clear_caches` leaves the
+            // flag down at the end of each.
+            for _ in 0..2 {
+                settle_new_tiles(&mut app);
+            }
+
+            assert_eq!(
+                rendered_tile(&app, rendered_tile_entity).terrain_mesh_upsampler,
+                None,
+                "teardown first: {teardown_first}: the torn-down task is dropped"
+            );
+            assert!(
+                app.world()
+                    .resource::<TerrainTileQuadtree>()
+                    .qt
+                    .get(tile)
+                    .unwrap()
+                    .upsample_failed,
+                "teardown first: {teardown_first}: the tile turns to its own DEM"
+            );
+            assert_eq!(
+                upsampler_entities(&mut app).len(),
+                selected.len() - 1,
+                "the other tiles keep their tasks"
+            );
+            settle_new_tiles(&mut app);
+            assert!(
+                app.world()
+                    .resource::<TileCacheManager>()
+                    .failed_mesh_tasks
+                    .is_empty()
+                    && !app
+                        .world()
+                        .resource::<TileCacheManager>()
+                        .is_updated_in_this_frame,
+                "teardown first: {teardown_first}: once handled, the failure asks for no more runs"
+            );
+        }
     }
 
     /// Tiles are visited nearest first (`OrderByDistance`), whatever order
