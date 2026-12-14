@@ -8,6 +8,9 @@ export const TEXTURE_WIDTH = 2048;
 export const layerSize = (count: number) =>
   TEXTURE_WIDTH * Math.ceil(count / TEXTURE_WIDTH);
 
+/** Property textures the viewer keeps on the GPU, the ones shown included. */
+export const PROPERTY_TEXTURES = 3;
+
 /** The half-float NaN the textures mark a missing value with. */
 export const HALF_NAN = 0x7e00;
 
