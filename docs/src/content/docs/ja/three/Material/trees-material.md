@@ -140,4 +140,3 @@ view.addLayer({
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [treeCanopyColor()](../../../three/api/tree-canopy-color/)
 - [モデルの LOD](../../../forest_tiles/levels-of-detail/)
-- [MapLibre スタイル：fill レイヤーと line レイヤーにモデルを配置する](../../../maplibre_style/maplibre-style-plugin/#fill-レイヤーと-line-レイヤーにモデルを配置する)

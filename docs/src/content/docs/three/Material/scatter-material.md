@@ -538,4 +538,3 @@ Each level is still drawn at 1.6 times the height of the next coarser level or m
 - [Vector Layer](../../../three/layer/vector-layer/)
 - [TreesMaterial](../../../three/material/trees-material/)
 - [Levels of detail for models](../../../forest_tiles/levels-of-detail/)
-- [MapLibre style: models on fill and line layers](../../../maplibre_style/maplibre-style-plugin/#models-on-fill-and-line-layers)

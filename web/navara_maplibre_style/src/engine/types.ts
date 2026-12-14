@@ -114,8 +114,6 @@ export type BaseLayer = {
   maxzoom?: number;
   filter?: FilterExpression;
   layout?: Record<string, unknown>;
-  /** Arbitrary properties; renderers read only the keys they own. */
-  metadata?: Record<string, unknown>;
 };
 
 export type FillLayer = {
