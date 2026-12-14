@@ -50,6 +50,8 @@ use navara_worker::{
 
 mod app;
 mod batch_property;
+#[cfg(test)]
+mod layer_lifecycle_tests;
 mod memory;
 
 pub use batch_property::*;
@@ -355,6 +357,9 @@ impl App {
         });
     }
 
+    /// Adds a layer under `layer_id`, which must never have been used, a
+    /// deleted layer's id included: `navara_wasm`'s `addLayer` generates a new
+    /// one per add.
     pub fn add_layer(&mut self, layer_id: &str, desc: LayerDescription) {
         if let Some(mut layer_desc_store) =
             self.app.world_mut().get_resource_mut::<LayerDescStore>()
@@ -499,27 +504,53 @@ impl App {
         }
     }
 
+    /// Deletes a layer. Its description goes at once, so the rest of the JS
+    /// task sees no layer (`get_layer_index`, `update_layer`); its entity is
+    /// torn down in the next frame.
     pub fn delete_layer(&mut self, layer_id: &str) {
-        if let Some(mut source_store) = self.app.world_mut().get_resource_mut::<SourceStore>() {
+        let world = self.app.world_mut();
+        if let Some(mut source_store) = world.get_resource_mut::<SourceStore>() {
             source_store.unlink_layer(layer_id);
         }
 
         // Drop any queued reset for this layer so an in-flight source update can't
         // re-add (resurrect) a layer the caller has explicitly deleted.
-        if let Some(mut queue) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<navara_layer_event::LayerReloadQueue>()
-        {
-            queue.pending.retain(|reload| reload.layer_id != layer_id);
+        let mut reset_kind = None;
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>() {
+            queue.pending.retain(|reload| {
+                let queued = reload.layer_id == layer_id;
+                if queued {
+                    reset_kind = Some(navara_layer_event::LayerKind::from(&reload.desc));
+                }
+                !queued
+            });
         }
 
-        self.app
-            .world_mut()
-            .write_message(navara_layer_event::DeleteLayerEvent {
+        let stored_kind = world
+            .get_resource_mut::<LayerDescStore>()
+            .and_then(|mut store| {
+                let kind = store.get(layer_id).map(navara_layer_event::LayerKind::from);
+                store.delete(layer_id);
+                kind
+            });
+        // A queued reset has asked for the teardown already. Terrain still gets
+        // a plain one, as its marker's `reset` decides whether the globe keeps
+        // the tiling scheme; `process_delete_events` merges the two when the
+        // reset's has not run yet.
+        let kind = match (stored_kind, reset_kind) {
+            (kind, None) => kind,
+            (_, Some(navara_layer_event::LayerKind::Terrain)) => {
+                Some(navara_layer_event::LayerKind::Terrain)
+            }
+            (_, Some(_)) => None,
+        };
+        if let Some(kind) = kind {
+            world.write_message(navara_layer_event::DeleteLayerEvent {
                 layer_id: LayerId(layer_id.to_owned()),
+                kind,
                 reset: false,
             });
+        }
     }
 
     /// Record that a layer references a source so the source is reference-counted
@@ -599,47 +630,47 @@ impl App {
     /// The source reference is intentionally left intact (this does not go through
     /// [`delete_layer`](Self::delete_layer), which would unlink it), so the layer
     /// keeps its single reference across the reset. The re-add is deferred until
-    /// teardown finishes — see `navara_layer_event::flush_layer_reloads`.
+    /// teardown finishes — see `navara_layer_event::flush_layer_reloads`. A
+    /// layer the store does not hold, such as a deleted one, is left alone.
     pub fn reset_layer(&mut self, layer_id: &str, desc: LayerDescription) {
-        // Capture the layer's current order index before teardown drops it, so the
-        // re-add can restore it and `get_layer_index` stays stable across the reset.
-        let order = self
-            .app
-            .world()
-            .get_resource::<LayerDescStore>()
-            .and_then(|store| store.get_order(layer_id).copied());
-
-        self.app
-            .world_mut()
-            .write_message(navara_layer_event::DeleteLayerEvent {
-                layer_id: LayerId(layer_id.to_owned()),
-                reset: true,
-            });
-
-        if let Some(mut queue) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<navara_layer_event::LayerReloadQueue>()
-        {
-            // Dedup: several source updates can land within one teardown window
-            // (e.g. dragging a source-level slider). Only one entity is ever torn
-            // down, so replace any existing pending reload's description instead of
-            // enqueuing a duplicate — otherwise `flush_layer_reloads` would re-add
-            // the same layer once per queued entry. Keep the first-captured order.
-            if let Some(existing) = queue
+        let world = self.app.world_mut();
+        // Dedup: several source updates can land within one teardown window
+        // (e.g. dragging a source-level slider). Only one entity is ever torn
+        // down, so replace any existing pending reload's description instead of
+        // enqueuing a duplicate — otherwise `flush_layer_reloads` would re-add
+        // the same layer once per queued entry. Keep the first-captured order;
+        // the queued reset has asked for the teardown already.
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>()
+            && let Some(existing) = queue
                 .pending
                 .iter_mut()
                 .find(|reload| reload.layer_id == layer_id)
-            {
-                existing.desc = desc;
-            } else {
-                queue.pending.push(navara_layer_event::PendingReload {
-                    layer_id: layer_id.to_owned(),
-                    desc,
-                    seen_alive: false,
-                    order,
-                });
-            }
+        {
+            existing.desc = desc;
+            return;
+        }
+
+        // Capture the layer's current order index before teardown drops it, so the
+        // re-add can restore it and `get_layer_index` stays stable across the reset.
+        let Some((kind, order)) = world.get_resource::<LayerDescStore>().and_then(|store| {
+            let kind = navara_layer_event::LayerKind::from(store.get(layer_id)?);
+            Some((kind, store.get_order(layer_id).copied()))
+        }) else {
+            return;
+        };
+
+        world.write_message(navara_layer_event::DeleteLayerEvent {
+            layer_id: LayerId(layer_id.to_owned()),
+            kind,
+            reset: true,
+        });
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>() {
+            queue.pending.push(navara_layer_event::PendingReload {
+                layer_id: layer_id.to_owned(),
+                desc,
+                seen_alive: false,
+                order,
+            });
         }
     }
 

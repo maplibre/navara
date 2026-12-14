@@ -1933,6 +1933,7 @@ dependencies = [
  "navara_vector_tile",
  "navara_window",
  "navara_worker",
+ "proptest",
  "serde_json",
 ]
 
