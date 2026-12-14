@@ -15,17 +15,17 @@
 [tasks.build-rust-all-wasm]
 env = { RUSTC_BOOTSTRAP = "1", RUSTFLAGS = '--cfg getrandom_backend="wasm_js" -Ctarget-feature=+simd128 -Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort' }
 script = ['''
-cargo build --release --target wasm32-unknown-unknown -Z build-std=std,panic_abort -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api
+cargo build --release --target wasm32-unknown-unknown -Z build-std=std,panic_abort -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api -p navara_wasm_scatter_tiles
 ''']
 
 [tasks.build-debug-rust-all-wasm]
 script = ['''
-cargo build --release --features debug --target wasm32-unknown-unknown -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api
+cargo build --release --features debug --target wasm32-unknown-unknown -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api -p navara_wasm_scatter_tiles
 ''']
 
 [tasks.build-dev-rust-all-wasm]
 script = ['''
-cargo build --features debug  --target wasm32-unknown-unknown -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api
+cargo build --features debug  --target wasm32-unknown-unknown -p navara_wasm -p navara_wasm_worker -p navara_wasm_font_worker -p navara_wasm_api -p navara_wasm_scatter_tiles
 ''']
 
 # Generate JS bindings for each WASM module
@@ -71,7 +71,8 @@ for f in \
     web/wasm/navara_engine/navara_wasm_bg.wasm \
     web/wasm/navara_engine_worker/navara_wasm_worker_bg.wasm \
     web/wasm/navara_font_worker/navara_wasm_font_worker_bg.wasm \
-    web/wasm/navara_engine_api/navara_wasm_api_bg.wasm; do
+    web/wasm/navara_engine_api/navara_wasm_api_bg.wasm \
+    web/navara_scatter_tiles/wasm/navara_wasm_scatter_tiles_bg.wasm; do
     wasm-opt -Oz --strip-debug --strip-producers "$f" -o "$f" &
     pids+=($!)
 done
@@ -88,6 +89,7 @@ where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/was
 where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/wasm/navara_engine_worker/navara_wasm_worker_bg.wasm -o web/wasm/navara_engine_worker/navara_wasm_worker_bg.wasm || echo "wasm-opt not found, skipping optimization"
 where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/wasm/navara_font_worker/navara_wasm_font_worker_bg.wasm -o web/wasm/navara_font_worker/navara_wasm_font_worker_bg.wasm || echo "wasm-opt not found, skipping optimization"
 where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/wasm/navara_engine_api/navara_wasm_api_bg.wasm -o web/wasm/navara_engine_api/navara_wasm_api_bg.wasm || echo "wasm-opt not found, skipping optimization"
+where wasm-opt >nul 2>&1 && wasm-opt -Oz --strip-debug --strip-producers web/navara_scatter_tiles/wasm/navara_wasm_scatter_tiles_bg.wasm -o web/navara_scatter_tiles/wasm/navara_wasm_scatter_tiles_bg.wasm || echo "wasm-opt not found, skipping optimization"
 ''']
 # ============================================================================
 #                               SIZE REPORT
@@ -106,7 +108,8 @@ for f in \
     web/wasm/navara_engine/navara_wasm_bg.wasm \
     web/wasm/navara_engine_worker/navara_wasm_worker_bg.wasm \
     web/wasm/navara_font_worker/navara_wasm_font_worker_bg.wasm \
-    web/wasm/navara_engine_api/navara_wasm_api_bg.wasm; do
+    web/wasm/navara_engine_api/navara_wasm_api_bg.wasm \
+    web/navara_scatter_tiles/wasm/navara_wasm_scatter_tiles_bg.wasm; do
     if [ ! -f "$f" ]; then
         printf "%-55s %12s\n" "$f" "missing"
         continue
