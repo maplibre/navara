@@ -549,8 +549,15 @@ fn mark_leaves(
             // or a child whose content is skipped does until what stands in
             // for it is drawn.
             if child_tile.is_placeholder() || child_tile.skipped_content {
-                all_children_rendered &=
+                let child_stands_in =
                     stands_in(child_tile, rendered_tiles, features, renderable_features);
+                #[cfg(test)]
+                assert_eq!(
+                    child_stands_in,
+                    stands_in_recomputed(child_tile, rendered_tiles, features, renderable_features),
+                    "a kept stands_in answer is stale"
+                );
+                all_children_rendered &= child_stands_in;
             }
         }
 
@@ -596,7 +603,49 @@ fn mark_leaves(
 /// holds back; a tile this frame did not reach holds back nothing, since
 /// nothing fetches it. Visibility does not matter.
 /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+///
+/// `mark_leaves` asks this of a placeholder child, or a child whose content
+/// is skipped, once the child's subtree is traversed. The answer for a tile
+/// without content is kept in its state until the state is reset, so a tile
+/// is gone through once a frame however many tiles without content are
+/// above it.
 fn stands_in(
+    tile: &mut Cesium3dTileContent,
+    rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
+    features: &Query<&FeatureId>,
+    renderable_features: &Query<&RenderableFeature>,
+) -> bool {
+    if !tile.state.touched {
+        return true;
+    }
+    if tile.is_renderable_content() {
+        return tile.is_rendered(rendered_tiles, features, renderable_features);
+    }
+    if let Some(stands_in) = tile.state.stands_in {
+        return stands_in;
+    }
+    let is_placeholder = tile.is_placeholder();
+    let is_data_loaded = tile.state.is_data_loaded;
+    // A tile without content that meets its error leaves its children
+    // unreached, and so holds back nothing.
+    let children = tile.children.as_deref_mut().unwrap_or(&mut []);
+    // Children kept from before its tileset or subtree was released are
+    // not loaded this frame.
+    let result = if is_placeholder && (!is_data_loaded || children.is_empty()) {
+        false
+    } else {
+        children
+            .iter_mut()
+            .all(|child| stands_in(child, rendered_tiles, features, renderable_features))
+    };
+    tile.state.stands_in = Some(result);
+    result
+}
+
+/// [`stands_in`] without the kept answers, as the oracle the kept answers
+/// are checked against under test.
+#[cfg(test)]
+fn stands_in_recomputed(
     tile: &Cesium3dTileContent,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     features: &Query<&FeatureId>,
@@ -608,17 +657,13 @@ fn stands_in(
     if tile.is_renderable_content() {
         return tile.is_rendered(rendered_tiles, features, renderable_features);
     }
-    // A tile without content that meets its error leaves its children
-    // unreached, and so holds back nothing.
     let children = tile.children.as_deref().unwrap_or(&[]);
-    // Children kept from before its tileset or subtree was released are
-    // not loaded this frame.
     if tile.is_placeholder() && (!tile.state.is_data_loaded || children.is_empty()) {
         return false;
     }
     children
         .iter()
-        .all(|child| stands_in(child, rendered_tiles, features, renderable_features))
+        .all(|child| stands_in_recomputed(child, rendered_tiles, features, renderable_features))
 }
 
 /// Marks a culled-but-touched sibling as a leaf so it is preloaded/rendered

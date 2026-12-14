@@ -720,6 +720,9 @@ pub struct Cesium3dTileContentState {
     pub distance_from_camera: f32,
     /// Calculated screen-space error for this tile.
     pub sse: f32,
+    /// What `traversal::stands_in` returned for this tile without content
+    /// this frame, so that each tile is gone through once.
+    pub stands_in: Option<bool>,
 }
 
 impl Cesium3dTileContentState {
@@ -731,6 +734,7 @@ impl Cesium3dTileContentState {
         self.is_data_loaded = false;
         self.distance_from_camera = 0.;
         self.sse = 0.;
+        self.stands_in = None;
     }
 }
 
