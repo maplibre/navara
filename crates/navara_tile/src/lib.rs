@@ -53,6 +53,7 @@ impl Plugin for TilePlugin {
                     tile::system::handle_prepared_mesh_event,
                     tile::system::handle_tile_worker_task_completed,
                     tile::system::add_order_to_tiles_layer,
+                    tile::system::insert_slots_of_ordered_layers,
                 )
                     .chain(),
             )

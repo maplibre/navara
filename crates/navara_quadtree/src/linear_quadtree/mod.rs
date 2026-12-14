@@ -92,6 +92,10 @@ where
     fn drain(&mut self) -> Vec<V> {
         self.leaves.drain().map(|(_, v)| v).collect()
     }
+
+    fn for_each_mut(&mut self, f: &mut dyn FnMut(&mut V)) {
+        self.leaves.values_mut().for_each(f);
+    }
 }
 
 #[derive(Debug)]
@@ -326,5 +330,27 @@ mod tests {
                 ],
             ));
         }
+    }
+
+    /// `for_each_mut` visits every leaf once, and not a removed one.
+    #[test]
+    fn for_each_mut_visits_every_leaf_once() {
+        let mut qt: Box<dyn GeoSpacialQuadtree<u32, String>> = Box::new(LinearQuadtree::new());
+        qt.initialize_zero(&|(x, y, z)| zxy_string((z, x, y)));
+        let children = qt
+            .initialize_children((0, 0, 0), &|(x, y, z)| zxy_string((z, x, y)))
+            .unwrap();
+        qt.remove(children[0]);
+
+        qt.for_each_mut(&mut |v| v.push('!'));
+
+        let mut visited = vec![];
+        qt.for_each_mut(&mut |v| visited.push(v.clone()));
+        visited.sort();
+        let mut expected: Vec<String> = [(0, 0, 0), (1, 1, 0), (1, 0, 1), (1, 1, 1)]
+            .map(|c| zxy_string(c) + "!")
+            .to_vec();
+        expected.sort();
+        assert_eq!(visited, expected);
     }
 }
