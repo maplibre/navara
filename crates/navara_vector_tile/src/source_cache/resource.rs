@@ -1,5 +1,6 @@
 use bevy_ecs::prelude::*;
-use navara_material::Appearance;
+use navara_material::{Appearance, SourceGeometryType};
+use navara_parser::scatter::ScatterPattern;
 use rustc_hash::FxHashMap;
 
 /// Horizon dynamic-SSE relaxation strength (`0.0` off … `1.0`
@@ -40,6 +41,9 @@ pub struct TraversalConfig {
     /// (kept as bits so the config stays `Eq`/`Hash`, like `max_sse_bits`).
     pub dynamic_sse_scale_bits: u32,
     pub overscaled_max_zoom: usize,
+    /// Zooms past `max_zoom` traversed as tiles with content of their own: 0,
+    /// or more for a scatter-only layer (see [`Self::with_scatter_detail`]).
+    pub detail_zooms: usize,
 }
 
 impl Default for TraversalConfig {
@@ -51,6 +55,7 @@ impl Default for TraversalConfig {
             max_sse_bits: 2.0_f32.to_bits(),
             dynamic_sse_scale_bits: GEOMETRY_DYNAMIC_SSE_SCALE.to_bits(),
             overscaled_max_zoom: 24,
+            detail_zooms: 0,
         }
     }
 }
@@ -97,7 +102,56 @@ impl TraversalConfig {
             max_sse_bits: max_sse.to_bits(),
             dynamic_sse_scale_bits: dynamic_sse_scale.to_bits(),
             overscaled_max_zoom,
+            detail_zooms: 0,
         }
+    }
+
+    /// Lets a layer that draws only a scatter traverse past `max_zoom`, down to
+    /// where its instances reach full density (at most `overscaled_max_zoom`).
+    /// A tile past `max_zoom` holds no data of its own: its source parses the
+    /// `max_zoom` ancestor's and scatters only its own part.
+    pub fn with_scatter_detail(mut self, appearances: &[Appearance]) -> Self {
+        let scatter_only = !appearances.is_empty()
+            && appearances
+                .iter()
+                .all(|a| matches!(a, Appearance::Scatter(_)));
+        if scatter_only {
+            let full_detail = appearances
+                .iter()
+                .filter_map(|a| match a {
+                    Appearance::Scatter(m) => {
+                        let pattern = ScatterPattern {
+                            density: m.density,
+                            max_per_tile: m.max_per_tile,
+                            target: None,
+                            heading: m.heading,
+                        };
+                        let along = m
+                            .spacing
+                            .filter(|&s| s > 0.0)
+                            .filter(|_| m.geometry_types.contains(&SourceGeometryType::Line))
+                            .map_or(0, |s| pattern.full_detail_zoom_along(s));
+                        let inside = if m.geometry_types.contains(&SourceGeometryType::Polygon) {
+                            pattern.full_detail_zoom()
+                        } else {
+                            0
+                        };
+                        Some(inside.max(along) as usize)
+                    }
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(self.max_zoom);
+            self.detail_zooms = full_detail
+                .min(self.overscaled_max_zoom)
+                .saturating_sub(self.max_zoom);
+        }
+        self
+    }
+
+    /// Deepest zoom traversed as tiles with content of their own.
+    pub fn detail_max_zoom(&self) -> usize {
+        self.max_zoom + self.detail_zooms
     }
 
     pub fn max_sse(&self) -> f32 {
@@ -223,12 +277,41 @@ impl VectorTileSourceCache {
 
 #[cfg(test)]
 mod tests {
-    use navara_material::{BillboardMaterial, PolygonMaterial, PolylineMaterial, TextMaterial};
+    use navara_material::{
+        BillboardMaterial, PolygonMaterial, PolylineMaterial, ScatterMaterial, TextMaterial,
+    };
 
     use super::*;
 
     fn config(appearances: &[Appearance]) -> TraversalConfig {
         TraversalConfig::from_appearances(appearances, 0, 14, 2.0, 20, None)
+    }
+
+    #[test]
+    fn only_a_scatter_only_layer_traverses_past_max_zoom() {
+        let trees = [Appearance::Scatter(ScatterMaterial::default())];
+        // 300 trees/ha, 4096 a tile: full density at z17.
+        assert_eq!(
+            config(&trees).with_scatter_detail(&trees).detail_max_zoom(),
+            17
+        );
+        let [trees] = trees;
+        let mixed = [trees, Appearance::Polygon(PolygonMaterial::default())];
+        assert_eq!(
+            config(&mixed).with_scatter_detail(&mixed).detail_max_zoom(),
+            14
+        );
+        // Never past `overscaled_max_zoom`, never above `max_zoom`.
+        let sparse = [Appearance::Scatter(ScatterMaterial {
+            density: 1.0,
+            ..Default::default()
+        })];
+        assert_eq!(
+            config(&sparse)
+                .with_scatter_detail(&sparse)
+                .detail_max_zoom(),
+            14
+        );
     }
 
     #[test]

@@ -20,7 +20,7 @@ use navara_source::{
 use navara_wasm_types::{
     BillboardMaterial, ElevationDecoder, ElevationHeatmapMaterial, HillshadeMaterial,
     ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, RasterMaterial,
-    TerrainMaterial, TextMaterial,
+    ScatterMaterial, TerrainMaterial, TextMaterial,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -272,6 +272,10 @@ pub struct VectorLayerDescription {
     pub polyline: Option<PolylineMaterial>,
     #[wasm_bindgen(getter_with_clone)]
     pub polygon: Option<PolygonMaterial>,
+    /// glTF models scattered over polygons and placed at points. Vector-tile
+    /// sources only.
+    #[wasm_bindgen(getter_with_clone)]
+    pub scatter: Option<ScatterMaterial>,
 }
 
 /// Merge a partial material update (`$new`) onto the previous internal material
@@ -326,6 +330,7 @@ impl VectorLayerDescription {
         merge_appearance!(result, self.text.take(), old, Text);
         merge_appearance!(result, self.polyline.take(), old, Polyline);
         merge_appearance!(result, self.polygon.take(), old, Polygon);
+        merge_appearance!(result, self.scatter.take(), old, Scatter);
         result
     }
 
@@ -1681,5 +1686,130 @@ mod tests {
 
         assert_eq!(layer.source_id, None);
         assert_eq!(layer.terrain_type, TerrainDataType::Ellipsoid);
+    }
+
+    fn only_scatter(appearances: &[Appearance]) -> &navara_material::ScatterMaterial {
+        let [Appearance::Scatter(m)] = appearances else {
+            panic!("expected one scatter appearance, got {appearances:?}");
+        };
+        m
+    }
+
+    fn vector_desc(json: &str) -> VectorLayerDescription {
+        serde_json::from_str(json).unwrap()
+    }
+
+    // A new scatter takes the material's defaults: the model's own size and
+    // no impostors unless asked for.
+    #[test]
+    fn a_new_scatter_takes_the_material_defaults() {
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(
+            only_scatter(&scatter),
+            &navara_material::ScatterMaterial {
+                url: "a.glb".into(),
+                ..navara_material::ScatterMaterial::default()
+            }
+        );
+        let asked =
+            vector_desc(r#"{"scatter": {"url": "a.glb", "impostor": true}}"#).appearances(None);
+        assert!(only_scatter(&asked).impostor);
+    }
+
+    // An update merges onto the layer's current material, so it keeps the
+    // fields it does not name (the defaults a plugin such as TreesPlugin set).
+    #[test]
+    fn a_scatter_update_keeps_the_fields_it_does_not_name() {
+        let old = geojson_desc(
+            vector_desc(r#"{"scatter": {"url": "a.glb", "size": 12, "impostor": true}}"#)
+                .appearances(None),
+        );
+        let updated = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
+        let m = only_scatter(&updated);
+        assert_eq!(m.density, 50.0);
+        assert_eq!(m.size, Some(12.0));
+        assert!(m.impostor);
+    }
+
+    // `modelProperty` is a key or a path of keys into nested objects; an
+    // update without it keeps the layer's.
+    #[test]
+    fn model_property_is_a_key_or_a_path() {
+        let key = vector_desc(r#"{"scatter": {"modelProperty": "class"}}"#).appearances(None);
+        assert_eq!(
+            only_scatter(&key).model_property,
+            Some(vec!["class".to_string()])
+        );
+        let path = geojson_desc(
+            vector_desc(r#"{"scatter": {"modelProperty": ["attrs", "species"]}}"#)
+                .appearances(None),
+        );
+        let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&path));
+        assert_eq!(
+            only_scatter(&kept).model_property,
+            Some(vec!["attrs".to_string(), "species".to_string()])
+        );
+    }
+
+    #[test]
+    fn dither_is_on_until_an_update_turns_it_off() {
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert!(only_scatter(&first).dither);
+        let off = vector_desc(r#"{"scatter": {"dither": false}}"#)
+            .appearances(Some(&geojson_desc(first)));
+        assert!(!only_scatter(&off).dither);
+        let kept =
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(off)));
+        assert!(!only_scatter(&kept).dither);
+    }
+
+    #[test]
+    fn quality_is_ultra_until_an_update_sets_it_and_an_unknown_name_keeps_it() {
+        use navara_material::Quality;
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&first).quality, Quality::Ultra);
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&scatter).quality, Quality::Ultra);
+        let medium = vector_desc(r#"{"scatter": {"quality": "medium"}}"#)
+            .appearances(Some(&geojson_desc(first)));
+        assert_eq!(only_scatter(&medium).quality, Quality::Medium);
+        let kept =
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(medium)));
+        assert_eq!(only_scatter(&kept).quality, Quality::Medium);
+        let unknown = vector_desc(r#"{"scatter": {"quality": "best"}}"#)
+            .appearances(Some(&geojson_desc(kept)));
+        assert_eq!(only_scatter(&unknown).quality, Quality::Medium);
+        let low = vector_desc(r#"{"scatter": {"quality": "low"}}"#)
+            .appearances(Some(&geojson_desc(unknown)));
+        assert_eq!(only_scatter(&low).quality, Quality::Low);
+        let high =
+            vector_desc(r#"{"scatter": {"url": "a.glb", "quality": "high"}}"#).appearances(None);
+        assert_eq!(only_scatter(&high).quality, Quality::High);
+    }
+
+    // An update that leaves out `spacing`, `heading` or `size` keeps them;
+    // one that sets them to `null` clears them.
+    #[test]
+    fn a_scatter_update_clears_optional_fields_with_null() {
+        let old = geojson_desc(
+            vector_desc(
+                r#"{"scatter": {"url": "a.glb", "size": 12, "spacing": 25, "heading": 90}}"#,
+            )
+            .appearances(None),
+        );
+        let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
+        let kept = only_scatter(&kept);
+        assert_eq!(
+            (kept.spacing, kept.heading, kept.size),
+            (Some(25.0), Some(90.0), Some(12.0))
+        );
+        let cleared =
+            vector_desc(r#"{"scatter": {"spacing": null, "heading": null, "size": null}}"#)
+                .appearances(Some(&old));
+        let cleared = only_scatter(&cleared);
+        assert_eq!(
+            (cleared.spacing, cleared.heading, cleared.size),
+            (None, None, None)
+        );
     }
 }

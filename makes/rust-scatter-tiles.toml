@@ -1,0 +1,28 @@
+# ============================================================================
+#                               BUILD TASKS
+# ============================================================================
+# Generate JS bindings for the scatter tiles WASM module, which
+# @navaramap/scatter-tiles ships in its own wasm/ directory.
+[tasks.bindgen-rust-scatter-tiles]
+script = ['''
+#!/usr/bin/env bash
+
+wasm-bindgen target/wasm32-unknown-unknown/release/navara_wasm_scatter_tiles.wasm --out-dir web/navara_scatter_tiles/wasm --target web
+''']
+
+[tasks.bindgen-rust-scatter-tiles.windows]
+script = ['''
+wasm-bindgen target/wasm32-unknown-unknown/release/navara_wasm_scatter_tiles.wasm --out-dir web/navara_scatter_tiles/wasm --target web
+''']
+
+[tasks.bindgen-dev-rust-scatter-tiles]
+script = ['''
+#!/usr/bin/env bash
+
+wasm-bindgen target/wasm32-unknown-unknown/debug/navara_wasm_scatter_tiles.wasm --out-dir web/navara_scatter_tiles/wasm --target web --keep-debug
+''']
+
+[tasks.bindgen-dev-rust-scatter-tiles.windows]
+script = ['''
+wasm-bindgen target/wasm32-unknown-unknown/debug/navara_wasm_scatter_tiles.wasm --out-dir web/navara_scatter_tiles/wasm --target web --keep-debug
+''']

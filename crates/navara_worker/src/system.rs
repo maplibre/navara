@@ -494,6 +494,7 @@ mod test {
                 delegator,
                 ParseMvtTileParameters {
                     pbf_handle: 0,
+                    shared_pbf: false,
                     x: 0,
                     y: 0,
                     z: 0,

@@ -52,10 +52,10 @@ fn on_owning_vector_tile_remove(mut world: DeferredWorld, ctx: HookContext) {
 /// GPU cost terms of a rendered vector tile, mirroring `TerrainTileGpuCost`:
 /// `geometry` is the buffer-byte measurement taken at finalize
 /// (`estimate_vector_tile_cost`), `js_measured` the footprint per feature of
-/// what its JS mesh allocates and grows lazily (its batch data texture, and a
-/// billboard's image atlas), which only a JS report (`reportFeatureGpuBytes`)
-/// can size. The owning `TileCost.gpu_est` is kept equal to
-/// [`VectorTileGpuCost::total`].
+/// what its JS mesh allocates and grows lazily (its batch data texture, a
+/// billboard's image atlas, and a tile's scatter instance matrices), which only
+/// a JS report (`reportFeatureGpuBytes`) can size. The owning `TileCost.gpu_est`
+/// is kept equal to [`VectorTileGpuCost::total`].
 #[derive(Component, Default, Debug)]
 pub struct VectorTileGpuCost {
     pub geometry: u64,

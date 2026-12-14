@@ -76,6 +76,7 @@ This package ships two [agent skills](https://pnpm.io/agent-skills) for agents s
 - [`@navaramap/three-default-descs`](https://github.com/reearth/navara/tree/main/web/navara_three_default_descs): the individual Descriptor classes and their config types
 - [`@navaramap/three-plugins`](https://github.com/reearth/navara/tree/main/web/navara_three_plugins): optional feature plugins (first-person walk, DOM overlays, Cesium ion, TileJSON, material schema for style UIs)
 - [`@navaramap/material-schema`](https://github.com/reearth/navara/tree/main/web/navara_material_schema): every layer material and its fields as plain JSON, usable without the engine
+- [`@navaramap/scatter-tiles`](https://github.com/reearth/navara/tree/main/web/navara_scatter_tiles): 3D Tiles tilesets of instanced models from points, configured like the `scatter` material, and levels of detail of models (Node)
 - [`@navaramap/three-react`](https://github.com/reearth/navara/tree/main/web/navara_three_react): React bindings
 
 ## Documentation

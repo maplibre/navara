@@ -73,7 +73,7 @@ This document provides detailed documentation for all 40+ Rust crates in the Nav
 - **Key Features**: Component definitions for points, lines, polygons, models, text
 - **Used by**: `navara_feature` and ECS systems
 
-## Data Handling & Formats (8 crates)
+## Data Handling & Formats (9 crates)
 
 ### **`navara_source`**
 - **Purpose**: Defines the `Source` concept — the origin and format of data consumed by one or more layers (GeoJSON, vector/raster tiles, raster DEM, quantized mesh, ellipsoid, 3D Tiles / b3dm / pnts)
@@ -115,6 +115,11 @@ This document provides detailed documentation for all 40+ Rust crates in the Nav
 - **Key Features**: Format detection, parser coordination, data normalization
 - **Used by**: Data loading systems across all formats
 
+### **`navara_scatter_tiles`**
+- **Purpose**: Offline 3D Tiles tilesets of instanced models from GeoJSON points, configured like the `scatter` material
+- **Key Features**: Model choice by `navara_parser::scatter::ModelRule`, `ADD`-refined quadtree, `EXT_mesh_gpu_instancing` tiles with `EXT_structural_metadata` properties
+- **Used by**: `navara_wasm_scatter_tiles`
+
 ## Geometry Processing (2 crates)
 
 ### **`navara_geometry`**
@@ -127,7 +132,7 @@ This document provides detailed documentation for all 40+ Rust crates in the Nav
 - **Key Features**: Terrain triangulation, height field processing, LOD meshes
 - **Used by**: Terrain rendering systems
 
-## WebAssembly Modules (6 crates)
+## WebAssembly Modules (7 crates)
 
 ### **`navara_wasm`**
 - **Purpose**: Main WASM engine interface (full functionality)
@@ -143,6 +148,10 @@ This document provides detailed documentation for all 40+ Rust crates in the Nav
 - **Purpose**: Lightweight API bindings for utilities
 - **Key Features**: Math operations, coordinate transforms (6 crates only)
 - **Exports**: Utility functions API
+
+### **`navara_wasm_scatter_tiles`**
+- **Purpose**: `navara_scatter_tiles` for Node, shipped inside `@navaramap/scatter-tiles` (`web/navara_scatter_tiles/wasm`), not in `web/wasm`
+- **Exports**: `buildScatterTiles`
 
 ### **`navara_wasm_types`**
 - **Purpose**: Shared type definitions across WASM boundary

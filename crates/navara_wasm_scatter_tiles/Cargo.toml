@@ -1,0 +1,22 @@
+[package]
+name = "navara_wasm_scatter_tiles"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[features]
+debug = ["navara_wasm_utils/console_error_panic_hook"]
+
+[dependencies]
+wasm-bindgen.workspace = true
+js-sys.workspace = true
+serde-wasm-bindgen.workspace = true
+serde_json.workspace = true
+navara_scatter_tiles.workspace = true
+navara_wasm_utils.workspace = true
+
+[package.metadata.wasm-pack.profile.release]
+wasm-opt = ['-O4']

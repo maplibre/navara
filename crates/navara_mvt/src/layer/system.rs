@@ -223,6 +223,7 @@ fn create_new_source(
         Box::new(MvtSource {
             url,
             layers: owned_layers,
+            max_zoom: source_id.traversal_config().max_zoom,
         })
     };
 
@@ -243,11 +244,11 @@ fn create_new_source(
     (source_entity, quadtree, tile_cache_manager)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn update_mvt_layer(
     mut commands: Commands,
-    mut layers: Query<(&mut MvtLayer, Option<&LayerResources>)>,
-    layer_store: Res<LayerStore>,
+    mut layers: Query<(Entity, &mut MvtLayer, Option<&LayerResources>)>,
+    mut layer_store: ResMut<LayerStore>,
     updated: Query<(Entity, &UpdateMvtLayerMarker)>,
     mut features: Query<(&mut RenderableFeature, Has<Dormant>), Without<Deleted>>,
     mut untransferred: UntransferredFeatureMaterials,
@@ -255,19 +256,67 @@ pub fn update_mvt_layer(
         &mut crate::geometry::MvtParseFinalizeContext,
     >,
     mut tile_sources: Query<&mut TileSource>,
+    source_store: Res<navara_source::SourceStore>,
+    mut qts: Query<&mut VectorTileQuadtree>,
+    tc: Query<&TileCacheManager>,
+    feature_ids: Query<(&FeatureId, &LayerId)>,
+    batched_features: Query<&BatchedFeature>,
+    mut rendered_tiles: Query<&mut RenderedTile>,
+    mut sources: Query<&mut VectorTileSourceResources>,
+    mut source_cache: ResMut<VectorTileSourceCache>,
 ) {
     for (e, u) in &updated {
         let layer_id = u.layer_id.clone();
 
         untransferred.update(&layer_id, &u.appearance);
 
-        for (mut layer, layer_res) in &mut layers {
+        for (layer_entity, mut layer, layer_res) in &mut layers {
             if layer.layer_id != layer_id {
                 continue;
             }
 
             for appearance in &mut layer.appearances {
                 appearance.set(&u.appearance);
+            }
+
+            // A field that sets how deep tiles are traversed (a scatter's
+            // `density`, `maxPerTile`, `spacing`) changes the layer's source
+            // key: rebuild the layer on the source with the new key, as a
+            // delete and an add would.
+            if let Some(layer_res) = layer_res
+                && let Some(source) = layer
+                    .source_id
+                    .as_deref()
+                    .and_then(|id| source_store.get(id))
+                && let Some(url) = source.url()
+                && let Some(source_id) =
+                    navara_vector_tile::SourceId::from_mvt_layer(&layer, url.to_owned(), source)
+                && sources
+                    .get(layer_res.source)
+                    .is_ok_and(|s| s.source_id != source_id)
+            {
+                layer_res.destroy(
+                    layer_entity,
+                    &LayerId(layer_id.clone()),
+                    &mut commands,
+                    &mut qts,
+                    &tc,
+                    &feature_ids,
+                    &batched_features,
+                    &mut rendered_tiles,
+                    &mut sources,
+                    &mut source_cache,
+                );
+                if let Ok(mut tile_source) = tile_sources.get_mut(layer_res.source) {
+                    retain_layers_except(&mut tile_source, &layer_id);
+                }
+                layer_store.remove(&layer_id);
+                // Inserted again, the layer is `Added` for `prepare_layer_resource`.
+                commands
+                    .entity(layer_entity)
+                    .remove::<(MvtLayer, LayerResources)>()
+                    .insert(layer.clone());
+                continue;
             }
 
             // Sync updated appearances to the source's layers for newly loaded
@@ -331,6 +380,17 @@ pub fn update_mvt_layer(
                         } = f.as_mut()
                         {
                             material.update(pt, transform);
+                            render_info.should_recalculate_height = true;
+                        }
+                    }
+                    Appearance::Scatter(scatter) => {
+                        if let RenderableFeature::Scatter {
+                            material,
+                            render_info,
+                            ..
+                        } = f.as_mut()
+                        {
+                            *material = scatter.clone();
                             render_info.should_recalculate_height = true;
                         }
                     }
@@ -455,6 +515,9 @@ mod test {
     fn update_reaches_features_whose_worker_task_is_in_flight() {
         let mut app = App::new();
         app.init_resource::<LayerStore>();
+        // Read when an update changes the layer's tile depth (a rebuild).
+        app.init_resource::<navara_source::SourceStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
         app.add_systems(Update, update_mvt_layer);
 
         let world = app.world_mut();
@@ -508,6 +571,7 @@ mod test {
                         limit_layers: None,
                     },
                 ],
+                max_zoom: 14,
             })))
             .id();
         let quadtree = world.spawn_empty().id();
@@ -542,6 +606,7 @@ mod test {
                     ("other".to_string(), other_appearances),
                 ],
                 pbf_handle: 0,
+                shared_pbf: false,
             })
             .id();
         world.spawn(UpdateMvtLayerMarker {
@@ -627,6 +692,9 @@ mod dormant_update_test {
     fn an_update_wakes_only_the_dormant_features_for_the_commit() {
         let mut app = App::new();
         app.init_resource::<LayerStore>();
+        // Read when an update changes the layer's tile depth (a rebuild).
+        app.init_resource::<navara_source::SourceStore>();
+        app.init_resource::<navara_vector_tile::VectorTileSourceCache>();
         app.add_systems(Update, update_mvt_layer);
 
         let world = app.world_mut();

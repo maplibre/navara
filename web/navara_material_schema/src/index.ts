@@ -18,6 +18,8 @@ export type FieldKind =
   | "string"
   /** `{ x, y }`. */
   | "point"
+  /** A feature property: a key, or a list of keys into nested objects. */
+  | "path"
   /** Any other list or structure, as JSON. */
   | "list";
 
