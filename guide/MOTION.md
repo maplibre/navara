@@ -109,8 +109,8 @@ a broken shader never reaches a frame:
   geometry update) is checked there, and a refusal is logged with
   `console.error`, once per refusal, while the mesh keeps its own
   instances.
-- A refusal found while drawing (`castShadow` turned on, a recompile that
-  refuses) logs once, compiles the material's own shader and sets the
+- A refusal found while drawing (a shadow drawn from a material that
+  displaces its vertices, a recompile that refuses) logs once, compiles the material's own shader and sets the
   instance count of every mesh of that `applyInstanceMotion` call (one
   target: a glTF model as a whole) to 0 until the motion is undone: a draw
   cannot throw, three reads the count after compiling so that draw is

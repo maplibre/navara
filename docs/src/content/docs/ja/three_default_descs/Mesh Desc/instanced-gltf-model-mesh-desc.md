@@ -162,7 +162,7 @@ GLTF の内容に基づき、2 つの内部レンダリングパスのいずれ�
 - メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
 - `pickable` のとき、モデルのピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
 - モデルのノードのアニメーションは再生され続けます。再生の 1 フレームで書き換える行列は、モデルの数によらずノードごとに 1 つです。
-- スキンメッシュを含む glTF は動かせません。`children` を描き続け、警告がログに出ます。
+- スキンメッシュを含む glTF は動かせません。モデルが読み込み済みなら `addMotion` が例外を投げ、後から読み込まれたモデルはエラーをログに出して `children` を描き続けます。
 
 モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
 

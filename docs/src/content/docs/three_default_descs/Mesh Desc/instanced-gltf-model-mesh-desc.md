@@ -162,7 +162,7 @@ While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the
 - The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
 - With `pickable`, a pick of a model reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
 - Animations of the model's nodes keep playing. A frame of playback writes one matrix per node, whatever the number of models.
-- A glTF with skinned meshes cannot be moved: it keeps drawing its `children`, and a warning is logged.
+- A glTF with skinned meshes cannot be moved: `addMotion` throws if the model has loaded, and a model that loads later logs an error and keeps drawing its `children`.
 
 Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
 

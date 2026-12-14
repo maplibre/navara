@@ -895,7 +895,7 @@ export class InstancedGltfModelMeshDesc
         "- it has skinned meshes, which a motion cannot move: use a glTF without skins, or leave this mesh out of `targets`",
       );
     }
-    // Compile the shader the meshes draw with while moved, without the anchor's projection.
+    // Check the shader the meshes draw with while moved, without the anchor's projection.
     const moving = this.moving;
     this.moving = true;
     try {
