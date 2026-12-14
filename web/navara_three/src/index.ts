@@ -793,7 +793,7 @@ export default class ThreeView<
    *  fade, with the delay it was scheduled at (so a shorter need preempts). */
   private _declutterRetry: ReturnType<typeof setTimeout> | undefined;
   private _declutterRetryDelay = 0;
-  /** Pending frame for draped lines waiting for a re-bake turn. */
+  /** Pending frame for draped lines (see {@link _scheduleLineFrame}). */
   private _lineFrame: ReturnType<typeof setTimeout> | undefined;
   private _isIdle = false;
   /** Last frame a frontend job (fetch, worker task, mesh build) was still in
@@ -2538,8 +2538,8 @@ export default class ThreeView<
     }, delayMs);
   }
 
-  /** Ask for the next frame for draped lines waiting for a re-bake turn or
-   * for the zoom they bake at to settle, through a timer as
+  /** Ask for the next frame for draped lines (see
+   * `TileTextureCompositor.needsLineFrame`), through a timer as
    * {@link _scheduleDeclutterFrame} does. */
   private _scheduleLineFrame() {
     if (this._lineFrame !== undefined) return;
@@ -2555,15 +2555,11 @@ export default class ThreeView<
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
     // Draped lines bake at the zoom of the drawn surface at the center of the
-    // view; the tiles read it from here.
+    // view; the tiles read it from the compositor.
     this._tileTextureCompositor.setLineZoom(
       this._core?.getSurfaceZoomLevel(512),
+      this._core?.isSurfaceZoomSettled() ?? true,
     );
-    // The engine measures it again in a later update that may emit nothing:
-    // the next one, or the one that ends a drag or tilt's hold.
-    if (this._core && !this._core.isSurfaceZoomSettled()) {
-      this._scheduleLineFrame();
-    }
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(
@@ -2610,7 +2606,7 @@ export default class ThreeView<
     for (const tile of this._tileMapByHandle.values()) {
       tile.releaseDrapeGpuMemoryUnlessDrawn();
     }
-    if (this._tileTextureCompositor.lineRebakes.waiting) {
+    if (this._tileTextureCompositor.needsLineFrame) {
       this._scheduleLineFrame();
     }
 
