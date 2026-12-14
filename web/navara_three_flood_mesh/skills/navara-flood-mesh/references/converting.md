@@ -167,21 +167,31 @@ Values on faces/cells (e.g. HEC-RAS cell water surface): `"valuesOn": "faces"`. 
 ## 4. Run and read the report
 
 ```
-source 141 × 347 cells; grid 28.5 × 23.1 m (standard mesh / 40), 143 × 349 cells, 11 of 13 frames, 38349 wet cells in 5 tiles
-GPU textures: 2.0 MB for the water surface, 1.0 MB for speed while shown, 0.1 MB for ground while shown
+source 2485 × 3187 cells; grid 5.0 × 5.0 m (sampled), 554 × 712 cells, 168 of 181 frames, 137175 wet cells in 26 tiles
+GPU textures: 101.1 MB for the water surface, 101.1 MB for the flow, 0.3 MB for ground while shown, 50.5 MB for depth while shown
+check: desktop: 73 of 8192 texture rows, 169 of 2048 layers, 353.7 MB of 1024.0 MB GPU memory
+check: mobile: 73 of 4096 texture rows, 169 of 256 layers, 353.7 MB of 512.0 MB GPU memory
+check: water over the ground: median 2.51 m, 99th percentile 34.16 m; 5.7% of the wet cells over the frames more than 0.5 m below the ground
+check: flow along the spreading water: 0.40 east, 0.40 north over 73410 cells (above 0 when right)
 ```
 
-| Symptom in the report                                  | Fix                                                                                             |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `grid` cell size differs from the simulation's         | Wrong position columns (corners vs center), missing `projection`, or swapped easting/northing   |
-| `grid` cell count smaller than the source domain       | Expected: the grid covers only the area ever wet                                                |
-| `polygons`: `cell-steps outside the triangulation` > 0 | Outlines overlap or don't follow a grid: set a `resolution`                                     |
-| `mesh`: many triangles "longer than maxEdge dropped"   | `maxEdge` too small, or dry points missing from bare-point input                                |
-| Too many frames / GPU MB too high                      | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames |
-| "N frames: a group holds at most 8192"                 | The same: thin the frames; more would not load in the viewer                                    |
-| Too few frames (motion looks jumpy)                    | Lower `maxLevelError` or `interval`                                                             |
-| Warning about non-finite property values               | Expected for blank cells; otherwise check the source column                                     |
-| Error "matches no file"                                | Glob is relative to the config file                                                             |
+(A tsunami of 168 frames with its flow, within both profiles.) The `check:` lines come from loading the written group as the viewer would. An `error:` fails the command and keeps the old `output`; each comes with `cause:` (the config or the source data) and `try:` lines — follow them before anything else. `--warn-only` writes anyway; `--profile=desktop` (or `mobile`) checks one profile; `navara-flood-zarr check <dir | URL>` checks a group already written.
+
+| Symptom in the report                                        | Fix                                                                                                                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grid` cell size differs from the simulation's               | Wrong position columns (corners vs center), missing `projection`, or swapped easting/northing                                                                                   |
+| `grid` cell count smaller than the source domain             | Expected: the grid covers only the area ever wet                                                                                                                                |
+| `polygons`: `cell-steps outside the triangulation` > 0       | Outlines overlap or don't follow a grid: set a `resolution`                                                                                                                     |
+| `mesh`: many triangles "longer than maxEdge dropped"         | `maxEdge` too small, or dry points missing from bare-point input                                                                                                                |
+| Too many frames / GPU MB too high                            | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames                                                                                 |
+| "N frames: a group holds at most 8192"                       | The same: thin the frames; more would not load in the viewer                                                                                                                    |
+| `error:` frames over `mobile`'s 256 layers                   | Thin to 255 frames, or `--profile=desktop` when phones need not show it                                                                                                         |
+| `error:` water below the ground "by about N m everywhere"    | Ground from `terrain`: the levels' `datum` is wrong. Ground from the source: its ground and levels count from different zeros; fix the source, `datum`/`datumOffset` shift both |
+| `notice:` ground but no depth                                | `seaLevel` above every wet cell's ground (wrong datum for it), or `seaDepth: "surface"` to color the sea                                                                        |
+| `notice:` flow_east / flow_north "runs against" or "swapped" | Negate or swap the components in `properties` (e.g. `flow_north: -vy`); expected for water filling ponds uphill from rain                                                       |
+| Too few frames (motion looks jumpy)                          | Lower `maxLevelError` or `interval`                                                                                                                                             |
+| Warning about non-finite property values                     | Expected for blank cells; otherwise check the source column                                                                                                                     |
+| Error "matches no file"                                      | Glob is relative to the config file                                                                                                                                             |
 
 `X of Y frames`: `Y` is the steps left after `interval`, `X` the frames `maxLevelError` keeps of them. `maxLevelError` picks frames by the water level alone, so a faster-changing property is sampled only at those frames, and its maxima can fall short of the source's.
 

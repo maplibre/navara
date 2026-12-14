@@ -21,6 +21,12 @@ import type { AbsolutePath, AsyncMutable } from "@zarrita/storage";
 import FileSystemStore from "@zarrita/storage/fs";
 
 import {
+  checkFloodZarr,
+  DEVICE_PROFILES,
+  formatCheck,
+  type DeviceProfileName,
+} from "./check";
+import {
   convertMesh,
   convertPolygons,
   convertRasters,
@@ -48,8 +54,15 @@ import { planeRectangularOf } from "./convert/projection";
 import { parseDuration } from "./convert/time";
 import { parseUtc } from "./utc";
 
-const USAGE = `Usage: navara-flood-zarr <config.json | config.mjs>
+const USAGE = `Usage: navara-flood-zarr [options] <config.json | config.mjs>
+       navara-flood-zarr check [options] <group directory | URL>
        navara-flood-zarr --version
+
+Options:
+  --warn-only           report the check's errors as warnings and write the
+                        group anyway (check: exit 0)
+  --profile=<names>     check against these device profiles, comma-separated:
+                        desktop, mobile (default: both)
 
 The configuration holds the options of a converter by the shape of the data
 ("type"): convertRasters ("rasters", a regular grid, from CSV or netCDF),
@@ -61,7 +74,11 @@ converter does not take is an error.
 
 "output" is replaced once the conversion succeeds: a directory there that
 holds a Zarr group (a zarr.json or .zgroup) is deleted whole, any other is
-refused. For example:
+refused. Before that, the new group is loaded as the viewer would, and
+checked against the GPU limits and memory of each profile, for water below
+the ground, a ground without any depth and a flow against the spreading
+water; an error leaves "output" as it was. "check" runs the same on a group
+already written. For example:
 
 {
   "type": "rasters",
@@ -385,14 +402,15 @@ const replace = (partial: string, output: string) => {
 };
 
 /**
- * Runs `convert` into a new directory beside `output`, which replaces the
- * Zarr group at `output` once the conversion succeeds; anything else at
- * `output` is left alone and refused. The new directory is removed when
- * the conversion fails or the process is interrupted.
+ * Runs `convert` into a new directory beside `output`, then `finish` on what
+ * it made and the directory, which replaces the Zarr group at `output` once
+ * both succeed; anything else at `output` is left alone and refused. The new
+ * directory is removed when either fails or the process is interrupted.
  */
 const writeTo = async <T>(
   output: string,
   convert: (store: ClosableStore) => Promise<T>,
+  finish: (result: T, directory: string) => Promise<void>,
 ): Promise<T> => {
   if (
     existsSync(output) &&
@@ -415,6 +433,7 @@ const writeTo = async <T>(
   process.once("SIGTERM", interrupted);
   try {
     const result = await convert(store);
+    await finish(result, partial);
     replace(partial, output);
     return result;
   } catch (error) {
@@ -599,7 +618,36 @@ const timeOf = (config: MeshConfig | RastersConfig): TimeOptions => {
   };
 };
 
-const mesh = async (config: MeshConfig, dir: string) => {
+/** What the command was asked to check, and how strictly. */
+type CheckFlags = { warnOnly: boolean; profiles: DeviceProfileName[] };
+
+/**
+ * Checks the group at `target`, a directory or URL, and prints the report;
+ * throws on an error unless `warnOnly`.
+ */
+const runCheck = async (
+  target: { store: FileSystemStore } | { url: string },
+  { warnOnly, profiles }: CheckFlags,
+  written: boolean,
+  groundFrom?: "terrain" | "source",
+) => {
+  const result = await checkFloodZarr(target, { profiles, groundFrom });
+  const report = formatCheck(result, warnOnly);
+  if (report) console.error(report);
+  const errors = result.findings.filter((f) => f.level === "error").length;
+  if (errors && !warnOnly) {
+    throw new Error(
+      `The check found ${errors} error${errors === 1 ? "" : "s"}` +
+        (written ? "; the group was not written" : "") +
+        `. Fix ${errors === 1 ? "it" : "them"}, or pass --warn-only to ` +
+        (written
+          ? "write it anyway."
+          : `accept ${errors === 1 ? "it" : "them"}.`),
+    );
+  }
+};
+
+const mesh = async (config: MeshConfig, dir: string, flags: CheckFlags) => {
   if (!config.input === !config.inputs) {
     throw new Error("Give either inputs (CSV) or input (netCDF).");
   }
@@ -615,7 +663,7 @@ const mesh = async (config: MeshConfig, dir: string) => {
       "A netCDF mesh is one file (input); CSV values are files (inputs).",
     );
   }
-  const info = await writeTo(resolve(dir, config.output), async (output) => {
+  const convert = async (output: ClosableStore) => {
     const common = {
       output,
       projection: await projectionOf(config.projection, dir),
@@ -652,27 +700,43 @@ const mesh = async (config: MeshConfig, dir: string) => {
       position: config.position,
       ...timeOf(config),
     });
-  });
-  console.error(
-    `mesh ${info.nodeCount} nodes, ${info.triangleCount} triangles` +
-      (info.droppedTriangles
-        ? ` (${info.droppedTriangles} longer than maxEdge dropped)`
-        : "") +
-      `; grid ${info.dx.toFixed(1)} × ${info.dy.toFixed(1)} m, ` +
-      `${info.width} × ${info.height} cells, ${info.frameCount} of ${info.stepCount} frames, ` +
-      `${info.wetCells} wet cells in ${info.tiles} tiles`,
+  };
+  await writeTo(
+    resolve(dir, config.output),
+    convert,
+    async (info, directory) => {
+      console.error(
+        `mesh ${info.nodeCount} nodes, ${info.triangleCount} triangles` +
+          (info.droppedTriangles
+            ? ` (${info.droppedTriangles} longer than maxEdge dropped)`
+            : "") +
+          `; grid ${info.dx.toFixed(1)} × ${info.dy.toFixed(1)} m, ` +
+          `${info.width} × ${info.height} cells, ${info.frameCount} of ${info.stepCount} frames, ` +
+          `${info.wetCells} wet cells in ${info.tiles} tiles`,
+      );
+      reportTextures(info.textureBytes);
+      await runCheck(
+        { store: new FileSystemStore(directory) },
+        flags,
+        true,
+        "source",
+      );
+    },
   );
-  reportTextures(info.textureBytes);
 };
 
-const rasters = async (config: RastersConfig, dir: string) => {
+const rasters = async (
+  config: RastersConfig,
+  dir: string,
+  flags: CheckFlags,
+) => {
   const inputsOf = async (patterns: string[]) =>
     (await filesOf(patterns, dir)).map(fileInput);
   const fileOf = (path: string | undefined) =>
     path === undefined ? undefined : fileInput(resolve(dir, path));
   const inputs = await inputsOf(config.inputs);
   const format = formatOf(inputs, config.format, ["csv", "netcdf"]);
-  const info = await writeTo(resolve(dir, config.output), async (output) => {
+  const convert = async (output: ClosableStore) => {
     const common = {
       inputs,
       output,
@@ -720,32 +784,58 @@ const rasters = async (config: RastersConfig, dir: string) => {
       variable: config.variable,
       ...byName,
     });
-  });
-  reportRasters(info, config);
+  };
+  await writeTo(
+    resolve(dir, config.output),
+    convert,
+    async (info, directory) => {
+      reportRasters(info, config);
+      await runCheck(
+        { store: new FileSystemStore(directory) },
+        flags,
+        true,
+        config.ground ? "source" : config.terrain ? "terrain" : undefined,
+      );
+    },
+  );
 };
 
-const polygons = async (config: PolygonsConfig, dir: string) => {
+const polygons = async (
+  config: PolygonsConfig,
+  dir: string,
+  flags: CheckFlags,
+) => {
   const input = fileInput(resolve(dir, config.input));
   formatOf([input], config.format, ["czml"]);
-  const info = await writeTo(resolve(dir, config.output), async (output) =>
-    convertPolygons({
-      input,
-      output,
-      datum: await datumOf(config.datum ?? "ellipsoid", dir),
-      terrain: config.terrain,
-      seaLevel: config.seaLevel,
-      seaDepth: config.seaDepth,
-      resolution: config.resolution,
-      time: config.time,
-      interval: intervalOf(config),
-      tolerance: toleranceOf(config),
-      ...propertiesOf(config),
-    }),
-  );
-  reportRasters(
-    info,
-    config,
-    `, ${info.uncovered} cell-steps outside the triangulation`,
+  await writeTo(
+    resolve(dir, config.output),
+    async (output) =>
+      convertPolygons({
+        input,
+        output,
+        datum: await datumOf(config.datum ?? "ellipsoid", dir),
+        terrain: config.terrain,
+        seaLevel: config.seaLevel,
+        seaDepth: config.seaDepth,
+        resolution: config.resolution,
+        time: config.time,
+        interval: intervalOf(config),
+        tolerance: toleranceOf(config),
+        ...propertiesOf(config),
+      }),
+    async (info, directory) => {
+      reportRasters(
+        info,
+        config,
+        `, ${info.uncovered} cell-steps outside the triangulation`,
+      );
+      await runCheck(
+        { store: new FileSystemStore(directory) },
+        flags,
+        true,
+        config.terrain ? "terrain" : undefined,
+      );
+    },
   );
 };
 
@@ -760,26 +850,77 @@ const versionOf = () =>
     ) as { version: string }
   ).version;
 
+/** The options among `args`; throws for one the command does not take. */
+const flagsOf = (args: readonly string[]): CheckFlags => {
+  const flags: CheckFlags = {
+    warnOnly: false,
+    profiles: Object.keys(DEVICE_PROFILES) as DeviceProfileName[],
+  };
+  for (const arg of args) {
+    if (arg === "--warn-only") {
+      flags.warnOnly = true;
+      continue;
+    }
+    const known = Object.keys(DEVICE_PROFILES);
+    if (arg === "--profile") {
+      throw new Error(
+        `--profile takes its names after "=", such as --profile=mobile.`,
+      );
+    }
+    const profile = /^--profile=(.*)$/.exec(arg);
+    if (!profile) throw new Error(`Unknown option ${arg}.`);
+    const names = profile[1].split(",");
+    for (const name of names) {
+      if (!known.includes(name)) {
+        throw new Error(
+          name
+            ? `Unknown profile "${name}"; --profile takes ${known.join(", ")}.`
+            : `--profile needs ${known.join(", ")}.`,
+        );
+      }
+    }
+    flags.profiles = [...new Set(names)] as DeviceProfileName[];
+  }
+  return flags;
+};
+
 /**
  * Runs the command with `args`, the arguments after its name, and returns
  * its exit code. Paths resolve from the working directory.
  */
 export const main = async (args: readonly string[]): Promise<number> => {
-  const [path, ...rest] = args;
-  if (path === "--help" || path === "-h") {
+  const [first] = args;
+  if (args.includes("--help") || args.includes("-h")) {
     console.log(USAGE);
     return 0;
   }
-  if (path === "--version") {
+  if (args.includes("--version")) {
     console.log(versionOf());
     return 0;
   }
-  if (!path) {
+  if (!first) {
     console.error(USAGE);
     return 1;
   }
   try {
-    if (path.startsWith("-")) throw new Error(`Unknown option ${path}.`);
+    const flags = flagsOf(args.filter((a) => a.startsWith("-")));
+    const [path, ...rest] = args.filter((a) => !a.startsWith("-"));
+    if (path === "check") {
+      const [target, ...extra] = rest;
+      if (!target) throw new Error("check needs a group directory or URL.");
+      if (extra.length) {
+        throw new Error(`check takes one group; remove ${extra.join(" ")}.`);
+      }
+      await runCheck(
+        /^https?:\/\//i.test(target)
+          ? { url: target }
+          : { store: new FileSystemStore(resolve(target)) },
+        flags,
+        false,
+      );
+      return 0;
+    }
+    if (!path) throw new Error("Give a configuration file.");
     if (rest.length) {
       throw new Error(
         `navara-flood-zarr takes one configuration file; remove ${rest.join(" ")}.`,
@@ -788,9 +929,9 @@ export const main = async (args: readonly string[]): Promise<number> => {
     const file = resolve(path);
     const config = await loadConfig(file);
     const dir = dirname(file);
-    if (config.type === "rasters") await rasters(config, dir);
-    else if (config.type === "mesh") await mesh(config, dir);
-    else await polygons(config, dir);
+    if (config.type === "rasters") await rasters(config, dir, flags);
+    else if (config.type === "mesh") await mesh(config, dir, flags);
+    else await polygons(config, dir, flags);
     return 0;
   } catch (error) {
     console.error(error instanceof Error ? error.message : error);

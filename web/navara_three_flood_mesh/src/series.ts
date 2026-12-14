@@ -1080,11 +1080,11 @@ export async function loadTimeSeriesFloodWithin(
 const METADATA_KEY = /(^|\/)(zarr\.json|\.zarray|\.zgroup|\.zattrs)$/;
 
 /**
- * `fetch`, answering 403 for a metadata document as 404, as S3 and GCS
+ * @internal `fetch`, answering 403 for a metadata document as 404, as S3 and GCS
  * answer for a missing key without the permission to list the bucket: the
  * probes for metadata in either Zarr version then read it as absent.
  */
-const refusedMetadataAsMissing =
+export const refusedMetadataAsMissing =
   (
     send: (request: Request) => Promise<Response> = (request) => fetch(request),
   ) =>
@@ -1241,8 +1241,8 @@ function fillAcrossFrames(
   }
 }
 
-/** How an array's stored values decode: CF packing and the missing codes. */
-function decoding(array: Zarr.Array<Zarr.DataType>) {
+/** @internal How an array's stored values decode: CF packing and the missing codes. */
+export function decoding(array: Zarr.Array<Zarr.DataType>) {
   const { attrs } = array;
   return {
     scale: typeof attrs.scale_factor === "number" ? attrs.scale_factor : 1,
