@@ -140,9 +140,9 @@ pub struct TerrainMeshVisits<'w, 's> {
 }
 
 impl TerrainMeshVisits<'_, '_> {
-    /// The tiles to visit, nearest first (`OrderByDistance`, as the worker
-    /// delegates their tasks), equal distances in entity order. A tile whose
-    /// ancestor lands its mesh earlier in the run can be upsampled from it.
+    /// The tiles to visit, nearest first by `OrderByDistance`, equal
+    /// distances in entity order. A tile whose ancestor lands its mesh
+    /// earlier in the run can be upsampled from it.
     fn in_visit_order(&mut self, tc: &TileCacheManager) -> Vec<Entity> {
         let landed_or_failed = self
             .constructs

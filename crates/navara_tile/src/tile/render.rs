@@ -8,8 +8,7 @@ use navara_tile_component::TileHandle;
 /// (`mark_landed_dem_for_remesh`), or its upsampled mesh has a better source
 /// now (`traverse_terrain`). The marker stays exactly while a task it started
 /// is in flight. `transfer_mesh` visits the marked tiles (see
-/// `TerrainMeshVisits`); every other `Rendered` tile is skipped by the query
-/// filter, not by a per-tile check.
+/// `TerrainMeshVisits`); a `Rendered` tile without the marker is not visited.
 #[derive(Component)]
 pub struct RemeshPending;
 

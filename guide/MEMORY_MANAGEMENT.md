@@ -23,8 +23,10 @@ The system replaces this with a **budget** and three escalating layers of
 defense:
 
 1. **Retain instead of destroy (LRU cache).** A tile that leaves the view is
-   *deactivated* into a per-pipeline retention pool, not destroyed. As long as
-   the budget has room, panning back reactivates it with zero refetch.
+   *deactivated* into a per-pipeline retention pool, not destroyed; a terrain
+   tile only once its first mesh is built (see
+   [Tile retention](#tile-retention-the-lru-cache)). As long as the budget has
+   room, panning back reactivates a pooled tile with zero refetch.
 2. **Evict old to load new.** When usage crosses the budget, eviction destroys
    pooled tiles — least-recently-visited first, farthest first among equals —
    until usage falls to a hysteresis target below the budget. New loads
