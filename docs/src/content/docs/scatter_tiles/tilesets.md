@@ -71,7 +71,7 @@ forest/<model>/<level>/<x>_<y>.glb
 
 `<model>` is the model's file name without its extension (`broadleaf`), or `model-<index>` when it holds other characters than letters, digits, `_` and `-`. A name already taken, in any letter case, gets `-2`, `-3` and so on.
 
-Each model is a quadtree with `ADD` refinement. A tile draws at most `maxPerTile` instances: the ones with the lowest rank, a stable hash of the position, that its ancestors do not draw. Every level is therefore an even sample of the instances, and a closer level only adds instances. A tile's geometric error is the spacing of the instances drawn so far.
+Each model is a quadtree with `ADD` refinement. A tile draws at most `maxPerTile` instances: the ones with the lowest rank, a stable hash of the position, that its ancestors do not draw. Every level is therefore an even sample of the instances, and a closer level only adds instances. A tile's geometric error is the spacing of the instances drawn so far, and at least the size of the largest instance it leaves to its children. Points closer than about 2 cm to each other cannot be split into more tiles, so one tile may draw more than `maxPerTile` of them.
 
 ## Limits
 

@@ -24,6 +24,9 @@ pub struct PropertyColumn {
     /// characters, the empty one first, that no value is.
     #[serde(skip)]
     pub string_no_data: String,
+    /// The no data of a number column: the lowest number no value is.
+    #[serde(skip)]
+    pub number_no_data: f64,
 }
 
 /// The text of a value in a string column.
@@ -124,13 +127,17 @@ pub fn property_columns(
                 ));
             }
             let (mut present, mut numbers) = (0, 0);
-            // Lengths of the values that are runs of NUL characters.
+            // Lengths of the values that are runs of NUL characters, and the
+            // numbers near the lowest.
             let mut nul_runs: Vec<usize> = Vec::new();
+            let mut lowest: Vec<f64> = Vec::new();
             for &feature in instances {
                 let value = property_at(&properties[feature], source.keys());
                 if let Some(value) = value.filter(|v| !v.is_null()) {
                     present += 1;
-                    numbers += usize::from(value.as_f64().is_some_and(f64::is_finite));
+                    let number = value.as_f64().filter(|n| n.is_finite());
+                    numbers += usize::from(number.is_some());
+                    lowest.extend(number.filter(|&n| n < -1e307));
                     let text = string_text(&value);
                     if text.chars().all(|c| c == '\0') {
                         nul_runs.push(text.len());
@@ -138,6 +145,10 @@ pub fn property_columns(
                 }
             }
             let string_no_data = "\0".repeat((0..).find(|n| !nul_runs.contains(n)).unwrap_or(0));
+            let mut number_no_data = NUMBER_NO_DATA;
+            while lowest.contains(&number_no_data) {
+                number_no_data = number_no_data.next_up();
+            }
             let id = id.unwrap_or_else(|| {
                 let key = source.to_string();
                 if is_id(&key) && !taken.contains(&key) {
@@ -157,6 +168,7 @@ pub fn property_columns(
                 },
                 has_missing: present < instances.len(),
                 string_no_data,
+                number_no_data,
             })
         })
         .collect()
@@ -176,7 +188,7 @@ pub fn property_class(columns: &[PropertyColumn]) -> Value {
         }
         if column.has_missing {
             property["noData"] = match column.kind {
-                ColumnKind::Number => json!(NUMBER_NO_DATA),
+                ColumnKind::Number => json!(column.number_no_data),
                 ColumnKind::String => json!(column.string_no_data),
             };
         }
@@ -228,7 +240,7 @@ pub fn write_property_table(
                 let data: Vec<u8> = values
                     .flat_map(|v| {
                         let n = v.and_then(|v| v.as_f64()).filter(|n| n.is_finite());
-                        n.unwrap_or(NUMBER_NO_DATA).to_le_bytes()
+                        n.unwrap_or(column.number_no_data).to_le_bytes()
                     })
                     .collect();
                 json!({ "values": bin.view(&data, 8) })
@@ -321,6 +333,17 @@ mod tests {
         let columns = property_columns(&features, &[0, 1], None).unwrap();
         let class = property_class(&columns);
         assert_eq!(class["properties"]["name"]["noData"], json!("\u{0}"));
+    }
+
+    #[test]
+    fn a_real_number_is_not_read_as_no_data() {
+        let features: Vec<Map<String, Value>> = [json!({ "h": -f64::MAX }), json!({})]
+            .into_iter()
+            .map(|v| v.as_object().unwrap().clone())
+            .collect();
+        let columns = property_columns(&features, &[0, 1], None).unwrap();
+        let no_data = property_class(&columns)["properties"]["h"]["noData"].as_f64();
+        assert!(no_data.is_some_and(|n| n != -f64::MAX), "{no_data:?}");
     }
 
     #[test]

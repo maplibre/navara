@@ -243,6 +243,21 @@ fn a_tileset_of_one_tree_refines_while_the_tree_is_seen() {
 }
 
 #[test]
+fn a_mirrored_instance_still_has_a_region_around_it() {
+    // A negative size, as the material takes it: the instances draw
+    // mirrored.
+    let one = r#"{ "type": "FeatureCollection", "features": [
+        { "type": "Feature", "properties": {}, "geometry": { "type": "Point", "coordinates": [139.75, 35.68] } }
+    ]}"#;
+    let config: Config = serde_json::from_value(json!({ "url": "a.glb", "size": -10 })).unwrap();
+    let tiles = build_scatter_tiles(one, &[triangle_model()], &config).unwrap();
+    let root = json_file(&tiles, "tileset.json");
+    let r: Vec<f64> =
+        serde_json::from_value(root["root"]["boundingVolume"]["region"].clone()).unwrap();
+    assert!(r[0] < r[2] && r[1] < r[3] && r[4] < r[5], "{r:?}");
+}
+
+#[test]
 fn a_model_count_that_does_not_match_is_refused() {
     let config: Config = serde_json::from_value(json!({ "url": "a.glb" })).unwrap();
     assert!(build_scatter_tiles(&geojson(), &[], &config).is_err());

@@ -67,12 +67,15 @@ impl Builder<'_> {
         let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
         for &i in subtree {
             let t = self.instances[i];
-            let reach = (self.model.radius * self.scale[i] / EARTH_RADIUS).to_degrees();
+            // A negative size draws the model mirrored.
+            let scale = self.scale[i];
+            let reach = (self.model.radius * scale.abs() / EARTH_RADIUS).to_degrees();
             let reach_lng = reach / t.lat.to_radians().cos();
             (w, e) = (w.min(t.lng - reach_lng), e.max(t.lng + reach_lng));
             (s, n) = (s.min(t.lat - reach), n.max(t.lat + reach));
-            lo = lo.min(t.height);
-            hi = hi.max(t.height + self.model.height * self.scale[i]);
+            let top = t.height + self.model.height * scale;
+            lo = lo.min(t.height.min(top));
+            hi = hi.max(t.height.max(top));
         }
         // A reach past the antimeridian or a pole is cut at it.
         [
@@ -142,7 +145,7 @@ pub fn model_tileset(
         .collect();
     let extent: Vec<f64> = instances
         .iter()
-        .map(|t| t.size / model.height * model.height.max(2.0 * model.radius))
+        .map(|t| (t.size / model.height).abs() * model.height.max(2.0 * model.radius))
         .collect();
     let root = build_quadtree(
         &lng,
