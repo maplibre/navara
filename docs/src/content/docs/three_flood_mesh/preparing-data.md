@@ -3,7 +3,7 @@ title: Preparing Flood Data
 description: Converting each kind of flood simulation output into a series, with an example of each.
 sidebar:
   order: 5
-since: nightly
+since: 0.3.2
 ---
 
 `loadTimeSeriesFlood` reads a Zarr group of water-surface heights on a regular latitude/longitude grid. The `navara-flood-zarr` command writes that group from flood simulation output. This page goes through each kind of input with an example, from the source files to a series the viewer plays. The options themselves are listed in [Converters](../api/converters/).
@@ -32,11 +32,11 @@ What each one keeps differs:
 3. Run the command:
 
    ```sh
-   npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+   npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
    ```
 
 4. Read the report it prints (see [The Report](#the-report)) and tune the options if the grid, the frame count or the GPU memory is off.
-5. Serve the Zarr group as static files and load it with `loadTimeSeriesFlood({ url })`. The server must answer 404 for a chunk that is not there, as an empty chunk is not written. A single-page-app fallback that answers every path with a page breaks the loading.
+5. Serve the Zarr group as static files and load it with `loadTimeSeriesFlood({ url })`. The server must answer 404 for a chunk that is not there, as an empty chunk is not written; a bucket without list permission answers 403 instead (see [how it works](../how-it-works/)). A single-page-app fallback that answers every path with a page breaks the loading.
 
 ### The Report
 
@@ -262,7 +262,7 @@ Points without faces, such as cell centers exported without their mesh, are tria
 
 ## Rasters: Tsunami Grids
 
-Suppose a tsunami simulation writes netCDF grids on a 2 m grid in plane rectangular zone 6: one file per output step, every 10 s and named by the seconds since the earthquake, for the water level and for each component of the flow velocity, besides the static grids of the bathymetry and the buildings. The model counts its heights from a datum 1 m above T.P.:
+Suppose a tsunami simulation writes netCDF grids on a 2 m grid in plane rectangular zone 6: one file per output step, every 10 s and named by the seconds since the earthquake, for the water level and for each component of the flow velocity, besides the static grids of the bathymetry and the buildings. The model counts its heights from a datum 1 m above T.P., where the sea stands still before the tsunami:
 
 ```
 eta/eta_00000.nc    water level in m, missing where dry
@@ -272,35 +272,37 @@ bathymetry.nc       depth below the model's datum in m, negative on land
 buildings.nc        nonzero where buildings stand
 ```
 
-`ncdump -h` shows how a grid is laid out. A grid in netCDF-4 needs the `h5wasm` package (`npm install h5wasm`).
+`ncdump -h` shows how a grid is laid out. A grid in netCDF-4 needs the `h5wasm` package (`npm install h5wasm`). Classic netCDF (CDF-1 and CDF-2) is read without it, and CDF-5 is not read.
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  datumOffset: 1,
-  buildings: "buildings.nc",
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "datumOffset": 1,
+  "seaLevel": 1,
+  "buildings": "buildings.nc",
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "maxLevelError": 0.05,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
-- A module: the callback that turns the velocity rasters into `flow_east` and `flow_north` cannot be held in JSON. These two properties become the flow the waves drift with, and the flow speed is derived from them on load.
+- `properties`: the velocity rasters `u` and `v` are stored as `flow_east` and `flow_north`. These two properties become the flow the waves drift with, and the flow speed is derived from them on load. A module with a `properties` callback is needed only to compute a property, such as a component whose sign must be flipped.
 - `flow_east` and `flow_north`: the files rarely record which way each component counts. Check it against the model's documentation or by mass continuity: `dη/dt` correlates with `-div(h v)` only when the signs are right.
 - `resolution`: each 5 m cell averages the 2 m source cells within it. The level of a cell is the mean of its wet source cells.
 - `ground`, `groundScale` and `datumOffset`: the bathymetry is a depth below the model's datum, so it is negated, and both the ground and the levels are raised by 1 m to T.P. Check the datum of the levels with the model's documentation, as the files do not record it.
+- `seaLevel`: the sea is wet, so a depth counted from the ground would be the depth of the sea there, and the few meters of water on land would sit at the shallow end of a Depth heatmap. With the still sea surface, 1 m above T.P. as the raised levels count, the depth is stored above the ground on land and the sea is left without one, so a Depth heatmap shows the inundation on land only; `"seaDepth": "surface"` would store the depth above the sea surface there instead. Every cell whose ground is below the sea level is taken as the sea, so land below it, such as behind seawalls, is left without a depth too, and a warning counts those cells.
 - `buildings`: the model keeps the building cells dry. Leaving them out keeps a cell among buildings wet where its streets are.
 - `interval` and `maxLevelError`: a tsunami changes fast, so few steps interpolate within 5 cm. An `interval` of 20 s halves the frames and the GPU memory of steps every 10 s.
 

@@ -28,3 +28,6 @@ navara_property.workspace = true
 geozero.workspace = true
 prost.workspace = true
 rustc-hash.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

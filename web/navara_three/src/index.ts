@@ -35,6 +35,8 @@ import "@navaramap/engine-worker";
 import {
   initNavaraApi,
   degreeToRadian,
+  geodeticSurfaceNormal,
+  vector3ToGeodetic,
   type GeographicExtent,
 } from "@navaramap/three-api";
 import {
@@ -159,10 +161,7 @@ import {
   TAP_PIXEL_TOLERANCE,
 } from "./pick/pickHelper";
 import { TerrainPicker } from "./pick/pickTerrain";
-import {
-  cameraMoveBetween,
-  TerrainDistanceCache,
-} from "./pick/terrainDistance";
+import { TerrainSampleCache } from "./pick/terrainSample";
 import { AttributionPlugin, type AttributionPluginOptions } from "./plugins";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "./scene";
 import { ShadowMapViewers } from "./ShadowMapViewers";
@@ -1100,6 +1099,8 @@ export default class ThreeView<
     reportFeatureGpuBytes: (bits, bytes) => {
       this._core?.reportFeatureGpuBytes(bits, bytes);
     },
+    reportFeatureIds: (bits, ids) =>
+      this._core?.reportFeatureIds(bits, ids) ?? false,
     readAllBatchedProperties: (featureSetId, f) =>
       this._core?.readAllBatchedProperties(featureSetId, f),
     readFilteredBatchedProperties: (featureSetId, keys, f) =>
@@ -1929,17 +1930,13 @@ export default class ThreeView<
 
     if (!isWorker()) {
       // Input deltas are scaled by the distance to whatever is under the
-      // screen center; served from a cache so wheel bursts don't each block
-      // on a GPU readback.
-      const terrainDistance = new TerrainDistanceCache(
-        () => {
-          const pos = this.pickDepthPosition(...this._viewportCenter());
-          return pos ? this._camera.raw.position.distanceTo(pos) : null;
-        },
+      // screen center; served from a cache so wheel bursts and two-finger
+      // moves don't each block on a GPU readback.
+      const terrainSample = new TerrainSampleCache(
+        () =>
+          this.pickDepthPosition(...this._viewportCenter())?.toArray() ?? null,
         async () => {
           const [x, y] = this._viewportCenter();
-          // Measured from where the camera was when the depth was read.
-          const from = this._camera.raw.position.clone();
           const pos = await this._terrainPicker.pickAsync(
             x,
             y,
@@ -1947,15 +1944,26 @@ export default class ThreeView<
             this.depthTexture,
             this._camera.raw,
           );
-          return pos ? from.distanceTo(pos) : null;
+          return pos?.toArray() ?? null;
         },
-        () => this._camera.raw.matrixWorld.clone(),
-        (pose) => cameraMoveBetween(pose, this._camera.raw.matrixWorld),
+        () => this._camera.raw.matrixWorld,
+        {
+          // Collision detection lifts the camera up its geodetic normal.
+          lift: {
+            up: ([x, y, z]) => {
+              const n = geodeticSurfaceNormal(
+                vector3ToGeodetic(new Vector3(x, y, z)),
+              );
+              return [n.x, n.y, n.z];
+            },
+            near: () => this._camera.raw.near,
+          },
+        },
       );
       this._eventDisposer = registerInputEvents(
         this._core,
         this._renderer.domElement,
-        () => terrainDistance.get(),
+        () => terrainSample.get(),
         () => this._camera._isZoomEnabled(),
         () =>
           this._camera._isZoomEnabled() &&

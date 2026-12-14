@@ -73,6 +73,8 @@ const createModel = (
       emissiveIntensity?: number;
     };
     featureIdTextures?: ReadonlyMap<Mesh, FeatureIdTextureSource>;
+    /** `feature_id_sets` JSON of the engine's model mesh. */
+    featureIdSets?: string;
   } = {},
 ) => {
   const scene = new Group();
@@ -92,6 +94,7 @@ const createModel = (
     batchLength: BATCH_LENGTH,
     batchIds: new Uint32Array([10, 11]),
     dataSize: 1,
+    featureIdSets: options.featureIdSets,
   };
   return new ModelMesh(
     ctx,
@@ -402,5 +405,20 @@ describe("ModelMesh transitions", () => {
       );
       expect(onChange.mock.calls).toEqual([[true], [false]]);
     });
+  });
+});
+
+describe("ModelMesh content", () => {
+  it("lists the feature ID sets the engine reports", () => {
+    const sets = [
+      { label: "building", featureCount: 3 },
+      { label: "featureId_1", featureCount: 10 },
+    ];
+    const model = createModel([batchedMesh()], {
+      featureIdSets: JSON.stringify(sets),
+    });
+
+    expect(model.content?.featureIdSets).toEqual(sets);
+    expect(createModel([batchedMesh()]).content?.featureIdSets).toBeUndefined();
   });
 });

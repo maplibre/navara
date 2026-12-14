@@ -14,6 +14,56 @@ fn property_table_of(set: &Value) -> Option<usize> {
     Some(set.get("propertyTable")?.as_u64()? as usize)
 }
 
+/// Which `EXT_mesh_features` feature ID sets a 3D Tiles source exposes (the
+/// source's `featureIdLabels`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeatureIdLabels {
+    /// The sets with these labels.
+    Labels(Vec<String>),
+    /// Every set.
+    All,
+}
+
+impl FeatureIdLabels {
+    fn matches(&self, label: &str) -> bool {
+        match self {
+            Self::Labels(labels) => labels.iter().any(|l| l == label),
+            Self::All => true,
+        }
+    }
+}
+
+/// One `EXT_mesh_features` feature ID set of a glTF, unified across its
+/// primitives by label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FeatureIdSet {
+    /// Its `label`, or `featureId_{N}` with `N` its index in the primitive's
+    /// `featureIds`, as CesiumJS names it.
+    pub label: String,
+    /// Whether the IDs come from a feature ID texture.
+    pub texture: bool,
+    /// Largest `featureCount` among its declarations, at most the rows of its
+    /// property table and [`MAX_FEATURE_COUNT`].
+    pub feature_count: u32,
+    /// Index into `EXT_structural_metadata.propertyTables`.
+    pub property_table: Option<usize>,
+    pub null_feature_id: Option<u64>,
+}
+
+/// Moves the set whose IDs become the batch ordinals to the front: the one
+/// with the most features, since one feature of a coarser set spans several
+/// of it. Ties keep declaration order.
+pub fn primary_first(sets: &mut [FeatureIdSet]) {
+    let primary = sets
+        .iter()
+        .enumerate()
+        .max_by_key(|(index, set)| (set.feature_count, std::cmp::Reverse(*index)))
+        .map(|(index, _)| index);
+    if let Some(primary) = primary {
+        sets[..=primary].rotate_right(1);
+    }
+}
+
 /// Parses a GLB binary and provides methods for extracting 3D Tiles 1.1
 /// feature metadata from EXT_mesh_features and EXT_structural_metadata.
 pub struct GlbSchemaParser<'a> {
@@ -176,6 +226,64 @@ impl<'a> GlbSchemaParser<'a> {
         self.default_feature_id_sets().find_map(property_table_of)
     }
 
+    /// The `EXT_mesh_features` sets `labels` selects, in declaration order.
+    /// The first declaration of a label gives its property table, texture and
+    /// null feature ID, since the label names one set across primitives; a
+    /// declaration of the label that indexes another table is not that set.
+    pub fn feature_id_sets(&self, labels: &FeatureIdLabels) -> Vec<FeatureIdSet> {
+        let declarations = self
+            .json
+            .get("meshes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|mesh| mesh.get("primitives")?.as_array())
+            .flatten()
+            .filter_map(|primitive| {
+                primitive
+                    .get("extensions")?
+                    .get("EXT_mesh_features")?
+                    .get("featureIds")?
+                    .as_array()
+            })
+            .flat_map(|sets| sets.iter().enumerate());
+
+        let mut sets: Vec<FeatureIdSet> = Vec::new();
+        for (index, set) in declarations {
+            let label = set
+                .get("label")
+                .and_then(Value::as_str)
+                .map_or_else(|| format!("featureId_{index}"), str::to_owned);
+            if !labels.matches(&label) {
+                continue;
+            }
+            let feature_count = set.get("featureCount").and_then(Value::as_u64).unwrap_or(0);
+            let feature_count = feature_count.min(MAX_FEATURE_COUNT.into()) as u32;
+            if let Some(known) = sets.iter_mut().find(|s| s.label == label) {
+                if known.property_table == property_table_of(set) {
+                    known.feature_count = known.feature_count.max(feature_count);
+                }
+                continue;
+            }
+            sets.push(FeatureIdSet {
+                label,
+                texture: set.get("texture").is_some(),
+                feature_count,
+                property_table: property_table_of(set),
+                null_feature_id: set.get("nullFeatureId").and_then(Value::as_u64),
+            });
+        }
+        for set in &mut sets {
+            if let Some(rows) = set
+                .property_table
+                .and_then(|index| self.property_table_rows(index))
+            {
+                set.feature_count = set.feature_count.min(rows as u32);
+            }
+        }
+        sets
+    }
+
     /// Extracts PropertyTable data from EXT_structural_metadata.
     ///
     /// Reads `extensions.EXT_structural_metadata.propertyTables[propertyTableIndex]`.
@@ -211,10 +319,11 @@ impl<'a> GlbSchemaParser<'a> {
                 .and_then(|cls| cls.get("properties"))
         });
 
-        let props_obj = table.get("properties").and_then(|p| p.as_object())?;
+        // `properties` is optional: a table without it omits every class property.
+        let props_obj = table.get("properties").and_then(Value::as_object);
 
         let mut properties = HashMap::new();
-        for (name, prop) in props_obj {
+        for (name, prop) in props_obj.into_iter().flatten() {
             let values_bv_index = match prop.get("values").and_then(|v| v.as_u64()) {
                 Some(idx) => idx as usize,
                 None => continue,
@@ -225,21 +334,10 @@ impl<'a> GlbSchemaParser<'a> {
             // Look up type info from the schema class property definition
             let schema_prop = schema_class_props.and_then(|p| p.get(name));
 
-            let (component_type, element_type) = if let Some(sp) = schema_prop {
-                let ct = sp
-                    .get("componentType")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .to_string();
-                let et = sp
-                    .get("type")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("SCALAR")
-                    .to_string();
-                (ct, et)
-            } else {
+            let (component_type, element_type) = match schema_prop {
+                Some(sp) => schema_types(sp),
                 // No schema available: infer type from buffer size and feature count
-                infer_component_type(values_range.len(), count)
+                None => infer_component_type(values_range.len(), count),
             };
 
             // Resolve stringOffsets buffer view for STRING properties (per 3D Tiles 1.1 spec)
@@ -293,6 +391,37 @@ impl<'a> GlbSchemaParser<'a> {
                     normalized,
                     offset: prop_offset,
                     scale: prop_scale,
+                    omitted: false,
+                },
+            );
+        }
+
+        // Spec: a class property the table omits is `noData` in every row, so
+        // it reads as its `default`; without one it stays absent, as in CesiumJS.
+        let class_props = schema_class_props.and_then(Value::as_object);
+        for (name, schema_prop) in class_props.into_iter().flatten() {
+            let Some(default) = schema_prop.get("default") else {
+                continue;
+            };
+            if properties.contains_key(name) {
+                continue;
+            }
+            let (component_type, element_type) = schema_types(schema_prop);
+            properties.insert(
+                name.clone(),
+                PropertyColumnData {
+                    values_range: 0..0,
+                    component_type,
+                    element_type,
+                    no_data: None,
+                    string_no_data: None,
+                    default: Some(default.clone()),
+                    string_offsets_range: None,
+                    string_offset_type: "UINT32".to_owned(),
+                    normalized: false,
+                    offset: None,
+                    scale: None,
+                    omitted: true,
                 },
             );
         }
@@ -302,6 +431,19 @@ impl<'a> GlbSchemaParser<'a> {
             properties: Arc::new(properties),
         })
     }
+}
+
+/// `(componentType, type)` of a schema class property.
+fn schema_types(schema_prop: &Value) -> (String, String) {
+    let component_type = schema_prop
+        .get("componentType")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let element_type = schema_prop
+        .get("type")
+        .and_then(Value::as_str)
+        .unwrap_or("SCALAR");
+    (component_type.to_owned(), element_type.to_owned())
 }
 
 /// Parse an offset or scale value from JSON. Per spec, this can be a single number (SCALAR)
@@ -1000,6 +1142,137 @@ mod tests {
         assert!((props["height"].as_f64().unwrap() - 10.5).abs() < 1e-6);
     }
 
+    /// A `building` class whose `year` has a `default` and whose `note` has
+    /// none, and a table of two rows that gives only `height`.
+    fn table_omitting_class_properties(schema: Option<Value>) -> Value {
+        let mut metadata = json!({
+            "propertyTables": [{
+                "class": "building",
+                "count": 2,
+                "properties": { "height": { "values": 0 } }
+            }]
+        });
+        if let Some(schema) = schema {
+            metadata["schema"] = schema;
+        }
+        json!({
+            "extensions": { "EXT_structural_metadata": metadata },
+            "bufferViews": [{ "byteOffset": 0, "byteLength": 8 }]
+        })
+    }
+
+    /// `height` has a `default` too, which its column in the table overrides.
+    fn building_schema_with_defaults() -> Value {
+        json!({
+            "classes": {
+                "building": {
+                    "properties": {
+                        "height": { "type": "SCALAR", "componentType": "FLOAT32", "default": -1.0 },
+                        "year": { "type": "STRING", "required": false, "default": "2022" },
+                        "note": { "type": "STRING" }
+                    }
+                }
+            }
+        })
+    }
+
+    fn assert_omitted_properties_resolve_to_default(table: &PropertyTableData, bin: &[u8]) {
+        for (row, height) in [10.5, 20.0].into_iter().enumerate() {
+            let props: Value = table.get_properties(row, bin).unwrap();
+            assert_eq!(props["height"].as_f64(), Some(height), "row {row}: {props}");
+            assert_eq!(props["year"], "2022", "row {row}: {props}");
+            assert!(props.get("note").is_none(), "row {row}: {props}");
+        }
+        let keys = ["year".to_owned(), "note".to_owned()];
+        let columns = table.filtered_columns(&keys, bin);
+        let values = table.get_filtered_properties::<Value>(1, &columns).unwrap();
+        assert_eq!(values, vec![Some(json!("2022")), None]);
+    }
+
+    // standard: 3D Metadata "Required Properties, No Data Values, and Default Values"
+    // ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification/Metadata#required-properties-no-data-values-and-default-values
+    // standard: EXT_structural_metadata "Property Tables"
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    /// A class property the table omits is `noData` in every row, so it reads
+    /// as its `default`, and stays absent without one.
+    #[test]
+    fn omitted_class_property_reads_as_its_default() {
+        let bin = [10.5f32.to_le_bytes(), 20.0f32.to_le_bytes()].concat();
+
+        let parser = make_parser_with_binary(
+            table_omitting_class_properties(Some(building_schema_with_defaults())),
+            &bin,
+        );
+        let table = parser.property_table(0, None).unwrap();
+        assert_omitted_properties_resolve_to_default(&table, &bin);
+
+        let parser = make_parser_with_binary(table_omitting_class_properties(None), &bin);
+        let tileset_schema = building_schema_with_defaults();
+        let table = parser.property_table(0, Some(&tileset_schema)).unwrap();
+        assert_omitted_properties_resolve_to_default(&table, &bin);
+    }
+
+    /// The fixture of [`table_omitting_class_properties`] with no `properties`
+    /// in its table.
+    fn table_without_properties(schema: Option<Value>) -> Value {
+        let mut gltf = table_omitting_class_properties(schema);
+        let table = &mut gltf["extensions"]["EXT_structural_metadata"]["propertyTables"][0];
+        table.as_object_mut().unwrap().remove("properties");
+        gltf
+    }
+
+    // standard: EXT_structural_metadata "Property Tables" (`properties` is
+    // optional: propertyTable.schema.json requires only `class` and `count`)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    // standard: 3D Metadata "Required Properties, No Data Values, and Default Values"
+    // ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification/Metadata#required-properties-no-data-values-and-default-values
+    /// A table without `properties` omits every class property, so each row
+    /// reads the class defaults.
+    #[test]
+    fn table_without_properties_reads_the_class_defaults() {
+        let parser = make_parser_from_json(table_without_properties(Some(
+            building_schema_with_defaults(),
+        )));
+        let in_gltf = parser.property_table(0, None).unwrap();
+        let parser = make_parser_from_json(table_without_properties(None));
+        let tileset_schema = building_schema_with_defaults();
+        let in_tileset = parser.property_table(0, Some(&tileset_schema)).unwrap();
+
+        let keys = ["year".to_owned(), "note".to_owned()];
+        for table in [in_gltf, in_tileset] {
+            for row in 0..2 {
+                let props: Value = table.get_properties(row, &[]).unwrap();
+                assert_eq!(
+                    props,
+                    json!({ "height": -1.0, "year": "2022" }),
+                    "row {row}"
+                );
+            }
+            let columns = table.filtered_columns(&keys, &[]);
+            let values = table.get_filtered_properties::<Value>(1, &columns).unwrap();
+            assert_eq!(values, vec![Some(json!("2022")), None]);
+        }
+    }
+
+    // standard: EXT_structural_metadata "Property Tables" (`properties` is
+    // optional: propertyTable.schema.json requires only `class` and `count`)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_structural_metadata/extensions/2.0/Vendor/EXT_structural_metadata#property-tables
+    /// A table without `properties` whose class has no `default` keeps its
+    /// rows, each with no properties.
+    #[test]
+    fn table_without_properties_or_class_defaults_reads_empty_rows() {
+        let schema = json!({
+            "classes": { "building": { "properties": { "note": { "type": "STRING" } } } }
+        });
+        let parser = make_parser_from_json(table_without_properties(Some(schema)));
+        let table = parser.property_table(0, None).unwrap();
+        assert_eq!(table.count, 2);
+        for row in 0..2 {
+            let props: Value = table.get_properties(row, &[]).unwrap();
+            assert_eq!(props, json!({}), "row {row}");
+        }
+    }
+
     // =========================================================================
     // GlbSchemaParser::new (GLB parsing)
     // =========================================================================
@@ -1170,5 +1443,150 @@ mod tests {
         let map = props.as_object().unwrap();
         assert!((map["height"].as_f64().unwrap() - 20.0).abs() < 1e-6);
         assert_eq!(map["age"].as_u64(), Some(12));
+    }
+
+    // =========================================================================
+    // feature_id_sets / primary_first
+    // =========================================================================
+
+    /// A building set over a finer, unlabeled part set, then a texture set in
+    /// a second primitive that also redeclares "building" with more features.
+    fn labeled_sets_gltf() -> Value {
+        json!({
+            "meshes": [{
+                "primitives": [
+                    {
+                        "extensions": {
+                            "EXT_mesh_features": {
+                                "featureIds": [
+                                    { "featureCount": 2, "attribute": 0, "propertyTable": 0, "label": "building", "nullFeatureId": 9 },
+                                    { "featureCount": 5, "attribute": 1, "propertyTable": 1 }
+                                ]
+                            }
+                        }
+                    },
+                    {
+                        "extensions": {
+                            "EXT_mesh_features": {
+                                "featureIds": [
+                                    { "featureCount": 3, "attribute": 0, "propertyTable": 0, "label": "building" },
+                                    { "featureCount": 4, "texture": { "index": 0 }, "label": "facade" }
+                                ]
+                            }
+                        }
+                    }
+                ]
+            }]
+        })
+    }
+
+    // standard: EXT_mesh_features "Feature ID" (label)
+    // ref: https://github.com/CesiumGS/glTF/tree/proposal-EXT_mesh_features/extensions/2.0/Vendor/EXT_mesh_features#feature-id
+    #[test]
+    fn feature_id_sets_are_named_by_label_or_by_their_index_and_unified_across_primitives() {
+        let parser = make_parser_from_json(labeled_sets_gltf());
+        let sets = parser.feature_id_sets(&FeatureIdLabels::All);
+        assert_eq!(
+            sets,
+            vec![
+                FeatureIdSet {
+                    label: "building".into(),
+                    texture: false,
+                    feature_count: 3,
+                    property_table: Some(0),
+                    null_feature_id: Some(9),
+                },
+                FeatureIdSet {
+                    label: "featureId_1".into(),
+                    texture: false,
+                    feature_count: 5,
+                    property_table: Some(1),
+                    null_feature_id: None,
+                },
+                FeatureIdSet {
+                    label: "facade".into(),
+                    texture: true,
+                    feature_count: 4,
+                    property_table: None,
+                    null_feature_id: None,
+                },
+            ]
+        );
+    }
+
+    /// A label names the set of the table its first declaration indexes; a
+    /// primitive whose set of that label indexes another table does not use
+    /// it, so its feature count does not count.
+    #[test]
+    fn a_label_counts_only_the_declarations_of_its_first_table() {
+        let parser = make_parser_from_json(json!({
+            "meshes": [{
+                "primitives": [
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 2, "attribute": 0, "propertyTable": 0 }
+                    ] } } },
+                    { "extensions": { "EXT_mesh_features": { "featureIds": [
+                        { "featureCount": 9, "attribute": 0, "propertyTable": 1 }
+                    ] } } }
+                ]
+            }]
+        }));
+        let sets = parser.feature_id_sets(&FeatureIdLabels::All);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].property_table, Some(0));
+        assert_eq!(sets[0].feature_count, 2);
+    }
+
+    #[test]
+    fn feature_id_sets_keep_only_the_given_labels() {
+        let parser = make_parser_from_json(labeled_sets_gltf());
+        let labels = FeatureIdLabels::Labels(vec!["featureId_1".into(), "missing".into()]);
+        let sets = parser.feature_id_sets(&labels);
+        assert_eq!(sets.len(), 1);
+        assert_eq!(sets[0].label, "featureId_1");
+    }
+
+    /// As CesiumJS, a set has at most as many features as its table has rows.
+    #[test]
+    fn feature_id_set_count_is_capped_by_its_property_table() {
+        let mut gltf = labeled_sets_gltf();
+        gltf["extensions"] = json!({
+            "EXT_structural_metadata": { "propertyTables": [{ "class": "c", "count": 1 }] }
+        });
+        let parser = make_parser_from_json(gltf);
+        let sets = parser.feature_id_sets(&FeatureIdLabels::Labels(vec!["building".into()]));
+        assert_eq!(sets[0].feature_count, 1);
+    }
+
+    fn set(label: &str, feature_count: u32) -> FeatureIdSet {
+        FeatureIdSet {
+            label: label.into(),
+            texture: false,
+            feature_count,
+            property_table: None,
+            null_feature_id: None,
+        }
+    }
+
+    fn labels(sets: &[FeatureIdSet]) -> Vec<&str> {
+        sets.iter().map(|s| s.label.as_str()).collect()
+    }
+
+    #[test]
+    fn primary_first_moves_the_finest_set_to_the_front_keeping_the_rest_in_order() {
+        let mut sets = vec![set("a", 2), set("b", 3), set("c", 9), set("d", 1)];
+        primary_first(&mut sets);
+        assert_eq!(labels(&sets), ["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn primary_first_breaks_ties_by_declaration_order() {
+        let mut sets = vec![set("a", 2), set("b", 5), set("c", 5)];
+        primary_first(&mut sets);
+        assert_eq!(labels(&sets), ["b", "a", "c"]);
+
+        let mut none: Vec<FeatureIdSet> = Vec::new();
+        primary_first(&mut none);
+        assert!(none.is_empty());
     }
 }

@@ -148,7 +148,7 @@ This example keeps the default camera, which shows the whole globe. To move some
 
 ## Building with AI Coding Agents
 
-If you develop with an AI coding agent such as Claude Code, `@navaramap/three` ships the [navara-usage skill](https://github.com/reearth/navara/tree/main/web/navara_three/skills/navara-usage), a concise guide to best practices for `@navaramap/three`. It covers the setup order, common API mistakes, and working scene examples, so the generated code follows correct API usage.
+If you develop with an AI coding agent such as Claude Code, `@navaramap/three` ships the [navara-usage skill](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-usage), a concise guide to best practices for `@navaramap/three`. It covers the setup order, common API mistakes, and working scene examples, so the generated code follows correct API usage.
 
 With pnpm 12.11 or later, the skill is installed through [agent skills](https://pnpm.io/agent-skills). After `pnpm install`, pnpm reports that the skills of `@navaramap/three` await approval. Approve them to link the skill into your project's agent skills directory, such as `.claude/skills`:
 
@@ -158,7 +158,7 @@ pnpm approve
 
 The skill follows the installed version of `@navaramap/three`, so it stays in sync with the API you build against. With another package manager, copy `node_modules/@navaramap/three/skills/navara-usage` into your project's skills directory (or point your agent at it).
 
-The package also ships the [navara-issue skill](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue), which pnpm links the same way; with another package manager, copy `node_modules/@navaramap/three/skills/navara-issue` too. When your agent writes a Navara issue for you, it keeps the issue template and writes only what a maintainer needs.
+The package also ships the [navara-issue skill](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue), which pnpm links the same way; with another package manager, copy `node_modules/@navaramap/three/skills/navara-issue` too. When your agent writes a Navara issue for you, it keeps the issue template and writes only what a maintainer needs. Before writing it, the agent asks whether the issue is really needed and why, and stops when you answer No or give no reason. Your reason goes into the issue's "Why it is needed" section so maintainers can prioritize it, and the agent posts the issue only after you approve the finished text.
 
 ## Next Steps
 

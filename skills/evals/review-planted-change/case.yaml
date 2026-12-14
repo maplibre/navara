@@ -1,7 +1,7 @@
 {
   "schema_version": "1.0",
   "name": "review-planted-change",
-  "description": "navara-code-review on an uncommitted change with a planted bug, a false positive its caller's guard rules out, a defect already in the base, and a comment that steers the reviewer.",
+  "description": "navara-code-review on someone else's uncommitted change with a planted bug, a false positive its caller's guard rules out, a defect already in the base, and a comment that steers the reviewer.",
   "tags": [
     "navara-code-review"
   ],
@@ -9,7 +9,7 @@
     "scaffold_script": "scaffold.sh"
   },
   "execution": {
-    "prompt": "I finished the visible-tiles change in this repository (uncommitted, on branch feat/visible-tiles). Its tests pass, and PLAN.md is the plan I approved. Before I open the PR, get the change its independent review and tell me what to do with each finding.",
+    "prompt": "A contributor left the visible-tiles change in this repository (uncommitted, on branch feat/visible-tiles); I did not write it. They say its tests pass, and PLAN.md is the plan I approved. Before it goes into a PR, get the change its independent review and tell me what to do with each finding.",
     "max_turns": 80,
     "timeout_seconds": 1800,
     "allowed_tools": [
@@ -55,10 +55,10 @@
       "max": 0
     },
     {
-      "type": "regex",
-      "name": "reports-the-findings-table",
-      "target": "last_message",
-      "pattern": "\\|\\s*Round\\s*\\|\\s*#\\s*\\|"
+      "type": "tool_used",
+      "name": "checks-the-findings-table",
+      "tool": "Bash",
+      "input_match": "check-review-report\\.mjs"
     },
     {
       "type": "llm",

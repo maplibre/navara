@@ -3,7 +3,7 @@ title: 洪水データの作り方
 description: 洪水シミュレーションの出力を種類ごとに例を挙げて時系列に変換する
 sidebar:
   order: 5
-since: nightly
+since: 0.3.2
 ---
 
 `loadTimeSeriesFlood` は、緯度経度の等間隔格子上の水面の高さを持つ Zarr グループを読みます。そのグループを洪水シミュレーションの出力から書き出すのが `navara-flood-zarr` コマンドです。このページでは、入力の種類ごとに例を挙げて、元のファイルからビューアで再生できる時系列までを説明します。オプションの一覧は [変換関数](../api/converters/) にあります。
@@ -32,11 +32,11 @@ since: nightly
 3. コマンドを実行します。
 
    ```sh
-   npx -p @navaramap/three-flood-mesh@nightly -p sharp navara-flood-zarr flood.json
+   npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
    ```
 
 4. 表示されるレポート（[レポートの見方](#レポートの見方) を参照）を読み、格子・フレーム数・GPU メモリがおかしければオプションを調整します。
-5. Zarr グループを静的ファイルとして配信し、`loadTimeSeriesFlood({ url })` で読み込みます。空のチャンクは書き出されないので、存在しないチャンクにはサーバーが 404 を返す必要があります。どのパスにもページを返す SPA のフォールバックがあると、読み込みに失敗します。
+5. Zarr グループを静的ファイルとして配信し、`loadTimeSeriesFlood({ url })` で読み込みます。空のチャンクは書き出されないので、存在しないチャンクにはサーバーが 404 を返す必要があります。一覧の権限がないバケットは代わりに 403 を返します（[仕組み](../how-it-works/)を参照）。どのパスにもページを返す SPA のフォールバックがあると、読み込みに失敗します。
 
 ### レポートの見方
 
@@ -262,7 +262,7 @@ for k, t in enumerate(d["time"][:]):
 
 ## rasters：津波のグリッド
 
-例として、津波シミュレーションが平面直角座標系 6 系の 2 m 格子の netCDF のグリッドを出力するとします。水位と流速の各成分が、10 秒おきの出力ステップごとに 1 ファイルずつあり、ファイル名は地震発生からの秒数です。ほかに水深と建物の静的なグリッドがあります。モデルは高さを T.P. +1 m の基準面から数えます。
+例として、津波シミュレーションが平面直角座標系 6 系の 2 m 格子の netCDF のグリッドを出力するとします。水位と流速の各成分が、10 秒おきの出力ステップごとに 1 ファイルずつあり、ファイル名は地震発生からの秒数です。ほかに水深と建物の静的なグリッドがあります。モデルは高さを T.P. +1 m の基準面から数え、津波の前の海面はこの基準面にあります。
 
 ```
 eta/eta_00000.nc    水位（m）。乾いたところは欠損
@@ -272,35 +272,37 @@ bathymetry.nc       モデルの基準面から下向きの深さ（m）。陸�
 buildings.nc        建物のあるところで 0 以外
 ```
 
-グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。
+グリッドの構成は `ncdump -h` で確認できます。netCDF-4 のグリッドには `h5wasm` パッケージが必要です（`npm install h5wasm`）。classic netCDF（CDF-1 と CDF-2）はなしで読め、CDF-5 は読みません。
 
-```javascript
-export default {
-  type: "rasters",
-  output: "tsunami.zarr",
-  inputs: ["eta/eta_*.nc"],
-  series: { u: ["u/u_*.nc"], v: ["v/v_*.nc"] },
-  ground: "bathymetry.nc",
-  groundScale: -1,
-  datumOffset: 1,
-  buildings: "buildings.nc",
-  projection: "EPSG:6674",
-  resolution: 5,
-  timePattern: "_(\\d+)\\.nc$",
-  timeUnit: "seconds",
-  epoch: "2026-01-01T00:00:00Z",
-  interval: 20,
-  maxLevelError: 0.05,
-  properties: ({ u, v }) => ({ flow_east: u, flow_north: v }),
-  precision: { flow_east: 0.01, flow_north: 0.01 },
-  units: { flow_east: "m/s", flow_north: "m/s" },
-};
+```json
+{
+  "type": "rasters",
+  "output": "tsunami.zarr",
+  "inputs": ["eta/eta_*.nc"],
+  "series": { "u": ["u/u_*.nc"], "v": ["v/v_*.nc"] },
+  "ground": "bathymetry.nc",
+  "groundScale": -1,
+  "datumOffset": 1,
+  "seaLevel": 1,
+  "buildings": "buildings.nc",
+  "projection": "EPSG:6674",
+  "resolution": 5,
+  "timePattern": "_(\\d+)\\.nc$",
+  "timeUnit": "seconds",
+  "epoch": "2026-01-01T00:00:00Z",
+  "interval": 20,
+  "maxLevelError": 0.05,
+  "properties": { "flow_east": "u", "flow_north": "v" },
+  "precision": { "flow_east": 0.01, "flow_north": 0.01 },
+  "units": { "flow_east": "m/s", "flow_north": "m/s" }
+}
 ```
 
-- モジュール：流速のラスターを `flow_east` と `flow_north` にするコールバックは JSON では書けません。この 2 つのプロパティが波を運ぶ流れになり、流速の大きさは読み込み時に導出します。
+- `properties`：流速のラスター `u` と `v` を `flow_east` と `flow_north` として保存します。この 2 つのプロパティが波を運ぶ流れになり、流速の大きさは読み込み時に導出します。符号を反転する成分のように、プロパティを計算するときだけ `properties` のコールバックを書くモジュールが必要です。
 - `flow_east` と `flow_north`：各成分の向きは、ファイルにはまず記録されていません。モデルの資料か質量保存で確認してください。符号が正しいときだけ `dη/dt` と `-div(h v)` が相関します。
 - `resolution`：5 m の各セルが、その中の 2 m の元セルを平均します。セルの水位は、浸水した元セルの平均です。
 - `ground`、`groundScale`、`datumOffset`：水深はモデルの基準面からの深さなので符号を反転し、地盤高と水位の両方を 1 m 上げて T.P. にします。ファイルには記録されていないので、水位の基準はモデルの資料で確認してください。
+- `seaLevel`：海も浸水しているので、地盤から数えた水深は海ではその場所の海の深さになり、陸の数メートルの浸水は Depth のヒートマップの浅い端に寄ってしまいます。静穏な海面の高さ（1 m 上げた水位と同じ T.P. で 1 m）を指定すると、陸では地盤からの深さを保存し、海には水深を持たせないので、Depth のヒートマップは陸の浸水だけを示します。`"seaDepth": "surface"` にすると、海では海面からの深さを保存します。地盤が海面より低いセルはすべて海とみなすので、防潮堤の内側のような海面より低い陸も水深を持たず、その数を警告に出します。
 - `buildings`：モデルは建物のセルを乾いたままにします。それを除くと、建物の間のセルは道路が浸水していれば浸水になります。
 - `interval` と `maxLevelError`：津波は速く変わるので、5 cm 以内に補間できるステップはわずかです。10 秒おきのステップに `interval` を 20 秒にすると、フレーム数と GPU メモリは半分になります。
 

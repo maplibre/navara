@@ -33,7 +33,7 @@
     "@navaramap/three": "workspace:*"
   },
   "dependencies": {
-    "@maplibre/maplibre-gl-style-spec": "26.9.0",
+    "@maplibre/maplibre-gl-style-spec": "27.0.0",
     "@navaramap/core": "workspace:*",
     "@navaramap/engine": "workspace:*",
     "@navaramap/three-plugins": "workspace:*",

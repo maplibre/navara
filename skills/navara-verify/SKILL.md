@@ -82,7 +82,12 @@ it `n/a: <reason>`; do not drop it silently.
    sources ([references/spec-sources.md](references/spec-sources.md)) of
    the standard specs involved, and the existing tests and models of the
    systems the change touches. A spec missing from spec-sources gets a row
-   in this change. The plan names what it read.
+   in this change. For a standard spec, look up the reference
+   implementation's unit tests for the feature: the cases ported from them
+   are conformance tests
+   ([references/test-selection.md](references/test-selection.md)), each set
+   a criterion row with the cases left out and why. The plan names what it
+   read.
 3. List assumptions and what is out of scope.
 4. List the **open decisions**: each design choice the user owns (public API
    shape, what a test should expect, trade-offs between criteria), with the
@@ -110,8 +115,10 @@ it `n/a: <reason>`; do not drop it silently.
    it later shows up as a deviation.
 
    Under it, `Read:` lists the spec-sources rows, support table rows,
-   tests and models and, when an option changes the public API,
-   api-design.md sections the plan relied on.
+   tests and models, the reference implementation's unit tests for the
+   feature (files at a pinned commit, or `reference tests: none, <why>`)
+   and, when an option changes the public API, api-design.md sections the
+   plan relied on.
 6. **Present the plan and end the turn**, written in the language the user
    writes in. Do not start stage 2 until the user approves it in a later
    message. A delegated agent whose brief says the
@@ -175,6 +182,7 @@ it `n/a: <reason>`; do not drop it silently.
 - Run the edit loop, then the change loop, of
   [references/iteration.md](references/iteration.md): focused tests, then
   the affected set at a fixed seed. Heavy runs wait for stage 4.
+- Once the change loop passes, start the review (stage 5) before stage 4.
 
 ### 4. Final verification — narrowest and cheapest first
 
@@ -214,9 +222,12 @@ fix" says.
 
 ### 5. Independent review
 
-Once stage 4 passes, get a review from a fresh context and act on every
-finding (navara-code-review). Fixes go back through the edit and change
-loops; a finding that needs a decision goes to the user.
+Once stage 3 passes, start a review from a fresh context in the
+background and run stage 4 while it reviews; act on every finding
+(navara-code-review, "When"). Fixes go back through the edit and change
+loops, and the final loop reruns as navara-code-review "When" says; a
+finding that
+needs a decision goes to the user.
 
 ### 6. Report
 
@@ -255,8 +266,8 @@ was done about it.
 ## Reviewing a change
 
 For a diff in progress or a PR, check it against the stages it should have
-passed. Before running anything of a diff you did not write, run the
-preflight of navara-code-review ("Before running or reading the change"):
+passed. Before running anything of a diff someone else wrote (who counts:
+navara-code-review step 0), run the preflight of navara-code-review ("Before running or reading the change"):
 the tests run the change's code.
 
 1. Changed paths → pages ([verify-pages.md](references/verify-pages.md)):

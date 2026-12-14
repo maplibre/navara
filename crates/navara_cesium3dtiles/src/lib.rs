@@ -53,6 +53,7 @@ mod tile_content_parser;
 use bevy_ecs::schedule::IntoScheduleConfigs;
 pub use cesium3dtiles::*;
 pub use cleanup_system::{Cesium3dTilesRetentionPool, ModelContentIndex};
+use navara_camera::CameraSet;
 use navara_data_requester::{DataRequesterSet, send_data_request_events_with_priority_and_sort};
 
 /// Plugin that adds Cesium 3D Tiles support to the Navara engine.
@@ -97,6 +98,7 @@ impl Plugin for Cesium3dTilesPlugin {
                 // Phase 1: Tree construction
                 cesium3dtiles::system::request_metadata,
                 cesium3dtiles::system::construct_cesium_3d_tiles_tree,
+                cesium3dtiles::system::load_cesium_3d_tiles_subtrees,
                 // Phase 2: Tile selection
                 cesium3dtiles::system::traverse_cesium_3d_tiles_tree,
                 cesium3dtiles::data_requester::systems::filter_requestable_data_requester,
@@ -118,7 +120,10 @@ impl Plugin for Cesium3dTilesPlugin {
                 cesium3dtiles::system::delete_cesium3dtiles_layer,
                 cesium3dtiles::system::update_cesium3dtiles_layer,
             )
-                .chain(),
+                .chain()
+                // The traversal sees the camera as this frame's step and lift
+                // left it, not the pose asked for in between.
+                .after(CameraSet::Lift),
         )
         .add_systems(
             PostUpdate,

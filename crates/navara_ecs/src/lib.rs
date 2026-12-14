@@ -364,10 +364,7 @@ impl App {
 
         self.app
             .world_mut()
-            .write_message(navara_layer_event::AddLayerEvent {
-                desc,
-                restore_order: None,
-            });
+            .write_message(navara_layer_event::AddLayerEvent { desc });
     }
 
     pub fn get_layer_index(&self, layer_id: &str) -> Option<usize> {
@@ -612,19 +609,6 @@ impl App {
             .get_resource::<LayerDescStore>()
             .and_then(|store| store.get_order(layer_id).copied());
 
-        // Also capture the layer entity's ECS `Order` (the render z-order) so the
-        // re-spawned entity keeps its position: a reset must be transparent, not
-        // move the layer to the top like a user re-add. Only `TilesLayer` carries
-        // an ECS `Order`; other layer types yield `None` here.
-        let ecs_order = {
-            let world = self.app.world_mut();
-            let mut query = world.query::<(&navara_layer::TilesLayer, &navara_component::Order)>();
-            query
-                .iter(world)
-                .find(|(l, _)| l.layer_id == layer_id)
-                .map(|(_, o)| o.0)
-        };
-
         self.app
             .world_mut()
             .write_message(navara_layer_event::DeleteLayerEvent {
@@ -654,7 +638,6 @@ impl App {
                     desc,
                     seen_alive: false,
                     order,
-                    ecs_order,
                 });
             }
         }
@@ -1378,14 +1361,46 @@ impl App {
         self.app.world_mut().write_message(event);
     }
 
-    /// `current`: the frontend measured `distance` at the camera's present
-    /// pose (see [`CameraController::set_terrain_distance`]).
-    pub fn set_terrain_pick_distance(&mut self, distance: Option<f64>, current: bool) {
+    /// The point the frontend measured at the center of the view, in world
+    /// space, for the zoom (see [`CameraController::set_terrain_sample`]).
+    pub fn set_terrain_sample(&mut self, point: Option<Vec3>) {
         let world = self.app.world_mut();
         let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
         for (_, transform, mut controller) in query.iter_mut(world) {
-            controller.set_terrain_distance(distance, current, transform);
+            controller.set_terrain_sample(point, transform);
         }
+    }
+
+    /// A gesture starts with the first button or finger down, with the point
+    /// the frontend measured then (see [`CameraController::start_gesture`]).
+    pub fn start_gesture(&mut self, point: Option<Vec3>) {
+        let world = self.app.world_mut();
+        let mut query = world.query::<(&CameraMarker, &Transform, &mut CameraController)>();
+        for (_, transform, mut controller) in query.iter_mut(world) {
+            controller.start_gesture(point, transform);
+        }
+    }
+
+    /// Whether the held gesture takes its point again from the sample its
+    /// next move brings (see [`CameraController::needs_gesture_sample`]).
+    pub fn needs_gesture_sample(&mut self) -> bool {
+        let world = self.app.world_mut();
+        let mut query = world.query::<(&CameraMarker, &CameraController)>();
+        query
+            .iter(world)
+            .any(|(_, controller)| controller.needs_gesture_sample())
+    }
+
+    /// The touch gesture the next frame recognizes with the fingers at
+    /// `positions` (see [`navara_input::TouchList::next_gesture`]).
+    pub fn next_touch_gesture(
+        &self,
+        positions: &[(i32, navara_math::Vec2)],
+    ) -> Option<navara_input::TouchGesture> {
+        self.app
+            .world()
+            .get_resource::<navara_input::TouchList>()?
+            .next_gesture(positions)
     }
 
     pub fn get_globe(&self) -> Option<&Globe> {

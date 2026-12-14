@@ -55,6 +55,7 @@ import {
   readFileSync,
   realpathSync,
   rmSync,
+  statSync,
   writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -185,12 +186,32 @@ export function materialize(root, dest, { cases, skills = [], rev = null }) {
   const agents = rev ? git(root, "show", `${rev}:AGENTS.md`) : readFileSync(join(root, "AGENTS.md"), "utf8");
   for (const c of cases) {
     const caseDir = join(dest, "evals", c.name);
-    cpSync(c.dir, caseDir, { recursive: true });
+    copyFollowingLinks(c.dir, caseDir);
     const data = structuredClone(c.data);
     data.execution.append_system_prompt ??= `Contents of AGENTS.md (project instructions, checked into the codebase):\n\n${agents}`;
     writeFileSync(join(caseDir, "case.yaml"), `${JSON.stringify(data, null, 2)}\n`);
   }
   return { missing };
+}
+
+/**
+ * Copies `src` to `dest` with each symbolic link replaced by what it points
+ * to: a case may share a file with another case through a link, and only the
+ * selected cases are copied, so the link would dangle. (cpSync's
+ * `dereference` follows only `src` itself.)
+ */
+function copyFollowingLinks(src, dest, seen = new Set()) {
+  const real = realpathSync(src);
+  if (seen.has(real)) throw new Error(`${src} links back into a directory being copied`);
+  seen.add(real);
+  mkdirSync(dest, { recursive: true });
+  for (const entry of readdirSync(src)) {
+    const from = join(src, entry);
+    if (!existsSync(from)) throw new Error(`${from} is a link to nothing`);
+    if (statSync(from).isDirectory()) copyFollowingLinks(from, join(dest, entry), seen);
+    else copyFileSync(from, join(dest, entry));
+  }
+  seen.delete(real);
 }
 
 /** Removes a directory `claude plugin eval --keep-temp` kept, sealed parts included. */

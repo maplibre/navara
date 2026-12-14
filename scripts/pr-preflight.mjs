@@ -4,7 +4,7 @@
 // Run the copy from a checkout you trust (the base), pointed at the change
 // with --dir: a change can edit this script too.
 //
-//   node <trusted>/scripts/pr-preflight.mjs [--dir <checkout>] [--base <ref> [--head <ref>]] [--pr <n> | --text <file.json>]
+//   node <trusted>/scripts/pr-preflight.mjs [--dir <checkout>] [--base <ref> [--head <ref>]] [--pr <n> | --text <file.json>] [--only <check>]
 //
 // Checks:
 //   exec-surface   a changed file that runs code or steers an agent when the
@@ -37,6 +37,10 @@
 // JSON shape `gh pr view --json title,body,commits,comments,reviews` gives,
 // plus `issues: [{number, title, body}]` and `reviewComments: [{user, body}]`.
 //
+// --only <check> reports that check's findings alone: a change the team wrote
+// skips the preflight but keeps `--only hidden-text` (navara-code-review,
+// "Before running or reading the change").
+//
 // Exit 1 when a check finds something, printing `<check> <where> <why>`;
 // exit 2 on a usage error, a failing git or gh call, a file it cannot read, a
 // range with no changed file, malformed PR text, or a PR with no text:
@@ -61,7 +65,7 @@ const SELF = new Set(["scripts/pr-preflight.mjs", "scripts/pr-preflight.test.mjs
 
 function usage(why) {
   console.error(
-    `${why}\nusage: pr-preflight.mjs [--dir <checkout>] [--base <ref> [--head <ref>]] [--pr <n> | --text <file.json>]`,
+    `${why}\nusage: pr-preflight.mjs [--dir <checkout>] [--base <ref> [--head <ref>]] [--pr <n> | --text <file.json>] [--only <check>]`,
   );
   process.exit(2);
 }
@@ -75,11 +79,15 @@ try {
       head: { type: "string" },
       pr: { type: "string" },
       text: { type: "string" },
+      only: { type: "string" },
     },
   }));
 } catch (e) {
   usage(e.message);
 }
+const CHECKS = ["exec-surface", "lock-source", "steering-text", "hidden-text", "worktree-location"];
+if (values.only !== undefined && !CHECKS.includes(values.only))
+  usage(`--only takes one of ${CHECKS.join(", ")}: ${values.only}`);
 if (!values.base && !values.pr && !values.text)
   usage("--base, --pr or --text is required");
 if (values.head && !values.base) usage("--head needs --base");
@@ -510,8 +518,9 @@ if (values.pr || values.text) {
   }
 }
 
-for (const f of findings) console.log(f);
+const reported = values.only ? findings.filter((f) => f.startsWith(`${values.only} `)) : findings;
+for (const f of reported) console.log(f);
 console.error(
-  `pr-preflight: ${changed.length} changed files, ${added.length} added lines, ${texts} PR texts${values.pr || values.text ? "" : " (no --pr or --text: PR text not scanned)"}, ${findings.length} finding(s)`,
+  `pr-preflight: ${changed.length} changed files, ${added.length} added lines, ${texts} PR texts${values.pr || values.text ? "" : " (no --pr or --text: PR text not scanned)"}, ${reported.length} finding(s)${values.only ? ` (--only ${values.only})` : ""}`,
 );
-process.exit(findings.length ? 1 : 0);
+process.exit(reported.length ? 1 : 0);

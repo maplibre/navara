@@ -42,7 +42,11 @@ import {
   type FeatureIdTextureSource,
 } from "../batchTexture";
 import type { EventContext } from "../event/context";
-import type { FeatureSetContent, Tiles3dContentMetadata } from "../layer";
+import type {
+  FeatureSetContent,
+  Tiles3dContentMetadata,
+  Tiles3dFeatureSetContent,
+} from "../layer";
 import { applyLitOption, createShadowDepthMaterial } from "../material";
 import {
   createModelMaterialEnhancer,
@@ -58,6 +62,7 @@ import type { FeatureMesh } from "./featureMesh";
 import {
   featureIndexAttribute,
   gltfFeatureIdsOf,
+  vertexFeatureIds,
   type GltfFeatureIds,
   shareAttributes,
   vertexCount,
@@ -111,6 +116,8 @@ export type ModelMeshInput = {
   dataSize?: number;
   /** The 3D Tiles content metadata, as JSON. */
   metadata?: string;
+  /** The 3D Tiles feature ID sets of the content, as JSON. */
+  featureIdSets?: string;
 };
 
 /** `CONSTANT_RGBA` (`0xRRGGBBAA`, sRGB) as the PNTS base color. */
@@ -160,6 +167,7 @@ export class ModelMesh
   credit: string | undefined;
   private _isTiles3d: boolean;
   private _metadataJson: string | undefined;
+  private _featureIdSetsJson: string | undefined;
   private _content: FeatureSetContent | undefined;
   /** Meshes of a feature tile whose features could not be resolved. */
   private _featurelessMeshes = new WeakSet<Mesh>();
@@ -192,6 +200,7 @@ export class ModelMesh
     this.credit = gltfInfo.credit;
     this._isTiles3d = gltfInfo.isTiles3d ?? false;
     this._metadataJson = m.metadata;
+    this._featureIdSetsJson = m.featureIdSets;
     this.batchLength = m.batchLength;
     this.add(gltfInfo.scene);
     this.init(m, gltfInfo.featureIdTextures);
@@ -210,8 +219,15 @@ export class ModelMesh
         this._metadataJson !== undefined
           ? (JSON.parse(this._metadataJson) as Tiles3dContentMetadata)
           : undefined,
+      featureIdSets:
+        this._featureIdSetsJson !== undefined
+          ? (JSON.parse(
+              this._featureIdSetsJson,
+            ) as Tiles3dFeatureSetContent["featureIdSets"])
+          : undefined,
     };
     this._metadataJson = undefined;
+    this._featureIdSetsJson = undefined;
     return this._content;
   }
 
@@ -262,8 +278,12 @@ export class ModelMesh
         : {}),
     };
 
+    const featureIds: Uint32Array[] = [];
     this.traverse((object: Object3D) => {
       if (object instanceof Mesh) {
+        // Read before the arrays are released below.
+        const ids = batchIds && vertexFeatureIds(object, gltfFeatureIds);
+        if (ids) featureIds.push(ids);
         this._setupMeshNode(
           object,
           meshMaterial,
@@ -279,6 +299,8 @@ export class ModelMesh
         this._releaseGeometryArrays(object);
       }
     });
+
+    if (featureIds.length) this._featureIds = concat(featureIds);
 
     this.visible = meshMaterial.show ?? true;
     this._syncBoundingBoxes(!!meshMaterial.showBoundingBox);
@@ -315,6 +337,19 @@ export class ModelMesh
       );
       this._releaseGeometryArrays(mesh);
     }
+  }
+
+  /**
+   * The IDs the vertices carry for each set of `gltfFeatureIdLabels` when
+   * there are several (see `vertexFeatureIds`), until the engine takes them.
+   */
+  private _featureIds: Uint32Array | undefined;
+
+  /** Hands over {@link _featureIds} once. */
+  _takeFeatureIds(): Uint32Array | undefined {
+    const ids = this._featureIds;
+    this._featureIds = undefined;
+    return ids;
   }
 
   /** One per mesh / point node while `showBoundingBox` is on. */
@@ -810,4 +845,15 @@ export class ModelMesh
       enhancer.mutates().water.dispose();
     }
   }
+}
+
+function concat(arrays: Uint32Array[]): Uint32Array {
+  if (arrays.length === 1) return arrays[0];
+  const result = new Uint32Array(arrays.reduce((n, a) => n + a.length, 0));
+  let offset = 0;
+  for (const array of arrays) {
+    result.set(array, offset);
+    offset += array.length;
+  }
+  return result;
 }

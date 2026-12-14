@@ -11,7 +11,7 @@ deep run the user asks for instead of on every edit.
 | --- | --- | --- | --- |
 | Edit | every edit | the focused test (`cargo test -p <crate> <filter>`, `pnpm --filter <pkg> exec vitest run <file>`) and, for a TS edit, the package's `pnpm type-check`; for frame-spanning state, the subsystem's exploration test at `PROPTEST_CASES=32` | 13 s after editing a low-level crate, under 1 s unchanged |
 | Change | end of stage 3 | the affected set: `cargo test --workspace --all-targets --all-features` (compiles the dependents), `pnpm --filter "...{./web/**}[<base>]" test`; exploration tests at the PR case count and fixed seed | Rust 17–23 s to rebuild + 10 s to run; web ≤ 40 s |
-| Final | once, stage 4 | AGENTS.md's four commands one after another, in the order `format`, `lint` (both write files), `build-example`, `test` (it reads the packages `build-example` builds), never two at once ("Reading the result": each runs `pnpm i`); the CI steps those miss when the diff can affect them (`.github/workflows/ci.yml`: `cargo test --doc` for doc comments with examples, `pnpm build:iife` and `pnpm build:integration` for a package's entry points or build config); tier 2 / 4 for the pages the paths select, and tier 3 time-boxed (SKILL.md stage 4) | `build-example` 90–105 s (the release WASM build; 48 s of it is the web part), `lint` 26 s, `test` ~50 s |
+| Final | once in stage 4, and alongside each review fix round as navara-code-review "When" says | AGENTS.md's four commands one after another, in the order `format`, `lint` (both write files), `build-example`, `test` (it reads the packages `build-example` builds), never two at once ("Reading the result": each runs `pnpm i`); the CI steps those miss when the diff can affect them (`.github/workflows/ci.yml`: `cargo test --doc` for doc comments with examples, `pnpm build:iife` and `pnpm build:integration` for a package's entry points or build config); tier 2 / 4 for the pages the paths select, and tier 3 time-boxed (SKILL.md stage 4) | `build-example` 90–105 s (the release WASM build; 48 s of it is the web part), `lint` 26 s, `test` ~50 s |
 | Deep | only when the user asks, locally | random seeds with many cases, fuzz and UI property tests beyond the stage-4 time box, full mutation runs and sweeps | tens of minutes to hours |
 
 ## Choosing what to run
@@ -129,7 +129,8 @@ building into one target dir leave stale artifacts (below).
 
 ## Agent effort
 
-- Run the final loop once. Fixes found there go back through the edit and
+- Run the final loop once, plus alongside each review fix round as
+  navara-code-review "When" says. Fixes found there go back through the edit and
   change loops, not through another full final run per fix.
 - Delegate only independent heavy tiers (tier 2 pages and tier 4
   measurements can run in parallel); the edit and change loops stay inline.

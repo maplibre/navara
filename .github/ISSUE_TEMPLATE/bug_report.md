@@ -31,3 +31,7 @@ What actually happens. Include error messages, console output, or screenshots if
 - Navara version:
 - Browser / OS:
 - Rendering backend (e.g. Three.js version):
+
+## Why it is needed
+
+Why this matters to you, in a few words. It helps us prioritize.

@@ -14,8 +14,8 @@ await view.init();
 
 view.addFontFamily(
   await fetchFontFamilyFromCss(
-    "Arsenal",
-    "https://fonts.googleapis.com/css2?family=Arsenal:wght@700",
+    "Inter",
+    "https://fonts.googleapis.com/css2?family=Inter:wght@700",
   ),
 );
 
@@ -46,7 +46,7 @@ view.addLayer({
   source,
   text: {
     text: "Mount Everest",
-    font: "Arsenal",
+    font: "Inter",
     color: new Color().setStyle("#ffffff"),
     size: 110,
     sizeInMeters: false,

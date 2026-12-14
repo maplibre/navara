@@ -193,6 +193,7 @@ export async function renderModel(ctx: EventContext, m: NavaraModelMesh) {
         : new Uint32Array(dataSize),
       dataSize,
       metadata: m.metadata,
+      featureIdSets: m.feature_id_sets,
     },
   );
 

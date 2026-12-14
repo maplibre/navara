@@ -7,6 +7,7 @@
 use std::sync::Arc;
 
 use bevy_ecs::{entity::Entity, resource::Resource};
+use navara_parser::cesium3dtiles::implicit::Subtree;
 use rustc_hash::FxHashMap;
 use url::Url;
 
@@ -33,9 +34,14 @@ pub struct Cesium3dTilesNestedSubtreeMetadata {
 /// the children iteration onto the loaded tileset's root tile. Removed by
 /// `remove_resources_if_no_rendered_tile` when the parent JSON tile is no
 /// longer rendered.
+///
+/// It also holds the loaded subtrees of implicit tiling, keyed by the
+/// requester of the subtree, the content of a placeholder tile, and
+/// released with it the same way.
 #[derive(Default, Debug, Resource)]
 pub struct Cesium3dTilesNestedTreeMap {
     map: FxHashMap<Entity, Cesium3dTilesNestedSubtreeMetadata>,
+    subtrees: FxHashMap<Entity, Subtree>,
 }
 
 impl Cesium3dTilesNestedTreeMap {
@@ -53,5 +59,17 @@ impl Cesium3dTilesNestedTreeMap {
 
     pub fn remove(&mut self, key: &Entity) -> Option<Cesium3dTilesNestedSubtreeMetadata> {
         self.map.remove(key)
+    }
+
+    pub fn insert_subtree(&mut self, key: Entity, subtree: Subtree) {
+        self.subtrees.insert(key, subtree);
+    }
+
+    pub fn subtree(&self, key: &Entity) -> Option<&Subtree> {
+        self.subtrees.get(key)
+    }
+
+    pub fn remove_subtree(&mut self, key: &Entity) -> Option<Subtree> {
+        self.subtrees.remove(key)
     }
 }

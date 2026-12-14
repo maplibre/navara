@@ -167,6 +167,9 @@ export type FeatureHandler = {
    * no owner lookup for are a no-op (currently wired: 3D Tiles models, whose
    * post-glTF/Draco-decode size undercounts otherwise). */
   reportFeatureGpuBytes: (bits: bigint, bytes: number) => void;
+  /** Hands a 3D Tiles 1.1 model the IDs its vertices carry for each of its
+   * several `gltfFeatureIdLabels` sets. Returns whether the sets do not nest. */
+  reportFeatureIds: (bits: bigint, ids: Uint32Array) => boolean;
   /** `featureId` is the row's top-level id (GeoJSON `id` or MVT feature id), if any. */
   readAllBatchedProperties(
     bits: bigint,

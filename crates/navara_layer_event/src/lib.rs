@@ -38,8 +38,12 @@ impl Plugin for LayerPlugin {
             event::process_update_terrain_events.in_set(LayerEventSet),
         );
 
-        app.add_message::<DeleteLayerEvent>()
-            .add_systems(Update, event::process_delete_events.in_set(LayerEventSet));
+        app.add_message::<DeleteLayerEvent>().add_systems(
+            Update,
+            event::process_delete_events
+                .in_set(LayerEventSet)
+                .after(event::process_add_events),
+        );
 
         app.init_resource::<LayerReloadQueue>()
             .add_systems(Update, event::flush_layer_reloads.in_set(LayerEventSet));

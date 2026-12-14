@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "child_process";
-import { existsSync } from "fs";
+import { existsSync, readFileSync } from "fs";
 import path from "path";
 import { fileURLToPath, pathToFileURL } from "url";
 
@@ -35,10 +35,22 @@ export const CROSS_CUTTING_GLOBS: readonly string[] = [
 ];
 
 export type DevPage = {
-  /** Directory under `pages/`, e.g. `debug/3dtiles`. */
+  /**
+   * Directory under `pages/`, e.g. `debug/3dtiles`, or for a package's own
+   * example page (`findPackageExamples`) the package's name.
+   */
   name: string;
-  /** Path on the example dev server, e.g. `/examples/debug-3dtiles`. */
+  /**
+   * Path on the dev server that serves the page: the example dev server's,
+   * e.g. `/examples/debug-3dtiles`, or `server`'s.
+   */
   url: string;
+  /**
+   * The command that serves a package's own example page, e.g.
+   * `pnpm --filter @navaramap/three-flood-mesh dev`; absent for the pages
+   * the example dev server serves.
+   */
+  server?: string;
   /** Repo-relative directory of the page. */
   dir: string;
   meta: DevPageMeta;
@@ -348,9 +360,28 @@ export const findDevPageMeta = (repoRoot = REPO_ROOT) => {
 };
 
 /**
- * Loads the `meta.ts` of every page outside the gallery. Lists the pages that
- * have none, and those whose `meta.ts` fails to load or has no default export
- * (one line per page, naming it).
+ * The example page of every package under `web/` with an `example/meta.ts`
+ * (outside the gallery's `pages/`), served at the root of that package's own
+ * dev server: its directory and its package's name.
+ */
+export const findPackageExamples = (repoRoot = REPO_ROOT) =>
+  listCheckoutFiles(repoRoot)
+    .filter((file) => /^web\/(.+\/)?example\/meta\.ts$/.test(file))
+    .map((file) => path.posix.dirname(file))
+    .flatMap((dir) => {
+      const manifest = path.join(repoRoot, dir, "..", "package.json");
+      if (!existsSync(manifest)) return [];
+      const { name } = JSON.parse(readFileSync(manifest, "utf8")) as {
+        name: string;
+      };
+      return [{ name, path: path.join(repoRoot, dir) }];
+    });
+
+/**
+ * Loads the `meta.ts` of every page outside the gallery, and of every
+ * package's example page (`findPackageExamples`). Lists the pages that have
+ * none, and those whose `meta.ts` fails to load or has no default export (one
+ * line per page, naming its repo-relative directory).
  */
 export const loadDevPages = async (
   repoRoot = REPO_ROOT,
@@ -360,29 +391,50 @@ export const loadDevPages = async (
   loadErrors: string[];
 }> => {
   const { withMeta, missingMeta } = findDevPageMeta(repoRoot);
+  const entries: { name: string; dir: string; url: string; server?: string }[] =
+    [
+      ...withMeta.map(({ name, path: dir }) => ({
+        name,
+        dir,
+        url: `/examples/${toDashUrlName(name)}`,
+      })),
+      ...findPackageExamples(repoRoot).map(({ name, path: dir }) => ({
+        name,
+        dir,
+        url: "/",
+        server: `pnpm --filter ${name} dev`,
+      })),
+    ];
+  const relative = (dir: string) =>
+    path.relative(repoRoot, dir).split(path.sep).join("/");
   // Imported all at once: under vitest each import is a round trip to the
   // main process, and awaited one by one they add up to seconds when it is
   // busy serving other test files.
   const loaded = await Promise.all(
-    withMeta.map(async ({ name, path: dir }): Promise<DevPage | string> => {
-      let meta: DevPageMeta | undefined;
-      try {
-        meta = (
-          (await import(pathToFileURL(path.join(dir, "meta.ts")).href)) as {
-            default?: DevPageMeta;
-          }
-        ).default;
-      } catch (error) {
-        return `${name}: meta.ts fails to load: ${String(error)}`;
-      }
-      if (meta === undefined) return `${name}: meta.ts has no default export`;
-      return {
-        name,
-        url: `/examples/${toDashUrlName(name)}`,
-        dir: path.relative(repoRoot, dir).split(path.sep).join("/"),
-        meta,
-      };
-    }),
+    entries.map(
+      async ({ name, dir, url, server }): Promise<DevPage | string> => {
+        let meta: DevPageMeta | undefined;
+        try {
+          meta = (
+            (await import(pathToFileURL(path.join(dir, "meta.ts")).href)) as {
+              default?: DevPageMeta;
+            }
+          ).default;
+        } catch (error) {
+          return `${relative(dir)}: meta.ts fails to load: ${String(error)}`;
+        }
+        if (meta === undefined) {
+          return `${relative(dir)}: meta.ts has no default export`;
+        }
+        return {
+          name,
+          url,
+          ...(server && { server }),
+          dir: relative(dir),
+          meta,
+        };
+      },
+    ),
   );
   return {
     pages: loaded.filter((entry) => typeof entry !== "string"),

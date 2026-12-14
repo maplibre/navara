@@ -25,7 +25,7 @@ const MAX_FILES_SHOWN = 3;
 
 const describe = (page: DevPage) => {
   const lines = [
-    `${page.name}  ${page.url}`,
+    `${page.name}  ${page.url}${page.server ? ` (served by \`${page.server}\`)` : ""}`,
     `  look for: ${page.meta.lookFor}`,
   ];
   for (const [name, meaning] of Object.entries(page.meta.params)) {
@@ -53,7 +53,7 @@ const main = async () => {
     console.error(`warning: ${PAGES_DIR}/${name} has no meta.ts`);
   }
   for (const error of loadErrors) {
-    console.error(`warning: ${PAGES_DIR}/${error}`);
+    console.error(`warning: ${error}`);
   }
 
   if (all) {

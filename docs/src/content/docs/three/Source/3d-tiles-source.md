@@ -9,11 +9,12 @@ A `3d-tiles` source points at a 3D Tiles tileset (a `tileset.json` hierarchy). R
 
 ## Properties
 
-| Property | Type         | Default    | Description                                 |
-| -------- | ------------ | ---------- | ------------------------------------------- |
-| `type`   | `"3d-tiles"` | (required) | Source type.                                |
-| `url`    | `string`     | (required) | URL of the `tileset.json`.                  |
-| `crs`    | `string`     | —          | Coordinate reference system of the content. |
+| Property          | Type                | Default    | Description                                                                          |
+| ----------------- | ------------------- | ---------- | ------------------------------------------------------------------------------------ |
+| `type`            | `"3d-tiles"`        | (required) | Source type.                                                                         |
+| `url`             | `string`            | (required) | URL of the `tileset.json`.                                                           |
+| `crs`             | `string`            | —          | Coordinate reference system of the content.                                          |
+| `featureIdLabels` :since[0.3.2] | `string[] \| "all"` | —          | Feature ID sets to read (3D Tiles 1.1), see [Feature ID sets](#feature-id-sets). |
 
 ## Supported Specifications
 
@@ -53,7 +54,7 @@ Navara reads only part of the pnts feature table. Point colors are interpreted a
 | GLB content                  | Tiles using GLB (binary glTF) as the content format.                                                                                                   |
 | glTF content                 | Tiles using glTF (JSON, `.gltf`) as the content format.                                                                                                |
 | GLB POINTS primitive         | Point cloud rendering for glTF meshes with `mode: POINTS` (3D Tiles 1.1 point cloud).                                                                  |
-| `EXT_mesh_features`          | Feature identification via the first FeatureId set of each glTF primitive, per vertex (attribute or implicit index) or per texel (feature ID texture). |
+| `EXT_mesh_features`          | Feature identification via the first FeatureId set of each glTF primitive, or the sets named by [`featureIdLabels`](#feature-id-sets), per vertex (attribute or implicit index) or per texel (feature ID texture). |
 | `EXT_structural_metadata`    | Access to per-feature metadata via property tables embedded in glTF assets. Property textures and property attributes are not read.                    |
 | `EXT_mesh_gpu_instancing`    | Instanced triangle meshes, drawn in one draw call per mesh. Points and lines draw once.                                                                |
 | `EXT_instance_features`      | Feature identification per instance, for picking and styling each instance.                                                                            |
@@ -67,7 +68,7 @@ A feature ID texture is read only on primitives with a lit material (not `KHR_ma
 :::
 
 :::note
-Implicit tiling is not supported, so a tileset must describe its tile hierarchy explicitly in `tileset.json`.
+A tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension, is subdivided as its subtrees say, in the binary or the JSON format, with their external buffers. As in CesiumJS, each tile's bounding volume is the root's `region` or `box` divided for its level, its geometric error is the root's halved at each level, and its contents are the root's template URIs filled with its coordinates. The metadata of subtrees is not read, so the `TILE_*` and `CONTENT_*` semantics that give tighter bounding volumes or other geometric errors do not apply: such a tileset loads more tiles than CesiumJS does. A subtree that fails to load or parse leaves nothing under its tile, and the rest of the tileset still renders. A tile whose `3DTILES_implicit_tiling` cannot be read, or whose bounding volume is a `sphere` or an S2 cell, which cannot be subdivided here, is drawn without content or tiles under it. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
 :::
 
 ### Tileset features
@@ -75,17 +76,66 @@ Implicit tiling is not supported, so a tileset must describe its tile hierarchy 
 | Feature                                               | Support                   |
 | ----------------------------------------------------- | ------------------------- |
 | `refine` (`ADD` / `REPLACE`)                          | ✅                        |
-| Tile `transform`                                      | ✅                        |
+| Tile `transform`                                      | ⚠️ not composed right when a parent's scale differs per axis and its child is rotated |
 | b3dm `RTC_CENTER` and glTF `CESIUM_RTC`               | ✅                        |
 | `data:` URI content                                   | ✅                        |
 | Multiple contents per tile (`contents`)               | ✅                        |
 | Pre-1.0 tilesets (`content.url`, legacy b3dm headers) | ✅                        |
 | `viewerRequestVolume`                                 | ❌                        |
+| Implicit tiling (`implicitTiling`, `3DTILES_implicit_tiling`) | ⚠️ the metadata of subtrees is not read |
+| `3DTILES_bounding_volume_S2`                          | ❌                        |
+| 1.0 `3DTILES_multiple_contents`                       | ❌                        |
 | `asset.gltfUpAxis`                                    | ⚠️ `Y` (the default) only |
+
+## Feature ID sets :since[0.3.2]
+
+A 3D Tiles 1.1 tile can identify the same geometry at several levels at once, for example buildings and the parts they are made of. Each level is a feature ID set of `EXT_mesh_features`, usually with its own property table. Without `featureIdLabels`, each glTF primitive uses its first set, as CesiumJS does by default.
+
+`featureIdLabels` names the sets to read by their `label`. A set without a `label` is named `featureId_N`, where `N` is its position in the primitive's `featureIds`. `"all"` reads every set.
+
+```typescript
+const tileset = view.addSource({
+  type: "3d-tiles",
+  url: "https://example.com/tileset.json",
+  featureIdLabels: ["building", "part"],
+});
+```
+
+The sets a tile declares are not in `tileset.json`, only in its glTF. Each loaded tile lists them in the `featureCreated` event as `content.featureIdSets`, whatever `featureIdLabels` selects, so an application can offer them for choosing. :since[0.3.2]
+
+```typescript
+layer.on("featureCreated", ({ content }) => {
+  content?.featureIdSets; // [{ label: "building", featureCount: 3 }, { label: "part", featureCount: 10 }]
+});
+```
+
+With `featureIdLabels`, the properties of a feature are nested under the label of each set, even when only one set is read. Filtered reads take `"<label>"` for the row of a set and `"<label>.<property>"` for one of its properties.
+
+```typescript
+view.on("featureClick", (info) => {
+  info?.properties?.building; // { height: 12.5 }
+  info?.properties?.part; // { material: "glass" }
+});
+
+layer.on("featureCreated", ({ evaluator }) => {
+  evaluator.readFilteredFeatureProperties(["building.height", "part"], ({ properties }) => {
+    console.log(properties?.["building.height"]); // 12.5
+    console.log(properties?.part); // { material: "glass" }
+  });
+});
+```
+
+Features are those of the set with the most features, so picking and styling act on the finest level, and each feature reads the row of every other set its vertices carry.
+
+- Sets combine only when they nest: every feature of the finest set lies within one feature of each other set. Otherwise a warning is logged, and a feature reads the row of the first vertex it has.
+- A set read from a feature ID texture can be read alone, but is skipped with a warning when several sets are named.
+- A label names the set that indexes the property table of its first declaration in the tile. A primitive whose set of that label indexes another table does not have the set.
+- A primitive without the set that gives the features has no features, and neither do the vertices whose ID in it is its `nullFeatureId`. `EXT_instance_features` is not read while `featureIdLabels` is set.
+- `source.update({ featureIdLabels })` reloads the tiles. `[]` reads the first set of each primitive, as omitting `featureIdLabels` does, so `source.update({ featureIdLabels: [] })` goes back to it. An update that omits `featureIdLabels` keeps the current value.
 
 ## Metadata
 
-Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`.
+Navara reads the metadata of the tileset, tiles, contents and groups, written in the 3D Tiles 1.1 core or in the 1.0 `3DTILES_metadata` extension, and resolves each value with the tileset `schema`: `normalized`, `offset` and `scale` are applied, a `noData` value becomes the property's `default` (or `null`), and an omitted property gets its `default`. The per-feature values of `EXT_structural_metadata` property tables resolve with their class the same way: a class property that a table omits reads as its `default` in every row, and is left out of the feature's properties when it has none.
 
 - Tile, content and group metadata arrive with each feature set in the layer's `featureCreated` event, as `content.metadata: { tile?, content?, group? }` where `content.type` is `"3d-tiles"`. Each picked feature carries the same `content` in the view's `featureClick` / `featureHover` / `featureEnter` events.
 - Tileset metadata and the schema arrive once per load in the layer's `tilesetLoaded` event, and stay readable as `layer.tileset`.

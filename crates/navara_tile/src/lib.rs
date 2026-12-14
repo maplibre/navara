@@ -7,6 +7,7 @@ pub mod texture_fragment;
 
 use bevy_app::{App, Plugin, PostUpdate, PreUpdate, Update};
 use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
+use navara_camera::CameraSet;
 use navara_data_requester::{DataManager, DataRequesterSet};
 use navara_tile_component::{
     CachedMartini, RasterTileQuadtree, TerrainExaggeration, TerrainInformationQuadtree,
@@ -38,6 +39,10 @@ impl Plugin for TilePlugin {
             .init_resource::<raster::RasterResolveRevision>()
             .init_resource::<raster::RasterBakeSnapshot>()
             .add_message::<MeshPreparedEvent>()
+            .add_systems(
+                Update,
+                terrain::system::sample_camera_ground.in_set(CameraSet::Ground),
+            )
             .add_systems(
                 PostUpdate,
                 terrain::nodata_system::fill_polar_dem_nodata.after(DataRequesterSet::SendRequests),

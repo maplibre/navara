@@ -4,6 +4,14 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ThreeViewCamera } from "./camera";
 
+vi.mock("@navaramap/engine", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // The real one needs the WASM module.
+  CameraControlUpdateEvent: class {
+    enableCollisionDetection?: boolean;
+  },
+}));
+
 /**
  * Drives `updateStatus` with a canned engine status list and records the public
  * events it emits, in order.
@@ -66,5 +74,23 @@ describe("ThreeViewCamera.updateStatus", () => {
     camera.on("moveend", spy);
     camera.updateStatus();
     expect(spy).not.toHaveBeenCalled();
+  });
+});
+
+describe("ThreeViewCamera.options", () => {
+  it("passes enableCollisionDetection on to the engine", () => {
+    const camera = new ThreeViewCamera();
+    const setCameraControl = vi.fn();
+    camera.core = { setCameraControl } as unknown as Core;
+
+    camera.options = { enableCollisionDetection: false };
+    camera.options = { zoomSpeed: 1 };
+    camera.options = { enableCollisionDetection: true };
+
+    expect(
+      setCameraControl.mock.calls.map(
+        ([event]) => event.enableCollisionDetection,
+      ),
+    ).toEqual([false, undefined, true]);
   });
 });

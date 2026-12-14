@@ -152,6 +152,20 @@ the largest ground scale across the tile, keeping refinement conservative.
 Use the original tile extent, excluding polar caps. Geographic tiles retain
 their scheme-aware error without this Mercator correction.
 
+A terrain tile's height range (`TerrainTile::max_height`/`min_height`) is
+the span of its mesh's vertex heights, on whichever side of sea level they
+lie. Until its own mesh is built, a tile keeps the range it last took from
+its parent, which it follows only while it has no terrain data. The SSE
+distance is measured to that range, so a camera above deep water refines
+for its distance to the sea floor, not to the sea surface. Two consumers
+take it higher: the tiles of a vector source without clamped polygons or
+polylines reach height 0, where its unclamped features stand above a sea
+floor (`vector_tile_height_range`; a draped source keeps the terrain's
+range, so its tiles follow the terrain tiles they drape onto), and the
+clamped polyline volume reaches the rendered height 0, so that a sea floor
+more than about 1.5 km below it counts as relief rather than falling back
+to the band around it (`clamp_volume_height_range`).
+
 `traverse_terrain()` (`crates/navara_tile/src/tile/traverse.rs`) walks the terrain
 quadtree from each root and decides, recursively, whether a tile renders, its
 children render, or nothing renders yet. It is a screen-space-error (SSE)
@@ -650,7 +664,8 @@ everything else keeps unexaggerated heights:
   lowest (`LOWEST_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
   GPU would keep. `terrain_height_for_tile` (raster/vector
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
-  `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers),
+  `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
+  the camera's collision detection, `sample_camera_ground`),
   `compute_terrain_height_by_tile_handle` (clamped points, text, billboards),
   `terrain_height_range` (`sampleTerrainHeightRange`, range observers) and
   `sample_terrain_height_within_extent` (non-draped clamped polylines,

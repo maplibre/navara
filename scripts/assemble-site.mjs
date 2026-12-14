@@ -10,7 +10,7 @@
 //     released-version.json          <- copied from site/
 //     docs/...                       <- docs/dist verbatim
 //     examples/...                   <- web/navara_three/dist-example verbatim
-//     navara-three-flood-mesh/...    <- web/experimental/navara_three_flood_mesh/dist-example verbatim
+//     navara-three-flood-mesh/...    <- web/navara_three_flood_mesh/dist-example verbatim
 //
 // The relocated LP keeps working at the site root because base "/docs" makes
 // every _astro asset URL root-absolute (/docs/_astro/...).
@@ -34,7 +34,7 @@ const docsDist = resolve(root, "docs/dist");
 const examplesDist = resolve(root, "web/navara_three/dist-example");
 const floodMeshDist = resolve(
   root,
-  "web/experimental/navara_three_flood_mesh/dist-example",
+  "web/navara_three_flood_mesh/dist-example",
 );
 const out = resolve(root, "site-dist");
 

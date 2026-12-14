@@ -1,6 +1,8 @@
 import { decodeBatchTable } from "./batchTable.js";
 import {
+  declaredFeatureIdLabels,
   decodePropertyTables,
+  labeledFeatureRows,
   listFeatureIdSets,
   loadGltf,
   textureFeatureIds,
@@ -118,6 +120,10 @@ export type GltfContentInfo = {
     /** Distinct IDs in a texture set's image, without `nullFeatureId`. */
     presentIds?: number[];
   })[];
+  /** Primitives whose feature IDs `featureIdLabels` could not decode. */
+  labeledUndecoded?: string[];
+  /** The labels of its `EXT_mesh_features` sets (`declaredFeatureIdLabels`). */
+  declaredLabels?: string[];
 };
 export type TilesetExpectations = {
   rows: ExpectedRow[];
@@ -150,11 +156,13 @@ async function fetchOk(
  * resolving the tileset, tile, content and group metadata that each row's
  * feature must report. External tilesets and CMPT contents are not followed
  * but listed in `skipped`. Throws when the tileset, its schema or a decoded
- * content cannot be fetched.
+ * content cannot be fetched. With the source's `featureIdLabels`, a glTF
+ * row is what a feature reads then (`labeledFeatureRows`).
  */
 export async function collectTilesetExpectations(
   tilesetUrl: string,
   fetchImpl: typeof fetch = fetch,
+  featureIdLabels?: string[] | "all",
 ): Promise<TilesetExpectations> {
   const ts: Json = await (await fetchOk(tilesetUrl, fetchImpl)).json();
   const ext: Json | undefined = ts.extensions?.["3DTILES_metadata"];
@@ -210,9 +218,16 @@ export async function collectTilesetExpectations(
         if (ext[1] === "glb" || ext[1] === "gltf") {
           const doc = await loadGltf(bytes, url, fetchImpl);
           const tables = decodePropertyTables(doc, schema as Json | undefined);
-          for (const t of tables) {
-            for (const row of t.rows)
-              rows.push({ row, expected, uri, table: t.index });
+          const labeled = featureIdLabels
+            ? labeledFeatureRows(doc, tables, featureIdLabels)
+            : undefined;
+          if (labeled) {
+            for (const row of labeled.rows) rows.push({ row, expected, uri });
+          } else {
+            for (const t of tables) {
+              for (const row of t.rows)
+                rows.push({ row, expected, uri, table: t.index });
+            }
           }
           const sets: GltfContentInfo["featureIdSets"] = [];
           for (const set of listFeatureIdSets(doc)) {
@@ -226,6 +241,8 @@ export async function collectTilesetExpectations(
             uri,
             tables: tables.map(({ rows: _rows, ...t }) => t),
             featureIdSets: sets,
+            labeledUndecoded: labeled?.undecoded ?? [],
+            declaredLabels: declaredFeatureIdLabels(doc),
           });
         } else {
           for (const row of decodeBatchTable(bytes))

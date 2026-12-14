@@ -3,7 +3,7 @@ title: Usage Examples
 description: Recipes for playing, loading, and switching flood series with TimeSeriesFloodMeshDesc.
 sidebar:
   order: 3
-since: nightly
+since: 0.3.2
 ---
 
 ## Playing a Flood Simulation
@@ -14,14 +14,16 @@ import {
   loadTimeSeriesFlood,
   TimeSeriesFloodMeshDesc,
   timeToFrame,
+  type TimeSeriesFloodMeshConfig,
 } from "@navaramap/three-flood-mesh";
 
-const view = new ThreeView({
+const view = new ThreeView<{ mesh: TimeSeriesFloodMeshConfig }>({
   animation: true,
 });
 await view.init();
 view.registerMesh("timeSeriesFlood", TimeSeriesFloodMeshDesc);
 
+const status = document.querySelector<HTMLElement>("#status")!;
 const series = await loadTimeSeriesFlood({
   url: "https://example.com/flood.zarr",
   onProgress: (fraction) => {

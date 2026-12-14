@@ -3,10 +3,10 @@
  * light mode is disabled for now, so these override the neutral palettes in
  * globals.css wherever this file is imported (the dev pages keep the
  * provisional monochrome look). Base values mirror the landing page / docs
- * theme: background #143c6e, text #ffffff, accent #faf5dc — see
+ * theme: background #143c6e, text #ffffff, accent #faf0c8 — see
  * docs/src/data/lp.json and docs/src/styles/theme.css.
  */
-@import url("https://fonts.googleapis.com/css2?family=Arsenal:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&display=swap");
 
 /* html:root outranks globals.css's `:root` and `.dark` — necessary because
    the bundler emits this page-only file before the shared globals.css, so
@@ -19,7 +19,7 @@ html:root {
   --card-foreground: 0 0% 100%;
   --popover: 213 65% 20%;
   --popover-foreground: 0 0% 100%;
-  --primary: 50 75% 92%; /* #faf5dc */
+  --primary: 48 83% 88%; /* #faf0c8 */
   --primary-foreground: 213 69% 18%;
   --secondary: 213 55% 33%;
   --secondary-foreground: 0 0% 100%;
@@ -32,7 +32,7 @@ html:root {
   --border: 213 45% 42%;
   --input: 213 45% 48%;
   --ring: 50 75% 85%;
-  --chart-1: 50 75% 92%;
+  --chart-1: 48 83% 88%;
   --chart-2: 213 45% 80%;
   --chart-3: 213 50% 65%;
   --chart-4: 213 55% 50%;
@@ -42,7 +42,7 @@ html:root {
 /* The header font set shared with the landing page (html body outranks
    main.css's `body` for the same load-order reason as above). */
 html body {
-  font-family: "Arsenal", "Zen Kaku Gothic New", Arial, sans-serif;
+  font-family: "Inter", "Noto Sans JP", Arial, sans-serif;
 }
 
 /* Shiki example source (detail pages): always the dark theme — there is no

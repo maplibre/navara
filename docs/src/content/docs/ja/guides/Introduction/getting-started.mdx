@@ -148,7 +148,7 @@ view.attribution?.add([{ attributionHtml: `Imagery courtesy of <a href="https://
 
 ## AI コーディングエージェントとの開発
 
-Claude Code などの AI コーディングエージェントで開発する場合は、`@navaramap/three` に同梱されている [navara-usage スキル](https://github.com/reearth/navara/tree/main/web/navara_three/skills/navara-usage) を利用できます。セットアップの順序、間違えやすい API の使い方、動作するシーンの構成例など、`@navaramap/three` のベストプラクティスを簡潔にまとめたガイドで、生成されるコードが正しい API の使い方に沿うようになります。
+Claude Code などの AI コーディングエージェントで開発する場合は、`@navaramap/three` に同梱されている [navara-usage スキル](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-usage) を利用できます。セットアップの順序、間違えやすい API の使い方、動作するシーンの構成例など、`@navaramap/three` のベストプラクティスを簡潔にまとめたガイドで、生成されるコードが正しい API の使い方に沿うようになります。
 
 pnpm 12.11 以降では、このスキルは [agent skills](https://pnpm.io/agent-skills) の仕組みでインストールされます。`pnpm install` の後、pnpm は `@navaramap/three` のスキルが承認待ちであることを表示します。承認すると、プロジェクトのエージェント用 skills ディレクトリ（`.claude/skills` など）にスキルがリンクされます。
 
@@ -158,7 +158,7 @@ pnpm approve
 
 スキルはインストールされている `@navaramap/three` のバージョンに追従するため、利用している API と内容が一致します。他のパッケージマネージャーを使う場合は、`node_modules/@navaramap/three/skills/navara-usage` をプロジェクトの skills ディレクトリにコピーしてください（またはエージェントに参照させてください）。
 
-このパッケージには [navara-issue スキル](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue) も同梱されており、pnpm では同じようにリンクされます。他のパッケージマネージャーでは `node_modules/@navaramap/three/skills/navara-issue` もコピーしてください。エージェントに Navara の Issue を書かせるとき、Issue テンプレートに沿って、メンテナに必要なことだけを書くようになります。
+このパッケージには [navara-issue スキル](https://github.com/maplibre/navara/tree/main/web/navara_three/skills/navara-issue) も同梱されており、pnpm では同じようにリンクされます。他のパッケージマネージャーでは `node_modules/@navaramap/three/skills/navara-issue` もコピーしてください。エージェントに Navara の Issue を書かせるとき、Issue テンプレートに沿って、メンテナに必要なことだけを書くようになります。書き始める前に Issue が本当に必要か、その理由を尋ね、No と答えたときや理由が書かれていないときはそこで止まります。理由はメンテナが優先度を決められるよう、Issue の「Why it is needed」節に入ります。完成した文面をあなたが承認してから投稿します。
 
 ## 次のステップ
 

@@ -409,11 +409,23 @@ test("two gates started together do not both pass the start gap", async () => {
   const children = markers.map((marker) =>
     spawn(NODE, [GATE, "touch", marker], { env, stdio: "ignore" }),
   );
-  await new Promise((r) => setTimeout(r, 2000));
-  const started = markers.filter((f) => existsSync(f)).length;
+  // A loaded machine can take seconds to start the first gate, so the
+  // window for a second one opens only once the first has started.
+  const count = () => markers.filter((f) => existsSync(f)).length;
+  const deadline = Date.now() + 20_000;
+  while (Date.now() < deadline && count() === 0)
+    await new Promise((r) => setTimeout(r, 50));
+  const first = count() > 0;
+  if (first) await new Promise((r) => setTimeout(r, 1000));
+  const started = count();
   for (const c of children) c.kill("SIGTERM");
   await Promise.all(children.map(exited));
-  assert.equal(started, 1);
+  assert.ok(first, "no gate started within 20 s");
+  assert.equal(
+    started,
+    1,
+    `${started} of 4 gates started; START_GAP 100 should let only one through`,
+  );
   rmSync(m.root, { recursive: true, force: true });
 });
 

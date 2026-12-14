@@ -310,8 +310,8 @@ fn clip(
     let mut new_normals: Option<Vec<f32>> = normals.map(|_| Vec::with_capacity(est_vertices * 3));
     let mut new_indices = Vec::with_capacity(indices.len() / 3 + 16);
 
-    let mut max_height = 0.0;
-    let mut min_height = 99999.0;
+    let mut max_height = f64::NEG_INFINITY;
+    let mut min_height = f64::INFINITY;
 
     let read_normal = |idx: u32| -> Option<[f64; 3]> {
         normals.map(|src| {
@@ -473,6 +473,12 @@ fn clip(
                 (&mut max_height, &mut min_height),
             );
         }
+    }
+
+    // An empty source mesh (a tile whose data failed to decode) leaves no
+    // vertex; like that tile, the clip lies on the ellipsoid.
+    if new_heights.is_empty() {
+        (max_height, min_height) = (0., 0.);
     }
 
     (
@@ -861,6 +867,59 @@ mod test {
             watermask: None,
         };
         assert!(UpsampledTerrainGeometry::new_from_path(geometry, &[]).is_none());
+    }
+
+    /// A clipped quadrant's height range is the span of its vertex heights on
+    /// either side of sea level, so a sea floor's range ends below 0. A clip
+    /// without vertices (an empty source mesh) lies on the ellipsoid.
+    #[test]
+    fn clipped_height_range_is_the_span_of_the_vertex_heights() {
+        let (uvs, heights, indices) = grid_mesh();
+        for offset in [-3600., -100., 2000.] {
+            let heights: Vec<f32> = heights.iter().map(|h| h + offset).collect();
+            for region in [
+                TileRegion::NorthWest,
+                TileRegion::NorthEast,
+                TileRegion::SouthWest,
+                TileRegion::SouthEast,
+            ] {
+                let clipped = UpsampledTerrainGeometry::new(
+                    UpsamplableTerrainGeometry {
+                        uvs: &uvs,
+                        heights: &heights,
+                        indices: &indices,
+                        normals: None,
+                        watermask: None,
+                    },
+                    &region,
+                );
+                let span = clipped
+                    .heights
+                    .as_ref()
+                    .unwrap()
+                    .iter()
+                    .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &h| {
+                        (lo.min(h as f64), hi.max(h as f64))
+                    });
+                assert_eq!(
+                    (clipped.min_height, clipped.max_height),
+                    span,
+                    "offset {offset}, {region:?}"
+                );
+            }
+        }
+
+        let empty = UpsampledTerrainGeometry::new(
+            UpsamplableTerrainGeometry {
+                uvs: &[],
+                heights: &[],
+                indices: &[],
+                normals: None,
+                watermask: None,
+            },
+            &TileRegion::NorthEast,
+        );
+        assert_eq!((empty.min_height, empty.max_height), (0., 0.));
     }
 
     #[test]

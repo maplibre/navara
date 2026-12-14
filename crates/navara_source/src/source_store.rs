@@ -163,6 +163,7 @@ mod tests {
             source_id: id.to_owned(),
             url: String::new(),
             crs: None,
+            feature_id_labels: None,
         })
     }
 
