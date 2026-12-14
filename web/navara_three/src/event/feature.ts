@@ -77,6 +77,7 @@ export function renderFeature(
   f: RenderableFeature,
   layerId: string,
   pairGroup?: number,
+  signal?: AbortSignal,
 ): Promise<Mesh | Sprite | Object3D | undefined> | undefined {
   if (f.point) {
     return renderPoint(ctx, f.point);
@@ -97,7 +98,7 @@ export function renderFeature(
     return renderText(ctx, f.text, layerId, pairGroup);
   }
   if (f.scatter) {
-    return createScatterMesh(ctx, f.scatter, layerId);
+    return createScatterMesh(ctx, f.scatter, layerId, signal);
   }
 }
 
@@ -228,6 +229,7 @@ export async function processRenderableFeatureAdded(
     feature,
     featureLayerId,
     pairGroup,
+    abort.signal,
   )?.then((r) => {
     if (abort.signal.aborted) return r;
     // The glTF/Draco decode happened on the JS side, so report the actual

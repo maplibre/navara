@@ -868,8 +868,8 @@ function scatterMaterialsOf(
   } else {
     // Tiles resume in the order of their events (they wait on the same
     // model), so the last one built carries the layer's material: one from
-    // before an update may have made `shared`, and its change event goes
-    // with it when the tile is dropped while loading.
+    // before an update may have made `shared`, and its change event comes
+    // only after it is built. A tile removed while loading is not built.
     shared.update(material);
   }
   return shared;
@@ -1555,11 +1555,13 @@ function impostorOf(
 }
 
 /** Builds a tile's instances from the engine's event, or nothing when the
- * model cannot be loaded. Takes the event's point buffers. */
+ * model cannot be loaded or `signal` aborted while it loaded. Takes the
+ * event's point buffers. */
 export async function createScatterMesh(
   ctx: EventContext,
   t: NavaraScatterMesh,
   layerId: string,
+  signal?: AbortSignal,
 ): Promise<ScatterMesh | undefined> {
   const { buf } = ctx;
   const g = t.geometry;
@@ -1592,7 +1594,9 @@ export async function createScatterMesh(
       );
     }),
   );
-  if (models.every((m) => m === undefined)) return;
+  // A removed tile's material may be older than the layer's: building it
+  // would apply that material to the meshes the layer's tiles share.
+  if (signal?.aborted || models.every((m) => m === undefined)) return;
   const { tx, ty, tz } = t.transform;
   return new ScatterMesh(ctx, models, t, layerId, {
     center: new Vector3(tx, ty, tz),

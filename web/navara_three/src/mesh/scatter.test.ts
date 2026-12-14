@@ -5,9 +5,11 @@ import type {
 import {
   BufferAttribute,
   BufferGeometry,
+  Group,
   InstancedMesh,
   type Material,
   Matrix4,
+  Mesh,
   MeshStandardMaterial,
   PerspectiveCamera,
   ShaderLib,
@@ -22,8 +24,16 @@ import type { EventContext } from "../event/context";
 import { overrideMaterialsForMRT } from "../material/overrideMaterialsForMRT";
 import type { Quality } from "../quality";
 
-import { ScatterMesh } from "./scatter";
+import { createScatterMesh, ScatterMesh } from "./scatter";
 
+/** glTF loads by URL that a test resolves when it chooses. */
+const gltfLoads = vi.hoisted(() => new Map<string, (gltf: unknown) => void>());
+vi.mock("../loaders", () => ({
+  createGltfLoader: () => ({
+    loadAsync: (url: string) =>
+      new Promise((resolve) => gltfLoads.set(url, resolve)),
+  }),
+}));
 vi.mock("@navaramap/worker", () => ({}));
 vi.mock("@navaramap/engine", async (importOriginal) => ({
   ...(await importOriginal<object>()),
@@ -165,7 +175,7 @@ describe("ScatterMesh", () => {
       return (shader.uniforms.nvrScatterImpostorEdge as { value: number })
         .value;
     };
-    return { tile, event, drawn, windFrom };
+    return { tile, event, drawn, windFrom, ctx };
   };
 
   it("re-sorts every tile sharing a model once a quality update moved its edges, whichever tile the update reached", () => {
@@ -188,12 +198,72 @@ describe("ScatterMesh", () => {
 
   it("draws every tile with the quality of the newest tile built, which carries the layer's material", () => {
     const { tile, drawn, windFrom } = setup();
-    // A tile from before an update (its change event dropped with it) builds
-    // the shared materials; a tile built after the update reuses them.
+    // A tile from before an update (its change event not applied yet)
+    // builds the shared materials; a tile built after the update reuses them.
     const old = tile("ultra");
     const built = tile("medium");
     expect(drawn(built)).toEqual([0, 1]);
     expect(drawn(old)).toEqual([0, 1]);
     expect(windFrom(built)).toBe(96);
+  });
+
+  it("leaves the shared materials alone when a tile removed while loading resumes", async () => {
+    const { windFrom, ctx } = setup();
+    Object.assign(ctx, {
+      buf: {
+        removeF32: (data: Float32Array) => data,
+        u32: (data: Uint32Array) => data,
+      },
+    });
+    /** A tile event of one instance of model 0 of `models`. */
+    const event = (quality: Quality, models: string[]) =>
+      ({
+        material: {
+          ...material(quality),
+          models: models.map((url) => ({ url })),
+        },
+        active: true,
+        transform: { tx: WGS84_A, ty: 0, tz: 0 },
+        geometry: {
+          position: { data: new Float32Array(3) },
+          batch_ids: { data: new Float32Array([0]) },
+          bearings: { data: new Float32Array([0]) },
+          scale_bands: { data: new Float32Array([0, Infinity]) },
+          batch_index: { data: new Uint32Array([0]) },
+        },
+      }) as unknown as NavaraScatterMesh;
+    const gltf = () => {
+      const geometry = new BufferGeometry();
+      geometry.setAttribute(
+        "position",
+        new BufferAttribute(new Float32Array([0, 0, 0, 0, 1, 0, 1, 0, 0]), 3),
+      );
+      const scene = new Group();
+      scene.add(new Mesh(geometry, new MeshStandardMaterial()));
+      return { scene, parser: { json: {}, associations: new Map() } };
+    };
+    // Built before an update to `medium`, then removed while it waits on a
+    // model the update dropped.
+    const removed = new AbortController();
+    const old = createScatterMesh(
+      ctx,
+      event("ultra", ["tree.glb", "slow.glb"]),
+      "trees",
+      removed.signal,
+    );
+    removed.abort();
+    const built = createScatterMesh(
+      ctx,
+      event("medium", ["tree.glb"]),
+      "trees",
+    );
+    gltfLoads.get("tree.glb")?.(gltf());
+    const tile = await built;
+    invariant(tile);
+    expect(windFrom(tile)).toBe(96);
+    gltfLoads.get("slow.glb")?.(gltf());
+    const resumed = await old;
+    expect(windFrom(tile)).toBe(96);
+    expect(resumed).toBeUndefined();
   });
 });
