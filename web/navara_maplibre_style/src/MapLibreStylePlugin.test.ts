@@ -309,6 +309,49 @@ describe("MapLibreStylePlugin", () => {
     });
   });
 
+  describe("GeoJSON source buffer", () => {
+    // standard: MapLibre Style Spec sources geojson buffer
+    // ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
+    it("passes a geojson source's buffer only when the style sets it", async () => {
+      const data: GeoJSON.FeatureCollection = {
+        type: "FeatureCollection",
+        features: [],
+      };
+      const style: StyleSpecification = {
+        version: 8,
+        sources: {
+          thin: { type: "geojson", data, buffer: 16 },
+          plain: { type: "geojson", data },
+          remote: {
+            type: "geojson",
+            data: "https://example.com/lines.geojson",
+            buffer: 0,
+          },
+        },
+        layers: [],
+      };
+
+      const plugin = new MapLibreStylePlugin(style);
+      const view = createMockView();
+      await plugin.init(view, mockViewContext);
+
+      const added = vi
+        .mocked(view.addSource)
+        .mock.calls.map(([source]) => source);
+      // Unset, the source leaves the buffer to Navara's per-layer default.
+      expect(added).toStrictEqual([
+        { type: "geojson", data, lineMetrics: false, buffer: 16 },
+        { type: "geojson", data, lineMetrics: false },
+        {
+          type: "geojson",
+          url: "https://example.com/lines.geojson",
+          lineMetrics: false,
+          buffer: 0,
+        },
+      ]);
+    });
+  });
+
   describe("Background Layer", () => {
     it("should apply background color to globe", async () => {
       const style: StyleSpecification = {

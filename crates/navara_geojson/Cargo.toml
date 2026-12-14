@@ -34,3 +34,4 @@ navara_window.workspace = true
 
 [dev-dependencies]
 navara_feature.workspace = true
+proptest.workspace = true

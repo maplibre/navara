@@ -276,3 +276,89 @@ fn test_multipolygon_members_stay_separate_polygons() {
     assert_eq!(polygons[0].len(), 1);
     assert_eq!(polygons[1].len(), 2);
 }
+
+// ── Clip edges ───────────────────────────────────────────────────────
+
+/// The edges of each ring of a polygon feature in tile `z/x/y`, as
+/// `(from, to, drawn by the clip)`.
+fn ring_edges(
+    index: &mut GeoJsonVt,
+    (z, x, y): (u32, u32, u32),
+) -> Vec<([f64; 2], [f64; 2], bool)> {
+    let tile = index.get_tile(z, x, y).expect("the tile holds the polygon");
+    let TileGeometry::Polygons(polygons) = &tile.features[0].geometry else {
+        panic!("expected polygons");
+    };
+    let mut edges = Vec::new();
+    for ring in polygons.iter().flatten() {
+        assert_eq!(ring.clip_edges.len(), ring.points.len());
+        let n = ring.points.len();
+        for i in 0..n {
+            let (a, b) = (ring.points[i], ring.points[(i + 1) % n]);
+            if a != b {
+                edges.push((a, b, ring.clip_edges[i]));
+            }
+        }
+    }
+    edges
+}
+
+fn polygon_index(ring: &[[f64; 2]], buffer: u32) -> GeoJsonVt {
+    let geojson: GeoJson = serde_json::from_value(serde_json::json!({
+        "type": "Feature",
+        "properties": {},
+        "geometry": { "type": "Polygon", "coordinates": [ring] },
+    }))
+    .unwrap();
+    GeoJsonVt::new(
+        &geojson,
+        Options {
+            buffer,
+            ..Options::default()
+        },
+    )
+}
+
+/// A polygon across the four z1 tiles: in each, the clip draws the edges
+/// along its two clip lines inside the polygon, one buffer past the tile, and
+/// marks them, whichever way the ring winds (a tile rewinds it to its own
+/// orientation); the polygon's own edges are not marked.
+#[test]
+fn a_clipped_ring_marks_the_edges_its_clip_drew() {
+    let ring = [
+        [-90., -40.],
+        [90., -40.],
+        [90., 40.],
+        [-90., 40.],
+        [-90., -40.],
+    ];
+    let mut reversed = ring;
+    reversed.reverse();
+    let (lo, hi) = (-64., 4096. + 64.);
+    for ring in [ring, reversed] {
+        let mut index = polygon_index(&ring, 64);
+        for (x, y) in [(0, 0), (1, 0), (0, 1), (1, 1)] {
+            let edges = ring_edges(&mut index, (1, x, y));
+            assert!(edges.iter().any(|e| e.2), "{x}/{y}: no clip edge");
+            for (a, b, clip) in edges {
+                let along = |v: f64| (a[0] == v && b[0] == v) || (a[1] == v && b[1] == v);
+                assert_eq!(clip, along(lo) || along(hi), "{x}/{y}: {a:?} → {b:?}");
+            }
+        }
+    }
+}
+
+/// With no buffer, a polygon edge lying on a tile's side is the clip line
+/// there: it stays the polygon's, and only the edge the clip drew across the
+/// polygon is marked.
+#[test]
+fn a_polygon_edge_on_the_clip_line_is_not_a_clip_edge() {
+    // The west edge lies on lng 0, the side between z1 tiles 0 and 1.
+    let ring = [[0., -40.], [90., -40.], [90., 40.], [0., 40.], [0., -40.]];
+    let mut index = polygon_index(&ring, 0);
+    let edges = ring_edges(&mut index, (1, 1, 0));
+    // The equator, y = 4096 in this tile, is where the clip cut the polygon.
+    for (a, b, clip) in edges {
+        assert_eq!(clip, a[1] == 4096. && b[1] == 4096., "{a:?} → {b:?}");
+    }
+}

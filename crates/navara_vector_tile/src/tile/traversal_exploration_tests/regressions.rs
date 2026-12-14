@@ -785,3 +785,188 @@ fn it_should_hide_a_tile_kept_under_one_the_descent_budget_leaves_out_outside_th
         .collect();
     assert!(off.is_empty(), "{off:?} stay drawn outside the view");
 }
+
+/// A texturized tile stands in for its children only where nothing under it
+/// is drawn: `(0, 0, 1)` and `(0, 1, 1)` stay drawn while the camera looks
+/// away, though every tile under them is behind the horizon, and the root
+/// draws none of their area.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_until_the_selected_ones_are_drawn() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Look {
+            lng: 6,
+            narrow: false,
+        },
+        Load,
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+        ZoomOutAndFail,
+        Glance {
+            steps: 0,
+            deliver: false,
+        },
+    ];
+    run_variant(3, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// `(1, 2, 2)` hands over from drawn level 4 tiles to its loaded children
+/// while a sibling of theirs loads: they are not on screen yet, but they
+/// replace drawn tiles, so `(0, 1, 1)` does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_while_a_child_takes_over_from_them() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        tight_budget: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Turn(2),
+        ZoomOutAndFail,
+        Load,
+        SetBudget(0),
+        HoldAndGlance {
+            steps: 0,
+            deliver: false,
+        },
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Each child of the root is selected and loading, keeping the tiles drawn
+/// under it: the root does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_whose_children_load() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 1,
+            deliver: true,
+        },
+        ZoomOutAndFail,
+        ZoomOutAndFail,
+        ZoomOutAndFail,
+        LoadSelectedAndGlance {
+            steps: 1,
+            deliver: false,
+        },
+        SetMaxSse(3),
+        GlanceOverBudget(1),
+    ];
+    run_variant(2, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// Tiles drawn under the children of `(1, 2, 2)` are kept without the
+/// traversal visiting them (under a tile outside the frustum, or one that
+/// loads): `(1, 2, 2)` does not draw itself over them.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_kept_without_a_visit() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        tight_budget: true,
+        ..Variant::default()
+    };
+    let actions = [
+        Glance {
+            steps: 2,
+            deliver: true,
+        },
+        GlanceOverBudget(1),
+        Look {
+            lng: 0,
+            narrow: false,
+        },
+        ZoomOutAndFail,
+    ];
+    run_variant(4, false, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A drawn tile under a child of `(0, 0, 1)` the source has no data for is
+/// taken back, while another child loads: `(0, 0, 1)` does not draw itself
+/// over the tile it had on screen.
+#[test]
+fn it_should_keep_the_drawn_tiles_under_a_texturized_tile_beside_a_child_without_data() {
+    use Action::*;
+    let variant = Variant {
+        texturized: true,
+        absent_tiles: true,
+        lone_children: true,
+        ..Variant::default()
+    };
+    let actions = [
+        HoldAndGlance {
+            steps: 0,
+            deliver: true,
+        },
+        Load,
+        ZoomOutAndFail,
+        Turn(-3),
+        ZoomOutAndFail,
+    ];
+    run_variant(4, true, variant, KnownBugs::NONE, &actions).unwrap();
+}
+
+/// A texturized tile still draws itself where no tile under it is on
+/// screen: the tiles under one of its children are loaded and built, but not
+/// on screen yet, while another child and the tiles under it load. The tiles
+/// queued under the first child are not on screen, so a tile above them
+/// covers the loading child's area.
+#[test]
+fn it_should_draw_a_texturized_tile_over_a_loading_child_where_nothing_under_it_is_drawn() {
+    let variant = Variant {
+        texturized: true,
+        ..Variant::default()
+    };
+    let mut explorer = Explorer::with_variant(4, false, variant, KnownBugs::NONE);
+    explorer.look(0., false);
+    explorer.traverse_and_check().unwrap();
+    // Two parents of selected tiles under one tile: the first loads.
+    let parents: std::collections::BTreeSet<Coords> = explorer
+        .selection()
+        .tiles
+        .iter()
+        .map(|t| ancestors_and_self(*t).nth(1).unwrap())
+        .collect();
+    let loading = *parents
+        .iter()
+        .find(|d| {
+            parents
+                .iter()
+                .any(|c| c != *d && ancestors_and_self(*c).nth(1) == ancestors_and_self(**d).nth(1))
+        })
+        .unwrap();
+    for c in explorer.outstanding() {
+        if !ancestors_and_self(c).any(|a| a == loading) {
+            explorer.deliver(c);
+        }
+    }
+    explorer.traverse_and_check().unwrap();
+    explorer.build_everything();
+    explorer.traverse_and_check().unwrap();
+    let drawn = explorer.drawn_tiles();
+    assert!(
+        ancestors_and_self(loading).any(|a| drawn.contains(&a)),
+        "nothing covers the loading {loading:?}: drawn {drawn:?}"
+    );
+}

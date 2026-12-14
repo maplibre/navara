@@ -1243,15 +1243,11 @@ impl Explorer {
             let is_selected_outside_frustum = self.variant.texturized
                 && target.contains(&p)
                 && self.probe_full(p).outside_texturized;
-            let texturized_fallback_over_drawn =
-                self.masked.masks(KnownBug::TexturizedFallbackOverDrawn)
-                    && self.is_texturized_fallback(p, target);
             if !covered.is_empty()
                 && self.probe(p).is_none_or(|sse| sse > max_sse)
                 && !replaces_kept_tiles
                 && !self.is_parent_over_kept(p, selection)
                 && !is_selected_outside_frustum
-                && !texturized_fallback_over_drawn
             {
                 return Err(format!(
                     "coarser tile drawn too early: {p:?} replaced finer drawn tiles: {before:?}"

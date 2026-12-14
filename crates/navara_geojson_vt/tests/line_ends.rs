@@ -53,6 +53,16 @@ fn an_end_in_a_neighbours_buffer_is_the_lines_own_there() {
 }
 
 #[test]
+fn an_end_in_the_buffer_of_a_tile_split_on_demand_is_in_its_clip() {
+    // z8 is past the pre-indexed levels. The line lies east of the prime
+    // meridian and ends 0.01° from it, within the buffer (64/4096 of a
+    // 1.40625° tile) of the z8 tile x = 127, whose own square holds nothing.
+    let mut index = index(serde_json::json!([[0.5, 0.5], [0.01, 0.5]]));
+    assert_eq!(line_ends(&mut index, 8, 128, 127), [(true, true)]);
+    assert_eq!(line_ends(&mut index, 8, 127, 127), [(false, true)]);
+}
+
+#[test]
 fn a_line_crossing_a_tile_edge_has_no_end_at_the_cut() {
     let mut index = index(serde_json::json!([[-45.0, 10.0], [45.0, 10.0]]));
     assert_eq!(line_ends(&mut index, 1, 0, 0), [(true, false)]);
