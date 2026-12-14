@@ -440,20 +440,20 @@ export class StyleEditor {
           if (ev.last) change(ev.value, false);
         });
         break;
-      case "list": {
+      case "list":
+      case "path": {
+        const kind = field.kind;
         state.v = value === undefined ? "" : JSON.stringify(listValue(value));
         const binding = folder.addBinding(state, "v", { label });
         binding.on("change", (ev) => {
           if (!ev.last) return;
-          const text = String(ev.value).trim();
-          try {
-            const parsed: unknown = JSON.parse(text);
-            if (!Array.isArray(parsed)) throw new Error("not a list");
-            binding.label = label;
-            change(parsed, false);
-          } catch {
+          const parsed = parseJsonField(kind, String(ev.value));
+          if (parsed === undefined) {
             binding.label = `${field.name} ✗`;
+            return;
           }
+          binding.label = label;
+          change(parsed, false);
         });
         api = binding;
         break;
@@ -464,7 +464,9 @@ export class StyleEditor {
         api,
         field.kind === "list"
           ? `${title}\nEnter a JSON list, e.g. [1, 2].`
-          : title,
+          : field.kind === "path"
+            ? `${title}\nEnter a JSON key or list of keys, e.g. "class" or ["attrs", "class"].`
+            : title,
       );
     }
   }
@@ -596,6 +598,27 @@ function sameValue(a: unknown, b: unknown): boolean {
 }
 
 /** Typed arrays as plain arrays, for display. */
+/**
+ * The value of a `list` field (a JSON list) or a `path` field (a JSON
+ * string, or a list of strings) typed as `text`; `undefined` when it is not
+ * one.
+ *
+ * @internal
+ */
+export function parseJsonField(kind: "list" | "path", text: string): unknown {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text.trim());
+  } catch {
+    return undefined;
+  }
+  if (kind === "list") return Array.isArray(parsed) ? parsed : undefined;
+  const isPath =
+    typeof parsed === "string" ||
+    (Array.isArray(parsed) && parsed.every((k) => typeof k === "string"));
+  return isPath ? parsed : undefined;
+}
+
 function listValue(value: unknown): unknown {
   return ArrayBuffer.isView(value)
     ? Array.from(value as unknown as Iterable<number>)

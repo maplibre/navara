@@ -215,6 +215,7 @@ function kindOf(name, type, internalType) {
   const enumName = internalType && innerType(internalType);
   if (/^Option<Vec</.test(type) && enums[enumName]) return "enumList";
   if (/^Option<Vec</.test(type)) return "list";
+  if (inner === "PropertyPath") return "path";
   if (inner === "bool") return "boolean";
   if (inner === "Vec2") return "point";
   if (inner === "u32" && /color$/i.test(name)) return "color";

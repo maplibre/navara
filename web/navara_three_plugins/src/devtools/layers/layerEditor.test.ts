@@ -1,7 +1,7 @@
 import { MATERIAL_SCHEMA } from "@navaramap/material-schema";
 import { describe, expect, it, vi } from "vitest";
 
-import { COMMON, MATERIAL_KEYS, RANGES } from "./layerEditor";
+import { COMMON, MATERIAL_KEYS, RANGES, parseJsonField } from "./layerEditor";
 
 // Importing `@navaramap/three` at runtime loads the worker pool.
 /* eslint-disable @typescript-eslint/no-extraneous-class */
@@ -45,5 +45,28 @@ describe("field lists", () => {
       (name) => !all.some((f) => f.name === name && f.kind === "number"),
     );
     expect(wrong).toEqual([]);
+  });
+});
+
+describe("parseJsonField", () => {
+  it("takes a JSON list for a list field", () => {
+    expect(parseJsonField("list", "[1, 2]")).toEqual([1, 2]);
+    expect(parseJsonField("list", '"a"')).toBeUndefined();
+    expect(parseJsonField("list", "[1,")).toBeUndefined();
+  });
+
+  it("takes a key or a list of keys for a path field", () => {
+    expect(parseJsonField("path", '"class"')).toBe("class");
+    expect(parseJsonField("path", '["attrs", "leaf"]')).toEqual([
+      "attrs",
+      "leaf",
+    ]);
+    expect(parseJsonField("path", "[1]")).toBeUndefined();
+    expect(parseJsonField("path", "3")).toBeUndefined();
+  });
+
+  it("is the kind of modelProperty", () => {
+    const scatter = MATERIAL_SCHEMA.materials.scatter;
+    expect(scatter.find((f) => f.name === "modelProperty")?.kind).toBe("path");
   });
 });

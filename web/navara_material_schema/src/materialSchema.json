@@ -1214,7 +1214,7 @@
       },
       {
         "name": "modelProperty",
-        "kind": "list",
+        "kind": "path",
         "doc": "The feature property whose value chooses among `models` (see `ScatterModel.values`): a key, or a path of keys (`[\"attrs\", \"species\"]`) into nested objects, which vector tiles store as JSON text. By weight alone when absent.",
         "applies": "reload"
       },
@@ -1255,7 +1255,7 @@
       {
         "name": "size",
         "kind": "number",
-        "doc": "Height of an instance in meters. The model's own height when absent An update with `null` or `undefined` clears it.",
+        "doc": "Height of an instance in meters. The model's own height when absent. An update with `null` or `undefined` clears it.",
         "applies": "live"
       },
       {

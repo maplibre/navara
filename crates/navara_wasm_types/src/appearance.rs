@@ -580,7 +580,7 @@ pub struct ScatterMaterial {
     #[wasm_bindgen(skip)]
     #[serde(default, deserialize_with = "deserialize_clearable")]
     pub heading: Option<Option<f32>>,
-    /// Height of an instance in meters. The model's own height when absent
+    /// Height of an instance in meters. The model's own height when absent.
     /// An update with `null` or `undefined` clears it.
     #[wasm_bindgen(skip)]
     #[serde(default, deserialize_with = "deserialize_clearable")]
