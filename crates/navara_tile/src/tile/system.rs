@@ -33,7 +33,7 @@ use navara_tile_component::{
 };
 use navara_window::Window;
 use navara_worker::{
-    WorkerTaskCompleted, WorkerTaskMarker, WorkerTaskResultConsumed,
+    WorkerTaskCompleted, WorkerTaskFailedEvent, WorkerTaskMarker, WorkerTaskResultConsumed,
     construct_terrain_mesh::{
         ConstructTerrainMeshMarker, ConstructTerrainMeshParameters, ConstructTerrainMeshResult,
         ConstructTerrainMeshWorkerTaskBundle,
@@ -91,6 +91,89 @@ pub struct TerrainMeshSwap<'w, 's> {
     /// Live worker tasks, to notice a task that failed and was torn down by
     /// the worker plugin while a tile still references it.
     pub tasks: Query<'w, 's, (), With<WorkerTaskMarker>>,
+}
+
+/// The rendered tiles a `transfer_mesh` run has something to do for: newly
+/// selected, flagged `RemeshPending`, or holding a mesh task whose result
+/// landed or that failed. Every other tile waits on its task, so a run's cost
+/// follows these rather than the tiles waiting for a mesh.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub struct TerrainMeshVisits<'w, 's> {
+    tiles: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, Entity, Added<RenderedTile>>,
+            Query<
+                'w,
+                's,
+                (
+                    &'static mut RenderedTile,
+                    &'static OrderByDistance,
+                    Has<RemeshPending>,
+                ),
+            >,
+        ),
+    >,
+    remesh_pending: Query<'w, 's, Entity, With<RemeshPending>>,
+    constructs: Query<
+        'w,
+        's,
+        (
+            &'static ConstructTerrainMeshResult,
+            &'static ConstructTerrainMeshParameters,
+        ),
+        Without<Deleted>,
+    >,
+    upsamples: Query<
+        'w,
+        's,
+        (
+            &'static UpsampleTerrainMeshResult,
+            &'static UpsampleTerrainMeshParameters,
+        ),
+        Without<Deleted>,
+    >,
+    #[cfg(test)]
+    waiting: Query<'w, 's, Entity, (With<RenderedTile>, Without<Rendered>)>,
+}
+
+impl TerrainMeshVisits<'_, '_> {
+    /// The tiles to visit, nearest first (`OrderByDistance`, as the worker
+    /// delegates their tasks), equal distances in entity order. A tile whose
+    /// ancestor lands its mesh earlier in the run can be upsampled from it.
+    fn in_visit_order(&mut self, tc: &TileCacheManager) -> Vec<Entity> {
+        let landed_or_failed = self
+            .constructs
+            .iter()
+            .map(|(_, task)| task.tile_handle)
+            .chain(self.upsamples.iter().map(|(_, task)| task.tile_handle))
+            .chain(tc.failed_mesh_tasks.iter().map(|&(handle, _)| handle));
+        let mut visits: Vec<Entity> = landed_or_failed
+            .filter_map(|handle| tc.rendered_tile_caches.get(&handle))
+            .map(|cache| cache.rendered_tile_entity)
+            .chain(self.remesh_pending.iter())
+            .chain(self.tiles.p0().iter())
+            .collect();
+        #[cfg(test)]
+        if tc.examine_every_waiting_tile {
+            visits.extend(self.waiting.iter());
+        }
+        visits.sort_unstable();
+        visits.dedup();
+
+        let tiles = self.tiles.p1();
+        let mut ordered: Vec<(OrderByDistance, Entity)> = visits
+            .into_iter()
+            .map(|e| {
+                let (_, order, _) = tiles.get(e).expect("a visited tile is a rendered tile");
+                (order.clone(), e)
+            })
+            .collect();
+        ordered.sort_unstable();
+        ordered.into_iter().map(|(_, e)| e).collect()
+    }
 }
 
 /// Ensures the quadtree roots exist for the current tiling scheme. A newly added
@@ -439,23 +522,11 @@ pub fn transfer_mesh(
     mut tc: ResMut<TileCacheManager>,
     mut qt: ResMut<TerrainTileQuadtree>,
     mut terrain_qt: ResMut<TerrainInformationQuadtree>,
-    // Tiles still waiting for their first mesh, plus `Rendered` tiles flagged `RemeshPending` for a new one.
-    mut rendered_tiles: Query<
-        (
-            Entity,
-            &mut RenderedTile,
-            &OrderByDistance,
-            Has<RemeshPending>,
-        ),
-        Or<(Added<RenderedTile>, Without<Rendered>, With<RemeshPending>)>,
-    >,
+    mut visits: TerrainMeshVisits,
     data_requesters: Query<&DataRequester>,
     terrain_data_requester: TileTerrainDataRequesterQuery,
     tile_layers: Query<(&TilesLayer, &Order)>,
     terrain_layer: Query<&TerrainLayer>,
-    terrain_mesh_constructors: Query<&ConstructTerrainMeshResult, Without<Deleted>>,
-    terrain_mesh_upsamplers: Query<&UpsampleTerrainMeshResult, Without<Deleted>>,
-    upsample_parameters: Query<&UpsampleTerrainMeshParameters>,
     globe: Res<navara_globe::Globe>,
     source_store: Res<navara_source::SourceStore>,
     mut swap: TerrainMeshSwap,
@@ -463,6 +534,10 @@ pub fn transfer_mesh(
     if !tc.is_updated_in_this_frame {
         return;
     }
+    let visit_order = visits.in_visit_order(&tc);
+    let terrain_mesh_constructors = &visits.constructs;
+    let terrain_mesh_upsamplers = &visits.upsamples;
+    let mut rendered_tiles = visits.tiles.p1();
 
     // TODO: Support mutiple terrain layers
     let terrain_layer = terrain_layer.iter().next();
@@ -477,9 +552,14 @@ pub fn transfer_mesh(
     // Sort the layer list once per run; the loop below runs per rendered tile.
     let sorted_layers: Vec<_> = tile_layers.iter().sort::<&Order>().collect();
 
-    for (rendered_tile_id, mut rendered_tile, order, remesh_pending) in
-        rendered_tiles.iter_mut().sort::<&OrderByDistance>()
-    {
+    for &rendered_tile_id in &visit_order {
+        let (mut rendered_tile, order, remesh_pending) = rendered_tiles
+            .get_mut(rendered_tile_id)
+            .expect("a visited tile is a rendered tile");
+        #[cfg(test)]
+        {
+            tc.examined.transfer_mesh += 1;
+        }
         // A task that failed was despawned by the worker plugin; drop the
         // dangling reference so the tile can move on. A lost re-mesh keeps
         // the upsampled mesh on screen rather than respawning the task every
@@ -927,7 +1007,8 @@ pub fn transfer_mesh(
                 }
             };
             // Still building.
-            let Ok(terrain_mesh_upsampler) = terrain_mesh_upsamplers.get(terrain_mesh_upsampler_id)
+            let Ok((terrain_mesh_upsampler, upsample)) =
+                terrain_mesh_upsamplers.get(terrain_mesh_upsampler_id)
             else {
                 continue;
             };
@@ -955,12 +1036,8 @@ pub fn transfer_mesh(
             let rtc_translation = terrain_mesh_upsampler.rtc_translation.unwrap_or_default();
             // The level this mesh is a clip of, decoded from the source's
             // handle: the source tile itself may be gone by now.
-            let (_, _, upsample_source_z) = decode_quadleaf_handle::<usize>(
-                upsample_parameters
-                    .get(terrain_mesh_upsampler_id)
-                    .expect("an upsample task keeps its parameters")
-                    .source_tile_handle,
-            );
+            let (_, _, upsample_source_z) =
+                decode_quadleaf_handle::<usize>(upsample.source_tile_handle);
 
             let vhandle = terrain_mesh_upsampler.geometry.vertices;
             let ihandle = terrain_mesh_upsampler.geometry.indices;
@@ -1066,7 +1143,7 @@ pub fn transfer_mesh(
             }
         };
         // Still building.
-        let Ok(terrain_mesh_constructor) =
+        let Ok((terrain_mesh_constructor, _)) =
             terrain_mesh_constructors.get(terrain_mesh_constructor_id)
         else {
             continue;
@@ -1160,13 +1237,43 @@ pub fn transfer_mesh(
     // A re-mesh flag lives only while a task it started is in flight: a visit
     // that leaves the tile without one has served the flag, or found nothing
     // to serve it with.
-    for (rendered_tile_id, rendered_tile, _, remesh_pending) in &rendered_tiles {
-        if remesh_pending
-            && rendered_tile.terrain_mesh_constructor.is_none()
+    for rendered_tile_id in &visits.remesh_pending {
+        let (rendered_tile, _, _) = rendered_tiles
+            .get(rendered_tile_id)
+            .expect("a flagged tile is a rendered tile");
+        if rendered_tile.terrain_mesh_constructor.is_none()
             && rendered_tile.terrain_mesh_upsampler.is_none()
         {
             commands.entity(rendered_tile_id).remove::<RemeshPending>();
         }
+    }
+    // A failed task is visited until the worker has torn it down.
+    tc.failed_mesh_tasks
+        .retain(|&(_, task)| swap.tasks.contains(task));
+}
+
+/// Hands `transfer_mesh` the tile of each terrain mesh task the platform
+/// reported failed. The worker tears a failed task down, which leaves its
+/// tile referring to a task that is gone; `transfer_mesh` visits the tile to
+/// drop that reference. Runs before the worker plugin handles the failure
+/// (`Update`), while the task still names its tile.
+pub fn handle_tile_worker_task_failed(
+    mut failed: MessageReader<WorkerTaskFailedEvent>,
+    mut tc: ResMut<TileCacheManager>,
+    constructs: Query<&ConstructTerrainMeshParameters>,
+    upsamples: Query<&UpsampleTerrainMeshParameters>,
+) {
+    for event in failed.read() {
+        let task = event.delegator_id;
+        // Another kind of task, or one already torn down.
+        let Ok(tile) = constructs
+            .get(task)
+            .map(|p| p.tile_handle)
+            .or_else(|_| upsamples.get(task).map(|p| p.tile_handle))
+        else {
+            continue;
+        };
+        tc.failed_mesh_tasks.push((tile, task));
     }
 }
 
@@ -5659,6 +5766,311 @@ mod remesh_tests {
             app.world()
                 .get::<RemeshPending>(rendered_tile_entity)
                 .is_none()
+        );
+    }
+
+    /// The root with a mesh of real terrain and its descendants down to
+    /// `depth`, every one selected (a rendered tile, no mesh yet) at the same
+    /// distance. Returns the descendants.
+    fn selected_under_real_root(app: &mut App, depth: usize) -> Vec<TileHandle> {
+        spawn_raster_dem_terrain(app, 8);
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        qt.qt
+            .initialize_zero(&|(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let root = qt.qt.zero().unwrap().handle();
+        let mesh = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            CachedMeshHandle {
+                vertices: buf.new_f32(vec![0.; 9]),
+                indices: buf.new_u32(vec![0, 1, 2]),
+                uvs: buf.new_f32(vec![0.; 6]),
+                heights: Some(buf.new_f32(vec![0.; 3])),
+                normals: None,
+                watermask: None,
+            }
+        };
+        qt.qt.get_mut(root).unwrap().cached_mesh_handle = Some(mesh);
+
+        let mut tc = TileCacheManager::default();
+        let mut selected = Vec::new();
+        for z in 1..=depth {
+            for x in 0..1 << z {
+                for y in 0..1 << z {
+                    let handle = qt
+                        .qt
+                        .initialize_leaf((x, y, z), &|(x, y, z)| {
+                            TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+                        })
+                        .unwrap();
+                    let rendered_tile_entity = app
+                        .world_mut()
+                        .spawn((
+                            RenderedTile {
+                                tile_handle: handle,
+                                ..Default::default()
+                            },
+                            OrderByDistance {
+                                sse: 0.,
+                                distance: 0.,
+                            },
+                        ))
+                        .id();
+                    tc.rendered_tile_caches.insert(
+                        handle,
+                        RenderedTileCache {
+                            mesh_entity: None,
+                            ready_parent_tile_handle: Some(root),
+                            layer_parents: None,
+                            rendered_tile_entity,
+                            mesh_prepared: false,
+                            needs_material_update: false,
+                            prefetched: false,
+                        },
+                    );
+                    selected.push(handle);
+                }
+            }
+        }
+        app.insert_resource(tc);
+        app.insert_resource(qt);
+        selected
+    }
+
+    fn reset_examined(app: &mut App) {
+        app.world_mut().resource_mut::<TileCacheManager>().examined = Default::default();
+    }
+
+    /// The cost of a run follows what changed, not the tiles waiting for a
+    /// mesh: with their upsample tasks in flight and none landed, a run
+    /// examines none of them, and a landed result brings its tile alone.
+    #[test]
+    fn transfer_mesh_examines_only_the_tiles_with_something_to_do() {
+        let mut app = new_app();
+        let selected = selected_under_real_root(&mut app, 2);
+        app.add_systems(Update, transfer_mesh);
+        update_tiles(&mut app);
+        let upsamplers = upsampler_entities(&mut app);
+        assert_eq!(
+            upsamplers.len(),
+            selected.len(),
+            "precondition: each selected tile is upsampling"
+        );
+
+        reset_examined(&mut app);
+        update_tiles(&mut app);
+        assert_eq!(
+            app.world()
+                .resource::<TileCacheManager>()
+                .examined
+                .transfer_mesh,
+            0,
+            "no tile waiting on its task is examined"
+        );
+
+        complete_upsample(&mut app, upsamplers[0]);
+        reset_examined(&mut app);
+        update_tiles(&mut app);
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.examined.transfer_mesh, 1, "the landed task's tile alone");
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|h| tc.rendered_tile_caches[*h].mesh_entity.is_some())
+                .count(),
+            1
+        );
+    }
+
+    /// Tiles are visited nearest first (`OrderByDistance`), whatever order
+    /// their entities have: a quantized-mesh tile whose real mesh lands in a
+    /// run is a source for a farther tile rebuilt later in the same run.
+    #[test]
+    fn transfer_mesh_visits_the_nearer_tile_first() {
+        use navara_tile_component::QuantizedMeshData;
+
+        let mut app = new_app();
+        app.world_mut().resource_mut::<SourceStore>().add(
+            "qm".to_string(),
+            navara_source::Source::QuantizedMesh(navara_source::QuantizedMeshSource {
+                source_id: "qm".to_string(),
+                url: "https://example.com/{z}/{x}/{y}.terrain".to_string(),
+                tiling_scheme: TilingScheme::WebMercator { tms: false },
+                request_vertex_normals: false,
+                request_water_mask: false,
+                token: None,
+                min_zoom: 0,
+                max_zoom: 1,
+                overscaled_max_zoom: 2,
+            }),
+        );
+        app.world_mut().spawn(TerrainLayer {
+            layer_id: "terrain".to_string(),
+            source_id: Some("qm".to_string()),
+            terrain_type: navara_layer::TerrainDataType::QuantizedMesh,
+            appearance: None,
+        });
+        let mesh_handle = |app: &mut App| {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            CachedMeshHandle {
+                vertices: buf.new_f32(vec![0.; 9]),
+                indices: buf.new_u32(vec![0, 1, 2]),
+                uvs: buf.new_f32(vec![0.; 6]),
+                heights: Some(buf.new_f32(vec![0.; 3])),
+                normals: None,
+                watermask: None,
+            }
+        };
+        let new_tile = |(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.);
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        qt.qt.initialize_zero(&new_tile);
+        let root = qt.qt.zero().unwrap().handle();
+        let near = qt.qt.initialize_leaf((0, 0, 1), &new_tile).unwrap();
+        let far = qt.qt.initialize_leaf((0, 0, 2), &new_tile).unwrap();
+        qt.qt.get_mut(root).unwrap().cached_mesh_handle = Some(mesh_handle(&mut app));
+        // The far tile is in the overscale band and shows a mesh clipped
+        // from the root.
+        {
+            let mesh = mesh_handle(&mut app);
+            let tile = qt.qt.get_mut(far).unwrap();
+            tile.upsampled = true;
+            tile.upsample_source_z = Some(0);
+            tile.cached_mesh_handle = Some(mesh);
+        }
+        // The near tile's own data has landed.
+        let mut requester = DataRequester::new(
+            0,
+            "https://example.com/1/0/0.terrain".to_string(),
+            DataRequesterExtension::Png,
+        );
+        requester.status = DataRequesterStatus::Success;
+        let requester = app
+            .world_mut()
+            .spawn((TerrainDataRequesterMarker(near), requester))
+            .id();
+        let mut data =
+            QuantizedMeshData::new_with_tiling_scheme(TilingScheme::WebMercator { tms: false });
+        data.data_requester_entity_id = Some(requester);
+        qt.qt.get_mut(near).unwrap().terrain_data = Some(Box::new(data));
+
+        // The far tile's entity orders first, so visiting in entity order
+        // would rebuild it before the near tile's mesh lands.
+        let far_mesh = app
+            .world_mut()
+            .spawn((
+                TileMeshMarker {
+                    handle: far,
+                    ready_parent_tile_handle: None,
+                },
+                Mesh {
+                    fill_quadrants: 0,
+                    vertices: 0,
+                    uvs: 0,
+                    indices: 0,
+                    active: true,
+                    render_order: 0,
+                    aabb: Aabb::default(),
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    heights: None,
+                    skirt_heights: None,
+                    min_height: 0.,
+                    max_height: 0.,
+                    watermask: None,
+                },
+                Transform::default(),
+            ))
+            .id();
+        let mut tc = TileCacheManager::default();
+        let mut select = |app: &mut App, handle: TileHandle, sse: f64, mesh: Option<Entity>| {
+            let mut entity = app.world_mut().spawn((
+                RenderedTile {
+                    tile_handle: handle,
+                    ..Default::default()
+                },
+                OrderByDistance { sse, distance: 0. },
+            ));
+            if mesh.is_some() {
+                entity.insert(Rendered);
+            }
+            let e = entity.id();
+            tc.rendered_tile_caches.insert(
+                handle,
+                RenderedTileCache {
+                    mesh_entity: mesh,
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    rendered_tile_entity: e,
+                    mesh_prepared: mesh.is_some(),
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+            e
+        };
+        let near_entity = select(&mut app, near, 2., None);
+        let far_entity = select(&mut app, far, 1., Some(far_mesh));
+        assert!(far_entity < near_entity, "precondition: entity order");
+        app.insert_resource(tc);
+        app.insert_resource(qt);
+        app.add_systems(Update, transfer_mesh);
+        settle_new_tiles(&mut app);
+
+        // The near tile's data landed (`mark_landed_dem_for_remesh`): its
+        // construct task starts.
+        app.world_mut()
+            .entity_mut(near_entity)
+            .insert(RemeshPending);
+        update_tiles(&mut app);
+        let construct = rendered_tile(&app, near_entity)
+            .terrain_mesh_constructor
+            .expect("precondition: the near tile constructs its mesh");
+
+        // In one run its mesh lands and the far tile is flagged for a rebuild.
+        let (vertices, indices, uvs, heights) = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            (
+                buf.new_f32(vec![1.; 9]),
+                buf.new_u32(vec![0, 1, 2]),
+                buf.new_f32(vec![1.; 6]),
+                buf.new_f32(vec![1.; 3]),
+            )
+        };
+        app.world_mut()
+            .entity_mut(construct)
+            .insert(ConstructTerrainMeshResult {
+                geometry: TransferableGeometry {
+                    vertices,
+                    uvs,
+                    indices,
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    skirt_heights: None,
+                },
+                heights,
+                min_height: 1.,
+                max_height: 2.,
+                rtc_translation: None,
+                watermask: None,
+            });
+        app.world_mut().entity_mut(far_entity).insert(RemeshPending);
+        update_tiles(&mut app);
+
+        let upsample = rendered_tile(&app, far_entity)
+            .terrain_mesh_upsampler
+            .expect("the far tile is rebuilt");
+        assert_eq!(
+            app.world()
+                .get::<UpsampleTerrainMeshParameters>(upsample)
+                .unwrap()
+                .source_tile_handle,
+            near,
+            "rebuilt from the near tile's mesh, which landed earlier in the run"
         );
     }
 
