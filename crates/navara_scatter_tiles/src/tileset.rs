@@ -74,11 +74,12 @@ impl Builder<'_> {
             lo = lo.min(t.height);
             hi = hi.max(t.height + self.model.height * self.scale[i]);
         }
+        // A reach past the antimeridian or a pole is cut at it.
         [
-            w.to_radians(),
-            s.to_radians(),
-            e.to_radians(),
-            n.to_radians(),
+            w.max(-180.0).to_radians(),
+            s.max(-90.0).to_radians(),
+            e.min(180.0).to_radians(),
+            n.min(90.0).to_radians(),
             lo,
             hi,
         ]
@@ -139,7 +140,18 @@ pub fn model_tileset(
         .iter()
         .map(|t| unit_draw(t.seed, RANK_SALT))
         .collect();
-    let root = build_quadtree(&lng, &lat, &rank, root_bounds(&lng, &lat), max_per_tile);
+    let extent: Vec<f64> = instances
+        .iter()
+        .map(|t| t.size / model.height * model.height.max(2.0 * model.radius))
+        .collect();
+    let root = build_quadtree(
+        &lng,
+        &lat,
+        &rank,
+        &extent,
+        root_bounds(&lng, &lat),
+        max_per_tile,
+    );
     let mut builder = Builder {
         instances,
         scale: instances.iter().map(|t| t.size / model.height).collect(),
@@ -157,8 +169,12 @@ pub fn model_tileset(
     let region = builder.region(&root.subtree);
     let json = json!({
         "asset": { "version": "1.1", "generator": GENERATOR },
-        // The error with nothing drawn: the area's own size.
-        "geometricError": area_meters(root.bounds).sqrt(),
+        // The error with nothing drawn: the area's own size, and at least
+        // its largest instance.
+        "geometricError": extent
+            .iter()
+            .copied()
+            .fold(area_meters(root.bounds).sqrt(), f64::max),
         "root": root_json,
     });
     BuiltTileset {

@@ -1,7 +1,8 @@
 //! A model ready to be instanced in tiles.
 
 use navara_glb::read_glb;
-use navara_math::{Mat4, Quat, Vec3};
+use navara_math::{Quat, Vec3};
+use navara_parser::glb::mesh_nodes;
 use serde_json::Value;
 
 /// One mesh of a model, placed in model space.
@@ -32,25 +33,6 @@ fn f64s(value: &Value) -> Option<Vec<f64>> {
     value.as_array()?.iter().map(Value::as_f64).collect()
 }
 
-fn local_matrix(node: &Value) -> Mat4 {
-    if let Some(m) = f64s(&node["matrix"]).filter(|m| m.len() == 16) {
-        return Mat4::from_cols_slice(&m);
-    }
-    let vec3 = |key: &str, default: Vec3| {
-        f64s(&node[key])
-            .filter(|v| v.len() == 3)
-            .map_or(default, |v| Vec3::from_slice(&v))
-    };
-    let rotation = f64s(&node["rotation"])
-        .filter(|q| q.len() == 4)
-        .map_or(Quat::IDENTITY, |q| Quat::from_slice(&q));
-    Mat4::from_scale_rotation_translation(
-        vec3("scale", Vec3::ONE),
-        rotation,
-        vec3("translation", Vec3::ZERO),
-    )
-}
-
 /// Reads a model's GLB and measures it.
 pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
     let (json, bin) = read_glb(bytes)?;
@@ -65,66 +47,70 @@ pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
     if !list("skins").is_empty() {
         return Err("skinned models are not supported".into());
     }
+    // Only the scene's nodes are instanced: the coarser levels would be
+    // copied into every tile and never drawn.
+    if list("extensionsUsed").iter().any(|e| e == "MSFT_lod") {
+        return Err(
+            "models with MSFT_lod levels are not supported: give the finest level alone".into(),
+        );
+    }
     if json["extensions"].get("EXT_structural_metadata").is_some() {
         return Err("the model must not carry EXT_structural_metadata".into());
     }
 
-    let nodes = list("nodes");
+    let scene = &json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize];
+    let roots: Option<Vec<usize>> = scene["nodes"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|n| n.as_u64().map(|n| n as usize))
+        .collect();
+    let malformed = "the model's nodes are malformed or form a cycle";
+    let found = mesh_nodes(list("nodes"), &roots.ok_or(malformed)?).ok_or(malformed)?;
     let mut parts = Vec::new();
     let (mut height, mut radius) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
-    let mut stack: Vec<(u64, Mat4)> = Vec::new();
-    let scene = &json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize];
-    for root in scene["nodes"].as_array().into_iter().flatten() {
-        stack.push((
-            root.as_u64().ok_or("a scene names a node by its index")?,
-            Mat4::IDENTITY,
-        ));
-    }
-    while let Some((index, parent)) = stack.pop() {
-        let node = nodes
-            .get(index as usize)
-            .ok_or("a scene names a missing node")?;
-        let world = parent * local_matrix(node);
-        if let Some(mesh) = node["mesh"].as_u64() {
-            let (scale, rotation, translation) = world.to_scale_rotation_translation();
-            parts.push(ModelPart {
-                mesh,
-                translation,
-                rotation,
-                scale,
-            });
-            for primitive in json["meshes"][mesh as usize]["primitives"]
-                .as_array()
-                .into_iter()
-                .flatten()
-            {
-                let accessor = &json["accessors"][primitive["attributes"]["POSITION"]
-                    .as_u64()
-                    .unwrap_or(u64::MAX)
-                    as usize];
-                let (Some(lo), Some(hi)) = (f64s(&accessor["min"]), f64s(&accessor["max"])) else {
-                    return Err("POSITION accessors need min and max".into());
-                };
-                for x in [lo[0], hi[0]] {
-                    for y in [lo[1], hi[1]] {
-                        for z in [lo[2], hi[2]] {
-                            let p = world.transform_point3(Vec3::new(x, y, z));
-                            height = height.max(p.y);
-                            radius = radius.max(p.x.hypot(p.z));
-                        }
+    for (index, world) in found {
+        let mesh = json["nodes"][index]["mesh"]
+            .as_u64()
+            .ok_or("a node names its mesh by its index")?;
+        let (scale, rotation, translation) = world.to_scale_rotation_translation();
+        parts.push(ModelPart {
+            mesh,
+            translation,
+            rotation,
+            scale,
+        });
+        for primitive in json["meshes"][mesh as usize]["primitives"]
+            .as_array()
+            .into_iter()
+            .flatten()
+        {
+            let accessor = &json["accessors"][primitive["attributes"]["POSITION"]
+                .as_u64()
+                .unwrap_or(u64::MAX) as usize];
+            let (Some(lo), Some(hi)) = (
+                f64s(&accessor["min"]).filter(|v| v.len() == 3),
+                f64s(&accessor["max"]).filter(|v| v.len() == 3),
+            ) else {
+                return Err("POSITION accessors need min and max of 3 numbers".into());
+            };
+            for x in [lo[0], hi[0]] {
+                for y in [lo[1], hi[1]] {
+                    for z in [lo[2], hi[2]] {
+                        let p = world.transform_point3(Vec3::new(x, y, z));
+                        height = height.max(p.y);
+                        radius = radius.max(p.x.hypot(p.z));
                     }
                 }
             }
         }
-        for child in node["children"].as_array().into_iter().flatten() {
-            stack.push((
-                child.as_u64().ok_or("a node names a child by its index")?,
-                world,
-            ));
-        }
     }
     if parts.is_empty() {
         return Err("the model has no mesh".into());
+    }
+    // Sizes scale the model by its height.
+    if !(height.is_finite() && height > 0.0 && radius.is_finite()) {
+        return Err("the model must reach above its origin".into());
     }
     Ok(Model {
         json,
@@ -178,6 +164,40 @@ pub(crate) mod tests {
         assert_eq!(model.parts[0].scale, Vec3::splat(2.));
         assert_eq!(model.height, 3.0);
         assert_eq!(model.radius, 2.0);
+    }
+
+    /// `triangle_model` with its JSON changed by `edit`.
+    fn edited(edit: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let bytes = triangle_model();
+        let (mut json, bin) = read_glb(&bytes).unwrap();
+        edit(&mut json);
+        write_glb(&json, bin)
+    }
+
+    #[test]
+    fn a_model_that_cannot_be_measured_is_refused() {
+        let flat = edited(|json| {
+            json["nodes"][1]["translation"] = json!([0, -5, 0]);
+        });
+        assert_eq!(
+            read_model(&flat).unwrap_err(),
+            "the model must reach above its origin"
+        );
+        let short = edited(|json| json["accessors"][0]["max"] = json!([1, 1]));
+        assert_eq!(
+            read_model(&short).unwrap_err(),
+            "POSITION accessors need min and max of 3 numbers"
+        );
+        let lod = edited(|json| json["extensionsUsed"] = json!(["MSFT_lod"]));
+        assert_eq!(
+            read_model(&lod).unwrap_err(),
+            "models with MSFT_lod levels are not supported: give the finest level alone"
+        );
+        let cycle = edited(|json| json["nodes"][1]["children"] = json!([0]));
+        assert_eq!(
+            read_model(&cycle).unwrap_err(),
+            "the model's nodes are malformed or form a cycle"
+        );
     }
 
     #[test]

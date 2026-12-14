@@ -39,7 +39,7 @@ navara-scatter-tiles lods <model.gltf | model.glb> <out.glb>
 | `--triangles` | Triangles of each level, finest first. Default `150000,30000,6000`. Each part of the model gets its share, so the totals land close to these numbers.                            |
 | `--node`      | The model's root node, by name, when the file holds several models side by side (for example three variants of one tree). Its translation is dropped, so the model stands at the origin. |
 
-A `scatter` layer draws the coarsest level for trees from 64 pixels tall on screen, and smaller trees as impostors. A finer level of `T` triangles is drawn only for trees at least `√(T / 0.25)` pixels tall, so the triangle counts set where the finer levels switch. With the defaults the levels switch at 64, about 345 and about 775 pixels.
+At the default [`quality`](../../three/material/scatter-material/#quality), a `scatter` layer draws the coarsest level for trees from 64 pixels tall on screen, and smaller trees as impostors. A finer level of `T` triangles is drawn only for trees at least `√(T / 0.25)` pixels tall, so the triangle counts set where the finer levels switch. With the defaults the levels switch at 64, about 345 and about 775 pixels; a lower `quality` moves them up. A tileset built with [`navara-scatter-tiles`](../tilesets/) takes the finest level alone, not a file of levels.
 
 ## How the Levels Are Made
 

@@ -31,7 +31,8 @@ export type ScatterTilesModel = {
 /** How instances are made from points, with the names and meanings of the
  * `scatter` material. */
 export type ScatterTilesOptions = {
-  /** The model of every instance. One of `url` and `models` is needed. */
+  /** The model of every instance, when `models` is empty. One of `url` and
+   * `models` is needed. */
   url?: string;
   /** Models of a mixed scatter: each instance draws one. */
   models?: ScatterTilesModel[];
@@ -55,7 +56,7 @@ export type ScatterTilesOptions = {
   /** Properties kept per instance: top-level keys, or property ids mapped to
    * keys or paths. Default: every top-level key. */
   properties?: string[] | Record<string, PropertyPath>;
-  /** Most instances one tile draws. Default 2000. */
+  /** Most instances one tile draws. Default 4096. */
   maxPerTile?: number;
 };
 

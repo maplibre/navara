@@ -20,6 +20,15 @@ pub struct PropertyColumn {
     pub kind: ColumnKind,
     /// Whether some instance lacks the value, which then reads as no data.
     pub has_missing: bool,
+    /// The text of no data in a string column: the shortest run of NUL
+    /// characters, the empty one first, that no value is.
+    #[serde(skip)]
+    pub string_no_data: String,
+}
+
+/// The text of a value in a string column.
+fn string_text(value: &Value) -> String {
+    value_text(value).unwrap_or_else(|| value.to_string())
 }
 
 fn path_text<S: serde::Serializer>(path: &PropertyPath, s: S) -> Result<S::Ok, S::Error> {
@@ -71,10 +80,6 @@ fn to_id(key: &str, taken: &mut Vec<String>) -> String {
     id
 }
 
-fn is_missing(value: Option<&Value>) -> bool {
-    matches!(value, None | Some(Value::Null))
-}
-
 /// The columns of the properties of `instances` (feature indices into
 /// `properties`): `select` names them, by default every top-level key. A
 /// column whose every value is a finite number is a number column, any other
@@ -119,14 +124,20 @@ pub fn property_columns(
                 ));
             }
             let (mut present, mut numbers) = (0, 0);
+            // Lengths of the values that are runs of NUL characters.
+            let mut nul_runs: Vec<usize> = Vec::new();
             for &feature in instances {
                 let value = property_at(&properties[feature], source.keys());
-                if !is_missing(value.as_ref()) {
+                if let Some(value) = value.filter(|v| !v.is_null()) {
                     present += 1;
-                    numbers +=
-                        usize::from(value.and_then(|v| v.as_f64()).is_some_and(f64::is_finite));
+                    numbers += usize::from(value.as_f64().is_some_and(f64::is_finite));
+                    let text = string_text(&value);
+                    if text.chars().all(|c| c == '\0') {
+                        nul_runs.push(text.len());
+                    }
                 }
             }
+            let string_no_data = "\0".repeat((0..).find(|n| !nul_runs.contains(n)).unwrap_or(0));
             let id = id.unwrap_or_else(|| {
                 let key = source.to_string();
                 if is_id(&key) && !taken.contains(&key) {
@@ -145,6 +156,7 @@ pub fn property_columns(
                     ColumnKind::String
                 },
                 has_missing: present < instances.len(),
+                string_no_data,
             })
         })
         .collect()
@@ -165,7 +177,7 @@ pub fn property_class(columns: &[PropertyColumn]) -> Value {
         if column.has_missing {
             property["noData"] = match column.kind {
                 ColumnKind::Number => json!(NUMBER_NO_DATA),
-                ColumnKind::String => json!(""),
+                ColumnKind::String => json!(column.string_no_data),
             };
         }
         properties.insert(column.id.clone(), property);
@@ -181,14 +193,18 @@ pub struct BinWriter {
 
 impl BinWriter {
     /// Appends `bytes` as a buffer view starting at a multiple of
-    /// `alignment`, and returns the view's index.
+    /// `alignment`, and returns the view's index. Empty `bytes` (a string
+    /// column of empty strings) are one zero byte: glTF needs a buffer view
+    /// of one byte at least.
     pub fn view(&mut self, bytes: &[u8], alignment: usize) -> usize {
         self.bytes
             .resize(self.bytes.len().next_multiple_of(alignment), 0);
         let offset = self.bytes.len();
-        self.bytes.extend_from_slice(bytes);
+        self.bytes
+            .extend_from_slice(if bytes.is_empty() { &[0] } else { bytes });
+        let length = self.bytes.len() - offset;
         self.buffer_views
-            .push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": bytes.len() }));
+            .push(json!({ "buffer": 0, "byteOffset": offset, "byteLength": length }));
         self.buffer_views.len() - 1
     }
 }
@@ -221,8 +237,8 @@ pub fn write_property_table(
                 let (mut text, mut offsets) = (Vec::new(), vec![0u32]);
                 for value in values {
                     let s = match &value {
-                        None | Some(Value::Null) => String::new(),
-                        Some(v) => value_text(v).unwrap_or_else(|| v.to_string()),
+                        None | Some(Value::Null) => column.string_no_data.clone(),
+                        Some(v) => string_text(v),
                     };
                     text.extend_from_slice(s.as_bytes());
                     offsets.push(text.len() as u32);
@@ -294,6 +310,17 @@ mod tests {
             &bin.bytes[at..at + v["byteLength"].as_u64().unwrap() as usize]
         };
         assert_eq!(view("values"), b"30old", "a path reads into JSON text too");
+    }
+
+    #[test]
+    fn an_empty_string_is_not_read_as_no_data() {
+        let features: Vec<Map<String, Value>> = [json!({ "name": "" }), json!({})]
+            .into_iter()
+            .map(|v| v.as_object().unwrap().clone())
+            .collect();
+        let columns = property_columns(&features, &[0, 1], None).unwrap();
+        let class = property_class(&columns);
+        assert_eq!(class["properties"]["name"]["noData"], json!("\u{0}"));
     }
 
     #[test]

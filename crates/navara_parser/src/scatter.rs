@@ -118,6 +118,15 @@ pub struct ModelChoice {
 }
 
 impl ModelRule {
+    /// The rule of a scatter material's `models` and `model_property`, which
+    /// the engine and the tileset tool both apply. `None` when there is no
+    /// choice to make, one model (or only `url`) and no property: every
+    /// instance draws model 0. With a property, `models` alone are chosen
+    /// among: with none, no instance is drawn.
+    pub fn of_scatter(models: Vec<ModelChoice>, property: Option<Vec<String>>) -> Option<Self> {
+        (models.len() > 1 || property.is_some()).then_some(Self { property, models })
+    }
+
     /// The model of an instance of random number `seed` in a feature whose
     /// property is `value`: among the models listing the value (or listing
     /// none), one picked by the instance's own stable random number in proportion

@@ -47,7 +47,8 @@ pub struct ScatterTiles {
 }
 
 /// A directory name per model, from its file name: `models/oak.glb` is
-/// `oak`. Names that are taken or not plain become `model-<index>`.
+/// `oak`, and a name that is not plain is `model-<index>`. A name already
+/// taken, in any case (file systems may ignore it), gets `-2`, `-3`…
 fn directories(urls: &[&str]) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     for (index, url) in urls.iter().enumerate() {
@@ -57,11 +58,19 @@ fn directories(urls: &[&str]) -> Vec<String> {
             && stem
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
-        let name = if plain && !out.iter().any(|d| d == stem) {
+        let base = if plain {
             stem.to_string()
         } else {
             format!("model-{index}")
         };
+        let taken = |name: &str| out.iter().any(|d| d.eq_ignore_ascii_case(name));
+        let mut name = base.clone();
+        for n in 2.. {
+            if !taken(&name) {
+                break;
+            }
+            name = format!("{base}-{n}");
+        }
         out.push(name);
     }
     out
@@ -165,3 +174,24 @@ pub fn build_scatter_tiles(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod directory_tests {
+    use super::directories;
+
+    #[test]
+    fn every_model_gets_its_own_directory() {
+        assert_eq!(
+            directories(&[
+                "a/oak.glb",
+                "b/oak.glb",
+                "model-2.glb",
+                "x y.glb",
+                "Pine.glb",
+                "pine.glb"
+            ]),
+            ["oak", "oak-2", "model-2", "model-3", "Pine", "pine-2"],
+            "repeated names, even in another case, get a number"
+        );
+    }
+}

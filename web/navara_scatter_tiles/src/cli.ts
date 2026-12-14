@@ -35,7 +35,7 @@ configuration; "output" must not exist or be empty. For example:
   "sizeProperty": "height",
   "headingProperty": "heading",
   "properties": ["species", "height"],
-  "maxPerTile": 2000
+  "maxPerTile": 4096
 }
 
 "lods" writes one GLB holding the model's levels of detail, finest first,
@@ -105,9 +105,13 @@ async function main(args: string[]) {
     throw new Error(`the output ${output} is not empty`);
   }
 
-  // Neither: the build reports it.
-  const urls =
-    options.models?.map((m) => m.url) ?? (options.url ? [options.url] : []);
+  // As the build reads them: `models` win when not empty. Neither: the
+  // build reports it.
+  const urls = options.models?.length
+    ? options.models.map((m) => m.url)
+    : options.url
+      ? [options.url]
+      : [];
   const models = await Promise.all(
     urls.map(async (url) => new Uint8Array(await readFile(resolve(base, url)))),
   );

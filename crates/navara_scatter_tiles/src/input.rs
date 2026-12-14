@@ -1,5 +1,7 @@
 //! Instances from the points of a GeoJSON feature collection.
 
+use std::f64::consts::PI;
+
 use navara_parser::property_path::{property_at, value_text};
 use navara_parser::scatter::{ModelChoice, ModelRule, bearing_at, seed_at, unit_draw};
 use serde::Deserialize;
@@ -23,7 +25,8 @@ pub struct Instance {
     pub model: usize,
     /// Its height in meters.
     pub size: f64,
-    /// Heading in radians, counterclockwise seen from above.
+    /// Turn of the model about up in radians, counterclockwise seen from
+    /// above, in the glTF frame of a tile (east +X, north -Z).
     pub yaw: f64,
     /// Index of the feature it comes from, whose properties it keeps.
     pub feature: usize,
@@ -84,16 +87,18 @@ pub fn read_instances(
 ) -> Result<Instances, String> {
     let collection: FeatureCollection = serde_json::from_str(geojson)
         .map_err(|e| format!("the input is not a GeoJSON feature collection: {e}"))?;
-    let rule = ModelRule {
-        property: config.model_property.as_ref().map(|p| p.keys().to_vec()),
-        models: models
+    // The material's rule, of `models` alone (not `url`).
+    let rule = ModelRule::of_scatter(
+        config
+            .models
             .iter()
             .map(|m| ModelChoice {
                 weight: m.weight,
                 values: m.values.clone(),
             })
             .collect(),
-    };
+        config.model_property.as_ref().map(|p| p.keys().to_vec()),
+    );
     let mut out = Instances {
         instances: Vec::new(),
         properties: Vec::new(),
@@ -111,8 +116,8 @@ pub fn read_instances(
         };
         let properties = feature.properties.unwrap_or_default();
         let value = rule
-            .property
             .as_ref()
+            .and_then(|rule| rule.property.as_ref())
             .and_then(|path| property_at(&properties, path))
             .and_then(|v| value_text(&v));
         let size = number_at(&properties, config.size_property.as_ref()).filter(|&s| s > 0.0);
@@ -123,7 +128,11 @@ pub fn read_instances(
                 return Err("a point needs [lng, lat] coordinates".into());
             };
             let seed = seed_at(lng, lat);
-            let Some(model) = rule.pick(value.as_deref(), seed).map(usize::from) else {
+            let model = match &rule {
+                Some(rule) => rule.pick(value.as_deref(), seed).map(usize::from),
+                None => Some(0),
+            };
+            let Some(model) = model else {
                 out.unplaced += 1;
                 continue;
             };
@@ -140,7 +149,9 @@ pub fn read_instances(
                 height: point.get(2).copied().unwrap_or(0.0),
                 model,
                 size,
-                yaw: -heading.to_radians(),
+                // The material turns a model's +Z to the heading, north at
+                // 0; north is -Z in the tile frame.
+                yaw: PI - heading.to_radians(),
                 feature: index,
                 seed,
             });
@@ -227,7 +238,31 @@ mod tests {
             (10.0..=30.0).contains(&b.size) && b.size != 20.0,
             "size ± variation"
         );
-        assert_eq!(a.yaw, -90f64.to_radians());
-        assert_eq!(b.yaw, -180f64.to_radians());
+        assert_eq!(a.yaw, PI - 90f64.to_radians());
+        assert_eq!(b.yaw, PI - 180f64.to_radians());
+    }
+
+    #[test]
+    fn url_with_a_model_property_places_nothing_as_the_material() {
+        // The material's rule chooses among `models` only, and has none.
+        let geojson = json!({ "type": "FeatureCollection", "features": [point(139.0, 35.0, json!({ "class": "wood" }))] });
+        let out = read(
+            geojson,
+            json!({ "url": "oak.glb", "modelProperty": "class" }),
+        );
+        assert_eq!((out.instances.len(), out.unplaced), (0, 1));
+    }
+
+    #[test]
+    fn one_model_with_values_and_no_model_property_grows_everywhere() {
+        // As the material: without `modelProperty`, one model is no choice,
+        // so its `values` are not read.
+        let geojson =
+            json!({ "type": "FeatureCollection", "features": [point(139.0, 35.0, json!({}))] });
+        let out = read(
+            geojson,
+            json!({ "models": [{ "url": "pine.glb", "values": ["needle"] }] }),
+        );
+        assert_eq!((out.instances.len(), out.unplaced), (1, 0));
     }
 }

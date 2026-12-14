@@ -55,7 +55,7 @@ fn one() -> f32 {
 }
 
 fn default_max_per_tile() -> usize {
-    2000
+    4096
 }
 
 /// Which feature properties each instance keeps.
@@ -135,18 +135,18 @@ pub struct Config {
 }
 
 impl Config {
-    /// The models, `url` standing for one model of weight 1.
+    /// The models: `models`, or else `url` as one model of weight 1.
     pub fn model_list(&self) -> Result<Vec<ModelConfig>, String> {
-        let models = match (&self.url, self.models.is_empty()) {
-            (Some(url), true) => vec![ModelConfig {
+        let models = match &self.url {
+            _ if !self.models.is_empty() => self.models.clone(),
+            Some(url) => vec![ModelConfig {
                 url: url.clone(),
                 weight: 1.0,
                 values: Vec::new(),
                 size: None,
                 size_variation: None,
             }],
-            (None, false) => self.models.clone(),
-            _ => return Err("the configuration needs one of \"url\" and \"models\"".into()),
+            None => return Err("the configuration needs \"url\" or \"models\"".into()),
         };
         // Models are numbered with a u8 (`navara_parser::scatter::ModelRule`).
         if models.len() > 256 {
@@ -202,7 +202,14 @@ mod tests {
     #[test]
     fn a_config_needs_one_model_source_and_known_fields() {
         let both = config(json!({ "url": "a.glb", "models": [{ "url": "b.glb" }] })).unwrap();
-        assert!(both.model_list().is_err());
+        assert_eq!(
+            both.model_list().unwrap()[0].url,
+            "b.glb",
+            "models win over url"
+        );
+        let empty = config(json!({ "url": "a.glb", "models": [] })).unwrap();
+        assert_eq!(empty.model_list().unwrap()[0].url, "a.glb");
+        assert_eq!(both.max_per_tile, 4096, "the material's default");
         assert!(config(json!({})).unwrap().model_list().is_err());
         assert_eq!(
             config(json!({ "url": "a.glb" }))

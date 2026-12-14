@@ -36,7 +36,7 @@ The fields after `input` and `output` have the names and meanings of the [`scatt
   "sizeProperty": "height",
   "headingProperty": "heading",
   "properties": ["species", "height"],
-  "maxPerTile": 2000
+  "maxPerTile": 4096
 }
 ```
 
@@ -44,7 +44,7 @@ The fields after `input` and `output` have the names and meanings of the [`scatt
 | ----------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `input`           | GeoJSON file. Coordinates are `[lng, lat, height]`, the height ellipsoidal in meters, 0 when absent.                                                                                                                                                                        |
 | `output`          | Directory of the tileset.                                                                                                                                                                                                                                                   |
-| `url`             | The model of every instance. One of `url` and `models` is needed.                                                                                                                                                                                                           |
+| `url`             | The model of every instance, when `models` is not given. One of `url` and `models` is needed.                                                                                                                                                                                                           |
 | `models`          | Models of a mix: `{ url, weight?, values?, size?, sizeVariation? }`, as [`models`](../../three/material/scatter-material/#models) of the `scatter` material. Each point draws one, picked by its position in proportion to the weights, among the models whose `values` hold its `modelProperty`. |
 | `modelProperty`   | The property whose value chooses among `models`: a key, or a path of keys such as `["attrs", "leaf"]` that also reads into nested objects stored as JSON text. Default: by weight alone.                                                                                       |
 | `size`            | Height of an instance in meters. Default: the model's own.                                                                                                                                                                                                                  |
@@ -53,13 +53,13 @@ The fields after `input` and `output` have the names and meanings of the [`scatt
 | `heading`         | Heading of every instance in degrees clockwise from north. Default: a random heading that is stable for the position.                                                                                                                                                      |
 | `headingProperty` | The property with an instance's heading in degrees clockwise from north, a key or a path. A point that has it uses it instead of `heading`.                                                                                                                                |
 | `properties`      | Properties kept per instance: top-level keys, or `{ "id": key or path }`. Default: every top-level key. Keys that are not valid metadata ids (`[a-zA-Z_][a-zA-Z0-9_]*`) are renamed, and the command prints the new ids.                                                     |
-| `maxPerTile`      | Most instances drawn by one tile. Default `2000`.                                                                                                                                                                                                                           |
+| `maxPerTile`      | Most instances drawn by one tile. Default `4096`.                                                                                                                                                                                                                           |
 
 A point where no model may be placed (no model lists its `modelProperty` value) draws nothing, and the command prints how many there are. An unknown field is an error.
 
 ## Models
 
-A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer. Draco-compressed geometry is copied as it is. Skinned models are not supported, and animations are dropped.
+A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer. Draco-compressed geometry is copied as it is. Skinned models and models with levels of detail (`MSFT_lod`) are not supported, and animations are dropped.
 
 ## Output
 
@@ -69,7 +69,7 @@ forest/<model>/tileset.json        that model's tiles (an external tileset)
 forest/<model>/<level>/<x>_<y>.glb
 ```
 
-`<model>` is the model's file name without its extension (`broadleaf`), or `model-<index>` when that name is taken or holds other characters than letters, digits, `_` and `-`.
+`<model>` is the model's file name without its extension (`broadleaf`), or `model-<index>` when it holds other characters than letters, digits, `_` and `-`. A name already taken, in any letter case, gets `-2`, `-3` and so on.
 
 Each model is a quadtree with `ADD` refinement. A tile draws at most `maxPerTile` instances: the ones with the lowest rank, a stable hash of the position, that its ancestors do not draw. Every level is therefore an even sample of the instances, and a closer level only adds instances. A tile's geometric error is the spacing of the instances drawn so far.
 

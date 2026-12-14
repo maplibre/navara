@@ -133,19 +133,16 @@ pub(crate) fn layer_parse_config(matched: &MatchedLayerInfo) -> LayerParseConfig
 
     // A mixed scatter: which model each instance draws, picked while scattering.
     let model_rule = matched.appearances.iter().find_map(|a| match a {
-        Appearance::Scatter(m) if m.models.len() > 1 || m.model_property.is_some() => {
-            Some(ModelRule {
-                property: m.model_property.clone(),
-                models: m
-                    .models
-                    .iter()
-                    .map(|s| ModelChoice {
-                        weight: s.weight,
-                        values: s.values.clone(),
-                    })
-                    .collect(),
-            })
-        }
+        Appearance::Scatter(m) => ModelRule::of_scatter(
+            m.models
+                .iter()
+                .map(|s| ModelChoice {
+                    weight: s.weight,
+                    values: s.values.clone(),
+                })
+                .collect(),
+            m.model_property.clone(),
+        ),
         _ => None,
     });
     let line_rows = matched.appearances.iter().find_map(|a| match a {

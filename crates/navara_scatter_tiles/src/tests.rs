@@ -1,5 +1,5 @@
 use navara_glb::read_glb;
-use navara_math::{Mat4, Vec3};
+use navara_math::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
 
 use crate::model::tests::triangle_model;
@@ -159,6 +159,87 @@ fn every_instance_stands_at_its_point_with_its_properties() {
     }
     seen.sort_unstable();
     assert_eq!(seen, (0..40).collect::<Vec<_>>());
+}
+
+/// The first tile of the first model's tileset, as JSON and BIN.
+fn first_tile(tiles: &ScatterTiles) -> (Value, Vec<u8>) {
+    let model = &tiles.models[0];
+    let mut tile = json_file(tiles, &format!("{}/tileset.json", model.directory))["root"].clone();
+    while tile["content"]["uri"].is_null() {
+        tile = tile["children"][0].clone();
+    }
+    let path = format!(
+        "{}/{}",
+        model.directory,
+        tile["content"]["uri"].as_str().unwrap()
+    );
+    let (_, bytes) = tiles.files.iter().find(|(p, _)| *p == path).unwrap();
+    let (gltf, bin) = read_glb(bytes).unwrap();
+    (gltf, bin.to_vec())
+}
+
+#[test]
+fn a_model_faces_its_heading_as_the_scatter_material_draws_it() {
+    // The scatter material turns a model's +Z to the heading: north at 0.
+    let one = r#"{ "type": "FeatureCollection", "features": [
+        { "type": "Feature", "properties": {}, "geometry": { "type": "Point", "coordinates": [139.75, 35.68] } }
+    ]}"#;
+    for (heading, east, north) in [(0.0, 0.0, 1.0), (90.0, 1.0, 0.0), (180.0, 0.0, -1.0)] {
+        let config: Config =
+            serde_json::from_value(json!({ "url": "a.glb", "heading": heading })).unwrap();
+        let tiles = build_scatter_tiles(one, &[triangle_model()], &config).unwrap();
+        let (gltf, bin) = first_tile(&tiles);
+        let rotation =
+            &gltf["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]["ROTATION"];
+        let view = &gltf["accessors"][rotation.as_u64().unwrap() as usize]["bufferView"];
+        let q: Vec<f64> = view_bytes(&gltf, &bin, view)
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|c| f64::from(f32::from_le_bytes(*c)))
+            .collect();
+        // The tile frame is Y up: east is +X, north is -Z.
+        let front = Quat::from_slice(&q[..4]) * Vec3::Z;
+        assert!(
+            (front.x - east).abs() < 1e-6 && (-front.z - north).abs() < 1e-6,
+            "heading {heading}: +Z faces {front:?}"
+        );
+    }
+}
+
+#[test]
+fn an_empty_string_column_still_has_a_buffer_view_of_bytes() {
+    let one = r#"{ "type": "FeatureCollection", "features": [
+        { "type": "Feature", "properties": { "name": "" }, "geometry": { "type": "Point", "coordinates": [139.75, 35.68] } }
+    ]}"#;
+    let config: Config = serde_json::from_value(json!({ "url": "a.glb" })).unwrap();
+    let tiles = build_scatter_tiles(one, &[triangle_model()], &config).unwrap();
+    let (gltf, _) = first_tile(&tiles);
+    // glTF: a buffer view's byteLength is at least 1.
+    for view in gltf["bufferViews"].as_array().unwrap() {
+        assert!(view["byteLength"].as_u64().unwrap() >= 1, "{view}");
+    }
+}
+
+#[test]
+fn a_tileset_of_one_tree_refines_while_the_tree_is_seen() {
+    // The error with nothing drawn is at least the tree's height (3 m),
+    // not the size of the area its one point covers.
+    let one = r#"{ "type": "FeatureCollection", "features": [
+        { "type": "Feature", "properties": {}, "geometry": { "type": "Point", "coordinates": [179.99999, 89.99999] } }
+    ]}"#;
+    let config: Config = serde_json::from_value(json!({ "url": "a.glb", "size": 15 })).unwrap();
+    let tiles = build_scatter_tiles(one, &[triangle_model()], &config).unwrap();
+    let root = json_file(&tiles, "tileset.json");
+    assert!(root["geometricError"].as_f64().unwrap() >= 15.0, "{root}");
+    // A region stays in range near the antimeridian and a pole.
+    let region: Vec<f64> =
+        serde_json::from_value(root["root"]["boundingVolume"]["region"].clone()).unwrap();
+    let (pi, half) = (std::f64::consts::PI, std::f64::consts::FRAC_PI_2);
+    assert!(
+        region[0] >= -pi && region[2] <= pi && region[1] >= -half && region[3] <= half,
+        "{region:?}"
+    );
 }
 
 #[test]

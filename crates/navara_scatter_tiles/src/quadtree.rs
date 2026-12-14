@@ -15,8 +15,9 @@ pub struct QuadNode {
     /// Every instance of the subtree, content included.
     pub subtree: Vec<usize>,
     pub children: Vec<QuadNode>,
-    /// Spacing in meters of the instances missing while the node's
-    /// descendants are not drawn; 0 for a leaf.
+    /// The error in meters while the node's descendants are not drawn: the
+    /// spacing of the instances drawn so far, and at least the extent of
+    /// the largest one missing. 0 for a leaf.
     pub geometric_error: f64,
 }
 
@@ -53,12 +54,14 @@ pub fn root_bounds(lng: &[f64], lat: &[f64]) -> Bounds {
 
 /// Splits instances into a quadtree for `ADD` refinement: each node draws at
 /// most `max_per_node` instances, the lowest `rank` of those not drawn by its
-/// ancestors, and hands the rest to its quadrants. A stable `rank` per
+/// ancestors, and hands the rest to its quadrants. `extent` is each
+/// instance's size in meters. A stable `rank` per
 /// instance makes every level a uniform sample that its children only add to.
 pub fn build_quadtree(
     lng: &[f64],
     lat: &[f64],
     rank: &[f64],
+    extent: &[f64],
     bounds: Bounds,
     max_per_node: usize,
 ) -> QuadNode {
@@ -66,6 +69,7 @@ pub fn build_quadtree(
         lng,
         lat,
         rank,
+        extent,
         max_per_node,
     };
     tree.build((0..lng.len()).collect(), bounds, 0, 0, 0, Vec::new())
@@ -75,6 +79,7 @@ struct Tree<'a> {
     lng: &'a [f64],
     lat: &'a [f64],
     rank: &'a [f64],
+    extent: &'a [f64],
     max_per_node: usize,
 }
 
@@ -108,6 +113,7 @@ impl Tree<'_> {
         let mut sorted = node.subtree.clone();
         sorted.sort_by(|&a, &b| self.rank[a].total_cmp(&self.rank[b]));
         let rest = sorted.split_off(self.max_per_node);
+        let largest_missing = rest.iter().map(|&i| self.extent[i]).fold(0.0, f64::max);
         node.content = sorted;
         let mut drawn = drawn_above;
         drawn.extend_from_slice(&node.content);
@@ -143,11 +149,12 @@ impl Tree<'_> {
                 child_drawn,
             ));
         }
-        node.geometric_error = node
-            .children
-            .iter()
-            .map(|c| c.geometric_error)
-            .fold((area_meters(bounds) / drawn.len() as f64).sqrt(), f64::max);
+        node.geometric_error = node.children.iter().map(|c| c.geometric_error).fold(
+            (area_meters(bounds) / drawn.len() as f64)
+                .sqrt()
+                .max(largest_missing),
+            f64::max,
+        );
         node
     }
 }
@@ -176,7 +183,8 @@ mod tests {
         let rank: Vec<f64> = (0..lng.len())
             .map(|i| ((i * 7919) % 2500) as f64 / 2500.0)
             .collect();
-        let root = build_quadtree(&lng, &lat, &rank, root_bounds(&lng, &lat), 300);
+        let extent = vec![1.0; lng.len()];
+        let root = build_quadtree(&lng, &lat, &rank, &extent, root_bounds(&lng, &lat), 300);
         (lng, lat, rank, root)
     }
 
@@ -224,5 +232,18 @@ mod tests {
         }
         // The root draws 300 of 2500 instances on ~0.5 × 0.5 km: ~29 m apart.
         assert!(root.geometric_error > 20.0 && root.geometric_error < 40.0);
+    }
+
+    #[test]
+    fn a_node_misses_at_least_its_largest_undrawn_instance() {
+        let (lng, lat, rank, _) = grid();
+        let mut extent = vec![1.0; lng.len()];
+        extent[lng.len() - 1] = 500.0;
+        let root = build_quadtree(&lng, &lat, &rank, &extent, root_bounds(&lng, &lat), 300);
+        for n in nodes(&root) {
+            let undrawn = n.subtree.iter().filter(|i| !n.content.contains(i));
+            let largest = undrawn.map(|&i| extent[i]).fold(0.0, f64::max);
+            assert!(n.geometric_error >= largest, "level {}", n.level);
+        }
     }
 }

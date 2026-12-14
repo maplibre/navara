@@ -25,27 +25,27 @@ The tileset is built in Rust (`crates/navara_scatter_tiles`), compiled to the WA
   "sizeProperty": "height",
   "headingProperty": "heading",
   "properties": ["species", "height"],
-  "maxPerTile": 2000
+  "maxPerTile": 4096
 }
 ```
 
-| Field             | Meaning                                                                                                                                   |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
-| `input`           | GeoJSON file. Coordinates are `[lng, lat, height]`, the height ellipsoidal in meters, 0 when absent.                                      |
-| `output`          | Directory of the tileset.                                                                                                                 |
-| `url` / `models`  | One model for every instance, or a mix: `{ url, weight?, values?, size?, sizeVariation? }`, as `models` of the `scatter` material.        |
-| `modelProperty`   | The property whose value chooses among `models`: a key, or a path of keys into nested objects (also when stored as JSON text).            |
-| `size`            | Height of an instance in meters. Default: the model's own.                                                                                |
-| `sizeVariation`   | Spread of heights around `size`: `size * (1 ± sizeVariation)`. Default 0.                                                                 |
-| `sizeProperty`    | The property with an instance's height in meters (key or path). It replaces `size` and `sizeVariation` where a point has it.              |
-| `heading`         | Heading of every instance in degrees clockwise from north. Default: a random heading that is stable for the position.                     |
-| `headingProperty` | The property with an instance's heading (key or path). It replaces `heading` where a point has it.                                        |
-| `properties`      | Properties kept per instance: top-level keys, or `{ "id": key or path }`. Default: every top-level key. Invalid metadata ids are renamed. |
-| `maxPerTile`      | Most instances drawn by one tile. Default 2000.                                                                                           |
+| Field             | Meaning                                                                                                                                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `input`           | GeoJSON file. Coordinates are `[lng, lat, height]`, the height ellipsoidal in meters, 0 when absent.                                                                |
+| `output`          | Directory of the tileset.                                                                                                                                           |
+| `url` / `models`  | One model for every instance, or a mix (which wins when both are given): `{ url, weight?, values?, size?, sizeVariation? }`, as `models` of the `scatter` material. |
+| `modelProperty`   | The property whose value chooses among `models`: a key, or a path of keys into nested objects (also when stored as JSON text).                                      |
+| `size`            | Height of an instance in meters. Default: the model's own.                                                                                                          |
+| `sizeVariation`   | Spread of heights around `size`: `size * (1 ± sizeVariation)`. Default 0.                                                                                           |
+| `sizeProperty`    | The property with an instance's height in meters (key or path). It replaces `size` and `sizeVariation` where a point has it.                                        |
+| `heading`         | Heading of every instance in degrees clockwise from north. Default: a random heading that is stable for the position.                                               |
+| `headingProperty` | The property with an instance's heading (key or path). It replaces `heading` where a point has it.                                                                  |
+| `properties`      | Properties kept per instance: top-level keys, or `{ "id": key or path }`. Default: every top-level key. Invalid metadata ids are renamed.                           |
+| `maxPerTile`      | Most instances drawn by one tile. Default 4096.                                                                                                                     |
 
 ### Models
 
-A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer; Draco-compressed geometry is copied as it is. Skinned models are not supported, and animations are dropped.
+A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer; Draco-compressed geometry is copied as it is. Skinned models and models with levels of detail (`MSFT_lod`, as `lods` writes for `scatter` layers) are not supported, and animations are dropped.
 
 ## Output
 
@@ -55,7 +55,7 @@ forest/<model>/tileset.json        that model's tiles (an external tileset)
 forest/<model>/<level>/<x>_<y>.glb
 ```
 
-`<model>` is the model's file name without its extension, or `model-<index>`. Each model is a quadtree with `ADD` refinement. A tile draws at most `maxPerTile` instances: the ones with the lowest rank, a stable hash of the position, that its ancestors do not draw. Every level is therefore an even sample of the instances, and a closer level only adds instances. A tile's geometric error is the spacing of the instances drawn so far.
+`<model>` is the model's file name without its extension, or `model-<index>`, with `-2`, `-3`… when the name is already taken in any letter case. Each model is a quadtree with `ADD` refinement. A tile draws at most `maxPerTile` instances: the ones with the lowest rank, a stable hash of the position, that its ancestors do not draw. Every level is therefore an even sample of the instances, and a closer level only adds instances. A tile's geometric error is the spacing of the instances drawn so far.
 
 ## Limits
 
