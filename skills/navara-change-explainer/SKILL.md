@@ -6,13 +6,10 @@ description: >
   work together (diagrams down to the code), why this design, how it was
   tested, and the points to review. Use when asked to
   explain a branch, a PR or an API design to a human, to make a change easy to
-  understand or review, or to draw how a feature works. It runs in a fresh
-  Sonnet agent that never saw the conversation: pass in the arguments the
+  understand or review, or to draw how a feature works. Its inputs: the
   branch and commit range, the plan and design-note paths, the decisions,
   open questions and user feedback, the reader's language, and the Artifact
   URL to update.
-model: sonnet
-context: fork
 ---
 
 # Change explainer
@@ -21,18 +18,33 @@ The reader is a person who has to understand a change and decide about it:
 the author before a PR, a reviewer, a maintainer. They never saw the session.
 The page does the explaining; the chat reply only links to it.
 
-This skill runs in a forked agent without the conversation that made the
-change. Take the range, the design files, the decisions and open questions,
-the language and the Artifact URL from the arguments; read the plan and
-design files whole. When one of them is missing, say so in the hand-off
-instead of guessing it.
+The page is written by an agent that never saw the conversation that made
+the change. Who writes it:
+
+- When your brief says you write the page, write it.
+- Otherwise run `node scripts/agent-model.mjs --session <your model id>
+  --role explain` as written, with the id as one word (WORKER.md, "When
+  you start an agent"). When you can see
+  the conversation that made the change, or the script prints `sonnet`,
+  start a new agent (the Agent tool with a fresh type such as
+  `general-purpose`, never a fork) on the model it prints. Its brief names
+  this skill, says that it writes the page, and gives the inputs below.
+  Pass its hand-off ("Hand-off") on to the user whole: the link, the open
+  questions, the points to fix and the reader-check counts.
+- Otherwise (a session that never saw the change, and `omit`), write it
+  yourself.
+
+The writer takes the range, the design files, the decisions and open
+questions, the language and the Artifact URL from its brief or the request,
+and reads the plan and design files whole. When one of them is missing, it
+says so in the hand-off instead of guessing it.
 
 Publish the page as a private Artifact (a plain HTML page; start from
 [references/template.html](references/template.html)), written in the
 reader's language. Write it to a directory of its own named after the
 branch (`<scratchpad>/explainer-<branch>/page.html`), never over another
 page's file: a file republishes the Artifact it was first published to, so
-a reused path replaces another change's page. With a URL in the arguments,
+a reused path replaces another change's page. With a URL in the brief,
 publish to it (`url`); without one, create a new Artifact. Keep
 republishing the same file as the change moves, so the link stays the
 same.
