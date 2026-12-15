@@ -281,7 +281,8 @@ fn a_translation_refused_at_the_floor_is_no_programmatic_move() {
 /// half-turn twist, a tilt input, so a gesture motion starts with it
 /// (`gesture_motion_starts_with_a_turn`), also with a spin inertia of one
 /// frame, which has run out by the end of that frame. The fingers start
-/// 100 px apart; a pinch closes them by 30 px, a nudge by 2 px a step.
+/// 100 px apart, and a pinch or a nudge of `amount` moves each by it: 10 px
+/// apart before they pass, or 4, 2 and 0 px apart, then 2 px again.
 #[test]
 fn a_pinch_the_touch_input_reads_as_a_twist_starts_a_motion() {
     let pinch = |amount| Nudge(Nudge::Pinch(amount));
@@ -330,13 +331,14 @@ fn a_pinch_counts_as_a_turn_only_where_the_touch_input_reads_a_twist() {
         pinch(-3),
         TouchPinch(-15),
     ]);
-    assert_eq!(explorer.touch_read(), Some(TouchGesture::Pinch));
+    let read = |explorer: &Explorer| explorer.touch_read().map(|control| control.gesture);
+    assert_eq!(read(&explorer), Some(TouchGesture::Pinch));
     assert_eq!(explorer.last_turn, TurnInput::default(), "read as a pinch");
     explorer.settle().unwrap();
 
     // 100, 70, 40, 10, then -20 px apart.
     let mut explorer = run(&[TouchPinch(-15); 4]);
-    assert_eq!(explorer.touch_read(), Some(TouchGesture::Rotate));
+    assert_eq!(read(&explorer), Some(TouchGesture::Rotate));
     assert!(explorer.last_turn.turned, "read as a twist");
     assert!(explorer.pivot.is_some(), "the twist's point");
     explorer.settle().unwrap();

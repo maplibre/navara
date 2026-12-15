@@ -728,14 +728,13 @@ impl Explorer {
         }
     }
 
-    /// The gesture the touch input read from the fingers in the last frame,
-    /// the one the camera reads.
-    fn touch_read(&self) -> Option<navara_input::TouchGesture> {
+    /// The last control the touch input read from the fingers in the frame
+    /// just run. It leaves out one the explorer writes itself before a frame
+    /// ([`Nudge::Twist`], [`Nudge::DoubleSwipe`]) and one a flight frame left
+    /// for the camera to read in the next.
+    fn touch_read(&self) -> Option<&TouchControl> {
         let controls = self.rig.app.world().resource::<Messages<TouchControl>>();
-        controls
-            .iter_current_update_messages()
-            .last()
-            .map(|control| control.gesture)
+        controls.iter_current_update_messages().last()
     }
 
     fn orbit(&mut self) -> Orbit {
@@ -1052,7 +1051,7 @@ impl Explorer {
         // Two fingers the touch input reads as a swipe in parallel or a
         // twist tilt the camera, whatever the step meant.
         let touch_tilt = matches!(
-            self.touch_read(),
+            self.touch_read().map(|control| control.gesture),
             Some(navara_input::TouchGesture::DoubleSwipe | navara_input::TouchGesture::Rotate)
         );
         let tilt = tilt || touch_tilt;
@@ -1388,20 +1387,17 @@ impl Explorer {
         };
         let delta = match wheel {
             Some(delta) => delta,
-            None => {
-                let controls = self.rig.app.world().resource::<Messages<TouchControl>>();
-                match controls.iter_current_update_messages().last() {
-                    Some(control)
-                        if matches!(
-                            control.gesture,
-                            navara_input::TouchGesture::Pinch | navara_input::TouchGesture::Spread
-                        ) =>
-                    {
-                        control.delta.x as f32
-                    }
-                    _ => return Ok(()),
+            None => match self.touch_read() {
+                Some(control)
+                    if matches!(
+                        control.gesture,
+                        navara_input::TouchGesture::Pinch | navara_input::TouchGesture::Spread
+                    ) =>
+                {
+                    control.delta.x as f32
                 }
-            }
+                _ => return Ok(()),
+            },
         };
         let zoom_speed = self.rig.controller().zoom_speed;
         let scale = back.max(PASS_THROUGH_MIN_DISTANCE);
