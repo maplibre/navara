@@ -42,6 +42,7 @@ impl Plugin for TilePlugin {
             .init_resource::<raster::RasterBakeSnapshot>()
             .init_resource::<ViewSurface>()
             .add_message::<MeshPreparedEvent>()
+            .add_message::<navara_worker::WorkerTaskFailedEvent>()
             .add_systems(
                 Update,
                 terrain::system::sample_camera_ground.in_set(CameraSet::Ground),
@@ -55,6 +56,7 @@ impl Plugin for TilePlugin {
                 (
                     tile::system::handle_prepared_mesh_event,
                     tile::system::handle_tile_worker_task_completed,
+                    tile::system::handle_tile_worker_task_failed,
                     tile::system::add_order_to_tiles_layer,
                     tile::system::insert_slots_of_ordered_layers,
                 )

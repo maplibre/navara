@@ -332,6 +332,13 @@ rewrite frees. The flag stays exactly while a task it started is in flight.
 A lost task leaves a tile that already shows a mesh on that mesh; a lost
 upsample also makes the tile fetch its own DEM instead (`upsample_failed`),
 except in the overscale band, where it is retried.
+A run of `transfer_mesh` visits only the tiles with something to do
+(`TerrainMeshVisits`): newly selected, flagged `RemeshPending`, or holding a
+task whose result landed or whose failure the platform reported
+(`handle_tile_worker_task_failed`; a failure starts a run, as a completion
+does). It visits them nearest first by `OrderByDistance`, equal distances in
+entity order, so a tile visited after one whose mesh lands in the same run can
+be upsampled from it. Tiles waiting on a task in flight cost it nothing.
 Horizon-occluded prefetch only meshes tiles whose own DEM has landed (or that
 sit in the overscale band): upsampling a hidden tile would cost a second
 construct when its `Low`-priority DEM arrives.
