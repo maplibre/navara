@@ -1,0 +1,475 @@
+import {
+  BoxGeometry,
+  LinearFilter,
+  Mesh,
+  MeshBasicMaterial,
+  type WebGLRenderer,
+} from "three";
+import { describe, expect, it, vi } from "vitest";
+
+import { TexturizedSceneByTileCoordinates } from "../../scene";
+import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
+
+import {
+  VectorDrapeResolver,
+  type VectorDrapeHost,
+} from "./vectorDrapeResolver";
+
+// The package barrel, reached through the draped mesh classes, starts a
+// worker pool at module load (os.cpus()), which the test environment lacks.
+vi.mock("@navaramap/worker", () => ({
+  acquireWorkerPool: vi.fn(() => ({
+    manager: { total: 1 },
+    created: true,
+    release: vi.fn(),
+  })),
+}));
+
+/** A source Rust hands over: the WM vector tile `handle` backing `layer`. */
+type Source = {
+  layer: string;
+  handle: bigint;
+  uvOffset?: [number, number];
+  uvScale?: [number, number];
+};
+
+/** The wasm `VectorTileState` of a handed source. */
+function vectorTileState({
+  layer,
+  handle,
+  uvOffset = [0, 0],
+  uvScale = [1, 1],
+}: Source) {
+  return {
+    layer_id: layer,
+    tile_handle: handle,
+    uv_offset: new Float32Array(uvOffset),
+    uv_scale: new Float32Array(uvScale),
+    reproject_terrain_lat: new Float32Array([]),
+    free: vi.fn(),
+  };
+}
+
+function polygonMesh(): Mesh {
+  return new Mesh(new BoxGeometry(1, 1, 1), new MeshBasicMaterial());
+}
+
+/** A draped mesh whose bake follows the view's zoom, as a polyline's. */
+function lineMesh(): Mesh {
+  return Object.assign(polygonMesh(), { drapeZoomDependent: true });
+}
+
+/** A resolver on WebMercator terrain whose view has no zoom yet, so only
+ * a change of its slots or their scenes bakes. */
+function makeResolver({ slots = 4 }: { slots?: number } = {}) {
+  const scenes = new TexturizedSceneByTileCoordinates({} as WebGLRenderer);
+  const renderVectorScenes = vi.fn();
+  let handed: Source[] = [];
+  const material = {
+    userData: {
+      textures: { value: [] },
+      shows: { value: [] },
+      colors: { value: [] },
+      opacities: { value: [] },
+    },
+  };
+  const resolver = new VectorDrapeResolver({
+    handle: 100n,
+    tileHandler: {
+      getVectorTileStates: () => handed.map(vectorTileState),
+    },
+    compositor: {
+      renderVectorScenes,
+      markDirty: vi.fn(),
+      lineZoom: undefined,
+      lineRebakes: new DrapeLineRebakeTurns(),
+    },
+    texturizedScenes: scenes,
+    textureOptions: {
+      maxAnisotropy: 1,
+      minFilter: LinearFilter,
+      magFilter: LinearFilter,
+      useMipmaps: false,
+      maxTextures: 2 * slots,
+    },
+    drapeRtSize: 4,
+    isGeographicTiling: false,
+    numTexturizedVector: slots,
+    texturizedSceneIndexFrom: slots,
+    material: () => material,
+    reportDrapeGpuBytes: vi.fn(),
+    screenSize: () => 1,
+  } as unknown as VectorDrapeHost);
+  return {
+    resolver,
+    scenes,
+    /** Hand `sources` over as Rust does, listing the tile in
+     * `vector_drape_changed`. */
+    handOver(...sources: Source[]) {
+      handed = sources;
+      resolver.markSourcesChanged();
+    },
+    bakes: () => renderVectorScenes.mock.calls.length,
+  };
+}
+
+/** Give every (layer, tile) of `sources` a scene with one polygon. */
+function addScenes(
+  scenes: TexturizedSceneByTileCoordinates,
+  sources: readonly Source[],
+) {
+  for (const { layer, handle } of sources) {
+    if (!scenes.findSceneByLayerId(handle, layer)) {
+      scenes.add(handle, layer, polygonMesh(), 0);
+    }
+  }
+}
+
+const a1: Source = { layer: "a", handle: 1n };
+const a2: Source = { layer: "a", handle: 2n };
+const b1: Source = { layer: "b", handle: 1n };
+const b2: Source = { layer: "b", handle: 2n };
+
+describe("VectorDrapeResolver re-bake", () => {
+  it("bakes the handed slots on the first update, then not again while nothing changes", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1]);
+    handOver(a1);
+
+    resolver.update();
+    expect(bakes()).toBe(1);
+
+    resolver.update();
+    handOver(a1);
+    resolver.update();
+    resolver.update();
+    expect(bakes()).toBe(1);
+  });
+
+  it("bakes nothing while no layer drapes the tile, even after a forced re-bake", () => {
+    const { resolver, handOver, bakes } = makeResolver();
+
+    resolver.update();
+    handOver();
+    resolver.update();
+    resolver.invalidate();
+    resolver.update();
+    resolver.setPickBake(true);
+    resolver.update();
+    resolver.syncMaterialSlots();
+    resolver.update();
+
+    expect(bakes()).toBe(0);
+  });
+
+  it.each<[string, Source[], Source[]]>([
+    ["a layer starts draping", [a1], [a1, b2]],
+    ["a layer stops draping", [a1, b2], [a1]],
+    ["the layers swap slots", [a1, b2], [b2, a1]],
+    ["a layer gains a source", [a1], [a1, a2]],
+    ["a layer loses a source", [a1, a2], [a1]],
+    ["another layer takes the slot", [a1], [b1]],
+    ["the source moves to another tile", [a1], [a2]],
+    ["the source's uv offset x changes", [a1], [{ ...a1, uvOffset: [0.5, 0] }]],
+    ["the source's uv offset y changes", [a1], [{ ...a1, uvOffset: [0, 0.5] }]],
+    ["the source's uv scale x changes", [a1], [{ ...a1, uvScale: [0.5, 1] }]],
+    ["the source's uv scale y changes", [a1], [{ ...a1, uvScale: [1, 0.5] }]],
+  ])("re-bakes once when %s", (_, before, after) => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [...before, ...after]);
+    handOver(...before);
+    resolver.update();
+    expect(bakes()).toBe(1);
+
+    handOver(...after);
+    resolver.update();
+    expect(bakes()).toBe(2);
+
+    resolver.update();
+    expect(bakes()).toBe(2);
+  });
+
+  it("re-bakes once when a scene's revision changes", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1]);
+    handOver(a1);
+    resolver.update();
+
+    scenes.markDirty(1n, "a");
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
+  it("re-bakes once when a scene's mesh count changes at the same revision", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1]);
+    handOver(a1);
+    resolver.update();
+
+    scenes.findSceneByLayerId(1n, "a")?.add(polygonMesh());
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
+  it("re-bakes once when the scene of a later slot's later source changes", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1, b1, b2]);
+    handOver(a1, b1, b2);
+    resolver.update();
+
+    scenes.markDirty(2n, "b");
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
+  it("re-bakes once when a source's scene appears", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    handOver(a1);
+    resolver.update();
+    expect(bakes()).toBe(1);
+
+    scenes.add(1n, "a", polygonMesh(), 0);
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
+  it("re-bakes once when a source's scene disappears", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    const polygon = polygonMesh();
+    scenes.add(1n, "a", polygon, 0);
+    handOver(a1);
+    resolver.update();
+
+    scenes.removeMesh(1n, "a", polygon);
+    expect(scenes.findSceneByLayerId(1n, "a")).toBeUndefined();
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
+  it.each([
+    ["starts", polygonMesh, lineMesh],
+    ["stops", lineMesh, polygonMesh],
+  ])(
+    "re-bakes once when a scene %s drawing lines at the same revision and mesh count",
+    (_, before, after) => {
+      const { resolver, scenes, handOver, bakes } = makeResolver();
+      const old = before();
+      scenes.add(1n, "a", old, 0);
+      handOver(a1);
+      resolver.update();
+
+      // The scene's last mesh leaves and another arrives: a new scene at
+      // the old one's revision and mesh count.
+      scenes.removeMesh(1n, "a", old);
+      scenes.add(1n, "a", after(), 0);
+      expect(scenes.findSceneByLayerId(1n, "a")).toMatchObject({
+        revision: 1,
+        children: { length: 1 },
+      });
+      resolver.update();
+      resolver.update();
+
+      expect(bakes()).toBe(2);
+    },
+  );
+
+  it.each<[string, (resolver: VectorDrapeResolver) => void]>([
+    ["invalidate", (r) => r.invalidate()],
+    ["release", (r) => r.release()],
+    ["setPickBake(true)", (r) => r.setPickBake(true)],
+    ["setPickBake(false)", (r) => r.setPickBake(false)],
+    ["syncMaterialSlots", (r) => r.syncMaterialSlots()],
+  ])("re-bakes the unchanged slots once after %s", (_, force) => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1, b2]);
+    handOver(a1, b2);
+    resolver.update();
+
+    force(resolver);
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+});
+
+/** The slots the resolver reads; see `VectorSlot`. */
+type Slot = {
+  layerId: string;
+  sources: {
+    tileHandle: bigint;
+    uvOffset: [number, number];
+    uvScale: [number, number];
+  }[];
+};
+
+/**
+ * The string the resolver compared to decide a re-bake up to 8d161847
+ * (`VectorDrapeResolver.signature`): every slot's layer and sources, each
+ * source's tile handle, uv offset and scale and its scene's revision and
+ * mesh count, and whether a scene draws lines. A forced re-bake set the
+ * last string to "".
+ */
+function stringSignature(
+  slots: readonly Slot[],
+  scenes: TexturizedSceneByTileCoordinates,
+): string {
+  let zoomDependent = false;
+  const slotsSig = slots
+    .map((slot) => {
+      const sourceSig = slot.sources
+        .map((s) => {
+          const scene = scenes.findSceneByLayerId(s.tileHandle, slot.layerId);
+          if (scene?.hasZoomDependentMesh) zoomDependent = true;
+          return `${s.tileHandle}@${s.uvOffset[0]},${s.uvOffset[1]},${s.uvScale[0]},${s.uvScale[1]}#${scene?.revision ?? -1}:${scene?.children.length ?? 0}`;
+        })
+        .join(",");
+      return `${slot.layerId}[${sourceSig}]`;
+    })
+    .join("|");
+  return zoomDependent ? `${slotsSig}~lines` : slotsSig;
+}
+
+/** A seeded generator of floats in [0, 1) (mulberry32). */
+function seededRandom(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => {
+    a = (a + 0x6d2b79f5) >>> 0;
+    let t = a;
+    t = Math.imul(t ^ (t >>> 15), t | 1);
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+describe("VectorDrapeResolver re-bake against the string signature", () => {
+  it("re-bakes on an update exactly when the string signature changed or a re-bake was forced", () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const random = seededRandom(0x5eed);
+    const pick = <T>(values: readonly T[]): T =>
+      values[Math.floor(random() * values.length)];
+    const layers = ["a", "b", "c"];
+    const handles = [1n, 2n, 3n];
+    const probes = { bakes: 0, skips: 0, forcedEmpty: 0, lineOnly: 0 };
+    const mismatches: string[] = [];
+
+    for (let run = 0; run < 100; run++) {
+      // Two slots for three layers: the third is dropped at times.
+      const { resolver, scenes, handOver, bakes } = makeResolver({ slots: 2 });
+      const meshes: { handle: bigint; layer: string; mesh: Mesh }[] = [];
+      let handed: Source[] = [];
+      let last = "";
+      let forced = false;
+      for (let step = 0; step < 60; step++) {
+        const op = Math.floor(random() * 12);
+        const handle = pick(handles);
+        const layer = pick(layers);
+        if (op === 0) {
+          handed = Array.from({ length: Math.floor(random() * 5) }, () => ({
+            layer: pick(layers),
+            handle: pick(handles),
+            uvOffset: [pick([0, 0.5]), pick([0, 0.5])],
+            uvScale: [pick([1, 0.5]), pick([1, 0.5])],
+          }));
+          handOver(...handed);
+        } else if (op === 1 && handed.length > 0) {
+          // The same sources again, with at most one value of one changed.
+          const i = Math.floor(random() * handed.length);
+          const { uvOffset = [0, 0], uvScale = [1, 1] } = handed[i];
+          const offset: [number, number] = [...uvOffset];
+          const scale: [number, number] = [...uvScale];
+          const field = Math.floor(random() * 7);
+          if (field === 2) offset[0] = 0.5 - offset[0];
+          if (field === 3) offset[1] = 0.5 - offset[1];
+          if (field === 4) scale[0] = 1.5 - scale[0];
+          if (field === 5) scale[1] = 1.5 - scale[1];
+          const source = { ...handed[i], uvOffset: offset, uvScale: scale };
+          if (field === 0) source.layer = pick(layers);
+          if (field === 1) source.handle = pick(handles);
+          handed = handed.map((s, j) => (j === i ? source : s));
+          handOver(...handed);
+        } else if (op === 2) {
+          const mesh = random() < 0.5 ? polygonMesh() : lineMesh();
+          mesh.visible = random() < 0.8;
+          scenes.add(handle, layer, mesh, 0);
+          meshes.push({ handle, layer, mesh });
+        } else if (op === 3 && meshes.length > 0) {
+          const [removed] = meshes.splice(
+            Math.floor(random() * meshes.length),
+            1,
+          );
+          scenes.removeMesh(removed.handle, removed.layer, removed.mesh);
+        } else if (op === 4) {
+          scenes.markDirty(handle, layer);
+        } else if (op === 5) {
+          scenes.findSceneByLayerId(handle, layer)?.add(polygonMesh());
+        } else if (op === 6) {
+          // A handed source's scene loses its meshes and gets one: a new
+          // scene, at the old one's revision and mesh count when that had a
+          // single add.
+          const source = handed.length > 0 ? pick(handed) : { handle, layer };
+          for (let i = meshes.length - 1; i >= 0; i--) {
+            const { handle, layer, mesh } = meshes[i];
+            if (handle !== source.handle || layer !== source.layer) continue;
+            scenes.removeMesh(handle, layer, mesh);
+            meshes.splice(i, 1);
+          }
+          const mesh = random() < 0.5 ? polygonMesh() : lineMesh();
+          scenes.add(source.handle, source.layer, mesh, 0);
+          meshes.push({ handle: source.handle, layer: source.layer, mesh });
+        } else if (op === 7) {
+          const force = Math.floor(random() * 4);
+          if (force === 0) resolver.invalidate();
+          if (force === 1) resolver.setPickBake(random() < 0.5);
+          if (force === 2) resolver.syncMaterialSlots();
+          // `release` frees the render targets, if any, and only then
+          // forces a re-bake.
+          if (force === 3 && resolver.liveRenderTargetCount() === 0) continue;
+          if (force === 3) resolver.release();
+          last = "";
+          forced = true;
+        } else {
+          const before = bakes();
+          resolver.update();
+          const signature = stringSignature(
+            (resolver as unknown as { vectorSlots: Slot[] }).vectorSlots,
+            scenes,
+          );
+          const expected = signature !== last;
+          if (expected) probes.bakes++;
+          else probes.skips++;
+          if (forced && signature === "") probes.forcedEmpty++;
+          if (
+            expected &&
+            last.endsWith("~lines") !== signature.endsWith("~lines") &&
+            last.replace(/~lines$/, "") === signature.replace(/~lines$/, "")
+          ) {
+            probes.lineOnly++;
+          }
+          if (bakes() - before !== (expected ? 1 : 0)) {
+            mismatches.push(`run ${run}, step ${step}: ${bakes() - before}`);
+          }
+          last = signature;
+          forced = false;
+        }
+      }
+    }
+
+    expect(mismatches).toEqual([]);
+    // Each kind of decision was reached.
+    expect(probes.bakes).toBeGreaterThan(100);
+    expect(probes.skips).toBeGreaterThan(100);
+    expect(probes.forcedEmpty).toBeGreaterThan(0);
+    expect(probes.lineOnly).toBeGreaterThan(0);
+  });
+});

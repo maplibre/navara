@@ -715,7 +715,7 @@ and the base composite enhancer's per-slot reprojection.
 | --- | --- | --- |
 | `mesh/tile/index.ts` | 1–2, 5 | `TileMesh` — layer snapshot, drives the pass, main shader |
 | `mesh/tile/drapeResolver.ts` | 1 | `DrapeResolver` interface — per-family slot ownership + revision/signature gates |
-| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / signature / bake driver + RT pool |
+| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / re-bake gate / bake driver + RT pool |
 | `mesh/tile/rasterDrapeResolver.ts` | 1 | `DirectRasterDrapeResolver` (WM, no-op) + `BakedRasterDrapeResolver` (Geographic mosaic) |
 | `utils/demNoDataColor.ts` | 1 | decoder boundary → no-data underlay color for baked heatmaps |
 | `tileTexture/SlotPlanner.ts` | 3 | `planSlots()` — compact slot layout + quantization |
