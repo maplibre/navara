@@ -36,6 +36,18 @@ export const RELOAD = {
     creaseNormalAngle: "",
     maxSse: "",
   },
+  scatter: {
+    url: "",
+    models: "",
+    modelProperty: "",
+    geometryTypes: "",
+    density: "",
+    spacing: "",
+    offsets: "",
+    heading: "",
+    maxPerTile: "",
+    impostor: "",
+  },
   raster: { showBoundingBox: "" },
   terrain: { skirt: "", skirtExaggeration: "" },
 };

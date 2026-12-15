@@ -8,7 +8,7 @@ use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
 use navara_tile_component::{
     TerrainExaggeration, TerrainTileQuadtree, TileExtent, TileMeshMarker,
     TileTerrainDataRequesterQuery, collect_terrain_leaves, compute_terrain_height_by_tile_handle,
-    find_terrain_tile_for_extent,
+    find_terrain_tile_for_point, root_handles,
 };
 
 /// Holds position data encoded as either RTC or RTE f32 values.
@@ -116,16 +116,16 @@ pub fn should_update_for_changed_terrain(
     }
 }
 
-/// Single-pass terrain height resolution for tiled (MVT) features.
-/// Finds the raster tile once, then for each point: converts to lng_lat,
-/// computes height from the tile's DEM, and pushes the position.
+/// Single-pass terrain height resolution for tiled (MVT) features: for each
+/// point, converts to lng_lat, finds the terrain tile drawn under it (see
+/// `find_terrain_tile_for_point`), computes the height from its DEM, and
+/// pushes the position.
 ///
 /// Only the terrain height is baked into the position (for clamp-to-ground).
 /// The material `height` offset is applied in the vertex shader, so it is
 /// intentionally not added here — baking it too would double the offset.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_tiled_heights_and_build_positions(
-    tile_extent: &Extent<FloatType, Radians>,
     coords: &[Vec3],
     crs: &CRS,
     clamp_to_ground: bool,
@@ -136,26 +136,26 @@ pub fn resolve_tiled_heights_and_build_positions(
     exaggeration: &TerrainExaggeration,
     positions: &mut PositionBuffer,
 ) {
-    let tile_handle = if clamp_to_ground {
-        find_terrain_tile_for_extent(qt, tile_extent)
+    let roots = if clamp_to_ground {
+        root_handles(qt)
     } else {
-        None
+        vec![]
     };
 
     for (i, c) in coords.iter().enumerate() {
-        if let Some(handle) = tile_handle {
+        terrain_heights[i] = 0.0;
+        if clamp_to_ground {
             let lng_lat = crs.to_lng_lat(WGS84_64, *c);
-            // The vector tile is rendered after the terrain tile is rendered, so this should work.
-            terrain_heights[i] = compute_terrain_height_by_tile_handle(
-                qt,
-                buf,
-                terrain_data_requester,
-                exaggeration,
-                handle,
-                &lng_lat,
-            );
-        } else {
-            terrain_heights[i] = 0.0;
+            if let Some(handle) = find_terrain_tile_for_point(qt, &roots, &lng_lat) {
+                terrain_heights[i] = compute_terrain_height_by_tile_handle(
+                    qt,
+                    buf,
+                    terrain_data_requester,
+                    exaggeration,
+                    handle,
+                    &lng_lat,
+                );
+            }
         }
         positions.push_from_crs(*c, crs, 0.0, terrain_heights[i]);
     }
@@ -247,14 +247,6 @@ pub fn resolve_absolute_heights_and_build_positions(
     }
 }
 
-/// Lowest unexaggerated terrain height (meters) for visibility testing of
-/// clamp-to-ground features whose actual terrain height is not yet known:
-/// below the Challenger Deep (-10935 m). The highest is
-/// [`navara_tile_component::MAX_TERRAIN_HEIGHT`], above Everest (8849 m).
-// TODO: Use the min/max height of the loaded terrain tiles instead, so the
-// pre-check culls more points before the terrain height lookup.
-const LOWEST_TERRAIN_HEIGHT: FloatType = -11000.0;
-
 /// Rust-side equivalent of `nvr_pxToWorld` in `shaders/glsl/chunks/pixelToWorld.glsl`.
 /// If the shader changes, update this function.
 fn pixel_to_world(
@@ -303,7 +295,9 @@ pub fn is_point_visible(
 ) -> bool {
     // For clamp-to-ground, terrain height is unknown. Model the possible height range
     // as a sphere centered at the midpoint, with radius covering the full range.
-    let min = exaggeration.apply(LOWEST_TERRAIN_HEIGHT);
+    // TODO: Use the min/max height of the loaded terrain tiles instead, so the
+    // pre-check culls more points before the terrain height lookup.
+    let min = exaggeration.min_surface_height();
     let max = exaggeration.max_surface_height();
     let height_radius = (max - min) / 2.0;
     let world_pos = crs.to_vec3(

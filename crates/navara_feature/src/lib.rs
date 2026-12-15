@@ -24,6 +24,7 @@ mod model;
 mod point;
 mod polygon;
 mod polyline;
+mod scatter;
 mod text;
 #[cfg(test)]
 mod transfer_tests;
@@ -79,6 +80,15 @@ impl Plugin for FeaturePlugin {
                     billboard::system::transfer_batched_mesh.in_set(FeatureTransferSet),
                     billboard::system::update_height_by_terrain_for_batched.after(TileSet),
                     billboard::system::remove_batched_feature,
+                )
+                    .chain(),
+            )
+            .add_systems(
+                Update,
+                (
+                    scatter::system::transfer_batched_mesh.in_set(FeatureTransferSet),
+                    scatter::system::update_height_by_terrain_for_batched.after(TileSet),
+                    scatter::system::remove_batched_feature,
                 )
                     .chain(),
             )

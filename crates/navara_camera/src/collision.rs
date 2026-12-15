@@ -70,6 +70,7 @@ pub fn remove_lift(
             let lifted = shown.translation - asked.translation;
             let turned = orbit.world_quat * (orbit.horizon_quat * orbit.vertical_quat);
             orbit.local_position += turned.inverse() * lifted;
+            controller.committed_lift += controller.lift;
             controller.lift = 0.;
             controller.lift_frame = Some(LiftFrame {
                 shown,

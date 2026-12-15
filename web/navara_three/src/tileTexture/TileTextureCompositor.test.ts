@@ -861,22 +861,39 @@ describe("TileTextureCompositor.setLineZoom", () => {
     const { compositor } = setup();
     expect(compositor.lineZoom).toBeUndefined();
 
-    compositor.setLineZoom(12.3);
+    compositor.setLineZoom(12.3, true);
     expect(compositor.lineZoom).toBe(12.5);
-    compositor.setLineZoom(undefined);
+    compositor.setLineZoom(undefined, true);
     expect(compositor.lineZoom).toBe(12.5);
-    compositor.setLineZoom(11.9);
+    compositor.setLineZoom(11.9, true);
     expect(compositor.lineZoom).toBe(12);
   });
 
   it("starts each frame's line re-bake turns", () => {
     const { compositor } = setup();
-    compositor.setLineZoom(12);
+    compositor.setLineZoom(12, true);
     expect(compositor.lineRebakes.take(1n, 1)).toBe(false);
     expect(compositor.lineRebakes.waiting).toBe(true);
-    compositor.setLineZoom(12);
+    compositor.setLineZoom(12, true);
     expect(compositor.lineRebakes.take(1n, 1)).toBe(true);
     expect(compositor.lineRebakes.waiting).toBe(false);
+  });
+
+  it("needs another frame while the zoom is unsettled or a tile waits for a turn", () => {
+    const { compositor } = setup();
+    compositor.setLineZoom(12, true);
+    expect(compositor.needsLineFrame).toBe(false);
+
+    compositor.setLineZoom(12, false);
+    expect(compositor.needsLineFrame).toBe(true);
+
+    compositor.setLineZoom(12, true);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(false);
+    expect(compositor.needsLineFrame).toBe(true);
+
+    compositor.setLineZoom(12, true);
+    expect(compositor.lineRebakes.take(1n, 1)).toBe(true);
+    expect(compositor.needsLineFrame).toBe(false);
   });
 });
 

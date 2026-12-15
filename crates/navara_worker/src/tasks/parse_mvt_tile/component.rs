@@ -16,6 +16,10 @@ pub struct ParseMvtTileMarker;
 pub struct ParseMvtTileParameters {
     /// BufferStore handle to the raw pbf bytes.
     pub pbf_handle: Handle,
+    /// Whether other parses read the same pbf (the detail tiles of one
+    /// ancestor, see `DataManager`): the dispatch copies it instead of taking
+    /// it, and the parse never frees it.
+    pub shared_pbf: bool,
     pub x: usize,
     pub y: usize,
     pub z: usize,

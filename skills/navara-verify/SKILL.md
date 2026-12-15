@@ -202,6 +202,9 @@ run order: tier 4 runs before tier 3, which is time-boxed exploration.
    oracles, and for GPU work the A/B count metrics. Without the extension,
    drive the page with Playwright (reading `window.__navaraProbe` when the
    page has one) or check by hand, and say which in the report.
+   The Vitest browser-mode GPU tests run here too when the diff touches
+   what they cover ([test-selection.md](references/test-selection.md),
+   "GPU checks in Vitest browser mode").
 4. Tier 4 when the change affects what is drawn or how fast: A/B images,
    GPU time, the shader quality sweep (navara-shader-quality). Runs on a
    device only when the user asks.

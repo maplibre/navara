@@ -14,7 +14,8 @@ use crate::{
 };
 use navara_wasm_types::{
     Aabb, BillboardMaterial, BoundingSphere, CRS, HeatmapMaterial, ModelMaterial, PointMaterial,
-    PolygonMaterial, PolylineMaterial, TextMaterial, polygon::TransferablePolygonBatchedFeature,
+    PolygonMaterial, PolylineMaterial, ScatterMaterial, TextMaterial,
+    polygon::TransferablePolygonBatchedFeature,
     polyline::TransferablePolylineBatchedFeature,
 };
 
@@ -39,6 +40,20 @@ pub struct PointMesh {
 pub struct BillboardMesh {
     #[wasm_bindgen(getter_with_clone)]
     pub material: BillboardMaterial,
+    pub transform: Transform,
+    #[wasm_bindgen(getter_with_clone)]
+    pub geometry: TransferablePointGeometry,
+    pub active: bool,
+    pub batch_length: u32,
+}
+
+/// A tile's scatter: `transform` is the RTC center of the geometry's
+/// positions, and each point's bearing is its instance's heading.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Serialize)]
+pub struct ScatterMesh {
+    #[wasm_bindgen(getter_with_clone)]
+    pub material: ScatterMaterial,
     pub transform: Transform,
     #[wasm_bindgen(getter_with_clone)]
     pub geometry: TransferablePointGeometry,
@@ -153,6 +168,8 @@ pub struct RenderableFeature {
     pub polygon: Option<PolygonMesh>,
     #[wasm_bindgen(getter_with_clone)]
     pub model: Option<ModelMesh>,
+    #[wasm_bindgen(getter_with_clone)]
+    pub scatter: Option<ScatterMesh>,
 }
 
 impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for RenderableFeature {
@@ -185,6 +202,23 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
                 ..
             } => Self {
                 billboard: Some(BillboardMesh {
+                    material: material.into(),
+                    transform: transform.into(),
+                    geometry: geometry.into(),
+                    active: *active,
+                    batch_length: *batch_length,
+                }),
+                ..Default::default()
+            },
+            navara_feature_component::render::RenderableFeature::Scatter {
+                material,
+                transform,
+                geometry,
+                active,
+                batch_length,
+                ..
+            } => Self {
+                scatter: Some(ScatterMesh {
                     material: material.into(),
                     transform: transform.into(),
                     geometry: geometry.into(),

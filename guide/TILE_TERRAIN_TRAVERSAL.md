@@ -332,6 +332,13 @@ rewrite frees. The flag stays exactly while a task it started is in flight.
 A lost task leaves a tile that already shows a mesh on that mesh; a lost
 upsample also makes the tile fetch its own DEM instead (`upsample_failed`),
 except in the overscale band, where it is retried.
+A run of `transfer_mesh` visits only the tiles with something to do
+(`TerrainMeshVisits`): newly selected, flagged `RemeshPending`, or holding a
+task whose result landed or whose failure the platform reported
+(`handle_tile_worker_task_failed`; a failure starts a run, as a completion
+does). It visits them nearest first by `OrderByDistance`, equal distances in
+entity order, so a tile visited after one whose mesh lands in the same run can
+be upsampled from it. Tiles waiting on a task in flight cost it nothing.
 Horizon-occluded prefetch only meshes tiles whose own DEM has landed (or that
 sit in the overscale band): upsampling a hidden tile would cost a second
 construct when its `Low`-priority DEM arrives.
@@ -661,7 +668,7 @@ everything else keeps unexaggerated heights:
   which runs before their terrain height is known, tests the anchor (without
   the height offset, like the GPU) at the highest possible ground
   (`MAX_TERRAIN_HEIGHT` exaggerated) against the ellipsoid shrunk to the
-  lowest (`LOWEST_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
+  lowest (`MIN_TERRAIN_HEIGHT` exaggerated), so it never drops a point the
   GPU would keep. `terrain_height_for_tile` (raster/vector
   SSE, falling back to the exaggerated height 0 where no terrain is rendered),
   `compute_terrain_height_at_point` (`sampleTerrainHeight`, height observers,
@@ -672,7 +679,11 @@ everything else keeps unexaggerated heights:
   whose caller pads the range into the extruded volume) return exaggerated
   heights. On a change the terrain, raster and vector
   traversals rerun, and the observer and clamp systems recompute, from
-  `Res<TerrainExaggeration>::is_changed`.
+  `Res<TerrainExaggeration>::is_changed`. The drawn surface at the center of
+  the view (`measure_view_surface`) reads heights through
+  `compute_terrain_height_by_tile_handle` too, compares them with the tiles'
+  height ranges exaggerated, and measures again when the exaggeration
+  changes.
 
 Raw everywhere else is the invariant that makes this safe: worker-built
 positions, the `heights` buffers upsampling rebuilds positions from,

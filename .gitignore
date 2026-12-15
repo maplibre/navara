@@ -25,6 +25,8 @@ lerna-debug.log*
 # Build output; package.json is the tracked manifest of each WASM package
 web/wasm/*/*
 !web/wasm/*/package.json
+# The WASM module @navaramap/scatter-tiles ships in its own package
+web/navara_scatter_tiles/wasm
 node_modules
 dist
 dist-example
@@ -63,3 +65,6 @@ promo-captures/*
 # Mutation runs (scripts/mutants.mjs)
 .mutants/
 .stryker-tmp/
+
+# Vitest browser mode failure screenshots
+.vitest/

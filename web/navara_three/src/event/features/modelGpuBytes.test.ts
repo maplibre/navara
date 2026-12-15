@@ -1,7 +1,9 @@
 import {
   BufferGeometry,
+  Color,
   Float32BufferAttribute,
   Group,
+  InstancedMesh,
   Mesh,
   MeshBasicMaterial,
   Uint16BufferAttribute,
@@ -29,6 +31,26 @@ describe("sumModelGpuBytes", () => {
     // typed arrays are released via onUpload after the first GPU upload, so
     // only the GPU copy stays resident.
     expect(sumModelGpuBytes(group)).toBe(36 + 6);
+  });
+
+  it("counts each instanced mesh's instance matrices and colors", () => {
+    const geometry = new BufferGeometry();
+    // 3 vertices × 3 floats × 4 bytes = 36 bytes, shared by both meshes.
+    geometry.setAttribute(
+      "position",
+      new Float32BufferAttribute([0, 0, 0, 1, 0, 0, 0, 1, 0], 3),
+    );
+    const material = new MeshBasicMaterial();
+    const trunks = new InstancedMesh(geometry, material, 10);
+    const crowns = new InstancedMesh(geometry, material, 10);
+    crowns.setColorAt(0, new Color());
+
+    const group = new Group();
+    group.add(trunks, crowns);
+
+    // 10 instances × 16 floats × 4 bytes = 640 bytes of matrices per mesh,
+    // plus 10 × 3 floats × 4 bytes = 120 bytes of colors on `crowns`.
+    expect(sumModelGpuBytes(group)).toBe(36 + 640 * 2 + 120);
   });
 
   it("counts a shared texture only once, without the residency factor", () => {

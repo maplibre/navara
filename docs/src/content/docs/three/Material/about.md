@@ -15,7 +15,7 @@ Data (URL, zoom, decoder, …) is described by a [Source](../../../three/source/
 
 | Layer type                                                | Materials (config keys)                                                        |
 | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
-| [`vector`](../../../three/layer/vector-layer/)            | `point`, `billboard`, `text`, `polyline`, `polygon`, `heatmap`                          |
+| [`vector`](../../../three/layer/vector-layer/)            | `point`, `billboard`, `text`, `polyline`, `polygon`, `heatmap`, `scatter`      |
 | [`raster`](../../../three/layer/raster-layer/)            | `raster`, `hillshade`, `elevationHeatmap`                                       |
 | [`terrain`](../../../three/layer/terrain-layer/)          | `terrain`                                                                       |
 | [`3d-tiles`](../../../three/layer/3d-tiles-layer/)        | `model`                                                                         |
@@ -30,6 +30,7 @@ Data (URL, zoom, decoder, …) is described by a [Source](../../../three/source/
 | [PolylineMaterial](../../../three/material/polyline-material/)                  | `polyline`         | `vector`                   |
 | [PolygonMaterial](../../../three/material/polygon-material/)                    | `polygon`          | `vector`                   |
 | [HeatmapMaterial](../../../three/material/heatmap-material/)                    | `heatmap`          | `vector`                   |
+| [ScatterMaterial](../../../three/material/scatter-material/)                    | `scatter`          | `vector` (`vector-tile`)   |
 | [RasterMaterial](../../../three/material/raster-material/)                      | `raster`           | `raster`                   |
 | [HillshadeMaterial](../../../three/material/hillshade-material/)                | `hillshade`        | `raster` (raster-dem)      |
 | [ElevationHeatmapMaterial](../../../three/material/elevation-heatmap-material/) | `elevationHeatmap` | `raster` (raster-dem)      |

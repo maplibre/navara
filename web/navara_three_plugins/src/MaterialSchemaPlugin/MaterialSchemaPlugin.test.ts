@@ -72,6 +72,7 @@ describe("MaterialSchemaPlugin.describeLayer", () => {
       ["text", false],
       ["polyline", false],
       ["polygon", true],
+      ["scatter", false],
     ]);
   });
 

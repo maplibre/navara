@@ -46,3 +46,6 @@ navara_component.workspace = true
 navara_parser.workspace = true
 navara_globe.workspace = true
 navara_property.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
