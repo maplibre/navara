@@ -35,6 +35,10 @@ impl RasterDEMData {
 }
 
 impl TerrainData for RasterDEMData {
+    fn has_height_cache(&self) -> bool {
+        self.heights_handle.is_some()
+    }
+
     fn data_requester_entity_id(&self) -> Option<Entity> {
         self.data_requester_entity_id
     }
@@ -324,6 +328,46 @@ mod test {
         {
             assert!((a - b).abs() < 1e-2, "{a} vs {b}");
         }
+    }
+
+    /// The height cache flag follows the cache: false until a height read
+    /// decodes the DEM, true after it, false again once the data is
+    /// destroyed.
+    #[test]
+    fn the_height_cache_flag_follows_a_read_and_destroy() {
+        use bevy_ecs::{system::SystemState, world::World};
+        use navara_buffer_store::BufferStore;
+        use navara_data_requester::{DataRequester, DataRequesterExtension};
+
+        use crate::{TerrainDataRequesterMarker, TileTerrainDataRequesterQuery};
+
+        let mut world = World::new();
+        let mut buf = BufferStore::default();
+        // A 2x2 Mapbox DEM, every pixel at 0 m.
+        let pixel = [1u8, 134, 160, 255];
+        let bytes = buf.new_u8(pixel.repeat(4));
+        let tile = TerrainTile::new(TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+        let requester = world
+            .spawn((
+                TerrainDataRequesterMarker(Default::default()),
+                DataRequester::new(bytes, String::new(), DataRequesterExtension::Png),
+            ))
+            .id();
+        let mut state: SystemState<TileTerrainDataRequesterQuery> = SystemState::new(&mut world);
+        let requesters = state.get(&world).unwrap();
+        let mut data = RasterDEMData::new(MAPBOX_ELEVATION_DECODER);
+        data.data_requester_entity_id = Some(requester);
+
+        assert!(!data.has_height_cache());
+        let point = LngLat {
+            lng: Angle::new(0.1),
+            lat: Angle::new(0.1),
+        };
+        let height = data.compute_height_at_point(&tile.extent, &mut buf, &requesters, &point);
+        assert!(height.is_some_and(|h| h.abs() < 1.), "{height:?}");
+        assert!(data.has_height_cache());
+        data.destroy(&mut buf);
+        assert!(!data.has_height_cache());
     }
 
     #[test]

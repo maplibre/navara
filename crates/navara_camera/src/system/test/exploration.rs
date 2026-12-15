@@ -4,7 +4,8 @@
 //!
 //! The inputs are what a page sends: wheel events, one at a time or a frame
 //! or a few apart while the zoom of the one before still moves the camera, a
-//! held right drag, a left drag (spin), two fingers down that swipe in
+//! pause past the spin inertia with buttons or fingers still down, a held
+//! right drag, a left drag (spin), two fingers down that swipe in
 //! parallel, pinch or stay still for a frame (touch gestures come only past a
 //! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
 //! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
@@ -67,6 +68,23 @@
 //!   frontend sent since the last translation, camera event or flight.
 //! - `settled`: once the input stops and the inertia ends, the camera stays
 //!   still.
+//! - `gesture_motion_ends_at_rest`: a frame without drag or tilt input that
+//!   leaves no inertia (spin, zoom or translation) running ends any gesture
+//!   motion (`CameraController::gesture_moving`), buttons or fingers down or
+//!   not.
+//! - `gesture_motion_holds_every_turn`: a frame whose drag or tilt input
+//!   turns the camera (a mouse drag, or a two-finger swipe or twist the
+//!   touch input reads) ends within a motion, unless a wheel event or a
+//!   programmatic move came in it, whatever the spin inertia's duration:
+//!   cases run with the default 500 ms, 30 ms, one frame or 10 ms.
+//! - `gesture_motion_ends_on_a_wheel_or_a_programmatic_move`: a frame that
+//!   carries a wheel event, or that a translation, a camera event other than
+//!   a drag or a follow switched off, or a flight moved the camera in, ends
+//!   with none. Switching follow off moves nothing itself: the spin inertia
+//!   a drag left, which follow mode holds still, turns the camera on.
+//! - `gesture_motion_starts_with_a_turn`: a motion starts only at the end of
+//!   a frame with drag or tilt input, or one whose spin inertia, which only
+//!   a drag or a tilt sets, still turns the camera.
 //!
 //! The fixed counterexamples are tests in `regressions.rs`.
 //!
@@ -157,6 +175,8 @@ enum Step {
         gap: u8,
     },
     Frames(u8),
+    /// 35 frames, past the spin inertia, with whatever is held still held.
+    Pause,
     /// The right button held (pressed first if it is not, with the cache's
     /// sample) and the mouse moved by `dy` pixels this frame.
     MouseTilt(i8),
@@ -259,6 +279,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         4 => (prop::sample::select(vec![-1000., -100., 100.]), 2u8..8, 1u8..4)
             .prop_map(|(delta, count, gap)| Step::WheelBurst { delta, count, gap }),
         3 => (1u8..20).prop_map(Step::Frames),
+        1 => Just(Step::Pause),
         4 => prop::sample::select(vec![-10i8, -5, 5, 10]).prop_map(Step::MouseTilt),
         1 => Just(Step::MouseRelease),
         4 => prop::sample::select(vec![-20i8, -10, 10, 20]).prop_map(Step::TouchSwipe),
@@ -287,6 +308,20 @@ fn generate_step() -> impl Strategy<Value = Step> {
         )
             .prop_map(|(then, zoom)| Step::PassThrough { then, zoom }),
         3 => generate_nudge().prop_map(Step::Nudge),
+    ]
+}
+
+/// The default spin inertia (`spinDuration`), in ms.
+const DEFAULT_SPIN_DURATION: f32 = 500.;
+
+/// The spin inertia a case runs with (ms): the default, two frames, one
+/// frame, or less.
+fn generate_spin_duration() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        3 => Just(DEFAULT_SPIN_DURATION),
+        1 => Just(30.),
+        1 => Just(FRAME as f32),
+        1 => Just(10.),
     ]
 }
 
@@ -387,6 +422,19 @@ reach_states! {
     /// A left drag that turned the camera.
     spin_drag,
     at_floor,
+    /// A pinch frame that kept a gesture motion.
+    motion_kept_through_a_pinch,
+    /// A wheel event that ended a gesture motion.
+    motion_ended_by_a_wheel,
+    /// A translation, camera event or flight that ended a gesture motion.
+    motion_ended_by_a_programmatic_move,
+    /// A gesture motion that ended at rest with a button or finger down.
+    motion_ended_at_rest_while_held,
+    /// A drag or tilt frame held with a spin inertia no longer than a frame.
+    turn_held_with_a_short_spin,
+    /// A gesture motion with a spin inertia no longer than a frame came to
+    /// rest.
+    rest_after_a_short_spin,
 }
 
 /// The frontend's terrain sample cache, `TerrainSampleCache.get` in
@@ -558,11 +606,21 @@ struct Explorer {
     /// The camera event of this frame is a left-button drag, the user's
     /// input rather than a programmatic move.
     spin: bool,
+    /// This frame carries a wheel event.
+    wheel_in_frame: bool,
+    /// The camera event of this frame switches follow off.
+    follow_off: bool,
+    /// This frame carries drag or tilt input that turns the camera: a mouse
+    /// drag, or a swipe or twist written as the touch input reads it.
+    turn_in_frame: bool,
+    /// This frame moves two fingers, which the touch input may read as a
+    /// swipe that turns the camera.
+    touch_turn_in_frame: bool,
     reach: Reach,
 }
 
 impl Explorer {
-    fn new(start: Start, surface: Surface, collision: bool) -> Self {
+    fn new(start: Start, surface: Surface, collision: bool, spin_duration: f32) -> Self {
         let mut rig = match start {
             Start::Above { height, pitch } => ZoomRig::over_tokyo_bay_at(height, pitch),
             Start::Below { depth, pitch } => ZoomRig::under_tokyo_bay(depth, pitch),
@@ -575,6 +633,7 @@ impl Explorer {
         };
         rig.app.add_plugins(navara_input::InputPlugin);
         rig.controller().enable_collision_detection = collision;
+        rig.controller().spin_duration = spin_duration;
         let frontend = Frontend::new(surface, &rig.camera());
         Self {
             rig,
@@ -591,6 +650,10 @@ impl Explorer {
             left_held: false,
             camera_event: false,
             spin: false,
+            wheel_in_frame: false,
+            follow_off: false,
+            turn_in_frame: false,
+            touch_turn_in_frame: false,
             reach: Reach::default(),
         }
     }
@@ -740,6 +803,7 @@ impl Explorer {
                     .app
                     .world_mut()
                     .write_message(TouchControl { gesture, delta });
+                self.turn_in_frame = true;
                 self.frame(true)
             }
             Nudge::Tilt(amount) => {
@@ -784,6 +848,7 @@ impl Explorer {
         self.rig.app.world_mut().write_message(MouseMotion {
             delta: [0., dy].into(),
         });
+        self.turn_in_frame = true;
         self.frame(true)
     }
 
@@ -798,6 +863,7 @@ impl Explorer {
         self.rig.app.world_mut().write_message(MouseMotion {
             delta: [dx, 0.].into(),
         });
+        self.turn_in_frame = true;
         if self.mouse_held {
             // With the right button held too the drag tilts.
             return self.frame(true);
@@ -839,6 +905,11 @@ impl Explorer {
         let translating = self.translating();
         let camera_event = std::mem::take(&mut self.camera_event);
         let spin = std::mem::take(&mut self.spin);
+        let wheel = std::mem::take(&mut self.wheel_in_frame);
+        let follow_off = std::mem::take(&mut self.follow_off);
+        let turn = std::mem::take(&mut self.turn_in_frame);
+        let touch_turn = std::mem::take(&mut self.touch_turn_in_frame);
+        let motion_before = self.rig.controller().gesture_moving;
         let flying = self.flying();
         let event = camera_event || flying;
         self.rig.frame(FRAME);
@@ -852,6 +923,10 @@ impl Explorer {
         let camera_moved = camera != before;
         self.moved_in_frame =
             flying || camera_moved && (translation_moved || (camera_event && !spin));
+        let moved = self.moved_in_frame && !follow_off;
+        // A flight ignores the input of its frames.
+        let turned = turn && !flying;
+        self.check_gesture_motion(motion_before, wheel, moved, turned, turned || touch_turn)?;
         self.follow_pass(&before, &camera, self.moved_in_frame);
         if let Some(point) = self.rig.controller().surface_behind
             && !self.sent_since_move.contains(&point)
@@ -919,6 +994,82 @@ impl Explorer {
                 let distance = (orbit.pivot - before.translation).length();
                 self.pivot = Some((orbit.pivot, distance));
             }
+        }
+        Ok(())
+    }
+
+    /// The `gesture_motion_*` rules over the frame that started with the
+    /// motion `before`; `wheel` when it carried a wheel event, `moved` when a
+    /// programmatic move moved the camera in it, `turned` when its drag or
+    /// tilt input turned the camera, and `turn_sent` when it carried any drag
+    /// or tilt input, also two fingers the touch input may not read as one.
+    fn check_gesture_motion(
+        &mut self,
+        before: bool,
+        wheel: bool,
+        moved: bool,
+        turned: bool,
+        turn_sent: bool,
+    ) -> Result<(), String> {
+        let motion = self.rig.controller().gesture_moving;
+        let (zoom_time, translate_time, spin_time) = self.inertia_times();
+        let controller = self.rig.controller();
+        let inertia_left = spin_time < controller.spin_duration
+            || zoom_time < controller.zoom_inertia_duration()
+            || translate_time < controller.translate_duration;
+        let spin_duration = controller.spin_duration;
+        let short_spin = f64::from(spin_duration) <= FRAME;
+        let held = self.held();
+        if motion && !inertia_left && !turn_sent {
+            return Err(
+                "gesture_motion_ends_at_rest: a motion after a frame without input and no inertia left"
+                    .into(),
+            );
+        }
+        if turned && !wheel && !moved && !motion {
+            return Err(format!(
+                "gesture_motion_holds_every_turn: a drag or tilt frame without a motion, spin inertia {spin_duration} ms"
+            ));
+        }
+        if turned && motion && short_spin {
+            self.reach.turn_held_with_a_short_spin = true;
+        }
+        if motion && (wheel || moved) {
+            return Err(format!(
+                "gesture_motion_ends_on_a_wheel_or_a_programmatic_move: a motion after a frame with {}",
+                if wheel {
+                    "a wheel event"
+                } else {
+                    "a programmatic move"
+                }
+            ));
+        }
+        match (before, motion) {
+            (false, true) => {
+                let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+                let inertia = inertias.single(self.rig.app.world()).expect("one camera");
+                let spinning = inertia.spin != Vec3::ZERO && inertia.spin_time < spin_duration;
+                if !turn_sent && !spinning {
+                    return Err(
+                        "gesture_motion_starts_with_a_turn: a motion started without a turn".into(),
+                    );
+                }
+            }
+            (true, false) => {
+                if wheel {
+                    self.reach.motion_ended_by_a_wheel = true;
+                } else if moved {
+                    self.reach.motion_ended_by_a_programmatic_move = true;
+                } else if !inertia_left {
+                    self.reach.motion_ended_at_rest_while_held |= held;
+                    self.reach.rest_after_a_short_spin |= short_spin;
+                }
+            }
+            // A zoom that started this frame without a wheel: a pinch.
+            (true, true) if !wheel && zoom_time <= 1.01 * FRAME as f32 => {
+                self.reach.motion_kept_through_a_pinch = true;
+            }
+            _ => {}
         }
         Ok(())
     }
@@ -1000,6 +1151,7 @@ impl Explorer {
         self.zoom_input(false);
         let passed = self.passed_before_zoom();
         self.rig.send_wheel(delta);
+        self.wheel_in_frame = true;
         self.frame(false)?;
         self.check_passed_step(passed, Some(delta))
     }
@@ -1081,6 +1233,7 @@ impl Explorer {
             self.reach.camera_event_in_gesture = true;
         }
         self.camera_event = true;
+        self.follow_off = matches!(event, CameraEvent::Follow { enabled: false, .. });
         self.rig.app.world_mut().write_message(event);
         self.frame(false)
     }
@@ -1112,6 +1265,11 @@ impl Explorer {
             }
             Step::Frames(n) => {
                 for _ in 0..n {
+                    self.frame(false)?;
+                }
+            }
+            Step::Pause => {
+                for _ in 0..35 {
                     self.frame(false)?;
                 }
             }
@@ -1211,6 +1369,7 @@ impl Explorer {
                 }
                 self.fingers = Some(fingers);
                 self.touch(navara_input::TouchState::Move, fingers);
+                self.touch_turn_in_frame = true;
                 self.frame(true)?;
             }
             Step::TouchPinch(dx) => {
@@ -1380,9 +1539,22 @@ fn run_case(
     collision: bool,
     steps: &[Step],
 ) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(start, surface, collision);
+    run_case_with_spin(start, surface, collision, DEFAULT_SPIN_DURATION, steps)
+}
+
+/// [`run_case`] with the spin inertia lasting `spin_duration` ms.
+fn run_case_with_spin(
+    start: Start,
+    surface: Surface,
+    collision: bool,
+    spin_duration: f32,
+    steps: &[Step],
+) -> Result<Reach, String> {
+    let mut explorer = Explorer::new(start, surface, collision, spin_duration);
     let case = |steps: &[Step]| {
-        format!("start {start:?}, surface {surface:?}, collision {collision}, steps {steps:?}")
+        format!(
+            "start {start:?}, surface {surface:?}, collision {collision}, spin {spin_duration} ms, steps {steps:?}"
+        )
     };
     for (i, step) in steps.iter().enumerate() {
         explorer
@@ -1439,10 +1611,12 @@ fn camera_input_keeps_its_rules_in_any_order() {
     let counts = std::cell::RefCell::new(vec![0usize; Reach::NAMES.len()]);
     let strategy = (
         generate_start(),
+        generate_spin_duration(),
         prop::collection::vec(generate_step(), 1..MAX_STEPS),
     );
-    let result = runner.run(&strategy, |((start, surface, collision), steps)| {
-        let reach = run_case(start, surface, collision, &steps).map_err(TestCaseError::fail)?;
+    let result = runner.run(&strategy, |((start, surface, collision), spin, steps)| {
+        let reach = run_case_with_spin(start, surface, collision, spin, &steps)
+            .map_err(TestCaseError::fail)?;
         for (sum, reached) in counts.borrow_mut().iter_mut().zip(reach.flags()) {
             *sum += usize::from(reached);
         }

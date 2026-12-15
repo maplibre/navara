@@ -47,6 +47,7 @@ const MATERIALS = {
   text: ["TextMaterial", "TextMaterial"],
   polyline: ["PolylineMaterial", "PolylineMaterial"],
   polygon: ["PolygonMaterial", "PolygonMaterial"],
+  scatter: ["ScatterMaterial", "ScatterMaterial"],
   model: ["ModelMaterial", "ModelMaterial"],
   raster: ["RasterMaterial", "RasterMaterial"],
   terrain: ["TerrainMaterial", "TerrainMaterial"],
@@ -125,11 +126,22 @@ function parseEnums(src) {
   return enums;
 }
 
+/**
+ * `body` with each `vec![` that rustfmt wrapped over several lines joined
+ * back onto one, so one field reads as one line.
+ */
+function joinWrappedVecs(body) {
+  return body.replace(
+    /vec!\[\n([^\]]*?),?\s*\]/g,
+    (_, items) => `vec![${items.trim().split(/,\s*/).join(", ")}]`,
+  );
+}
+
 /** `name: expr` pairs of `impl Default for Name`. */
 function parseDefaults(src, name) {
   const start = src.indexOf(`impl Default for ${name} {`);
   if (start < 0) return {};
-  const body = src.slice(start, src.indexOf("\n}", start));
+  const body = joinWrappedVecs(src.slice(start, src.indexOf("\n}", start)));
   const out = {};
   for (const m of body.matchAll(/^\s+(\w+): (.+),\s*$/gm)) out[m[1]] = m[2];
   return out;
@@ -203,6 +215,7 @@ function kindOf(name, type, internalType) {
   const enumName = internalType && innerType(internalType);
   if (/^Option<Vec</.test(type) && enums[enumName]) return "enumList";
   if (/^Option<Vec</.test(type)) return "list";
+  if (inner === "PropertyPath") return "path";
   if (inner === "bool") return "boolean";
   if (inner === "Vec2") return "point";
   if (inner === "u32" && /color$/i.test(name)) return "color";

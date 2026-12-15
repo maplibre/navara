@@ -4,7 +4,8 @@ use std::sync::Arc;
 use bevy_ecs::{entity::Entity, system::Commands};
 use navara_buffer_store::BufferStore;
 use navara_component::{OrderByDistance, Priority};
-use navara_data_requester::{DataRequester, DataRequesterStatus};
+use navara_core::{TileXYZ, TilingScheme};
+use navara_data_requester::{DataManager, DataRequester, DataRequesterStatus};
 use navara_feature_component::batch::BatchTable;
 use navara_material::Appearance;
 use navara_tile_component::{TileHandle, VectorTile};
@@ -13,7 +14,7 @@ use navara_vector_tile::{
     max_feature_height,
 };
 
-use crate::data_requester::request_mvt_data;
+use crate::data_requester::{request_mvt_data, request_shared_mvt_data};
 use crate::geometry::MatchedLayerInfo;
 #[cfg(not(feature = "delegated_worker"))]
 use crate::geometry::construct_geometry_multi_layer;
@@ -43,6 +44,29 @@ impl OwnedMatchedLayerInfo {
 pub struct MvtSource {
     pub url: String,
     pub layers: Vec<OwnedMatchedLayerInfo>,
+    /// The source's deepest zoom: a tile past it (a scatter-only layer's detail
+    /// tile, see `TraversalConfig::with_scatter_detail`) fetches and parses its
+    /// ancestor at this zoom. The detail tiles of one ancestor share its fetch
+    /// and buffer through `DataManager`.
+    pub max_zoom: usize,
+}
+
+impl MvtSource {
+    /// The URL of the data `coords` draws from: its ancestor at `max_zoom`
+    /// when it is deeper.
+    fn tile_url(&self, coords: TileXYZ) -> String {
+        TilingScheme::WebMercator { tms: false }.tile_url(&self.url, self.data_coords(coords))
+    }
+
+    /// The tile whose data `coords` draws from.
+    fn data_coords(&self, coords: TileXYZ) -> TileXYZ {
+        let up = coords.z.saturating_sub(self.max_zoom);
+        TileXYZ {
+            x: coords.x >> up,
+            y: coords.y >> up,
+            z: coords.z - up,
+        }
+    }
 }
 
 impl VectorTileSource for MvtSource {
@@ -57,18 +81,25 @@ impl VectorTileSource for MvtSource {
         handle: TileHandle,
         tc: &mut TileCacheManager,
         buf: &mut BufferStore,
+        data_manager: &mut DataManager,
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool {
-        let requested = request_mvt_data(
-            commands,
-            tile,
-            buf,
-            &self.url,
-            handle,
-            data_requesters,
-            priority,
-        );
+        let url = self.tile_url(tile.coords);
+        let requested = if self.data_coords(tile.coords) == tile.coords {
+            request_mvt_data(commands, tile, buf, url, handle, data_requesters, priority)
+        } else {
+            request_shared_mvt_data(
+                commands,
+                tile,
+                buf,
+                data_manager,
+                url,
+                handle,
+                data_requesters,
+                priority,
+            )
+        };
         if let Some(e) = requested {
             tc.requested_tile_caches.insert(handle, e);
         }
@@ -87,6 +118,11 @@ impl VectorTileSource for MvtSource {
         data_requester: Option<&DataRequester>,
     ) -> Option<Vec<Entity>> {
         let data_req = data_requester?;
+        let data_coords = self.data_coords(tile.coords);
+        let drawn = (data_coords != tile.coords).then_some(tile.coords);
+        // A detail tile's pbf is shared with the other detail tiles of its
+        // ancestor: the parse reads it without taking it.
+        let shared_pbf = data_req.managed_by_data_manager;
 
         #[cfg(feature = "delegated_worker")]
         {
@@ -100,11 +136,13 @@ impl VectorTileSource for MvtSource {
                 buf,
                 rendered_tile,
                 _tile_handle,
-                tile.coords,
+                data_coords,
+                drawn,
                 tile.extent,
                 order,
                 &self.layers,
                 data_req.handle,
+                shared_pbf,
                 0,
             )
         }
@@ -112,7 +150,11 @@ impl VectorTileSource for MvtSource {
         #[cfg(not(feature = "delegated_worker"))]
         {
             let _ = rendered_tile;
-            let mvt_bin = buf.remove_u8(&data_req.handle)?;
+            let mvt_bin = if shared_pbf {
+                buf.get_u8(&data_req.handle)?.to_vec()
+            } else {
+                buf.remove_u8(&data_req.handle)?
+            };
 
             let matched_layers: Vec<MatchedLayerInfo> =
                 self.layers.iter().map(|l| l.as_ref()).collect();
@@ -122,7 +164,8 @@ impl VectorTileSource for MvtSource {
                 batch_table,
                 buf,
                 mvt_bin,
-                tile.coords,
+                data_coords,
+                drawn,
                 &matched_layers,
                 Some((_tile_handle, tile.extent)),
                 order,
@@ -147,5 +190,37 @@ impl VectorTileSource for MvtSource {
 
     fn max_feature_height(&self) -> f64 {
         max_feature_height(self.layers.iter().flat_map(|l| l.appearances.iter()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tile_past_max_zoom_fetches_its_ancestor() {
+        let source = MvtSource {
+            url: "https://t.example/{z}/{x}/{y}.pbf".to_string(),
+            layers: vec![],
+            max_zoom: 14,
+        };
+        let at_max = TileXYZ {
+            x: 8296,
+            y: 5636,
+            z: 14,
+        };
+        assert_eq!(
+            source.tile_url(at_max),
+            "https://t.example/14/8296/5636.pbf"
+        );
+        let detail = TileXYZ {
+            x: 8296 * 8 + 5,
+            y: 5636 * 8 + 2,
+            z: 17,
+        };
+        assert_eq!(
+            source.tile_url(detail),
+            "https://t.example/14/8296/5636.pbf"
+        );
     }
 }

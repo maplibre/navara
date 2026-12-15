@@ -65,7 +65,7 @@ impl bevy_app::Plugin for CameraPlugin {
 // }
 
 #[allow(clippy::type_complexity)]
-fn commit(
+pub(crate) fn commit(
     mut events: ResMut<EventStore>,
     query: Query<(Entity, &CameraMarker), Or<(Added<Transform>, Changed<Transform>)>>,
 ) {
