@@ -66,8 +66,9 @@ type MaterialPatch = {
   /** Refusals already reported, so a recompile does not repeat them. */
   reported: Set<string>;
   /**
-   * Why its own vertex code would not reach the shadow, by program cache
-   * key: three draws a cached program without compiling it again.
+   * Why its own vertex code would not reach the shadow, by
+   * `customProgramCacheKey()`, for the keys whose last compile displaced:
+   * three draws a cached program without compiling it again.
    */
   displacements: Map<string, string[]>;
   /** Hides the meshes drawn with it, after a refusal found while drawing. */
@@ -468,7 +469,11 @@ function wrap(material: Material, state: MaterialPatch): void {
     const made = motionVertex(shader.vertexShader, binding);
     const key = material.customProgramCacheKey();
     // Displacement refuses only a shadow that is drawn: `onBeforeShadow`.
-    state.displacements.set(key, made.displacement);
+    if (made.displacement.length > 0) {
+      state.displacements.set(key, made.displacement);
+    } else {
+      state.displacements.delete(key);
+    }
     const problems = made.problems;
     if (problems.length > 0) {
       state.refused.add(key);
@@ -609,13 +614,19 @@ export function applyInstanceMotion(
   }
   const uniforms = meshUniforms(options.radius, options.minimumPixelSize);
 
+  // The meshes of one bind share the uniforms, and the encoding depends on
+  // the position alone: it is encoded once per position the drawing camera
+  // takes, whichever camera that is.
+  const encoded = new Vector3(NaN, NaN, NaN);
   const setCamera = (camera: Camera) => {
     _cameraPosition.setFromMatrixPosition(camera.matrixWorld);
+    if (_cameraPosition.equals(encoded)) return;
     encodePositionRTE(
       _cameraPosition,
       uniforms.nvr_motionCameraHigh.value,
       uniforms.nvr_motionCameraLow.value,
     );
+    encoded.copy(_cameraPosition);
   };
 
   const patched = new Set<Material>();
@@ -689,9 +700,11 @@ export function applyInstanceMotion(
       }
       for (const material of materials) {
         const patch = patches.get(material);
-        const displacement = patch?.active
-          ? patch.displacements.get(material.customProgramCacheKey())
-          : undefined;
+        // The key is built only for a material with a displacing program.
+        const displacement =
+          patch?.active && patch.displacements.size > 0
+            ? patch.displacements.get(material.customProgramCacheKey())
+            : undefined;
         if (patch && displacement?.length) {
           refuseWhileDrawing(patch, displacement);
         }

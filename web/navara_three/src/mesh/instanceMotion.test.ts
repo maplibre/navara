@@ -1,3 +1,4 @@
+import { encodePositionRTE } from "@navaramap/three-api";
 import { CascadedShadowMaps } from "@navaramap/three-csm";
 import {
   BoxGeometry,
@@ -20,6 +21,8 @@ import {
   Scene,
   ShaderMaterial,
   Texture,
+  Vector2,
+  Vector3,
   type IUniform,
   type Material,
   type Object3D,
@@ -966,6 +969,34 @@ describe("applyInstanceMotion refusals", () => {
     );
   };
 
+  it("draws the shadow of a program compiled again under its key without displacement", () => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      let displace = true;
+      const material = withVertex((v) =>
+        displace
+          ? v.replace(
+              "#include <begin_vertex>",
+              "#include <begin_vertex>\ntransformed.y += 1.0;",
+            )
+          : v,
+      );
+      const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
+      applyInstanceMotion([mesh], binding, { radius: 1 });
+      const key = material.customProgramCacheKey();
+      compileMaterial(material);
+      displace = false;
+      compileMaterial(material);
+      expect(material.customProgramCacheKey()).toBe(key);
+      mesh.castShadow = true;
+      drawShadow(mesh);
+      expect(error).not.toHaveBeenCalled();
+      expect(mesh.count).toBe(2);
+    } finally {
+      error.mockRestore();
+    }
+  });
+
   it("refuses own displacement when castShadow turns on after a check and a bind", () => {
     const error = vi.spyOn(console, "error").mockImplementation(() => {});
     try {
@@ -1148,6 +1179,103 @@ describe("applyInstanceMotion refusals", () => {
       );
     } finally {
       error.mockRestore();
+    }
+  });
+});
+
+describe("applyInstanceMotion camera uniforms", () => {
+  it("encodes a camera once for the meshes of one bind, again for another position", () => {
+    const encode = vi.mocked(encodePositionRTE);
+    encode.mockReset();
+    // The high half takes the position, so the uniforms show which camera
+    // was encoded last.
+    encode.mockImplementation(
+      (position, high = new Vector3(), low = new Vector3()) => {
+        high.copy(position);
+        low.set(0, 0, 0);
+        return { high, low };
+      },
+    );
+    const material = new MeshBasicMaterial();
+    const meshes = [0, 1, 2].map(
+      () => new InstancedMesh(new BoxGeometry(), material, 2),
+    );
+    const undo = applyInstanceMotion(meshes, binding, { radius: 1 });
+    try {
+      compileMaterial(material);
+      const uniforms = lastParameters.get(material)?.uniforms ?? {};
+      const camera = (name: string) =>
+        (uniforms[name].value as Vector3).toArray();
+      const renderer = {
+        getDrawingBufferSize: (size: Vector2) => size.set(800, 600),
+        getPixelRatio: () => 1,
+      } as unknown as WebGLRenderer;
+      const main = new PerspectiveCamera();
+      main.position.set(1, 2, 3);
+      main.updateMatrixWorld();
+      const shadow = new PerspectiveCamera();
+      shadow.position.set(4, 5, 6);
+      shadow.updateMatrixWorld();
+      const draw = () => {
+        for (const mesh of meshes) {
+          mesh.onBeforeRender(
+            renderer,
+            new Scene(),
+            main,
+            mesh.geometry,
+            material,
+            new Group(),
+          );
+        }
+      };
+      const drawShadow = () => {
+        for (const mesh of meshes) {
+          mesh.onBeforeShadow(
+            renderer,
+            new Scene(),
+            main,
+            shadow,
+            mesh.geometry,
+            new MeshDepthMaterial(),
+            new Group(),
+          );
+        }
+      };
+
+      draw();
+      expect(encode).toHaveBeenCalledTimes(1);
+      expect(camera("nvr_motionCameraHigh")).toEqual([1, 2, 3]);
+      expect(camera("nvr_motionViewHigh")).toEqual([1, 2, 3]);
+
+      drawShadow();
+      expect(encode).toHaveBeenCalledTimes(2);
+      expect(camera("nvr_motionCameraHigh")).toEqual([4, 5, 6]);
+      expect(camera("nvr_motionViewHigh")).toEqual([1, 2, 3]);
+
+      draw();
+      expect(encode).toHaveBeenCalledTimes(3);
+      expect(camera("nvr_motionCameraHigh")).toEqual([1, 2, 3]);
+
+      main.position.x = 7;
+      main.updateMatrixWorld();
+      draw();
+      expect(encode).toHaveBeenCalledTimes(4);
+      expect(camera("nvr_motionCameraHigh")).toEqual([7, 2, 3]);
+      expect(camera("nvr_motionViewHigh")).toEqual([7, 2, 3]);
+
+      // A failed encode leaves nothing cached: the next draw encodes again.
+      main.position.x = 8;
+      main.updateMatrixWorld();
+      encode.mockImplementationOnce(() => {
+        throw new Error("not ready");
+      });
+      expect(draw).toThrow("not ready");
+      draw();
+      expect(encode).toHaveBeenCalledTimes(6);
+      expect(camera("nvr_motionCameraHigh")).toEqual([8, 2, 3]);
+    } finally {
+      undo();
+      encode.mockReset();
     }
   });
 });
