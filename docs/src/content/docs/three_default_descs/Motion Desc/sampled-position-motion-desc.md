@@ -211,7 +211,7 @@ Specified in the `sampledPositions` config object.
 
 **Signature:** `getPosition(id: string | number, time?: number | Date): MovingObjectPosition | undefined`
 
-**Description:** The position of an object at `time` (default: the shown time), as `{ lng, lat, height, heading }` with `heading` in degrees clockwise from north, or `undefined` while it is not shown. It follows the same rules as the drawing, for example to move the camera with an object.
+**Description:** The position of an object at `time` (default: the shown time), as `{ lng, lat, height, heading }` with `heading` in degrees clockwise from north, or `undefined` while it is not shown. It follows the same rules as the drawing, for example to move the camera with an object. When several objects share `id`, it returns the position of the first of them in `objects`; each is still drawn and picked on its own.
 
 **Example:**
 
