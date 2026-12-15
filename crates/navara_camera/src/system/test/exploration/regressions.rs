@@ -2,7 +2,11 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::{FRAME, Nudge, Sample, Start, Surface, Zoom, run_case, run_case_with_spin};
+use navara_input::TouchGesture;
+
+use super::{
+    Explorer, FRAME, Nudge, Sample, Start, Surface, TurnInput, Zoom, run_case, run_case_with_spin,
+};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -272,23 +276,68 @@ fn a_translation_refused_at_the_floor_is_no_programmatic_move() {
     assert!(failures.is_empty(), "{failures:#?}");
 }
 
-/// Two fingers that pinch past each other turn the view: the touch input
-/// reads the frame they swap sides in as a half-turn twist, a tilt input,
-/// so a gesture motion starts with it (`gesture_motion_starts_with_a_turn`),
-/// also with a spin inertia of one frame, which has run out by the end of
-/// that frame. The fingers start 100 px apart and close by 30 px a pinch.
+/// Two fingers that pinch past each other, or meet and part again in their
+/// first order, turn the view: the touch input reads that frame as a
+/// half-turn twist, a tilt input, so a gesture motion starts with it
+/// (`gesture_motion_starts_with_a_turn`), also with a spin inertia of one
+/// frame, which has run out by the end of that frame. The fingers start
+/// 100 px apart; a pinch closes them by 30 px, a nudge by 2 px a step.
 #[test]
-fn a_pinch_past_the_other_finger_is_a_twist_that_starts_a_motion() {
+fn a_pinch_the_touch_input_reads_as_a_twist_starts_a_motion() {
+    let pinch = |amount| Nudge(Nudge::Pinch(amount));
+    let mut meet_and_part = vec![TouchPinch(-15); 3];
+    meet_and_part.extend([pinch(-3), pinch(-1), pinch(-1), pinch(1)]);
+    let cases = [vec![TouchPinch(-15); 4], meet_and_part];
     let start = Start::Above {
         height: 3.,
         pitch: -41.,
     };
-    run_case_with_spin(
-        start,
-        Surface::Ellipsoid,
-        false,
-        FRAME as f32,
-        &[TouchPinch(-15); 4],
-    )
-    .unwrap();
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|steps| {
+            run_case_with_spin(start, Surface::Ellipsoid, false, FRAME as f32, steps).err()
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A pinch counts as drag or tilt input only in a frame the touch input
+/// reads as a twist: fingers that pass each other but end close together
+/// read as a pinch, which starts no motion
+/// (`gesture_motion_starts_with_a_turn`); a twist turns the camera, so its
+/// frame ends within a motion (`gesture_motion_holds_every_turn`) and the
+/// tilt gesture turns around the point it takes then (`pivot_on_view_ray`).
+#[test]
+fn a_pinch_counts_as_a_turn_only_where_the_touch_input_reads_a_twist() {
+    let pinch = |amount| Nudge(Nudge::Pinch(amount));
+    let start = Start::Above {
+        height: 8.,
+        pitch: -41.,
+    };
+    let run = |steps: &[Step]| {
+        let mut explorer = Explorer::new(start, Surface::Ellipsoid, true, FRAME as f32);
+        for step in steps {
+            explorer.step(*step).unwrap();
+        }
+        explorer
+    };
+
+    // 100, 70, 40, 34, 28, then -2 px apart.
+    let mut explorer = run(&[
+        TouchPinch(-15),
+        TouchPinch(-15),
+        pinch(-3),
+        pinch(-3),
+        TouchPinch(-15),
+    ]);
+    assert_eq!(explorer.touch_read(), Some(TouchGesture::Pinch));
+    assert_eq!(explorer.last_turn, TurnInput::default(), "read as a pinch");
+    explorer.settle().unwrap();
+
+    // 100, 70, 40, 10, then -20 px apart.
+    let mut explorer = run(&[TouchPinch(-15); 4]);
+    assert_eq!(explorer.touch_read(), Some(TouchGesture::Rotate));
+    assert!(explorer.last_turn.turned, "read as a twist");
+    assert!(explorer.pivot.is_some(), "the twist's point");
+    explorer.settle().unwrap();
 }

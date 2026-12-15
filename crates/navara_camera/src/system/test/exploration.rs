@@ -6,8 +6,8 @@
 //! or a few apart while the zoom of the one before still moves the camera, a
 //! pause past the spin inertia with buttons or fingers still down, a held
 //! right drag, a left drag (spin), two fingers down that swipe in
-//! parallel, pinch (also past each other, which the touch input reads as a
-//! twist) or stay still for a frame (touch gestures come only past a
+//! parallel, pinch (also past each other, which the touch input may read as
+//! a twist) or stay still for a frame (touch gestures come only past a
 //! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
 //! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
 //! that looks at its target and ends, and `enableCollisionDetection`
@@ -663,9 +663,10 @@ struct Explorer {
     /// drag, or a swipe or twist written as the touch input reads it.
     turn_in_frame: bool,
     /// This frame moves two fingers, which the touch input may read as a
-    /// swipe or a twist that turns the camera: in parallel, or past each
-    /// other.
+    /// swipe that turns the camera.
     touch_turn_in_frame: bool,
+    /// How the `gesture_motion_*` rules read the last frame's input.
+    last_turn: TurnInput,
     reach: Reach,
 }
 
@@ -722,8 +723,19 @@ impl Explorer {
             follow_off: false,
             turn_in_frame: false,
             touch_turn_in_frame: false,
+            last_turn: TurnInput::default(),
             reach: Reach::default(),
         }
+    }
+
+    /// The gesture the touch input read from the fingers in the last frame,
+    /// the one the camera reads.
+    fn touch_read(&self) -> Option<navara_input::TouchGesture> {
+        let controls = self.rig.app.world().resource::<Messages<TouchControl>>();
+        controls
+            .iter_current_update_messages()
+            .last()
+            .map(|control| control.gesture)
     }
 
     fn orbit(&mut self) -> Orbit {
@@ -1037,9 +1049,20 @@ impl Explorer {
         let surely_moved = other_move || translation_counts;
         self.moved_in_frame = other_move || camera_moved && translation_moved;
         let moved = surely_moved && !follow_off;
+        // Two fingers the touch input reads as a swipe in parallel or a
+        // twist tilt the camera, whatever the step meant.
+        let touch_tilt = matches!(
+            self.touch_read(),
+            Some(navara_input::TouchGesture::DoubleSwipe | navara_input::TouchGesture::Rotate)
+        );
+        let tilt = tilt || touch_tilt;
         // A flight ignores the input of its frames.
-        let turned = turn && !flying;
-        self.check_gesture_motion(motion_before, wheel, moved, turned, turned || touch_turn)?;
+        let turned = (turn || touch_tilt) && !flying;
+        self.last_turn = TurnInput {
+            turned,
+            sent: turned || touch_turn,
+        };
+        self.check_gesture_motion(motion_before, wheel, moved, turned, self.last_turn.sent)?;
         self.follow_pass(&before, &camera, (surely_moved, self.moved_in_frame));
         if let Some(point) = self.rig.controller().surface_behind
             && !self.sent_since_move.contains(&point)
@@ -1557,14 +1580,8 @@ impl Explorer {
                 if self.pivot.is_some() {
                     self.reach.pinch_in_gesture = true;
                 }
-                let apart = fingers[1].x - fingers[0].x;
                 fingers[0].x -= dx as f64;
                 fingers[1].x += dx as f64;
-                // Fingers that pass each other turn the line between them by
-                // half a turn, which the touch input reads as a twist.
-                if apart * (fingers[1].x - fingers[0].x) < 0. {
-                    self.touch_turn_in_frame = true;
-                }
                 self.fingers = Some(fingers);
                 // A pinch move carries the zoom's sample, unless a flight
                 // moves the camera.
@@ -1650,6 +1667,16 @@ impl Explorer {
         }
         Ok(())
     }
+}
+
+/// The drag or tilt input of a frame, as the `gesture_motion_*` rules read
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TurnInput {
+    /// It turned the camera.
+    turned: bool,
+    /// Some was sent, also two fingers the touch input may not read as one.
+    sent: bool,
 }
 
 /// What came between the pass of a surface and a check of
