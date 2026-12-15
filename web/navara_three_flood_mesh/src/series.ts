@@ -61,13 +61,15 @@ export type TimeSeriesFloodVariables = {
   /**
    * Arrays of the properties to load, `[time, lat, lng]` or `[lat, lng]`,
    * each with CF `scale_factor` and `add_offset` applied. The group's
-   * `properties` attribute lists them when absent.
+   * `properties` attribute lists them when absent. A `depth` the group stores
+   * is read in place of the one derived from the ground, also when the list
+   * leaves it out.
    */
   properties?: string[];
   /**
    * The property holding the ground height above the WGS84 ellipsoid, which
-   * the `depth` property is derived from. Named by the group's `ground`
-   * attribute when absent.
+   * the `depth` property is derived from unless the group stores one. Named
+   * by the group's `ground` attribute when absent.
    */
   ground?: string;
   /**
@@ -163,7 +165,8 @@ export type TimeSeriesFloodSeries = {
   readonly bounds: TimeSeriesFloodBounds;
   /**
    * The properties the surface can be colored by: those stored with the
-   * series, and, derived from it, `depth` (meters, with a ground height),
+   * series, and, derived from it, `depth` (meters, with a ground height and
+   * unless stored),
    * `speed` (m/s, with a flow), `arrival` and `duration` (hours since the
    * first frame and hours wet) and `rate` (meters per hour the level changes
    * by).
@@ -413,9 +416,18 @@ export async function loadTimeSeriesFloodWithin(
       open(names.waterLevel),
       distanceName ? open(distanceName) : undefined,
     ]);
+  // A stored depth (none or counted from the sea surface at sea) is read, in
+  // place of one the ground would give, also where the list leaves it out.
+  const storedDepth =
+    !propertyNames.includes("depth") &&
+    Array.isArray(groupAttrs.properties) &&
+    groupAttrs.properties.includes("depth")
+      ? "depth"
+      : undefined;
   const readNames = [
     ...new Set([
       ...propertyNames,
+      ...(storedDepth ? [storedDepth] : []),
       ...(groundName ? [groundName] : []),
       ...(flowNames ?? []),
     ]),
@@ -536,12 +548,23 @@ export async function loadTimeSeriesFloodWithin(
       : (v: number) => v !== v || missing.includes(v)
     : (v: number) => v !== v;
 
+  // The fields derived once the properties are read whose frames report
+  // their progress: the depth, speed and rate over several frames, and the
+  // flow's two components.
+  const severalFrames = frameCount > 1;
+  const derivedFields =
+    (groundName && severalFrames && !readNames.includes("depth") ? 1 : 0) +
+    (flowNames
+      ? 2 + (severalFrames && !propertyNames.includes("speed") ? 1 : 0)
+      : 0) +
+    (severalFrames && !propertyNames.includes("rate") ? 1 : 0);
   // The share of the work each stage takes, roughly: reading the water
-  // level, the distance to the shoreline, then the properties.
+  // level, the distance to the shoreline, the properties, then deriving.
   const progress = new Progress(onProgress, [
     LEVEL_WORK,
     distanceArray ? STORED_DISTANCE_WORK : COMPUTED_DISTANCE_WORK,
     readNames.length ? PROPERTY_WORK : 0,
+    derivedFields * DERIVED_FIELD_WORK,
   ]);
 
   // Cells wet in any frame, with their whole series, read tile by tile.
@@ -653,7 +676,17 @@ export async function loadTimeSeriesFloodWithin(
 
   // Read while the heights are processed.
   const readingDistance = distanceArray
-    ? readAtNodes(distanceArray, nodes, width, minX, minY, frameCount, reads)
+    ? readAtNodes(
+        distanceArray,
+        nodes,
+        width,
+        minX,
+        minY,
+        frameCount,
+        reads,
+        // The first half of its stage; the frames are the second.
+        (done) => progress.report(1, done / 2),
+      )
     : undefined;
 
   // The heights at the nodes, frame-major, with the wet nodes flagged, and
@@ -746,7 +779,10 @@ export async function loadTimeSeriesFloodWithin(
       setTexel(k, n, heights[k * count + n], distance[n]);
       if (distance[n] < least[n]) least[n] = distance[n];
     }
-    progress.report(1, (k + 1) / frameCount);
+    progress.report(
+      1,
+      readingDistance ? (1 + (k + 1) / frameCount) / 2 : (k + 1) / frameCount,
+    );
   }
   // The union of the frames' water is within each one's distance, so the
   // least of them is the distance to its shoreline outside and close to it
@@ -760,6 +796,15 @@ export async function loadTimeSeriesFloodWithin(
   // water is stays missing.
   const fields = new Map<string, TimeSeriesFloodField>();
   const properties: Record<string, TimeSeriesFloodProperty> = {};
+  // Reports a frame of a derived field filled or packed.
+  let framesDerived = 0;
+  const derivedFrame = () =>
+    progress.report(
+      3,
+      ++framesDerived / Math.max(derivedFields * (2 * frameCount + 1), 1),
+    );
+  // `onFrame` is called as each frame of one over several is filled and
+  // packed, the maximum included.
   const addField = (
     name: string,
     values: Float32Array,
@@ -767,6 +812,7 @@ export async function loadTimeSeriesFloodWithin(
     description: Omit<TimeSeriesFloodProperty, keyof ValueRange>,
     stored?: ValueRange,
     stepwise = false,
+    onFrame?: () => void,
   ) => {
     const range = stored ?? rangeOf(values);
     if (!Number.isFinite(range.min)) return;
@@ -790,6 +836,7 @@ export async function loadTimeSeriesFloodWithin(
         neighbors,
         known.subarray(k * count, (k + 1) * count),
       );
+      if (frames > 1) onFrame?.();
     }
     fillAcrossFrames(values, count, frames, known);
     const scale = halfFloatScale(range.max - range.min);
@@ -804,6 +851,7 @@ export async function loadTimeSeriesFloodWithin(
         data[k * layer + n] =
           v !== v ? HALF_NAN : DataUtils.toHalfFloat((v - range.min) / scale);
       }
+      if (frames > 1) onFrame?.();
     }
     properties[name] = { ...range, ...description };
     fields.set(name, {
@@ -817,10 +865,20 @@ export async function loadTimeSeriesFloodWithin(
   };
   let ground: Float32Array | undefined;
   let groundFrames = 1;
+  // Where a depth is stored, the derived speed, arrival and duration count
+  // only the wet nodes that have one: a converter may store the depth on
+  // land only, leaving the sea out.
+  let measured = wet;
   const flowValues = new Map<string, Float32Array>();
   let propertiesRead = 0;
   for (const [name, array] of propertyArrays) {
     const frames = array.shape.length === 3 ? frameCount : 1;
+    const propertyDone = (done: number) =>
+      progress.report(2, (propertiesRead + done) / propertyArrays.length);
+    // The share of one shown over several frames is half reading, half its
+    // frames' statistics.
+    const shown = propertyNames.includes(name) || name === storedDepth;
+    const fills = frames > 1 && shown;
     const { values } = await readAtNodes(
       array,
       nodes,
@@ -829,6 +887,7 @@ export async function loadTimeSeriesFloodWithin(
       minY,
       frames,
       reads,
+      (done) => propertyDone(fills ? done / 2 : done),
     );
     if (name === groundName) {
       ground = values.slice();
@@ -844,13 +903,22 @@ export async function loadTimeSeriesFloodWithin(
       }
       flowValues.set(name, timed);
     }
-    if (propertyNames.includes(name)) {
+    if (name === "depth" && shown) {
+      measured = wet.slice();
+      for (let t = 0; t < measured.length; t++) {
+        if (Number.isNaN(values[frames === 1 ? t % count : t])) measured[t] = 0;
+      }
+    }
+    if (shown) {
+      let filled = 0;
       addField(
         name,
         values,
         frames,
         describe(array.attrs),
         rangeFromAttributes(array.attrs),
+        false,
+        () => propertyDone(0.5 + ++filled / (2 * (2 * frames + 1))),
       );
     }
     signal?.throwIfAborted();
@@ -859,7 +927,9 @@ export async function loadTimeSeriesFloodWithin(
 
   const hoursOf = (k: number) =>
     (times[k].getTime() - times[0].getTime()) / 3_600_000;
-  if (ground && !fields.has("depth")) {
+  // Not where the group stores one, also when it has no value: the sea it
+  // leaves without a depth stays so.
+  if (ground && !readNames.includes("depth")) {
     // Only where wet: the extended heights mean nothing over dry ground.
     const depth = new Float32Array(heights.length);
     for (let k = 0; k < frameCount; k++) {
@@ -869,7 +939,15 @@ export async function loadTimeSeriesFloodWithin(
         depth[t] = wet[t] ? Math.max(heights[t] - g, 0) : NaN;
       }
     }
-    addField("depth", depth, frameCount, { units: "m", label: "Depth" });
+    addField(
+      "depth",
+      depth,
+      frameCount,
+      { units: "m", label: "Depth" },
+      undefined,
+      false,
+      derivedFrame,
+    );
   }
   let flow: Uint16Array | undefined;
   if (flowNames) {
@@ -888,12 +966,28 @@ export async function loadTimeSeriesFloodWithin(
       else known = true;
     }
     if (known)
-      flow = packFlow(east, north, speed, count, frameCount, neighbors);
+      flow = packFlow(
+        east,
+        north,
+        speed,
+        count,
+        frameCount,
+        neighbors,
+        derivedFrame,
+      );
     if (!fields.has("speed")) {
-      addField("speed", speed, frameCount, {
-        units: "m/s",
-        label: "Flow speed",
-      });
+      for (let t = 0; t < speed.length; t++) {
+        if (!measured[t]) speed[t] = NaN;
+      }
+      addField(
+        "speed",
+        speed,
+        frameCount,
+        { units: "m/s", label: "Flow speed" },
+        undefined,
+        false,
+        derivedFrame,
+      );
     }
   }
   if (!fields.has("arrival") || !fields.has("duration")) {
@@ -903,7 +997,7 @@ export async function loadTimeSeriesFloodWithin(
       const hours = hoursOf(k);
       const span = k + 1 < frameCount ? hoursOf(k + 1) - hours : 0;
       for (let n = 0; n < count; n++) {
-        if (!wet[k * count + n]) continue;
+        if (!measured[k * count + n]) continue;
         if (Number.isNaN(arrival[n])) arrival[n] = hours;
         duration[n] += span;
       }
@@ -946,10 +1040,11 @@ export async function loadTimeSeriesFloodWithin(
       { units: "m/h", label: "Level change" },
       undefined,
       true,
+      derivedFrame,
     );
   }
   signal?.throwIfAborted();
-  progress.report(2, 1);
+  progress.finish();
 
   // The edges of the cells ever wet, whichever way the axes run.
   const edges = (start: number, step: number, from: number, to: number) => {
@@ -985,11 +1080,11 @@ export async function loadTimeSeriesFloodWithin(
 const METADATA_KEY = /(^|\/)(zarr\.json|\.zarray|\.zgroup|\.zattrs)$/;
 
 /**
- * `fetch`, answering 403 for a metadata document as 404, as S3 and GCS
+ * @internal `fetch`, answering 403 for a metadata document as 404, as S3 and GCS
  * answer for a missing key without the permission to list the bucket: the
  * probes for metadata in either Zarr version then read it as absent.
  */
-const refusedMetadataAsMissing =
+export const refusedMetadataAsMissing =
   (
     send: (request: Request) => Promise<Response> = (request) => fetch(request),
   ) =>
@@ -1013,7 +1108,8 @@ const flowOf = (value: unknown): [string, string] | undefined =>
  * The flow as {@link TimeSeriesFloodSeries.flow}, from its components and
  * `speed` frame-major at the nodes, NaN where unknown. A node's value continues
  * past the shoreline as a property's does; one the water never reaches is still.
- * `east` and `north` are filled in place.
+ * `east` and `north` are filled in place; `onFrame` is called as each
+ * component's frame is filled and as it is packed.
  */
 function packFlow(
   east: Float32Array,
@@ -1022,6 +1118,7 @@ function packFlow(
   count: number,
   frames: number,
   neighbors: Int32Array,
+  onFrame?: () => void,
 ): Uint16Array {
   const fastestEast = new Float32Array(count).fill(NaN);
   const fastestNorth = new Float32Array(count).fill(NaN);
@@ -1046,6 +1143,7 @@ function packFlow(
   components.forEach(([values, maximum], c) => {
     for (let k = 0; k < frames; k++) {
       fillNearestValues(values.subarray(k * count, (k + 1) * count), neighbors);
+      onFrame?.();
     }
     fillAcrossFrames(values, count, frames);
     fillNearestValues(maximum, neighbors);
@@ -1055,6 +1153,7 @@ function packFlow(
         const v = source[n];
         data[(k * layer + n) * 2 + c] = DataUtils.toHalfFloat(v === v ? v : 0);
       }
+      onFrame?.();
     }
   });
   return data;
@@ -1071,6 +1170,10 @@ const LEVEL_WORK = 5;
 const STORED_DISTANCE_WORK = 1;
 const COMPUTED_DISTANCE_WORK = 4;
 const PROPERTY_WORK = 2;
+/** Per field derived over every frame. */
+const DERIVED_FIELD_WORK = 0.8;
+/** The least rise of the fraction reported. */
+const PROGRESS_STEP = 0.005;
 
 /** Reports the progress through stages weighted by their share of the work. */
 class Progress {
@@ -1090,14 +1193,26 @@ class Progress {
     this.total = sum;
   }
 
-  /** Reports that `done` (0 to 1) of stage `stage` is done. */
+  /**
+   * Reports that `done` (0 to 1) of stage `stage` is done, once the fraction
+   * rose by a step, so a worker posts a few hundred messages at most. The
+   * fraction stays below 1, which only {@link finish} reports.
+   */
   report(stage: number, done: number) {
     if (!this.onProgress) return;
-    const fraction =
-      (this.starts[stage] + this.weights[stage] * done) / this.total;
-    if (fraction <= this.last) return;
+    const fraction = Math.min(
+      (this.starts[stage] + this.weights[stage] * done) / this.total,
+      1 - PROGRESS_STEP,
+    );
+    if (fraction < this.last + PROGRESS_STEP) return;
     this.last = fraction;
     this.onProgress(fraction);
+  }
+
+  /** Reports that all the work is done. */
+  finish() {
+    this.last = 1;
+    this.onProgress?.(1);
   }
 }
 
@@ -1126,8 +1241,8 @@ function fillAcrossFrames(
   }
 }
 
-/** How an array's stored values decode: CF packing and the missing codes. */
-function decoding(array: Zarr.Array<Zarr.DataType>) {
+/** @internal How an array's stored values decode: CF packing and the missing codes. */
+export function decoding(array: Zarr.Array<Zarr.DataType>) {
   const { attrs } = array;
   return {
     scale: typeof attrs.scale_factor === "number" ? attrs.scale_factor : 1,
@@ -1151,6 +1266,7 @@ async function readAtNodes(
   minY: number,
   frameCount: number,
   reads: ChunkReads,
+  onRead?: (done: number) => void,
 ): Promise<{ values: Float32Array; complete: boolean }> {
   const { scale, offset, missing } = decoding(array);
   const fill = missing.length === 1 ? missing[0] : NaN;
@@ -1173,6 +1289,7 @@ async function readAtNodes(
     list.push(n);
   }
   let missingCount = 0;
+  let tilesRead = 0;
   await mapLimit(
     [...byTile],
     FETCH_CONCURRENCY,
@@ -1200,6 +1317,7 @@ async function readAtNodes(
           }
         }
       }
+      onRead?.(++tilesRead / byTile.size);
     },
   );
   return { values, complete: missingCount === 0 };

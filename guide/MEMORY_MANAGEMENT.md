@@ -23,8 +23,10 @@ The system replaces this with a **budget** and three escalating layers of
 defense:
 
 1. **Retain instead of destroy (LRU cache).** A tile that leaves the view is
-   *deactivated* into a per-pipeline retention pool, not destroyed. As long as
-   the budget has room, panning back reactivates it with zero refetch.
+   *deactivated* into a per-pipeline retention pool, not destroyed; a terrain
+   tile only once its first mesh is built (see
+   [Tile retention](#tile-retention-the-lru-cache)). As long as the budget has
+   room, panning back reactivates a pooled tile with zero refetch.
 2. **Evict old to load new.** When usage crosses the budget, eviction destroys
    pooled tiles — least-recently-visited first, farthest first among equals —
    until usage falls to a hysteresis target below the budget. New loads
@@ -107,6 +109,7 @@ side (which owns the actual Three.js allocations) reports corrections:
 | Raster texture | `CostHints::raster_tile_bytes` (w×h×4 + ~33% mipmaps) per fragment, attached eagerly by `attach_texture_fragment_cost` | — (dimensions are known) |
 | Vector (MVT) geometry | geometry buffer bytes at mesh transfer | — |
 | Vector feature JS allocations | — (allocated lazily on the JS side: the batch data texture on the first evaluation that styles a feature, a billboard's image atlas as its images load) | `reportFeatureGpuBytes` folds the measured footprint of each point, billboard, text, polyline and polygon mesh into the owning vector tile's `VectorTileGpuCost` next to the geometry term: its batch data texture (the CPU buffer, spare rows included, + the GPU texture) plus a billboard's image atlas (CPU pixel buffer + equal-sized GPU texture — the CPU copy stays resident for growth re-blits). It re-reports on every growth and clears with `0` when the mesh is disposed; non-tiled (e.g. GeoJSON-layer) features have no owning tile and are not charged, and a 3D Tiles model's batch data texture is not charged |
+| Vector-tile scatter instances | — (the tile's instance points are in the geometry term) | `reportFeatureGpuBytes` folds the tile's instance data (matrices and batch ids) into the same per-feature term of `VectorTileGpuCost`; a model's own buffers are shared by every tile and not charged |
 | 3D Tiles content | compressed payload bytes | `reportFeatureGpuBytes` replaces the estimate with the decoded size summed over the Three.js object tree — Draco content decodes to many times its payload, so the seed can badly undercount |
 
 One subtlety makes `gpu_est ≈ 1×` the buffer length a valid model
@@ -138,7 +141,10 @@ same `RetainedEntry { retained_at, cost }`:
 
 With the budget disabled these systems destroy unvisited tiles exactly as
 before; with it enabled they *deactivate* into the pool instead (the entity and
-its buffers stay alive, rendering stops). A drawn tile is pooled only past the
+its buffers stay alive, rendering stops). A terrain tile whose first mesh is
+not built yet is destroyed either way, with its pending mesh task and data
+requests: pooled, its task would stay queued ahead of the tiles in view, and a
+revisit builds it as a new tile anyway. A drawn tile is pooled only past the
 one-frame revisit grace (`eviction::is_past_revisit_grace`: it missed the latest
 traversal and the one before), so a tile that flickers out of the traversal
 for a single frame stays drawn.

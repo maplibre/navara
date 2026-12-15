@@ -20,6 +20,8 @@ export type Dataset = {
   expect: DatasetExpect;
   /** What to look for. */
   note?: string;
+  /** The source's `featureIdLabels` the dataset loads with. */
+  featureIdLabels?: string[] | "all";
 };
 
 const specs = (
@@ -65,18 +67,90 @@ const PHILADELPHIA_15X = [
   -4732992.577051421, 4073484.9527697754, 1,
 ];
 
-/** A 3d-tiles-samples `glTF/` sample: one unit quad, placed upright. */
-const gltfSample = (path: string, note: string): Dataset => ({
+/**
+ * A 3d-tiles-samples `glTF/` sample: one unit quad, placed upright. With
+ * `featureIdLabels`, its glTF is the content itself instead of its
+ * tileset.json, since pick-oracle does not follow an external tileset.
+ */
+const gltfSample = (
+  path: string,
+  note: string,
+  featureIdLabels?: Dataset["featureIdLabels"],
+): Dataset => ({
   group: "3d-tiles-samples glTF",
   name: path.split("/")[1],
   url: placed(
-    `${SAMPLES}/glTF/${path}/tileset.json`,
+    featureIdLabels
+      ? `${SAMPLES}/glTF/${path}/${path.split("/")[1]}.gltf`
+      : `${SAMPLES}/glTF/${path}/tileset.json`,
     PHILADELPHIA_15X,
     [0.5, 0, 0.5, 0.5, 0, 0, 0, 0.1, 0, 0, 0, 0.5],
   ),
   note,
   expect: "renders",
+  featureIdLabels,
 });
+
+/** Notes by dataset name, the 1.0 variant under `<name> (1.0)`. */
+const IMPLICIT_NOTES: Record<string, string> = {
+  ImplicitTilesetWithJsonSubtree:
+    "Implicit tiling with a JSON subtree: two levels of b3dm",
+  ImplicitMultipleContents:
+    "Implicit tiling with `contents` and a subtree whose external buffer holds the second content's availability",
+};
+
+/**
+ * A REPLACE root over two children: BatchedColors, explicit, and the root
+ * of ImplicitTileset (1.1) with its URIs made absolute.
+ */
+const implicitBesideExplicit = `data:application/json,${encodeURIComponent(
+  JSON.stringify({
+    asset: { version: "1.1" },
+    geometricError: 1000,
+    root: {
+      boundingVolume: {
+        region: [-1.31973, 0.69883, -1.31963, 0.69892, 0, 88],
+      },
+      geometricError: 500,
+      refine: "REPLACE",
+      children: [
+        {
+          boundingVolume: {
+            region: [
+              -1.3197004795898053, 0.6988582109, -1.3196595204101946,
+              0.6988897891, 0, 20,
+            ],
+          },
+          geometricError: 70,
+          content: {
+            uri: `${CESIUM_SPECS}/Batched/BatchedColors/tileset.json`,
+          },
+        },
+        {
+          boundingVolume: {
+            region: [
+              -1.3197209591796106, 0.6988424218, -1.3196390408203893,
+              0.6989055782, 0, 88,
+            ],
+          },
+          geometricError: 70,
+          refine: "ADD",
+          content: {
+            uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/content/{level}/{x}/{y}.b3dm`,
+          },
+          implicitTiling: {
+            subdivisionScheme: "QUADTREE",
+            subtreeLevels: 2,
+            availableLevels: 2,
+            subtrees: {
+              uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/subtrees/{level}.{x}.{y}.subtree`,
+            },
+          },
+        },
+      ],
+    },
+  }),
+)}`;
 
 export const DATASETS: Dataset[] = [
   ...specs("Batched", [
@@ -259,6 +333,58 @@ export const DATASETS: Dataset[] = [
     "CMPT: skipped",
     "unsupported:cmpt (Composite)",
   ),
+  // ImplicitRootTile and ImplicitChildTile are left out: they have no
+  // subtree or content files, as CesiumJS reads them in unit tests only.
+  ...["ImplicitTileset", "ImplicitTilesetWithJsonSubtree"].flatMap((name) =>
+    (["1.1", "1.0"] as const).map((version): Dataset => ({
+      group: "Implicit",
+      name: version === "1.1" ? name : `${name} (1.0)`,
+      url: `${CESIUM_SPECS}/Implicit/${name}/tileset_${version}.json`,
+      expect: "renders",
+      note:
+        IMPLICIT_NOTES[name] ??
+        "Implicit tiling: two levels of b3dm from a binary subtree",
+    })),
+  ),
+  {
+    group: "Implicit",
+    name: "ImplicitMultipleContents",
+    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/tileset_1.1.json`,
+    expect: "renders",
+    note: IMPLICIT_NOTES.ImplicitMultipleContents,
+  },
+  ...(
+    [
+      ["ImplicitMultipleContents (1.0)", "tileset_1.0.json"],
+      ["ImplicitMultipleContents (1.0 content)", "tileset_1.0_content.json"],
+    ] as const
+  ).map(([name, file]): Dataset => ({
+    group: "Implicit",
+    name,
+    url: `${CESIUM_SPECS}/Implicit/ImplicitMultipleContents/${file}`,
+    expect: "unsupported:3DTILES_multiple_contents",
+    note: "Contents in `3DTILES_multiple_contents`, which Navara does not read: only the subtree is fetched",
+  })),
+  {
+    group: "Implicit",
+    name: "Implicit beside explicit",
+    url: implicitBesideExplicit,
+    expect: "renders",
+    note: "An implicit tile beside an explicit one: both render",
+  },
+  ...(["SparseImplicitQuadtree", "SparseImplicitOctree"] as const).map(
+    (name): Dataset => ({
+      group: "3d-tiles-samples 1.1",
+      name,
+      url: placed(
+        `${SAMPLES}/1.1/${name}/tileset.json`,
+        PHILADELPHIA_15X,
+        [0.5, 0.5, 0.5, 0.5, 0, 0, 0, 0.5, 0, 0, 0, 0.5],
+      ),
+      expect: "renders",
+      note: "A sparse implicit tree with child subtrees at level 3",
+    }),
+  ),
   {
     group: "3d-tiles-samples 1.0",
     name: "TilesetWithDiscreteLOD",
@@ -305,6 +431,16 @@ export const DATASETS: Dataset[] = [
   gltfSample(
     "EXT_structural_metadata/FeatureIdTextureAndPropertyTable",
     "Feature IDs per texel: click a region for its row",
+  ),
+  gltfSample(
+    "EXT_structural_metadata/MultipleFeatureIdsAndProperties",
+    "Two feature ID sets over one table, the second in reverse: a click shows featureId_0 and featureId_1 rows (3 - n)",
+    "all",
+  ),
+  gltfSample(
+    "EXT_structural_metadata/MultipleClasses",
+    "Two feature ID sets, one table each: a click shows a featureId_0 row of class A and a featureId_1 row of class B",
+    "all",
   ),
   gltfSample(
     "EXT_structural_metadata/SimplePropertyTexture",

@@ -26,7 +26,7 @@ since: 0.3.2
 
 `loadTimeSeriesFlood` は WGS84 楕円体高を扱います。`VerticalDatum` は、基準面の楕円体からの高さを足して入力の高さを楕円体高に変換するもので、変換関数は一度でも浸水したすべてのセルの中心で一度だけそれをサンプリングします。`TileGeoid` は、コマンドが地形をサンプリングするのと同じ方法で `raster-dem` ソースからそれを読みます。`convertRasters` と `convertMesh` の既定は、CSV でも netCDF でも、日本のシミュレーション出力に合わせて EGM2008 の標高（`Egm2008Geoid`）、`convertPolygons` の既定は CZML に合わせて楕円体高（`Ellipsoid`）です。Node では EGM2008 のタイルを任意の peer dependency の `sharp` で読みます。ブラウザでは自前で復号します。
 
-地盤高を指定すると、変換関数はそれを水位と同じ基準で `ground` プロパティとして保存し、グループの `ground` 属性でその名前を示します。`loadTimeSeriesFlood` はそこから `depth` を派生させます。
+地盤高を指定すると、変換関数はそれを水位と同じ基準で `ground` プロパティとして保存し、グループの `ground` 属性でその名前を示します。`loadTimeSeriesFlood` はそこから `depth` を派生させます。海面の高さ（`seaLevel`）も指定すると、変換関数は `depth` を自身で保存します。既定では陸だけで、`seaDepth` を指定すると海では海面から数えます。津波の陸の浸水深にはこれが必要です（[変換関数](../api/converters/#共通のオプション) を参照）。
 
 頂点が水面の高さだけを持つ CZML のように地盤高のないデータは、地形から地盤高を取れます（`terrain`。`convertRasters` と `convertPolygons` で使えます）。地形には、`addSource` が受け取るものと同じ形の楕円体高の `raster-dem` ソース（decoder は名前でも指定でき、名前は変換関数だけが読みます）か、`TerrainSampler` を渡します。変換関数は、一度でも浸水したすべてのセルの中心で一度だけ地形をサンプリングし、その高さを保存します。`raster-dem` ソースは、`@navaramap/three` の `sampleTerrainMostDetailed` と同じように、エンジンの WASM を使ってサンプリングします。ブラウザでも、`ThreeView` が動かない Node でも使えます。Node ではタイルを `sharp` で復号します。`maxZoom` を指定しなければズーム 20 からサーバーにあるズームまで下りて読み、ないズームごとにタイル 1 枚あたり 1 回のリクエストがかかるので、タイルのある最大ズームを `maxZoom` に指定してください。`TerrainSampler` は `sampleTerrainMostDetailed` と同じ形の関数です。`ThreeView` があれば、`(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` でビューが表示している地形から取れます。ただし、地形レイヤーで高さを誇張していないときに限ります。この地形はシミュレーションが使った地盤とは別物なので、水が浅いところでは、両者の差が水深を上回ります。水面が地形より低いのに浸水しているセルもあり、その水深は 0 になります。
 
@@ -138,6 +138,21 @@ npx -p @navaramap/three-flood-mesh -p sharp navara-flood-zarr flood.json
   "precision": { "flow_east": 0.01, "flow_north": 0.01 },
   "units": { "flow_east": "m/s", "flow_north": "m/s" }
 }
+```
+
+### グループの検査
+
+コマンドは `output` を置き換える前に、新しいグループをビューアと同じ方法で読み込んで検査します。次の場合はコマンドが失敗し、`output` は元のまま残ります。端末のプロファイルでビューアが表示できない場合と、データがおかしく見える場合です。
+
+- `desktop` と `mobile`：フレーム数と、水の届くセルとその隣のセルの数が、[Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS) で最も性能の低いデスクトップ（Windows と macOS）とスマートフォン（Android）のテクスチャに収まり、テクスチャが GPU メモリの 1024 MB と 512 MB に収まること。スマートフォンで表示できるのは 255 フレームまでです。
+- 濡れたセルの大半で水面が地面より低い。水位と地面の鉛直基準面や単位が違う場合などです。
+- 水のあるセルに地面の高さの値が一つもない。
+
+次の二つは、失敗にはせずに知らせます。一つは、地面の高さがあるのに水深が一つもないグループです。濡れたセルがすべて `seaLevel` より低く、`seaDepth` の既定で海に水深を入れない場合などです。もう一つは、流れの成分が水の広がる向きと逆の場合です。モデルの軸が南向きや西向きの場合や、二つの成分が入れ替わっている場合に起きます。ただし、雨が格子に降って水たまりが上り坂へ満ちる場合も、流れは広がる向きと逆になります。問題ごとに、考えられる原因（設定か元データか）と試すことを示します。`--warn-only` を付けると問題を警告として表示し、グループを書き出します。`--profile=desktop` か `--profile=mobile` を付けると、そのプロファイルだけを検査します。書き出し済みのグループは、ディレクトリか URL を `navara-flood-zarr check` に渡して同じ検査ができます。
+
+```sh
+npx navara-flood-zarr flood.json --profile=desktop
+npx navara-flood-zarr check https://example.com/flood.zarr
 ```
 
 ## API の使い方

@@ -33,7 +33,7 @@ use navara_tile_component::{
 };
 use navara_window::Window;
 use navara_worker::{
-    WorkerTaskCompleted, WorkerTaskMarker, WorkerTaskResultConsumed,
+    WorkerTaskCompleted, WorkerTaskFailedEvent, WorkerTaskMarker, WorkerTaskResultConsumed,
     construct_terrain_mesh::{
         ConstructTerrainMeshMarker, ConstructTerrainMeshParameters, ConstructTerrainMeshResult,
         ConstructTerrainMeshWorkerTaskBundle,
@@ -58,8 +58,8 @@ use super::{
 };
 
 use navara_layer::{
-    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, TerrainLayer, TilesLayer,
-    UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
+    DeleteRasterTileLayerMarker, DeleteTerrainLayerMarker, LayerDescStore, TerrainLayer,
+    TilesLayer, UpdateRasterTileLayerMarker, UpdateTerrainLayerMarker,
 };
 
 /// System parameter that groups BufferStore and DataManager to reduce parameter count
@@ -91,6 +91,89 @@ pub struct TerrainMeshSwap<'w, 's> {
     /// Live worker tasks, to notice a task that failed and was torn down by
     /// the worker plugin while a tile still references it.
     pub tasks: Query<'w, 's, (), With<WorkerTaskMarker>>,
+}
+
+/// The rendered tiles a `transfer_mesh` run has something to do for: newly
+/// selected, flagged `RemeshPending`, or holding a mesh task whose result
+/// landed or that failed. Every other tile waits on its task, so a run's cost
+/// follows these rather than the tiles waiting for a mesh.
+#[derive(SystemParam)]
+#[allow(clippy::type_complexity)]
+pub struct TerrainMeshVisits<'w, 's> {
+    tiles: ParamSet<
+        'w,
+        's,
+        (
+            Query<'w, 's, Entity, Added<RenderedTile>>,
+            Query<
+                'w,
+                's,
+                (
+                    &'static mut RenderedTile,
+                    &'static OrderByDistance,
+                    Has<RemeshPending>,
+                ),
+            >,
+        ),
+    >,
+    remesh_pending: Query<'w, 's, Entity, With<RemeshPending>>,
+    constructs: Query<
+        'w,
+        's,
+        (
+            &'static ConstructTerrainMeshResult,
+            &'static ConstructTerrainMeshParameters,
+        ),
+        Without<Deleted>,
+    >,
+    upsamples: Query<
+        'w,
+        's,
+        (
+            &'static UpsampleTerrainMeshResult,
+            &'static UpsampleTerrainMeshParameters,
+        ),
+        Without<Deleted>,
+    >,
+    #[cfg(test)]
+    waiting: Query<'w, 's, Entity, (With<RenderedTile>, Without<Rendered>)>,
+}
+
+impl TerrainMeshVisits<'_, '_> {
+    /// The tiles to visit, nearest first by `OrderByDistance`, equal
+    /// distances in entity order. A tile whose ancestor lands its mesh
+    /// earlier in the run can be upsampled from it.
+    fn in_visit_order(&mut self, tc: &TileCacheManager) -> Vec<Entity> {
+        let landed_or_failed = self
+            .constructs
+            .iter()
+            .map(|(_, task)| task.tile_handle)
+            .chain(self.upsamples.iter().map(|(_, task)| task.tile_handle))
+            .chain(tc.failed_mesh_tasks.iter().map(|&(handle, _)| handle));
+        let mut visits: Vec<Entity> = landed_or_failed
+            .filter_map(|handle| tc.rendered_tile_caches.get(&handle))
+            .map(|cache| cache.rendered_tile_entity)
+            .chain(self.remesh_pending.iter())
+            .chain(self.tiles.p0().iter())
+            .collect();
+        #[cfg(test)]
+        if tc.examine_every_waiting_tile {
+            visits.extend(self.waiting.iter());
+        }
+        visits.sort_unstable();
+        visits.dedup();
+
+        let tiles = self.tiles.p1();
+        let mut ordered: Vec<(OrderByDistance, Entity)> = visits
+            .into_iter()
+            .map(|e| {
+                let (_, order, _) = tiles.get(e).expect("a visited tile is a rendered tile");
+                (order.clone(), e)
+            })
+            .collect();
+        ordered.sort_unstable();
+        ordered.into_iter().map(|(_, e)| e).collect()
+    }
 }
 
 /// Ensures the quadtree roots exist for the current tiling scheme. A newly added
@@ -439,23 +522,11 @@ pub fn transfer_mesh(
     mut tc: ResMut<TileCacheManager>,
     mut qt: ResMut<TerrainTileQuadtree>,
     mut terrain_qt: ResMut<TerrainInformationQuadtree>,
-    // Tiles still waiting for their first mesh, plus `Rendered` tiles flagged `RemeshPending` for a new one.
-    mut rendered_tiles: Query<
-        (
-            Entity,
-            &mut RenderedTile,
-            &OrderByDistance,
-            Has<RemeshPending>,
-        ),
-        Or<(Added<RenderedTile>, Without<Rendered>, With<RemeshPending>)>,
-    >,
+    mut visits: TerrainMeshVisits,
     data_requesters: Query<&DataRequester>,
     terrain_data_requester: TileTerrainDataRequesterQuery,
     tile_layers: Query<(&TilesLayer, &Order)>,
     terrain_layer: Query<&TerrainLayer>,
-    terrain_mesh_constructors: Query<&ConstructTerrainMeshResult, Without<Deleted>>,
-    terrain_mesh_upsamplers: Query<&UpsampleTerrainMeshResult, Without<Deleted>>,
-    upsample_parameters: Query<&UpsampleTerrainMeshParameters>,
     globe: Res<navara_globe::Globe>,
     source_store: Res<navara_source::SourceStore>,
     mut swap: TerrainMeshSwap,
@@ -463,6 +534,10 @@ pub fn transfer_mesh(
     if !tc.is_updated_in_this_frame {
         return;
     }
+    let visit_order = visits.in_visit_order(&tc);
+    let terrain_mesh_constructors = &visits.constructs;
+    let terrain_mesh_upsamplers = &visits.upsamples;
+    let mut rendered_tiles = visits.tiles.p1();
 
     // TODO: Support mutiple terrain layers
     let terrain_layer = terrain_layer.iter().next();
@@ -477,9 +552,14 @@ pub fn transfer_mesh(
     // Sort the layer list once per run; the loop below runs per rendered tile.
     let sorted_layers: Vec<_> = tile_layers.iter().sort::<&Order>().collect();
 
-    for (rendered_tile_id, mut rendered_tile, order, remesh_pending) in
-        rendered_tiles.iter_mut().sort::<&OrderByDistance>()
-    {
+    for &rendered_tile_id in &visit_order {
+        let (mut rendered_tile, order, remesh_pending) = rendered_tiles
+            .get_mut(rendered_tile_id)
+            .expect("a visited tile is a rendered tile");
+        #[cfg(test)]
+        {
+            tc.examined.transfer_mesh += 1;
+        }
         // A task that failed was despawned by the worker plugin; drop the
         // dangling reference so the tile can move on. A lost re-mesh keeps
         // the upsampled mesh on screen rather than respawning the task every
@@ -927,7 +1007,8 @@ pub fn transfer_mesh(
                 }
             };
             // Still building.
-            let Ok(terrain_mesh_upsampler) = terrain_mesh_upsamplers.get(terrain_mesh_upsampler_id)
+            let Ok((terrain_mesh_upsampler, upsample)) =
+                terrain_mesh_upsamplers.get(terrain_mesh_upsampler_id)
             else {
                 continue;
             };
@@ -955,12 +1036,8 @@ pub fn transfer_mesh(
             let rtc_translation = terrain_mesh_upsampler.rtc_translation.unwrap_or_default();
             // The level this mesh is a clip of, decoded from the source's
             // handle: the source tile itself may be gone by now.
-            let (_, _, upsample_source_z) = decode_quadleaf_handle::<usize>(
-                upsample_parameters
-                    .get(terrain_mesh_upsampler_id)
-                    .expect("an upsample task keeps its parameters")
-                    .source_tile_handle,
-            );
+            let (_, _, upsample_source_z) =
+                decode_quadleaf_handle::<usize>(upsample.source_tile_handle);
 
             let vhandle = terrain_mesh_upsampler.geometry.vertices;
             let ihandle = terrain_mesh_upsampler.geometry.indices;
@@ -1066,7 +1143,7 @@ pub fn transfer_mesh(
             }
         };
         // Still building.
-        let Ok(terrain_mesh_constructor) =
+        let Ok((terrain_mesh_constructor, _)) =
             terrain_mesh_constructors.get(terrain_mesh_constructor_id)
         else {
             continue;
@@ -1160,13 +1237,49 @@ pub fn transfer_mesh(
     // A re-mesh flag lives only while a task it started is in flight: a visit
     // that leaves the tile without one has served the flag, or found nothing
     // to serve it with.
-    for (rendered_tile_id, rendered_tile, _, remesh_pending) in &rendered_tiles {
-        if remesh_pending
-            && rendered_tile.terrain_mesh_constructor.is_none()
+    for rendered_tile_id in &visits.remesh_pending {
+        let (rendered_tile, _, _) = rendered_tiles
+            .get(rendered_tile_id)
+            .expect("a flagged tile is a rendered tile");
+        if rendered_tile.terrain_mesh_constructor.is_none()
             && rendered_tile.terrain_mesh_upsampler.is_none()
         {
             commands.entity(rendered_tile_id).remove::<RemeshPending>();
         }
+    }
+    // A failed task is visited until the worker has torn it down.
+    tc.failed_mesh_tasks
+        .retain(|&(_, task)| swap.tasks.contains(task));
+}
+
+/// Hands `transfer_mesh` the tile of each terrain mesh task the platform
+/// reported failed. The worker tears a failed task down, which leaves its
+/// tile referring to a task that is gone; `transfer_mesh` visits the tile to
+/// drop that reference. Runs before the worker plugin handles the failure
+/// (`Update`), while the task still names its tile. As a completion does, a
+/// failure starts a run, and one in each frame until `transfer_mesh` has
+/// dropped it: the worker tears the task down in the frame the failure is
+/// reported, before or after that frame's run.
+pub fn handle_tile_worker_task_failed(
+    mut failed: MessageReader<WorkerTaskFailedEvent>,
+    mut tc: ResMut<TileCacheManager>,
+    constructs: Query<&ConstructTerrainMeshParameters>,
+    upsamples: Query<&UpsampleTerrainMeshParameters>,
+) {
+    for event in failed.read() {
+        let task = event.delegator_id;
+        // Another kind of task, or one already torn down.
+        let Ok(tile) = constructs
+            .get(task)
+            .map(|p| p.tile_handle)
+            .or_else(|_| upsamples.get(task).map(|p| p.tile_handle))
+        else {
+            continue;
+        };
+        tc.failed_mesh_tasks.push((tile, task));
+    }
+    if !tc.failed_mesh_tasks.is_empty() {
+        tc.is_updated_in_this_frame = true;
     }
 }
 
@@ -1311,27 +1424,59 @@ pub fn update_layer(
     }
 }
 
+/// The per-layer slot arrays indexed by sorted-layer position (`Order`):
+/// the hillshade array of every terrain tile and the texture array of every
+/// raster tile in the quadtrees. Adding or removing a layer in the middle of
+/// the sorted list shifts the slots of each of them, whatever the tile's
+/// render or visit state: a tile skipped on one side and not the other would
+/// keep another layer's entity in a slot, and its own requester would never
+/// be marked `Deleted`.
+#[derive(SystemParam)]
+pub struct LayerSlotArrays<'w> {
+    qt: ResMut<'w, TerrainTileQuadtree>,
+    raster_qt: ResMut<'w, navara_tile_component::RasterTileQuadtree>,
+}
+
+impl LayerSlotArrays<'_> {
+    /// Calls `f` once per array: a pass over every tile of both quadtrees,
+    /// run only when a layer is deleted or ordered below others.
+    fn for_each(&mut self, mut f: impl FnMut(&mut Vec<Option<Entity>>)) {
+        self.qt.qt.for_each_mut(&mut |tile| {
+            if let Some(hill) = tile.hillshade_entity_ids.as_mut() {
+                f(hill);
+            }
+        });
+        self.raster_qt.qt.for_each_mut(&mut |tile| {
+            if let Some(tex) = tile.texture_fragment_entity_ids.as_mut() {
+                f(tex);
+            }
+        });
+    }
+}
+
 pub fn delete_layer(
     mut commands: Commands,
-    mut qt: ResMut<TerrainTileQuadtree>,
-    mut raster_qt: ResMut<navara_tile_component::RasterTileQuadtree>,
-    raster_tc: Res<crate::raster::RasterTileCacheManager>,
-    mut rendered_tiles: Query<&mut RenderedTile, With<Rendered>>,
+    mut slots: LayerSlotArrays,
     deleted: Query<(Entity, &DeleteRasterTileLayerMarker)>,
-    layers: Query<(Entity, &TilesLayer, &Order)>,
+    // A layer spawned this frame may have no `Order` yet
+    // (`add_order_to_tiles_layer` runs in the next `PreUpdate`); the compaction
+    // below counts only layers with an `Order`.
+    layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
 ) {
     if deleted.is_empty() {
         return;
     }
 
     for (e, u) in &deleted {
-        let layer_id = u.0.clone();
-        for (le, layer, _) in &layers {
-            if layer.layer_id != layer_id {
-                continue;
-            }
+        // The marker tears down the layer that was there before it: the one
+        // with an `Order`, or one spawned this frame when none has an `Order`.
+        // A layer of the same id added after the delete keeps living.
+        if let Some((le, _, _)) = layers
+            .iter()
+            .filter(|(_, layer, _)| layer.layer_id == u.0)
+            .min_by_key(|(_, _, order)| order.is_none())
+        {
             commands.entity(le).despawn();
-            break;
         }
         commands.entity(e).despawn();
     }
@@ -1350,61 +1495,23 @@ pub fn delete_layer(
         deleted.iter().map(|(_, u)| &u.0).collect();
     let deleted_layers: Vec<usize> = layers
         .iter()
-        .sort::<&Order>()
+        .sort::<Option<&Order>>()
+        .filter(|(_, _, order)| order.is_some())
         .enumerate()
         .filter_map(|(i, (_, layer, _))| deleted_ids.contains(&layer.layer_id).then_some(i))
         .collect();
 
-    // Per-layer arrays are indexed by the sorted-layer position, so a deleted
-    // layer's slot must be removed (shifting the rest down) from BOTH the
-    // terrain-side hillshade array AND the raster-side texture array, or the two
-    // sides fall out of alignment and `resolve_raster_texture` reads the wrong
-    // layer — breaking layer (z) order.
-    for rendered_tile in &mut rendered_tiles {
-        let tile = qt.qt.get_mut(rendered_tile.tile_handle).unwrap();
+    // Remove each deleted layer's slot, shifting the rest down.
+    slots.for_each(|ids| {
         for (removed_idx, idx) in deleted_layers.iter().enumerate() {
             let target_idx = idx - removed_idx;
-
-            if let Some(hill) = tile.hillshade_entity_ids.as_mut()
-                && target_idx < hill.len()
-                && let Some(e) = hill.remove(target_idx)
+            if target_idx < ids.len()
+                && let Some(e) = ids.remove(target_idx)
             {
                 commands.entity(e).insert(Deleted);
             }
         }
-    }
-
-    // Compact the same slot out of every live raster tile's texture array.
-    // `active_handles` covers the visited tiles (including the ancestors that
-    // `resolve_raster_texture` can fall back to); the retention pool must be
-    // compacted too — retained tiles keep their quadtree node and fragments
-    // alive for a cheap revisit, so a stale slot layout would resolve the
-    // deleted layer's texture for every layer after it once the camera
-    // returns (wrong layer order on revisited tiles). A revisited handle
-    // transiently sits in BOTH sets (until `enforce_memory_budget` purges its
-    // retained entry) and must be compacted exactly once, or the shift
-    // arithmetic removes a second, wrong slot.
-    let active_handles = &raster_tc.active_handles;
-    for handle in active_handles.iter().chain(
-        raster_tc
-            .retained
-            .keys()
-            .filter(|h| !active_handles.contains(h)),
-    ) {
-        let Some(raster_tile) = raster_qt.qt.get_mut(*handle) else {
-            continue;
-        };
-        for (removed_idx, idx) in deleted_layers.iter().enumerate() {
-            let target_idx = idx - removed_idx;
-
-            if let Some(tex) = raster_tile.texture_fragment_entity_ids.as_mut()
-                && target_idx < tex.len()
-                && let Some(e) = tex.remove(target_idx)
-            {
-                commands.entity(e).insert(Deleted);
-            }
-        }
-    }
+    });
 }
 
 /// Applies a terrain layer appearance update to the live scene.
@@ -1963,23 +2070,60 @@ pub fn handle_tile_worker_task_completed(
     tc.is_updated_in_this_frame = true;
 }
 
-/// Assigns a fresh topmost `Order` to newly added tiles layers. A layer spawned
-/// WITH an `Order` already — the reset re-add restoring its pre-teardown
-/// z-position (see `AddLayerEvent::restore_order`) — is left untouched, so a
-/// source update does not move the layer to the top like a user add would.
+/// Gives each newly added tiles layer its render `Order`: its index in
+/// `LayerDescStore`, the add order that `get_layer_index` reports and a reset
+/// restores, so a source update keeps the layer's place among the others.
 pub fn add_order_to_tiles_layer(
     mut commands: Commands,
-    tiles_layers: Query<Entity, (Added<TilesLayer>, Without<Order>)>,
-    existing_orders: Query<&Order, With<TilesLayer>>,
+    mut layer_desc_store: ResMut<LayerDescStore>,
+    tiles_layers: Query<(Entity, &TilesLayer), Added<TilesLayer>>,
 ) {
-    // Find the maximum existing order value
-    let max_order = existing_orders.iter().map(|o| o.0).max().unwrap_or(0);
-
-    // Assign incremental order values to each new layer
-    for (i, entity) in tiles_layers.iter().enumerate() {
-        let order_value = max_order + i + 1;
-        commands.entity(entity).insert(Order(order_value));
+    for (entity, layer) in &tiles_layers {
+        // A delete and an add of the same id in one task leave the added layer
+        // without a stored index (the delete removes it); it takes a fresh one,
+        // unique and below every layer added in a later frame.
+        let order = match layer_desc_store.get_order(&layer.layer_id) {
+            Some(&order) => order,
+            None => layer_desc_store.reserve_index(),
+        };
+        commands.entity(entity).insert(Order(order));
     }
+}
+
+/// Gives each tiles layer that got its `Order` below other ordered layers (a
+/// reset re-adds a layer at its stored order) an empty slot at its sorted
+/// position in every [`LayerSlotArrays`] array, the inverse of
+/// `delete_layer`'s compaction; the next traversal requests the slot. A layer
+/// ordered on top needs none: the request helpers append its slot.
+pub fn insert_slots_of_ordered_layers(
+    mut slots: LayerSlotArrays,
+    added: Query<(), (With<TilesLayer>, Added<Order>)>,
+    layers: Query<Ref<Order>, With<TilesLayer>>,
+) {
+    if added.is_empty() {
+        return;
+    }
+
+    let mut sorted: Vec<(usize, bool)> = layers.iter().map(|o| (o.0, o.is_added())).collect();
+    sorted.sort_unstable();
+    // Ascending positions in the sorted list after the change: inserting in
+    // this order puts each slot at its final index.
+    let positions: Vec<usize> = sorted
+        .iter()
+        .enumerate()
+        .filter_map(|(i, (_, is_added))| is_added.then_some(i))
+        .collect();
+    if positions[0] >= sorted.len() - positions.len() {
+        return;
+    }
+
+    slots.for_each(|ids| {
+        for &position in &positions {
+            if position < ids.len() {
+                ids.insert(position, None);
+            }
+        }
+    });
 }
 
 /// Frees the BufferStore handles that exist only on the `Mesh` component
@@ -2116,11 +2260,13 @@ fn terrain_mesh_cost(mesh: &Mesh, buf: &BufferStore, drape: u64) -> (TerrainTile
 
 /// Clears tile caches for tiles that are no longer visible.
 ///
-/// When a memory budget is set, non-visited tiles are deactivated and moved
-/// to the retention pool instead of being destroyed; `enforce_memory_budget`
-/// evicts them later if the budget is exceeded. Retained terrain tiles keep
-/// their quadtree nodes, so they stay valid as upsample sources and for
-/// height queries.
+/// When a memory budget is set, non-visited tiles with a mesh are deactivated
+/// and moved to the retention pool instead of being destroyed;
+/// `enforce_memory_budget` evicts them later if the budget is exceeded.
+/// Retained terrain tiles keep their quadtree nodes, so they stay valid as
+/// upsample sources and for height queries. A tile whose first mesh is not
+/// built yet is destroyed either way, with its pending mesh task and data
+/// requests.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn clear_caches(
     mut commands: Commands,
@@ -2217,7 +2363,14 @@ pub fn clear_caches(
             "a cached tile keeps its node and its RenderedTile until it is destroyed"
         );
 
-        if ledger.enabled() {
+        // A tile without a mesh yet goes with its pending task and requests:
+        // pooled, its task would stay queued ahead of the tiles in view, and
+        // a revisit builds it as a new tile anyway.
+        let has_mesh = tc
+            .rendered_tile_caches
+            .get(&handle)
+            .is_some_and(|cache| cache.mesh_entity.is_some());
+        if ledger.enabled() && has_mesh {
             // Retain: hide the mesh but keep the entity, the quadtree nodes,
             // and the terrain data alive so a revisit reactivates the tile
             // without refetching.
@@ -3215,12 +3368,132 @@ mod memory_budget_tests {
         let qt = app.world().resource::<TerrainTileQuadtree>();
         assert!(qt.qt.get(setup.handle).is_none());
     }
+
+    /// Gives the tile of `setup` a mesh task in flight (`kind`: an upsample or
+    /// a construct) and a DEM request, as a selected tile has while its mesh
+    /// is built. Returns the task and the requester.
+    fn give_pending_task(app: &mut App, setup: &Setup, kind: &str) -> (Entity, Entity) {
+        use navara_data_requester::DataRequesterExtension;
+        use navara_tile_component::{RasterDEMData, TerrainDataRequesterMarker};
+
+        let task = match kind {
+            "upsample" => app
+                .world_mut()
+                .spawn((WorkerTaskMarker, UpsampleTerrainMeshMarker))
+                .id(),
+            _ => app
+                .world_mut()
+                .spawn((WorkerTaskMarker, ConstructTerrainMeshMarker))
+                .id(),
+        };
+        {
+            let mut rendered = app
+                .world_mut()
+                .get_mut::<RenderedTile>(setup.rendered_tile_entity)
+                .unwrap();
+            match kind {
+                "upsample" => rendered.terrain_mesh_upsampler = Some(task),
+                _ => rendered.terrain_mesh_constructor = Some(task),
+            }
+        }
+        let requester = app
+            .world_mut()
+            .spawn((
+                TerrainDataRequesterMarker(setup.handle),
+                DataRequester::new(
+                    0,
+                    "https://example.com/0/0/0.png".to_string(),
+                    DataRequesterExtension::Png,
+                ),
+            ))
+            .id();
+        app.world_mut()
+            .resource_mut::<TerrainTileQuadtree>()
+            .qt
+            .get_mut(setup.handle)
+            .unwrap()
+            .terrain_data = Some(Box::new(RasterDEMData {
+            data_requester_entity_id: Some(requester),
+            ..Default::default()
+        }));
+        (task, requester)
+    }
+
+    /// A tile that leaves the view before its first mesh is built is
+    /// destroyed under a memory budget too, with its pending mesh task and
+    /// its DEM request: a revisit builds it as a new tile, while pooled its
+    /// task would stay queued ahead of the tiles in view.
+    #[test]
+    fn clear_caches_destroys_a_tile_that_leaves_before_its_mesh_is_built() {
+        for kind in ["upsample", "construct"] {
+            let mut app = new_app(Some(u64::MAX));
+            let setup = setup(&mut app, 100);
+            app.world_mut().despawn(setup.mesh_entity);
+            app.world_mut()
+                .resource_mut::<TileCacheManager>()
+                .rendered_tile_caches
+                .get_mut(&setup.handle)
+                .unwrap()
+                .mesh_entity = None;
+            let (task, requester) = give_pending_task(&mut app, &setup, kind);
+            app.add_systems(Update, clear_caches);
+
+            app.update();
+
+            assert!(
+                app.world().get_entity(setup.rendered_tile_entity).is_err(),
+                "{kind}: the rendered tile is destroyed, not pooled"
+            );
+            let tc = app.world().resource::<TileCacheManager>();
+            assert!(!tc.retained.contains_key(&setup.handle), "{kind}");
+            assert!(
+                !tc.rendered_tile_caches.contains_key(&setup.handle),
+                "{kind}"
+            );
+            assert!(
+                app.world()
+                    .resource::<TerrainTileQuadtree>()
+                    .qt
+                    .get(setup.handle)
+                    .is_none(),
+                "{kind}: its node is dropped"
+            );
+            assert!(
+                app.world().get::<Deleted>(task).is_some(),
+                "{kind}: its mesh task is cancelled"
+            );
+            assert!(
+                app.world().get::<Deleted>(requester).is_some(),
+                "{kind}: its DEM request is cancelled"
+            );
+        }
+    }
+
+    /// A tile with a mesh is pooled when it leaves the view, a re-mesh task
+    /// in flight and its data included: drawn again, it needs no work.
+    #[test]
+    fn clear_caches_pools_a_drawn_tile_with_its_pending_task() {
+        let mut app = new_app(Some(u64::MAX));
+        let setup = setup(&mut app, 100);
+        let (task, requester) = give_pending_task(&mut app, &setup, "construct");
+        app.add_systems(Update, clear_caches);
+
+        app.update();
+
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(tc.retained.contains_key(&setup.handle));
+        assert!(app.world().get_entity(setup.rendered_tile_entity).is_ok());
+        assert!(app.world().get::<Deleted>(task).is_none());
+        assert!(app.world().get::<Deleted>(requester).is_none());
+        assert!(!app.world().get::<Mesh>(setup.mesh_entity).unwrap().active);
+    }
 }
 
 #[cfg(test)]
 mod delete_layer_tests {
     use super::*;
-    use bevy_app::{App, Update};
+    use bevy_app::{App, PreUpdate, Update};
+    use navara_layer::LayerDescription;
     use navara_material::{Appearance, RasterMaterial};
     use navara_tile_component::{RasterTile, RasterTileQuadtree};
 
@@ -3288,32 +3561,166 @@ mod delete_layer_tests {
         assert_eq!(tex, &vec![Some(ea), Some(ec)]);
     }
 
-    /// A layer spawned with a pre-set `Order` (the reset re-add restoring its
-    /// pre-teardown z-position) must keep it; only order-less layers get the
-    /// fresh topmost value — which must also count the restored order in `max`.
+    /// A raster layer deleted in the frame it spawned, before it has an
+    /// `Order`, is torn down, and the other layers keep their slots.
     #[test]
-    fn add_order_skips_layers_with_restored_order() {
+    fn delete_layer_tears_down_a_layer_without_order() {
+        let (mut app, handle, [ea, ec]) = slotted_app();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        app.world_mut().spawn((raster_layer("C"), Order(1)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(b).is_err(), "B is despawned");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "A and C keep their slots"
+        );
+    }
+
+    /// `delete_layer` and a raster tile with `N` texture slots, one entity each.
+    fn slotted_app<const N: usize>() -> (App, TileHandle, [Entity; N]) {
         let mut app = App::new();
-        // A reset re-add restoring Order(5) plus a plain user add, same frame.
-        let restored = app
-            .world_mut()
-            .spawn((raster_layer("reset"), Order(5)))
-            .id();
-        let added = app.world_mut().spawn(raster_layer("user-add")).id();
+        app.insert_resource(TerrainTileQuadtree::new_with_linear_qt());
+        let slots = [(); N].map(|_| app.world_mut().spawn_empty().id());
+        let mut raster_qt = RasterTileQuadtree::new_with_linear_qt();
+        raster_qt
+            .qt
+            .initialize_zero(&|(x, y, z)| RasterTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let handle = raster_qt.qt.zero().unwrap().handle();
+        raster_qt
+            .qt
+            .get_mut(handle)
+            .unwrap()
+            .texture_fragment_entity_ids = Some(slots.map(Some).to_vec());
+        app.insert_resource(raster_qt);
+        let mut raster_tc = RasterTileCacheManager::default();
+        raster_tc.active_handles.insert(handle);
+        app.insert_resource(raster_tc);
+        app.add_systems(Update, delete_layer);
+        (app, handle, slots)
+    }
+
+    fn slots(app: &App, handle: TileHandle) -> Vec<Option<Entity>> {
+        app.world()
+            .resource::<RasterTileQuadtree>()
+            .qt
+            .get(handle)
+            .unwrap()
+            .texture_fragment_entity_ids
+            .clone()
+            .unwrap()
+    }
+
+    /// A delete followed by an add of the same id in one task tears down the
+    /// layer that was there, with its slot, and keeps the one just added.
+    #[test]
+    fn delete_layer_keeps_a_layer_of_the_same_id_added_after_the_delete() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        // Spawned, then ordered, as in the engine: the layers without an
+        // `Order` are iterated first.
+        let [_, old_l, _] = [("A", 0), ("L", 1), ("C", 2)].map(|(id, order)| {
+            let layer = app.world_mut().spawn(raster_layer(id)).id();
+            app.world_mut().entity_mut(layer).insert(Order(order));
+            layer
+        });
+        let new_l = app.world_mut().spawn(raster_layer("L")).id();
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("L".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(old_l).is_err(), "old L torn down");
+        assert!(app.world().get_entity(new_l).is_ok(), "new L kept");
+        assert_eq!(
+            slots(&app, handle),
+            vec![Some(ea), Some(ec)],
+            "L's slot removed"
+        );
+    }
+
+    /// A layer without an `Order` and an ordered one deleted in the same
+    /// frame are both torn down, and only the ordered one's slot is removed.
+    #[test]
+    fn delete_layer_compacts_only_the_slots_of_ordered_layers() {
+        let (mut app, handle, [ea, _, ec]) = slotted_app();
+        let n = app.world_mut().spawn(raster_layer("N")).id();
+        app.world_mut().spawn((raster_layer("A"), Order(0)));
+        let b = app.world_mut().spawn((raster_layer("B"), Order(1))).id();
+        app.world_mut().spawn((raster_layer("C"), Order(2)));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("N".to_string()));
+        app.world_mut()
+            .spawn(DeleteRasterTileLayerMarker("B".to_string()));
+
+        app.update();
+
+        assert!(app.world().get_entity(n).is_err(), "N torn down");
+        assert!(app.world().get_entity(b).is_err(), "B torn down");
+        assert_eq!(slots(&app, handle), vec![Some(ea), Some(ec)]);
+    }
+
+    /// A new tiles layer's `Order` is its index in `LayerDescStore`: a reset
+    /// re-add (whose index the reset restored) goes back below the layers
+    /// added after it, and a fresh add goes on top.
+    #[test]
+    fn add_order_gives_each_new_layer_its_stored_index() {
+        let mut app = App::new();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B", "C"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.world_mut().spawn((raster_layer("B"), Order(1)));
+        let re_added = app.world_mut().spawn(raster_layer("A")).id();
+        let added = app.world_mut().spawn(raster_layer("C")).id();
 
         app.add_systems(Update, add_order_to_tiles_layer);
         app.update();
 
         assert_eq!(
-            app.world().get::<Order>(restored),
-            Some(&Order(5)),
-            "restored z-order must survive the assign system"
+            app.world().get::<Order>(re_added),
+            Some(&Order(0)),
+            "A below B"
         );
-        assert_eq!(
-            app.world().get::<Order>(added),
-            Some(&Order(6)),
-            "fresh order goes on top of the restored one"
+        assert_eq!(app.world().get::<Order>(added), Some(&Order(2)), "C on top");
+    }
+
+    /// A new tiles layer missing from `LayerDescStore` (deleted and added again
+    /// in one task) takes a fresh index: unique, and below every layer added
+    /// in a later frame.
+    #[test]
+    fn add_order_gives_a_layer_missing_from_the_store_a_fresh_index() {
+        let mut app = App::new();
+        let mut store = LayerDescStore::new();
+        for id in ["A", "B"] {
+            store.add(
+                id.to_owned(),
+                LayerDescription::Tiles(Box::new(raster_layer(id))),
+            );
+        }
+        app.insert_resource(store);
+        app.add_systems(Update, add_order_to_tiles_layer);
+        let a = app.world_mut().spawn((raster_layer("A"), Order(0))).id();
+        let b = app.world_mut().spawn(raster_layer("B")).id();
+        let l = app.world_mut().spawn(raster_layer("L")).id();
+        app.update();
+        app.world_mut().resource_mut::<LayerDescStore>().add(
+            "C".to_owned(),
+            LayerDescription::Tiles(Box::new(raster_layer("C"))),
         );
+        let c = app.world_mut().spawn(raster_layer("C")).id();
+        app.update();
+
+        let [a, b, l, c] = [a, b, l, c].map(|e| app.world().get::<Order>(e).unwrap().0);
+        assert!(a < b && b < l && l < c, "A {a} < B {b} < L {l} < C {c}");
     }
 
     /// Deleting a middle layer must also compact raster tiles in the retention
@@ -3452,6 +3859,352 @@ mod delete_layer_tests {
 
         // Exactly one slot (A) removed; B and C remain intact and in order.
         assert_eq!(tex, &vec![Some(eb), Some(ec)]);
+    }
+
+    /// The slot arrays `delete_layer` compacts, in this order: the hillshade
+    /// array of a rendered terrain tile, the texture arrays of an active, an
+    /// active-and-retained and a retained raster tile, and of a retained one
+    /// last visited when only the first layer existed, and the hillshade
+    /// array of a terrain tile requested but never rendered.
+    const SLOT_ARRAYS: [&str; 6] = [
+        "hillshade",
+        "active",
+        "active+retained",
+        "retained",
+        "short retained",
+        "unrendered hillshade",
+    ];
+
+    /// Raster layers `L0..L{n}` added in order, each with one entity in every
+    /// array of [`SLOT_ARRAYS`] (only `L0` in the short one), scheduled as
+    /// `TilePlugin` does: `add_order_to_tiles_layer` then
+    /// `insert_slots_of_ordered_layers` in `PreUpdate`, `delete_layer` in
+    /// `Update`.
+    struct SlotScene {
+        app: App,
+        /// The rendered terrain tile, then the unrendered one.
+        terrain: [TileHandle; 2],
+        /// The rendered terrain tile's `RenderedTile` entity.
+        rendered: Entity,
+        raster: [TileHandle; 4],
+        /// `entities[array][layer]`
+        entities: [Vec<Entity>; 6],
+    }
+
+    impl SlotScene {
+        fn new(n: usize) -> Self {
+            let mut app = App::new();
+            let entities = [n, n, n, n, 1, n].map(|len| {
+                (0..len)
+                    .map(|_| app.world_mut().spawn_empty().id())
+                    .collect::<Vec<_>>()
+            });
+            let slots = |a: &[Entity]| Some(a.iter().copied().map(Some).collect());
+
+            let terrain_init =
+                |(x, y, z): (usize, usize, usize)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.);
+            let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+            qt.qt.initialize_zero(&terrain_init);
+            qt.qt.initialize_children((0, 0, 0), &terrain_init);
+            let terrain = [(0, 0, 0), (0, 0, 1)].map(|coords| qt.qt.leaf(coords).unwrap().handle());
+            for (handle, ids) in terrain.iter().zip([&entities[0], &entities[5]]) {
+                qt.qt.get_mut(*handle).unwrap().hillshade_entity_ids = slots(ids);
+            }
+            app.insert_resource(qt);
+            let rendered = app
+                .world_mut()
+                .spawn((
+                    RenderedTile {
+                        tile_handle: terrain[0],
+                        terrain_mesh_constructor: None,
+                        terrain_mesh_upsampler: None,
+                    },
+                    Rendered,
+                ))
+                .id();
+
+            let init =
+                |(x, y, z): (usize, usize, usize)| RasterTile::new(TileXYZ { x, y, z }, 0., 0.);
+            let mut raster_qt = RasterTileQuadtree::new_with_linear_qt();
+            raster_qt.qt.initialize_zero(&init);
+            raster_qt.qt.initialize_children((0, 0, 0), &init);
+            let raster = [(0, 0, 0), (0, 0, 1), (1, 0, 1), (0, 1, 1)]
+                .map(|coords| raster_qt.qt.leaf(coords).unwrap().handle());
+            for (handle, ids) in raster.iter().zip(&entities[1..]) {
+                raster_qt
+                    .qt
+                    .get_mut(*handle)
+                    .unwrap()
+                    .texture_fragment_entity_ids = slots(ids);
+            }
+            app.insert_resource(raster_qt);
+            let mut raster_tc = RasterTileCacheManager::default();
+            raster_tc.active_handles.extend([raster[0], raster[1]]);
+            for handle in [raster[1], raster[2], raster[3]] {
+                raster_tc.retained.insert(
+                    handle,
+                    RetainedEntry {
+                        retained_at: 0,
+                        cost: TileCost::default(),
+                    },
+                );
+            }
+            app.insert_resource(raster_tc);
+
+            app.insert_resource(LayerDescStore::new());
+            app.add_systems(
+                PreUpdate,
+                (add_order_to_tiles_layer, insert_slots_of_ordered_layers).chain(),
+            );
+            app.add_systems(Update, delete_layer);
+            let mut scene = Self {
+                app,
+                terrain,
+                rendered,
+                raster,
+                entities,
+            };
+            scene.add(&(0..n).collect::<Vec<_>>());
+            scene
+        }
+
+        fn id(layer: usize) -> String {
+            format!("L{layer}")
+        }
+
+        /// Adds layers in one frame, each at its stored order when it has one
+        /// (a reset re-add), on top otherwise.
+        fn add(&mut self, layers: &[usize]) {
+            for &l in layers {
+                let mut store = self.app.world_mut().resource_mut::<LayerDescStore>();
+                if store.get_order(&Self::id(l)).is_none() {
+                    store.add(
+                        Self::id(l),
+                        LayerDescription::Tiles(Box::new(raster_layer(&Self::id(l)))),
+                    );
+                }
+                self.app.world_mut().spawn(raster_layer(&Self::id(l)));
+            }
+        }
+
+        /// Spawns the delete markers of `layers`, torn down in the next frame.
+        /// The stored order stays, as a reset restores it for the re-add.
+        fn delete(&mut self, layers: &[usize]) {
+            for &l in layers {
+                self.app
+                    .world_mut()
+                    .spawn(DeleteRasterTileLayerMarker(Self::id(l)));
+            }
+        }
+
+        fn frame(&mut self) {
+            self.app.update();
+        }
+
+        /// The arrays of [`SLOT_ARRAYS`], in that order.
+        fn arrays(&self) -> [Vec<Option<Entity>>; 6] {
+            let qt = self.app.world().resource::<TerrainTileQuadtree>();
+            let raster_qt = self.app.world().resource::<RasterTileQuadtree>();
+            let [hill, unrendered] = self
+                .terrain
+                .map(|h| qt.qt.get(h).unwrap().hillshade_entity_ids.clone().unwrap());
+            let [r0, r1, r2, r3] = self.raster.map(|h| {
+                raster_qt
+                    .qt
+                    .get(h)
+                    .unwrap()
+                    .texture_fragment_entity_ids
+                    .clone()
+                    .unwrap()
+            });
+            [hill, r0, r1, r2, r3, unrendered]
+        }
+
+        /// Takes `Rendered` off the rendered terrain tile, or puts it back.
+        fn set_rendered(&mut self, rendered: bool) {
+            let mut tile = self.app.world_mut().entity_mut(self.rendered);
+            if rendered {
+                tile.insert(Rendered);
+            } else {
+                tile.remove::<Rendered>();
+            }
+        }
+
+        /// Expected arrays: one slot per live layer in add order, holding the
+        /// layer's original entity, or empty for a layer added again or one
+        /// the array never held.
+        fn expected(&self, live: &[usize], readded: &[usize]) -> [Vec<Option<Entity>>; 6] {
+            std::array::from_fn(|a| {
+                live.iter()
+                    .map(|l| {
+                        self.entities[a]
+                            .get(*l)
+                            .copied()
+                            .filter(|_| !readded.contains(l))
+                    })
+                    .collect()
+            })
+        }
+    }
+
+    /// Resetting a middle layer (teardown, then the re-add at its stored
+    /// order) leaves its hillshade slot empty in place on rendered terrain
+    /// tiles, so the layers above keep theirs.
+    #[test]
+    fn reset_of_a_middle_layer_keeps_hillshade_slots_aligned() {
+        let mut scene = SlotScene::new(3);
+        scene.delete(&[1]);
+        scene.frame();
+        scene.add(&[1]);
+        scene.frame();
+
+        let [hill, ..] = scene.arrays();
+        let [expected, ..] = scene.expected(&[0, 1, 2], &[1]);
+        assert_eq!(hill, expected, "slot 1 empty, L2 keeps slot 2");
+    }
+
+    /// Resetting a middle layer leaves its texture slot empty in place on
+    /// retained raster tiles, inserted once on a tile that is also active.
+    #[test]
+    fn reset_of_a_middle_layer_keeps_retained_raster_slots_aligned_once() {
+        let mut scene = SlotScene::new(3);
+        scene.delete(&[1]);
+        scene.frame();
+        scene.add(&[1]);
+        scene.frame();
+
+        let [_, _, both, retained, ..] = scene.arrays();
+        let [_, _, expected_both, expected_retained, ..] = scene.expected(&[0, 1, 2], &[1]);
+        assert_eq!(retained, expected_retained, "retained tile");
+        assert_eq!(both, expected_both, "tile active and retained");
+    }
+
+    /// A terrain tile first rendered between a middle layer's teardown and
+    /// its re-add holds the same slots as one rendered throughout: the layer
+    /// above keeps its own hillshade entity, not the reset layer's old one.
+    #[test]
+    fn a_terrain_tile_rendered_during_a_reset_keeps_its_slots_aligned() {
+        let mut scene = SlotScene::new(3);
+        scene.set_rendered(false);
+        scene.delete(&[1]);
+        scene.frame();
+        scene.set_rendered(true);
+        scene.add(&[1]);
+        scene.frame();
+
+        let [hill, ..] = scene.arrays();
+        let [expected, ..] = scene.expected(&[0, 1, 2], &[1]);
+        assert_eq!(hill, expected, "slot 1 empty, L2 keeps slot 2");
+    }
+
+    /// Deleting a layer removes its hillshade slot from terrain tiles that
+    /// hold one without being rendered (requested, or split before their
+    /// mesh landed), and marks the removed requester `Deleted`.
+    #[test]
+    fn delete_layer_compacts_hillshade_slots_of_unrendered_terrain_tiles() {
+        let mut scene = SlotScene::new(3);
+        scene.delete(&[1]);
+        scene.frame();
+
+        let [.., unrendered] = scene.arrays();
+        let [.., expected] = scene.expected(&[0, 2], &[]);
+        assert_eq!(unrendered, expected, "L1's slot removed");
+        let removed = scene.entities[5][1];
+        assert!(
+            scene.app.world().get::<Deleted>(removed).is_some(),
+            "L1's requester marked Deleted"
+        );
+    }
+
+    /// Deleting layers and adding them again at their stored orders restores
+    /// every slot array (the deleted layers' slots empty, or appended by the
+    /// request helpers when on top), whatever the layers, frames and order
+    /// of the deletes and re-adds, with a layer added on top, another layer
+    /// deleted in the frame of the re-add, or a tile rendered in between.
+    #[test]
+    fn deleting_and_readding_layers_at_their_order_restores_every_slot_array() {
+        const N: usize = 4;
+        #[derive(Debug, Clone, Copy)]
+        enum Schedule {
+            OneFrame,
+            PerFrameAscending,
+            PerFrameDescending,
+            WithDeleteOf(usize),
+            WithAddOnTop,
+            /// The rendered terrain tile is not rendered at the teardown and
+            /// is again at the re-add.
+            RenderedInBetween,
+        }
+        let mut cases = 0;
+        for subset in 1..(1u32 << N) {
+            let reset: Vec<usize> = (0..N).filter(|l| subset & (1 << l) != 0).collect();
+            let mut schedules = vec![
+                Schedule::OneFrame,
+                Schedule::PerFrameAscending,
+                Schedule::PerFrameDescending,
+                Schedule::WithAddOnTop,
+                Schedule::RenderedInBetween,
+            ];
+            schedules.extend(
+                (0..N)
+                    .filter(|l| !reset.contains(l))
+                    .map(Schedule::WithDeleteOf),
+            );
+            for schedule in schedules {
+                let mut scene = SlotScene::new(N);
+                let mut live: Vec<usize> = (0..N).collect();
+                match schedule {
+                    Schedule::PerFrameAscending | Schedule::PerFrameDescending => {
+                        let mut steps = reset.clone();
+                        if matches!(schedule, Schedule::PerFrameDescending) {
+                            steps.reverse();
+                        }
+                        for &l in &steps {
+                            scene.delete(&[l]);
+                            scene.frame();
+                        }
+                        for &l in &steps {
+                            scene.add(&[l]);
+                            scene.frame();
+                        }
+                    }
+                    _ => {
+                        let flips = matches!(schedule, Schedule::RenderedInBetween);
+                        if flips {
+                            scene.set_rendered(false);
+                        }
+                        scene.delete(&reset);
+                        scene.frame();
+                        if flips {
+                            scene.set_rendered(true);
+                        }
+                        scene.add(&reset);
+                        if let Schedule::WithDeleteOf(other) = schedule {
+                            scene.delete(&[other]);
+                            live.retain(|l| *l != other);
+                        }
+                        if let Schedule::WithAddOnTop = schedule {
+                            // No slot until the traversal appends it.
+                            scene.add(&[N]);
+                        }
+                        scene.frame();
+                    }
+                }
+                let expected = scene.expected(&live, &reset);
+                for (name, (mut got, want)) in SLOT_ARRAYS
+                    .iter()
+                    .zip(scene.arrays().into_iter().zip(&expected))
+                {
+                    // The request helpers append the slots of the layers on top.
+                    got.resize(got.len().max(want.len()), None);
+                    assert_eq!(&got, want, "{name} array, reset {reset:?}, {schedule:?}");
+                }
+                cases += 1;
+            }
+        }
+        // 15 subsets × 5 schedules, and one `WithDeleteOf` per layer a subset
+        // leaves out: 4 × 3 + 6 × 2 + 4 × 1.
+        assert_eq!(cases, 15 * 5 + 28, "cases run");
     }
 
     #[test]
@@ -5389,6 +6142,404 @@ mod remesh_tests {
             app.world()
                 .get::<RemeshPending>(rendered_tile_entity)
                 .is_none()
+        );
+    }
+
+    /// The root with a mesh of real terrain and its descendants down to
+    /// `depth`, every one selected (a rendered tile, no mesh yet) at the same
+    /// distance. Returns the descendants.
+    fn selected_under_real_root(app: &mut App, depth: usize) -> Vec<TileHandle> {
+        spawn_raster_dem_terrain(app, 8);
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        qt.qt
+            .initialize_zero(&|(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.));
+        let root = qt.qt.zero().unwrap().handle();
+        let mesh = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            CachedMeshHandle {
+                vertices: buf.new_f32(vec![0.; 9]),
+                indices: buf.new_u32(vec![0, 1, 2]),
+                uvs: buf.new_f32(vec![0.; 6]),
+                heights: Some(buf.new_f32(vec![0.; 3])),
+                normals: None,
+                watermask: None,
+            }
+        };
+        qt.qt.get_mut(root).unwrap().cached_mesh_handle = Some(mesh);
+
+        let mut tc = TileCacheManager::default();
+        let mut selected = Vec::new();
+        for z in 1..=depth {
+            for x in 0..1 << z {
+                for y in 0..1 << z {
+                    let handle = qt
+                        .qt
+                        .initialize_leaf((x, y, z), &|(x, y, z)| {
+                            TerrainTile::new(TileXYZ { x, y, z }, 0., 0.)
+                        })
+                        .unwrap();
+                    let rendered_tile_entity = app
+                        .world_mut()
+                        .spawn((
+                            RenderedTile {
+                                tile_handle: handle,
+                                ..Default::default()
+                            },
+                            OrderByDistance {
+                                sse: 0.,
+                                distance: 0.,
+                            },
+                        ))
+                        .id();
+                    tc.rendered_tile_caches.insert(
+                        handle,
+                        RenderedTileCache {
+                            mesh_entity: None,
+                            ready_parent_tile_handle: Some(root),
+                            layer_parents: None,
+                            rendered_tile_entity,
+                            mesh_prepared: false,
+                            needs_material_update: false,
+                            prefetched: false,
+                        },
+                    );
+                    selected.push(handle);
+                }
+            }
+        }
+        app.insert_resource(tc);
+        app.insert_resource(qt);
+        selected
+    }
+
+    fn reset_examined(app: &mut App) {
+        app.world_mut().resource_mut::<TileCacheManager>().examined = Default::default();
+    }
+
+    /// The cost of a run follows what changed, not the tiles waiting for a
+    /// mesh: with their upsample tasks in flight and none landed, a run
+    /// examines none of them, and a landed result brings its tile alone.
+    #[test]
+    fn transfer_mesh_examines_only_the_tiles_with_something_to_do() {
+        let mut app = new_app();
+        let selected = selected_under_real_root(&mut app, 2);
+        app.add_systems(Update, transfer_mesh);
+        update_tiles(&mut app);
+        let upsamplers = upsampler_entities(&mut app);
+        assert_eq!(
+            upsamplers.len(),
+            selected.len(),
+            "precondition: each selected tile is upsampling"
+        );
+
+        reset_examined(&mut app);
+        update_tiles(&mut app);
+        assert_eq!(
+            app.world()
+                .resource::<TileCacheManager>()
+                .examined
+                .transfer_mesh,
+            0,
+            "no tile waiting on its task is examined"
+        );
+
+        complete_upsample(&mut app, upsamplers[0]);
+        reset_examined(&mut app);
+        update_tiles(&mut app);
+        let tc = app.world().resource::<TileCacheManager>();
+        assert_eq!(tc.examined.transfer_mesh, 1, "the landed task's tile alone");
+        assert_eq!(
+            selected
+                .iter()
+                .filter(|h| tc.rendered_tile_caches[*h].mesh_entity.is_some())
+                .count(),
+            1
+        );
+    }
+
+    /// `navara_worker::system::handle_failed_event` then `remove`: the worker
+    /// tears down a task the platform reports failed.
+    fn tear_down_failed_tasks(
+        mut commands: Commands,
+        mut failed: MessageReader<WorkerTaskFailedEvent>,
+    ) {
+        for event in failed.read() {
+            if let Ok(mut task) = commands.get_entity(event.delegator_id) {
+                task.despawn();
+            }
+        }
+    }
+
+    /// A failure the platform reports starts a run by itself: with nothing
+    /// else changing (a still camera), the tile waiting on the failed upsample
+    /// drops it within the next frames and turns to its own DEM, whether the
+    /// worker tears the task down before or after `transfer_mesh` runs. Then
+    /// no further run is asked for.
+    #[test]
+    fn a_reported_failure_brings_its_tile_to_a_run_with_a_still_camera() {
+        for teardown_first in [true, false] {
+            let mut app = new_app();
+            app.add_message::<WorkerTaskFailedEvent>();
+            let selected = selected_under_real_root(&mut app, 1);
+            app.add_systems(bevy_app::PreUpdate, handle_tile_worker_task_failed);
+            if teardown_first {
+                app.add_systems(Update, (tear_down_failed_tasks, transfer_mesh).chain());
+            } else {
+                app.add_systems(Update, (transfer_mesh, tear_down_failed_tasks).chain());
+            }
+            update_tiles(&mut app);
+            let upsamplers = upsampler_entities(&mut app);
+            assert_eq!(
+                upsamplers.len(),
+                selected.len(),
+                "precondition: each selected tile is upsampling"
+            );
+            settle_new_tiles(&mut app);
+
+            let failed = upsamplers[0];
+            let tile = app
+                .world()
+                .get::<UpsampleTerrainMeshParameters>(failed)
+                .unwrap()
+                .tile_handle;
+            let rendered_tile_entity = app
+                .world()
+                .resource::<TileCacheManager>()
+                .rendered_tile_caches[&tile]
+                .rendered_tile_entity;
+            app.world_mut().write_message(WorkerTaskFailedEvent {
+                delegator_id: failed,
+            });
+            // Frames in which nothing else changes: `clear_caches` leaves the
+            // flag down at the end of each.
+            for _ in 0..2 {
+                settle_new_tiles(&mut app);
+            }
+
+            assert_eq!(
+                rendered_tile(&app, rendered_tile_entity).terrain_mesh_upsampler,
+                None,
+                "teardown first: {teardown_first}: the torn-down task is dropped"
+            );
+            assert!(
+                app.world()
+                    .resource::<TerrainTileQuadtree>()
+                    .qt
+                    .get(tile)
+                    .unwrap()
+                    .upsample_failed,
+                "teardown first: {teardown_first}: the tile turns to its own DEM"
+            );
+            assert_eq!(
+                upsampler_entities(&mut app).len(),
+                selected.len() - 1,
+                "the other tiles keep their tasks"
+            );
+            settle_new_tiles(&mut app);
+            assert!(
+                app.world()
+                    .resource::<TileCacheManager>()
+                    .failed_mesh_tasks
+                    .is_empty()
+                    && !app
+                        .world()
+                        .resource::<TileCacheManager>()
+                        .is_updated_in_this_frame,
+                "teardown first: {teardown_first}: once handled, the failure asks for no more runs"
+            );
+        }
+    }
+
+    /// Tiles are visited nearest first (`OrderByDistance`), whatever order
+    /// their entities have: a quantized-mesh tile whose real mesh lands in a
+    /// run is a source for a farther tile rebuilt later in the same run.
+    #[test]
+    fn transfer_mesh_visits_the_nearer_tile_first() {
+        use navara_tile_component::QuantizedMeshData;
+
+        let mut app = new_app();
+        app.world_mut().resource_mut::<SourceStore>().add(
+            "qm".to_string(),
+            navara_source::Source::QuantizedMesh(navara_source::QuantizedMeshSource {
+                source_id: "qm".to_string(),
+                url: "https://example.com/{z}/{x}/{y}.terrain".to_string(),
+                tiling_scheme: TilingScheme::WebMercator { tms: false },
+                request_vertex_normals: false,
+                request_water_mask: false,
+                token: None,
+                min_zoom: 0,
+                max_zoom: 1,
+                overscaled_max_zoom: 2,
+            }),
+        );
+        app.world_mut().spawn(TerrainLayer {
+            layer_id: "terrain".to_string(),
+            source_id: Some("qm".to_string()),
+            terrain_type: navara_layer::TerrainDataType::QuantizedMesh,
+            appearance: None,
+        });
+        let mesh_handle = |app: &mut App| {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            CachedMeshHandle {
+                vertices: buf.new_f32(vec![0.; 9]),
+                indices: buf.new_u32(vec![0, 1, 2]),
+                uvs: buf.new_f32(vec![0.; 6]),
+                heights: Some(buf.new_f32(vec![0.; 3])),
+                normals: None,
+                watermask: None,
+            }
+        };
+        let new_tile = |(x, y, z)| TerrainTile::new(TileXYZ { x, y, z }, 0., 0.);
+        let mut qt = TerrainTileQuadtree::new_with_linear_qt();
+        qt.qt.initialize_zero(&new_tile);
+        let root = qt.qt.zero().unwrap().handle();
+        let near = qt.qt.initialize_leaf((0, 0, 1), &new_tile).unwrap();
+        let far = qt.qt.initialize_leaf((0, 0, 2), &new_tile).unwrap();
+        qt.qt.get_mut(root).unwrap().cached_mesh_handle = Some(mesh_handle(&mut app));
+        // The far tile is in the overscale band and shows a mesh clipped
+        // from the root.
+        {
+            let mesh = mesh_handle(&mut app);
+            let tile = qt.qt.get_mut(far).unwrap();
+            tile.upsampled = true;
+            tile.upsample_source_z = Some(0);
+            tile.cached_mesh_handle = Some(mesh);
+        }
+        // The near tile's own data has landed.
+        let mut requester = DataRequester::new(
+            0,
+            "https://example.com/1/0/0.terrain".to_string(),
+            DataRequesterExtension::Png,
+        );
+        requester.status = DataRequesterStatus::Success;
+        let requester = app
+            .world_mut()
+            .spawn((TerrainDataRequesterMarker(near), requester))
+            .id();
+        let mut data =
+            QuantizedMeshData::new_with_tiling_scheme(TilingScheme::WebMercator { tms: false });
+        data.data_requester_entity_id = Some(requester);
+        qt.qt.get_mut(near).unwrap().terrain_data = Some(Box::new(data));
+
+        // The far tile's entity orders first, so visiting in entity order
+        // would rebuild it before the near tile's mesh lands.
+        let far_mesh = app
+            .world_mut()
+            .spawn((
+                TileMeshMarker {
+                    handle: far,
+                    ready_parent_tile_handle: None,
+                },
+                Mesh {
+                    fill_quadrants: 0,
+                    vertices: 0,
+                    uvs: 0,
+                    indices: 0,
+                    active: true,
+                    render_order: 0,
+                    aabb: Aabb::default(),
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    heights: None,
+                    skirt_heights: None,
+                    min_height: 0.,
+                    max_height: 0.,
+                    watermask: None,
+                },
+                Transform::default(),
+            ))
+            .id();
+        let mut tc = TileCacheManager::default();
+        let mut select = |app: &mut App, handle: TileHandle, sse: f64, mesh: Option<Entity>| {
+            let mut entity = app.world_mut().spawn((
+                RenderedTile {
+                    tile_handle: handle,
+                    ..Default::default()
+                },
+                OrderByDistance { sse, distance: 0. },
+            ));
+            if mesh.is_some() {
+                entity.insert(Rendered);
+            }
+            let e = entity.id();
+            tc.rendered_tile_caches.insert(
+                handle,
+                RenderedTileCache {
+                    mesh_entity: mesh,
+                    ready_parent_tile_handle: None,
+                    layer_parents: None,
+                    rendered_tile_entity: e,
+                    mesh_prepared: mesh.is_some(),
+                    needs_material_update: false,
+                    prefetched: false,
+                },
+            );
+            e
+        };
+        let near_entity = select(&mut app, near, 2., None);
+        let far_entity = select(&mut app, far, 1., Some(far_mesh));
+        assert!(far_entity < near_entity, "precondition: entity order");
+        app.insert_resource(tc);
+        app.insert_resource(qt);
+        app.add_systems(Update, transfer_mesh);
+        settle_new_tiles(&mut app);
+
+        // The near tile's data landed (`mark_landed_dem_for_remesh`): its
+        // construct task starts.
+        app.world_mut()
+            .entity_mut(near_entity)
+            .insert(RemeshPending);
+        update_tiles(&mut app);
+        let construct = rendered_tile(&app, near_entity)
+            .terrain_mesh_constructor
+            .expect("precondition: the near tile constructs its mesh");
+
+        // In one run its mesh lands and the far tile is flagged for a rebuild.
+        let (vertices, indices, uvs, heights) = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            (
+                buf.new_f32(vec![1.; 9]),
+                buf.new_u32(vec![0, 1, 2]),
+                buf.new_f32(vec![1.; 6]),
+                buf.new_f32(vec![1.; 3]),
+            )
+        };
+        app.world_mut()
+            .entity_mut(construct)
+            .insert(ConstructTerrainMeshResult {
+                geometry: TransferableGeometry {
+                    vertices,
+                    uvs,
+                    indices,
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    skirt_heights: None,
+                },
+                heights,
+                min_height: 1.,
+                max_height: 2.,
+                rtc_translation: None,
+                watermask: None,
+            });
+        app.world_mut().entity_mut(far_entity).insert(RemeshPending);
+        update_tiles(&mut app);
+
+        let upsample = rendered_tile(&app, far_entity)
+            .terrain_mesh_upsampler
+            .expect("the far tile is rebuilt");
+        assert_eq!(
+            app.world()
+                .get::<UpsampleTerrainMeshParameters>(upsample)
+                .unwrap()
+                .source_tile_handle,
+            near,
+            "rebuilt from the near tile's mesh, which landed earlier in the run"
         );
     }
 

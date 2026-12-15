@@ -16,7 +16,15 @@ import { meshSeriesOfNetcdf, type MeshNetcdfOptions } from "./meshNetcdf";
 import { withNetcdf } from "./netcdf";
 import type { Projection } from "./projection";
 import type { PropertyCollector } from "./properties";
-import { GROUND_PROPERTY, groundStorage } from "./table";
+import {
+  checkSeaLevel,
+  depthOf,
+  prepareSeaLevel,
+  seaCellsOf,
+  withDepth,
+  type SeaLevelOptions,
+} from "./seaLevel";
+import { DEPTH_PROPERTY, GROUND_PROPERTY, groundStorage } from "./table";
 import { thinTimes } from "./time";
 import {
   writeFloodZarr,
@@ -50,7 +58,7 @@ export type MeshSamplingOptions = {
   units?: Record<string, string>;
   /** Per property, its description. */
   labels?: Record<string, string>;
-};
+} & SeaLevelOptions;
 
 /** CSV files (`inputs`) or a netCDF file (`input`). */
 export type MeshOptions = MeshCsvOptions | MeshNetcdfOptions;
@@ -105,12 +113,15 @@ export type MeshSeries = {
  * over the triangles, and where some nodes of a triangle are dry, the depth
  * is, so the water thins out towards them.
  */
-export const convertMesh = async (options: MeshOptions): Promise<MeshInfo> =>
-  "input" in options
+export const convertMesh = async (options: MeshOptions): Promise<MeshInfo> => {
+  // Throws for the sea level before the input is read.
+  prepareSeaLevel(options);
+  return "input" in options
     ? withNetcdf(options.input, (file) =>
         sampleMesh(meshSeriesOfNetcdf(file, options), options),
       )
     : sampleMesh(await readMeshCsv(options), options);
+};
 
 /** Samples `series` on the grid and writes it to `options.output`. */
 export const sampleMesh = async (
@@ -130,7 +141,9 @@ export const sampleMesh = async (
     units,
     labels,
   } = options;
+  const { seaLevel, seaDepth } = prepareSeaLevel(options);
   const { faces, valuesOn, ground: grounds } = series;
+  checkSeaLevel(options, !!grounds, series.properties?.names ?? []);
   if (valuesOn === "faces" && !faces) {
     throw new Error("Values on the faces need the faces.");
   }
@@ -363,7 +376,8 @@ export const sampleMesh = async (
   // The datum at the center of every cell ever wet, sampled at once.
   const everWet = new Uint8Array(cellCount);
   for (const { cells } of frameCells) for (const i of cells) everWet[i] = 1;
-  const offsets = await cellOffsets(datum, grid, cellX, cellY, marked(everWet));
+  const wetCells = marked(everWet);
+  const offsets = await cellOffsets(datum, grid, cellX, cellY, wetCells);
   const frameGrounds = frameCells.map(({ cells, levels, grounds }, f) => {
     frames[f].level = Float32Array.from(
       levels,
@@ -376,6 +390,16 @@ export const sampleMesh = async (
   // whether the ground is stored.
   series.properties?.report();
   const written = series.properties?.written ?? [];
+  checkSeaLevel(options, true, written);
+  const isSea =
+    seaLevel !== undefined &&
+    seaCellsOf(
+      { seaLevel, seaDepth },
+      cellCount,
+      wetCells,
+      (i) => cellGround[i] + offsets[i],
+      offsets,
+    );
   const storage = groundStorage(grounds && GROUND_PROPERTY, written, {
     precision,
     units,
@@ -390,6 +414,22 @@ export const sampleMesh = async (
         all[name] ?? new Float32Array(n).fill(NaN),
       ]),
       ...(storage.stores ? [[GROUND_PROPERTY, frameGrounds[f]]] : []),
+      ...(isSea
+        ? [
+            [
+              DEPTH_PROPERTY,
+              Float32Array.from(frameCells[f].cells, (i, r) =>
+                depthOf(
+                  frame.level[r],
+                  frameGrounds[f][r],
+                  isSea[i] === 1,
+                  (seaLevel as number) + offsets[i],
+                  seaDepth,
+                ),
+              ),
+            ],
+          ]
+        : []),
     ]);
   });
 
@@ -404,9 +444,7 @@ export const sampleMesh = async (
       ...storage.attributes,
     },
     tolerance,
-    precision: storage.precision,
-    units: storage.units,
-    labels: storage.labels,
+    ...withDepth(storage, !!isSea),
   });
   return {
     ...info,

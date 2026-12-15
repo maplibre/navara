@@ -314,22 +314,26 @@ pub fn update_height_by_terrain(
 }
 
 /// Height range `(min, max)` of the volume a clamped polyline extrudes through
-/// the terrain: the terrain's range padded upward, or a fixed band around the
-/// rendered height 0 when the terrain is near-flat or not loaded.
+/// the terrain: the terrain's range, taken up to the rendered height 0 and
+/// padded upward, or a fixed band around the rendered height 0 when that
+/// range is near-flat or the terrain is not loaded. Taken up to the rendered
+/// height 0, a sea floor more than about 1.5 km below it counts as relief
+/// instead of falling back to the band.
 fn clamp_volume_height_range(
     terrain: Option<(FloatType, FloatType)>,
     exaggeration: &TerrainExaggeration,
 ) -> (FloatType, FloatType) {
     const MIN_VOLUME_HEIGHT: FloatType = 2000.;
-    match terrain.map(|(min, max)| (min, max + (max - min) * 0.3)) {
+    let surface = exaggeration.apply(0.);
+    match terrain.map(|(min, max)| {
+        let max = max.max(surface);
+        (min, max + (max - min) * 0.3)
+    }) {
         Some((min, max)) if max - min > MIN_VOLUME_HEIGHT => (min, max),
-        _ => {
-            let surface = exaggeration.apply(0.);
-            (
-                surface - MIN_VOLUME_HEIGHT / 2.,
-                surface + MIN_VOLUME_HEIGHT,
-            )
-        }
+        _ => (
+            surface - MIN_VOLUME_HEIGHT / 2.,
+            surface + MIN_VOLUME_HEIGHT,
+        ),
     }
 }
 
@@ -419,5 +423,14 @@ mod tests {
             clamp_volume_height_range(Some((100., 200.)), &exaggeration),
             (-9000., -6000.)
         );
+    }
+
+    /// A sea floor's range is often near-flat and far below the rendered sea
+    /// level; the volume still encloses it.
+    #[test]
+    fn clamp_volume_encloses_a_deep_sea_floor() {
+        let (min, max) =
+            clamp_volume_height_range(Some((-3600., -3100.)), &TerrainExaggeration::default());
+        assert!(min <= -3600. && max >= -3100., "({min}, {max})");
     }
 }

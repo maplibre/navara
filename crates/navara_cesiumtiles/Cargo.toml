@@ -9,3 +9,6 @@ serde.workspace = true
 serde_json.workspace = true
 serde_repr.workspace = true
 cesiumtiles.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

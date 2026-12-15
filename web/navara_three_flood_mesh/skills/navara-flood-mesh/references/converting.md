@@ -29,6 +29,7 @@ Then decide:
 
 - **Datum** (`datum`): `"egm2008"` (orthometric, Japanese T.P.; default for `rasters`/`mesh`), `"ellipsoid"` (default for `polygons`), or a module default-exporting an instance of a subclass of `VerticalDatum` from `@navaramap/three-flood-mesh/convert` (`name` + `offsets(positions)`: the datum's height above the ellipsoid at each `{ lng, lat }`, called once with every wet cell center; `TileGeoid(name, rasterDemSource)` for a geoid served as `raster-dem` tiles). The files almost never say — check the model's report. Wrong datum = water tens of meters off. MLIT flood inundation CSVs (浸水想定) give 標高 in T.P., the default. Sanity checks without documentation: the levels should be about ground (T.P.) + the geoid height (~35–45 m in Japan) when ellipsoidal, and about the ground itself when orthometric. For a model with sea, the quiet offshore level before the wave arrives is its still-water zero. netCDF grids may record how derived grids were made in their `history` / `source` attributes (`ncdump -h`), e.g. a ground grid made as the terrain plus a datum offset.
 - **A constant offset to the datum** (a tsunami model counting from H.W.L. or the initial tide): `datumOffset` (netCDF rasters), added to the levels **and** the ground — there is no separate ground offset, so pick the ground grid on the same zero as the levels (a grid relative to T.P. would come out `datumOffset` too high). Ground stored as a depth below the datum: `groundScale: -1`.
+- **Tsunami depth on land** (`seaLevel`, every `type`): the sea is wet, so a depth derived from the ground is the sea's own depth there, and a town's few meters sit at the shallow end of a Depth heatmap. Give `seaLevel`, the still sea surface in the levels' heights after `datumOffset` (a model counting from H.W.L. with `datumOffset: 0.917` → `seaLevel: 0.917`). It is one height in `datum`, so over the ellipsoid (the polygons default) the sea surface is flat on the ellipsoid: use it on data whose datum follows the geoid (EGM2008, T.P.). The converter then stores `depth` above the ground on land and, by default (`seaDepth: "none"`), none on the sea, so the depth shows the inundation on land only; color it with `colorBy.missing: null` so the terrain's own water shows at sea (references/visualizing.md). `seaDepth: "surface"` stores the depth above the sea surface on the sea instead, 0 for a drawdown. A cell is sea where its ground is below `seaLevel`, and a warning counts those cells: land behind seawalls then gets no depth (too small a one with `"surface"`). A wet cell without a ground height (a hole in `terrain`) gets no depth either, with a warning of its own. It needs the ground (`ground` or `terrain`) and is refused with a `depth` among `properties`.
 - **Ground lowered by the earthquake**: tsunami models often subside the ground at the start, while the delivered ground grid is pre-quake. Symptoms: wet cells with a level below the ground, flat water below zero in sheltered areas early on. The derived `depth` is then too small (clamped to 0) and thin water hides under the viewer's terrain. Use a post-quake ground if delivered; otherwise convert as is and document it — do not estimate the subsidence.
 - **Japan Plane Rectangular** (`"projection": "EPSG:6669"`…`"EPSG:6687"`) takes each pair as **easting, northing** — the survey **Y column first, then X** (`"center": ["Y", "X"]`). Swapping them puts the flood in the wrong place without an error. netCDF grids take `x` as easting and `y` as northing (no swap option). Verify the CRS by converting a few grid points and comparing the ground with an independent elevation (e.g. the GSI elevation API): the right zone and order agree within meters, a wrong one by hundreds. Other projections: a module default-exporting `{ name, toGeographic(x, y) { return [lng, lat]; } }`.
 - **Projected coordinates need `resolution`** (meters) for `rasters`; `mesh` always needs it — pick a size near the model's finest elements.
@@ -87,7 +88,7 @@ The glob `flood_*m.csv` leaves out a maxima file such as `flood_MAX.CSV`; a file
 
 **Projected cell centers:** `"center": ["Y", "X"], "projection": "EPSG:6677", "resolution": 25, "level": "level"`.
 
-**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `projection` and the flow signs come from checks like those below, not from the files:
+**One raster per step (netCDF grids of a tsunami model) — a module, so that a callback can flip a flow component's sign; with the signs right as stored, JSON's `"properties": { "flow_east": "u", "flow_north": "v" }` does.** The values are illustrative; derive yours — `groundScale`, `datumOffset`, `seaLevel`, `projection` and the flow signs come from checks like those below, not from the files:
 
 ```javascript
 export default {
@@ -98,6 +99,7 @@ export default {
   ground: "bathymetry.nc",
   groundScale: -1, // bathymetry stored as depth below the datum
   datumOffset: 1, // the model counts from T.P. +1 m
+  seaLevel: 1, // the still sea at the model's zero, in T.P. as the raised levels
   buildings: "buildings.nc", // nonzero where the model keeps cells dry
   projection: "EPSG:6674",
   resolution: 5,
@@ -165,21 +167,31 @@ Values on faces/cells (e.g. HEC-RAS cell water surface): `"valuesOn": "faces"`. 
 ## 4. Run and read the report
 
 ```
-source 141 × 347 cells; grid 28.5 × 23.1 m (standard mesh / 40), 143 × 349 cells, 11 of 13 frames, 38349 wet cells in 5 tiles
-GPU textures: 2.0 MB for the water surface, 1.0 MB for speed while shown, 0.1 MB for ground while shown
+source 2485 × 3187 cells; grid 5.0 × 5.0 m (sampled), 554 × 712 cells, 168 of 181 frames, 137175 wet cells in 26 tiles
+GPU textures: 101.1 MB for the water surface, 101.1 MB for the flow, 0.3 MB for ground while shown, 50.5 MB for depth while shown
+check: desktop: 73 of 8192 texture rows, 169 of 2048 layers, 353.7 MB of 1024.0 MB GPU memory
+check: mobile: 73 of 4096 texture rows, 169 of 256 layers, 353.7 MB of 512.0 MB GPU memory
+check: water over the ground: median 2.51 m, 99th percentile 34.16 m; 5.7% of the wet cells over the frames more than 0.5 m below the ground
+check: flow along the spreading water: 0.40 east, 0.40 north over 73410 cells (above 0 when right)
 ```
 
-| Symptom in the report                                  | Fix                                                                                             |
-| ------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
-| `grid` cell size differs from the simulation's         | Wrong position columns (corners vs center), missing `projection`, or swapped easting/northing   |
-| `grid` cell count smaller than the source domain       | Expected: the grid covers only the area ever wet                                                |
-| `polygons`: `cell-steps outside the triangulation` > 0 | Outlines overlap or don't follow a grid: set a `resolution`                                     |
-| `mesh`: many triangles "longer than maxEdge dropped"   | `maxEdge` too small, or dry points missing from bare-point input                                |
-| Too many frames / GPU MB too high                      | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames |
-| "N frames: a group holds at most 8192"                 | The same: thin the frames; more would not load in the viewer                                    |
-| Too few frames (motion looks jumpy)                    | Lower `maxLevelError` or `interval`                                                             |
-| Warning about non-finite property values               | Expected for blank cells; otherwise check the source column                                     |
-| Error "matches no file"                                | Glob is relative to the config file                                                             |
+(A tsunami of 168 frames with its flow, within both profiles.) The `check:` lines come from loading the written group as the viewer would. An `error:` fails the command and keeps the old `output`; each comes with `cause:` (the config or the source data) and `try:` lines — follow them before anything else. `--warn-only` writes anyway; `--profile=desktop` (or `mobile`) checks one profile; `navara-flood-zarr check <dir | URL>` checks a group already written.
+
+| Symptom in the report                                        | Fix                                                                                                                                                                             |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `grid` cell size differs from the simulation's               | Wrong position columns (corners vs center), missing `projection`, or swapped easting/northing                                                                                   |
+| `grid` cell count smaller than the source domain             | Expected: the grid covers only the area ever wet                                                                                                                                |
+| `polygons`: `cell-steps outside the triangulation` > 0       | Outlines overlap or don't follow a grid: set a `resolution`                                                                                                                     |
+| `mesh`: many triangles "longer than maxEdge dropped"         | `maxEdge` too small, or dry points missing from bare-point input                                                                                                                |
+| Too many frames / GPU MB too high                            | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames                                                                                 |
+| "N frames: a group holds at most 8192"                       | The same: thin the frames; more would not load in the viewer                                                                                                                    |
+| `error:` frames over `mobile`'s 256 layers                   | Thin to 255 frames, or `--profile=desktop` when phones need not show it                                                                                                         |
+| `error:` water below the ground "by about N m everywhere"    | Ground from `terrain`: the levels' `datum` is wrong. Ground from the source: its ground and levels count from different zeros; fix the source, `datum`/`datumOffset` shift both |
+| `notice:` ground but no depth                                | `seaLevel` above every wet cell's ground (wrong datum for it), or `seaDepth: "surface"` to color the sea                                                                        |
+| `notice:` flow_east / flow_north "runs against" or "swapped" | Negate or swap the components in `properties` (e.g. `flow_north: -vy`); expected for water filling ponds uphill from rain                                                       |
+| Too few frames (motion looks jumpy)                          | Lower `maxLevelError` or `interval`                                                                                                                                             |
+| Warning about non-finite property values                     | Expected for blank cells; otherwise check the source column                                                                                                                     |
+| Error "matches no file"                                      | Glob is relative to the config file                                                                                                                                             |
 
 `X of Y frames`: `Y` is the steps left after `interval`, `X` the frames `maxLevelError` keeps of them. `maxLevelError` picks frames by the water level alone, so a faster-changing property is sampled only at those frames, and its maxima can fall short of the source's.
 

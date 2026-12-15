@@ -403,19 +403,15 @@ impl TerrainTile {
         }
     }
 
-    pub fn get_terrain_data_requester(
+    pub fn get_terrain_data_requester<'q>(
         &self,
-        terrain_data_requester: &TileTerrainDataRequesterQuery,
-    ) -> Option<DataRequester> {
+        terrain_data_requester: &'q TileTerrainDataRequesterQuery,
+    ) -> Option<&'q DataRequester> {
         let data_requester_entity_id = self
             .terrain_data
             .as_ref()
             .and_then(|t| t.data_requester_entity_id());
-        data_requester_entity_id.and_then(|e| {
-            terrain_data_requester
-                .get(e)
-                .map_or(None, |d| Some(d.1.clone()))
-        })
+        data_requester_entity_id.and_then(|e| terrain_data_requester.get(e).ok().map(|d| d.1))
     }
 
     /// Whether a hillshade entity's data has finished loading. Hillshade is
@@ -816,7 +812,8 @@ impl Tile for TerrainTile {
         self.rebuild_bounds();
     }
 
-    /// Until its own DEM lands, a tile borrows the parent's height range.
+    /// While it has no terrain data (its DEM not yet requested, no upsample
+    /// prepared), a tile follows the parent's height range.
     fn inherits_parent_heights(&self) -> bool {
         self.terrain_data.is_none()
     }
@@ -855,6 +852,20 @@ impl Tile for TerrainTile {
     }
 }
 
+/// The terrain tile whose heights stand for the rendered surface at `point`:
+/// the deepest one covering it that has its own mesh (not upsampled from an
+/// ancestor's).
+pub fn terrain_tile_with_mesh_at(
+    qt: &TerrainTileQuadtree,
+    point: &LngLat<FloatType, Radians>,
+) -> Option<TileHandle> {
+    find_contained_child(
+        qt,
+        &|t| t.extent.contains(point) && t.cached_mesh_handle.is_some() && !t.upsampled,
+        &|t| t.extent.contains(point),
+    )
+}
+
 /// Height of the rendered (exaggerated) terrain surface at the given point.
 pub fn compute_terrain_height_at_point(
     qt: &mut TerrainTileQuadtree,
@@ -863,11 +874,7 @@ pub fn compute_terrain_height_at_point(
     exaggeration: &TerrainExaggeration,
     point: &LngLat<FloatType, Radians>,
 ) -> Option<FloatType> {
-    let tile_handle = find_contained_child(
-        qt,
-        &|t| t.extent.contains(point) && t.cached_mesh_handle.is_some() && !t.upsampled,
-        &|t| t.extent.contains(point),
-    )?;
+    let tile_handle = terrain_tile_with_mesh_at(qt, point)?;
     let tile = qt.qt.get_mut(tile_handle)?;
 
     tile.terrain_data
@@ -995,6 +1002,40 @@ pub fn find_terrain_tile_for_extent(
         },
         &|t| t.extent.contains_extent(extent),
     )
+}
+
+/// The loaded terrain tile drawn at `point`: on the path from `roots` down to
+/// `point`, the ready tile drawn most recently (the deepest one on a tie).
+/// Pass [`root_handles`], computed once for many points.
+///
+/// Heights should come from the ground drawn under each point. The one tile
+/// that contains a whole vector tile ([`find_terrain_tile_for_extent`]) is
+/// often a level or more coarser than the tiles drawn under it (a vector tile
+/// is WebMercator, terrain tiles are geographic), and its heights miss the
+/// drawn ground by meters on slopes. The deepest loaded tile is not right
+/// either: after zooming out, finer tiles stay loaded but are no longer drawn.
+/// The traversal stamps `rendered_at` on every tile it draws, so the tile
+/// drawn now has the latest stamp on the path; hidden finer or coarser tiles
+/// keep older ones.
+pub fn find_terrain_tile_for_point(
+    qt: &TerrainTileQuadtree,
+    roots: &[TileHandle],
+    point: &LngLat<FloatType, Radians>,
+) -> Option<TileHandle> {
+    let ready = |t: &TerrainTile| {
+        t.cached_mesh_handle.is_some() && !t.upsampled && t.terrain_data.is_some()
+    };
+    let contains = |h: &TileHandle| qt.qt.get(*h).is_some_and(|t| t.extent.contains(point));
+    let mut found: Option<(usize, TileHandle)> = None;
+    let mut next = roots.iter().copied().find(contains);
+    while let Some(h) = next {
+        let Some(tile) = qt.qt.get(h) else { break };
+        if ready(tile) && found.is_none_or(|(at, _)| tile.rendered_at >= at) {
+            found = Some((tile.rendered_at, h));
+        }
+        next = tile.children.iter().copied().find(contains);
+    }
+    found.map(|(_, h)| h)
 }
 
 /// See [`TerrainTile::mesh_bounds`].
@@ -1923,6 +1964,62 @@ mod test {
         let extent = qt.qt.get(handle).unwrap().extent;
         let result = find_terrain_tile_for_extent(&qt, &extent);
         assert!(result.is_none());
+    }
+
+    #[test]
+    fn find_terrain_tile_for_point_reads_the_drawn_tile() {
+        use super::{find_terrain_tile_for_point, root_handles};
+        use navara_core::{Extent, LngLat, Radians};
+        use navara_math::FloatType;
+
+        let mut qt = setup_qt_with_ready_tiles();
+        mark_tile_ready(&mut qt, (1, 0, 1));
+        mark_tile_ready(&mut qt, (3, 1, 2));
+        let parent = qt.qt.leaf((1, 0, 1)).unwrap().handle();
+        let child = qt.qt.leaf((3, 1, 2)).unwrap().handle();
+        let parent_extent = qt.qt.get(parent).unwrap().extent;
+        let child_extent = qt.qt.get(child).unwrap().extent;
+        let center = |e: Extent<FloatType, Radians>| {
+            LngLat::<FloatType, Radians>::new(
+                (e.south.val() + e.north.val()) / 2.,
+                (e.west.val() + e.east.val()) / 2.,
+            )
+        };
+        let roots = root_handles(&qt);
+        let in_child = center(child_extent);
+        let drawn_at = |qt: &mut TerrainTileQuadtree, h: TileHandle, frame: usize| {
+            qt.qt.get_mut(h).unwrap().rendered_at = frame;
+        };
+
+        // The extent search stops at the parent, which holds the whole extent.
+        assert_eq!(
+            find_terrain_tile_for_extent(&qt, &parent_extent),
+            Some(parent)
+        );
+        // Both drawn in the same frame: the deeper child is the ground there.
+        drawn_at(&mut qt, parent, 5);
+        drawn_at(&mut qt, child, 5);
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &in_child),
+            Some(child)
+        );
+        // Zoomed out: the parent is drawn again, the child stays loaded but
+        // hidden, so the parent is the ground there.
+        drawn_at(&mut qt, parent, 9);
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &in_child),
+            Some(parent)
+        );
+        // A point whose children are not loaded reads the parent.
+        let elsewhere = LngLat::<FloatType, Radians>::new(
+            center(parent_extent).lat.val(),
+            parent_extent.west.val() + 1e-3,
+        );
+        assert!(!child_extent.contains(&elsewhere));
+        assert_eq!(
+            find_terrain_tile_for_point(&qt, &roots, &elsewhere),
+            Some(parent)
+        );
     }
 
     #[test]
@@ -2920,5 +3017,115 @@ mod exaggeration_bounds_tests {
         tile.set_exaggeration(TerrainExaggeration::new(5., 2000.));
         tile.update_tile_occludee_point(&WGS84_64, &occluder);
         assert!(!tile.is_occluded_by_horizon(&occluder));
+    }
+}
+
+#[cfg(test)]
+mod sea_floor_refinement_tests {
+    use martini::Martini;
+    use navara_camera::CameraFrustum;
+    use navara_core::{LLE, MAPBOX_ELEVATION_DECODER, Meters, xyz_to_vec3};
+    use navara_fog::{DynamicSseTerm, Fog};
+    use navara_window::Window;
+
+    use super::*;
+    use crate::{RasterDEMData, TerrainConstructContext};
+
+    const DEM_MAX_ZOOM: usize = 10;
+    const OVERSCALED_MAX_ZOOM: usize = 24;
+    const MAX_SSE: f64 = 2.;
+
+    /// The level at which the column of tiles under a camera `camera_height`
+    /// above the DEM tile over the Nankai Trough first meets the SSE, given
+    /// that tile's DEM `grid`; `OVERSCALED_MAX_ZOOM` when none does. Every
+    /// level carries the range of the DEM tile's mesh, as descendants
+    /// inherit it (`Tile::traversable_children`).
+    fn refined_level(grid: &[f32], camera_height: f64) -> usize {
+        let coords = TileXYZ {
+            x: 905,
+            y: 409,
+            z: DEM_MAX_ZOOM,
+        };
+        let extent = TilingScheme::default().tile_extent(coords);
+        let width = grid.len().isqrt();
+        let mesh = RasterDEMData::new(MAPBOX_ELEVATION_DECODER).construct_terrain_mesh_from_grid(
+            WGS84_64,
+            &TerrainConstructContext {
+                coords,
+                extent,
+                max_height: 0.,
+            },
+            grid,
+            &mut Martini::new(width as u32 + 1),
+        );
+
+        // Over the north-west-most tile of every level down to the limit.
+        let depth = OVERSCALED_MAX_ZOOM - DEM_MAX_ZOOM;
+        let leaf = TilingScheme::default().tile_extent(TileXYZ {
+            x: coords.x << depth,
+            y: coords.y << depth,
+            z: OVERSCALED_MAX_ZOOM,
+        });
+        let camera_lle = LLE {
+            lng: (leaf.west + leaf.east) * 0.5,
+            lat: (leaf.south + leaf.north) * 0.5,
+            height: Meters::new(camera_height),
+        };
+        let camera = Transform::from_translation(xyz_to_vec3(camera_lle.to_xyz(WGS84_64)));
+        let frustum = CameraFrustum::new(&Transform::default(), 1., 1e8, 1., 1.);
+        let window = Window {
+            width: 1000.,
+            height: 1000.,
+            pixel_ratio: 1.,
+        };
+
+        (DEM_MAX_ZOOM..OVERSCALED_MAX_ZOOM)
+            .find(|&z| {
+                let level = z - DEM_MAX_ZOOM;
+                let tile = TerrainTile::new(
+                    TileXYZ {
+                        x: coords.x << level,
+                        y: coords.y << level,
+                        z,
+                    },
+                    mesh.max_height,
+                    mesh.min_height,
+                );
+                let distance = tile.calc_distance_from_camera(&camera, &WGS84_64);
+                let sse = tile.calc_sse(
+                    &frustum,
+                    &window,
+                    &WGS84_64,
+                    65.,
+                    distance,
+                    &Fog::disabled(),
+                    DynamicSseTerm::NONE,
+                );
+                sse <= MAX_SSE
+            })
+            .unwrap_or(OVERSCALED_MAX_ZOOM)
+    }
+
+    /// A camera just above the sea over a sea floor refines as deep as a
+    /// camera the same height above land: the SSE distance is measured to the
+    /// top of the floor, not to sea level, so the column under the camera
+    /// stops where the floor's distance asks rather than at the overscale
+    /// limit.
+    #[test]
+    fn a_camera_above_deep_water_refines_like_one_above_land() {
+        let width = 16usize;
+        let floor: Vec<f32> = (0..width * width)
+            .map(|i| {
+                let (x, y) = ((i % width) as f32, (i / width) as f32);
+                -3300. + (x * 0.7).sin() * 200. + (y * 0.4).cos() * 100.
+            })
+            .collect();
+        let land: Vec<f32> = floor.iter().map(|h| h + 4000.).collect();
+
+        let over_sea = refined_level(&floor, 1.);
+        let over_land = refined_level(&land, 4001.);
+
+        assert!(over_land < OVERSCALED_MAX_ZOOM, "{over_land}");
+        assert_eq!(over_sea, over_land);
     }
 }

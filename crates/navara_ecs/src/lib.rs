@@ -50,7 +50,11 @@ use navara_worker::{
 
 mod app;
 mod batch_property;
+#[cfg(test)]
+mod layer_lifecycle_tests;
 mod memory;
+#[cfg(test)]
+mod surface_zoom_test;
 
 pub use batch_property::*;
 pub use memory::*;
@@ -238,6 +242,7 @@ impl App {
             RenderableFeature::Point { render_info, .. } => render_info,
             RenderableFeature::Billboard { render_info, .. } => render_info,
             RenderableFeature::Text { render_info, .. } => render_info,
+            RenderableFeature::Scatter { render_info, .. } => render_info,
             _ => unreachable!("Unexpected RenderableFeature type"),
         };
         render_info.is_rendered = true;
@@ -354,6 +359,9 @@ impl App {
         });
     }
 
+    /// Adds a layer under `layer_id`, which must never have been used, a
+    /// deleted layer's id included: `navara_wasm`'s `addLayer` generates a new
+    /// one per add.
     pub fn add_layer(&mut self, layer_id: &str, desc: LayerDescription) {
         if let Some(mut layer_desc_store) =
             self.app.world_mut().get_resource_mut::<LayerDescStore>()
@@ -363,10 +371,7 @@ impl App {
 
         self.app
             .world_mut()
-            .write_message(navara_layer_event::AddLayerEvent {
-                desc,
-                restore_order: None,
-            });
+            .write_message(navara_layer_event::AddLayerEvent { desc });
     }
 
     pub fn get_layer_index(&self, layer_id: &str) -> Option<usize> {
@@ -501,27 +506,53 @@ impl App {
         }
     }
 
+    /// Deletes a layer. Its description goes at once, so the rest of the JS
+    /// task sees no layer (`get_layer_index`, `update_layer`); its entity is
+    /// torn down in the next frame.
     pub fn delete_layer(&mut self, layer_id: &str) {
-        if let Some(mut source_store) = self.app.world_mut().get_resource_mut::<SourceStore>() {
+        let world = self.app.world_mut();
+        if let Some(mut source_store) = world.get_resource_mut::<SourceStore>() {
             source_store.unlink_layer(layer_id);
         }
 
         // Drop any queued reset for this layer so an in-flight source update can't
         // re-add (resurrect) a layer the caller has explicitly deleted.
-        if let Some(mut queue) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<navara_layer_event::LayerReloadQueue>()
-        {
-            queue.pending.retain(|reload| reload.layer_id != layer_id);
+        let mut reset_kind = None;
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>() {
+            queue.pending.retain(|reload| {
+                let queued = reload.layer_id == layer_id;
+                if queued {
+                    reset_kind = Some(navara_layer_event::LayerKind::from(&reload.desc));
+                }
+                !queued
+            });
         }
 
-        self.app
-            .world_mut()
-            .write_message(navara_layer_event::DeleteLayerEvent {
+        let stored_kind = world
+            .get_resource_mut::<LayerDescStore>()
+            .and_then(|mut store| {
+                let kind = store.get(layer_id).map(navara_layer_event::LayerKind::from);
+                store.delete(layer_id);
+                kind
+            });
+        // A queued reset has asked for the teardown already. Terrain still gets
+        // a plain one, as its marker's `reset` decides whether the globe keeps
+        // the tiling scheme; `process_delete_events` merges the two when the
+        // reset's has not run yet.
+        let kind = match (stored_kind, reset_kind) {
+            (kind, None) => kind,
+            (_, Some(navara_layer_event::LayerKind::Terrain)) => {
+                Some(navara_layer_event::LayerKind::Terrain)
+            }
+            (_, Some(_)) => None,
+        };
+        if let Some(kind) = kind {
+            world.write_message(navara_layer_event::DeleteLayerEvent {
                 layer_id: LayerId(layer_id.to_owned()),
+                kind,
                 reset: false,
             });
+        }
     }
 
     /// Record that a layer references a source so the source is reference-counted
@@ -601,61 +632,47 @@ impl App {
     /// The source reference is intentionally left intact (this does not go through
     /// [`delete_layer`](Self::delete_layer), which would unlink it), so the layer
     /// keeps its single reference across the reset. The re-add is deferred until
-    /// teardown finishes — see `navara_layer_event::flush_layer_reloads`.
+    /// teardown finishes — see `navara_layer_event::flush_layer_reloads`. A
+    /// layer the store does not hold, such as a deleted one, is left alone.
     pub fn reset_layer(&mut self, layer_id: &str, desc: LayerDescription) {
-        // Capture the layer's current order index before teardown drops it, so the
-        // re-add can restore it and `get_layer_index` stays stable across the reset.
-        let order = self
-            .app
-            .world()
-            .get_resource::<LayerDescStore>()
-            .and_then(|store| store.get_order(layer_id).copied());
-
-        // Also capture the layer entity's ECS `Order` (the render z-order) so the
-        // re-spawned entity keeps its position: a reset must be transparent, not
-        // move the layer to the top like a user re-add. Only `TilesLayer` carries
-        // an ECS `Order`; other layer types yield `None` here.
-        let ecs_order = {
-            let world = self.app.world_mut();
-            let mut query = world.query::<(&navara_layer::TilesLayer, &navara_component::Order)>();
-            query
-                .iter(world)
-                .find(|(l, _)| l.layer_id == layer_id)
-                .map(|(_, o)| o.0)
-        };
-
-        self.app
-            .world_mut()
-            .write_message(navara_layer_event::DeleteLayerEvent {
-                layer_id: LayerId(layer_id.to_owned()),
-                reset: true,
-            });
-
-        if let Some(mut queue) = self
-            .app
-            .world_mut()
-            .get_resource_mut::<navara_layer_event::LayerReloadQueue>()
-        {
-            // Dedup: several source updates can land within one teardown window
-            // (e.g. dragging a source-level slider). Only one entity is ever torn
-            // down, so replace any existing pending reload's description instead of
-            // enqueuing a duplicate — otherwise `flush_layer_reloads` would re-add
-            // the same layer once per queued entry. Keep the first-captured order.
-            if let Some(existing) = queue
+        let world = self.app.world_mut();
+        // Dedup: several source updates can land within one teardown window
+        // (e.g. dragging a source-level slider). Only one entity is ever torn
+        // down, so replace any existing pending reload's description instead of
+        // enqueuing a duplicate — otherwise `flush_layer_reloads` would re-add
+        // the same layer once per queued entry. Keep the first-captured order;
+        // the queued reset has asked for the teardown already.
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>()
+            && let Some(existing) = queue
                 .pending
                 .iter_mut()
                 .find(|reload| reload.layer_id == layer_id)
-            {
-                existing.desc = desc;
-            } else {
-                queue.pending.push(navara_layer_event::PendingReload {
-                    layer_id: layer_id.to_owned(),
-                    desc,
-                    seen_alive: false,
-                    order,
-                    ecs_order,
-                });
-            }
+        {
+            existing.desc = desc;
+            return;
+        }
+
+        // Capture the layer's current order index before teardown drops it, so the
+        // re-add can restore it and `get_layer_index` stays stable across the reset.
+        let Some((kind, order)) = world.get_resource::<LayerDescStore>().and_then(|store| {
+            let kind = navara_layer_event::LayerKind::from(store.get(layer_id)?);
+            Some((kind, store.get_order(layer_id).copied()))
+        }) else {
+            return;
+        };
+
+        world.write_message(navara_layer_event::DeleteLayerEvent {
+            layer_id: LayerId(layer_id.to_owned()),
+            kind,
+            reset: true,
+        });
+        if let Some(mut queue) = world.get_resource_mut::<navara_layer_event::LayerReloadQueue>() {
+            queue.pending.push(navara_layer_event::PendingReload {
+                layer_id: layer_id.to_owned(),
+                desc,
+                seen_alive: false,
+                order,
+            });
         }
     }
 
@@ -1230,6 +1247,62 @@ impl App {
             tile_size,
         );
         zoom.is_finite().then_some(zoom)
+    }
+
+    /// Web Mercator zoom level of the drawn surface at the center of the view:
+    /// as [`Self::get_zoom_level`], with the distance to where the view ray
+    /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
+    /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
+    /// While a user's drag or tilt moves the camera, until it comes to rest,
+    /// the distance is to the height of the surface the motion started on
+    /// ([`navara_tile::ViewSurface`]).
+    /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
+    /// above the ellipsoid; below it, the depth is used where
+    /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
+    /// where the view ray meets no surface, or, during such a motion, does
+    /// not meet that height.
+    ///
+    /// # Arguments
+    /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.
+    ///   Use 512 for MapLibre-compatible zoom values.
+    pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
+        let world = self.app.world_mut();
+        let hit = world.get_resource::<navara_tile::ViewSurface>()?.hit?;
+        let fov_y = world
+            .query_filtered::<&CameraFrustum, With<CameraMarker>>()
+            .iter(world)
+            .next()?
+            .fov;
+        let viewport_height = world.get_resource::<Window>()?.raw_height();
+        if hit.distance <= 0.
+            || viewport_height <= 0.
+            || !fov_y.is_finite()
+            || fov_y <= 0.
+            || tile_size_px.is_some_and(|t| t <= 0.)
+        {
+            return None;
+        }
+        let zoom = camera_zoom_level(
+            hit.distance,
+            fov_y,
+            viewport_height,
+            hit.latitude,
+            WGS84_A_64,
+            tile_size_px,
+        );
+        zoom.is_finite().then_some(zoom)
+    }
+
+    /// Whether [`Self::get_surface_zoom_level`] is final for the camera and
+    /// terrain as they are. While it is not, a later update measures the
+    /// surface again possibly without emitting an event (the next one, or the
+    /// one that ends a drag or tilt's hold), so a frontend that renders on
+    /// change asks for another frame to read it.
+    pub fn surface_zoom_settled(&self) -> bool {
+        self.app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()
+            .is_none_or(|surface| surface.settled())
     }
 
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to

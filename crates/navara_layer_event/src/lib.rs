@@ -5,8 +5,8 @@ mod event;
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
 pub use event::{
-    AddLayerEvent, DeleteLayerEvent, LayerReloadQueue, LiveLayer, PendingReload, UpdateLayerEvent,
-    UpdateTerrainLayerEvent,
+    AddLayerEvent, DeleteLayerEvent, LayerKind, LayerReloadQueue, LiveLayer, PendingReload,
+    UpdateLayerEvent, UpdateTerrainLayerEvent,
 };
 
 /// All layer add/update/delete/reload event processing. Downstream pipelines
@@ -38,8 +38,12 @@ impl Plugin for LayerPlugin {
             event::process_update_terrain_events.in_set(LayerEventSet),
         );
 
-        app.add_message::<DeleteLayerEvent>()
-            .add_systems(Update, event::process_delete_events.in_set(LayerEventSet));
+        app.add_message::<DeleteLayerEvent>().add_systems(
+            Update,
+            event::process_delete_events
+                .in_set(LayerEventSet)
+                .after(event::process_add_events),
+        );
 
         app.init_resource::<LayerReloadQueue>()
             .add_systems(Update, event::flush_layer_reloads.in_set(LayerEventSet));

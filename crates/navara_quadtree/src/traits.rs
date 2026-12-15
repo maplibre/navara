@@ -109,4 +109,7 @@ where
     /// whole tiling down (so callers can free per-leaf resources) before re-seeding
     /// it from scratch.
     fn drain(&mut self) -> Vec<T>;
+
+    /// Call `f` once on every leaf value, in no particular order.
+    fn for_each_mut(&mut self, f: &mut dyn FnMut(&mut T));
 }

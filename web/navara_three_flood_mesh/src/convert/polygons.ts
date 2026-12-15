@@ -4,6 +4,11 @@ import { boundsOf } from "./grid";
 import { decodeText, readInput, type Input } from "./input";
 import { PropertyCollector, type PropertiesOption } from "./properties";
 import { sampleRasters, type RastersInfo } from "./rasters";
+import {
+  checkSeaLevel,
+  prepareSeaLevel,
+  type SeaLevelOptions,
+} from "./seaLevel";
 import type { Terrain } from "./terrain";
 import type { FloodStore, FloodTolerance } from "./zarr";
 
@@ -48,7 +53,7 @@ export type PolygonsOptions = {
   units?: Record<string, string>;
   /** Per property, its description. */
   labels?: Record<string, string>;
-};
+} & SeaLevelOptions;
 
 export type PolygonsInfo = RastersInfo & {
   /** Cell-steps inside an outline but outside its triangulation. */
@@ -73,7 +78,13 @@ export const convertPolygons = async ({
   precision,
   units,
   labels,
+  seaLevel,
+  seaDepth,
 }: PolygonsOptions): Promise<PolygonsInfo> => {
+  // Throws for the sea level before the input is read: the ground comes
+  // from the terrain alone.
+  prepareSeaLevel({ seaLevel, seaDepth });
+  checkSeaLevel({ seaLevel }, !!terrain, []);
   const collector = properties && new PropertyCollector(properties);
   const { grid, steps, cells, cellProperties, uncovered, shorelines } =
     readFloodCells(
@@ -142,6 +153,8 @@ export const convertPolygons = async ({
       precision,
       units,
       labels,
+      seaLevel,
+      seaDepth,
     },
   );
   return { ...info, uncovered };

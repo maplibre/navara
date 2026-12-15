@@ -15,3 +15,4 @@ export * from "./sprite";
 export * from "./sdfText";
 export * from "./DrapedMesh";
 export * from "./depthPrePass";
+export { scatterModelTopColor } from "./scatter";

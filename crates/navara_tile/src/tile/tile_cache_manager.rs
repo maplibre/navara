@@ -75,8 +75,16 @@ pub struct TileCacheManager {
     /// DEM is due, so a static camera re-traverses once then. Each traversal
     /// clears it and the waiting tiles set it again.
     pub retraverse_at: Option<f64>,
+    /// Terrain mesh tasks the platform reported failed, with their tile,
+    /// until the worker has torn them down: `transfer_mesh` visits these
+    /// tiles so that each drops its reference to a task that is gone.
+    pub failed_mesh_tasks: Vec<(TileHandle, Entity)>,
     #[cfg(test)]
     pub(crate) examined: PassVisits,
+    /// Makes `transfer_mesh` examine every tile waiting for its first mesh
+    /// as well, for the tests comparing that with a run over its visits.
+    #[cfg(test)]
+    pub(crate) examine_every_waiting_tile: bool,
 }
 
 /// How many tiles or pool entries the per-frame cache passes examined.
@@ -87,6 +95,8 @@ pub(crate) struct PassVisits {
     pub(crate) clear_caches: usize,
     /// Pool entries `enforce_memory_budget` examined before deciding to evict.
     pub(crate) purge: usize,
+    /// Rendered tiles `transfer_mesh` examined.
+    pub(crate) transfer_mesh: usize,
 }
 
 impl TileCacheManager {

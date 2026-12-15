@@ -135,6 +135,7 @@ navara_parser = { path = "crates/navara_parser" }
 navara_pmtiles = { path = "crates/navara_pmtiles" }
 navara_pnts = { path = "crates/navara_pnts" }
 navara_quadtree = { path = "crates/navara_quadtree" }
+navara_scatter_tiles = { path = "crates/navara_scatter_tiles" }
 navara_source = { path = "crates/navara_source" }
 navara_texture_fragment = { path = "crates/navara_texture_fragment" }
 navara_tile = { path = "crates/navara_tile" }
@@ -142,6 +143,7 @@ navara_vector_tile = { path = "crates/navara_vector_tile" }
 navara_tile_component = { path = "crates/navara_tile_component" }
 navara_wasm = { path = "crates/navara_wasm" }
 navara_wasm_api = { path = "crates/navara_wasm_api" }
+navara_wasm_scatter_tiles = { path = "crates/navara_wasm_scatter_tiles" }
 navara_wasm_transferable = { path = "crates/navara_wasm_transferable" }
 navara_wasm_types = { path = "crates/navara_wasm_types" }
 navara_wasm_utils = { path = "crates/navara_wasm_utils" }

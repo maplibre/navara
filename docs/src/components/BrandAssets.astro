@@ -13,6 +13,7 @@ import LpHeader from "./LpHeader.astro";
 import LpFooter from "./LpFooter.astro";
 import { DOCS_BASE, getLpLocale, lpRootStyle } from "./lp-shared";
 import "../styles/lp-base.css";
+import viCover from "../assets/brand/vi-guidelines-cover.avif";
 
 interface Props {
   locale: string;
@@ -66,6 +67,13 @@ const colorName = (id: string): string => {
   if (!name) throw new Error(`Brand color name not defined for locale "${locale}": ${id}`);
   return name;
 };
+// The VI Guidelines PDFs (hosted on the CMS, URLs in lp.json), one per
+// language; the cover links to the one in the page's language, English where
+// there is none.
+const viLangs = ["en", "ja"] as const;
+const viHref = (lang: (typeof viLangs)[number]): string => brand.viGuidelines[lang];
+const viCoverHref = viHref(locale === "ja" ? "ja" : "en");
+
 const fontSample = (id: string): string => {
   const sample = b.font.sample?.[id];
   if (!sample) throw new Error(`Brand font sample not defined for locale "${locale}": ${id}`);
@@ -95,7 +103,7 @@ const fontSample = (id: string): string => {
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Arsenal:wght@400;700&family=Zen+Kaku+Gothic+New:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&family=Noto+Sans+JP:wght@400;500;700&family=IBM+Plex+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
   </head>
@@ -114,6 +122,31 @@ const fontSample = (id: string): string => {
 
         <div class="lp-ba-main">
           <div class="lp-container lp-ba-content">
+            <section class="lp-ba-section">
+              <h2 class="lp-ba-h2">{b.vi.h2}</h2>
+              <div class="lp-ba-vi">
+                <a class="lp-ba-vi-cover" href={viCoverHref}>
+                  <img
+                    src={viCover.src}
+                    width={viCover.width}
+                    height={viCover.height}
+                    alt={b.vi.alt}
+                    loading="lazy"
+                    decoding="async"
+                  />
+                </a>
+                <p class="lp-ba-tile-links">
+                  {
+                    viLangs.map((lang) => (
+                      <a href={viHref(lang)} hreflang={lang} type="application/pdf">
+                        {b.vi.links[lang]}
+                      </a>
+                    ))
+                  }
+                </p>
+              </div>
+            </section>
+
             <section class="lp-ba-section">
               <h2 class="lp-ba-h2">{b.logos.h2}</h2>
               {
@@ -207,11 +240,11 @@ const fontSample = (id: string): string => {
       /* Type: the LP's heading scale, one step smaller than the LP's section
          headings (no label rows above the headings on this page). */
       .lp-ba-h1 {
-        font: 700 56px/1.12 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 56px/1.12 "Inter", "Noto Sans JP", sans-serif;
         letter-spacing: -0.01em;
       }
       .lp-ba-h2 {
-        font: 700 40px/1.2 "Arsenal", "Zen Kaku Gothic New", sans-serif;
+        font: 700 40px/1.2 "Inter", "Noto Sans JP", sans-serif;
       }
 
       /* Title block: centered, clearing the fixed header. */
@@ -236,6 +269,23 @@ const fontSample = (id: string): string => {
       }
       .lp-ba-section + .lp-ba-section {
         margin-top: 104px;
+      }
+      /* VI Guidelines: the cover at one logo tile's width, its PDF links
+         under it like the tiles' download links. */
+      .lp-ba-vi {
+        width: calc((100% - 24px) / 2);
+        margin-top: 36px;
+      }
+      .lp-ba-vi-cover {
+        display: block;
+        border: 1px solid var(--line-dark);
+        border-radius: 14px;
+        overflow: hidden;
+      }
+      .lp-ba-vi-cover img {
+        display: block;
+        width: 100%;
+        height: auto;
       }
       .lp-ba-tiles,
       .lp-ba-fonts,
@@ -309,10 +359,10 @@ const fontSample = (id: string): string => {
         line-height: 1.3;
       }
       .lp-ba-font[data-font="latin"] .lp-ba-font-sample {
-        font-family: "Arsenal", sans-serif;
+        font-family: "Inter", sans-serif;
       }
       .lp-ba-font[data-font="japanese"] .lp-ba-font-sample {
-        font-family: "Zen Kaku Gothic New", sans-serif;
+        font-family: "Noto Sans JP", sans-serif;
       }
       .lp-ba-font-meta {
         margin-top: 22px;
@@ -376,6 +426,9 @@ const fontSample = (id: string): string => {
         .lp-ba-tiles + .lp-ba-tiles {
           margin-top: 18px;
         }
+        .lp-ba-vi {
+          width: calc((100% - 18px) / 2);
+        }
         .lp-ba-font {
           padding: 26px 24px 22px;
         }
@@ -410,6 +463,9 @@ const fontSample = (id: string): string => {
         .lp-ba-fonts,
         .lp-ba-swatches {
           grid-template-columns: minmax(0, 1fr);
+        }
+        .lp-ba-vi {
+          width: 100%;
         }
         .lp-ba-swatch {
           aspect-ratio: 16 / 9;

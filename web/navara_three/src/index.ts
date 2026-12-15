@@ -797,7 +797,7 @@ export default class ThreeView<
    *  fade, with the delay it was scheduled at (so a shorter need preempts). */
   private _declutterRetry: ReturnType<typeof setTimeout> | undefined;
   private _declutterRetryDelay = 0;
-  /** Pending frame for draped lines waiting for a re-bake turn. */
+  /** Pending frame for draped lines (see {@link _scheduleLineFrame}). */
   private _lineFrame: ReturnType<typeof setTimeout> | undefined;
   private _isIdle = false;
   /** Last frame a frontend job (fetch, worker task, mesh build) was still in
@@ -1103,6 +1103,8 @@ export default class ThreeView<
     reportFeatureGpuBytes: (bits, bytes) => {
       this._core?.reportFeatureGpuBytes(bits, bytes);
     },
+    reportFeatureIds: (bits, ids) =>
+      this._core?.reportFeatureIds(bits, ids) ?? false,
     readAllBatchedProperties: (featureSetId, f) =>
       this._core?.readAllBatchedProperties(featureSetId, f),
     readFilteredBatchedProperties: (featureSetId, keys, f) =>
@@ -2538,8 +2540,9 @@ export default class ThreeView<
     }, delayMs);
   }
 
-  /** Ask for the next frame for draped lines waiting for a re-bake turn,
-   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  /** Ask for the next frame for draped lines (see
+   * `TileTextureCompositor.needsLineFrame`), through a timer as
+   * {@link _scheduleDeclutterFrame} does. */
   private _scheduleLineFrame() {
     if (this._lineFrame !== undefined) return;
     this._lineFrame = setTimeout(() => {
@@ -2553,8 +2556,12 @@ export default class ThreeView<
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
-    // Draped lines bake at the view's zoom; the tiles read it from here.
-    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
+    // Draped lines bake at the zoom of the drawn surface at the center of the
+    // view; the tiles read it from the compositor.
+    this._tileTextureCompositor.setLineZoom(
+      this._core?.getSurfaceZoomLevel(512),
+      this._core?.isSurfaceZoomSettled() ?? true,
+    );
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(
@@ -2601,7 +2608,7 @@ export default class ThreeView<
     for (const tile of this._tileMapByHandle.values()) {
       tile.releaseDrapeGpuMemoryUnlessDrawn();
     }
-    if (this._tileTextureCompositor.lineRebakes.waiting) {
+    if (this._tileTextureCompositor.needsLineFrame) {
       this._scheduleLineFrame();
     }
 

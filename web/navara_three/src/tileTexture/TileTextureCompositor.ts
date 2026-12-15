@@ -204,6 +204,7 @@ export class TileTextureCompositor {
   lineZoom: number | undefined;
   /** Turns for the line re-bakes a change of {@link lineZoom} asks for. */
   readonly lineRebakes = new DrapeLineRebakeTurns();
+  private lineZoomSettled = true;
   private readonly texturizedScenes: TexturizedSceneByTileCoordinates;
   private readonly mercatorY: (lat: number) => number;
   // Single camera shared by every drape bake (vector and raster), re-framed
@@ -533,11 +534,20 @@ export class TileTextureCompositor {
   /** Start a frame: hand out the frame's line re-bake turns, and record the
    * view's zoom for draped lines, quantized (see `nextDrapeLineZoom`). A tile
    * draping a line bakes it again on its turn when the quantized value
-   * changes. An unknown zoom keeps the last one. */
-  setLineZoom(zoom: number | undefined): void {
+   * changes. An unknown zoom keeps the last one. `settled` is false while
+   * the engine will measure the zoom again in a later update, which may
+   * emit nothing. */
+  setLineZoom(zoom: number | undefined, settled: boolean): void {
     this.lineRebakes.beginFrame();
+    this.lineZoomSettled = settled;
     if (zoom === undefined || !Number.isFinite(zoom)) return;
     this.lineZoom = nextDrapeLineZoom(this.lineZoom, zoom);
+  }
+
+  /** Whether draped lines need another frame: the zoom they bake at is not
+   * settled, or a tile waits for a re-bake turn. */
+  get needsLineFrame(): boolean {
+    return !this.lineZoomSettled || this.lineRebakes.waiting;
   }
 
   /** The shared multisampled vector-bake target, allocated on first use.

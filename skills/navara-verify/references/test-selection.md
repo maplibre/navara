@@ -11,6 +11,7 @@ says which oracle the test uses (SKILL.md "Two kinds of specification").
 | resolves URIs between resources (glTF images and buffers, tileset content, schema URIs) | standard: RFC 3986 §5 and the format's URI section | Example tests for relative, `../`, root-relative, `data:`, absolute and query-merge cases, plus a corpus dataset whose resources sit in another directory, loaded with no response ≥ 400. |
 | follows a standard                                                                          | standard                                                 | A property whose generator and expectation come from the spec text; a sweep of the official sample corpus on a probe page, expecting what the support table says. A support table kept as data (`docs/src/content/docs/maplibre_style/supported.json`) can be compared with the implementation's constants in a test. |
 | has an executable reference implementation (spec-sources.md)                                | standard                                                 | Differential tests on chosen boundary cases and generated inputs, through a normalization layer. Random garbage inputs are mostly noise.                       |
+| implements a feature the reference implementation has unit tests for (CesiumJS `packages/engine/Specs`, …) | standard | Conformance tests (適合テスト): its test cases ported with their inputs and expected values, under a pinned `ref:` URL (as `web/experimental/navara_three_testing/src/node/metadata.reference.test.ts` ports `MetadataClassPropertySpec.js`); a planted fault shows the ported cases catch errors. Expected values computed by hand from the spec are not a substitute (test-management.md, "Validating an oracle"). |
 | carries standard data to the UI (picking, attributes, metadata)                             | standard                                                 | An oracle that decodes the raw data independently and compares it with what the UI returns.                                                                   |
 | maps a spec's meaning onto Navara values (defaults, units, alpha)                           | standard                                                 | "Effective value == spec value", with the spec values read from data (spec JSON, material schema), not retyped.                                                |
 | optimizes without changing the result (memoization, dependency analysis, pre-filtering) | own: the same result | "With optimization == without". |
@@ -46,6 +47,55 @@ can pass without measuring anything, so it proves itself first:
   texel's center and compare the picked feature's properties (picks return
   global batch IDs) with the CPU decode. Check the byte order, the
   `texCoord` set, NEAREST without mipmaps and `NoColorSpace`.
+
+## GPU checks in Vitest browser mode
+
+`*.browser.test.ts` under `web/navara_three/src` runs in Chromium with a
+real WebGL2 context: `pnpm -C web/navara_three test:browser` (headless,
+SwiftShader) and `test:gpu` (the installed Chrome on the machine's GPU).
+`pnpm test` and CI do not run them, so they are tier 2: run them in
+stage 4 when the diff touches what they cover or a case below applies,
+and report the driver each ran on (each test file prints it; `test:gpu`
+fails on a software renderer).
+
+Write one when the claim is decided by the driver, not by JS:
+
+- **GLSL selected by a define, a G-buffer layout or a props case compiles
+  and links**: an enhancer's transform, a chunk with `#ifdef` branches, a
+  define a pass stamps. Add the case to the enhancer's `shaderCases.ts`:
+  its unit test transforms it as a string, and
+  `shaderCompile.browser.test.ts` compiles it, and its shadow-map depth
+  material, under each G-buffer layout and depth mode. Compile every
+  variant a scene draws: a define the test never sets leaves its branch
+  uncompiled.
+- **A numeric property a shader or pass claims**: a precision or margin
+  stated in a comment (depth copies, packing, nudges), an encode/decode
+  pair, how an attachment blends. Render known inputs into a target, read
+  them back and compare ("Readback checks"), as
+  `AllDepthCopyPass.browser.test.ts` does.
+- **A shader path that mirrors CPU code** ("computes the same quantity on
+  two paths"), when data textures and uniforms can set its inputs without
+  the engine.
+
+Use another kind for:
+
+- what a page draws, picks or loads with the engine running: a probe page
+  (navara-page-testing); the browser tests stay below the engine, with no
+  `ThreeView`, WASM or workers;
+- how a shader looks or how fast it runs: navara-shader-quality;
+- a claim that holds only on phones (lowp and mediump honoured, tile-based
+  GPUs): a device (navara-mobile-device-debug); desktop drivers run them
+  at highp;
+- what a string or a JS-side check decides (a marker in the shader, a
+  define stamped, a uniform set): a unit test, which needs no browser.
+
+Run a new browser test on both drivers before relying on it: their
+rounding differs, and a fault can show on one only. Its opening comment
+lists the faults planted by hand and which driver caught each, and a
+readback test has a control that must fail (pushed past the surface, it
+is hidden), so a probe that never drew cannot pass. Browser mode has its
+own config (`vitest.browser.config.ts`): `pnpm mutants` skips a package
+whose `vite.config.ts` enables it.
 
 ## When these tests do not help — use another kind
 

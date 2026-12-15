@@ -42,6 +42,13 @@ export type Tiles3dFeatureSetContent = {
   credit?: string;
   /** 3D Tiles 1.1 metadata, when the tileset defines any. */
   metadata?: Tiles3dContentMetadata;
+  /**
+   * The `EXT_mesh_features` feature ID sets the content's glTF declares,
+   * whether or not the source's `featureIdLabels` selects them: each set's
+   * label (`featureId_N` when it has none) and its feature count. Absent when
+   * the content declares none.
+   */
+  featureIdSets?: { label: string; featureCount: number }[];
 };
 
 /**

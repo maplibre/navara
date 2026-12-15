@@ -1,6 +1,5 @@
 use bevy_ecs::prelude::*;
 
-use navara_component::Order;
 use navara_layer::{
     DeleteB3dmLayerMarker, DeleteCesium3dTilesLayerMarker, DeleteGeoJsonLayerMarker,
     DeleteMvtLayerMarker, DeletePntsLayerMarker, DeleteRasterTileLayerMarker,
@@ -13,12 +12,6 @@ use navara_material::{Appearance, ElevationHeatmapConfig, HillshadeConfig, Terra
 #[derive(Debug, Clone, PartialEq, Message)]
 pub struct AddLayerEvent {
     pub desc: LayerDescription,
-    /// ECS `Order` value to restore on the spawned layer entity. `Some` only on
-    /// a reset re-add ([`flush_layer_reloads`]): a source update must keep the
-    /// layer's z-position, so the order captured before teardown is re-applied
-    /// instead of letting `add_order_to_tiles_layer` assign a fresh topmost one.
-    /// `None` for user adds (fresh topmost order, the intended add behavior).
-    pub restore_order: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Message)]
@@ -39,9 +32,40 @@ pub struct UpdateTerrainLayerEvent {
     pub material: TerrainMaterial,
 }
 
+/// The type of a layer's entity, which picks its teardown marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    Tiles,
+    Terrain,
+    GeoJson,
+    B3dm,
+    Pnts,
+    Mvt,
+    Cesium3dTiles,
+}
+
+impl From<&LayerDescription> for LayerKind {
+    fn from(desc: &LayerDescription) -> Self {
+        match desc {
+            LayerDescription::Tiles(_) => LayerKind::Tiles,
+            LayerDescription::Terrain(_) => LayerKind::Terrain,
+            LayerDescription::GeoJson(_) => LayerKind::GeoJson,
+            LayerDescription::B3dm(_) => LayerKind::B3dm,
+            LayerDescription::Pnts(_) => LayerKind::Pnts,
+            LayerDescription::Mvt(_) => LayerKind::Mvt,
+            LayerDescription::Cesium3dTiles(_) => LayerKind::Cesium3dTiles,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Message)]
 pub struct DeleteLayerEvent {
     pub layer_id: LayerId,
+    /// Taken from the stored description when the delete was asked for (a
+    /// plain delete drops that description at once, `App::delete_layer`),
+    /// or, for a terrain deleted after its reset's teardown, from the queued
+    /// reload's description.
+    pub kind: LayerKind,
     /// True when this delete is the teardown half of a source switch
     /// (`App::reset_layer`), i.e. a re-add is queued in [`LayerReloadQueue`].
     /// Consumers that treat "no layers left" as a permanent removal (e.g. the
@@ -65,19 +89,16 @@ pub struct LiveLayer(pub String);
 pub struct PendingReload {
     pub layer_id: String,
     pub desc: LayerDescription,
-    /// Set once this layer's [`LiveLayer`] tag has been observed, so the re-add
-    /// waits for teardown to actually start (guards the rare case of a reset
-    /// queued before the layer entity has even spawned).
+    /// Set once this layer's entity is known to exist: its teardown marker was
+    /// spawned, or its [`LiveLayer`] tag was observed. The re-add waits for it,
+    /// so a reset queued before the layer entity spawned is not re-added before
+    /// that entity is torn down.
     pub seen_alive: bool,
     /// The layer's order index captured before teardown, restored on re-add so
-    /// `get_layer_index` stays stable across a source update (teardown otherwise
-    /// drops the index and the re-add would assign a fresh, higher one).
+    /// `get_layer_index`, and the render order of a tiles layer that derives
+    /// from it, stay stable across a source update (teardown otherwise drops
+    /// the index and the re-add would assign a fresh, higher one).
     pub order: Option<usize>,
-    /// The layer entity's ECS `Order` captured before teardown, restored on the
-    /// re-spawned entity so the render z-order also stays stable across a source
-    /// update — restoring only the desc-store index left the re-added layer
-    /// rendering topmost while `get_layer_index` reported the old position.
-    pub ecs_order: Option<usize>,
 }
 
 /// Queue of layers waiting to be re-added after teardown, drained by
@@ -88,21 +109,12 @@ pub struct LayerReloadQueue {
 }
 
 pub fn process_add_events(mut commands: Commands, mut events: MessageReader<AddLayerEvent>) {
-    for ev in events.read() {
-        let AddLayerEvent {
-            desc,
-            restore_order,
-        } = ev;
+    for AddLayerEvent { desc } in events.read() {
         // Tag every layer entity with a `LiveLayer` so `flush_layer_reloads` can
         // tell when a reset's old entity has been torn down.
         match desc {
             LayerDescription::Tiles(t) => {
-                let mut entity = commands.spawn((*t.clone(), LiveLayer(t.layer_id.clone())));
-                // A reset re-add restores the captured z-order;
-                // `add_order_to_tiles_layer` only assigns to entities without one.
-                if let Some(order) = restore_order {
-                    entity.insert(Order(*order));
-                }
+                commands.spawn((*t.clone(), LiveLayer(t.layer_id.clone())));
             }
             LayerDescription::Terrain(t) => {
                 commands.spawn((*t.clone(), LiveLayer(t.layer_id.clone())));
@@ -198,45 +210,62 @@ pub fn process_update_terrain_events(
     }
 }
 
+/// Runs after [`process_add_events`] (with a sync point between), so the
+/// layer entities a delete marker names have spawned when the marker does.
 pub fn process_delete_events(
     mut commands: Commands,
     mut layer_desc_store: ResMut<LayerDescStore>,
+    mut reload_queue: ResMut<LayerReloadQueue>,
     mut events: MessageReader<DeleteLayerEvent>,
 ) {
-    for ev in events.read() {
-        let DeleteLayerEvent { layer_id, reset } = ev;
-        let layer_desc = match layer_desc_store.get(&layer_id.0) {
-            Some(l) => l,
-            None => continue,
-        };
+    // One teardown per layer and frame; a delete in the task of a reset makes
+    // it permanent.
+    let mut teardowns: Vec<(&LayerId, LayerKind, bool)> = vec![];
+    for event in events.read() {
+        match teardowns.iter_mut().find(|(id, ..)| **id == event.layer_id) {
+            Some((_, _, reset)) => *reset &= event.reset,
+            None => teardowns.push((&event.layer_id, event.kind, event.reset)),
+        }
+    }
+    for (layer_id, kind, reset) in teardowns {
+        // The marker spawned below tears down the layer's entity, which exists
+        // by now, so its reset may re-add once no `LiveLayer` is left.
+        if let Some(reload) = reload_queue
+            .pending
+            .iter_mut()
+            .find(|reload| reload.layer_id == layer_id.0)
+        {
+            reload.seen_alive = true;
+        }
         let id = layer_id.0.clone();
-        match layer_desc {
-            LayerDescription::GeoJson(_) => {
+        match kind {
+            LayerKind::GeoJson => {
                 commands.spawn(DeleteGeoJsonLayerMarker(id));
             }
-            LayerDescription::B3dm(_) => {
+            LayerKind::B3dm => {
                 commands.spawn(DeleteB3dmLayerMarker(id));
             }
-            LayerDescription::Pnts(_) => {
+            LayerKind::Pnts => {
                 commands.spawn(DeletePntsLayerMarker(id));
             }
-            LayerDescription::Cesium3dTiles(_) => {
+            LayerKind::Cesium3dTiles => {
                 commands.spawn(DeleteCesium3dTilesLayerMarker(id));
             }
-            LayerDescription::Mvt(_) => {
+            LayerKind::Mvt => {
                 commands.spawn(DeleteMvtLayerMarker(id));
             }
-            LayerDescription::Tiles(_) => {
+            LayerKind::Tiles => {
                 commands.spawn(DeleteRasterTileLayerMarker(id));
             }
-            LayerDescription::Terrain(_) => {
+            LayerKind::Terrain => {
                 commands.spawn(DeleteTerrainLayerMarker {
                     layer_id: id,
-                    reset: *reset,
+                    reset,
                 });
             }
         };
-        // delete stored value in LayerDescStore.
+        // A reset's teardown drops the description until `flush_layer_reloads`
+        // stores it again; a plain delete has dropped it already.
         layer_desc_store.delete(&layer_id.0);
     }
 }
@@ -250,12 +279,12 @@ pub fn process_delete_events(
 ///
 /// The teardown signal is the layer entity's [`LiveLayer`] tag, which exists
 /// continuously from add until the per-crate delete system despawns the entity.
-/// A queued reload re-adds once that tag has been **seen alive and then gone**:
-/// its absence means the old entity was despawned (so the delete system ran and
-/// the typed marker was consumed), and requiring it to have been seen first
-/// guards the rare case of a reset queued before the layer entity has spawned.
-/// Because the tag is continuous (not a brief marker), this observation can't be
-/// missed regardless of per-crate delete scheduling.
+/// A queued reload re-adds once its entity is known to have existed
+/// ([`PendingReload::seen_alive`]) and no `LiveLayer` of it is left.
+/// [`process_delete_events`] records that when it spawns the teardown marker,
+/// after [`process_add_events`] spawned the entity, so the re-add depends
+/// neither on where the per-crate delete system runs nor on the reset arriving
+/// after the layer spawned.
 pub fn flush_layer_reloads(
     mut queue: ResMut<LayerReloadQueue>,
     mut layer_desc_store: ResMut<LayerDescStore>,
@@ -290,10 +319,7 @@ pub fn flush_layer_reloads(
         // on teardown, so re-register it before respawning the layer entity,
         // restoring the captured order so `get_layer_index` stays stable.
         layer_desc_store.add_with_order(reload.layer_id, reload.desc.clone(), reload.order);
-        add_events.write(AddLayerEvent {
-            desc: reload.desc,
-            restore_order: reload.ecs_order,
-        });
+        add_events.write(AddLayerEvent { desc: reload.desc });
     }
 }
 
@@ -301,6 +327,7 @@ pub fn flush_layer_reloads(
 mod tests {
     use super::*;
     use bevy_app::{App, Update};
+    use navara_component::Order;
     use navara_layer::{LayerDescStore, TilesLayer};
 
     fn tiles_desc(id: &str) -> LayerDescription {
@@ -331,38 +358,7 @@ mod tests {
                 desc: tiles_desc(layer_id),
                 seen_alive: false,
                 order: None,
-                ecs_order: None,
             });
-    }
-
-    /// A reset re-add must restore the captured ECS `Order` on the spawned
-    /// tiles-layer entity (a source update keeps the layer's z-position), while
-    /// a user add spawns without one so `add_order_to_tiles_layer` assigns a
-    /// fresh topmost order.
-    #[test]
-    fn process_add_events_restores_ecs_order_only_on_reset_re_add() {
-        let mut app = App::new();
-        app.add_message::<AddLayerEvent>();
-        app.add_systems(Update, process_add_events);
-
-        app.world_mut().write_message(AddLayerEvent {
-            desc: tiles_desc("reset"),
-            restore_order: Some(3),
-        });
-        app.world_mut().write_message(AddLayerEvent {
-            desc: tiles_desc("user-add"),
-            restore_order: None,
-        });
-        app.update();
-
-        let mut layers = app.world_mut().query::<(&TilesLayer, Option<&Order>)>();
-        for (layer, order) in layers.iter(app.world()) {
-            match layer.layer_id.as_str() {
-                "reset" => assert_eq!(order, Some(&Order(3)), "captured z-order restored"),
-                "user-add" => assert_eq!(order, None, "fresh order left for the assign system"),
-                other => panic!("unexpected layer {other}"),
-            }
-        }
     }
 
     #[test]
@@ -464,6 +460,7 @@ mod tests {
             .add("L".to_owned(), tiles_desc("L"));
         app.world_mut().write_message(DeleteLayerEvent {
             layer_id: LayerId("L".to_owned()),
+            kind: LayerKind::Tiles,
             reset: true,
         });
         queue_reload(&mut app, "L");
@@ -493,6 +490,182 @@ mod tests {
         assert_eq!(
             layer_count, 1,
             "exactly one layer entity should exist after the reset (old torn down, new re-added)"
+        );
+    }
+
+    /// Where a layer type's delete system runs: each type places its own.
+    #[derive(Debug, Clone, Copy)]
+    enum Teardown {
+        PreUpdate,
+        PostUpdate,
+        /// In `Update`, unordered with the layer event systems.
+        Update,
+        /// In `Update`, after the delete marker spawned and before the flush.
+        BeforeFlush,
+    }
+
+    const TEARDOWNS: [Teardown; 4] = [
+        Teardown::PreUpdate,
+        Teardown::PostUpdate,
+        Teardown::Update,
+        Teardown::BeforeFlush,
+    ];
+
+    /// Stub of a per-type delete system, with `navara_tile::delete_layer`'s
+    /// rule: each raster delete marker despawns the layer entity of its id
+    /// that has an `Order`, or, when none has one, one spawned this frame.
+    fn despawn_deleted_tiles_layers(
+        mut commands: Commands,
+        markers: Query<(Entity, &navara_layer::DeleteRasterTileLayerMarker)>,
+        layers: Query<(Entity, &TilesLayer, Option<&Order>)>,
+    ) {
+        for (marker_entity, marker) in &markers {
+            if let Some((layer_entity, _, _)) = layers
+                .iter()
+                .filter(|(_, layer, _)| layer.layer_id == marker.0)
+                .min_by_key(|(_, _, order)| order.is_none())
+            {
+                commands.entity(layer_entity).despawn();
+            }
+            commands.entity(marker_entity).despawn();
+        }
+    }
+
+    fn layer_app(teardown: Teardown) -> App {
+        use bevy_app::{PostUpdate, PreUpdate};
+
+        let mut app = App::new();
+        app.add_plugins(crate::LayerPlugin);
+        app.init_resource::<LayerDescStore>();
+        match teardown {
+            Teardown::PreUpdate => app.add_systems(PreUpdate, despawn_deleted_tiles_layers),
+            Teardown::PostUpdate => app.add_systems(PostUpdate, despawn_deleted_tiles_layers),
+            Teardown::Update => app.add_systems(Update, despawn_deleted_tiles_layers),
+            Teardown::BeforeFlush => app.add_systems(
+                Update,
+                despawn_deleted_tiles_layers
+                    .after(process_delete_events)
+                    .before(flush_layer_reloads),
+            ),
+        };
+        app
+    }
+
+    /// `App::add_layer`: store the description and request the spawn.
+    fn add_layer(app: &mut App, layer_id: &str) {
+        app.world_mut()
+            .resource_mut::<LayerDescStore>()
+            .add(layer_id.to_owned(), tiles_desc(layer_id));
+        app.world_mut().write_message(AddLayerEvent {
+            desc: tiles_desc(layer_id),
+        });
+    }
+
+    /// `App::reset_layer`: request the teardown and queue the re-add.
+    fn reset_layer(app: &mut App, layer_id: &str) {
+        app.world_mut().write_message(DeleteLayerEvent {
+            layer_id: navara_layer::LayerId(layer_id.to_owned()),
+            kind: LayerKind::Tiles,
+            reset: true,
+        });
+        queue_reload(app, layer_id);
+    }
+
+    /// Exactly one layer entity, its description stored, and an empty reload
+    /// queue; otherwise the parts that differ.
+    fn re_added(app: &mut App, layer_id: &str) -> Result<(), String> {
+        let layers = app
+            .world_mut()
+            .query::<&TilesLayer>()
+            .iter(app.world())
+            .filter(|l| l.layer_id == layer_id)
+            .count();
+        let stored = app
+            .world()
+            .resource::<LayerDescStore>()
+            .get(layer_id)
+            .is_some();
+        let pending = app.world().resource::<LayerReloadQueue>().pending.len();
+        if (layers, stored, pending) == (1, true, 0) {
+            Ok(())
+        } else {
+            Err(format!(
+                "{layers} layer entities, description stored: {stored}, {pending} reloads pending"
+            ))
+        }
+    }
+
+    /// Runs `setup` and a few frames on an app per [`Teardown`], and lists
+    /// those where the layer was not re-added.
+    fn teardowns_not_re_added(setup: impl Fn(&mut App)) -> Vec<String> {
+        TEARDOWNS
+            .into_iter()
+            .filter_map(|teardown| {
+                let mut app = layer_app(teardown);
+                setup(&mut app);
+                for _ in 0..6 {
+                    app.update();
+                }
+                re_added(&mut app, "L")
+                    .err()
+                    .map(|e| format!("{teardown:?}: {e}"))
+            })
+            .collect()
+    }
+
+    /// A reset queued before its layer spawned (a source update in the same
+    /// JS task as the add) re-adds the layer once torn down, wherever the
+    /// layer type's delete system runs.
+    #[test]
+    fn reset_queued_before_spawn_re_adds_once_torn_down() {
+        let failed = teardowns_not_re_added(|app| {
+            add_layer(app, "L");
+            reset_layer(app, "L");
+        });
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// A reset of a layer that is already alive re-adds it once torn down,
+    /// wherever the layer type's delete system runs.
+    #[test]
+    fn reset_of_a_live_layer_re_adds_once_torn_down() {
+        let failed = teardowns_not_re_added(|app| {
+            add_layer(app, "L");
+            app.update();
+            reset_layer(app, "L");
+        });
+        assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Teardowns asked for the same layer in one frame make one marker,
+    /// permanent when any of them is a delete; other layers keep theirs.
+    #[test]
+    fn one_teardown_per_layer_and_frame_permanent_when_any_is_a_delete() {
+        use navara_layer::DeleteTerrainLayerMarker;
+
+        let mut app = App::new();
+        app.add_plugins(crate::LayerPlugin);
+        app.init_resource::<LayerDescStore>();
+        for (id, reset) in [("T", true), ("T", false), ("U", true), ("U", true)] {
+            app.world_mut().write_message(DeleteLayerEvent {
+                layer_id: LayerId(id.to_owned()),
+                kind: LayerKind::Terrain,
+                reset,
+            });
+        }
+        app.update();
+
+        let mut markers: Vec<_> = app
+            .world_mut()
+            .query::<&DeleteTerrainLayerMarker>()
+            .iter(app.world())
+            .map(|m| (m.layer_id.clone(), m.reset))
+            .collect();
+        markers.sort();
+        assert_eq!(
+            markers,
+            [("T".to_owned(), false), ("U".to_owned(), true)],
+            "(layer, reset) per marker"
         );
     }
 

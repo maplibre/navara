@@ -38,16 +38,16 @@ const series = await loadTimeSeriesFlood({
 
 ### TimeSeriesFloodVariables
 
-| プロパティ       | 型                                           | 既定値          | 説明                                                                                                                                  |
-| ---------------- | -------------------------------------------- | --------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `waterLevel`     | `string \| undefined`                        | `"water_level"` | 水面の高さ                                                                                                                            |
-| `time`           | `string \| undefined`                        | `"time"`        | 時刻の座標                                                                                                                            |
-| `lat`            | `string \| undefined`                        | `"lat"`         | 緯度の座標                                                                                                                            |
-| `lng`            | `string \| undefined`                        | `"lon"`         | 経度の座標                                                                                                                            |
-| `signedDistance` | `string \| undefined`                        | —               | 計算済みの汀線までの符号付き距離。指定しない場合はグループの `signed_distance` 属性が示す配列を使います                               |
-| `properties`     | `string[] \| undefined`                      | —               | 読み込むプロパティの配列。指定しない場合はグループの `properties` 属性に列挙された配列を読みます                                      |
-| `ground`         | `string \| undefined`                        | —               | `depth` を求める、WGS84 楕円体からの地盤高の配列。指定しない場合はグループの `ground` 属性が示す配列を使います                        |
-| `flow`           | `[east: string, north: string] \| undefined` | —               | 流速の東向き・北向きの配列（m/s。[流れ](../../how-it-works/#流れ)を参照）。指定しない場合はグループの `flow` 属性が示す配列を使います |
+| プロパティ       | 型                                           | 既定値          | 説明                                                                                                                                                                                    |
+| ---------------- | -------------------------------------------- | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `waterLevel`     | `string \| undefined`                        | `"water_level"` | 水面の高さ                                                                                                                                                                              |
+| `time`           | `string \| undefined`                        | `"time"`        | 時刻の座標                                                                                                                                                                              |
+| `lat`            | `string \| undefined`                        | `"lat"`         | 緯度の座標                                                                                                                                                                              |
+| `lng`            | `string \| undefined`                        | `"lon"`         | 経度の座標                                                                                                                                                                              |
+| `signedDistance` | `string \| undefined`                        | —               | 計算済みの汀線までの符号付き距離。指定しない場合はグループの `signed_distance` 属性が示す配列を使います                                                                                 |
+| `properties`     | `string[] \| undefined`                      | —               | 読み込むプロパティの配列。指定しない場合はグループの `properties` 属性に列挙された配列を読みます。グループが保存する `depth` は、この配列に含めなくても、派生させる代わりに読み込みます |
+| `ground`         | `string \| undefined`                        | —               | `depth` を求める、WGS84 楕円体からの地盤高の配列。指定しない場合はグループの `ground` 属性が示す配列を使います                                                                          |
+| `flow`           | `[east: string, north: string] \| undefined` | —               | 流速の東向き・北向きの配列（m/s。[流れ](../../how-it-works/#流れ)を参照）。指定しない場合はグループの `flow` 属性が示す配列を使います                                                   |
 
 ### TimeSeriesFloodSeries
 

@@ -8,3 +8,5 @@ pub mod line_placement;
 pub mod mvt;
 pub mod pmtiles;
 pub mod pnts;
+pub mod property_path;
+pub mod scatter;

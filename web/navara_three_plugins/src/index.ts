@@ -86,3 +86,13 @@ export {
   type StreetTrafficMeshUpdate,
   type StreetTrafficDescriptions,
 } from "./StreetLightsPlugin/StreetTrafficMeshDesc";
+
+export {
+  TreesPlugin,
+  TREE_DEFAULTS,
+  treesGrowIn,
+  type TreesCanopy,
+  type TreesLayerDescription,
+  type TreesLayers,
+  type TreesMaterial,
+} from "./TreesPlugin";

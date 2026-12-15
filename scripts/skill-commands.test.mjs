@@ -295,6 +295,7 @@ function makeFixture() {
       "<findings file>": findings,
       "<its output_file>": transcript,
       "<command>": "true",
+      "<your model id>": "claude-opus-5-5",
     },
     env: {
       // heavy-gate: start at once, whatever the machine's load.

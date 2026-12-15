@@ -42,7 +42,7 @@ const MODEL = resolve(__dirname, "model/urlLoad.qnt");
 const TRACES = resolve(__dirname, "model/urlLoad.dropMissing.jsonl");
 const REGENERATE =
   "node scripts/quint-traces.mjs web/navara_three_flood_mesh/src/model/urlLoad.qnt " +
-  "--main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected " +
+  "--main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected,reported " +
   "--seed 7 --traces 300 --steps 15";
 /** Each observation of the model, and whether the traces must reach it. */
 const OBSERVATIONS: Record<string, boolean> = {
@@ -51,6 +51,9 @@ const OBSERVATIONS: Record<string, boolean> = {
   appliedAtCreation: true,
   tooLarge: true,
   createdThenDeleted: true,
+  workerDoneBeforeSurface: true,
+  deletedOnComplete: true,
+  workerDoneThenTooLarge: true,
 };
 
 type Step = [string, Record<string, unknown>?, Record<string, unknown>?];
@@ -63,6 +66,7 @@ type State = {
   errors: number;
   coreReleases: number;
   rejected: number;
+  reported: string;
 };
 
 const readTraces = () => {
@@ -121,12 +125,26 @@ beforeAll(async () => {
   ]);
 });
 
+/**
+ * The progress emitted, as the model's `reported`; `Decreased` when it fell,
+ * which the model never holds.
+ */
+const reportedOf = (progress: number[]) =>
+  progress.some((fraction, i) => i > 0 && fraction < progress[i - 1])
+    ? "Decreased"
+    : progress.length === 0
+      ? "NoProgress"
+      : progress[progress.length - 1] === 1
+        ? "Complete"
+        : "Partial";
+
 /** The descriptor's state, read as the model's variables. */
 const observe = (
   desc: TimeSeriesFloodMeshDesc,
   events: { loads: number; errors: unknown[] },
   cores: { released: number },
   rejected: number,
+  progress: number[],
 ): State => {
   const internal = desc as unknown as {
     contents: ({ property: string } | null)[];
@@ -155,6 +173,7 @@ const observe = (
     errors: events.errors.length,
     coreReleases: cores.released,
     rejected,
+    reported: reportedOf(progress),
   };
 };
 
@@ -163,17 +182,26 @@ const replay = async (trace: Step[]) => {
   const { addMesh, cores } = createFakeView(LIMITS);
   let mesh: ReturnType<typeof addMesh> | undefined;
   let rejected = 0;
+  const progress: number[] = [];
   const model: Partial<State> = {};
   for (const [i, [action, picks = {}, vars = {}]] of trace.entries()) {
     const worker = () => loader.fake?.workers[loader.fake.workers.length - 1];
     switch (action) {
       case "init":
         mesh = addMesh({ url: "/flood.zarr", frame: 0 });
+        mesh.desc.on("progress", (fraction) => progress.push(fraction));
         break;
       case "progress":
-        worker()?.progress(0.5);
+        // Rising, as the worker's are.
+        worker()?.progress(picks.last ? 1 : 0.5 + progress.length / 100);
         break;
       case "done":
+        if (picks.deleteOnComplete) {
+          const desc = mesh?.desc;
+          desc?.on("progress", (fraction) => {
+            if (fraction === 1) desc.onDestroy();
+          });
+        }
         worker()?.done(picks.fits ? fitting : tooLarge);
         break;
       case "workerFails":
@@ -217,7 +245,7 @@ const replay = async (trace: Step[]) => {
     await new Promise((resolve) => setImmediate(resolve));
     Object.assign(model, vars);
     if (!mesh) throw new Error("the trace does not start with init");
-    const actual = observe(mesh.desc, mesh.events, cores, rejected);
+    const actual = observe(mesh.desc, mesh.events, cores, rejected, progress);
     // The surface's colorBy and frame mean something only while it shows.
     const expected = { ...actual, ...model } as State;
     if (!expected.instance) {

@@ -21,3 +21,7 @@ Other approaches or workarounds you have considered.
 ## Additional context
 
 Anything else that helps us understand the request (links, screenshots, related issues).
+
+## Why it is needed
+
+Why this matters to you, in a few words. It helps us prioritize.

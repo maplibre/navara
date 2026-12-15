@@ -180,6 +180,8 @@ pub enum DataRequesterExtension {
     Glb,
     Gltf,
     Terrain,
+    /// A 3D Tiles implicit tiling subtree, binary or JSON.
+    Subtree,
 }
 
 impl DataRequesterExtension {
@@ -197,6 +199,7 @@ impl DataRequesterExtension {
             "glb" => Self::Glb,
             "gltf" => Self::Gltf,
             "terrain" => Self::Terrain,
+            "subtree" => Self::Subtree,
             _ => unimplemented!("{}", v),
         }
     }
@@ -215,6 +218,7 @@ impl DataRequesterExtension {
             Self::Glb => "glb".to_string(),
             Self::Gltf => "gltf".to_string(),
             Self::Terrain => "terrain".to_string(),
+            Self::Subtree => "subtree".to_string(),
         }
     }
 
@@ -230,6 +234,7 @@ impl DataRequesterExtension {
             v if v.ends_with("gltf") => Self::Gltf,
             v if v.ends_with("webp") => Self::WebP,
             v if v.ends_with("terrain") => Self::Terrain,
+            v if v.ends_with("subtree") => Self::Subtree,
             v => unimplemented!("The extension of {} isn't supported", v),
         }
     }

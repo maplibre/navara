@@ -12,7 +12,7 @@ use navara_layer::{
     TerrainDataType, TerrainLayer, TilesLayer,
 };
 use navara_material::{Appearance, ElevationHeatmapConfig, HillshadeConfig};
-use navara_parser::geojson::GeoJson;
+use navara_parser::{cesium3dtiles::property_table::FeatureIdLabels, geojson::GeoJson};
 use navara_source::{
     B3dmSource, GeoJsonData, GeoJsonSource, PntsSource, QuantizedMeshSource, RasterDemSource,
     RasterTileSource, Source, Tiles3dSource, VectorTileSource,
@@ -20,7 +20,7 @@ use navara_source::{
 use navara_wasm_types::{
     BillboardMaterial, ElevationDecoder, ElevationHeatmapMaterial, HillshadeMaterial,
     ModelMaterial, PointMaterial, PolygonMaterial, PolylineMaterial, RasterMaterial,
-    TerrainMaterial, TextMaterial,
+    ScatterMaterial, TerrainMaterial, TextMaterial,
 };
 use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
@@ -190,6 +190,48 @@ pub struct Tiles3dSourceDescription {
     pub url: Option<String>,
     #[wasm_bindgen(getter_with_clone)]
     pub crs: Option<String>,
+    /// Typed in TypeScript as `string[] | "all"`, which wasm-bindgen cannot
+    /// express.
+    #[wasm_bindgen(skip)]
+    #[serde(
+        rename = "featureIdLabels",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub feature_id_labels: Option<FeatureIdLabelsDescription>,
+}
+
+/// `featureIdLabels` of a `3d-tiles` source: the labels of the
+/// `EXT_mesh_features` sets to expose, or `"all"`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum FeatureIdLabelsDescription {
+    Labels(Vec<String>),
+    All(AllKeyword),
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum AllKeyword {
+    #[serde(rename = "all")]
+    All,
+}
+
+impl From<FeatureIdLabelsDescription> for FeatureIdLabels {
+    fn from(value: FeatureIdLabelsDescription) -> Self {
+        match value {
+            FeatureIdLabelsDescription::Labels(labels) => Self::Labels(labels),
+            FeatureIdLabelsDescription::All(AllKeyword::All) => Self::All,
+        }
+    }
+}
+
+impl From<&FeatureIdLabels> for FeatureIdLabelsDescription {
+    fn from(value: &FeatureIdLabels) -> Self {
+        match value {
+            FeatureIdLabels::Labels(labels) => Self::Labels(labels.clone()),
+            FeatureIdLabels::All => Self::All(AllKeyword::All),
+        }
+    }
 }
 
 /// Discriminator used to read the `type` tag (and optional caller-provided `id`)
@@ -230,6 +272,10 @@ pub struct VectorLayerDescription {
     pub polyline: Option<PolylineMaterial>,
     #[wasm_bindgen(getter_with_clone)]
     pub polygon: Option<PolygonMaterial>,
+    /// glTF models scattered over polygons and placed at points. Vector-tile
+    /// sources only.
+    #[wasm_bindgen(getter_with_clone)]
+    pub scatter: Option<ScatterMaterial>,
 }
 
 /// Merge a partial material update (`$new`) onto the previous internal material
@@ -284,6 +330,7 @@ impl VectorLayerDescription {
         merge_appearance!(result, self.text.take(), old, Text);
         merge_appearance!(result, self.polyline.take(), old, Polyline);
         merge_appearance!(result, self.polygon.take(), old, Polygon);
+        merge_appearance!(result, self.scatter.take(), old, Scatter);
         result
     }
 
@@ -548,6 +595,19 @@ impl TerrainSourceLayerDescription {
     }
 }
 
+/// `featureIdLabels` of a `3d-tiles` source; an update without it keeps the
+/// previous value, and `[]` selects the default sets, as omitting it does.
+fn feature_id_labels(
+    value: Option<FeatureIdLabelsDescription>,
+    old: Option<&Tiles3dSource>,
+) -> Option<FeatureIdLabels> {
+    match value {
+        Some(FeatureIdLabelsDescription::Labels(labels)) if labels.is_empty() => None,
+        Some(value) => Some(value.into()),
+        None => old.and_then(|o| o.feature_id_labels.clone()),
+    }
+}
+
 /// A `geojson` source's `buffer`: clamped to 0..=512 and rounded to 1/8
 /// pixel, one unit of the index's 4096-unit tile extent. Omitted or NaN keeps
 /// `old`'s value.
@@ -756,6 +816,7 @@ impl SourceDescription {
                     source_id: source_id.to_string(),
                     url: desc.url.or_else(|| old.map(|o| o.url.clone()))?,
                     crs: crs(desc.crs).or_else(|| old.and_then(|o| o.crs.clone())),
+                    feature_id_labels: feature_id_labels(desc.feature_id_labels, old),
                 }))
             }
             "b3dm" => {
@@ -998,6 +1059,7 @@ impl From<&Tiles3dSource> for Tiles3dSourceDescription {
             r#type: Some("3d-tiles".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: s.feature_id_labels.as_ref().map(Into::into),
         }
     }
 }
@@ -1008,6 +1070,7 @@ impl From<&B3dmSource> for Tiles3dSourceDescription {
             r#type: Some("b3dm".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: None,
         }
     }
 }
@@ -1018,6 +1081,7 @@ impl From<&PntsSource> for Tiles3dSourceDescription {
             r#type: Some("pnts".to_string()),
             url: Some(s.url.clone()),
             crs: s.crs.as_ref().map(|c| c.as_str().to_string()),
+            feature_id_labels: None,
         }
     }
 }
@@ -1063,6 +1127,29 @@ mod tests {
         }))
     }
 
+    #[test]
+    fn feature_id_labels_are_replaced_by_an_update_and_kept_without_one() {
+        let old = Tiles3dSource {
+            source_id: "s".into(),
+            url: String::new(),
+            crs: None,
+            feature_id_labels: Some(FeatureIdLabels::All),
+        };
+        let labels = FeatureIdLabelsDescription::Labels(vec!["a".into()]);
+        assert_eq!(
+            feature_id_labels(Some(labels), Some(&old)),
+            Some(FeatureIdLabels::Labels(vec!["a".into()]))
+        );
+        assert_eq!(
+            feature_id_labels(None, Some(&old)),
+            Some(FeatureIdLabels::All)
+        );
+        assert_eq!(feature_id_labels(None, None), None);
+        // `[]` returns to the default sets, also over a previous selection.
+        let none = FeatureIdLabelsDescription::Labels(Vec::new());
+        assert_eq!(feature_id_labels(Some(none), Some(&old)), None);
+    }
+
     /// standard: MapLibre Style Spec sources geojson buffer (0-512 pixels of
     /// a 512-pixel tile) ref: https://maplibre.org/maplibre-style-spec/sources/#geojson-buffer
     /// A value out of range, a fraction finer than the index keeps, or NaN
@@ -1095,6 +1182,40 @@ mod tests {
         assert_eq!(geojson_buffer(Some(64.), Some(&old)), Some(64.));
         let readback = GeoJsonSourceDescription::from(&old);
         assert_eq!(readback.buffer, Some(16.));
+    }
+
+    fn parsed_labels(json: serde_json::Value) -> Option<FeatureIdLabels> {
+        let desc: Tiles3dSourceDescription = serde_json::from_value(json).ok()?;
+        desc.feature_id_labels.map(Into::into)
+    }
+
+    #[test]
+    fn feature_id_labels_take_a_list_of_labels_or_all() {
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": ["a", "featureId_1"] })),
+            Some(FeatureIdLabels::Labels(vec![
+                "a".into(),
+                "featureId_1".into()
+            ]))
+        );
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": "all" })),
+            Some(FeatureIdLabels::All)
+        );
+        assert_eq!(parsed_labels(serde_json::json!({})), None);
+        // Any other string is rejected with the description.
+        assert_eq!(
+            parsed_labels(serde_json::json!({ "featureIdLabels": "a" })),
+            None
+        );
+        let all = serde_json::to_value(Tiles3dSourceDescription {
+            r#type: None,
+            url: None,
+            crs: None,
+            feature_id_labels: Some((&FeatureIdLabels::All).into()),
+        })
+        .unwrap();
+        assert_eq!(all["featureIdLabels"], "all");
     }
 
     fn tiles3d_desc(model: Option<ModelMaterial>) -> Tiles3dLayerDescription {
@@ -1565,5 +1686,130 @@ mod tests {
 
         assert_eq!(layer.source_id, None);
         assert_eq!(layer.terrain_type, TerrainDataType::Ellipsoid);
+    }
+
+    fn only_scatter(appearances: &[Appearance]) -> &navara_material::ScatterMaterial {
+        let [Appearance::Scatter(m)] = appearances else {
+            panic!("expected one scatter appearance, got {appearances:?}");
+        };
+        m
+    }
+
+    fn vector_desc(json: &str) -> VectorLayerDescription {
+        serde_json::from_str(json).unwrap()
+    }
+
+    // A new scatter takes the material's defaults: the model's own size and
+    // no impostors unless asked for.
+    #[test]
+    fn a_new_scatter_takes_the_material_defaults() {
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(
+            only_scatter(&scatter),
+            &navara_material::ScatterMaterial {
+                url: "a.glb".into(),
+                ..navara_material::ScatterMaterial::default()
+            }
+        );
+        let asked =
+            vector_desc(r#"{"scatter": {"url": "a.glb", "impostor": true}}"#).appearances(None);
+        assert!(only_scatter(&asked).impostor);
+    }
+
+    // An update merges onto the layer's current material, so it keeps the
+    // fields it does not name (the defaults a plugin such as TreesPlugin set).
+    #[test]
+    fn a_scatter_update_keeps_the_fields_it_does_not_name() {
+        let old = geojson_desc(
+            vector_desc(r#"{"scatter": {"url": "a.glb", "size": 12, "impostor": true}}"#)
+                .appearances(None),
+        );
+        let updated = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
+        let m = only_scatter(&updated);
+        assert_eq!(m.density, 50.0);
+        assert_eq!(m.size, Some(12.0));
+        assert!(m.impostor);
+    }
+
+    // `modelProperty` is a key or a path of keys into nested objects; an
+    // update without it keeps the layer's.
+    #[test]
+    fn model_property_is_a_key_or_a_path() {
+        let key = vector_desc(r#"{"scatter": {"modelProperty": "class"}}"#).appearances(None);
+        assert_eq!(
+            only_scatter(&key).model_property,
+            Some(vec!["class".to_string()])
+        );
+        let path = geojson_desc(
+            vector_desc(r#"{"scatter": {"modelProperty": ["attrs", "species"]}}"#)
+                .appearances(None),
+        );
+        let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&path));
+        assert_eq!(
+            only_scatter(&kept).model_property,
+            Some(vec!["attrs".to_string(), "species".to_string()])
+        );
+    }
+
+    #[test]
+    fn dither_is_on_until_an_update_turns_it_off() {
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert!(only_scatter(&first).dither);
+        let off = vector_desc(r#"{"scatter": {"dither": false}}"#)
+            .appearances(Some(&geojson_desc(first)));
+        assert!(!only_scatter(&off).dither);
+        let kept =
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(off)));
+        assert!(!only_scatter(&kept).dither);
+    }
+
+    #[test]
+    fn quality_is_ultra_until_an_update_sets_it_and_an_unknown_name_keeps_it() {
+        use navara_material::Quality;
+        let first = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&first).quality, Quality::Ultra);
+        let scatter = vector_desc(r#"{"scatter": {"url": "a.glb"}}"#).appearances(None);
+        assert_eq!(only_scatter(&scatter).quality, Quality::Ultra);
+        let medium = vector_desc(r#"{"scatter": {"quality": "medium"}}"#)
+            .appearances(Some(&geojson_desc(first)));
+        assert_eq!(only_scatter(&medium).quality, Quality::Medium);
+        let kept =
+            vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&geojson_desc(medium)));
+        assert_eq!(only_scatter(&kept).quality, Quality::Medium);
+        let unknown = vector_desc(r#"{"scatter": {"quality": "best"}}"#)
+            .appearances(Some(&geojson_desc(kept)));
+        assert_eq!(only_scatter(&unknown).quality, Quality::Medium);
+        let low = vector_desc(r#"{"scatter": {"quality": "low"}}"#)
+            .appearances(Some(&geojson_desc(unknown)));
+        assert_eq!(only_scatter(&low).quality, Quality::Low);
+        let high =
+            vector_desc(r#"{"scatter": {"url": "a.glb", "quality": "high"}}"#).appearances(None);
+        assert_eq!(only_scatter(&high).quality, Quality::High);
+    }
+
+    // An update that leaves out `spacing`, `heading` or `size` keeps them;
+    // one that sets them to `null` clears them.
+    #[test]
+    fn a_scatter_update_clears_optional_fields_with_null() {
+        let old = geojson_desc(
+            vector_desc(
+                r#"{"scatter": {"url": "a.glb", "size": 12, "spacing": 25, "heading": 90}}"#,
+            )
+            .appearances(None),
+        );
+        let kept = vector_desc(r#"{"scatter": {"density": 50}}"#).appearances(Some(&old));
+        let kept = only_scatter(&kept);
+        assert_eq!(
+            (kept.spacing, kept.heading, kept.size),
+            (Some(25.0), Some(90.0), Some(12.0))
+        );
+        let cleared =
+            vector_desc(r#"{"scatter": {"spacing": null, "heading": null, "size": null}}"#)
+                .appearances(Some(&old));
+        let cleared = only_scatter(&cleared);
+        assert_eq!(
+            (cleared.spacing, cleared.heading, cleared.size),
+            (None, None, None)
+        );
     }
 }

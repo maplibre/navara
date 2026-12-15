@@ -26,7 +26,7 @@ Each resolves to what it wrote (`FloodZarrInfo`): the grid size, the frames kept
 
 `loadTimeSeriesFlood` takes heights above the WGS84 ellipsoid. A `VerticalDatum` converts the input heights to them by adding its height above the ellipsoid, which the converter samples once, at the center of every cell ever wet. `TileGeoid` reads it from a `raster-dem` source, the way the command samples terrain. `convertRasters` and `convertMesh`, from CSV and netCDF alike, default to orthometric heights over EGM2008 (`Egm2008Geoid`), as in Japanese simulation outputs, and `convertPolygons` to the ellipsoid (`Ellipsoid`), as in CZML. In Node, the EGM2008 tiles are read with the optional peer dependency `sharp`. A browser decodes them itself.
 
-Given the ground height, a converter stores it as the `ground` property, in the same datum as the levels, and names it in the group's `ground` attribute, so `loadTimeSeriesFlood` derives `depth` from it.
+Given the ground height, a converter stores it as the `ground` property, in the same datum as the levels, and names it in the group's `ground` attribute, so `loadTimeSeriesFlood` derives `depth` from it. Given the sea level too (`seaLevel`), the converter stores `depth` itself, on land only unless `seaDepth` asks for the depth above the sea surface on the sea, as a tsunami's depth on land needs (see [Converters](../api/converters/#common-options)).
 
 Data without the ground height, such as a CZML whose vertices carry only the water surface, can sample it from terrain (`terrain`, for `convertRasters` and `convertPolygons`). The terrain is a `raster-dem` source shaped like the one `addSource` takes, of heights above the ellipsoid, whose decoder may also be given by name, which only the converters read; or a `TerrainSampler`. The converter samples it once, at the center of every cell ever wet, and stores the heights. A `raster-dem` source is sampled as `sampleTerrainMostDetailed` of `@navaramap/three` does, with the engine's WASM, in a browser and in Node, where `ThreeView` does not run; Node decodes the tiles with `sharp`. Without a `maxZoom`, it is read from zoom 20 down to the zoom the server has, and each zoom it lacks costs a request per tile, so give the `maxZoom` its tiles stop at. A `TerrainSampler` has the shape of `sampleTerrainMostDetailed`, so with a `ThreeView`, `(positions) => view.sampleTerrainMostDetailed(terrainSource, positions)` samples the terrain the view shows, as long as no terrain layer exaggerates it. The terrain is not the ground the simulation ran on, so where the water is shallow, its difference from that ground outweighs the depth: a cell can be wet with its water surface below the terrain, and its depth is then 0.
 
@@ -138,6 +138,21 @@ netCDF rasters of a tsunami simulation, storing the flow velocity from its raste
   "precision": { "flow_east": 0.01, "flow_north": 0.01 },
   "units": { "flow_east": "m/s", "flow_north": "m/s" }
 }
+```
+
+### Checking the Group
+
+Before it replaces `output`, the command loads the new group as the viewer would and checks it. It fails, leaving `output` as it was, when the viewer could not show the group on a device profile, or when the data looks wrong:
+
+- `desktop` and `mobile`: the frames and the cells the water reaches, with their neighbors, must fit the textures of the least capable desktops (Windows and macOS) and phones (Android) in [Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS), and the textures must fit 1024 MB and 512 MB of GPU memory. A phone shows at most 255 frames.
+- Water below the ground in most of the wet cells, as when the levels and the ground are on different vertical datums or in different units.
+- A ground height without any value where the water is.
+
+It also notes, without failing, a group with a ground height but no depth, as when every wet cell lies below `seaLevel` and `seaDepth` leaves the sea without one, and a flow component running against the spreading water, as when a model's axis counts south or west, or the two components are swapped. Water filling ponds uphill, as rain on the grid does, also runs against its spread. Each problem comes with its likely cause, a setting or the source data, and what to try. `--warn-only` reports the problems as warnings and writes the group anyway, and `--profile=desktop` or `--profile=mobile` checks one profile only. `navara-flood-zarr check` runs the same check on a group already written, given its directory or URL.
+
+```sh
+npx navara-flood-zarr flood.json --profile=desktop
+npx navara-flood-zarr check https://example.com/flood.zarr
 ```
 
 ## Using the API

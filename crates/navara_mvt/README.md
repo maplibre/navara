@@ -68,7 +68,7 @@ The parse itself is a pure function, `navara_parser::mvt::parse_mvt_tile()`: MVT
 
 `geometry/async_finalize.rs` drives the asynchronous path:
 
-1. `spawn_parse_mvt_task()` snapshots the layer parse configs and appearances (`Arc`-shared) and spawns a `parse_mvt_tile` worker task (`navara_worker`); the pbf bytes are transferred to the worker
+1. `spawn_parse_mvt_task()` snapshots the layer parse configs and appearances (`Arc`-shared) and spawns a `parse_mvt_tile` worker task (`navara_worker`); the pbf bytes are transferred to the worker. The detail tiles of a scatter-only layer (past the source's `max_zoom`) share their ancestor's fetch and pbf through `DataManager`: their parses copy the pbf (`shared_pbf`) instead of taking it
 2. The worker runs `parse_mvt_tile()` and returns the groups packed into plain transferable streams (`pack_parsed_mvt_groups`)
 3. On completion, `finalize_parsed_mvt` slices the streams back into groups, spawns the batched feature entities, and links them to the originating `RenderedTile` — but only if that tile is still the canonical one for its handle (stale results after eviction are dropped). It also forces a re-traversal so the new features get activated even with a static camera
 4. `cancel_evicted_parse_tasks` cancels in-flight parses whose tile has been evicted
