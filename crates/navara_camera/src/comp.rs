@@ -479,28 +479,6 @@ impl CameraController {
             .map(|along| (-along).max(PASS_THROUGH_MIN_DISTANCE))
     }
 
-    /// The distance from `camera` to the point it looks at, which sizes
-    /// what is drawn at the ground resolution of the view (the heatmap's
-    /// kernels): to the measured point while it lies near the view ray
-    /// ([`SampleDistance::Near`]); once a drag took it off the ray, the
-    /// distance it had when it arrived ([`SampleDistance::Moved`]), unless a
-    /// programmatic move came since; else to where the view ray meets the
-    /// ellipsoid. A tilt turns about the measured point and a pan keeps the
-    /// distance it arrived with, so neither changes it.
-    ///
-    /// `None` when the view ray meets neither.
-    pub fn view_target_distance(&self, camera: &Transform) -> Option<f64> {
-        match self.zoom_distance(camera) {
-            Some(SampleDistance::Near(along)) => return Some(along),
-            Some(SampleDistance::Moved(arrived)) if self.sample_since_move => {
-                return Some(arrived);
-            }
-            _ => {}
-        }
-        let (_, distance) = crate::calc_camera_target_and_distance(camera, WGS84_64)?;
-        distance.is_finite().then_some(distance)
-    }
-
     /// The distance to the measured surface a zoom from `camera` scales
     /// with: to the sample's point while it lies near the view ray; once a
     /// move since the sample took it off or past the camera, the distance it
@@ -1791,95 +1769,5 @@ mod test {
         };
         let altitude = flight.get_altitude(&Transform::default(), &frustum, &controller);
         assert_abs_diff_eq!(altitude, 1234.);
-    }
-
-    /// A camera `height` m above the ellipsoid on the equator at lng 0,
-    /// looking straight down, and the equator's radius there.
-    fn camera_above_equator(height: f64) -> (Transform, f64) {
-        let radius = WGS84_64.a;
-        let camera = Transform::from_xyz(radius + height, 0., 0.).looking_at(Vec3::ZERO, Vec3::Z);
-        (camera, radius)
-    }
-
-    #[test]
-    fn view_target_distance_without_a_sample_meets_the_ellipsoid() {
-        let (camera, _) = camera_above_equator(5000.);
-        let controller = CameraController::default();
-        assert_abs_diff_eq!(
-            controller.view_target_distance(&camera).unwrap(),
-            5000.,
-            epsilon = 1e-3
-        );
-    }
-
-    #[test]
-    fn view_target_distance_is_none_when_the_view_ray_meets_nothing() {
-        let (camera, radius) = camera_above_equator(5000.);
-        let away = Transform::from_translation(camera.translation)
-            .looking_at(Vec3::new(2. * radius, 0., 0.), Vec3::Z);
-        assert_eq!(CameraController::default().view_target_distance(&away), None);
-    }
-
-    #[test]
-    fn view_target_distance_measures_to_a_sample_on_the_view_ray() {
-        // Terrain 1,000 m high under a camera 5,000 m above the ellipsoid.
-        let (camera, radius) = camera_above_equator(5000.);
-        let mut controller = CameraController::default();
-        controller.set_terrain_sample(Some(Vec3::new(radius + 1000., 0., 0.)), &camera);
-        assert_abs_diff_eq!(
-            controller.view_target_distance(&camera).unwrap(),
-            4000.,
-            epsilon = 1e-3
-        );
-    }
-
-    #[test]
-    fn view_target_distance_keeps_through_a_tilt_about_the_sample() {
-        let (camera, radius) = camera_above_equator(5000.);
-        let point = Vec3::new(radius + 1000., 0., 0.);
-        let mut controller = CameraController::default();
-        controller.set_terrain_sample(Some(point), &camera);
-        // Tilted 80 degrees from straight down about the measured point: the
-        // view ray now meets the ellipsoid far beyond it.
-        for degrees in [30., 60., 80.] {
-            let turn = navara_math::Quat::from_rotation_y(f64::to_radians(degrees));
-            let tilted = Transform::from_translation(point + turn * (camera.translation - point))
-                .looking_at(point, Vec3::Z);
-            assert_abs_diff_eq!(
-                controller.view_target_distance(&tilted).unwrap(),
-                4000.,
-                epsilon = 1e-3
-            );
-        }
-    }
-
-    #[test]
-    fn view_target_distance_keeps_the_sample_s_distance_through_a_pan() {
-        let (camera, radius) = camera_above_equator(5000.);
-        let mut controller = CameraController::default();
-        controller.set_terrain_sample(Some(Vec3::new(radius + 1000., 0., 0.)), &camera);
-        // A drag moved the camera sideways, off the measured point.
-        let panned = Transform::from_translation(camera.translation + Vec3::new(0., 2000., 0.))
-            .looking_at(Vec3::new(0., 2000., 0.), Vec3::Z);
-        assert_abs_diff_eq!(
-            controller.view_target_distance(&panned).unwrap(),
-            4000.,
-            epsilon = 1e-3
-        );
-    }
-
-    #[test]
-    fn view_target_distance_meets_the_ellipsoid_after_a_programmatic_move() {
-        let (camera, radius) = camera_above_equator(5000.);
-        let mut controller = CameraController::default();
-        controller.set_terrain_sample(Some(Vec3::new(radius + 1000., 0., 0.)), &camera);
-        // `setCamera` took the camera elsewhere: the sample's distance says
-        // nothing of where it is now.
-        controller.engine_moved_camera();
-        let (moved, _) = camera_above_equator(20_000.);
-        let moved = Transform::from_translation(moved.translation + Vec3::new(0., 2000., 0.))
-            .looking_at(Vec3::new(0., 2000., 0.), Vec3::Z);
-        let distance = controller.view_target_distance(&moved).unwrap();
-        assert!((distance - 20_000.).abs() < 1., "{distance}");
     }
 }

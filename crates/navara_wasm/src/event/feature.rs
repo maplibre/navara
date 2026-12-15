@@ -15,8 +15,7 @@ use crate::{
 use navara_wasm_types::{
     Aabb, BillboardMaterial, BoundingSphere, CRS, HeatmapMaterial, ModelMaterial, PointMaterial,
     PolygonMaterial, PolylineMaterial, ScatterMaterial, TextMaterial,
-    polygon::TransferablePolygonBatchedFeature,
-    polyline::TransferablePolylineBatchedFeature,
+    polygon::TransferablePolygonBatchedFeature, polyline::TransferablePolylineBatchedFeature,
 };
 
 #[wasm_bindgen]

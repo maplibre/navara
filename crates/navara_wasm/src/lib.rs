@@ -1065,13 +1065,12 @@ impl Core {
         self.app.get_zoom_level(tile_size_px)
     }
 
-    /// Distance in meters from the camera to the point it looks at: the
-    /// terrain measured at the view center, else the ellipsoid; `undefined`
-    /// when there is neither. It stays constant while a tilt turns the camera
-    /// about that point and while a pan moves it. See
-    /// `navara_ecs::App::get_camera_target_distance`.
+    /// Distance in meters from the camera to the drawn surface at the center
+    /// of the view, the one `getSurfaceZoomLevel` takes its zoom from:
+    /// constant while a user's drag or tilt holds the height of the surface
+    /// it started on. Returns `undefined` where the view ray meets no surface.
     #[wasm_bindgen(js_name = getCameraTargetDistance)]
-    pub fn get_camera_target_distance(&mut self) -> Option<FloatType> {
+    pub fn get_camera_target_distance(&self) -> Option<FloatType> {
         self.app.get_camera_target_distance()
     }
 
