@@ -245,8 +245,10 @@ differences into a sum at ECEF magnitude, as with `u_rteOne`.
 `PackedObjects::evaluate` is the same rule on the CPU (`getPosition`); keep
 the two in step.
 
-Without `EXT_color_buffer_float` there is no RT: `NVR_MO_DIRECT` makes
-`nvr_motionPose` run `nvr_moEvaluate` per vertex instead.
+The RT needs `EXT_color_buffer_float`. Without it
+`MovingObjectEvaluation` throws, and the motion logs the error and has no
+source, as when the samples exceed the texture size: its targets draw their
+own instances.
 
 `chunks/sampled_position_motion_pars_vertex.glsl` is the source's
 `nvr_motionPose`: it reads the state of the object, and builds the axes from

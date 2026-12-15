@@ -4,7 +4,6 @@ import { describe, expect, it, vi } from "vitest";
 
 import {
   MovingObjectEvaluation,
-  movingObjectCacheKey,
   movingObjectDefines,
   textureRows,
 } from "./evaluation";
@@ -56,20 +55,17 @@ describe("MovingObjectEvaluation", () => {
     expect(() => new MovingObjectEvaluation(sampleSet(8, 5), r)).not.toThrow();
   });
 
-  it("evaluates per vertex without float render targets", () => {
+  it("refuses a device without float render targets, at creation", () => {
     const { renderer: r } = renderer(4096, false);
-    const evaluation = new MovingObjectEvaluation(sampleSet(3, 6), r);
-    expect(evaluation.direct).toBe(true);
-    expect(evaluation.uniforms.nvr_moState0.value).toBeNull();
-    evaluation.setTime(2_000_000);
-    evaluation.render(r);
-    expect(r.render).not.toHaveBeenCalled();
+    expect(() => new MovingObjectEvaluation(sampleSet(3, 6), r)).toThrow(
+      /cannot render to float textures \(EXT_color_buffer_float\)/,
+    );
   });
 
   it("renders the state once per change of time, into a target one texel per object", () => {
     const { renderer: r, calls } = renderer(4096, true);
     const evaluation = new MovingObjectEvaluation(sampleSet(5000, 6), r);
-    const state = evaluation.uniforms.nvr_moState0.value as {
+    const state = evaluation.stateUniforms.nvr_moState0.value as {
       image: { width: number; height: number };
     };
     expect(state.image).toMatchObject({ width: 4096, height: 2 });
@@ -109,19 +105,15 @@ describe("MovingObjectEvaluation", () => {
 
 describe("movingObjectDefines", () => {
   it("searches deep enough for the longest sample list", () => {
-    expect(movingObjectDefines(sampleSet(1, 1, 1), false)).toEqual({
+    expect(movingObjectDefines(sampleSet(1, 1, 1))).toEqual({
       NVR_MO_SEARCH_STEPS: 2,
     });
-    expect(movingObjectDefines(sampleSet(1, 1, 482), true)).toEqual({
+    expect(movingObjectDefines(sampleSet(1, 1, 482))).toEqual({
       NVR_MO_SEARCH_STEPS: 10,
-      NVR_MO_DIRECT: 1,
     });
     // ceil(log2(n)) halvings take a range of n samples down to one.
     for (const n of [2, 3, 4, 5, 8, 9, 1000]) {
-      const steps = movingObjectDefines(
-        sampleSet(1, 1, n),
-        false,
-      ).NVR_MO_SEARCH_STEPS;
+      const steps = movingObjectDefines(sampleSet(1, 1, n)).NVR_MO_SEARCH_STEPS;
       let range = n;
       let used = 0;
       while (range > 1) {
@@ -130,14 +122,6 @@ describe("movingObjectDefines", () => {
       }
       expect(steps).toBeGreaterThanOrEqual(used);
     }
-  });
-
-  it("keys programs apart when their search depth or path differs", () => {
-    const key = (max: number, direct: boolean) =>
-      movingObjectCacheKey(movingObjectDefines(sampleSet(1, 1, max), direct));
-    expect(key(2, true)).not.toBe(key(1000, true));
-    expect(key(2, true)).not.toBe(key(2, false));
-    expect(key(3, true)).toBe(key(4, true));
   });
 
   it("counts the rows of a texture", () => {

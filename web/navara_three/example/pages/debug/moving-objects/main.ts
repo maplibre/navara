@@ -13,7 +13,6 @@ import {
   type DefaultDescriptions,
 } from "@navaramap/three-default-plugin";
 import { CZMLPlugin } from "@navaramap/three-plugins";
-import type { WebGLRenderer } from "three";
 import { Pane } from "tweakpane";
 
 import { TILE_DATASETS } from "../../../helpers/constants";
@@ -84,15 +83,6 @@ const run = async () => {
   view.addPlugin(czml);
   await view.init();
   view.registerMesh("chunkless", ChunklessMeshDesc);
-  if (params.get("direct") === "1") {
-    // Debug only: the view keeps its renderer private.
-    const renderer = (view as unknown as { _renderer: WebGLRenderer })
-      ._renderer;
-    const extensions = renderer.extensions;
-    const has = extensions.has.bind(extensions);
-    extensions.has = (name: string) =>
-      name === "EXT_color_buffer_float" ? false : has(name);
-  }
   const scene = defaultPlugin.addDefaultPhotorealScene();
   scene.sun.update({ sun: { castShadow: true, shadowFar: 2000 } });
   view.atmosphere.date = new Date("2026-01-01T06:00:00Z");

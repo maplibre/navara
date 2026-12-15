@@ -25,16 +25,20 @@ const SAMPLE_TEXELS = 3;
 /** RGBA texels per object in `recordTexels`. */
 const RECORD_TEXELS = 2;
 
-/** Uniforms every material drawing moving objects binds. */
+/** Uniforms of the evaluation pass. */
 export type MovingObjectUniforms = {
-  nvr_moSamples: { value: Texture | null };
-  nvr_moRecords: { value: Texture | null };
+  nvr_moSamples: { value: Texture };
+  nvr_moRecords: { value: Texture };
   /** Seconds since the epoch: the f32 high half and the rest. */
   nvr_moTimeHigh: { value: number };
   nvr_moTimeLow: { value: number };
   nvr_moOne: { value: number };
-  nvr_moState0: { value: Texture | null };
-  nvr_moState1: { value: Texture | null };
+};
+
+/** Uniforms of a vertex shader that reads the evaluated state. */
+export type MovingObjectStateUniforms = {
+  nvr_moState0: { value: Texture };
+  nvr_moState1: { value: Texture };
 };
 
 /** Rows of a texture holding `texels` texels, `width` per row. */
@@ -42,29 +46,14 @@ export function textureRows(texels: number, width: number): number {
   return Math.max(1, Math.ceil(texels / width));
 }
 
-/**
- * Defines of a shader that reads moving objects: the search depth, and
- * `NVR_MO_DIRECT` when the state is evaluated per vertex instead of read
- * from the evaluation targets.
- */
+/** Defines of the evaluation pass: the depth of its search of the samples. */
 export function movingObjectDefines(
   set: MovingObjectSampleSet,
-  direct: boolean,
 ): Record<string, number> {
-  const defines: Record<string, number> = {
+  return {
     NVR_MO_SEARCH_STEPS:
       Math.ceil(Math.log2(Math.max(2, set.maxSampleCount))) + 1,
   };
-  if (direct) defines.NVR_MO_DIRECT = 1;
-  return defines;
-}
-
-/** Program cache key suffix: every define of {@link movingObjectDefines}. */
-export function movingObjectCacheKey(defines: Record<string, number>): string {
-  return Object.entries(defines)
-    .map(([k, v]) => `${k}=${v}`)
-    .sort()
-    .join("|");
 }
 
 function floatTexture(
@@ -87,16 +76,15 @@ function floatTexture(
 /**
  * The sample and record textures of a sample set, and the evaluation pass
  * that writes each object's state for the current time into two float
- * targets, one texel per object. Without float render targets
- * (`EXT_color_buffer_float`) there is no pass: readers evaluate per vertex.
+ * targets, one texel per object.
  */
 export class MovingObjectEvaluation {
   readonly uniforms: MovingObjectUniforms;
-  readonly direct: boolean;
-  private target?: WebGLRenderTarget;
-  private scene?: Scene;
+  readonly stateUniforms: MovingObjectStateUniforms;
+  private target: WebGLRenderTarget;
+  private scene: Scene;
   private camera = new OrthographicCamera();
-  private material?: RawShaderMaterial;
+  private material: RawShaderMaterial;
   private stale = true;
 
   constructor(
@@ -115,7 +103,11 @@ export class MovingObjectEvaluation {
       );
     }
 
-    this.direct = !renderer.extensions.has("EXT_color_buffer_float");
+    if (!renderer.extensions.has("EXT_color_buffer_float")) {
+      throw new Error(
+        "sampledPositions: this device cannot render to float textures (EXT_color_buffer_float), which the motion evaluates into",
+      );
+    }
     this.uniforms = {
       nvr_moSamples: {
         value: floatTexture(
@@ -134,10 +126,7 @@ export class MovingObjectEvaluation {
       nvr_moTimeHigh: { value: 0 },
       nvr_moTimeLow: { value: 0 },
       nvr_moOne: { value: 1 },
-      nvr_moState0: { value: null },
-      nvr_moState1: { value: null },
     };
-    if (this.direct) return;
 
     const targetWidth = Math.min(width, Math.max(1, set.objectCount));
     this.target = new WebGLRenderTarget(
@@ -153,14 +142,16 @@ export class MovingObjectEvaluation {
         generateMipmaps: false,
       },
     );
-    this.uniforms.nvr_moState0.value = this.target.textures[0];
-    this.uniforms.nvr_moState1.value = this.target.textures[1];
+    this.stateUniforms = {
+      nvr_moState0: { value: this.target.textures[0] },
+      nvr_moState1: { value: this.target.textures[1] },
+    };
 
     this.material = new RawShaderMaterial({
       glslVersion: GLSL3,
       vertexShader: EvaluateVertex,
       fragmentShader: EvaluateFragment,
-      defines: movingObjectDefines(set, false),
+      defines: movingObjectDefines(set),
       uniforms: {
         ...this.uniforms,
         nvr_moObjectCount: { value: set.objectCount },
@@ -194,7 +185,7 @@ export class MovingObjectEvaluation {
 
   /** Writes the state for the current time, once per change of time. */
   render(renderer: WebGLRenderer): void {
-    if (!this.stale || !this.target || !this.scene) return;
+    if (!this.stale) return;
     this.stale = false;
     const previous = renderer.getRenderTarget();
     renderer.setRenderTarget(this.target);
@@ -203,11 +194,11 @@ export class MovingObjectEvaluation {
   }
 
   dispose(): void {
-    this.uniforms.nvr_moSamples.value?.dispose();
-    this.uniforms.nvr_moRecords.value?.dispose();
-    this.target?.dispose();
-    this.material?.dispose();
-    for (const child of this.scene?.children ?? []) {
+    this.uniforms.nvr_moSamples.value.dispose();
+    this.uniforms.nvr_moRecords.value.dispose();
+    this.target.dispose();
+    this.material.dispose();
+    for (const child of this.scene.children) {
       (child as Mesh).geometry.dispose();
     }
   }

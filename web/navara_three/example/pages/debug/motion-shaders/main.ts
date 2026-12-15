@@ -45,12 +45,6 @@ await view.init();
 view.registerMesh("material", MaterialMeshDesc);
 // Debug only: the view keeps its renderer private.
 const renderer = (view as unknown as { _renderer: WebGLRenderer })._renderer;
-if (params.get("direct") === "1") {
-  const extensions = renderer.extensions;
-  const has = extensions.has.bind(extensions);
-  extensions.has = (name: string) =>
-    name === "EXT_color_buffer_float" ? false : has(name);
-}
 const shaderErrors: string[] = [];
 renderer.debug.onShaderError = (gl, program, vertex, fragment) => {
   shaderErrors.push(
@@ -246,8 +240,6 @@ const LABELS: Record<MaterialName, string> = {
 const panel = {
   material: "standard" as MaterialName,
   status: "",
-  path:
-    params.get("direct") === "1" ? "per vertex (?direct=1)" : "evaluation pass",
 };
 const describe = () => {
   if (state.refusal) return `refused:\n${state.refusal}`;
@@ -271,7 +263,6 @@ pane
     pane.refresh();
   });
 pane.addBinding(panel, "status", { readonly: true, multiline: true, rows: 4 });
-pane.addBinding(panel, "path", { readonly: true });
 pane.addBinding(state, "shadow").on("change", ({ value }) => setShadow(value));
 pane
   .addBinding(state, "expectedMarks", { label: "expected places" })
@@ -292,8 +283,7 @@ pane.refresh();
 requestAnimationFrame(tick);
 
 /**
- * The program three last drew `material` with: whether the motion patched it
- * and whether it evaluates the objects per vertex.
+ * The program three last drew `material` with: whether the motion patched it.
  */
 function programOf(material: Material | undefined) {
   const program = material
@@ -305,8 +295,7 @@ function programOf(material: Material | undefined) {
     : undefined;
   if (!program) return null;
   return {
-    moved: program.cacheKey.includes("sampledPositions|"),
-    direct: program.cacheKey.includes("NVR_MO_DIRECT"),
+    moved: program.cacheKey.includes("|sampledPositions"),
   };
 }
 

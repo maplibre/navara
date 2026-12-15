@@ -1,29 +1,18 @@
 // MotionShader.vertex of sampledPositions: an object's pose read from the
-// evaluation pass's targets, or evaluated here under NVR_MO_DIRECT, where
-// float render targets are missing.
+// evaluation pass's targets, one texel per object.
 
-#ifdef NVR_MO_DIRECT
-    #include "moving_object_pars.glsl"
-#else
-    uniform highp sampler2D nvr_moState0;
-    uniform highp sampler2D nvr_moState1;
-#endif
+uniform highp sampler2D nvr_moState0;
+uniform highp sampler2D nvr_moState1;
 // 1: face the heading of the segment; 0: face nvr_moFixedHeading.
 uniform float nvr_moHeadingMode;
 // Radians clockwise from north.
 uniform float nvr_moFixedHeading;
 
 bool nvr_motionPose(int object, out vec3 positionHigh, out vec3 positionLow, out mat3 axes) {
-    vec4 state0;
-    vec4 state1;
-#ifdef NVR_MO_DIRECT
-    nvr_moEvaluate(object, state0, state1);
-#else
     int width = textureSize(nvr_moState0, 0).x;
     ivec2 coord = ivec2(object % width, object / width);
-    state0 = texelFetch(nvr_moState0, coord, 0);
-    state1 = texelFetch(nvr_moState1, coord, 0);
-#endif
+    vec4 state0 = texelFetch(nvr_moState0, coord, 0);
+    vec4 state1 = texelFetch(nvr_moState1, coord, 0);
     positionHigh = state0.xyz;
     positionLow = state1.xyz;
     // Up is the WGS84 ellipsoid normal (a^2 and b^2 below).

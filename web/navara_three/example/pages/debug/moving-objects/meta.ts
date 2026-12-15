@@ -13,10 +13,8 @@ export default {
     "web/navara_three_plugins/src/CZMLPlugin/**",
   ],
   lookFor:
-    "Objects circling Tokyo Station move as the time slider plays: one `sampledPositions` motion moves a car mesh, a lantern mesh and the walkers' mesh, each taking the objects of its `kind`. Each faces the way it moves and casts a shadow, a click picks the object's id, and `?direct=1` draws the same positions without the evaluation pass.",
+    "Objects circling Tokyo Station move as the time slider plays: one `sampledPositions` motion moves a car mesh, a lantern mesh and the walkers' mesh, each taking the objects of its `kind`. Each faces the way it moves and casts a shadow, and a click picks the object's id.",
   params: {
-    direct:
-      "`1` hides EXT_color_buffer_float from the view, so the objects are evaluated per vertex.",
     n: "Number of objects (default 2000).",
     target:
       "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders`, `planes`, or `chunkless`, a `ShaderMaterial` that projects through `modelViewMatrix` and `instanceMatrix` itself, with only the chunks `setupMaterialForMRT` adds (`<common>` and logarithmic depth).",

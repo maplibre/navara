@@ -88,7 +88,7 @@ An object is shown from its first sample to its last, and only within its [`avai
 
 Positions are taken as given: an object is not placed on the terrain.
 
-When the samples of all objects are more than the GPU can hold, an error is logged and the targets draw their own `children`.
+When the samples of all objects are more than the GPU can hold, or the device cannot render to float textures (`EXT_color_buffer_float`), an error is logged and the targets draw their own `children`.
 
 ## Properties
 

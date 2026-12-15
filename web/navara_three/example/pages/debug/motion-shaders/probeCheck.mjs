@@ -1,14 +1,12 @@
 // Checks the probe page `debug/motion-shaders` on the GPU: every three
 // material a mesh is drawn with, and the docs' minimal ShaderMaterial, moved
-// by a `sampledPositions` motion, on the evaluation pass and on the
-// per-vertex path (`?direct=1`):
+// by a `sampledPositions` motion:
 //
 // 1. Every `ShaderLib` entry is a material the page selects or one it lists,
 //    with the reason, as drawn by no moved mesh, so a new entry fails here.
 // 2. No program fails to compile or link, and the page logs no error and no
 //    failed request. The programs three last drew the boxes' material and the
-//    shadow pass's depth material with are both the motion's, and each
-//    evaluates per vertex exactly on `?direct=1`.
+//    shadow pass's depth material with are both the motion's.
 // 3. A material the motion accepts draws one box per object: the pixels that
 //    differ from the empty view form exactly 3 blobs, each longer east-west
 //    than north-south and centred within half a box width of where its box
@@ -28,7 +26,7 @@
 // Exit: 0 pass, 1 findings, 2 a usage or tool error, or nothing it could
 // judge (no blob compared, or a view that never went idle).
 //
-// Faults planted by hand, each seen failing here (exit 1), on both paths:
+// Faults planted by hand, each seen failing here (exit 1):
 // - the translation of `nvr_motionModelViewMatrix` set to zero in
 //   `instanceMotion.ts`: every drawn material places no box (3);
 // - a GLSL syntax error in the motion's setup: a shader error for every
@@ -37,9 +35,7 @@
 //   where they were (3);
 // - `* own` dropped from `nvr_motionInstanceMatrix`: every box is drawn at
 //   its object instead of ahead of it (3);
-// - `castShadow` off on the boxes: the shadow pass draws nothing (2);
-// - the page's `?direct=1` override removed: the per-vertex run finds
-//   programs that do not evaluate per vertex (2).
+// - `castShadow` off on the boxes: the shadow pass draws nothing (2).
 //
 // test: none, a page check run by hand against a dev server (navara-page-testing).
 /* global console, process, window */
@@ -156,13 +152,11 @@ function match(found, expected) {
   });
 }
 
-async function checkPath(browser, direct) {
-  const path = `direct=${direct}`;
-  const opened = await openPage(
-    browser,
-    `${origin}/debug-motion-shaders?direct=${direct}`,
-    { waitFor: "probe" },
-  );
+async function checkPage(browser) {
+  const path = "debug-motion-shaders";
+  const opened = await openPage(browser, `${origin}/${path}`, {
+    waitFor: "probe",
+  });
   const { page } = opened;
   const probe = (expression, ...args) =>
     page.evaluate(
@@ -205,7 +199,7 @@ async function checkPath(browser, direct) {
       console.log(`${path}: not run, the empty view never went idle`);
       return;
     }
-    const base = await capture(page, `${path.replace("=", "-")}-empty`);
+    const base = await capture(page, `${path}-empty`);
 
     for (const name of first.materials) {
       const label = `${path} ${name}`;
@@ -248,10 +242,6 @@ async function checkPath(browser, direct) {
         if (!program?.moved) {
           findings.push(
             `${label}: the ${pass} pass ${program ? "drew an unmoved program" : "drew nothing"}`,
-          );
-        } else if (program.direct !== (direct === "1")) {
-          findings.push(
-            `${label}: the ${pass} pass ${direct === "1" ? "does not evaluate" : "evaluates"} per vertex`,
           );
         }
       }
@@ -340,7 +330,7 @@ async function checkPath(browser, direct) {
 try {
   const browser = await launchBrowser();
   try {
-    for (const direct of ["0", "1"]) await checkPath(browser, direct);
+    await checkPage(browser);
   } finally {
     await browser.close();
   }

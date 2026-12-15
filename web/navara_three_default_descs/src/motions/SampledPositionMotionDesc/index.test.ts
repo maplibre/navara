@@ -25,16 +25,22 @@ vi.mock("@navaramap/three", async () => {
   };
 });
 
+const evaluation = vi.hoisted(() => ({ refuse: false }));
+
 vi.mock("./evaluation", () => ({
   MovingObjectEvaluation: class {
-    uniforms = {};
-    direct = false;
+    uniforms = { nvr_moSamples: { value: null }, nvr_moTimeHigh: { value: 0 } };
+    stateUniforms = {
+      nvr_moState0: { value: null },
+      nvr_moState1: { value: null },
+    };
+    constructor() {
+      if (evaluation.refuse) throw new Error("no float render targets");
+    }
     setTime(): void {}
     render(): void {}
     dispose(): void {}
   },
-  movingObjectCacheKey: () => "",
-  movingObjectDefines: () => ({}),
 }));
 
 vi.mock(
@@ -64,6 +70,28 @@ describe("SampledPositionMotionDesc.getPosition", () => {
 });
 
 describe("SampledPositionMotionDesc targets", () => {
+  it("hands its targets the evaluated state and the heading, not the samples", () => {
+    const bindMotion = vi.fn<(binding: MotionBinding | undefined) => void>();
+    const mesh = new MeshHandle({ id: "target", bindMotion } as never);
+    const ctx = { getRenderer: () => ({}), _getMeshes: () => [mesh] };
+    const desc = new SampledPositionMotionDesc({} as never, ctx as never, {
+      id: "motion",
+      sampledPositions: {
+        objects: [{ id: "a", times: [0, 1], positions: [0, 0, 0, 0, 0, 0] }],
+      },
+      targets: [mesh],
+    });
+    desc.onCreate();
+    const binding = bindMotion.mock.lastCall?.[0];
+    expect(Object.keys(binding?.shader.uniforms ?? {}).sort()).toEqual([
+      "nvr_moFixedHeading",
+      "nvr_moHeadingMode",
+      "nvr_moState0",
+      "nvr_moState1",
+      "nvr_motionVisible",
+    ]);
+  });
+
   it("runs a new filter only on replacement objects and skips it on time updates", () => {
     const bindMotion = vi.fn<(binding: MotionBinding) => void>();
     const mesh = new MeshHandle({ id: "target", bindMotion } as never);
@@ -94,5 +122,30 @@ describe("SampledPositionMotionDesc targets", () => {
     desc.onUpdateConfig({ sampledPositions: { time: 1 } });
     expect(filter).toHaveBeenCalledOnce();
     expect(bindMotion).toHaveBeenCalledTimes(2);
+  });
+
+  it("logs the evaluation's refusal and leaves its targets drawing their own children", () => {
+    evaluation.refuse = true;
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    try {
+      const bindMotion = vi.fn<(binding: MotionBinding | undefined) => void>();
+      const mesh = new MeshHandle({ id: "target", bindMotion } as never);
+      const ctx = { getRenderer: () => ({}), _getMeshes: () => [mesh] };
+      const desc = new SampledPositionMotionDesc({} as never, ctx as never, {
+        id: "motion",
+        sampledPositions: {
+          objects: [{ id: "a", times: [0, 1], positions: [0, 0, 0, 0, 0, 0] }],
+        },
+        targets: [mesh],
+      });
+      desc.onCreate();
+      expect(error).toHaveBeenCalledOnce();
+      expect(String(error.mock.calls[0][0])).toMatch(/no float render targets/);
+      expect(bindMotion.mock.calls).toEqual([[undefined]]);
+      expect(desc.getPosition("a")).toBeUndefined();
+    } finally {
+      evaluation.refuse = false;
+      error.mockRestore();
+    }
   });
 });

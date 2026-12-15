@@ -13,11 +13,7 @@ import {
 } from "@navaramap/three";
 import PoseVertex from "@shaders/glsl/chunks/sampled_position_motion_pars_vertex.glsl";
 
-import {
-  MovingObjectEvaluation,
-  movingObjectCacheKey,
-  movingObjectDefines,
-} from "./evaluation";
+import { MovingObjectEvaluation } from "./evaluation";
 
 /** An object whose position is sampled over time. */
 export type SampledPositionObject = {
@@ -165,13 +161,12 @@ export class SampledPositionMotionDesc extends MotionDesc<
     this.shownTime = timeMs(this.config.time);
     evaluation.setTime(this.shownTime);
 
-    const defines = movingObjectDefines(set, evaluation.direct);
     const source: MotionSource = {
       shader: {
         vertex: PoseVertex,
-        uniforms: { ...evaluation.uniforms, ...this.heading },
-        defines,
-        cacheKey: `sampledPositions|${movingObjectCacheKey(defines)}`,
+        uniforms: { ...evaluation.stateUniforms, ...this.heading },
+        defines: {},
+        cacheKey: "sampledPositions",
       },
       objects: Int32Array.from(objects, (_, index) => index),
       object: (index): MotionObject => {

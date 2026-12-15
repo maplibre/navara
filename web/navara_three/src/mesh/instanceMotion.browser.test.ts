@@ -49,11 +49,10 @@ import { applyInstanceMotion } from "./instanceMotion";
 // On a WebGL2 driver, what applyInstanceMotion makes of a moved mesh:
 // - every material a moved mesh can be drawn with, and the motion docs'
 //   minimal ShaderMaterial, compiles and links with the sampledPositions
-//   GLSL, evaluated by its pass or per vertex (NVR_MO_DIRECT), with and
-//   without modelMatrixIsLocal, under each G-buffer layout and depth mode,
-//   together with the depth material the motion draws its shadow with, and
-//   both programs hold the motion's vertex code (a refused shader would be
-//   compiled unmoved, without errors);
+//   GLSL, with and without modelMatrixIsLocal, under each G-buffer layout
+//   and depth mode, together with the depth material the motion draws its
+//   shadow with, and both programs hold the motion's vertex code (a refused
+//   shader would be compiled unmoved, without errors);
 // - the modelViewMatrix a moved vertex shader reads keeps the centimeter
 //   precision the motion docs claim for objects on the Earth's surface, read
 //   back from a float target against the offset computed in f64, around a
@@ -67,17 +66,17 @@ import { applyInstanceMotion } from "./instanceMotion";
 // Faults planted by hand (2026-12-15), each with the same result on
 // SwiftShader and on an Apple M2 Pro (ANGLE Metal):
 // - an undeclared identifier under NVR_MOTION_MODEL_LOCAL in the motion's
-//   GLSL: the 198 modelMatrixIsLocal cases fail, the others pass;
-// - an undeclared identifier in moving_object_pars.glsl, included only
-//   under NVR_MO_DIRECT: the 198 per-vertex cases fail;
+//   GLSL: the 99 modelMatrixIsLocal cases fail, the others pass;
+// - an undeclared identifier in the sampledPositions pose GLSL: all 198
+//   cases fail;
 // - an undeclared identifier under a define set on the motion's depth
-//   material alone: all 396 cases fail, so each case compiles the shadow;
-// - the renderer's shadow map turned off: all 396 cases fail on the
+//   material alone: all 198 cases fail, so each case compiles the shadow;
+// - the renderer's shadow map turned off: all 198 cases fail on the
 //   programs check, the depth material never drawn;
-// - the motion refusing the depth shader (`vHighPrecisionZW`): all 396
+// - the motion refusing the depth shader (`vHighPrecisionZW`): all 198
 //   cases fail on the programs check, the shadow compiled unmoved;
 // - the offset from the camera taken as (high + low) - (camera high + low):
-//   the Tokyo scene fails (178 mm off);
+//   both scenes fail (178 mm and 163 mm off);
 // - the offset taken from the low halves alone, or with the high halves'
 //   difference negated: the scene next to the steps fails (113 km and
 //   227 km off), the Tokyo scene passes;
@@ -164,30 +163,21 @@ describe("the RTE split the camera is mocked with", () => {
   });
 });
 
-/** The binding of a sampledPositions motion, its textures left empty. */
-function sampledPositionsBinding(direct: boolean): MotionBinding {
+/** The binding of a sampledPositions motion, its state textures left empty. */
+function sampledPositionsBinding(): MotionBinding {
   return {
     motionId: "motion",
     shader: {
       vertex: `${SampledPositionPose}\n${VISIBILITY_GLSL}`,
       uniforms: {
-        nvr_moSamples: { value: null },
-        nvr_moRecords: { value: null },
-        nvr_moTimeHigh: { value: 0 },
-        nvr_moTimeLow: { value: 0 },
-        nvr_moOne: { value: 1 },
         nvr_moState0: { value: null },
         nvr_moState1: { value: null },
         nvr_moHeadingMode: { value: 1 },
         nvr_moFixedHeading: { value: 0 },
         nvr_motionVisible: { value: 1 },
       },
-      // Binary search steps over the samples of the object with the most.
-      defines: {
-        NVR_MO_SEARCH_STEPS: 2,
-        ...(direct ? { NVR_MO_DIRECT: 1 } : {}),
-      },
-      cacheKey: `sampledPositions|${direct ? "direct" : "pass"}`,
+      defines: {},
+      cacheKey: "sampledPositions",
     },
     objects: Int32Array.from([0, 1]),
     object: (index) => ({ id: index, properties: {} }),
@@ -250,11 +240,6 @@ const DEPTH_MODES = {
   logarithmic: { logarithmicDepthBuffer: true },
   standard: {},
 } satisfies Record<string, WebGLRendererParameters>;
-
-const PATHS = {
-  "evaluation pass": false,
-  "per vertex": true,
-};
 
 const MODEL = {
   "instance matrix alone": false,
@@ -497,52 +482,47 @@ describe("a moved mesh compiles", () => {
     afterAll(() => target?.renderer.dispose());
 
     describe.each(Object.entries(GBUFFER_LAYOUTS))("%s", (_, layout) => {
-      describe.each(Object.entries(PATHS))("%s", (_, direct) => {
-        describe.each(Object.entries(MODEL))("%s", (_, modelMatrixIsLocal) => {
-          it.skipIf(!target).each(Object.keys(MATERIALS))(
-            "%s, with its shadow",
-            (name) => {
-              if (!target) return;
-              const { renderer, errors } = target;
-              errors.length = 0;
-              const material = MATERIALS[name]();
-              material.defines = {
-                ...material.defines,
-                ...computeGBufferDefines(resolveGBufferOptions(layout)),
-              };
-              const geometry = new BoxGeometry();
-              const mesh = new InstancedMesh(geometry, material, 2);
-              mesh.castShadow = true;
-              const binding = sampledPositionsBinding(direct);
-              const undo = applyInstanceMotion([mesh], binding, {
-                radius: 1,
-                modelMatrixIsLocal,
-              });
-              const depth = mesh.customDepthMaterial;
-              const light = new DirectionalLight();
-              light.castShadow = true;
-              light.shadow.mapSize.set(16, 16);
-              light.position.set(0, 10, 0);
-              const camera = new PerspectiveCamera();
-              camera.position.set(0, 0, 5);
-              // A draw makes three link the programs (the shadow's in its
-              // shadow pass) and check their logs.
-              renderer.render(
-                new Scene().add(mesh, light, light.target),
-                camera,
-              );
-              const programs = [material, depth].map(
-                (drawn) => !!drawn && moved(renderer, drawn),
-              );
-              undo();
-              geometry.dispose();
-              material.dispose();
-              expect(errors.join("\n")).toBe("");
-              // Both programs carry the motion: the material's and its shadow's.
-              expect(programs).toEqual([true, true]);
-            },
-          );
-        });
+      describe.each(Object.entries(MODEL))("%s", (_, modelMatrixIsLocal) => {
+        it.skipIf(!target).each(Object.keys(MATERIALS))(
+          "%s, with its shadow",
+          (name) => {
+            if (!target) return;
+            const { renderer, errors } = target;
+            errors.length = 0;
+            const material = MATERIALS[name]();
+            material.defines = {
+              ...material.defines,
+              ...computeGBufferDefines(resolveGBufferOptions(layout)),
+            };
+            const geometry = new BoxGeometry();
+            const mesh = new InstancedMesh(geometry, material, 2);
+            mesh.castShadow = true;
+            const binding = sampledPositionsBinding();
+            const undo = applyInstanceMotion([mesh], binding, {
+              radius: 1,
+              modelMatrixIsLocal,
+            });
+            const depth = mesh.customDepthMaterial;
+            const light = new DirectionalLight();
+            light.castShadow = true;
+            light.shadow.mapSize.set(16, 16);
+            light.position.set(0, 10, 0);
+            const camera = new PerspectiveCamera();
+            camera.position.set(0, 0, 5);
+            // A draw makes three link the programs (the shadow's in its
+            // shadow pass) and check their logs.
+            renderer.render(new Scene().add(mesh, light, light.target), camera);
+            const programs = [material, depth].map(
+              (drawn) => !!drawn && moved(renderer, drawn),
+            );
+            undo();
+            geometry.dispose();
+            material.dispose();
+            expect(errors.join("\n")).toBe("");
+            // Both programs carry the motion: the material's and its shadow's.
+            expect(programs).toEqual([true, true]);
+          },
+        );
       });
     });
   });

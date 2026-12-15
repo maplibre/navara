@@ -14,8 +14,6 @@ export default {
   params: {
     material:
       "The material the boxes are drawn with when the page loads (default `standard`): a key of `MATERIALS` in `materialTarget.ts`.",
-    direct:
-      "`1` hides EXT_color_buffer_float from the view, so the objects are evaluated per vertex.",
   },
   evidenceFor: [],
 } satisfies DevPageMeta;
