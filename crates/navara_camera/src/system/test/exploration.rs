@@ -6,7 +6,8 @@
 //! or a few apart while the zoom of the one before still moves the camera, a
 //! pause past the spin inertia with buttons or fingers still down, a held
 //! right drag, a left drag (spin), two fingers down that swipe in
-//! parallel, pinch or stay still for a frame (touch gestures come only past a
+//! parallel, pinch (also past each other, which the touch input reads as a
+//! twist) or stay still for a frame (touch gestures come only past a
 //! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
 //! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
 //! that looks at its target and ends, and `enableCollisionDetection`
@@ -662,7 +663,8 @@ struct Explorer {
     /// drag, or a swipe or twist written as the touch input reads it.
     turn_in_frame: bool,
     /// This frame moves two fingers, which the touch input may read as a
-    /// swipe that turns the camera.
+    /// swipe or a twist that turns the camera: in parallel, or past each
+    /// other.
     touch_turn_in_frame: bool,
     reach: Reach,
 }
@@ -1555,8 +1557,14 @@ impl Explorer {
                 if self.pivot.is_some() {
                     self.reach.pinch_in_gesture = true;
                 }
+                let apart = fingers[1].x - fingers[0].x;
                 fingers[0].x -= dx as f64;
                 fingers[1].x += dx as f64;
+                // Fingers that pass each other turn the line between them by
+                // half a turn, which the touch input reads as a twist.
+                if apart * (fingers[1].x - fingers[0].x) < 0. {
+                    self.touch_turn_in_frame = true;
+                }
                 self.fingers = Some(fingers);
                 // A pinch move carries the zoom's sample, unless a flight
                 // moves the camera.

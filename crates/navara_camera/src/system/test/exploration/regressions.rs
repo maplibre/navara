@@ -2,7 +2,7 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::{Nudge, Sample, Start, Surface, Zoom, run_case, run_case_with_spin};
+use super::{FRAME, Nudge, Sample, Start, Surface, Zoom, run_case, run_case_with_spin};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -270,4 +270,25 @@ fn a_translation_refused_at_the_floor_is_no_programmatic_move() {
         })
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Two fingers that pinch past each other turn the view: the touch input
+/// reads the frame they swap sides in as a half-turn twist, a tilt input,
+/// so a gesture motion starts with it (`gesture_motion_starts_with_a_turn`),
+/// also with a spin inertia of one frame, which has run out by the end of
+/// that frame. The fingers start 100 px apart and close by 30 px a pinch.
+#[test]
+fn a_pinch_past_the_other_finger_is_a_twist_that_starts_a_motion() {
+    let start = Start::Above {
+        height: 3.,
+        pitch: -41.,
+    };
+    run_case_with_spin(
+        start,
+        Surface::Ellipsoid,
+        false,
+        FRAME as f32,
+        &[TouchPinch(-15); 4],
+    )
+    .unwrap();
 }
