@@ -17,6 +17,7 @@ describe("MATERIAL_KEYS", () => {
       "polygon",
       "polyline",
       "point",
+      "heatmap",
       "billboard",
       "text",
       "scatter",

@@ -417,6 +417,7 @@ impl TranslateAnchor {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Appearance {
     Point(PointMaterial),
+    Heatmap(HeatmapMaterial),
     Billboard(BillboardMaterial),
     Text(TextMaterial),
     Polyline(PolylineMaterial),
@@ -430,6 +431,9 @@ impl Appearance {
     pub fn set(&mut self, appearance: &Appearance) {
         match (self, appearance) {
             (Appearance::Point(dist), Appearance::Point(src)) => {
+                *dist = src.clone();
+            }
+            (Appearance::Heatmap(dist), Appearance::Heatmap(src)) => {
                 *dist = src.clone();
             }
             (Appearance::Billboard(dist), Appearance::Billboard(src)) => {
@@ -467,6 +471,42 @@ impl Appearance {
             }
         }
         ModelMaterial::default()
+    }
+}
+
+/// A heatmap of the layer's points, as MapLibre's `heatmap` layer: each
+/// point adds a Gaussian kernel to the layer's density, and the density is
+/// colored through a color ramp. The ramp itself (`colorMap`) is owned by the
+/// frontend, which draws the density.
+#[derive(Debug, Clone, PartialEq, Component)]
+pub struct HeatmapMaterial {
+    pub show: bool,
+    /// Radius of influence in screen pixels, measured face-on at the kernel's
+    /// own depth (`heatmap-radius`); a kernel spans about twice this. Default
+    /// `30.0`.
+    pub radius: f32,
+    /// How much one point contributes to the density (`heatmap-weight`).
+    /// Default `1.0`.
+    pub weight: f32,
+    /// Multiplier of every kernel (`heatmap-intensity`). Default `1.0`.
+    pub intensity: f32,
+    /// Opacity of the colored density (`heatmap-opacity`). Default `1.0`.
+    pub opacity: f32,
+    /// Source geometry types whose vertices become kernels. Default
+    /// [`SourceGeometryType::Point`] only.
+    pub geometry_types: Vec<SourceGeometryType>,
+}
+
+impl Default for HeatmapMaterial {
+    fn default() -> Self {
+        Self {
+            show: true,
+            radius: 30.0,
+            weight: 1.0,
+            intensity: 1.0,
+            opacity: 1.0,
+            geometry_types: vec![SourceGeometryType::Point],
+        }
     }
 }
 
@@ -548,6 +588,10 @@ pub struct PointMaterial {
     pub effect_ids: Option<Vec<String>>,
     pub emissive_intensity: Option<f32>,
     pub emissive_color: Option<u32>,
+    /// Set when these points are the kernels of a [`HeatmapMaterial`]
+    /// appearance (see [`PointMaterial::from_heatmap`]); the frontend then
+    /// draws them into the layer's density instead of as sprites.
+    pub heatmap: Option<HeatmapMaterial>,
 }
 
 impl Default for PointMaterial {
@@ -585,16 +629,54 @@ impl Default for PointMaterial {
             effect_ids: None,
             emissive_intensity: None,
             emissive_color: None,
+            heatmap: None,
         }
     }
 }
 
 impl PointMaterial {
+    /// The point material that carries a heatmap's kernels through the point
+    /// pipeline: one undecluttered point per kernel center, clamped to the
+    /// ground with no added height, as MapLibre's heatmap draws kernels at
+    /// the ground under each point.
+    pub fn from_heatmap(heatmap: &HeatmapMaterial) -> Self {
+        Self {
+            show: heatmap.show,
+            size: 1.0,
+            height: 0.0,
+            clamp_to_ground: true,
+            size_in_meters: false,
+            declutter: false,
+            placement: Placement::Point,
+            geometry_types: heatmap.geometry_types.clone(),
+            heatmap: Some(heatmap.clone()),
+            ..Default::default()
+        }
+    }
+
     pub fn update(&mut self, from: &PointMaterial, transform: &mut Transform) {
         if self.size != from.size {
             transform.scale = Vec3::splat(from.size as f64);
         }
         *self = from.clone();
+    }
+
+    /// Applies a layer's updated appearance when it is the kind these points
+    /// were built from: a point appearance to plain points, a heatmap
+    /// appearance to heatmap kernels. Returns whether it applied.
+    pub fn update_from_appearance(
+        &mut self,
+        appearance: &Appearance,
+        transform: &mut Transform,
+    ) -> bool {
+        match (appearance, &self.heatmap) {
+            (Appearance::Point(from), None) => self.update(from, transform),
+            (Appearance::Heatmap(from), Some(_)) => {
+                self.update(&PointMaterial::from_heatmap(from), transform)
+            }
+            _ => return false,
+        }
+        true
     }
 }
 
@@ -1728,6 +1810,55 @@ impl Default for TerrainMaterial {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layer's point and heatmap appearances both reach its point features,
+    /// so each update applies only to the points built from its own kind.
+    #[test]
+    fn point_and_heatmap_updates_apply_to_their_own_points_only() {
+        let heatmap = HeatmapMaterial {
+            radius: 60.0,
+            ..Default::default()
+        };
+        let mut kernels = PointMaterial::from_heatmap(&heatmap);
+        let mut markers = PointMaterial::default();
+        let mut transform = Transform::default();
+
+        let new_heatmap = Appearance::Heatmap(HeatmapMaterial {
+            radius: 10.0,
+            ..Default::default()
+        });
+        assert!(!markers.update_from_appearance(&new_heatmap, &mut transform));
+        assert!(kernels.update_from_appearance(&new_heatmap, &mut transform));
+        assert_eq!(kernels.heatmap.as_ref().map(|h| h.radius), Some(10.0));
+        assert_eq!(markers, PointMaterial::default());
+
+        let new_point = Appearance::Point(PointMaterial {
+            color: 0xff0000,
+            ..Default::default()
+        });
+        assert!(!kernels.update_from_appearance(&new_point, &mut transform));
+        assert!(kernels.heatmap.is_some(), "kernels stay a heatmap");
+        assert!(markers.update_from_appearance(&new_point, &mut transform));
+        assert_eq!(markers.color, 0xff0000);
+    }
+
+    /// Heatmap kernels are undecluttered points on the ground with no added
+    /// height, consuming the heatmap's geometry types.
+    #[test]
+    fn heatmap_points_are_clamped_undecluttered_kernels() {
+        let heatmap = HeatmapMaterial {
+            show: false,
+            geometry_types: vec![SourceGeometryType::Line],
+            ..Default::default()
+        };
+        let point = PointMaterial::from_heatmap(&heatmap);
+        assert!(point.clamp_to_ground);
+        assert_eq!(point.height, 0.0);
+        assert!(!point.declutter);
+        assert!(!point.show);
+        assert_eq!(point.geometry_types, vec![SourceGeometryType::Line]);
+        assert_eq!(point.heatmap, Some(heatmap));
+    }
 
     #[test]
     fn water_scale_round_trips_its_js_name() {

@@ -158,6 +158,30 @@ describe("createPaintEvaluators", () => {
     expect(Object.keys(evaluators)).toEqual(["line-color"]);
   });
 
+  it("leaves heatmap-color to the layer: it is a ramp over the density", () => {
+    const layer = {
+      id: "test",
+      type: "heatmap",
+      source: "test",
+      paint: {
+        "heatmap-weight": ["get", "w"],
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0,
+          "rgba(0, 0, 0, 0)",
+          1,
+          "red",
+        ],
+      },
+    } as StyleLayer;
+
+    const evaluators = createPaintEvaluators(layer, engine, "Point");
+
+    expect(Object.keys(evaluators)).toEqual(["heatmap-weight"]);
+  });
+
   it("should create evaluators for fill paint properties", () => {
     const layer: StyleLayer = {
       id: "test",
@@ -455,6 +479,18 @@ describe("toEvaluatedValue", () => {
     const result = toEvaluatedValue(layer, { "circle-radius": 8 });
 
     expect(result.size).toBe(16);
+  });
+
+  it("takes heatmap-radius and heatmap-weight as the kernel radius and weight", () => {
+    const layer: StyleLayer = { id: "test", type: "heatmap", source: "test" };
+
+    const result = toEvaluatedValue(layer, {
+      "heatmap-radius": 12,
+      "heatmap-weight": 0.25,
+      "heatmap-intensity": 3,
+    });
+
+    expect(result).toEqual({ radius: 12, weight: 0.25, show: true });
   });
 
   it("should default to alpha 1.0 for CSS color strings", () => {

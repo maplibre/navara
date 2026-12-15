@@ -27,6 +27,7 @@ export const SCALAR_DEFINE_SUFFIX: Record<BatchScalarSlotKey, string> = {
   anchor: "ANCHOR",
   offsetX: "OFFSET_X",
   offsetY: "OFFSET_Y",
+  weight: "WEIGHT",
   showOpacity: "SHOW_OPACITY",
   emissiveIntensity: "EMISSIVE_INTENSITY",
   outlineOpacity: "OUTLINE_OPACITY",

@@ -14,7 +14,14 @@ export type LayerLabel = {
   source: SourceDescription | undefined;
 };
 
-const VECTOR_STYLES = ["polygon", "polyline", "point", "billboard", "text"];
+const VECTOR_STYLES = [
+  "polygon",
+  "polyline",
+  "point",
+  "billboard",
+  "text",
+  "heatmap",
+];
 
 /** The last meaningful path segment of a URL (a tileset's folder name). */
 function pathName(url: string | undefined): string {

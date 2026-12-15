@@ -1065,6 +1065,15 @@ impl Core {
         self.app.get_zoom_level(tile_size_px)
     }
 
+    /// Distance in meters from the camera to the drawn surface at the center
+    /// of the view, the one `getSurfaceZoomLevel` takes its zoom from:
+    /// constant while a user's drag or tilt holds the height of the surface
+    /// it started on. Returns `undefined` where the view ray meets no surface.
+    #[wasm_bindgen(js_name = getCameraTargetDistance)]
+    pub fn get_camera_target_distance(&self) -> Option<FloatType> {
+        self.app.get_camera_target_distance()
+    }
+
     /// Web Mercator zoom level of the drawn surface at the center of the view:
     /// as `getZoomLevel`, measured to where the view ray meets the drawn
     /// terrain instead of the ellipsoid (from below the drawn ground, to the

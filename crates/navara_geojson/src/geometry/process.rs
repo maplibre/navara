@@ -132,6 +132,17 @@ fn process_geometry(
                     m.spacing,
                 );
             }
+            Appearance::Heatmap(m) => {
+                accumulate_point_rte(
+                    builder,
+                    geometry,
+                    GeometryAppearanceKind::Heatmap,
+                    0.0,
+                    &m.geometry_types,
+                    Placement::Point,
+                    0.0,
+                );
+            }
             Appearance::Billboard(m) => {
                 accumulate_point_rte(
                     builder,
@@ -195,7 +206,10 @@ fn accumulate_point_rte(
         Placement::Line => PointPlacement::Line,
         Placement::LineCenter => PointPlacement::LineCenter,
     };
-    let label = kind != GeometryAppearanceKind::Point;
+    let label = !matches!(
+        kind,
+        GeometryAppearanceKind::Point | GeometryAppearanceKind::Heatmap
+    );
     let line_anchors = placement.line_anchors(label);
     let add_line = |builder: &mut GeometryBuilder, ps: &[Position]| match line_anchors {
         LineAnchors::Vertices => add_vertices(builder, ps),
@@ -208,7 +222,11 @@ fn accumulate_point_rte(
         match polygon_anchors {
             PolygonAnchors::Vertices => {
                 for ring in rings {
-                    add_vertices(builder, ring_vertices(ring));
+                    if kind == GeometryAppearanceKind::Heatmap {
+                        add_vertices(builder, ring);
+                    } else {
+                        add_vertices(builder, ring_vertices(ring));
+                    }
                 }
             }
             PolygonAnchors::AlongRings => {
@@ -520,8 +538,8 @@ mod test {
         text::TextMarker,
     };
     use navara_material::{
-        Appearance, BillboardMaterial, PointMaterial, PolygonMaterial, PolylineMaterial,
-        TextMaterial,
+        Appearance, BillboardMaterial, HeatmapMaterial, PointMaterial, PolygonMaterial,
+        PolylineMaterial, TextMaterial,
     };
     use navara_parser::geojson::GeoJson;
     use navara_parser::line_placement::{PATH_META_STRIDE, PATH_SAMPLES};
@@ -1477,6 +1495,59 @@ mod test {
         let geoms: Vec<_> = geom_query.iter(app.world()).collect();
         assert_eq!(geoms.len(), 1);
         assert_eq!(geoms[0].coords.len(), 7);
+    }
+
+    #[test]
+    fn heatmap_counts_the_closing_vertex_of_polygon_rings() {
+        // standard: maplibre-gl-js circle_bucket.ts `addFeature`: every ring
+        // position is a kernel, the closing duplicate included. LineString has 3
+        // vertices; the polygon ring has 5 positions, all kernels.
+        let mut app = run_construct(
+            MIXED_LINE_AND_POLYGON,
+            vec![Appearance::Heatmap(HeatmapMaterial {
+                geometry_types: vec![
+                    SourceGeometryType::Point,
+                    SourceGeometryType::Line,
+                    SourceGeometryType::Polygon,
+                ],
+                ..Default::default()
+            })],
+        );
+
+        let mut geom_query = app
+            .world_mut()
+            .query_filtered::<&BatchedPointGeometry, With<PointMarker>>();
+        let geoms: Vec<_> = geom_query.iter(app.world()).collect();
+        assert_eq!(geoms.len(), 1);
+        assert_eq!(geoms[0].coords.len(), 8);
+    }
+
+    #[test]
+    fn heatmap_adds_no_kernel_to_close_an_open_ring() {
+        // A ring that does not repeat its first position (not RFC 7946, but
+        // accepted) gives one kernel per position, as MapLibre takes the
+        // positions as given; an empty ring gives none.
+        let geojson = r#"{
+    "type": "Feature",
+    "properties": {},
+    "geometry": { "type": "Polygon", "coordinates": [
+        [[0, 0], [0.01, 0], [0.01, 0.01], [0, 0.01]], []
+    ] }
+}"#;
+        let mut app = run_construct(
+            geojson,
+            vec![Appearance::Heatmap(HeatmapMaterial {
+                geometry_types: vec![SourceGeometryType::Polygon],
+                ..Default::default()
+            })],
+        );
+
+        let mut geom_query = app
+            .world_mut()
+            .query_filtered::<&BatchedPointGeometry, With<PointMarker>>();
+        let geoms: Vec<_> = geom_query.iter(app.world()).collect();
+        assert_eq!(geoms.len(), 1);
+        assert_eq!(geoms[0].coords.len(), 4);
     }
 
     #[test]

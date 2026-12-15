@@ -15,6 +15,7 @@ export const PAINT_SPECS_BY_TYPE = {
   "fill-extrusion": v8["paint_fill-extrusion"],
   line: v8.paint_line,
   circle: v8.paint_circle,
+  heatmap: v8.paint_heatmap,
   symbol: v8.paint_symbol,
   raster: v8.paint_raster,
   hillshade: v8.paint_hillshade,

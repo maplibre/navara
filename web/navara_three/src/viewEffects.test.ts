@@ -43,7 +43,7 @@ class TestLightDesc extends LightDesc {
   }
 }
 
-const RENDER_PASSES = ["skyEnvMap", "mrt", "transparent", "final"];
+const RENDER_PASSES = ["skyEnvMap", "mrt", "heatmap", "transparent", "final"];
 
 /**
  * A view past the step of `init()` that adds its own render passes, with

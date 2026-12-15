@@ -190,6 +190,7 @@ impl GeomBuf {
     fn new(kind: LayerParseKind) -> Self {
         match kind {
             LayerParseKind::Point
+            | LayerParseKind::Heatmap
             | LayerParseKind::Billboard
             | LayerParseKind::Text
             | LayerParseKind::Scatter => GeomBuf::Points {
@@ -824,6 +825,10 @@ impl<'a> MvtFeatureProcessor<'a> {
         }
         let (px, py) = self.converter.project_point(x, y);
         let coords = Vec3::new(px, py, 0.0 as FloatType);
+        let extent = self.converter.extent();
+        // heatmap: a vertex in the tile's buffer belongs
+        // to the neighbouring tile, which adds its kernel.
+        let inside_tile = (0.0..extent).contains(&x) && (0.0..extent).contains(&y);
         self.height_cache.clear();
         for i in 0..self.emitters.len() {
             let (index, emitter) = self.emitters[i];
@@ -831,6 +836,9 @@ impl<'a> MvtFeatureProcessor<'a> {
             // the whole polygon, so both are driven separately
             // (`emit_line_placed_points`, `emit_polygon_label_points`).
             if !source.per_vertex(&emitter) {
+                continue;
+            }
+            if emitter.kind == LayerParseKind::Heatmap && !inside_tile {
                 continue;
             }
             // A scatter point belongs to the one drawn tile holding it.
@@ -864,7 +872,8 @@ impl<'a> MvtFeatureProcessor<'a> {
 
     /// Emit derived points for the raw vertices collected for the current
     /// linestring/ring, honoring each emitter's `from_lines`/`from_polygons`.
-    /// Polygon rings skip the closing duplicate vertex when present.
+    /// Polygon rings skip the closing duplicate vertex when present, except
+    /// for heatmap emitters, which count it as MapLibre does.
     fn emit_derived_ring_points(&mut self, is_polygon_ring: bool) {
         let source = if is_polygon_ring {
             PointSource::Polygons
@@ -888,6 +897,15 @@ impl<'a> MvtFeatureProcessor<'a> {
         if per_vertex {
             for &(x, y) in &ring[..count] {
                 self.emit_points(x, y, source);
+            }
+            // standard: maplibre-gl-js heatmap_bucket.ts (circle_bucket.ts
+            // `addFeature`) over vector-tile-js `loadGeometry`, which closes
+            // each ring by repeating its first point: a heatmap adds a second
+            // kernel there, which a marker would only draw over itself.
+            if is_polygon_ring && count > 0 {
+                self.emit_label_point(ring[0], |e| {
+                    e.kind == LayerParseKind::Heatmap && source.per_vertex(e)
+                });
             }
         }
         // Along-line placement needs the vertices as a connected path, which is
@@ -1781,6 +1799,36 @@ mod test {
         }
     }
 
+    /// standard: maplibre-gl-js circle_bucket.ts `isOutsideTile` (inherited by
+    /// the heatmap bucket), ref:
+    /// https://github.com/maplibre/maplibre-gl-js/blob/main/src/data/bucket/circle_bucket.ts
+    /// A heatmap keeps only the points in `[0, extent)`: one in the tile's
+    /// buffer is the neighbouring tile's kernel, and adding it here too would
+    /// count it twice. Point markers keep the buffer points.
+    #[test]
+    fn heatmap_drops_points_outside_the_tile_and_markers_keep_them() {
+        let bin = encode_tile(vec![make_layer(
+            "l",
+            vec![
+                point_feature(10, 20, vec![0, 0]),
+                point_feature(-10, 20, vec![0, 1]),
+                point_feature(4096, 30, vec![0, 2]),
+                point_feature(4095, 4095, vec![0, 3]),
+            ],
+        )]);
+        let count = |kind| {
+            let mut config = point_config();
+            config.point_emitters[0].kind = kind;
+            let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config]);
+            match &groups[0].geometry {
+                ParsedGeometry::Points { coords, .. } => (coords.len(), groups[0].feature_count),
+                _ => panic!("expected points"),
+            }
+        };
+        assert_eq!(count(LayerParseKind::Point), (4, 4));
+        assert_eq!(count(LayerParseKind::Heatmap), (2, 2));
+    }
+
     #[test]
     fn keeps_the_top_level_feature_id_apart_from_tags() {
         let mut with_id = point_feature(10, 20, vec![0, 0]);
@@ -2577,6 +2625,27 @@ mod test {
             ParsedGeometry::Points { coords, .. } => {
                 // 4 distinct ring vertices; the closing duplicate is skipped.
                 assert_eq!(coords.len(), 4);
+            }
+            _ => panic!("expected points"),
+        }
+    }
+
+    #[test]
+    fn heatmap_emitter_from_polygons_adds_a_second_kernel_at_the_ring_start() {
+        // standard: maplibre-gl-js circle_bucket.ts `addFeature` over
+        // vector-tile-js `loadGeometry`, which repeats a ring's first point.
+        let mut config = point_config();
+        config.point_emitters[0].kind = LayerParseKind::Heatmap;
+        config.point_emitters[0].from_polygons = true;
+        let ring = [(0, 0), (100, 0), (100, 100), (0, 100)];
+        let bin = encode_tile(vec![make_layer("l", vec![polygon_feature(&ring, vec![])])]);
+        let groups = parse_mvt_tile(&bin, xyz(), Vec3::ZERO, &[config]);
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].kind, LayerParseKind::Heatmap);
+        match &groups[0].geometry {
+            ParsedGeometry::Points { coords, .. } => {
+                assert_eq!(coords.len(), 5);
+                assert_eq!(coords[4], coords[0]);
             }
             _ => panic!("expected points"),
         }

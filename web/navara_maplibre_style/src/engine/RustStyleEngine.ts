@@ -160,6 +160,7 @@ export class RustStyleEngine implements StyleEngine {
           featureGeometryType, // Pass geometry type for expressions that need it
           ctx.elevation, // ["elevation"] (color-relief-color only)
           ctx.featureId, // ["id"]
+          ctx.heatmapDensity, // ["heatmap-density"] (heatmap-color only)
         );
 
         if (result == null) {

@@ -14,6 +14,7 @@ import type {
 } from "three";
 import invariant from "tiny-invariant";
 
+import type { HeatmapLayers } from "../heatmap/HeatmapLayers";
 import type { LayersManager } from "../layersManager";
 import { LineDashAtlas, type LineCap } from "../lineDash";
 import { type ResolvedGBufferOptions } from "../material/gbufferLayout";
@@ -95,6 +96,8 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
   private _lineDashAtlas = new LineDashAtlas();
   /** Objects of {@link registerPickableMesh} by key: the mesh cache entries descriptors own. */
   private _pickables = new Map<string, Object3D>();
+  /** @internal The view's heatmap layers, drawn by the built-in `heatmap` pass. */
+  _heatmaps?: HeatmapLayers;
 
   constructor(
     /** Scene containers for different rendering passes. */

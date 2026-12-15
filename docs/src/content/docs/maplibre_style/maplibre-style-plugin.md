@@ -183,7 +183,7 @@ A new value of these properties blends from the value the layer shows to the new
 | `circle`         | `circle-color`, `circle-opacity`                                                                          |
 | `symbol`         | `text-color`, `text-opacity`, `icon-color`, `icon-opacity`                                                |
 
-Every other paint property, every property of a `raster`, `background`, `hillshade` or `color-relief` layer, and a change to or from a value that reads feature data (`["get", ...]`, `["id"]`, ...) apply at once. A new value on a `fill`, `fill-extrusion`, `line`, `circle` or `symbol` layer re-evaluates every loaded feature of the layer once.
+Every other paint property, every property of a `raster`, `background`, `hillshade` or `color-relief` layer, and a change to or from a value that reads feature data (`["get", ...]`, `["id"]`, ...) apply at once. A new value on a `fill`, `fill-extrusion`, `line`, `circle`, `heatmap` or `symbol` layer re-evaluates every loaded feature of the layer once.
 
 Where the blend differs from maplibre-gl-js:
 

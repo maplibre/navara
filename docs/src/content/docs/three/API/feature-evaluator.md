@@ -179,6 +179,8 @@ The callback function can return an object containing the following properties:
 | `outlineBlur` | `number` | Width over which the outline fades out, in 1/64 em (for text features) or screen pixels (for billboard features). Overrides the material's `outlineBlur` ([text](../../../three/material/text-material/#outlineblur), [billboard](../../../three/material/billboard-material/#outlineblur)) |
 | `emissive` | `Color` | Emissive color (for batched polygons/3D Tiles models/points/billboards/text, ignored on models without batch/feature ids). Pairs with `emissiveIntensity` and drives selective bloom. A feature given neither keeps the layer material's emissive; one given only `emissive` glows at intensity 1. On text only the glyph fill glows, while the outline and background stay dark |
 | `emissiveIntensity` | `number` | Emissive intensity multiplier (for batched polygons/3D Tiles models/points/billboards/text). A feature given only `emissiveIntensity` multiplies black, so `0` takes it out of the bloom |
+| `radius` | `number` | Kernel radius in screen pixels (for heatmap features). A negative value uses the material's radius. Overrides the material's [`radius`](../../../three/material/heatmap-material/#radius) |
+| `weight` | `number` | How much the point adds to the density (for heatmap features). Overrides the material's [`weight`](../../../three/material/heatmap-material/#weight) |
 | `transition` | `EvaluatedTransition` | The timing of each property of the same result that moves to its new value (for polygon, polyline and model features). See [`Transition`](#transition-type) |
 
 :::note
@@ -444,6 +446,12 @@ type EvaluatedValue = {
   /** Emissive intensity multiplier (for batched polygons/3D Tiles
    * models/points/billboards/text) */
   emissiveIntensity?: number;
+  /** Kernel radius of this point in screen pixels (for heatmaps).
+   * Overrides the material's `radius`; a negative value follows it */
+  radius?: number;
+  /** How much this point adds to the density (for heatmaps). Overrides
+   * the material's `weight` */
+  weight?: number;
 };
 ```
 
