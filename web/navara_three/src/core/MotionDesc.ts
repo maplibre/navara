@@ -110,7 +110,11 @@ type TargetEntry = {
   filter?: (object: MotionObject) => boolean;
 };
 
-const VISIBILITY_GLSL = /* glsl */ `
+/**
+ * The `nvr_motion` a binding hands its meshes: the source's `nvr_motionPose`
+ * while the motion is shown. Exported for tests that compile a binding's GLSL.
+ */
+export const VISIBILITY_GLSL = /* glsl */ `
 uniform float nvr_motionVisible;
 bool nvr_motion(int object, out vec3 positionHigh, out vec3 positionLow, out mat3 axes) {
     if (nvr_motionVisible < 0.5) {
