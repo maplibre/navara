@@ -1,6 +1,7 @@
 import { CascadedShadowMaps } from "@navaramap/three-csm";
 import {
   BoxGeometry,
+  BufferAttribute,
   Group,
   InstancedMesh,
   Mesh,
@@ -125,15 +126,55 @@ describe("applyInstanceMotion on the meshes of a glTF", () => {
     expect(vertex).toContain("#define normalMatrix nvr_motionNormalMatrix");
   });
 
-  it("gives a geometry two meshes share back without the object index", () => {
+  it("gives a geometry two meshes share one object index, sized for the most instances they draw", () => {
+    const geometry = new BoxGeometry();
+    const a = new InstancedMesh(geometry, new MeshBasicMaterial(), 2);
+    const b = new InstancedMesh(geometry, new MeshBasicMaterial(), 5);
+    b.count = 2;
+    applyInstanceMotion([a, b], binding, { radius: 1 });
+    const index = geometry.getAttribute("nvr_motionObject");
+    expect(index?.count).toBe(5);
+    expect(Array.from(index.array).slice(0, 2)).toEqual([0, 1]);
+  });
+
+  it("keeps the object index on the geometry when undone and reuses it on the next bind, so the geometry holds one buffer", () => {
+    const geometry = new BoxGeometry();
+    const mesh = new InstancedMesh(geometry, new MeshBasicMaterial(), 2);
+    applyInstanceMotion([mesh], binding, { radius: 1 })();
+    const index = geometry.getAttribute("nvr_motionObject") as BufferAttribute;
+    expect(index).toBeDefined();
+    const version = index.version;
+
+    const other = { ...binding, objects: Int32Array.from([1, 0]) };
+    applyInstanceMotion([mesh], other, { radius: 1 });
+    expect(geometry.getAttribute("nvr_motionObject")).toBe(index);
+    expect(Array.from(index.array)).toEqual([1, 0]);
+    expect(index.version).toBeGreaterThan(version);
+  });
+
+  it("refuses a geometry another bind moves, the same mesh bound twice included, until that bind is undone", () => {
     const geometry = new BoxGeometry();
     const a = new InstancedMesh(geometry, new MeshBasicMaterial(), 2);
     const b = new InstancedMesh(geometry, new MeshBasicMaterial(), 2);
-    const undo = applyInstanceMotion([a, b], binding, { radius: 1 });
-    expect(geometry.getAttribute("nvr_motionObject")?.count).toBe(2);
-
+    const undo = applyInstanceMotion([a], binding, { radius: 1 });
+    expect(() => applyInstanceMotion([b], binding, { radius: 1 })).toThrow(
+      /shares its geometry with a mesh another bind moves/,
+    );
+    expect(() =>
+      checkInstanceMotion(checkingContext().ctx, [b], binding),
+    ).toThrow(/pass meshes that share a geometry to one bind/);
+    // The mesh already moved may be checked before it is bound again, but
+    // not bound twice.
+    expect(() =>
+      checkInstanceMotion(checkingContext().ctx, [a], binding),
+    ).not.toThrow();
+    expect(() => applyInstanceMotion([a], binding, { radius: 1 })).toThrow(
+      /another bind moves/,
+    );
     undo();
-    expect(geometry.getAttribute("nvr_motionObject")).toBeUndefined();
+    expect(() =>
+      applyInstanceMotion([b], binding, { radius: 1 }),
+    ).not.toThrow();
   });
 });
 

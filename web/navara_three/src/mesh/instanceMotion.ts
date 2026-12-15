@@ -8,6 +8,7 @@ import {
   RGBADepthPacking,
   Vector2,
   Vector3,
+  type BufferGeometry,
   type IUniform,
   ShaderLib,
   UniformsUtils,
@@ -246,6 +247,64 @@ function motionVertex(
 
 /** Depth materials {@link applyInstanceMotion} gave a mesh. */
 const motionDepths = new WeakSet<Material>();
+
+/**
+ * The meshes of the bind that moves each geometry, until it is undone. The
+ * geometry holds one object index for all of them.
+ */
+const geometryOwners = new WeakMap<BufferGeometry, ReadonlySet<Object3D>>();
+/** Object indices the motion added to a geometry, which it reuses. */
+const objectIndices = new WeakSet<InstancedBufferAttribute>();
+
+/**
+ * Why `meshes`, moved together, cannot be moved: a geometry a bind moves.
+ * `rebinding` lets the meshes of that bind through, for a check made before
+ * the caller undoes the bind and binds again.
+ */
+function geometryProblems(
+  meshes: readonly Object3D[],
+  rebinding: boolean,
+): string[] {
+  const problems = new Set<string>();
+  for (const mesh of meshes) {
+    const geometry = (mesh as InstancedMesh).geometry as
+      BufferGeometry | undefined;
+    const owners = geometry && geometryOwners.get(geometry);
+    if (!owners || (rebinding && owners.has(mesh))) continue;
+    const name = mesh.name ? `"${mesh.name}" ` : "";
+    problems.add(
+      `${name}shares its geometry with a mesh another bind moves, and a geometry holds one object index: pass meshes that share a geometry to one bind`,
+    );
+  }
+  return [...problems];
+}
+
+/**
+ * The object index of `geometry`, holding `objects`: the one the motion
+ * added before when it has room, so that a geometry keeps one buffer, which
+ * three frees with the geometry.
+ */
+function objectIndexOf(
+  geometry: BufferGeometry,
+  objects: Int32Array,
+  capacity: number,
+): InstancedBufferAttribute {
+  const current = geometry.getAttribute("nvr_motionObject") as
+    InstancedBufferAttribute | undefined;
+  const size = Math.max(capacity, objects.length);
+  if (current && objectIndices.has(current) && current.array.length >= size) {
+    (current.array as Float32Array).set(objects);
+    current.needsUpdate = true;
+    return current;
+  }
+  // A larger one replaces it; three frees only the one on the geometry
+  // when the geometry is disposed, and leaves the replaced one to the browser.
+  const index = new InstancedBufferAttribute(new Float32Array(size), 1);
+  (index.array as Float32Array).set(objects);
+  objectIndices.add(index);
+  geometry.setAttribute("nvr_motionObject", index);
+  return index;
+}
 
 /** Why `mesh` cannot be moved, found without its shader. */
 function meshProblems(mesh: Object3D): string[] {
@@ -512,13 +571,19 @@ const _cameraPosition = new Vector3();
  * depth material for shadows go through the same vertex code.
  *
  * The meshes' instance count must already match `binding.objects`. Meshes
- * that share materials are passed together. Returns the function that
- * undoes it; until then the meshes ignore their own world matrix.
+ * that share materials or a geometry are passed together. Returns the
+ * function that undoes it; until then the meshes ignore their own world
+ * matrix. Each geometry keeps the object index the motion adds to it
+ * (`nvr_motionObject`, one float per instance its meshes can draw) after it
+ * is undone: the next bind reuses it, and three frees it with the geometry.
+ * A bind whose meshes can draw more instances replaces it with a larger one,
+ * which leaves the replaced buffer unfreed.
  *
  * Throws, before changing anything, for a mesh that is not an
  * `InstancedMesh`, a `RawShaderMaterial`, an own `customDepthMaterial`, a
  * shadow caster whose materials cut out or displace the shadow differently,
- * or an instance count that is not the number of objects. What only the shader
+ * a geometry another bind moves, or an instance count that is not the number
+ * of objects. What only the shader
  * shows ({@link checkInstanceMotion} finds it before binding) is reported
  * with `console.error` when the mesh is drawn, and every mesh passed is
  * hidden until it is undone.
@@ -528,19 +593,21 @@ export function applyInstanceMotion(
   binding: MotionBinding,
   options: InstanceMotionOptions,
 ): () => void {
-  const problems = meshes.flatMap((mesh) => [
-    ...meshProblems(mesh),
-    ...(mesh.isInstancedMesh && mesh.count !== binding.objects.length
-      ? [
-          `draws ${mesh.count} instances for ${binding.objects.length} objects: set its count to the number of objects`,
-        ]
-      : []),
-  ]);
+  const problems = [
+    ...geometryProblems(meshes, false),
+    ...meshes.flatMap((mesh) => [
+      ...meshProblems(mesh),
+      ...(mesh.isInstancedMesh && mesh.count !== binding.objects.length
+        ? [
+            `draws ${mesh.count} instances for ${binding.objects.length} objects: set its count to the number of objects`,
+          ]
+        : []),
+    ]),
+  ];
   if (problems.length > 0) {
     throw new Error(refusal(binding, options.label, problems));
   }
   const uniforms = meshUniforms(options.radius, options.minimumPixelSize);
-  const index = new Float32Array(binding.objects);
 
   const setCamera = (camera: Camera) => {
     _cameraPosition.setFromMatrixPosition(camera.matrixWorld);
@@ -555,20 +622,24 @@ export function applyInstanceMotion(
   const restores: (() => void)[] = [];
   /** Meshes a refusal found while drawing hid. */
   const hidden = new Map<InstancedMesh, number>();
-  // Meshes may share a geometry (glTF nodes of one mesh): set the attribute
-  // once per geometry and give back what it had before the first.
-  const geometries = new Set(meshes.map((mesh) => mesh.geometry));
-  for (const geometry of geometries) {
-    const previousAttribute = geometry.getAttribute("nvr_motionObject");
-    geometry.setAttribute(
-      "nvr_motionObject",
-      new InstancedBufferAttribute(index, 1),
+  // Meshes may share a geometry (glTF nodes of one mesh): one object index
+  // per geometry, sized for the most instances its meshes can draw. It stays
+  // on the geometry when undone, for the next bind to reuse.
+  const owners: ReadonlySet<Object3D> = new Set(meshes);
+  const geometries = new Map<BufferGeometry, number>();
+  for (const mesh of meshes) {
+    const capacity = mesh.instanceMatrix.count;
+    geometries.set(
+      mesh.geometry,
+      Math.max(geometries.get(mesh.geometry) ?? 0, capacity),
     );
+  }
+  for (const [geometry, capacity] of geometries) {
+    objectIndexOf(geometry, binding.objects, capacity);
+    geometryOwners.set(geometry, owners);
     restores.push(() => {
-      if (previousAttribute) {
-        geometry.setAttribute("nvr_motionObject", previousAttribute);
-      } else {
-        geometry.deleteAttribute("nvr_motionObject");
+      if (geometryOwners.get(geometry) === owners) {
+        geometryOwners.delete(geometry);
       }
     });
   }
@@ -692,7 +763,10 @@ export function checkInstanceMotion(
   meshes: readonly Object3D[],
   binding: MotionBinding,
 ): void {
-  let problems = meshes.flatMap(meshProblems);
+  let problems = [
+    ...geometryProblems(meshes, true),
+    ...meshes.flatMap(meshProblems),
+  ];
   if (problems.length === 0) {
     problems = shaderProblems(
       ctx.getRenderer(),

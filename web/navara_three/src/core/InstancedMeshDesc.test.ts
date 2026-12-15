@@ -215,7 +215,10 @@ describe("InstancedMeshDesc moved by a motion", () => {
     expect(desc.count).toBe(3);
     expect(mesh.count).toBe(3);
     expect(
-      Array.from(mesh.geometry.getAttribute("nvr_motionObject").array),
+      Array.from(mesh.geometry.getAttribute("nvr_motionObject").array).slice(
+        0,
+        3,
+      ),
     ).toEqual([4, 7, 9]);
     const color = new ThreeColor();
     mesh.getColorAt(1, color);
@@ -253,6 +256,15 @@ describe("InstancedMeshDesc moved by a motion", () => {
     expect(() => desc.clear()).toThrow(/moved by motion/);
   });
 
+  it("reuses the object index of its geometry when bound again", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+    const index = mesh.geometry.getAttribute("nvr_motionObject");
+    desc.bindMotion(undefined);
+    desc.bindMotion(binding);
+    expect(mesh.geometry.getAttribute("nvr_motionObject")).toBe(index);
+  });
+
   it("draws its own children again, with the shader it had, once unbound", () => {
     const { desc, mesh, resolvers } = setup([{}, {}]);
     const before = compile(mesh.material);
@@ -262,7 +274,6 @@ describe("InstancedMeshDesc moved by a motion", () => {
     desc.bindMotion(undefined);
 
     expect(desc.count).toBe(2);
-    expect(mesh.geometry.getAttribute("nvr_motionObject")).toBeUndefined();
     expect(mesh.customDepthMaterial).toBeUndefined();
     expect(mesh.frustumCulled).toBe(true);
     expect(compile(mesh.material)).toBe(before);

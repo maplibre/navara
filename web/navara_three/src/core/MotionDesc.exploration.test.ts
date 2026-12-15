@@ -503,19 +503,23 @@ function explore(actions: Action[], reached: Set<Reached>): void {
   const observe = (i: number): Observed => {
     const probe = probes[i];
     const meshes = probe.meshes();
-    const marked = meshes.map(
-      (mesh) => mesh.geometry.getAttribute("nvr_motionObject") !== undefined,
-    );
+    // The motion's depth material marks a moved mesh; the object index
+    // stays on the geometry once it is let go.
+    const marked = meshes.map((mesh) => mesh.customDepthMaterial !== undefined);
     const counts = meshes.map((mesh) => mesh.count);
     const name = `stateIsOne: target ${i}`;
     if (!probe.bound()) {
-      expect(marked, `${name} own, no object index`).not.toContain(true);
+      expect(marked, `${name} own, no motion depth material`).not.toContain(
+        true,
+      );
       expect(counts, `${name} own instances`).toEqual(
         meshes.map(() => probe.own),
       );
       return "own";
     }
-    expect(marked, `${name} moved, object index set`).not.toContain(false);
+    expect(marked, `${name} moved, motion depth material set`).not.toContain(
+      false,
+    );
     if (counts.every((count) => count === 0)) return "hidden";
     expect(counts, `${name} moved, one instance per object`).toEqual(
       meshes.map(() => selected()),
