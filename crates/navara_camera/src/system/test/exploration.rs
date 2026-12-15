@@ -79,7 +79,9 @@
 //!   (within 0.1%), also with a surface measured ahead.
 //! - `passed_surface_measured_since_a_move`: the surface the engine holds
 //!   behind the camera (`CameraController::surface_behind`) is a point the
-//!   frontend sent since the last translation, camera event or flight.
+//!   frontend sent since the last translation, camera event or flight that
+//!   moved the camera; a translation step the engine refuses at the floor
+//!   or beyond the maximum zoom distance moves nothing.
 //! - `settled`: once the input stops and the inertia ends, the camera stays
 //!   still.
 //! - `gesture_motion_ends_at_rest`: a frame without drag or tilt input that
@@ -749,6 +751,24 @@ impl Explorer {
         inertia.translate != Vec3::ZERO
     }
 
+    /// Whether the engine may have refused the step of the translation left
+    /// to run in the frame that ended at `camera`: a step that would end
+    /// under the floor without rising, or beyond the maximum zoom distance,
+    /// leaves the camera where the frame's turn put it. A step is no longer
+    /// than the translation, so a refused one leaves the camera within the
+    /// translation's length of either bound.
+    fn translation_refusable(&mut self, camera: &Transform) -> bool {
+        let length = {
+            let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+            let inertia = inertias.single(self.rig.app.world()).expect("one camera");
+            inertia.translate.length()
+        };
+        let controller = self.rig.controller();
+        let radius = camera.translation.length();
+        radius - controller.minimum_camera_radius() <= length
+            || radius + length >= controller.maximum_zoom_distance
+    }
+
     fn zooming(&mut self) -> bool {
         let (time, _, _) = self.inertia_times();
         time < self.rig.controller().zoom_inertia_duration()
@@ -1001,16 +1021,24 @@ impl Explorer {
         let camera = self.rig.camera();
         // The engine counts a programmatic move that changed the pose: a
         // flight, a camera event other than a drag (the user's input), or a
-        // translation no zoom or drag stopped before it ran.
+        // translation no zoom or drag stopped before it ran. It refuses a
+        // translation's step that would end under the floor or beyond the
+        // maximum zoom distance, and the camera then moves only by the turn
+        // of the same frame, which the explorer cannot tell from the step:
+        // within the translation's length of either bound, the translation
+        // may have moved the camera or not.
         let translation_moved = translation && self.translation_left();
         let camera_moved = camera != before;
-        self.moved_in_frame =
-            flying || camera_moved && (translation_moved || (camera_event && !spin));
-        let moved = self.moved_in_frame && !follow_off;
+        let other_move = flying || camera_moved && camera_event && !spin;
+        let translation_counts =
+            camera_moved && translation_moved && !self.translation_refusable(&camera);
+        let surely_moved = other_move || translation_counts;
+        self.moved_in_frame = other_move || camera_moved && translation_moved;
+        let moved = surely_moved && !follow_off;
         // A flight ignores the input of its frames.
         let turned = turn && !flying;
         self.check_gesture_motion(motion_before, wheel, moved, turned, turned || touch_turn)?;
-        self.follow_pass(&before, &camera, self.moved_in_frame);
+        self.follow_pass(&before, &camera, (surely_moved, self.moved_in_frame));
         if let Some(point) = self.rig.controller().surface_behind
             && !self.sent_since_move.contains(&point)
         {
@@ -1086,9 +1114,10 @@ impl Explorer {
 
     /// The `gesture_motion_*` rules over the frame that started with the
     /// motion `before`; `wheel` when it carried a wheel event, `moved` when a
-    /// programmatic move moved the camera in it, `turned` when its drag or
-    /// tilt input turned the camera, and `turn_sent` when it carried any drag
-    /// or tilt input, also two fingers the touch input may not read as one.
+    /// programmatic move surely moved the camera in it (see
+    /// [`Self::translation_refusable`]), `turned` when its drag or tilt input
+    /// turned the camera, and `turn_sent` when it carried any drag or tilt
+    /// input, also two fingers the touch input may not read as one.
     fn check_gesture_motion(
         &mut self,
         before: bool,
@@ -1163,13 +1192,22 @@ impl Explorer {
     /// Notes the point the frontend last measured once a zoom without
     /// collision detection carries the camera past it along the view ray,
     /// and forgets it once it leaves the view ray behind the camera or a
-    /// translation, camera event or flight moves the camera.
-    fn follow_pass(&mut self, before: &Transform, after: &Transform, moved: bool) {
-        if moved {
+    /// translation, camera event or flight may have moved the camera
+    /// (`moved` as (surely, maybe), see [`Self::translation_refusable`]).
+    fn follow_pass(
+        &mut self,
+        before: &Transform,
+        after: &Transform,
+        (surely_moved, maybe_moved): (bool, bool),
+    ) {
+        if maybe_moved {
             // The engine takes no point measured before a programmatic move.
             self.passed = None;
             self.last_point = None;
-            self.sent_since_move.clear();
+            // It keeps a point sent before a translation it refused.
+            if surely_moved {
+                self.sent_since_move.clear();
+            }
             return;
         }
         if self

@@ -2,7 +2,7 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::{Nudge, Sample, Start, Surface, Zoom, run_case};
+use super::{Nudge, Sample, Start, Surface, Zoom, run_case, run_case_with_spin};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -222,4 +222,52 @@ fn a_spin_resumed_after_follow_mode_starts_a_gesture_motion() {
         pitch: -41.,
     };
     run_case(start, Surface::Ellipsoid, false, &[TouchSwipe(-20), Follow]).unwrap();
+}
+
+/// A translation the engine refuses at the floor (`minimumZoomDistance`)
+/// moves nothing, so in a frame the spin inertia of a tilt turns the camera
+/// in, it does not end the gesture motion
+/// (`gesture_motion_ends_on_a_wheel_or_a_programmatic_move` counts no
+/// programmatic move there), and the engine keeps the sea floor it passed
+/// behind the camera (`passed_surface_measured_since_a_move`). The
+/// exploration counted every translation left to run as a move once the
+/// camera moved in its frame, whatever moved it. Cases: at the floor
+/// raised to 300 m under the start, and at the floor after six dives
+/// through the sea floor.
+#[test]
+fn a_translation_refused_at_the_floor_is_no_programmatic_move() {
+    let tilt_and_translate = [
+        MouseTilt(-10),
+        Translate {
+            forward: true,
+            amount: 500,
+        },
+    ];
+    let mut at_the_raised_floor = vec![PassThrough {
+        then: [None; 3],
+        zoom: Zoom::Pinch(-15),
+    }];
+    at_the_raised_floor.extend(tilt_and_translate);
+    let mut past_the_sea_floor = vec![Dive; 6];
+    past_the_sea_floor.extend(tilt_and_translate);
+    let over_the_sea_floor = Start::OverTheSeaFloor {
+        above: 50.,
+        pitch: -41.,
+    };
+    let cases = [
+        (
+            Start::AboveFloor,
+            Surface::Ellipsoid,
+            at_the_raised_floor.clone(),
+        ),
+        (Start::AboveFloor, Surface::SeaFloor, at_the_raised_floor),
+        (over_the_sea_floor, Surface::SeaFloor, past_the_sea_floor),
+    ];
+    let failures: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(start, surface, steps)| {
+            run_case_with_spin(start, surface, false, 500., &steps).err()
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
 }
