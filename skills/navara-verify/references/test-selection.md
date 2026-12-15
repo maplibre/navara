@@ -47,6 +47,55 @@ can pass without measuring anything, so it proves itself first:
   global batch IDs) with the CPU decode. Check the byte order, the
   `texCoord` set, NEAREST without mipmaps and `NoColorSpace`.
 
+## GPU checks in Vitest browser mode
+
+`*.browser.test.ts` under `web/navara_three/src` runs in Chromium with a
+real WebGL2 context: `pnpm -C web/navara_three test:browser` (headless,
+SwiftShader) and `test:gpu` (the installed Chrome on the machine's GPU).
+`pnpm test` and CI do not run them, so they are tier 2: run them in
+stage 4 when the diff touches what they cover or a case below applies,
+and report the driver each ran on (each test file prints it; `test:gpu`
+fails on a software renderer).
+
+Write one when the claim is decided by the driver, not by JS:
+
+- **GLSL selected by a define, a G-buffer layout or a props case compiles
+  and links**: an enhancer's transform, a chunk with `#ifdef` branches, a
+  define a pass stamps. Add the case to the enhancer's `shaderCases.ts`:
+  its unit test transforms it as a string, and
+  `shaderCompile.browser.test.ts` compiles it, and its shadow-map depth
+  material, under each G-buffer layout and depth mode. Compile every
+  variant a scene draws: a define the test never sets leaves its branch
+  uncompiled.
+- **A numeric property a shader or pass claims**: a precision or margin
+  stated in a comment (depth copies, packing, nudges), an encode/decode
+  pair, how an attachment blends. Render known inputs into a target, read
+  them back and compare ("Readback checks"), as
+  `AllDepthCopyPass.browser.test.ts` does.
+- **A shader path that mirrors CPU code** ("computes the same quantity on
+  two paths"), when data textures and uniforms can set its inputs without
+  the engine.
+
+Use another kind for:
+
+- what a page draws, picks or loads with the engine running: a probe page
+  (navara-page-testing); the browser tests stay below the engine, with no
+  `ThreeView`, WASM or workers;
+- how a shader looks or how fast it runs: navara-shader-quality;
+- a claim that holds only on phones (lowp and mediump honoured, tile-based
+  GPUs): a device (navara-mobile-device-debug); desktop drivers run them
+  at highp;
+- what a string or a JS-side check decides (a marker in the shader, a
+  define stamped, a uniform set): a unit test, which needs no browser.
+
+Run a new browser test on both drivers before relying on it: their
+rounding differs, and a fault can show on one only. Its opening comment
+lists the faults planted by hand and which driver caught each, and a
+readback test has a control that must fail (pushed past the surface, it
+is hidden), so a probe that never drew cannot pass. Browser mode has its
+own config (`vitest.browser.config.ts`): `pnpm mutants` skips a package
+whose `vite.config.ts` enables it.
+
 ## When these tests do not help — use another kind
 
 - Policy or wiring across crates or systems (a key both sides must derive the

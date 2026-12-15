@@ -12,12 +12,9 @@ import {
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { overrideMaterialsForMRT } from "../../overrideMaterialsForMRT";
-import type { MaterialEnhancer, ShaderName } from "../MaterialEnhancer";
-import type { ShaderMarkers } from "../ShaderReplacer";
+import type { ShaderName } from "../MaterialEnhancer";
 
-type InferProps<E> =
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  E extends MaterialEnhancer<any, infer P, any, any, any> ? P : never;
+import type { AnyShaderEnhancer, ShaderCases } from "./shaderCases";
 
 const SHADER_MATERIAL_MAP: Record<ShaderName, new () => Material> = {
   basic: MeshBasicMaterial,
@@ -61,23 +58,14 @@ function createMockShader(
  * 2. Documents which shaders are intentionally unsupported
  * 3. Verifies all markers exist in their respective transformed shaders
  *
- * @param enhancerName - Name of the enhancer for test description
- * @param createEnhancer - Factory function that takes a material and returns an enhancer
- * @param propsTests - Test cases with props that trigger different shader paths
- * @param markers - Marker constants to verify in the transformed shaders
+ * The same cases compile on a WebGL2 driver in `shaderCompile.browser.test.ts`.
  */
-export function testShaderCompatibility<
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  E extends MaterialEnhancer<Material, any, any, any, ShaderName[]>,
->(
-  enhancerName: string,
-  createEnhancer: (material: Material) => E,
-  propsTests: {
-    name: string;
-    props: InferProps<E>;
-  }[],
-  markers: ShaderMarkers,
-): void {
+export function testShaderCompatibility<E extends AnyShaderEnhancer>({
+  enhancerName,
+  createEnhancer,
+  propsTests,
+  markers,
+}: ShaderCases<E>): void {
   describe(`${enhancerName} - ShaderLib Compatibility`, () => {
     beforeAll(() => {
       overrideMaterialsForMRT();
