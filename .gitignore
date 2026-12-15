@@ -65,3 +65,6 @@ promo-captures/*
 # Mutation runs (scripts/mutants.mjs)
 .mutants/
 .stryker-tmp/
+
+# Vitest browser mode failure screenshots
+.vitest/
