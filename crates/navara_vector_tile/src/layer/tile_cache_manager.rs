@@ -1,5 +1,6 @@
 use bevy_ecs::{component::Component, entity::Entity};
 use navara_component::Priority;
+use navara_core::TileXYZ;
 use navara_memory::RetainedEntry;
 use navara_tile_component::{MinZoomDescentBudget, TileHandle, VectorTileQuadtree};
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -39,8 +40,11 @@ pub struct TileCacheManager {
     pub needs_update: bool,
     pub min_zoom_descent: MinZoomDescentBudget,
     /// The drape source (`ready_parent_tile_handle`) each tile the current
-    /// traversal changed had when it started.
-    pub drape_sources_before: FxHashMap<TileHandle, Option<TileHandle>>,
+    /// traversal changed had when it started, with the tile's coordinates.
+    pub drape_sources_before: FxHashMap<TileHandle, (TileXYZ, Option<TileHandle>)>,
+    /// The tiles whose node changed for the drape resolve since the drape
+    /// hand-over last took them.
+    pub drape_changes: DrapeChanges,
     /// Kept across traversals so dropping the drape sources where nothing is
     /// drawn allocates nothing once warm.
     pub drape_drop_scratch: DrapeDropScratch,
@@ -87,14 +91,91 @@ impl TileCacheManager {
 
     /// Whether the traversal that just ended left a tile's drape source
     /// different from what it was when it started; the drape re-resolves
-    /// the shown terrain tiles only then. Clears the records it compares.
+    /// the shown terrain tiles only then. Clears the records it compares,
+    /// and adds the tiles whose source changed to [`Self::drape_changes`].
     pub fn take_drape_sources_changed(&mut self, qt: &VectorTileQuadtree) -> bool {
-        let changed = self.drape_sources_before.iter().any(|(handle, before)| {
-            qt.qt
-                .get(*handle)
-                .is_none_or(|tile| tile.ready_parent_tile_handle != *before)
-        });
-        self.drape_sources_before.clear();
+        let mut changed = false;
+        for (handle, (coords, before)) in self.drape_sources_before.drain() {
+            if qt
+                .qt
+                .get(handle)
+                .is_none_or(|tile| tile.ready_parent_tile_handle != before)
+            {
+                changed = true;
+                self.drape_changes.record(coords);
+            }
+        }
         changed
+    }
+}
+
+/// More changes than this between two hand-overs count as a change of every
+/// tile, so a source whose changes nothing takes holds a bounded list. The
+/// tests take fewer, so that the drape hand-over's exploration reaches it.
+#[cfg(not(test))]
+const MAX_DRAPE_CHANGES: usize = 4096;
+#[cfg(test)]
+const MAX_DRAPE_CHANGES: usize = 64;
+
+/// The tiles of a draped source whose quadtree node changed in what the drape
+/// resolve reads (`resolve::drape_walk_roots`): a node created or removed,
+/// or its drape source changed. The drape hand-over
+/// (`hand_over_vector_drape_sources`) takes them and resolves again the
+/// terrain tiles whose walk reaches one.
+#[derive(Default)]
+pub struct DrapeChanges {
+    /// Whether changes are kept: the source drapes (clamp-to-ground).
+    pub recording: bool,
+    tiles: Vec<TileXYZ>,
+    /// More than [`MAX_DRAPE_CHANGES`] were recorded.
+    overflowed: bool,
+}
+
+impl DrapeChanges {
+    /// Records a change of the node at `coords`.
+    pub fn record(&mut self, coords: TileXYZ) {
+        if !self.recording || self.overflowed {
+            return;
+        }
+        if self.tiles.len() == MAX_DRAPE_CHANGES {
+            self.tiles = Vec::new();
+            self.overflowed = true;
+            return;
+        }
+        self.tiles.push(coords);
+    }
+
+    /// The changes recorded since the last call, `None` when they count as
+    /// a change of every tile.
+    pub fn take(&mut self) -> Option<Vec<TileXYZ>> {
+        if std::mem::take(&mut self.overflowed) {
+            return None;
+        }
+        Some(std::mem::take(&mut self.tiles))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Changes are kept only while recording, and more than a source keeps count as a
+    /// change of every tile, once.
+    #[test]
+    fn it_should_keep_changes_while_recording_and_count_too_many_as_every_tile() {
+        let tile = TileXYZ { x: 1, y: 0, z: 1 };
+        let mut changes = DrapeChanges::default();
+        changes.record(tile);
+        assert_eq!(changes.take(), Some(vec![]));
+
+        changes.recording = true;
+        changes.record(tile);
+        assert_eq!(changes.take(), Some(vec![tile]));
+
+        for _ in 0..=MAX_DRAPE_CHANGES {
+            changes.record(tile);
+        }
+        assert_eq!(changes.take(), None);
+        assert_eq!(changes.take(), Some(vec![]));
     }
 }
