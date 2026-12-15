@@ -514,7 +514,7 @@
       "status": "⚠️ Drawn above all but transparent layers; kernels are flat discs on terrain",
       "paint": {
         "heatmap-radius": {
-          "status": "⚠️ Sized at each kernel's own depth, not the view center's zoom"
+          "status": "✅"
         },
         "heatmap-weight": {
           "status": "✅"

@@ -179,6 +179,8 @@ evaluate(
 | `outlineBlur` | `number` | アウトラインをぼかす幅、1/64 em 単位（テキスト地物用）または画面ピクセル単位（ビルボード地物用）。マテリアルの `outlineBlur`（[テキスト](../../../three/material/text-material/#outlineblur)、[ビルボード](../../../three/material/billboard-material/#outlineblur)）を上書きします |
 | `emissive` | `Color` | 発光色（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用。batch/feature id を持たないモデルでは無視されます）。`emissiveIntensity` と組み合わせて Selective Bloom を駆動します。どちらも与えられていない地物はレイヤーのマテリアルの発光のままで、`emissive` だけを与えた地物は強度 1 で発光します。テキストではグリフの塗り部分のみが発光し、アウトラインと背景は発光しません |
 | `emissiveIntensity` | `number` | 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/ビルボード/テキスト用）。`emissiveIntensity` だけを与えた地物は黒に掛かるので、`0` で Bloom から外れます |
+| `radius` | `number` | カーネル半径（スクリーンピクセル、ヒートマップの地物用）。負の値ではマテリアルの半径を使います。マテリアルの [`radius`](../../../three/material/heatmap-material/#radius) を上書きします |
+| `weight` | `number` | ポイントが密度に加える量（ヒートマップの地物用）。マテリアルの [`weight`](../../../three/material/heatmap-material/#weight) を上書きします |
 | `transition` | `EvaluatedTransition` | 同じ戻り値で返したプロパティのうち、新しい値へ移るもののタイミングをプロパティごとに指定します（ポリゴン/ポリライン/モデルの地物用）。[`Transition`](#transition-type) を参照 |
 
 :::note
@@ -429,6 +431,12 @@ type EvaluatedValue = {
   /** 発光強度の乗数（バッチ化されたポリゴン/3D Tiles モデル/ポイント/
    * ビルボード/テキスト用） */
   emissiveIntensity?: number;
+  /** このポイントのカーネル半径（スクリーンピクセル、ヒートマップ用）。
+   * マテリアルの `radius` を上書きします。負の値ではマテリアルの値に従います */
+  radius?: number;
+  /** このポイントが密度に加える量（ヒートマップ用）。マテリアルの
+   * `weight` を上書きします */
+  weight?: number;
 };
 ```
 

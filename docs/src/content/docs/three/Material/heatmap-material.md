@@ -23,7 +23,7 @@ For a heatmap of elevation from a DEM, use [ElevationHeatmapMaterial](../../../t
 
 **Default:** `30`
 
-**Description:** Radius of influence of each point in screen pixels, as MapLibre's `heatmap-radius`: the kernel has faded to about 1% of its peak this far from the point, so one point's blob is about twice this wide. The kernel lies on the ground and is sized at its own distance from the camera: seen from straight above it has this radius, and as the camera tilts it foreshortens but keeps this width. MapLibre sizes every kernel at the view center's zoom instead, so in a tilted view its far kernels are smaller and its near kernels larger.
+**Description:** Radius of influence of each point in screen pixels, as MapLibre's `heatmap-radius`: the kernel has faded to about 1% of its peak this far from the point, so one point's blob is about twice this wide. As in MapLibre, every kernel lies on the ground and is sized at the ground resolution of the surface at the center of the view: seen from straight above it has this radius, and in a tilted view far kernels are smaller and near ones larger. That surface is the drawn terrain at the center of the view. While a drag or tilt moves the camera the size holds, and it is measured again once the camera comes to rest.
 
 ### weight
 
