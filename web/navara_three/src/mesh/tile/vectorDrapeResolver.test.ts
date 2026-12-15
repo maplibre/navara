@@ -174,6 +174,8 @@ describe("VectorDrapeResolver re-bake", () => {
     ["the source's uv offset y changes", [a1], [{ ...a1, uvOffset: [0, 0.5] }]],
     ["the source's uv scale x changes", [a1], [{ ...a1, uvScale: [0.5, 1] }]],
     ["the source's uv scale y changes", [a1], [{ ...a1, uvScale: [1, 0.5] }]],
+    ["a uv value becomes NaN", [a1], [{ ...a1, uvOffset: [NaN, 0] }]],
+    ["a NaN uv value becomes a number", [{ ...a1, uvScale: [NaN, 1] }], [a1]],
   ])("re-bakes once when %s", (_, before, after) => {
     const { resolver, scenes, handOver, bakes } = makeResolver();
     addScenes(scenes, [...before, ...after]);
@@ -187,6 +189,31 @@ describe("VectorDrapeResolver re-bake", () => {
 
     resolver.update();
     expect(bakes()).toBe(2);
+  });
+
+  it.each<[string, Source, Source]>([
+    [
+      "a uv value stays NaN",
+      { ...a1, uvOffset: [NaN, 0] },
+      { ...a1, uvOffset: [NaN, 0] },
+    ],
+    ["a uv value turns from 0 to -0", a1, { ...a1, uvOffset: [-0, 0] }],
+    [
+      "a uv value turns from -0 to 0",
+      { ...a1, uvScale: [1, -0] },
+      { ...a1, uvScale: [1, 0] },
+    ],
+  ])("does not re-bake when %s", (_, before, after) => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    addScenes(scenes, [a1]);
+    handOver(before);
+    resolver.update();
+
+    handOver(after);
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(1);
   });
 
   it("re-bakes once when a scene's revision changes", () => {
@@ -314,11 +341,12 @@ type Slot = {
 };
 
 /**
- * The string the resolver compared to decide a re-bake up to 8d161847
- * (`VectorDrapeResolver.signature`): every slot's layer and sources, each
- * source's tile handle, uv offset and scale and its scene's revision and
- * mesh count, and whether a scene draws lines. A forced re-bake set the
- * last string to "".
+ * The resolver's re-bake inputs written out as one string: every slot's
+ * layer and sources, each source's tile handle, uv offset and scale and its
+ * scene's revision and mesh count, and whether a scene draws lines. The
+ * resolver re-bakes exactly when this string changes from the last update's,
+ * or, after a forced re-bake, when it is not "". Numbers compare as their
+ * strings do: NaN matches NaN, and -0 matches 0.
  */
 function stringSignature(
   slots: readonly Slot[],
@@ -360,10 +388,21 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
       values[Math.floor(random() * values.length)];
     const layers = ["a", "b", "c"];
     const handles = [1n, 2n, 3n];
-    const probes = { bakes: 0, skips: 0, forcedEmpty: 0, lineOnly: 0 };
+    // NaN and -0 among the uv values, which `!==` and `Object.is` compare
+    // unlike their strings.
+    const offsets = [0, -0, 0.5, NaN];
+    const scales = [1, 0.5, -0, NaN];
+    const probes = {
+      bakes: 0,
+      skips: 0,
+      forcedEmpty: 0,
+      lineOnly: 0,
+      nanKept: 0,
+      signedZeroSwaps: 0,
+    };
     const mismatches: string[] = [];
 
-    for (let run = 0; run < 100; run++) {
+    for (let run = 0; run < 150; run++) {
       // Two slots for three layers: the third is dropped at times.
       const { resolver, scenes, handOver, bakes } = makeResolver({ slots: 2 });
       const meshes: { handle: bigint; layer: string; mesh: Mesh }[] = [];
@@ -378,8 +417,8 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           handed = Array.from({ length: Math.floor(random() * 5) }, () => ({
             layer: pick(layers),
             handle: pick(handles),
-            uvOffset: [pick([0, 0.5]), pick([0, 0.5])],
-            uvScale: [pick([1, 0.5]), pick([1, 0.5])],
+            uvOffset: [pick(offsets), pick(offsets)],
+            uvScale: [pick(scales), pick(scales)],
           }));
           handOver(...handed);
         } else if (op === 1 && handed.length > 0) {
@@ -389,10 +428,18 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           const offset: [number, number] = [...uvOffset];
           const scale: [number, number] = [...uvScale];
           const field = Math.floor(random() * 7);
-          if (field === 2) offset[0] = 0.5 - offset[0];
-          if (field === 3) offset[1] = 0.5 - offset[1];
-          if (field === 4) scale[0] = 1.5 - scale[0];
-          if (field === 5) scale[1] = 1.5 - scale[1];
+          if (field === 2) offset[0] = pick(offsets);
+          if (field === 3) offset[1] = pick(offsets);
+          if (field === 4) scale[0] = pick(scales);
+          if (field === 5) scale[1] = pick(scales);
+          for (const [a, b] of [
+            [uvOffset[0], offset[0]],
+            [uvOffset[1], offset[1]],
+            [uvScale[0], scale[0]],
+            [uvScale[1], scale[1]],
+          ]) {
+            if (a === b && !Object.is(a, b)) probes.signedZeroSwaps++;
+          }
           const source = { ...handed[i], uvOffset: offset, uvScale: scale };
           if (field === 0) source.layer = pick(layers);
           if (field === 1) source.handle = pick(handles);
@@ -449,6 +496,7 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           if (expected) probes.bakes++;
           else probes.skips++;
           if (forced && signature === "") probes.forcedEmpty++;
+          if (!expected && signature.includes("NaN")) probes.nanKept++;
           if (
             expected &&
             last.endsWith("~lines") !== signature.endsWith("~lines") &&
@@ -471,5 +519,7 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
     expect(probes.skips).toBeGreaterThan(100);
     expect(probes.forcedEmpty).toBeGreaterThan(0);
     expect(probes.lineOnly).toBeGreaterThan(0);
+    expect(probes.nanKept).toBeGreaterThan(0);
+    expect(probes.signedZeroSwaps).toBeGreaterThan(0);
   });
 });

@@ -75,7 +75,10 @@ class BakeInputs {
   }
 
   put(value: BakeInput): void {
-    if (this.values[this.length] !== value) {
+    const last = this.values[this.length];
+    // NaN matches NaN, or a NaN uv would re-bake on every frame; -0 matches
+    // 0 through `!==`.
+    if (last !== value && (last === last || value === value)) {
       this.values[this.length] = value;
       this.changed = true;
     }

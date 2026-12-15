@@ -260,10 +260,12 @@ the RT ends up spanning the terrain tile's extent, so the composite paste sample
 with **identity UV** (the WM→Geographic latitude reproject happens in the paste, not
 here).
 
-Re-baking is gated per tile by the resolver's `signature()` — a string folding
-each slot's sources plus each backing scene's `revision` and child count — not
-by a scene `needsUpdate` flag; when it changes, the resolver re-renders the RTs
-and marks the atlas dirty with `vector-revision`.
+Re-baking is gated per tile by the resolver's `bakeInputsChanged()`, not by a
+scene `needsUpdate` flag: each frame it compares the values the last bake
+depended on, in place, with each slot's layer and sources (tile handle, uv
+offset and scale), each backing scene's `revision` and child count, and whether
+a scene draws lines; when one differs, the resolver re-renders the RTs and
+marks the atlas dirty with `vector-revision`.
 
 After the RTs are baked, `bindSlots()` points each vector slot's texture at its
 RT, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a
