@@ -28,7 +28,7 @@
   },
   "devDependencies": {
     "@maplibre/maplibre-gl-style-spec": "27.0.0",
-    "@playwright/test": "1.65.1",
+    "@playwright/test": "1.65.2",
     "@types/node": "26.6.11",
     "@types/three": "0.187.0",
     "pixelmatch": "8.0.0",

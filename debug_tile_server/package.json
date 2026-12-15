@@ -6,7 +6,7 @@
   "private": true,
   "dependencies": {
     "@hono/node-server": "2.1.11",
-    "canvas": "3.2.3",
+    "canvas": "3.2.5",
     "hono": "4.13.23"
   },
   "devDependencies": {
