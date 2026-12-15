@@ -16,6 +16,7 @@ const SLIDER_CLASS = "example-slider";
 const SWITCH_CLASS = "example-switch";
 const READOUT_CLASS = "example-readout";
 const CHECKBOX_CLASS = "example-checkbox";
+const SELECT_CLASS = "example-select";
 
 const BUTTON_CSS = `
 .${BUTTON_BAR_CLASS} {
@@ -130,6 +131,27 @@ const BUTTON_CSS = `
 }
 .${CHECKBOX_CLASS} input[type="checkbox"] {
   accent-color: #0091ff;
+  cursor: pointer;
+}
+.${SELECT_CLASS} {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 4px 6px 4px 14px;
+  font-size: 13px;
+  color: #333;
+  background: #fff;
+  border: 1px solid #d4d7da;
+  border-radius: 8px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12);
+}
+.${SELECT_CLASS} select {
+  padding: 4px 6px;
+  font: inherit;
+  color: inherit;
+  background: #f5f6f7;
+  border: 1px solid #e5e7e9;
+  border-radius: 6px;
   cursor: pointer;
 }
 `;
@@ -297,4 +319,36 @@ export const addSlider = (
   wrapper.append(name, input, readout);
   ensureButtonBar().appendChild(wrapper);
   return input;
+};
+
+/**
+ * Appends a labeled dropdown to the shared button bar and returns the select.
+ * `onChange` fires with the index of the newly picked option, so the example
+ * only states what each option does — not the DOM wiring.
+ */
+export const addSelect = (
+  label: string,
+  options: string[],
+  selectedIndex: number,
+  onChange: (index: number) => void,
+): HTMLSelectElement => {
+  const wrapper = document.createElement("label");
+  wrapper.className = SELECT_CLASS;
+
+  const name = document.createElement("span");
+  name.textContent = label;
+
+  const select = document.createElement("select");
+  for (const [index, text] of options.entries()) {
+    const option = document.createElement("option");
+    option.value = String(index);
+    option.textContent = text;
+    select.appendChild(option);
+  }
+  select.selectedIndex = selectedIndex;
+  select.onchange = () => onChange(select.selectedIndex);
+
+  wrapper.append(name, select);
+  ensureButtonBar().appendChild(wrapper);
+  return select;
 };

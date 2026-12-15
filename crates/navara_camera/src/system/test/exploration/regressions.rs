@@ -209,3 +209,17 @@ fn below_a_surface_it_passed_the_camera_keeps_it_through_small_turns() {
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
 }
+
+/// Switching follow off moves nothing itself: the spin inertia a swipe left
+/// before follow mode, which follow mode holds still, turns the camera on in
+/// that frame, and a gesture motion starts with it
+/// (`gesture_motion_ends_on_a_wheel_or_a_programmatic_move` counts no
+/// programmatic move there).
+#[test]
+fn a_spin_resumed_after_follow_mode_starts_a_gesture_motion() {
+    let start = Start::Above {
+        height: 3.,
+        pitch: -41.,
+    };
+    run_case(start, Surface::Ellipsoid, false, &[TouchSwipe(-20), Follow]).unwrap();
+}

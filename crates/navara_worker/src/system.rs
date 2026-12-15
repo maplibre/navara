@@ -511,6 +511,7 @@ mod test {
                 delegator,
                 ParseMvtTileParameters {
                     pbf_handle: 0,
+                    shared_pbf: false,
                     x: 0,
                     y: 0,
                     z: 0,
@@ -675,6 +676,7 @@ mod test {
                     tile_extent: None,
                     configs: vec![],
                     compression: 0,
+                    shared_pbf: false,
                 },
                 OrderByDistance {
                     sse: NEAREST_SSE[sse],

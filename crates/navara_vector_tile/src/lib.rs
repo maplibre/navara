@@ -69,6 +69,7 @@ impl Plugin for VectorTilePlugin {
 
         app.init_resource::<VectorResolveRevision>();
         app.init_resource::<VectorDrapeSources>();
+        app.init_resource::<navara_data_requester::DataManager>();
 
         app.init_resource::<VectorTileSourceCache>().add_systems(
             Update,

@@ -32,9 +32,40 @@ pub struct UpdateTerrainLayerEvent {
     pub material: TerrainMaterial,
 }
 
+/// The type of a layer's entity, which picks its teardown marker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LayerKind {
+    Tiles,
+    Terrain,
+    GeoJson,
+    B3dm,
+    Pnts,
+    Mvt,
+    Cesium3dTiles,
+}
+
+impl From<&LayerDescription> for LayerKind {
+    fn from(desc: &LayerDescription) -> Self {
+        match desc {
+            LayerDescription::Tiles(_) => LayerKind::Tiles,
+            LayerDescription::Terrain(_) => LayerKind::Terrain,
+            LayerDescription::GeoJson(_) => LayerKind::GeoJson,
+            LayerDescription::B3dm(_) => LayerKind::B3dm,
+            LayerDescription::Pnts(_) => LayerKind::Pnts,
+            LayerDescription::Mvt(_) => LayerKind::Mvt,
+            LayerDescription::Cesium3dTiles(_) => LayerKind::Cesium3dTiles,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Message)]
 pub struct DeleteLayerEvent {
     pub layer_id: LayerId,
+    /// Taken from the stored description when the delete was asked for (a
+    /// plain delete drops that description at once, `App::delete_layer`),
+    /// or, for a terrain deleted after its reset's teardown, from the queued
+    /// reload's description.
+    pub kind: LayerKind,
     /// True when this delete is the teardown half of a source switch
     /// (`App::reset_layer`), i.e. a re-add is queued in [`LayerReloadQueue`].
     /// Consumers that treat "no layers left" as a permanent removal (e.g. the
@@ -187,12 +218,16 @@ pub fn process_delete_events(
     mut reload_queue: ResMut<LayerReloadQueue>,
     mut events: MessageReader<DeleteLayerEvent>,
 ) {
-    for ev in events.read() {
-        let DeleteLayerEvent { layer_id, reset } = ev;
-        let layer_desc = match layer_desc_store.get(&layer_id.0) {
-            Some(l) => l,
-            None => continue,
-        };
+    // One teardown per layer and frame; a delete in the task of a reset makes
+    // it permanent.
+    let mut teardowns: Vec<(&LayerId, LayerKind, bool)> = vec![];
+    for event in events.read() {
+        match teardowns.iter_mut().find(|(id, ..)| **id == event.layer_id) {
+            Some((_, _, reset)) => *reset &= event.reset,
+            None => teardowns.push((&event.layer_id, event.kind, event.reset)),
+        }
+    }
+    for (layer_id, kind, reset) in teardowns {
         // The marker spawned below tears down the layer's entity, which exists
         // by now, so its reset may re-add once no `LiveLayer` is left.
         if let Some(reload) = reload_queue
@@ -203,33 +238,34 @@ pub fn process_delete_events(
             reload.seen_alive = true;
         }
         let id = layer_id.0.clone();
-        match layer_desc {
-            LayerDescription::GeoJson(_) => {
+        match kind {
+            LayerKind::GeoJson => {
                 commands.spawn(DeleteGeoJsonLayerMarker(id));
             }
-            LayerDescription::B3dm(_) => {
+            LayerKind::B3dm => {
                 commands.spawn(DeleteB3dmLayerMarker(id));
             }
-            LayerDescription::Pnts(_) => {
+            LayerKind::Pnts => {
                 commands.spawn(DeletePntsLayerMarker(id));
             }
-            LayerDescription::Cesium3dTiles(_) => {
+            LayerKind::Cesium3dTiles => {
                 commands.spawn(DeleteCesium3dTilesLayerMarker(id));
             }
-            LayerDescription::Mvt(_) => {
+            LayerKind::Mvt => {
                 commands.spawn(DeleteMvtLayerMarker(id));
             }
-            LayerDescription::Tiles(_) => {
+            LayerKind::Tiles => {
                 commands.spawn(DeleteRasterTileLayerMarker(id));
             }
-            LayerDescription::Terrain(_) => {
+            LayerKind::Terrain => {
                 commands.spawn(DeleteTerrainLayerMarker {
                     layer_id: id,
-                    reset: *reset,
+                    reset,
                 });
             }
         };
-        // delete stored value in LayerDescStore.
+        // A reset's teardown drops the description until `flush_layer_reloads`
+        // stores it again; a plain delete has dropped it already.
         layer_desc_store.delete(&layer_id.0);
     }
 }
@@ -424,6 +460,7 @@ mod tests {
             .add("L".to_owned(), tiles_desc("L"));
         app.world_mut().write_message(DeleteLayerEvent {
             layer_id: LayerId("L".to_owned()),
+            kind: LayerKind::Tiles,
             reset: true,
         });
         queue_reload(&mut app, "L");
@@ -528,6 +565,7 @@ mod tests {
     fn reset_layer(app: &mut App, layer_id: &str) {
         app.world_mut().write_message(DeleteLayerEvent {
             layer_id: navara_layer::LayerId(layer_id.to_owned()),
+            kind: LayerKind::Tiles,
             reset: true,
         });
         queue_reload(app, layer_id);
@@ -597,6 +635,38 @@ mod tests {
             reset_layer(app, "L");
         });
         assert!(failed.is_empty(), "{failed:#?}");
+    }
+
+    /// Teardowns asked for the same layer in one frame make one marker,
+    /// permanent when any of them is a delete; other layers keep theirs.
+    #[test]
+    fn one_teardown_per_layer_and_frame_permanent_when_any_is_a_delete() {
+        use navara_layer::DeleteTerrainLayerMarker;
+
+        let mut app = App::new();
+        app.add_plugins(crate::LayerPlugin);
+        app.init_resource::<LayerDescStore>();
+        for (id, reset) in [("T", true), ("T", false), ("U", true), ("U", true)] {
+            app.world_mut().write_message(DeleteLayerEvent {
+                layer_id: LayerId(id.to_owned()),
+                kind: LayerKind::Terrain,
+                reset,
+            });
+        }
+        app.update();
+
+        let mut markers: Vec<_> = app
+            .world_mut()
+            .query::<&DeleteTerrainLayerMarker>()
+            .iter(app.world())
+            .map(|m| (m.layer_id.clone(), m.reset))
+            .collect();
+        markers.sort();
+        assert_eq!(
+            markers,
+            [("T".to_owned(), false), ("U".to_owned(), true)],
+            "(layer, reset) per marker"
+        );
     }
 
     fn tiles_layer_component(id: &str) -> TilesLayer {

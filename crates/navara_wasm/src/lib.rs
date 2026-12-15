@@ -1065,6 +1065,30 @@ impl Core {
         self.app.get_zoom_level(tile_size_px)
     }
 
+    /// Web Mercator zoom level of the drawn surface at the center of the view:
+    /// as `getZoomLevel`, measured to where the view ray meets the drawn
+    /// terrain instead of the ellipsoid (from below the drawn ground, to the
+    /// ground above the camera). While a user's drag or tilt moves the
+    /// camera, until it comes to rest, it is measured to the height of the
+    /// surface the motion started on, so ground the view sweeps across does
+    /// not make it jump. Equal to `getZoomLevel` without terrain while the
+    /// camera is above the ellipsoid. Draped lines are baked at it. Returns
+    /// `undefined` where the view ray meets no surface, or, during such a
+    /// motion, does not meet that height.
+    #[wasm_bindgen(js_name = getSurfaceZoomLevel)]
+    pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
+        self.app.get_surface_zoom_level(tile_size_px)
+    }
+
+    /// Whether `getSurfaceZoomLevel` is final for the camera and terrain as
+    /// they are. While it is not, a later update measures again possibly
+    /// without emitting an event (the next one, or the one that ends a drag
+    /// or tilt's hold): a view that renders on change asks for another frame.
+    #[wasm_bindgen(js_name = isSurfaceZoomSettled)]
+    pub fn is_surface_zoom_settled(&self) -> bool {
+        self.app.surface_zoom_settled()
+    }
+
     /// Compute camera viewing distance required to achieve a target zoom level.
     ///
     /// This is the inverse of `getZoomLevel`. Given a Web Mercator zoom level

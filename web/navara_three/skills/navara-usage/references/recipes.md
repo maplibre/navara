@@ -84,4 +84,65 @@ view.setCamera({
 - Japan-focused, higher-resolution terrain: Cesium Ion PLATEAU terrain via `CesiumIonPlugin` (`cesiumIon.addTerrain({...})` after init; the plugin must be added before init because it resolves its asset endpoint during `view.init()`).
 - Non-photoreal basemaps: swap EOX for any XYZ raster source (OSM, GSI); skip `addDefaultPhotorealScene()` if you want a plain look.
 
+## Forest over vector tiles
+
+**Goal:** forests of 3D trees over the forest polygons of an OpenMapTiles basemap, dense up close and cheap far away, with sun shadows.
+
+**Composition:**
+
+| Piece                                                                                                                                        | What it contributes                                                                                                                                                                                                      |
+| -------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `TreesPlugin.addLayer` over OpenMapTiles `landcover`, each model listing `values: ["wood"]` for `modelProperty: "class"`                     | A `scatter` layer with tree defaults, trees only in the forest polygons (the other polygons cost nothing). Its only material is `scatter`, so it keeps refining past the source's `maxZoom` and is dense near the camera |
+| `canopy: true` on the same call                                                                                                              | A draped fill colored like the trees seen from above, shown only where they grow: it carries the forest far away, where a tile draws few trees                                                                           |
+| A tree model with `MSFT_lod` levels (`navara-scatter-tiles lods`, `@navaramap/scatter-tiles`)                                                | Detailed trees up close without the cost far away; small trees become impostors automatically                                                                                                                            |
+| `addDefaultPhotorealScene()` + `sun.update({ sun: { castShadow: true } })`, `shadow: true`, a `terrain` layer with `ellipsoid.receiveShadow` | Lit trees and their shadows on the ground                                                                                                                                                                                |
+
+```typescript
+import ThreeView from "@navaramap/three";
+import {
+  DefaultPlugin,
+  type DefaultDescriptions,
+} from "@navaramap/three-default-plugin";
+import { TileJsonPlugin, TreesPlugin } from "@navaramap/three-plugins";
+
+const view = new ThreeView<DefaultDescriptions>({ container, shadow: true });
+const defaultPlugin = new DefaultPlugin();
+view.addPlugin(defaultPlugin);
+const tilejson = new TileJsonPlugin();
+view.addPlugin(tilejson);
+const trees = new TreesPlugin();
+view.addPlugin(trees);
+await view.init();
+view.addLayer({ type: "terrain", ellipsoid: { receiveShadow: true } });
+const scene = defaultPlugin.addDefaultPhotorealScene();
+scene.sun.update({ sun: { intensity: 1, castShadow: true } });
+
+const tiles = await tilejson.addSource({
+  type: "vector-tile",
+  url: "https://tiles.openfreemap.org/planet",
+});
+
+const forest = trees.addLayer({
+  source: tiles,
+  sourceLayers: ["landcover"],
+  trees: {
+    modelProperty: "class",
+    models: [
+      { url: "https://example.com/models/oak.glb", values: ["wood"], size: 14 },
+    ],
+    density: 300,
+    castShadow: true,
+    receiveShadow: true,
+  },
+  canopy: true,
+});
+// Later: forest.trees.update({ type: "vector", scatter: { quality: "medium" } });
+```
+
+**Variants:**
+
+- Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `modelProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
+- Wind: `wind: 0.03` with `new ThreeView({ animation: true })`; without `animation` the trees only sway while the camera moves.
+- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-scatter-tiles <config>` instead. Its config takes the `scatter` fields (`url`/`models`, `modelProperty`, `size`, `sizeVariation`, `heading`, `maxPerTile`), plus `sizeProperty` and `headingProperty` for each tree's own height and heading.
+
 <!-- Future recipes: add sections here following the same Goal / Composition / Snippet / Variants shape. -->

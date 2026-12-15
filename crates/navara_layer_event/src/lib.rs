@@ -5,8 +5,8 @@ mod event;
 use bevy_app::{App, Plugin, Update};
 use bevy_ecs::schedule::{IntoScheduleConfigs, SystemSet};
 pub use event::{
-    AddLayerEvent, DeleteLayerEvent, LayerReloadQueue, LiveLayer, PendingReload, UpdateLayerEvent,
-    UpdateTerrainLayerEvent,
+    AddLayerEvent, DeleteLayerEvent, LayerKind, LayerReloadQueue, LiveLayer, PendingReload,
+    UpdateLayerEvent, UpdateTerrainLayerEvent,
 };
 
 /// All layer add/update/delete/reload event processing. Downstream pipelines

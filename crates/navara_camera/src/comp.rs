@@ -253,6 +253,22 @@ pub struct CameraController {
     /// move asks for no sample until it ends (see
     /// [`Self::needs_gesture_sample`]).
     pub camera_animating: bool,
+    /// Whether a user's drag or tilt (a left or right drag, Ctrl with the
+    /// left button, one finger, or two fingers that swipe or twist) moves
+    /// the camera: from the end of the first frame its turn moves the camera
+    /// until the end of the frame the camera comes to rest, the first
+    /// without such input that has no inertia left (one that moves the
+    /// camera and reports [`CameraStatusType::MoveEnd`], or, with a
+    /// `spin_duration` no longer than a frame, the frame after the last
+    /// input, which moves nothing), whether or not a button or finger is
+    /// still down, so a drag paused past its inertia ends one motion and its
+    /// next move starts another, a frame later at the earliest. A wheel zoom
+    /// or a programmatic move ends it, and none starts in the frame of a
+    /// programmatic move; a pinch keeps it, as two fingers
+    /// alternate between pinch and twist frames. While it lasts, the drawn
+    /// surface measured at the center of the view keeps the height it had
+    /// when the motion started (`navara_tile::ViewSurface`).
+    pub gesture_moving: bool,
     /// Without collision detection, a point the frontend measured that a
     /// zoom carried the camera past along its view ray: the surface behind
     /// the camera, which zoom scales with both ways while the camera stays on
@@ -270,6 +286,9 @@ pub struct CameraController {
     /// `moveCamera` and switching collision detection off commit it, making
     /// the camera shown the pose asked for (see [`crate::CameraSet`]).
     pub lift: FloatType,
+    /// The lifts commits made part of the pose asked for, in all (see
+    /// [`Self::lifted`]).
+    pub(crate) committed_lift: FloatType,
     /// An input carrying a terrain sample arrived since the last frame:
     /// [`crate::remove_lift`] commits the lift.
     pub(crate) commit_lift: bool,
@@ -305,6 +324,14 @@ impl CameraController {
     /// Distance from the globe center the camera may not go below.
     pub fn minimum_camera_radius(&self) -> FloatType {
         self.minimum_zoom_distance + self.surface_floor
+    }
+
+    /// How far (meters) the collision lift has moved the camera up in all:
+    /// [`Self::lift`] and the lifts commits made part of the pose asked for.
+    /// A commit, which moves no camera, leaves it as it was, so it changes
+    /// only as the lift moves the camera.
+    pub fn lifted(&self) -> FloatType {
+        self.committed_lift + self.lift
     }
 
     /// Whether a move from `from` to `to` (positions from the globe center)
@@ -383,6 +410,30 @@ impl CameraController {
         self.gesture_anchor_moved = true;
         self.surface_behind = None;
         self.sample_since_move = false;
+        self.gesture_moving = false;
+    }
+
+    /// Follows [`Self::gesture_moving`] at the end of a frame's step, with
+    /// `turned` whether a drag or tilt input turned the camera in the frame,
+    /// `moving` whether any inertia is left and `interrupted` whether a
+    /// wheel zoom or a programmatic move moved the camera in it.
+    pub(crate) fn follow_gesture_motion(
+        &mut self,
+        inertia: &CameraInertia,
+        turned: bool,
+        moving: bool,
+        interrupted: bool,
+    ) {
+        // Only a drag or a tilt sets the spin; a zoom or a translation clears
+        // it. An inertia shorter than a frame has run out by now.
+        let turning = inertia.spin != Vec3::ZERO && inertia.spin_time < self.spin_duration;
+        if interrupted {
+            self.gesture_moving = false;
+        } else if turned || (moving && turning) {
+            self.gesture_moving = true;
+        } else if !moving {
+            self.gesture_moving = false;
+        }
     }
 
     /// Without collision detection, takes the sample's point as the surface
@@ -552,9 +603,11 @@ impl Default for CameraController {
             gesture_anchor_moved: false,
             gesture_anchor_left_view: false,
             camera_animating: false,
+            gesture_moving: false,
             surface_behind: None,
             sample_since_move: false,
             lift: 0.,
+            committed_lift: 0.,
             commit_lift: false,
             lift_frame: None,
         }

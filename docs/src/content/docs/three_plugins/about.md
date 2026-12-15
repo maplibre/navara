@@ -21,6 +21,7 @@ navara_three (core: ThreeView, Plugin, addPlugin)
         ├── CesiumIonPlugin (Cesium Ion quantized-mesh terrain)
         ├── TileJsonPlugin (TileJSON 3.0.0 tile source registration)
         ├── StreetLightsPlugin (street lamps, roof beacons and traffic at night)
+        ├── TreesPlugin (forests and street trees over vector tiles)
         ├── CZMLPlugin (CZML documents whose style changes over time)
         ├── DevtoolsPlugin (development tools: profiler, layer and camera inspectors)
         └── MaterialSchemaPlugin (layer materials and styles as JSON for style UIs;
@@ -39,6 +40,7 @@ import {
   CesiumIonPlugin,
   TileJsonPlugin,
   StreetLightsPlugin,
+  TreesPlugin,
   CZMLPlugin,
   DevtoolsPlugin,
   MaterialSchemaPlugin,
@@ -66,6 +68,10 @@ Fetches a TileJSON 3.0.0 document and registers it as a single raster, vector, o
 ### StreetLightsPlugin :since[0.3.2]
 
 Takes the roads and the buildings of a vector tile set, each with its source and a reader for its properties, draws the road surfaces, and streams the zoom 14 tiles in around a position to place street lamps along the roads, red beacons on the roofs the reader picks and cars that drive the road segments. The lamps and beacons take part in the selective effects given to `start()`, such as the built-in bloom. See [StreetLightsPlugin](../streetlightsplugin/) for details.
+
+### TreesPlugin :since[0.3.2]
+
+Adds a vector layer of glTF tree models over a vector tile source, from the `scatter` material with tree defaults: scattered inside polygons, in rows along lines and one at each point. It can add a draped canopy fill under the trees, colored like the models seen from above. See [TreesPlugin](../treesplugin/) for details.
 
 ### CZMLPlugin :since[0.3.2]
 

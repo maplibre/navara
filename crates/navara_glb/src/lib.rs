@@ -6,6 +6,9 @@ use binrw::BinRead;
 pub use navara_bin::*;
 use serde_json::Value;
 
+mod chunks;
+pub use chunks::{read_glb, write_glb};
+
 pub const GLB_HEADER_SIZE: usize = 12;
 
 #[derive(BinRead)]
