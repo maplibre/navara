@@ -1065,6 +1065,16 @@ impl Core {
         self.app.get_zoom_level(tile_size_px)
     }
 
+    /// Distance in meters from the camera to the point it looks at: the
+    /// terrain measured at the view center, else the ellipsoid; `undefined`
+    /// when there is neither. It stays constant while a tilt turns the camera
+    /// about that point and while a pan moves it. See
+    /// `navara_ecs::App::get_camera_target_distance`.
+    #[wasm_bindgen(js_name = getCameraTargetDistance)]
+    pub fn get_camera_target_distance(&mut self) -> Option<FloatType> {
+        self.app.get_camera_target_distance()
+    }
+
     /// Compute camera viewing distance required to achieve a target zoom level.
     ///
     /// This is the inverse of `getZoomLevel`. Given a Web Mercator zoom level

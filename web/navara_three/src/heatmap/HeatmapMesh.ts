@@ -211,6 +211,7 @@ export class HeatmapMesh extends BatchedFeatureMesh<
         uViewportHeight: frame.uViewportHeight,
         uLogDepthBufFC: frame.uLogDepthBufFC,
         tGlobeDepth: frame.tGlobeDepth,
+        uCenterDepth: frame.uCenterDepth,
         nvrHorizonMinHeight: this.ctx.viewContext.getHorizonMinHeightUniform(),
         uEyeRTEHigh: { value: new Vector3() },
         uEyeRTELow: { value: new Vector3() },

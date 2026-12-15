@@ -1215,6 +1215,20 @@ impl App {
         zoom.is_finite().then_some(zoom)
     }
 
+    /// Distance in meters from the camera to the point it looks at: the
+    /// terrain measured at the view center, else the ellipsoid (see
+    /// [`CameraController::view_target_distance`]). `None` when the camera
+    /// looks at neither.
+    pub fn get_camera_target_distance(&mut self) -> Option<FloatType> {
+        let world = self.app.world_mut();
+        let mut query =
+            world.query_filtered::<(&Transform, &CameraController), With<CameraMarker>>();
+        let (transform, controller) = query.iter(world).next()?;
+        controller
+            .view_target_distance(transform)
+            .map(|distance| distance as FloatType)
+    }
+
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to
     /// achieve a given Web Mercator zoom level at the specified latitude.
     ///

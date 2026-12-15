@@ -69,6 +69,25 @@ describe("HeatmapLayers", () => {
     expect(layers.uniforms.uViewportHeight.value).toBe(100);
   });
 
+  it("sizes kernels by the camera's distance to its target, and keeps the last one while it looks at none", () => {
+    let distance: number | undefined = 5000;
+    const layers = new HeatmapLayers(
+      () => 0,
+      () => distance,
+    );
+    layers.scene("a").add(new Mesh());
+    draw(layers);
+    expect(layers.uniforms.uCenterDepth.value).toBe(5000);
+
+    distance = undefined;
+    draw(layers);
+    expect(layers.uniforms.uCenterDepth.value).toBe(5000);
+
+    distance = 800;
+    draw(layers);
+    expect(layers.uniforms.uCenterDepth.value).toBe(800);
+  });
+
   it("draws each layer's kernels then its color quad, in layer order", () => {
     const order: Record<string, number> = { a: 2, b: 1 };
     const layers = new HeatmapLayers((id) => order[id]);

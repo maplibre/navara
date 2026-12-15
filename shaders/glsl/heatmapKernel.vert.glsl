@@ -27,6 +27,9 @@ uniform float uWeight;
 uniform float uIntensity;
 // Height of the view in CSS pixels, which `radius` counts.
 uniform float uViewportHeight;
+// Distance from the camera to the point it looks at: the ground resolution
+// there sizes every kernel, as MapLibre's zoom does.
+uniform float uCenterDepth;
 
 // The view's globe depth copy, to hide kernels whose center is behind the
 // terrain.
@@ -121,16 +124,18 @@ void main() {
     float S = sqrt(max(-2.0 * log(ZERO / weight / uIntensity / GAUSS_COEF), 0.0)) / HEATMAP_KERNEL_SIGMAS;
     vExtrude = S * (position.xy * 2.0);
 
-    // The kernel lies on the ground, in the tangent plane at its center,
-    // `radius` pixels across as seen face-on at its own depth: a pixel spans
-    // 2 * depth / (projection y scale * viewport height) meters there. Looking
-    // straight down this is MapLibre's ground resolution at the camera zoom;
-    // tilted, each kernel keeps its pixel size instead of the view center's
-    // ground size, so it never grows past the screen near the horizon.
+    // The kernel lies on the ground, in the tangent plane at its center, as
+    // MapLibre draws it: `radius` pixels across at the ground resolution of
+    // the point the camera looks at, the same for every kernel, so a tilted
+    // view shrinks far kernels and grows near ones with the perspective. A
+    // pixel spans 2 * distance / (projection y scale * viewport height)
+    // meters there. The kernel's own depth stands in until that distance is
+    // known.
     vec3 up = normalize(absTransformed);
     vec3 east = normalize(vec3(-absTransformed.y, absTransformed.x, 0.0) + vec3(1e-9, 0.0, 0.0));
     vec3 north = cross(up, east);
-    float metersPerPixel = 2.0 * depth / (projectionMatrix[1][1] * uViewportHeight);
+    float scaleDepth = uCenterDepth > 0.0 ? uCenterDepth : depth;
+    float metersPerPixel = 2.0 * scaleDepth / (projectionMatrix[1][1] * uViewportHeight);
     vec3 offset = (vExtrude.x * east + vExtrude.y * north) * radius * metersPerPixel;
 
     gl_Position = projectionMatrix * (view * vec4(center + offset, 1.0));

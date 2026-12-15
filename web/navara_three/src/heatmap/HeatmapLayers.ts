@@ -38,6 +38,11 @@ export type HeatmapFrameUniforms = {
   uViewportHeight: { value: number };
   uLogDepthBufFC: { value: number };
   tGlobeDepth: { value: Texture | null };
+  /**
+   * Distance in meters from the camera to the point it looks at, which sizes
+   * every kernel's radius as MapLibre's zoom does; 0 until known.
+   */
+  uCenterDepth: { value: number };
 };
 
 type HeatmapLayer = {
@@ -89,11 +94,15 @@ export class HeatmapLayers {
     uViewportHeight: { value: 1 },
     uLogDepthBufFC: { value: 1 },
     tGlobeDepth: { value: null },
+    uCenterDepth: { value: 0 },
   };
 
   constructor(
     /** Draw order of a layer; lower draws first. */
     private readonly layerOrder: (layerId: string) => number,
+    /** Distance to the point the camera looks at; `undefined` when it looks at none. */
+    private readonly cameraTargetDistance: () => number | undefined = () =>
+      undefined,
   ) {
     this.quad.frustumCulled = false;
   }
@@ -156,6 +165,10 @@ export class HeatmapLayers {
       renderer.getSize(_size).y,
       1,
     );
+    // A camera looking at neither terrain nor the ellipsoid keeps the last
+    // distance.
+    this.uniforms.uCenterDepth.value =
+      this.cameraTargetDistance() ?? this.uniforms.uCenterDepth.value;
     this.uniforms.uLogDepthBufFC.value = 2.0 / (Math.log(far + 1.0) / Math.LN2);
     this.uniforms.tGlobeDepth.value = globeDepth;
     this.colorMaterial.uniforms.tGlobeDepth.value = globeDepth;

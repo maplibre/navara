@@ -852,6 +852,7 @@ export default class ThreeView<
   private _colorMapAtlas = new ColorMapAtlas();
   private _heatmaps = new HeatmapLayers(
     (layerId) => this._core?.getLayerIndex(layerId) ?? 0,
+    () => this._core?.getCameraTargetDistance() ?? undefined,
   );
   private _initialized = false;
 
