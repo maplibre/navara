@@ -112,8 +112,10 @@ pub(crate) fn delegate_nearest<M: Component, P: Component>(
     }
     // Thousands of tasks can wait for a handful of slots: keep the nearest in
     // a heap of `num_take` rather than sorting them all. The query's order
-    // breaks ties, as a stable sort by distance would.
-    let mut nearest = BinaryHeap::with_capacity(num_take);
+    // breaks ties, as a stable sort by distance would. The heap is sized by
+    // the waiting tasks too: the budget comes from a frontend's
+    // `setMaxWorkerTasks` and can be far larger.
+    let mut nearest = BinaryHeap::with_capacity(num_take.min(waiting.iter().len()));
     for (index, (e, _, order)) in waiting.iter().enumerate() {
         let task = (order.clone(), index, e);
         if nearest.len() < num_take {
