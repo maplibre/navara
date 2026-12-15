@@ -11,9 +11,9 @@
 //! Real systems: `update_tiles`, `clear_caches`, `enforce_memory_budget` and
 //! `hand_over_vector_drape_sources`, over two clamp-to-ground sources, the first with two
 //! layers and fetched down to z2 with z3 overscaled, the second fetched down to z3. The
-//! reference is [`full_hand_over`], the hand-over as it was before it kept resolves: it
-//! resolves every shown terrain tile whenever it runs, runs after the real one in the same
-//! frame, and hands over into a resource of its own. Mocked edges:
+//! reference is [`full_hand_over`]: it runs when the hand-over runs, resolves every shown
+//! terrain tile, and hands over into a resource of its own, after the real one in the same
+//! frame. Mocked edges:
 //! - the sources: a request is answered (`Deliver`, `Load`, `LoadDeep`) or fails for good
 //!   (`Fail`) (`keep_drawn_descendants_tests::MockSource`);
 //! - the frontend: it builds a rendered tile's feature, draped or not, and reports it
@@ -51,12 +51,12 @@
 //! | A terrain tile keeps its resolve while its mesh is inactive | `sameAsResolvingEveryTile` |
 //! | Whether a source tile has a draped feature remembered per tile for every source | `sameAsResolvingEveryTile` |
 //! | `VectorDrapeSources::hand_over` compares only how many sources a tile has | not this exploration (the reference hands over through it too): `it_should_hand_switches_over_within_the_budget_oldest_first`, `it_should_hand_a_switch_away_from_a_released_source_over_at_once` |
+//! | No change recorded for the nodes a traversal creates (`traversable_children_noting_created`) | not this exploration: `it_should_resolve_a_terrain_tile_again_when_its_walk_root_is_created_again` |
 //!
-//! Not caught: no change recorded for the nodes a traversal creates
-//! (`traversable_children_noting_created`) or for a root created again. A created node has no
-//! drape source, so it changes a walk only where nodes are under it already; no case of the
-//! exploration, nor sequences built for it (the deeper tiles loaded, the view left and come
-//! back to under each max SSE), reached that.
+//! Not caught: no change recorded for the root `update_tiles` creates again. The traversal
+//! visits the root on every pass, so its node is removed only with its rendered tile, by
+//! `reload_source_tiles`, which asks for a traversal in the same frame: the root is created
+//! again before the hand-over runs, and the record of its removal reaches every walk.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -223,8 +223,8 @@ struct Full(VectorDrapeSources);
 #[derive(Resource, Default)]
 struct FullChanged(Vec<TileHandle>);
 
-/// The hand-over as it was before it kept resolves: every shown terrain tile is resolved
-/// whenever the hand-over runs.
+/// [`hand_over_vector_drape_sources`] resolving every shown terrain tile whenever it runs,
+/// handing over into [`Full`] and [`FullChanged`].
 #[allow(clippy::too_many_arguments)]
 fn full_hand_over(
     mut full: ResMut<Full>,
@@ -995,6 +995,116 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
         explorer.record_reach(&before, reach);
     }
     Ok(())
+}
+
+/// A node created again over drape sources left under it changes the resolve of the terrain
+/// tiles walking from it, though nothing records a drape source for it. With a budget, a
+/// requested tile `P` that never loaded, whose children are drawn and nothing above them
+/// drapes, goes behind the horizon: its node is removed, while its children keep theirs and
+/// drape. The next pass creates `P` again among its parent's children and culls it before
+/// visiting it, so `P` records no drape source and its children are not visited.
+#[test]
+fn it_should_resolve_a_terrain_tile_again_when_its_walk_root_is_created_again() {
+    // The second source, fetched down to z3, and a tile of it north-east of lng 0.
+    const SOURCE: usize = 1;
+    const P: (usize, usize, usize) = (2, 1, 2);
+    const CHILDREN: [(usize, usize, usize); 4] = [(4, 2, 3), (5, 2, 3), (4, 3, 3), (5, 3, 3)];
+    let mut e = Explorer::new(&Case {
+        geographic: false,
+        pool: true,
+        layers: 0b100,
+        warm: false,
+        actions: vec![],
+    });
+    let node = |e: &Explorer, c: (usize, usize, usize)| {
+        let qt = e
+            .app
+            .world()
+            .get::<VectorTileQuadtree>(e.sources[SOURCE].0)
+            .unwrap();
+        qt.qt.leaf(c).map(|leaf| {
+            let tile = qt.qt.get(leaf.handle()).unwrap();
+            (
+                leaf.handle(),
+                tile.ready_parent_tile_handle,
+                tile.visited_at,
+            )
+        })
+    };
+    let terrain = e
+        .app
+        .world()
+        .resource::<TerrainTileQuadtree>()
+        .qt
+        .leaf(P)
+        .unwrap()
+        .handle();
+    let slot = e.slots.iter().position(|s| *s == terrain).unwrap() as u8;
+    let mut frames = vec![];
+    let mut step = |e: &mut Explorer, action: Action| {
+        frames.extend(e.apply(action));
+        let [handed, full] = e.handed();
+        assert_eq!(handed, full, "sameAsResolvingEveryTile: after {action:?}");
+    };
+
+    // Only the children of `P` load: they are drawn and drape, the tiles above keep loading.
+    for c in CHILDREN {
+        e.mock(SOURCE).loaded.as_mut().unwrap().insert(c);
+    }
+    step(&mut e, Action::Traverse);
+    for (_, tile) in e.unbuilt(SOURCE) {
+        e.construct(tile, true);
+    }
+    for r in e.unreported(SOURCE) {
+        e.report(r);
+    }
+    step(&mut e, Action::Traverse);
+    step(&mut e, Action::Traverse);
+    let (p, source, _) = node(&e, P).unwrap();
+    let requested = e
+        .app
+        .world()
+        .get::<TileCacheManager>(e.sources[SOURCE].1)
+        .unwrap()
+        .requested_tile_caches
+        .contains_key(&p);
+    assert!(
+        requested && source.is_none(),
+        "P is requested, nothing drapes there"
+    );
+    let drawn: Vec<TileHandle> = CHILDREN
+        .iter()
+        .filter_map(|c| node(&e, *c))
+        .filter(|(h, source, _)| *source == Some(*h))
+        .map(|(h, ..)| h)
+        .collect();
+    assert!(!drawn.is_empty(), "a child of P drapes itself");
+    assert!(e.handed()[1].get(&terrain).is_some_and(|s| !s.is_empty()));
+
+    // `P` goes behind the horizon: its node is removed, and a hand-over in that frame
+    // resolves the terrain tile at `P` with nothing to drape there.
+    e.look(-90., false);
+    step(&mut e, Action::Touch(slot));
+    step(&mut e, Action::Traverse);
+    assert!(node(&e, P).is_none(), "P's node is removed");
+    assert!(e.handed()[1].get(&terrain).is_some_and(Vec::is_empty));
+
+    // The next pass creates `P` again and culls it: the children it has drape there again.
+    step(&mut e, Action::Touch(slot));
+    step(&mut e, Action::Traverse);
+    assert_eq!(
+        node(&e, P).map(|(_, source, visited_at)| (source, visited_at)),
+        Some((None, 0)),
+        "P is created again and not visited"
+    );
+    let full = e.handed()[1].get(&terrain).cloned().unwrap_or_default();
+    assert!(
+        !full.is_empty() && full.iter().all(|s| drawn.contains(&s.tile_handle)),
+        "the children of P drape the terrain tile at P again: {full:?}"
+    );
+    for (changed, full) in frames {
+        assert_eq!(changed, full, "sameAsResolvingEveryTile: the changed lists");
+    }
 }
 
 /// The minimum number of cases that must reach each state.
