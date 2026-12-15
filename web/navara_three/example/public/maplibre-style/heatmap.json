@@ -1,0 +1,118 @@
+{
+  "version": 8,
+  "name": "Japan GSI 3D Heatmap Test (GeoJSON and MVT points)",
+  "projection": {
+    "type": "globe"
+  },
+  "center": [138.735, 35.356],
+  "zoom": 12.5,
+  "pitch": 65,
+  "bearing": 30,
+  "sources": {
+    "basemap-tiles": {
+      "type": "raster",
+      "tiles": [
+        "https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+      ],
+      "tileSize": 256,
+      "maxzoom": 18,
+      "attribution": "OpenStreetMap"
+    },
+    "dem-source": {
+      "type": "raster-dem",
+      "tiles": [
+        "https://tiles.mapterhorn.com/{z}/{x}/{y}.webp"
+      ],
+      "tileSize": 512,
+      "encoding": "terrarium"
+    },
+    "my-heatmap-points": {
+      "type": "geojson",
+      "data": {
+        "type": "FeatureCollection",
+        "features": [
+          { "type": "Feature", "geometry": { "type": "Point", "coordinates": [138.742, 35.351] }, "properties": { "mag": 1 } },
+          { "type": "Feature", "geometry": { "type": "Point", "coordinates": [138.7445, 35.3525] }, "properties": { "mag": 3 } },
+          { "type": "Feature", "geometry": { "type": "Point", "coordinates": [138.7398, 35.3528] }, "properties": { "mag": 5 } },
+          { "type": "Feature", "geometry": { "type": "Point", "coordinates": [138.7432, 35.3482] }, "properties": { "mag": 2 } },
+          { "type": "Feature", "geometry": { "type": "Point", "coordinates": [138.7401, 35.3487] }, "properties": { "mag": 4 } }
+        ]
+      }
+    },
+    "openfreemap": {
+      "type": "vector",
+      "url": "https://tiles.openfreemap.org/planet"
+    }
+  },
+  "layers": [
+    {
+      "id": "basemap-layer",
+      "type": "raster",
+      "source": "basemap-tiles"
+    },
+    {
+      "id": "terrain-hillshade",
+      "type": "hillshade",
+      "source": "dem-source",
+      "paint": {
+        "hillshade-exaggeration": 0.6
+      }
+    },
+    {
+      "id": "place-heatmap",
+      "type": "heatmap",
+      "source": "openfreemap",
+      "source-layer": "place",
+      "maxzoom": 12,
+      "paint": {
+        "heatmap-weight": [
+          "match",
+          ["get", "class"],
+          "country", 2,
+          "state", 1.5,
+          "city", 1,
+          0.5
+        ],
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 0, 0.8, 12, 1.5],
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0, "rgba(48, 18, 255, 0)",
+          0.2, "rgba(0, 255, 255, 0.6)",
+          0.5, "rgba(0, 255, 0, 0.7)",
+          0.8, "rgba(255, 255, 0, 0.8)",
+          1, "rgba(255, 0, 0, 0.9)"
+        ],
+        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 0, 20, 12, 50],
+        "heatmap-opacity": 0.85
+      }
+    },
+    {
+      "id": "my-heatmap-layer",
+      "type": "heatmap",
+      "source": "my-heatmap-points",
+      "maxzoom": 20,
+      "paint": {
+        "heatmap-weight": ["interpolate", ["linear"], ["get", "mag"], 1, 0.3, 5, 1.5],
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 11, 1, 15, 3],
+        "heatmap-color": [
+          "interpolate",
+          ["linear"],
+          ["heatmap-density"],
+          0, "rgba(90, 0, 160, 0)",
+          0.2, "rgba(150, 40, 220, 0.6)",
+          0.5, "rgba(255, 40, 180, 0.75)",
+          0.8, "rgba(255, 140, 40, 0.85)",
+          1, "rgba(255, 235, 0, 0.95)"
+        ],
+        "heatmap-radius": ["interpolate", ["linear"], ["zoom"], 11, 40, 15, 100],
+        "heatmap-opacity": ["interpolate", ["linear"], ["zoom"], 12, 0.9, 16, 0.6]
+      }
+    }
+  ],
+  "terrain": {
+    "source": "dem-source",
+    "exaggeration": 1
+  }
+}

@@ -227,7 +227,7 @@ setPaintProperty(layerId: string, name: string, value: unknown): void
 | `circle`         | `circle-color`、`circle-opacity`                                                                          |
 | `symbol`         | `text-color`、`text-opacity`、`icon-color`、`icon-opacity`                                                |
 
-そのほかの paint プロパティ、`raster`、`background`、`hillshade`、`color-relief` レイヤーのすべてのプロパティ、地物のデータを読む値（`["get", ...]`、`["id"]` など）への変更とそうした値からの変更は、すぐに反映されます。`fill`、`fill-extrusion`、`line`、`circle`、`symbol` レイヤーに新しい値を設定すると、レイヤーの読み込み済みの地物をすべて 1 回評価し直します。
+そのほかの paint プロパティ、`raster`、`background`、`hillshade`、`color-relief` レイヤーのすべてのプロパティ、地物のデータを読む値（`["get", ...]`、`["id"]` など）への変更とそうした値からの変更は、すぐに反映されます。`fill`、`fill-extrusion`、`line`、`circle`、`heatmap`、`symbol` レイヤーに新しい値を設定すると、レイヤーの読み込み済みの地物をすべて 1 回評価し直します。
 
 maplibre-gl-js と補間が異なる点は次のとおりです。
 

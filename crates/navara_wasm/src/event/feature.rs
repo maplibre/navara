@@ -13,9 +13,9 @@ use crate::{
     },
 };
 use navara_wasm_types::{
-    Aabb, BillboardMaterial, BoundingSphere, CRS, ModelMaterial, PointMaterial, PolygonMaterial,
-    PolylineMaterial, ScatterMaterial, TextMaterial, polygon::TransferablePolygonBatchedFeature,
-    polyline::TransferablePolylineBatchedFeature,
+    Aabb, BillboardMaterial, BoundingSphere, CRS, HeatmapMaterial, ModelMaterial, PointMaterial,
+    PolygonMaterial, PolylineMaterial, ScatterMaterial, TextMaterial,
+    polygon::TransferablePolygonBatchedFeature, polyline::TransferablePolylineBatchedFeature,
 };
 
 #[wasm_bindgen]
@@ -23,6 +23,10 @@ use navara_wasm_types::{
 pub struct PointMesh {
     #[wasm_bindgen(getter_with_clone)]
     pub material: PointMaterial,
+    /// Set when the points are a heatmap's kernel centers: the frontend adds
+    /// them to the layer's density instead of drawing them as points.
+    #[wasm_bindgen(getter_with_clone)]
+    pub heatmap: Option<HeatmapMaterial>,
     pub transform: Transform,
     #[wasm_bindgen(getter_with_clone)]
     pub geometry: TransferablePointGeometry,
@@ -180,6 +184,7 @@ impl<'a> From<&'a navara_feature_component::render::RenderableFeature> for Rende
             } => Self {
                 point: Some(PointMesh {
                     material: material.into(),
+                    heatmap: material.heatmap.as_ref().map(HeatmapMaterial::from),
                     transform: transform.into(),
                     geometry: geometry.into(),
                     active: *active,

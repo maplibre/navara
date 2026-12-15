@@ -1,6 +1,7 @@
 import {
   BufferAttribute,
   BufferGeometry,
+  InstancedBufferGeometry,
   MeshBasicMaterial,
   Object3D,
 } from "three";
@@ -17,7 +18,9 @@ import {
 } from "../batchTexture";
 import { mockRenderer } from "../batchTexture/test-utils";
 import { Color } from "../Color";
-import type { FeatureHandler } from "../event/context";
+import type { EventContext, FeatureHandler } from "../event/context";
+import type { HeatmapLayers } from "../heatmap/HeatmapLayers";
+import { HeatmapMesh } from "../heatmap/HeatmapMesh";
 import { BatchedFeatureMesh } from "../mesh";
 
 import {
@@ -974,6 +977,42 @@ describe("FeatureEvaluator", () => {
 
       expect(write).toHaveBeenCalledWith(0, "lineWidth", 8);
       expect(write).toHaveBeenCalledWith(0, "lineBlur", 3);
+    });
+  });
+  describe("heatmap kernels", () => {
+    const evaluate = (values: { radius?: number; weight?: number }) => {
+      const geometry = new InstancedBufferGeometry();
+      geometry.setAttribute(
+        "_batchid",
+        new BufferAttribute(new Float32Array([0]), 1),
+      );
+      const mesh = new HeatmapMesh(
+        {} as EventContext,
+        {} as HeatmapLayers,
+        "heat",
+      );
+      mesh.geometry = geometry;
+      mesh.batchLength = 1;
+      vi.spyOn(mesh, "_initBatchDataTexture").mockImplementation(() => {});
+      const write = vi
+        .spyOn(mesh, "_updateBatchAttribute")
+        .mockImplementation(() => true);
+      new FeatureEvaluator(mockHandler, "heat", 0n, mesh).evaluate(
+        () => values,
+      );
+      return write;
+    };
+
+    it("writes a radius and a weight to the size and weight slots", () => {
+      const write = evaluate({ radius: 12, weight: 0.5 });
+      expect(write).toHaveBeenCalledWith(0, "size", 12);
+      expect(write).toHaveBeenCalledWith(0, "weight", 0.5);
+    });
+
+    // A negative slot follows the material's value (batchTexture/core.ts).
+    it("keeps a negative radius as the slot's follow-the-material value", () => {
+      const write = evaluate({ radius: -1 });
+      expect(write).toHaveBeenCalledWith(0, "size", -1);
     });
   });
 });

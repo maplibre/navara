@@ -114,10 +114,10 @@ impl UntransferredFeatureMaterials<'_, '_> {
         let untransferred =
             |id: &LayerId, feature: &FeatureId| feature.0.is_none() && id.0 == layer_id;
         match appearance {
-            Appearance::Point(from) => {
+            Appearance::Point(_) | Appearance::Heatmap(_) => {
                 for (id, feature, mut material, mut geometry) in &mut self.points {
                     if untransferred(id, feature) {
-                        material.update(from, &mut geometry.transform);
+                        material.update_from_appearance(appearance, &mut geometry.transform);
                     }
                 }
             }

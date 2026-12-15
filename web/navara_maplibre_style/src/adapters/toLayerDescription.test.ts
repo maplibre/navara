@@ -15,6 +15,7 @@ import type { StyleLayer } from "../engine/types";
 import {
   colorReliefLayerFollowsZoom,
   getSymbolPlacement,
+  heatmapLayerFollowsZoom,
   hillshadeLayerFollowsZoom,
   isLayerVisible,
   rasterLayerFollowsZoomRange,
@@ -1482,5 +1483,141 @@ describe("resolveTextFont", () => {
     ]) {
       expect(resolveTextFont(symbol(textFont), engine)).toBe(textFont);
     }
+  });
+});
+
+describe("heatmap layers", () => {
+  const source = { id: "points" } as unknown as Source;
+  const heatmap = (paint: Record<string, unknown> = {}): StyleLayer =>
+    ({ id: "heat", type: "heatmap", source: "points", paint }) as StyleLayer;
+  type HeatmapDesc = {
+    type: string;
+    heatmap: {
+      radius: number;
+      weight: number;
+      intensity: number;
+      opacity: number;
+      colorMap?: Float32Array;
+      geometryTypes?: string[];
+    };
+  };
+
+  it("heatmapLayerFollowsZoom is true only when a layer-level paint value reads the zoom", () => {
+    const byZoom = ["interpolate", ["linear"], ["zoom"], 0, 1, 9, 3];
+    expect(heatmapLayerFollowsZoom(heatmap())).toBe(false);
+    for (const key of ["heatmap-weight", "heatmap-radius"]) {
+      expect(heatmapLayerFollowsZoom(heatmap({ [key]: byZoom }))).toBe(false);
+    }
+    for (const key of ["heatmap-intensity", "heatmap-opacity"]) {
+      expect(heatmapLayerFollowsZoom(heatmap({ [key]: byZoom }))).toBe(true);
+    }
+    expect(
+      heatmapLayerFollowsZoom({
+        id: "c",
+        type: "circle",
+        source: "points",
+        paint: { "circle-radius": byZoom },
+      } as StyleLayer),
+    ).toBe(false);
+  });
+
+  const cases = (makeEngine: () => StyleEngine) => {
+    const describeAt = (layer: StyleLayer, zoom?: number) =>
+      toLayerDescription(
+        source,
+        layer,
+        undefined,
+        makeEngine(),
+        zoom,
+      ) as unknown as HeatmapDesc;
+
+    it("converts to a vector layer whose heatmap material carries the layer-level paint", () => {
+      const desc = describeAt(
+        heatmap({
+          "heatmap-intensity": 2,
+          "heatmap-opacity": 0.85,
+        }),
+      );
+      expect(desc.type).toBe("vector");
+      expect(desc.heatmap).toMatchObject({
+        radius: 30,
+        weight: 1,
+        intensity: 2,
+        opacity: 0.85,
+        geometryTypes: ["point", "line", "polygon"],
+      });
+    });
+
+    it("keeps the spec defaults for the radius and weight, which are evaluated per feature", () => {
+      const desc = describeAt(
+        heatmap({ "heatmap-radius": 60, "heatmap-weight": 3 }),
+      );
+      expect(desc.heatmap).toMatchObject({
+        radius: 30,
+        weight: 1,
+        intensity: 1,
+        opacity: 1,
+      });
+    });
+
+    it("evaluates zoom expressions at the given zoom", () => {
+      const layer = heatmap({
+        "heatmap-intensity": ["interpolate", ["linear"], ["zoom"], 0, 1, 10, 3],
+      });
+      const desc = describeAt(layer, 5);
+      expect(desc.heatmap.intensity).toBeCloseTo(2, 6);
+    });
+
+    // standard: maplibre-gl-js src/util/color_ramp.ts renderColorRamp
+    // ref: https://github.com/maplibre/maplibre-gl-js/blob/main/src/util/color_ramp.ts
+    it("evaluates heatmap-color at density i/255 into 256 straight-alpha entries", () => {
+      const desc = describeAt(
+        heatmap({
+          "heatmap-color": [
+            "interpolate",
+            ["linear"],
+            ["heatmap-density"],
+            0,
+            "rgba(0, 0, 0, 0)",
+            1,
+            "#ff0000",
+          ],
+        }),
+      );
+      const map = desc.heatmap.colorMap ?? new Float32Array(0);
+      expect(map.length).toBe(256 * 4);
+      // The style spec (27+) interpolates straight RGBA, so at density t the
+      // color is (t, 0, 0) with alpha t.
+      expect(Array.from(map.subarray(0, 4))).toEqual([0, 0, 0, 0]);
+      for (const i of [51, 128, 255]) {
+        const [r, g, b, a] = map.subarray(i * 4, i * 4 + 4);
+        expect(r).toBeCloseTo(i / 255, 5);
+        expect(g).toBeCloseTo(0, 5);
+        expect(b).toBeCloseTo(0, 5);
+        expect(a).toBeCloseTo(i / 255, 5);
+      }
+    });
+
+    it("evaluates the default heatmap-color when the style leaves it unset", () => {
+      const map = describeAt(heatmap()).heatmap.colorMap ?? new Float32Array(0);
+      // MapLibre's default ramp: transparent at 0, red at 1.
+      expect(map[3]).toBe(0);
+      expect(Array.from(map.subarray(255 * 4))).toEqual([1, 0, 0, 1]);
+    });
+  };
+
+  describe("with JsStyleEngine", () => {
+    cases(() => new JsStyleEngine());
+  });
+
+  describe("with RustStyleEngine (the engine the plugin uses)", () => {
+    beforeAll(() => {
+      const wasmPath = join(
+        dirname(fileURLToPath(import.meta.url)),
+        "../../../wasm/navara_engine/navara_wasm_bg.wasm",
+      );
+      initSync({ module: readFileSync(wasmPath) });
+    });
+    cases(() => new RustStyleEngine());
   });
 });

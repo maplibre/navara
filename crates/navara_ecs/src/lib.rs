@@ -1249,6 +1249,20 @@ impl App {
         zoom.is_finite().then_some(zoom)
     }
 
+    /// Distance in meters from the camera to the drawn surface at the center
+    /// of the view, which [`Self::get_surface_zoom_level`] takes its zoom
+    /// from ([`navara_tile::ViewSurface`]): constant while a user's drag or
+    /// tilt holds the height of the surface it started on. `None` where the
+    /// view ray meets no surface.
+    pub fn get_camera_target_distance(&self) -> Option<FloatType> {
+        let hit = self
+            .app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()?
+            .hit?;
+        (hit.distance > 0.).then_some(hit.distance)
+    }
+
     /// Web Mercator zoom level of the drawn surface at the center of the view:
     /// as [`Self::get_zoom_level`], with the distance to where the view ray
     /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the

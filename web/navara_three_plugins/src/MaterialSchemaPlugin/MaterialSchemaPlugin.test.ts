@@ -67,6 +67,7 @@ describe("MaterialSchemaPlugin.describeLayer", () => {
     expect(style.type).toBe("vector");
     expect(style.materials.map((m) => [m.key, m.present])).toEqual([
       ["point", false],
+      ["heatmap", false],
       ["billboard", false],
       ["text", false],
       ["polyline", false],

@@ -30,6 +30,7 @@ import {
 } from "../batchTexture";
 import { Color } from "../Color";
 import type { FeatureHandler } from "../event/context";
+import { HeatmapMesh } from "../heatmap/HeatmapMesh";
 import type { LineCap } from "../lineDash";
 import {
   InstancedMesh,
@@ -140,6 +141,12 @@ export type EvaluatableMaterialProperty = {
   emissive: AvailableMaterialProperty["emissiveColor"];
   /** Emissive intensity expression (for polygons/3D Tiles models/points/billboards/text). */
   emissiveIntensity: AvailableMaterialProperty["emissiveIntensity"];
+  /** Kernel radius of this point in screen pixels (for heatmaps).
+   *  Overrides the material's `radius`; a negative value follows it. */
+  radius: number;
+  /** How much this point adds to the density (for heatmaps). Overrides the
+   *  material's `weight`. */
+  weight: number;
 };
 
 type EvaluatableMaterialPropertyKey = keyof EvaluatableMaterialProperty;
@@ -174,6 +181,8 @@ type EvaluatedMaterialProperty = {
   outlineBlur: number;
   emissive: Color;
   emissiveIntensity: number;
+  radius: number;
+  weight: number;
 };
 
 /**
@@ -1300,6 +1309,17 @@ export class FeatureEvaluator {
     }
     if (evaluated.emissiveIntensity != null) {
       updateBatchAttribute("emissiveIntensity", evaluated.emissiveIntensity);
+    }
+    // A heatmap kernel's radius takes the `size` slot.
+    // A negative radius follows the material's.
+    if (evaluated.radius != null && mesh instanceof HeatmapMesh) {
+      updateBatchAttribute(
+        "size",
+        evaluated.radius < 0 ? -1 : evaluated.radius,
+      );
+    }
+    if (evaluated.weight != null && mesh instanceof HeatmapMesh) {
+      updateBatchAttribute("weight", Math.max(evaluated.weight, 0));
     }
 
     // size is handled by InstancedSpriteMesh / BatchedSdfTextMesh paths above

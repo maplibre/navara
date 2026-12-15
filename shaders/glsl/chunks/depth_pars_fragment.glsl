@@ -8,19 +8,7 @@
     uniform mat4 projectionMatrix;
 #endif
 
-// Eye-space distance along -z at a window depth.
-float nvr_viewDistanceAtDepth(float depth) {
-#ifdef USE_LOGARITHMIC_DEPTH_BUFFER
-    return exp2(2.0 * depth / logDepthBufFC) - 1.0;
-#else
-    #ifdef USE_REVERSED_DEPTH_BUFFER
-        float ndcZ = depth;
-    #else
-        float ndcZ = depth * 2.0 - 1.0;
-    #endif
-    return projectionMatrix[3][2] / (ndcZ + projectionMatrix[2][2]);
-#endif
-}
+#include depth_view_distance;
 
 // Window depth at an eye-space distance along -z; the inverse of
 // nvr_viewDistanceAtDepth.
