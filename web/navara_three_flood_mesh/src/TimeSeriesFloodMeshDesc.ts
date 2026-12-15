@@ -38,10 +38,16 @@ import {
   Sphere,
   Vector2,
   Vector3,
+  Vector4,
   type WebGLProgramParametersWithUniforms,
 } from "three";
 
-import { layerSize, TEXTURE_WIDTH, type TextureLimits } from "./layout";
+import {
+  layerSize,
+  PROPERTY_TEXTURES,
+  TEXTURE_WIDTH,
+  type TextureLimits,
+} from "./layout";
 import { loadInWorker } from "./loadInWorker";
 import type {
   TimeSeriesFloodField,
@@ -53,8 +59,6 @@ const DEFAULT_COLOR = "#5a3f1c";
 /** A flood spreads over land, so it has no room for an ocean's swell. */
 const DEFAULT_WATER_SCALE = "medium";
 
-/** Property textures kept on the GPU, the ones shown included. */
-const PROPERTY_CACHE = 3;
 /** Entries of a linear scale's lookup texture. */
 const LUT_SIZE = 256;
 /** Breaks or values a scale may have; mirrored in the shader. */
@@ -63,6 +67,11 @@ const DEFAULT_HEATMAP_OPACITY = 0.85;
 const DEFAULT_MISSING_COLOR = "#808080";
 const DEFAULT_TRANSITION = 300;
 const SHOW_UNDERGROUND_DEFINE = "NVR_WATER_SHOW_UNDERGROUND";
+/**
+ * The share of a `url`'s progress the worker covers; creating the surface
+ * takes about the rest.
+ */
+const WORKER_PROGRESS = 0.98;
 
 /**
  * What the surface covers:
@@ -106,8 +115,11 @@ export type TimeSeriesFloodColorBy = {
   interpolate?: boolean;
   /** Opacity of the colored surface, the same at every depth. */
   opacity?: number;
-  /** Color where the property has no value. */
-  missing?: Color;
+  /**
+   * Color where the property has no value; `null` draws nothing there, so
+   * what lies below shows, such as the water a terrain draws over the sea.
+   */
+  missing?: Color | null;
   /** Milliseconds the colors cross-fade over when `colorBy` changes. */
   transition?: number;
 };
@@ -195,7 +207,8 @@ export type TimeSeriesFloodMeshUpdate = MeshUpdate & {
 export type TimeSeriesFloodMeshEvent = {
   /**
    * Emitted as the series of a `url` loads, with a rough share of the work
-   * done, from 0 up to 1.
+   * done, from 0 up to 1; it reaches 1 once the surface exists, right
+   * before `load`.
    */
   progress: (fraction: number) => void;
   /** Emitted once the series of a `url` has loaded and the surface shows. */
@@ -255,12 +268,19 @@ uniform float uProp${s}Edges[${MAX_EDGES}];
 uniform vec3 uProp${s}Colors[${MAX_EDGES + 1}];
 uniform int uProp${s}Count;
 uniform vec3 uProp${s}Other;
-uniform vec3 uProp${s}Missing;
+uniform vec4 uProp${s}Missing;
 uniform float uProp${s}Opacity;
 in float vProp${s};
 in float vProp${s}Weight;
 
-vec4 nvr_propShade${s}(float shore) {
+// The missing color, or nothing, hidden, where its alpha is 0.
+vec4 nvr_propMissing${s}(float alpha, out bool hidden) {
+  hidden = uProp${s}Missing.a == 0.0;
+  return vec4(uProp${s}Missing.rgb / uWaterExposure, alpha * uProp${s}Missing.a);
+}
+
+vec4 nvr_propShade${s}(float shore, out bool hidden) {
+  hidden = false;
   float alpha = uProp${s}Opacity * shore;
   float v;
   if (uProp${s}Nearest == 1) {
@@ -270,7 +290,7 @@ vec4 nvr_propShade${s}(float shore) {
     ivec2 cell = ivec2(floor(vWaterCell + 0.5));
     int c = cell.y * uWaterGridWidth + cell.x;
     float node = texelFetch(uWaterNodeAt, ivec2(c % ${TEXTURE_WIDTH}, c / ${TEXTURE_WIDTH}), 0).r;
-    if (node < 0.0) return vec4(uProp${s}Missing / uWaterExposure, alpha);
+    if (node < 0.0) return nvr_propMissing${s}(alpha, hidden);
     int n = int(node + 0.5);
     ivec2 texel = ivec2(n % ${TEXTURE_WIDTH}, n / ${TEXTURE_WIDTH});
     float k = uWaterFrameCount;
@@ -284,10 +304,10 @@ vec4 nvr_propShade${s}(float shore) {
     v = texelFetch(uProp${s}Map, ivec3(texel, uProp${s}Frames == 1.0 ? 0 : int(k)), 0).r;
   } else {
     // Nearer the nodes without a value than those with one: missing.
-    if (vProp${s}Weight <= 0.5) return vec4(uProp${s}Missing / uWaterExposure, alpha);
+    if (vProp${s}Weight <= 0.5) return nvr_propMissing${s}(alpha, hidden);
     v = vProp${s} / vProp${s}Weight;
   }
-  if (isnan(v)) return vec4(uProp${s}Missing / uWaterExposure, alpha);
+  if (isnan(v)) return nvr_propMissing${s}(alpha, hidden);
   vec3 color = nvr_propColor(
     v * uProp${s}Scale + uProp${s}Offset, uProp${s}Type, uProp${s}Lut, uProp${s}Domain,
     uProp${s}Edges, uProp${s}Colors, uProp${s}Count, uProp${s}Other
@@ -470,12 +490,22 @@ const FRAGMENT_SHOW_UNDERGROUND = /* glsl */ `
 
 // The property colors replace the lit water, cross-fading from the slot
 // fading out (1) to the one shown (0); a slot without a property is the water.
+// A slot that hides the fragment fades only the other's opacity; once
+// nothing shows, the fragment writes no depth either, so what lies below
+// stays visible.
 const FRAGMENT_OUTPUT = /* glsl */ `
 {
   vec4 water = vec4(outgoingLight, diffuseColor.a);
-  vec4 s0 = uProp0Type < 0 ? water : nvr_propShade0(nvrWaterShore);
-  vec4 s1 = uProp1Type < 0 ? water : nvr_propShade1(nvrWaterShore);
+  bool hidden0 = false;
+  bool hidden1 = false;
+  vec4 s0 = water;
+  vec4 s1 = water;
+  if (uProp0Type >= 0) s0 = nvr_propShade0(nvrWaterShore, hidden0);
+  if (uProp1Type >= 0) s1 = nvr_propShade1(nvrWaterShore, hidden1);
+  if (hidden0) s0.rgb = s1.rgb;
+  if (hidden1) s1.rgb = s0.rgb;
   vec4 shown = mix(s1, s0, uPropMix);
+  if ((hidden0 || hidden1) && shown.a <= 0.0) discard;
   outgoingLight = shown.rgb;
   diffuseColor.a = shown.a;
 }
@@ -496,7 +526,8 @@ type SlotUniforms = {
   Colors: { value: Float32Array };
   Count: { value: number };
   Other: { value: ThreeColor };
-  Missing: { value: ThreeColor };
+  /** The missing color, with an alpha of 0 where nothing is drawn. */
+  Missing: { value: Vector4 };
   Opacity: { value: number };
 };
 
@@ -514,7 +545,7 @@ const createSlotUniforms = (): SlotUniforms => ({
   Colors: { value: new Float32Array((MAX_EDGES + 1) * 3) },
   Count: { value: 0 },
   Other: { value: new ThreeColor() },
-  Missing: { value: new ThreeColor() },
+  Missing: { value: new Vector4() },
   Opacity: { value: DEFAULT_HEATMAP_OPACITY },
 });
 
@@ -642,7 +673,8 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
         variables,
         limits,
         signal: loading.signal,
-        onProgress: (fraction) => this.emit("progress", fraction),
+        onProgress: (fraction) =>
+          this.emit("progress", fraction * WORKER_PROGRESS),
       });
     } catch (error) {
       // Deleted meanwhile: nothing to report.
@@ -662,6 +694,9 @@ export class TimeSeriesFloodMeshDesc extends MeshDesc<
       throw error;
     }
     this.requestUpdate();
+    this.emit("progress", 1);
+    // Deleted by a listener of the progress.
+    if (this.destroyed) return;
     this.emit("load", series);
   }
 
@@ -955,9 +990,10 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
     slot.Type.value = SCALE_TYPE[scale.type];
     slot.Nearest.value = isNearest(colorBy) ? 1 : 0;
     slot.Opacity.value = colorBy.opacity ?? DEFAULT_HEATMAP_OPACITY;
-    slot.Missing.value.set(
+    const { r, g, b } = new ThreeColor(
       (colorBy.missing ?? new Color().setStyle(DEFAULT_MISSING_COLOR)).toHex(),
     );
+    slot.Missing.value.set(r, g, b, colorBy.missing === null ? 0 : 1);
 
     let lut: DataTexture | null = null;
     slot.Edges.value.fill(0);
@@ -1008,7 +1044,7 @@ ${FRAGMENT_SHOW_UNDERGROUND}`,
   private evictTextures() {
     const shown = new Set(this.contents.map((c) => c?.property));
     for (const [name, texture] of this.textures) {
-      if (this.textures.size <= PROPERTY_CACHE) break;
+      if (this.textures.size <= PROPERTY_TEXTURES) break;
       if (shown.has(name)) continue;
       this.textures.delete(name);
       texture.dispose();

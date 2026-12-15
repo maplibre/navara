@@ -152,6 +152,20 @@ the largest ground scale across the tile, keeping refinement conservative.
 Use the original tile extent, excluding polar caps. Geographic tiles retain
 their scheme-aware error without this Mercator correction.
 
+A terrain tile's height range (`TerrainTile::max_height`/`min_height`) is
+the span of its mesh's vertex heights, on whichever side of sea level they
+lie. Until its own mesh is built, a tile keeps the range it last took from
+its parent, which it follows only while it has no terrain data. The SSE
+distance is measured to that range, so a camera above deep water refines
+for its distance to the sea floor, not to the sea surface. Two consumers
+take it higher: the tiles of a vector source without clamped polygons or
+polylines reach height 0, where its unclamped features stand above a sea
+floor (`vector_tile_height_range`; a draped source keeps the terrain's
+range, so its tiles follow the terrain tiles they drape onto), and the
+clamped polyline volume reaches the rendered height 0, so that a sea floor
+more than about 1.5 km below it counts as relief rather than falling back
+to the band around it (`clamp_volume_height_range`).
+
 `traverse_terrain()` (`crates/navara_tile/src/tile/traverse.rs`) walks the terrain
 quadtree from each root and decides, recursively, whether a tile renders, its
 children render, or nothing renders yet. It is a screen-space-error (SSE)
@@ -318,6 +332,13 @@ rewrite frees. The flag stays exactly while a task it started is in flight.
 A lost task leaves a tile that already shows a mesh on that mesh; a lost
 upsample also makes the tile fetch its own DEM instead (`upsample_failed`),
 except in the overscale band, where it is retried.
+A run of `transfer_mesh` visits only the tiles with something to do
+(`TerrainMeshVisits`): newly selected, flagged `RemeshPending`, or holding a
+task whose result landed or whose failure the platform reported
+(`handle_tile_worker_task_failed`; a failure starts a run, as a completion
+does). It visits them nearest first by `OrderByDistance`, equal distances in
+entity order, so a tile visited after one whose mesh lands in the same run can
+be upsampled from it. Tiles waiting on a task in flight cost it nothing.
 Horizon-occluded prefetch only meshes tiles whose own DEM has landed (or that
 sit in the overscale band): upsampling a hidden tile would cost a second
 construct when its `Low`-priority DEM arrives.
@@ -662,7 +683,11 @@ everything else keeps unexaggerated heights:
   whose caller pads the range into the extruded volume) return exaggerated
   heights. On a change the terrain, raster and vector
   traversals rerun, and the observer and clamp systems recompute, from
-  `Res<TerrainExaggeration>::is_changed`.
+  `Res<TerrainExaggeration>::is_changed`. The drawn surface at the center of
+  the view (`measure_view_surface`) reads heights through
+  `compute_terrain_height_by_tile_handle` too, compares them with the tiles'
+  height ranges exaggerated, and measures again when the exaggeration
+  changes.
 
 Raw everywhere else is the invariant that makes this safe: worker-built
 positions, the `heights` buffers upsampling rebuilds positions from,

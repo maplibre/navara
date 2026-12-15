@@ -4,7 +4,8 @@ float IorToFresnel0(float ior) {
 }
 
 // ref: https://github.com/mrdoob/three.js/blob/54ac263593c81b669ca9a089491ddd9e240427d2/examples/jsm/objects/Water.js#L165-L167
-vec3 specularColor( const vec3 surfaceNormal, const vec3 eyeDirection, float shiny, float spec) {
+// Prefixed: `specularColor` is three's uniform of `KHR_materials_specular`.
+vec3 nvrSpecularColor( const vec3 surfaceNormal, const vec3 eyeDirection, float shiny, float spec) {
     #if NUM_DIR_LIGHTS > 0
     DirectionalLight sunLight = directionalLights[0]; // Assuming first light is sun light.
 
@@ -32,5 +33,5 @@ vec3 computeSpecular(
     float FO = IorToFresnel0(ior);
     float specularF = F_Schlick(FO, 1.0, ndotV);
 
-    return specularColor(normal, toEye, shininess, specStrength) * specularF;
+    return nvrSpecularColor(normal, toEye, shininess, specStrength) * specularF;
 }

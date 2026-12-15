@@ -196,9 +196,8 @@ pub fn update_height_by_terrain_for_batched(
                 let mut positions = PositionBuffer::new(rtc_center, feature_len);
                 let mut heights = buf.remove_f64(&render_info.terrain_heights).unwrap();
 
-                if let Some(te) = tile_extent {
+                if tile_extent.is_some() {
                     resolve_tiled_heights_and_build_positions(
-                        &te.extent,
                         &batched_point_geom.coords,
                         &batched_point_geom.crs,
                         material.clamp_to_ground,

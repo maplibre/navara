@@ -5,6 +5,7 @@
 //! parse core run either inline or inside a Web Worker.
 
 pub use crate::line_placement::{LineAnchors, PointPlacement, PolygonAnchors};
+pub use crate::scatter::ScatterPattern;
 
 /// The geometry-appearance kind a parsed group belongs to.
 ///
@@ -17,6 +18,7 @@ pub enum LayerParseKind {
     Text,
     Polyline,
     Polygon,
+    Scatter,
 }
 
 impl LayerParseKind {
@@ -28,6 +30,7 @@ impl LayerParseKind {
             LayerParseKind::Text => 2,
             LayerParseKind::Polyline => 3,
             LayerParseKind::Polygon => 4,
+            LayerParseKind::Scatter => 5,
         }
     }
 
@@ -39,6 +42,7 @@ impl LayerParseKind {
             2 => Some(LayerParseKind::Text),
             3 => Some(LayerParseKind::Polyline),
             4 => Some(LayerParseKind::Polygon),
+            5 => Some(LayerParseKind::Scatter),
             _ => None,
         }
     }
@@ -74,12 +78,19 @@ pub struct PointEmitter {
     /// anchor's sampled path and scale bands.
     #[serde(default = "default_spacing")]
     pub spacing_px: f32,
+    /// How a [`LayerParseKind::Scatter`] emitter scatters instances over
+    /// polygons and along lines (with [`LayerParseConfig::line_rows`]).
+    #[serde(default)]
+    pub scatter: Option<ScatterPattern>,
 }
 
 impl PointEmitter {
     /// Where this emitter anchors on a line string: text and billboards label
     /// it once, point markers mark its vertices.
     pub fn line_anchors(&self) -> LineAnchors {
+        if self.kind == LayerParseKind::Scatter {
+            return LineAnchors::Scatter;
+        }
         self.placement
             .line_anchors(self.kind != LayerParseKind::Point)
     }
@@ -87,6 +98,9 @@ impl PointEmitter {
     /// Where this emitter anchors on a polygon: text and billboards label it
     /// once, point markers mark its vertices.
     pub fn polygon_anchors(&self) -> PolygonAnchors {
+        if self.kind == LayerParseKind::Scatter {
+            return PolygonAnchors::Scatter;
+        }
         self.placement
             .polygon_anchors(self.kind != LayerParseKind::Point)
     }
@@ -123,6 +137,12 @@ pub struct LayerParseConfig {
     pub polygon: bool,
     /// Optional MVT sublayer name filter.
     pub limit_layers: Option<Vec<String>>,
+    /// Which model each instance of a mixed scatter draws; `None` for one model.
+    #[serde(default)]
+    pub model_rule: Option<crate::scatter::ModelRule>,
+    /// How a scatter places instances along lines; `None` when lines draw none.
+    #[serde(default)]
+    pub line_rows: Option<crate::scatter::LineRows>,
 }
 
 impl LayerParseConfig {

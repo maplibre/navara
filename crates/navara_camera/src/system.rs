@@ -170,7 +170,10 @@ pub fn update(
             );
         }
 
-        if *transform != left {
+        // A programmatic move this frame: the surface last measured belongs
+        // to the pose it left, so no gesture motion starts in this frame.
+        let mut interrupted = *transform != left;
+        if interrupted {
             controller.engine_moved_camera();
         }
 
@@ -228,6 +231,7 @@ pub fn update(
             if *transform != followed_from {
                 controller.engine_moved_camera();
             }
+            controller.gesture_moving = false;
             controller.camera_animating = true;
             continue;
         }
@@ -238,7 +242,7 @@ pub fn update(
         let touch_control = tc.read().last().map(|ev| ev.to_owned());
 
         // Handle rotations and movements
-        handle_orbit_spin(
+        let mut turned = handle_orbit_spin(
             &window,
             &transform,
             frustum,
@@ -254,7 +258,7 @@ pub fn update(
             &mut cam_st,
         );
 
-        handle_zoom(
+        interrupted |= handle_zoom(
             &transform,
             &mut orbit,
             &mut controller,
@@ -268,7 +272,7 @@ pub fn update(
             &mut cam_st,
         );
 
-        handle_tilt(
+        turned |= handle_tilt(
             &window,
             &mut orbit,
             &mut inertia,
@@ -307,6 +311,7 @@ pub fn update(
             apply_camera_translate(&mut transform, &mut inertia, &controller);
             if *transform != translated_from {
                 controller.engine_moved_camera();
+                interrupted = true;
             }
 
             orbit.fixed_rotation_axis = None;
@@ -314,6 +319,8 @@ pub fn update(
         }
 
         after_inertia(&mut inertia, duration, &mut controller, &mut cam_st);
+        let moving = is_camera_moving(&inertia, &controller);
+        controller.follow_gesture_motion(&inertia, turned, moving, interrupted);
         // A translation moves the camera on for a while: the gesture asks for
         // a sample once it ends.
         controller.camera_animating = inertia.translate_time < controller.translate_duration
@@ -597,6 +604,8 @@ pub(crate) fn commit(transform: &mut Transform, orbit: &mut Orbit) {
     transform.look_to(world_forward, world_up);
 }
 
+/// Returns whether a drag turned the camera, which a gesture motion holds
+/// through ([`CameraController::gesture_moving`]).
 #[allow(clippy::too_many_arguments)]
 fn handle_orbit_spin(
     window: &Window,
@@ -612,7 +621,7 @@ fn handle_orbit_spin(
     is_ctrl: bool,
     is_cam_moving: bool,
     cam_st: &mut CameraStatus,
-) {
+) -> bool {
     let touch_spin = touch_control
         .as_ref()
         .is_some_and(|tc| tc.gesture == navara_input::TouchGesture::Swipe);
@@ -621,11 +630,11 @@ fn handle_orbit_spin(
         || ((!mb.pressed(MouseButton::Left) || is_ctrl || mb.pressed(MouseButton::Right))
             && !touch_spin)
     {
-        return;
+        return false;
     }
 
     if mm.is_empty() && !touch_spin {
-        return;
+        return false;
     }
 
     let world = orbit.get_default_world_quat();
@@ -636,7 +645,7 @@ fn handle_orbit_spin(
     let ratio = effective_distance.abs() / controller.minimum_zoom_distance;
 
     let Some(spin) = rotate(mm, touch_control, controller, ratio, ratio) else {
-        return;
+        return false;
     };
 
     if !is_cam_moving {
@@ -644,6 +653,7 @@ fn handle_orbit_spin(
     }
 
     inertia.spin(spin);
+    true
 }
 
 fn get_fixed_rotation_axis_and_pivot(
@@ -922,6 +932,7 @@ fn ellipsoid_view_center(
     camera_world_pos + transform.forward() * distance
 }
 
+/// Returns whether a tilt turned the camera, as [`handle_orbit_spin`] does.
 // ref: https://github.com/CesiumGS/cesium/blob/0e9a425b475cd3cfdd90f35e9cdbdda453e448d8/packages/engine/Source/Scene/ScreenSpaceCameraController.js#L2462
 #[allow(clippy::too_many_arguments)]
 fn handle_tilt(
@@ -938,7 +949,7 @@ fn handle_tilt(
     ground: &CameraGround,
     is_cam_moving: bool,
     cam_st: &mut CameraStatus,
-) {
+) -> bool {
     let ellipsoid = WGS84_64;
 
     let touch_tilt = touch_control.as_ref().is_some_and(|tc| {
@@ -952,11 +963,11 @@ fn handle_tilt(
         || (((!is_ctrl || !mb.pressed(MouseButton::Left)) && !mb.pressed(MouseButton::Right))
             && !touch_tilt)
     {
-        return;
+        return false;
     }
 
     if mm.is_empty() && !touch_tilt {
-        return;
+        return false;
     }
 
     if orbit.default_world_quat.is_none() {
@@ -971,7 +982,7 @@ fn handle_tilt(
     orbit.set_quat(transform, enu_quat, center, true);
 
     let Some(spin) = rotate(mm, touch_control, controller, 1., 1.) else {
-        return;
+        return false;
     };
 
     if !is_cam_moving {
@@ -979,6 +990,7 @@ fn handle_tilt(
     }
 
     inertia.spin(spin);
+    true
 }
 
 fn rotate(
@@ -1002,6 +1014,8 @@ fn rotate(
     Some(Vec3::new(-pan_delta.x, -pan_delta.y, 0.0) * controller.spin_speed)
 }
 
+/// Returns whether a wheel event zoomed, which ends a gesture motion
+/// ([`CameraController::gesture_moving`]); a pinch keeps it.
 // Ref: https://github.com/NASA-AMMOS/3DTilesRendererJS/blob/2933415dd04f969c902a976df8c85f132409bae7/src/three/controls/GlobeControls.js#L408
 #[allow(clippy::too_many_arguments)]
 fn handle_zoom(
@@ -1016,7 +1030,7 @@ fn handle_zoom(
     is_ctrl: bool,
     is_cam_moving: bool,
     cam_st: &mut CameraStatus,
-) {
+) -> bool {
     let touch_zoom = touch_control.as_ref().is_some_and(|tc| {
         matches!(
             tc.gesture,
@@ -1025,15 +1039,15 @@ fn handle_zoom(
     });
 
     if !controller.enable_zoom || (mw.is_empty() && !touch_zoom) || is_ctrl {
-        return;
+        return false;
     }
 
-    let zoom = if let Some(ev) = mw.read().last() {
-        ev.y
+    let (zoom, wheel) = if let Some(ev) = mw.read().last() {
+        (ev.y, true)
     } else if let Some(touch) = touch_control {
-        touch.delta.x as f32
+        (touch.delta.x as f32, false)
     } else {
-        return;
+        return false;
     };
 
     let world = orbit.get_default_world_quat();
@@ -1146,6 +1160,7 @@ fn handle_zoom(
     }
 
     inertia.zoom(step);
+    wheel
 }
 
 /// How near to the surface ahead a zoom-in may bring the camera: the near
@@ -1813,6 +1828,7 @@ mod test {
     mod collision;
     mod collision_exploration;
     mod exploration;
+    mod gesture_motion;
     mod ground;
     mod zoom_exploration;
 

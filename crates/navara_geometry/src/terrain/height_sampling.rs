@@ -24,54 +24,14 @@ pub fn sample_mesh_height(
 ) -> f32 {
     let vertex_count = interleaved.len() / 3;
     let triangle_count = indices.len() / 3;
-    let vertex = |i: u32| -> (f32, f32, f32) {
-        let base = i as usize * 3;
-        (
-            interleaved[base],
-            interleaved[base + 1],
-            interleaved[base + 2],
-        )
-    };
+    let vertex = |i: u32| vertex_of(interleaved, i);
 
     for offset in 0..triangle_count {
         let triangle = (*search_hint + offset) % triangle_count;
-        let (i0, i1, i2) = (
-            indices[triangle * 3],
-            indices[triangle * 3 + 1],
-            indices[triangle * 3 + 2],
-        );
-        if i0 as usize >= vertex_count || i1 as usize >= vertex_count || i2 as usize >= vertex_count
-        {
-            continue;
+        if let Some(height) = triangle_height(interleaved, indices, triangle, u, v) {
+            *search_hint = triangle;
+            return height;
         }
-        let (u0, v0, h0) = vertex(i0);
-        let (u1, v1, h1) = vertex(i1);
-        let (u2, v2, h2) = vertex(i2);
-
-        // Barycentric weights, left scaled by the triangle's signed area so the
-        // rejection test is a sign check with no division. Only the triangle
-        // that answers pays for the divide.
-        let area = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
-        if area == 0.0 {
-            continue;
-        }
-        let w0 = (v1 - v2) * (u - u2) + (u2 - u1) * (v - v2);
-        let w1 = (v2 - v0) * (u - u2) + (u0 - u2) * (v - v2);
-        let w2 = area - w0 - w1;
-        // A point on a shared edge has to land on one of the two triangles
-        // rather than fall through to the nearest-vertex scan.
-        let tolerance = area.abs() * EDGE_TOLERANCE;
-        let inside = if area > 0.0 {
-            w0 >= -tolerance && w1 >= -tolerance && w2 >= -tolerance
-        } else {
-            w0 <= tolerance && w1 <= tolerance && w2 <= tolerance
-        };
-        if !inside {
-            continue;
-        }
-
-        *search_hint = triangle;
-        return (w0 * h0 + w1 * h1 + w2 * h2) / area;
     }
 
     let mut best_dist_sq = f32::INFINITY;
@@ -92,6 +52,161 @@ pub fn sample_mesh_height(
 /// How far outside a triangle, relative to its area, a point may sit and still
 /// be treated as inside it.
 const EDGE_TOLERANCE: f32 = 1e-5;
+
+fn vertex_of(interleaved: &[f32], i: u32) -> (f32, f32, f32) {
+    let base = i as usize * 3;
+    (
+        interleaved[base],
+        interleaved[base + 1],
+        interleaved[base + 2],
+    )
+}
+
+/// Height of `triangle` at (u, v), or `None` when the point is outside it.
+fn triangle_height(
+    interleaved: &[f32],
+    indices: &[u32],
+    triangle: usize,
+    u: f32,
+    v: f32,
+) -> Option<f32> {
+    let vertex_count = interleaved.len() / 3;
+    let (i0, i1, i2) = (
+        indices[triangle * 3],
+        indices[triangle * 3 + 1],
+        indices[triangle * 3 + 2],
+    );
+    if i0 as usize >= vertex_count || i1 as usize >= vertex_count || i2 as usize >= vertex_count {
+        return None;
+    }
+    let (u0, v0, h0) = vertex_of(interleaved, i0);
+    let (u1, v1, h1) = vertex_of(interleaved, i1);
+    let (u2, v2, h2) = vertex_of(interleaved, i2);
+
+    // Barycentric weights, left scaled by the triangle's signed area so the
+    // rejection test is a sign check with no division. Only the triangle that
+    // answers pays for the divide.
+    let area = (v1 - v2) * (u0 - u2) + (u2 - u1) * (v0 - v2);
+    if area == 0.0 {
+        return None;
+    }
+    let w0 = (v1 - v2) * (u - u2) + (u2 - u1) * (v - v2);
+    let w1 = (v2 - v0) * (u - u2) + (u0 - u2) * (v - v2);
+    let w2 = area - w0 - w1;
+    // A point on a shared edge has to land on one of the two triangles rather
+    // than fall through to the nearest-vertex scan.
+    let tolerance = area.abs() * EDGE_TOLERANCE;
+    let inside = if area > 0.0 {
+        w0 >= -tolerance && w1 >= -tolerance && w2 >= -tolerance
+    } else {
+        w0 <= tolerance && w1 <= tolerance && w2 <= tolerance
+    };
+    inside.then(|| (w0 * h0 + w1 * h1 + w2 * h2) / area)
+}
+
+/// Triangles per grid cell `build_triangle_grid` aims for.
+const TRIANGLES_PER_CELL: f32 = 2.0;
+const MAX_GRID_SIDE: usize = 128;
+/// How far past its bounds, in (u, v), a triangle is listed in a cell: a
+/// point within the edge tolerance must still find it.
+const GRID_MARGIN: f32 = 1e-4;
+
+/// Buckets a mesh's triangles by a uniform grid over the unit (u, v) square,
+/// for [`sample_mesh_height_in_grid`]: each cell lists the triangles whose
+/// bounds overlap it. Packed as `[cells per side, cell starts (cells² + 1),
+/// triangle indices]`.
+pub fn build_triangle_grid(interleaved: &[f32], indices: &[u32]) -> Vec<u32> {
+    let vertex_count = interleaved.len() / 3;
+    let triangle_count = indices.len() / 3;
+    let side = ((triangle_count as f32 / TRIANGLES_PER_CELL).sqrt().ceil() as usize)
+        .clamp(1, MAX_GRID_SIDE);
+    let cell_of = |x: f32| ((x * side as f32).floor().max(0.0) as usize).min(side - 1);
+    // The cell range of each triangle's bounds, `None` for a broken one.
+    let ranges: Vec<Option<[usize; 4]>> = (0..triangle_count)
+        .map(|t| {
+            let corners = &indices[t * 3..t * 3 + 3];
+            if corners.iter().any(|&i| i as usize >= vertex_count) {
+                return None;
+            }
+            let (mut u_min, mut u_max, mut v_min, mut v_max) = (
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+            );
+            for &i in corners {
+                let (u, v, _) = vertex_of(interleaved, i);
+                u_min = u_min.min(u);
+                u_max = u_max.max(u);
+                v_min = v_min.min(v);
+                v_max = v_max.max(v);
+            }
+            Some([
+                cell_of(u_min - GRID_MARGIN),
+                cell_of(u_max + GRID_MARGIN),
+                cell_of(v_min - GRID_MARGIN),
+                cell_of(v_max + GRID_MARGIN),
+            ])
+        })
+        .collect();
+    let cells = side * side;
+    let mut counts = vec![0u32; cells];
+    for [x0, x1, y0, y1] in ranges.iter().flatten() {
+        for y in *y0..=*y1 {
+            for x in *x0..=*x1 {
+                counts[y * side + x] += 1;
+            }
+        }
+    }
+    let mut grid = Vec::with_capacity(2 + cells + counts.iter().sum::<u32>() as usize);
+    grid.push(side as u32);
+    let starts_at = grid.len();
+    let mut start = 0u32;
+    for &count in &counts {
+        grid.push(start);
+        start += count;
+    }
+    grid.push(start);
+    let triangles_at = grid.len();
+    grid.resize(triangles_at + start as usize, 0);
+    let mut next = grid[starts_at..starts_at + cells].to_vec();
+    for (t, range) in ranges.iter().enumerate() {
+        let Some([x0, x1, y0, y1]) = range else {
+            continue;
+        };
+        for y in *y0..=*y1 {
+            for x in *x0..=*x1 {
+                let cell = y * side + x;
+                grid[triangles_at + next[cell] as usize] = t as u32;
+                next[cell] += 1;
+            }
+        }
+    }
+    grid
+}
+
+/// [`sample_mesh_height`] through a grid from [`build_triangle_grid`]: it
+/// tests only the triangles of the point's cell, and scans the whole mesh
+/// only for a point outside every triangle.
+pub fn sample_mesh_height_in_grid(
+    interleaved: &[f32],
+    indices: &[u32],
+    grid: &[u32],
+    u: f32,
+    v: f32,
+) -> f32 {
+    let side = grid[0] as usize;
+    let cell_of = |x: f32| ((x * side as f32).floor().max(0.0) as usize).min(side - 1);
+    let cell = cell_of(v) * side + cell_of(u);
+    let starts = &grid[1..2 + side * side];
+    let triangles = &grid[2 + side * side..];
+    for &t in &triangles[starts[cell] as usize..starts[cell + 1] as usize] {
+        if let Some(height) = triangle_height(interleaved, indices, t as usize, u, v) {
+            return height;
+        }
+    }
+    sample_mesh_height(interleaved, indices, u, v, &mut 0)
+}
 
 /// Height of a raster-DEM tile at a point, bilinear between the four
 /// surrounding grid samples. `heights` is the decoded square grid with row 0
@@ -148,7 +263,7 @@ pub fn sample_dem_grid_height(
 
 #[cfg(test)]
 mod test {
-    use super::sample_mesh_height;
+    use super::{build_triangle_grid, sample_mesh_height, sample_mesh_height_in_grid};
 
     // Unit square split into two triangles, with a height at each corner:
     //   (0,0)=0  (1,0)=10  (0,1)=20  (1,1)=30
@@ -211,6 +326,59 @@ mod test {
             let height = sample_mesh_height(&VERTICES, &INDICES, 0.25, 0.25, &mut search_hint);
             assert!((height - 7.5).abs() < 1e-5, "hint {hint} gave {height}");
         }
+    }
+
+    /// A wavy `n` × `n` vertex grid split into triangles, with its diagonals
+    /// alternating like a terrain mesh's.
+    fn wavy_mesh(n: u32) -> (Vec<f32>, Vec<u32>) {
+        let mut vertices = Vec::new();
+        for y in 0..n {
+            for x in 0..n {
+                let (u, v) = (x as f32 / (n - 1) as f32, y as f32 / (n - 1) as f32);
+                vertices.extend([u, v, (u * 7.0).sin() * 50.0 + (v * 5.0).cos() * 30.0]);
+            }
+        }
+        let mut indices = Vec::new();
+        for y in 0..n - 1 {
+            for x in 0..n - 1 {
+                let (a, b, c, d) = (
+                    y * n + x,
+                    y * n + x + 1,
+                    (y + 1) * n + x,
+                    (y + 1) * n + x + 1,
+                );
+                if (x + y) % 2 == 0 {
+                    indices.extend([a, b, c, b, d, c]);
+                } else {
+                    indices.extend([a, b, d, a, d, c]);
+                }
+            }
+        }
+        (vertices, indices)
+    }
+
+    #[test]
+    fn the_grid_answers_as_the_scan_does() {
+        let (vertices, indices) = wavy_mesh(23);
+        let grid = build_triangle_grid(&vertices, &indices);
+        for i in 0..2000 {
+            // Points inside, on edges and vertices, and outside the mesh.
+            let u = ((i * 7919) % 1201) as f32 / 1000.0 - 0.1;
+            let v = ((i * 104729) % 1201) as f32 / 1000.0 - 0.1;
+            let scan = sample_mesh_height(&vertices, &indices, u, v, &mut 0);
+            let in_grid = sample_mesh_height_in_grid(&vertices, &indices, &grid, u, v);
+            assert!(
+                (scan - in_grid).abs() < 1e-3,
+                "({u}, {v}): {scan} vs {in_grid}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_grid_lists_every_triangle_of_a_tiny_mesh() {
+        let grid = build_triangle_grid(&VERTICES, &INDICES);
+        // One cell holding both triangles.
+        assert_eq!(grid, vec![1, 0, 2, 0, 1]);
     }
 
     #[test]

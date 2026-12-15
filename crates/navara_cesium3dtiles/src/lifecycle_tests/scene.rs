@@ -1,4 +1,7 @@
-//! The test tileset and what the mock server answers for each path.
+//! The test tileset and how the mock server serves it: the URL of each
+//! tile's content and what the server answers for each URL. The rest of
+//! the exploration names tiles, never URLs, so that another way of serving
+//! a tree (implicit tiling) changes only this module.
 
 use navara_core::WGS84_A_64;
 use navara_math::Vec3;
@@ -8,37 +11,82 @@ pub(super) const HOST: &str = "https://example.com/";
 /// Payload of every glb content; the GLB parser stores it as is.
 pub(super) const GLB_BYTES: usize = 4096;
 
-/// Every path the mock server answers, relative to [`HOST`].
-pub(super) const PATHS: &[&str] = &[
-    "tileset.json",
-    "r.glb",
-    "c0.glb",
-    "c0a.glb",
-    "c0b.glb",
-    "c1.glb",
-    "c1a.glb",
-    "c1b.glb",
-    "c2.glb",
-    "c2a.glb",
-    "c2b.glb",
-    "c3.json",
-    "n.glb",
-    "n0.glb",
-    "n1.glb",
-];
+/// The name failure steps give the root tileset.json, which is no tile.
+pub(super) const TILESET: &str = "tileset";
 
-/// One tile of the test tileset. Bounding spheres sit on the equator at
+/// The bounding volume of every tile of the test tileset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Volume {
+    Sphere,
+    /// A box flatter and narrower than the tile's sphere ([`Spec::half_axes`]):
+    /// the volume the OBB paths read, and that implicit tiling subdivides.
+    Box,
+}
+
+/// The variant of the test tileset a case explores.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Scene {
+    /// The ADD tile is `c2` under the REPLACE root, else the root itself.
+    pub(super) add_under_replace: bool,
+    pub(super) volume: Volume,
+    /// Tiles without content, as implicit tiling makes many of.
+    pub(super) empty: &'static [&'static str],
+    /// `c1` is the root of an implicit tree ([`implicit_c1`]).
+    pub(super) implicit: bool,
+    /// A tile whose content is in a format Navara does not read (cmpt).
+    /// The exploration has none: its expectation does not model them.
+    pub(super) unsupported: Option<&'static str>,
+}
+
+impl Scene {
+    pub(super) const fn spheres(add_under_replace: bool) -> Self {
+        Self {
+            add_under_replace,
+            volume: Volume::Sphere,
+            empty: &[],
+            implicit: false,
+            unsupported: None,
+        }
+    }
+}
+
+/// Where a tile of the implicit tree is.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Implicit {
+    pub(super) level: u32,
+    pub(super) x: u32,
+    pub(super) y: u32,
+    /// The tile is the placeholder of the subtree rooted here, whose only
+    /// child is the subtree's root tile.
+    pub(super) placeholder: bool,
+}
+
+/// Levels of each subtree of the implicit tree.
+const SUBTREE_LEVELS: u32 = 2;
+/// The `geometricError` of the implicit root tile, halved at each level.
+const IMPLICIT_ERROR: f64 = 400.;
+
+/// One tile of the test tileset. Its volume is centered on the equator at
 /// longitude 0°, `y_km` east of it.
 pub(super) struct Spec {
     pub(super) name: &'static str,
     y_km: f64,
     r_km: f64,
+    pub(super) volume: Volume,
     pub(super) geometric_error: f64,
     pub(super) add: bool,
     /// The content is `<name>.json`, a nested tileset whose root is the only
     /// child.
     pub(super) nested: bool,
+    /// The tile has no content.
+    pub(super) empty: bool,
+    /// The tile's content is a cmpt, which Navara does not read.
+    unsupported: bool,
     pub(super) children: Vec<Spec>,
+    pub(super) implicit: Option<Implicit>,
+    /// The center and half axes of a box that is not drawn from `y_km` and
+    /// `r_km`: those implicit tiling subdivides.
+    boxed: Option<(Vec3, [Vec3; 3])>,
 }
 
 fn leaf(name: &'static str, y_km: f64) -> Spec {
@@ -46,10 +94,15 @@ fn leaf(name: &'static str, y_km: f64) -> Spec {
         name,
         y_km,
         r_km: 25.,
+        volume: Volume::Sphere,
         geometric_error: 0.,
         add: false,
         nested: false,
+        empty: false,
+        unsupported: false,
         children: vec![],
+        implicit: None,
+        boxed: None,
     }
 }
 
@@ -58,24 +111,34 @@ fn mid(name: &'static str, y_km: f64, add: bool, children: Vec<Spec>) -> Spec {
         name,
         y_km,
         r_km: 50.,
+        volume: Volume::Sphere,
         geometric_error: 100.,
         add,
         nested: false,
+        empty: false,
+        unsupported: false,
         children,
+        implicit: None,
+        boxed: None,
     }
 }
 
 /// A root with four children: three REPLACE ones and a nested tileset
-/// holding a REPLACE subtree. The ADD tile is `c2` under the REPLACE root
-/// with `add_under_replace`, else the root itself.
-pub(super) fn tileset(add_under_replace: bool) -> Spec {
-    Spec {
+/// holding a REPLACE subtree.
+pub(super) fn tileset(scene: Scene) -> Spec {
+    let add_under_replace = scene.add_under_replace;
+    let mut root = Spec {
         name: "r",
         y_km: 0.,
         r_km: 200.,
+        volume: Volume::Sphere,
         geometric_error: 1000.,
         add: !add_under_replace,
         nested: false,
+        empty: false,
+        unsupported: false,
+        implicit: None,
+        boxed: None,
         children: vec![
             mid(
                 "c0",
@@ -110,15 +173,156 @@ pub(super) fn tileset(add_under_replace: bool) -> Spec {
                 )
             },
         ],
+    };
+    root.set_volume(scene.volume);
+    if scene.implicit {
+        let c1 = &mut root.children[1];
+        *c1 = implicit_c1(c1.center(), c1.radius());
     }
+    for name in scene.empty {
+        root.set_empty(name);
+    }
+    if let Some(name) = scene.unsupported {
+        root.set_unsupported(name);
+    }
+    root
+}
+
+/// A sparse implicit quadtree in place of `c1`, two levels per subtree:
+/// the root subtree has three of the four tiles of level 1, one without
+/// content, and two child subtrees; the one under `c1`'s close-up (spot 2)
+/// has a root without content over four tiles, the other two. Each
+/// tile is named after its level and coordinates, `i<level><x><y>`, and
+/// each placeholder `s<level><x><y>`, the root one `c1`.
+fn implicit_c1(center: Vec3, r: f64) -> Spec {
+    let (sin, cos) = 30_f64.to_radians().sin_cos();
+    // The two horizontal axes first, which a quadtree halves.
+    let axes = [
+        Vec3::new(0., cos, sin) * (r * 0.7),
+        Vec3::new(0., -sin, cos) * (r * 0.5),
+        Vec3::new(r * 0.4, 0., 0.),
+    ];
+    let node = |name, (level, x, y), placeholder, empty, children| {
+        let scale = 0.5f64.powi(level as i32);
+        let at = |i: u32| -1. + (2. * f64::from(i) + 1.) * scale;
+        Spec {
+            name,
+            y_km: 0.,
+            r_km: 0.,
+            volume: Volume::Box,
+            geometric_error: IMPLICIT_ERROR * scale,
+            add: false,
+            nested: placeholder,
+            empty,
+            unsupported: false,
+            children,
+            implicit: Some(Implicit {
+                level,
+                x,
+                y,
+                placeholder,
+            }),
+            boxed: Some((
+                center + axes[0] * at(x) + axes[1] * at(y),
+                [axes[0] * scale, axes[1] * scale, axes[2]],
+            )),
+        }
+    };
+    let tile = |name, at, empty, children| node(name, at, false, empty, children);
+    let leaf = |name, at| tile(name, at, false, vec![]);
+    let subtree = |name, at, root| node(name, at, true, false, vec![root]);
+    subtree(
+        "c1",
+        (0, 0, 0),
+        tile(
+            "i000",
+            (0, 0, 0),
+            false,
+            vec![
+                tile(
+                    "i100",
+                    (1, 0, 0),
+                    false,
+                    vec![subtree(
+                        "s211",
+                        (2, 1, 1),
+                        tile(
+                            "i211",
+                            (2, 1, 1),
+                            true,
+                            vec![
+                                leaf("i322", (3, 2, 2)),
+                                leaf("i332", (3, 3, 2)),
+                                leaf("i323", (3, 2, 3)),
+                                leaf("i333", (3, 3, 3)),
+                            ],
+                        ),
+                    )],
+                ),
+                tile("i110", (1, 1, 0), true, vec![]),
+                tile(
+                    "i101",
+                    (1, 0, 1),
+                    false,
+                    vec![subtree(
+                        "s202",
+                        (2, 0, 2),
+                        tile(
+                            "i202",
+                            (2, 0, 2),
+                            false,
+                            vec![leaf("i304", (3, 0, 4)), leaf("i315", (3, 1, 5))],
+                        ),
+                    )],
+                ),
+            ],
+        ),
+    )
 }
 
 impl Spec {
-    pub(super) fn content_uri(&self) -> String {
-        format!("{}.{}", self.name, if self.nested { "json" } else { "glb" })
+    fn content_uri(&self) -> String {
+        match self.implicit {
+            Some(Implicit {
+                level,
+                x,
+                y,
+                placeholder: true,
+            }) => format!("c1/subtrees/{level}.{x}.{y}.subtree"),
+            Some(Implicit { level, x, y, .. }) => format!("c1/content/{level}/{x}/{y}.glb"),
+            None if self.unsupported => format!("{}.cmpt", self.name),
+            None => format!("{}.{}", self.name, if self.nested { "json" } else { "glb" }),
+        }
+    }
+
+    fn set_empty(&mut self, name: &str) {
+        self.empty |= self.name == name;
+        for child in &mut self.children {
+            child.set_empty(name);
+        }
+    }
+
+    fn set_unsupported(&mut self, name: &str) {
+        self.unsupported |= self.name == name;
+        for child in &mut self.children {
+            child.set_unsupported(name);
+        }
+    }
+
+    fn set_volume(&mut self, volume: Volume) {
+        if self.boxed.is_some() {
+            return;
+        }
+        self.volume = volume;
+        for child in &mut self.children {
+            child.set_volume(volume);
+        }
     }
 
     pub(super) fn center(&self) -> Vec3 {
+        if let Some((center, _)) = self.boxed {
+            return center;
+        }
         Vec3::new(WGS84_A_64, self.y_km * 1000., 0.)
     }
 
@@ -126,13 +330,53 @@ impl Spec {
         self.r_km * 1000.
     }
 
+    /// The half axes of the box, 0.4, 0.7 and 0.5 times the sphere's
+    /// radius: up, then two turned 30° from east and north about it, so
+    /// that both reach toward the side planes of a camera looking down.
+    pub(super) fn half_axes(&self) -> [Vec3; 3] {
+        if let Some((_, axes)) = self.boxed {
+            return axes;
+        }
+        let r = self.radius();
+        let (sin, cos) = 30_f64.to_radians().sin_cos();
+        [
+            Vec3::new(r * 0.4, 0., 0.),
+            Vec3::new(0., cos, sin) * (r * 0.7),
+            Vec3::new(0., -sin, cos) * (r * 0.5),
+        ]
+    }
+
+    fn volume_json(&self) -> Value {
+        let c = self.center();
+        match self.volume {
+            Volume::Sphere => json!({ "sphere": [c.x, c.y, c.z, self.radius()] }),
+            Volume::Box => {
+                let mut array = vec![c.x, c.y, c.z];
+                for axis in self.half_axes() {
+                    array.extend([axis.x, axis.y, axis.z]);
+                }
+                json!({ "box": array })
+            }
+        }
+    }
+
     fn tile_json(&self) -> Value {
         let mut tile = json!({
-            "boundingVolume": { "sphere": [WGS84_A_64, self.y_km * 1000., 0., self.radius()] },
+            "boundingVolume": self.volume_json(),
             "geometricError": self.geometric_error,
             "refine": if self.add { "ADD" } else { "REPLACE" },
-            "content": { "uri": self.content_uri() },
         });
+        if let Some(Implicit { level: 0, .. }) = self.implicit {
+            tile["content"] = json!({ "uri": "c1/content/{level}/{x}/{y}.glb" });
+            tile["implicitTiling"] = json!({
+                "subdivisionScheme": "QUADTREE",
+                "subtreeLevels": SUBTREE_LEVELS,
+                "availableLevels": 4,
+                "subtrees": { "uri": "c1/subtrees/{level}.{x}.{y}.subtree" },
+            });
+        } else if !self.empty {
+            tile["content"] = json!({ "uri": self.content_uri() });
+        }
         if !self.nested && !self.children.is_empty() {
             let mut children = vec![];
             for child in &self.children {
@@ -141,6 +385,14 @@ impl Spec {
             tile["children"] = Value::Array(children);
         }
         tile
+    }
+
+    /// The tile without content, if any.
+    pub(super) fn empty_tile(&self) -> Option<&Spec> {
+        if self.empty {
+            return Some(self);
+        }
+        self.children.iter().find_map(Spec::empty_tile)
     }
 
     pub(super) fn find(&self, name: &str) -> Option<&Spec> {
@@ -169,6 +421,41 @@ impl Spec {
         None
     }
 
+    /// The URL of the content of the tile `name`, or of the root
+    /// tileset.json for [`TILESET`].
+    pub(super) fn url_of(&self, name: &str) -> String {
+        if name == TILESET {
+            return format!("{HOST}tileset.json");
+        }
+        format!("{HOST}{}", self.find(name).unwrap().content_uri())
+    }
+
+    /// The tile whose content is at `url`; `None` for the root tileset.json.
+    pub(super) fn tile_at(&self, url: &str) -> Option<&Spec> {
+        self.tile_of_content(url.strip_prefix(HOST).unwrap())
+    }
+
+    /// The tile whose content is at `uri`, relative to the host.
+    pub(super) fn tile_of_content(&self, uri: &str) -> Option<&Spec> {
+        if !self.empty && self.content_uri() == uri {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.tile_of_content(uri))
+    }
+
+    /// [`TILESET`], then every tile depth first: what a failure step names.
+    pub(super) fn names(&self) -> Vec<&'static str> {
+        fn walk(spec: &Spec, out: &mut Vec<&'static str>) {
+            out.push(spec.name);
+            for child in &spec.children {
+                walk(child, out);
+            }
+        }
+        let mut names = vec![TILESET];
+        walk(self, &mut names);
+        names
+    }
+
     /// The payload the mock server returns for `url`.
     pub(super) fn payload(&self, url: &str) -> Vec<u8> {
         let path = url.strip_prefix(HOST).unwrap();
@@ -179,8 +466,55 @@ impl Spec {
             let tile = self.find(name).unwrap();
             return tileset_json(tile.geometric_error, &tile.children[0]);
         }
+        if path.ends_with(".subtree") {
+            return subtree_bytes(self.tile_of_content(path).unwrap());
+        }
         vec![0; GLB_BYTES]
     }
+}
+
+/// The binary subtree of the placeholder `placeholder`, its bitstreams
+/// written from the tiles under it: bit 0 is the subtree's root, bits 1 to
+/// 4 the tiles of the next level, and child subtree `4 * a + b` the child
+/// `b` of the root's child `a`, child `x + 2y` having coordinates `x`
+/// and `y` within its parent's.
+fn subtree_bytes(placeholder: &Spec) -> Vec<u8> {
+    let child_index = |spec: &Spec| {
+        let at = spec.implicit.unwrap();
+        (at.x & 1) + 2 * (at.y & 1)
+    };
+    let root = &placeholder.children[0];
+    let (mut tiles, mut contents, mut child_subtrees) = (1u8, u8::from(!root.empty), 0u16);
+    for child in &root.children {
+        let a = child_index(child);
+        tiles |= 1 << (1 + a);
+        contents |= u8::from(!child.empty) << (1 + a);
+        for grandchild in &child.children {
+            child_subtrees |= 1 << (4 * a + child_index(grandchild));
+        }
+    }
+    let mut json = serde_json::to_vec(&json!({
+        "buffers": [{ "byteLength": 8 }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": 1 },
+            { "buffer": 0, "byteOffset": 1, "byteLength": 1 },
+            { "buffer": 0, "byteOffset": 2, "byteLength": 2 },
+        ],
+        "tileAvailability": { "bitstream": 0 },
+        "contentAvailability": [{ "bitstream": 1 }],
+        "childSubtreeAvailability": { "bitstream": 2 },
+    }))
+    .unwrap();
+    json.resize(json.len().next_multiple_of(8), b' ');
+    let mut bytes = b"subt".to_vec();
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend((json.len() as u64).to_le_bytes());
+    bytes.extend(8u64.to_le_bytes());
+    bytes.extend(json);
+    bytes.extend([tiles, contents]);
+    bytes.extend(child_subtrees.to_le_bytes());
+    bytes.extend([0; 4]);
+    bytes
 }
 
 fn tileset_json(geometric_error: f64, root: &Spec) -> Vec<u8> {

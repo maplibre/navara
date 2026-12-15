@@ -30,6 +30,8 @@ pub struct CameraTerrainSet;
 pub mod terrain;
 pub mod tile;
 
+pub use terrain::view_surface::{SurfaceHit, ViewSurface};
+
 pub struct TilePlugin;
 
 impl Plugin for TilePlugin {
@@ -44,7 +46,9 @@ impl Plugin for TilePlugin {
             .init_resource::<RasterTileCacheManager>()
             .init_resource::<raster::RasterResolveRevision>()
             .init_resource::<raster::RasterBakeSnapshot>()
+            .init_resource::<ViewSurface>()
             .add_message::<MeshPreparedEvent>()
+            .add_message::<navara_worker::WorkerTaskFailedEvent>()
             .add_systems(
                 Update,
                 terrain::system::sample_camera_ground.in_set(CameraSet::Ground),
@@ -63,7 +67,9 @@ impl Plugin for TilePlugin {
                 (
                     tile::system::handle_prepared_mesh_event,
                     tile::system::handle_tile_worker_task_completed,
+                    tile::system::handle_tile_worker_task_failed,
                     tile::system::add_order_to_tiles_layer,
+                    tile::system::insert_slots_of_ordered_layers,
                 )
                     .chain(),
             )
@@ -100,6 +106,7 @@ impl Plugin for TilePlugin {
                         // (traverse, prune, eviction) has already happened.
                         raster::system::snapshot_raster_bake_inputs,
                         terrain::system::update_height_observers,
+                        terrain::view_surface::measure_view_surface,
                         terrain::system::update_terrain_height_range_observers,
                         hillshade::cleanup_hillshade_edges,
                         hillshade::cleanup_hillshade_backfill_events,

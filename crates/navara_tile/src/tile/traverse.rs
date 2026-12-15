@@ -3742,6 +3742,152 @@ mod tests {
         }
     }
 
+    /// The live upsample tasks of the given tiles.
+    fn upsample_tasks_of(app: &mut App, tiles: &[TileHandle]) -> Vec<Entity> {
+        use navara_worker::upsample_terrain_mesh::UpsampleTerrainMeshParameters;
+        let mut q = app
+            .world_mut()
+            .query_filtered::<(Entity, &UpsampleTerrainMeshParameters), Without<Deleted>>();
+        q.iter(app.world())
+            .filter(|(_, p)| tiles.contains(&p.tile_handle))
+            .map(|(e, _)| e)
+            .collect()
+    }
+
+    /// A tile the view leaves before its mesh is built is destroyed with its
+    /// pending task, even under a memory budget; when the view comes back
+    /// the traversal selects it again and it gets its mesh as a newly
+    /// selected tile does.
+    #[test]
+    fn a_tile_left_before_its_mesh_is_built_gets_one_on_a_revisit() {
+        use navara_geometry::TransferableGeometry;
+        use navara_worker::upsample_terrain_mesh::UpsampleTerrainMeshResult;
+
+        let (mut app, _root) = terrain_app_with_root();
+        // (8, 8, 4) sits just south-east of (lng 0, lat 0), in view; the
+        // view moves to its neighbour (8, 9, 4) and back.
+        let (shown, other) = {
+            let mut qt = app.world_mut().resource_mut::<TerrainTileQuadtree>();
+            (
+                qt.qt.initialize_leaf((8, 8, 4), &new_tile).unwrap(),
+                qt.qt.initialize_leaf((8, 9, 4), &new_tile).unwrap(),
+            )
+        };
+        // z5 is the deepest level: the shown tile's children are the leaves,
+        // upsampled from its real terrain.
+        spawn_raster_dem_terrain(&mut app, 5);
+        seed_real_terrain(&mut app, shown);
+        draw(&mut app, shown, true);
+        app.insert_resource(TargetHandle(shown));
+        app.insert_resource(TraverseConfig {
+            max_sse: 0.,
+            fov: 60.0,
+        });
+        app.insert_resource(navara_memory::MemoryLedger {
+            budget_bytes: Some(u64::MAX),
+            ..Default::default()
+        });
+        app.insert_resource(
+            navara_tile_component::TerrainInformationQuadtree::new_with_linear_qt(),
+        );
+        app.init_resource::<navara_memory::ReserveEstimates>();
+        app.init_resource::<navara_event_store::EventStore>();
+        app.insert_resource(navara_globe::Globe::default());
+        app.add_systems(
+            Update,
+            (
+                run_terrain_traverse,
+                |mut tc: ResMut<TileCacheManager>| tc.is_updated_in_this_frame = true,
+                crate::tile::system::transfer_mesh,
+                crate::tile::system::clear_caches,
+            )
+                .chain(),
+        );
+
+        app.update();
+        let children = children_of(&app, shown);
+        assert!(children.iter().all(|c| selected(&app, *c)));
+        let first_tasks = upsample_tasks_of(&mut app, &children);
+        assert_eq!(
+            first_tasks.len(),
+            4,
+            "precondition: each child is upsampling"
+        );
+
+        app.insert_resource(TargetHandle(other));
+        for _ in 0..3 {
+            app.update();
+        }
+        let tc = app.world().resource::<TileCacheManager>();
+        assert!(tc.retained.contains_key(&shown), "the drawn tile is pooled");
+        for child in &children {
+            assert!(
+                !tc.rendered_tile_caches.contains_key(child),
+                "a child without a mesh is not pooled"
+            );
+        }
+        for task in &first_tasks {
+            assert!(
+                app.world()
+                    .get_entity(*task)
+                    .map_or(true, |t| t.contains::<Deleted>()),
+                "its task is cancelled"
+            );
+        }
+
+        app.insert_resource(TargetHandle(shown));
+        app.update();
+        let children = children_of(&app, shown);
+        assert!(
+            children.iter().all(|c| selected(&app, *c)),
+            "the revisit selects the children again"
+        );
+        let tasks = upsample_tasks_of(&mut app, &children);
+        assert_eq!(tasks.len(), 4, "each child is upsampled again");
+
+        let (vertices, indices, uvs, heights) = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            (
+                buf.new_f32(vec![1.; 9]),
+                buf.new_u32(vec![0, 1, 2]),
+                buf.new_f32(vec![1.; 6]),
+                buf.new_f32(vec![1.; 3]),
+            )
+        };
+        app.world_mut()
+            .entity_mut(tasks[0])
+            .insert(UpsampleTerrainMeshResult {
+                geometry: TransferableGeometry {
+                    vertices,
+                    uvs,
+                    indices,
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    skirt_heights: None,
+                },
+                heights,
+                min_height: 1.,
+                max_height: 2.,
+                rtc_translation: None,
+                watermask: None,
+            });
+        app.update();
+        let built = children
+            .iter()
+            .filter(|c| {
+                app.world()
+                    .resource::<TileCacheManager>()
+                    .rendered_tile_caches[*c]
+                    .mesh_entity
+                    .is_some()
+            })
+            .count();
+        assert_eq!(built, 1, "the child whose task landed has its mesh");
+    }
+
     /// A tile the traversal requested but never drew drops its node, and with
     /// it the requester, once the view leaves it.
     #[test]

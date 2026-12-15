@@ -36,11 +36,16 @@
 
 use crate::{
     Cesium3dTilesNestedSubtreeMetadata, Cesium3dTilesNestedTreeMap, RenderedCesium3dTileContent,
-    TileOrderByDistance, b3dm::RenderedCesium3dTileContentB3dmMarker,
-    cesium3dtiles::Cesium3dTilesNestedMetadataDataRequesterMarker,
-    cesium3dtiles::traversal::select_tiles, glb::RenderedCesium3dTileContentGlbMarker,
+    TileOrderByDistance,
+    b3dm::RenderedCesium3dTileContentB3dmMarker,
+    cesium3dtiles::traversal::{Frame, select_tiles},
+    cesium3dtiles::{
+        Cesium3dTilesNestedMetadataDataRequesterMarker, Cesium3dTilesSubtreeDataRequesterMarker,
+    },
+    glb::RenderedCesium3dTileContentGlbMarker,
     gltf_features::RenderedCesium3dTileContentGltfFeaturesMarker,
-    i3dm::RenderedCesium3dTileContentI3dmMarker, pnts::RenderedCesium3dTileContentPntsMarker,
+    i3dm::RenderedCesium3dTileContentI3dmMarker,
+    pnts::RenderedCesium3dTileContentPntsMarker,
 };
 use bevy_ecs::{
     change_detection::DetectChanges,
@@ -143,7 +148,11 @@ pub fn construct_cesium_3d_tiles_tree(
             &DataRequester,
             Option<&Cesium3dTilesNestedMetadataDataRequesterMarker>,
         ),
-        (Changed<DataRequester>, Without<Deleted>),
+        (
+            Changed<DataRequester>,
+            Without<Deleted>,
+            Without<Cesium3dTilesSubtreeDataRequesterMarker>,
+        ),
     >,
     layers: Query<&Cesium3dTilesLayer>,
     mut events: ResMut<EventStore>,
@@ -222,6 +231,43 @@ pub fn construct_cesium_3d_tiles_tree(
     }
 }
 
+/// Parses each loaded subtree of implicit tiling into
+/// [`Cesium3dTilesNestedTreeMap`], keyed by its requester, which is kept
+/// alive like that of a nested tileset. A subtree that cannot be parsed
+/// leaves its placeholder without children.
+#[allow(clippy::type_complexity)]
+pub fn load_cesium_3d_tiles_subtrees(
+    mut buf: ResMut<BufferStore>,
+    mut nested_map: ResMut<Cesium3dTilesNestedTreeMap>,
+    requesters: Query<
+        (
+            Entity,
+            &DataRequester,
+            &Cesium3dTilesSubtreeDataRequesterMarker,
+        ),
+        (Changed<DataRequester>, Without<Deleted>),
+    >,
+) {
+    for (e, req, marker) in &requesters {
+        if !matches!(req.status, DataRequesterStatus::Success) {
+            continue;
+        }
+        let Some(bytes) = buf.get_u8(&req.handle) else {
+            continue;
+        };
+        match navara_parser::cesium3dtiles::implicit::Subtree::parse(
+            bytes,
+            marker.scheme,
+            marker.subtree_levels,
+            marker.content_count,
+        ) {
+            Ok(subtree) => nested_map.insert_subtree(e, subtree),
+            Err(err) => error!("{err}: {}", req.url),
+        }
+        buf.remove(&req.handle);
+    }
+}
+
 /// Main traversal system that selects which tiles to render based on camera position.
 ///
 /// This is the core system that implements the hierarchical LOD algorithm for 3D Tiles.
@@ -266,7 +312,7 @@ pub fn traverse_cesium_3d_tiles_tree(
     window: Res<Window>,
     mut tiles: Query<(&Cesium3dTilesMetadata, &mut Cesium3dTilesTree)>,
     camera: Query<(&CameraMarker, Ref<Transform>, Ref<CameraFrustum>)>,
-    requesters: Cesium3dTileContentRequesterQuery,
+    requesters: Cesium3dTileContentRequesterQuery<'static, '_, '_>,
     changed_requesters: ChangedCesium3dTileContentRequesterQuery,
     mut rendered_tiles: ParamSet<(
         Query<&mut RenderedCesium3dTileContent>,
@@ -278,9 +324,9 @@ pub fn traverse_cesium_3d_tiles_tree(
             )>,
         >,
     )>,
-    features: Query<&FeatureId>,
+    features: Query<&'static FeatureId>,
     mut renderable_features: ParamSet<(
-        Query<&RenderableFeature>,
+        Query<&'static RenderableFeature>,
         Query<(), (Changed<RenderableFeature>, With<ModelMarker>)>,
     )>,
     fog_query: Query<(Ref<Fog>, Ref<DynamicSse>)>,
@@ -332,30 +378,26 @@ pub fn traverse_cesium_3d_tiles_tree(
                 pressure.max,
             );
             let dynamic_sse = dynamic_sse.term(camera_pos, camera.forward(), camera_height);
-            // Reborrow so the fields borrow disjointly.
-            let tree = &mut *tree;
+            let frame = Frame {
+                camera_position: camera_pos,
+                frustum: &frustum,
+                window: &window,
+                fog: &fog,
+                dynamic_sse,
+                degrade,
+                requesters: &requesters,
+                features: &features,
+                renderable_features: &renderable_features,
+                pool: &pool,
+            };
             select_tiles(
                 &mut commands,
                 &mut buf,
                 &mut nested_map,
-                tree.layer_id,
-                tree.max_sse,
-                &tree.base_url,
-                &metadata.0.root,
-                &mut tree.root,
-                camera_pos,
-                &frustum,
-                &requesters,
                 &mut rendered_tiles,
-                &features,
-                &renderable_features,
-                &pool,
-                &window,
-                &fog,
-                dynamic_sse,
-                degrade,
-                tree.is_v1_1,
-                &tree.scope,
+                &frame,
+                &mut tree,
+                &metadata.0.root,
             );
         }
     }

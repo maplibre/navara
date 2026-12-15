@@ -21,6 +21,7 @@ navara_three（コア: ThreeView, Plugin, addPlugin）
         ├── CesiumIonPlugin（Cesium Ion quantized-mesh 地形）
         ├── TileJsonPlugin（TileJSON 3.0.0 タイルソースの登録）
         ├── StreetLightsPlugin（夜の街灯・屋上灯・車）
+        ├── TreesPlugin（ベクタータイル上の森と街路樹）
         ├── CZMLPlugin（スタイルが時間変化する CZML ドキュメント）
         ├── DevtoolsPlugin（開発用ツール：プロファイラー、レイヤーとカメラのインスペクター）
         └── MaterialSchemaPlugin（スタイル UI 向けに、レイヤーのマテリアルとスタイルを JSON で提供。
@@ -38,6 +39,7 @@ import {
   CesiumIonPlugin,
   TileJsonPlugin,
   StreetLightsPlugin,
+  TreesPlugin,
   CZMLPlugin,
   moveOverlayElement,
   DevtoolsPlugin,
@@ -66,6 +68,10 @@ TileJSON 3.0.0 ドキュメントを取得し、`addSource()` を通じて単一
 ### StreetLightsPlugin :since[0.3.2]
 
 ベクトルタイルセットの道路と建物を、それぞれのソースとプロパティのリーダーとともに受け取り、路面を描き、ズーム 14 のタイルを位置の周辺にストリーミングして、道路に沿った街灯、リーダーが選んだ屋上の赤い灯、道路の区間を走る車を配置するプラグインです。街灯と屋上灯は `start()` に渡した Selective Effect（組み込みの Bloom など）に参加します。詳細は [StreetLightsPlugin](../streetlightsplugin/) を参照してください。
+
+### TreesPlugin :since[0.3.2]
+
+木向けのデフォルトを持つ `scatter` マテリアルで、ベクタータイルソース上に glTF の木のモデルの vector レイヤーを追加します。木はポリゴンの内側に散らされ、ラインに沿って列状に並び、ポイントにはそれぞれ 1 本ずつ置かれます。モデルを上から見た色で、木の下に地表へ貼り付けた樹冠の塗りを追加することもできます。詳細は [TreesPlugin](../treesplugin/) を参照してください。
 
 ### CZMLPlugin :since[0.3.2]
 

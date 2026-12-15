@@ -34,7 +34,7 @@ For the base scene (ThreeView setup, terrain, imagery, buildings, init order), f
    | Wet-area outlines per step (e.g. PLATEAU flood CZML)         | `"polygons"` | CZML                            |
 
 3. **Write a config file** next to the data — JSON, or an `.mjs` module when a property must be derived by a callback or a custom projection/datum is needed. → [references/converting.md](references/converting.md#3-write-the-config)
-4. **Run the command and read the report.** Check the grid size, frame count and GPU memory it prints; tune and rerun. → [references/converting.md](references/converting.md#4-run-and-read-the-report)
+4. **Run the command and read the report.** Check the grid size, frame count and GPU memory it prints, and fix every `error:` of its check (desktop and mobile limits, datum, units) by its `try:` lines and read its `notice:` lines (flow direction, no depth); tune and rerun. → [references/converting.md](references/converting.md#4-run-and-read-the-report)
 5. **Serve the group as static files** with 404 for missing chunks. → [references/visualizing.md](references/visualizing.md#serving-the-zarr-group)
 6. **Show it**: register the descriptor, add the mesh, fly to `series.bounds`, drive `frame` from time, color by properties. → [references/visualizing.md](references/visualizing.md)
 
@@ -45,7 +45,7 @@ For the base scene (ThreeView setup, terrain, imagery, buildings, init order), f
 - **Convert the source as it is.** Do not add filters that drop parts of the model (sea nodes, small puddles, "artifacts"); store only what the simulation computed. Derived classes (hazard depth ranks) belong in the viewer as `colorBy` `threshold` breaks, not as stored properties.
 - **Store the ground when the data has it** (`ground` column/raster/variable, or `ground` + `depth`). `depth`, its maximum and the hazard map need it. Without any ground, `terrain` samples one from a `raster-dem` source (ellipsoidal heights) — this is not the simulation's ground, so shallow depths are unreliable.
 - **Waves follow the data only with both flow components**, stored as properties named `flow_east` and `flow_north` (m/s, east and north positive). Rotate/negate model axes as needed (e.g. a `vy` counting south → `flow_north: -vy`). Never derive a direction from `speed` alone; without both components, set `waveDirection` / `waveStrength` / `flowSpeed` instead.
-- **Thin the frames to fit GPU memory.** Every frame is uploaded at once: ~`nodes × (frames + 1) × 4` bytes for the water, the same again for a flow, `× 2` per property shown. Use `interval` then `maxLevelError` (e.g. `0.05`); target well under a few hundred MB for desktops, less for phones.
+- **Thin the frames to fit GPU memory.** Every frame is uploaded at once: ~`nodes × (frames + 1) × 4` bytes for the water, the same again for a flow, `× 2` per property shown. Use `interval` then `maxLevelError` (e.g. `0.05`). The command's check fails a group over 1024 MB (desktop) or 512 MB and 255 frames (mobile).
 - **`series` / `url` cannot be changed with `update()`.** To switch scenarios, delete the mesh and add a new one.
 - **`registerMesh` only after `await view.init()`.** The registries are created by `init()`; calling it before throws "Cannot read properties of undefined (reading 'mesh')".
 

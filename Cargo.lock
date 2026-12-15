@@ -1846,6 +1846,7 @@ name = "navara_cesiumtiles"
 version = "0.1.0"
 dependencies = [
  "cesiumtiles",
+ "proptest",
  "serde",
  "serde_json",
  "serde_repr",
@@ -1932,6 +1933,7 @@ dependencies = [
  "navara_vector_tile",
  "navara_window",
  "navara_worker",
+ "proptest",
  "serde_json",
 ]
 
@@ -2015,6 +2017,7 @@ dependencies = [
  "navara_parser",
  "navara_property",
  "navara_tile_component",
+ "proptest",
  "prost",
  "rand",
  "rustc-hash 2.1.3",
@@ -2343,6 +2346,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "navara_scatter_tiles"
+version = "0.1.0"
+dependencies = [
+ "navara_core",
+ "navara_glb",
+ "navara_math",
+ "navara_parser",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "navara_source"
 version = "0.1.0"
 dependencies = [
@@ -2394,6 +2409,7 @@ dependencies = [
  "navara_tile_component",
  "navara_window",
  "navara_worker",
+ "proptest",
  "rustc-hash 2.1.3",
  "url",
 ]
@@ -2548,6 +2564,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "navara_wasm_scatter_tiles"
+version = "0.1.0"
+dependencies = [
+ "js-sys",
+ "navara_scatter_tiles",
+ "navara_wasm_utils",
+ "serde-wasm-bindgen",
+ "serde_json",
+ "wasm-bindgen",
+]
+
+[[package]]
 name = "navara_wasm_transferable"
 version = "0.1.0"
 dependencies = [
@@ -2649,6 +2677,7 @@ dependencies = [
  "navara_parser",
  "navara_tile_component",
  "navara_worker_component",
+ "proptest",
  "rustc-hash 2.1.3",
  "serde",
 ]

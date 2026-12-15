@@ -21,6 +21,7 @@ import FileSystemStore from "@zarrita/storage/fs";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ClosableStore, main } from "./cli";
+import { sampleTimeSeriesFlood } from "./sample";
 import { loadTimeSeriesFlood } from "./series";
 
 // Moving a finished conversion into place fails while this is set.
@@ -295,6 +296,200 @@ describe("navara-flood-zarr", () => {
     },
   );
 
+  describe("with a sea level", () => {
+    // One cell whose ground is below the sea level: the sea.
+    const LNG = 139.0005;
+    const LAT = 35.0005;
+    const SEA = {
+      ...BASE,
+      inputs: ["sea_*m.csv"],
+      ground: "ground",
+      timePattern: "_(\\d+)m\\.csv$",
+      seaLevel: 1,
+    };
+    beforeEach(() => {
+      const rows = ["lng,lat,level,ground"];
+      for (const lat of [LAT, LAT + 0.001]) {
+        for (const lng of [LNG, LNG + 0.001]) rows.push(`${lng},${lat},2,-5`);
+      }
+      writeFileSync(join(dir, "sea_0m.csv"), rows.join("\n"));
+    });
+
+    const depth = async () =>
+      sampleTimeSeriesFlood(
+        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
+        { lng: LNG, lat: LAT },
+        0,
+      )?.properties.depth;
+
+    it("stores no depth on the sea by default", async () => {
+      const run = await runCli([writeConfig(SEA)], dir);
+      expect(run).toMatchObject({ code: 0 });
+      expect(run.stderr).toContain("taken as the sea");
+      expect(await depth()).toBeUndefined();
+    });
+
+    it("notes a group with a ground but no depth, naming seaLevel and seaDepth", async () => {
+      // Water only at sea, whose depth seaDepth leaves out by default.
+      const run = await runCli([writeConfig(SEA)], dir);
+      expect(run.code).toBe(0);
+      expect(run.stderr).toMatch(
+        /^notice: the group has a ground height but no depth/m,
+      );
+      expect(run.stderr).toMatch(/^ {2}cause: likely the config$/m);
+      expect(run.stderr).toMatch(
+        /^ {2}try: every wet cell's ground lies below "seaLevel"/m,
+      );
+      expect(run.stderr).toMatch(
+        /^ {2}try: to color the sea by depth, set "seaDepth": "surface"/m,
+      );
+      expect(run.stderr).not.toMatch(/^error:/m);
+      const checked = await runCli(["check", output()], dir);
+      expect(checked.code).toBe(0);
+      expect(checked.stderr).toMatch(
+        /^notice: the group has a ground height but no depth/m,
+      );
+    });
+
+    /** The depth stored inside the cells' square. */
+    const depthInside = async () =>
+      sampleTimeSeriesFlood(
+        await loadTimeSeriesFlood({ store: new FileSystemStore(output()) }),
+        { lng: LNG + 0.0005, lat: LAT + 0.0005 },
+        0,
+      )?.properties.depth;
+
+    /**
+     * Writes a configuration of each type, with `extra`, whose water lies at
+     * sea, and returns its path.
+     */
+    const SEA_CONFIGS = {
+      rasters: (extra: object) => writeConfig({ ...SEA, ...extra }),
+      mesh: (extra: object) =>
+        writeConfig({
+          type: "mesh",
+          inputs: ["sea_*m.csv"],
+          output: "out/flood.zarr",
+          position: ["lng", "lat"],
+          level: "level",
+          ground: "ground",
+          maxEdge: 500,
+          resolution: 20,
+          timePattern: "_(\\d+)m\\.csv$",
+          timeUnit: "minutes",
+          epoch: "2026-01-01T00:00:00Z",
+          datum: "ellipsoid",
+          seaLevel: 1,
+          ...extra,
+        }),
+      polygons: (extra: object) => {
+        writeFileSync(
+          join(dir, "flood.czml"),
+          JSON.stringify([
+            { id: "document", version: "1.0" },
+            {
+              id: "a",
+              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
+              polygon: {
+                positions: {
+                  cartographicDegrees: [
+                    [0, 0],
+                    [1, 0],
+                    [1, 1],
+                    [0, 1],
+                    [0, 0],
+                  ].flatMap(([dx, dy]) => [
+                    LNG + dx * 0.001,
+                    LAT + dy * 0.001,
+                    2,
+                  ]),
+                },
+              },
+            },
+          ]),
+        );
+        // A module, for the terrain sampler: ground 5 m below the sea level.
+        const path = join(dir, "flood.mjs");
+        writeFileSync(
+          path,
+          `export default {
+            type: "polygons",
+            input: "flood.czml",
+            output: "out/flood.zarr",
+            terrain: (positions) => positions.map(() => ({ height: -5 })),
+            seaLevel: 1,
+            ...${JSON.stringify(extra)},
+          };`,
+        );
+        return path;
+      },
+    };
+
+    it.each(Object.keys(SEA_CONFIGS) as (keyof typeof SEA_CONFIGS)[])(
+      "passes the seaDepth of a %s configuration to its converter",
+      async (type) => {
+        const run = await runCli(
+          [SEA_CONFIGS[type]({ seaDepth: "surface" })],
+          dir,
+        );
+        expect(run).toMatchObject({ code: 0 });
+        expect(await depthInside()).toBeCloseTo(1, 2);
+      },
+    );
+
+    it.each([
+      [
+        "mesh",
+        {
+          type: "mesh",
+          inputs: ["flood_*m.csv"],
+          output: "out/flood.zarr",
+          position: ["lng", "lat"],
+          level: "level",
+          maxEdge: 500,
+          resolution: 50,
+          timePattern: "_(\\d+)m\\.csv$",
+          timeUnit: "minutes",
+          epoch: "2026-01-01T00:00:00Z",
+          datum: "ellipsoid",
+        },
+      ],
+      [
+        "polygons",
+        { type: "polygons", input: "flood.czml", output: "out/flood.zarr" },
+      ],
+    ])(
+      "passes the sea level of a %s configuration to its converter",
+      async (_, config) => {
+        writeFileSync(
+          join(dir, "flood.czml"),
+          JSON.stringify([
+            { id: "document", version: "1.0" },
+            {
+              id: "a",
+              availability: "2024-01-01T00:00:00Z/2024-01-01T01:00:00Z",
+              polygon: {
+                positions: {
+                  cartographicDegrees: [
+                    139, 35, 2, 139.001, 35, 2, 139.001, 35.001, 2, 139, 35.001,
+                    2, 139, 35, 2,
+                  ],
+                },
+              },
+            },
+          ]),
+        );
+        // Neither has the ground the depth on land counts from.
+        const run = await runCli(
+          [writeConfig({ ...config, seaLevel: 1 })],
+          dir,
+        );
+        expect(run.code).toBe(1);
+        expect(run.stderr).toContain("seaLevel needs the ground height");
+      },
+    );
+  });
+
   it("names an unknown key far from every valid one without a suggestion", async () => {
     const run = await runCli([writeConfig({ ...BASE, zzzzzzzz: 1 })], dir);
     expect(run.code).toBe(1);
@@ -331,6 +526,122 @@ describe("navara-flood-zarr", () => {
     const run = await runCli([join(dir, "broken.json")], dir);
     expect(run.code).toBe(1);
     expect(run.stderr).toContain("broken.json");
+  });
+
+  it("fails on an error of the check, keeping the existing group, and writes it with --warn-only", async () => {
+    mkdirSync(output(), { recursive: true });
+    writeFileSync(join(output(), "zarr.json"), "{}");
+    writeFileSync(join(output(), "old.txt"), "old");
+    // A ground 37 m above every level, as for levels on another datum.
+    for (const minutes of [0, 10, 20]) {
+      const rows = ["lng,lat,level,ground"];
+      for (let j = 0; j < 3; j++) {
+        for (let i = 0; i < 3; i++) {
+          rows.push(
+            `${139.0005 + i * 0.001},${35.0005 + j * 0.001},${10 + minutes / 10},47`,
+          );
+        }
+      }
+      writeFileSync(join(dir, `high_${minutes}m.csv`), rows.join("\n"));
+    }
+    const config = writeConfig({
+      ...BASE,
+      inputs: ["high_*m.csv"],
+      ground: "ground",
+    });
+    const run = await runCli([config], dir);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toMatch(
+      /^error: the water lies more than 0.5 m below the ground/m,
+    );
+    expect(run.stderr).toMatch(
+      /^ {2}try: the source's ground and levels count from different zeros/m,
+    );
+    expect(run.stderr).toContain(
+      "The check found 1 error; the group was not written. Fix it, or pass --warn-only to write it anyway.",
+    );
+    expect(readFileSync(join(output(), "old.txt"), "utf8")).toBe("old");
+    expect(leftovers()).toEqual([]);
+
+    const warned = await runCli(["--warn-only", config], dir);
+    expect(warned.code).toBe(0);
+    expect(warned.stderr).toMatch(
+      /^warning: the water lies more than 0.5 m below the ground/m,
+    );
+    expect(existsSync(join(output(), "old.txt"))).toBe(false);
+    expect(leftovers()).toEqual([]);
+
+    // The same check on the group written.
+    const checked = await runCli(["check", output()], dir);
+    expect(checked.code).toBe(1);
+    expect(checked.stderr).toContain(
+      "The check found 1 error. Fix it, or pass --warn-only to accept it.",
+    );
+    const accepted = await runCli(["check", "--warn-only", output()], dir);
+    expect(accepted.code).toBe(0);
+  });
+
+  it("checks the group against both device profiles by default", async () => {
+    const run = await runCli([writeConfig(BASE)], dir);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toMatch(
+      /^check: desktop: 1 of 8192 texture rows, 4 of 2048 layers, /m,
+    );
+    expect(run.stderr).toMatch(
+      /^check: mobile: 1 of 4096 texture rows, 4 of 256 layers, /m,
+    );
+  });
+
+  it("checks a profile --profile names twice once", async () => {
+    const run = await runCli(
+      ["--profile=mobile,mobile", writeConfig(BASE)],
+      dir,
+    );
+    expect(run.code).toBe(0);
+    expect(run.stderr.match(/^check: mobile: /gm)).toHaveLength(1);
+  });
+
+  it("checks only the profiles --profile names", async () => {
+    const run = await runCli(["--profile=mobile", writeConfig(BASE)], dir);
+    expect(run.code).toBe(0);
+    expect(run.stderr).toMatch(/^check: mobile: /m);
+    expect(run.stderr).not.toMatch(/^check: desktop: /m);
+    const checked = await runCli(["check", output(), "--profile=desktop"], dir);
+    expect(checked.code).toBe(0);
+    expect(checked.stderr).toMatch(/^check: desktop: /m);
+    expect(checked.stderr).not.toMatch(/^check: mobile: /m);
+  });
+
+  it.each([
+    [
+      ["--profile=tablet"],
+      'Unknown profile "tablet"; --profile takes desktop, mobile.',
+    ],
+    [["--profile="], "--profile needs desktop, mobile."],
+    [["--profile=,mobile"], "--profile needs desktop, mobile."],
+    [
+      ["--profile", "mobile"],
+      '--profile takes its names after "=", such as --profile=mobile.',
+    ],
+    [["check"], "check needs a group directory or URL."],
+    [["check", "a", "b"], "check takes one group; remove b."],
+    [["--warn-only"], "Give a configuration file."],
+  ])("refuses %j", async (args, message) => {
+    const run = await runCli(args, dir);
+    expect(run.code).toBe(1);
+    expect(run.stderr).toContain(message);
+  });
+
+  it("prints the usage for --help after a subcommand or a file", async () => {
+    for (const args of [
+      ["check", "--help"],
+      [writeConfig(BASE), "-h"],
+    ]) {
+      const run = await runCli(args, dir);
+      expect(run.code).toBe(0);
+      expect(run.stdout).toContain("Usage: navara-flood-zarr");
+    }
+    expect(existsSync(join(dir, "out"))).toBe(false);
   });
 
   it("prints the package version for --version", async () => {

@@ -20,7 +20,15 @@ import type { Raster } from "./raster";
 import { terrainSamplerOf } from "./rasterDem";
 import { readRastersCsv, type RastersCsvOptions } from "./rastersCsv";
 import { readRastersNetcdf, type RastersNetcdfOptions } from "./rastersNetcdf";
-import { GROUND_PROPERTY, groundStorage } from "./table";
+import {
+  checkSeaLevel,
+  depthOf,
+  prepareSeaLevel,
+  seaCellsOf,
+  withDepth,
+  type SeaLevelOptions,
+} from "./seaLevel";
+import { DEPTH_PROPERTY, GROUND_PROPERTY, groundStorage } from "./table";
 import type { Terrain } from "./terrain";
 import { thinTimes } from "./time";
 import {
@@ -74,7 +82,7 @@ export type RasterSamplingOptions = {
   units?: Record<string, string>;
   /** Per property, its description. */
   labels?: Record<string, string>;
-};
+} & SeaLevelOptions;
 
 export type RastersInfo = FloodZarrInfo & {
   grid: Grid;
@@ -132,13 +140,16 @@ export type RastersOptions = RastersCsvOptions | RastersNetcdfOptions;
  */
 export const convertRasters = async (
   options: RastersOptions,
-): Promise<RastersInfo> =>
-  sampleRasters(
+): Promise<RastersInfo> => {
+  // Throws for the sea level before the input is read.
+  prepareSeaLevel(options);
+  return sampleRasters(
     formatOf(options.inputs, options.format, ["csv", "netcdf"]) === "csv"
       ? await readRastersCsv(options as RastersCsvOptions)
       : await readRastersNetcdf(options as RastersNetcdfOptions),
     options,
   );
+};
 
 /** The grid's cells, each with the source columns and rows it spans. */
 type Cells = {
@@ -280,6 +291,7 @@ export const sampleRasters = async (
     units,
     labels,
   } = options;
+  const { seaLevel, seaDepth } = prepareSeaLevel(options);
   const { width, height, x0, y0, dx, dy, excluded } = series;
   if (resolution === undefined && projection) {
     throw new Error(
@@ -374,13 +386,14 @@ export const sampleRasters = async (
   if (ground && terrain) {
     throw new Error("The series has the ground height; leave out terrain.");
   }
+  const collector = properties && new PropertyCollector(properties);
+  checkSeaLevel(options, !!(ground || terrain), collector?.names ?? []);
   const sampleTerrain = terrain && terrainSamplerOf(terrain);
   const cellGround =
     ground &&
     Float64Array.from({ length: cellCount }, (_, i) =>
       meanOver(i, ground, (index) => open[index] === 1),
     );
-  const collector = properties && new PropertyCollector(properties);
   const kept = thinTimes(series.times, interval);
   const steps: {
     cells: Int32Array;
@@ -431,6 +444,7 @@ export const sampleRasters = async (
   }
   collector?.report();
   const written = collector?.written ?? [];
+  checkSeaLevel(options, true, written);
   const storage = groundStorage(
     (ground || terrain) && GROUND_PROPERTY,
     written,
@@ -448,7 +462,7 @@ export const sampleRasters = async (
   const wetCells = marked(everWet);
   const offsets = await cellOffsets(datum, grid, cellX, cellY, wetCells);
   const terrainGround = new Float64Array(cellCount).fill(NaN);
-  if (sampleTerrain && storage.stores) {
+  if (sampleTerrain && (storage.stores || seaLevel !== undefined)) {
     const heights = await sampleTerrain(
       wetCells.map((i) => cellCenter(grid, cellX[i], cellY[i])),
     );
@@ -456,6 +470,12 @@ export const sampleRasters = async (
       terrainGround[i] = heights[k]?.height ?? NaN;
     });
   }
+  // Above the ellipsoid.
+  const groundAt = (i: number) =>
+    cellGround ? cellGround[i] + offsets[i] : terrainGround[i];
+  const isSea =
+    seaLevel !== undefined &&
+    seaCellsOf({ seaLevel, seaDepth }, cellCount, wetCells, groundAt, offsets);
 
   const frames: FloodFrame[] = steps.map(({ cells, levels, values }) => {
     const n = cells.length;
@@ -467,8 +487,17 @@ export const sampleRasters = async (
       );
     }
     if (storage.stores) {
-      frameProperties[GROUND_PROPERTY] = Float32Array.from(cells, (i) =>
-        cellGround ? cellGround[i] + offsets[i] : terrainGround[i],
+      frameProperties[GROUND_PROPERTY] = Float32Array.from(cells, groundAt);
+    }
+    if (isSea) {
+      frameProperties[DEPTH_PROPERTY] = Float32Array.from(cells, (i, r) =>
+        depthOf(
+          levels[r] + offsets[i],
+          groundAt(i),
+          isSea[i] === 1,
+          (seaLevel as number) + offsets[i],
+          seaDepth,
+        ),
       );
     }
     return {
@@ -506,9 +535,7 @@ export const sampleRasters = async (
       ...storage.attributes,
     },
     tolerance,
-    precision: storage.precision,
-    units: storage.units,
-    labels: storage.labels,
+    ...withDepth(storage, !!isSea),
   });
   return {
     ...info,

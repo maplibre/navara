@@ -10,6 +10,8 @@ import { thinTimes } from "./time";
 const SECONDS_PER_UNIT = { seconds: 1, minutes: 60, hours: 3600 };
 /** The property the ground height is stored as, when a converter is given it. */
 export const GROUND_PROPERTY = "ground";
+/** The property the depth is stored as, when a converter is given the sea level. */
+export const DEPTH_PROPERTY = "depth";
 const GROUND_PRECISION = 0.01;
 const GROUND_LABEL = "ground height above the WGS84 ellipsoid";
 

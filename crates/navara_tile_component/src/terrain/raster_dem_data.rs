@@ -35,6 +35,10 @@ impl RasterDEMData {
 }
 
 impl TerrainData for RasterDEMData {
+    fn has_height_cache(&self) -> bool {
+        self.heights_handle.is_some()
+    }
+
     fn data_requester_entity_id(&self) -> Option<Entity> {
         self.data_requester_entity_id
     }
@@ -169,8 +173,8 @@ impl RasterDEMData {
         let martini_size = martini.size as usize;
 
         let mut heights = vec![];
-        let mut max_height: f64 = 0.0;
-        let mut min_height: f64 = 9999.0;
+        let mut max_height = f64::NEG_INFINITY;
+        let mut min_height = f64::INFINITY;
 
         // RTC origin only: the pole extension is excluded so the origin stays on
         // the terrain grid it makes precise. Cap vertices are placed from
@@ -326,6 +330,46 @@ mod test {
         }
     }
 
+    /// The height cache flag follows the cache: false until a height read
+    /// decodes the DEM, true after it, false again once the data is
+    /// destroyed.
+    #[test]
+    fn the_height_cache_flag_follows_a_read_and_destroy() {
+        use bevy_ecs::{system::SystemState, world::World};
+        use navara_buffer_store::BufferStore;
+        use navara_data_requester::{DataRequester, DataRequesterExtension};
+
+        use crate::{TerrainDataRequesterMarker, TileTerrainDataRequesterQuery};
+
+        let mut world = World::new();
+        let mut buf = BufferStore::default();
+        // A 2x2 Mapbox DEM, every pixel at 0 m.
+        let pixel = [1u8, 134, 160, 255];
+        let bytes = buf.new_u8(pixel.repeat(4));
+        let tile = TerrainTile::new(TileXYZ { x: 0, y: 0, z: 0 }, 0., 0.);
+        let requester = world
+            .spawn((
+                TerrainDataRequesterMarker(Default::default()),
+                DataRequester::new(bytes, String::new(), DataRequesterExtension::Png),
+            ))
+            .id();
+        let mut state: SystemState<TileTerrainDataRequesterQuery> = SystemState::new(&mut world);
+        let requesters = state.get(&world).unwrap();
+        let mut data = RasterDEMData::new(MAPBOX_ELEVATION_DECODER);
+        data.data_requester_entity_id = Some(requester);
+
+        assert!(!data.has_height_cache());
+        let point = LngLat {
+            lng: Angle::new(0.1),
+            lat: Angle::new(0.1),
+        };
+        let height = data.compute_height_at_point(&tile.extent, &mut buf, &requesters, &point);
+        assert!(height.is_some_and(|h| h.abs() < 1.), "{height:?}");
+        assert!(data.has_height_cache());
+        data.destroy(&mut buf);
+        assert!(!data.has_height_cache());
+    }
+
     #[test]
     fn it_should_sample_dem_grid_height() {
         let tile = TerrainTile::new(TileXYZ { x: 3, y: 1, z: 2 }, 0., 0.);
@@ -395,5 +439,57 @@ mod test {
             previous = height;
         }
         assert!(moved, "the sampled height never changed across the tile");
+    }
+
+    /// A tile's height range is the span of its mesh's vertex heights on
+    /// either side of sea level, so a sea floor's range ends below 0. Flat
+    /// grids take the subdivided-plane path, relief grids martini's.
+    #[test]
+    fn height_range_is_the_span_of_the_vertex_heights() {
+        let width = 16usize;
+        // Deep enough that martini keeps the relief rather than a plane.
+        let tile = TerrainTile::new(
+            TileXYZ {
+                x: 3620,
+                y: 1636,
+                z: 12,
+            },
+            0.,
+            0.,
+        );
+        let ctx = TerrainConstructContext {
+            coords: tile.coords,
+            extent: tile.extent,
+            max_height: tile.max_height,
+        };
+        let data = RasterDEMData::new(MAPBOX_ELEVATION_DECODER);
+        let relief = |base: f32| -> Vec<f32> {
+            (0..width * width)
+                .map(|i| {
+                    let (x, y) = ((i % width) as f32, (i / width) as f32);
+                    base + (x * 0.7).sin() * 300. + (y * 0.4).cos() * 200.
+                })
+                .collect()
+        };
+        for (label, grid, flat) in [
+            ("sea floor", relief(-3600.), false),
+            ("coast", relief(0.), false),
+            ("land", relief(2000.), false),
+            ("flat sea floor", vec![-3580.; width * width], true),
+            ("flat land", vec![120.; width * width], true),
+        ] {
+            let mut martini = Martini::new(width as u32 + 1);
+            let mesh = data.construct_terrain_mesh_from_grid(WGS84_64, &ctx, &grid, &mut martini);
+
+            // The plane path subdivides the tile into 16 × 16 cells.
+            assert_eq!(mesh.heights.len() == 17 * 17, flat, "{label}");
+            let span = mesh
+                .heights
+                .iter()
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &h| {
+                    (lo.min(h as f64), hi.max(h as f64))
+                });
+            assert_eq!((mesh.min_height, mesh.max_height), span, "{label}");
+        }
     }
 }

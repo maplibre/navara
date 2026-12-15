@@ -26,6 +26,11 @@ pub struct ModelBin {
 #[derive(Clone, Debug, PartialEq, Component)]
 pub struct TileContentMetadata(pub Arc<str>);
 
+/// The `EXT_mesh_features` feature ID sets a glTF content declares, as a
+/// JSON array of `{ label, featureCount }`, for choosing `featureIdLabels`.
+#[derive(Clone, Debug, PartialEq, Component)]
+pub struct TileFeatureIdSets(pub Arc<str>);
+
 /// Where relative URIs inside a glTF bin resolve.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct GltfResourceBase {

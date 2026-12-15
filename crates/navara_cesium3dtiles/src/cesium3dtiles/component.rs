@@ -47,6 +47,9 @@ use smallvec::SmallVec;
 use std::{collections::HashMap, sync::Arc};
 use url::{ParseError, Url};
 
+use super::implicit::{ImplicitRoot, ImplicitTile};
+use navara_parser::cesium3dtiles::implicit::TileCoords;
+
 /// Type alias for tile metadata from the tileset.json.
 ///
 /// This is the static metadata that doesn't change at runtime.
@@ -175,8 +178,17 @@ pub struct Cesium3dTileContent {
     /// source orientation) sources, so the envelope stays tight against
     /// curved ellipsoid patches.
     pub bounding_volume: Option<BoundingVolume>,
-    /// Tile transform (inherited from parent if identity).
-    pub transform: Option<Transform>,
+    /// World transform: the tile's own `transform` composed onto its parent's.
+    pub transform: Transform,
+    /// The tile's `geometricError`, in meters.
+    pub geometric_error: f64,
+    /// Where the tile is in an implicit tree: the implicit root tile of the
+    /// tileset JSON, and every tile derived from its subtrees.
+    pub implicit: Option<ImplicitTile>,
+    /// The tile has content, none of it in a format Navara reads: it is
+    /// skipped, and under `REPLACE` the tiles under it are drawn whatever its
+    /// error.
+    pub skipped_content: bool,
     /// Per-frame traversal state.
     pub state: Cesium3dTileContentState,
 }
@@ -192,6 +204,11 @@ impl Cesium3dTileContent {
             .metadata
             .as_ref()
             .map(|m| resolve_metadata_entity(schema, &m.class_, m.properties.as_ref()));
+        let transform = world_transform(&tile.transform, parent);
+        let refine = inherited_refine(tile.refine, parent);
+        if tile.is_implicit() {
+            return Self::implicit_root(tile, transform, refine, scope);
+        }
         let new_slot = |content| ContentSlot::new(content, tile_metadata.as_ref(), scope);
         let contents = match (&tile.content, &tile.contents) {
             (Some(content), _) => new_slot(content).into_iter().collect(),
@@ -212,109 +229,97 @@ impl Cesium3dTileContent {
                 .collect(),
             (None, None) => SmallVec::new(),
         };
+        let skipped_content = contents.is_empty()
+            && (tile.content.is_some()
+                || tile.contents.is_some()
+                || tile
+                    .extensions
+                    .as_ref()
+                    .is_some_and(|e| e.contains_key("3DTILES_multiple_contents")));
 
-        // Per 3D Tiles 1.1 spec, `tile.transform` is defined relative to the parent
-        // tile's coordinate system. Accumulate down the chain so that this struct's
-        // `transform` field always holds the world-space transform.
-        let own = Transform::from_matrix(Mat4::from_cols_array(
-            &tile.transform.map(|v| v as FloatType),
-        ));
-        let parent_world = parent
-            .and_then(|p| p.transform)
-            .unwrap_or(Transform::IDENTITY);
-        let tile_transform = parent_world.mul_transform(own);
-        let bv = &tile.bounding_volume;
-        let bounding_volume = match (bv.region, bv.sphere, bv.box_) {
-            (Some([west, south, east, north, min_height, max_height]), _, _) => {
-                Some(BoundingVolume::Obb(Obb::from_oriented_extent(
-                    Extent::from_points(&[
-                        LngLat::new(south as FloatType, west as FloatType),
-                        LngLat::new(north as FloatType, east as FloatType),
-                    ]),
-                    min_height as FloatType,
-                    max_height as FloatType,
-                )))
-            }
-            (_, Some([cx, cy, cz, radius]), _) => {
-                // 3D Tiles spec: tile.transform applies to box/sphere volumes (but not to region).
-                // Use the largest unit-axis length under the transform as the radius scale
-                // so non-uniform scales stay conservative.
-                let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
-                let center_transformed = tile_transform.transform_point(center);
-                let sx = tile_transform.transform_vector(Vec3::X).length();
-                let sy = tile_transform.transform_vector(Vec3::Y).length();
-                let sz = tile_transform.transform_vector(Vec3::Z).length();
-                let scale = sx.max(sy).max(sz);
-                Some(BoundingVolume::Sphere(BoundingSphere::new(
-                    center_transformed,
-                    (radius as FloatType) * scale,
-                )))
-            }
-            (
-                _,
-                _,
-                Some(
-                    [
-                        cx,
-                        cy,
-                        cz,
-                        xdir0,
-                        xdir1,
-                        xdir2,
-                        ydir0,
-                        ydir1,
-                        ydir2,
-                        zdir0,
-                        zdir1,
-                        zdir2,
-                    ],
-                ),
-            ) => {
-                // Preserve the source axes through the tile transform instead of
-                // taking an axis-aligned hull — the box bounding volume *is*
-                // oriented in 3D Tiles, and collapsing it to an AABB would
-                // reintroduce the envelope slack that this OBB pipeline exists
-                // to eliminate.
-                let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
-                let x_axis = Vec3::new(xdir0 as FloatType, xdir1 as FloatType, xdir2 as FloatType);
-                let y_axis = Vec3::new(ydir0 as FloatType, ydir1 as FloatType, ydir2 as FloatType);
-                let z_axis = Vec3::new(zdir0 as FloatType, zdir1 as FloatType, zdir2 as FloatType);
-
-                let center_transformed = tile_transform.transform_point(center);
-                let x_transformed = tile_transform.transform_vector(x_axis);
-                let y_transformed = tile_transform.transform_vector(y_axis);
-                let z_transformed = tile_transform.transform_vector(z_axis);
-
-                Some(BoundingVolume::Obb(Obb::new(
-                    center_transformed,
-                    [x_transformed, y_transformed, z_transformed],
-                )))
-            }
-            _ => None,
-        };
-        let default_refine = Refine::Replace;
         Self {
             contents,
             children: None,
-            bounding_volume,
-            refine: match tile
-                .refine
-                .as_ref()
-                .unwrap_or(parent.map_or(&default_refine, |p| &p.refine))
-            {
-                Refine::Replace => Refine::Replace,
-                Refine::Add => Refine::Add,
-            },
-            transform: Some(tile_transform),
+            bounding_volume: bounding_volume(&tile.bounding_volume, &transform),
+            refine,
+            transform,
+            geometric_error: tile.geometric_error,
+            implicit: None,
+            skipped_content,
             state: Cesium3dTileContentState::default(),
         }
     }
 
-    /// True for B3DM/PNTS/GLB, false for nested tileset.json or an empty tile.
+    /// The placeholder of the tile with `implicitTiling`, whose content is
+    /// its root subtree; a tile without content when it cannot be
+    /// subdivided.
+    fn implicit_root(
+        tile: &cesium3dtiles::tileset::Tile,
+        transform: Transform,
+        refine: Refine,
+        scope: &TilesetMetadataScope,
+    ) -> Self {
+        let root = match &tile.implicit_tiling {
+            Some(implicit) => ImplicitRoot::new(tile, implicit, transform, refine, scope),
+            None => Err("3DTILES_implicit_tiling cannot be read"),
+        };
+        let root = root.map_err(|e| {
+            warn!(
+                "Implicit tiling in 3D Tiles: {e}, skipping the tile's content and the tiles under it{}",
+                tile.unreadable_implicit_tiling
+                    .as_ref()
+                    .map_or(String::new(), |e| format!(": {e}"))
+            );
+        });
+        let mut placeholder = match root {
+            Ok(root) => Arc::new(root).placeholder(TileCoords::ROOT),
+            Err(()) => Self {
+                contents: SmallVec::new(),
+                children: None,
+                bounding_volume: None,
+                refine,
+                transform,
+                geometric_error: tile.geometric_error,
+                implicit: None,
+                skipped_content: true,
+                state: Cesium3dTileContentState::default(),
+            },
+        };
+        // The tile's own volume, which a sphere or S2 cell can be.
+        placeholder.bounding_volume = bounding_volume(&tile.bounding_volume, &transform);
+        placeholder
+    }
+
+    /// True for B3DM/PNTS/GLB, false for a nested tileset.json, a subtree
+    /// or an empty tile.
     pub fn is_renderable_content(&self) -> bool {
         self.contents
             .first()
-            .is_some_and(|slot| slot.kind != ContentKind::Json)
+            .is_some_and(|slot| !matches!(slot.kind, ContentKind::Json | ContentKind::Subtree))
+    }
+
+    /// Whether the tile has no content to draw or descend into.
+    pub fn is_empty(&self) -> bool {
+        self.contents.is_empty()
+    }
+
+    /// Whether the tile's content holds the tiles under it, which the
+    /// traversal always descends into, as CesiumJS does:
+    /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L56-L66>
+    pub fn is_placeholder(&self) -> bool {
+        self.contents
+            .first()
+            .is_some_and(|slot| matches!(slot.kind, ContentKind::Json | ContentKind::Subtree))
+    }
+
+    /// Key of the loaded subtree in
+    /// [`Cesium3dTilesNestedTreeMap`](super::Cesium3dTilesNestedTreeMap)
+    /// of a placeholder of implicit tiling.
+    pub fn subtree_requester_id(&self) -> Option<Entity> {
+        self.contents
+            .first()
+            .filter(|slot| slot.kind == ContentKind::Subtree)
+            .and_then(|slot| slot.data_requester_id)
     }
 
     /// The slot of a nested tileset.json.
@@ -379,6 +384,86 @@ impl Cesium3dTileContent {
     }
 }
 
+/// World transform of a tile: per 3D Tiles 1.1 its own `transform` is
+/// relative to its parent's coordinate system, so it composes onto the
+/// parent's world transform.
+pub(crate) fn world_transform(own: &[f64; 16], parent: Option<&Cesium3dTileContent>) -> Transform {
+    let own = Transform::from_matrix(Mat4::from_cols_array(&own.map(|v| v as FloatType)));
+    parent
+        .map_or(Transform::IDENTITY, |p| p.transform)
+        .mul_transform(own)
+}
+
+/// A tile's own `refine`, else its parent's, else REPLACE.
+pub(crate) fn inherited_refine(
+    own: Option<Refine>,
+    parent: Option<&Cesium3dTileContent>,
+) -> Refine {
+    own.or(parent.map(|p| p.refine)).unwrap_or(Refine::Replace)
+}
+
+/// World-space volume of a tile's `boundingVolume`, under its world
+/// `transform`; `None` when it has none.
+pub(crate) fn bounding_volume(
+    volume: &cesium3dtiles::tileset::BoundingVolume,
+    transform: &Transform,
+) -> Option<BoundingVolume> {
+    match (volume.region, volume.sphere, volume.box_) {
+        (Some(region), _, _) => Some(region_volume(region)),
+        (_, Some(sphere), _) => Some(sphere_volume(sphere, transform)),
+        (_, _, Some(box_)) => Some(box_volume(box_, transform)),
+        _ => None,
+    }
+}
+
+/// An OBB aligned with the local east-north-up frame at the center of a
+/// `region`. The transform does not apply to a region.
+pub(crate) fn region_volume(
+    [west, south, east, north, min_height, max_height]: [f64; 6],
+) -> BoundingVolume {
+    BoundingVolume::Obb(Obb::from_oriented_extent(
+        Extent::from_points(&[
+            LngLat::new(south as FloatType, west as FloatType),
+            LngLat::new(north as FloatType, east as FloatType),
+        ]),
+        min_height as FloatType,
+        max_height as FloatType,
+    ))
+}
+
+/// A `sphere` under `transform`, its radius scaled by the largest axis scale
+/// so that a non-uniform scale stays conservative.
+pub(crate) fn sphere_volume(
+    [cx, cy, cz, radius]: [f64; 4],
+    transform: &Transform,
+) -> BoundingVolume {
+    let center = Vec3::new(cx as FloatType, cy as FloatType, cz as FloatType);
+    let scale = [Vec3::X, Vec3::Y, Vec3::Z]
+        .map(|axis| transform.transform_vector(axis).length())
+        .into_iter()
+        .fold(0., FloatType::max);
+    BoundingVolume::Sphere(BoundingSphere::new(
+        transform.transform_point(center),
+        (radius as FloatType) * scale,
+    ))
+}
+
+/// A `box` under `transform`, keeping its axes: a box volume is oriented, and
+/// an axis-aligned hull of it would be loose.
+pub(crate) fn box_volume(box_: [f64; 12], transform: &Transform) -> BoundingVolume {
+    let v = |i: usize| {
+        Vec3::new(
+            box_[i] as FloatType,
+            box_[i + 1] as FloatType,
+            box_[i + 2] as FloatType,
+        )
+    };
+    BoundingVolume::Obb(Obb::new(
+        transform.transform_point(v(0)),
+        [v(3), v(6), v(9)].map(|axis| transform.transform_vector(axis)),
+    ))
+}
+
 /// One content of a tile, with the entities that load and render it.
 #[derive(Debug)]
 pub struct ContentSlot {
@@ -400,14 +485,23 @@ pub struct ContentSlot {
 }
 
 impl ContentSlot {
-    /// `None` for a content without a URI or in an unsupported format.
-    fn new(
+    /// A slot for a content of the tileset JSON, with its metadata. `None`
+    /// for a content without a URI or in an unsupported format.
+    pub(crate) fn new(
         content: &cesium3dtiles::tileset::Content,
         tile_metadata: Option<&Value>,
         scope: &TilesetMetadataScope,
     ) -> Option<Self> {
         // Legacy tilesets name the content URI `url`.
         let uri = content.uri.as_ref().or(content.url.as_ref())?;
+        let mut slot = Self::from_uri(uri)?;
+        slot.metadata = content_metadata(tile_metadata, content, scope);
+        Some(slot)
+    }
+
+    /// A slot for the content at `uri`, without metadata. `None` for an
+    /// unsupported format.
+    pub(crate) fn from_uri(uri: &str) -> Option<Self> {
         let Some(kind) = ContentKind::from_uri(uri) else {
             // TODO: support other formats like cmpt.
             // The tile is kept so its children still render.
@@ -420,11 +514,11 @@ impl ContentSlot {
             return None;
         };
         Some(Self {
-            uri: uri.clone(),
+            uri: uri.to_owned(),
             kind,
             data_requester_id: None,
             rendered_tile_id: None,
-            metadata: content_metadata(tile_metadata, content, scope),
+            metadata: None,
         })
     }
 }
@@ -477,6 +571,8 @@ pub enum ContentKind {
     /// JSON glTF, which the frontend packs into a GLB, so it is then handled
     /// as [`Self::Glb`].
     Gltf,
+    /// A subtree of implicit tiling, the content of its placeholder tile.
+    Subtree,
 }
 
 impl ContentKind {
@@ -530,6 +626,7 @@ impl ContentKind {
             Self::Pnts => DataRequesterExtension::Pnts,
             Self::Glb => DataRequesterExtension::Glb,
             Self::Gltf => DataRequesterExtension::Gltf,
+            Self::Subtree => DataRequesterExtension::Subtree,
         }
     }
 }
@@ -623,6 +720,9 @@ pub struct Cesium3dTileContentState {
     pub distance_from_camera: f32,
     /// Calculated screen-space error for this tile.
     pub sse: f32,
+    /// What `traversal::stands_in` returned for this tile without content
+    /// this frame, so that each tile is gone through once.
+    pub stands_in: Option<bool>,
 }
 
 impl Cesium3dTileContentState {
@@ -634,6 +734,7 @@ impl Cesium3dTileContentState {
         self.is_data_loaded = false;
         self.distance_from_camera = 0.;
         self.sse = 0.;
+        self.stands_in = None;
     }
 }
 
@@ -789,6 +890,347 @@ mod tests {
             metadata(1),
             serde_json::json!({ "tile": { "class": "t", "properties": { "area": 10.0 } } })
         );
+    }
+
+    fn parse_tile(json: serde_json::Value) -> cesium3dtiles::tileset::Tile {
+        serde_json::from_value(json).unwrap()
+    }
+
+    fn build(json: serde_json::Value, parent: Option<&Cesium3dTileContent>) -> Cesium3dTileContent {
+        Cesium3dTileContent::new(&parse_tile(json), parent, &TilesetMetadataScope::default())
+    }
+
+    /// Geodetic (radians, meters) to ECEF on WGS84, written from the
+    /// definition so that it shares no code with the engine.
+    fn geodetic_to_ecef(lng: f64, lat: f64, height: f64) -> Vec3 {
+        let a = 6_378_137.0;
+        let f = 1.0 / 298.257_223_563;
+        let e2 = f * (2.0 - f);
+        let n = a / (1.0 - e2 * lat.sin().powi(2)).sqrt();
+        Vec3::new(
+            (n + height) * lat.cos() * lng.cos(),
+            (n + height) * lat.cos() * lng.sin(),
+            (n * (1.0 - e2) + height) * lat.sin(),
+        )
+    }
+
+    /// Column-major, as in tileset.json: a rotation of 90° about +Z, then a
+    /// translation, so that composing it in the wrong order moves points.
+    const ROTATE_Z_THEN_TRANSLATE: [f64; 16] = [
+        0., 1., 0., 0., -1., 0., 0., 0., 0., 0., 1., 0., 100., 200., 300., 1.,
+    ];
+
+    fn obb(tile: &Cesium3dTileContent) -> &Obb {
+        match tile.bounding_volume.as_ref().unwrap() {
+            BoundingVolume::Obb(obb) => obb,
+            other => panic!("expected an OBB, got {other:?}"),
+        }
+    }
+
+    /// The region's corners, edge midpoints and center lie in its volume,
+    /// which reaches along each of its axes at most `slack` m past them.
+    fn check_region_volume(region: [f64; 6], transform: Option<[f64; 16]>, slack: f64) {
+        let [west, south, east, north, min_height, max_height] = region;
+        let mut json =
+            serde_json::json!({ "boundingVolume": { "region": region }, "geometricError": 1 });
+        if let Some(transform) = transform {
+            json["transform"] = serde_json::json!(transform);
+        }
+        let tile = build(json, None);
+        let obb = obb(&tile);
+
+        let mut points = vec![];
+        for lng in [west, (west + east) / 2., east] {
+            for lat in [south, (south + north) / 2., north] {
+                for height in [min_height, max_height] {
+                    points.push(geodetic_to_ecef(lng, lat, height));
+                }
+            }
+        }
+        for p in &points {
+            assert!(
+                obb.distance_to_point(*p) < 1e-3,
+                "{p:?} lies {} m outside",
+                obb.distance_to_point(*p)
+            );
+        }
+        for axis in obb.half_axes {
+            let unit = axis.normalize();
+            let (min, max) = points
+                .iter()
+                .map(|p| p.dot(unit))
+                .fold((f64::INFINITY, f64::NEG_INFINITY), |(min, max), d| {
+                    (min.min(d), max.max(d))
+                });
+            assert!(
+                axis.length() <= (max - min) / 2. + slack,
+                "half axis {} m over a spread of {} m",
+                axis.length(),
+                max - min
+            );
+        }
+    }
+
+    /// The region's volume encloses it, and the tile `transform` leaves a
+    /// region where it is.
+    /// standard: 3D Tiles 1.1 §Bounding Volumes (Region; transforms do not apply to a region)
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-bounding-volumes
+    #[test]
+    fn region_volume_encloses_the_region_and_ignores_the_transform() {
+        // Asymmetric in longitude and latitude, so swapped fields move it;
+        // 2 km is room for the surface bulging between the samples (about
+        // 1 km over this 0.036 rad diagonal).
+        check_region_volume(
+            [0.2, 0.6, 0.23, 0.62, -50., 400.],
+            Some(ROTATE_Z_THEN_TRANSLATE),
+            2_000.,
+        );
+    }
+
+    /// A fixed seed for PR runs; a deep run sets `PROPTEST_RNG_SEED`.
+    fn region_config() -> proptest::prelude::ProptestConfig {
+        let mut config = proptest::prelude::ProptestConfig::default();
+        if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+            config.rng_seed = proptest::test_runner::RngSeed::Fixed(0);
+        }
+        config
+    }
+
+    proptest::proptest! {
+        #![proptest_config(region_config())]
+
+        /// Any region within one hemisphere of longitude, away from the
+        /// poles, is enclosed by its volume, and the volume is not much
+        /// larger: past the samples by at most the bulge of the ellipsoid
+        /// over the region's diagonal, plus 10 m.
+        /// standard: 3D Tiles 1.1 §Bounding Volumes (Region)
+        /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-bounding-volumes
+        #[test]
+        fn region_volume_encloses_any_region(
+            west in -3.1_f64..3.0,
+            south in -1.4_f64..1.3,
+            width in 0.000_1_f64..0.3,
+            height in 0.000_1_f64..0.1,
+            min_height in -500_f64..5_000.,
+            thickness in 0_f64..3_000.,
+        ) {
+            let east = (west + width).min(std::f64::consts::PI);
+            let region = [west, south, east, south + height, min_height, min_height + thickness];
+            let half_diagonal = 0.5 * ((east - west).powi(2) + height.powi(2)).sqrt();
+            let bulge = (6_378_137. + min_height + thickness) * (1. - half_diagonal.cos());
+            check_region_volume(region, None, 2. * bulge + 10.);
+        }
+    }
+
+    /// Column-major: a scale, then a translation of 10 on x.
+    fn scale_then_translate(scale: Vec3) -> [f64; 16] {
+        [
+            scale.x, 0., 0., 0., 0., scale.y, 0., 0., 0., 0., scale.z, 0., 10., 0., 0., 1.,
+        ]
+    }
+
+    /// Box and sphere volumes are in the tile's frame: the parent's
+    /// transform times the tile's own, and a sphere's radius scales by the
+    /// largest axis scale.
+    /// standard: 3D Tiles 1.1 §Transforms (tile transforms compose from the root down; they apply to box and sphere)
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-transforms
+    #[test]
+    fn box_and_sphere_volumes_follow_the_composed_transform() {
+        check_volumes_follow_the_composed_transform(Vec3::splat(2.));
+
+        // A non-uniform scale of the tile's own, which a TRS holds.
+        let sphere = build(
+            serde_json::json!({
+                "boundingVolume": { "sphere": [0, 0, 0, 7] },
+                "geometricError": 1,
+                "transform": scale_then_translate(Vec3::new(1., 5., 2.)),
+            }),
+            None,
+        );
+        let Some(BoundingVolume::Sphere(sphere)) = sphere.bounding_volume else {
+            panic!("expected a sphere");
+        };
+        assert!((sphere.radius - 7. * 5.).abs() < 1e-9);
+    }
+
+    /// Same, under a parent with a non-uniform scale: the composed matrix
+    /// is then a scale times a rotation, which a TRS `Transform` cannot hold.
+    /// standard: 3D Tiles 1.1 §Transforms
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-transforms
+    #[test]
+    #[ignore = "bug: a parent's non-uniform scale over a rotated child loses the shear (tile transforms compose as TRS, not as matrices)"]
+    fn box_and_sphere_volumes_follow_a_composed_non_uniform_scale() {
+        check_volumes_follow_the_composed_transform(Vec3::new(2., 3., 4.));
+    }
+
+    fn check_volumes_follow_the_composed_transform(scale: Vec3) {
+        let parent = build(
+            serde_json::json!({
+                "boundingVolume": { "sphere": [0, 0, 0, 1] },
+                "geometricError": 1,
+                "transform": scale_then_translate(scale),
+            }),
+            None,
+        );
+        // parent * own, applied to a point: rotate, +t, scale, then +10 on x.
+        let world = |p: Vec3| {
+            let rotated = Vec3::new(-p.y, p.x, p.z) + Vec3::new(100., 200., 300.);
+            rotated * scale + Vec3::new(10., 0., 0.)
+        };
+        let world_vector = |v: Vec3| Vec3::new(-v.y, v.x, v.z) * scale;
+
+        let boxed = build(
+            serde_json::json!({
+                "boundingVolume": { "box": [1, 2, 3, 4, 0, 0, 0, 5, 0, 0, 0, 6] },
+                "geometricError": 1,
+                "transform": ROTATE_Z_THEN_TRANSLATE,
+            }),
+            Some(&parent),
+        );
+        let obb = obb(&boxed);
+        assert!(obb.center.distance(world(Vec3::new(1., 2., 3.))) < 1e-9);
+        let axes = [
+            Vec3::new(4., 0., 0.),
+            Vec3::new(0., 5., 0.),
+            Vec3::new(0., 0., 6.),
+        ];
+        for (axis, expected) in obb.half_axes.iter().zip(axes) {
+            assert!(axis.distance(world_vector(expected)) < 1e-9, "{axis:?}");
+        }
+
+        let sphere = build(
+            serde_json::json!({
+                "boundingVolume": { "sphere": [1, 2, 3, 7] },
+                "geometricError": 1,
+                "transform": ROTATE_Z_THEN_TRANSLATE,
+            }),
+            Some(&parent),
+        );
+        let Some(BoundingVolume::Sphere(sphere)) = sphere.bounding_volume else {
+            panic!("expected a sphere");
+        };
+        assert!(sphere.center.distance(world(Vec3::new(1., 2., 3.))) < 1e-9);
+        let largest_axis_scale = [Vec3::X, Vec3::Y, Vec3::Z]
+            .map(|v| world_vector(v).length())
+            .into_iter()
+            .fold(0., f64::max);
+        assert!((sphere.radius - 7. * largest_axis_scale).abs() < 1e-9);
+
+        // A child without its own transform inherits the composed one.
+        let grandchild = build(
+            serde_json::json!({
+                "boundingVolume": { "box": [0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 1] },
+                "geometricError": 1,
+            }),
+            Some(&boxed),
+        );
+        assert!(obb_center(&grandchild).distance(world(Vec3::ZERO)) < 1e-9);
+    }
+
+    fn obb_center(tile: &Cesium3dTileContent) -> Vec3 {
+        obb(tile).center
+    }
+
+    /// A tile without `refine` takes its parent's; Navara reads a root
+    /// without it (the spec requires it there) as REPLACE.
+    /// standard: 3D Tiles 1.1 §Refinement ("the default is to inherit from the parent tile")
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-refinement
+    #[test]
+    fn refine_is_inherited_from_the_parent() {
+        let volume = serde_json::json!({ "sphere": [0, 0, 0, 1] });
+        let tile = |refine: Option<&str>, parent: Option<&Cesium3dTileContent>| {
+            let mut json = serde_json::json!({ "boundingVolume": volume, "geometricError": 1 });
+            if let Some(refine) = refine {
+                json["refine"] = refine.into();
+            }
+            build(json, parent).refine
+        };
+        assert!(matches!(tile(None, None), Refine::Replace));
+
+        let add_root = build(
+            serde_json::json!({ "boundingVolume": volume, "geometricError": 1, "refine": "ADD" }),
+            None,
+        );
+        assert!(matches!(tile(None, Some(&add_root)), Refine::Add));
+        assert!(matches!(
+            tile(Some("REPLACE"), Some(&add_root)),
+            Refine::Replace
+        ));
+        // Lowercase is deprecated, and CesiumJS still reads it.
+        assert!(matches!(tile(Some("add"), None), Refine::Add));
+    }
+
+    /// The content of a tile with `implicitTiling` (or the 1.0 extension) is
+    /// its root subtree, as in CesiumJS; one whose extension cannot be read,
+    /// or whose volume cannot be subdivided, has none, and keeps its volume.
+    /// standard: 3D Tiles 1.1 §Implicit Tiling, Implicit Root Tile
+    #[test]
+    fn it_should_make_an_implicit_root_tile_the_placeholder_of_its_root_subtree() {
+        let implicit = serde_json::json!({
+            "subdivisionScheme": "QUADTREE",
+            "subtreeLevels": 2,
+            "availableLevels": 2,
+            "subtrees": { "uri": "subtrees/{level}.{x}.{y}.subtree" },
+        });
+        let region = serde_json::json!({ "region": [-1.3197, 0.69884, -1.3196, 0.69890, 0, 88] });
+        let sphere = serde_json::json!({ "sphere": [0, 0, 0, 10] });
+        let cases = [
+            ("1.1", "implicitTiling", implicit.clone(), &region, true),
+            (
+                "1.0",
+                "extensions",
+                serde_json::json!({ "3DTILES_implicit_tiling": implicit }),
+                &region,
+                true,
+            ),
+            // Unreadable, the tile is still implicit.
+            (
+                "1.0",
+                "extensions",
+                serde_json::json!({ "3DTILES_implicit_tiling": { "subdivisionScheme": "QUADTREE" } }),
+                &region,
+                false,
+            ),
+            // A sphere cannot be subdivided.
+            ("1.1", "implicitTiling", implicit.clone(), &sphere, false),
+        ];
+        for (version, key, value, volume, subdivided) in cases {
+            let mut root = serde_json::json!({
+                "boundingVolume": volume,
+                "geometricError": 70,
+                "refine": "ADD",
+                "content": { "uri": "content/{level}/{x}/{y}.b3dm" },
+            });
+            root[key] = value.clone();
+            let json = serde_json::json!({
+                "asset": { "version": version },
+                "geometricError": 240,
+                "root": root,
+            });
+            let tileset = navara_parser::cesium3dtiles::tileset::Tileset::from_slice(
+                &serde_json::to_vec(&json).unwrap(),
+            )
+            .unwrap();
+            let root =
+                Cesium3dTileContent::new(&tileset.root, None, &TilesetMetadataScope::new(&tileset));
+            let uris: Vec<_> = root
+                .contents
+                .iter()
+                .map(|slot| (slot.uri.as_str(), slot.kind))
+                .collect();
+            if subdivided {
+                assert_eq!(
+                    uris,
+                    [("subtrees/0.0.0.subtree", ContentKind::Subtree)],
+                    "{value}"
+                );
+                assert!(root.is_placeholder() && !root.is_renderable_content());
+            } else {
+                assert!(uris.is_empty(), "{value}");
+                assert!(root.implicit.is_none(), "{value}");
+            }
+            assert!(root.bounding_volume.is_some(), "{value}");
+        }
     }
 
     #[test]
