@@ -115,7 +115,7 @@ export type LightBaseInstance<Instance extends object = object> =
  *    The base class adds it to `view.scenes.light` and applies the initial position.
  * 3. **{@link onUpdateConfig}** - Called when `handle.update()` is invoked. The base class
  *    handles `visible` and `position`; override to handle your custom properties.
- * 4. **{@link update}** - Optional per-frame callback for animation (e.g. moving lights).
+ * 4. **{@link update}** - Optional callback before each frame that renders, for animation (e.g. moving lights); it calls `requestUpdate()` to keep rendering.
  * 5. **{@link onDestroy}** - Called on `handle.delete()` and by `view.dispose()`. The base class removes the light
  *    from its parent scene.
  *
@@ -207,8 +207,11 @@ export abstract class LightDesc<
   }
 
   /**
-   * Optional per-frame update callback.
+   * Optional update callback.
    * Override this to animate the light (e.g. orbiting, flickering, color shifts).
+   * Runs before each frame that renders: the view renders only frames that
+   * something asks for, so call `requestUpdate()` here to render the next
+   * frame too, for as long as something moves.
    * @param time - High-resolution timestamp (in milliseconds) provided by the render loop,
    *   the same value passed to `requestAnimationFrame` callbacks.
    */

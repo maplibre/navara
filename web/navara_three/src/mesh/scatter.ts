@@ -1426,7 +1426,7 @@ export class ScatterMesh extends ModelMesh {
     for (const bucket of buckets) if (bucket.matrices) bucket.commit();
   }
 
-  /** Asks for a frame after this one (the flag is cleared after a render). */
+  /** Asks for a frame after this one. */
   private requestFrame() {
     const flag = this.ctx.renderFlag;
     if (framesRequested.has(flag)) return;

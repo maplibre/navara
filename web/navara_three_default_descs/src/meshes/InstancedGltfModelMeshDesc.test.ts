@@ -48,6 +48,11 @@ vi.mock("@navaramap/three", () => {
     get raw() {
       return this._instance;
     }
+    /** Set by the tests; the real `BaseDesc` sets it from `update({ visible })`. */
+    shown = true;
+    get visible() {
+      return this.shown;
+    }
     onCreate() {
       this._instance = (
         this as unknown as { createMesh(): unknown }
@@ -307,5 +312,80 @@ describe("InstancedGltfModelMeshDesc moved by a motion", () => {
     desc.update(500);
     // The child's matrix still follows the node through its instances.
     expect(instance(partA, 0).equals(want)).toBe(true);
+  });
+});
+
+describe("the frames a playing clip asks for", () => {
+  /** How many of the `update(time)` calls at `times` asked for a frame. */
+  const requests = (desc: InstancedGltfModelMeshDesc, times: number[]) => {
+    const emit = vi.spyOn(desc, "emit");
+    for (const time of times) desc.update(time);
+    const count = emit.mock.calls.filter(([e]) => e === "needsUpdate").length;
+    emit.mockRestore();
+    return count;
+  };
+
+  it("asks for the next frame on every frame while a clip plays, the first included", async () => {
+    const { desc } = await setup();
+    expect(requests(desc, [0, 100, 200])).toBe(3);
+  });
+
+  it("asks for none at speed 0, and the clip holds", async () => {
+    const { desc, b } = await setup();
+    desc.update(0);
+    desc.update(200);
+    expect(b.position.x).toBeCloseTo(2);
+    desc.onUpdateConfig({ gltfModels: { animationSpeed: 0 } });
+    expect(requests(desc, [300, 400])).toBe(0);
+    expect(b.position.x).toBeCloseTo(2);
+  });
+
+  it("asks for none while hidden, and for frames again once shown", async () => {
+    const { desc } = await setup();
+    const shown = desc as unknown as { shown: boolean };
+    shown.shown = false;
+    expect(requests(desc, [0, 100])).toBe(0);
+    shown.shown = true;
+    expect(requests(desc, [200, 300])).toBe(2);
+  });
+
+  it("keeps a hidden clip's time on the frames the view renders", async () => {
+    const { desc, b } = await setup();
+    (desc as unknown as { shown: boolean }).shown = false;
+    desc.update(0);
+    desc.update(100);
+    desc.update(200);
+    expect(b.position.x).toBeCloseTo(2);
+  });
+
+  it("asks for a frame when a clip is played or stopped", async () => {
+    const { desc } = await setup();
+    const emit = vi.spyOn(desc, "emit");
+    desc.stopAnimation();
+    desc.playAnimation("move");
+    expect(emit.mock.calls.filter(([e]) => e === "needsUpdate")).toHaveLength(
+      2,
+    );
+  });
+
+  it("stops asking once a clip that does not loop has ended", async () => {
+    const { desc } = await setup();
+    desc.onUpdateConfig({ gltfModels: { animationLoop: false } });
+    expect(requests(desc, [0, 500])).toBe(2);
+    expect(requests(desc, [1200, 1300])).toBe(0);
+  });
+
+  it("does not advance a clip by the time of frames it did not ask for", async () => {
+    const { desc, b } = await setup();
+    desc.update(0);
+    desc.update(200);
+    desc.onUpdateConfig({ gltfModels: { animationSpeed: 0 } });
+    desc.update(300);
+    // Played again after 4.95 s the view did not render.
+    desc.onUpdateConfig({ gltfModels: { animationSpeed: 1 } });
+    desc.update(5250);
+    expect(b.position.x).toBeCloseTo(2);
+    desc.update(5350);
+    expect(b.position.x).toBeCloseTo(3);
   });
 });

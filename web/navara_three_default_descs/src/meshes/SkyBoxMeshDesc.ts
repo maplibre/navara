@@ -167,8 +167,6 @@ export class SkyBoxMeshDesc extends MeshDesc<
     ).applyMatrix4(this.view.camera.raw.matrixWorldInverse);
 
     material.uniforms["uSunDirView"].value = new Vector3(v.x, v.y, v.z);
-
-    this.emit("needsUpdate");
   }
 
   protected disposeMesh(): void {
