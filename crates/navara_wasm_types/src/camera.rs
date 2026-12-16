@@ -207,9 +207,12 @@ pub struct CameraControlUpdateEvent {
     #[wasm_bindgen(js_name = autoAdjustNearFar)]
     pub auto_adjust_near_far: Option<bool>,
     /// Minimum distance from the Earth's center (in meters) that zooming,
-    /// moving and tilting can bring the camera to. When the terrain
-    /// exaggeration moves sea level below the ellipsoid, the limit is lowered
-    /// by the same amount so the camera can reach the sunken terrain.
+    /// moving and tilting can bring the camera to. While a terrain layer with
+    /// a source exists, this distance is lowered by the depth at which the
+    /// terrain exaggeration draws ground 11,034 m below the ellipsoid (deeper
+    /// than the Challenger Deep; 11,034 m without exaggeration), so the
+    /// camera can reach every sea floor. Otherwise, when the exaggeration
+    /// moves sea level below the ellipsoid, it is lowered by the same amount.
     ///
     /// Default: `WGS84_B_64` (Earth's semi-minor axis, ~6,356,752 meters)
     #[wasm_bindgen(js_name = minimumZoomDistance)]
@@ -226,13 +229,21 @@ pub struct CameraControlUpdateEvent {
     pub spin_speed: Option<FloatType>,
     /// Multiplier for scroll wheel and pinch zoom speed. Outside follow mode,
     /// one input moves the camera at most half way to the surface at the
-    /// center of the view (straight down when the view misses the globe), and
-    /// zooming out at most doubles that distance. Zooming in stops at the near
-    /// plane distance from that surface. Below the ellipsoid, one input
-    /// moves the camera at least as far as it would 10 m from the surface,
-    /// and a zoom-out moves it back as far as a zoom-in moves it on, unless
-    /// a surface is measured nearer ahead (terrain below the ellipsoid):
-    /// then the distance to it scales the step. With
+    /// center of the view, and zooming out at most doubles that distance.
+    /// Zooming in stops at the near plane distance from that surface. Where
+    /// nothing is measured at the center of the view (the sky, or a hole
+    /// while tiles load), that surface is the loaded terrain under the
+    /// camera, taken as level, or the ellipsoid where no terrain is loaded
+    /// there; when the view misses it, the distance is straight down to it,
+    /// and a zoom-in, which then moves the camera away from it, moves at
+    /// least as far as from 10 m above it. A zoom-out looking past that
+    /// surface backs the camera down toward it, so it scales with the
+    /// distance straight down when that is nearer than a surface measured
+    /// ahead.
+    /// Below that surface, one input moves the camera at least as far as it
+    /// would 10 m from it, and a zoom-out moves it back as far as a zoom-in
+    /// moves it on, unless a surface is measured nearer ahead: then the
+    /// distance to that surface scales the step. With
     /// `enableCollisionDetection` set to `false`, this changes near the
     /// surface and below it.
     ///
@@ -302,9 +313,8 @@ pub struct CameraControlUpdateEvent {
     /// distance), as after a tilt or twist of more than about 3° or a drag
     /// that moves the camera that far sideways, and once a method such as
     /// `flyTo`, `moveCamera` or `rotateAroundAxis` moves the camera. Then the
-    /// distance to a model ahead or to the ellipsoid sets the step instead.
-    /// Looking above the horizon, a zoom-in near the surface below
-    /// the camera also moves as far as from 10 m above it.
+    /// distance to a model ahead, or to the loaded terrain under the camera
+    /// (the ellipsoid where none is loaded there), sets the step instead.
     ///
     /// Default: `true`
     #[wasm_bindgen(js_name = enableCollisionDetection)]

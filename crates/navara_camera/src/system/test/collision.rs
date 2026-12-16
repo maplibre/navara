@@ -59,6 +59,7 @@ pub(super) fn mock_ground(
     for (transform, mut camera_ground) in &mut cameras {
         camera_ground.set_if_neq(CameraGround {
             height: ground.under(transform),
+            at: transform.translation,
         });
     }
 }
@@ -83,6 +84,28 @@ pub(super) fn rig_over(ground: Ground, camera: CameraEvent) -> ZoomRig {
             bevy_app::Update,
             (apply_lift, update_frustum).chain().in_set(CameraSet::Lift),
         );
+    ZoomRig::start(app, camera)
+}
+
+/// The twin of a rig over `ground`: the camera systems without the lift,
+/// with the same mocked ground, so that a zoom, a tilt or a rotation that
+/// measured nothing scales with the same ground. It shows the pose asked
+/// for.
+pub(super) fn twin_over(ground: Ground, camera: CameraEvent) -> ZoomRig {
+    let mut app = ZoomRig::base_app();
+    app.insert_resource(ground)
+        .configure_sets(
+            bevy_app::Update,
+            (CameraSet::Update, CameraSet::Ground, CameraSet::Lift).chain(),
+        )
+        .add_systems(
+            bevy_app::Update,
+            (update, sync_flight_events)
+                .chain()
+                .in_set(CameraSet::Update),
+        )
+        .add_systems(bevy_app::Update, mock_ground.in_set(CameraSet::Ground))
+        .add_systems(bevy_app::Update, update_frustum.in_set(CameraSet::Lift));
     ZoomRig::start(app, camera)
 }
 
@@ -129,11 +152,11 @@ pub(super) fn transform_changed_at(rig: &mut ZoomRig) -> bevy_ecs::change_detect
 }
 
 /// A camera 50 m above Tokyo Bay, looking 10° down toward the ridge, with
-/// collision detection over `ground`, and its twin without the collision
-/// systems.
+/// collision detection over `ground`, and its twin without the lift
+/// ([`twin_over`]).
 fn pair(ground: Ground) -> (ZoomRig, ZoomRig) {
     let start = set_camera(139.841, 50., -10.);
-    (rig_over(ground, start), ZoomRig::with_camera(start))
+    (rig_over(ground, start), twin_over(ground, start))
 }
 
 /// Runs `step` on both rigs.
@@ -175,12 +198,23 @@ const RIDGE: Ground = Ground::Ridge {
     height: 300.,
 };
 
+/// The press that starts a drag, with the point the frontend measures at
+/// the center of the view: the level ground east of the ridge. A drag that
+/// measured nothing scales with the height above the ground under the
+/// camera, which rises toward the ridge.
+fn press_on_the_ground(rig: &mut ZoomRig) {
+    let camera = rig.camera();
+    let point = view_ray_hit(&camera).map(|d| camera.translation + camera.forward() * d);
+    rig.send_point(point);
+}
+
 /// A left drag at 50 m across a 300 m ridge rides over it, the near plane
 /// distance above the ground, and comes back down to the drag's own height
 /// once past it, through the drag and its inertia.
 #[test]
 fn a_drag_over_a_ridge_rides_over_it_and_comes_back_down() {
     let mut pair = pair(RIDGE);
+    both(&mut pair, press_on_the_ground);
     let mut lifted = 0;
     for frame in 0..40 {
         both(&mut pair, |rig| {
@@ -370,6 +404,7 @@ fn switching_collision_detection_off_in_follow_mode_puts_the_camera_at_its_offse
 #[test]
 fn a_press_during_inertia_commits_the_lift_the_inertia_goes_on_from() {
     let mut rig = rig_over(RIDGE, set_camera(139.841, 50., -10.));
+    press_on_the_ground(&mut rig);
     let mut frames = 0;
     while rig.controller().lift < 150. && frames < 60 {
         rig.drag(0.15);

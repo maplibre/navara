@@ -21,6 +21,12 @@ use tile::{event::MeshPreparedEvent, tile_cache_manager::TileCacheManager};
 #[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
 pub struct TileSet;
 
+/// Tells the camera about the terrain layers before its step
+/// (`CameraSet::Update`), so a camera event sees a terrain layer added in the
+/// same frame.
+#[derive(SystemSet, Debug, Clone, PartialEq, Eq, Hash)]
+pub struct CameraTerrainSet;
+
 pub mod terrain;
 pub mod tile;
 
@@ -46,6 +52,11 @@ impl Plugin for TilePlugin {
             .add_systems(
                 Update,
                 terrain::system::sample_camera_ground.in_set(CameraSet::Ground),
+            )
+            .configure_sets(Update, CameraTerrainSet.before(CameraSet::Update))
+            .add_systems(
+                Update,
+                terrain::system::sync_camera_surface_floor.in_set(CameraTerrainSet),
             )
             .add_systems(
                 PostUpdate,
@@ -97,7 +108,6 @@ impl Plugin for TilePlugin {
                         terrain::system::update_height_observers,
                         terrain::view_surface::measure_view_surface,
                         terrain::system::update_terrain_height_range_observers,
-                        terrain::system::sync_camera_surface_floor,
                         hillshade::cleanup_hillshade_edges,
                         hillshade::cleanup_hillshade_backfill_events,
                         hillshade::emit_hillshade_canceled,
