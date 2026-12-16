@@ -54,7 +54,7 @@
   },
   "devDependencies": {
     "@informalsystems/quint": "0.35.0",
-    "@microsoft/api-extractor": "7.60.2",
+    "@microsoft/api-extractor": "7.61.0",
     "@navaramap/engine": "workspace:*",
     "@navaramap/engine-api": "workspace:*",
     "@navaramap/engine-font-worker": "workspace:*",
@@ -67,15 +67,15 @@
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
     "@typescript/typescript6": "6.0.2",
-    "@typescript-eslint/utils": "8.74.0",
+    "@typescript-eslint/utils": "8.75.0",
     "@vitejs/plugin-react": "6.3.0",
     "eslint": "10.16.0",
     "eslint-config-reearth": "0.4.0",
-    "jsdom": "31.0.1",
+    "jsdom": "31.2.0",
     "prettier": "3.10.1",
     "react": "19.3.1",
     "react-dom": "19.3.1",
-    "shadcn": "4.23.1",
+    "shadcn": "4.24.1",
     "typescript": "7.0.2",
     "unplugin-dts": "1.1.2",
     "vite": "8.4.1",
@@ -83,6 +83,6 @@
     "vite-plugin-wasm": "3.6.0",
     "vite-tsconfig-paths": "6.1.1",
     "vitest": "5.1.2",
-    "wrangler": "4.170.0"
+    "wrangler": "4.173.1"
   }
 }
