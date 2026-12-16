@@ -29,6 +29,10 @@ export default defineConfig((env) => {
       // Vitest hides a passing test's logs by default, and with them the
       // driver the setup file prints.
       silent: false,
+      // SwiftShader compiles on the CPU, so a case slows with the machine's
+      // load (up to 43 s at a load average of 21, past the default 15 s), as
+      // when `cargo make test` runs the Rust tests beside it.
+      testTimeout: 120_000,
       exclude: ["**/node_modules/**"],
       browser: {
         enabled: true,
