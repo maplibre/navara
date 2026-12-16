@@ -371,6 +371,60 @@ describe("checkFloodZarr", SLOW, () => {
     expect(result.lines[0]).toMatch(/^desktop: /);
   });
 
+  it("reports the memory loading takes on each profile, limited on phones only", async () => {
+    const store = await spreading((c) => ({ level: 11, ...outward(c) }));
+    const lines = (await checkFloodZarr({ store })).lines.join("\n");
+    expect(lines).toMatch(
+      /^desktop: .*, ([\d.]+) MB of [\d.]+ MB GPU memory, ([\d.]+) MB memory while loading$/m,
+    );
+    expect(lines).toMatch(
+      /^mobile: .*, [\d.]+ MB of 300\.0 MB GPU memory, [\d.]+ MB of 300\.0 MB memory while loading$/m,
+    );
+    // At least the textures, which a CPU copy is uploaded from.
+    const [, gpu, memory] =
+      /^desktop: .*, ([\d.]+) MB of [\d.]+ MB GPU memory, ([\d.]+) MB/m.exec(
+        lines,
+      ) ?? [];
+    expect(Number(memory)).toBeGreaterThan(Number(gpu));
+  });
+
+  it("fails loading over a phone's memory, suggesting fewer frames first", async () => {
+    const store = await spreading((c) => ({ level: 11, ...outward(c) }));
+    limit("mobile", { memoryBytes: 1000 });
+    const [error, ...rest] = errors(await checkFloodZarr({ store }));
+    expect(rest).toEqual([]);
+    const [, memory, peak, uploaded] =
+      /^loading takes ([\d.]+) MB of memory \(([\d.]+) MB at its peak, ([\d.]+) MB once the textures are uploaded\); mobile allows 0\.0 MB$/.exec(
+        error.message,
+      ) ?? [];
+    // The larger of the two.
+    expect(Number(memory)).toBe(Math.max(Number(peak), Number(uploaded)));
+    expect(error.tries[0]).toMatch(/raise "interval"/);
+    expect(error.tries[1]).toMatch(/leave the flow out/);
+    expect(error.tries.join("\n")).toMatch(/--profile=desktop/);
+  });
+
+  it("prints both a phone's GPU error and its memory error, the textures taking memory too", async () => {
+    const store = await spreading((c) => ({ level: 11, ...outward(c) }));
+    // Equal budgets, as the mobile profile's.
+    limit("mobile", { gpuBytes: 1000, memoryBytes: 1000 });
+    const messages = errors(
+      await checkFloodZarr({ store }, { profiles: ["mobile"] }),
+    ).map((e) => e.message);
+    expect(messages).toEqual([
+      expect.stringMatching(/^the textures take .*; mobile allows 0\.0 MB$/),
+      expect.stringMatching(/^loading takes .*; mobile allows 0\.0 MB$/),
+    ]);
+  });
+
+  it("suggests leaving out the flow only for a group with one", async () => {
+    const store = await spreading(() => ({ level: 11 }));
+    limit("mobile", { memoryBytes: 1000 });
+    const [error] = errors(await checkFloodZarr({ store }));
+    expect(error.message).toMatch(/^loading takes/);
+    expect(error.tries.join("\n")).not.toMatch(/flow/);
+  });
+
   it("suggests no other profile for a desktop error, the phones' limits being lower", async () => {
     const store = await spreading(() => ({ level: 11 }));
     limit("desktop", { gpuBytes: 1000 });

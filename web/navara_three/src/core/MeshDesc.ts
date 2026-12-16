@@ -284,7 +284,7 @@ export function mergeGeodetic(
  * 3. **{@link onUpdateConfig}** - Called when `handle.update()` is invoked. The base class
  *    handles `visible`, `matrix`, `matrixWorld`, `position`, `scale`, `rotation`, and `geodetic`; override to handle your
  *    custom properties. Always call `super.onUpdateConfig(updates)`.
- * 4. **{@link update}** - Optional per-frame callback for animation.
+ * 4. **{@link update}** - Optional callback before each frame that renders, for animation; it calls `requestUpdate()` to keep rendering.
  * 5. **{@link onResize}** - Optional callback when the viewport is resized.
  * 6. **{@link onDestroy}** - Called on `handle.delete()` and by `view.dispose()`. The base class removes the mesh
  *    from its parent scene. Override to dispose geometry/material resources.
@@ -760,8 +760,11 @@ export abstract class MeshDesc<
   }
 
   /**
-   * Optional per-frame update callback.
+   * Optional update callback.
    * Override this to animate the mesh (e.g. rotation, morph targets, shader uniforms).
+   * Runs before each frame that renders: the view renders only frames that
+   * something asks for, so call `requestUpdate()` here to render the next
+   * frame too, for as long as something moves.
    * @param time - High-resolution timestamp from the main render loop (same value passed
    *   to `requestAnimationFrame`), in milliseconds.
    */

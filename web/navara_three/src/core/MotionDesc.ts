@@ -207,7 +207,11 @@ export abstract class MotionDesc<
   /** Frees a source of {@link createSource} once no target reads it. */
   protected abstract disposeSource(source: MotionSource): void;
 
-  /** Per-frame hook, run before the frame renders. */
+  /**
+   * Per-frame hook, run before each frame that renders: the view renders only
+   * frames that something asks for, so call `requestUpdate()` here to render
+   * the next frame too, for as long as something moves.
+   */
   update?(time: number): void;
 
   onCreate(): void {

@@ -236,6 +236,17 @@ traverse bumps when it changes some tile's `ready_parent_tile_handle`, when a
 vector tile was destroyed (an evicted source leaves its quadtree without any
 traverse recording a new drape source), when terrain meshes were added or
 changed, when the layer set or order changed, or while switches are waiting.
+Even then it resolves again only the terrain tiles whose resolve can have
+changed, and keeps the last resolve of the others. A terrain tile's resolve
+walks each draped quadtree up and down from its overlap tiles
+(`drape_walk_roots` in `resolve.rs`), so it reads only the nodes at, above or
+under them. Each draped source records the tiles whose node changed in what
+the walk reads in `TileCacheManager::drape_changes`: a drape source a
+traverse changed, and a node created or removed. A terrain tile is resolved
+again when one of those is at, above or under one of its overlap tiles, when
+it was not shown at the last resolve, or when the draped layers or their order
+changed. Whether a source tile has a draped feature, and whether the frontend
+still holds its scene, are read again for every shown terrain tile.
 The terrain tiles whose handed sources changed are listed in the
 `vector_drape_changed` event, and only those re-read them through
 `getVectorTileStates`, so a static or merely moving view costs no per-tile
@@ -314,14 +325,15 @@ query order.
 | `crates/navara_vector_tile/src/resolve.rs` | `resolve_vector_tile_states` / `collect_drape_sources` — overlap + walk-up/down, dedup, cap |
 | `crates/navara_tile_component/src/vector_tile.rs` | `VectorTile.ready_parent_tile_handle` |
 | `crates/navara_vector_tile/src/lib.rs` | `VectorResolveRevision` (re-resolve gate, bumped when a drape source changes) |
-| `crates/navara_vector_tile/src/drape_sources.rs` | `VectorDrapeSources` / `hand_over_vector_drape_sources` — layer-order sort, hand-over and switch pacing, `vector_drape_changed` |
+| `crates/navara_vector_tile/src/drape_sources.rs` | `VectorDrapeSources` / `hand_over_vector_drape_sources` — layer-order sort, kept resolves, hand-over and switch pacing, `vector_drape_changed` |
+| `crates/navara_vector_tile/src/layer/tile_cache_manager.rs` | `DrapeChanges` — the tiles whose node changed for the drape resolve |
 | `crates/navara_ecs/src/lib.rs` | `get_vector_tiles` (the handed-over sources) |
 | `crates/navara_wasm/src/lib.rs` | `getVectorTileStates` binding |
 | `crates/navara_core/src/terrain/geometric_error.rs` | scheme-aware level-zero geometric error (keeps drape zoom consistent across schemes) |
 | `web/navara_three/src/scene.ts` | `TexturizedSceneByTileCoordinates` — per-feature scene cache |
 | `web/navara_three/src/event/feature.ts` | draped feature lifecycle: insert on create, `removeMesh`, `markDirty` |
 | `web/navara_three/src/event/tile.ts` | `processVectorDrapeChanged` — marks the listed terrain tiles to re-read their sources |
-| `web/navara_three/src/mesh/tile/vectorDrapeResolver.ts` | `VectorDrapeResolver` — `refreshSlots`, `signature` re-bake gate, `bindSlots` (identity UV + representative mesh attrs), `setPickBake` (pick bakes skip MSAA), bake driver |
+| `web/navara_three/src/mesh/tile/vectorDrapeResolver.ts` | `VectorDrapeResolver` — `refreshSlots`, `bakeInputsChanged` re-bake gate, `bindSlots` (identity UV + representative mesh attrs), `setPickBake` (pick bakes skip MSAA), bake driver |
 | `web/navara_three/src/mesh/tile/drapeResolver.ts` | `DrapeResolver` interface shared with the raster drape resolvers |
 | `web/navara_three/src/tileTexture/TileTextureCompositor.ts` | `renderVectorScenes` offscreen bake |
 | `material/enhancer/tileComposite/tileCompositeBaseEnhancer/` | composite paste + WM→Geographic reproject (shared with raster) |

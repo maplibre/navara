@@ -60,7 +60,7 @@ Specified in the `gltfModels` config object.
 
 **Type:** `string` (optional)
 
-**Description:** Name of the animation clip to play. The clip is shared across all instances. The list of available clips is exposed via `handle.ref.animationClips` after the model loads.
+**Description:** Name of the animation clip to play. The clip is shared across all instances. The list of available clips is exposed via `handle.ref.animationClips` after the model loads. While the mesh is visible and a clip plays, the view keeps rendering without `view.animation`; it stops at speed 0, once a clip that does not loop ends, and while the mesh is hidden.
 
 ### animationSpeed
 

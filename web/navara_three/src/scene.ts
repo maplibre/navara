@@ -64,6 +64,10 @@ export class TileScene extends Scene {
   layerId: string;
   layerIndex: number;
   removed = false;
+  // Moves on every change of the scene's meshes or their state. In a
+  // `TexturizedSceneByTileCoordinates` it comes from one counter, so a scene
+  // created again for a (tile, layer) never repeats a revision an earlier
+  // one had.
   revision = 0;
   // `revision` the mesh flags below were last scanned at.
   private meshFlagsRevision = -1;
@@ -137,6 +141,8 @@ export class TexturizedSceneByTileCoordinates {
   map = new Map<TileHandle, SceneGroup>();
   renderer: WebGLRenderer;
   camera: OrthographicCamera;
+  // The last revision a scene was given (see `TileScene.revision`).
+  private lastRevision = 0;
 
   constructor(renderer: WebGLRenderer) {
     this.renderer = renderer;
@@ -172,7 +178,7 @@ export class TexturizedSceneByTileCoordinates {
     scene.removed = false;
 
     scene.add(mesh);
-    scene.revision++;
+    this.bumpRevision(scene);
 
     return scene;
   }
@@ -184,12 +190,12 @@ export class TexturizedSceneByTileCoordinates {
   /**
    * Bump a layer scene's revision without changing its contents. Draped-feature
    * material/visibility changes that don't add or remove a mesh use this so the
-   * consuming TileMesh's bake signature (which folds in `revision`) re-bakes.
+   * consuming TileMesh's bake inputs (which include `revision`) re-bake.
    */
   markDirty(handle: TileHandle, layerId: string) {
     const scene = this.findTileScene(handle, layerId);
     if (!scene) return;
-    scene.revision++;
+    this.bumpRevision(scene);
   }
 
   /**
@@ -202,13 +208,17 @@ export class TexturizedSceneByTileCoordinates {
     const scene = this.findTileScene(handle, layerId);
     if (!scene) return;
     scene.remove(mesh);
-    scene.revision++;
+    this.bumpRevision(scene);
     if (scene.children.length === 0) {
       scene.removed = true;
       const group = this.map.get(handle);
       group?.remove(scene);
       if (group && group.tileScenes.length === 0) this.delete(handle);
     }
+  }
+
+  private bumpRevision(scene: TileScene) {
+    scene.revision = ++this.lastRevision;
   }
 
   delete(handle: TileHandle) {

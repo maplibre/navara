@@ -329,7 +329,7 @@ view.on("postUpdate", (time) => {
 
 **Description:**
 
-Fires before rendering. When `animation: true`, fires every frame. Receives a `DOMHighResTimeStamp` as a timestamp.
+Fires before each frame that renders. When `animation: true`, fires every frame. Receives a `DOMHighResTimeStamp` as a timestamp. A `view.forceUpdate()` made in the handler renders the next frame too.
 
 **Handler Type:**
 
@@ -354,7 +354,7 @@ view.on("preRender", (time) => {
 
 **Description:**
 
-Fires after rendering. When `animation: true`, fires every frame. Receives a `DOMHighResTimeStamp` as a timestamp.
+Fires after each frame that renders. When `animation: true`, fires every frame. Receives a `DOMHighResTimeStamp` as a timestamp. A `view.forceUpdate()` made in the handler renders the next frame too.
 
 **Handler Type:**
 

@@ -11,7 +11,7 @@ Reading and writing the depth/normal/shadow G-buffers from a descriptor: [gbuffe
 - `constructor(view, ctx, config)` — note: the base class stores only `id`/`visible`; declare and assign your own `config` field
 - Factory: `createMesh()` (mesh), `createGeometry()`+`createMaterial()` (instanced mesh only), `createPass()` (effect — returns a `postprocessing` `Pass`, or a wrapper object exposing it as `raw`; kept as `this._instance`), `createLight()` (light)
 - `onUpdateConfig(updates)` — partial updates from `handle.update()`
-- `update(time)` — optional per-frame hook; `onDestroy`; `onResize` (MeshDesc only)
+- `update(time)` — optional hook run before each frame that renders (call `this.requestUpdate()` in it to keep rendering); `onDestroy`; `onResize` (MeshDesc only)
 - `this.view` — high-level state (camera, atmosphere, globe). `this.ctx` (`ViewContext`, API stability Tier 1 — may break between minor versions) — rendering internals: scenes (opaque/transparent/mrt/skyEnvMap/light/draped), pass management (`getPass`/`addPass`/`insertPassBefore`/`insertPassAfter`/`removePass`), renderer, G-buffer textures, CSM shadow helpers.
 
 ## Custom effect (post-processing) with pipeline ordering
@@ -179,10 +179,10 @@ class OrbitMotionDesc extends MotionDesc<
       this.uniforms.orbitAngle.value +=
         (((time - this.lastTime) / 1000) * 2 * Math.PI) / this.orbit.period;
     this.lastTime = time;
+    this.requestUpdate(); // render the next frame too
   }
 }
 view.registerMotion("orbit", OrbitMotionDesc); // after init()
-view.animation = true; // update(time) runs only on frames that render
 view.addMotion<OrbitMotionDesc>({
   orbit: { count: 24, period: 110 },
   targets: [people],
@@ -191,7 +191,7 @@ view.addMotion<OrbitMotionDesc>({
 
 - **The config key must be optional** (`orbit?:`), as for custom meshes: `registerMotion` takes a constructor of `MotionConfig`, so a required key fails to type-check. Throw in the constructor when it is missing.
 - `nvr_motionPose` writes the ECEF position split as `encodePositionRTE` splits it, and `axes` as unit columns (+X left, +Y up, +Z ahead: a glTF model faces +Z); it returns `false` to hide the object. The base class hides everything while the motion is not `visible`.
-- **`update(time)` runs only before a frame that renders**, and the view renders only frames with a change: a motion that moves by time alone needs `view.animation = true` (a `this.requestUpdate()` from inside `update` is dropped). A motion the app drives with `motion.update(...)` every frame needs neither: drive it from `view.on("preUpdate", ...)`, which fires every frame before the view decides whether to render (an update made in `preRender` or `postRender` is dropped the same way).
+- **`update(time)` runs only before a frame that renders**, and the view renders only frames with a change: a motion that moves by time alone calls `this.requestUpdate()` in `update(time)`, which renders the next frame (no `view.animation = true` needed); stop calling it when nothing moves and the view goes still. A motion the app drives with `motion.update(...)` every frame is driven from `view.on("preUpdate", ...)`, which fires every frame before the view decides whether to render, so the update shows in that same frame.
 - Changing a uniform's `value` moves the objects without recompiling; a change to the objects or `defines` calls `this.rebuild()` (targets get the new source, then the old one is disposed).
 - `objects` lists all object indices in draw order. The base class applies each target’s optional filter to that list.
 - Runnable reference: `example/pages/examples/mesh/custom-motion/` (Navara repo).

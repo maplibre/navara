@@ -115,21 +115,10 @@ enum KnownBug {
     /// of a layer such a step acted on
     /// (`it_should_keep_the_source_of_a_re_point_during_a_reset`).
     StaleDescriptionDuringReset,
-    /// When a terrain layer spawns in the frame that deletes the last
-    /// terrain (one added and deleted in that task), the globe keeps the
-    /// deleted terrain's tiling scheme: `sync_terrain_layer_changes` skips
-    /// the fallback whenever a terrain was added in the frame. Masked by not
-    /// checking the scheme when the last task that left no terrain held
-    /// started with one held, on its scheme, and added a terrain
-    /// (`it_should_fall_back_to_the_default_scheme_when_a_terrain_comes_and_goes_with_the_last`).
-    TerrainAddedWithTheLastDelete,
 }
 
 impl KnownBug {
-    const ALL: [KnownBug; 2] = [
-        KnownBug::StaleDescriptionDuringReset,
-        KnownBug::TerrainAddedWithTheLastDelete,
-    ];
+    const ALL: [KnownBug; 1] = [KnownBug::StaleDescriptionDuringReset];
 
     fn masked_unless_env() -> Vec<KnownBug> {
         let unmasked = std::env::var("NAVARA_UNMASK_KNOWN_BUGS").unwrap_or_default();
@@ -287,11 +276,6 @@ struct Explorer {
     /// Layers whose source is not compared, by
     /// [`KnownBug::StaleDescriptionDuringReset`].
     source_unchecked: HashSet<String>,
-    /// Whether JS held a terrain layer when the current task started, and
-    /// whether the task added one.
-    terrain_in_task: (bool, bool),
-    /// The scheme is not checked, by [`KnownBug::TerrainAddedWithTheLastDelete`].
-    scheme_unchecked: bool,
 }
 
 impl Explorer {
@@ -311,8 +295,6 @@ impl Explorer {
             reach: [false; REACH.len()],
             masked,
             source_unchecked: HashSet::new(),
-            terrain_in_task: (false, false),
-            scheme_unchecked: false,
         }
     }
 
@@ -323,7 +305,6 @@ impl Explorer {
                 add_layer(&mut self.app, &layer_id, source);
                 self.model.add(&layer_id, SOURCES[source]);
                 self.added.push((layer_id.clone(), kind(source)));
-                self.terrain_in_task.1 |= kind(source) == Kind::Terrain;
                 self.added_in_task.insert(layer_id.clone());
                 self.slots[slot] = Some((layer_id, source));
             }
@@ -419,18 +400,6 @@ impl Explorer {
     }
 
     fn frames(&mut self, n: usize) {
-        let terrain_held = self.terrain_held();
-        if self.terrain_in_task.0 && !terrain_held {
-            let globe = self.app.app.world().resource::<navara_globe::Globe>();
-            let on_terrain_scheme =
-                globe.tiling_scheme != navara_globe::Globe::default().tiling_scheme;
-            self.scheme_unchecked = on_terrain_scheme
-                && self.terrain_in_task.1
-                && self
-                    .masked
-                    .contains(&KnownBug::TerrainAddedWithTheLastDelete);
-        }
-        self.terrain_in_task = (terrain_held, false);
         for _ in 0..n {
             self.app.update(0.);
         }
@@ -541,7 +510,7 @@ impl Explorer {
             .resource::<navara_globe::Globe>()
             .tiling_scheme;
         let default = navara_globe::Globe::default().tiling_scheme;
-        if !terrain_held && !self.scheme_unchecked && *scheme != default {
+        if !terrain_held && *scheme != default {
             return Err(format!(
                 "a globe with no terrain falls back to the default scheme: {scheme:?}"
             ));
@@ -701,7 +670,6 @@ fn it_should_keep_the_source_of_a_re_point_during_a_reset() {
 /// A drawn terrain deleted in the task that adds and deletes another
 /// terrain leaves the globe on the default tiling scheme.
 #[test]
-#[ignore = "bug: a terrain added in the frame that deletes the last terrain keeps the deleted terrain's tiling scheme (KnownBug::TerrainAddedWithTheLastDelete)"]
 fn it_should_fall_back_to_the_default_scheme_when_a_terrain_comes_and_goes_with_the_last() {
     use Step::*;
     let steps = [

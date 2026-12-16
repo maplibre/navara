@@ -1660,12 +1660,13 @@ pub fn sync_terrain_layer_changes(
     // scheme to default only to rebuild for the new source moments later — the
     // re-add lets `init_globe_tiling` adopt the new source's scheme via
     // `Added<TerrainLayer>`. The despawns above are deferred, so compute "no
-    // terrain remains" from the live layers minus the ids being deleted. Only
+    // terrain remains" from the live layers minus the ids being deleted; a layer
+    // added this frame counts unless it is deleted this frame too. Only
     // rebuild when the scheme actually changes: each tile bakes its extent from the
     // scheme at creation, so drop every tile here and let `init_globe_tiling`
     // re-seed the default roots.
     let any_reset = deleted.iter().any(|(_, u)| u.reset);
-    if added.is_empty() && !any_reset {
+    if !any_reset {
         let terrain_remains = layers
             .iter()
             .any(|(_, l)| !deleted.iter().any(|(_, u)| u.layer_id == l.layer_id));
@@ -4602,6 +4603,42 @@ mod delete_layer_tests {
     /// then deletes it with the given `reset` flag. Returns the app after the delete
     /// frame so callers can assert on the scheme / tiling.
     fn run_last_terrain_delete(reset: bool) -> App {
+        let mut app = drawn_geographic_terrain();
+        app.world_mut().spawn(DeleteTerrainLayerMarker {
+            layer_id: "t".to_string(),
+            reset,
+        });
+        app.update();
+        app
+    }
+
+    /// The frame of a user delete of the drawn terrain `"t"` in which another
+    /// terrain `"t1"` is added, and also deleted when `t1_deleted`.
+    fn run_last_terrain_delete_with_add(t1_deleted: bool) -> App {
+        let mut app = drawn_geographic_terrain();
+        app.world_mut().spawn(TerrainLayer {
+            layer_id: "t1".into(),
+            source_id: Some("s".into()),
+            terrain_type: navara_layer::TerrainDataType::QuantizedMesh,
+            appearance: None,
+        });
+        app.world_mut().spawn(DeleteTerrainLayerMarker {
+            layer_id: "t".to_string(),
+            reset: false,
+        });
+        if t1_deleted {
+            app.world_mut().spawn(DeleteTerrainLayerMarker {
+                layer_id: "t1".to_string(),
+                reset: false,
+            });
+        }
+        app.update();
+        app
+    }
+
+    /// A geographic globe with a root tile and the terrain layer `"t"` added a
+    /// frame earlier.
+    fn drawn_geographic_terrain() -> App {
         use navara_core::TilingScheme;
 
         let mut app = App::new();
@@ -4636,12 +4673,6 @@ mod delete_layer_tests {
             source_id: Some("s".into()),
             terrain_type: navara_layer::TerrainDataType::QuantizedMesh,
             appearance: None,
-        });
-        app.update();
-
-        app.world_mut().spawn(DeleteTerrainLayerMarker {
-            layer_id: "t".to_string(),
-            reset,
         });
         app.update();
         app
@@ -4696,6 +4727,37 @@ mod delete_layer_tests {
             qt.qt.leaf((0, 0, 0)).is_some(),
             "tiling kept for the re-add"
         );
+    }
+
+    /// A terrain added and deleted in the frame that deletes the last terrain
+    /// leaves no terrain, so the globe falls back to the default scheme and the
+    /// geographic tiling is drained.
+    #[test]
+    fn sync_terrain_layer_changes_restores_default_scheme_when_a_terrain_comes_and_goes() {
+        let app = run_last_terrain_delete_with_add(true);
+
+        assert_eq!(
+            app.world().resource::<navara_globe::Globe>().tiling_scheme,
+            navara_globe::Globe::default().tiling_scheme,
+        );
+        let qt = app.world().resource::<TerrainTileQuadtree>();
+        assert!(qt.qt.leaf((0, 0, 0)).is_none(), "geographic tiling drained");
+    }
+
+    /// A terrain added in the frame that deletes the last one remains, so the
+    /// scheme is left for `init_globe_tiling` to take from its source.
+    #[test]
+    fn sync_terrain_layer_changes_keeps_scheme_when_an_added_terrain_remains() {
+        use navara_core::TilingScheme;
+
+        let app = run_last_terrain_delete_with_add(false);
+
+        assert_eq!(
+            app.world().resource::<navara_globe::Globe>().tiling_scheme,
+            TilingScheme::Geographic { tms: true },
+        );
+        let qt = app.world().resource::<TerrainTileQuadtree>();
+        assert!(qt.qt.leaf((0, 0, 0)).is_some(), "tiling kept");
     }
 }
 
