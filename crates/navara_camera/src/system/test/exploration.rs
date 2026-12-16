@@ -6,11 +6,11 @@
 //! or a few apart while the zoom of the one before still moves the camera, a
 //! pause past the spin inertia with buttons or fingers still down, a held
 //! right drag, a left drag (spin), two fingers down that swipe in
-//! parallel, pinch (also past each other, which the touch input may read as
-//! a twist) or stay still for a frame (touch gestures come only past a
-//! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
-//! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
-//! that looks at its target and ends, and `enableCollisionDetection`
+//! parallel, pinch (also until they pass each other, which the touch input
+//! may read as a twist) or stay still for a frame (touch gestures come only
+//! past a threshold), `moveCamera` translations, `setCamera`, `flyTo` (at
+//! once or animated), `lookAt`, `rotateAroundAxis` with and without an axis,
+//! a follow that looks at its target and ends, and `enableCollisionDetection`
 //! switched off or on, also during a zoom, or off for a dive of 8 fast
 //! notches through the surface ahead. A wheel event, a pinch move, the
 //! mouse-down and the touch start carry the point the frontend's cache
@@ -211,6 +211,10 @@ enum Step {
     TouchSwipe(i8),
     /// The two fingers moving apart (`dx` > 0) or together.
     TouchPinch(i8),
+    /// Two fingers down (put down first if they are not) pinched toward each
+    /// other, [`Step::TouchPinch`] by 15 px a frame, until they pass each
+    /// other or meet.
+    PinchPast,
     /// The two fingers down without moving this frame.
     TouchGap,
     TouchEnd,
@@ -309,6 +313,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         1 => Just(Step::MouseRelease),
         4 => prop::sample::select(vec![-20i8, -10, 10, 20]).prop_map(Step::TouchSwipe),
         3 => prop::sample::select(vec![-15i8, 15]).prop_map(Step::TouchPinch),
+        1 => Just(Step::PinchPast),
         3 => Just(Step::TouchGap),
         1 => Just(Step::TouchEnd),
         1 => (any::<bool>(), prop::sample::select(vec![50u16, 500]))
@@ -469,6 +474,8 @@ reach_states! {
     gesture_over_the_sea_floor,
     /// A pinch frame that kept a gesture motion.
     motion_kept_through_a_pinch,
+    /// A pinch the touch input read as a twist, which turned the camera.
+    twist_read_from_a_pinch,
     /// A wheel event that ended a gesture motion.
     motion_ended_by_a_wheel,
     /// A translation, camera event or flight that ended a gesture motion.
@@ -1581,14 +1588,30 @@ impl Explorer {
                 self.fingers = Some(fingers);
                 // A pinch move carries the zoom's sample, unless a flight
                 // moves the camera.
-                if !self.flying() {
+                let flying = self.flying();
+                if !flying {
                     self.send_sample(Sample::Cached, false);
                 }
                 self.zoom_input(true);
                 let passed = self.passed_before_zoom();
                 self.touch(navara_input::TouchState::Move, fingers);
                 self.frame(false)?;
+                if !flying
+                    && self.touch_read().map(|control| control.gesture)
+                        == Some(navara_input::TouchGesture::Rotate)
+                {
+                    self.reach.twist_read_from_a_pinch = true;
+                }
                 self.check_passed_step(passed, None)?;
+            }
+            Step::PinchPast => {
+                let [a, b] = self.fingers_down()?;
+                let start = b.x - a.x;
+                // A pinch of `dx` changes the distance between them by `2 dx`.
+                let dx = if start > 0. { -15 } else { 15 };
+                while self.fingers.is_some_and(|[a, b]| (b.x - a.x) * start > 0.) {
+                    self.step(Step::TouchPinch(dx))?;
+                }
             }
             Step::TouchGap => {
                 self.fingers_down()?;
