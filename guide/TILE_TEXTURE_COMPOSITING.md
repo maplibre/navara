@@ -225,7 +225,9 @@ slot:
 
 `TexturizedSceneByTileCoordinates` (`scene.ts`) holds a `SceneGroup` of per-layer
 `TileScene`s per handle — one `TileScene` per `(tileHandle, layerId)`, each with a
-`revision` counter and a `removed` flag. The **which-source-backs-this-tile**
+`revision` and a `removed` flag. Every change of a scene takes the next value of
+one counter of the cache, so a scene pruned and created again for the same
+`(tileHandle, layerId)` never repeats a revision an earlier one had. The **which-source-backs-this-tile**
 decision no longer lives here: Rust resolves it (see
 [VECTOR_TILE_DRAPING.md](VECTOR_TILE_DRAPING.md)) and hands each terrain tile a slot
 per layer, where a slot carries the set of WebMercator source tiles covering it (one
@@ -263,9 +265,9 @@ here).
 Re-baking is gated per tile by the resolver's `bakeInputsChanged()`, not by a
 scene `needsUpdate` flag: each frame it compares the values the last bake
 depended on, in place, with each slot's layer and sources (tile handle, uv
-offset and scale), each backing scene's `revision` and child count, and whether
-a scene draws lines; when one differs, the resolver re-renders the RTs and
-marks the atlas dirty with `vector-revision`.
+offset and scale) and each backing scene's `revision` and child count (whether
+a scene draws lines changes only with its revision); when one differs, the
+resolver re-renders the RTs and marks the atlas dirty with `vector-revision`.
 
 After the RTs are baked, `bindSlots()` points each vector slot's texture at its
 RT, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a

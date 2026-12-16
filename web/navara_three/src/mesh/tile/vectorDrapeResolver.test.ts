@@ -7,7 +7,7 @@ import {
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
-import { TexturizedSceneByTileCoordinates } from "../../scene";
+import { TexturizedSceneByTileCoordinates, type TileScene } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 
 import {
@@ -130,6 +130,20 @@ const a2: Source = { layer: "a", handle: 2n };
 const b1: Source = { layer: "b", handle: 1n };
 const b2: Source = { layer: "b", handle: 2n };
 
+// Faults planted by hand in `vectorDrapeResolver.ts` and `scene.ts`, and the
+// tests here or in `scene.test.ts` that failed on each:
+// - one bake input left out (layer id, tile handle, each uv value, revision,
+//   mesh count), only a slot's first source compared, a shorter set not
+//   counted as a change, values never stored, `clear` forcing a bake of the
+//   empty set, a forced re-bake not clearing: the example for that input or
+//   step, and the property;
+// - NaN never matching or matching any number, `Object.is` for -0: the NaN
+//   and -0 examples and the property;
+// - a scene's revision counted per scene, or a new scene's: the examples of a
+//   scene created again, `scene.test.ts` and the property;
+// - `markDirty` counting per scene: `scene.test.ts` (deleted tile);
+// - the prune path not bumping: none, as the pruned scene is unreachable and
+//   the scene created after it takes a new revision.
 describe("VectorDrapeResolver re-bake", () => {
   it("bakes the handed slots on the first update, then not again while nothing changes", () => {
     const { resolver, scenes, handOver, bakes } = makeResolver();
@@ -216,6 +230,24 @@ describe("VectorDrapeResolver re-bake", () => {
     expect(bakes()).toBe(1);
   });
 
+  // A source with a scene differs from another by the scene's revision,
+  // which no other scene shares; without scenes only the layer id and the
+  // tile handle tell them apart.
+  it.each<[string, Source[], Source[]]>([
+    ["another layer takes the slot", [a1], [b1]],
+    ["the source moves to another tile", [a1], [a2]],
+  ])("re-bakes once when %s before any scene arrives", (_, before, after) => {
+    const { resolver, handOver, bakes } = makeResolver();
+    handOver(...before);
+    resolver.update();
+
+    handOver(...after);
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
+
   it("re-bakes once when a scene's revision changes", () => {
     const { resolver, scenes, handOver, bakes } = makeResolver();
     addScenes(scenes, [a1]);
@@ -284,10 +316,11 @@ describe("VectorDrapeResolver re-bake", () => {
   });
 
   it.each([
-    ["starts", polygonMesh, lineMesh],
-    ["stops", lineMesh, polygonMesh],
+    ["by another polygon", polygonMesh, polygonMesh],
+    ["by a line", polygonMesh, lineMesh],
+    ["by a polygon", lineMesh, polygonMesh],
   ])(
-    "re-bakes once when a scene %s drawing lines at the same revision and mesh count",
+    "re-bakes once when a scene's only mesh is replaced %s between two renders",
     (_, before, after) => {
       const { resolver, scenes, handOver, bakes } = makeResolver();
       const old = before();
@@ -295,20 +328,30 @@ describe("VectorDrapeResolver re-bake", () => {
       handOver(a1);
       resolver.update();
 
-      // The scene's last mesh leaves and another arrives: a new scene at
-      // the old one's revision and mesh count.
+      // The last mesh leaving prunes the scene; the next one arrives in a
+      // new scene with the old one's mesh count.
       scenes.removeMesh(1n, "a", old);
       scenes.add(1n, "a", after(), 0);
-      expect(scenes.findSceneByLayerId(1n, "a")).toMatchObject({
-        revision: 1,
-        children: { length: 1 },
-      });
       resolver.update();
       resolver.update();
 
       expect(bakes()).toBe(2);
     },
   );
+
+  it("re-bakes once when a tile's scenes are deleted and one is created again between two renders", () => {
+    const { resolver, scenes, handOver, bakes } = makeResolver();
+    scenes.add(1n, "a", polygonMesh(), 0);
+    handOver(a1);
+    resolver.update();
+
+    scenes.delete(1n);
+    scenes.add(1n, "a", polygonMesh(), 0);
+    resolver.update();
+    resolver.update();
+
+    expect(bakes()).toBe(2);
+  });
 
   it.each<[string, (resolver: VectorDrapeResolver) => void]>([
     ["invalidate", (r) => r.invalidate()],
@@ -397,8 +440,10 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
       skips: 0,
       forcedEmpty: 0,
       lineOnly: 0,
+      lineChanges: 0,
       nanKept: 0,
       signedZeroSwaps: 0,
+      rebuilds: 0,
     };
     const mismatches: string[] = [];
 
@@ -407,6 +452,9 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
       const { resolver, scenes, handOver, bakes } = makeResolver({ slots: 2 });
       const meshes: { handle: bigint; layer: string; mesh: Mesh }[] = [];
       let handed: Source[] = [];
+      // The scene and its mesh count of each draped `<handle>|<layer>` at
+      // the last update.
+      let draped = new Map<string, { scene: TileScene; count: number }>();
       let last = "";
       let forced = false;
       for (let step = 0; step < 60; step++) {
@@ -461,9 +509,8 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
         } else if (op === 5) {
           scenes.findSceneByLayerId(handle, layer)?.add(polygonMesh());
         } else if (op === 6) {
-          // A handed source's scene loses its meshes and gets one: a new
-          // scene, at the old one's revision and mesh count when that had a
-          // single add.
+          // A handed source's scene loses its meshes and gets one: when it
+          // had one, the scene is pruned and created again with one mesh.
           const source = handed.length > 0 ? pick(handed) : { handle, layer };
           for (let i = meshes.length - 1; i >= 0; i--) {
             const { handle, layer, mesh } = meshes[i];
@@ -488,10 +535,9 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
         } else {
           const before = bakes();
           resolver.update();
-          const signature = stringSignature(
-            (resolver as unknown as { vectorSlots: Slot[] }).vectorSlots,
-            scenes,
-          );
+          const slots = (resolver as unknown as { vectorSlots: Slot[] })
+            .vectorSlots;
+          const signature = stringSignature(slots, scenes);
           const expected = signature !== last;
           if (expected) probes.bakes++;
           else probes.skips++;
@@ -504,9 +550,38 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           ) {
             probes.lineOnly++;
           }
+          if (
+            expected &&
+            last.endsWith("~lines") !== signature.endsWith("~lines")
+          ) {
+            probes.lineChanges++;
+          }
           if (bakes() - before !== (expected ? 1 : 0)) {
             mismatches.push(`run ${run}, step ${step}: ${bakes() - before}`);
           }
+          // A draped scene replaced by another re-bakes, whatever the string
+          // says.
+          const current = new Map<
+            string,
+            { scene: TileScene; count: number }
+          >();
+          for (const slot of slots) {
+            for (const { tileHandle } of slot.sources) {
+              const scene = scenes.findSceneByLayerId(tileHandle, slot.layerId);
+              if (!scene) continue;
+              const count = scene.children.length;
+              current.set(`${tileHandle}|${slot.layerId}`, { scene, count });
+            }
+          }
+          for (const [key, now] of current) {
+            const was = draped.get(key);
+            if (!was || was.scene === now.scene) continue;
+            if (was.count === now.count) probes.rebuilds++;
+            if (bakes() - before !== 1) {
+              mismatches.push(`run ${run}, step ${step}: ${key} replaced`);
+            }
+          }
+          draped = current;
           last = signature;
           forced = false;
         }
@@ -518,7 +593,11 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
     expect(probes.bakes).toBeGreaterThan(100);
     expect(probes.skips).toBeGreaterThan(100);
     expect(probes.forcedEmpty).toBeGreaterThan(0);
-    expect(probes.lineOnly).toBeGreaterThan(0);
+    // Every change of a scene takes a new revision, so the line flag never
+    // changes alone.
+    expect(probes.lineOnly).toBe(0);
+    expect(probes.lineChanges).toBeGreaterThan(0);
+    expect(probes.rebuilds).toBeGreaterThan(0);
     expect(probes.nanKept).toBeGreaterThan(0);
     expect(probes.signedZeroSwaps).toBeGreaterThan(0);
   });

@@ -56,7 +56,7 @@ type VectorSlot = {
 };
 
 /** A value a bake depends on; see {@link BakeInputs}. */
-type BakeInput = string | bigint | number | boolean;
+type BakeInput = string | bigint | number;
 
 /**
  * The values the last bake depended on, compared in place with this
@@ -396,11 +396,13 @@ export class VectorDrapeResolver implements DrapeResolver {
    * Whether the slot set or its backing scenes' content differ from
    * {@link bakedInputs}, which take the current values: per slot its layer
    * id, then per source its tile handle, uv offset and scale, and its
-   * scene's revision and mesh count (-1 and 0 without a scene), and `true`
-   * last when a scene draws lines, which {@link zoomDependent} records too.
-   * A slot starts at a string and a source at a bigint, so equal values mean
-   * equal slot sets. A change means the offscreen scenes must be re-baked
-   * and the per-slot material state re-bound.
+   * scene's revision and mesh count (-1 and 0 without a scene). A slot
+   * starts at a string and a source at a bigint, so equal values mean equal
+   * slot sets. Also records in {@link zoomDependent} whether a scene draws
+   * lines, which needs no value of its own: a scene's mesh flags change only
+   * with its revision, and a scene created again takes a new revision. A
+   * change means the offscreen scenes must be re-baked and the per-slot
+   * material state re-bound.
    */
   private bakeInputsChanged(): boolean {
     const inputs = this.bakedInputs;
@@ -423,7 +425,6 @@ export class VectorDrapeResolver implements DrapeResolver {
         inputs.put(scene?.children.length ?? 0);
       }
     }
-    if (zoomDependent) inputs.put(true);
     this.zoomDependent = zoomDependent;
     return inputs.end();
   }
