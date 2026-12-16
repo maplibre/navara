@@ -314,9 +314,11 @@ async function drawCase(
     const baseline = used.reset();
     noteFaults("before the case");
     const fromCase = recorder.added.length;
+    let addFailed = false;
     try {
       returned.push(...(await c.add(booted)));
     } catch (error) {
+      addFailed = true;
       problems.push(`add: ${String(error)}`);
     }
     const effects = recorder.added
@@ -347,6 +349,7 @@ async function drawCase(
     };
     while (
       !done() &&
+      !addFailed &&
       faults.faults.length === 0 &&
       performance.now() < deadline
     ) {
