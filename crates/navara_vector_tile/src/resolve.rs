@@ -78,8 +78,7 @@ pub fn resolve_vector_tile_states(
     terrain_is_geographic: bool,
     layers: &[(String, &VectorTileQuadtree)],
 ) -> Vec<ResolvedVectorTileState> {
-    let lng_span = (terrain_extent.east - terrain_extent.west).val();
-    let target_z = wm_zoom_for_lng_span(lng_span, VECTOR_RESOLVE_MAX_ZOOM);
+    let target_z = drape_zoom(&terrain_extent);
 
     let reproject_terrain_lat = terrain_is_geographic.then(|| {
         [
@@ -109,6 +108,24 @@ pub fn resolve_vector_tile_states(
         }
     }
     out
+}
+
+/// The WebMercator tiles [`resolve_vector_tile_states`] walks each quadtree from for
+/// `terrain_extent`. The walk reads the nodes of these tiles, of the tiles above them and of
+/// the tiles under them, and nothing else: a drape source a node records is the node itself or
+/// a tile above it, as the traverse hands it down to the children.
+pub fn drape_walk_roots(terrain_extent: &Extent<FloatType, Radians>) -> Vec<TileXYZ> {
+    overlapping_tiles_within_budget(
+        *terrain_extent,
+        drape_zoom(terrain_extent),
+        VECTOR_DRAPE_OVERLAP_BUDGET,
+    )
+}
+
+/// The WebMercator zoom whose tiles match the terrain tile's longitude span.
+fn drape_zoom(terrain_extent: &Extent<FloatType, Radians>) -> usize {
+    let lng_span = (terrain_extent.east - terrain_extent.west).val();
+    wm_zoom_for_lng_span(lng_span, VECTOR_RESOLVE_MAX_ZOOM)
 }
 
 /// Resolve the WebMercator texturized-vector tiles covering `terrain_extent` for one layer.

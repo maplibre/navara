@@ -3,12 +3,7 @@
  * colorMap and colorStops of a Navara elevation heatmap.
  */
 
-import { Color as MapLibreColor } from "@maplibre/maplibre-gl-style-spec";
-
-import { isMapLibreColor } from "../engine/types";
-
-/** RGBA color, each component in [0, 1]. */
-export type RGBA = [number, number, number, number];
+import { toMapLibreColor, toStraightRGBA, type RGBA } from "./mapLibreColor";
 
 /**
  * One `elevation → color` stop of a color-relief expression. `color` is
@@ -97,21 +92,6 @@ function usesElevation(expr: unknown): boolean {
 }
 
 /**
- * A color string or an evaluated color, as a (premultiplied) MapLibre `Color`.
- * Engines differ: JsStyleEngine returns a `Color` instance, already
- * premultiplied; RustStyleEngine returns a plain straight-alpha
- * `{ r, g, b, a }` object (maplibre-expr's `Color`), premultiplied here.
- */
-function toMapLibreColor(value: unknown): MapLibreColor | undefined {
-  if (typeof value === "string") return MapLibreColor.parse(value);
-  if (value instanceof MapLibreColor) return value;
-  if (isMapLibreColor(value)) {
-    return new MapLibreColor(value.r, value.g, value.b, value.a ?? 1, false);
-  }
-  return undefined;
-}
-
-/**
  * Build the elevation heatmap inputs from sorted stops, or `undefined` when
  * there are none. The engine places each color exactly at its stop elevation
  * and interpolates between neighbors in premultiplied space, as MapLibre does.
@@ -126,8 +106,7 @@ export function toColorReliefRamp(
   if (maxHeight <= minHeight) maxHeight = minHeight + 1;
   const colorMap = new Float32Array(stops.length * 4);
   stops.forEach(({ color: [r, g, b, a] }, i) => {
-    // Un-premultiply; a fully transparent stop contributes no color anyway.
-    colorMap.set(a > 0 ? [r / a, g / a, b / a, a] : [0, 0, 0, 0], i * 4);
+    colorMap.set(toStraightRGBA({ r, g, b, a }), i * 4);
   });
   const colorStops = new Float32Array(stops.map((s) => s.elevation));
   return { minHeight, maxHeight, colorMap, colorStops };

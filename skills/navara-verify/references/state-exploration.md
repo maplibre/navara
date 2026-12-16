@@ -140,6 +140,33 @@ JS, job dispatch with abort, drape-source hand-over, deferred feature adds.
    "Checking the checks"). An invariant that nothing makes fail may be
    reading the wrong state.
 
+### fast-check (TypeScript)
+
+fast-check is the TypeScript counterpart of proptest, and the same rules
+hold. Use it for the properties and explorations of TypeScript code
+(TS-only state such as material patches, descriptor lifecycles, caches):
+
+- **Pin it exactly** in the package's `devDependencies`, at the version the
+  workspace already uses.
+- **Actions are plain values.** Generate `fc.array(action, { maxLength: 32 })`
+  of tagged records (`{ kind: "Frame" }`, `{ kind: "Hook", target: 1, hook:
+  "broken" }`) and apply them yourself in `fc.property`, so a
+  counterexample prints as a list that can be pasted into a test.
+  `fc.commands` with `fc.modelRun` fits a small pure model only, as
+  `proptest-state-machine` does.
+- **Fix the seed and the run count unless the environment sets them:**
+  `seed: Number(process.env.FC_SEED ?? PR_SEED)`,
+  `numRuns: Number(process.env.FC_NUM_RUNS ?? 128)`. A deep run sets
+  `FC_NUM_RUNS` (and a random `FC_SEED`) the way `PROPTEST_CASES` does.
+- **End with the reachability check** in the same test, after `fc.assert`
+  returns, from counts the property recorded per state (step 5).
+- **Nothing is saved for you.** A failure prints the seed, the `path` and
+  the shrunk counterexample. Turn the shrunk action list into a
+  deterministic test before fixing the bug: a `describe("regressions")`
+  block with one named test per bug that applies the fixed list. A
+  `{ seed, path }` replay reproduces only under the same fast-check version
+  and the same arbitraries, so the pin and weight rules of step 4 apply.
+
 `proptest-state-machine` has no hook after the last case for the
 reachability check; it fits a small pure model (a cache, pool or allocator
 API) whose reference state can generate every valid next step.

@@ -9,7 +9,7 @@ since: 0.3.2
 
 ## Overview
 
-`CZMLPlugin` shows [CZML](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide) documents whose shapes stay in place while their style or their visibility changes over time: extruded polygons whose height and color are sampled, polylines whose color is sampled, and polygons, polylines, labels, points and billboards shown only during the `availability` of their packet.
+`CZMLPlugin` shows [CZML](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide) documents whose shapes stay in place while their style or their visibility changes over time: extruded polygons whose height and color are sampled, polylines whose color is sampled, and polygons, polylines, labels, points and billboards shown only during the `availability` of their packet. It also moves points and glTF models whose position is sampled over time, such as people or vehicles.
 
 `load()` reads a document, adds its polygons, polylines, labels, points and billboards as layers, and returns a [`CZMLDocument`](./api/#czmldocument), which keeps the document's clock. While the document plays, each value moves from one sample to the next as a [transition](../../three/api/feature-evaluator/#transition-type) blended on the GPU. Its features are evaluated again only when the playback passes a sample time or the start or stop of an `availability`, and when it is paused, moved or changes speed.
 

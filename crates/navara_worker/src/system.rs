@@ -1,4 +1,6 @@
 use std::any::TypeId;
+#[cfg(feature = "delegated_worker")]
+use std::collections::BinaryHeap;
 
 use rustc_hash::FxHashSet;
 
@@ -104,16 +106,31 @@ pub(crate) fn delegate_nearest<M: Component, P: Component>(
     spawn_delegatee: impl Fn(Entity, &P) -> crate::DelegatedWorkerTasksParametersBundle<M>,
 ) {
     let num_take = budget.allowance::<M>();
-    // An exhausted budget is the common case; skip sorting every waiting task.
+    // An exhausted budget is the common case; skip the waiting tasks.
     if num_take == 0 {
         return;
     }
+    // Thousands of tasks can wait for a handful of slots: keep the nearest in
+    // a heap of `num_take` rather than sorting them all. The query's order
+    // breaks ties, as a stable sort by distance would. The heap is sized by
+    // the waiting tasks too: the budget comes from a frontend's
+    // `setMaxWorkerTasks` and can be far larger.
+    let mut nearest = BinaryHeap::with_capacity(num_take.min(waiting.iter().len()));
+    for (index, (e, _, order)) in waiting.iter().enumerate() {
+        let task = (order.clone(), index, e);
+        if nearest.len() < num_take {
+            nearest.push(task);
+        } else if let Some(mut farthest) = nearest.peek_mut()
+            && task < *farthest
+        {
+            *farthest = task;
+        }
+    }
     let mut taken = 0u32;
-    for (e, params, _) in waiting
-        .iter()
-        .sort::<&navara_component::OrderByDistance>()
-        .take(num_take)
-    {
+    for (_, _, e) in nearest.into_sorted_vec() {
+        let (_, params, _) = waiting
+            .get(e)
+            .expect("a task just read from the query is still waiting");
         taken += 1;
         let delegatee_id = commands.spawn(spawn_delegatee(e, params)).id();
         commands
@@ -612,6 +629,146 @@ mod test {
             world.resource::<EventStore>().worker_task_removed,
             vec![delegatee]
         );
+    }
+
+    /// A waiting task as a case generates it: an index into
+    /// [`NEAREST_SSE`] and [`NEAREST_DISTANCE`] (few values, so distances
+    /// tie), whether it is already delegated or deleted, and whether it carries
+    /// an extra component, which stores it in another table so the query's
+    /// order is not the spawn order.
+    type GeneratedTask = (usize, usize, u8, bool);
+
+    const NEAREST_SSE: [f64; 3] = [0., 1., f64::INFINITY];
+    const NEAREST_DISTANCE: [f64; 3] = [0., 1., 2.];
+
+    /// The waiting tasks `delegate_nearest` hands over, in the order it
+    /// spawns their delegatees, against what a stable sort of every waiting
+    /// task by `OrderByDistance` takes first.
+    fn delegated_and_expected(
+        tasks: &[GeneratedTask],
+        shared: u32,
+    ) -> (Vec<bevy_ecs::entity::Entity>, Vec<bevy_ecs::entity::Entity>) {
+        use std::sync::{Arc, Mutex};
+
+        use bevy_ecs::system::{Commands, ResMut};
+        use navara_component::{OrderByDistance, Priority, Requested};
+
+        use crate::parse_mvt_tile::{ParseMvtTileMarker, ParseMvtTileParameters};
+        use crate::{
+            DelegatedWorkerTask, DelegatedWorkerTasksParameters,
+            DelegatedWorkerTasksParametersBundle,
+        };
+
+        let mut world = World::new();
+        world.insert_resource(super::WorkerBudget {
+            shared,
+            ..Default::default()
+        });
+        for &(sse, distance, state, other_table) in tasks {
+            let mut task = world.spawn((
+                ParseMvtTileMarker,
+                WorkerTaskMarker,
+                ParseMvtTileParameters {
+                    pbf_handle: 0,
+                    x: 0,
+                    y: 0,
+                    z: 0,
+                    tile_extent: None,
+                    configs: vec![],
+                    compression: 0,
+                    shared_pbf: false,
+                },
+                OrderByDistance {
+                    sse: NEAREST_SSE[sse],
+                    distance: NEAREST_DISTANCE[distance],
+                },
+            ));
+            match state {
+                1 => {
+                    task.insert(Requested);
+                }
+                2 => {
+                    task.insert(Deleted);
+                }
+                _ => {}
+            }
+            if other_table {
+                task.insert(Priority::Low);
+            }
+        }
+
+        let take = world
+            .resource::<super::WorkerBudget>()
+            .allowance::<ParseMvtTileMarker>();
+        let expected = world
+            .run_system_once(
+                move |waiting: super::WaitingTasks<ParseMvtTileParameters>| {
+                    waiting
+                        .iter()
+                        .sort::<&OrderByDistance>()
+                        .take(take)
+                        .map(|(e, ..)| e)
+                        .collect::<Vec<_>>()
+                },
+            )
+            .unwrap();
+
+        let delegated = Arc::new(Mutex::new(Vec::new()));
+        let record = delegated.clone();
+        world
+            .run_system_once(
+                move |commands: Commands,
+                      waiting: super::WaitingTasks<ParseMvtTileParameters>,
+                      budget: ResMut<super::WorkerBudget>| {
+                    super::delegate_nearest(commands, waiting, budget, |e, params| {
+                        record.lock().unwrap().push(e);
+                        DelegatedWorkerTasksParametersBundle::new(
+                            ParseMvtTileMarker,
+                            DelegatedWorkerTasksParameters::ParseMvtTile(DelegatedWorkerTask::new(
+                                e,
+                                params.clone(),
+                            )),
+                            Priority::Medium,
+                        )
+                    });
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            world.resource::<super::WorkerBudget>().shared,
+            shared - expected.len() as u32,
+            "the budget is spent by what was delegated"
+        );
+        let delegated = delegated.lock().unwrap().clone();
+        (delegated, expected)
+    }
+
+    fn nearest_config() -> proptest::test_runner::Config {
+        let mut config = proptest::test_runner::Config::with_cases(256);
+        if std::env::var_os("PROPTEST_RNG_SEED").is_none() {
+            config.rng_seed = proptest::test_runner::RngSeed::Fixed(0x6e65_6172_6573_7431);
+        }
+        config
+    }
+
+    proptest::proptest! {
+        #![proptest_config(nearest_config())]
+
+        /// The budget delegates the nearest waiting tasks, nearest first,
+        /// exactly as a stable sort of all of them by `OrderByDistance`
+        /// takes them: among equal distances the query's order decides, and
+        /// delegated or deleted tasks are not waiting.
+        #[test]
+        fn it_should_delegate_the_tasks_a_stable_sort_by_distance_takes_first(
+            tasks in proptest::collection::vec(
+                (0..NEAREST_SSE.len(), 0..NEAREST_DISTANCE.len(), 0u8..4, proptest::bool::ANY),
+                0..48,
+            ),
+            shared in 0u32..12,
+        ) {
+            let (delegated, expected) = delegated_and_expected(&tasks, shared);
+            proptest::prop_assert_eq!(delegated, expected);
+        }
     }
 
     /// A delegator whose delegatee is already gone (e.g. torn down by

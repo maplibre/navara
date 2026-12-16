@@ -110,9 +110,8 @@ export class OverlayPlugin extends Plugin<View, ViewContext> {
   /**
    * Set when the projection must be recomputed although the view may have
    * nothing else to render. Turned into a frame request in `preUpdate`,
-   * which runs on every tick before the view decides whether to render; a
-   * `forceUpdate()` made during a frame instead is cleared by the view right
-   * after that frame.
+   * which runs on every tick before the view decides whether to render, so
+   * the frame that tick renders recomputes it.
    */
   private needsProjection = false;
   private boundPreUpdate: () => void;

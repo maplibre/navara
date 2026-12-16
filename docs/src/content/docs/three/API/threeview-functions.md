@@ -162,6 +162,35 @@ Returns a `EffectHandle<L>` for controlling the effect descriptor.
 const fxaaHandle = view.addEffect<FXAAEffectDesc>({ fxaa: {} });
 ```
 
+### addMotion() :since[0.3.2]
+
+Adds a motion, which moves the instances of the meshes in its `targets` over time. The motion descriptor class must be registered with `registerMotion()` before calling this method. See [Motion](../../core/motion/).
+
+**Syntax:**
+
+```tsx
+addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | NonNullable<D["motion"]>>): MotionHandle<L>
+```
+
+**Returns:**
+
+```tsx
+MotionHandle<L>;
+```
+
+Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves.
+
+**Example:**
+
+```tsx
+// SampledPositionMotionDesc and InstancedSphereMeshDesc must be registered
+const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const motion = view.addMotion<SampledPositionMotionDesc>({
+  sampledPositions: { objects, time: Date.now() },
+  targets: [spheres],
+});
+```
+
 ### updateLayerById()
 
 Updates an existing resource layer's configuration by its ID.
@@ -508,7 +537,7 @@ type CameraPosition = {
 |---|---|---|
 | `lng` | `number` | Longitude (degrees) |
 | `lat` | `number` | Latitude (degrees) |
-| `height` | `number` | Height above the ellipsoid (meters). When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
+| `height` | `number` | Height above the ellipsoid (meters), negative below it. Without `distance` and without a terrain layer that has a source, the camera is placed at least 1 m above the ellipsoid. When `distance` is also set, this is used as the **target point elevation**: the camera is placed `distance` meters from that elevated target. |
 | `pitch` | `number` | Pitch angle (degrees) |
 | `heading` | `number` | Heading angle (degrees) |
 | `roll` | `number` | Roll angle (degrees) |
@@ -632,7 +661,7 @@ type FlyToEasing =
 - `camPos`: Target position. `lng` and `lat` are required, plus either `height` or `distance`.
   - `lng`: Longitude (degrees), **required**
   - `lat`: Latitude (degrees), **required**
-  - `height`: Height above the ellipsoid (meters). When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
+  - `height`: Height above the ellipsoid (meters), negative below it. Without a terrain layer that has a source, the flight ends at least 1 m above the ellipsoid, also when `distance` places the camera. When `distance` is also set, this is used as the **target point elevation** rather than the camera's own altitude.
   - `pitch`: Pitch angle (degrees)
   - `heading`: Heading angle (degrees)
   - `roll`: Roll angle (degrees)
@@ -715,7 +744,7 @@ type FitBoundsOptions = FlyToOptions & {
   - `pitch`: Pitch (degrees, from `-90`, straight down, up to but not including `0`). Defaults to the current camera's, or `-90` before the first frame.
   - `duration`, `maxHeight`, `easing`: As in [`flyTo()`](#flyto). `duration: 0` jumps without a flight.
 
-**Returns:** `Promise<boolean>`: as for `flyTo()`, `true` when the flight completed and `false` when it was interrupted. It is also `false`, without moving the camera, when there are no positions, the padding leaves no room in the canvas, the pitch is outside `[-90, 0)`, or no camera at that heading and pitch frames the positions while staying above the ground and seeing all of them over the Earth's horizon. The last case happens with a large extent at an oblique pitch, for example a box spanning most of a continent at `pitch: -45`.
+**Returns:** `Promise<boolean>`: as for `flyTo()`, `true` when the flight completed and `false` when it was interrupted. It is also `false`, without moving the camera, when there are no positions, the padding leaves no room in the canvas, the pitch is outside `[-90, 0)`, or no camera at that heading and pitch frames the positions while seeing all of them over the Earth's horizon (and, without a terrain layer that has a source, standing at least 1 m above the ellipsoid). The last case happens with a large extent at an oblique pitch, for example a box spanning most of a continent at `pitch: -45`.
 
 **Example:**
 
@@ -1258,6 +1287,27 @@ class CustomEffectDesc extends EffectDesc {
 }
 
 view.registerEffect("customEffect", CustomEffectDesc);
+```
+
+### registerMotion() :since[0.3.2]
+
+Registers a custom motion descriptor class. See [Custom Motion Desc](../../core/motion/#custom-motion-desc).
+
+**Syntax:**
+
+```tsx
+registerMotion(name: string, motionClass: MotionDescConstructor): void
+```
+
+**Parameters:**
+
+- `name`: Name of the motion descriptor to register, used as the key of its config in `addMotion()`
+- `motionClass`: Constructor of the motion descriptor
+
+**Example:**
+
+```tsx
+view.registerMotion("orbit", OrbitMotionDesc);
 ```
 
 ### addPlugin()

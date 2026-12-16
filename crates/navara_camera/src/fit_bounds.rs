@@ -18,10 +18,6 @@ use crate::{
 /// close-up view and the camera never sits on a position.
 pub const MIN_FIT_DISTANCE: FloatType = 300.;
 
-/// The camera change raises a camera below this height (meters above the
-/// ellipsoid) to it, which would no longer be the solved camera.
-const MIN_CAMERA_HEIGHT: FloatType = 1.;
-
 /// Heading and pitch (degrees) when the camera has not been placed yet:
 /// north up, looking straight down.
 const UNPLACED_HEADING: FloatType = 0.;
@@ -104,8 +100,14 @@ pub(crate) struct ActiveFit {
 }
 
 impl ActiveFit {
-    /// The fit solved for the current canvas and field of view.
-    pub fn solve(&self, window: &Window, frustum: &CameraFrustum) -> Option<FitBoundsPose> {
+    /// The fit solved for the current canvas and field of view, with no
+    /// camera below `lowest` (see [`compute_fit_bounds_camera`]).
+    pub fn solve(
+        &self,
+        window: &Window,
+        frustum: &CameraFrustum,
+        lowest: Option<FloatType>,
+    ) -> Option<FitBoundsPose> {
         compute_fit_bounds_camera(
             &self.positions,
             &FitBoundsFrame {
@@ -116,6 +118,7 @@ impl ActiveFit {
                 pitch: self.pitch,
                 padding: self.padding,
             },
+            lowest,
         )
     }
 
@@ -302,12 +305,15 @@ impl AxisBounds {
 /// centered on the other.
 ///
 /// `None` when there are no positions, the padding leaves no room in the
-/// canvas, the pitch is outside `[-90, 0)`, or no camera above the
-/// ground sees every position: one would hide a position behind the Earth's
-/// horizon, sit below `MIN_CAMERA_HEIGHT`, or the fit does not converge.
+/// canvas, the pitch is outside `[-90, 0)`, or no camera sees every
+/// position: one would hide a position behind the Earth's horizon, sit below
+/// `lowest` (meters above the ellipsoid; the camera change would raise it
+/// there, see `CameraController::lowest_set_height`), or the fit does not
+/// converge.
 pub fn compute_fit_bounds_camera(
     positions: &[Vec3],
     frame: &FitBoundsFrame,
+    lowest: Option<FloatType>,
 ) -> Option<FitBoundsPose> {
     let [top, right, bottom, left] = frame.padding;
     if positions.is_empty()
@@ -372,7 +378,7 @@ pub fn compute_fit_bounds_camera(
     }
 
     let position = to_geodetic(camera);
-    if position.z < MIN_CAMERA_HEIGHT {
+    if lowest.is_some_and(|lowest| position.z < lowest) {
         return None;
     }
     Some(FitBoundsPose {
@@ -467,7 +473,7 @@ mod test {
     }
 
     fn fit(target: &FitBoundsTarget, frame: &FitBoundsFrame) -> Option<FitBoundsPose> {
-        compute_fit_bounds_camera(&fit_bounds_positions(target), frame)
+        compute_fit_bounds_camera(&fit_bounds_positions(target), frame, Some(1.))
     }
 
     /// A start point and shelters around Tokyo Station.
@@ -520,6 +526,7 @@ mod test {
                 roll: Some(0.),
             }),
             None,
+            Some(1.),
         );
         transform
     }
@@ -573,7 +580,7 @@ mod test {
                 get_heading(&camera)
             );
         }
-        assert!(pose.position.z >= MIN_CAMERA_HEIGHT);
+        assert!(pose.position.z >= 1.);
 
         let [top, right, bottom, left] = frame.padding;
         let (mut min_x, mut max_x, mut min_y, mut max_y) = (
@@ -755,7 +762,7 @@ mod test {
     #[test]
     fn gives_up_without_positions_or_room_in_the_canvas() {
         let top_down = frame_with(&WIDE, 0., -90., 0.);
-        assert_eq!(compute_fit_bounds_camera(&[], &top_down), None);
+        assert_eq!(compute_fit_bounds_camera(&[], &top_down, Some(1.)), None);
         assert_eq!(
             fit(&shelters(), &frame(&WIDE, 0., -90., [0., 800., 0., 800.])),
             None
@@ -1002,5 +1009,52 @@ mod test {
         assert_close(camera_lle(&mut app), refit.position, 1e-3);
         let stale = fit(&kanto(), &frame_with(&PAGE, 0., -90., 40.)).expect("a fit");
         assert!(camera_lle(&mut app).z - stale.position.z > 1000.);
+    }
+
+    /// With a terrain layer, a fit of positions on the sea floor, whose camera
+    /// stands below the ellipsoid, completes there; without one, the camera
+    /// change would raise the camera to 1 m above the ellipsoid, so the fit
+    /// resolves as not completed and the camera stays.
+    #[test]
+    fn a_fit_of_sea_floor_positions_completes_below_the_ellipsoid_with_a_terrain_layer() {
+        for terrain in [true, false] {
+            let mut app = camera_app();
+            app.update();
+            {
+                let world = app.world_mut();
+                let mut controllers = world.query::<&mut crate::CameraController>();
+                for mut controller in controllers.iter_mut(world) {
+                    controller.has_terrain = terrain;
+                }
+            }
+            instant(
+                &mut app,
+                set_camera(Vec3::new(139.8, 35.0, 5000.), 0., -90.),
+            );
+            app.update();
+            take_ended(&mut app);
+            let target = positions(&[(139.80, 35.00, -4000.), (139.801, 35.001, -4000.)]);
+            queue_fit(&mut app, 7, &target, (Some(0.), Some(-90.)), 0.);
+            app.update();
+            let ended = take_ended(&mut app);
+            let camera = camera_lle(&mut app);
+            if terrain {
+                assert!(
+                    ended.iter().any(|e| e.id == 7 && e.completed),
+                    "the fit did not complete: {ended:?}"
+                );
+                assert!(
+                    camera.z < -3000. && camera.z > -4000.,
+                    "the camera stands at {} m",
+                    camera.z
+                );
+            } else {
+                assert!(
+                    ended.iter().any(|e| e.id == 7 && !e.completed),
+                    "without a terrain layer the fit completed: {ended:?}"
+                );
+                assert!((camera.z - 5000.).abs() < 1e-3);
+            }
+        }
     }
 }

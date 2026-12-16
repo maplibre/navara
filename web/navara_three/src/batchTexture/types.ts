@@ -25,6 +25,8 @@ export const BATCHED_ATTRIBUTE_NAMES = [
    * Text only: `[r, g, b, opacity, width, blur]`, width and blur in 1/64 em.
    */
   "outline",
+  /** Heatmap only: how much a point adds to the density. */
+  "weight",
 ] as const;
 
 export type BatchedAttributeName = (typeof BATCHED_ATTRIBUTE_NAMES)[number];
@@ -119,6 +121,8 @@ export const BATCH_SCALAR_KEYS = [
    */
   "offsetX",
   "offsetY",
+  /** A heatmap kernel's weight. */
+  "weight",
 ] as const;
 
 export type BatchScalarKey = (typeof BATCH_SCALAR_KEYS)[number];

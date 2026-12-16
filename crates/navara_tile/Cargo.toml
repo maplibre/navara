@@ -41,3 +41,4 @@ navara_event_store.workspace = true
 
 [dev-dependencies]
 martini.workspace = true
+proptest.workspace = true

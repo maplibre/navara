@@ -2,7 +2,11 @@
 //! test per bug.
 
 use super::Step::{self, *};
-use super::{Nudge, Sample, Start, Surface, Zoom, run_case};
+use navara_input::TouchGesture;
+
+use super::{
+    Explorer, FRAME, Nudge, Sample, Start, Surface, TurnInput, Zoom, run_case, run_case_with_spin,
+};
 
 /// A tilt gesture that takes its point while the view ray misses the globe
 /// keeps that point for the whole gesture (`pivot_on_view_ray`), instead
@@ -208,4 +212,134 @@ fn below_a_surface_it_passed_the_camera_keeps_it_through_small_turns() {
         .filter_map(|steps| run_case(start, Surface::Facade(30.), false, steps).err())
         .collect();
     assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Switching follow off moves nothing itself: the spin inertia a swipe left
+/// before follow mode, which follow mode holds still, turns the camera on in
+/// that frame, and a gesture motion starts with it
+/// (`gesture_motion_ends_on_a_wheel_or_a_programmatic_move` counts no
+/// programmatic move there).
+#[test]
+fn a_spin_resumed_after_follow_mode_starts_a_gesture_motion() {
+    let start = Start::Above {
+        height: 3.,
+        pitch: -41.,
+    };
+    run_case(start, Surface::Ellipsoid, false, &[TouchSwipe(-20), Follow]).unwrap();
+}
+
+/// A translation the engine refuses at the floor (`minimumZoomDistance`)
+/// moves nothing, so in a frame the spin inertia of a tilt turns the camera
+/// in, it does not end the gesture motion
+/// (`gesture_motion_ends_on_a_wheel_or_a_programmatic_move` counts no
+/// programmatic move there), and the engine keeps the sea floor it passed
+/// behind the camera (`passed_surface_measured_since_a_move`). The
+/// exploration counted every translation left to run as a move once the
+/// camera moved in its frame, whatever moved it. Cases: at the floor
+/// raised to 300 m under the start, and at the floor after six dives
+/// through the sea floor.
+#[test]
+fn a_translation_refused_at_the_floor_is_no_programmatic_move() {
+    let tilt_and_translate = [
+        MouseTilt(-10),
+        Translate {
+            forward: true,
+            amount: 500,
+        },
+    ];
+    let mut at_the_raised_floor = vec![PassThrough {
+        then: [None; 3],
+        zoom: Zoom::Pinch(-15),
+    }];
+    at_the_raised_floor.extend(tilt_and_translate);
+    let mut past_the_sea_floor = vec![Dive; 6];
+    past_the_sea_floor.extend(tilt_and_translate);
+    let over_the_sea_floor = Start::OverTheSeaFloor {
+        above: 50.,
+        pitch: -41.,
+    };
+    let cases = [
+        (
+            Start::AboveFloor,
+            Surface::Ellipsoid,
+            at_the_raised_floor.clone(),
+        ),
+        (Start::AboveFloor, Surface::SeaFloor, at_the_raised_floor),
+        (over_the_sea_floor, Surface::SeaFloor, past_the_sea_floor),
+    ];
+    let failures: Vec<String> = cases
+        .into_iter()
+        .filter_map(|(start, surface, steps)| {
+            run_case_with_spin(start, surface, false, 500., &steps).err()
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// Two fingers that pinch past each other, or meet and part again in their
+/// first order, turn the view: the touch input reads that frame as a
+/// half-turn twist, a tilt input, so a gesture motion starts with it
+/// (`gesture_motion_starts_with_a_turn`), also with a spin inertia of one
+/// frame, which has run out by the end of that frame. The fingers start
+/// 100 px apart, and a pinch or a nudge of `amount` moves each by it: 10 px
+/// apart before they pass, or 4, 2 and 0 px apart, then 2 px again.
+#[test]
+fn a_pinch_the_touch_input_reads_as_a_twist_starts_a_motion() {
+    let pinch = |amount| Nudge(Nudge::Pinch(amount));
+    let mut meet_and_part = vec![TouchPinch(-15); 3];
+    meet_and_part.extend([pinch(-3), pinch(-1), pinch(-1), pinch(1)]);
+    let cases = [vec![TouchPinch(-15); 4], meet_and_part];
+    let start = Start::Above {
+        height: 3.,
+        pitch: -41.,
+    };
+    let failures: Vec<String> = cases
+        .iter()
+        .filter_map(|steps| {
+            run_case_with_spin(start, Surface::Ellipsoid, false, FRAME as f32, steps).err()
+        })
+        .collect();
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// A pinch counts as drag or tilt input only in a frame the touch input
+/// reads as a twist: fingers that pass each other but end close together
+/// read as a pinch, which starts no motion
+/// (`gesture_motion_starts_with_a_turn`); a twist turns the camera, so its
+/// frame ends within a motion (`gesture_motion_holds_every_turn`) and the
+/// tilt gesture turns around the point it takes then (`pivot_on_view_ray`).
+#[test]
+fn a_pinch_counts_as_a_turn_only_where_the_touch_input_reads_a_twist() {
+    let pinch = |amount| Nudge(Nudge::Pinch(amount));
+    let start = Start::Above {
+        height: 8.,
+        pitch: -41.,
+    };
+    let run = |steps: &[Step]| {
+        let mut explorer = Explorer::new(start, Surface::Ellipsoid, true, FRAME as f32);
+        for step in steps {
+            explorer.step(*step).unwrap();
+        }
+        explorer
+    };
+
+    // 100, 70, 40, 34, 28, then -2 px apart.
+    let mut explorer = run(&[
+        TouchPinch(-15),
+        TouchPinch(-15),
+        pinch(-3),
+        pinch(-3),
+        TouchPinch(-15),
+    ]);
+    let read = |explorer: &Explorer| explorer.touch_read().map(|control| control.gesture);
+    assert_eq!(read(&explorer), Some(TouchGesture::Pinch));
+    assert_eq!(explorer.last_turn, TurnInput::default(), "read as a pinch");
+    explorer.settle().unwrap();
+
+    // 100, 70, 40, 10, then -20 px apart.
+    let mut explorer = run(&[TouchPinch(-15); 4]);
+    assert_eq!(read(&explorer), Some(TouchGesture::Rotate));
+    assert!(explorer.last_turn.turned, "read as a twist");
+    assert!(explorer.pivot.is_some(), "the twist's point");
+    explorer.settle().unwrap();
 }

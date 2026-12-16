@@ -136,6 +136,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "cloud-fog": {
     waitTime: 10000,
   },
+  "debug-heatmap": {
+    // GSI terrain and photo tiles under the heatmap.
+    waitTime: 15000,
+  },
   "debug-forest": {
     // Terrain, OSM raster and vector tiles, then the trees of each tile.
     waitTime: 30000,

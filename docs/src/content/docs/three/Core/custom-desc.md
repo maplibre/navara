@@ -17,8 +17,11 @@ Depending on the descriptor type, you inherit from the corresponding base class 
 | Instanced Mesh | `InstancedMeshDesc` | `createGeometry()` + `createMaterial()` | `view.registerMesh()`   |
 | Effect         | `EffectDesc`        | `createPass()`                          | `view.registerEffect()` |
 | Light          | `LightDesc`         | `createLight()`                         | `view.registerLight()`  |
+| Motion         | `MotionDesc`        | `createSource()`                        | `view.registerMotion()` |
 
 All base classes inherit from `BaseDesc` and share a common lifecycle.
+
+A motion moves the instances of other meshes over time and draws nothing itself. See [Motion](../../../three/core/motion/) for how to write one, and how to make a mesh it can move. :since[0.3.2]
 
 ## Common Lifecycle
 
@@ -28,7 +31,7 @@ All base classes inherit from `BaseDesc` and share a common lifecycle.
 | `onCreate()`                     | When `addMesh()`/`addLight()`/`addEffect()` is called | Calls the factory method to create an instance and adds it to the scene. Implemented by the base class |
 | `onUpdateConfig(updates)`        | When `handle.update()` is called | Processes partial configuration updates                                                                |
 | `onDestroy()`                    | When `handle.delete()` or `view.dispose()` is called | Releases resources and removes from the scene                                                          |
-| `update(time)`                   | Every frame (optional)           | Animation processing. Only called if implemented                                                       |
+| `update(time)`                   | Before each frame that renders (optional) | Animation processing. Only called if implemented                                              |
 | `onResize(width, height)`        | On viewport resize (optional)    | Mesh Descriptors only. Only called if implemented                                                           |
 
 ## Common Properties
@@ -87,6 +90,7 @@ See [ThreeView Properties](../../../three/api/threeview-properties/).
 | `ctx.findEffect(key)`   | First active effect Descriptor registered under `key` (e.g. `"mrt"`)         |
 | `ctx.findLight(key)`    | First active light Descriptor registered under `key` (e.g. `"sun"`)          |
 | `ctx.findMesh(key)`     | First active mesh Descriptor registered under `key` (e.g. `"gltfModel"`)     |
+| `ctx.findMotion(key)`   | First active motion Descriptor registered under `key` (e.g. `"sampledPositions"`) |
 
 Use these to inherit the scene's existing configuration instead of duplicating it: a custom lighting effect can read the sun's intensity and colour from `ctx.findLight("sun")` rather than taking its own options. Each returns `undefined` when no such Descriptor is active.
 
@@ -496,7 +500,7 @@ handle.update({ mySphere: { color: new Color().setHex(0xff0000) } });
 
 ### Per-Frame Animation
 
-Implementing the `update()` method causes it to be called every frame.
+Implementing the `update(time)` method causes it to be called before each frame that renders. The view renders only frames with a change, so to keep animating, call `this.requestUpdate()` in `update(time)`: the next frame renders too, and calls `update(time)` again. Stop calling it once nothing moves, and the view stops rendering.
 
 ```typescript
 export class RotatingBoxDesc extends MeshDesc</* ... */> {
@@ -504,10 +508,11 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
     // ...
   }
 
-  // Called every frame
+  // Called before each frame that renders
   update(time: number) {
     if (this._instance) {
       this._instance.rotation.y = time * 0.001;
+      this.requestUpdate(); // render the next frame too
     }
   }
 }
@@ -838,7 +843,7 @@ export class MyPointLightDesc extends LightDesc<
 
 ## BaseHandle
 
-The `BaseHandle<T>` returned from `view.addMesh()`, `view.addLight()`, or `view.addEffect()` is a handle for controlling the object.
+The `BaseHandle<T>` returned from `view.addMesh()`, `view.addLight()`, `view.addEffect()` or `view.addMotion()` is a handle for controlling the object.
 
 | Property / Method | Type      | Description                                    |
 | ----------------- | --------- | ---------------------------------------------- |

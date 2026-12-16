@@ -52,10 +52,19 @@ import ThreeView, {
   type EvaluatedResult,
   type EvaluatedTransition,
   type Layer,
+  type MeshHandle,
+  type MotionHandle,
+  type MotionTargetConfig,
   type Source,
   type Transition,
   type ViewContext,
 } from "@navaramap/three";
+import type {
+  InstancedGltfModelMeshDesc,
+  InstancedPointMeshDesc,
+  SampledPositionMotionDesc,
+  SampledPositionObject,
+} from "@navaramap/three-default-descs";
 import type { DefaultDescriptions } from "@navaramap/three-default-plugin";
 
 import {
@@ -66,6 +75,7 @@ import {
   type CZMLPacket,
   type BillboardGroup,
   type LabelGroup,
+  type MovingGroup,
   type PointGroup,
   type PolygonGroup,
   type PolylineGroup,
@@ -80,7 +90,7 @@ type View = ThreeView<DefaultDescriptions>;
 const INDEX_PROPERTY = "index";
 
 /** Where {@link CZMLPlugin.load} reads the document from. */
-export type CZMLLoadOptions =
+export type CZMLLoadOptions = (
   | {
       /** URL of the CZML document to fetch. */
       url: string;
@@ -88,7 +98,21 @@ export type CZMLLoadOptions =
   | {
       /** The packets of an already parsed CZML document. */
       data: readonly CZMLPacket[];
-    };
+    }
+) & {
+  /** How the `model` of packets with a sampled position is drawn. */
+  model?: CZMLModelOptions;
+};
+
+/** Overrides of the `model` of packets whose position is sampled. */
+export type CZMLModelOptions = {
+  /** URL of a glTF drawn instead of each packet's `gltf`. */
+  url?: string;
+  /** Tint instead of each packet's `color`. */
+  color?: Color;
+  /** Diameter in pixels of the point drawn where the glTF does not load. Default 8. */
+  pixelSize?: number;
+};
 
 /** How {@link CZMLDocument.play} advances a document. */
 export type CZMLPlayOptions =
@@ -176,6 +200,10 @@ export class CZMLDocument {
   readonly bounds?: CZMLBounds;
   /** The layers showing the document, for adjusting their materials. */
   readonly layers: readonly Layer[];
+  /** The motions moving the packets whose position is sampled. */
+  readonly motions: readonly MotionHandle<SampledPositionMotionDesc>[];
+  /** The meshes drawing the packets whose position is sampled. */
+  readonly meshes: readonly MeshHandle[];
 
   private readonly view: View;
   private readonly sampleTimes: Float64Array;
@@ -195,6 +223,7 @@ export class CZMLDocument {
     packets: readonly CZMLPacket[],
     baseUrl: string,
     onDelete: (doc: CZMLDocument) => void,
+    modelOptions: CZMLModelOptions = {},
   ) {
     const parsed = parseCZML(packets, baseUrl);
     for (const [reason, count] of parsed.skipped) {
@@ -211,8 +240,24 @@ export class CZMLDocument {
     this.anchor = parsed.clock.currentTime?.getTime() ?? this.start();
     this.interval = this.intervalAt(this.anchor);
 
-    this.parts = parsed.groups.map((group) => this.addGroup(view, group));
-    this.layers = this.parts.map((part) => part.layer);
+    const parts: DocumentLayer[] = [];
+    const motions: MotionHandle<SampledPositionMotionDesc>[] = [];
+    const meshes: MeshHandle[] = [];
+    this.parts = parts;
+    this.motions = motions;
+    this.meshes = meshes;
+    try {
+      for (const group of parsed.groups) parts.push(this.addGroup(view, group));
+      for (const group of parsed.moving) {
+        const moving = addMoving(view, group, this.anchor, modelOptions);
+        motions.push(moving.motion);
+        meshes.push(...moving.meshes);
+      }
+    } catch (error) {
+      this.release();
+      throw error;
+    }
+    this.layers = parts.map((part) => part.layer);
     view.on("preUpdate", this.tick);
   }
 
@@ -278,12 +323,19 @@ export class CZMLDocument {
   /** Removes the document's layers and sources from the view. */
   delete(): void {
     this.view.off("preUpdate", this.tick);
+    this.release();
+    this.onDelete(this);
+  }
+
+  /** Deletes what the document added to the view. */
+  private release(): void {
     for (const part of this.parts) {
       part.layer.delete();
       part.source.delete();
     }
     this.parts.length = 0;
-    this.onDelete(this);
+    for (const motion of this.motions) motion.delete();
+    for (const mesh of this.meshes) mesh.delete();
   }
 
   /** Document time at `now`, a `performance.now()` value. */
@@ -333,9 +385,19 @@ export class CZMLDocument {
     this.anchoredAt = performance.now();
     this.rate = rate;
     this.interval = this.intervalAt(time);
+    this.moveMeshes(time);
     for (const part of this.parts) {
       if (part.samples > 1) part.layer.forceUpdate();
       if (part.boundaries) this.updateVisibility(part, time);
+    }
+  }
+
+  private moveMeshes(time: number): void {
+    // A document without sample times has no time to show under
+    // `sampleDuration`: the motions keep theirs.
+    if (!Number.isFinite(time)) return;
+    for (const motion of this.motions) {
+      motion.update({ sampledPositions: { time } });
     }
   }
 
@@ -361,6 +423,7 @@ export class CZMLDocument {
       );
       return;
     }
+    this.moveMeshes(time);
     const interval = this.intervalAt(time);
     if (interval !== this.interval) {
       this.interval = interval;
@@ -778,6 +841,107 @@ function countPassed(
   return countUpTo(starts, time, true) + countUpTo(stops, time, false);
 }
 
+/** The color of an RGBA (0 to 255) value, alpha left out. */
+function rgb(rgba: number[]): Color {
+  return new Color().setRGB(rgba[0] / 255, rgba[1] / 255, rgba[2] / 255);
+}
+
+/** Value of the `model` property of the packets drawn as points. */
+const POINT = "point";
+
+/**
+ * A `sampledPositions` motion moving the packets of `group`, a `points` mesh
+ * for the packets drawn as points and a `gltfModels` mesh per glTF. The
+ * packets of a glTF that does not load are drawn as points.
+ */
+function addMoving(
+  view: View,
+  group: MovingGroup,
+  time: number,
+  options: CZMLModelOptions,
+): {
+  motion: MotionHandle<SampledPositionMotionDesc>;
+  meshes: MeshHandle[];
+} {
+  const objects: SampledPositionObject[] = group.ids.map((id, i) => {
+    const model = group.model[i];
+    const color = model >= 0 ? options.color : undefined;
+    return {
+      id,
+      times: group.times[i],
+      positions: group.positions[i],
+      availability: group.availability[i],
+      properties: { id, model: model >= 0 ? String(model) : POINT },
+      color: color ?? rgb(group.color[i]),
+    };
+  });
+  const meshes: MeshHandle[] = [];
+  let motion: MotionHandle<SampledPositionMotionDesc>;
+  let points: MeshHandle;
+  const models: MeshHandle<InstancedGltfModelMeshDesc>[] = [];
+  const pointModels = new Set<unknown>([POINT]);
+  const modelTargets: MotionTargetConfig[] = [];
+  const targets = (): MotionTargetConfig[] => {
+    const selection = new Set(pointModels);
+    return [
+      {
+        mesh: points,
+        filter: ({ properties }) => selection.has(properties.model),
+      },
+      ...modelTargets,
+    ];
+  };
+  try {
+    points = view.addMesh<InstancedPointMeshDesc>({
+      points: { pixelSize: group.pixelSize ?? options.pixelSize ?? 8 },
+      pickable: true,
+    });
+    meshes.push(points);
+    for (const model of group.models) {
+      const mesh = view.addMesh<InstancedGltfModelMeshDesc>({
+        gltfModels: {
+          url: options.url ?? model.url,
+          motionInstance: {
+            scale: { x: model.scale, y: model.scale, z: model.scale },
+          },
+          minimumPixelSize: model.minimumPixelSize,
+        },
+        pickable: true,
+      });
+      const modelIndex = String(models.length);
+      models.push(mesh);
+      meshes.push(mesh);
+      modelTargets.push({
+        mesh,
+        filter: ({ properties }) => properties.model === modelIndex,
+      });
+    }
+    motion = view.addMotion<SampledPositionMotionDesc>({
+      sampledPositions: {
+        objects,
+        time: Number.isNaN(time) ? undefined : time,
+        heading: group.heading,
+      },
+      targets: targets(),
+    });
+  } catch (error) {
+    for (const mesh of meshes) mesh.delete();
+    throw error;
+  }
+  models.forEach((mesh, k) => {
+    mesh.ref.on("error", (e: unknown) => {
+      if (motion.ref.destroyed) return;
+      console.warn(
+        `CZMLPlugin: ${options.url ?? group.models[k].url} did not load; its packets are drawn as points`,
+        e,
+      );
+      pointModels.add(String(k));
+      motion.update({ targets: targets() });
+    });
+  });
+  return { motion, meshes };
+}
+
 export class CZMLPlugin extends Plugin<View, ViewContext> {
   private view?: View;
   private readonly documents = new Set<CZMLDocument>();
@@ -809,8 +973,12 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
       "url" in options
         ? new URL(options.url, document.baseURI).href
         : document.baseURI;
-    const doc = new CZMLDocument(view, packets, baseUrl, (deleted) =>
-      this.documents.delete(deleted),
+    const doc = new CZMLDocument(
+      view,
+      packets,
+      baseUrl,
+      (deleted) => this.documents.delete(deleted),
+      options.model,
     );
     this.documents.add(doc);
     return doc;

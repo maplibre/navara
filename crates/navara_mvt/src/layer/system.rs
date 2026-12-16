@@ -344,6 +344,7 @@ pub fn update_mvt_layer(
         let changes_features = matches!(
             u.appearance,
             Appearance::Point(_)
+                | Appearance::Heatmap(_)
                 | Appearance::Billboard(_)
                 | Appearance::Text(_)
                 | Appearance::Polyline(_)
@@ -359,15 +360,15 @@ pub fn update_mvt_layer(
                 }
 
                 match &u.appearance {
-                    Appearance::Point(pt) => {
+                    Appearance::Point(_) | Appearance::Heatmap(_) => {
                         if let RenderableFeature::Point {
                             material,
                             transform,
                             render_info,
                             ..
                         } = f.as_mut()
+                            && material.update_from_appearance(&u.appearance, transform)
                         {
-                            material.update(pt, transform);
                             render_info.should_recalculate_height = true;
                         }
                     }

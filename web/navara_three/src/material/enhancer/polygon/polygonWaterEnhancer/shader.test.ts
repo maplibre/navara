@@ -1,34 +1,5 @@
 import { testShaderCompatibility } from "../../test-utils/shaderCompatibility";
-import {
-  POLYGON_BASE_SHADER_MARKERS,
-  createPolygonBaseEnhancer,
-} from "../polygonBaseEnhancer";
 
-import { createPolygonWaterEnhancer, type SupportedMaterial } from ".";
+import { POLYGON_WATER_SHADER_CASES } from "./shaderCases";
 
-testShaderCompatibility(
-  "polygonWaterEnhancer",
-  (material) =>
-    createPolygonWaterEnhancer(
-      createPolygonBaseEnhancer(material as SupportedMaterial),
-    ),
-  [
-    {
-      name: "With water",
-      props: {
-        water: {
-          water: true,
-        },
-      },
-    },
-    {
-      name: "Without water",
-      props: {
-        water: {
-          water: false,
-        },
-      },
-    },
-  ],
-  POLYGON_BASE_SHADER_MARKERS,
-);
+testShaderCompatibility(POLYGON_WATER_SHADER_CASES);

@@ -139,8 +139,7 @@ pub fn update_geo_json_layer(
                         render_info,
                         ..
                     } => {
-                        if let Appearance::Point(mat) = &u.appearance {
-                            material.update(mat, transform);
+                        if material.update_from_appearance(&u.appearance, transform) {
                             render_info.should_recalculate_height = true;
                         }
                     }

@@ -146,7 +146,11 @@ export class JsStyleEngine implements StyleEngine {
 
       try {
         const value = expression.evaluate(
-          { zoom: zoomValue, elevation: ctx.elevation },
+          {
+            zoom: zoomValue,
+            elevation: ctx.elevation,
+            heatmapDensity: ctx.heatmapDensity,
+          },
           feature,
         );
 

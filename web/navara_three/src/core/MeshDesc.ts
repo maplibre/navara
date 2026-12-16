@@ -3,12 +3,20 @@ import {
   headingPitchRollToFixedFrame,
   type GeodeticPlacement,
 } from "@navaramap/three-api";
-import { Euler, Matrix4, Object3D, Vector3, type Mesh } from "three";
+import {
+  Euler,
+  Matrix4,
+  Object3D,
+  Vector3,
+  type InstancedMesh,
+  type Mesh,
+} from "three";
 import invariant from "tiny-invariant";
 
 import type ThreeView from "../index";
 import { applyLitOption } from "../material";
 import type { GBufferName } from "../material/gbufferLayout";
+import { checkInstanceMotion } from "../mesh/instanceMotion";
 import type { Scenes } from "../scene";
 
 import {
@@ -18,6 +26,7 @@ import {
   type BaseDescConfigUpdate,
 } from "./BaseDesc";
 import { ConflictingTransformError } from "./errors";
+import type { MotionBinding } from "./MotionDesc";
 import type { ViewContext } from "./ViewContext";
 
 export type MeshConfig = {
@@ -275,7 +284,7 @@ export function mergeGeodetic(
  * 3. **{@link onUpdateConfig}** - Called when `handle.update()` is invoked. The base class
  *    handles `visible`, `matrix`, `matrixWorld`, `position`, `scale`, `rotation`, and `geodetic`; override to handle your
  *    custom properties. Always call `super.onUpdateConfig(updates)`.
- * 4. **{@link update}** - Optional per-frame callback for animation.
+ * 4. **{@link update}** - Optional callback before each frame that renders, for animation; it calls `requestUpdate()` to keep rendering.
  * 5. **{@link onResize}** - Optional callback when the viewport is resized.
  * 6. **{@link onDestroy}** - Called on `handle.delete()` and by `view.dispose()`. The base class removes the mesh
  *    from its parent scene. Override to dispose geometry/material resources.
@@ -474,6 +483,33 @@ export abstract class MeshDesc<
         : never;
     }
     return;
+  }
+
+  /**
+   * For a subclass that implements `MotionTarget`: throws, changing
+   * nothing, when a motion cannot move {@link motionMeshes} with `binding`
+   * (`checkInstanceMotion`). Before the mesh exists it checks nothing; the
+   * bind checks it then.
+   */
+  checkMotion(binding: MotionBinding): void {
+    const meshes = this.motionMeshes();
+    if (meshes.length > 0) checkInstanceMotion(this.ctx, meshes, binding);
+  }
+
+  /**
+   * The meshes `bindMotion` moves: `raw` when it is a mesh, otherwise the
+   * `InstancedMesh`es under it, or `raw` when it holds none. Override when
+   * `bindMotion` moves others.
+   */
+  protected motionMeshes(): Object3D[] {
+    const raw: Object3D | undefined = this.raw;
+    if (!raw) return [];
+    if ((raw as Mesh).isMesh) return [raw];
+    const instanced: Object3D[] = [];
+    raw.traverse((object) => {
+      if ((object as InstancedMesh).isInstancedMesh) instanced.push(object);
+    });
+    return instanced.length > 0 ? instanced : [raw];
   }
 
   onCreate() {
@@ -724,8 +760,11 @@ export abstract class MeshDesc<
   }
 
   /**
-   * Optional per-frame update callback.
+   * Optional update callback.
    * Override this to animate the mesh (e.g. rotation, morph targets, shader uniforms).
+   * Runs before each frame that renders: the view renders only frames that
+   * something asks for, so call `requestUpdate()` here to render the next
+   * frame too, for as long as something moves.
    * @param time - High-resolution timestamp from the main render loop (same value passed
    *   to `requestAnimationFrame`), in milliseconds.
    */

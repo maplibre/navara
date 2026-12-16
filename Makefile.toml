@@ -48,7 +48,14 @@ run_task = { name = ["bindgen-dev-rust", "bindgen-dev-rust-worker", "bindgen-dev
 [tasks.prepare]
 # Need to prepare WASM module before running `pnpm i`. To make pnpm recognize WASM modules, these have to be handled as part of pnpm workspace.
 # Builds the dev profile (quick to compile, slow to run); `cargo make build-all` builds release for timing.
-run_task = { name = ["build-dev-all", "install-deps-web"] }
+run_task = { name = ["build-dev-all", "install-deps-web", "install-test-browser"] }
+
+[tasks.install-test-browser]
+# The headless Chromium the browser tests (`pnpm test:browser`) draw in.
+# --no-remove keeps the browsers other Playwright versions on the machine use.
+script = ['''
+pnpm -C web/navara_three exec playwright install --only-shell --no-remove chromium
+''']
 
 [tasks.prepare-ci]
 # Need to prepare WASM module before running `pnpm i`. To make pnpm recognize WASM modules, these have to be handled as part of pnpm workspace.

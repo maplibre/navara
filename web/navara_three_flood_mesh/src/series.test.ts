@@ -1,10 +1,15 @@
+import v8 from "node:v8";
+import vm from "node:vm";
+
 import { DataUtils } from "three";
 import { describe, expect, it } from "vitest";
 
+import { writeFloodZarr, type FloodFrame } from "./convert/zarr";
 import { HALF_NAN, layerSize } from "./layout";
 import { sampleTimeSeriesFlood } from "./sample";
 import {
   decodeTimes,
+  LoadLedger,
   loadTimeSeriesFlood,
   loadTimeSeriesFloodWithin,
   regularAxis,
@@ -815,5 +820,138 @@ describe("loading a url whose metadata a bucket refuses", () => {
         fetch: serving(v2Store({ "0.0.0": [10, 11, 12, 13] }), 503),
       }),
     ).rejects.toThrow("503");
+  });
+});
+
+describe("the ledger of a load", () => {
+  it(
+    "peaks within 5 % of what V8 holds in array buffers after a collection at each progress report",
+    SLOW,
+    async () => {
+      v8.setFlagsFromString("--expose-gc");
+      // Frees the buffers within the collection, not on another thread after it.
+      v8.setFlagsFromString("--no-concurrent-array-buffer-sweeping");
+      const gc = vm.runInNewContext("gc") as () => void;
+      // Water spreading over a 160 × 160 grid for 40 frames, over a ground
+      // and with a flow, so the arrays over the frames outweigh the rest.
+      const size = 160;
+      const frames: FloodFrame[] = Array.from({ length: 40 }, (_, k) => {
+        const x: number[] = [];
+        const y: number[] = [];
+        for (let j = 0; j < size; j++) {
+          for (let i = 0; i < size; i++) {
+            if (Math.hypot(i - size / 2, j - size / 2) <= 10 + k * 2) {
+              x.push(i);
+              y.push(j);
+            }
+          }
+        }
+        const values = (f: (i: number) => number) =>
+          Float32Array.from(x, (_, i) => f(i));
+        return {
+          x: Int32Array.from(x),
+          y: Int32Array.from(y),
+          level: values((i) => 11 + Math.sin(i + k)),
+          properties: {
+            ground: values(() => 10),
+            flow_east: values((i) => Math.cos(i)),
+            flow_north: values((i) => Math.sin(i)),
+          },
+        };
+      });
+      const store = new Map<string, Uint8Array>();
+      await writeFloodZarr(store, {
+        grid: {
+          lngStep: 0.0001,
+          latStep: 0.0001,
+          lngOffset: 139,
+          latOffset: 35,
+        },
+        times: Float64Array.from(frames, (_, k) => k * 60),
+        frames,
+        attributes: { ground: "ground" },
+      });
+      // V8 frees the buffers of a collection after it: let the store's own
+      // garbage go before taking what it holds.
+      const settle = () => new Promise((resolve) => setTimeout(resolve, 100));
+      gc();
+      await settle();
+      gc();
+      await settle();
+      const before = process.memoryUsage().arrayBuffers;
+      let measured = 0;
+      const ledger = new LoadLedger();
+      const series = await loadTimeSeriesFloodWithin(
+        {
+          store,
+          onProgress: () => {
+            gc();
+            measured = Math.max(
+              measured,
+              process.memoryUsage().arrayBuffers - before,
+            );
+          },
+        },
+        undefined,
+        undefined,
+        ledger,
+      );
+      // Large enough that what V8 holds beside the arrays does not count.
+      expect(series.nodes.length * series.times.length * 4).toBeGreaterThan(
+        3e6,
+      );
+      expect(Math.abs(ledger.peak - measured) / measured).toBeLessThan(0.05);
+    },
+  );
+});
+
+describe("the ledger of a load without a stored distance", () => {
+  it("counts the distance measured over the cells around the water, frame by frame", async () => {
+    // Two puddles 400 cells apart on both axes: the window around them is
+    // wide, the nodes few.
+    const cells = [0, 1, 400, 401];
+    const frames: FloodFrame[] = [0, 1].map((k) => ({
+      x: Int32Array.from(cells),
+      y: Int32Array.from(cells),
+      level: Float32Array.from(cells, () => 10 + k),
+      properties: {},
+    }));
+    const store = new Map<string, Uint8Array>();
+    await writeFloodZarr(store, {
+      grid: { lngStep: 0.001, latStep: 0.001, lngOffset: 0, latOffset: 0 },
+      times: Float64Array.from([0, 3600]),
+      frames,
+      attributes: {},
+    });
+    const group = JSON.parse(new TextDecoder().decode(store.get("/zarr.json")));
+    delete group.attributes.signed_distance;
+    store.set("/zarr.json", new TextEncoder().encode(JSON.stringify(group)));
+    const ledger = new LoadLedger();
+    const series = await loadTimeSeriesFloodWithin(
+      { store },
+      undefined,
+      undefined,
+      ledger,
+    );
+    const { width, height } = series.grid;
+    // A mask, two squared distances in doubles and the result in floats.
+    expect(ledger.peak).toBeGreaterThanOrEqual(width * height * 21);
+  });
+});
+
+describe("a flow whose components name one array", () => {
+  it("loads, as each component of the same values", async () => {
+    const store = await writeRow(
+      [0, 1].map((k) => ({
+        cells: [0, 1],
+        level: [10 + k, 10],
+        properties: { flow_east: [1, 2] },
+      })),
+    );
+    const series = await loadTimeSeriesFlood({
+      store,
+      variables: { flow: ["flow_east", "flow_east"] },
+    });
+    expect(series.flow).toBeDefined();
   });
 });

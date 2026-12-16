@@ -590,15 +590,15 @@ but the render loop only renders when something requests it
 
 ```ts
 const updated = this._update(time);
-if (updated || this._renderFlag.forceUpdate || this._renderFlag.animation)
-  this._render(time);
-this._renderFlag.forceUpdate = false;   // cleared immediately, every tick
+const requested = this._renderFlag.forceUpdate;
+this._renderFlag.forceUpdate = false;   // cleared before the render
+if (updated || requested || this._renderFlag.animation) this._render(time);
 ```
 
-Setting `forceUpdate` synchronously from inside `_render()` is a no-op — it
-gets cleared on the very next line after `_render()` returns, before another
-tick can observe it. So `_scheduleDeclutterFrame(delayMs)` instead arms a
-`setTimeout` that sets the flag *later*, landing between ticks:
+A `forceUpdate` set from inside `_render()` renders the next tick, but a
+throttled pass must wait out its window and a fade must keep its cadence. So
+`_scheduleDeclutterFrame(delayMs)` arms a `setTimeout` that sets the flag
+after `delayMs`:
 
 - A `"throttled"` result schedules a retry after `remainingThrottleMs()` —
   the rest of the throttle window, not a full `MIN_INTERVAL_MS` from now.

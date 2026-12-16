@@ -3,6 +3,7 @@ import type ThreeView from "../index";
 import { EffectDescRegistry } from "./EffectDescRegistry";
 import { LightDescRegistry } from "./LightDescRegistry";
 import { MeshDescRegistry } from "./MeshDescRegistry";
+import { MotionDescRegistry } from "./MotionDescRegistry";
 import type { ViewContext } from "./ViewContext";
 // import { ResourceRegistry } from "./ResourceRegistry"; // TODO: Implement when needed
 
@@ -15,6 +16,7 @@ export class Registries {
   mesh: MeshDescRegistry;
   light: LightDescRegistry;
   effect: EffectDescRegistry;
+  motion: MotionDescRegistry;
   // resource: ResourceRegistry; // TODO: Implement when needed
   // pass: PassRegistry; // TODO: Implement when needed
   // material: MaterialRegistry; // TODO: Implement when needed
@@ -24,6 +26,7 @@ export class Registries {
     this.mesh = new MeshDescRegistry(view, ctx);
     this.light = new LightDescRegistry(view, ctx);
     this.effect = new EffectDescRegistry(view, ctx);
+    this.motion = new MotionDescRegistry(view, ctx);
   }
 
   /**
@@ -43,6 +46,10 @@ export class Registries {
         registeredCount: this.effect.size(),
         types: this.effect.getRegisteredTypes(),
       },
+      motion: {
+        registeredCount: this.motion.size(),
+        types: this.motion.getRegisteredTypes(),
+      },
       // TODO: Add other registries when implemented
     };
   }
@@ -54,6 +61,7 @@ export class Registries {
     this.mesh.clear();
     this.light.clear();
     this.effect.clear();
+    this.motion.clear();
     // TODO: Clear other registries when implemented
   }
 }

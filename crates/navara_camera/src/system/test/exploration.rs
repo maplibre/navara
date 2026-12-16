@@ -4,11 +4,13 @@
 //!
 //! The inputs are what a page sends: wheel events, one at a time or a frame
 //! or a few apart while the zoom of the one before still moves the camera, a
-//! held right drag, a left drag (spin), two fingers down that swipe in
-//! parallel, pinch or stay still for a frame (touch gestures come only past a
-//! threshold), `moveCamera` translations, `setCamera`, `flyTo` (at once or
-//! animated), `lookAt`, `rotateAroundAxis` with and without an axis, a follow
-//! that looks at its target and ends, and `enableCollisionDetection`
+//! pause past the spin inertia with buttons or fingers still down, a held
+//! right drag, a left drag (spin), two fingers down that swipe in
+//! parallel, pinch (also until they pass each other, which the touch input
+//! may read as a twist) or stay still for a frame (touch gestures come only
+//! past a threshold), `moveCamera` translations, `setCamera`, `flyTo` (at
+//! once or animated), `lookAt`, `rotateAroundAxis` with and without an axis,
+//! a follow that looks at its target and ends, and `enableCollisionDetection`
 //! switched off or on, also during a zoom, or off for a dive of 8 fast
 //! notches through the surface ahead. A wheel event, a pinch move, the
 //! mouse-down and the touch start carry the point the frontend's cache
@@ -21,19 +23,29 @@
 //! (`Core.needsGestureSample`). As the engine's input layer does
 //! (`Core.input`), the first button or finger down starts a gesture with its
 //! point, and a gesture move's point takes it again. The frontend measures
-//! the ellipsoid, terrain 30 m above it, or the ellipsoid and a facade
-//! ahead of the start, which a view looking above the horizon meets too.
-//! Cases start above and below the ellipsoid, looking below and above the
-//! horizon.
+//! the ellipsoid, terrain 30 m above it, the ellipsoid and a facade ahead
+//! of the start, which a view looking above the horizon meets too, or the
+//! sea floor 3,500 m below the ellipsoid, the only surface there, whose
+//! height the engine knows under the camera (`CameraGround`). Cases start
+//! above and below the ellipsoid, near the sea floor, looking below and
+//! above the horizon.
 //!
 //! Rules, each failure message starting with its name:
 //!
 //! - `floor`: the camera never goes under `minimum_camera_radius()`.
 //! - `zoom_never_passes_the_surface`: a frame that only zooms (the camera
 //!   turns by less than 1e-6 rad, no translation runs, no camera event or
-//!   flight moves it) and starts above the ellipsoid ends above it, unless a
-//!   wheel or pinch input sent without collision detection still moves the
-//!   camera.
+//!   flight moves it) and starts above the surface the engine knows (the
+//!   sea floor, else the ellipsoid) ends above it, unless a wheel or pinch
+//!   input sent without collision detection still moves the camera.
+//! - `zoom_scales_with_the_ground`: over the sea floor, with collision
+//!   detection, a wheel input that left the engine no point moves the
+//!   camera (its zoom step) by at most half the distance to the floor along
+//!   the view ray toward it, and at most that distance away from it;
+//!   straight down when the ray misses the floor, a zoom-in, moving away
+//!   from it, by at most half of that distance or 10 m, whichever is
+//!   larger. The depth below the ellipsoid, and the 10 m least step of a
+//!   camera below the surface, do not scale it.
 //! - `pivot_on_view_ray`: from its first tilt frame until the drag or the two
 //!   fingers end, a tilt gesture turns around one point, which stays on the
 //!   view ray through frames without movement and through zoom, within 1e-6
@@ -44,10 +56,14 @@
 //!   new one.
 //! - `pivot_near`: a gesture's point the engine takes itself because nothing
 //!   was measured (`CameraController::gesture_anchor` set in a frame) lies
-//!   where the view ray meets the ellipsoid from above, as far along the ray
-//!   as the surface is straight down when the ray misses the globe, or from
-//!   below within ten times the depth (the distance zoom scales with), never
-//!   where the ray leaves the globe on its far side. Without collision
+//!   where the view ray meets the surface the engine knows (the sea floor,
+//!   else the ellipsoid) from above, as far along the ray as the surface is
+//!   straight down when the ray misses it, or from below within ten times
+//!   the depth (the distance zoom scales with), never where the ray leaves
+//!   it on its far side; within 0.1% over the sea floor, a level surface
+//!   there. With collision detection, a camera less than the near plane
+//!   distance above the sea floor counts as that high, as the camera shown
+//!   stands. Without collision
 //!   detection, below a surface the camera passed (the point
 //!   `step_after_passing_a_surface` holds), it lies as far along the ray as
 //!   the distance back to that point, at least 10 m. Not checked in a frame
@@ -64,9 +80,28 @@
 //!   (within 0.1%), also with a surface measured ahead.
 //! - `passed_surface_measured_since_a_move`: the surface the engine holds
 //!   behind the camera (`CameraController::surface_behind`) is a point the
-//!   frontend sent since the last translation, camera event or flight.
+//!   frontend sent since the last translation, camera event or flight that
+//!   moved the camera; a translation step the engine refuses at the floor
+//!   or beyond the maximum zoom distance moves nothing.
 //! - `settled`: once the input stops and the inertia ends, the camera stays
 //!   still.
+//! - `gesture_motion_ends_at_rest`: a frame without drag or tilt input that
+//!   leaves no inertia (spin, zoom or translation) running ends any gesture
+//!   motion (`CameraController::gesture_moving`), buttons or fingers down or
+//!   not.
+//! - `gesture_motion_holds_every_turn`: a frame whose drag or tilt input
+//!   turns the camera (a mouse drag, or a two-finger swipe or twist the
+//!   touch input reads) ends within a motion, unless a wheel event or a
+//!   programmatic move came in it, whatever the spin inertia's duration:
+//!   cases run with the default 500 ms, 30 ms, one frame or 10 ms.
+//! - `gesture_motion_ends_on_a_wheel_or_a_programmatic_move`: a frame that
+//!   carries a wheel event, or that a translation, a camera event other than
+//!   a drag or a follow switched off, or a flight moved the camera in, ends
+//!   with none. Switching follow off moves nothing itself: the spin inertia
+//!   a drag left, which follow mode holds still, turns the camera on.
+//! - `gesture_motion_starts_with_a_turn`: a motion starts only at the end of
+//!   a frame with drag or tilt input, or one whose spin inertia, which only
+//!   a drag or a tilt sets, still turns the camera.
 //!
 //! The fixed counterexamples are tests in `regressions.rs`.
 //!
@@ -103,7 +138,12 @@ enum Start {
     /// 2,000 m below the ellipsoid with `minimumZoomDistance` raised to
     /// 300 m below the camera.
     AboveFloor,
+    /// `above` meters over the sea floor ([`SEA_FLOOR`]) at `pitch`.
+    OverTheSeaFloor { above: f64, pitch: f64 },
 }
+
+/// The sea floor of [`Surface::SeaFloor`], 3,500 m below the ellipsoid.
+const SEA_FLOOR: f64 = -3500.;
 
 /// What the frontend measures at the center of the view.
 #[derive(Clone, Copy, Debug)]
@@ -115,6 +155,9 @@ enum Surface {
     /// The ellipsoid and a vertical facade this many meters ahead of the
     /// start, facing the camera, standing on the ellipsoid.
     Facade(f64),
+    /// Terrain [`SEA_FLOOR`] meters above the ellipsoid everywhere, and
+    /// nothing above it; the engine knows its height under the camera.
+    SeaFloor,
 }
 
 /// A pose `setCamera` places the camera at, over the start's place.
@@ -157,6 +200,8 @@ enum Step {
         gap: u8,
     },
     Frames(u8),
+    /// 35 frames, past the spin inertia, with whatever is held still held.
+    Pause,
     /// The right button held (pressed first if it is not, with the cache's
     /// sample) and the mouse moved by `dy` pixels this frame.
     MouseTilt(i8),
@@ -166,6 +211,10 @@ enum Step {
     TouchSwipe(i8),
     /// The two fingers moving apart (`dx` > 0) or together.
     TouchPinch(i8),
+    /// Two fingers down (put down first if they are not) pinched toward each
+    /// other, [`Step::TouchPinch`] by 15 px a frame, until they pass each
+    /// other or meet.
+    PinchPast,
     /// The two fingers down without moving this frame.
     TouchGap,
     TouchEnd,
@@ -259,10 +308,12 @@ fn generate_step() -> impl Strategy<Value = Step> {
         4 => (prop::sample::select(vec![-1000., -100., 100.]), 2u8..8, 1u8..4)
             .prop_map(|(delta, count, gap)| Step::WheelBurst { delta, count, gap }),
         3 => (1u8..20).prop_map(Step::Frames),
+        1 => Just(Step::Pause),
         4 => prop::sample::select(vec![-10i8, -5, 5, 10]).prop_map(Step::MouseTilt),
         1 => Just(Step::MouseRelease),
         4 => prop::sample::select(vec![-20i8, -10, 10, 20]).prop_map(Step::TouchSwipe),
         3 => prop::sample::select(vec![-15i8, 15]).prop_map(Step::TouchPinch),
+        1 => Just(Step::PinchPast),
         3 => Just(Step::TouchGap),
         1 => Just(Step::TouchEnd),
         1 => (any::<bool>(), prop::sample::select(vec![50u16, 500]))
@@ -290,29 +341,57 @@ fn generate_step() -> impl Strategy<Value = Step> {
     ]
 }
 
+/// The default spin inertia (`spinDuration`), in ms.
+const DEFAULT_SPIN_DURATION: f32 = 500.;
+
+/// The spin inertia a case runs with (ms): the default, two frames, one
+/// frame, or less.
+fn generate_spin_duration() -> impl Strategy<Value = f32> {
+    prop_oneof![
+        3 => Just(DEFAULT_SPIN_DURATION),
+        1 => Just(30.),
+        1 => Just(FRAME as f32),
+        1 => Just(10.),
+    ]
+}
+
 fn generate_start() -> impl Strategy<Value = (Start, Surface, bool)> {
     let above = |height, pitch| Just(Start::Above { height, pitch });
     let below = |depth, pitch| Just(Start::Below { depth, pitch });
-    (
-        prop_oneof![
-            3 => above(3., -41.),
-            3 => above(8., -41.),
-            1 => above(30., -41.),
-            1 => above(2000., -41.),
-            2 => above(8., 20.),
-            1 => above(2000., 10.),
-            1 => below(30., -41.),
-            1 => below(2000., -41.),
-            1 => below(30., 20.),
-            4 => Just(Start::AboveFloor),
-        ],
-        prop_oneof![
-            3 => Just(Surface::Ellipsoid),
-            1 => Just(Surface::Raised(30.)),
-            3 => Just(Surface::Facade(30.)),
-        ],
-        any::<bool>(),
-    )
+    let over_the_sea_floor = |above, pitch| Just(Start::OverTheSeaFloor { above, pitch });
+    prop_oneof![
+        8 => (
+            prop_oneof![
+                3 => above(3., -41.),
+                3 => above(8., -41.),
+                1 => above(30., -41.),
+                1 => above(2000., -41.),
+                2 => above(8., 20.),
+                1 => above(2000., 10.),
+                1 => below(30., -41.),
+                1 => below(2000., -41.),
+                1 => below(30., 20.),
+                4 => Just(Start::AboveFloor),
+            ],
+            prop_oneof![
+                3 => Just(Surface::Ellipsoid),
+                1 => Just(Surface::Raised(30.)),
+                3 => Just(Surface::Facade(30.)),
+                1 => Just(Surface::SeaFloor),
+            ],
+            any::<bool>(),
+        ),
+        // Near the sea floor, below the ellipsoid.
+        4 => (
+            prop_oneof![
+                1 => over_the_sea_floor(8., -41.),
+                1 => over_the_sea_floor(30., 20.),
+            ],
+            Just(Surface::SeaFloor),
+            // `zoom_scales_with_the_ground` checks with collision detection.
+            prop_oneof![3 => Just(true), 1 => Just(false)],
+        ),
+    ]
 }
 
 /// Declares [`Reach`] with one flag per state and its names.
@@ -387,6 +466,27 @@ reach_states! {
     /// A left drag that turned the camera.
     spin_drag,
     at_floor,
+    /// `zoom_scales_with_the_ground` checked a zoom-in.
+    zoom_in_checked_over_the_sea_floor,
+    /// `zoom_scales_with_the_ground` checked a zoom-out.
+    zoom_out_checked_over_the_sea_floor,
+    /// `pivot_near` checked a point taken over the sea floor.
+    gesture_over_the_sea_floor,
+    /// A pinch frame that kept a gesture motion.
+    motion_kept_through_a_pinch,
+    /// A pinch the touch input read as a twist, which turned the camera.
+    twist_read_from_a_pinch,
+    /// A wheel event that ended a gesture motion.
+    motion_ended_by_a_wheel,
+    /// A translation, camera event or flight that ended a gesture motion.
+    motion_ended_by_a_programmatic_move,
+    /// A gesture motion that ended at rest with a button or finger down.
+    motion_ended_at_rest_while_held,
+    /// A drag or tilt frame held with a spin inertia no longer than a frame.
+    turn_held_with_a_short_spin,
+    /// A gesture motion with a spin inertia no longer than a frame came to
+    /// rest.
+    rest_after_a_short_spin,
 }
 
 /// The frontend's terrain sample cache, `TerrainSampleCache.get` in
@@ -428,10 +528,11 @@ impl Frontend {
                 let ahead = (start.forward() - up * start.forward().dot(up)).normalize();
                 Some((start.translation + ahead * distance, -ahead))
             }
-            Surface::Ellipsoid | Surface::Raised(_) => None,
+            Surface::Ellipsoid | Surface::Raised(_) | Surface::SeaFloor => None,
         };
         let terrain = match surface {
             Surface::Raised(height) => height,
+            Surface::SeaFloor => SEA_FLOOR,
             Surface::Ellipsoid | Surface::Facade(_) => 0.,
         };
         Self {
@@ -533,6 +634,9 @@ struct ZoomInFlight {
 struct Explorer {
     rig: ZoomRig,
     frontend: Frontend,
+    /// The height of the ground the engine knows under the camera: the sea
+    /// floor; `None` where it knows none.
+    ground: Option<f64>,
     mouse_held: bool,
     fingers: Option<[Vec2; 2]>,
     /// The point the tilt gesture in progress took at its first tilt frame,
@@ -558,11 +662,23 @@ struct Explorer {
     /// The camera event of this frame is a left-button drag, the user's
     /// input rather than a programmatic move.
     spin: bool,
+    /// This frame carries a wheel event.
+    wheel_in_frame: bool,
+    /// The camera event of this frame switches follow off.
+    follow_off: bool,
+    /// This frame carries drag or tilt input that turns the camera: a mouse
+    /// drag, or a swipe or twist written as the touch input reads it.
+    turn_in_frame: bool,
+    /// This frame moves two fingers, which the touch input may read as a
+    /// swipe that turns the camera.
+    touch_turn_in_frame: bool,
+    /// How the `gesture_motion_*` rules read the last frame's input.
+    last_turn: TurnInput,
     reach: Reach,
 }
 
 impl Explorer {
-    fn new(start: Start, surface: Surface, collision: bool) -> Self {
+    fn new(start: Start, surface: Surface, collision: bool, spin_duration: f32) -> Self {
         let mut rig = match start {
             Start::Above { height, pitch } => ZoomRig::over_tokyo_bay_at(height, pitch),
             Start::Below { depth, pitch } => ZoomRig::under_tokyo_bay(depth, pitch),
@@ -572,13 +688,32 @@ impl Explorer {
                 rig.controller().minimum_zoom_distance = radius - 300.;
                 rig
             }
+            Start::OverTheSeaFloor { above, pitch } => {
+                ZoomRig::under_tokyo_bay(-SEA_FLOOR - above, pitch)
+            }
         };
         rig.app.add_plugins(navara_input::InputPlugin);
         rig.controller().enable_collision_detection = collision;
+        rig.controller().spin_duration = spin_duration;
+        // The sampler of the tile crate, between the camera's step and its
+        // frustum, without the lift.
+        let ground = matches!(surface, Surface::SeaFloor).then_some(SEA_FLOOR);
+        if let Some(height) = ground {
+            rig.app
+                .insert_resource(super::collision::Ground::Flat(height))
+                .add_systems(
+                    bevy_app::Update,
+                    super::collision::mock_ground
+                        .after(update)
+                        .before(update_frustum),
+                );
+            rig.frame(FRAME);
+        }
         let frontend = Frontend::new(surface, &rig.camera());
         Self {
             rig,
             frontend,
+            ground,
             mouse_held: false,
             fingers: None,
             pivot: None,
@@ -591,8 +726,22 @@ impl Explorer {
             left_held: false,
             camera_event: false,
             spin: false,
+            wheel_in_frame: false,
+            follow_off: false,
+            turn_in_frame: false,
+            touch_turn_in_frame: false,
+            last_turn: TurnInput::default(),
             reach: Reach::default(),
         }
+    }
+
+    /// The last control the touch input read from the fingers in the frame
+    /// just run. It leaves out one the explorer writes itself before a frame
+    /// ([`Nudge::Twist`], [`Nudge::DoubleSwipe`]) and one a flight frame left
+    /// for the camera to read in the next.
+    fn touch_read(&self) -> Option<&TouchControl> {
+        let controls = self.rig.app.world().resource::<Messages<TouchControl>>();
+        controls.iter_current_update_messages().last()
     }
 
     fn orbit(&mut self) -> Orbit {
@@ -620,6 +769,24 @@ impl Explorer {
         let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
         let inertia = inertias.single(self.rig.app.world()).expect("one camera");
         inertia.translate != Vec3::ZERO
+    }
+
+    /// Whether the engine may have refused the step of the translation left
+    /// to run in the frame that ended at `camera`: a step that would end
+    /// under the floor without rising, or beyond the maximum zoom distance,
+    /// leaves the camera where the frame's turn put it. A step is no longer
+    /// than the translation, so a refused one leaves the camera within the
+    /// translation's length of either bound.
+    fn translation_refusable(&mut self, camera: &Transform) -> bool {
+        let length = {
+            let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+            let inertia = inertias.single(self.rig.app.world()).expect("one camera");
+            inertia.translate.length()
+        };
+        let controller = self.rig.controller();
+        let radius = camera.translation.length();
+        radius - controller.minimum_camera_radius() <= length
+            || radius + length >= controller.maximum_zoom_distance
     }
 
     fn zooming(&mut self) -> bool {
@@ -740,6 +907,7 @@ impl Explorer {
                     .app
                     .world_mut()
                     .write_message(TouchControl { gesture, delta });
+                self.turn_in_frame = true;
                 self.frame(true)
             }
             Nudge::Tilt(amount) => {
@@ -770,7 +938,26 @@ impl Explorer {
                 return None;
             }
         }
-        expected_ellipsoid_pivot_distance(camera)
+        let Some(ground) = self.ground else {
+            return expected_ellipsoid_pivot_distance(camera);
+        };
+        let depth = ground - height_of(camera);
+        // The camera shown stands at least the near plane distance above
+        // the ground, lifted; this rig runs without the lift.
+        let seen = if self.collision() {
+            let near = self.rig.near();
+            if depth > -near {
+                if depth >= 0. {
+                    return None;
+                }
+                raised_along_normal(camera, depth + near)
+            } else {
+                *camera
+            }
+        } else {
+            *camera
+        };
+        expected_pivot_distance_over(&seen, ground)
     }
 
     /// A right-button tilt of `dy` for a frame, pressing the button first.
@@ -784,6 +971,7 @@ impl Explorer {
         self.rig.app.world_mut().write_message(MouseMotion {
             delta: [0., dy].into(),
         });
+        self.turn_in_frame = true;
         self.frame(true)
     }
 
@@ -798,6 +986,7 @@ impl Explorer {
         self.rig.app.world_mut().write_message(MouseMotion {
             delta: [dx, 0.].into(),
         });
+        self.turn_in_frame = true;
         if self.mouse_held {
             // With the right button held too the drag tilts.
             return self.frame(true);
@@ -839,6 +1028,11 @@ impl Explorer {
         let translating = self.translating();
         let camera_event = std::mem::take(&mut self.camera_event);
         let spin = std::mem::take(&mut self.spin);
+        let wheel = std::mem::take(&mut self.wheel_in_frame);
+        let follow_off = std::mem::take(&mut self.follow_off);
+        let turn = std::mem::take(&mut self.turn_in_frame);
+        let touch_turn = std::mem::take(&mut self.touch_turn_in_frame);
+        let motion_before = self.rig.controller().gesture_moving;
         let flying = self.flying();
         let event = camera_event || flying;
         self.rig.frame(FRAME);
@@ -847,12 +1041,35 @@ impl Explorer {
         let camera = self.rig.camera();
         // The engine counts a programmatic move that changed the pose: a
         // flight, a camera event other than a drag (the user's input), or a
-        // translation no zoom or drag stopped before it ran.
+        // translation no zoom or drag stopped before it ran. It refuses a
+        // translation's step that would end under the floor or beyond the
+        // maximum zoom distance, and the camera then moves only by the turn
+        // of the same frame, which the explorer cannot tell from the step:
+        // within the translation's length of either bound, the translation
+        // may have moved the camera or not.
         let translation_moved = translation && self.translation_left();
         let camera_moved = camera != before;
-        self.moved_in_frame =
-            flying || camera_moved && (translation_moved || (camera_event && !spin));
-        self.follow_pass(&before, &camera, self.moved_in_frame);
+        let other_move = flying || camera_moved && camera_event && !spin;
+        let translation_counts =
+            camera_moved && translation_moved && !self.translation_refusable(&camera);
+        let surely_moved = other_move || translation_counts;
+        self.moved_in_frame = other_move || camera_moved && translation_moved;
+        let moved = surely_moved && !follow_off;
+        // Two fingers the touch input reads as a swipe in parallel or a
+        // twist tilt the camera, whatever the step meant.
+        let touch_tilt = matches!(
+            self.touch_read().map(|control| control.gesture),
+            Some(navara_input::TouchGesture::DoubleSwipe | navara_input::TouchGesture::Rotate)
+        );
+        let tilt = tilt || touch_tilt;
+        // A flight ignores the input of its frames.
+        let turned = (turn || touch_tilt) && !flying;
+        self.last_turn = TurnInput {
+            turned,
+            sent: turned || touch_turn,
+        };
+        self.check_gesture_motion(motion_before, wheel, moved, turned, self.last_turn.sent)?;
+        self.follow_pass(&before, &camera, (surely_moved, self.moved_in_frame));
         if let Some(point) = self.rig.controller().surface_behind
             && !self.sent_since_move.contains(&point)
         {
@@ -880,6 +1097,7 @@ impl Explorer {
             if let Some(expected) = expected {
                 let wrong = match expected {
                     Expected::Exactly(d) => (distance - d).abs() > 1e-6 * d.max(1.),
+                    Expected::Within(d) => (distance - d).abs() > 1e-3 * d + 0.01,
                     Expected::AtMost(d) => distance > d,
                 };
                 if wrong {
@@ -888,7 +1106,9 @@ impl Explorer {
                     ));
                 }
             }
-            if !above_ellipsoid(before.translation) {
+            if self.ground.is_some() {
+                self.reach.gesture_over_the_sea_floor = true;
+            } else if !above_ellipsoid(before.translation) {
                 self.reach.gesture_from_below = true;
             } else if view_ray_hit(&before).is_none() {
                 self.reach.gesture_looking_above_the_horizon = true;
@@ -923,16 +1143,102 @@ impl Explorer {
         Ok(())
     }
 
+    /// The `gesture_motion_*` rules over the frame that started with the
+    /// motion `before`; `wheel` when it carried a wheel event, `moved` when a
+    /// programmatic move surely moved the camera in it (see
+    /// [`Self::translation_refusable`]), `turned` when its drag or tilt input
+    /// turned the camera, and `turn_sent` when it carried any drag or tilt
+    /// input, also two fingers the touch input may not read as one.
+    fn check_gesture_motion(
+        &mut self,
+        before: bool,
+        wheel: bool,
+        moved: bool,
+        turned: bool,
+        turn_sent: bool,
+    ) -> Result<(), String> {
+        let motion = self.rig.controller().gesture_moving;
+        let (zoom_time, translate_time, spin_time) = self.inertia_times();
+        let controller = self.rig.controller();
+        let inertia_left = spin_time < controller.spin_duration
+            || zoom_time < controller.zoom_inertia_duration()
+            || translate_time < controller.translate_duration;
+        let spin_duration = controller.spin_duration;
+        let short_spin = f64::from(spin_duration) <= FRAME;
+        let held = self.held();
+        if motion && !inertia_left && !turn_sent {
+            return Err(
+                "gesture_motion_ends_at_rest: a motion after a frame without input and no inertia left"
+                    .into(),
+            );
+        }
+        if turned && !wheel && !moved && !motion {
+            return Err(format!(
+                "gesture_motion_holds_every_turn: a drag or tilt frame without a motion, spin inertia {spin_duration} ms"
+            ));
+        }
+        if turned && motion && short_spin {
+            self.reach.turn_held_with_a_short_spin = true;
+        }
+        if motion && (wheel || moved) {
+            return Err(format!(
+                "gesture_motion_ends_on_a_wheel_or_a_programmatic_move: a motion after a frame with {}",
+                if wheel {
+                    "a wheel event"
+                } else {
+                    "a programmatic move"
+                }
+            ));
+        }
+        match (before, motion) {
+            (false, true) => {
+                let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+                let inertia = inertias.single(self.rig.app.world()).expect("one camera");
+                let spinning = inertia.spin != Vec3::ZERO && inertia.spin_time < spin_duration;
+                if !turn_sent && !spinning {
+                    return Err(
+                        "gesture_motion_starts_with_a_turn: a motion started without a turn".into(),
+                    );
+                }
+            }
+            (true, false) => {
+                if wheel {
+                    self.reach.motion_ended_by_a_wheel = true;
+                } else if moved {
+                    self.reach.motion_ended_by_a_programmatic_move = true;
+                } else if !inertia_left {
+                    self.reach.motion_ended_at_rest_while_held |= held;
+                    self.reach.rest_after_a_short_spin |= short_spin;
+                }
+            }
+            // A zoom that started this frame without a wheel: a pinch.
+            (true, true) if !wheel && zoom_time <= 1.01 * FRAME as f32 => {
+                self.reach.motion_kept_through_a_pinch = true;
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
     /// Notes the point the frontend last measured once a zoom without
     /// collision detection carries the camera past it along the view ray,
     /// and forgets it once it leaves the view ray behind the camera or a
-    /// translation, camera event or flight moves the camera.
-    fn follow_pass(&mut self, before: &Transform, after: &Transform, moved: bool) {
-        if moved {
+    /// translation, camera event or flight may have moved the camera
+    /// (`moved` as (surely, maybe), see [`Self::translation_refusable`]).
+    fn follow_pass(
+        &mut self,
+        before: &Transform,
+        after: &Transform,
+        (surely_moved, maybe_moved): (bool, bool),
+    ) {
+        if maybe_moved {
             // The engine takes no point measured before a programmatic move.
             self.passed = None;
             self.last_point = None;
-            self.sent_since_move.clear();
+            // It keeps a point sent before a translation it refused.
+            if surely_moved {
+                self.sent_since_move.clear();
+            }
             return;
         }
         if self
@@ -963,13 +1269,14 @@ impl Explorer {
     ) -> Result<(), String> {
         let zoom = self.zoom;
         let zoom_only = !translated && before.rotation.angle_between(after.rotation) < 1e-6;
-        if zoom_only && !zoom.without_collision && above_ellipsoid(before.translation) {
-            let surface = view_ray_hit(before).unwrap_or_else(|| distance_down(before));
+        let ground = self.ground.unwrap_or(0.);
+        if zoom_only && !zoom.without_collision && above_raised(before.translation, ground) {
+            let surface = raised_hit(before, ground).unwrap_or_else(|| height_of(before) - ground);
             if surface < NEAR_SURFACE {
                 self.reach.wheel_near_surface_checked |= zoom.wheel;
                 self.reach.pinch_near_surface_checked |= zoom.pinch;
             }
-            if !above_ellipsoid(after.translation) {
+            if !above_raised(after.translation, ground) {
                 let input = match (zoom.wheel, zoom.pinch) {
                     (true, true) => "a wheel and a pinch",
                     (false, true) => "a pinch",
@@ -977,7 +1284,7 @@ impl Explorer {
                     (false, false) => "a frame without zoom input",
                 };
                 return Err(format!(
-                    "zoom_never_passes_the_surface: {input} took the camera below the ellipsoid"
+                    "zoom_never_passes_the_surface: {input} took the camera below the surface {ground} m above the ellipsoid"
                 ));
             }
         }
@@ -999,9 +1306,63 @@ impl Explorer {
         }
         self.zoom_input(false);
         let passed = self.passed_before_zoom();
+        let before = self.rig.camera();
+        let unmeasured = self.rig.controller().terrain_sample.is_none();
+        let applies = !self.flying() && !self.rig.controller().enable_follow;
         self.rig.send_wheel(delta);
+        self.wheel_in_frame = true;
         self.frame(false)?;
+        if let Some(ground) = self.ground
+            && unmeasured
+            && applies
+            && self.collision()
+        {
+            self.check_ground_step(&before, ground, delta)?;
+        }
         self.check_passed_step(passed, Some(delta))
+    }
+
+    /// `zoom_scales_with_the_ground` for the wheel input of `delta` sent
+    /// from `before`.
+    fn check_ground_step(
+        &mut self,
+        before: &Transform,
+        ground: f64,
+        delta: f32,
+    ) -> Result<(), String> {
+        let near = self.rig.near();
+        let above = height_of(before) - ground;
+        let seen = if above < near {
+            raised_along_normal(before, near - above)
+        } else {
+            *before
+        };
+        // Looking past the floor, a zoom-in moves away from it, as far as
+        // from at least 10 m above it.
+        let distance = match raised_hit(&seen, ground) {
+            Some(ahead) => ahead,
+            None if delta < 0. => (height_of(&seen) - ground).max(PASS_THROUGH_MIN_DISTANCE),
+            None => height_of(&seen) - ground,
+        };
+        let step = {
+            let mut inertias = self.rig.app.world_mut().query::<&CameraInertia>();
+            inertias
+                .single(self.rig.app.world())
+                .expect("one camera")
+                .zoom
+        };
+        let (limit, reach) = if delta < 0. {
+            (0.5, &mut self.reach.zoom_in_checked_over_the_sea_floor)
+        } else {
+            (1., &mut self.reach.zoom_out_checked_over_the_sea_floor)
+        };
+        *reach = true;
+        if step.abs() > limit * distance * 1.001 + 0.01 {
+            return Err(format!(
+                "zoom_scales_with_the_ground: a wheel input of {delta} with nothing measured set a step of {step} m, {distance} m from the sea floor"
+            ));
+        }
+        Ok(())
     }
 
     /// Before a zoom input, with its sample sent: the distance back to the
@@ -1033,20 +1394,17 @@ impl Explorer {
         };
         let delta = match wheel {
             Some(delta) => delta,
-            None => {
-                let controls = self.rig.app.world().resource::<Messages<TouchControl>>();
-                match controls.iter_current_update_messages().last() {
-                    Some(control)
-                        if matches!(
-                            control.gesture,
-                            navara_input::TouchGesture::Pinch | navara_input::TouchGesture::Spread
-                        ) =>
-                    {
-                        control.delta.x as f32
-                    }
-                    _ => return Ok(()),
+            None => match self.touch_read() {
+                Some(control)
+                    if matches!(
+                        control.gesture,
+                        navara_input::TouchGesture::Pinch | navara_input::TouchGesture::Spread
+                    ) =>
+                {
+                    control.delta.x as f32
                 }
-            }
+                _ => return Ok(()),
+            },
         };
         let zoom_speed = self.rig.controller().zoom_speed;
         let scale = back.max(PASS_THROUGH_MIN_DISTANCE);
@@ -1081,6 +1439,7 @@ impl Explorer {
             self.reach.camera_event_in_gesture = true;
         }
         self.camera_event = true;
+        self.follow_off = matches!(event, CameraEvent::Follow { enabled: false, .. });
         self.rig.app.world_mut().write_message(event);
         self.frame(false)
     }
@@ -1112,6 +1471,11 @@ impl Explorer {
             }
             Step::Frames(n) => {
                 for _ in 0..n {
+                    self.frame(false)?;
+                }
+            }
+            Step::Pause => {
+                for _ in 0..35 {
                     self.frame(false)?;
                 }
             }
@@ -1211,6 +1575,7 @@ impl Explorer {
                 }
                 self.fingers = Some(fingers);
                 self.touch(navara_input::TouchState::Move, fingers);
+                self.touch_turn_in_frame = true;
                 self.frame(true)?;
             }
             Step::TouchPinch(dx) => {
@@ -1223,14 +1588,30 @@ impl Explorer {
                 self.fingers = Some(fingers);
                 // A pinch move carries the zoom's sample, unless a flight
                 // moves the camera.
-                if !self.flying() {
+                let flying = self.flying();
+                if !flying {
                     self.send_sample(Sample::Cached, false);
                 }
                 self.zoom_input(true);
                 let passed = self.passed_before_zoom();
                 self.touch(navara_input::TouchState::Move, fingers);
                 self.frame(false)?;
+                if !flying
+                    && self.touch_read().map(|control| control.gesture)
+                        == Some(navara_input::TouchGesture::Rotate)
+                {
+                    self.reach.twist_read_from_a_pinch = true;
+                }
                 self.check_passed_step(passed, None)?;
+            }
+            Step::PinchPast => {
+                let [a, b] = self.fingers_down()?;
+                let start = b.x - a.x;
+                // A pinch of `dx` changes the distance between them by `2 dx`.
+                let dx = if start > 0. { -15 } else { 15 };
+                while self.fingers.is_some_and(|[a, b]| (b.x - a.x) * start > 0.) {
+                    self.step(Step::TouchPinch(dx))?;
+                }
             }
             Step::TouchGap => {
                 self.fingers_down()?;
@@ -1307,6 +1688,16 @@ impl Explorer {
     }
 }
 
+/// The drag or tilt input of a frame, as the `gesture_motion_*` rules read
+/// it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct TurnInput {
+    /// It turned the camera.
+    turned: bool,
+    /// Some was sent, also two fingers the touch input may not read as one.
+    sent: bool,
+}
+
 /// What came between the pass of a surface and a check of
 /// `step_after_passing_a_surface`.
 #[derive(Clone, Copy, Default)]
@@ -1356,7 +1747,53 @@ fn pose_event(pose: Pose) -> CameraEvent {
 #[derive(Debug)]
 enum Expected {
     Exactly(f64),
+    /// Within 0.1% and 1 cm: the level ground the engine measures to lies
+    /// within millimeters of the raised ellipsoid that stands for it here.
+    Within(f64),
     AtMost(f64),
+}
+
+/// The height of `camera` above the ellipsoid.
+fn height_of(camera: &Transform) -> f64 {
+    vec3_to_xyz(camera.translation)
+        .to_lle(WGS84_64)
+        .height
+        .val()
+}
+
+/// `camera` moved `by` meters up its local vertical.
+fn raised_along_normal(camera: &Transform, by: f64) -> Transform {
+    let lle = vec3_to_xyz(camera.translation).to_lle(WGS84_64);
+    let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(lle));
+    Transform {
+        translation: camera.translation + up * by,
+        ..*camera
+    }
+}
+
+/// Whether `point` lies outside the ellipsoid raised by `raise` meters.
+fn above_raised(point: Vec3, raise: f64) -> bool {
+    let p = point / Vec3::new(WGS84_A + raise, WGS84_A + raise, WGS84_B + raise);
+    p.dot(p) > 1.
+}
+
+/// Distance along the view ray of `camera` to the ellipsoid raised by
+/// `raise` meters, when the ray meets it ahead from above.
+fn raised_hit(camera: &Transform, raise: f64) -> Option<f64> {
+    line_raised_ellipsoid_crossings(camera.translation, camera.forward(), raise)
+        .map(|(near, _)| near)
+        .filter(|near| *near > 0.)
+}
+
+/// [`expected_ellipsoid_pivot_distance`] over the ground `ground` meters
+/// above the ellipsoid, level there.
+fn expected_pivot_distance_over(camera: &Transform, ground: f64) -> Option<Expected> {
+    let above = height_of(camera) - ground;
+    if above > 0. {
+        let distance = raised_hit(camera, ground).unwrap_or(above);
+        return Some(Expected::Within(distance));
+    }
+    Some(Expected::AtMost(10.1 * (-above).max(1e-3)))
 }
 
 /// The distance the point a gesture takes from `camera` with nothing
@@ -1380,9 +1817,22 @@ fn run_case(
     collision: bool,
     steps: &[Step],
 ) -> Result<Reach, String> {
-    let mut explorer = Explorer::new(start, surface, collision);
+    run_case_with_spin(start, surface, collision, DEFAULT_SPIN_DURATION, steps)
+}
+
+/// [`run_case`] with the spin inertia lasting `spin_duration` ms.
+fn run_case_with_spin(
+    start: Start,
+    surface: Surface,
+    collision: bool,
+    spin_duration: f32,
+    steps: &[Step],
+) -> Result<Reach, String> {
+    let mut explorer = Explorer::new(start, surface, collision, spin_duration);
     let case = |steps: &[Step]| {
-        format!("start {start:?}, surface {surface:?}, collision {collision}, steps {steps:?}")
+        format!(
+            "start {start:?}, surface {surface:?}, collision {collision}, spin {spin_duration} ms, steps {steps:?}"
+        )
     };
     for (i, step) in steps.iter().enumerate() {
         explorer
@@ -1439,10 +1889,12 @@ fn camera_input_keeps_its_rules_in_any_order() {
     let counts = std::cell::RefCell::new(vec![0usize; Reach::NAMES.len()]);
     let strategy = (
         generate_start(),
+        generate_spin_duration(),
         prop::collection::vec(generate_step(), 1..MAX_STEPS),
     );
-    let result = runner.run(&strategy, |((start, surface, collision), steps)| {
-        let reach = run_case(start, surface, collision, &steps).map_err(TestCaseError::fail)?;
+    let result = runner.run(&strategy, |((start, surface, collision), spin, steps)| {
+        let reach = run_case_with_spin(start, surface, collision, spin, &steps)
+            .map_err(TestCaseError::fail)?;
         for (sum, reached) in counts.borrow_mut().iter_mut().zip(reach.flags()) {
             *sum += usize::from(reached);
         }

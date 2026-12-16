@@ -329,7 +329,7 @@ view.on("postUpdate", (time) => {
 
 **Description:**
 
-レンダリング前に発火します。`animation: true` の場合、毎フレーム発火します。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。
+描画するフレームのレンダリング前に発火します。`animation: true` の場合、毎フレーム発火します。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。ハンドラーの中で `view.forceUpdate()` を呼ぶと、次のフレームも描画されます。
 
 **Handler Type:**
 
@@ -354,7 +354,7 @@ view.on("preRender", (time) => {
 
 **Description:**
 
-レンダリング後に発火します。`animation: true` の場合、毎フレーム発火します。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。
+描画するフレームのレンダリング後に発火します。`animation: true` の場合、毎フレーム発火します。`DOMHighResTimeStamp` をタイムスタンプとして受け取ります。ハンドラーの中で `view.forceUpdate()` を呼ぶと、次のフレームも描画されます。
 
 **Handler Type:**
 

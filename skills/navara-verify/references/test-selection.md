@@ -25,6 +25,7 @@ says which oracle the test uses (SKILL.md "Two kinds of specification").
 | decodes standard data in a shader (feature IDs from texture channels, packed attributes, quantized positions) | standard | Path agreement as above, against a CPU decoder written from the spec; unit tests of the JS side do not reach the shader ("Readback checks", per-texel data). |
 | changes GPU work or allocation | own: cost within the A/A floor | A/B count metrics (GL calls, allocations, bytes) over a deterministic scenario. |
 | moves work in or out of the frame, or changes GPU synchronization | own: cost within the A/A floor | Wall time and CDP metrics, alternating A/B at least 3 rounds, confirmed on a device. The engine's self-reported timings can point the wrong way. |
+| patches the source of three's shaders (an `onBeforeCompile` hook, `createReplacer`, a `MaterialEnhancer`, code inserted next to a chunk) | own: every shader it may meet is patched or refused as intended, and reads what the patch hands it | Run the patch over every `ShaderLib` shader it may meet, listed from `ShaderLib` itself so that a new three entry is tested too, both as three ships them and after `overrideMaterialsForMRT` (in a test file of its own: it patches the global `ShaderLib`). Assert that each is accepted or refused as intended, that the code the patch leaves alone stays byte for byte, and, with the `#include`s expanded from `ShaderChunk` as three does (`resolveIncludes` in `web/navara_three/src/test-utils/threeShader.ts`), that what the patch relies on holds: an anchor found once, a name read only where the patch has set it. Snapshot the expanded lines it relies on, so that a three update fails the test and a person reads the diff before updating it. String tests cannot see a program that fails to compile or draws in the wrong place, so then, in a browser test ("GPU checks in Vitest browser mode"), compile every patched material under each define the patch selects, G-buffer layout and depth mode, the depth material its shadow is drawn with included, and read back each number the patch claims (a precision far from the origin) against a control that must fail; and from a probe page, draw them with the engine running and compare where each draws with a place computed from the page's data. Reference: `web/navara_three/src/mesh/instanceMotion.shaderLib.test.ts`, `web/navara_three/src/mesh/instanceMotion.browser.test.ts` and `web/navara_three/example/pages/debug/motion-shaders/probeCheck.mjs`. |
 | changes how a shader or effect looks or how fast it runs | own: each `quality` level names its loss | The quality/speed sweep and comparison sheets (navara-shader-quality). |
 | follows rules that form a small state machine whose outcome depends on the order of events (a hand-over, a lifecycle) | own | A Quint model whose traces replay against the real systems ([model-replay.md](model-replay.md)). |
 | is a protocol or concurrent design with no code yet                                         | own                                                     | A Quint model at plan time ([plan-check.md](plan-check.md)).                                                                                                    |
@@ -46,6 +47,67 @@ can pass without measuring anything, so it proves itself first:
   texel's center and compare the picked feature's properties (picks return
   global batch IDs) with the CPU decode. Check the byte order, the
   `texCoord` set, NEAREST without mipmaps and `NoColorSpace`.
+
+## GPU checks in Vitest browser mode
+
+`*.browser.test.ts` under `web/navara_three/src` runs in Chromium with a
+real WebGL2 context: `pnpm -C web/navara_three test:browser` (headless,
+SwiftShader) and `test:gpu` (the installed Chrome on the machine's GPU).
+The repository's `pnpm test`, and so `cargo make test`, runs
+`test:browser` after the unit tests, so the final loop runs them on every
+change, like format and lint. Run `test:gpu` too when the diff touches
+what they cover or a case below applies, and report the driver each ran
+on (each test file prints it; `test:gpu` fails on a software renderer).
+
+Write one when the claim is decided by the driver, not by JS:
+
+- **GLSL selected by a define, a G-buffer layout or a props case compiles
+  and links**: an enhancer's transform, a chunk with `#ifdef` branches, a
+  define a pass stamps. Add the case to the enhancer's `shaderCases.ts`:
+  its unit test transforms it as a string, and
+  `shaderCompile.browser.test.ts` compiles it, and its shadow-map depth
+  material, under each G-buffer layout and depth mode (an enhancer that
+  supplies a whole `ShaderMaterial` shader, declaring only "shader", has
+  no unit transform and no depth clone). An enhancer whose mesh styles
+  features through a batch texture names its support (`batchSupport`), and
+  each case compiles again with every attribute of it written; a props
+  case its mesh never styles with one leaves it out (`batchOmits`). A
+  `ShaderMaterial` Navara builds
+  for its own work (a copy pass, picking, a bake) is drawn once through its
+  class in `internalShaders.browser.test.ts`. Compile every variant a scene
+  draws: a define the test never sets leaves its branch uncompiled, and a
+  case that links no program proves nothing.
+- **A numeric property a shader or pass claims**: a precision or margin
+  stated in a comment (depth copies, packing, nudges), an encode/decode
+  pair, how an attachment blends. Render known inputs into a target, read
+  them back and compare ("Readback checks"), as
+  `AllDepthCopyPass.browser.test.ts` does. What reaches each G-buffer
+  attachment from each scene, and what a blended mesh keeps of what lies
+  behind it, is `CustomRenderPass.browser.test.ts`: a new scene, buffer or
+  write macro gets its rows there.
+- **A shader path that mirrors CPU code** ("computes the same quantity on
+  two paths"), when data textures and uniforms can set its inputs without
+  the engine.
+
+Use another kind for:
+
+- what a page draws, picks or loads with the engine running: a probe page
+  (navara-page-testing); the browser tests stay below the engine, with no
+  `ThreeView`, WASM or workers;
+- how a shader looks or how fast it runs: navara-shader-quality;
+- a claim that holds only on phones (lowp and mediump honoured, tile-based
+  GPUs): a device (navara-mobile-device-debug); desktop drivers run them
+  at highp;
+- what a string or a JS-side check decides (a marker in the shader, a
+  define stamped, a uniform set): a unit test, which needs no browser.
+
+Run a new browser test on both drivers before relying on it: their
+rounding differs, and a fault can show on one only. Its opening comment
+lists the faults planted by hand and which driver caught each, and a
+readback test has a control that must fail (pushed past the surface, it
+is hidden), so a probe that never drew cannot pass. Browser mode has its
+own config (`vitest.browser.config.ts`): `pnpm mutants` skips a package
+whose `vite.config.ts` enables it.
 
 ## When these tests do not help — use another kind
 

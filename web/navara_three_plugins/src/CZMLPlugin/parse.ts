@@ -132,6 +132,35 @@ export type BillboardGroup = {
 export type CZMLGroup =
   PolygonGroup | PolylineGroup | LabelGroup | PointGroup | BillboardGroup;
 
+/** A glTF that moving packets are drawn with. */
+export type MovingModel = {
+  url: string;
+  scale: number;
+  minimumPixelSize: number;
+};
+
+/**
+ * Packets whose position is sampled over time, drawn as points or models
+ * moved by one `sampledPositions` motion. Per-object values are indexed alike.
+ */
+export type MovingGroup = {
+  ids: string[];
+  /** Sample times, Unix ms. */
+  times: number[][];
+  /** Longitude, latitude and height per sample. */
+  positions: number[][];
+  availability: (Interval | undefined)[];
+  /** RGBA, 0 to 255: the point's color or the model's tint. */
+  color: number[][];
+  /** Index into `models`, or -1 for a point. */
+  model: number[];
+  models: MovingModel[];
+  /** Diameter in pixels of the points; `undefined` for a group of models. */
+  pixelSize?: number;
+  /** Degrees clockwise from north, or along the way the object moves. */
+  heading: number | "direction";
+};
+
 export type ParsedCZML = {
   name?: string;
   clock: CZMLClock;
@@ -139,6 +168,8 @@ export type ParsedCZML = {
   times: Float64Array;
   bounds?: CZMLBounds;
   groups: CZMLGroup[];
+  /** Packets whose position is sampled, one group per mesh. */
+  moving: MovingGroup[];
   /** What was left out, with the number of packets per reason. */
   skipped: Map<string, number>;
 };
@@ -147,7 +178,7 @@ export type ParsedCZML = {
 type Series = { times?: number[]; values: number[] };
 
 /** Start and stop in ms. */
-type Interval = [number, number];
+export type Interval = [number, number];
 
 type PolygonEntry = {
   id: unknown;
@@ -216,12 +247,24 @@ type BillboardEntry = {
   availability?: Interval;
 };
 
+type MovingEntry = {
+  id: unknown;
+  times: number[];
+  positions: number[];
+  availability?: Interval;
+  color: number[];
+  pixelSize?: number;
+  model?: MovingModel;
+  heading: number | "direction";
+};
+
 type Entries = {
   polygons: PolygonEntry[];
   polylines: PolylineEntry[];
   labels: LabelEntry[];
   points: PointEntry[];
   billboards: BillboardEntry[];
+  moving: MovingEntry[];
 };
 
 const GRAPHICS = [
@@ -655,13 +698,162 @@ function readPoint(
   };
 }
 
-/** The URL of an image URI, resolved against `baseUrl` when relative. */
-function resolveUri(uri: string, baseUrl: string | undefined): string {
+/** The URL of a URI, resolved against `baseUrl` when relative. */
+function resolveUri(
+  uri: string,
+  baseUrl: string | undefined,
+  name: string,
+): string {
   try {
     return new URL(uri, baseUrl).href;
   } catch {
-    throw new Unsupported("billboard image that is not a URL");
+    throw new Unsupported(`${name} that is not a URL`);
   }
+}
+
+/** Whether a position is sampled: more than one point, or a time per point. */
+function isSampled(position: unknown): boolean {
+  if (!isRecord(position)) return false;
+  const list =
+    position.cartographicDegrees ??
+    position.cartographicRadians ??
+    position.cartesian;
+  return Array.isArray(list) && list.length > 3;
+}
+
+/**
+ * The samples of a sampled position. Of the interpolations, LINEAR and
+ * LAGRANGE of degree 1 (the same line) are read.
+ */
+function readSampledPosition(
+  position: Record<string, unknown>,
+  name: string,
+): { times: number[]; positions: number[] } {
+  if (position.referenceFrame === "INERTIAL") {
+    throw new Unsupported(`${name} position in the INERTIAL frame`);
+  }
+  const algorithm = position.interpolationAlgorithm ?? "LINEAR";
+  const degree = position.interpolationDegree ?? 1;
+  if (algorithm !== "LINEAR" && !(algorithm === "LAGRANGE" && degree === 1)) {
+    throw new Unsupported(
+      `${name} position with ${String(algorithm)} interpolation of degree ${String(degree)}`,
+    );
+  }
+  const radians = position.cartographicDegrees === undefined;
+  const list = position.cartographicDegrees ?? position.cartographicRadians;
+  if (list === undefined) {
+    throw new Unsupported(`${name} position that is not cartographic`);
+  }
+  const series = readSeries(
+    { epoch: position.epoch },
+    list,
+    3,
+    `${name} position`,
+  );
+  if (!series.times) throw new Unsupported(`${name} position of this form`);
+  // A value that is not a number (JSON writes NaN as null) drops its sample.
+  const values = series.values.map((v) =>
+    typeof v === "number" ? v : Number.NaN,
+  );
+  return { times: series.times, positions: toDegrees(values, radians) };
+}
+
+/** The heading of a model: along its velocity with `velocityReference`. */
+function readHeading(
+  orientation: unknown,
+  skip: (reason: string) => void,
+): number | "direction" {
+  if (isRecord(orientation)) {
+    if (orientation.velocityReference !== undefined) return "direction";
+    if (orientation.unitQuaternion !== undefined) {
+      skip("orientation other than velocityReference");
+    }
+  }
+  // Without an orientation a model's +Z (its front) faces east.
+  return 90;
+}
+
+/**
+ * The model, or `undefined` when it cannot be read and the packet has a
+ * point to draw instead.
+ */
+function readModelOr(
+  model: Record<string, unknown>,
+  baseUrl: string | undefined,
+  hasPoint: boolean,
+  skip: (reason: string) => void,
+): ReturnType<typeof readModel> | undefined {
+  try {
+    return readModel(model, baseUrl);
+  } catch (error) {
+    if (!hasPoint || !(error instanceof Unsupported)) throw error;
+    skip(error.message);
+    return undefined;
+  }
+}
+
+function readModel(
+  model: Record<string, unknown>,
+  baseUrl: string | undefined,
+): { model: MovingModel; color: number[] } {
+  const uri = unwrap(model.gltf, "uri");
+  if (typeof uri !== "string") {
+    throw new Unsupported("model without a constant gltf");
+  }
+  return {
+    model: {
+      url: resolveUri(uri, baseUrl, "model gltf"),
+      scale: readConstant(model.scale, "model scale", 1),
+      minimumPixelSize: readConstant(
+        model.minimumPixelSize,
+        "model minimumPixelSize",
+        0,
+      ),
+    },
+    color: readConstantColor(model.color, "model color", WHITE),
+  };
+}
+
+/**
+ * A packet with a sampled position, drawn by its model, or by its point when
+ * it has no model or one that cannot be read.
+ */
+function readMoving(
+  packet: CZMLPacket,
+  availability: Interval | undefined,
+  baseUrl: string | undefined,
+  skip: (reason: string) => void,
+): MovingEntry | undefined {
+  const { model, point } = packet;
+  const drawsModel = isRecord(model) && isDrawn(model, "model");
+  const drawsPoint = isRecord(point) && isDrawn(point, "point");
+  if (!drawsModel && !drawsPoint) return undefined;
+  const { times, positions } = readSampledPosition(
+    packet.position as Record<string, unknown>,
+    drawsModel ? "model" : "point",
+  );
+  const base = { id: packet.id, times, positions, availability };
+  const read = drawsModel
+    ? readModelOr(model, baseUrl, drawsPoint, skip)
+    : undefined;
+  if (read) {
+    if (drawsPoint) skip("point of a packet drawn by its model");
+    if (read.color[3] < 255) skip("model color opacity");
+    return {
+      ...base,
+      ...read,
+      heading: readHeading(packet.orientation, skip),
+    };
+  }
+  const p = point as Record<string, unknown>;
+  const color = readConstantColor(p.color, "point color", WHITE);
+  if (color[3] < 255) skip("moving point color opacity");
+  return {
+    ...base,
+    color,
+    pixelSize: readConstant(p.pixelSize, "point pixelSize", 1),
+    heading: 0,
+  };
 }
 
 function readBillboard(
@@ -675,7 +867,7 @@ function readBillboard(
   if (typeof uri !== "string") {
     throw new Unsupported("billboard without a constant image");
   }
-  const image = resolveUri(uri, baseUrl);
+  const image = resolveUri(uri, baseUrl, "billboard image");
   // Only the height of a billboard can be set: its width follows the image.
   if (billboard.width !== undefined || billboard.height !== undefined) {
     throw new Unsupported("billboard width or height");
@@ -715,11 +907,19 @@ function readPacket(
   baseUrl: string | undefined,
   skip: (reason: string) => void,
 ): void {
-  const graphics = GRAPHICS.filter((key) => packet[key] !== undefined);
+  const moving =
+    isSampled(packet.position) &&
+    (isRecord(packet.model) || isRecord(packet.point));
+  const graphics = GRAPHICS.filter(
+    (key) => packet[key] !== undefined && !(moving && key === "model"),
+  );
   if (graphics.length > 0) skip(graphics.join(", "));
 
-  const { polygon, polyline, label, point, billboard } = packet;
-  if (![polygon, polyline, label, point, billboard].some(isRecord)) return;
+  const { polygon, polyline, label, billboard } = packet;
+  const point = moving ? undefined : packet.point;
+  if (!moving && ![polygon, polyline, label, point, billboard].some(isRecord)) {
+    return;
+  }
 
   let availability: Interval | undefined;
   if (packet.availability !== undefined) {
@@ -745,6 +945,12 @@ function readPacket(
       if (isDrawn(graphic, name)) into.push(entry());
     }, skip);
   };
+  if (moving) {
+    readOrSkip(() => {
+      const entry = readMoving(packet, availability, baseUrl, skip);
+      if (entry) entries.moving.push(entry);
+    }, skip);
+  }
   if (isRecord(polygon)) {
     read(entries.polygons, polygon, "polygon", () =>
       readPolygon(polygon, packet.id, availability),
@@ -1026,6 +1232,7 @@ export function parseCZML(
     labels: [],
     points: [],
     billboards: [],
+    moving: [],
   };
   const skipped = new Map<string, number>();
   const skip = (reason: string) => {
@@ -1041,7 +1248,7 @@ export function parseCZML(
     }
     readPacket(packet, entries, baseUrl, skip);
   }
-  const { polygons, polylines, labels, points, billboards } = entries;
+  const { polygons, polylines, labels, points, billboards, moving } = entries;
   const placed = [...labels, ...points, ...billboards];
 
   const times = sharedTimes(entries);
@@ -1061,6 +1268,7 @@ export function parseCZML(
   for (const { rings } of polygons) extend(rings[0]);
   for (const { positions } of polylines) extend(positions);
   for (const { position } of placed) extend(position);
+  for (const entry of moving) extend(shownPositions(entry));
 
   if (!clock.interval) {
     let start = Infinity;
@@ -1069,6 +1277,12 @@ export function parseCZML(
       if (!availability) continue;
       start = Math.min(start, availability[0]);
       stop = Math.max(stop, availability[1]);
+    }
+    for (const entry of moving) {
+      const span = shownSpan(entry);
+      if (!span) continue;
+      start = Math.min(start, span[0]);
+      stop = Math.max(stop, span[1]);
     }
     if (start <= stop) {
       clock.interval = { start: new Date(start), stop: new Date(stop) };
@@ -1092,5 +1306,73 @@ export function parseCZML(
     ),
   ];
 
-  return { name, clock, times, bounds, groups, skipped };
+  const movingGroups = groupBy(moving, (entry) =>
+    [entry.heading, entry.pixelSize].join("|"),
+  ).map(buildMovingGroup);
+
+  return { name, clock, times, bounds, groups, moving: movingGroups, skipped };
+}
+
+/** Whether every value of sample `i` of a moving entry is a finite number. */
+function isUsableSample(entry: MovingEntry, i: number): boolean {
+  const { times, positions } = entry;
+  return (
+    Number.isFinite(times[i]) &&
+    Number.isFinite(positions[i * 3]) &&
+    Number.isFinite(positions[i * 3 + 1]) &&
+    Number.isFinite(positions[i * 3 + 2])
+  );
+}
+
+/** The positions of the samples a moving entry is drawn from. */
+function shownPositions(entry: MovingEntry): number[] {
+  const out: number[] = [];
+  for (let i = 0; i < entry.times.length; i++) {
+    if (isUsableSample(entry, i)) {
+      out.push(...entry.positions.slice(i * 3, i * 3 + 3));
+    }
+  }
+  return out;
+}
+
+/** When a moving entry is shown, or `undefined` when it never is. */
+function shownSpan(entry: MovingEntry): Interval | undefined {
+  let first = Infinity;
+  let last = -Infinity;
+  for (let i = 0; i < entry.times.length; i++) {
+    if (!isUsableSample(entry, i)) continue;
+    first = Math.min(first, entry.times[i]);
+    last = Math.max(last, entry.times[i]);
+  }
+  const start = Math.max(first, entry.availability?.[0] ?? -Infinity);
+  const stop = Math.min(last, entry.availability?.[1] ?? Infinity);
+  return start <= stop ? [start, stop] : undefined;
+}
+
+function buildMovingGroup(entries: MovingEntry[]): MovingGroup {
+  const models: MovingModel[] = [];
+  const keys = new Map<string, number>();
+  const model = entries.map((entry) => {
+    const m = entry.model;
+    if (!m) return -1;
+    const key = [m.url, m.scale, m.minimumPixelSize].join("|");
+    let index = keys.get(key);
+    if (index === undefined) {
+      index = models.length;
+      keys.set(key, index);
+      models.push(m);
+    }
+    return index;
+  });
+  return {
+    ids: entries.map((entry) => String(entry.id)),
+    times: entries.map((entry) => entry.times),
+    positions: entries.map((entry) => entry.positions),
+    availability: entries.map((entry) => entry.availability),
+    color: entries.map((entry) => entry.color),
+    model,
+    models,
+    pixelSize: entries[0].pixelSize,
+    heading: entries[0].heading,
+  };
 }

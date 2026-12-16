@@ -7,6 +7,12 @@ use navara_math::FloatType;
 /// ([`TerrainExaggeration::max_surface_height`]).
 pub const MAX_TERRAIN_HEIGHT: FloatType = 8850.0;
 
+/// A height below the deepest ground on Earth (meters above the ellipsoid,
+/// unexaggerated; the Challenger Deep lies about 10,935 m below sea level):
+/// no terrain the globe draws lies below it, exaggerated
+/// ([`TerrainExaggeration::min_surface_height`]).
+pub const MIN_TERRAIN_HEIGHT: FloatType = -11_034.0;
+
 /// Vertical exaggeration of the rendered terrain surface.
 ///
 /// Terrain meshes, the per-vertex height buffers and the heights stored on
@@ -75,6 +81,12 @@ impl TerrainExaggeration {
         self.apply(MAX_TERRAIN_HEIGHT)
     }
 
+    /// The lowest the drawn terrain can reach: [`MIN_TERRAIN_HEIGHT`]
+    /// exaggerated.
+    pub fn min_surface_height(&self) -> FloatType {
+        self.apply(MIN_TERRAIN_HEIGHT)
+    }
+
     /// Height (never positive) the ellipsoid is shrunk by for horizon culling:
     /// the rendered sea level when it sinks below the ellipsoid, so that
     /// features seen across the sunk ground are not hidden behind the
@@ -88,6 +100,22 @@ impl TerrainExaggeration {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The lowest the drawn terrain can reach is 11,034 m below the
+    /// ellipsoid, below the Challenger Deep (10,935 m below sea level),
+    /// exaggerated.
+    #[test]
+    fn the_lowest_drawn_ground_lies_below_the_deepest_ground_exaggerated() {
+        assert_eq!(
+            TerrainExaggeration::default().min_surface_height(),
+            -11_034.
+        );
+        // Scale 5 around 2000 m.
+        assert_eq!(
+            TerrainExaggeration::new(5., 2000.).min_surface_height(),
+            (MIN_TERRAIN_HEIGHT - 2000.) * 5. + 2000.
+        );
+    }
 
     #[test]
     fn identity_by_default() {
