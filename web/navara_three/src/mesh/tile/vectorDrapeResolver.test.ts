@@ -424,7 +424,7 @@ function seededRandom(seed: number): () => number {
 }
 
 describe("VectorDrapeResolver re-bake against the string signature", () => {
-  it("re-bakes on an update exactly when the string signature changed or a re-bake was forced", () => {
+  it("re-bakes on an update exactly when the string signature changed or a re-bake was forced, and whenever a draped scene was replaced by another", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const random = seededRandom(0x5eed);
     const pick = <T>(values: readonly T[]): T =>
