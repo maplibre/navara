@@ -372,7 +372,14 @@ pub fn traverse_tile(
 
     // No child in view has data, so this tile is the finest data there.
     let mut is_finest_data = false;
-    if !is_culled_by_frustum && let Some(children) = VectorTile::traversable_children(qt, handle) {
+    let children = if is_culled_by_frustum {
+        None
+    } else {
+        VectorTile::traversable_children_noting_created(qt, handle, &mut |(x, y, z)| {
+            tc.drape_changes.record(TileXYZ { x, y, z })
+        })
+    };
+    if let Some(children) = children {
         let node = activations.enter(handle, parent_node);
         let mut any_children_rendered = false;
 
@@ -1530,7 +1537,7 @@ fn record_drape_source(
     if tile.ready_parent_tile_handle != drape_source {
         tc.drape_sources_before
             .entry(handle)
-            .or_insert(tile.ready_parent_tile_handle);
+            .or_insert((tile.coords, tile.ready_parent_tile_handle));
         tile.ready_parent_tile_handle = drape_source;
     }
 }

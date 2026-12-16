@@ -123,6 +123,10 @@ pub fn update_tiles(
         let Ok(mut tc) = tcs.get_mut(source.tile_cache_manager) else {
             continue;
         };
+        let drapes = source.source_id.traversal_config().has_clamp_to_ground;
+        if tc.drape_changes.recording != drapes {
+            tc.drape_changes.recording = drapes;
+        }
 
         // A layer update can raise its features, so tiles culled below them
         // are tested again.
@@ -184,6 +188,7 @@ pub fn update_tiles(
                 None => {
                     qt.qt
                         .initialize_zero(&|(x, y, z)| VectorTile::new(TileXYZ { x, y, z }, 0., 0.));
+                    tc.drape_changes.record(TileXYZ::default());
                     qt.qt
                         .zero()
                         .expect("Failed to initialize a level zero tile unexpectedly")
@@ -487,10 +492,9 @@ fn destroy_rendered_tile(
     tc.kept_off_view.remove(&rendered_tile.tile_handle);
 
     let removed_by_layer = rendered_tile.destroy(commands, features, batched_features);
-    qt.qt
-        .remove(rendered_tile.tile_handle)
-        .unwrap()
-        .destroy(commands);
+    let mut tile = qt.qt.remove(rendered_tile.tile_handle).unwrap();
+    tc.drape_changes.record(tile.coords);
+    tile.destroy(commands);
 
     if let Ok(mut ts) = tile_sources.get_mut(source_entity) {
         ts.0.evict_tile(rendered_tile.tile_handle);
@@ -726,7 +730,7 @@ pub fn clear_caches(
                     && remove_unvisited_tile(
                         &mut commands,
                         &mut qt,
-                        &tc,
+                        &mut tc,
                         &mut tile_sources,
                         resources.source,
                         handle,
@@ -801,7 +805,7 @@ pub fn clear_caches(
 pub(crate) fn remove_unvisited_tile(
     commands: &mut Commands,
     qt: &mut VectorTileQuadtree,
-    tc: &TileCacheManager,
+    tc: &mut TileCacheManager,
     tile_sources: &mut Query<&mut TileSource>,
     source_entity: Entity,
     handle: navara_tile_component::TileHandle,
@@ -817,7 +821,9 @@ pub(crate) fn remove_unvisited_tile(
         return false;
     }
 
-    qt.qt.remove(handle).unwrap().destroy(commands);
+    let mut tile = qt.qt.remove(handle).unwrap();
+    tc.drape_changes.record(tile.coords);
+    tile.destroy(commands);
     if let Ok(mut ts) = tile_sources.get_mut(source_entity) {
         ts.0.evict_tile(handle);
     }

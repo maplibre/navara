@@ -150,7 +150,7 @@ pub fn filter_requestable_data_requester(
             remove_unvisited_tile(
                 &mut commands,
                 &mut qt,
-                &tc,
+                &mut tc,
                 &mut tile_sources,
                 source.source,
                 handle,
