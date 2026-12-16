@@ -2532,6 +2532,7 @@ dependencies = [
  "navara_wasm_types",
  "navara_wasm_utils",
  "navara_window",
+ "proptest",
  "quantized-mesh",
  "serde",
  "serde-wasm-bindgen",

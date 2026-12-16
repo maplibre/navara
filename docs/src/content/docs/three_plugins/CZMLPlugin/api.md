@@ -22,14 +22,15 @@ Register the plugin with `view.addPlugin()` **before** `view.init()`. The constr
 load(options: CZMLLoadOptions): Promise<CZMLDocument>
 ```
 
-Reads a CZML document and shows its polygons, polylines, labels, points and billboards. Must be called **after** `view.init()`. Otherwise the call rejects.
+Reads a CZML document and shows its polygons, polylines, labels, points, billboards and moving points and models. Must be called **after** `view.init()`. Otherwise the call rejects.
 
-`options` is one of:
+`options` has one of `url` and `data`, and optionally `model`:
 
 | Property | Type                    | Description                                      |
 | -------- | ----------------------- | ------------------------------------------------ |
 | `url`    | `string`                | URL of the CZML document to fetch.               |
 | `data`   | `readonly CZMLPacket[]` | The packets of an already parsed CZML document.  |
+| `model`  | `CZMLModelOptions \| undefined` | Overrides of the `model` of packets whose position is sampled (see [CZMLModelOptions](#czmlmodeloptions)). |
 
 The shapes of a document become `vector` layers, one per group of shapes drawn the same way:
 
@@ -38,6 +39,8 @@ The shapes of a document become `vector` layers, one per group of shapes drawn t
 - Labels, one group per font family and background color
 - Points
 - Billboards, and billboards with `sizeInMeters`
+
+Packets whose `position` is sampled over time and that draw a `point` or a `model` are moved by a [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) motion instead, one per group of points of one `pixelSize` and of models turned the same way. Each motion moves a [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) mesh for its points and a [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) mesh for each glTF of its models (see [Moving points and models](../showing-czml/#moving-points-and-models)).
 
 A packet with several of `polygon`, `polyline`, `label`, `point` and `billboard` adds a shape to each of their groups. What the plugin cannot show is left out, with one `console.warn` per reason stating how many packets it was left out of. A packet whose `availability` or sample times cannot be parsed is left out the same way, and so is a clock `interval` or `currentTime` that cannot be parsed.
 
@@ -136,6 +139,28 @@ if (doc.bounds) {
 
 **Description:** The [`Layer`](../../../three/api/desc-types/#layer) handles showing the document, one per group of shapes as [`load()`](#loadoptions) lists them.
 
+### motions
+
+**Type:** `readonly MotionHandle<SampledPositionMotionDesc>[]`
+
+**Description:** The [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) motions that move the packets whose position is sampled, one per group as [`load()`](#loadoptions) lists them. The document gives them its time while it plays and when it is moved. `motion.ref.getPosition(id)` returns where the packet with that `id` is.
+
+**Example:**
+
+```typescript
+// Where the packet "bus-1" is at the time the document shows.
+const p = doc.motions
+  .map((motion) => motion.ref.getPosition("bus-1"))
+  .find((position) => position !== undefined);
+if (p) view.setCamera({ lng: p.lng, lat: p.lat, height: 300, heading: p.heading, pitch: -30, roll: 0 });
+```
+
+### meshes
+
+**Type:** `readonly MeshHandle[]`
+
+**Description:** The meshes that draw the packets whose position is sampled: for each motion, a [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) mesh and a [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) mesh per glTF. Use them to change how the points and models are drawn, for example `pixelSize`, `castShadow` or `minimumPixelSize`.
+
 ### play(options)
 
 ```typescript
@@ -211,15 +236,25 @@ slider.addEventListener("input", () => {
 delete(): void
 ```
 
-Removes the document's layers and sources from the view.
+Removes the document's layers, sources, motions and meshes from the view.
 
 ## Types
 
 ### CZMLLoadOptions
 
 ```typescript
-type CZMLLoadOptions = { url: string } | { data: readonly CZMLPacket[] };
+type CZMLLoadOptions = ({ url: string } | { data: readonly CZMLPacket[] }) & {
+  model?: CZMLModelOptions;
+};
 ```
+
+### CZMLModelOptions
+
+| Property    | Type                  | Description                                                                         |
+| ----------- | --------------------- | ----------------------------------------------------------------------------------- |
+| `url`       | `string \| undefined` | URL of a glTF drawn instead of each packet's `gltf`.                                |
+| `color`     | `Color \| undefined`  | Tint instead of each packet's `color`.                                              |
+| `pixelSize` | `number \| undefined` | Diameter in pixels of the point drawn for a packet whose glTF does not load. Default `8`. |
 
 ### CZMLPacket
 

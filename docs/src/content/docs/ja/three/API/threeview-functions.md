@@ -87,6 +87,35 @@ imagery.update({ type: "raster-tile", url: "https://example.com/new/{z}/{x}/{y}.
 imagery.delete();
 ```
 
+### addMotion() :since[0.3.2]
+
+`targets` のメッシュのインスタンスを時間とともに動かすモーションを追加します。モーション Descriptor のクラスは、呼び出す前に `registerMotion()` で登録しておく必要があります。[Motion](../../core/motion/) を参照してください。
+
+**Syntax:**
+
+```tsx
+addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | NonNullable<D["motion"]>>): MotionHandle<L>
+```
+
+**Returns:**
+
+```tsx
+MotionHandle<L>;
+```
+
+モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのときは例外を投げます。
+
+**Example:**
+
+```tsx
+// SampledPositionMotionDesc と InstancedSphereMeshDesc が登録済みであること
+const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const motion = view.addMotion<SampledPositionMotionDesc>({
+  sampledPositions: { objects, time: Date.now() },
+  targets: [spheres],
+});
+```
+
 ### updateLayerById()
 
 `addLayer()` で追加したリソースレイヤーの設定を ID で更新します。
@@ -1180,6 +1209,27 @@ class CustomEffectDesc extends EffectDesc {
 }
 
 view.registerEffect("customEffect", CustomEffectDesc);
+```
+
+### registerMotion() :since[0.3.2]
+
+カスタムモーションクラスを登録します。[Custom Motion Desc](../../core/motion/#custom-motion-desc) を参照してください。
+
+**Syntax:**
+
+```tsx
+registerMotion(name: string, motionClass: MotionDescConstructor): void
+```
+
+**Parameters:**
+
+- `name`: 登録するモーションの名前。`addMotion()` で設定のキーとして使う
+- `motionClass`: モーションのコンストラクタ
+
+**Example:**
+
+```tsx
+view.registerMotion("orbit", OrbitMotionDesc);
 ```
 
 ### addPlugin()

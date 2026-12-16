@@ -1,6 +1,6 @@
 ---
 title: CZML の表示
-description: CZMLPlugin によるラベル、ポイント、ビルボード、浸水ポリゴン、高さ、ドレープ、半透明の形状の表示。
+description: CZMLPlugin によるラベル、ポイント、ビルボード、移動するポイントとモデル、浸水ポリゴン、高さ、ドレープ、半透明の形状の表示。
 sidebar:
   order: 9
 since: 0.3.2
@@ -33,6 +33,14 @@ CSS の `font` の太さとスタイルは適用されません。太さとス�
 
 `scale` が 1 のとき、画像は元のピクセルサイズで描画されます。`pixelOffset`、`horizontalOrigin`、`verticalOrigin` はビルボードを位置のまわりに配置し、`rotation` は origin が位置に置く点を中心にビルボードを回転させます。`sizeInMeters` を持つ場合、画像の 1 ピクセルが 1 メートルになります。`width` と `height` には対応していません。ビルボードの縦横比は画像の縦横比のままです。ラベルと同じく、ポイントとビルボードは declutter されません。
 
+## 移動するポイントとモデル
+
+`position` が時刻つきの標本のリストになっているパケットは、その `point` か `model` を標本に沿って動かします。動かすのは [`sampledPositions`](../../../three_default_descs/motion-desc/sampled-position-motion-desc/) モーションで、描くのは [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) メッシュと glTF ごとの [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) メッシュです（[`CZMLDocument.motions`](../api/#motions) と [`CZMLDocument.meshes`](../api/#meshes)）。標本の間は直線で結ばれます（`LINEAR`、または同じ直線になる次数 1 の `LAGRANGE`）。最初の標本より前、最後の標本より後、`availability` の外では表示されません。移動するパケットはすべてドキュメントの時刻に合わせて GPU 上で動くので、数千のパケットが動くドキュメントでも、フレームごとに何かを評価し直すことなく再生できます。
+
+`model` は `gltf`（ビルボードの `image` と同じように解決されます）から、`scale` の大きさで、`minimumPixelSize` より小さくならないように描かれ、`color` が掛けられます。`orientation.velocityReference` があると進む向きを向きます。orientation がないときは、正面（glTF の +Z）が東を向きます。ドキュメントの全モデルを別の glTF や別の色で描くには、`load()` の `model` オプションを使います。glTF を読み込めなかったモデルは、代わりに点で描かれます。`model` と `point` の両方を持つパケットはモデルで描かれます。
+
+移動するポイントとモデルの `heightReference` は適用されず、標本の高さに置かれます。`color` の不透明度も適用されず、不透明で描かれます。位置が一定の `model` と、移動するラベルとビルボードは除外されます。
+
 ## 浸水ポリゴン
 
 CZML として出力された浸水シミュレーションは、多くの場合、時間ステップごとに 1 組のポリゴンを持ちます。各パケットは `availability` と `holes` を持ち、`perPositionHeight` によって各位置の高さが水位になります。`extrudedHeight` も持つ場合は、その高さから水面までが埋められます。プラグインはこのようなドキュメントを時間ステップ 1 つずつ表示し、表示している時刻がステップの終わりを通過したときに次の組のポリゴンへ切り替えます。2 つのステップの間で水面は動きません。
@@ -49,4 +57,4 @@ CZML として出力された浸水シミュレーションは、多くの場合
 - **半透明のポリラインはブレンドされます。** ドキュメントのポリラインの色に不透明度が 1 未満のものがあると、ポリラインのレイヤーは [`transparent`](../../../three/material/polyline-material/#transparent) を有効にして描画されます。
 - **半透明のポイントとビルボードはブレンドされます。** ビルボードは画像がアルファを持つため、常に [`transparent`](../../../three/material/billboard-material/#transparent) を有効にして描画されます。ドキュメントのポイントの色に不透明度が 1 未満のものがあると、ポイントのレイヤーは [`transparent`](../../../three/material/point-material/#transparent) を有効にして描画されます。
 - **ラベルの背景は不透明です。** `backgroundColor` のアルファは適用されません。
-- **ピッキングはパケットの id を返します。** ピックした地物の `properties.id` は、そのパケットの `id` です。
+- **ピッキングはパケットの id を返します。** ピックした地物の `properties.id` は、そのパケットの `id` です。移動するポイントとモデルは `featureId` でも返します。`properties.model` には、ドキュメントのモデルのうち何番目の glTF かを文字列（`"0"`、`"1"`）で、ポイントなら `"point"` を返します。

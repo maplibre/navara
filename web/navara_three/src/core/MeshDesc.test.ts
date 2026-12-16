@@ -1,6 +1,8 @@
 import { headingPitchRollToFixedFrame } from "@navaramap/three-api";
 import {
   BoxGeometry,
+  Group,
+  InstancedMesh,
   MeshBasicMaterial,
   Matrix4,
   Mesh,
@@ -15,6 +17,7 @@ import { initTestEngine } from "../test-utils/engine";
 
 import { ConflictingTransformError } from "./errors";
 import { MeshDesc, type MeshConfig, type MeshUpdate } from "./MeshDesc";
+import type { MotionBinding } from "./MotionDesc";
 import type { ViewContext } from "./ViewContext";
 
 // vitest never initialises the WASM module, so the real
@@ -441,5 +444,63 @@ describe("MeshDesc draped G-buffer requirement", () => {
     desc.draped = false;
     desc.onPassKeyChange();
     expect(emit).toHaveBeenCalledWith("gbufferRequirementsChanged");
+  });
+});
+
+describe("MeshDesc checkMotion", () => {
+  const binding: MotionBinding = {
+    motionId: "motion",
+    shader: { vertex: "", uniforms: {}, defines: {}, cacheKey: "test" },
+    objects: Int32Array.from([0, 1]),
+    object: (i) => ({ id: i, properties: {} }),
+  };
+  const checkingCtx = () =>
+    ({
+      ...makeCtx(),
+      getRenderer: () => ({ properties: { get: () => ({}) } }),
+    }) as unknown as ViewContext;
+  const brokenMaterial = () => {
+    const material = new MeshBasicMaterial();
+    material.onBeforeCompile = (shader) => {
+      shader.vertexShader = shader.vertexShader.replace(
+        "void main() {",
+        "void nvr_main() {",
+      );
+    };
+    return material;
+  };
+
+  class GroupDesc extends MeshDesc<MeshConfig, MeshUpdate, Group> {
+    constructor(
+      ctx: ViewContext,
+      private readonly material: MeshBasicMaterial,
+    ) {
+      super(makeView(), ctx, {});
+    }
+    createMesh() {
+      const group = new Group();
+      group.add(new InstancedMesh(new BoxGeometry(), this.material, 2));
+      return group;
+    }
+  }
+
+  it("checks nothing before the mesh exists", () => {
+    const desc = new TestMeshDesc(makeView(), checkingCtx(), {});
+    expect(() => desc.checkMotion(binding)).not.toThrow();
+  });
+
+  it("refuses its raw mesh when it is not instanced", () => {
+    const desc = new TestMeshDesc(makeView(), checkingCtx(), {});
+    desc.onCreate();
+    expect(() => desc.checkMotion(binding)).toThrow(/not an InstancedMesh/);
+  });
+
+  it("checks the InstancedMeshes under a group", () => {
+    const ok = new GroupDesc(checkingCtx(), new MeshBasicMaterial());
+    ok.onCreate();
+    expect(() => ok.checkMotion(binding)).not.toThrow();
+    const broken = new GroupDesc(checkingCtx(), brokenMaterial());
+    broken.onCreate();
+    expect(() => broken.checkMotion(binding)).toThrow(/void main\(\) \{/);
   });
 });

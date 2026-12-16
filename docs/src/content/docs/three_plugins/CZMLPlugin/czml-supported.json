@@ -1,7 +1,7 @@
 {
   "packet": {
     "id": {
-      "status": "✅"
+      "status": "⚠️ Each packet is shown on its own: packets that share an id are not merged into one object"
     },
     "delete": {
       "status": "❌"
@@ -28,10 +28,10 @@
       "status": "❌"
     },
     "position": {
-      "status": "⚠️ Constant cartographicDegrees or cartographicRadians only; places the label, point or billboard"
+      "status": "⚠️ cartographicDegrees or cartographicRadians only. A constant position places the label, point or billboard, and a sampled one moves the point or model"
     },
     "orientation": {
-      "status": "❌"
+      "status": "⚠️ velocityReference only, on a moving model: it faces the way it moves"
     },
     "viewFrom": {
       "status": "❌"
@@ -251,7 +251,7 @@
           "status": "❌"
         },
         "color": {
-          "status": "⚠️ Constant only"
+          "status": "⚠️ Constant only; on a sampled position its opacity is not applied"
         },
         "outlineColor": {
           "status": "❌"
@@ -354,7 +354,57 @@
       "status": "❌"
     },
     "model": {
-      "status": "❌"
+      "status": "⚠️ On a sampled position only",
+      "properties": {
+        "show": {
+          "status": "⚠️ Constant only; a hidden graphic is not drawn"
+        },
+        "gltf": {
+          "status": "⚠️ Constant only; a glTF with a skin is not drawn"
+        },
+        "scale": {
+          "status": "⚠️ Constant only"
+        },
+        "minimumPixelSize": {
+          "status": "⚠️ Constant only"
+        },
+        "maximumScale": {
+          "status": "❌"
+        },
+        "incrementallyLoadTextures": {
+          "status": "❌"
+        },
+        "runAnimations": {
+          "status": "❌"
+        },
+        "heightReference": {
+          "status": "❌ The model stands at the heights of its samples"
+        },
+        "color": {
+          "status": "⚠️ Constant only; tints the model, its opacity is not applied"
+        },
+        "colorBlendMode": {
+          "status": "❌"
+        },
+        "silhouetteColor": {
+          "status": "❌"
+        },
+        "silhouetteSize": {
+          "status": "❌"
+        },
+        "shadows": {
+          "status": "❌"
+        },
+        "nodeTransformations": {
+          "status": "❌"
+        },
+        "articulations": {
+          "status": "❌"
+        },
+        "distanceDisplayCondition": {
+          "status": "❌"
+        }
+      }
     },
     "path": {
       "status": "❌"
@@ -406,10 +456,10 @@
       "status": "✅"
     },
     "interpolationAlgorithm": {
-      "status": "⚠️ LINEAR only"
+      "status": "⚠️ LINEAR, and LAGRANGE of degree 1 on a sampled position"
     },
     "interpolationDegree": {
-      "status": "❌"
+      "status": "⚠️ 1 only, with LAGRANGE on a sampled position"
     },
     "forwardExtrapolationType": {
       "status": "❌"

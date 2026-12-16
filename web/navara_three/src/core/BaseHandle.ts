@@ -4,6 +4,7 @@ import { BaseDesc, type BaseDescConfigUpdate } from "./BaseDesc";
 import type { EffectDesc } from "./EffectDesc";
 import type { LightDesc } from "./LightDesc";
 import type { MeshDesc } from "./MeshDesc";
+import type { MotionDesc } from "./MotionDesc";
 
 /** The mesh descriptor hierarchy. */
 export type AnyMeshDesc = MeshDesc;
@@ -23,6 +24,7 @@ export type HandleEvent = {
  * - {@link MeshHandle} - returned by `ThreeView.addMesh()`
  * - {@link LightHandle} - returned by `ThreeView.addLight()`
  * - {@link EffectHandle} - returned by `ThreeView.addEffect()`
+ * - {@link MotionHandle} - returned by `ThreeView.addMotion()`
  *
  * @typeParam T - The specific descriptor type
  */
@@ -126,4 +128,14 @@ export class LightHandle<
  */
 export class EffectHandle<
   T extends EffectDesc = EffectDesc,
+> extends BaseHandle<T> {}
+
+/**
+ * A handle to control a motion descriptor after it has been added to the view.
+ * Returned by `ThreeView.addMotion()`.
+ *
+ * @typeParam T - The specific motion descriptor type
+ */
+export class MotionHandle<
+  T extends MotionDesc = MotionDesc,
 > extends BaseHandle<T> {}

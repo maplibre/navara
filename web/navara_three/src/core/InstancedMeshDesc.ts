@@ -8,16 +8,32 @@ import {
   Matrix4,
   Quaternion,
   Vector3,
+  type Object3D,
 } from "three";
 import invariant from "tiny-invariant";
+
+import {
+  applyInstanceMotion,
+  checkInstanceMotion,
+} from "../mesh/instanceMotion";
+import type { PickedFeature } from "../type";
 
 import {
   MeshDescWithSelectiveEffect,
   type MeshConfigWithSelectiveEffect,
   type MeshUpdateWithSelectiveEffect,
 } from "./MeshDescWithSelectiveEffect";
+import type { MotionBinding } from "./MotionDesc";
 
 export type InstancedMeshConfig = MeshConfigWithSelectiveEffect;
+
+/** How instances look while a motion moves them. */
+export type InstancedMotionOptions = {
+  /** Smallest diameter of an instance on screen in pixels. Default 0. */
+  minimumPixelSize?: number;
+  /** Batch id of each instance, for resolving picks into the motion's objects. */
+  batchIds?: () => readonly number[];
+};
 export type InstancedMeshUpdate = MeshUpdateWithSelectiveEffect;
 
 /**
@@ -85,6 +101,22 @@ export abstract class InstancedMeshDesc<
 > {
   protected configs: ChildConfig[] = [];
   private capacity = 0;
+  private motion?: {
+    binding: MotionBinding;
+    undo: () => void;
+  };
+  /** Lets the motion's own writes through the guard of the instance methods. */
+  private writingMotion = false;
+  /** The binding {@link checkMotion} accepted for the current mesh, not checked again when moved. */
+  private checkedMotion?: MotionBinding;
+  /** The last refusal logged, so binding the same motion again does not repeat it. */
+  private loggedRefusal?: string;
+  /**
+   * The instances are a motion's (one per object), set once they replace
+   * the descriptor's own and kept until those come back, so a bind that
+   * throws after the replacement still gives them back.
+   */
+  private showsMotionInstances = false;
 
   /** Create the shared geometry for all instances. */
   protected abstract createGeometry(): TGeometry;
@@ -167,6 +199,7 @@ export abstract class InstancedMeshDesc<
 
   /** Add a new instance. Returns the index of the added instance. */
   add(config: ChildConfig): number {
+    this.assertNotMoved();
     const count = this.raw?.count ?? 0;
     if (count >= this.capacity) {
       this.grow();
@@ -195,6 +228,7 @@ export abstract class InstancedMeshDesc<
    * Uses swap-with-last for O(1) removal. Order is not preserved.
    */
   removeAt(index: number): void {
+    this.assertNotMoved();
     const mesh = this.raw;
     invariant(mesh, "Descriptor must be created before removing instances");
 
@@ -228,6 +262,7 @@ export abstract class InstancedMeshDesc<
 
   /** Update an instance at the given index with partial config. */
   updateAt(index: number, config: Partial<ChildConfig>): void {
+    this.assertNotMoved();
     const mesh = this.raw;
     invariant(mesh, "Descriptor must be created before updating instances");
 
@@ -247,6 +282,7 @@ export abstract class InstancedMeshDesc<
 
   /** Remove all instances. */
   clear(): void {
+    this.assertNotMoved();
     const mesh = this.raw;
     if (mesh) {
       mesh.count = 0;
@@ -263,6 +299,7 @@ export abstract class InstancedMeshDesc<
    * because it suppresses per-instance update notifications and emits a single update at the end.
    */
   replaceAll(configs: ChildConfig[]): void {
+    this.assertNotMoved();
     const mesh = this.raw;
     invariant(mesh, "Layer must be created before replacing instances");
 
@@ -292,6 +329,122 @@ export abstract class InstancedMeshDesc<
     this.onInstancesReplaced(configs.length);
 
     this.requestUpdate();
+  }
+
+  /**
+   * Whether a motion moves the instances. Meanwhile the instance methods
+   * (`add`, `removeAt`, `updateAt`, `clear`, `replaceAll`) throw.
+   */
+  get movedByMotion(): boolean {
+    return this.motion !== undefined;
+  }
+
+  override checkMotion(binding: MotionBinding): void {
+    super.checkMotion(binding);
+    if (this.raw) this.checkedMotion = binding;
+  }
+
+  /**
+   * `binding`, or `undefined` when the mesh refuses it. Moved later than
+   * `checkMotion` ran (a rebuilt mesh), nothing can throw to the caller, so
+   * a refusal is reported.
+   */
+  private acceptedBinding(
+    mesh: Object3D,
+    binding: MotionBinding | undefined,
+  ): MotionBinding | undefined {
+    const checked = this.checkedMotion;
+    this.checkedMotion = undefined;
+    if (!binding || binding === checked) return binding;
+    try {
+      checkInstanceMotion(this.ctx, [mesh], binding);
+      this.loggedRefusal = undefined;
+      return binding;
+    } catch (error) {
+      const message = `Motion "${binding.motionId}" cannot move mesh "${this.id}":\n${(error as Error).message}`;
+      if (message !== this.loggedRefusal) console.error(message);
+      this.loggedRefusal = message;
+      return undefined;
+    }
+  }
+
+  /**
+   * For a subclass that implements `MotionTarget`: draw one instance per
+   * object of `binding`, each placed in its object's frame by `instance`
+   * (an object's own color replaces the template's), or with `undefined`, draw the
+   * descriptor's own instances ({@link getChildConfigs}) again.
+   */
+  protected moveInstances(
+    motion: MotionBinding | undefined,
+    instance: ChildConfig,
+    options: InstancedMotionOptions = {},
+  ): void {
+    this.stopMotion();
+    if (!this.raw) return;
+    const binding = this.acceptedBinding(this.raw, motion);
+    this.writingMotion = true;
+    try {
+      if (!binding) {
+        // Instances added with `add` stay unless a motion replaced them.
+        if (this.showsMotionInstances) {
+          this.replaceAll(this.getChildConfigs());
+          this.showsMotionInstances = false;
+        }
+        return;
+      }
+      const base = instance as ChildConfig & { color?: unknown };
+      this.replaceAll(
+        Array.from(binding.objects, (object) => {
+          const color = binding.object(object).color;
+          return (color ? { ...base, color } : base) as ChildConfig;
+        }),
+      );
+      this.showsMotionInstances = true;
+    } finally {
+      this.writingMotion = false;
+    }
+    const mesh = this.raw;
+    mesh.geometry.computeBoundingSphere();
+    const undo = applyInstanceMotion([mesh], binding, {
+      radius: mesh.geometry.boundingSphere?.radius ?? 0,
+      minimumPixelSize: options.minimumPixelSize,
+      label: this.id,
+    });
+    this.motion = { binding, undo };
+    if (options.batchIds) {
+      const instances = new Map<number, number>();
+      options.batchIds().forEach((b, i) => instances.set(b, i));
+      this.ctx.registerPickResolver(
+        this.id,
+        (batchId): PickedFeature | undefined => {
+          const i = instances.get(batchId);
+          if (i === undefined) return undefined;
+          const object = binding.object(binding.objects[i]);
+          return {
+            batchId,
+            featureId: object.id,
+            properties: object.properties,
+            layerId: this.id,
+          };
+        },
+      );
+    }
+    this.requestUpdate();
+  }
+
+  private stopMotion(): void {
+    if (!this.motion) return;
+    this.motion.undo();
+    this.motion = undefined;
+    this.ctx.unregisterPickResolver(this.id);
+  }
+
+  private assertNotMoved(): void {
+    if (this.motion && !this.writingMotion) {
+      throw new Error(
+        `Mesh "${this.id}": its instances are moved by motion "${this.motion.binding.motionId}"`,
+      );
+    }
   }
 
   /** Number of active instances. */
@@ -397,6 +550,7 @@ export abstract class InstancedMeshDesc<
   }
 
   override onDestroy(): void {
+    this.stopMotion();
     const mesh = this.raw;
     if (mesh) {
       mesh.geometry.dispose();

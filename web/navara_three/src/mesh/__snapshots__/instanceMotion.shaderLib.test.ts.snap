@@ -1,0 +1,571 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`Navara's ShaderLib vertex shader, expanded > background reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "gl_Position = vec4( position.xy, 1.0, 1.0 );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > backgroundCube reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > basic reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > cube reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > dashed reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > depth reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > distance reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > equirect reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > lambert reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > matcap reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > normal reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > phong reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > physical reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > points reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "bool isPerspective = isPerspectiveMatrix( projectionMatrix );",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > shadow reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > sprite reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vec4 mvPosition = modelViewMatrix[ 3 ];",
+  "vec2 scale = vec2( length( modelMatrix[ 0 ].xyz ), length( modelMatrix[ 1 ].xyz ) );",
+  "bool isPerspective = isPerspectiveMatrix( projectionMatrix );",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > standard reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`Navara's ShaderLib vertex shader, expanded > toon reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > background reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "gl_Position = vec4( position.xy, 1.0, 1.0 );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > backgroundCube reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > basic reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > cube reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > dashed reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > depth reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > distance reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > equirect reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vWorldDirection = transformDirection( position, modelMatrix );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > lambert reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > matcap reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > normal reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > phong reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "cameraToVertex = normalize( vec3( - viewMatrix[ 0 ][ 2 ], - viewMatrix[ 1 ][ 2 ], - viewMatrix[ 2 ][ 2 ] ) );",
+  "vec3 worldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > physical reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > points reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "bool isPerspective = isPerspectiveMatrix( projectionMatrix );",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > shadow reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > sprite reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "vec4 mvPosition = modelViewMatrix[ 3 ];",
+  "vec2 scale = vec2( length( modelMatrix[ 0 ].xyz ), length( modelMatrix[ 1 ].xyz ) );",
+  "bool isPerspective = isPerspectiveMatrix( projectionMatrix );",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > standard reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;
+
+exports[`three's ShaderLib vertex shader, expanded > toon reads the matrices and sets gl_Position as the snapshot 1`] = `
+[
+  "vec3 transformNormalByInverseViewMatrix( in vec3 normal, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( normal, 0.0 ) * viewMatrix ).xyz );",
+  "vec3 transformDirectionByInverseViewMatrix( in vec3 dir, in mat4 viewMatrix ) {",
+  "return normalize( ( vec4( dir, 0.0 ) * viewMatrix ).xyz );",
+  "mat3 im = mat3( instanceMatrix );",
+  "transformedNormal = normalMatrix * transformedNormal;",
+  "transformedTangent = ( modelViewMatrix * vec4( transformedTangent, 0.0 ) ).xyz;",
+  "mvPosition = instanceMatrix * mvPosition;",
+  "mvPosition = modelViewMatrix * mvPosition;",
+  "gl_Position = projectionMatrix * mvPosition;",
+  "vIsPerspective = float( isPerspectiveMatrix( projectionMatrix ) );",
+  "worldPosition = instanceMatrix * worldPosition;",
+  "worldPosition = modelMatrix * worldPosition;",
+  "vec3 shadowWorldNormal = transformNormalByInverseViewMatrix( transformedNormal, viewMatrix );",
+]
+`;

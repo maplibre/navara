@@ -10,6 +10,7 @@ export * from "./tile";
 export * from "./pickableMesh";
 export * from "./pickableMeshWrapper";
 export * from "./rtcRteHelper";
+export * from "./instanceMotion";
 export * from "./sprite";
 export * from "./sdfText";
 export * from "./DrapedMesh";

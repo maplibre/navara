@@ -3,11 +3,15 @@ import { getExcludedKeys } from "../utils/object";
 import type { EffectConfig } from "./EffectDesc";
 import type { LightConfig } from "./LightDesc";
 import type { MeshConfig } from "./MeshDesc";
+import type { MotionConfig } from "./MotionDesc";
 
 export class UnknownTypeError extends Error {
   constructor(
-    type: Exclude<(EffectConfig | MeshConfig | LightConfig)["type"], undefined>,
-    config: EffectConfig | MeshConfig | LightConfig,
+    type: Exclude<
+      (EffectConfig | MeshConfig | LightConfig | MotionConfig)["type"],
+      undefined
+    >,
+    config: EffectConfig | MeshConfig | LightConfig | MotionConfig,
   ) {
     super(
       `Unknown ${type} type specified in configuration: ${getExcludedKeys(config, ["type"]).join(", ")}`,

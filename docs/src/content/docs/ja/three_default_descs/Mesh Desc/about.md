@@ -9,6 +9,8 @@ sidebar:
 
 すべてのメッシュは [`MeshDesc`](../mesh-desc-base) を継承しており、`position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic`、`pickable` などの共通プロパティを提供します。トランスフォーム合成、ピッキング、座標変換の詳細については [MeshDesc](../mesh-desc-base) ページを参照してください。
 
+人や車両のように時間とともに動くものを描くには、points、spheres、boxes、cylinders、planes、glTF models のメッシュのインスタンスを動かす[モーション](../../motion-desc/about/)を追加します。 :since[0.3.2]
+
 ## 利用可能なMeshDescタイプ
 
 navara_threeでは、以下のMeshDescタイプが利用可能です:
@@ -22,6 +24,7 @@ navara_threeでは、以下のMeshDescタイプが利用可能です:
 | [InstancedCylinderMeshDesc](../instanced-cylinder-mesh-desc) | GPU インスタンシングを使用して複数の円柱を1回の描画コールでレンダリングするDescriptor       |
 | [GLTFModelDesc](../gltf-model-desc)                | GLTF/GLB形式の3Dモデルを読み込み・表示するDescriptor                                      |
 | [InstancedGltfModelMeshDesc](../instanced-gltf-model-mesh-desc) | GPU インスタンシングを使用して GLTF/GLB モデルの複数コピーをレンダリングするDescriptor    |
+| [InstancedPointMeshDesc](../instanced-point-mesh-desc) | 画面上で一定の大きさの円を、指定した位置かモーションが置く位置に描くDescriptor :since[0.3.2] |
 | [GlowGlobeMeshDesc](../glow-globe-mesh-desc)       | 地球の周りにフレネル効果による光彩(グロー)を表示するDescriptor                            |
 | [PlaneMeshDesc](../plane-mesh-desc)                | 平面(Plane)ジオメトリを描画するDescriptor                                                 |
 | [PolygonMeshDesc](../polygon-mesh-desc) | 座標列から単一のポリゴンを描画するDescriptor。平面・押し出し・地形へのクランプに対応 |

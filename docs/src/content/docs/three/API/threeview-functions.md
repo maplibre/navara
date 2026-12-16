@@ -162,6 +162,35 @@ Returns a `EffectHandle<L>` for controlling the effect descriptor.
 const fxaaHandle = view.addEffect<FXAAEffectDesc>({ fxaa: {} });
 ```
 
+### addMotion() :since[0.3.2]
+
+Adds a motion, which moves the instances of the meshes in its `targets` over time. The motion descriptor class must be registered with `registerMotion()` before calling this method. See [Motion](../../core/motion/).
+
+**Syntax:**
+
+```tsx
+addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | NonNullable<D["motion"]>>): MotionHandle<L>
+```
+
+**Returns:**
+
+```tsx
+MotionHandle<L>;
+```
+
+Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves.
+
+**Example:**
+
+```tsx
+// SampledPositionMotionDesc and InstancedSphereMeshDesc must be registered
+const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const motion = view.addMotion<SampledPositionMotionDesc>({
+  sampledPositions: { objects, time: Date.now() },
+  targets: [spheres],
+});
+```
+
 ### updateLayerById()
 
 Updates an existing resource layer's configuration by its ID.
@@ -1258,6 +1287,27 @@ class CustomEffectDesc extends EffectDesc {
 }
 
 view.registerEffect("customEffect", CustomEffectDesc);
+```
+
+### registerMotion() :since[0.3.2]
+
+Registers a custom motion descriptor class. See [Custom Motion Desc](../../core/motion/#custom-motion-desc).
+
+**Syntax:**
+
+```tsx
+registerMotion(name: string, motionClass: MotionDescConstructor): void
+```
+
+**Parameters:**
+
+- `name`: Name of the motion descriptor to register, used as the key of its config in `addMotion()`
+- `motionClass`: Constructor of the motion descriptor
+
+**Example:**
+
+```tsx
+view.registerMotion("orbit", OrbitMotionDesc);
 ```
 
 ### addPlugin()

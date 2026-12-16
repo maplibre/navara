@@ -45,6 +45,12 @@ export type {
 export type { GeodeticPlacement } from "./frames";
 
 export * from "./featureGeometry";
+export {
+  packMovingObjects,
+  type MovingObjectPosition,
+  type MovingObjectSampleSet,
+  type MovingObjectTrack,
+} from "./movingObjects";
 export * from "./intersection";
 export * from "./rte";
 export * from "./ellipsoidGeodesic";

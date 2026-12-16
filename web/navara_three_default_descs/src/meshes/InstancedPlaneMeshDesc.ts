@@ -7,6 +7,8 @@ import {
   type InstancedChildConfig,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
+  type MotionBinding,
+  type MotionTarget,
   type ViewContext,
 } from "@navaramap/three";
 import {
@@ -45,6 +47,14 @@ export type SharedPlaneConfig = {
 
 export type PlanesDescription = SharedPlaneConfig & {
   children?: PlaneChildConfig[];
+  /**
+   * While a motion moves the planes: each one's place in its object's frame
+   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
+   * `color` replaces the color given here.
+   */
+  motionInstance?: PlaneChildConfig;
+  /** While a motion moves the planes: smallest diameter on screen in pixels. */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -56,15 +66,19 @@ export type InstancedPlaneMeshConfig = InstancedMeshConfig &
 
 export type InstancedPlaneMeshUpdate = InstancedMeshUpdate & Description;
 
-export class InstancedPlaneMeshDesc extends InstancedMeshDesc<
-  PlaneGeometry,
-  MeshLambertMaterial,
-  InstancedPlaneMeshConfig,
-  InstancedPlaneMeshUpdate,
-  PlaneChildConfig
-> {
+export class InstancedPlaneMeshDesc
+  extends InstancedMeshDesc<
+    PlaneGeometry,
+    MeshLambertMaterial,
+    InstancedPlaneMeshConfig,
+    InstancedPlaneMeshUpdate,
+    PlaneChildConfig
+  >
+  implements MotionTarget
+{
   private config: InstancedPlaneMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
+  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -80,6 +94,15 @@ export class InstancedPlaneMeshDesc extends InstancedMeshDesc<
 
   get batchIds(): readonly number[] {
     return this.pickWrapper?.batchIds ?? [];
+  }
+
+  /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
+    this.moveInstances(binding, this.planesConfig?.motionInstance ?? {}, {
+      minimumPixelSize: this.planesConfig?.minimumPixelSize,
+      batchIds: this.pickWrapper ? () => this.batchIds : undefined,
+    });
   }
 
   private get planesConfig(): PlanesDescription | undefined {
@@ -195,7 +218,7 @@ export class InstancedPlaneMeshDesc extends InstancedMeshDesc<
       if (u.receiveShadow !== undefined)
         this.raw.receiveShadow = u.receiveShadow;
 
-      if (u.children !== undefined) {
+      if (u.children !== undefined && !this.movedByMotion) {
         this.replaceAll(u.children);
       }
 
@@ -207,6 +230,13 @@ export class InstancedPlaneMeshDesc extends InstancedMeshDesc<
         ...this.config.planes,
         ...u,
       };
+
+      if (
+        this.motionBinding &&
+        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
+      ) {
+        this.bindMotion(this.motionBinding);
+      }
     }
 
     super.onUpdateConfig(updates);
