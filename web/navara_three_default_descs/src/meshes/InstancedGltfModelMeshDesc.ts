@@ -231,6 +231,12 @@ export class InstancedGltfModelMeshDesc
   // Shared
   private configs: ModelChildConfig[] = [];
   private lastUpdateTime?: number;
+  /**
+   * Whether a clip was running at the last {@link update}. When none was, the
+   * time until the next update does not advance the clips: the view rendered
+   * no frame for them in between.
+   */
+  private running = false;
 
   private pickWrapper?: PickableMultiInstancedMeshWrapper;
 
@@ -648,10 +654,13 @@ export class InstancedGltfModelMeshDesc
       return;
     }
     for (const a of this.anims) this.playOn(a, name);
+    this.emit("needsUpdate");
   }
 
   stopAnimation(): void {
+    if (this.anims.length === 0) return;
     for (const a of this.anims) this.stopOn(a);
+    this.emit("needsUpdate");
   }
 
   // ---------- Non-skinned (instanced) path ----------
@@ -1198,18 +1207,15 @@ export class InstancedGltfModelMeshDesc
   }
 
   update(time: number): void {
-    if (this.lastUpdateTime === undefined) {
-      this.lastUpdateTime = time;
-      return;
-    }
-    const delta = (time - this.lastUpdateTime) / 1000;
+    const delta =
+      this.running && this.lastUpdateTime !== undefined
+        ? (time - this.lastUpdateTime) / 1000
+        : 0;
     this.lastUpdateTime = time;
+    this.running = false;
 
-    if (this.anims.length === 0) return;
-
-    // Only step mixers and force renders when an action is actually playing.
-    // A loaded-but-idle GLTF (clips present, currentAction null) would
-    // otherwise keep the render loop running every frame.
+    // Only step mixers when an action is set. A loaded-but-idle GLTF (clips
+    // present, currentAction null) has nothing to advance.
     const active = this.anims.some((a) => a.currentAction);
     if (!active) return;
 
@@ -1222,7 +1228,10 @@ export class InstancedGltfModelMeshDesc
       this.syncMorphTargets();
     }
 
-    this.emit("needsUpdate");
+    // The next frame only while a shown clip still advances: not while
+    // hidden, not at speed 0, nor once a clip that does not loop has ended.
+    this.running = this.anims.some((a) => a.currentAction?.isRunning());
+    if (this.running && this.visible) this.emit("needsUpdate");
   }
 
   onUpdateConfig(updates: InstancedGltfModelMeshUpdate): void {

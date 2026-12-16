@@ -122,7 +122,7 @@ A motion extends `MotionDesc` and implements two methods:
 | `createSource()`        | Returns what the motion moves (a `MotionSource`), or `undefined` when it has nothing to move. Called when the motion is created and on every `rebuild()` |
 | `disposeSource(source)` | Frees a source once no target reads it                                                                                                                   |
 
-Call `this.rebuild()` when the objects change: every target gets the new source, and the old one is then freed. Implement `update(time)` for work on every frame: it runs before each frame that renders. The view renders only frames with a change, so for a motion that keeps moving over time, set `view.animation = true`.
+Call `this.rebuild()` when the objects change: every target gets the new source, and the old one is then freed. Implement `update(time)` for work done per frame: it runs before each frame that renders. The view renders only frames with a change, so a motion that keeps moving over time calls `this.requestUpdate()` in `update(time)`, which renders the next frame too.
 
 ### MotionSource
 
@@ -262,6 +262,8 @@ export class OrbitMotionDesc extends MotionDesc<
         (((time - this.lastTime) / 1000) * 2 * Math.PI) / this.orbit.period;
     }
     this.lastTime = time;
+    // The view renders only frames that something asks for.
+    this.requestUpdate();
   }
 }
 ```
@@ -284,7 +286,6 @@ const view = new ThreeView<
 view.addPlugin(new DefaultPlugin());
 await view.init();
 view.registerMotion("orbit", OrbitMotionDesc);
-view.animation = true; // the orbit moves on every frame
 
 const spheres = view.addMesh<InstancedSphereMeshDesc>({
   spheres: { motionInstance: { radius: 20 } },

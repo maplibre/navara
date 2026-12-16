@@ -110,6 +110,32 @@ describe("add", () => {
     expect(ts.map.has(handle)).toBe(false);
   });
 
+  it.each<[string, (ts: TexturizedSceneByTileCoordinates, mesh: Mesh) => void]>(
+    [
+      ["its last mesh left", (ts, mesh) => ts.removeMesh(1n, "layer-a", mesh)],
+      ["its tile's scenes were deleted", (ts) => ts.delete(1n)],
+    ],
+  )(
+    "gives a (tile, layer) scene created again after %s a revision the earlier scene never had",
+    (_, drop) => {
+      const ts = new TexturizedSceneByTileCoordinates(createMockRenderer());
+      const mesh = createMesh();
+      ts.add(1n, "layer-a", mesh, 0);
+      const earlier = ts.findSceneByLayerId(1n, "layer-a");
+      const seen = [earlier?.revision];
+      ts.markDirty(1n, "layer-a");
+      seen.push(earlier?.revision);
+      drop(ts, mesh);
+      seen.push(earlier?.revision);
+
+      ts.add(1n, "layer-a", createMesh(), 0);
+
+      const created = ts.findSceneByLayerId(1n, "layer-a");
+      expect(created).not.toBe(earlier);
+      expect(seen).not.toContain(created?.revision);
+    },
+  );
+
   it("delete removes the entire SceneGroup for a tile handle", () => {
     const ts = new TexturizedSceneByTileCoordinates(createMockRenderer());
     const handle = 1n;

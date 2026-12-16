@@ -675,9 +675,17 @@ export type ViewEvents = {
   preUpdate: (t: number) => void;
   /** Emitted after an update process when state changes occurred. Receives `DOMHighResTimeStamp` as a timestamp. */
   postUpdate: (t: number) => void;
-  /** Emitted before rendering. With `animation: true`, fires every frame. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted before each frame that renders. With `animation: true`, fires
+   * every frame. A `forceUpdate()` made here renders the next frame too.
+   * Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   preRender: (t: number) => void;
-  /** Emitted after rendering. With `animation: true`, fires every frame. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted after each frame that renders. With `animation: true`, fires
+   * every frame. A `forceUpdate()` made here renders the next frame too.
+   * Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   postRender: (t: number) => void;
   /**
    * Emitted at the end of every animation-loop tick, rendered or not, with
@@ -2553,11 +2561,9 @@ export default class ThreeView<
   }
 
   /**
-   * Ask for a future frame on behalf of the declutter pass. Runs through a
-   * timer because the main loop clears `forceUpdate` right after `_render` —
-   * a flag set synchronously here would be wiped before the next tick reads
-   * it. A pending longer timer is preempted when a shorter delay is needed
-   * (a fade must not wait out a throttle window).
+   * Ask for a frame `delayMs` from now on behalf of the declutter pass. A
+   * pending longer timer is preempted when a shorter delay is needed (a fade
+   * must not wait out a throttle window).
    */
   private _scheduleDeclutterFrame(delayMs: number) {
     if (this._declutterRetry !== undefined) {
@@ -3910,16 +3916,24 @@ export default class ThreeView<
       if (tickBatchTransitions(this._renderer, time)) {
         this._renderFlag.forceUpdate = true;
       }
-      const rendered =
-        updated || this._renderFlag.forceUpdate || this._renderFlag.animation;
+      const requested = this._renderFlag.forceUpdate;
+      const rendered = updated || requested || this._renderFlag.animation;
+      // Cleared before the render, so that a request made while this frame
+      // renders (a descriptor's `update(time)`) renders the next one.
+      this._renderFlag.forceUpdate = false;
       if (rendered) {
         const t = timing ? performance.now() : 0;
-        this._render(time);
+        try {
+          this._render(time);
+        } catch (error) {
+          // A requested frame that did not finish is requested again.
+          if (requested) this._renderFlag.forceUpdate = true;
+          throw error;
+        }
         if (timing) timing.renderMs = performance.now() - t;
       } else if (timing) {
         timing.renderMs = 0;
       }
-      this._renderFlag.forceUpdate = false;
 
       // In-flight jobs keep the view busy even when the engine emits
       // nothing while it waits on them, unless they have stalled.

@@ -111,6 +111,8 @@ class OrbitMotionDesc extends MotionDesc<OrbitMotionConfig, OrbitMotionUpdate> {
         (((time - this.lastTime) / 1000) * 2 * Math.PI) / this.orbit.period;
     }
     this.lastTime = time;
+    // The view renders only frames that something asks for.
+    this.requestUpdate();
   }
 }
 
@@ -126,8 +128,6 @@ view.addPlugin(tilejson);
 await view.init();
 
 view.registerMotion("orbit", OrbitMotionDesc);
-// The orbit and the walk only advance while the view keeps rendering.
-view.animation = true;
 
 view.atmosphere.date = new Date("2026-07-16T05:00:00Z");
 view.addLight({ ambient: { intensity: 0.5 } });

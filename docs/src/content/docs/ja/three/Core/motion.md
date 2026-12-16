@@ -122,7 +122,7 @@ for (const motion of view.motions) {
 | `createSource()`        | モーションが動かすもの（`MotionSource`）を返す。動かすものがないときは `undefined`。モーションの作成時と `rebuild()` のたびに呼ばれる |
 | `disposeSource(source)` | どのターゲットも読まなくなったソースを解放する                                                                                        |
 
-オブジェクトが変わったら `this.rebuild()` を呼びます。すべてのターゲットが新しいソースを受け取り、その後で古いソースが解放されます。毎フレームの処理は `update(time)` に実装します。描画するフレームの描画前に呼ばれます。ビューは変化があったフレームだけを描画するので、時間とともに動き続けるモーションでは `view.animation = true` を設定します。
+オブジェクトが変わったら `this.rebuild()` を呼びます。すべてのターゲットが新しいソースを受け取り、その後で古いソースが解放されます。フレームごとの処理は `update(time)` に実装します。描画するフレームの前に呼ばれます。ビューは変化があったフレームだけを描画するので、時間とともに動き続けるモーションは `update(time)` の中で `this.requestUpdate()` を呼びます。これで次のフレームも描画されます。
 
 ### MotionSource
 
@@ -261,6 +261,8 @@ export class OrbitMotionDesc extends MotionDesc<
         (((time - this.lastTime) / 1000) * 2 * Math.PI) / this.orbit.period;
     }
     this.lastTime = time;
+    // ビューは要求されたフレームだけを描画する。
+    this.requestUpdate();
   }
 }
 ```
@@ -283,7 +285,6 @@ const view = new ThreeView<
 view.addPlugin(new DefaultPlugin());
 await view.init();
 view.registerMotion("orbit", OrbitMotionDesc);
-view.animation = true; // 軌道はフレームごとに動く
 
 const spheres = view.addMesh<InstancedSphereMeshDesc>({
   spheres: { motionInstance: { radius: 20 } },

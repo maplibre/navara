@@ -80,6 +80,12 @@ export function squaredDistanceTo(
 }
 
 /**
+ * The most memory {@link signedDistance} holds at once over `cells` cells,
+ * in bytes: its mask, both squared distances and its result.
+ */
+export const signedDistanceBytes = (cells: number) => cells * (1 + 8 + 8 + 4);
+
+/**
  * Signed distance (m) from each cell center to the shoreline of `wet`:
  * negative inside, positive outside, and zero halfway between a wet and a
  * dry cell center.

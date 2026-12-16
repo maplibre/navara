@@ -8,6 +8,7 @@ import {
   fillNearestValues,
   nodeNeighbors,
   signedDistance,
+  signedDistanceBytes,
 } from "./derive";
 import {
   HALF_FLOAT_MAX,
@@ -336,14 +337,55 @@ const LOAD_BOUNDS: LoadBounds = {
 };
 
 /**
+ * @internal The bytes of the arrays a load holds, over the frames or the
+ * window around the water, and of the chunks it reads, and the most it
+ * held at once.
+ */
+export class LoadLedger {
+  held = 0;
+  peak = 0;
+
+  /** Counts `array` as held, and returns it. */
+  hold<T extends ArrayBufferView>(array: T): T {
+    this.held += array.byteLength;
+    if (this.held > this.peak) this.peak = this.held;
+    return array;
+  }
+
+  /** Counts `array` as no longer held. */
+  release(array: ArrayBufferView | undefined) {
+    if (array) this.held -= array.byteLength;
+  }
+
+  /**
+   * Counts `array` as no longer held and frees its memory at once, for an
+   * array the load owns whole: V8 can keep one the load no longer reaches
+   * alive until it leaves the function.
+   */
+  free(array: ArrayBufferView | undefined) {
+    // Also skips one freed already, which a detached buffer leaves empty.
+    if (!array?.byteLength) return;
+    this.release(array);
+    (array.buffer as { transfer?: (length: number) => unknown }).transfer?.(0);
+  }
+
+  /** Counts `bytes` held only for a moment, on top of what is held. */
+  touch(bytes: number) {
+    if (this.held + bytes > this.peak) this.peak = this.held + bytes;
+  }
+}
+
+/**
  * @internal {@link loadTimeSeriesFlood}, also rejecting a series the
  * textures of `limits` cannot hold, before it reads the chunks of one whose
- * frames do not fit; `bounds` replaces the bounds on what a store declares.
+ * frames do not fit; `bounds` replaces the bounds on what a store declares,
+ * and `ledger` counts what the load holds.
  */
 export async function loadTimeSeriesFloodWithin(
   options: TimeSeriesFloodSeriesOptions,
   limits?: TextureLimits,
   bounds: LoadBounds = LOAD_BOUNDS,
+  ledger: LoadLedger = new LoadLedger(),
 ): Promise<TimeSeriesFloodSeries> {
   const { variables = {}, signal, onProgress } = options;
   signal?.throwIfAborted();
@@ -356,6 +398,7 @@ export async function loadTimeSeriesFloodWithin(
           fetch: refusedMetadataAsMissing(options.fetch),
         }),
     signal,
+    ledger,
   );
   const root = zarr.root(reads.store);
   // Metadata that is not there, or not metadata (such as the page a
@@ -552,24 +595,29 @@ export async function loadTimeSeriesFloodWithin(
   // their progress: the depth, speed and rate over several frames, and the
   // flow's two components.
   const severalFrames = frameCount > 1;
+  // The rate needs only the heights, so it is derived before the properties
+  // are read, which lets the heights go early; a stored one is read instead.
+  const rateFirst = severalFrames && !readNames.includes("rate");
   const derivedFields =
     (groundName && severalFrames && !readNames.includes("depth") ? 1 : 0) +
     (flowNames
       ? 2 + (severalFrames && !propertyNames.includes("speed") ? 1 : 0)
       : 0) +
-    (severalFrames && !propertyNames.includes("rate") ? 1 : 0);
+    (severalFrames && !rateFirst && !propertyNames.includes("rate") ? 1 : 0);
   // The share of the work each stage takes, roughly: reading the water
-  // level, the distance to the shoreline, the properties, then deriving.
+  // level, the distance to the shoreline, deriving the rate, the
+  // properties, then deriving the other fields.
   const progress = new Progress(onProgress, [
     LEVEL_WORK,
     distanceArray ? STORED_DISTANCE_WORK : COMPUTED_DISTANCE_WORK,
+    rateFirst ? DERIVED_FIELD_WORK : 0,
     readNames.length ? PROPERTY_WORK : 0,
     derivedFields * DERIVED_FIELD_WORK,
   ]);
 
   // Cells wet in any frame, with their whole series, read tile by tile.
   const wetCells: number[] = [];
-  let wetSeries = new Float32Array(64 * frameCount);
+  let wetSeries = ledger.hold(new Float32Array(64 * frameCount));
   // The wet cells' extent, which must stay within the window's bound.
   let wetMinX = Infinity;
   let wetMinY = Infinity;
@@ -584,6 +632,13 @@ export async function loadTimeSeriesFloodWithin(
   await mapLimit(tiles, FETCH_CONCURRENCY, signal, async ([ty, tx]) => {
     const tile = await readTile(levelArray, ty, tx, reads);
     progress.report(0, ++tilesRead / tiles.length);
+    try {
+      addWetCells(tile, ty, tx);
+    } finally {
+      releaseTile(tile, ledger);
+    }
+  });
+  function addWetCells(tile: Tile, ty: number, tx: number) {
     if (tile.chunks.every((c) => !c.data)) return;
     const y0 = ty * tileRows;
     const x0 = tx * tileCols;
@@ -623,15 +678,16 @@ export async function loadTimeSeriesFloodWithin(
           );
         }
         if ((wetCells.length + 1) * frameCount > wetSeries.length) {
-          const grown = new Float32Array(wetSeries.length * 2);
+          const grown = ledger.hold(new Float32Array(wetSeries.length * 2));
           grown.set(wetSeries);
+          ledger.free(wetSeries);
           wetSeries = grown;
         }
         wetSeries.set(cell, wetCells.length * frameCount);
         wetCells.push((y0 + y) * cols + x0 + x);
       }
     }
-  });
+  }
   if (!wetCells.length)
     throw new Error(`${names.waterLevel} is dry everywhere`);
 
@@ -649,22 +705,22 @@ export async function loadTimeSeriesFloodWithin(
   }
 
   // The nodes: the wet cells and their neighbors, as a graph.
-  const everWet = new Uint8Array(width * height);
+  const everWet = ledger.hold(new Uint8Array(width * height));
   for (const c of wetCells) {
     const x = c % cols;
     everWet[((c - x) / cols - minY) * width + (x - minX)] = 1;
   }
-  const domain = dilate(everWet, width, height);
+  const domain = ledger.hold(dilate(everWet, width, height));
   let nodeCount = 0;
   for (const inside of domain) if (inside) nodeCount++;
-  const nodes = new Uint32Array(nodeCount);
-  const nodeAt = new Int32Array(width * height).fill(-1);
+  const nodes = ledger.hold(new Uint32Array(nodeCount));
+  const nodeAt = ledger.hold(new Int32Array(width * height).fill(-1));
   for (let i = 0, n = 0; i < domain.length; i++) {
     if (!domain[i]) continue;
     nodeAt[i] = n;
     nodes[n++] = i;
   }
-  const neighbors = nodeNeighbors(nodes, nodeAt, width, height);
+  const neighbors = ledger.hold(nodeNeighbors(nodes, nodeAt, width, height));
   const count = nodes.length;
   const layer = layerSize(count);
   if (limits && layer / TEXTURE_WIDTH > limits.maxTextureSize) {
@@ -691,11 +747,11 @@ export async function loadTimeSeriesFloodWithin(
 
   // The heights at the nodes, frame-major, with the wet nodes flagged, and
   // each node's highest level while wet.
-  const heights = new Float32Array(count * frameCount).fill(NaN);
-  const wet = new Uint8Array(count * frameCount);
-  const highest = new Float32Array(count).fill(-Infinity);
+  let heights = ledger.hold(new Float32Array(count * frameCount).fill(NaN));
+  const wet = ledger.hold(new Uint8Array(count * frameCount));
+  const highest = ledger.hold(new Float32Array(count).fill(-Infinity));
   // The nodes wet in any frame.
-  const reached = new Uint8Array(count);
+  const reached = ledger.hold(new Uint8Array(count));
   for (let w = 0; w < wetCells.length; w++) {
     const c = wetCells[w];
     const x = c % cols;
@@ -709,6 +765,7 @@ export async function loadTimeSeriesFloodWithin(
       if (v > highest[n]) highest[n] = v;
     }
   }
+  ledger.free(wetSeries);
   wetSeries = new Float32Array(0);
 
   // Per frame: extend the heights past the shoreline and count the cells
@@ -731,7 +788,7 @@ export async function loadTimeSeriesFloodWithin(
   extendValues(highest, neighbors);
   // Each node's heights are stored above its lowest, so the half floats keep
   // their precision over a flood spanning a wide range of elevations.
-  const heightBases = new Float32Array(count);
+  const heightBases = ledger.hold(new Float32Array(count));
   for (let n = 0; n < count; n++) {
     let base = Infinity;
     for (let k = 0; k <= frameCount; k++) {
@@ -750,9 +807,11 @@ export async function loadTimeSeriesFloodWithin(
   const stored = await readingDistance;
   signal?.throwIfAborted();
   const distances = stored?.complete ? stored.values : undefined;
-  const texels = new Uint16Array(layer * (frameCount + 1) * 2);
-  const wetGrid = new Uint8Array(distances ? 0 : width * height);
-  const least = new Float32Array(count).fill(Infinity);
+  // One with nodes missing is measured instead: it goes before.
+  if (!distances) ledger.free(stored?.values);
+  const texels = ledger.hold(new Uint16Array(layer * (frameCount + 1) * 2));
+  const wetGrid = ledger.hold(new Uint8Array(distances ? 0 : width * height));
+  const least = ledger.hold(new Float32Array(count).fill(Infinity));
   const setTexel = (k: number, n: number, h: number, distance: number) => {
     const t = (k * layer + n) * 2;
     texels[t] = DataUtils.toHalfFloat(h - heightBases[n]);
@@ -771,6 +830,7 @@ export async function loadTimeSeriesFloodWithin(
     } else {
       wetGrid.fill(0);
       for (let n = 0; n < count; n++) wetGrid[nodes[n]] = wet[k * count + n];
+      ledger.touch(signedDistanceBytes(width * height) + count * 4);
       const onGrid = signedDistance(wetGrid, width, height, dx, dy);
       distance = new Float32Array(count);
       for (let n = 0; n < count; n++) distance[n] = onGrid[nodes[n]];
@@ -790,6 +850,8 @@ export async function loadTimeSeriesFloodWithin(
   for (let n = 0; n < count; n++) {
     setTexel(frameCount, n, highest[n], least[n]);
   }
+  // Packed into the texels, the stored distance is no longer needed.
+  ledger.free(stored?.values);
 
   // The properties: stored ones, then the derived ones, each continued past
   // the shoreline so the surface never shows a gap. A value missing where the
@@ -800,26 +862,25 @@ export async function loadTimeSeriesFloodWithin(
   let framesDerived = 0;
   const derivedFrame = () =>
     progress.report(
-      3,
+      4,
       ++framesDerived / Math.max(derivedFields * (2 * frameCount + 1), 1),
     );
   // `onFrame` is called as each frame of one over several is filled and
   // packed, the maximum included.
-  const addField = (
-    name: string,
+  const packField = (
     values: Float32Array,
     frames: number,
     description: Omit<TimeSeriesFloodProperty, keyof ValueRange>,
     stored?: ValueRange,
     stepwise = false,
     onFrame?: () => void,
-  ) => {
+  ): [TimeSeriesFloodProperty, TimeSeriesFloodField] | undefined => {
     const range = stored ?? rangeOf(values);
     if (!Number.isFinite(range.min)) return;
     // The maximum over the frames, before the missing values are filled.
     let maximum: Float32Array | undefined;
     if (frames > 1) {
-      maximum = new Float32Array(count).fill(NaN);
+      maximum = ledger.hold(new Float32Array(count).fill(NaN));
       for (let k = 0; k < frames; k++) {
         for (let n = 0; n < count; n++) {
           const v = values[k * count + n];
@@ -844,7 +905,7 @@ export async function loadTimeSeriesFloodWithin(
       values.subarray(k * count),
     );
     if (maximum) sources.push(maximum);
-    const data = new Uint16Array(layer * sources.length);
+    const data = ledger.hold(new Uint16Array(layer * sources.length));
     for (const [k, source] of sources.entries()) {
       for (let n = 0; n < count; n++) {
         const v = source[n];
@@ -853,16 +914,64 @@ export async function loadTimeSeriesFloodWithin(
       }
       if (frames > 1) onFrame?.();
     }
-    properties[name] = { ...range, ...description };
-    fields.set(name, {
-      data,
-      frames,
-      stepwise,
-      min: range.min,
-      max: range.max,
-      scale,
-    });
+    ledger.free(maximum);
+    return [
+      { ...range, ...description },
+      { data, frames, stepwise, min: range.min, max: range.max, scale },
+    ];
   };
+  const setField = (
+    name: string,
+    packed: [TimeSeriesFloodProperty, TimeSeriesFloodField] | undefined,
+  ) => {
+    if (!packed) return;
+    properties[name] = packed[0];
+    fields.set(name, packed[1]);
+  };
+  const addField = (name: string, ...args: Parameters<typeof packField>) =>
+    setField(name, packField(...args));
+  const hoursOf = (k: number) =>
+    (times[k].getTime() - times[0].getTime()) / 3_600_000;
+  // The rate of the level, reporting its frames to `onFrame`.
+  const packRate = (onFrame: () => void) => {
+    const rate = ledger.hold(new Float32Array(heights.length));
+    for (let k = 0; k < frameCount; k++) {
+      const from = k + 1 < frameCount ? k : k - 1;
+      const span = hoursOf(from + 1) - hoursOf(from);
+      for (let n = 0; n < count; n++) {
+        // Only where wet in either frame; see `depth`.
+        if (!wet[from * count + n] && !wet[(from + 1) * count + n]) {
+          rate[k * count + n] = NaN;
+          continue;
+        }
+        const a = heights[from * count + n];
+        const b = heights[(from + 1) * count + n];
+        rate[k * count + n] = (b - a) / span;
+      }
+    }
+    // The drawn level is linear between frames, so its rate holds over each
+    // interval.
+    const packed = packField(
+      rate,
+      frameCount,
+      { units: "m/h", label: "Level change" },
+      undefined,
+      true,
+      onFrame,
+    );
+    ledger.free(rate);
+    return packed;
+  };
+  let framesOfRate = 0;
+  const rateFirstField = rateFirst
+    ? packRate(() => progress.report(2, ++framesOfRate / (2 * frameCount + 1)))
+    : undefined;
+  // Past the rate, the heights are needed only for a depth from the ground.
+  const depthFromGround = !!groundName && !readNames.includes("depth");
+  if (rateFirst && !depthFromGround) {
+    ledger.free(heights);
+    heights = new Float32Array(0);
+  }
   let ground: Float32Array | undefined;
   let groundFrames = 1;
   // Where a depth is stored, the derived speed, arrival and duration count
@@ -874,7 +983,7 @@ export async function loadTimeSeriesFloodWithin(
   for (const [name, array] of propertyArrays) {
     const frames = array.shape.length === 3 ? frameCount : 1;
     const propertyDone = (done: number) =>
-      progress.report(2, (propertiesRead + done) / propertyArrays.length);
+      progress.report(3, (propertiesRead + done) / propertyArrays.length);
     // The share of one shown over several frames is half reading, half its
     // frames' statistics.
     const shown = propertyNames.includes(name) || name === storedDepth;
@@ -889,22 +998,34 @@ export async function loadTimeSeriesFloodWithin(
       reads,
       (done) => propertyDone(fills ? done / 2 : done),
     );
+    // Whether `values` itself is kept past this property.
+    let kept = false;
     if (name === groundName) {
-      ground = values.slice();
+      // A copy only where the values are also shown, which fills them, or
+      // taken as a flow.
+      const whole = !shown && !flowNames?.includes(name);
+      ground = whole ? values : ledger.hold(values.slice());
+      kept ||= whole;
       groundFrames = frames;
     }
     if (flowNames?.includes(name)) {
-      const timed = new Float32Array(count * frameCount);
-      for (let k = 0; k < frameCount; k++) {
-        timed.set(
-          frames === 1 ? values : values.subarray(k * count, (k + 1) * count),
-          k * count,
-        );
+      if (frames === frameCount && !shown) {
+        // Already over every frame, and not filled as a property.
+        flowValues.set(name, values);
+        kept = true;
+      } else {
+        const timed = ledger.hold(new Float32Array(count * frameCount));
+        for (let k = 0; k < frameCount; k++) {
+          timed.set(
+            frames === 1 ? values : values.subarray(k * count, (k + 1) * count),
+            k * count,
+          );
+        }
+        flowValues.set(name, timed);
       }
-      flowValues.set(name, timed);
     }
     if (name === "depth" && shown) {
-      measured = wet.slice();
+      measured = ledger.hold(wet.slice());
       for (let t = 0; t < measured.length; t++) {
         if (Number.isNaN(values[frames === 1 ? t % count : t])) measured[t] = 0;
       }
@@ -921,17 +1042,16 @@ export async function loadTimeSeriesFloodWithin(
         () => propertyDone(0.5 + ++filled / (2 * (2 * frames + 1))),
       );
     }
+    if (!kept) ledger.free(values);
     signal?.throwIfAborted();
-    progress.report(2, ++propertiesRead / propertyArrays.length);
+    progress.report(3, ++propertiesRead / propertyArrays.length);
   }
 
-  const hoursOf = (k: number) =>
-    (times[k].getTime() - times[0].getTime()) / 3_600_000;
   // Not where the group stores one, also when it has no value: the sea it
   // leaves without a depth stays so.
   if (ground && !readNames.includes("depth")) {
     // Only where wet: the extended heights mean nothing over dry ground.
-    const depth = new Float32Array(heights.length);
+    const depth = ledger.hold(new Float32Array(heights.length));
     for (let k = 0; k < frameCount; k++) {
       for (let n = 0; n < count; n++) {
         const t = k * count + n;
@@ -948,7 +1068,9 @@ export async function loadTimeSeriesFloodWithin(
       false,
       derivedFrame,
     );
+    ledger.free(depth);
   }
+  ledger.free(ground);
   let flow: Uint16Array | undefined;
   if (flowNames) {
     const [east, north] = flowNames.map((name) => {
@@ -956,9 +1078,10 @@ export async function loadTimeSeriesFloodWithin(
       if (!values) throw new Error(`${name} was not read`);
       return values;
     });
+    flowValues.clear();
     // Only where wet, as a model may hold anything over dry ground, and where
     // both components are known, as one alone gives no direction.
-    const speed = new Float32Array(east.length);
+    const speed = ledger.hold(new Float32Array(east.length));
     let known = false;
     for (let t = 0; t < speed.length; t++) {
       speed[t] = wet[t] ? Math.hypot(east[t], north[t]) : NaN;
@@ -966,15 +1089,19 @@ export async function loadTimeSeriesFloodWithin(
       else known = true;
     }
     if (known)
-      flow = packFlow(
-        east,
-        north,
-        speed,
-        count,
-        frameCount,
-        neighbors,
-        derivedFrame,
+      flow = ledger.hold(
+        packFlow(
+          east,
+          north,
+          speed,
+          count,
+          frameCount,
+          neighbors,
+          derivedFrame,
+        ),
       );
+    ledger.free(east);
+    ledger.free(north);
     if (!fields.has("speed")) {
       for (let t = 0; t < speed.length; t++) {
         if (!measured[t]) speed[t] = NaN;
@@ -989,10 +1116,11 @@ export async function loadTimeSeriesFloodWithin(
         derivedFrame,
       );
     }
+    ledger.free(speed);
   }
   if (!fields.has("arrival") || !fields.has("duration")) {
-    const arrival = new Float32Array(count).fill(NaN);
-    const duration = new Float32Array(count);
+    const arrival = ledger.hold(new Float32Array(count).fill(NaN));
+    const duration = ledger.hold(new Float32Array(count));
     for (let k = 0; k < frameCount; k++) {
       const hours = hoursOf(k);
       const span = k + 1 < frameCount ? hoursOf(k + 1) - hours : 0;
@@ -1014,35 +1142,15 @@ export async function loadTimeSeriesFloodWithin(
     if (!fields.has("duration")) {
       addField("duration", duration, 1, { units: "h", label: "Hours wet" });
     }
+    ledger.free(arrival);
+    ledger.free(duration);
   }
+  // Where it was derived first, in the same place among the fields; else
+  // also when a stored one has no value.
   if (!fields.has("rate") && frameCount > 1) {
-    const rate = new Float32Array(heights.length);
-    for (let k = 0; k < frameCount; k++) {
-      const from = k + 1 < frameCount ? k : k - 1;
-      const span = hoursOf(from + 1) - hoursOf(from);
-      for (let n = 0; n < count; n++) {
-        // Only where wet in either frame; see `depth`.
-        if (!wet[from * count + n] && !wet[(from + 1) * count + n]) {
-          rate[k * count + n] = NaN;
-          continue;
-        }
-        const a = heights[from * count + n];
-        const b = heights[(from + 1) * count + n];
-        rate[k * count + n] = (b - a) / span;
-      }
-    }
-    // The drawn level is linear between frames, so its rate holds over each
-    // interval.
-    addField(
-      "rate",
-      rate,
-      frameCount,
-      { units: "m/h", label: "Level change" },
-      undefined,
-      true,
-      derivedFrame,
-    );
+    setField("rate", rateFirst ? rateFirstField : packRate(derivedFrame));
   }
+  ledger.free(heights);
   signal?.throwIfAborted();
   progress.finish();
 
@@ -1273,7 +1381,9 @@ async function readAtNodes(
   const isMissing = (v: number) =>
     v !== v || v === fill || (missing.length > 1 && missing.includes(v));
   const count = nodes.length;
-  const values = new Float32Array(count * frameCount).fill(NaN);
+  const values = reads.ledger.hold(
+    new Float32Array(count * frameCount).fill(NaN),
+  );
   const timed = array.shape.length === 3;
   const [tileRows, tileCols] = array.chunks.slice(timed ? 1 : 0);
   const cols = array.shape[timed ? 2 : 1];
@@ -1298,28 +1408,35 @@ async function readAtNodes(
       const ty = Math.floor(key / tilesX);
       const tx = key % tilesX;
       const tile = await readTile(array, ty, tx, reads);
-      for (const n of list) {
-        const x = (nodes[n] % width) + minX - tx * tileCols;
-        const y = Math.floor(nodes[n] / width) + minY - ty * tileRows;
-        for (let c = 0; c < tile.chunks.length; c++) {
-          const { data, stride } = tile.chunks[c];
-          const k0 = c * tile.timeChunk;
-          const frames = Math.min(tile.timeChunk, frameCount - k0);
-          if (!data) {
-            missingCount += frames;
-            continue;
-          }
-          const base = y * stride[1] + x * stride[2];
-          for (let kk = 0; kk < frames; kk++) {
-            const v = data[base + kk * stride[0]];
-            if (isMissing(v)) missingCount++;
-            else values[(k0 + kk) * count + n] = v * scale + offset;
-          }
-        }
+      try {
+        readNodes(tile, ty, tx, list);
+      } finally {
+        releaseTile(tile, reads.ledger);
       }
       onRead?.(++tilesRead / byTile.size);
     },
   );
+  function readNodes(tile: Tile, ty: number, tx: number, list: number[]) {
+    for (const n of list) {
+      const x = (nodes[n] % width) + minX - tx * tileCols;
+      const y = Math.floor(nodes[n] / width) + minY - ty * tileRows;
+      for (let c = 0; c < tile.chunks.length; c++) {
+        const { data, stride } = tile.chunks[c];
+        const k0 = c * tile.timeChunk;
+        const frames = Math.min(tile.timeChunk, frameCount - k0);
+        if (!data) {
+          missingCount += frames;
+          continue;
+        }
+        const base = y * stride[1] + x * stride[2];
+        for (let kk = 0; kk < frames; kk++) {
+          const v = data[base + kk * stride[0]];
+          if (isMissing(v)) missingCount++;
+          else values[(k0 + kk) * count + n] = v * scale + offset;
+        }
+      }
+    }
+  }
   return { values, complete: missingCount === 0 };
 }
 
@@ -1352,12 +1469,16 @@ async function mapLimit<T>(
   );
 }
 
-/** The store chunks are read from, and the reads of it that found nothing. */
+/**
+ * The store chunks are read from, the reads of it that found nothing, and
+ * the ledger their values are counted in.
+ */
 type ChunkReads = {
   store: Readable;
   signal: AbortSignal | undefined;
   /** The options of each read that found no value. */
   missed: WeakSet<object>;
+  ledger: LoadLedger;
 };
 
 /**
@@ -1367,6 +1488,7 @@ type ChunkReads = {
 function trackMisses(
   store: Readable,
   signal: AbortSignal | undefined,
+  ledger: LoadLedger,
 ): ChunkReads {
   const missed = new WeakSet<object>();
   const record = (
@@ -1388,27 +1510,39 @@ function trackMisses(
     },
     signal,
     missed,
+    ledger,
   };
 }
 
 /** A chunk's values, or none where the chunk is missing, with its strides. */
 type TileChunk = {
   data: ArrayLike<number> | undefined;
+  /** The values as counted in the ledger. */
+  held: ArrayBufferView | undefined;
   /** Elements per step along time, row and column. */
   stride: [number, number, number];
+};
+
+/** The chunks of a tile, each over `timeChunk` frames. */
+type Tile = { chunks: TileChunk[]; timeChunk: number };
+
+/** Counts the values of `tile`'s chunks as no longer held. */
+const releaseTile = (tile: Tile, ledger: LoadLedger) => {
+  for (const { held } of tile.chunks) ledger.release(held);
 };
 
 /**
  * Every frame of the chunk-aligned tile at chunk row `ty`, column `tx` of a
  * `[time, lat, lng]` array, as one chunk per `timeChunk` frames, or the one
- * chunk of a `[lat, lng]` array as a single frame.
+ * chunk of a `[lat, lng]` array as a single frame, its values counted in
+ * `ledger` until {@link releaseTile}.
  */
 async function readTile(
   array: Zarr.Array<Zarr.DataType>,
   ty: number,
   tx: number,
-  { signal, missed }: ChunkReads,
-): Promise<{ chunks: TileChunk[]; timeChunk: number }> {
+  { signal, missed, ledger }: ChunkReads,
+): Promise<Tile> {
   const timed = array.shape.length === 3;
   const timeChunk = timed ? array.chunks[0] : 1;
   const chunks = await Promise.all(
@@ -1424,7 +1558,9 @@ async function readTile(
         // A store or `fetch` may not honour the signal.
         signal?.throwIfAborted();
         const stride = chunk.stride;
+        const values = chunk.data;
         return {
+          held: ArrayBuffer.isView(values) ? ledger.hold(values) : undefined,
           data: missed.has(options)
             ? undefined
             : (chunk.data as ArrayLike<number>),
