@@ -5,7 +5,8 @@ import { defineConfig } from "vitest/config";
 import viteConfig from "./vite.config";
 
 // Tests that need a real WebGL2 context (`*.browser.test.ts`), run in
-// Chromium by `pnpm test:browser`. Not part of `pnpm test` or CI. Without
+// Chromium by `pnpm test:browser`, which the repository's `pnpm test` (and
+// so `cargo make test`) runs after the unit tests. Without
 // NAVARA_TEST_GPU, headless Chromium draws with SwiftShader; with it, the
 // installed Chrome draws on the machine's GPU (ANGLE Metal on macOS),
 // whose rounding can differ: a test may catch a fault on one and not the

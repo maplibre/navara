@@ -67,7 +67,7 @@ export default defineConfig((env) => {
     },
     test: {
       ...common.test,
-      // Run by vitest.browser.config.ts (`pnpm test:browser`), not in CI.
+      // Run by vitest.browser.config.ts (`pnpm test:browser`).
       exclude: ["**/*.browser.test.ts", "**/node_modules/**", "**/dist/**"],
     },
   };
