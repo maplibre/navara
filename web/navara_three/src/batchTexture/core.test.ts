@@ -512,6 +512,16 @@ describe("read-back", () => {
     expect(readBatchScalar(material, 3, "size")).toBe(-1);
   });
 
+  test("a heatmap kernel's weight has its own slot, defaulting to the material's", () => {
+    const { material } = setupBatchMaterial(4, ["size", "weight"]);
+
+    updateBatchAttribute(material, 2, "weight", 0.5);
+
+    expect(material.userData.defines.USE_BATCH_WEIGHT).toBe(true);
+    expect(readBatchScalar(material, 2, "weight")).toBe(0.5);
+    expect(readBatchScalar(material, 0, "weight")).toBe(-1);
+  });
+
   test("readBatchShowOpacity unpacks independent show and opacity writes", () => {
     const { material } = setupBatchMaterial(4);
     expect(readBatchShowOpacity(material, 0)).toBeUndefined();

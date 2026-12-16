@@ -84,15 +84,19 @@ import {
   type MeshConfig,
   type LightConfig,
   type EffectConfig,
+  type MotionConfig,
+  type MotionDesc,
   type MeshDescConstructor,
   type LightDescConstructor,
   type EffectDescConstructor,
+  type MotionDescConstructor,
   UnknownTypeError,
 } from "./core";
 import {
   MeshHandle,
   LightHandle,
   EffectHandle,
+  MotionHandle,
   type AnyMeshDesc,
   type BaseHandle,
 } from "./core/BaseHandle";
@@ -131,6 +135,7 @@ import {
   type FitBoundsPadding,
   type FitBoundsTarget,
 } from "./fitBounds";
+import { HeatmapLayers } from "./heatmap/HeatmapLayers";
 import { InMemoryBufferStore } from "./inMemoryBufferStore";
 import { registerInputEvents } from "./input";
 import { Layer, type FeatureSetContent, type LayerEvent } from "./layer";
@@ -140,6 +145,7 @@ import {
   TransparentPassEffectDesc,
 } from "./layers/effect";
 import { FinalCopyEffectDesc } from "./layers/effect/FinalCopyEffectDesc";
+import { HeatmapEffectDesc } from "./layers/effect/HeatmapEffectDesc";
 import { LayersManager } from "./layersManager";
 import { disposeTexture } from "./loaders";
 import {
@@ -669,9 +675,17 @@ export type ViewEvents = {
   preUpdate: (t: number) => void;
   /** Emitted after an update process when state changes occurred. Receives `DOMHighResTimeStamp` as a timestamp. */
   postUpdate: (t: number) => void;
-  /** Emitted before rendering. With `animation: true`, fires every frame. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted before each frame that renders. With `animation: true`, fires
+   * every frame. A `forceUpdate()` made here renders the next frame too.
+   * Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   preRender: (t: number) => void;
-  /** Emitted after rendering. With `animation: true`, fires every frame. Receives `DOMHighResTimeStamp` as a timestamp. */
+  /**
+   * Emitted after each frame that renders. With `animation: true`, fires
+   * every frame. A `forceUpdate()` made here renders the next frame too.
+   * Receives `DOMHighResTimeStamp` as a timestamp.
+   */
   postRender: (t: number) => void;
   /**
    * Emitted at the end of every animation-loop tick, rendered or not, with
@@ -793,7 +807,7 @@ export default class ThreeView<
    *  fade, with the delay it was scheduled at (so a shorter need preempts). */
   private _declutterRetry: ReturnType<typeof setTimeout> | undefined;
   private _declutterRetryDelay = 0;
-  /** Pending frame for draped lines waiting for a re-bake turn. */
+  /** Pending frame for draped lines (see {@link _scheduleLineFrame}). */
   private _lineFrame: ReturnType<typeof setTimeout> | undefined;
   private _isIdle = false;
   /** Last frame a frontend job (fetch, worker task, mesh build) was still in
@@ -848,6 +862,10 @@ export default class ThreeView<
   // ColorMap atlas for elevation heatmap layers
   // Manages 2D texture containing all layers' colorMaps
   private _colorMapAtlas = new ColorMapAtlas();
+  private _heatmaps = new HeatmapLayers(
+    (layerId) => this._core?.getLayerIndex(layerId) ?? 0,
+    () => this._core?.getCameraTargetDistance() ?? undefined,
+  );
   private _initialized = false;
 
   /**
@@ -1524,6 +1542,7 @@ export default class ThreeView<
         // debugNormal: true,
       },
     });
+    const heatmap = this.addEffect<HeatmapEffectDesc>({ heatmap: {} });
     const transparent = this.addEffect<TransparentPassEffectDesc>({
       transparent: {},
     });
@@ -1533,6 +1552,7 @@ export default class ThreeView<
     this._renderPassEffects = new Set<EffectHandle>([
       this.skyEnvMap,
       this.mrtPass,
+      heatmap,
       transparent,
       final,
     ]);
@@ -1883,6 +1903,7 @@ export default class ThreeView<
       this._uniforms,
       this._dispatcher,
     );
+    this.viewContext._heatmaps = this._heatmaps;
     this.registries = new Registries(this, this.viewContext);
 
     this.viewContext.on("gbufferRequirementsChanged", this._syncGBuffers);
@@ -2178,10 +2199,8 @@ export default class ThreeView<
     }
     releaseBatchTransitions(this._renderer);
 
-    // Delete every descriptor, so each disposes what it created. Newest
-    // first: the built-in passes (MRT, final) are added before the effects
-    // that read their buffers.
-    for (const handle of [...this.layersManager.getHandles()].reverse()) {
+    // Delete every descriptor, so each disposes what it created.
+    for (const handle of this.layersManager.handlesToDispose()) {
       try {
         handle.delete();
       } catch (error) {
@@ -2205,6 +2224,7 @@ export default class ThreeView<
 
     // Elevation heatmap colorMap atlas texture and stored colorMaps
     this._colorMapAtlas.dispose();
+    this._heatmaps.dispose();
 
     // Drop declutter participants so the manager doesn't retain removed
     // meshes' GPU/font resources past this view's lifetime.
@@ -2352,6 +2372,27 @@ export default class ThreeView<
     // Vertical fov in radians (raw.fov is kept in sync with the engine).
     this._uniforms.fov.value = fovY;
     this._uniforms.screenHeightPx.value = viewport?.height ?? 0;
+  }
+
+  /**
+   * Syncs a vector layer's `heatmap.colorMap` into its heatmap ramp. An
+   * update without `colorMap` keeps the current ramp; an explicit
+   * `undefined` or empty array goes back to MapLibre's default ramp.
+   */
+  private _syncHeatmapColorMap(layerId: string, l: LayerDescription) {
+    // An update names only the material it changes, with no `type`.
+    if (!("heatmap" in l) || !l.heatmap || !("colorMap" in l.heatmap)) return;
+    const v: unknown = l.heatmap.colorMap;
+    const colorMap =
+      v instanceof Float32Array
+        ? v
+        : Array.isArray(v)
+          ? Float32Array.from(v as number[])
+          : undefined;
+    this._heatmaps.setColorMap(
+      layerId,
+      colorMap?.length ? colorMap : undefined,
+    );
   }
 
   /**
@@ -2520,11 +2561,9 @@ export default class ThreeView<
   }
 
   /**
-   * Ask for a future frame on behalf of the declutter pass. Runs through a
-   * timer because the main loop clears `forceUpdate` right after `_render` —
-   * a flag set synchronously here would be wiped before the next tick reads
-   * it. A pending longer timer is preempted when a shorter delay is needed
-   * (a fade must not wait out a throttle window).
+   * Ask for a frame `delayMs` from now on behalf of the declutter pass. A
+   * pending longer timer is preempted when a shorter delay is needed (a fade
+   * must not wait out a throttle window).
    */
   private _scheduleDeclutterFrame(delayMs: number) {
     if (this._declutterRetry !== undefined) {
@@ -2538,8 +2577,9 @@ export default class ThreeView<
     }, delayMs);
   }
 
-  /** Ask for the next frame for draped lines waiting for a re-bake turn,
-   * through a timer as {@link _scheduleDeclutterFrame} does. */
+  /** Ask for the next frame for draped lines (see
+   * `TileTextureCompositor.needsLineFrame`), through a timer as
+   * {@link _scheduleDeclutterFrame} does. */
   private _scheduleLineFrame() {
     if (this._lineFrame !== undefined) return;
     this._lineFrame = setTimeout(() => {
@@ -2553,8 +2593,12 @@ export default class ThreeView<
     // `onBeforeRender` can gate its slot re-fetch against it without its own FFI
     // call.
     this._rasterRevision = this._core?.rasterRevision() ?? this._rasterRevision;
-    // Draped lines bake at the view's zoom; the tiles read it from here.
-    this._tileTextureCompositor.setLineZoom(this._core?.getZoomLevel(512));
+    // Draped lines bake at the zoom of the drawn surface at the center of the
+    // view; the tiles read it from the compositor.
+    this._tileTextureCompositor.setLineZoom(
+      this._core?.getSurfaceZoomLevel(512),
+      this._core?.isSurfaceZoomSettled() ?? true,
+    );
 
     this._uniforms.time.value = updatedAt;
     this._uniforms.water.update(
@@ -2601,7 +2645,7 @@ export default class ThreeView<
     for (const tile of this._tileMapByHandle.values()) {
       tile.releaseDrapeGpuMemoryUnlessDrawn();
     }
-    if (this._tileTextureCompositor.lineRebakes.waiting) {
+    if (this._tileTextureCompositor.needsLineFrame) {
       this._scheduleLineFrame();
     }
 
@@ -2702,10 +2746,15 @@ export default class ThreeView<
     this.layersManager.add(layer);
 
     this._syncColorMap(layerId, l);
+    this._syncHeatmapColorMap(layerId, l);
     // `layer.update()` and `updateLayerById()` both emit "updated".
-    layer.on("updated", (desc) => this._syncColorMap(layerId, desc));
+    layer.on("updated", (desc) => {
+      this._syncColorMap(layerId, desc);
+      this._syncHeatmapColorMap(layerId, desc);
+    });
     layer.on("deleted", () => {
       this._syncColorMap(layerId, undefined);
+      this._heatmaps.removeLayer(layerId);
       this.emit("layerRemoved", layer);
     });
     this.emit("layerAdded", layer, l);
@@ -2724,6 +2773,11 @@ export default class ThreeView<
    */
   get effects(): Iterable<EffectHandle> {
     return this._iterateAddedEffects();
+  }
+
+  /** The motions currently added with `addMotion()`, in insertion order. */
+  get motions(): Iterable<MotionHandle> {
+    return this.layersManager.getMotionDescs();
   }
 
   private *_iterateAddedEffects(): Generator<EffectHandle> {
@@ -2771,7 +2825,7 @@ export default class ThreeView<
    * hooks must not fire while the descriptor has no instance yet.
    */
   private _trackAsyncCreate(
-    kind: "mesh" | "light" | "effect",
+    kind: "mesh" | "light" | "effect" | "motion",
     desc: { emit: (event: never, ...args: never[]) => void },
     result: void | Promise<void>,
     wire: () => void,
@@ -2924,6 +2978,42 @@ export default class ThreeView<
 
     // Return handle for imperative access
     return l as LightHandle<L>;
+  }
+
+  /**
+   * Adds a motion: what moves the instances of the meshes in its `targets`
+   * over time. The motion kind is determined by the nested key (e.g.
+   * `{ sampledPositions: { objects, time }, targets: [spheres] }`).
+   * @param config - Motion configuration object
+   * @returns A MotionHandle for controlling the added motion
+   */
+  addMotion<L extends MotionDesc = MotionDesc>(
+    config: OmitType<MotionConfig | NonNullable<D["motion"]>>,
+  ): MotionHandle<L> {
+    const motionType = this.registries.motion.findTypeFromConfig(config);
+    if (!motionType) {
+      throw new UnknownTypeError("motion", config);
+    }
+    const motionDesc = this.registries.motion.create(motionType, config);
+    const l = new MotionHandle(motionDesc);
+
+    this._trackAsyncCreate("motion", motionDesc, motionDesc.onCreate(), () => {
+      if (motionDesc.destroyed) return;
+      if (motionDesc.update) {
+        this._hookUntilDeleted(
+          l,
+          "preRender",
+          motionDesc.update.bind(motionDesc),
+        );
+      }
+      motionDesc.on("needsUpdate", this.forceUpdate);
+      l.on("deleted", () => motionDesc.off("needsUpdate", this.forceUpdate));
+      this.forceUpdate();
+    });
+
+    l.on("deleted", this.forceUpdate);
+    this.layersManager.add(l);
+    return l as MotionHandle<L>;
   }
 
   /**
@@ -3209,6 +3299,7 @@ export default class ThreeView<
   private registerBuiltInEffects(): void {
     this.registerEffect("skyEnvMap", SkyEnvMapEffectDesc);
     this.registerEffect("mrt", MRTPassEffectDesc);
+    this.registerEffect("heatmap", HeatmapEffectDesc);
     this.registerEffect("transparent", TransparentPassEffectDesc);
 
     this.registerEffect("final", FinalCopyEffectDesc);
@@ -3239,6 +3330,15 @@ export default class ThreeView<
    */
   registerEffect(name: string, effectClass: EffectDescConstructor): void {
     this.registries.effect.register(name, effectClass);
+  }
+
+  /**
+   * Registers a custom motion descriptor type for use with addMotion().
+   * @param name - Unique name to identify this motion type in descriptor configurations
+   * @param motionClass - The motion descriptor class constructor
+   */
+  registerMotion(name: string, motionClass: MotionDescConstructor): void {
+    this.registries.motion.register(name, motionClass);
   }
 
   /**
@@ -3455,9 +3555,10 @@ export default class ThreeView<
    *   completes, `false` when it is interrupted. Also `false`, without moving
    *   the camera, when there are no positions, the padding leaves no room in
    *   the canvas, the pitch is outside [-90, 0), or no camera at that heading and
-   *   pitch frames them while staying above the ground and seeing every
-   *   position over the Earth's horizon (for example a box spanning a large
-   *   part of a continent at an oblique pitch).
+   *   pitch frames them while seeing every position over the Earth's horizon
+   *   (for example a box spanning a large part of a continent at an oblique
+   *   pitch) and, without a terrain layer that has a source, standing at least
+   *   1 m above the ellipsoid.
    */
   fitBounds(
     target: FitBoundsTarget,
@@ -3815,16 +3916,24 @@ export default class ThreeView<
       if (tickBatchTransitions(this._renderer, time)) {
         this._renderFlag.forceUpdate = true;
       }
-      const rendered =
-        updated || this._renderFlag.forceUpdate || this._renderFlag.animation;
+      const requested = this._renderFlag.forceUpdate;
+      const rendered = updated || requested || this._renderFlag.animation;
+      // Cleared before the render, so that a request made while this frame
+      // renders (a descriptor's `update(time)`) renders the next one.
+      this._renderFlag.forceUpdate = false;
       if (rendered) {
         const t = timing ? performance.now() : 0;
-        this._render(time);
+        try {
+          this._render(time);
+        } catch (error) {
+          // A requested frame that did not finish is requested again.
+          if (requested) this._renderFlag.forceUpdate = true;
+          throw error;
+        }
         if (timing) timing.renderMs = performance.now() - t;
       } else if (timing) {
         timing.renderMs = 0;
       }
-      this._renderFlag.forceUpdate = false;
 
       // In-flight jobs keep the view busy even when the engine emits
       // nothing while it waits on them, unless they have stalled.
@@ -3913,6 +4022,12 @@ export default class ThreeView<
    */
   private resolvePickedFeature(batchId: number): PickedFeature {
     const prop = this._core?.readPropertyByGlobalBatchId(batchId);
+    if (prop?.layerId === undefined) {
+      const resolved = (
+        this.viewContext as ViewContext | undefined
+      )?._resolvePick(batchId);
+      if (resolved) return resolved;
+    }
     if (prop) {
       return {
         properties: prop.properties,

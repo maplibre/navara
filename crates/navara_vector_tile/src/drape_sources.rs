@@ -3,20 +3,23 @@
 //! becomes a drape source switches every terrain tile it covers in the same frame, so the
 //! switches are spread over frames instead of all reaching the frontend at once.
 
-use std::collections::VecDeque;
+use std::{borrow::Borrow, collections::VecDeque};
 
 use bevy_ecs::{prelude::*, system::SystemParam};
 use navara_component::Deleted;
+use navara_core::{Extent, Radians, TileXYZ};
 use navara_event_store::EventStore;
 use navara_feature_component::{id::FeatureId, render::RenderableFeature};
 use navara_layer::LayerDescStore;
+use navara_math::FloatType;
 use navara_mesh::Mesh;
 use navara_tile_component::{TerrainTileQuadtree, TileHandle, TileMeshMarker, VectorTileQuadtree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     LayerResources, RenderedTile, ResolvedVectorTileState, TileCacheManager, VectorResolveRevision,
-    VectorTileFeatureMarker, VectorTileSourceResources, resolve_vector_tile_states,
+    VectorTileFeatureMarker, VectorTileSourceResources, resolve::drape_walk_roots,
+    resolve_vector_tile_states,
 };
 
 /// Drape source switches handed to the frontend per frame. Each re-bakes one terrain tile's
@@ -29,6 +32,142 @@ pub struct VectorDrapeSources {
     handed: FxHashMap<TileHandle, Vec<ResolvedVectorTileState>>,
     /// Shown terrain tiles whose resolved sources differ from the handed ones, oldest first.
     waiting: VecDeque<TileHandle>,
+    /// The last resolve of each shown terrain tile.
+    resolves: FxHashMap<TileHandle, TerrainTileResolve>,
+    /// The draped layers, in order, with their quadtrees, that `resolves` were made with.
+    draped: Vec<(String, Entity)>,
+    /// How many terrain tiles the hand-overs resolved again for a change in the quadtrees,
+    /// how many kept their resolve over such a change, and how often the changes overflowed.
+    #[cfg(test)]
+    pub(crate) counts: ResolveCounts,
+}
+
+#[cfg(test)]
+#[derive(Debug, Default, Clone, Copy)]
+pub(crate) struct ResolveCounts {
+    pub(crate) resolved_for_change: usize,
+    pub(crate) kept_over_change: usize,
+    /// Hand-overs that found more changes than a source keeps.
+    pub(crate) overflowed: usize,
+}
+
+/// A terrain tile's resolve, with what it was made from.
+struct TerrainTileResolve {
+    extent: Extent<FloatType, Radians>,
+    geographic: bool,
+    /// [`drape_walk_roots`] of `extent`.
+    walk_roots: Vec<TileXYZ>,
+    /// Every source the resolve found, those without a draped feature included, with the
+    /// index of its layer among the draped layers.
+    states: Vec<(usize, ResolvedVectorTileState)>,
+}
+
+impl TerrainTileResolve {
+    fn new(
+        extent: Extent<FloatType, Radians>,
+        geographic: bool,
+        quadtrees: &[(String, &VectorTileQuadtree)],
+    ) -> Self {
+        Self {
+            extent,
+            geographic,
+            walk_roots: drape_walk_roots(&extent),
+            states: layer_states(extent, geographic, quadtrees),
+        }
+    }
+}
+
+/// [`resolve_vector_tile_states`], with the index in `quadtrees` of each source's layer.
+fn layer_states(
+    extent: Extent<FloatType, Radians>,
+    geographic: bool,
+    quadtrees: &[(String, &VectorTileQuadtree)],
+) -> Vec<(usize, ResolvedVectorTileState)> {
+    // The states come layer by layer, in the order of `quadtrees`.
+    let mut layer = 0;
+    resolve_vector_tile_states(extent, geographic, quadtrees)
+        .into_iter()
+        .map(|s| {
+            while quadtrees[layer].0 != s.layer_id {
+                layer += 1;
+            }
+            (layer, s)
+        })
+        .collect()
+}
+
+/// The tiles changed in the draped quadtrees since the last resolve, indexed to find the
+/// resolves whose walk reads one.
+struct ChangedTiles {
+    /// Every tile counts as changed.
+    all: bool,
+    tiles: FxHashSet<TileXYZ>,
+    /// The tiles above one of `tiles`.
+    above: FxHashSet<TileXYZ>,
+    /// The lowest zoom in `tiles`.
+    min_z: usize,
+}
+
+impl Default for ChangedTiles {
+    fn default() -> Self {
+        Self {
+            all: false,
+            tiles: FxHashSet::default(),
+            above: FxHashSet::default(),
+            min_z: usize::MAX,
+        }
+    }
+}
+
+impl ChangedTiles {
+    fn add(&mut self, tile: TileXYZ) {
+        if !self.tiles.insert(tile) {
+            return;
+        }
+        self.min_z = self.min_z.min(tile.z);
+        let mut t = tile;
+        // A tile already in `above` has the tiles above it there too.
+        while t.z > 0 {
+            t = parent(t);
+            if !self.above.insert(t) {
+                break;
+            }
+        }
+    }
+
+    /// Whether a walk from `roots` reads a changed tile: one at a root, above it or under it.
+    fn reaches(&self, roots: &[TileXYZ]) -> bool {
+        if self.all {
+            return true;
+        }
+        if self.tiles.is_empty() {
+            return false;
+        }
+        roots.iter().any(|&root| {
+            if self.above.contains(&root) {
+                return true;
+            }
+            let mut t = root;
+            while t.z >= self.min_z {
+                if self.tiles.contains(&t) {
+                    return true;
+                }
+                if t.z == 0 {
+                    break;
+                }
+                t = parent(t);
+            }
+            false
+        })
+    }
+}
+
+fn parent(t: TileXYZ) -> TileXYZ {
+    TileXYZ {
+        x: t.x / 2,
+        y: t.y / 2,
+        z: t.z - 1,
+    }
 }
 
 impl VectorDrapeSources {
@@ -43,24 +182,27 @@ impl VectorDrapeSources {
     /// would re-bake it from a missing scene. Other switches wait in FIFO order, `budget` per
     /// call, while the frontend keeps the last bake. A waiting tile that is not shown, or whose
     /// sources switched back, leaves the queue.
-    pub fn hand_over(
+    pub fn hand_over<S: Borrow<ResolvedVectorTileState>>(
         &mut self,
-        resolved: Vec<(TileHandle, Vec<ResolvedVectorTileState>)>,
+        resolved: Vec<(TileHandle, Vec<S>)>,
         held: impl Fn(&ResolvedVectorTileState) -> bool,
         budget: usize,
         changed: &mut Vec<TileHandle>,
     ) {
+        let owned = |sources: Vec<S>| sources.iter().map(|s| s.borrow().clone()).collect();
         let mut switching = FxHashMap::default();
         let mut arrived = Vec::new();
         for (terrain, sources) in resolved {
             match self.handed.get(&terrain) {
-                Some(handed) if *handed == sources => {}
+                Some(handed)
+                    if handed.len() == sources.len()
+                        && handed.iter().zip(&sources).all(|(h, s)| h == s.borrow()) => {}
                 Some(handed) if !handed.is_empty() && handed.iter().all(&held) => {
                     arrived.push(terrain);
                     switching.insert(terrain, sources);
                 }
                 _ => {
-                    self.handed.insert(terrain, sources);
+                    self.handed.insert(terrain, owned(sources));
                     changed.push(terrain);
                 }
             }
@@ -82,7 +224,7 @@ impl VectorDrapeSources {
                 break;
             };
             if let Some(sources) = switching.remove(&terrain) {
-                self.handed.insert(terrain, sources);
+                self.handed.insert(terrain, owned(sources));
                 changed.push(terrain);
             }
         }
@@ -98,7 +240,9 @@ impl VectorDrapeSources {
 /// Resolve the drape sources of the shown terrain tiles from the draped (clamp-to-ground)
 /// layers, keep the ones with a draped feature, and hand them over (see
 /// [`VectorDrapeSources::hand_over`]), listing the terrain tiles whose sources changed in
-/// the frame's events.
+/// the frame's events. A terrain tile keeps its last resolve while the draped layers stay the
+/// same and no tile its walk reads changed in their quadtrees
+/// ([`crate::TileCacheManager::drape_changes`]).
 #[allow(clippy::too_many_arguments)]
 pub fn hand_over_vector_drape_sources(
     mut drape_sources: ResMut<VectorDrapeSources>,
@@ -109,7 +253,7 @@ pub fn hand_over_vector_drape_sources(
     layers: Query<&LayerResources>,
     sources: Query<&VectorTileSourceResources>,
     qts: Query<&VectorTileQuadtree>,
-    tcs: Query<&TileCacheManager>,
+    mut tcs: Query<&mut TileCacheManager>,
     tile_features: RenderedTileFeatures,
     mut destroyed_tiles: RemovedComponents<RenderedTile>,
     meshes: Query<(&TileMeshMarker, &Mesh), Without<Deleted>>,
@@ -144,27 +288,76 @@ pub fn hand_over_vector_drape_sources(
         if !source.source_id.traversal_config().has_clamp_to_ground {
             continue;
         }
-        let (Ok(qt), Ok(tc)) = (qts.get(layer.quadtree), tcs.get(layer.tile_cache_manager)) else {
+        if !qts.contains(layer.quadtree) || !tcs.contains(layer.tile_cache_manager) {
             continue;
-        };
+        }
         let order = layer_order
             .as_ref()
             .and_then(|s| s.get_order(&layer.layer_id).copied())
             .unwrap_or(usize::MAX);
-        draped.push((order, layer.layer_id.clone(), qt, tc));
+        draped.push((order, layer));
     }
-    draped.sort_by_key(|(order, ..)| *order);
-    let mut quadtrees = Vec::with_capacity(draped.len());
-    let mut caches = FxHashMap::default();
-    for (_, layer_id, qt, tc) in &draped {
-        quadtrees.push((layer_id.clone(), *qt));
-        caches.insert(layer_id.as_str(), *tc);
+    draped.sort_by_key(|(order, _)| *order);
+
+    let mut changed = ChangedTiles::default();
+    let mut taken = FxHashSet::default();
+    for (_, layer) in &draped {
+        if !taken.insert(layer.tile_cache_manager) {
+            continue;
+        }
+        let mut tc = tcs.get_mut(layer.tile_cache_manager).unwrap();
+        match tc.drape_changes.take() {
+            Some(tiles) => tiles.into_iter().for_each(|t| changed.add(t)),
+            None => {
+                changed.all = true;
+                #[cfg(test)]
+                {
+                    drape_sources.counts.overflowed += 1;
+                }
+            }
+        }
+    }
+    let same_layers = drape_sources.draped.len() == draped.len()
+        && drape_sources
+            .draped
+            .iter()
+            .zip(&draped)
+            .all(|((id, qt), (_, layer))| *id == layer.layer_id && *qt == layer.quadtree);
+    if !same_layers {
+        changed.all = true;
+        drape_sources.draped = draped
+            .iter()
+            .map(|(_, layer)| (layer.layer_id.clone(), layer.quadtree))
+            .collect();
     }
 
-    // The frontend bakes only draped features, so a source without one takes no drape slot.
-    let mut drapes = FxHashMap::default();
+    let mut quadtrees = Vec::with_capacity(draped.len());
+    let mut caches = FxHashMap::default();
+    // Per draped layer, the index of its source's cache manager in `managers`.
+    let mut managers: Vec<(Entity, &TileCacheManager)> = Vec::new();
+    let mut manager_of = Vec::with_capacity(draped.len());
+    for (_, layer) in &draped {
+        quadtrees.push((layer.layer_id.clone(), qts.get(layer.quadtree).unwrap()));
+        let tc = tcs.get(layer.tile_cache_manager).unwrap();
+        caches.insert(layer.layer_id.as_str(), tc);
+        manager_of.push(
+            match managers
+                .iter()
+                .position(|(e, _)| *e == layer.tile_cache_manager)
+            {
+                Some(i) => i,
+                None => {
+                    managers.push((layer.tile_cache_manager, tc));
+                    managers.len() - 1
+                }
+            },
+        );
+    }
+
+    let mut kept = std::mem::take(&mut drape_sources.resolves);
+    let mut resolves = FxHashMap::default();
     let mut alive = FxHashSet::default();
-    let mut resolved = Vec::new();
+    let mut shown = Vec::new();
     for (marker, mesh) in &meshes {
         alive.insert(marker.handle);
         if !mesh.active {
@@ -173,18 +366,52 @@ pub fn hand_over_vector_drape_sources(
         let Some(tile) = terrain.qt.get(marker.handle) else {
             continue;
         };
-        let mut states =
-            resolve_vector_tile_states(tile.extent, tile.tiling_scheme.is_geographic(), &quadtrees);
-        states.retain(|s| {
-            *drapes
-                .entry((s.layer_id.clone(), s.tile_handle))
-                .or_insert_with(|| {
-                    caches
-                        .get(s.layer_id.as_str())
-                        .is_some_and(|tc| tile_features.has_draped_feature(tc, s.tile_handle))
+        shown.push(marker.handle);
+        if resolves.contains_key(&marker.handle) {
+            continue;
+        }
+        let geographic = tile.tiling_scheme.is_geographic();
+        let resolve = match kept.remove(&marker.handle) {
+            Some(kept) if kept.extent == tile.extent && kept.geographic == geographic => {
+                if !changed.reaches(&kept.walk_roots) {
+                    #[cfg(test)]
+                    if !changed.tiles.is_empty() {
+                        drape_sources.counts.kept_over_change += 1;
+                    }
+                    kept
+                } else {
+                    #[cfg(test)]
+                    if !changed.all {
+                        drape_sources.counts.resolved_for_change += 1;
+                    }
+                    TerrainTileResolve {
+                        states: layer_states(tile.extent, geographic, &quadtrees),
+                        ..kept
+                    }
+                }
+            }
+            _ => TerrainTileResolve::new(tile.extent, geographic, &quadtrees),
+        };
+        resolves.insert(marker.handle, resolve);
+    }
+
+    // The frontend bakes only draped features, so a source without one takes no drape slot.
+    // Whether a source tile has one depends on its source, not its layer.
+    let mut drapes = FxHashMap::default();
+    let mut resolved = Vec::with_capacity(shown.len());
+    for terrain in shown {
+        let states = resolves[&terrain]
+            .states
+            .iter()
+            .filter(|(layer, s)| {
+                let manager = manager_of[*layer];
+                *drapes.entry((manager, s.tile_handle)).or_insert_with(|| {
+                    tile_features.has_draped_feature(managers[manager].1, s.tile_handle)
                 })
-        });
-        resolved.push((marker.handle, states));
+            })
+            .map(|(_, s)| s)
+            .collect::<Vec<_>>();
+        resolved.push((terrain, states));
     }
     drape_sources.handed.retain(|t, _| alive.contains(t));
 
@@ -200,6 +427,7 @@ pub fn hand_over_vector_drape_sources(
         DRAPE_SOURCE_SWITCHES_PER_FRAME,
         &mut events.vector_drape_changed,
     );
+    drape_sources.resolves = resolves;
 }
 
 /// The features of the rendered vector tiles.
@@ -236,6 +464,9 @@ impl RenderedTileFeatures<'_, '_> {
 }
 
 #[cfg(test)]
+mod exploration_tests;
+
+#[cfg(test)]
 mod tests {
     use bevy_ecs::system::SystemState;
     use navara_feature_component::render::PolygonRenderInformation;
@@ -264,6 +495,24 @@ mod tests {
         let mut changed = Vec::new();
         sources.hand_over(resolved, |_| true, budget, &mut changed);
         changed
+    }
+
+    /// A walk from a tile reads the tiles at, above and under it: a change there reaches it,
+    /// one beside it or under a tile beside it does not.
+    #[test]
+    fn it_should_reach_only_the_walks_over_a_changed_tile() {
+        let tile = |x, y, z| TileXYZ { x, y, z };
+        let mut changed = ChangedTiles::default();
+        changed.add(tile(5, 3, 3));
+
+        assert!(changed.reaches(&[tile(5, 3, 3)]));
+        assert!(changed.reaches(&[tile(1, 0, 1)]));
+        assert!(changed.reaches(&[tile(10, 7, 4)]));
+        assert!(changed.reaches(&[tile(4, 3, 3), tile(2, 1, 2)]));
+        assert!(!changed.reaches(&[tile(4, 3, 3)]));
+        assert!(!changed.reaches(&[tile(8, 6, 4)]));
+        assert!(!changed.reaches(&[tile(3, 1, 2)]));
+        assert!(!ChangedTiles::default().reaches(&[tile(0, 0, 0)]));
     }
 
     #[test]

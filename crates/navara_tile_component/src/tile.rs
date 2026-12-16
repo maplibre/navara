@@ -7,7 +7,7 @@ use navara_core::{
 use navara_fog::{DynamicSseTerm, Fog, fog};
 use navara_math::{FloatType, Transform, Vec3};
 use navara_occluder::ellipsoidal_occluder::EllipsoidalOccluder;
-use navara_quadtree::{Coords, Quadtree, num::PrimInt, to_int};
+use navara_quadtree::{Coords, Quadtree, child_coords, num::PrimInt, to_int};
 use navara_window::Window;
 
 use crate::{TileBoundingRegion, TileHandle};
@@ -196,6 +196,19 @@ pub trait Tile {
     where
         Self: Sized + Sync + Send + 'static + Debug,
     {
+        Self::traversable_children_noting_created(qt, handle, &mut |_| {})
+    }
+
+    /// [`Self::traversable_children`], calling `created` with the coordinates of
+    /// each child node it initializes, over a node already there or not.
+    fn traversable_children_noting_created(
+        qt: &mut Quadtree<Self::CoordUnit, Self>,
+        handle: TileHandle,
+        created: &mut dyn FnMut(Coords<Self::CoordUnit>),
+    ) -> Option<Vec<TileHandle>>
+    where
+        Self: Sized + Sync + Send + 'static + Debug,
+    {
         let tile = qt.qt.get(handle).unwrap();
         let children = tile.children().to_vec();
         let coords = tile.coords();
@@ -214,7 +227,11 @@ pub trait Tile {
         };
 
         if children.is_empty() {
-            let children = qt.qt.initialize_children(coords, &init)?;
+            let mut children = Vec::with_capacity(4);
+            for i in 0..4 {
+                children.push(qt.qt.initialize_child(coords, to_int(i), &init)?);
+                created(child_coords(coords, to_int(i)));
+            }
             let tile = qt.qt.get_mut(handle).unwrap();
             tile.set_children(children.clone());
             return Some(children);
@@ -238,6 +255,7 @@ pub trait Tile {
                 continue;
             }
             new_children.push(qt.qt.initialize_child(coords, to_int(i), &init)?);
+            created(child_coords(coords, to_int(i)));
         }
         if new_children != children {
             qt.qt

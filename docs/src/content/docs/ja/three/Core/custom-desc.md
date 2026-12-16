@@ -17,8 +17,11 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | インスタンスメッシュ | `InstancedMeshDesc` | `createGeometry()` + `createMaterial()` | `view.registerMesh()`   |
 | エフェクト           | `EffectDesc`        | `createPass()`                          | `view.registerEffect()` |
 | ライト               | `LightDesc`         | `createLight()`                         | `view.registerLight()`  |
+| モーション           | `MotionDesc`        | `createSource()`                        | `view.registerMotion()` |
 
 すべての基底クラスは `BaseDesc` を継承しており、共通のライフサイクルを持ちます。
+
+モーションは、他のメッシュのインスタンスを時間とともに動かす Descriptor で、自身は何も描きません。書き方と、モーションが動かせるメッシュの作り方は [Motion](../../../three/core/motion/) を参照してください。 :since[0.3.2]
 
 ## 共通のライフサイクル
 
@@ -28,7 +31,7 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | `onCreate()`                     | `addMesh()` / `addEffect()` / `addLight()` 呼び出し時 | ファクトリメソッドを呼び出してインスタンスを作成し、シーンに追加する。基底クラスが実装済み |
 | `onUpdateConfig(updates)`        | `handle.update()` 呼び出し時                          | 設定の部分更新を処理する                                                                   |
 | `onDestroy()`                    | `handle.delete()` または `view.dispose()` 呼び出し時 | リソースの解放とシーンからの削除                                                           |
-| `update(time)`                   | 毎フレーム（オプション）                              | アニメーション処理。実装した場合のみ呼び出される                                           |
+| `update(time)`                   | 描画するフレームの前（オプション）                    | アニメーション処理。実装した場合のみ呼び出される                                           |
 | `onResize(width, height)`        | ビューポートリサイズ時（オプション）                  | メッシュのみ。実装した場合のみ呼び出される                                                 |
 
 ## 共通プロパティ
@@ -87,6 +90,7 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | `ctx.findEffect(key)`   | `key` で登録されたアクティブなエフェクト Descriptor（例: `"mrt"`）      |
 | `ctx.findLight(key)`    | `key` で登録されたアクティブなライト Descriptor（例: `"sun"`）          |
 | `ctx.findMesh(key)`     | `key` で登録されたアクティブなメッシュ Descriptor（例: `"gltfModel"`）  |
+| `ctx.findMotion(key)`   | `key` で登録されたアクティブなモーション Descriptor（例: `"sampledPositions"`） |
 
 シーンの既存設定を重複して持たずに引き継ぐために使います。たとえばカスタムのライティングエフェクトは、独自オプションを増やす代わりに `ctx.findLight("sun")` から太陽の強度と色を読めます。該当する Descriptor が無ければ `undefined` を返します。
 
@@ -492,7 +496,7 @@ handle.update({ mySphere: { color: new Color().setHex(0xff0000) } });
 
 ### フレームごとのアニメーション
 
-`update()` メソッドを実装すると、毎フレーム呼び出されます。
+`update(time)` メソッドを実装すると、描画するフレームの前に呼び出されます。ビューは変化があったフレームだけを描画するので、アニメーションを続けるには `update(time)` の中で `this.requestUpdate()` を呼びます。次のフレームも描画され、`update(time)` がまた呼ばれます。動くものがなくなったら呼ぶのをやめると、ビューは描画を止めます。
 
 ```typescript
 export class RotatingBoxDesc extends MeshDesc</* ... */> {
@@ -500,10 +504,11 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
     // ...
   }
 
-  // 毎フレーム呼び出される
+  // 描画するフレームの前に呼び出される
   update(time: number) {
     if (this._instance) {
       this._instance.rotation.y = time * 0.001;
+      this.requestUpdate(); // 次のフレームも描画する
     }
   }
 }
@@ -834,7 +839,7 @@ export class MyPointLightDesc extends LightDesc<
 
 ## BaseHandle
 
-`view.addMesh()` / `view.addEffect()` / `view.addLight()` から返される `BaseHandle<T>` は、オブジェクトを制御するためのハンドルです。
+`view.addMesh()` / `view.addEffect()` / `view.addLight()` / `view.addMotion()` から返される `BaseHandle<T>` は、オブジェクトを制御するためのハンドルです。
 
 | プロパティ / メソッド | 型        | 説明                                         |
 | --------------------- | --------- | -------------------------------------------- |

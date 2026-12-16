@@ -11,7 +11,7 @@ navara_three では、3D シーンに表示される要素を「レイヤー」�
 
 ## Descriptor の種類
 
-navara_three には 4 種類の Descriptor があります：
+navara_three には 5 種類の Descriptor があります：
 
 | Descriptor の種類 | 説明                                                          | メソッド                                                          |
 | ----------------- | ------------------------------------------------------------- | ----------------------------------------------------------------- |
@@ -19,6 +19,7 @@ navara_three には 4 種類の Descriptor があります：
 | **Mesh Desc**     | 3D メッシュオブジェクトをシーンに追加                         | `addMesh()`                                                       |
 | **Effect Desc**   | ポストプロセッシングエフェクトを適用                         | `addEffect()`                                                     |
 | **Light Desc**    | シーンの照明を管理                                           | `addLight()`                                                      |
+| **Motion Desc** :since[0.3.2] | 他のメッシュのインスタンスを時間とともに動かす（[Motion](../../../three/core/motion/)） | `addMotion()` |
 
 ## レイヤーのデータ構造
 
@@ -178,6 +179,7 @@ const sunHandle = view.addLight<SunLightDesc>({
 | ---------------------------- | ---------------- | ------------------------------------------------------------------------ |
 | Layer                        | `Layer`          | `update()`, `delete()`, `forceUpdate()`, フィーチャーイベント            |
 | Mesh・Effect・Light Desc     | `BaseHandle<T>`  | `update()`, `delete()`, `visible`, `ref`（基底インスタンスへのアクセス） |
+| Motion Desc | `MotionHandle<T>` | `update()`, `delete()`, `visible`, `ref`（基底インスタンスへのアクセス） |
 
 ### Layer
 

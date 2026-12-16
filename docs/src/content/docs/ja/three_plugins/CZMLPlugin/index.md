@@ -9,7 +9,7 @@ since: 0.3.2
 
 ## 概要
 
-`CZMLPlugin` は、形状が固定でスタイルまたは表示状態が時間変化する [CZML](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide) ドキュメントを表示します。対象は、高さと色がサンプルされた押し出しポリゴン、色がサンプルされたポリライン、そしてパケットの `availability` の間だけ表示されるポリゴン、ポリライン、ラベル、ポイント、ビルボードです。
+`CZMLPlugin` は、形状が固定でスタイルまたは表示状態が時間変化する [CZML](https://github.com/AnalyticalGraphicsInc/czml-writer/wiki/CZML-Guide) ドキュメントを表示します。対象は、高さと色がサンプルされた押し出しポリゴン、色がサンプルされたポリライン、そしてパケットの `availability` の間だけ表示されるポリゴン、ポリライン、ラベル、ポイント、ビルボードです。人や車両など、位置が時刻ごとにサンプルされたポイントと glTF モデルも動かします。
 
 `load()` はドキュメントを読み込み、ポリゴン、ポリライン、ラベル、ポイント、ビルボードをレイヤーとして追加して、ドキュメントの時計を持つ [`CZMLDocument`](./api/#czmldocument) を返します。再生中、各値は GPU で補間される [transition](../../three/api/feature-evaluator/#transition-type) として、あるサンプルから次のサンプルへ移ります。地物が再評価されるのは、再生位置がサンプル時刻または `availability` の開始や終了を通過したときと、一時停止、移動、速度の変更のときだけです。
 

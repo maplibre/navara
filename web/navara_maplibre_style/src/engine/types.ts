@@ -74,7 +74,7 @@ export type RasterDemSource = Omit<RasterDEMSourceSpecification, "encoding"> & {
 };
 
 /**
- * Layer types supported: fill, fill-extrusion, line, circle, symbol, raster, hillshade, background.
+ * Layer types supported: fill, fill-extrusion, line, circle, heatmap, symbol, raster, hillshade, background.
  *
  * Note: We define our own simplified layer types instead of using the official MapLibre
  * LayerSpecification types because:
@@ -88,6 +88,7 @@ export type StyleLayer =
   | FillExtrusionLayer
   | LineLayer
   | CircleLayer
+  | HeatmapLayer
   | SymbolLayer
   | RasterLayer
   | HillshadeLayer
@@ -99,6 +100,7 @@ export type LayerType =
   | "fill-extrusion"
   | "line"
   | "circle"
+  | "heatmap"
   | "symbol"
   | "raster"
   | "hillshade"
@@ -160,6 +162,19 @@ export type CirclePaint = {
   "circle-color"?: ValueExpression;
   "circle-radius"?: ValueExpression;
   "circle-opacity"?: ValueExpression;
+};
+
+export type HeatmapLayer = {
+  type: "heatmap";
+  paint?: HeatmapPaint;
+} & BaseLayer;
+
+export type HeatmapPaint = {
+  "heatmap-radius"?: ValueExpression;
+  "heatmap-weight"?: ValueExpression;
+  "heatmap-intensity"?: ValueExpression;
+  "heatmap-color"?: ValueExpression;
+  "heatmap-opacity"?: ValueExpression;
 };
 
 export type RasterLayer = {
@@ -282,6 +297,8 @@ export type EvaluationContext = {
   zoom?: number;
   /** Terrain elevation in meters for `["elevation"]` (color-relief-color). */
   elevation?: number;
+  /** Density 0..1 for `["heatmap-density"]` (heatmap-color). */
+  heatmapDensity?: number;
 };
 
 /**

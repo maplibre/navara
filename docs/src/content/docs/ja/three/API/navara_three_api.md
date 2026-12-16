@@ -1369,6 +1369,65 @@ function polylineGroundVolume(
 
 楕円体基準の高さ（メートル）`[min, max]`
 
+## Moving Objects :since[0.3.2]
+
+移動体の時刻ごとの位置を GPU 向けにまとめる関数です。`sampledPositions` と同じ方法で物体を動かす独自の [Motion](../../../three/core/motion/) を作るときに使います。
+
+### packMovingObjects(tracks) :since[0.3.2]
+
+移動体の標本を、頂点シェーダが読む texel にまとめます。物体の位置を CPU で求めるためにも標本を保持します。標本は時刻の順に並べ、同じ時刻の標本が 2 つあれば後のものを使い、有限でない値を含む標本は捨てます。物体は最初の標本から最後の標本まで、`availability` の範囲内で表示されます。2 つの標本の間の位置は ECEF で直線補間します。
+
+**Syntax:**
+
+```typescript
+function packMovingObjects(
+  tracks: readonly MovingObjectTrack[],
+): MovingObjectSampleSet
+
+type MovingObjectTrack = {
+  times: ArrayLike<number>; // Unix ms
+  positions: ArrayLike<number>; // 標本ごとに lng, lat, height
+  availability?: readonly [number, number]; // Unix ms
+};
+```
+
+**Parameters:**
+
+- `tracks`: 物体ごとに 1 つ。`positions` が時刻ごとに 3 つの値を持たない物体は、警告を出して表示しません
+
+**Returns:**
+
+`MovingObjectSampleSet`。標本は WASM のメモリにあるので、使い終わったら `dispose()` を呼んでください。
+
+| メンバー | 説明 |
+| --- | --- |
+| `epochMs` | 最も早い標本の Unix ms。texel の時刻はここからの秒です |
+| `objectCount`、`sampleCount`、`maxSampleCount` | 物体の数、標本の数、最も多くの標本を持つ物体の標本の数 |
+| `sampleTexels` | 標本ごとに RGBA の texel 3 つ：(RTE high xyz, 時刻 high)、(RTE low xyz, 時刻 low)、(heading, 0, 0, 0)。時刻は足すと元の値になる 2 つに分けてあります |
+| `recordTexels` | 物体ごとに RGBA の texel 2 つ：(最初の標本, 標本の数, 開始 high, 終了 high)、(開始 low, 終了 low, 0, 0) |
+| `positionAt(index, timeMs)` | 物体 `index` の `timeMs` での位置と向き（`lng`、`lat`、`height`、北から時計回りの度で `heading`）。表示されていないときは `undefined` |
+| `dispose()` | 標本を解放します |
+
+**Throws:**
+
+標本の数が 2^24 を超えるとき。
+
+**Example:**
+
+```typescript
+import { packMovingObjects } from "@navaramap/three";
+
+const set = packMovingObjects([
+  {
+    times: [Date.UTC(2026, 6, 16, 9, 0), Date.UTC(2026, 6, 16, 9, 1)],
+    positions: [139.766, 35.681, 40, 139.768, 35.679, 40],
+  },
+]);
+const position = set.positionAt(0, Date.UTC(2026, 6, 16, 9, 0, 30));
+// lng ≈ 139.767, lat ≈ 35.68, height ≈ 40
+set.dispose();
+```
+
 ## Types
 
 ### LatLngHeight

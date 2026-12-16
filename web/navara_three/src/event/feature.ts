@@ -9,6 +9,7 @@ import { Mesh, Sprite, Object3D, Scene, type Material } from "three";
 
 import { setBatchTextureBytesListener } from "../batchTexture";
 import { declutterPairGroup } from "../declutter/participant";
+import { HeatmapMesh } from "../heatmap/HeatmapMesh";
 import { Layer } from "../layer";
 import {
   BatchedSdfTextMesh,
@@ -30,7 +31,11 @@ import {
 import { renderBillboard, processBillboardChanged } from "./features/billboard";
 import { renderModel, processModelChanged } from "./features/model";
 import { sumModelGpuBytes } from "./features/modelGpuBytes";
-import { renderPoint, processPointChanged } from "./features/point";
+import {
+  renderHeatmap,
+  renderPoint,
+  processPointChanged,
+} from "./features/point";
 import { renderPolygon, processPolygonChanged } from "./features/polygon";
 import {
   renderPolygonOutline,
@@ -80,6 +85,12 @@ export function renderFeature(
   signal?: AbortSignal,
 ): Promise<Mesh | Sprite | Object3D | undefined> | undefined {
   if (f.point) {
+    // `heatmap` is a getter that clones; free the probe.
+    const heatmap = f.point.heatmap;
+    if (heatmap) {
+      heatmap.free();
+      return Promise.resolve(renderHeatmap(ctx, f.point, layerId));
+    }
     return renderPoint(ctx, f.point);
   }
   if (f.billboard) {
@@ -306,7 +317,9 @@ export async function processRenderableFeatureAdded(
     (obj instanceof PolygonMesh && obj.clampToGround) ||
     (obj instanceof PolylineMesh && obj.draped);
 
-  if (!isDraped) {
+  if (obj instanceof HeatmapMesh) {
+    ctx.viewContext._heatmaps?.scene(featureLayerId).add(obj);
+  } else if (!isDraped) {
     const material = point?.material ?? billboard?.material ?? text?.material;
     overlayScene(material, scenes).add(obj);
   }
@@ -458,6 +471,9 @@ export async function processRenderableFeatureChanged(
 
   if (obj instanceof InstancedSpriteMesh && point) {
     processPointChanged(obj, point, active);
+  }
+  if (obj instanceof HeatmapMesh && point) {
+    obj._update(point);
   }
   if (obj instanceof InstancedSpriteMesh && billboard) {
     await processBillboardChanged(obj, billboard, active);

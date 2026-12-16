@@ -132,6 +132,13 @@ export {
   type InstancedModelsDescription,
   type InstancedGltfModelEvent,
 } from "./InstancedGltfModelMeshDesc";
+export {
+  InstancedPointMeshDesc,
+  type InstancedPointMeshConfig,
+  type InstancedPointMeshUpdate,
+  type PointChildConfig,
+  type PointsDescription,
+} from "./InstancedPointMeshDesc";
 
 export {
   PolygonMeshDesc,

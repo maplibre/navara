@@ -5,7 +5,7 @@ use navara_buffer_store::BufferStore;
 use navara_core::CRS;
 use navara_geometry::{Hierarchy, PolylineFlags, WindingOrder};
 use navara_layer::LayerId;
-use navara_material::Appearance;
+use navara_material::{Appearance, PointMaterial};
 use navara_math::{Transform, Vec3};
 use navara_parser::line_placement::{AlongLine, push_anchor_line_data};
 
@@ -29,6 +29,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum GeometryAppearanceKind {
     Point,
+    Heatmap,
     Billboard,
     Text,
     Polyline,
@@ -486,7 +487,7 @@ pub fn spawn_point_entity(
     kind: GeometryAppearanceKind,
 ) -> Entity {
     match kind {
-        GeometryAppearanceKind::Point => commands
+        GeometryAppearanceKind::Point | GeometryAppearanceKind::Heatmap => commands
             .spawn((BatchedFeatureMarker, PointGeometry { coords, crs }))
             .id(),
         GeometryAppearanceKind::Billboard => commands
@@ -508,6 +509,7 @@ fn find_matching_appearance(
         matches!(
             (kind, a),
             (GeometryAppearanceKind::Point, Appearance::Point(_))
+                | (GeometryAppearanceKind::Heatmap, Appearance::Heatmap(_))
                 | (GeometryAppearanceKind::Billboard, Appearance::Billboard(_))
                 | (GeometryAppearanceKind::Text, Appearance::Text(_))
                 | (GeometryAppearanceKind::Polyline, Appearance::Polyline(_))
@@ -540,6 +542,9 @@ fn spawn_batched_entity(
     match appearance {
         Appearance::Point(mat) => {
             ec.insert((PointMarker, mat.clone()));
+        }
+        Appearance::Heatmap(mat) => {
+            ec.insert((PointMarker, PointMaterial::from_heatmap(mat)));
         }
         Appearance::Billboard(mat) => {
             ec.insert((BillboardMarker, mat.clone()));

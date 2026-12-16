@@ -167,15 +167,15 @@ Values on faces/cells (e.g. HEC-RAS cell water surface): `"valuesOn": "faces"`. 
 ## 4. Run and read the report
 
 ```
-source 2485 × 3187 cells; grid 5.0 × 5.0 m (sampled), 554 × 712 cells, 168 of 181 frames, 137175 wet cells in 26 tiles
-GPU textures: 101.1 MB for the water surface, 101.1 MB for the flow, 0.3 MB for ground while shown, 50.5 MB for depth while shown
-check: desktop: 73 of 8192 texture rows, 169 of 2048 layers, 353.7 MB of 1024.0 MB GPU memory
-check: mobile: 73 of 4096 texture rows, 169 of 256 layers, 353.7 MB of 512.0 MB GPU memory
-check: water over the ground: median 2.51 m, 99th percentile 34.16 m; 5.7% of the wet cells over the frames more than 0.5 m below the ground
-check: flow along the spreading water: 0.40 east, 0.40 north over 73410 cells (above 0 when right)
+source 2485 × 3187 cells; grid 5.0 × 5.0 m (sampled), 554 × 712 cells, 60 of 61 frames, 136977 wet cells in 26 tiles
+GPU textures: 36.5 MB for the water surface, 36.5 MB for the flow, 0.3 MB for ground while shown, 18.2 MB for depth while shown
+check: desktop: 73 of 8192 texture rows, 61 of 2048 layers, 127.7 MB of 1024.0 MB GPU memory, 257.1 MB memory while loading
+check: mobile: 73 of 4096 texture rows, 61 of 256 layers, 127.7 MB of 300.0 MB GPU memory, 257.1 MB of 300.0 MB memory while loading
+check: water over the ground: median 2.61 m, 99th percentile 33.83 m; 5.5% of the wet cells over the frames more than 0.5 m below the ground
+check: flow along the spreading water: 0.26 east, 0.25 north over 55105 cells (above 0 when right)
 ```
 
-(A tsunami of 168 frames with its flow, within both profiles.) The `check:` lines come from loading the written group as the viewer would. An `error:` fails the command and keeps the old `output`; each comes with `cause:` (the config or the source data) and `try:` lines — follow them before anything else. `--warn-only` writes anyway; `--profile=desktop` (or `mobile`) checks one profile; `navara-flood-zarr check <dir | URL>` checks a group already written.
+(A tsunami kept every 30 s, 60 frames with its flow, within both profiles.) The `check:` lines come from loading the written group as the viewer would. An `error:` fails the command and keeps the old `output`; each comes with `cause:` (the config or the source data) and `try:` lines — follow them before anything else. `--warn-only` writes anyway; `--profile=desktop` (or `mobile`) checks one profile; `navara-flood-zarr check <dir | URL>` checks a group already written.
 
 | Symptom in the report                                        | Fix                                                                                                                                                                             |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -184,6 +184,7 @@ check: flow along the spreading water: 0.40 east, 0.40 north over 73410 cells (a
 | `polygons`: `cell-steps outside the triangulation` > 0       | Outlines overlap or don't follow a grid: set a `resolution`                                                                                                                     |
 | `mesh`: many triangles "longer than maxEdge dropped"         | `maxEdge` too small, or dry points missing from bare-point input                                                                                                                |
 | Too many frames / GPU MB too high                            | Raise `interval`, then `maxLevelError` (0.05 m is a good start); fast tsunamis keep most frames                                                                                 |
+| `error:` loading takes N MB of memory; mobile allows 300 MB  | See [Phones](#phones): raise `interval` first                                                                                                                                   |
 | "N frames: a group holds at most 8192"                       | The same: thin the frames; more would not load in the viewer                                                                                                                    |
 | `error:` frames over `mobile`'s 256 layers                   | Thin to 255 frames, or `--profile=desktop` when phones need not show it                                                                                                         |
 | `error:` water below the ground "by about N m everywhere"    | Ground from `terrain`: the levels' `datum` is wrong. Ground from the source: its ground and levels count from different zeros; fix the source, `datum`/`datumOffset` shift both |
@@ -194,6 +195,14 @@ check: flow along the spreading water: 0.40 east, 0.40 north over 73410 cells (a
 | Error "matches no file"                                      | Glob is relative to the config file                                                                                                                                             |
 
 `X of Y frames`: `Y` is the steps left after `interval`, `X` the frames `maxLevelError` keeps of them. `maxLevelError` picks frames by the water level alone, so a faster-changing property is sampled only at those frames, and its maxima can fall short of the source's.
+
+### Phones
+
+A phone closes a page past its memory, silently. `memory while loading` is the larger of the loader's peak and the series kept beside its uploaded textures; `mobile` allows 300 MB (an iPhone 12 beside a photorealistic map showed 358 MB, closed the page over 400 MB). Desktop only reports it. Try, in order (figures for a 30-minute tsunami on 5 m cells):
+
+1. **Fewer frames by `interval`.** Least visible: the surface interpolates between frames. Every 10 s (168 frames) 709 MB → every 30 s (60 frames) 257 MB; side by side, only the water's edge shifts slightly. `maxLevelError` barely thins a tsunami (0.1 m kept 164 of 181). Costs: arrival steps by the interval; a speed peak between frames is missed.
+2. **A copy for phones without the flow** (convert without the flow arrays). Every 20 s: 374 → 216 MB, half the download. Costs: waves no longer drift with the flow, no speed coloring.
+3. **A coarser `resolution`.** Twice the cell size ≈ a quarter of the nodes. Costs: the shoreline moves by a cell, small land between buildings merges or vanishes.
 
 ## Converting in a browser or through the API
 

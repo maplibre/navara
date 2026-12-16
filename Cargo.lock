@@ -2409,6 +2409,7 @@ dependencies = [
  "navara_tile_component",
  "navara_window",
  "navara_worker",
+ "proptest",
  "rustc-hash 2.1.3",
  "url",
 ]
@@ -2531,6 +2532,7 @@ dependencies = [
  "navara_wasm_types",
  "navara_wasm_utils",
  "navara_window",
+ "proptest",
  "quantized-mesh",
  "serde",
  "serde-wasm-bindgen",
@@ -2676,6 +2678,7 @@ dependencies = [
  "navara_parser",
  "navara_tile_component",
  "navara_worker_component",
+ "proptest",
  "rustc-hash 2.1.3",
  "serde",
 ]

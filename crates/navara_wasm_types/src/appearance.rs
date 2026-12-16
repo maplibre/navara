@@ -389,6 +389,7 @@ impl From<PointMaterial> for navara_material::PointMaterial {
             effect_ids: val.effect_ids.or(default.effect_ids),
             emissive_intensity: val.emissive_intensity.or(default.emissive_intensity),
             emissive_color: val.emissive_color.or(default.emissive_color),
+            heatmap: None,
         }
     }
 }
@@ -467,6 +468,79 @@ impl PointMaterial {
             effect_ids: self.effect_ids.clone().or_else(|| other.effect_ids.clone()),
             emissive_intensity: self.emissive_intensity.or(other.emissive_intensity),
             emissive_color: self.emissive_color.or(other.emissive_color),
+            heatmap: other.heatmap.clone(),
+        }
+    }
+}
+
+/// A heatmap of the layer's points, as MapLibre's `heatmap` layer: each
+/// point adds a Gaussian kernel to the layer's density, which is colored
+/// through `colorMap`.
+#[wasm_bindgen]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct HeatmapMaterial {
+    pub show: Option<bool>,
+    /// Radius of influence in screen pixels, as MapLibre's `heatmap-radius`:
+    /// a kernel has faded to about 1% of its peak this far from its point, so
+    /// it spans about twice this. The kernel lies on the ground and the radius
+    /// is measured face-on at its own distance from the camera. Defaults to
+    /// `30`.
+    pub radius: Option<f32>,
+    /// How much one point adds to the density, as `heatmap-weight`.
+    /// Defaults to `1`.
+    pub weight: Option<f32>,
+    /// Multiplies every kernel, as `heatmap-intensity`. Defaults to `1`.
+    pub intensity: Option<f32>,
+    /// Opacity of the colored density, as `heatmap-opacity`. Defaults to `1`.
+    pub opacity: Option<f32>,
+    /// Color ramp over density 0 to 1: flattened straight-alpha RGBA, 4
+    /// floats per entry, entries evenly spaced (see `ColorMap.flatten()`).
+    /// Defaults to MapLibre's default `heatmap-color` ramp. An empty array
+    /// clears it.
+    #[wasm_bindgen(js_name = colorMap, getter_with_clone)]
+    #[serde(rename = "colorMap", skip_serializing_if = "Option::is_none")]
+    pub color_map: Option<Vec<f32>>,
+    /// Source geometry types whose vertices become kernels: `"point"`,
+    /// `"line"`, `"polygon"`. Defaults to `["point"]`.
+    #[wasm_bindgen(getter_with_clone, js_name = geometryTypes)]
+    #[serde(rename = "geometryTypes")]
+    pub geometry_types: Option<Vec<String>>,
+}
+
+impl From<HeatmapMaterial> for navara_material::HeatmapMaterial {
+    fn from(val: HeatmapMaterial) -> Self {
+        val.merge(&navara_material::HeatmapMaterial::default())
+    }
+}
+
+/// The color ramp stays with the frontend, so it is not read back.
+impl<'a> From<&'a navara_material::HeatmapMaterial> for HeatmapMaterial {
+    fn from(value: &'a navara_material::HeatmapMaterial) -> HeatmapMaterial {
+        HeatmapMaterial {
+            show: Some(value.show),
+            radius: Some(value.radius),
+            weight: Some(value.weight),
+            intensity: Some(value.intensity),
+            opacity: Some(value.opacity),
+            color_map: None,
+            geometry_types: Some(geometry_type_names(&value.geometry_types)),
+        }
+    }
+}
+
+impl HeatmapMaterial {
+    pub fn merge(
+        &self,
+        other: &navara_material::HeatmapMaterial,
+    ) -> navara_material::HeatmapMaterial {
+        navara_material::HeatmapMaterial {
+            show: self.show.unwrap_or(other.show),
+            radius: self.radius.unwrap_or(other.radius),
+            weight: self.weight.unwrap_or(other.weight),
+            intensity: self.intensity.unwrap_or(other.intensity),
+            opacity: self.opacity.unwrap_or(other.opacity),
+            geometry_types: parse_geometry_types(&self.geometry_types)
+                .unwrap_or_else(|| other.geometry_types.clone()),
         }
     }
 }

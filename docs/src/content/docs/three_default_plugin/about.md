@@ -35,7 +35,7 @@ view.addPlugin(plugin);
 await view.init({ canvas: document.getElementById("canvas") });
 ```
 
-The plugin's `init()` registers every Descriptor of `three_default_descs`. See [Mesh Descriptor](../../three_default_descs/mesh-desc/about/), [Effect Descriptor](../../three_default_descs/effect-desc/about/) and [Light Descriptor](../../three_default_descs/light-desc/about/) for the available Descriptors, and each Descriptor's page for the key it is added with (e.g. `box` for `BoxMeshDesc`).
+The plugin's `init()` registers every Descriptor of `three_default_descs`. See [Mesh Descriptor](../../three_default_descs/mesh-desc/about/), [Effect Descriptor](../../three_default_descs/effect-desc/about/), [Light Descriptor](../../three_default_descs/light-desc/about/) and [Motion Descriptor](../../three_default_descs/motion-desc/about/) for the available Descriptors, and each Descriptor's page for the key it is added with (e.g. `box` for `BoxMeshDesc`).
 
 ### addDefaultPhotorealScene()
 

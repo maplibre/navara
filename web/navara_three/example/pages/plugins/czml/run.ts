@@ -121,6 +121,7 @@ export async function run() {
       "Stranded commuters (polygons)": "plateauStrandedCommuters",
       "Pedestrian volume (polylines)": "plateauPedestrianVolume",
       "Temperature anomaly (polygons)": "gistempWarming",
+      "People flow in Shibuya (moving models)": "plateauShibuyaPeopleFlow",
       ...(customUrl ? { [`?${URL_PARAM}=`]: CUSTOM } : {}),
     },
   });

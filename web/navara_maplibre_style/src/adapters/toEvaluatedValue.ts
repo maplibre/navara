@@ -63,6 +63,10 @@ type EvaluatedResult = {
   /** 1/64 em for text, screen pixels for icons; `outlineBlur` too. */
   outlineWidth?: number;
   outlineBlur?: number;
+  /** `heatmap-radius`, screen pixels. */
+  radius?: number;
+  /** `heatmap-weight`. */
+  weight?: number;
 };
 
 /**
@@ -213,6 +217,8 @@ export function createPaintEvaluators(
     // A layer-level ramp over `["line-progress"]`, not a per-feature value
     // (see lineGradient.ts).
     if (key === "line-gradient") continue;
+    // A layer-level ramp over `["heatmap-density"]` (createHeatmapLayer).
+    if (key === "heatmap-color") continue;
     // The timing of a property's changes (MapLibreStylePlugin.setPaintProperty).
     if (key.endsWith("-transition")) continue;
 
@@ -542,6 +548,25 @@ function processCircleLayer(
   const circleRadius = paintValues["circle-radius"];
   if (typeof circleRadius === "number" && Number.isFinite(circleRadius)) {
     result.size = circleRadius * 2;
+  }
+}
+
+/**
+ * Process heatmap layer properties: the per-feature kernel radius and weight.
+ * `heatmap-intensity`, `heatmap-color` and `heatmap-opacity` are layer-level
+ * (createHeatmapLayer).
+ */
+function processHeatmapLayer(
+  result: EvaluatedResult,
+  paintValues: Record<string, unknown>,
+): void {
+  const radius = paintValues["heatmap-radius"];
+  if (typeof radius === "number" && Number.isFinite(radius)) {
+    result.radius = radius;
+  }
+  const weight = paintValues["heatmap-weight"];
+  if (typeof weight === "number" && Number.isFinite(weight)) {
+    result.weight = weight;
   }
 }
 
@@ -880,6 +905,9 @@ export function toEvaluatedValue(
       break;
     case "circle":
       processCircleLayer(result, paintValues);
+      break;
+    case "heatmap":
+      processHeatmapLayer(result, paintValues);
       break;
     case "symbol":
       processSymbolLayer(

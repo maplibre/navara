@@ -10,9 +10,9 @@ use bevy_ecs::{
 use navara_buffer_store::{BufferStore, Handle};
 use navara_camera::{
     CamDirType, CameraControlUpdateEvent, CameraController, CameraDirection, CameraEvent,
-    CameraFrustum, CameraMarker, CameraOrientation, CameraStatus, FitBoundsTarget,
-    FitBoundsTargets, FlightIdAllocator, FlyToEasing, FrustumEvent,
-    calc_camera_target_and_distance, fit_bounds_positions, get_heading, get_pitch, get_roll,
+    CameraFrustum, CameraGround, CameraMarker, CameraOrientation, CameraStatus, FitBoundsTarget,
+    FitBoundsTargets, FlightIdAllocator, FlyToEasing, FrustumEvent, fit_bounds_positions,
+    get_heading, get_pitch, get_roll, zoom_target_and_distance,
 };
 use navara_component::{Deleted, Rendered};
 use navara_core::{
@@ -53,6 +53,8 @@ mod batch_property;
 #[cfg(test)]
 mod layer_lifecycle_tests;
 mod memory;
+#[cfg(test)]
+mod surface_zoom_test;
 
 pub use batch_property::*;
 pub use memory::*;
@@ -1194,19 +1196,22 @@ impl App {
     /// Calculated from the camera-to-target distance (along the forward direction),
     /// target point latitude, FOV, and viewport. This ensures the zoom level is
     /// consistent with the `distance` parameter used in `setCamera`, matching
-    /// MapLibre's zoom semantics where zoom is independent of pitch.
+    /// MapLibre's zoom semantics where zoom is independent of pitch. Above the
+    /// ellipsoid the target is on the ellipsoid; below it, on the ground under
+    /// the camera (see [`zoom_target_and_distance`]).
     ///
     /// # Arguments
     /// * `tile_size_px` - Optional tile size for zoom calculation. Defaults to 256.
     ///   Use 512 for MapLibre-compatible zoom values.
     pub fn get_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
-        // Get camera transform and frustum
-        let (transform, fov_y) = {
+        // Get camera transform, frustum and the ground measured under it
+        let (transform, fov_y, ground) = {
             let world = self.app.world_mut();
-            let mut query =
-                world.query_filtered::<(&Transform, &CameraFrustum), With<CameraMarker>>();
-            let (transform, frustum) = query.iter(world).next()?;
-            (*transform, frustum.fov)
+            let mut query = world
+                .query_filtered::<(&Transform, &CameraFrustum, &CameraGround), With<CameraMarker>>(
+                );
+            let (transform, frustum, ground) = query.iter(world).next()?;
+            (*transform, frustum.fov, *ground)
         };
 
         // Get viewport height in CSS px
@@ -1214,7 +1219,7 @@ impl App {
 
         // Calculate camera-to-target distance and target latitude
         // This matches MapLibre's behavior where zoom is based on the ground point being viewed
-        let (target_point, distance) = calc_camera_target_and_distance(&transform, WGS84_64)?;
+        let (target_point, distance) = zoom_target_and_distance(&transform, &ground)?;
         let target_lle = CRS::Geocentric.to_lle(WGS84_64, target_point, 0.0);
         let target_lat = target_lle.lat.val();
 
@@ -1245,6 +1250,76 @@ impl App {
             tile_size,
         );
         zoom.is_finite().then_some(zoom)
+    }
+
+    /// Distance in meters from the camera to the drawn surface at the center
+    /// of the view, which [`Self::get_surface_zoom_level`] takes its zoom
+    /// from ([`navara_tile::ViewSurface`]): constant while a user's drag or
+    /// tilt holds the height of the surface it started on. `None` where the
+    /// view ray meets no surface.
+    pub fn get_camera_target_distance(&self) -> Option<FloatType> {
+        let hit = self
+            .app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()?
+            .hit?;
+        (hit.distance > 0.).then_some(hit.distance)
+    }
+
+    /// Web Mercator zoom level of the drawn surface at the center of the view:
+    /// as [`Self::get_zoom_level`], with the distance to where the view ray
+    /// meets the drawn terrain ([`navara_tile::ViewSurface`]) instead of the
+    /// ellipsoid, or, from below the drawn ground, the camera's depth from it.
+    /// While a user's drag or tilt moves the camera, until it comes to rest,
+    /// the distance is to the height of the surface the motion started on
+    /// ([`navara_tile::ViewSurface`]).
+    /// Equal to [`Self::get_zoom_level`] without terrain while the camera is
+    /// above the ellipsoid; below it, the depth is used where
+    /// [`Self::get_zoom_level`] measures to the far side of the globe. `None`
+    /// where the view ray meets no surface, or, during such a motion, does
+    /// not meet that height.
+    ///
+    /// # Arguments
+    /// * `tile_size_px` - Tile size for the zoom calculation. Defaults to 256.
+    ///   Use 512 for MapLibre-compatible zoom values.
+    pub fn get_surface_zoom_level(&mut self, tile_size_px: Option<FloatType>) -> Option<FloatType> {
+        let world = self.app.world_mut();
+        let hit = world.get_resource::<navara_tile::ViewSurface>()?.hit?;
+        let fov_y = world
+            .query_filtered::<&CameraFrustum, With<CameraMarker>>()
+            .iter(world)
+            .next()?
+            .fov;
+        let viewport_height = world.get_resource::<Window>()?.raw_height();
+        if hit.distance <= 0.
+            || viewport_height <= 0.
+            || !fov_y.is_finite()
+            || fov_y <= 0.
+            || tile_size_px.is_some_and(|t| t <= 0.)
+        {
+            return None;
+        }
+        let zoom = camera_zoom_level(
+            hit.distance,
+            fov_y,
+            viewport_height,
+            hit.latitude,
+            WGS84_A_64,
+            tile_size_px,
+        );
+        zoom.is_finite().then_some(zoom)
+    }
+
+    /// Whether [`Self::get_surface_zoom_level`] is final for the camera and
+    /// terrain as they are. While it is not, a later update measures the
+    /// surface again possibly without emitting an event (the next one, or the
+    /// one that ends a drag or tilt's hold), so a frontend that renders on
+    /// change asks for another frame to read it.
+    pub fn surface_zoom_settled(&self) -> bool {
+        self.app
+            .world()
+            .get_resource::<navara_tile::ViewSurface>()
+            .is_none_or(|surface| surface.settled())
     }
 
     /// Inverse of [`Self::get_zoom_level`]: computes the camera viewing distance required to
@@ -1498,5 +1573,184 @@ impl App {
 impl Default for App {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod zoom_test {
+    use bevy_ecs::query::With;
+    use navara_camera::{CameraFrustum, CameraGround, CameraMarker};
+    use navara_core::{LLE, Radians, WGS84_64, WGS84_A_64, camera_zoom_level, xyz_to_vec3};
+    use navara_math::{FloatType, Transform, Vec3};
+
+    use crate::App;
+
+    /// Over the sea floor of the ocean-floor example, off the coast of Japan.
+    const LNG: FloatType = 138.4;
+    const LAT: FloatType = 33.95;
+    const SEA_FLOOR: FloatType = -3557.;
+    const VIEWPORT_HEIGHT: FloatType = 600.;
+
+    fn app() -> App {
+        let mut app = App::new();
+        app.update(0.);
+        app.resize(800., VIEWPORT_HEIGHT, 1.);
+        app.update(16.);
+        app
+    }
+
+    /// `camera.zoom` with the camera `height` meters above the ellipsoid,
+    /// looking north `pitch` degrees above the horizon, and the ground under
+    /// it measured at `ground`.
+    fn zoom(
+        app: &mut App,
+        height: FloatType,
+        pitch: FloatType,
+        ground: Option<FloatType>,
+    ) -> Option<FloatType> {
+        zoom_measured(app, height, pitch, ground, 0.)
+    }
+
+    /// [`zoom`] with the ground measured `sideways` meters east of the camera.
+    fn zoom_measured(
+        app: &mut App,
+        height: FloatType,
+        pitch: FloatType,
+        ground: Option<FloatType>,
+        sideways: FloatType,
+    ) -> Option<FloatType> {
+        let lle = LLE::<FloatType, Radians>::from_float(LNG.to_radians(), LAT.to_radians(), height);
+        let position = xyz_to_vec3(lle.to_xyz(WGS84_64));
+        let up = xyz_to_vec3(WGS84_64.geodetic_surface_normal_from_lle(lle));
+        let east = Vec3::Z.cross(up).normalize();
+        let north = up.cross(east);
+        let pitch = pitch.to_radians();
+        let mut pose = Transform::from_translation(position);
+        pose.look_to(north * pitch.cos() + up * pitch.sin(), up);
+
+        let world = app.app.world_mut();
+        let mut camera =
+            world.query_filtered::<(&mut Transform, &mut CameraGround), With<CameraMarker>>();
+        let (mut transform, mut measured) = camera.single_mut(world).unwrap();
+        *transform = pose;
+        *measured = CameraGround {
+            height: ground,
+            at: position + east * sideways,
+        };
+        app.get_zoom_level(None)
+    }
+
+    /// The zoom a camera has `distance` meters along its view from the
+    /// surface it looks at.
+    fn zoom_from(app: &mut App, distance: FloatType) -> FloatType {
+        let world = app.app.world_mut();
+        let fov = world
+            .query_filtered::<&CameraFrustum, With<CameraMarker>>()
+            .single(world)
+            .unwrap()
+            .fov;
+        camera_zoom_level(
+            distance,
+            fov,
+            VIEWPORT_HEIGHT,
+            LAT.to_radians(),
+            WGS84_A_64,
+            None,
+        )
+    }
+
+    /// Distance along a view `pitch` degrees above the horizon from a camera
+    /// `above` meters over a level surface to that surface.
+    fn along_view(above: FloatType, pitch: FloatType) -> FloatType {
+        above / -pitch.to_radians().sin()
+    }
+
+    fn assert_zoom(actual: Option<FloatType>, expected: FloatType, case: &str) {
+        let actual = actual.unwrap_or_else(|| panic!("{case}: no zoom"));
+        assert!(
+            (actual - expected).abs() < 0.01,
+            "{case}: zoom {actual}, expected {expected}"
+        );
+    }
+
+    /// Below the ellipsoid, the zoom measures to the ground under the camera,
+    /// as it measures to the ellipsoid above it: 50 m above the sea floor
+    /// reads as 50 m above land at the ellipsoid, not as the far side of the
+    /// globe where the view ray leaves the ellipsoid.
+    #[test]
+    fn below_the_ellipsoid_the_zoom_is_measured_to_the_ground() {
+        let mut app = app();
+        for pitch in [-90., -30.] {
+            let over_land = zoom(&mut app, 50., pitch, Some(0.));
+            let expected = zoom_from(&mut app, along_view(50., pitch));
+            assert_zoom(over_land, expected, &format!("over land, pitch {pitch}"));
+            let over_floor = zoom(&mut app, SEA_FLOOR + 50., pitch, Some(SEA_FLOOR));
+            assert_zoom(
+                over_floor,
+                over_land.unwrap(),
+                &format!("over the floor, pitch {pitch}"),
+            );
+        }
+        // Looking above the horizon, the view meets neither.
+        assert_eq!(zoom(&mut app, 50., 10., Some(0.)), None);
+        assert_eq!(zoom(&mut app, SEA_FLOOR + 50., 10., Some(SEA_FLOOR)), None);
+    }
+
+    /// Above the ellipsoid, the zoom measures to the ellipsoid along the view,
+    /// whatever the ground under the camera.
+    #[test]
+    fn above_the_ellipsoid_the_zoom_is_measured_to_the_ellipsoid() {
+        let mut app = app();
+        for (height, pitch) in [(500., -90.), (500., -30.), (10_000., -45.)] {
+            let expected = zoom_from(&mut app, along_view(height, pitch));
+            for ground in [None, Some(SEA_FLOOR), Some(300.)] {
+                assert_zoom(
+                    zoom(&mut app, height, pitch, ground),
+                    expected,
+                    &format!("{height} m, pitch {pitch}, ground {ground:?}"),
+                );
+            }
+        }
+        assert_eq!(zoom(&mut app, 500., 10., Some(SEA_FLOOR)), None);
+    }
+
+    /// Below the surface the zoom measures to (the ground under the camera,
+    /// or the ellipsoid where that ground is unknown), the zoom is that of a
+    /// camera looking straight down from as far above it, whichever way the
+    /// camera looks.
+    #[test]
+    fn below_the_surface_the_zoom_is_measured_to_the_depth() {
+        let mut app = app();
+        let expected = zoom_from(&mut app, 50.);
+        for pitch in [-90., -30., 20.] {
+            assert_zoom(
+                zoom(&mut app, -50., pitch, None),
+                expected,
+                &format!("ground unknown, pitch {pitch}"),
+            );
+            assert_zoom(
+                zoom(&mut app, SEA_FLOOR - 50., pitch, Some(SEA_FLOOR)),
+                expected,
+                &format!("under the floor, pitch {pitch}"),
+            );
+        }
+    }
+
+    /// The ground counts while the camera stands within 10 m sideways of
+    /// where it was measured; farther, it is unknown.
+    #[test]
+    fn the_zoom_takes_the_ground_measured_within_ten_meters_sideways() {
+        let mut app = app();
+        let height = SEA_FLOOR + 50.;
+        assert_zoom(
+            zoom_measured(&mut app, height, -90., Some(SEA_FLOOR), 9.),
+            zoom_from(&mut app, 50.),
+            "9 m sideways",
+        );
+        assert_zoom(
+            zoom_measured(&mut app, height, -90., Some(SEA_FLOOR), 11.),
+            zoom_from(&mut app, -height),
+            "11 m sideways",
+        );
     }
 }

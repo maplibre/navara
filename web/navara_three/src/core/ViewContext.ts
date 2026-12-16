@@ -14,6 +14,7 @@ import type {
 } from "three";
 import invariant from "tiny-invariant";
 
+import type { HeatmapLayers } from "../heatmap/HeatmapLayers";
 import type { LayersManager } from "../layersManager";
 import { LineDashAtlas, type LineCap } from "../lineDash";
 import { type ResolvedGBufferOptions } from "../material/gbufferLayout";
@@ -21,15 +22,21 @@ import type { PickableMesh } from "../mesh/pickableMesh";
 import type { RenderPassOrchestrator } from "../orchestrators";
 import type { CustomRenderPass } from "../passes";
 import type { Scenes } from "../scene";
-import type { MeshCache } from "../type";
+import type { MeshCache, PickedFeature } from "../type";
 import type { CommonUniforms, RefThree } from "../uniforms";
 import type { RenderTargetEntry } from "../utils/fixedGpuFootprint";
 import type { WaterState } from "../water/waterState";
 
-import type { EffectHandle, LightHandle, MeshHandle } from "./BaseHandle";
+import type {
+  EffectHandle,
+  LightHandle,
+  MeshHandle,
+  MotionHandle,
+} from "./BaseHandle";
 import type { EffectDesc } from "./EffectDesc";
 import type { LightDesc } from "./LightDesc";
 import type { MeshDesc } from "./MeshDesc";
+import type { MotionDesc } from "./MotionDesc";
 import type { Registries } from "./Registries";
 import { SelectiveEffectRegistry } from "./SelectiveEffectRegistry";
 
@@ -76,6 +83,12 @@ export type JobKindStats = {
 };
 
 /**
+ * Resolves a global batch id a descriptor generated into the picked feature,
+ * or `undefined` when the descriptor does not own it.
+ */
+export type PickResolver = (batchId: number) => PickedFeature | undefined;
+
+/**
  * ViewContext is the shared context object passed to every custom descriptor and plugin.
  *
  * The public properties and methods defined here form the **public API surface**
@@ -95,6 +108,9 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
   private _lineDashAtlas = new LineDashAtlas();
   /** Objects of {@link registerPickableMesh} by key: the mesh cache entries descriptors own. */
   private _pickables = new Map<string, Object3D>();
+  private _pickResolvers = new Map<string, PickResolver>();
+  /** @internal The view's heatmap layers, drawn by the built-in `heatmap` pass. */
+  _heatmaps?: HeatmapLayers;
 
   constructor(
     /** Scene containers for different rendering passes. */
@@ -432,6 +448,11 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
     return this.layersManager.getMeshDescs();
   }
 
+  /** @internal Iterate over all registered motion descriptors. */
+  _getMotions(): Generator<MotionHandle> {
+    return this.layersManager.getMotionDescs();
+  }
+
   /**
    * Finds an active effect descriptor by its `key` (e.g. `"mrt"`,
    * `"selectiveBloom"`). Returns the first match, or `undefined`.
@@ -465,6 +486,19 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
     if (!MeshClass) return undefined;
     for (const handle of this._getMeshes()) {
       if (handle.ref instanceof MeshClass) return handle.ref as T;
+    }
+    return undefined;
+  }
+
+  /**
+   * Finds an active motion descriptor by its registered key (e.g.
+   * `"sampledPositions"`). Returns the first match, or `undefined`.
+   */
+  findMotion<T extends MotionDesc = MotionDesc>(key: string): T | undefined {
+    const MotionClass = this._registries?.motion.getConstructor(key);
+    if (!MotionClass) return undefined;
+    for (const handle of this._getMotions()) {
+      if (handle.ref instanceof MotionClass) return handle.ref as T;
     }
     return undefined;
   }
@@ -517,6 +551,31 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
       this._meshes?.delete(key);
     }
     this._pickables.delete(key);
+  }
+
+  /**
+   * Register how the global batch ids a descriptor generated resolve into
+   * the feature a pick reports (`featureClick`, `featureHover`, …). Picks of
+   * batch ids that no layer feature owns go to the resolvers in turn; the
+   * first that returns a feature wins.
+   * @param key - Unique key (typically the descriptor ID).
+   */
+  registerPickResolver(key: string, resolve: PickResolver): void {
+    this._pickResolvers.set(key, resolve);
+  }
+
+  /** Unregister a resolver of {@link registerPickResolver}. */
+  unregisterPickResolver(key: string): void {
+    this._pickResolvers.delete(key);
+  }
+
+  /** @internal The feature a registered resolver reports for `batchId`. */
+  _resolvePick(batchId: number): PickedFeature | undefined {
+    for (const resolve of this._pickResolvers.values()) {
+      const feature = resolve(batchId);
+      if (feature) return feature;
+    }
+    return undefined;
   }
 
   /** @internal Whether `obj` is the pickable a descriptor registered as `key`. */

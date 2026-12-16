@@ -433,6 +433,7 @@ impl PackedMvtStreamsCursor {
         let batch_indices = self.take_u32(lens.batch_indices)?;
         let geometry = match kind {
             LayerParseKind::Point
+            | LayerParseKind::Heatmap
             | LayerParseKind::Billboard
             | LayerParseKind::Text
             | LayerParseKind::Scatter => {

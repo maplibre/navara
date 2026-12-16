@@ -62,6 +62,8 @@ impl CompiledExpression {
     /// * `geometry_type` - Optional geometry type string (e.g., "Point", "Polygon")
     /// * `elevation` - Optional terrain elevation in meters for `["elevation"]`
     /// * `feature_id` - Optional top-level feature id (`string | number`) for `["id"]`
+    /// * `heatmap_density` - Optional density 0..1 for `["heatmap-density"]`
+    ///   (`heatmap-color` only)
     ///
     /// # Returns
     /// Evaluated value as JsValue. Supported types:
@@ -79,6 +81,7 @@ impl CompiledExpression {
         geometry_type: Option<String>,
         elevation: Option<f64>,
         feature_id: Option<JsValue>,
+        heatmap_density: Option<f64>,
     ) -> Result<JsValue, JsValue> {
         // 1. Deserialize properties from JSON
         let properties_json: JsonValue = serde_wasm_bindgen::from_value(properties_json)
@@ -96,7 +99,8 @@ impl CompiledExpression {
             geometry: Vec::new(),   // Coordinates for geometric expressions (distance, area)
         };
         let global_state = std::mem::take(&mut self.global_state);
-        let context = expression_context(zoom, feature, elevation, global_state);
+        let mut context = expression_context(zoom, feature, elevation, global_state);
+        context.heatmap_density = heatmap_density;
 
         // 4. Evaluate expression
         let result = evaluate(&self.expr, &context);

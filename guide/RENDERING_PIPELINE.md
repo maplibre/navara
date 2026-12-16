@@ -26,6 +26,7 @@ built-ins registered by `ThreeView` are:
 | ------------- | ---------------------- | ------------------------------------------------------------------------------------------------ |
 | `skyEnvMap`   | `SkyEnvMapPass`        | renders the sky to a cube map for reflections (before `mrt`)                                     |
 | `mrt`         | `CustomRenderPass`     | the G-buffer pass — everything in section 2                                                      |
+| `heatmap`     | `HeatmapPass`          | draws the heatmap layers (`HeatmapLayers`) over the frame, after `mrt` and before `transparent`  |
 | `transparent` | transparent-scene pass | renders the `transparent` scene after every depth-based screen-space effect, before tone mapping |
 | `final`       | `FinalCopyEffectDesc`  | copies the result out                                                                            |
 
@@ -47,6 +48,16 @@ therefore use `insertBefore: ["transparent"]` — the pass is a built-in, so the
 anchor always resolves. Purely screen-space effects that should cover the
 whole frame (vignette, color grading, AA) insert after it instead
 (`insertBefore: ["smaa", "fxaa", "final"]`).
+
+Each heatmap layer has its own scene of kernel meshes (`HeatmapLayers.scene`),
+outside `Scenes`. `HeatmapPass` adds a layer's kernels into a quarter-resolution
+density target (half float where the GPU can blend into it, else 8 bits),
+then composites the density through the layer's color ramp, layers in style
+order. The kernels test their centers against the globe depth copy instead of
+the depth buffer, and the color pass drops pixels where that copy is empty,
+so a kernel's flat disc never shows past the globe's limb. The pass writes no depth or G-buffer data, so a
+buffer-reading effect placed after it shades the heatmap's pixels as the
+surface behind them.
 
 ## 2. Scenes and pass routing
 
@@ -299,10 +310,13 @@ Selective-effect-capable meshes render into the G-buffer **even when
 attachment with **that attachment's own output alpha**. Therefore, on every
 attachment, A is the blend factor, not a data channel:
 
-- `effectIds` / `emissive` / `shadow`: selective writes use A = 1.0 ("replace
-  what's behind"), non-selective writes use A = 0.0 ("keep what's behind").
+- `effectIds` / `emissive`: selective writes use A = 1.0 ("replace what's
+  behind"), non-selective writes use A = 0.0 ("keep what's behind").
   One attachment can carry at most three data channels (RGB). This is why
   emissive could not be merged into the effectIds attachment.
+- `shadow`: a built-in material writes it with A = 1.0 whether selective or
+  not (`GBUFFER_WRITE_SHADOW`), so a blended one replaces the shadow behind
+  it; `GBUFFER_WRITE_SHADOW_ZERO` writes A = 0.0 and keeps it.
 - `normal`: A carries roughness _data_, which historically violated the
   invariant — a blended material with low roughness would keep (and leak) the
   normal of whatever lies behind it. Handled by `GBUFFER_NORMAL_ALPHA()`:

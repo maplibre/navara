@@ -7,6 +7,8 @@ import {
   type InstancedChildConfig,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
+  type MotionBinding,
+  type MotionTarget,
   type ViewContext,
 } from "@navaramap/three";
 import {
@@ -60,6 +62,14 @@ export type SharedCylinderConfig = {
 
 export type CylindersDescription = SharedCylinderConfig & {
   children?: CylinderChildConfig[];
+  /**
+   * While a motion moves the cylinders: each one's place in its object's frame
+   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
+   * `color` replaces the color given here.
+   */
+  motionInstance?: CylinderChildConfig;
+  /** While a motion moves the cylinders: smallest diameter on screen in pixels. */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -71,15 +81,19 @@ export type InstancedCylinderMeshConfig = InstancedMeshConfig &
 
 export type InstancedCylinderMeshUpdate = InstancedMeshUpdate & Description;
 
-export class InstancedCylinderMeshDesc extends InstancedMeshDesc<
-  CylinderGeometry,
-  MeshLambertMaterial,
-  InstancedCylinderMeshConfig,
-  InstancedCylinderMeshUpdate,
-  CylinderChildConfig
-> {
+export class InstancedCylinderMeshDesc
+  extends InstancedMeshDesc<
+    CylinderGeometry,
+    MeshLambertMaterial,
+    InstancedCylinderMeshConfig,
+    InstancedCylinderMeshUpdate,
+    CylinderChildConfig
+  >
+  implements MotionTarget
+{
   private config: InstancedCylinderMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
+  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -95,6 +109,15 @@ export class InstancedCylinderMeshDesc extends InstancedMeshDesc<
 
   get batchIds(): readonly number[] {
     return this.pickWrapper?.batchIds ?? [];
+  }
+
+  /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
+  bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
+    this.moveInstances(binding, this.cylindersConfig?.motionInstance ?? {}, {
+      minimumPixelSize: this.cylindersConfig?.minimumPixelSize,
+      batchIds: this.pickWrapper ? () => this.batchIds : undefined,
+    });
   }
 
   private get cylindersConfig(): CylindersDescription | undefined {
@@ -214,7 +237,7 @@ export class InstancedCylinderMeshDesc extends InstancedMeshDesc<
       if (u.receiveShadow !== undefined)
         this.raw.receiveShadow = u.receiveShadow;
 
-      if (u.children !== undefined) {
+      if (u.children !== undefined && !this.movedByMotion) {
         this.replaceAll(u.children);
       }
 
@@ -226,6 +249,13 @@ export class InstancedCylinderMeshDesc extends InstancedMeshDesc<
         ...this.config.cylinders,
         ...u,
       };
+
+      if (
+        this.motionBinding &&
+        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
+      ) {
+        this.bindMotion(this.motionBinding);
+      }
     }
 
     super.onUpdateConfig(updates);

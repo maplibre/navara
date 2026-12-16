@@ -87,6 +87,35 @@ imagery.update({ type: "raster-tile", url: "https://example.com/new/{z}/{x}/{y}.
 imagery.delete();
 ```
 
+### addMotion() :since[0.3.2]
+
+`targets` のメッシュのインスタンスを時間とともに動かすモーションを追加します。モーション Descriptor のクラスは、呼び出す前に `registerMotion()` で登録しておく必要があります。[Motion](../../core/motion/) を参照してください。
+
+**Syntax:**
+
+```tsx
+addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | NonNullable<D["motion"]>>): MotionHandle<L>
+```
+
+**Returns:**
+
+```tsx
+MotionHandle<L>;
+```
+
+モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのときは例外を投げます。
+
+**Example:**
+
+```tsx
+// SampledPositionMotionDesc と InstancedSphereMeshDesc が登録済みであること
+const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const motion = view.addMotion<SampledPositionMotionDesc>({
+  sampledPositions: { objects, time: Date.now() },
+  targets: [spheres],
+});
+```
+
 ### updateLayerById()
 
 `addLayer()` で追加したリソースレイヤーの設定を ID で更新します。
@@ -432,7 +461,7 @@ type CameraPosition = {
 |---|---|---|
 | `lng` | `number` | 経度（度） |
 | `lat` | `number` | 緯度（度） |
-| `height` | `number` | 楕円体からの高さ（メートル）。`distance` も指定した場合は、カメラ自身の高度ではなく**ターゲット点の標高**として使用されます。カメラはその標高のターゲット点から `distance` メートル離れた位置に配置されます。 |
+| `height` | `number` | 楕円体からの高さ（メートル、楕円体より下は負）。`distance` を指定せず、ソースを持つ地形レイヤーもないときは、カメラを楕円体から少なくとも 1 m 上に配置します。`distance` も指定した場合は、カメラ自身の高度ではなく**ターゲット点の標高**として使用されます。カメラはその標高のターゲット点から `distance` メートル離れた位置に配置されます。 |
 | `pitch` | `number` | ピッチ角（度） |
 | `heading` | `number` | ヘディング角（度） |
 | `roll` | `number` | ロール角（度） |
@@ -556,7 +585,7 @@ type FlyToEasing =
 - `camPos`: ターゲット位置。`lng` と `lat` が必須で、加えて `height` または `distance` のいずれかを指定します。
   - `lng`: 経度（度）— **必須**
   - `lat`: 緯度（度）— **必須**
-  - `height`: 楕円体からの高さ（メートル）。`distance` も指定した場合は、カメラ自身の高度ではなく**ターゲット点の標高**として使用されます。
+  - `height`: 楕円体からの高さ（メートル、楕円体より下は負）。ソースを持つ地形レイヤーがないときは、`distance` でカメラを配置する場合も含め、飛行は楕円体から少なくとも 1 m 上で終わります。`distance` も指定した場合は、カメラ自身の高度ではなく**ターゲット点の標高**として使用されます。
   - `pitch`: ピッチ角（度）
   - `heading`: ヘディング角（度）
   - `roll`: ロール角（度）
@@ -638,7 +667,7 @@ type FitBoundsOptions = FlyToOptions & {
   - `pitch`: ピッチ（度、真下を向く `-90` 以上 `0` 未満）。デフォルトは現在のカメラの値で、最初のフレームの前は `-90`。
   - `duration`、`maxHeight`、`easing`: [`flyTo()`](#flyto) と同じ。`duration: 0` の場合は飛行せずに移動します。
 
-**Returns:** `Promise<boolean>`: `flyTo()` と同様に、飛行が完了すると `true`、中断されると `false` を返します。位置が空の場合、パディングでキャンバスに余地がない場合、pitch が `[-90, 0)` の範囲外の場合、そしてその heading と pitch で、地面より上にあり、すべての位置を地球の地平線の手前に見ながら位置を収めるカメラが存在しない場合も、カメラを動かさずに `false` を返します。最後のケースは、斜めの pitch で広い範囲を収めるときに起こります（例えば `pitch: -45` で大陸の大部分にわたるボックス）。
+**Returns:** `Promise<boolean>`: `flyTo()` と同様に、飛行が完了すると `true`、中断されると `false` を返します。位置が空の場合、パディングでキャンバスに余地がない場合、pitch が `[-90, 0)` の範囲外の場合、そしてその heading と pitch で、すべての位置を地球の地平線の手前に見ながら（ソースを持つ地形レイヤーがない場合は楕円体から少なくとも 1 m 上で）位置を収めるカメラが存在しない場合も、カメラを動かさずに `false` を返します。最後のケースは、斜めの pitch で広い範囲を収めるときに起こります（例えば `pitch: -45` で大陸の大部分にわたるボックス）。
 
 **Example:**
 
@@ -1180,6 +1209,27 @@ class CustomEffectDesc extends EffectDesc {
 }
 
 view.registerEffect("customEffect", CustomEffectDesc);
+```
+
+### registerMotion() :since[0.3.2]
+
+カスタムモーションクラスを登録します。[Custom Motion Desc](../../core/motion/#custom-motion-desc) を参照してください。
+
+**Syntax:**
+
+```tsx
+registerMotion(name: string, motionClass: MotionDescConstructor): void
+```
+
+**Parameters:**
+
+- `name`: 登録するモーションの名前。`addMotion()` で設定のキーとして使う
+- `motionClass`: モーションのコンストラクタ
+
+**Example:**
+
+```tsx
+view.registerMotion("orbit", OrbitMotionDesc);
 ```
 
 ### addPlugin()
