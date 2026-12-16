@@ -55,6 +55,50 @@ type VectorSlot = {
   reproject?: [number, number];
 };
 
+/** A value a bake depends on; see {@link BakeInputs}. */
+type BakeInput = string | bigint | number;
+
+/**
+ * The values the last bake depended on, compared in place with this
+ * frame's: `put` each value in order between `begin` and `end`, and `end`
+ * says whether one differed or their count did. Only the values that differ
+ * are written, so a frame without a change builds nothing.
+ */
+class BakeInputs {
+  private values: BakeInput[] = [];
+  private length = 0;
+  private changed = false;
+
+  begin(): void {
+    this.length = 0;
+    this.changed = false;
+  }
+
+  put(value: BakeInput): void {
+    const last = this.values[this.length];
+    // NaN matches NaN, or a NaN uv would re-bake on every frame; -0 matches
+    // 0 through `!==`.
+    if (last !== value && (last === last || value === value)) {
+      this.values[this.length] = value;
+      this.changed = true;
+    }
+    this.length++;
+  }
+
+  end(): boolean {
+    if (this.values.length !== this.length) {
+      this.values.length = this.length;
+      this.changed = true;
+    }
+    return this.changed;
+  }
+
+  /** Forget the values, as if the last bake depended on none. */
+  clear(): void {
+    this.values.length = 0;
+  }
+}
+
 /** Shared 1×1 transparent texture bound to texturized sampler slots that have
  * no drape render target yet (they are allocated lazily). WebGL requires every
  * sampler to reference a valid texture; the shader gates sampling with `shows`,
@@ -109,9 +153,10 @@ export class VectorDrapeResolver implements DrapeResolver {
   // caches + bakes.
   private vectorSlots: VectorSlot[] = [];
   private renderTargets: WebGLRenderTarget[] = [];
-  // Signature of the last baked slot set; a change drives a re-bake + re-bind.
-  private prevSignature = "";
-  // Whether the last signature has a scene drawing lines, whose width
+  // The values the last bake depended on (see `bakeInputsChanged`). Once
+  // cleared, every slot set but the empty one differs from them.
+  private bakedInputs = new BakeInputs();
+  // Whether a scene of the current slot set draws lines, whose width
   // follows the view's zoom.
   private zoomDependent = false;
   // Drape texels per pixel of line width of the last bake. Baking the lines
@@ -134,7 +179,7 @@ export class VectorDrapeResolver implements DrapeResolver {
   /** Toggle pick-id baking; forces a re-bake so the mode change lands. */
   setPickBake(on: boolean): void {
     this.pickBake = on;
-    this.prevSignature = "";
+    this.bakedInputs.clear();
   }
 
   /** Re-read the handed slots on the next render: Rust handed this tile new
@@ -160,9 +205,7 @@ export class VectorDrapeResolver implements DrapeResolver {
     // their backing scenes changed. Lines whose width in texels changed with
     // the view's zoom, or once the tile's level is known, re-bake on their
     // turn; until then the existing render targets stay valid.
-    const signature = this.signature();
-    if (signature !== this.prevSignature) {
-      this.prevSignature = signature;
+    if (this.bakeInputsChanged()) {
       // Without the tile's level the lines are baked one texel per pixel,
       // and again on a turn once it is known.
       this.bake(this.lineTexelsPerPixel() ?? 1);
@@ -215,7 +258,7 @@ export class VectorDrapeResolver implements DrapeResolver {
       m.userData.opacities.value[lastIndex] = 1.0;
     }
     // Re-bind vector slots on the next frame now that render targets were rebound.
-    this.prevSignature = "";
+    this.bakedInputs.clear();
   }
 
   slotReproject(absSlot: number): [number, number] | undefined {
@@ -227,7 +270,7 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   invalidate(): void {
-    this.prevSignature = "";
+    this.bakedInputs.clear();
   }
 
   release(): void {
@@ -235,7 +278,7 @@ export class VectorDrapeResolver implements DrapeResolver {
     this.dispose();
     // The slots pointed at the disposed targets.
     this.bindSlots();
-    this.prevSignature = "";
+    this.bakedInputs.clear();
   }
 
   liveRenderTargetCount(): number {
@@ -350,30 +393,40 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Identity of the current slot set + the backing scenes' content, and
-   * whether a scene draws lines, recorded in {@link zoomDependent}. A change
-   * means the offscreen scenes must be re-baked and the per-slot material
-   * state re-bound.
+   * Whether the slot set or its backing scenes' content differ from
+   * {@link bakedInputs}, which take the current values: per slot its layer
+   * id, then per source its tile handle, uv offset and scale, and its
+   * scene's revision and mesh count (-1 and 0 without a scene). A slot
+   * starts at a string and a source at a bigint, so equal values mean equal
+   * slot sets. Also records in {@link zoomDependent} whether a scene draws
+   * lines, which needs no value of its own: a scene's mesh flags change only
+   * with its revision, and a scene created again takes a new revision. A
+   * change means the offscreen scenes must be re-baked and the per-slot
+   * material state re-bound.
    */
-  private signature(): string {
+  private bakeInputsChanged(): boolean {
+    const inputs = this.bakedInputs;
+    inputs.begin();
     let zoomDependent = false;
-    const slotsSig = this.vectorSlots
-      .map((slot) => {
-        const sourceSig = slot.sources
-          .map((s) => {
-            const scene = this.host.texturizedScenes.findSceneByLayerId(
-              s.tileHandle,
-              slot.layerId,
-            );
-            if (scene?.hasZoomDependentMesh) zoomDependent = true;
-            return `${s.tileHandle}@${s.uvOffset[0]},${s.uvOffset[1]},${s.uvScale[0]},${s.uvScale[1]}#${scene?.revision ?? -1}:${scene?.children.length ?? 0}`;
-          })
-          .join(",");
-        return `${slot.layerId}[${sourceSig}]`;
-      })
-      .join("|");
+    for (const slot of this.vectorSlots) {
+      inputs.put(slot.layerId);
+      for (const s of slot.sources) {
+        const scene = this.host.texturizedScenes.findSceneByLayerId(
+          s.tileHandle,
+          slot.layerId,
+        );
+        if (scene?.hasZoomDependentMesh) zoomDependent = true;
+        inputs.put(s.tileHandle);
+        inputs.put(s.uvOffset[0]);
+        inputs.put(s.uvOffset[1]);
+        inputs.put(s.uvScale[0]);
+        inputs.put(s.uvScale[1]);
+        inputs.put(scene?.revision ?? -1);
+        inputs.put(scene?.children.length ?? 0);
+      }
+    }
     this.zoomDependent = zoomDependent;
-    return zoomDependent ? `${slotsSig}~lines` : slotsSig;
+    return inputs.end();
   }
 
   /** Drape texels per pixel of line width on this tile at the view's

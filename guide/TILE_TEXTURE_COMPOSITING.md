@@ -225,7 +225,9 @@ slot:
 
 `TexturizedSceneByTileCoordinates` (`scene.ts`) holds a `SceneGroup` of per-layer
 `TileScene`s per handle — one `TileScene` per `(tileHandle, layerId)`, each with a
-`revision` counter and a `removed` flag. The **which-source-backs-this-tile**
+`revision` and a `removed` flag. Every change of a scene takes the next value of
+one counter of the cache, so a scene pruned and created again for the same
+`(tileHandle, layerId)` never repeats a revision an earlier one had. The **which-source-backs-this-tile**
 decision no longer lives here: Rust resolves it (see
 [VECTOR_TILE_DRAPING.md](VECTOR_TILE_DRAPING.md)) and hands each terrain tile a slot
 per layer, where a slot carries the set of WebMercator source tiles covering it (one
@@ -260,10 +262,12 @@ the RT ends up spanning the terrain tile's extent, so the composite paste sample
 with **identity UV** (the WM→Geographic latitude reproject happens in the paste, not
 here).
 
-Re-baking is gated per tile by the resolver's `signature()` — a string folding
-each slot's sources plus each backing scene's `revision` and child count — not
-by a scene `needsUpdate` flag; when it changes, the resolver re-renders the RTs
-and marks the atlas dirty with `vector-revision`.
+Re-baking is gated per tile by the resolver's `bakeInputsChanged()`, not by a
+scene `needsUpdate` flag: each frame it compares the values the last bake
+depended on, in place, with each slot's layer and sources (tile handle, uv
+offset and scale) and each backing scene's `revision` and child count (whether
+a scene draws lines changes only with its revision); when one differs, the
+resolver re-renders the RTs and marks the atlas dirty with `vector-revision`.
 
 After the RTs are baked, `bindSlots()` points each vector slot's texture at its
 RT, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a
@@ -715,7 +719,7 @@ and the base composite enhancer's per-slot reprojection.
 | --- | --- | --- |
 | `mesh/tile/index.ts` | 1–2, 5 | `TileMesh` — layer snapshot, drives the pass, main shader |
 | `mesh/tile/drapeResolver.ts` | 1 | `DrapeResolver` interface — per-family slot ownership + revision/signature gates |
-| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / signature / bake driver + RT pool |
+| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / re-bake gate / bake driver + RT pool |
 | `mesh/tile/rasterDrapeResolver.ts` | 1 | `DirectRasterDrapeResolver` (WM, no-op) + `BakedRasterDrapeResolver` (Geographic mosaic) |
 | `utils/demNoDataColor.ts` | 1 | decoder boundary → no-data underlay color for baked heatmaps |
 | `tileTexture/SlotPlanner.ts` | 3 | `planSlots()` — compact slot layout + quantization |
