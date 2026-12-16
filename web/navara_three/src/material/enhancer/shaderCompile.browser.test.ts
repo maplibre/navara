@@ -12,11 +12,18 @@ import {
   Points,
   PointsMaterial,
   Scene,
+  ShaderMaterial,
   WebGLRenderer,
   type WebGLRendererParameters,
 } from "three";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
+import {
+  type BatchedAttributeName,
+  type BatchTextureSupport,
+  initBatchedMaterial,
+  updateBatchAttribute,
+} from "../../batchTexture";
 import {
   createWebGL2Context,
   supportsReversedDepthBuffer,
@@ -29,12 +36,15 @@ import {
 import { overrideMaterialsForMRT } from "../overrideMaterialsForMRT";
 import { createShadowDepthMaterial } from "../shadowDepthMaterial";
 
+import { INSTANCED_SPRITE_SHADER_CASES } from "./instancedSprite/shaderCases";
 import type { ShaderName } from "./MaterialEnhancer";
 import { MODEL_BASE_SHADER_CASES } from "./model/modelBaseEnhancer/shaderCases";
 import { MODEL_WATER_SHADER_CASES } from "./model/modelWaterEnhancer/shaderCases";
 import { PNTS_SHADER_CASES } from "./model/pntsEnhancer/shaderCases";
 import { POLYGON_BASE_SHADER_CASES } from "./polygon/polygonBaseEnhancer/shaderCases";
 import { POLYGON_WATER_SHADER_CASES } from "./polygon/polygonWaterEnhancer/shaderCases";
+import { POLYLINE_SHADER_CASES } from "./polyline/shaderCases";
+import { SDF_TEXT_SHADER_CASES } from "./sdfText/shaderCases";
 import { SHADOW_MAP_DEPTH_SHADER_CASES } from "./shadowMap/shadowMapDepthEnhancer/shaderCases";
 import type { ShaderCases } from "./test-utils/shaderCases";
 
@@ -55,6 +65,14 @@ import type { ShaderCases } from "./test-utils/shaderCases";
 //   shadowmap_depth_fragment.glsl: 96 "shadow depth" cases fail under the
 //   logarithmic and standard depth; in its reversed branch, 48 under the
 //   reversed depth. Neither fails without the "shadow depth" variant.
+// - an undeclared identifier under USE_BATCH_LINE_WIDTH (polyline.vert.glsl):
+//   only batched polyline cases fail, 54; under USE_BATCH_SHOW_OPACITY in the
+//   shared batch_texture_vertex chunk: every batched case, 252, and no
+//   other. Both on SwiftShader and on an Apple M2 Pro.
+// - an undeclared identifier under NVR_GROUND_POLYLINE_NORMALS
+//   (polyline.frag.glsl), USE_MSDF (sdfText.frag.glsl) or
+//   USE_INSTANCE_BEARING (instancedSprite.vert.glsl): the two cases that set
+//   it fail, 18 each, on SwiftShader and on an Apple M2 Pro.
 
 const CASES = [
   POLYGON_BASE_SHADER_CASES,
@@ -63,17 +81,21 @@ const CASES = [
   MODEL_WATER_SHADER_CASES,
   PNTS_SHADER_CASES,
   SHADOW_MAP_DEPTH_SHADER_CASES,
+  POLYLINE_SHADER_CASES,
+  SDF_TEXT_SHADER_CASES,
+  INSTANCED_SPRITE_SHADER_CASES,
 ] as ShaderCases[];
 
-// ShaderLib materials; a plain ShaderMaterial has no shader of its own to
-// transform, so an enhancer declaring "shader" is not covered here.
-const MATERIALS: Partial<Record<ShaderName, new () => Material>> = {
+// The ShaderLib materials, and the plain ShaderMaterial whose whole shader
+// an enhancer declaring "shader" supplies (polyline, SDF text, sprites).
+const MATERIALS: Record<ShaderName, new () => Material> = {
   basic: MeshBasicMaterial,
   lambert: MeshLambertMaterial,
   phong: MeshPhongMaterial,
   standard: MeshStandardMaterial,
   physical: MeshPhysicalMaterial,
   points: PointsMaterial,
+  shader: ShaderMaterial,
 };
 
 const GBUFFER_LAYOUTS: Record<string, GBufferOptions> = {
@@ -97,11 +119,72 @@ const DEPTH_MODES = {
 
 // What a scene compiles of an enhanced material: the material, and its
 // clone that a shadow caster draws into the shadow map (polygon.ts,
-// model.ts), which turns on USE_SHADOWMAP_DEPTH.
+// model.ts), which turns on USE_SHADOWMAP_DEPTH. The meshes of a
+// ShaderMaterial (polyline, SDF text, sprites) build no such clone.
 const VARIANTS = {
   drawn: (material: Material) => material,
   "shadow depth": (material: Material) => createShadowDepthMaterial(material),
 };
+
+// A value of every attribute a batch texture takes, in the shapes an
+// evaluation writes; a mesh's support keeps the ones it styles.
+const BATCH_VALUES: [BatchedAttributeName, number | number[] | boolean][] = [
+  ["color", [0.5, 0.5, 0.5]],
+  ["show", true],
+  ["opacity", 0.5],
+  ["height", 1],
+  ["extrudedHeight", 2],
+  ["lineWidth", 3],
+  ["lineBlur", 1],
+  ["lineDash", 1],
+  ["size", 2],
+  ["rotation", 0.5],
+  ["flatFacing", true],
+  ["rotateWithCamera", true],
+  ["spreadGlyphs", true],
+  ["emissive", [0.2, 0.2, 0.2]],
+  ["emissiveIntensity", 2],
+  ["anchor", 1],
+  ["offset", [1, 1]],
+  ["outline", [1, 1, 1, 1, 4, 1]],
+];
+
+/**
+ * Styles one feature with every attribute `support` takes, as an evaluation
+ * does: the batch texture stamps its layout and each USE_BATCH_* define the
+ * writes turn on, and wraps the program cache key, as on a mesh.
+ */
+function batchEveryAttribute(
+  material: Material,
+  support: BatchTextureSupport,
+  omits: readonly BatchedAttributeName[] = [],
+): void {
+  initBatchedMaterial(material, { ...support, batchLength: 2 });
+  for (const [name, value] of BATCH_VALUES) {
+    if (!omits.includes(name)) updateBatchAttribute(material, 0, name, value);
+  }
+  // Otherwise the case would compile the unbatched program again.
+  if (!material.userData.defines?.USE_BATCH_TEXTURE) {
+    throw new Error("the batch texture stamped no defines");
+  }
+}
+
+/** The props cases, then each again with a batch texture when the mesh has one. */
+const casesOf = ({ propsTests, batchSupport }: ShaderCases) => [
+  ...propsTests.map((test) => ({ ...test, batchSupport: undefined })),
+  ...(batchSupport
+    ? propsTests.map((test) => ({
+        ...test,
+        name: `${test.name}, batched`,
+        batchSupport,
+      }))
+    : []),
+];
+
+const variantsOf = (shaderName: string) =>
+  Object.entries(VARIANTS).filter(
+    ([name]) => shaderName !== "shader" || name === "drawn",
+  );
 
 /** A renderer in `mode`, or null when the context cannot draw it. */
 function createRenderer(
@@ -168,20 +251,21 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (_, mode) => {
   const target = createRenderer(mode);
   afterAll(() => target?.renderer.dispose());
 
-  describe.each(CASES)(
-    "$enhancerName compiles",
-    ({ createEnhancer, propsTests }) => {
-      describe.each(Object.entries(MATERIALS))(
-        "%s",
-        (shaderName, MaterialClass) => {
-          const declared = createEnhancer(
-            new MaterialClass(),
-          ).availableShaders.includes(shaderName as ShaderName);
-          describe.runIf(declared).each(Object.entries(GBUFFER_LAYOUTS))(
-            "%s",
-            (_, layout) => {
-              describe.each(Object.entries(VARIANTS))("%s", (_, variant) => {
-                it.skipIf(!target).each(propsTests)("$name", ({ props }) => {
+  describe.each(CASES)("$enhancerName compiles", (cases) => {
+    const { createEnhancer } = cases;
+    describe.each(Object.entries(MATERIALS))(
+      "%s",
+      (shaderName, MaterialClass) => {
+        const declared = createEnhancer(
+          new MaterialClass(),
+        ).availableShaders.includes(shaderName as ShaderName);
+        describe.runIf(declared).each(Object.entries(GBUFFER_LAYOUTS))(
+          "%s",
+          (_, layout) => {
+            describe.each(variantsOf(shaderName))("%s", (_, variant) => {
+              it.skipIf(!target).each(casesOf(cases))(
+                "$name",
+                ({ props, batchSupport, batchOmits }) => {
                   if (!target) return;
                   const material = new MaterialClass();
                   const enhancer = createEnhancer(material);
@@ -193,13 +277,16 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (_, mode) => {
                   material.customProgramCacheKey = () =>
                     enhancer.programCacheKey();
                   material.onBeforeCompile = enhancer.transformShader;
+                  if (batchSupport) {
+                    batchEveryAttribute(material, batchSupport, batchOmits);
+                  }
                   expect(compile(target, variant(material))).toBe("");
-                });
-              });
-            },
-          );
-        },
-      );
-    },
-  );
+                },
+              );
+            });
+          },
+        );
+      },
+    );
+  });
 });

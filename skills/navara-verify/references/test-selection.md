@@ -53,10 +53,11 @@ can pass without measuring anything, so it proves itself first:
 `*.browser.test.ts` under `web/navara_three/src` runs in Chromium with a
 real WebGL2 context: `pnpm -C web/navara_three test:browser` (headless,
 SwiftShader) and `test:gpu` (the installed Chrome on the machine's GPU).
-`pnpm test` and CI do not run them, so they are tier 2: run them in
-stage 4 when the diff touches what they cover or a case below applies,
-and report the driver each ran on (each test file prints it; `test:gpu`
-fails on a software renderer).
+The repository's `pnpm test`, and so `cargo make test`, runs
+`test:browser` after the unit tests, so the final loop runs them on every
+change, like format and lint. Run `test:gpu` too when the diff touches
+what they cover or a case below applies, and report the driver each ran
+on (each test file prints it; `test:gpu` fails on a software renderer).
 
 Write one when the claim is decided by the driver, not by JS:
 
@@ -65,14 +66,25 @@ Write one when the claim is decided by the driver, not by JS:
   define a pass stamps. Add the case to the enhancer's `shaderCases.ts`:
   its unit test transforms it as a string, and
   `shaderCompile.browser.test.ts` compiles it, and its shadow-map depth
-  material, under each G-buffer layout and depth mode. Compile every
-  variant a scene draws: a define the test never sets leaves its branch
-  uncompiled.
+  material, under each G-buffer layout and depth mode (an enhancer that
+  supplies a whole `ShaderMaterial` shader, declaring only "shader", has
+  no unit transform and no depth clone). An enhancer whose mesh styles
+  features through a batch texture names its support (`batchSupport`), and
+  each case compiles again with every attribute of it written; a props
+  case its mesh never styles with one leaves it out (`batchOmits`). A
+  `ShaderMaterial` Navara builds
+  for its own work (a copy pass, picking, a bake) is drawn once through its
+  class in `internalShaders.browser.test.ts`. Compile every variant a scene
+  draws: a define the test never sets leaves its branch uncompiled, and a
+  case that links no program proves nothing.
 - **A numeric property a shader or pass claims**: a precision or margin
   stated in a comment (depth copies, packing, nudges), an encode/decode
   pair, how an attachment blends. Render known inputs into a target, read
   them back and compare ("Readback checks"), as
-  `AllDepthCopyPass.browser.test.ts` does.
+  `AllDepthCopyPass.browser.test.ts` does. What reaches each G-buffer
+  attachment from each scene, and what a blended mesh keeps of what lies
+  behind it, is `CustomRenderPass.browser.test.ts`: a new scene, buffer or
+  write macro gets its rows there.
 - **A shader path that mirrors CPU code** ("computes the same quantity on
   two paths"), when data textures and uniforms can set its inputs without
   the engine.

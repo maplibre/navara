@@ -16,7 +16,7 @@ cargo make prepare        # builds WASM modules, then installs web deps — orde
 cargo make format         # format all code (Rust + TypeScript)
 cargo make lint           # lint with auto-fix
 cargo make build-example  # build examples (Rust + WASM + web)
-cargo make test           # all tests (Rust + TypeScript)
+cargo make test           # all tests (Rust + TypeScript, WebGL2 browser tests included)
 ```
 
 If a change touches only `web/`, the pnpm equivalents are faster, in the same order: `pnpm run format`, `pnpm run lint` then `pnpm run check` (the repository checks `cargo make lint` also runs), `pnpm run build:example` (it runs `pnpm run build` first), `pnpm run test`.

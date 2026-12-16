@@ -1,3 +1,4 @@
+import { POLYGON_BATCH_SUPPORT } from "../../../../batchTexture";
 import { defineShaderCases } from "../../test-utils/shaderCases";
 
 import { POLYGON_BASE_SHADER_MARKERS } from "./markers";
@@ -17,4 +18,5 @@ export const POLYGON_BASE_SHADER_CASES = defineShaderCases({
     },
   ],
   markers: POLYGON_BASE_SHADER_MARKERS,
+  batchSupport: POLYGON_BATCH_SUPPORT,
 });

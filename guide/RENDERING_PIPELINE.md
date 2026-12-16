@@ -310,10 +310,13 @@ Selective-effect-capable meshes render into the G-buffer **even when
 attachment with **that attachment's own output alpha**. Therefore, on every
 attachment, A is the blend factor, not a data channel:
 
-- `effectIds` / `emissive` / `shadow`: selective writes use A = 1.0 ("replace
-  what's behind"), non-selective writes use A = 0.0 ("keep what's behind").
+- `effectIds` / `emissive`: selective writes use A = 1.0 ("replace what's
+  behind"), non-selective writes use A = 0.0 ("keep what's behind").
   One attachment can carry at most three data channels (RGB). This is why
   emissive could not be merged into the effectIds attachment.
+- `shadow`: a built-in material writes it with A = 1.0 whether selective or
+  not (`GBUFFER_WRITE_SHADOW`), so a blended one replaces the shadow behind
+  it; `GBUFFER_WRITE_SHADOW_ZERO` writes A = 0.0 and keeps it.
 - `normal`: A carries roughness _data_, which historically violated the
   invariant — a blended material with low roughness would keep (and leak) the
   normal of whatever lies behind it. Handled by `GBUFFER_NORMAL_ALPHA()`:

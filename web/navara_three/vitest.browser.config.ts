@@ -5,7 +5,8 @@ import { defineConfig } from "vitest/config";
 import viteConfig from "./vite.config";
 
 // Tests that need a real WebGL2 context (`*.browser.test.ts`), run in
-// Chromium by `pnpm test:browser`. Not part of `pnpm test` or CI. Without
+// Chromium by `pnpm test:browser`, which the repository's `pnpm test` (and
+// so `cargo make test`) runs after the unit tests. Without
 // NAVARA_TEST_GPU, headless Chromium draws with SwiftShader; with it, the
 // installed Chrome draws on the machine's GPU (ANGLE Metal on macOS),
 // whose rounding can differ: a test may catch a fault on one and not the
@@ -28,6 +29,10 @@ export default defineConfig((env) => {
       // Vitest hides a passing test's logs by default, and with them the
       // driver the setup file prints.
       silent: false,
+      // SwiftShader compiles on the CPU, so a case slows with the machine's
+      // load (up to 43 s at a load average of 21, past the default 15 s), as
+      // when `cargo make test` runs the Rust tests beside it.
+      testTimeout: 120_000,
       exclude: ["**/node_modules/**"],
       browser: {
         enabled: true,
