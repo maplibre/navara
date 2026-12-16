@@ -68,6 +68,9 @@ const traffic = await loadTraffic(MOTION_DATASETS.marunouchiTraffic.url);
 const cars = view.addMesh<InstancedGltfModelMeshDesc>({
   gltfModels: { url: LOCAL_DATASETS.carGLB.url },
 });
+const buses = view.addMesh<InstancedGltfModelMeshDesc>({
+  gltfModels: { url: LOCAL_DATASETS.busGLB.url },
+});
 // One mesh per group of people, each playing the walk a quarter of a stride
 // after the one before, so that the crowd does not step in time.
 const people = Array.from({ length: WALK_GROUPS }, (_, group) =>
@@ -84,6 +87,7 @@ const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects: traffic.objects, time: traffic.epochMs },
   targets: [
     { mesh: cars, filter: ({ properties }) => properties.kind === "car" },
+    { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
     ...people.map((mesh, group) => ({
       mesh,
       filter: ({ properties }: MotionObject) => properties.group === group,
@@ -99,7 +103,7 @@ let previous: number | undefined;
 view.on("preUpdate", (now) => {
   if (playing && previous !== undefined) {
     elapsed = (elapsed + Math.min(now - previous, 100)) % traffic.durationMs;
-    // Moves every car and person on the GPU.
+    // Moves every car, bus and person on the GPU.
     motion.update({ sampledPositions: { time: traffic.epochMs + elapsed } });
   }
   previous = now;
@@ -134,4 +138,4 @@ view.attribution?.add([
   },
 ]);
 
-initializeExample(view, [cars, ...people]);
+initializeExample(view, [cars, buses, ...people]);

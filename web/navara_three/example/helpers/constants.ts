@@ -465,11 +465,11 @@ export const CZML_DATASETS = {
  * Positions sampled over time, for motions.
  */
 export const MOTION_DATASETS = {
-  // 2,400 cars and 8,000 people moving through the streets around Tokyo Station for
-  // 3 minutes, as random walks over OpenStreetMap. Built by
+  // 2,280 cars, 120 buses and 8,000 people moving through the streets around
+  // Tokyo Station for 3 minutes, as random walks over OpenStreetMap. Built by
   // scripts/build-city-traffic.ts.
   marunouchiTraffic: {
-    url: "https://assets.cms.reearth.io/assets/7d/663cc4-3625-4cf5-9dc9-34500b72296d/traffic.json",
+    url: "https://assets.cms.reearth.io/assets/5d/4ea6e9-c850-4d22-9efb-0542195a0f0b/traffic.json",
     attribution: "© OpenStreetMap contributors",
     attributionUrl: "https://www.openstreetmap.org/copyright",
   },
@@ -537,13 +537,16 @@ export const LOCAL_DATASETS = {
       "themaayur - SKETCHFAB Standard(https://sketchfab.com/licenses)",
     attributionUrl: withBase("glTF/steel_drum/license.txt"),
   },
-  // A person 1.7 m tall that walks, and a car 4.6 m long, built by
-  // scripts/build-motion-models.ts.
+  // A person 1.7 m tall that walks, a car 4.6 m long and a bus 10.5 m long,
+  // built by scripts/build-motion-models.ts.
   personGLB: {
     url: withBase("glTF/motion/person.glb"),
   },
   carGLB: {
     url: withBase("glTF/motion/car.glb"),
+  },
+  busGLB: {
+    url: withBase("glTF/motion/bus.glb"),
   },
   soldierGLTF: {
     url: withBase("glTF/Soldier/Soldier.glb"),

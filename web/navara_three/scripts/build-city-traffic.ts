@@ -1,7 +1,8 @@
 /**
  * Builds the traffic played by the `examples/mesh/motion` example: cars
- * driving on the OpenStreetMap roads around Tokyo Station and Marunouchi and
- * people walking on its sidewalks and footways, for 3 minutes. The paths are random walks over the
+ * driving on the OpenStreetMap roads around Tokyo Station and Marunouchi,
+ * buses on its main roads, and people walking on its sidewalks and footways,
+ * for 3 minutes. The paths are random walks over the
  * street graph, made to look busy rather than to model real traffic.
  *
  * Usage:
@@ -14,7 +15,7 @@
  * that is constant over the area. The output is the same for the same
  * streets and DEM tiles. The output is
  * `{ epochMs, origin: [lng, lat], objects: [{ kind, t, p }] }`, where
- * `origin` is in 1e-6°, `kind` is `"car"` or `"person"`, `t` holds the
+ * `origin` is in 1e-6°, `kind` is `"car"`, `"bus"` or `"person"`, `t` holds the
  * sample times in 0.1 s since `epochMs` and `p` the positions as
  * `lng, lat` in 1e-6° and the height in 0.1 m above the ellipsoid, each as
  * the difference from the previous sample (the first from `origin`, time 0
@@ -35,7 +36,9 @@ const GEOID = 36.7;
 // 17:30 JST, July 16, 2026.
 const EPOCH_MS = Date.UTC(2026, 6, 16, 8, 30);
 const DURATION_S = 180;
-const CARS = 2400;
+// One vehicle in twenty is a bus.
+const CARS = 2280;
+const BUSES = 120;
 const PEOPLE = 8000;
 const SEED = 20261207;
 
@@ -50,6 +53,15 @@ const CAR_ROADS = new Set([
   "tertiary_link",
   "unclassified",
   "residential",
+]);
+// Buses drive only here, in the leftmost lane.
+const BUS_ROADS = new Set([
+  "trunk",
+  "trunk_link",
+  "primary",
+  "primary_link",
+  "secondary",
+  "secondary_link",
 ]);
 // People walk only here: OSM maps the sidewalks around Tokyo Station as
 // footways of their own (`footway=sidewalk`, `footway=crossing`).
@@ -71,6 +83,7 @@ const PARK_WEIGHTS: Record<string, number> = {
   皇居外苑: 1 / 3,
 };
 const CAR_SPEED = [8, 13] as const;
+const BUS_SPEED = [6, 10] as const;
 const WALK_SPEED = [1.0, 1.6] as const;
 
 const [output, input] = process.argv.slice(2);
@@ -236,6 +249,7 @@ const walkWeight = (p: [number, number]) =>
   parks.find((park) => park.rings.some((r) => inRing(p, r)))?.weight ?? 1;
 
 const cars = graph();
+const buses = graph();
 const walks = graph();
 for (const e of elements) {
   if (e.type !== "way") continue;
@@ -271,8 +285,11 @@ for (const e of elements) {
       const twoWay = oneway === 0;
       const own = twoWay ? Math.max(1, Math.floor(lanes / 2)) : lanes;
       const edge = { length, lanes: own, twoWay, halfWidth, weight: 1 };
-      if (oneway >= 0) addEdge(cars, { from: a, to: b, ...edge });
-      if (oneway <= 0) addEdge(cars, { from: b, to: a, ...edge });
+      const graphs = BUS_ROADS.has(highway) ? [cars, buses] : [cars];
+      for (const g of graphs) {
+        if (oneway >= 0) addEdge(g, { from: a, to: b, ...edge });
+        if (oneway <= 0) addEdge(g, { from: b, to: a, ...edge });
+      }
     }
     if (!walk) continue;
     const weight = walkWeight([(pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2]);
@@ -473,6 +490,20 @@ for (let i = 0; i < CARS; i++) {
     ),
   );
 }
+for (let i = 0; i < BUSES; i++) {
+  // The leftmost lane: counted from the center of a two-way road, from the
+  // left edge of a one-way one.
+  objects.push(
+    encode(
+      "bus",
+      walk(buses, between(BUS_SPEED), (e) =>
+        e.twoWay
+          ? (e.lanes - 0.5) * LANE_WIDTH
+          : e.halfWidth - 0.5 * LANE_WIDTH,
+      ),
+    ),
+  );
+}
 for (let i = 0; i < PEOPLE; i++) {
   const jitter = (rand() * 2 - 1) * WALKWAY_JITTER;
   objects.push(
@@ -492,5 +523,5 @@ writeFileSync(output, json);
 const samples = objects.reduce((n, o) => n + o.t.length, 0);
 console.log(
   `${objects.length} objects, ${samples} samples, ${(json.length / 1e6).toFixed(2)} MB, ` +
-    `${cars.edges.length} car and ${walks.edges.length} walk edges`,
+    `${cars.edges.length} car, ${buses.edges.length} bus and ${walks.edges.length} walk edges`,
 );

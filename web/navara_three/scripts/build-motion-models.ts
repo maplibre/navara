@@ -2,8 +2,9 @@
  * Builds the models the `examples/mesh/motion` and `examples/mesh/custom-motion`
  * examples move, as light as a crowd of thousands needs: each stands on its
  * origin, faces +Z (the front of an object a motion moves) and is in meters.
- * Both examples load them from `example/public/glTF/motion/`, and play the
- * clips by name (`walk0` to `walk3`).
+ * They load them from `example/public/glTF/motion/`, `examples/mesh/motion`
+ * all three and `examples/mesh/custom-motion` the person, and play the clips
+ * by name (`walk0` to `walk3`).
  *
  * - `person.glb`: a pictogram 1.7 m tall, a sphere for the head and cylinders
  *   for the body, arms and legs. The arms and legs are nodes of their own
@@ -12,6 +13,9 @@
  *   the one before.
  * - `car.glb`: a car 4.6 m long, a box for the body, a cabin whose sides
  *   are trapezoids, a flat roof and cylinders for the wheels.
+ * - `bus.glb`: a bus 10.5 m long in the car's color, a box for the body, a
+ *   band of windows around it, a taller windscreen and cylinders for the
+ *   wheels.
  *
  * Usage:
  *   pnpm tsx scripts/build-motion-models.ts example/public/glTF/motion
@@ -249,6 +253,63 @@ const wheels = new Mesh(
 wheels.name = "wheels";
 car.add(body, cabin, wheels);
 
+// The bus, in the car's axes: x its width, y its height, z its length.
+const BUS = { bottom: 0.35, top: 3.1, halfWidth: 1.25, halfLength: 5.25 };
+const BUS_WHEEL_RADIUS = 0.48;
+// The glass stands out of the body by this much, so that their faces never
+// meet in one plane.
+const GLASS_OUT = 0.02;
+
+const bus = new Group();
+bus.name = "bus";
+const busBody = new Mesh(
+  box(
+    new Vector3(-BUS.halfWidth, BUS.bottom, -BUS.halfLength),
+    new Vector3(BUS.halfWidth, BUS.top, BUS.halfLength),
+  ),
+  material(0xe8742c),
+);
+busBody.name = "body";
+const busGlass = new Mesh(
+  merge([
+    // The side and rear windows, a band around the body.
+    box(
+      new Vector3(
+        -BUS.halfWidth - GLASS_OUT,
+        1.75,
+        -BUS.halfLength - GLASS_OUT,
+      ),
+      new Vector3(BUS.halfWidth + GLASS_OUT, 2.75, BUS.halfLength + GLASS_OUT),
+    ),
+    // The windscreen, reaching lower than the side windows. Its back and top
+    // lie inside the body and the band.
+    box(
+      new Vector3(-BUS.halfWidth + 0.15, 1.1, BUS.halfLength - GLASS_OUT),
+      new Vector3(BUS.halfWidth - 0.15, 2.74, BUS.halfLength + GLASS_OUT * 2),
+    ),
+  ]),
+  material(0x2b3440),
+);
+busGlass.name = "windows";
+const busWheels = new Mesh(
+  merge(
+    // Out past the body's sides, which would hide them in flickers.
+    [-3.0, 3.4].flatMap((z) =>
+      [-1.12, 1.12].map((x) =>
+        cylinder(
+          new Vector3(x - 0.16, BUS_WHEEL_RADIUS, z),
+          new Vector3(x + 0.16, BUS_WHEEL_RADIUS, z),
+          BUS_WHEEL_RADIUS,
+          12,
+        ),
+      ),
+    ),
+  ),
+  material(0x1a1a1a),
+);
+busWheels.name = "wheels";
+bus.add(busBody, busGlass, busWheels);
+
 // GLTFExporter reads its Blobs with FileReader, which Node does not have.
 class NodeFileReader {
   result: ArrayBuffer | null = null;
@@ -290,3 +351,4 @@ await write(
   Array.from({ length: PHASES }, (_, k) => walk(`walk${k}`, k / PHASES)),
 );
 await write("car.glb", car);
+await write("bus.glb", bus);

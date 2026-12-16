@@ -19,7 +19,7 @@ export type Traffic = {
 export const WALK_GROUPS = 4;
 
 /**
- * Loads the cars and people, each with its `kind` as a property, and each
+ * Loads the cars, buses and people, each with its `kind` as a property, and each
  * person with its `group`, from 0 to {@link WALK_GROUPS} - 1.
  */
 export const loadTraffic = async (url: string): Promise<Traffic> => {
