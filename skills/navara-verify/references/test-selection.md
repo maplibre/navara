@@ -88,12 +88,38 @@ Write one when the claim is decided by the driver, not by JS:
 - **A shader path that mirrors CPU code** ("computes the same quantity on
   two paths"), when data textures and uniforms can set its inputs without
   the engine.
+- **A descriptor, layer type or view setting selects shader code**: a
+  mesh, effect, light or motion DefaultPlugin registers, an option of one
+  that changes its defines or passes, a layer the engine builds meshes for
+  (tiles, vector, heatmap), a globe or view setting. Add a case to
+  `web/navara_three/src/test-utils/descSweep/cases.ts`;
+  `descSweep.browser.test.ts` draws it alone in a running `ThreeView` in
+  each depth mode, and fails it on a shader, uncaught, `console.error` or
+  WebGL error, or when it binds no program the view did not already bind.
+  What the case needs drawn first (the lit box a light shades) goes in its
+  `setup`, so the helper's programs do not count as the case's; an effect
+  must also draw in its own pass; a case that changes only a uniform or a
+  draw state says why in `sameProgramsBecause`. A key registered without a
+  case fails, and so does a `ShaderMaterial` construction site, in the
+  descriptors or `navara_three/src`, that no case compiles, unless
+  `NOT_COMPILED_HERE` names its line and why (a placeholder replaced before
+  the first draw, a material another test draws). A case needing a file
+  takes it from `example/public` or a fixture next to the sweep, by a URL
+  built from a variable holding `import.meta.url` (Vite rewrites a literal
+  `new URL(path, import.meta.url)`), and waits for it to load; a case that
+  waits for a network service does not belong here. A bug the sweep finds
+  outside the change is a case kept out of the case lists and run in its own
+  `it.fails` that names the bug (test-management.md, "Known bugs as
+  markers, not deletions"). The view loads the engine's WASM, so the build must be current
+  (`cargo make build-example`) after a Rust change.
 
 Use another kind for:
 
-- what a page draws, picks or loads with the engine running: a probe page
-  (navara-page-testing); the browser tests stay below the engine, with no
-  `ThreeView`, WASM or workers;
+- what a page draws, picks or loads with real data, or where it draws: a
+  probe page (navara-page-testing); the browser tests stay below the
+  engine, with no `ThreeView`, WASM or workers, except the descriptor sweep
+  above, which checks that each configuration compiles and draws, not
+  what it draws;
 - how a shader looks or how fast it runs: navara-shader-quality;
 - a claim that holds only on phones (lowp and mediump honoured, tile-based
   GPUs): a device (navara-mobile-device-debug); desktop drivers run them

@@ -1,0 +1,10 @@
+# The identity LUT at the smallest size, blue fastest.
+0 1023
+0 0 0
+0 0 1023
+0 1023 0
+0 1023 1023
+1023 0 0
+1023 0 1023
+1023 1023 0
+1023 1023 1023

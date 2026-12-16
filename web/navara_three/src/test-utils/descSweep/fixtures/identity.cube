@@ -1,0 +1,10 @@
+# The identity LUT at the smallest size, red fastest.
+LUT_3D_SIZE 2
+0 0 0
+1 0 0
+0 1 0
+1 1 0
+0 0 1
+1 0 1
+0 1 1
+1 1 1
