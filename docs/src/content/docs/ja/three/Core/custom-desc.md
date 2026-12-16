@@ -31,7 +31,7 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | `onCreate()`                     | `addMesh()` / `addEffect()` / `addLight()` 呼び出し時 | ファクトリメソッドを呼び出してインスタンスを作成し、シーンに追加する。基底クラスが実装済み |
 | `onUpdateConfig(updates)`        | `handle.update()` 呼び出し時                          | 設定の部分更新を処理する                                                                   |
 | `onDestroy()`                    | `handle.delete()` または `view.dispose()` 呼び出し時 | リソースの解放とシーンからの削除                                                           |
-| `update(time)`                   | 毎フレーム（オプション）                              | アニメーション処理。実装した場合のみ呼び出される                                           |
+| `update(time)`                   | 描画するフレームの前（オプション）                    | アニメーション処理。実装した場合のみ呼び出される                                           |
 | `onResize(width, height)`        | ビューポートリサイズ時（オプション）                  | メッシュのみ。実装した場合のみ呼び出される                                                 |
 
 ## 共通プロパティ
@@ -496,7 +496,7 @@ handle.update({ mySphere: { color: new Color().setHex(0xff0000) } });
 
 ### フレームごとのアニメーション
 
-`update()` メソッドを実装すると、毎フレーム呼び出されます。
+`update(time)` メソッドを実装すると、描画するフレームの前に呼び出されます。ビューは変化があったフレームだけを描画するので、アニメーションを続けるには `update(time)` の中で `this.requestUpdate()` を呼びます。次のフレームも描画され、`update(time)` がまた呼ばれます。動くものがなくなったら呼ぶのをやめると、ビューは描画を止めます。
 
 ```typescript
 export class RotatingBoxDesc extends MeshDesc</* ... */> {
@@ -504,10 +504,11 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
     // ...
   }
 
-  // 毎フレーム呼び出される
+  // 描画するフレームの前に呼び出される
   update(time: number) {
     if (this._instance) {
       this._instance.rotation.y = time * 0.001;
+      this.requestUpdate(); // 次のフレームも描画する
     }
   }
 }

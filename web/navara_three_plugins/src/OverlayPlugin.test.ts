@@ -30,9 +30,9 @@ vi.mock("@navaramap/three", () => ({
 /**
  * A view that renders on demand like `ThreeView` with `animation: false`.
  * `tick()` follows the order of the real main loop: `preUpdate` on every
- * tick, then a render (`preRender`, `postRender`) only when something called
- * `forceUpdate()`, then the request is cleared — so a request made during the
- * render is dropped, as in the real view.
+ * tick, then the request is cleared and a render (`preRender`, `postRender`)
+ * runs only when something called `forceUpdate()`; a request made during the
+ * render renders the next tick, as in the real view.
  */
 const makeIdleView = () => {
   const handlers = new Map<string, Set<() => void>>();
@@ -58,11 +58,11 @@ const makeIdleView = () => {
     tick: () => {
       emit("preUpdate");
       const rendered = requested;
+      requested = false;
       if (rendered) {
         emit("preRender");
         emit("postRender");
       }
-      requested = false;
       return rendered;
     },
   };

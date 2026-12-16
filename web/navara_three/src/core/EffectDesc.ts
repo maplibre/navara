@@ -167,7 +167,7 @@ export type EffectBaseInstance<Instance extends object = object> =
  *    The base class inserts it into the render pipeline based on the static ordering properties.
  * 3. **{@link onUpdateConfig}** - Called when `handle.update()` is invoked. The base class
  *    handles `visible`; override to handle your custom properties.
- * 4. **{@link update}** - Optional per-frame callback for animating effect parameters.
+ * 4. **{@link update}** - Optional callback before each frame that renders, for animating effect parameters; it calls `requestUpdate()` to keep rendering.
  * 5. **{@link onDestroy}** - Called on `handle.delete()` and by `view.dispose()`. The base
  *    class removes the pass from the render pipeline and disposes it (the instance's own
  *    `dispose()` when it has one, otherwise its `raw` pass), so a pass must not own
@@ -358,8 +358,11 @@ export abstract class EffectDesc<
   }
 
   /**
-   * Optional per-frame update callback.
+   * Optional update callback.
    * Override this to animate effect parameters over time.
+   * Runs before each frame that renders: the view renders only frames that
+   * something asks for, so call `requestUpdate()` here to render the next
+   * frame too, for as long as something moves.
    * @param time - Render-loop timestamp in milliseconds (same as the `requestAnimationFrame` time).
    */
   update?(time: number): void;

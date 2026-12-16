@@ -31,7 +31,7 @@ A motion moves the instances of other meshes over time and draws nothing itself.
 | `onCreate()`                     | When `addMesh()`/`addLight()`/`addEffect()` is called | Calls the factory method to create an instance and adds it to the scene. Implemented by the base class |
 | `onUpdateConfig(updates)`        | When `handle.update()` is called | Processes partial configuration updates                                                                |
 | `onDestroy()`                    | When `handle.delete()` or `view.dispose()` is called | Releases resources and removes from the scene                                                          |
-| `update(time)`                   | Every frame (optional)           | Animation processing. Only called if implemented                                                       |
+| `update(time)`                   | Before each frame that renders (optional) | Animation processing. Only called if implemented                                              |
 | `onResize(width, height)`        | On viewport resize (optional)    | Mesh Descriptors only. Only called if implemented                                                           |
 
 ## Common Properties
@@ -500,7 +500,7 @@ handle.update({ mySphere: { color: new Color().setHex(0xff0000) } });
 
 ### Per-Frame Animation
 
-Implementing the `update()` method causes it to be called every frame.
+Implementing the `update(time)` method causes it to be called before each frame that renders. The view renders only frames with a change, so to keep animating, call `this.requestUpdate()` in `update(time)`: the next frame renders too, and calls `update(time)` again. Stop calling it once nothing moves, and the view stops rendering.
 
 ```typescript
 export class RotatingBoxDesc extends MeshDesc</* ... */> {
@@ -508,10 +508,11 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
     // ...
   }
 
-  // Called every frame
+  // Called before each frame that renders
   update(time: number) {
     if (this._instance) {
       this._instance.rotation.y = time * 0.001;
+      this.requestUpdate(); // render the next frame too
     }
   }
 }
