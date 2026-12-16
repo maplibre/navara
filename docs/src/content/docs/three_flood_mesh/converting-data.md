@@ -144,7 +144,7 @@ netCDF rasters of a tsunami simulation, storing the flow velocity from its raste
 
 Before it replaces `output`, the command loads the new group as the viewer would and checks it. It fails, leaving `output` as it was, when the viewer could not show the group on a device profile, or when the data looks wrong:
 
-- `desktop` and `mobile`: the frames and the cells the water reaches, with their neighbors, must fit the textures of the least capable desktops (Windows and macOS) and phones (Android) in [Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS), and the textures must fit 1024 MB and 512 MB of GPU memory. A phone shows at most 255 frames.
+- `desktop` and `mobile`: the frames and the cells the water reaches, with their neighbors, must fit the textures of the least capable desktops (Windows and macOS) and phones (Android) in [Web3D Survey](https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS), and the textures must fit 1024 MB and 300 MB of GPU memory. A phone shows at most 255 frames, and loading the group must take at most 300 MB of memory on it (see [Showing the Flood on Phones](#showing-the-flood-on-phones)); a desktop only reports that memory.
 - Water below the ground in most of the wet cells, as when the levels and the ground are on different vertical datums or in different units.
 - A ground height without any value where the water is.
 
@@ -154,6 +154,14 @@ It also notes, without failing, a group with a ground height but no depth, as wh
 npx navara-flood-zarr flood.json --profile=desktop
 npx navara-flood-zarr check https://example.com/flood.zarr
 ```
+
+### Showing the Flood on Phones
+
+A phone closes a page that takes too much memory, without an error. The memory loading a group takes is the most the viewer holds while it reads the arrays, or, once the textures are uploaded, the series it keeps together with those textures, whichever is larger. It grows with the frames, the cells the water reaches, and the flow, and the check reports it on each profile. On an iPhone 12 beside a photorealistic map, a tsunami that took 358 MB showed and one that took over 400 MB closed the page, so the `mobile` profile allows 300 MB.
+
+Thin the frames first. The water surface is interpolated between frames, so fewer of them change the picture least. A 30-minute tsunami kept every 10 s (168 frames) took 709 MB; kept every 30 s (60 frames), it took 257 MB, and side by side the two differed only by a slight shift of the water's edge. Raise `interval` for this. `maxLevelError` keeps the steps the others do not interpolate to, which in a fast tsunami is nearly all of them: at 0.1 m it still kept 164 of 181. Fewer frames also coarsen what is counted over them. The arrival time steps by the interval, and a peak of the speed between two frames is missed.
+
+If that is not enough, convert a copy for phones without the flow, which leaves the flow's arrays out: the same tsunami every 20 s took 374 MB with the flow and 216 MB without, and half the download. The waves then do not drift with the flow, and the speed cannot be colored. A coarser `resolution` comes last. Twice the cell size leaves about a quarter of the nodes, but the shoreline moves by a cell and the small land between buildings merges or disappears.
 
 ## Using the API
 

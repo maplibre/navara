@@ -11,6 +11,7 @@ import type { Readable } from "zarrita";
 import { layerSize, PROPERTY_TEXTURES, TEXTURE_WIDTH } from "./layout";
 import {
   decoding,
+  LoadLedger,
   loadTimeSeriesFloodWithin,
   refusedMetadataAsMissing,
   type TimeSeriesFloodSeries,
@@ -24,6 +25,11 @@ export type DeviceProfile = {
   maxLayers: number;
   /** GPU memory the flood's textures may take beside the map's own. */
   gpuBytes: number;
+  /**
+   * Memory loading the flood may take beside the map's own, where a page
+   * past it is closed; none where it is only reported.
+   */
+  memoryBytes?: number;
 };
 
 const MB = 1e6;
@@ -33,11 +39,18 @@ const MB = 1e6;
  * phones (Android) in the survey at
  * https://web3dsurvey.com/webgl2/parameters/MAX_TEXTURE_SIZE and
  * https://web3dsurvey.com/webgl2/parameters/MAX_ARRAY_TEXTURE_LAYERS, and
- * GPU memory budgets of this package's own, which no survey reports.
+ * memory budgets of this package's own, which no survey reports: beside a
+ * photorealistic map, an iPhone 12 showed a tsunami whose loading took
+ * 358 MB and closed the page on one taking over 400 MB.
  */
 export const DEVICE_PROFILES = {
   desktop: { maxTextureSize: 8192, maxLayers: 2048, gpuBytes: 1024 * MB },
-  mobile: { maxTextureSize: 4096, maxLayers: 256, gpuBytes: 512 * MB },
+  mobile: {
+    maxTextureSize: 4096,
+    maxLayers: 256,
+    gpuBytes: 300 * MB,
+    memoryBytes: 300 * MB,
+  },
 } as const satisfies Record<string, DeviceProfile>;
 
 export type DeviceProfileName = keyof typeof DEVICE_PROFILES;
@@ -180,9 +193,13 @@ const checkLayers = (
   }
 };
 
-/** The textures the viewer uploads `series` as, against each profile. */
+/**
+ * The textures the viewer uploads `series` as, and the memory loading it
+ * takes, `loadPeak` at most while the arrays are read, against each profile.
+ */
 const checkProfiles = (
   series: TimeSeriesFloodSeries,
+  loadPeak: number,
   names: readonly DeviceProfileName[],
   result: CheckResult,
 ) => {
@@ -200,14 +217,25 @@ const checkProfiles = (
     ...shown.map(([name, bytes]) => [name, bytes] as const),
   ];
   const gpu = parts.reduce((sum, [, bytes]) => sum + bytes, 0);
+  // The series stays in memory beside its textures once they are uploaded.
+  let kept =
+    series.texels.byteLength +
+    (series.flow?.byteLength ?? 0) +
+    series.nodes.byteLength +
+    series.heightBases.byteLength;
+  for (const field of series.fields.values()) kept += field.data.byteLength;
+  const uploaded = kept + gpu;
+  const memory = Math.max(loadPeak, uploaded);
   const { width, height } = series.grid;
   const lookupRows = layerSize(width * height) / TEXTURE_WIDTH;
   for (const name of names) {
-    const profile = DEVICE_PROFILES[name];
+    const profile: DeviceProfile = DEVICE_PROFILES[name];
+    const { memoryBytes } = profile;
     result.lines.push(
       `${name}: ${rows} of ${profile.maxTextureSize} texture rows, ` +
         `${layers} of ${profile.maxLayers} layers, ` +
-        `${megabytes(gpu)} of ${megabytes(profile.gpuBytes)} GPU memory`,
+        `${megabytes(gpu)} of ${megabytes(profile.gpuBytes)} GPU memory, ` +
+        `${megabytes(memory)}${memoryBytes === undefined ? "" : ` of ${megabytes(memoryBytes)}`} memory while loading`,
     );
     const other = otherProfile(name, names);
     if (layers > profile.maxLayers) {
@@ -238,6 +266,24 @@ const checkProfiles = (
         cause: "config",
         tries: [
           `thin the frames, which every texture grows with ("interval", "maxLevelError"), or take a coarser "resolution"`,
+          ...other,
+        ],
+      });
+    }
+    if (memoryBytes !== undefined && memory > memoryBytes) {
+      result.findings.push({
+        level: "error",
+        message:
+          `loading takes ${megabytes(memory)} of memory (` +
+          `${megabytes(loadPeak)} at its peak, ${megabytes(uploaded)} once ` +
+          `the textures are uploaded); ${name} allows ${megabytes(memoryBytes)}`,
+        cause: "config",
+        tries: [
+          `thin the frames, which the memory grows with: raise "interval", or set "maxLevelError" (a fast tsunami keeps nearly every step under it)`,
+          ...(series.flow
+            ? [`or leave the flow out of a copy for phones`]
+            : []),
+          `or take a coarser "resolution"`,
           ...other,
         ],
       });
@@ -744,12 +790,18 @@ export const checkFloodZarr = async (
     return cannotLoad(error);
   }
   let series: TimeSeriesFloodSeries;
+  const ledger = new LoadLedger();
   try {
-    series = await loadTimeSeriesFloodWithin(source);
+    series = await loadTimeSeriesFloodWithin(
+      source,
+      undefined,
+      undefined,
+      ledger,
+    );
   } catch (error) {
     return cannotLoad(error);
   }
-  checkProfiles(series, profiles, result);
+  checkProfiles(series, ledger.peak, profiles, result);
 
   const groundName =
     typeof attrs.ground === "string" ? attrs.ground : undefined;
