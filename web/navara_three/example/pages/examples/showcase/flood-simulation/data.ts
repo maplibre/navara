@@ -22,33 +22,8 @@ export type Scenario = Dataset & {
   };
 };
 
+/** The simulations on the scenario switch; the page opens on the first. */
 export const SCENARIOS = {
-  /**
-   * PLATEAU's time-series flood simulation of an Arakawa levee breach
-   * (breach point BP002, Saitama), converted with navara-flood-zarr from
-   * https://assets.cms.plateau.reearth.io/assets/c3/2822c1-a99f-46d0-9d73-766b685e2126/11100_saitama-shi_city_2024_flood-simulation_saitama-BP002.czml
-   * Its steps start at the breach, hourly for a day, then every 3 and 6
-   * hours up to 5 days; from a day on, the water spreads.
-   */
-  arakawa: {
-    label: "Arakawa flood",
-    url: "https://assets.cms.reearth.io/assets/86/a12032-5803-48c9-9f42-995d88323efe/saitama-flood-bp002.zarr",
-    attribution:
-      "PLATEAU 3D Visualization of Time-Series Flood Simulation by Levee Break Point (Arakawa River System)",
-    attributionUrl: "https://www.mlit.go.jp/plateau/use-case/uc22-026/",
-    since: "After the breach",
-    origin: "2024-10-20T21:00:00Z",
-    start: 24 * 60,
-    playSpeed: 240,
-    waterColor: "#5a3f1c",
-    camera: {
-      lng: 139.5988,
-      lat: 35.8495,
-      height: 600,
-      heading: 0,
-      pitch: -16,
-    },
-  },
   /**
    * Tsunami case SD07 at Minami, Tokushima, converted with navara-flood-zarr
    * from its grids of water level, ground and flow velocity, with the depth
@@ -73,6 +48,32 @@ export const SCENARIOS = {
       height: 380,
       heading: 318,
       pitch: -26,
+    },
+  },
+  /**
+   * PLATEAU's time-series flood simulation of an Arakawa levee breach
+   * (breach point BP002, Saitama), converted with navara-flood-zarr from
+   * https://assets.cms.plateau.reearth.io/assets/c3/2822c1-a99f-46d0-9d73-766b685e2126/11100_saitama-shi_city_2024_flood-simulation_saitama-BP002.czml
+   * Its steps start at the breach, hourly for a day, then every 3 and 6
+   * hours up to 5 days; from a day on, the water spreads.
+   */
+  arakawa: {
+    label: "Arakawa flood",
+    url: "https://assets.cms.reearth.io/assets/86/a12032-5803-48c9-9f42-995d88323efe/saitama-flood-bp002.zarr",
+    attribution:
+      "PLATEAU 3D Visualization of Time-Series Flood Simulation by Levee Break Point (Arakawa River System)",
+    attributionUrl: "https://www.mlit.go.jp/plateau/use-case/uc22-026/",
+    since: "After the breach",
+    origin: "2024-10-20T21:00:00Z",
+    start: 24 * 60,
+    playSpeed: 240,
+    waterColor: "#5a3f1c",
+    camera: {
+      lng: 139.5988,
+      lat: 35.8495,
+      height: 600,
+      heading: 0,
+      pitch: -16,
     },
   },
 } satisfies Record<string, Scenario>;

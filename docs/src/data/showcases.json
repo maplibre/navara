@@ -1,5 +1,45 @@
 [
   {
+    "title": "Flood and Tsunami",
+    "href": "https://navara.world/examples/showcase/flood-simulation",
+    "image": "showcases/flood-simulation.avif",
+    "attributions": [
+      {
+        "text": "© Re:Earth Terrain",
+        "href": "https://terrain.reearth.land/"
+      },
+      {
+        "text": "Geospatial Information Authority of Japan Tiles - Latest Nationwide Photo (Seamless)",
+        "href": "https://maps.gsi.go.jp/development/ichiran.html"
+      },
+      { "text": "Nationwide latest aerial photos (seamless)" },
+      { "text": "GRUS画像（© Axelspace）" },
+      {
+        "text": "Re:Earth Buildings",
+        "href": "https://buildings.reearth.land/"
+      },
+      {
+        "text": "Buildings © OpenStreetMap contributors",
+        "href": "https://www.openstreetmap.org/copyright"
+      },
+      {
+        "text": "Overture Maps Foundation (ODbL)",
+        "href": "https://overturemaps.org/"
+      },
+      {
+        "text": "Tsunami Simulation Data: Provided by the Earthquake Engineering Laboratory at Tokushima University"
+      },
+      {
+        "text": "PLATEAU 3D Visualization of Time-Series Flood Simulation by Levee Break Point (Arakawa River System)",
+        "href": "https://www.mlit.go.jp/plateau/use-case/uc22-026/"
+      },
+      {
+        "text": "Re:Earth Papers",
+        "href": "https://papers.reearth.land/attribution"
+      }
+    ]
+  },
+  {
     "title": "Bivariate Weather Rasters",
     "href": "https://humo-tech.github.io/30DayMapChallenge2026/day/29/",
     "image": "showcases/30daymapchallenge2026-day29.avif",
