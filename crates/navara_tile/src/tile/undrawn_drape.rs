@@ -100,8 +100,8 @@ pub(crate) fn delete_terrain_mesh(commands: &mut Commands, mesh_entity: Entity) 
 /// undrawn first, the farther first among equals
 /// ([`navara_memory::eviction::order`]), and a mesh this update showed again
 /// (a pan back) last, as the frame about to render draws it unless it is
-/// culled. A freed tile's drape term drops to 0 and its handle is listed
-/// once in `terrain_drape_evicted`, whose handler
+/// culled. A freed tile's drape term drops to 0 (through [`TerrainCosts`])
+/// and its handle is listed once in `terrain_drape_evicted`, whose handler
 /// frees the render targets and the atlas before the frame's render. Runs in
 /// `PostUpdate` after every system that writes usage, so
 /// `undrawn <= max(0, budget - usage)` holds once the update ends.
@@ -117,12 +117,12 @@ pub fn free_undrawn_drapes(
     tc: Res<TileCacheManager>,
     distances: Query<&OrderByDistance>,
     mut shown: Query<(Entity, &Mesh, &mut WasShown), (With<TileMeshMarker>, Changed<Mesh>)>,
-    mut undrawn: Query<
+    undrawn: Query<
         (
             Entity,
             &TileMeshMarker,
             &UndrawnGpuCost,
-            &mut TerrainTileGpuCost,
+            &TerrainTileGpuCost,
         ),
         Without<Deleted>,
     >,
@@ -144,7 +144,7 @@ pub fn free_undrawn_drapes(
     }
     let mut candidates: Vec<_> = undrawn
         .iter()
-        .map(|(entity, marker, cost, _)| {
+        .map(|(entity, marker, cost, gpu)| {
             let distance = tc
                 .rendered_tile_caches
                 .get(&marker.handle)
@@ -157,6 +157,7 @@ pub fn free_undrawn_drapes(
                 marker.handle,
                 entity,
                 cost.bytes,
+                gpu.geometry,
             )
         })
         .collect();
@@ -167,16 +168,12 @@ pub fn free_undrawn_drapes(
     });
 
     let mut freed = 0;
-    for (_, _, _, handle, entity, bytes) in candidates {
+    for (_, _, _, handle, entity, bytes, geometry) in candidates {
         if freed >= excess {
             break;
         }
         freed += bytes;
-        commands.entity(entity).remove::<UndrawnGpuCost>();
-        let (.., mut cost) = undrawn
-            .get_mut(entity)
-            .expect("a candidate is an undrawn mesh");
-        cost.drape = 0;
+        TerrainCosts::new(geometry, 0, None).insert(&mut commands.entity(entity));
         events.terrain_drape_evicted.push(handle);
     }
 }
