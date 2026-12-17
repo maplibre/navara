@@ -57,7 +57,7 @@ describe("collectLayerCosts", () => {
     const drapes: (Texture | null)[] = [new WebGLRenderTarget(8, 8).texture];
     const ctx = contextWithGlobe(tile(outputs, drapes));
 
-    // What `releaseDrapeGpuMemoryUnlessDrawn` leaves behind.
+    // What `TileMesh.evictDrape` leaves behind.
     outputs.color = null;
     drapes[0] = null;
 

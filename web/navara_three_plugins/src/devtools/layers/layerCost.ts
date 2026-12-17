@@ -113,9 +113,11 @@ function materialTextures(material: Material, out: Set<Texture>): void {
  * Terrain tiles (the `globe` scene) and untagged roots fall into their own
  * buckets. Geometries and textures shared between objects count once per
  * group. Draped layers bake into tile textures and own no objects here.
- * A tile the last frame did not draw has freed its atlas and drape targets
- * (`TileMesh.releaseDrapeGpuMemoryUnlessDrawn`), so they count only for the
- * tiles in view. Atlases waiting in the compositor's reuse pool count nowhere.
+ * A tile keeps its atlas and drape targets across frames that do not draw it
+ * until the engine frees them for the memory budget (`TileMesh.evictDrape`),
+ * so they count for the tiles in view and for the hidden and culled tiles
+ * still holding theirs. Atlases waiting in the compositor's reuse pool count
+ * nowhere.
  */
 export function collectLayerCosts(ctx: ViewContext): Map<string, LayerCost> {
   const costs = new Map<string, LayerCost>();
