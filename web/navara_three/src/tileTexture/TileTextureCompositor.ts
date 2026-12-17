@@ -221,6 +221,10 @@ export class TileTextureCompositor {
   lineZoom: number | undefined;
   /** Turns for the line re-bakes a change of {@link lineZoom} asks for. */
   readonly lineRebakes = new DrapeLineRebakeTurns();
+  /** Called when a bake creates a target {@link fixedGpuBytes} counts, so
+   * the view reports the fixed footprint at once rather than at its next
+   * periodic resync. */
+  onFixedGpuBytesChanged: (() => void) | undefined;
   private lineZoomSettled = true;
   private readonly texturizedScenes: TexturizedSceneByTileCoordinates;
   private readonly mercatorY: (lat: number) => number;
@@ -588,6 +592,7 @@ export class TileTextureCompositor {
         resolveDepthBuffer: false,
         resolveStencilBuffer: false,
       });
+      this.onFixedGpuBytesChanged?.();
     }
     return this.msaaBakeTarget;
   }
@@ -596,7 +601,8 @@ export class TileTextureCompositor {
    * fixed-footprint report: the vector bake targets and the MSAA bake target
    * (multisample color and depth-stencil renderbuffers, resolve texture and
    * the depth-stencil renderbuffer three attaches beside it). Each counts
-   * from the first bake that draws into it. */
+   * from the first bake that draws into it, which reports the change through
+   * {@link onFixedGpuBytesChanged}. */
   fixedGpuBytes(): number {
     const targets = this.vectorBakeTargets.length;
     const msaa = this.msaaBakeTarget ? 2 * DRAPE_BAKE_SAMPLES + 2 : 0;
@@ -614,6 +620,7 @@ export class TileTextureCompositor {
     while (targets.length <= index) {
       targets.push(createVectorBakeTarget(this.size, textureOptions));
     }
+    this.onFixedGpuBytesChanged?.();
     return targets[index];
   }
 

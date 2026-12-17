@@ -925,6 +925,32 @@ describe("TileTextureCompositor shared vector bake targets", () => {
       generateMipmaps: false,
     });
   });
+
+  it("asks for a fixed-bytes report when a bake creates a target, with the target counted, and not when it reuses one", () => {
+    const { compositor, texturizedScenes } = setup();
+    texturizedScenes.add(1n, "layer-a", mesh(), 0);
+    texturizedScenes.add(2n, "layer-b", mesh(), 0);
+    const layerB = [
+      {
+        ...layerA[0],
+        layerId: "layer-b",
+        sources: [{ ...layerA[0].sources[0], tileHandle: 2n }],
+      },
+    ];
+    const reported: number[] = [];
+    compositor.onFixedGpuBytesChanged = () =>
+      reported.push(compositor.fixedGpuBytes());
+
+    compositor.renderVectorScenes(layerA, textureOptions);
+    compositor.renderVectorScenes(layerB, textureOptions);
+    compositor.renderVectorScenes([...layerA, ...layerB], textureOptions);
+    compositor.renderVectorScenes(layerA, textureOptions, { antialias: false });
+
+    // The first vector target and then the MSAA target on the first bake;
+    // the second vector target on the bake of two layers; nothing on reuse.
+    const target = 512 * 512 * 4;
+    expect(reported).toEqual([1 * target, 11 * target, 12 * target]);
+  });
 });
 
 describe("TileTextureCompositor.setLineZoom", () => {

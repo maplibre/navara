@@ -142,8 +142,10 @@ commands in issue order, so the composite reads this tile's bake. A tile
 with no dirty reason neither bakes nor composites. The array holds as many
 targets as the most vector slots one tile has drawn, and counts, with the
 MSAA target below, as fixed GPU memory
-(`TileTextureCompositor.fixedGpuBytes()`). A baked raster layer keeps a
-render target of its own tile instead (see
+(`TileTextureCompositor.fixedGpuBytes()`); a bake that adds a target asks
+the view to report the fixed bytes again at once
+(`onFixedGpuBytesChanged`). A baked raster layer keeps a render target of
+its own tile instead (see
 [Baked raster mosaics](#baked-raster-mosaics-geographic-terrain)), so a
 composite asked for by another reason reads its last bake without baking
 again.
