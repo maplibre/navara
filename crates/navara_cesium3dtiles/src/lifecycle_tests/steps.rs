@@ -41,6 +41,10 @@ pub(super) enum Step {
     /// ([`super::scene::TILESET`]), fails for good: its outstanding fetches
     /// fail now, later ones when the server answers them.
     Fail(&'static str),
+    /// The content named, a tile's or a second content's, is answered with
+    /// bytes that build no model, for good: its outstanding fetches now,
+    /// later ones when the server answers them.
+    NoModel(&'static str),
     /// The frontend renders a model it was told about, picked by index.
     Report(u8),
     ReportAll,
@@ -58,6 +62,24 @@ pub(super) enum Step {
     /// none: the tiles loaded under a selected tile that failed, which
     /// single steps rarely line up.
     ZoomOutOverFailure(usize),
+    /// [`Step::ZoomOutOverFailure`] with the last content of the tile above
+    /// the close-up built without a model in place of the failure, or every
+    /// content of it where `every`: the tiles loaded under a tile that is
+    /// drawn with a content that draws nothing, or that draws nothing.
+    ZoomOutWithoutModel(usize, bool),
+    /// Every content of the tile above a close-up under a child of the root
+    /// builds no model and that tile's first child fails, then the camera
+    /// looks at the close-up: the tile waits for its children and draws
+    /// nothing, so the loaded ones are drawn in its place.
+    WaitWithoutModel(usize),
+    /// [`Step::WaitWithoutModel`] with the tile's first content failing in
+    /// place of the contents without a model: the tile waits for its
+    /// children and draws nothing, also where another content of it loaded.
+    WaitOverFailure(usize),
+    /// Every layer is deleted, the server answers every URL again, and a
+    /// new layer is added in slot 0, which fetches what it draws anew: the
+    /// steps after it act on a layer that nothing failed for yet.
+    FreshLayer,
     /// [`Step::ZoomOutOverFailure`] on a close-up under a child of the root,
     /// then the camera zooms out until the root takes over and comes back:
     /// the failed tile leaves the selection and is selected again while the
@@ -67,8 +89,14 @@ pub(super) enum Step {
 
 /// The steps of a case; only some cases fail paths, since a failure hides
 /// a bug that leaves the same settled state as a known bug of failures.
-/// `names` are the tiles a failure may name: [`super::scene::Spec::names`].
-pub(super) fn generate_step(with_failures: bool, names: Vec<&'static str>) -> BoxedStrategy<Step> {
+/// `names` are the contents a failure may name:
+/// [`super::scene::Spec::names`]; `b3dm` those that may build no model:
+/// [`super::scene::Spec::b3dm_names`], none in a tileset of glb.
+pub(super) fn generate_step(
+    with_failures: bool,
+    names: Vec<&'static str>,
+    b3dm: Vec<&'static str>,
+) -> BoxedStrategy<Step> {
     let steps = prop_oneof![
         2 => (0..2usize).prop_map(Step::ToggleLayer),
         2 => (0..SPOTS.len()).prop_map(Step::Look),
@@ -84,7 +112,7 @@ pub(super) fn generate_step(with_failures: bool, names: Vec<&'static str>) -> Bo
     if !with_failures {
         return steps.boxed();
     }
-    prop_oneof![
+    let failures = prop_oneof![
         27 => steps,
         1 => select(names).prop_map(Step::Fail),
         12 => (0..CLOSE_UPS.len()).prop_map(Step::ZoomOutOverFailure),
@@ -93,7 +121,43 @@ pub(super) fn generate_step(with_failures: bool, names: Vec<&'static str>) -> Bo
         // with kept tiles drawn (`compared_kept_under_failed`).
         4 => (0..CLOSE_UPS.len() - 1).prop_map(Step::ZoomOutOverFailure),
         3 => (0..CLOSE_UPS.len() - 1).prop_map(Step::ReselectOverFailure),
+    ];
+    if b3dm.is_empty() {
+        return failures.boxed();
+    }
+    prop_oneof![
+        40 => failures,
+        2 => select(b3dm).prop_map(Step::NoModel),
+        2 => (0..CLOSE_UPS.len()).prop_map(|i| Step::ZoomOutWithoutModel(i, false)),
+        1 => (0..CLOSE_UPS.len()).prop_map(|i| Step::ZoomOutWithoutModel(i, true)),
+        2 => (0..CLOSE_UPS.len() - 1).prop_map(Step::WaitWithoutModel),
     ]
+    .boxed()
+}
+
+/// The steps that end a case with failures on a tileset of b3dm contents:
+/// a macro on a fresh layer ([`Step::FreshLayer`]) under a budget that
+/// does not coarsen the selection, which leaves a state the reach probes
+/// of contents without a model and of tiles with two contents count only
+/// when the case settles there, compared; steps after it would undo it,
+/// and a content loaded before it would not take its answers.
+pub(super) fn generate_last_b3dm_steps() -> BoxedStrategy<[Step; 3]> {
+    prop_oneof![
+        3 => Just(Step::ZoomOutOverFailure(0)),
+        3 => (0..CLOSE_UPS.len() - 1).prop_map(Step::ReselectOverFailure),
+        3 => (0..CLOSE_UPS.len() - 1).prop_map(Step::WaitWithoutModel),
+        // `c1`, whose second content loads (`compared_past_partly_failed`).
+        3 => Just(Step::WaitOverFailure(0)),
+        // The root drawn beside its second content without a model
+        // (`drawn_beside_no_model`); `c1`'s is not drawn, as it never takes
+        // over from its children (`UnrenderedNeverTakesOver`).
+        2 => Just(Step::ZoomOutWithoutModel(2, false)),
+        1 => (0..CLOSE_UPS.len()).prop_map(|i| Step::ZoomOutWithoutModel(i, true)),
+    ]
+    .prop_flat_map(|last| {
+        (0..BUDGETS.len() - 1)
+            .prop_map(move |budget| [Step::FreshLayer, Step::SetBudget(budget), last])
+    })
     .boxed()
 }
 
@@ -132,6 +196,7 @@ pub(super) fn apply_step(
             }
         }
         Step::Fail(name) => explorer.fail(name),
+        Step::NoModel(name) => explorer.no_model(name),
         Step::Report(i) => {
             let unreported = explorer.unreported();
             if !unreported.is_empty() {
@@ -160,6 +225,58 @@ pub(super) fn apply_step(
             ] {
                 apply_step(explorer, outside, step)?;
             }
+        }
+        Step::ZoomOutWithoutModel(i, every) => {
+            let (spot, parent, far) = CLOSE_UPS[i];
+            if !explorer.is_slot_taken(0) && !explorer.is_slot_taken(1) {
+                apply_step(explorer, outside, Step::AddLayer(0))?;
+            }
+            let contents = explorer.spec.find(parent).unwrap().content_names();
+            let skip = if every { 0 } else { contents.len() - 1 };
+            for &content in &contents[skip..] {
+                apply_step(explorer, outside, Step::NoModel(content))?;
+            }
+            for step in [Step::Look(spot), Step::Load, Step::Look(far)] {
+                apply_step(explorer, outside, step)?;
+            }
+        }
+        Step::WaitWithoutModel(i) => {
+            let (spot, parent, _) = CLOSE_UPS[i];
+            if !explorer.is_slot_taken(0) && !explorer.is_slot_taken(1) {
+                apply_step(explorer, outside, Step::AddLayer(0))?;
+            }
+            let tile = explorer.spec.find(parent).unwrap();
+            let (contents, child) = (tile.content_names(), tile.children[0].name);
+            for content in contents {
+                apply_step(explorer, outside, Step::NoModel(content))?;
+            }
+            for step in [Step::Fail(child), Step::Look(spot), Step::Load] {
+                apply_step(explorer, outside, step)?;
+            }
+        }
+        Step::WaitOverFailure(i) => {
+            let (spot, parent, _) = CLOSE_UPS[i];
+            if !explorer.is_slot_taken(0) && !explorer.is_slot_taken(1) {
+                apply_step(explorer, outside, Step::AddLayer(0))?;
+            }
+            let child = explorer.spec.find(parent).unwrap().children[0].name;
+            for step in [
+                Step::Fail(parent),
+                Step::Fail(child),
+                Step::Look(spot),
+                Step::Load,
+            ] {
+                apply_step(explorer, outside, step)?;
+            }
+        }
+        Step::FreshLayer => {
+            for slot in 0..2 {
+                if explorer.is_slot_taken(slot) {
+                    apply_step(explorer, outside, Step::DeleteLayer(slot))?;
+                }
+            }
+            explorer.recover();
+            apply_step(explorer, outside, Step::AddLayer(0))?;
         }
         Step::ReselectOverFailure(i) => {
             let (_, _, far) = CLOSE_UPS[i];

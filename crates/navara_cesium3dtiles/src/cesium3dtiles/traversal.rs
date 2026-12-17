@@ -163,7 +163,11 @@ pub fn select_tiles(
         buf,
         nested_map,
         rendered_tiles,
-        tileset,
+        Above {
+            tileset,
+            hidden: false,
+            replaces: false,
+        },
         root,
     );
 }
@@ -212,6 +216,19 @@ struct TilesetRef<'a> {
     /// Base of the tile's relative content URIs.
     base_url: &'a Arc<Url>,
     is_v1_1: bool,
+}
+
+/// What [`mark_rendered_tiles`] takes from the tile above.
+#[derive(Clone, Copy)]
+struct Above<'a> {
+    tileset: TilesetRef<'a>,
+    /// A REPLACE tile above is drawn in place of this one, or one above is
+    /// built hidden for that reason: this one is built hidden too, as
+    /// CesiumJS loads the children of a tile that waits for them without
+    /// selecting them.
+    hidden: bool,
+    /// The tile above refines by REPLACE, so it waits for this one.
+    replaces: bool,
 }
 
 /// The tiles under a tile, and the tileset they belong to.
@@ -466,9 +483,10 @@ fn mark_leaves(
     }
 
     // An empty tile has nothing to wait for before it stands in for its
-    // children; one whose content is skipped never stands in for them.
+    // children; one whose content is skipped never stands in for them. One
+    // with content stands in once rendered, as it is built hidden until then.
     let is_activated = (tile.is_empty() && !tile.skipped_content)
-        || tile.is_active(rendered_tiles, features, renderable_features);
+        || tile.is_rendered(rendered_tiles, features, renderable_features);
     let geometric_error = tile.geometric_error;
     let is_placeholder = tile.is_placeholder();
 
@@ -585,10 +603,12 @@ fn mark_leaves(
         }
 
         if matches!(tile.refine, Refine::Replace) && all_children_rendered {
-            // Mark this parent tile as leaf if children are rendered instead of this tile.
+            // Load this tile, hidden, to replace the children drawn in its place.
             if meets_sse && were_children_loaded {
                 tile.state.leaf = true;
+                tile.state.hidden = true;
             }
+            tile.state.refined = true;
             return TraversalResult::ChildrenSelected;
         }
     }
@@ -599,7 +619,13 @@ fn mark_leaves(
 /// Whether what stands in for `tile`, which has no content to draw, is
 /// drawn this frame, as CesiumJS's empty traversal decides it: the nearest
 /// contents under it, through the tiles without content this frame reached,
-/// are drawn. A placeholder whose tileset or subtree has not loaded
+/// are drawn, or their children are drawn in their place. The latter
+/// departs from CesiumJS, which loads a REPLACE tile that refines and waits
+/// until that content is loaded
+/// (<https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L206-L231>):
+/// Navara does not fetch the content of a tile that refines past its
+/// error, so it counts the children drawn in its place, as it does for a
+/// child of the tile that waits. A placeholder whose tileset or subtree has not loaded
 /// holds back; a tile this frame did not reach holds back nothing, since
 /// nothing fetches it. Visibility does not matter.
 /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
@@ -618,8 +644,11 @@ fn stands_in(
     if !tile.state.touched {
         return true;
     }
+    // A content stands in once rendered, or once its children are drawn in
+    // its place, as for a child of the tile that waits.
     if tile.is_renderable_content() {
-        return tile.is_rendered(rendered_tiles, features, renderable_features);
+        return tile.state.refined
+            || tile.is_rendered(rendered_tiles, features, renderable_features);
     }
     if let Some(stands_in) = tile.state.stands_in {
         return stands_in;
@@ -655,7 +684,8 @@ fn stands_in_recomputed(
         return true;
     }
     if tile.is_renderable_content() {
-        return tile.is_rendered(rendered_tiles, features, renderable_features);
+        return tile.state.refined
+            || tile.is_rendered(rendered_tiles, features, renderable_features);
     }
     let children = tile.children.as_deref().unwrap_or(&[]);
     if tile.is_placeholder() && (!tile.state.is_data_loaded || children.is_empty()) {
@@ -719,7 +749,7 @@ fn mark_rendered_tiles(
     buf: &mut ResMut<BufferStore>,
     nested_map: &mut Cesium3dTilesNestedTreeMap,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
-    tileset: TilesetRef,
+    above: Above,
     tile: &mut Cesium3dTileContent,
 ) -> bool {
     let &Loading {
@@ -727,6 +757,11 @@ fn mark_rendered_tiles(
         requesters,
         pool,
     } = loading;
+    let Above {
+        tileset,
+        hidden,
+        replaces,
+    } = above;
     let TilesetRef { base_url, is_v1_1 } = tileset;
     let touched_last_frame = tile.state.touched_last_frame;
     tile.state.touched_last_frame = tile.state.touched;
@@ -740,17 +775,32 @@ fn mark_rendered_tiles(
 
     let priority = Priority::High;
 
+    // Drawn in place of the tiles under it, whether loaded yet or not.
+    let drawn_in_place = leaf
+        && state.is_visible
+        && !state.hidden
+        && tile.is_renderable_content()
+        && matches!(tile.refine, Refine::Replace);
+
     if tile.is_renderable_content() {
         if touched && leaf {
             if state.is_data_loaded {
-                let is_visible = state.is_visible;
+                let hidden = hidden || state.hidden;
+                let is_visible = state.is_visible && !hidden;
                 update_or_spawn_rendered_tile(
                     commands,
                     layer_id,
                     rendered_tiles,
                     tile,
-                    is_visible,
-                    touched,
+                    Built {
+                        spawn: state.is_visible,
+                        visible: is_visible,
+                        // Kept until drawn, and while a REPLACE parent
+                        // waits for it, whatever its refine, as CesiumJS
+                        // touches the culled children of a REPLACE tile.
+                        keep: hidden
+                            || (touched && (replaces || matches!(tile.refine, Refine::Replace))),
+                    },
                     is_v1_1,
                 );
                 if is_visible {
@@ -777,6 +827,30 @@ fn mark_rendered_tiles(
         );
     }
 
+    // The tiles under this one are built hidden while it is drawn in their
+    // place, as REPLACE asks, or built hidden itself. One that draws
+    // nothing hides nothing: a content that failed, or whose URI does not
+    // resolve so it is never requested, keeps the others from being built,
+    // and one built without a model (its parse found none, and the model is
+    // built once, when the content is spawned) draws nothing of its own.
+    // Read after the request above, which gives each content its requester.
+    let hides_children = hidden
+        || (drawn_in_place
+            && !(tile
+                .contents
+                .iter()
+                .any(|slot| match slot.data_requester_id {
+                    Some(id) => requesters
+                        .get(id)
+                        .is_ok_and(|(_, d)| matches!(d.status, DataRequesterStatus::Fail)),
+                    None => true,
+                })
+                || tile.contents.iter().all(|slot| {
+                    slot.rendered_tile_id
+                        .and_then(|id| rendered_tiles.get(id).ok())
+                        .is_some_and(|t| t.feature_id.is_none())
+                })));
+
     if !touched {
         remove_resources_if_no_rendered_tile(commands, tile, rendered_tiles, nested_map, false);
     }
@@ -784,6 +858,7 @@ fn mark_rendered_tiles(
     tile.reset_state();
     tile.state.is_rendered_last_frame = is_rendered;
 
+    let refine = tile.refine;
     // Owned, since the recursion below borrows `nested_map` mutably.
     let (child_base_url, child_is_v1_1) = {
         let children = children_of(tile, &[], nested_map, tileset);
@@ -823,9 +898,13 @@ fn mark_rendered_tiles(
             buf,
             nested_map,
             rendered_tiles,
-            TilesetRef {
-                base_url: &child_base_url,
-                is_v1_1: child_is_v1_1,
+            Above {
+                tileset: TilesetRef {
+                    base_url: &child_base_url,
+                    is_v1_1: child_is_v1_1,
+                },
+                hidden: hides_children,
+                replaces: matches!(refine, Refine::Replace),
             },
             child_tile,
         );
@@ -940,16 +1019,18 @@ fn toggle_rendered_tile_visible(
     visible: bool,
     touched: bool,
 ) {
+    // Keep touching if the refine type is `Replace`.
+    let touched = matches!(tile.refine, Refine::Replace) && touched;
     for slot in &tile.contents {
-        toggle_rendered_slot_visible(rendered_tiles, slot, tile.refine, visible, touched);
+        toggle_rendered_slot_visible(rendered_tiles, slot, visible, touched);
     }
 }
 
 /// Returns `true` if the content's rendered entity exists and was updated.
+/// A `touched` entity is kept while not visible.
 fn toggle_rendered_slot_visible(
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     slot: &ContentSlot,
-    refine: Refine,
     visible: bool,
     touched: bool,
 ) -> bool {
@@ -959,8 +1040,6 @@ fn toggle_rendered_slot_visible(
     else {
         return false;
     };
-    // Keep touching if the refine type is `Replace`.
-    let touched = matches!(refine, Refine::Replace) && touched;
     // Skip the write when nothing changed: a `DerefMut` here marks the
     // component `Changed`, which re-triggers the traversal system every
     // frame even with a static camera.
@@ -969,6 +1048,16 @@ fn toggle_rendered_slot_visible(
         t.touched = touched;
     }
     true
+}
+
+/// How [`update_or_spawn_rendered_tile`] leaves a tile's rendered entities.
+#[derive(Clone, Copy)]
+struct Built {
+    /// Spawn the entities a content lacks.
+    spawn: bool,
+    visible: bool,
+    /// Keep the entities while not visible.
+    keep: bool,
 }
 
 /// Updates the existing rendered entity of each content or spawns a new one.
@@ -994,14 +1083,16 @@ fn update_or_spawn_rendered_tile(
     layer_id: Entity,
     rendered_tiles: &mut Query<&mut RenderedCesium3dTileContent>,
     tile: &mut Cesium3dTileContent,
-    visible: bool,
-    touched: bool,
+    built: Built,
     is_v1_1: bool,
 ) {
+    let Built {
+        spawn,
+        visible,
+        keep,
+    } = built;
     for slot in &mut tile.contents {
-        if toggle_rendered_slot_visible(rendered_tiles, slot, tile.refine, visible, touched)
-            || !visible
-        {
+        if toggle_rendered_slot_visible(rendered_tiles, slot, visible, keep) || !spawn {
             continue;
         }
         let mut entity = commands.spawn((
@@ -1013,7 +1104,7 @@ fn update_or_spawn_rendered_tile(
                 layer_id,
                 feature_id: None,
                 data_requester_id: slot.data_requester_id.unwrap(),
-                is_visible: true,
+                is_visible: visible,
                 touched: true,
             },
             super::TileTransform {
@@ -1158,9 +1249,13 @@ mod prune_tests {
                 &mut buf,
                 &mut nested_map,
                 &mut rendered_tiles,
-                TilesetRef {
-                    base_url: &base_url,
-                    is_v1_1: false,
+                Above {
+                    tileset: TilesetRef {
+                        base_url: &base_url,
+                        is_v1_1: false,
+                    },
+                    hidden: false,
+                    replaces: false,
                 },
                 &mut root,
             );
@@ -1280,6 +1375,195 @@ mod prune_tests {
                 slot.data_requester_id.unwrap()
             );
         }
+    }
+
+    /// An ADD content built hidden under a drawn REPLACE tile stays
+    /// touched, so that it is not released before it is drawn: `t` under the
+    /// ADD `p` under the drawn REPLACE `root`.
+    #[test]
+    fn keeps_a_hidden_add_content_under_a_drawn_replace_tile() {
+        let mut app = new_app();
+        let rendered = spawn_rendered(&mut app, true, false);
+        let mut t = renderable_child(rendered);
+        t.refine = Refine::Add;
+        t.state.touched = true;
+        t.state.leaf = true;
+        t.state.is_data_loaded = true;
+        t.state.is_visible = true;
+        let mut p = untouched_parent(t);
+        p.refine = Refine::Add;
+        p.state.touched = true;
+        let mut root = untouched_parent(p);
+        root.contents[0].data_requester_id = Some(app.world_mut().spawn_empty().id());
+        root.state.touched = true;
+        root.state.leaf = true;
+        root.state.is_data_loaded = true;
+        root.state.is_visible = true;
+
+        run_mark(&mut app, root, &[]);
+
+        let t = app
+            .world()
+            .get::<RenderedCesium3dTileContent>(rendered)
+            .unwrap();
+        assert!(
+            !t.is_visible && t.touched,
+            "visible {}, touched {}",
+            t.is_visible,
+            t.touched
+        );
+    }
+
+    /// A drawn REPLACE tile whose content was built without a model draws
+    /// nothing, so the tiles under it stay drawn.
+    #[test]
+    fn hides_nothing_under_a_replace_tile_without_a_model() {
+        let mut app = new_app();
+        let child = spawn_rendered(&mut app, true, true);
+        let mut c = renderable_child(child);
+        c.state.touched = true;
+        c.state.leaf = true;
+        c.state.is_data_loaded = true;
+        c.state.is_visible = true;
+        // The parent's content entity, which `construct` gave no model.
+        let parent = spawn_rendered(&mut app, true, true);
+        let mut root = untouched_parent(c);
+        root.contents[0].rendered_tile_id = Some(parent);
+        root.contents[0].data_requester_id = Some(app.world_mut().spawn_empty().id());
+        root.state.touched = true;
+        root.state.leaf = true;
+        root.state.is_data_loaded = true;
+        root.state.is_visible = true;
+
+        run_mark(&mut app, root, &[]);
+
+        let c = app
+            .world()
+            .get::<RenderedCesium3dTileContent>(child)
+            .unwrap();
+        assert!(c.is_visible, "the tile under it is hidden");
+    }
+
+    /// A drawn REPLACE tile with several contents, one of them built
+    /// without a model, still draws the others, so the tiles under it are
+    /// hidden.
+    #[test]
+    fn hides_the_tiles_under_a_replace_tile_with_one_content_without_a_model() {
+        let mut app = new_app();
+        let child = spawn_rendered(&mut app, true, true);
+        let mut c = renderable_child(child);
+        c.state.touched = true;
+        c.state.leaf = true;
+        c.state.is_data_loaded = true;
+        c.state.is_visible = true;
+        // The parent's two content entities: one with a model, one without.
+        let with_model = spawn_rendered(&mut app, true, true);
+        let model = app.world_mut().spawn_empty().id();
+        app.world_mut()
+            .get_mut::<RenderedCesium3dTileContent>(with_model)
+            .unwrap()
+            .feature_id = Some(model);
+        let without_model = spawn_rendered(&mut app, true, true);
+        let mut root = untouched_parent(c);
+        root.contents[0].rendered_tile_id = Some(with_model);
+        root.contents[0].data_requester_id = Some(app.world_mut().spawn_empty().id());
+        root.contents.push(ContentSlot {
+            uri: "q.b3dm".to_string(),
+            kind: ContentKind::B3dm,
+            data_requester_id: Some(app.world_mut().spawn_empty().id()),
+            rendered_tile_id: Some(without_model),
+            metadata: None,
+        });
+        root.state.touched = true;
+        root.state.leaf = true;
+        root.state.is_data_loaded = true;
+        root.state.is_visible = true;
+
+        run_mark(&mut app, root, &[]);
+
+        let c = app
+            .world()
+            .get::<RenderedCesium3dTileContent>(child)
+            .unwrap();
+        assert!(!c.is_visible, "the tile under it is drawn");
+    }
+
+    /// A drawn REPLACE tile with two contents, one loaded and one failed,
+    /// draws nothing, as a tile is built once every content has loaded, so
+    /// the tile under it stays drawn.
+    #[test]
+    fn draws_the_tiles_under_a_replace_tile_with_one_failed_content() {
+        let mut app = new_app();
+        let child = spawn_rendered(&mut app, true, true);
+        let mut c = renderable_child(child);
+        c.state.touched = true;
+        c.state.leaf = true;
+        c.state.is_data_loaded = true;
+        c.state.is_visible = true;
+        let requester = |app: &mut App, status| {
+            app.world_mut()
+                .spawn((
+                    super::super::Cesium3dTileContentDataRequesterMarker,
+                    crate::b3dm::B3dmDataRequesterMarker,
+                    navara_data_requester::DataRequester {
+                        status,
+                        ..Default::default()
+                    },
+                ))
+                .id()
+        };
+        let loaded = requester(&mut app, DataRequesterStatus::Success);
+        let failed = requester(&mut app, DataRequesterStatus::Fail);
+        let mut root = untouched_parent(c);
+        root.contents[0].data_requester_id = Some(loaded);
+        root.contents.push(ContentSlot {
+            uri: "q.b3dm".to_string(),
+            kind: ContentKind::B3dm,
+            data_requester_id: Some(failed),
+            rendered_tile_id: None,
+            metadata: None,
+        });
+        root.state.touched = true;
+        root.state.leaf = true;
+        // As `mark_leaves` leaves it: not every content loaded.
+        root.state.is_data_loaded = false;
+        root.state.is_visible = true;
+
+        let root = run_mark(&mut app, root, &[]);
+
+        assert!(root.contents.iter().all(|s| s.rendered_tile_id.is_none()));
+        let c = app
+            .world()
+            .get::<RenderedCesium3dTileContent>(child)
+            .unwrap();
+        assert!(c.is_visible, "the tile under it is hidden");
+    }
+
+    /// A drawn REPLACE tile whose content URI does not resolve is never
+    /// requested and draws nothing, so the tile under it stays drawn.
+    #[test]
+    fn draws_the_tiles_under_a_replace_tile_whose_content_uri_does_not_resolve() {
+        let mut app = new_app();
+        let child = spawn_rendered(&mut app, true, true);
+        let mut c = renderable_child(child);
+        c.state.touched = true;
+        c.state.leaf = true;
+        c.state.is_data_loaded = true;
+        c.state.is_visible = true;
+        let mut root = untouched_parent(c);
+        root.contents[0].uri = "http://[/p.b3dm".to_string();
+        root.state.touched = true;
+        root.state.leaf = true;
+        root.state.is_visible = true;
+
+        let root = run_mark(&mut app, root, &[]);
+
+        assert!(root.contents[0].data_requester_id.is_none());
+        let c = app
+            .world()
+            .get::<RenderedCesium3dTileContent>(child)
+            .unwrap();
+        assert!(c.is_visible, "the tile under it is hidden");
     }
 
     #[test]

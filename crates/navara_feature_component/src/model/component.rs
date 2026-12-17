@@ -8,6 +8,10 @@ use navara_math::Vec3;
 #[derive(Component)]
 pub struct ModelMarker;
 
+/// The model starts inactive: built, but not drawn until it is made active.
+#[derive(Component)]
+pub struct ModelInactive;
+
 #[derive(Component)]
 pub struct ModelGeometry {
     pub coords: Vec3,
