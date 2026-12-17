@@ -1,6 +1,7 @@
 /**
- * `navara-scatter-tiles lods`: turns a detailed model, such as a tree, into one GLB that
- * holds its levels of detail as `MSFT_lod`. Node-only (reads and writes files).
+ * Levels of detail: turns a detailed model, such as a tree, into one GLB that
+ * holds them as `MSFT_lod`. `navara-scatter-tiles lods` does so on files, and
+ * a tileset build with `lods` on the models that hold none.
  */
 import {
   Document,
@@ -16,12 +17,11 @@ import {
 import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
 import { MeshoptSimplifier } from "meshoptimizer";
 
-import { pieces, thinComponents } from "./thin";
+import { boxAround, splitLeaves, thinComponents, type Box } from "./thin";
 
-/** A primitive is foliage when its material is see-through or it is many
- * small separate pieces (leaves or needles as geometry). */
-const FOLIAGE_PIECES = 200;
-const FOLIAGE_PIECE_TRIANGLES = 64;
+/** How far simplifying may move a surface, as a share of its size. Past this
+ * a closed surface that cannot get as light as asked is crushed flat. */
+const MAX_ERROR = 0.05;
 
 /** Writes `MSFT_lod` on the nodes it lists: the node is LOD0, `ids` the rest. */
 class MsftLod extends Extension {
@@ -55,15 +55,20 @@ export type LodOptions = {
   triangles: number[];
 };
 
+const IDENTITY = [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+
 /** One primitive's geometry in model space, flattened to plain arrays. */
 type Geometry = {
   material: Material | null;
   foliage: boolean;
   positions: Float32Array;
   normals: Float32Array | null;
-  uvs: Float32Array | null;
-  indices: Uint32Array;
+  /** Texture coordinates and vertex colors, by name. */
+  others: Map<string, Attribute>;
+  indices: Uint32Array<ArrayBuffer>;
 };
+
+type Attribute = { array: Float32Array; size: number };
 
 function floats(accessor: Accessor | null): Float32Array | null {
   if (!accessor) return null;
@@ -95,6 +100,61 @@ function transform(array: Float32Array, m: number[], w: number) {
   }
 }
 
+/** The matrix that turns normals as `m` (column-major) turns surfaces: its
+ * inverse transpose, up to a positive factor. */
+function normalMatrix(m: number[]): number[] {
+  const cofactor = (r: number, c: number) => {
+    const at = (i: number, j: number) => m[((c + j) % 3) * 4 + ((r + i) % 3)];
+    return at(1, 1) * at(2, 2) - at(2, 1) * at(1, 2);
+  };
+  const determinant =
+    m[0] * cofactor(0, 0) + m[1] * cofactor(1, 0) + m[2] * cofactor(2, 0);
+  const sign = determinant < 0 ? -1 : 1;
+  const out = IDENTITY.slice();
+  for (let c = 0; c < 3; c++)
+    for (let r = 0; r < 3; r++) out[c * 4 + r] = sign * cofactor(r, c);
+  return out;
+}
+
+/** Whether a mesh under `node` is drawn with axes that are not square to each
+ * other, which a translation, rotation and scale cannot hold. */
+function isSheared(node: Node, parent: number[]): boolean {
+  const matrix = multiply(parent, node.getMatrix());
+  const axes = [0, 4, 8].map((i) => matrix.slice(i, i + 3));
+  const dot = (a: number[], b: number[]) =>
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  const skew = (a: number[], b: number[]) =>
+    Math.abs(dot(a, b)) > 1e-4 * Math.sqrt(dot(a, a) * dot(b, b));
+  const [x, y, z] = axes;
+  return (
+    (!!node.getMesh() && (skew(x, y) || skew(y, z) || skew(z, x))) ||
+    node.listChildren().some((child) => isSheared(child, matrix))
+  );
+}
+
+/** The triangles of `prim` (a triangle list, strip or fan) as a list;
+ * `undefined` for points and lines. */
+function triangleList(
+  prim: Primitive,
+  vertices: number,
+): Uint32Array<ArrayBuffer> | undefined {
+  const array = prim.getIndices()?.getArray();
+  const order = array
+    ? Uint32Array.from(array)
+    : Uint32Array.from({ length: vertices }, (_, i) => i);
+  const mode = prim.getMode();
+  if (mode === 4) return order;
+  if (mode !== 5 && mode !== 6) return undefined;
+  const out: number[] = [];
+  for (let i = 0; i + 2 < order.length; i++) {
+    // Every second triangle of a strip is wound the other way.
+    const [a, b, c] =
+      mode === 6 ? [0, i + 1, i + 2] : [i, i + 1 + (i % 2), i + 2 - (i % 2)];
+    out.push(order[a], order[b], order[c]);
+  }
+  return Uint32Array.from(out);
+}
+
 function multiply(a: number[], b: number[]): number[] {
   const out = new Array<number>(16).fill(0);
   for (let c = 0; c < 4; c++)
@@ -103,42 +163,47 @@ function multiply(a: number[], b: number[]): number[] {
   return out;
 }
 
-/** Every primitive under `root`, in `root`'s space without its translation. */
-function collect(root: Node): Geometry[] {
-  const rootMatrix = root.getMatrix().slice();
-  rootMatrix[12] = rootMatrix[13] = rootMatrix[14] = 0;
+/** Texture coordinates and vertex colors of `prim`, as they are. */
+function otherAttributes(prim: Primitive): Map<string, Attribute> {
+  const out = new Map<string, Attribute>();
+  for (const name of prim.listSemantics()) {
+    const accessor = /^(TEXCOORD|COLOR)_/.test(name)
+      ? prim.getAttribute(name)
+      : null;
+    const array = floats(accessor);
+    if (accessor && array)
+      out.set(name, { array, size: accessor.getElementSize() });
+  }
+  return out;
+}
+
+/** Every primitive under `root`, placed by `rootMatrix`, its leaves apart. */
+function collect(root: Node, rootMatrix: number[]): Geometry[] {
   const out: Geometry[] = [];
   const visit = (node: Node, parent: number[]) => {
     const matrix = multiply(
       parent,
-      node === root
-        ? [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]
-        : node.getMatrix(),
+      node === root ? IDENTITY : node.getMatrix(),
     );
     for (const prim of node.getMesh()?.listPrimitives() ?? []) {
-      if (prim.getMode() !== 4) continue; // Triangles only.
       const positions = floats(prim.getAttribute("POSITION"));
-      if (!positions) continue;
+      const indices = positions && triangleList(prim, positions.length / 3);
+      if (!positions || !indices) continue;
       const normals = floats(prim.getAttribute("NORMAL"));
       transform(positions, matrix, 1);
-      if (normals) transform(normals, matrix, 0);
-      const indexAccessor = prim.getIndices();
-      const indices = indexAccessor
-        ? Uint32Array.from(indexAccessor.getArray() ?? [])
-        : Uint32Array.from({ length: positions.length / 3 }, (_, i) => i);
+      if (normals) transform(normals, normalMatrix(matrix), 0);
       const material = prim.getMaterial();
-      const { count } = pieces(indices, positions);
-      out.push({
-        material,
-        foliage:
-          (!!material && material.getAlphaMode() !== "OPAQUE") ||
-          (count >= FOLIAGE_PIECES &&
-            indices.length / 3 / count <= FOLIAGE_PIECE_TRIANGLES),
-        positions,
-        normals,
-        uvs: floats(prim.getAttribute("TEXCOORD_0")),
+      const others = otherAttributes(prim);
+      const { leaves, surfaces } = splitLeaves(
         indices,
-      });
+        positions,
+        !!material && material.getAlphaMode() !== "OPAQUE",
+      );
+      const geometry = { material, positions, normals, others };
+      if (surfaces.length > 0)
+        out.push({ ...geometry, foliage: false, indices: surfaces });
+      if (leaves.length > 0)
+        out.push({ ...geometry, foliage: true, indices: leaves });
     }
     for (const child of node.listChildren()) visit(child, matrix);
   };
@@ -148,24 +213,29 @@ function collect(root: Node): Geometry[] {
 
 /**
  * `geometry` reduced to about `target` triangles. Branches and trunks are
- * simplified by edge collapse, small detached pieces dropped. Leaves keep
+ * simplified by edge collapse, small detached pieces dropped; they stay
+ * heavier than asked where they would lose their shape, and pieces stay where
+ * dropping them would leave none. Leaves keep
  * their outlines (each leaf is simplified inside only), then an even share of
  * them is kept, each grown around its center so the crown keeps its cover.
  */
-function reduce(geometry: Geometry, target: number): Geometry {
+function reduce(geometry: Geometry, target: number, crown: Box): Geometry {
   const { indices, positions } = geometry;
   const count = indices.length / 3;
   if (target >= count) return geometry;
   if (!geometry.foliage) {
-    const [out] = MeshoptSimplifier.simplify(
-      indices,
-      positions,
-      3,
-      target * 3,
-      1,
-      ["Prune"],
-    );
-    return { ...geometry, indices: out };
+    const simplify = (flags: "Prune"[]) =>
+      MeshoptSimplifier.simplify(
+        indices,
+        positions,
+        3,
+        target * 3,
+        MAX_ERROR,
+        flags,
+      )[0];
+    const pruned = simplify(["Prune"]);
+    const out = pruned.length > 0 ? pruned : simplify([]);
+    return { ...geometry, indices: Uint32Array.from(out) };
   }
   // Each leaf as simple as its outline allows: more leaves fit the budget.
   const [inner] = MeshoptSimplifier.simplify(
@@ -181,7 +251,7 @@ function reduce(geometry: Geometry, target: number): Geometry {
   return {
     ...geometry,
     positions: grown,
-    indices: thinComponents(inner, grown, target),
+    indices: Uint32Array.from(thinComponents(inner, grown, target, crown)),
   };
 }
 
@@ -209,11 +279,22 @@ function compact(geometry: Geometry) {
     indices: packed,
     positions: pick(geometry.positions, 3) as Float32Array<ArrayBuffer>,
     normals: pick(geometry.normals, 3),
-    uvs: pick(geometry.uvs, 2),
+    others: new Map(
+      [...geometry.others].map(([name, { array, size }]) => [
+        name,
+        { array: pick(array, size) as Float32Array<ArrayBuffer>, size },
+      ]),
+    ),
   };
 }
 
 export type LodReport = { level: number; triangles: number }[];
+
+const createIo = () =>
+  new NodeIO().registerExtensions([...ALL_EXTENSIONS, MsftLod]);
+
+const trianglesOf = (geometries: Geometry[]) =>
+  geometries.reduce((n, g) => n + g.indices.length / 3, 0);
 
 /**
  * Reads the model at `input`, writes `output` (a GLB) holding one node per
@@ -226,7 +307,7 @@ export async function buildLods(
   options: LodOptions,
 ): Promise<LodReport> {
   await MeshoptSimplifier.ready;
-  const io = new NodeIO().registerExtensions([...ALL_EXTENSIONS, MsftLod]);
+  const io = createIo();
   const doc: Document = await io.read(input);
   const root = doc.getRoot();
   const scene = root.getDefaultScene() ?? root.listScenes()[0];
@@ -247,9 +328,85 @@ export async function buildLods(
         : `the scene has ${roots.length} root nodes: choose one with --node (nodes: ${names})`,
     );
   }
-  const geometries = collect(source);
-  const total = geometries.reduce((n, g) => n + g.indices.length / 3, 0);
+  const matrix: number[] = source.getMatrix().slice();
+  matrix[12] = matrix[13] = matrix[14] = 0;
+  const geometries = collect(source, matrix);
+  simplifyMaterials(doc);
+  const levels = makeLevels(doc, geometries, options.triangles);
+  keepLevels(doc, levels);
+  await io.write(output, doc);
+  return levels.map(({ triangles }, level) => ({ level, triangles }));
+}
 
+/** Triangles of the levels `addModelLods` makes by default. The last is for
+ * trees of a few pixels, which a tileset draws without an impostor. */
+export const TILESET_LOD_TRIANGLES = [150_000, 30_000, 6_000, 1_000];
+
+/**
+ * The GLB `model` with levels of detail of about `triangles` triangles,
+ * finest first, held as `MSFT_lod`, for a tileset built with `lods`. The
+ * finest is the model as it is, unless it has more triangles than asked or is
+ * sheared (a tileset's instances keep no shear); the coarser ones hold the
+ * triangles of its whole scene. Materials stay as they
+ * are. A model that already holds levels, or has no more triangles than the
+ * coarsest would, is returned as it is.
+ */
+export async function addModelLods(
+  model: Uint8Array,
+  triangles: number[] = TILESET_LOD_TRIANGLES,
+): Promise<Uint8Array> {
+  checkTriangles(triangles);
+  await MeshoptSimplifier.ready;
+  const io = createIo();
+  const { json } = await io.binaryToJSON(model);
+  if (json.nodes?.some((node) => node.extensions?.["MSFT_lod"])) return model;
+  const doc = await io.readBinary(model);
+  const root = doc.getRoot();
+  const scene = root.getDefaultScene() ?? root.listScenes()[0];
+  const tops = scene?.listChildren() ?? [];
+  const geometries = tops.flatMap((node) => collect(node, node.getMatrix()));
+  const total = trianglesOf(geometries);
+  if (total <= triangles[triangles.length - 1]) return model;
+  const coarser = triangles.filter((n) => n < total);
+  if (total > triangles[0] || tops.some((node) => isSheared(node, IDENTITY))) {
+    const finest = Math.min(total, triangles[0]);
+    keepLevels(
+      doc,
+      makeLevels(doc, geometries, [...new Set([finest, ...coarser])]),
+    );
+  } else {
+    const levels = makeLevels(doc, geometries, coarser);
+    const finest = doc.createNode("LOD0");
+    for (const node of tops) finest.addChild(node);
+    scene.addChild(finest);
+    doc.createExtension(MsftLod).levels.set(
+      finest,
+      levels.map((level) => level.node),
+    );
+  }
+  return io.writeBinary(doc);
+}
+
+/** Throws unless `triangles` are positive numbers, each less than the one
+ * before. */
+export function checkTriangles(triangles: unknown) {
+  const valid =
+    Array.isArray(triangles) &&
+    triangles.length > 0 &&
+    triangles.every(
+      (n, i) =>
+        Number.isFinite(n) && n > 0 && (i === 0 || n < triangles[i - 1]),
+    );
+  if (!valid)
+    throw new Error(
+      "the triangles of the levels of detail must be positive numbers, finest first",
+    );
+}
+
+/** Blended materials of `doc` become alpha-tested, and its materials keep
+ * only the core of glTF. */
+function simplifyMaterials(doc: Document) {
+  const root = doc.getRoot();
   for (const material of root.listMaterials()) {
     if (material.getAlphaMode() === "BLEND") {
       material.setAlphaMode("MASK").setAlphaCutoff(0.5);
@@ -261,19 +418,31 @@ export async function buildLods(
     if (extension.extensionName.startsWith("KHR_materials_"))
       extension.dispose();
   }
-  const buffer = root.listBuffers()[0] ?? doc.createBuffer();
-  const report: LodReport = [];
-  const levels = options.triangles.map((target, level) => {
-    const mesh = doc.createMesh(`LOD${level}`);
+}
+
+type Level = { node: Node; triangles: number };
+
+/** Nodes of `doc`, in no scene, that draw `geometries` with about each number
+ * of `targets` triangles. */
+function makeLevels(
+  doc: Document,
+  geometries: Geometry[],
+  targets: number[],
+): Level[] {
+  const total = trianglesOf(geometries);
+  const crown = boxAround(geometries.filter((g) => g.foliage));
+  const buffer = doc.getRoot().listBuffers()[0] ?? doc.createBuffer();
+  return targets.map((target) => {
+    const mesh = doc.createMesh();
     let triangles = 0;
     for (const geometry of geometries) {
       const share = Math.ceil(((geometry.indices.length / 3) * target) / total);
-      const reduced = compact(reduce(geometry, share));
+      const reduced = compact(reduce(geometry, share, crown));
       if (reduced.indices.length === 0) continue;
       triangles += reduced.indices.length / 3;
       const accessor = (
         array: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
-        type: "VEC3" | "VEC2" | "SCALAR",
+        type: "VEC4" | "VEC3" | "VEC2" | "SCALAR",
       ) => doc.createAccessor().setArray(array).setType(type).setBuffer(buffer);
       const prim: Primitive = doc
         .createPrimitive()
@@ -282,17 +451,26 @@ export async function buildLods(
         .setAttribute("POSITION", accessor(reduced.positions, "VEC3"));
       if (reduced.normals)
         prim.setAttribute("NORMAL", accessor(reduced.normals, "VEC3"));
-      if (reduced.uvs)
-        prim.setAttribute("TEXCOORD_0", accessor(reduced.uvs, "VEC2"));
+      for (const [name, { array, size }] of reduced.others)
+        prim.setAttribute(
+          name,
+          accessor(array, size === 2 ? "VEC2" : size === 3 ? "VEC3" : "VEC4"),
+        );
       mesh.addPrimitive(prim);
     }
-    report.push({ level, triangles });
-    return doc.createNode(`LOD${level}`).setMesh(mesh);
+    return { node: doc.createNode().setMesh(mesh), triangles };
   });
+}
 
-  // Only the levels stay: the source's nodes and meshes go, then whatever
-  // nothing refers to any more (`prune` would drop the levels past LOD0,
-  // which no scene holds).
+/** Makes `made` the levels of the only model of `doc`, finest first: the
+ * source's nodes and meshes go, then whatever nothing refers to any more
+ * (`prune` would drop the levels past LOD0, which no scene holds). */
+function keepLevels(doc: Document, made: Level[]) {
+  const root = doc.getRoot();
+  const levels = made.map(({ node }, level) => {
+    node.setName(`LOD${level}`).getMesh()?.setName(`LOD${level}`);
+    return node;
+  });
   for (const node of root.listNodes())
     if (!levels.includes(node)) node.dispose();
   const kept = new Set(levels.map((node) => node.getMesh()));
@@ -314,6 +492,4 @@ export async function buildLods(
     }
   }
   doc.createExtension(MsftLod).levels.set(levels[0], levels.slice(1));
-  await io.write(output, doc);
-  return report;
 }

@@ -143,6 +143,6 @@ const forest = trees.addLayer({
 
 - Mixed forest: `models: [{ url, weight, size }]` in place of `url`. Species from the data: `modelProperty` plus `values` per model (OpenMapTiles has no `leaf_type`; `subclass` holds `wood` / `forest`).
 - Wind: `wind: 0.03` with `new ThreeView({ animation: true })`; without `animation` the trees only sway while the camera moves.
-- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-scatter-tiles <config>` instead. Its config takes the `scatter` fields (`url`/`models`, `modelProperty`, `size`, `sizeVariation`, `heading`, `maxPerTile`), plus `sizeProperty` and `headingProperty` for each tree's own height and heading.
+- Per-tree data (a city's tree inventory): a 3D Tiles tileset from `navara-scatter-tiles <config>` instead. Its config takes the `scatter` fields (`url`/`models`, `modelProperty`, `size`, `sizeVariation`, `heading`, `maxPerTile`), plus `sizeProperty` and `headingProperty` for each tree's own height and heading. For a detailed model set `"lods": true` (default off): far tiles draw coarser levels, made for a model that holds none; then recognize a tree by a property, not `batchId`, which differs per level.
 
 <!-- Future recipes: add sections here following the same Goal / Composition / Snippet / Variants shape. -->
