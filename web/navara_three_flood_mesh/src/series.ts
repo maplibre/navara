@@ -571,18 +571,14 @@ export async function loadTimeSeriesFloodWithin(
     }
   }
 
-  const times = decodeTimes(
-    toNumbers((await zarr.get(timeArray, null, { signal })).data),
-    timeArray.attrs.units,
+  const [timeValues, latValues, lngValues] = await Promise.all(
+    [timeArray, latArray, lngArray].map(async (array) =>
+      toNumbers((await zarr.get(array, null, { signal })).data),
+    ),
   );
-  const lat = regularAxis(
-    toNumbers((await zarr.get(latArray, null, { signal })).data),
-    ROUNDING[latArray.dtype],
-  );
-  const lng = regularAxis(
-    toNumbers((await zarr.get(lngArray, null, { signal })).data),
-    ROUNDING[lngArray.dtype],
-  );
+  const times = decodeTimes(timeValues, timeArray.attrs.units);
+  const lat = regularAxis(latValues, ROUNDING[latArray.dtype]);
+  const lng = regularAxis(lngValues, ROUNDING[lngArray.dtype]);
 
   const { scale, offset, missing } = decoding(levelArray);
   const isDry = missing.length
@@ -1440,7 +1436,7 @@ async function readAtNodes(
   return { values, complete: missingCount === 0 };
 }
 
-const FETCH_CONCURRENCY = 8;
+const FETCH_CONCURRENCY = 16;
 
 /**
  * Runs `fn` over `items`, at most `limit` at a time; starts none after one
