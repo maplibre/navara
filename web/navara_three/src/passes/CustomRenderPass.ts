@@ -85,6 +85,11 @@ export class CustomRenderPass extends RenderPass {
   globeDepthCopyPass: DepthCopyPass;
   globeNormalCopyPass: NormalCopyPass;
   allDepthCopyPass: AllDepthCopyPass;
+  /**
+   * The composer buffer whose depth texture holds the globe, MRT and opaque
+   * depth of the last frame; null while the pass renders to the screen.
+   */
+  sceneDepthTarget: WebGLRenderTarget | null = null;
   disableShadow: boolean;
   private globe: Globe;
   private combinedScene = new Scene();
@@ -526,6 +531,7 @@ export class CustomRenderPass extends RenderPass {
     this.debugNormalCopyPass?.render(renderer, null, null);
 
     const finalTarget = this.renderToScreen ? null : inputBuffer;
+    this.sceneDepthTarget = finalTarget;
 
     if (this.debugNormalCopyPass) {
       this.copyPass.setTexture(this.debugNormalCopyPass.texture);
