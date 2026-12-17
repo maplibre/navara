@@ -61,8 +61,8 @@ function lineMesh(): Mesh {
 }
 
 /** A resolver on WebMercator terrain whose view has no zoom yet, so only
- * a change of its slots or their scenes bakes. Its tile composites, and so
- * bakes, once per update that marks the atlas dirty. */
+ * a change of its slots or their scenes asks for a bake: it marks the
+ * atlas dirty, and the tile's composite bakes. */
 function makeResolver({ slots = 4 }: { slots?: number } = {}) {
   const scenes = new TexturizedSceneByTileCoordinates({} as WebGLRenderer);
   const renderVectorScenes = vi.fn();
@@ -111,9 +111,9 @@ function makeResolver({ slots = 4 }: { slots?: number } = {}) {
       handed = sources;
       resolver.markSourcesChanged();
     },
-    /** The bakes the resolver asked for: the composites it marked the
-     * atlas dirty for, each with the reason of a vector change. */
-    bakes: () => {
+    /** The bakes the resolver asked for: the times it marked the atlas
+     * dirty, each with the reason of a vector change. */
+    dirtyMarks: () => {
       for (const call of markDirty.mock.calls) {
         expect(call).toEqual([100n, "vector-revision"]);
       }
@@ -141,38 +141,41 @@ const a2: Source = { layer: "a", handle: 2n };
 const b1: Source = { layer: "b", handle: 1n };
 const b2: Source = { layer: "b", handle: 2n };
 
-// Faults planted by hand in `vectorDrapeResolver.ts` and `scene.ts`, and the
-// tests here or in `scene.test.ts` that failed on each:
+// Faults planted by hand in `vectorDrapeResolver.ts`, `BakeInputs`
+// (`drapeResolver.ts`) and `scene.ts`, and the tests here or in
+// `scene.test.ts` that failed on each:
 // - one bake input left out (layer id, tile handle, each uv value, revision,
 //   mesh count), only a slot's first source compared, a shorter set not
 //   counted as a change, values never stored, `clear` forcing a bake of the
-//   empty set, a forced re-bake not clearing: the example for that input or
-//   step, and the property;
+//   empty set, a forced re-bake not clearing (`invalidate`, `setPickBake`,
+//   `syncMaterialSlots`): the example for that input or step, and the
+//   property for each but the layer id;
 // - NaN never matching or matching any number, `Object.is` for -0: the NaN
 //   and -0 examples and the property;
-// - a scene's revision counted per scene, or a new scene's: the examples of a
-//   scene created again, `scene.test.ts` and the property;
+// - a scene's revision counted per scene, or a new scene's not taken from
+//   the cache's counter: the examples of a scene created again and
+//   `scene.test.ts`;
 // - `markDirty` counting per scene: `scene.test.ts` (deleted tile);
 // - the prune path not bumping: none, as the pruned scene is unreachable and
 //   the scene created after it takes a new revision.
-describe("VectorDrapeResolver re-bake", () => {
-  it("bakes the handed slots on the first update, then not again while nothing changes", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+describe("VectorDrapeResolver re-bake requests", () => {
+  it("marks the atlas dirty for the handed slots on the first update, then not again while nothing changes", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [a1]);
     handOver(a1);
 
     resolver.update();
-    expect(bakes()).toBe(1);
+    expect(dirtyMarks()).toBe(1);
 
     resolver.update();
     handOver(a1);
     resolver.update();
     resolver.update();
-    expect(bakes()).toBe(1);
+    expect(dirtyMarks()).toBe(1);
   });
 
-  it("bakes nothing while no layer drapes the tile, even after a forced re-bake", () => {
-    const { resolver, handOver, bakes } = makeResolver();
+  it("marks nothing while no layer drapes the tile, even after a forced re-bake", () => {
+    const { resolver, handOver, dirtyMarks } = makeResolver();
 
     resolver.update();
     handOver();
@@ -184,7 +187,7 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.syncMaterialSlots();
     resolver.update();
 
-    expect(bakes()).toBe(0);
+    expect(dirtyMarks()).toBe(0);
   });
 
   it.each<[string, Source[], Source[]]>([
@@ -201,19 +204,19 @@ describe("VectorDrapeResolver re-bake", () => {
     ["the source's uv scale y changes", [a1], [{ ...a1, uvScale: [1, 0.5] }]],
     ["a uv value becomes NaN", [a1], [{ ...a1, uvOffset: [NaN, 0] }]],
     ["a NaN uv value becomes a number", [{ ...a1, uvScale: [NaN, 1] }], [a1]],
-  ])("re-bakes once when %s", (_, before, after) => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  ])("marks the atlas dirty once when %s", (_, before, after) => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [...before, ...after]);
     handOver(...before);
     resolver.update();
-    expect(bakes()).toBe(1);
+    expect(dirtyMarks()).toBe(1);
 
     handOver(...after);
     resolver.update();
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
 
     resolver.update();
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
   it.each<[string, Source, Source]>([
@@ -228,8 +231,8 @@ describe("VectorDrapeResolver re-bake", () => {
       { ...a1, uvScale: [1, -0] },
       { ...a1, uvScale: [1, 0] },
     ],
-  ])("does not re-bake when %s", (_, before, after) => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  ])("does not mark the atlas dirty when %s", (_, before, after) => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [a1]);
     handOver(before);
     resolver.update();
@@ -238,7 +241,7 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(1);
+    expect(dirtyMarks()).toBe(1);
   });
 
   // A source with a scene differs from another by the scene's revision,
@@ -247,20 +250,23 @@ describe("VectorDrapeResolver re-bake", () => {
   it.each<[string, Source[], Source[]]>([
     ["another layer takes the slot", [a1], [b1]],
     ["the source moves to another tile", [a1], [a2]],
-  ])("re-bakes once when %s before any scene arrives", (_, before, after) => {
-    const { resolver, handOver, bakes } = makeResolver();
-    handOver(...before);
-    resolver.update();
+  ])(
+    "marks the atlas dirty once when %s before any scene arrives",
+    (_, before, after) => {
+      const { resolver, handOver, dirtyMarks } = makeResolver();
+      handOver(...before);
+      resolver.update();
 
-    handOver(...after);
-    resolver.update();
-    resolver.update();
+      handOver(...after);
+      resolver.update();
+      resolver.update();
 
-    expect(bakes()).toBe(2);
-  });
+      expect(dirtyMarks()).toBe(2);
+    },
+  );
 
-  it("re-bakes once when a scene's revision changes", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when a scene's revision changes", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [a1]);
     handOver(a1);
     resolver.update();
@@ -269,11 +275,11 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
-  it("re-bakes once when a scene's mesh count changes at the same revision", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when a scene's mesh count changes at the same revision", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [a1]);
     handOver(a1);
     resolver.update();
@@ -282,11 +288,11 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
-  it("re-bakes once when the scene of a later slot's later source changes", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when the scene of a later slot's later source changes", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     addScenes(scenes, [a1, b1, b2]);
     handOver(a1, b1, b2);
     resolver.update();
@@ -295,24 +301,24 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
-  it("re-bakes once when a source's scene appears", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when a source's scene appears", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     handOver(a1);
     resolver.update();
-    expect(bakes()).toBe(1);
+    expect(dirtyMarks()).toBe(1);
 
     scenes.add(1n, "a", polygonMesh(), 0);
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
-  it("re-bakes once when a source's scene disappears", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when a source's scene disappears", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     const polygon = polygonMesh();
     scenes.add(1n, "a", polygon, 0);
     handOver(a1);
@@ -323,7 +329,7 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
   it.each([
@@ -331,9 +337,9 @@ describe("VectorDrapeResolver re-bake", () => {
     ["by a line", polygonMesh, lineMesh],
     ["by a polygon", lineMesh, polygonMesh],
   ])(
-    "re-bakes once when a scene's only mesh is replaced %s between two renders",
+    "marks the atlas dirty once when a scene's only mesh is replaced %s between two renders",
     (_, before, after) => {
-      const { resolver, scenes, handOver, bakes } = makeResolver();
+      const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
       const old = before();
       scenes.add(1n, "a", old, 0);
       handOver(a1);
@@ -346,12 +352,12 @@ describe("VectorDrapeResolver re-bake", () => {
       resolver.update();
       resolver.update();
 
-      expect(bakes()).toBe(2);
+      expect(dirtyMarks()).toBe(2);
     },
   );
 
-  it("re-bakes once when a tile's scenes are deleted and one is created again between two renders", () => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
+  it("marks the atlas dirty once when a tile's scenes are deleted and one is created again between two renders", () => {
+    const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
     scenes.add(1n, "a", polygonMesh(), 0);
     handOver(a1);
     resolver.update();
@@ -361,7 +367,7 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
     resolver.update();
 
-    expect(bakes()).toBe(2);
+    expect(dirtyMarks()).toBe(2);
   });
 
   it.each<[string, (resolver: VectorDrapeResolver) => void]>([
@@ -369,18 +375,21 @@ describe("VectorDrapeResolver re-bake", () => {
     ["setPickBake(true)", (r) => r.setPickBake(true)],
     ["setPickBake(false)", (r) => r.setPickBake(false)],
     ["syncMaterialSlots", (r) => r.syncMaterialSlots()],
-  ])("re-bakes the unchanged slots once after %s", (_, force) => {
-    const { resolver, scenes, handOver, bakes } = makeResolver();
-    addScenes(scenes, [a1, b2]);
-    handOver(a1, b2);
-    resolver.update();
+  ])(
+    "marks the atlas dirty for the unchanged slots once after %s",
+    (_, force) => {
+      const { resolver, scenes, handOver, dirtyMarks } = makeResolver();
+      addScenes(scenes, [a1, b2]);
+      handOver(a1, b2);
+      resolver.update();
 
-    force(resolver);
-    resolver.update();
-    resolver.update();
+      force(resolver);
+      resolver.update();
+      resolver.update();
 
-    expect(bakes()).toBe(2);
-  });
+      expect(dirtyMarks()).toBe(2);
+    },
+  );
 });
 
 describe("VectorDrapeResolver bake", () => {
@@ -447,7 +456,7 @@ type Slot = {
  * The resolver's re-bake inputs written out as one string: every slot's
  * layer and sources, each source's tile handle, uv offset and scale and its
  * scene's revision and mesh count, and whether a scene draws lines. The
- * resolver re-bakes exactly when this string changes from the last update's,
+ * resolver asks for a re-bake exactly when this string changes from the last update's,
  * or, after a forced re-bake, when it is not "". Numbers compare as their
  * strings do: NaN matches NaN, and -0 matches 0.
  */
@@ -483,8 +492,8 @@ function seededRandom(seed: number): () => number {
   };
 }
 
-describe("VectorDrapeResolver re-bake against the string signature", () => {
-  it("re-bakes on an update exactly when the string signature changed or a re-bake was forced, and whenever a draped scene was replaced by another", () => {
+describe("VectorDrapeResolver re-bake requests against the string signature", () => {
+  it("marks the atlas dirty on an update exactly when the string signature changed or a re-bake was forced, and whenever a draped scene was replaced by another", () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const random = seededRandom(0x5eed);
     const pick = <T>(values: readonly T[]): T =>
@@ -509,7 +518,9 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
 
     for (let run = 0; run < 150; run++) {
       // Two slots for three layers: the third is dropped at times.
-      const { resolver, scenes, handOver, bakes } = makeResolver({ slots: 2 });
+      const { resolver, scenes, handOver, dirtyMarks } = makeResolver({
+        slots: 2,
+      });
       const meshes: { handle: bigint; layer: string; mesh: Mesh }[] = [];
       let handed: Source[] = [];
       // The scene and its mesh count of each draped `<handle>|<layer>` at
@@ -589,7 +600,7 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           last = "";
           forced = true;
         } else {
-          const before = bakes();
+          const before = dirtyMarks();
           resolver.update();
           const slots = (resolver as unknown as { vectorSlots: Slot[] })
             .vectorSlots;
@@ -612,8 +623,10 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           ) {
             probes.lineChanges++;
           }
-          if (bakes() - before !== (expected ? 1 : 0)) {
-            mismatches.push(`run ${run}, step ${step}: ${bakes() - before}`);
+          if (dirtyMarks() - before !== (expected ? 1 : 0)) {
+            mismatches.push(
+              `run ${run}, step ${step}: ${dirtyMarks() - before}`,
+            );
           }
           // A draped scene replaced by another re-bakes, whatever the string
           // says.
@@ -633,7 +646,7 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
             const was = draped.get(key);
             if (!was || was.scene === now.scene) continue;
             if (was.count === now.count) probes.rebuilds++;
-            if (bakes() - before !== 1) {
+            if (dirtyMarks() - before !== 1) {
               mismatches.push(`run ${run}, step ${step}: ${key} replaced`);
             }
           }
