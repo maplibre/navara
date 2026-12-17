@@ -5,7 +5,7 @@
 use super::expectation::INITIAL_SPOT;
 use super::exploration::{Start, run_case};
 use super::explorer::{Reach, drawn_at};
-use super::scene::Scene;
+use super::scene::{Scene, TWO_CONTENTS};
 use super::steps::Step::{self, *};
 
 /// Declares [`KnownBug`] and derives [`KnownBug::ALL`] from it, so that no
@@ -33,9 +33,6 @@ known_bugs! {
     /// A content enters the pool after its tree node was pruned, so the
     /// traversal cannot draw it again without fetching it.
     PooledOutsideTree,
-    /// A culled ADD child under a REPLACE parent is refetched forever
-    /// and the parent stays drawn.
-    AddChildRefetch,
     /// A failed child keeps its REPLACE parent drawn over the siblings,
     /// where the settled selection draws the parent as the finest data only
     /// when no child in view has data.
@@ -60,6 +57,23 @@ known_bugs! {
     /// culled children, and fetches again a nested tileset or subtree that
     /// failed once its request was released.
     PreloadUnderFailed,
+    /// A tile with a content built without a model is never reported
+    /// rendered, so once it meets its error it never takes over from the
+    /// loaded tiles under it: they stay drawn, under an ADD tile and in
+    /// place of a REPLACE one.
+    UnrenderedNeverTakesOver,
+    /// A child with a content built without a model, never reported
+    /// rendered, keeps its REPLACE parent drawn over the siblings, as a
+    /// failed child does ([`KnownBug::FailedChildParent`]).
+    UnrenderedChildParent,
+    /// A selected tile that failed drops the loaded tiles under it when a
+    /// sibling of theirs has a content built without a model, as when one
+    /// failed ([`KnownBug::KeptBesideFailedDropped`]).
+    KeptBesideUnrenderedDropped,
+    /// A selected tile that failed and refines past its error fetches
+    /// again, each time it is selected again, the tiles under it that never
+    /// loaded: a content of theirs failed or built no model.
+    RefetchFailedUnderFailed,
 }
 
 /// The set of masked [`KnownBug`]s.
@@ -141,10 +155,6 @@ fn reproduction(bug: KnownBug) -> (Scene, usize, &'static [Step]) {
             0,
             &[AddLayer(0), Load, SetBudget(1), Look(6)],
         ),
-        // A culled ADD child under a refined REPLACE tile loses `touched`
-        // once it rendered, is destroyed, and is fetched again: the view
-        // never settles.
-        KnownBug::AddChildRefetch => (Scene::spheres(true), 0, &[Look(2), AddLayer(0)]),
         // A REPLACE tile hands over only once every child rendered, so a
         // child that failed for good keeps it drawn over the loaded
         // siblings.
@@ -220,6 +230,68 @@ fn reproduction(bug: KnownBug) -> (Scene, usize, &'static [Step]) {
         // and it preloads its culled children: `c3`'s nested tileset, and
         // then `n` under it, once the second layer's close-up is drawn
         // under the tight budget.
+        // The second content of the ADD root `r` builds no model; zoomed
+        // in and out twice, `r`'s children stay drawn under it.
+        KnownBug::UnrenderedNeverTakesOver => (
+            Scene {
+                b3dm: true,
+                two_contents: TWO_CONTENTS,
+                ..Scene::spheres(false)
+            },
+            0,
+            &[
+                AddLayer(0),
+                NoModel("rx"),
+                Look(1),
+                Load,
+                Look(0),
+                Load,
+                Look(1),
+                Load,
+                Look(0),
+            ],
+        ),
+        // `c1` and both its children fail; at `c1`'s close-up `c1` is
+        // selected for want of data, and back there after `c2`'s close-up
+        // it fetches `c1b` again.
+        KnownBug::RefetchFailedUnderFailed => (
+            Scene::spheres(false),
+            0,
+            &[
+                Fail("c1"),
+                Fail("c1a"),
+                Fail("c1b"),
+                AddLayer(0),
+                Look(2),
+                Load,
+                Look(3),
+                Load,
+                Look(2),
+                Load,
+            ],
+        ),
+        // The second content of `c1a` builds no model; at `c1`'s close-up
+        // `c1` waits for `c1a` and stays drawn over `c1b`.
+        KnownBug::UnrenderedChildParent => (
+            Scene {
+                b3dm: true,
+                two_contents: TWO_CONTENTS,
+                ..Scene::spheres(false)
+            },
+            0,
+            &[NoModel("c1ax"), AddLayer(0), Look(2), Load],
+        ),
+        // The first content of `c1a` builds no model; `c1` fails, and
+        // zoomed out from its close-up it is selected and drops `c1b`.
+        KnownBug::KeptBesideUnrenderedDropped => (
+            Scene {
+                b3dm: true,
+                two_contents: TWO_CONTENTS,
+                ..Scene::spheres(false)
+            },
+            0,
+            &[NoModel("c1a"), AddLayer(0), ZoomOutOverFailure(0)],
+        ),
         KnownBug::PreloadUnderFailed => (
             Scene {
                 implicit: true,
@@ -260,10 +332,19 @@ fn it_should_keep_a_pooled_content_in_its_tree() {
     reproduce(KnownBug::PooledOutsideTree, KnownBugs::NONE).unwrap();
 }
 
+/// A culled ADD child under a refined REPLACE tile stays loaded while the
+/// tile waits for it, as CesiumJS touches it, so the view settles instead
+/// of fetching it again and drawing the tile back.
 #[test]
-#[ignore = "bug: a culled ADD child under a REPLACE parent is refetched forever and the parent stays drawn"]
 fn it_should_settle_with_a_culled_add_child_under_a_replace_parent() {
-    reproduce(KnownBug::AddChildRefetch, KnownBugs::NONE).unwrap();
+    run_case(
+        Scene::spheres(true),
+        0,
+        KnownBugs::NONE,
+        Start::Cold,
+        &[Look(2), AddLayer(0)],
+    )
+    .unwrap();
 }
 
 #[test]
@@ -312,6 +393,30 @@ fn it_should_preload_nothing_under_a_failed_selected_tile() {
         KnownBugs::only(KnownBug::PoolOnDelete),
     )
     .unwrap();
+}
+
+#[test]
+#[ignore = "bug: a 3D Tiles tile with a content built without a model never takes over from the tiles under it once it meets its error"]
+fn it_should_draw_a_tile_with_a_content_without_a_model_alone_once_it_meets_its_error() {
+    reproduce(KnownBug::UnrenderedNeverTakesOver, KnownBugs::NONE).unwrap();
+}
+
+#[test]
+#[ignore = "bug: a child with a 3D Tiles content built without a model keeps its REPLACE parent drawn over the loaded siblings"]
+fn it_should_not_draw_a_replace_parent_over_children_when_one_built_no_model() {
+    reproduce(KnownBug::UnrenderedChildParent, KnownBugs::NONE).unwrap();
+}
+
+#[test]
+#[ignore = "bug: a failed selected 3D Tiles tile drops the drawn tiles under it when a sibling of theirs has a content built without a model"]
+fn it_should_keep_the_drawn_tiles_under_a_failed_selected_tile_beside_a_tile_without_a_model() {
+    reproduce(KnownBug::KeptBesideUnrenderedDropped, KnownBugs::NONE).unwrap();
+}
+
+#[test]
+#[ignore = "bug: a failed selected 3D Tiles tile fetches again the tiles under it that never loaded"]
+fn it_should_not_fetch_again_a_failed_tile_under_a_failed_selected_tile() {
+    reproduce(KnownBug::RefetchFailedUnderFailed, KnownBugs::NONE).unwrap();
 }
 
 #[test]

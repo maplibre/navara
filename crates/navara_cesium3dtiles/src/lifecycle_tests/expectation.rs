@@ -113,7 +113,8 @@ enum Selection {
 /// The inputs of the selection for one layer.
 struct Inputs<'a> {
     camera: (Transform, CameraFrustum),
-    /// Tiles whose request failed for good.
+    /// Tiles that draw nothing for good: a request of theirs failed, or
+    /// every content of theirs was built without a model.
     failed: &'a BTreeSet<&'static str>,
     /// Per selected tile that failed for good, the uppermost tiles under it
     /// that were loaded when it became so.
@@ -122,7 +123,9 @@ struct Inputs<'a> {
 
 /// A tile in view meeting the error is drawn, else its children are (an ADD
 /// tile stays drawn under them); where no child in view has data (each
-/// failed), or no child is in view, the tile is the finest data. A nested
+/// failed), or no child is in view, the tile is the finest data. A tile
+/// whose contents were all built without a model draws nothing like one
+/// that failed, and one with some built without a model draws the others. A nested
 /// tileset's tile is a pass-through. A selected tile that failed is stood
 /// in for by the uppermost loaded tiles in view under it, and draws nothing
 /// else. A tile without content selects like the others and draws nothing,
@@ -209,11 +212,14 @@ pub(super) struct Target {
     pub(super) kept_on_reselect: BTreeSet<&'static str>,
 }
 
-/// A request of `layer` for `tile` that failed for good while `loaded` were
-/// the layer's loaded tiles.
+/// A request of `layer` for the content `content` of `tile` that failed for
+/// good, or that was answered with bytes that build no model where
+/// `no_model`, while `loaded` were the layer's loaded tiles.
 pub(super) struct Failure {
     pub(super) layer: String,
     pub(super) tile: &'static str,
+    pub(super) content: &'static str,
+    pub(super) no_model: bool,
     pub(super) loaded: BTreeSet<&'static str>,
 }
 
@@ -222,6 +228,8 @@ pub(super) struct Failure {
 #[derive(Default)]
 struct LayerHistory {
     failed: BTreeSet<&'static str>,
+    /// The contents built without a model.
+    no_model: BTreeSet<&'static str>,
     kept: BTreeMap<&'static str, BTreeSet<&'static str>>,
     /// The failed tiles that were selected at some point.
     ever_selected_failed: BTreeSet<&'static str>,
@@ -259,17 +267,54 @@ impl Outside {
     }
 
     pub(super) fn fail(&mut self, failure: Failure) {
-        self.layers
-            .entry(failure.layer.clone())
-            .or_default()
-            .failed
-            .insert(failure.tile);
+        let history = self.layers.entry(failure.layer.clone()).or_default();
+        if failure.no_model {
+            history.no_model.insert(failure.content);
+        } else {
+            history.failed.insert(failure.tile);
+        }
         self.update_kept(&failure.layer, &failure.loaded);
     }
 
     /// The tiles whose request of `layer` failed for good.
-    pub(super) fn failed(&self, layer: &str) -> Option<&BTreeSet<&'static str>> {
-        self.layers.get(layer).map(|h| &h.failed)
+    pub(super) fn failed(&self, layer: &str) -> BTreeSet<&'static str> {
+        self.layers
+            .get(layer)
+            .map_or_else(BTreeSet::new, |h| h.failed.clone())
+    }
+
+    /// The tiles of `layer` with a content built without a model, which are
+    /// never reported rendered.
+    pub(super) fn with_no_model(&self, layer: &str) -> BTreeSet<&'static str> {
+        let Some(history) = self.layers.get(layer) else {
+            return BTreeSet::new();
+        };
+        let spec = tileset(self.scene);
+        let mut tiles = BTreeSet::new();
+        for content in &history.no_model {
+            tiles.insert(tile_of(&spec, content));
+        }
+        tiles
+    }
+
+    /// The tiles of `layer` whose contents were all built without a model.
+    pub(super) fn without_model(&self, layer: &str) -> BTreeSet<&'static str> {
+        let Some(history) = self.layers.get(layer) else {
+            return BTreeSet::new();
+        };
+        let spec = tileset(self.scene);
+        let no_failed = LayerHistory {
+            no_model: history.no_model.clone(),
+            ..LayerHistory::default()
+        };
+        draws_nothing(&spec, &no_failed)
+    }
+
+    /// Whether a content of `layer` was built without a model.
+    pub(super) fn has_no_model(&self, layer: &str) -> bool {
+        self.layers
+            .get(layer)
+            .is_some_and(|h| !h.no_model.is_empty())
     }
 
     /// Starts keeping, under each selected tile that has just failed, the
@@ -283,9 +328,10 @@ impl Outside {
             return;
         };
         let mut selected_failed = vec![];
+        let draws_nothing = draws_nothing(&spec, history);
         let inputs = Inputs {
             camera,
-            failed: &history.failed,
+            failed: &draws_nothing,
             kept: &history.kept,
         };
         select(&spec, &inputs, &mut selected_failed);
@@ -321,12 +367,13 @@ impl Outside {
         let history = self.layers.get(layer);
         let none = LayerHistory::default();
         let history = history.unwrap_or(&none);
+        let spec = tileset(self.scene);
+        let draws_nothing = draws_nothing(&spec, history);
         let inputs = Inputs {
             camera: camera_at(self.spot),
-            failed: &history.failed,
+            failed: &draws_nothing,
             kept: &history.kept,
         };
-        let spec = tileset(self.scene);
         let mut selected_failed = vec![];
         let target = match select(&spec, &inputs, &mut selected_failed) {
             Selection::Tiles(tiles) => tiles.into_iter().collect(),
@@ -346,4 +393,35 @@ impl Outside {
             kept_on_reselect,
         }
     }
+}
+
+/// The tile with the content `content`.
+fn tile_of(spec: &Spec, content: &str) -> &'static str {
+    let mut tile = None;
+    for name in spec.names() {
+        if let Some(found) = spec.find(name) {
+            tile = Some(found.name);
+        }
+        if name == content {
+            return tile.unwrap();
+        }
+    }
+    unreachable!("{content} is no content of the tileset")
+}
+
+/// The tiles of a layer that draw nothing for good: a request of theirs
+/// failed, or every content of theirs was built without a model.
+fn draws_nothing(spec: &Spec, history: &LayerHistory) -> BTreeSet<&'static str> {
+    let mut tiles = history.failed.clone();
+    for content in &history.no_model {
+        let tile = spec.find(tile_of(spec, content)).unwrap();
+        if tile
+            .content_names()
+            .iter()
+            .all(|c| history.no_model.contains(c))
+        {
+            tiles.insert(tile.name);
+        }
+    }
+    tiles
 }

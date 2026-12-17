@@ -118,6 +118,8 @@ export type ModelMeshInput = {
   metadata?: string;
   /** The 3D Tiles feature ID sets of the content, as JSON. */
   featureIdSets?: string;
+  /** Whether the engine draws the model; drawn when left out. */
+  active?: boolean;
 };
 
 /** `CONSTANT_RGBA` (`0xRRGGBBAA`, sRGB) as the PNTS base color. */
@@ -302,7 +304,7 @@ export class ModelMesh
 
     if (featureIds.length) this._featureIds = concat(featureIds);
 
-    this.visible = meshMaterial.show ?? true;
+    this.visible = (meshMaterial.show ?? true) && (m.active ?? true);
     this._syncBoundingBoxes(!!meshMaterial.showBoundingBox);
   }
 

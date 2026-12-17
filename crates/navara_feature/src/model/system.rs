@@ -17,7 +17,7 @@ use navara_material::ModelMaterial;
 use navara_math::{Quat, Transform, Vec3};
 
 use navara_feature_component::model::{
-    ModelBin, ModelGeometry, ModelMarker, TileContentMetadata, TileFeatureIdSets,
+    ModelBin, ModelGeometry, ModelInactive, ModelMarker, TileContentMetadata, TileFeatureIdSets,
 };
 
 use navara_geometry::TransferableFloatAttribute;
@@ -44,6 +44,7 @@ pub fn transfer_mesh(
             // For glTF
             // Option<&ModelJson>,
             Option<&DeletedFeatureMarker>,
+            Option<&ModelInactive>,
         ),
         Added<ModelGeometry>,
     >,
@@ -63,6 +64,7 @@ pub fn transfer_mesh(
         adjustment_transform,
         aabb,
         deleted_marker,
+        inactive,
     ) in &mut models
     {
         if deleted_marker.is_some() {
@@ -159,7 +161,7 @@ pub fn transfer_mesh(
                 },
                 aabb,
                 feature_batch_id: feature_batch_id.0,
-                active: true,
+                active: inactive.is_none(),
                 batch_length: global_batch_ids.batch_length,
             },
         ));
@@ -211,5 +213,51 @@ pub fn remove_batched_feature(
 
         buf.remove(&model_bin.handle);
         commands.entity(feature_id).despawn();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bevy_app::{App, Update};
+    use navara_core::CRS;
+
+    use super::*;
+
+    /// Whether the model `transfer_mesh` makes of a geometry spawned with
+    /// `inactive` starts active.
+    fn starts_active(inactive: bool) -> bool {
+        let mut app = App::new();
+        app.init_resource::<FeatureBatchIdMap>()
+            .init_resource::<LayerStore>()
+            .add_systems(Update, transfer_mesh);
+        let mut geometry = app.world_mut().spawn((
+            LayerId("layer".to_string()),
+            FeatureId::default(),
+            FeatureBatchId(0),
+            GlobalBatchIds::default(),
+            ModelGeometry {
+                coords: Vec3::ZERO,
+                crs: CRS::Geocentric,
+            },
+            ModelMaterial::default(),
+        ));
+        if inactive {
+            geometry.insert(ModelInactive);
+        }
+        let geometry = geometry.id();
+        app.update();
+        let renderable = app.world().get::<FeatureId>(geometry).unwrap().0.unwrap();
+        matches!(
+            app.world().get::<RenderableFeature>(renderable),
+            Some(RenderableFeature::Model { active: true, .. })
+        )
+    }
+
+    /// A model whose geometry is marked inactive starts inactive, so the
+    /// frontend builds it hidden; the others start active.
+    #[test]
+    fn it_should_start_a_model_inactive_when_its_geometry_is_marked() {
+        assert!(!starts_active(true));
+        assert!(starts_active(false));
     }
 }

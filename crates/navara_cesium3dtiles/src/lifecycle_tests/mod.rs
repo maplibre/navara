@@ -13,17 +13,21 @@
 //! - `layer.delete()` releases everything the layer holds: a deleted layer
 //!   holds no tile, model, fetch, pool entry, nested tileset, layer store
 //!   entry or buffer.
-//! - Once settled, every visible area is drawn by one level: no drawn tile
-//!   under a drawn REPLACE ancestor. Frames before it settles may break it.
+//! - After every frame, every visible area is drawn by one level: no drawn
+//!   tile under a drawn REPLACE ancestor, also while that ancestor waits for
+//!   the tiles under it.
 //! - After every frame, no model stays active over a hidden content for more
-//!   than one frame.
+//!   than one frame, and a model built for a content kept hidden starts
+//!   inactive.
 //! - The settled drawn tiles equal the selection of [`expectation`], which
 //!   knows only the tileset, the camera spot, the tiles whose request failed
-//!   for good and the tiles loaded (their model reported rendered) under a
-//!   selected tile when it became failed, which stand in for it (observed on
-//!   the app, not computed by it). Not compared under memory pressure, which
+//!   for good, the contents built without a model, and the tiles loaded
+//!   (their models reported rendered) under a selected tile when it became
+//!   failed, which stand in for it (observed on the app, not computed by
+//!   it). A tile whose contents all built no model draws nothing, like one
+//!   that failed. Not compared under memory pressure, which
 //!   coarsens the selection: at the end, or, where a selected tile failed,
-//!   at any time in the case. After every frame, no layer fetches a tile
+//!   at any time while the layer was live. After every frame, no layer fetches a tile
 //!   under one of its selected tiles that failed for good, as the
 //!   expectation had them after the last step (a failure inside a
 //!   multi-frame step counts from the next step on).
@@ -45,12 +49,14 @@
 //!   fetching it. Masked only for a content already outside it in its first
 //!   frame in the pool ([`known_bugs::KnownBug::PooledOutsideTree`]).
 //!
-//! Not checked: that a drawn area stays drawn until the tiles replacing it
-//! are drawn, and that a tile takes over from its ancestor only once its
-//! features are constructed and reported rendered. Both are rules on what
-//! each frame draws, and the per-frame checks here cover resources only:
-//! the expectation models the settled selection, not which tiles may draw
-//! while REPLACE and ADD tiles and nested tilesets hand over.
+//! Not checked by the exploration: that a drawn area stays drawn until the
+//! tiles replacing it are drawn, and that a tile takes over from its
+//! ancestor only once its features are reported rendered, since the
+//! expectation models the settled selection, not which tiles draw while
+//! tiles hand over. The deterministic tests
+//! `it_should_hand_a_replace_tile_over_to_its_children_in_one_frame` and
+//! `it_should_hand_children_over_to_their_replace_tile_in_one_frame` check
+//! both for `c1` and its children.
 //!
 //! The mock frontend answers every fetch it was asked for until an abort
 //! (`data_requester_removed`) reaches it, also after the engine dropped the
@@ -70,8 +76,18 @@
 //! (`it_should_keep_the_lifecycle_invariants_with_a_tile_without_content`),
 //! and a third with `c1` the root of a sparse implicit quadtree whose
 //! subtrees the mock server writes from the scene
-//! (`it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset`), so
-//! that the first keeps the cases of its seed.
+//! (`it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset`), and
+//! another on b3dm contents, `r`, `c1` and `c1a` with two as 3D Tiles 1.1
+//! `contents` lists them ([`scene::TWO_CONTENTS`]), and steps that answer a
+//! content with bytes that build no model
+//! (`it_should_keep_the_lifecycle_invariants_with_two_contents_and_contents_without_a_model`),
+//! so that the first keeps the cases of its seed. In that last one, each
+//! case that fails paths ends on a fresh layer, with the server answering
+//! again and a budget that does not coarsen the selection, with a macro
+//! that leaves a state of those tiles to compare
+//! ([`steps::generate_last_b3dm_steps`]), and the root is ADD in three
+//! cases of four, since under a REPLACE root those states are masked: its
+//! probes met their minimum on 19 of 20 random seeds.
 //!
 //! A case starts cold or after earlier activity ([`exploration::Start`]).
 //! Known bugs are masked by their exact symptom ([`known_bugs::KnownBug`]),
@@ -149,8 +165,8 @@
 //! | No pressure skip | `it_should_not_compare_a_failed_selection_after_memory_pressure` |
 //! | No warm starts / no `ZoomOutOverFailure` / a probe not recorded | probe of that state |
 //! | The expectation counts a content whose model is not reported rendered as loaded | `it_should_keep_no_tile_whose_model_is_not_rendered_under_a_failed_selected_tile` |
-//! | Every case may fail paths | unmask `AddChildRefetch` |
-//! | Each known bug | unmask of that bug |
+//! | Every case may fail paths | probe `settled_over_budget` (with a tile without content), `compared_past_empty` and `compared_implicit` (implicit) |
+//! | Each known bug but `UnrenderedNeverTakesOver` and `KeptBesideUnrenderedDropped` (below) | unmask of that bug |
 //! | The mock never answers `c2.glb` (hidden by a mask on every ADD child) | "not idle once settled" |
 //! | The `MetadataFetchLeak` mask off for layers deleted before their tileset.json loaded | "held after delete" |
 //! | The `LayerStoreReAdd` mask off for a model landing in the delete frame | "held after delete" |
@@ -171,6 +187,17 @@
 //! | Engine: an implicit box takes its x from the y coordinate and its y from the x | "settled off the selection", in the implicit exploration |
 //! | Engine: the bottom of a subtree is one level too deep | "settled off the selection", in the implicit exploration |
 //! | Engine: a deleted layer keeps its subtrees | "held after delete", in the implicit exploration |
+//! | Engine: a REPLACE tile waiting for its children draws the loaded ones too | "drawn twice" |
+//! | Engine: a REPLACE tile waiting for its children draws the culled ones it preloads | "drawn twice" |
+//! | Engine: a REPLACE tile whose content failed hides the tiles under it | "settled off the selection" |
+//! | Engine: a model built for a content kept hidden starts active | "model built visible over a hidden content" |
+//! | Engine: a culled ADD child of a REPLACE tile is released once the tile refined | "settled off the selection" |
+//! | Engine: a drawn REPLACE tile with one of its two contents failed hides the tiles under it (`!all(failed or without a model)`) | "settled off the selection", in the exploration with two contents (`WaitOverFailure`) |
+//! | Engine: a drawn REPLACE tile with one of its two contents built without a model draws the tiles under it too (`!any(failed or without a model)`) | "drawn twice", in the exploration with two contents |
+//! | Engine: a REPLACE tile whose contents all built no model hides the tiles under it | "settled off the selection", in the exploration with two contents (`WaitWithoutModel`) |
+//! | The expectation ignores the contents built without a model | probe `compared_past_no_model` |
+//! | No pressure skip, with the pressure kept per layer | `it_should_not_compare_a_failed_selection_after_memory_pressure` |
+//! | The known leaks keep only the model's buffer, not its batch ids' (b3dm has both) | "held after delete", in the exploration with two contents (seen on the cases before the step weights were set) |
 //!
 //! Not caught at the PR seed: the mock frontend skipping fetches the engine
 //! dropped (the engine aborts every drop in the frame it makes it), the
@@ -186,7 +213,13 @@
 //! sphere's radius (no camera spot puts a box between the two), and
 //! implicit tiles that keep the root's geometric error (every camera spot
 //! draws the same tiles either way; the unit test
-//! `it_should_derive_a_tile_from_the_implicit_root` catches it).
+//! `it_should_derive_a_tile_from_the_implicit_root` catches it), a tile
+//! counted as loaded once one of its two contents is rendered (no case has
+//! one content of a tile under a failed selected tile rendered and the
+//! other not), and the unmask of `UnrenderedNeverTakesOver` or
+//! `KeptBesideUnrenderedDropped` alone (the exploration with two contents
+//! found both with other step weights or seeds; their reproductions fail
+//! unmasked).
 //!
 //! # Retiring a known bug
 //!

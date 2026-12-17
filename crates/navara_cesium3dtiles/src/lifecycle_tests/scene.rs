@@ -36,6 +36,13 @@ pub(super) struct Scene {
     /// A tile whose content is in a format Navara does not read (cmpt).
     /// The exploration has none: its expectation does not model them.
     pub(super) unsupported: Option<&'static str>,
+    /// Every content is a b3dm, which the mock server can answer with bytes
+    /// that build no model ([`super::steps::Step::NoModel`]); else a glb,
+    /// whose parse always builds one.
+    pub(super) b3dm: bool,
+    /// Tiles with a second content, as 3D Tiles 1.1 `contents` lists them:
+    /// the tile's name and the name steps give the second content.
+    pub(super) two_contents: &'static [(&'static str, &'static str)],
 }
 
 impl Scene {
@@ -46,9 +53,16 @@ impl Scene {
             empty: &[],
             implicit: false,
             unsupported: None,
+            b3dm: false,
+            two_contents: &[],
         }
     }
 }
+
+/// The tiles with two contents of [`Scene::two_contents`] in the
+/// exploration with b3dm contents: the REPLACE root, `c1` above `c1`'s
+/// close-up, and `c1a` under it.
+pub(super) const TWO_CONTENTS: &[(&str, &str)] = &[("r", "rx"), ("c1", "c1x"), ("c1a", "c1ax")];
 
 /// Where a tile of the implicit tree is.
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +96,10 @@ pub(super) struct Spec {
     pub(super) empty: bool,
     /// The tile's content is a cmpt, which Navara does not read.
     unsupported: bool,
+    /// The tile's contents are b3dm.
+    b3dm: bool,
+    /// The name of the tile's second content, if it has one.
+    pub(super) second: Option<&'static str>,
     pub(super) children: Vec<Spec>,
     pub(super) implicit: Option<Implicit>,
     /// The center and half axes of a box that is not drawn from `y_km` and
@@ -100,6 +118,8 @@ fn leaf(name: &'static str, y_km: f64) -> Spec {
         nested: false,
         empty: false,
         unsupported: false,
+        b3dm: false,
+        second: None,
         children: vec![],
         implicit: None,
         boxed: None,
@@ -117,6 +137,8 @@ fn mid(name: &'static str, y_km: f64, add: bool, children: Vec<Spec>) -> Spec {
         nested: false,
         empty: false,
         unsupported: false,
+        b3dm: false,
+        second: None,
         children,
         implicit: None,
         boxed: None,
@@ -137,6 +159,8 @@ pub(super) fn tileset(scene: Scene) -> Spec {
         nested: false,
         empty: false,
         unsupported: false,
+        b3dm: false,
+        second: None,
         implicit: None,
         boxed: None,
         children: vec![
@@ -185,6 +209,10 @@ pub(super) fn tileset(scene: Scene) -> Spec {
     if let Some(name) = scene.unsupported {
         root.set_unsupported(name);
     }
+    root.set_b3dm(scene.b3dm);
+    for (name, second) in scene.two_contents {
+        root.set_second(name, second);
+    }
     root
 }
 
@@ -215,6 +243,8 @@ fn implicit_c1(center: Vec3, r: f64) -> Spec {
             nested: placeholder,
             empty,
             unsupported: false,
+            b3dm: false,
+            second: None,
             children,
             implicit: Some(Implicit {
                 level,
@@ -291,8 +321,47 @@ impl Spec {
             }) => format!("c1/subtrees/{level}.{x}.{y}.subtree"),
             Some(Implicit { level, x, y, .. }) => format!("c1/content/{level}/{x}/{y}.glb"),
             None if self.unsupported => format!("{}.cmpt", self.name),
-            None => format!("{}.{}", self.name, if self.nested { "json" } else { "glb" }),
+            None if self.nested => format!("{}.json", self.name),
+            None => format!("{}.{}", self.name, self.format()),
         }
+    }
+
+    fn format(&self) -> &'static str {
+        if self.b3dm { "b3dm" } else { "glb" }
+    }
+
+    /// The URI of the second content, if the tile has one.
+    fn second_uri(&self) -> Option<String> {
+        self.second
+            .map(|second| format!("{second}.{}", self.format()))
+    }
+
+    /// The names of the tile's contents: its own, then its second
+    /// content's.
+    pub(super) fn content_names(&self) -> Vec<&'static str> {
+        let mut names = vec![self.name];
+        names.extend(self.second);
+        names
+    }
+
+    fn set_b3dm(&mut self, b3dm: bool) {
+        self.b3dm = b3dm && self.implicit.is_none();
+        for child in &mut self.children {
+            child.set_b3dm(b3dm);
+        }
+    }
+
+    fn set_second(&mut self, name: &str, second: &'static str) {
+        if self.name == name {
+            self.second = Some(second);
+        }
+        for child in &mut self.children {
+            child.set_second(name, second);
+        }
+    }
+
+    fn has_two_contents(&self) -> bool {
+        self.second.is_some() || self.children.iter().any(Spec::has_two_contents)
     }
 
     fn set_empty(&mut self, name: &str) {
@@ -374,6 +443,8 @@ impl Spec {
                 "availableLevels": 4,
                 "subtrees": { "uri": "c1/subtrees/{level}.{x}.{y}.subtree" },
             });
+        } else if let Some(second) = self.second_uri() {
+            tile["contents"] = json!([{ "uri": self.content_uri() }, { "uri": second }]);
         } else if !self.empty {
             tile["content"] = json!({ "uri": self.content_uri() });
         }
@@ -421,13 +492,25 @@ impl Spec {
         None
     }
 
-    /// The URL of the content of the tile `name`, or of the root
-    /// tileset.json for [`TILESET`].
+    /// The URL of the content of the tile `name`, of the second content
+    /// `name`, or of the root tileset.json for [`TILESET`].
     pub(super) fn url_of(&self, name: &str) -> String {
         if name == TILESET {
             return format!("{HOST}tileset.json");
         }
-        format!("{HOST}{}", self.find(name).unwrap().content_uri())
+        if let Some(tile) = self.find(name) {
+            return format!("{HOST}{}", tile.content_uri());
+        }
+        let uri = self.find_second(name).unwrap().second_uri().unwrap();
+        format!("{HOST}{uri}")
+    }
+
+    /// The tile whose second content is `name`.
+    fn find_second(&self, name: &str) -> Option<&Spec> {
+        if self.second == Some(name) {
+            return Some(self);
+        }
+        self.children.iter().find_map(|c| c.find_second(name))
     }
 
     /// The tile whose content is at `url`; `None` for the root tileset.json.
@@ -435,18 +518,32 @@ impl Spec {
         self.tile_of_content(url.strip_prefix(HOST).unwrap())
     }
 
-    /// The tile whose content is at `uri`, relative to the host.
+    /// The tile one of whose contents is at `uri`, relative to the host.
     pub(super) fn tile_of_content(&self, uri: &str) -> Option<&Spec> {
-        if !self.empty && self.content_uri() == uri {
+        if !self.empty && (self.content_uri() == uri || self.second_uri().is_some_and(|s| s == uri))
+        {
             return Some(self);
         }
         self.children.iter().find_map(|c| c.tile_of_content(uri))
     }
 
-    /// [`TILESET`], then every tile depth first: what a failure step names.
+    /// The name of the content at `url`: its tile's, or its second
+    /// content's; `None` for the root tileset.json.
+    pub(super) fn content_at(&self, url: &str) -> Option<&'static str> {
+        let tile = self.tile_at(url)?;
+        let uri = url.strip_prefix(HOST).unwrap();
+        if tile.second_uri().is_some_and(|s| s == uri) {
+            return tile.second;
+        }
+        Some(tile.name)
+    }
+
+    /// [`TILESET`], then every tile depth first, each followed by its
+    /// second content: what a failure step names.
     pub(super) fn names(&self) -> Vec<&'static str> {
         fn walk(spec: &Spec, out: &mut Vec<&'static str>) {
             out.push(spec.name);
+            out.extend(spec.second);
             for child in &spec.children {
                 walk(child, out);
             }
@@ -456,21 +553,71 @@ impl Spec {
         names
     }
 
+    /// The b3dm contents: the names [`super::steps::Step::NoModel`] picks
+    /// from.
+    pub(super) fn b3dm_names(&self) -> Vec<&'static str> {
+        let mut names = vec![];
+        for name in self.names() {
+            let tile = self.find(name).or_else(|| self.find_second(name));
+            if tile.is_some_and(|t| t.b3dm && !t.nested && !t.empty) {
+                names.push(name);
+            }
+        }
+        names
+    }
+
     /// The payload the mock server returns for `url`.
     pub(super) fn payload(&self, url: &str) -> Vec<u8> {
         let path = url.strip_prefix(HOST).unwrap();
+        let version = if self.has_two_contents() {
+            "1.1"
+        } else {
+            "1.0"
+        };
         if path == "tileset.json" {
-            return tileset_json(self.geometric_error * 2., self);
+            return tileset_json(version, self.geometric_error * 2., self);
         }
         if let Some(name) = path.strip_suffix(".json") {
             let tile = self.find(name).unwrap();
-            return tileset_json(tile.geometric_error, &tile.children[0]);
+            return tileset_json(version, tile.geometric_error, &tile.children[0]);
         }
         if path.ends_with(".subtree") {
             return subtree_bytes(self.tile_of_content(path).unwrap());
         }
+        if path.ends_with(".b3dm") {
+            return b3dm_bytes();
+        }
         vec![0; GLB_BYTES]
     }
+}
+
+/// A b3dm of [`GLB_BYTES`] bytes without features: an empty feature and
+/// batch table around a glb whose JSON chunk holds only the asset, padded.
+fn b3dm_bytes() -> Vec<u8> {
+    const HEADER: usize = 28;
+    let mut chunk = serde_json::to_vec(&json!({ "asset": { "version": "2.0" } })).unwrap();
+    chunk.resize(chunk.len().next_multiple_of(4), b' ');
+    let mut glb = b"glTF".to_vec();
+    glb.extend(2u32.to_le_bytes());
+    glb.extend(((12 + 8 + chunk.len()) as u32).to_le_bytes());
+    glb.extend((chunk.len() as u32).to_le_bytes());
+    glb.extend(0x4E4F_534Au32.to_le_bytes());
+    glb.extend(chunk);
+    let mut feature_table = serde_json::to_vec(&json!({ "BATCH_LENGTH": 0 })).unwrap();
+    feature_table.resize(
+        (HEADER + feature_table.len()).next_multiple_of(8) - HEADER,
+        b' ',
+    );
+    let mut bytes = b"b3dm".to_vec();
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend((GLB_BYTES as u32).to_le_bytes());
+    for len in [feature_table.len(), 0, 0, 0] {
+        bytes.extend((len as u32).to_le_bytes());
+    }
+    bytes.extend(feature_table);
+    bytes.extend(glb);
+    bytes.resize(GLB_BYTES, 0);
+    bytes
 }
 
 /// The binary subtree of the placeholder `placeholder`, its bitstreams
@@ -517,9 +664,9 @@ fn subtree_bytes(placeholder: &Spec) -> Vec<u8> {
     bytes
 }
 
-fn tileset_json(geometric_error: f64, root: &Spec) -> Vec<u8> {
+fn tileset_json(version: &str, geometric_error: f64, root: &Spec) -> Vec<u8> {
     serde_json::to_vec(&json!({
-        "asset": { "version": "1.0" },
+        "asset": { "version": version },
         "geometricError": geometric_error,
         "root": root.tile_json(),
     }))
