@@ -238,10 +238,16 @@ event, whose frontend handler frees the render targets and the atlas before
 the frame's render; a frame whose only event is this one still counts as an
 update. A destroyed tile drops its `UndrawnGpuCost` at once
 (`delete_terrain_mesh`): the frontend frees the drape with the mesh, and the
-handle may already belong to a new mesh. When a mesh being replaced still
-holds the handle's atlas, the frontend cannot free it: the next report
-counts it again, and the free system takes it again on a later update until
-the replaced mesh is torn down.
+handle may already belong to a new mesh. While a mesh being replaced still
+holds the handle's atlas, the frontend reports the drape as drawn
+(`TileMesh.drapeCountsAsDrawn`), so it stays in usage, as it did when
+drapes were freed at once, and the free system leaves it. No render reports
+in that window today: a `TileMesh` start settles in the task that ran it, so
+the frame that replaces a mesh tears the old one down before its render
+(pinned by "tears a replaced mesh down in the tick that replaces it" in
+`web/navara_three/src/mesh/tile/index.test.ts`). With a teardown deferred
+past a frame, an atlas inherited by a mesh destroyed while its init waits
+would count in usage where freeing at once had freed it.
 
 ## In-flight reservations
 

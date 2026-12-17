@@ -599,15 +599,20 @@ again before that, the tile neither allocates nor bakes.
   one and the tiles noted changed, the footprint and whether the frame drew
   the tile, when either differs from what the engine holds. Only the mesh
   registered for the handle reports: a change a replaced mesh makes to the
-  shared atlas is noted on the registered one. Rust's `active` flag cannot
-  stand in for "drawn": a tile outside the frustum stays active.
+  shared atlas is noted on the registered one. While a mesh being replaced
+  still holds the handle's atlas, the registered mesh reports its drape as
+  drawn whether the frame drew it or not (`TileMesh.drapeCountsAsDrawn`),
+  and the replaced mesh's teardown notes the registered one changed. Rust's
+  `active` flag cannot stand in for "drawn": a tile outside the frustum
+  stays active.
 - **Free.** The `terrain_drape_evicted` handler calls `TileMesh.evictDrape`
   on the registered mesh of each listed handle: it disposes the render
   targets (`DrapeResolver.release`) and returns the atlas to the pool
   (`TileTextureCache.releaseAtlas`). The engine now holds 0 bytes for the
-  tile, so the next report states what the tile could not free: the atlas
-  stays while a mesh being replaced still holds the handle's cache entry,
-  since that mesh may still draw with it. A freed tile keeps its
+  tile. It does not list a tile whose atlas a mesh being replaced still
+  holds, as that drape is reported drawn; `releaseAtlas` keeps such an atlas
+  all the same, since that mesh may still draw with it, and the next report
+  states it. A freed tile keeps its
   Rust-resolved slots: its next `onBeforeRender` allocates the render
   targets again, bakes them and repaints the atlas before the draw.
 
