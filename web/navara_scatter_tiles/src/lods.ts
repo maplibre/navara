@@ -207,7 +207,7 @@ function compact(geometry: Geometry) {
     );
   return {
     indices: packed,
-    positions: pick(geometry.positions, 3) as Float32Array,
+    positions: pick(geometry.positions, 3) as Float32Array<ArrayBuffer>,
     normals: pick(geometry.normals, 3),
     uvs: pick(geometry.uvs, 2),
   };
@@ -272,7 +272,7 @@ export async function buildLods(
       if (reduced.indices.length === 0) continue;
       triangles += reduced.indices.length / 3;
       const accessor = (
-        array: Float32Array | Uint32Array,
+        array: Float32Array<ArrayBuffer> | Uint32Array<ArrayBuffer>,
         type: "VEC3" | "VEC2" | "SCALAR",
       ) => doc.createAccessor().setArray(array).setType(type).setBuffer(buffer);
       const prim: Primitive = doc
