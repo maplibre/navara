@@ -66,6 +66,7 @@
     "three-stdlib": "2.36.1"
   },
   "devDependencies": {
+    "@navaramap/scatter-tiles": "workspace:*",
     "@navaramap/three-default-descs": "workspace:*",
     "@navaramap/three-default-plugin": "workspace:*",
     "@navaramap/three-flood-mesh": "workspace:*",

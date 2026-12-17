@@ -14,6 +14,7 @@ import { commonConfig } from "../vite.config.common";
 import { isGalleryExample, toDashUrlName } from "./example/pageNames";
 import { getExamplePages } from "./example-pages";
 import { createMpaPlugin } from "./vite-plugin-mpa";
+import { scatterTilesPlugin } from "./vite-plugin-scatter-tiles";
 
 type PageInfo = {
   name: string;
@@ -173,6 +174,7 @@ export default defineConfig(async (env) => {
         templatePath: resolve(__dirname, "example/template.html"),
         pages: mpaPages,
       }),
+      scatterTilesPlugin(),
       ...(env.mode !== "production" ? [wasm(), topLevelAwait()] : []),
     ],
     define: {

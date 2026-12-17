@@ -470,6 +470,9 @@ importers:
         specifier: 2.36.1
         version: 2.36.1(three@0.187.0)
     devDependencies:
+      '@navaramap/scatter-tiles':
+        specifier: workspace:*
+        version: link:../navara_scatter_tiles
       '@navaramap/three-default-descs':
         specifier: workspace:*
         version: link:../navara_three_default_descs
