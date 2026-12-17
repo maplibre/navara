@@ -136,9 +136,9 @@ slot:
 
 - `numTexturizedVector = floor(maxTextures / 2) − additionalTextures`, so the
   region begins at `texturizedSceneIndexFrom = maxTextures − numTexturizedVector`.
-- One `WebGLRenderTarget` (512×512) per vector slot, kept in the
-  `VectorDrapeResolver`'s render-target pool (lazily sized to the draped-layer
-  count). The bake accumulates each slot's sources into the compositor's ONE
+- One `WebGLRenderTarget` (512×512, color only: no draw into it tests depth)
+  per vector slot, kept in the `VectorDrapeResolver`'s render-target pool
+  (lazily sized to the draped-layer count). The bake accumulates each slot's sources into the compositor's ONE
   shared multisampled target (`DRAPE_BAKE_SAMPLES`× MSAA with a
   depth-stencil buffer for the source clip below — the flat bake shaders have
   no analytic edge AA, so geometric edges are resolved at bake time;
