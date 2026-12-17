@@ -13,11 +13,10 @@
 //!
 //! Mocked edge: the frontend ([`frontend`]), which draws a subset of the
 //! shown meshes per rendered frame (the frustum culling, chosen by the step),
-//! holds an atlas per handle shared by the meshes holding it, settles mesh
-//! inits at once or only at [`Step::Settle`] (a removed mesh waiting for its
-//! init keeps the atlas while a new mesh takes the handle), and reports after
-//! each render. A frame renders when either app's update carried events or
-//! the step asks for it, in both apps.
+//! holds an atlas per handle shared by the meshes holding it, settles every
+//! mesh init in the frame that starts it, and reports after each render. A
+//! frame renders when either app's update carried events or the step asks
+//! for it, in both apps.
 //!
 //! # Rules
 //!
@@ -35,9 +34,10 @@
 //!   undrawn term is the sum of every `UndrawnGpuCost`.
 //! - `noEvictOfDrawn`: the engine never frees the drape of a mesh the latest
 //!   render drew.
-//! - `sharedAtlasRetryBounded`: a drape the frontend cannot free (another
-//!   mesh holds the atlas) is freed again at most [`MAX_RETRIES`] times in a
-//!   row.
+//! - `sharedAtlasRetryBounded`: the engine never frees a drape whose atlas
+//!   another mesh holds, which the frontend could not free: the report counts
+//!   such a drape as drawn (`TileMesh.drapeCountsAsDrawn`), so the model's
+//!   bound on frees in a row is 0 here.
 //! - `freesOldestFirst`, after every update: the handles freed are those
 //!   [`expectation::freed`] computes from what the frontend reported, the
 //!   tiles shown before and after the update, the tiles' distances and the
@@ -48,6 +48,21 @@
 //!
 //! Deep run: `PROPTEST_RNG_SEED=$(date +%s) PROPTEST_CASES=1024 cargo test
 //! -p navara_ecs drape_budget_tests`.
+//!
+//! # Limit
+//!
+//! No teardown waits past a frame: as in production, a mesh's init settles
+//! in the frame that starts it, so the frame that replaces a mesh tears it
+//! down before its render, and no render reports while two meshes hold a
+//! handle's atlas. `web/navara_three/src/mesh/tile/index.test.ts`, "tears a
+//! replaced mesh down in the tick that replaces it", pins that guarantee,
+//! which the report's rule for a shared atlas relies on. With a teardown
+//! deferred past a frame, the two frontends account differently for an
+//! atlas inherited by a mesh destroyed while its init waits: the minimal
+//! case, a load then two terrain resets with the inits pending, breaks
+//! `decisionsMatchToday`. Under the limit no atlas is shared at a render, so
+//! that rule is not reached here; the `TerrainDrapeReport` exploration in
+//! `web/navara_three/src/mesh/tile/drapeReport.test.ts` covers it.
 //!
 //! Not reached here: an in-place re-mesh (the flat globe builds no DEM
 //! meshes); `transfer_mesh_keeps_an_undrawn_drape_out_of_the_swapped_cost`
@@ -74,7 +89,7 @@
 //! | `delete_terrain_mesh` leaves `UndrawnGpuCost` on the `Deleted` mesh | `undrawnWithinBudget` |
 //! | `report_terrain_drapes` takes every tile as undrawn | `ledgerMirrorsFrontend`; `freesOldestFirst`; `noEvictOfDrawn` |
 //! | `MemoryLedger::usage` counts the undrawn bytes | `decisionsMatchToday` |
-//! | The frontend never tears a removed mesh down (mock) | `sharedAtlasRetryBounded` |
+//! | The frontend never tears a removed mesh down (mock) | `decisionsMatchToday` |
 
 mod expectation;
 mod frontend;
@@ -98,9 +113,6 @@ const PR_CASES: u32 = 64;
 const MAX_STEPS: usize = 24;
 /// Of every [`PR_CASES`] cases, how many must reach each [`REACH`] state.
 const MIN_CASES_PER_STATE: usize = 3;
-/// Removed meshes wait for their init at most this many frames.
-const MAX_PENDING_FRAMES: u32 = 4;
-const MAX_RETRIES: u32 = MAX_PENDING_FRAMES + 2;
 
 /// Camera poses over the globe: lng, lat, height, heading, pitch.
 const POSES: [[f64; 5]; 4] = [
@@ -110,12 +122,11 @@ const POSES: [[f64; 5]; 4] = [
     [138.6, 35.4, 300_000., 60., -60.],
 ];
 
-const REACH: [&str; 10] = [
+const REACH: [&str; 9] = [
     "undrawn kept across an update",
     "undrawn freed under a budget",
     "undrawn freed without a budget",
     "drawn again with a kept drape",
-    "freed while another mesh held the atlas",
     "pooled with an undrawn drape",
     "destroyed with an undrawn drape",
     "load gate closed",
@@ -126,12 +137,11 @@ const KEPT: usize = 0;
 const FREED_BUDGET: usize = 1;
 const FREED_NO_BUDGET: usize = 2;
 const REDRAWN: usize = 3;
-const SHARED: usize = 4;
-const POOLED: usize = 5;
-const DESTROYED: usize = 6;
-const GATE: usize = 7;
-const EVICTED: usize = 8;
-const SHOWN_AGAIN: usize = 9;
+const POOLED: usize = 4;
+const DESTROYED: usize = 5;
+const GATE: usize = 6;
+const EVICTED: usize = 7;
+const SHOWN_AGAIN: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -145,20 +155,11 @@ enum Step {
     Budget(Option<u8>),
     /// Draped layers per tile.
     Layers(u8),
-    /// Mesh inits from now on settle at once or only at [`Step::Settle`].
-    SlowInit(bool),
-    /// The pending mesh inits settle.
-    Settle,
     /// A macro for deep states: six frames at the current pose.
     Load { cull: u8 },
     /// An ellipsoid terrain layer is added, or deleted: either resets every
     /// terrain tile, whose meshes are built again in the same update.
     ToggleTerrain,
-    /// A macro for a deep state: with mesh inits pending, the terrain tiles
-    /// are reset twice, so a mesh waiting for its init still holds the
-    /// handle's atlas (allocated by the meshes before it) when the engine
-    /// frees the drape of the mesh that replaced it.
-    ResetWhilePending,
 }
 
 fn generate_step() -> impl Strategy<Value = Step> {
@@ -168,11 +169,8 @@ fn generate_step() -> impl Strategy<Value = Step> {
         1 => Just(Step::Idle),
         2 => prop_oneof![Just(None), (0..8u8).prop_map(Some)].prop_map(Step::Budget),
         1 => (0..3u8).prop_map(Step::Layers),
-        1 => any::<bool>().prop_map(Step::SlowInit),
-        1 => Just(Step::Settle),
         2 => (0..4u8).prop_map(|cull| Step::Load { cull }),
         1 => Just(Step::ToggleTerrain),
-        1 => Just(Step::ResetWhilePending),
     ]
 }
 
@@ -190,7 +188,6 @@ struct Explorer {
     terrain: bool,
     time: f64,
     budget: Option<u64>,
-    pending_frames: u32,
     reach: [bool; REACH.len()],
 }
 
@@ -258,7 +255,6 @@ impl Explorer {
             terrain: false,
             time: 0.,
             budget: None,
-            pending_frames: 0,
             reach: [false; REACH.len()],
         };
         explorer.look(0);
@@ -303,16 +299,6 @@ impl Explorer {
                 }
                 Ok(())
             }
-            Step::SlowInit(slow) => {
-                for side in &mut self.sides {
-                    side.frontend.slow_init = slow;
-                }
-                Ok(())
-            }
-            Step::Settle => {
-                self.settle();
-                Ok(())
-            }
             Step::Load { cull } => {
                 for _ in 0..6 {
                     self.frame(Some(cull))?;
@@ -321,17 +307,6 @@ impl Explorer {
             }
             Step::ToggleTerrain => {
                 self.toggle_terrain();
-                self.frame(Some(0))
-            }
-            Step::ResetWhilePending => {
-                self.frame(Some(0))?;
-                for side in &mut self.sides {
-                    side.frontend.slow_init = true;
-                }
-                self.toggle_terrain();
-                self.frame(Some(0))?;
-                self.toggle_terrain();
-                self.frame(Some(0))?;
                 self.frame(Some(0))
             }
         }
@@ -356,23 +331,9 @@ impl Explorer {
         }
     }
 
-    fn settle(&mut self) {
-        for side in &mut self.sides {
-            let Side { app, frontend } = side;
-            frontend.settle(app);
-        }
-        self.pending_frames = 0;
-    }
-
     /// One frame in both apps: the update, the frontend's handlers, and the
     /// render when an update carried events or `cull` asks for one.
     fn frame(&mut self, cull: Option<u8>) -> Result<(), String> {
-        if self.sides.iter().any(|s| s.frontend.slow_init) {
-            self.pending_frames += 1;
-            if self.pending_frames > MAX_PENDING_FRAMES {
-                self.settle();
-            }
-        }
         self.time += 16.;
         // What the design app's frontend reported undrawn, and whether each
         // mesh was shown before this update.
@@ -508,9 +469,10 @@ impl Explorer {
                     out.evicted_drawn
                 ));
             }
-            if let Some((handle, n)) = out.held_after_evict.iter().find(|(_, n)| *n > MAX_RETRIES) {
+            if !out.held_after_evict.is_empty() {
                 return Err(format!(
-                    "sharedAtlasRetryBounded ({name}): {handle} freed {n} times in a row"
+                    "sharedAtlasRetryBounded ({name}): freed {:?}, whose atlas another mesh holds",
+                    out.held_after_evict
                 ));
             }
             if out.rendered {
@@ -519,7 +481,6 @@ impl Explorer {
             }
         }
         self.reach[REDRAWN] |= outcomes[0].redrawn_retained;
-        self.reach[SHARED] |= !outcomes[0].held_after_evict.is_empty();
         Ok(())
     }
 

@@ -2,11 +2,18 @@
 //! keeps it: the tile meshes (`TileMesh`, the job handler `tileMeshJobHandler`
 //! in `web/navara_three/src/event/tile.ts`), the handle's composite atlas
 //! shared by the meshes holding it (`TileTextureCache`), the drape render
-//! targets, the frame report (`TerrainDrapeReport.flush`) and the handler of
-//! `terrain_drape_evicted` (`processTerrainDrapeEvicted`, `TileMesh.evictDrape`).
+//! targets, the frame report (`TerrainDrapeReport.flush`, which counts a drape
+//! as drawn while a replaced mesh still holds the atlas,
+//! `TileMesh.drapeCountsAsDrawn`) and the handler of `terrain_drape_evicted`
+//! (`processTerrainDrapeEvicted`, `TileMesh.evictDrape`).
 //! A free-at-once frontend also frees the drape of every registered mesh a
 //! rendered frame did not draw, as the frontend did before drapes were kept
 //! (`TileMesh.releaseDrapeGpuMemoryUnlessDrawn`).
+//!
+//! Every mesh init settles in the frame that starts it, so the frame that
+//! removes a mesh tears it down before its render, as a `TileMesh` start does
+//! (`web/navara_three/src/mesh/tile/index.test.ts`, "tears a replaced mesh
+//! down in the tick that replaces it").
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -26,11 +33,6 @@ struct MeshState {
     handle: TileHandle,
     /// Shown (the engine's `Mesh::active`): a frame may draw it.
     visible: bool,
-    /// Its async init has not settled: the prepared report and a teardown
-    /// wait for it.
-    init_pending: bool,
-    /// The engine removed it; the teardown waits for the init.
-    removed: bool,
     /// Bytes of its drape render targets.
     rts: u64,
 }
@@ -41,8 +43,8 @@ pub(super) struct FrameOutcome {
     /// Handles the engine freed that the latest render drew.
     pub evicted_drawn: Vec<TileHandle>,
     /// Handles whose drape the engine freed but whose atlas another mesh
-    /// still holds, with the number of such frees in a row.
-    pub held_after_evict: Vec<(TileHandle, u32)>,
+    /// still holds.
+    pub held_after_evict: Vec<TileHandle>,
     /// A drawn mesh kept its drape from a frame that did not draw it.
     pub redrawn_retained: bool,
     /// The frame rendered.
@@ -55,8 +57,6 @@ pub(super) struct Frontend {
     pub free_at_once: bool,
     /// Draped layers per tile: render targets a drawn mesh holds.
     pub layers: u64,
-    /// Meshes added from now on settle their init only at [`Self::settle`].
-    pub slow_init: bool,
     meshes: BTreeMap<Entity, MeshState>,
     registered: BTreeMap<TileHandle, Entity>,
     /// The handle's atlas entry: the meshes holding it and its bytes.
@@ -68,7 +68,6 @@ pub(super) struct Frontend {
     reported: BTreeMap<Entity, (u64, bool)>,
     /// Per mesh reported undrawn, the frame of the first such report.
     undrawn_since: BTreeMap<Entity, usize>,
-    retries: BTreeMap<TileHandle, u32>,
 }
 
 impl Frontend {
@@ -90,11 +89,19 @@ impl Frontend {
         self.registered.get(&handle).copied()
     }
 
-    /// Bytes the registered mesh of `handle` holds and whether the latest
-    /// render drew it.
+    /// Whether a mesh being replaced still holds the handle's atlas.
+    fn shared(&self, handle: TileHandle) -> bool {
+        self.atlas.get(&handle).is_some_and(|a| a.0 > 1)
+    }
+
+    /// Bytes the registered mesh of `handle` holds and whether they count as
+    /// drawn: the latest render drew it, or a replaced mesh holds the atlas.
     pub(super) fn held(&self, handle: TileHandle) -> Option<(u64, bool)> {
         let entity = self.registered(handle)?;
-        Some((self.bytes(entity), self.drawn_last.contains(&entity)))
+        Some((
+            self.bytes(entity),
+            self.drawn_last.contains(&entity) || self.shared(handle),
+        ))
     }
 
     /// The meshes the engine holds an undrawn drape for, as the frontend
@@ -143,11 +150,8 @@ impl Frontend {
             self.reported.remove(&entity);
             self.undrawn_since.remove(&entity);
             self.changed.insert(entity);
-            let held = self.bytes(entity);
-            let retries = self.retries.entry(handle).or_default();
-            *retries = if held > 0 { *retries + 1 } else { 0 };
-            if held > 0 {
-                out.held_after_evict.push((handle, *retries));
+            if self.bytes(entity) > 0 {
+                out.held_after_evict.push(handle);
             }
         }
 
@@ -163,24 +167,16 @@ impl Frontend {
                 MeshState {
                     handle,
                     visible: false,
-                    init_pending: self.slow_init,
-                    removed: false,
                     rts: 0,
                 },
             );
             self.registered.insert(handle, entity);
             self.atlas.entry(handle).or_insert((0, 0)).0 += 1;
             self.changed.insert(entity);
-            if !self.slow_init {
-                prepared.push(handle);
-            }
+            prepared.push(handle);
         }
         for entity in removed {
-            let Some(mesh) = self.meshes.get_mut(&entity) else {
-                continue;
-            };
-            mesh.removed = true;
-            if !mesh.init_pending {
+            if self.meshes.contains_key(&entity) {
                 self.teardown(entity);
             }
         }
@@ -188,9 +184,6 @@ impl Frontend {
             let Some(mesh) = self.meshes.get_mut(&entity) else {
                 continue;
             };
-            if mesh.removed {
-                continue;
-            }
             mesh.visible = world.get::<Mesh>(entity).is_some_and(|m| m.active);
         }
         for handle in prepared {
@@ -213,26 +206,9 @@ impl Frontend {
         if atlas.0 == 0 {
             self.atlas.remove(&mesh.handle);
         }
-    }
-
-    /// Every pending init settles: the prepared reports go out and the
-    /// removed meshes are torn down.
-    pub(super) fn settle(&mut self, app: &mut crate::App) {
-        let pending: Vec<Entity> = self
-            .meshes
-            .iter()
-            .filter(|(_, m)| m.init_pending)
-            .map(|(e, _)| *e)
-            .collect();
-        for entity in pending {
-            let mesh = self.meshes.get_mut(&entity).unwrap();
-            mesh.init_pending = false;
-            if mesh.removed {
-                self.teardown(entity);
-            } else {
-                let handle = mesh.handle;
-                app.set_tile_mesh_prepared(handle);
-            }
+        // The mesh that replaced this one no longer shares the atlas.
+        if let Some(owner) = self.registered(mesh.handle) {
+            self.changed.insert(owner);
         }
     }
 
@@ -249,7 +225,7 @@ impl Frontend {
         let drawable: Vec<Entity> = self
             .meshes
             .iter()
-            .filter(|(_, m)| m.visible && !m.removed && !culled(m.handle))
+            .filter(|(_, m)| m.visible && !culled(m.handle))
             .map(|(e, _)| *e)
             .collect();
         for entity in drawable {
@@ -315,7 +291,7 @@ impl Frontend {
                 continue;
             }
             let now = self.bytes(entity);
-            let is_drawn = self.drawn.contains(&entity);
+            let is_drawn = self.drawn.contains(&entity) || self.shared(mesh.handle);
             let (prev, prev_drawn) = self.reported.get(&entity).copied().unwrap_or((0, false));
             if now == prev && (now > 0 && is_drawn) == (prev > 0 && prev_drawn) {
                 continue;

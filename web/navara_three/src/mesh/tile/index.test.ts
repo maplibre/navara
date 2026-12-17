@@ -1,4 +1,5 @@
-import type { Globe } from "@navaramap/core";
+import { JobDispatcher, type Globe } from "@navaramap/core";
+import type { Events } from "@navaramap/engine";
 import {
   Box3,
   BoxGeometry,
@@ -13,6 +14,8 @@ import {
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
+import type { EventContext } from "../../event/context";
+import { tileMeshJobHandler } from "../../event/tile";
 import { resolveGBufferOptions } from "../../material/gbufferLayout";
 import { CustomRenderPass } from "../../passes/CustomRenderPass";
 import { TexturizedSceneByTileCoordinates, type Scenes } from "../../scene";
@@ -917,6 +920,87 @@ describe("TileMesh handle registration", () => {
 
     incoming.dispose(ctx.tileMapByHandle);
     expect(ctx.tileMapByHandle.has(1n)).toBe(false);
+  });
+});
+
+describe("TileMesh start timing", () => {
+  /**
+   * The guarantee the drape report's rule for a shared atlas
+   * (`TileMesh.drapeCountsAsDrawn`) relies on: a tile mesh's start settles in
+   * the microtasks of the task that ran it, as `_init` awaits nothing that
+   * settles later, so it is no longer in flight at the next animation frame.
+   * The frame whose events replace the mesh then tears it down in
+   * `JobDispatcher.tick`, before that frame's render, and no render reports a
+   * drape while two meshes hold the handle's atlas. The drape exploration
+   * (`crates/navara_ecs/src/drape_budget_tests`) defers no teardown past a
+   * frame for this reason. A start that waits on a worker, a fetch or a decode
+   * fails here: the outgoing mesh would hold the atlas across renders, where
+   * the rule no longer keeps the budget deciding as with drapes freed at once.
+   */
+  it("tears a replaced mesh down in the tick that replaces it", async () => {
+    const scenes = { globe: new Scene() };
+    const { tile, ctx } = makeTile({ scenes });
+    // The meshes here are the dispatcher's.
+    tile.dispose(ctx.tileMapByHandle);
+    const setTileMeshPrepared = vi.fn();
+    Object.assign(ctx, {
+      meshes: new Map(),
+      uniforms: { terrainExaggeration: { value: [1, 0] } },
+      meshHandler: { setTileMeshPrepared },
+    });
+    // The steps of `createMesh` that read the WASM mesh and material, which
+    // these events leave out; each is synchronous.
+    const steps = TileMesh.prototype as unknown as Record<
+      string,
+      () => unknown
+    >;
+    const spies = [
+      vi.spyOn(steps, "installGeometry").mockImplementation(() => new Box3()),
+      vi
+        .spyOn(steps, "initMaterial")
+        .mockImplementation(() => new MeshBasicMaterial()),
+      vi.spyOn(steps, "setUniforms").mockImplementation(() => undefined),
+      vi
+        .spyOn(steps, "setupTextureFragments")
+        .mockImplementation(() => undefined),
+      vi.spyOn(steps, "setupTextures").mockImplementation(() => undefined),
+    ];
+    const dispatcher = new JobDispatcher();
+    dispatcher.register(tileMeshJobHandler(ctx as unknown as EventContext));
+    const meshAdded = (ind: number) => ({
+      ind,
+      gen: 0,
+      tile_handle: 1n,
+      mesh: { render_order: 0 },
+      material: { texture_fragments: () => [] },
+      globe: { isGeographicTiling: false, free: vi.fn() },
+    });
+    const frame = (added: object[], removed: object[]) =>
+      ({
+        take_mesh_added: () => added,
+        take_mesh_removed: () => removed,
+        take_mesh_updated: () => [],
+      }) as unknown as Events;
+
+    try {
+      dispatcher.tick(frame([meshAdded(1)], []));
+      const outgoing = ctx.tileMapByHandle.get(1n);
+      // The microtask checkpoint after the frame's task; no later task runs.
+      for (let i = 0; i < 100 && dispatcher.inFlight() > 0; i++) {
+        await Promise.resolve();
+      }
+      expect(dispatcher.inFlight()).toBe(0);
+      expect(setTileMeshPrepared).toHaveBeenCalledWith(1n);
+
+      // The next frame's update rebuilt the tile: its tick starts the
+      // incoming mesh and tears the outgoing one down, and its render follows
+      // in the same task.
+      dispatcher.tick(frame([meshAdded(2)], [{ ind: 1, gen: 0 }]));
+      expect(ctx.tileMapByHandle.get(1n)).not.toBe(outgoing);
+      expect(ctx.tileTextureCompositor.isAtlasShared(1n)).toBe(false);
+    } finally {
+      for (const spy of spies) spy.mockRestore();
+    }
   });
 });
 
