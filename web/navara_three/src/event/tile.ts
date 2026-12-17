@@ -86,6 +86,17 @@ export function processTerrainExaggerationUpdated(
   }
 }
 
+/** Free the drapes of the terrain tiles the engine names: it needs their
+ * memory for the budget, and the last rendered frame did not draw them. */
+export function processTerrainDrapeEvicted(
+  ctx: EventContext,
+  handles: BigUint64Array,
+) {
+  for (const handle of handles) {
+    ctx.tileMapByHandle.get(handle)?.evictDrape();
+  }
+}
+
 /** Point the terrain tiles Rust handed new vector drape sources at them. */
 export function processVectorDrapeChanged(
   ctx: EventContext,

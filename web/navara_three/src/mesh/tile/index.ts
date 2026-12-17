@@ -154,16 +154,8 @@ export class TileMesh
   private readonly drapeRtSize: number;
   /** Current `Mesh::fill_quadrants` mask (see `setFillQuadrants`). */
   private fillQuadrants = 0;
-  // Drape footprint (bytes) last reported to the memory ledger, so a report
-  // only crosses the WASM boundary when it actually changes. Starts at 0 to
-  // match the drape term Rust seeds at mesh-attach time.
-  private reportedDrapeGpuBytes = 0;
-  // Whether the frame being rendered drew this tile.
-  private drawnInFrame = false;
   // The camera the tile was last drawn with (see `screenSize`).
   private renderCamera: Camera | undefined;
-  // Whether the tile gave its drape memory back since it was last drawn.
-  private drapeGpuMemoryReleased = false;
   private _waterMaskWaves: WaterWavesRef | undefined;
 
   readonly ctx: EventContext;
@@ -235,7 +227,7 @@ export class TileMesh
       numTexturizedVector: this.numTexturizedVector,
       texturizedSceneIndexFrom: this.texturizedSceneIndexFrom,
       material: () => this.material,
-      reportDrapeGpuBytes: () => this.reportDrapeGpuBytesIfChanged(),
+      reportDrapeGpuBytes: () => this.markDrapeChanged(),
       screenSize: () => this.screenSize(),
     });
 
@@ -249,71 +241,69 @@ export class TileMesh
           drapeRtSize: this.drapeRtSize,
           texturizedSceneIndexFrom: this.texturizedSceneIndexFrom,
           material: () => this.material,
-          reportDrapeGpuBytes: () => this.reportDrapeGpuBytesIfChanged(),
+          reportDrapeGpuBytes: () => this.markDrapeChanged(),
         })
       : new DirectRasterDrapeResolver();
 
     tileMapByHandle.set(handle, this);
     // The atlas shared with the mesh this one replaces may already be
     // allocated.
-    this.reportDrapeGpuBytesIfChanged();
+    this.markDrapeChanged();
 
     this.onBeforeRender = this._onBeforeRender;
     this.onBeforeShadow = this._onBeforeShadow;
     this.onAfterShadow = this._onAfterShadow;
   }
 
-  /**
-   * Report the tile's drape GPU footprint (composite atlas + vector and baked-raster
-   * drape render targets) to the memory ledger when it changed. The atlas counts while
-   * it is allocated, regardless of draping;
-   * it grows by the normal attachment while the tile has hillshade.
-   * The render targets on top of it scale with terrain subdivision past the layers'
-   * maxZoom — a cost per-source-tile accounting cannot see.
-   */
-  private reportDrapeGpuBytesIfChanged() {
-    // Only the mesh currently registered for this position-stable handle may
-    // report. During a terrain mesh replacement the outgoing mesh briefly
-    // coexists with the incoming one, which has already claimed the handle
-    // (constructor's `tileMapByHandle.set`) and been seeded by
-    // `attach_terrain_mesh_cost`. A stray report from the outgoing mesh would
-    // resolve on the Rust side (via `Without<Deleted>`) to the NEW live entity
-    // and overwrite its drape cost — the same hazard the dispose() 0-report
-    // guards against, here on the non-zero path. The two meshes share the
-    // handle's atlas, so a change the outgoing mesh makes to it (a bake that
-    // allocates or reshapes it) is reported by the registered mesh instead.
-    const owner = this.ctx.tileMapByHandle.get(this.handle);
-    if (owner !== this) {
-      owner?.reportDrapeGpuBytesIfChanged();
-      return;
-    }
-    const rtCount =
-      this.vectorDrape.liveRenderTargetCount() +
-      this.rasterDrape.liveRenderTargetCount();
-    const bytes =
-      this.compositor.atlasGpuBytes(this.handle) +
-      rtCount * drapeRtBytes(this.drapeRtSize);
-    if (bytes === this.reportedDrapeGpuBytes) return;
-    this.reportedDrapeGpuBytes = bytes;
-    this.tileHandler.reportDrapeGpuBytes(this.handle, bytes);
+  /** Whether this mesh reports for its handle: a mesh another one replaced
+   * (it may still draw with the shared atlas until its teardown) or a
+   * disposed one does not. */
+  ownsHandle(): boolean {
+    return (
+      !this._disposed && this.ctx.tileMapByHandle.get(this.handle) === this
+    );
   }
 
   /**
-   * Called after each rendered frame. A tile the frame did not draw (hidden,
-   * or outside every camera) frees its drape render targets and composite
-   * atlas; its next render bakes them again.
+   * The tile's drape GPU footprint: the composite atlas (counted while it is
+   * allocated, regardless of draping; it grows by the normal attachment
+   * while the tile has hillshade) plus the vector and baked-raster drape
+   * render targets, which scale with terrain subdivision past the layers'
+   * maxZoom — a cost per-source-tile accounting cannot see.
    */
-  releaseDrapeGpuMemoryUnlessDrawn() {
-    if (this.drawnInFrame) {
-      this.drawnInFrame = false;
-      this.drapeGpuMemoryReleased = false;
-      return;
-    }
-    if (this.drapeGpuMemoryReleased) return;
+  drapeGpuBytes(): number {
+    const rtCount =
+      this.vectorDrape.liveRenderTargetCount() +
+      this.rasterDrape.liveRenderTargetCount();
+    return (
+      this.compositor.atlasGpuBytes(this.handle) +
+      rtCount * drapeRtBytes(this.drapeRtSize)
+    );
+  }
+
+  /**
+   * Has the frame's drape report look at the tile's footprint again. A
+   * change a replaced mesh makes to the shared atlas (a bake that allocates
+   * or reshapes it) is reported by the mesh registered for the handle, as
+   * the engine resolves the handle to that mesh.
+   */
+  private markDrapeChanged() {
+    const owner = this.ctx.tileMapByHandle.get(this.handle);
+    if (owner) this.ctx.terrainDrapeReport.noteChanged(owner);
+  }
+
+  /**
+   * The engine freed the tile's drape (`terrain_drape_evicted`): dispose its
+   * render targets and give the atlas back, unless the mesh this one
+   * replaces still holds it; the drape report then tells the engine what the
+   * tile still holds. The tile keeps its Rust-resolved slots, so its next
+   * render allocates and bakes again without fetching them.
+   */
+  evictDrape() {
     this.vectorDrape.release();
     this.rasterDrape.release();
-    this.drapeGpuMemoryReleased = this.compositor.releaseAtlas(this.handle);
-    this.reportDrapeGpuBytesIfChanged();
+    this.compositor.releaseAtlas(this.handle);
+    this.ctx.terrainDrapeReport.noteFreedByEngine(this);
   }
 
   private _onBeforeRender = (
@@ -322,7 +312,7 @@ export class TileMesh
     camera: Camera,
   ) => {
     if (!this.visible) return;
-    this.drawnInFrame = true;
+    this.ctx.terrainDrapeReport.noteDrawn(this);
     this.renderCamera = camera;
 
     // Drape resolvers (see `drapeResolver.ts`): each refreshes its Rust-resolved
@@ -350,7 +340,7 @@ export class TileMesh
       // main shader's hillshade branch.
       this.computeFeatures().hasHillshade,
     );
-    if (baked) this.reportDrapeGpuBytesIfChanged();
+    if (baked) this.markDrapeChanged();
   };
 
   /** How large the tile is from the camera it is drawn with: its bounding
@@ -1803,23 +1793,17 @@ ${generateTileCommonInjection(maxTextures)}
     // Dispose the drape resolvers' WebGLRenderTargets to free GPU memory
     this.vectorDrape.dispose();
     this.rasterDrape.dispose();
-    // Do NOT report a zero drape cost here. The Rust `TerrainTileGpuCost` /
-    // `TileCost` live on the mesh entity, whose despawn already subtracts the
-    // full cost from the ledger via the component `on_replace` hook — so the
-    // report is redundant on the normal removal path. Worse, on the terrain
-    // mesh-replacement path the old entity is marked `Deleted` while a NEW live
-    // mesh reuses the same position-stable handle, so `reportDrapeGpuBytes(0)`
-    // would resolve (via `Without<Deleted>`) to the NEW entity and wipe the
-    // atlas cost the incoming mesh reported. Leaving accounting to
-    // the entity despawn keeps both paths correct.
-    this.reportedDrapeGpuBytes = 0;
+    // Nothing is reported: the engine dropped the drape with the mesh entity
+    // it removed, and the handle may already belong to a new mesh, which a
+    // report would resolve to.
+    this.ctx.terrainDrapeReport.forget(this);
 
     // Release the watermask DataTexture (one per tile, RedFormat 1×1 or 256×256).
     this.userData.watermask?.texture?.dispose();
     this._waterMaskWaves?.dispose();
 
     // Clean up from tileMapByHandle, unless an incoming mesh replacing this
-    // one has already claimed the handle (see `reportDrapeGpuBytesIfChanged`).
+    // one has already claimed the handle (see `markDrapeChanged`).
     if (tileMapByHandle?.get(this.handle) === this) {
       tileMapByHandle.delete(this.handle);
     }

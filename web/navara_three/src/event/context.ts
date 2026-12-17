@@ -27,6 +27,10 @@ import type { LayersManager } from "../layersManager";
 import { loadSpriteSheetFromUrl } from "../mesh/sprite/billboardAtlasImageLoader";
 import { SpriteCache } from "../mesh/sprite/spriteCache";
 import type { TileMesh } from "../mesh/tile";
+import type {
+  SendTerrainDrapes,
+  TerrainDrapeReport,
+} from "../mesh/tile/drapeReport";
 import type { Scenes, TexturizedSceneByTileCoordinates } from "../scene";
 import type { TextureOptions } from "../textures";
 import type { TileTextureCompositor } from "../tileTexture";
@@ -111,10 +115,9 @@ export type TileHandler = {
    * terrain tile (Geographic terrain only; empty on WebMercator terrain). */
   getRasterTileStates: (handle: bigint) => RasterTileState[] | undefined;
   rasterRevision: () => number;
-  /** Reports a terrain tile's drape render-target GPU footprint (bytes) so the
-   * memory ledger tracks clamp-to-ground vector bakes that scale with terrain
-   * subdivision past the vector `maxZoom`. Pass 0 to release on dispose. */
-  reportDrapeGpuBytes: (handle: bigint, bytes: number) => void;
+  /** Reports terrain tile drapes after a rendered frame (see
+   * `TerrainDrapeReport`). */
+  reportTerrainDrapes: SendTerrainDrapes;
   calcMetersPerTexel: (
     tileHandle: bigint,
     textureZoom: number,
@@ -219,6 +222,7 @@ type EventContextArgs = {
   texturizedSceneByTileCoordinates: TexturizedSceneByTileCoordinates;
   tileTextureCompositor: TileTextureCompositor;
   tileMapByHandle: TileMapByHandle;
+  terrainDrapeReport: TerrainDrapeReport;
   textureOptions: TextureOptions;
   renderFlag: RenderFlag;
   viewEvents: EventHandler<ViewEvents>;
@@ -256,6 +260,8 @@ export class EventContext {
   readonly texturizedSceneByTileCoordinates: TexturizedSceneByTileCoordinates;
   readonly tileTextureCompositor: TileTextureCompositor;
   readonly tileMapByHandle: TileMapByHandle;
+  /** What the terrain tiles' drapes hold, reported after each render. */
+  readonly terrainDrapeReport: TerrainDrapeReport;
   readonly textureOptions: TextureOptions;
   readonly renderFlag: RenderFlag;
   readonly viewEvents: EventHandler<ViewEvents>;
@@ -294,6 +300,7 @@ export class EventContext {
       args.texturizedSceneByTileCoordinates;
     this.tileTextureCompositor = args.tileTextureCompositor;
     this.tileMapByHandle = args.tileMapByHandle;
+    this.terrainDrapeReport = args.terrainDrapeReport;
     this.textureOptions = args.textureOptions;
     this.renderFlag = args.renderFlag;
     this.viewEvents = args.viewEvents;

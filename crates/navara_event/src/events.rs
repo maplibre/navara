@@ -75,6 +75,7 @@ pub struct Events<'a> {
     pub hillshade_canceled: Vec<EntityEvent>,
     pub terrain_exaggeration_updated: Option<TerrainExaggerationUpdated>,
     pub vector_drape_changed: Vec<u64>,
+    pub terrain_drape_evicted: Vec<u64>,
     pub tileset_loaded: Vec<TilesetLoaded>,
     pub tileset_unloaded: Vec<String>,
 }
@@ -234,6 +235,13 @@ impl<'a> Events<'a> {
             is_changed = true;
         }
 
+        // A frame whose only event frees drapes still counts as an update,
+        // so the frontend frees them before the render.
+        if !store.terrain_drape_evicted.is_empty() {
+            events.terrain_drape_evicted = store.terrain_drape_evicted.clone();
+            is_changed = true;
+        }
+
         if !store.tileset_loaded.is_empty() {
             events.tileset_loaded = store.tileset_loaded.clone();
             is_changed = true;
@@ -245,5 +253,24 @@ impl<'a> Events<'a> {
         }
 
         is_changed.then_some(events)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A frame whose only event frees undrawn drapes is a frame with events:
+    /// the frontend runs its handler before that frame's render.
+    #[test]
+    fn terrain_drape_evicted_alone_is_a_change() {
+        let world = World::new();
+        let mut store = EventStore::default();
+        assert!(Events::from_event_store(&world, &store).is_none());
+
+        store.terrain_drape_evicted.push(7);
+
+        let events = Events::from_event_store(&world, &store).expect("events");
+        assert_eq!(events.terrain_drape_evicted, vec![7]);
     }
 }

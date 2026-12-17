@@ -1488,8 +1488,12 @@ type MemoryStats = {
   externalBufferBytes: number;
   // Number of buffers tracked by the buffer store
   bufferCount: number;
-  // Estimated GPU bytes (textures, geometry, render targets)
+  // Estimated GPU bytes (textures, geometry, render targets), undrawnGpuBytes included
   gpuBytesEst: number;
+  // GPU bytes of terrain drapes the last rendered frame did not draw. They are
+  // kept while the budget has room, so a tile drawn again needs no new bake,
+  // and freed first when it has not.
+  undrawnGpuBytes: number;
   // CPU bytes outside the buffer store (chiefly feature-attribute tables)
   externalCpuBytes: number;
   // Reserved bytes for in-flight fetches (released when they land)

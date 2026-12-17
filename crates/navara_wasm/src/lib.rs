@@ -60,6 +60,8 @@ pub struct MemoryStats {
     pub buffer_count: u32,
     #[wasm_bindgen(js_name = gpuBytesEst, readonly)]
     pub gpu_bytes_est: f64,
+    #[wasm_bindgen(js_name = undrawnGpuBytes, readonly)]
+    pub undrawn_gpu_bytes: f64,
     #[wasm_bindgen(js_name = externalCpuBytes, readonly)]
     pub external_cpu_bytes: f64,
     #[wasm_bindgen(js_name = reservedBytes, readonly)]
@@ -627,15 +629,14 @@ impl Core {
         self.app.report_feature_ids(feature_bits, ids)
     }
 
-    /// Reports the drape render-target GPU footprint of a terrain tile (the
-    /// clamp-to-ground vector layers baked onto it), measured on the JS side
-    /// where the render targets are lazily allocated. Scales with terrain
-    /// subdivision past the vector `maxZoom`, which per-vector-tile accounting
-    /// cannot see.
-    #[wasm_bindgen(js_name = reportTerrainDrapeGpuBytes)]
-    pub fn report_terrain_drape_gpu_bytes(&mut self, handle: TileHandle, gpu_bytes: f64) {
-        self.app
-            .report_terrain_drape_gpu_bytes(handle, gpu_bytes as u64);
+    /// Reports, after a rendered frame, the terrain tiles whose drape bytes
+    /// (composite atlas and drape render targets, allocated on the JS side)
+    /// or drawn state changed: per handle, the bytes and whether the frame
+    /// drew the tile (non-zero). An undrawn drape stays out of the budget's
+    /// usage until the engine frees it (`terrain_drape_evicted`).
+    #[wasm_bindgen(js_name = reportTerrainDrapes)]
+    pub fn report_terrain_drapes(&mut self, handles: &[u64], bytes: &[f64], drawn: &[u8]) {
+        self.app.report_terrain_drapes(handles, bytes, drawn);
     }
 
     #[wasm_bindgen(js_name = triggerWorkerTaskCompleted)]
@@ -1325,6 +1326,7 @@ impl Core {
             external_buffer_bytes: s.external_buffer_bytes as f64,
             buffer_count: s.buffer_count,
             gpu_bytes_est: s.gpu_bytes_est as f64,
+            undrawn_gpu_bytes: s.undrawn_gpu_bytes as f64,
             external_cpu_bytes: s.external_cpu_bytes as f64,
             reserved_bytes: s.reserved_bytes as f64,
             fixed_gpu_bytes: s.fixed_gpu_bytes as f64,

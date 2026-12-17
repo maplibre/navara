@@ -38,8 +38,8 @@ export function createTileHandler(deps: TileHandlerDeps): TileHandler {
       return getCore()?.getRasterTileStates(handle);
     },
     rasterRevision: deps.getRasterRevision,
-    reportDrapeGpuBytes: (handle, bytes) => {
-      getCore()?.reportTerrainDrapeGpuBytes(handle, bytes);
+    reportTerrainDrapes: (handles, bytes, drawn) => {
+      getCore()?.reportTerrainDrapes(handles, bytes, drawn);
     },
     calcMetersPerTexel: (tileHandle, textureZoom, textureWidth) => {
       return (

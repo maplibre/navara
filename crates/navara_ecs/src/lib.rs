@@ -51,6 +51,8 @@ use navara_worker::{
 mod app;
 mod batch_property;
 #[cfg(test)]
+mod drape_budget_tests;
+#[cfg(test)]
 mod layer_lifecycle_tests;
 mod memory;
 #[cfg(test)]

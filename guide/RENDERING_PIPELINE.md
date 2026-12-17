@@ -100,9 +100,8 @@ tile in the retention pool) moves into the globe scene's `HiddenTileGroup`
 first update. The group is invisible and skips three's matrix update, so the
 define stamping (section 5), `updateMatrixWorld` and three's render lists
 leave the hidden tiles out, however many the memory budget retains; `traverse`
-still reaches them. Two costs still grow with the pool: moving a tile out of
-the group searches its children (`Object3D.remove`), and
-`releaseDrapeGpuMemoryUnlessDrawn` runs on every tile after each render. A tile
+still reaches them. One cost still grows with the pool: moving a tile out of
+the group searches its children (`Object3D.remove`). A tile
 moves back during the update, so the render of the same frame stamps it and
 updates its matrices before anything draws it.
 

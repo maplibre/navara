@@ -62,6 +62,16 @@ impl Plugin for TilePlugin {
                 PostUpdate,
                 terrain::nodata_system::fill_polar_dem_nodata.after(DataRequesterSet::SendRequests),
             )
+            // After every system that writes usage this frame, so the undrawn
+            // drapes fit under the budget line once the update ends.
+            .add_systems(
+                PostUpdate,
+                tile::undrawn_drape::free_undrawn_drapes
+                    .after(navara_memory::MemoryAccountingSet)
+                    .after(navara_memory::update_sse_pressure)
+                    .after(DataRequesterSet::SendRequests)
+                    .after(terrain::nodata_system::fill_polar_dem_nodata),
+            )
             .add_systems(
                 PreUpdate,
                 (

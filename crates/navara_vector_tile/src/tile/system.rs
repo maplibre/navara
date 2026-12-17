@@ -453,7 +453,7 @@ pub fn transfer_mesh(
 /// both are owned per *terrain* tile (not per vector tile) and scale with
 /// terrain subdivision past the vector `maxZoom`, which per-vector-tile
 /// accounting cannot see. Both are reported from JS against
-/// `TerrainTileGpuCost.drape` (see `report_terrain_drape_gpu_bytes`).
+/// `TerrainTileGpuCost.drape` (see `report_terrain_drapes`).
 ///
 /// What each feature's JS mesh allocates and grows lazily (its batch data
 /// texture, and a billboard's image atlas) is also not charged here; it is

@@ -19,6 +19,8 @@ import { TexturizedSceneByTileCoordinates, type Scenes } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
 import type { CompositeLayer } from "../../tileTexture/types";
 
+import { TerrainDrapeReport, type SendTerrainDrapes } from "./drapeReport";
+
 import { TileMesh } from ".";
 
 // The package barrel pulled in by tile.ts initializes a worker pool at module
@@ -113,7 +115,7 @@ function makeTile({
     }),
   };
   const getVectorTileStates = vi.fn().mockReturnValue([]);
-  const reportDrapeGpuBytes = vi.fn();
+  const reportTerrainDrapes = vi.fn<SendTerrainDrapes>();
 
   const ctx = {
     scenes,
@@ -121,13 +123,13 @@ function makeTile({
     tileTextureCompositor: compositor,
     textureOptions: { maxTextures: 4, additionalTexturesInUse: {} },
     tileMapByHandle: new Map(),
+    terrainDrapeReport: new TerrainDrapeReport(reportTerrainDrapes),
     tileHandler: {
       getVectorTileStates,
       getTile: vi.fn(() => ({
         coords: { x: 0, y: 0, z: level, free: vi.fn() },
         free: vi.fn(),
       })),
-      reportDrapeGpuBytes,
     },
   } as unknown as ConstructorParameters<typeof TileMesh>[0];
 
@@ -152,9 +154,31 @@ function makeTile({
     texturizedScenes,
     renderVectorScenes,
     getVectorTileStates,
-    reportDrapeGpuBytes,
+    reportTerrainDrapes,
     markSourcesChanged,
   };
+}
+
+type DrapeReport = { bytes: number; drawn: boolean };
+
+/** What the engine was told about `handle`'s drape, report by report. */
+function drapeReports(
+  send: ReturnType<typeof vi.fn<SendTerrainDrapes>>,
+  handle = 1n,
+): DrapeReport[] {
+  return send.mock.calls.flatMap(([handles, bytes, drawn]) =>
+    [...handles].flatMap((h, i) =>
+      h === handle ? [{ bytes: bytes[i], drawn: drawn[i] === 1 }] : [],
+    ),
+  );
+}
+
+function lastDrapeReport(
+  send: ReturnType<typeof vi.fn<SendTerrainDrapes>>,
+  handle = 1n,
+): DrapeReport | undefined {
+  const reports = drapeReports(send, handle);
+  return reports[reports.length - 1];
 }
 
 const RT_BYTES = 512 * 512 * 4;
@@ -173,9 +197,9 @@ function renderTargetCount(tile: TileMesh): number {
   ).vectorDrape.liveRenderTargetCount();
 }
 
-/** Invoke the private onBeforeRender hook (args are ignored by the impl). */
-/** Render one frame of `tile`, starting the frame's line re-bake turns
- * first as the view does. */
+/** Render one frame that draws `tile`, as the view does: start the frame's
+ * line re-bake turns, draw (the private onBeforeRender hook, whose args the
+ * impl ignores), then report the drapes. */
 function frame(tile: TileMesh) {
   const t = tile as unknown as {
     _onBeforeRender: () => void;
@@ -183,6 +207,16 @@ function frame(tile: TileMesh) {
   };
   t.compositor.lineRebakes.beginFrame();
   t._onBeforeRender();
+  tile.ctx.terrainDrapeReport.flush();
+}
+
+/** Render one frame that leaves `tile` out (hidden, or outside every camera). */
+function frameWithout(tile: TileMesh) {
+  const t = tile as unknown as {
+    compositor: { lineRebakes: DrapeLineRebakeTurns };
+  };
+  t.compositor.lineRebakes.beginFrame();
+  tile.ctx.terrainDrapeReport.flush();
 }
 
 describe("TileMesh vector bake dirty-gating", () => {
@@ -477,13 +511,13 @@ describe("TileMesh draped line width", () => {
 
 describe("TileMesh drape render-target lazy allocation + accounting", () => {
   it("allocates no render targets and reports nothing while nothing drapes", () => {
-    const { tile, reportDrapeGpuBytes } = makeTile();
+    const { tile, reportTerrainDrapes } = makeTile();
 
     frame(tile);
 
     expect(renderTargetCount(tile)).toBe(0);
     // A tile that never draped reports nothing (its footprint never left 0).
-    expect(reportDrapeGpuBytes).not.toHaveBeenCalled();
+    expect(reportTerrainDrapes).not.toHaveBeenCalled();
   });
 
   it("allocates one render target per draped layer and reports the footprint", () => {
@@ -491,7 +525,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile({ atlasAllocated: true });
 
@@ -502,10 +536,10 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
 
     expect(renderTargetCount(tile)).toBe(1);
     // Footprint = composite atlas + one render target per draped layer.
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + RT_BYTES,
-    );
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES + RT_BYTES,
+      drawn: true,
+    });
 
     // A second draped layer resolves → pool grows to 2, RT footprint doubles.
     texturizedScenes.add(2n, "b", drapedMesh(), 1);
@@ -514,10 +548,10 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     frame(tile);
 
     expect(renderTargetCount(tile)).toBe(2);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + 2 * RT_BYTES,
-    );
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES + 2 * RT_BYTES,
+      drawn: true,
+    });
   });
 
   it("disposes render targets and re-reports when a draped layer vanishes", () => {
@@ -525,7 +559,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile({ atlasAllocated: true });
 
@@ -542,10 +576,10 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     frame(tile);
 
     expect(renderTargetCount(tile)).toBe(1);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + RT_BYTES,
-    );
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES + RT_BYTES,
+      drawn: true,
+    });
   });
 
   it("keeps charging the atlas when the last draped layer vanishes", () => {
@@ -553,7 +587,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile({ atlasAllocated: true });
 
@@ -571,7 +605,10 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     frame(tile);
 
     expect(renderTargetCount(tile)).toBe(0);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES,
+      drawn: true,
+    });
   });
 
   it("tracks the compositor's atlas size for the atlas + drape footprint", () => {
@@ -582,7 +619,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile({ atlasSize: 256, atlasAllocated: true });
 
@@ -592,8 +629,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     frame(tile);
 
     // One draped layer → atlas + one 256² render target, a quarter of 512².
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
+    expect(lastDrapeReport(reportTerrainDrapes)?.bytes).toBe(
       ATLAS_BYTES_SMALL + RT_BYTES_SMALL,
     );
 
@@ -601,7 +637,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     getVectorTileStates.mockReturnValue([]);
     markSourcesChanged();
     frame(tile);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES_SMALL);
+    expect(lastDrapeReport(reportTerrainDrapes)?.bytes).toBe(ATLAS_BYTES_SMALL);
   });
 
   it("frees render targets on dispose without a zero drape report", () => {
@@ -609,7 +645,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile({ atlasAllocated: true });
 
@@ -617,13 +653,13 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     getVectorTileStates.mockReturnValue([state("a", 1n)]);
     markSourcesChanged();
     frame(tile);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
+    expect(lastDrapeReport(reportTerrainDrapes)?.bytes).toBe(
       ATLAS_BYTES + RT_BYTES,
     );
-    const callsBeforeDispose = reportDrapeGpuBytes.mock.calls.length;
+    const callsBeforeDispose = reportTerrainDrapes.mock.calls.length;
 
     tile.dispose();
+    frameWithout(tile);
 
     // Render targets are freed, but dispose must NOT report a zero cost: the
     // handle is position-stable and reused by the replacement mesh entity, so a
@@ -631,7 +667,7 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     // wipe the atlas cost it reported. The despawn of the old entity subtracts
     // the cost from the ledger instead.
     expect(renderTargetCount(tile)).toBe(0);
-    expect(reportDrapeGpuBytes.mock.calls.length).toBe(callsBeforeDispose);
+    expect(reportTerrainDrapes.mock.calls.length).toBe(callsBeforeDispose);
   });
 });
 
@@ -648,64 +684,108 @@ describe("TileMesh drape memory of an undrawn tile", () => {
   it("keeps the render targets and the atlas of a tile the frame drew", () => {
     const { tile, compositor } = drapedTile();
 
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-
     expect(renderTargetCount(tile)).toBe(1);
     expect(compositor.releaseAtlas).not.toHaveBeenCalled();
   });
 
-  it("frees them once a frame leaves the tile out", () => {
-    const { tile, compositor, reportDrapeGpuBytes } = drapedTile();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
+  it("keeps them while frames leave the tile out, reported undrawn once", () => {
+    const { tile, compositor, reportTerrainDrapes } = drapedTile();
 
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
+    frameWithout(tile);
+    frameWithout(tile);
+
+    expect(renderTargetCount(tile)).toBe(1);
+    expect(compositor.releaseAtlas).not.toHaveBeenCalled();
+    expect(drapeReports(reportTerrainDrapes)).toEqual([
+      { bytes: ATLAS_BYTES + RT_BYTES, drawn: true },
+      { bytes: ATLAS_BYTES + RT_BYTES, drawn: false },
+    ]);
+  });
+
+  it("draws again without allocating or baking", () => {
+    const { tile, renderVectorScenes, reportTerrainDrapes } = drapedTile();
+    const rt = (
+      tile as unknown as { vectorDrape: { renderTargets: unknown[] } }
+    ).vectorDrape.renderTargets[0];
+    frameWithout(tile);
+
+    frame(tile);
+
+    expect(
+      (tile as unknown as { vectorDrape: { renderTargets: unknown[] } })
+        .vectorDrape.renderTargets[0],
+    ).toBe(rt);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(1);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES + RT_BYTES,
+      drawn: true,
+    });
+  });
+
+  it("frees them when the engine evicts the drape", () => {
+    const { tile, compositor, reportTerrainDrapes } = drapedTile();
+    frameWithout(tile);
+
+    tile.evictDrape();
+    frameWithout(tile);
 
     expect(renderTargetCount(tile)).toBe(0);
     expect(compositor.releaseAtlas).toHaveBeenCalledWith(1n);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, 0);
+    // The engine already counts 0 bytes for the tile: nothing to report.
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES + RT_BYTES,
+      drawn: false,
+    });
   });
 
-  it("bakes the render targets again on the next render", () => {
-    const { tile, renderVectorScenes, reportDrapeGpuBytes } = drapedTile();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
+  it("bakes the render targets again on the next render after an eviction", () => {
+    const { tile, renderVectorScenes, reportTerrainDrapes } = drapedTile();
+    frameWithout(tile);
+    tile.evictDrape();
+    frameWithout(tile);
 
     frame(tile);
 
     expect(renderTargetCount(tile)).toBe(1);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, RT_BYTES);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: RT_BYTES,
+      drawn: true,
+    });
   });
 
-  it("keeps the handed slots, so the next render fetches none", () => {
+  it("keeps the handed slots, so the render after an eviction fetches none", () => {
     const { tile, getVectorTileStates } = drapedTile();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
+    frameWithout(tile);
+    tile.evictDrape();
 
     frame(tile);
 
     expect(getVectorTileStates).toHaveBeenCalledTimes(1);
   });
 
-  it("releases once, however many frames leave the tile out", () => {
-    const { tile, compositor } = drapedTile();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-
-    expect(compositor.releaseAtlas).toHaveBeenCalledTimes(1);
-  });
-
-  it("asks for the atlas again while the mesh it replaces holds it", () => {
-    const { tile, compositor } = drapedTile();
+  it("reports again the atlas it could not free while the mesh it replaces holds it", () => {
+    const { tile, compositor, reportTerrainDrapes } = makeTile({
+      atlasAllocated: true,
+    });
+    frame(tile);
+    frameWithout(tile);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES,
+      drawn: false,
+    });
+    const reportsBefore = drapeReports(reportTerrainDrapes).length;
     compositor.releaseAtlas.mockReturnValueOnce(false);
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
 
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
-    tile.releaseDrapeGpuMemoryUnlessDrawn();
+    tile.evictDrape();
+    frameWithout(tile);
 
-    expect(compositor.releaseAtlas).toHaveBeenCalledTimes(2);
+    // The engine dropped the drape to 0, but the atlas is still allocated.
+    expect(drapeReports(reportTerrainDrapes).length).toBe(reportsBefore + 1);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES,
+      drawn: false,
+    });
   });
 });
 
@@ -715,7 +795,7 @@ describe("TileMesh composite atlas accounting", () => {
       tile,
       texturizedScenes,
       getVectorTileStates,
-      reportDrapeGpuBytes,
+      reportTerrainDrapes,
       markSourcesChanged,
     } = makeTile();
 
@@ -724,18 +804,22 @@ describe("TileMesh composite atlas accounting", () => {
     markSourcesChanged();
     frame(tile);
 
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, RT_BYTES);
+    expect(lastDrapeReport(reportTerrainDrapes)?.bytes).toBe(RT_BYTES);
   });
 
   it("charges the atlas once the composite pass allocates it", () => {
-    const { tile, compositor, reportDrapeGpuBytes } = makeTile();
-    expect(reportDrapeGpuBytes).not.toHaveBeenCalled();
+    const { tile, compositor, reportTerrainDrapes } = makeTile();
+    frame(tile);
+    expect(reportTerrainDrapes).not.toHaveBeenCalled();
 
     compositor.cache.isDirty.mockReturnValue(true);
     frame(tile);
 
     expect(compositor.runCompositePassIfDirty).toHaveBeenCalledOnce();
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES);
+    expect(lastDrapeReport(reportTerrainDrapes)).toEqual({
+      bytes: ATLAS_BYTES,
+      drawn: true,
+    });
   });
 
   it("bakes the atlas with a normal attachment iff the main shader reads it", () => {
@@ -763,29 +847,31 @@ describe("TileMesh composite atlas accounting", () => {
   });
 
   it("reports an atlas the outgoing mesh bakes through the registered mesh", () => {
-    const { tile, ctx, meshAdded, compositor, reportDrapeGpuBytes } =
+    const { tile, ctx, meshAdded, compositor, reportTerrainDrapes } =
       makeTile();
     // A replacement mesh for the same handle claims it and shares the atlas.
     new TileMesh(ctx, meshAdded);
-    expect(reportDrapeGpuBytes).not.toHaveBeenCalled();
+    frameWithout(tile);
+    expect(reportTerrainDrapes).not.toHaveBeenCalled();
 
-    // The outgoing mesh still renders and bakes the shared atlas.
+    // The outgoing mesh still renders and bakes the shared atlas; the
+    // registered mesh, which the frame did not draw, reports it.
     compositor.cache.isDirty.mockReturnValue(true);
     frame(tile);
 
-    expect(reportDrapeGpuBytes).toHaveBeenCalledExactlyOnceWith(
-      1n,
-      ATLAS_BYTES,
-    );
+    expect(drapeReports(reportTerrainDrapes)).toEqual([
+      { bytes: ATLAS_BYTES, drawn: false },
+    ]);
   });
 
   it("charges an already-allocated atlas on construction", () => {
-    const { reportDrapeGpuBytes } = makeTile({ atlasAllocated: true });
+    const { tile, reportTerrainDrapes } = makeTile({ atlasAllocated: true });
 
-    expect(reportDrapeGpuBytes).toHaveBeenCalledExactlyOnceWith(
-      1n,
-      ATLAS_BYTES,
-    );
+    frameWithout(tile);
+
+    expect(drapeReports(reportTerrainDrapes)).toEqual([
+      { bytes: ATLAS_BYTES, drawn: false },
+    ]);
   });
 });
 

@@ -9,7 +9,8 @@
 //! The crate is split into focused modules, all re-exported at the root so the
 //! public API is a flat `navara_memory::*`:
 //! - [`constants`] — shared memory-policy tuning knobs;
-//! - [`cost`] — the [`TileCost`] component and its retention-pool entry;
+//! - [`cost`] — the [`TileCost`] and [`UndrawnGpuCost`] components and the
+//!   retention-pool entry;
 //! - [`reserve`] — dispatch-time [`ReservedCost`] reservations and the
 //!   per-key adaptive [`ReserveEstimates`] estimator;
 //! - [`ledger`] — the [`MemoryLedger`] resource and JS-supplied [`CostHints`];

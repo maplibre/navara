@@ -152,6 +152,7 @@ export const run = async () => {
     jsBufMB: 0,
     attrMB: 0,
     gpuEstMB: 0,
+    undrawnMB: 0,
     fixedGpuMB: 0,
     reservedMB: 0,
     jsHeapMB: 0,
@@ -204,6 +205,14 @@ export const run = async () => {
     max: 2048,
   });
   pane.addBinding(state, "gpuEstMB", {
+    readonly: true,
+    view: "graph",
+    min: 0,
+    max: 1024,
+  });
+  // The part of gpuEstMB in terrain drapes the last frame did not draw: kept
+  // while the budget has room, freed first when it has not.
+  pane.addBinding(state, "undrawnMB", {
     readonly: true,
     view: "graph",
     min: 0,
@@ -397,6 +406,7 @@ export const run = async () => {
       state.jsBufMB = stats.externalBufferBytes / MB;
       state.attrMB = stats.externalCpuBytes / MB;
       state.gpuEstMB = stats.gpuBytesEst / MB;
+      state.undrawnMB = stats.undrawnGpuBytes / MB;
       state.fixedGpuMB = stats.fixedGpuBytes / MB;
       state.reservedMB = stats.reservedBytes / MB;
       state.bufferCount = stats.bufferCount;

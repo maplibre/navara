@@ -45,6 +45,7 @@ pub struct Events {
     hillshade_canceled: Vec<EntityEvent>,
     terrain_exaggeration_updated: Option<TerrainExaggerationUpdatedEvent>,
     vector_drape_changed: Vec<TileHandle>,
+    terrain_drape_evicted: Vec<TileHandle>,
     tileset_loaded: Vec<TilesetLoadedEvent>,
     /// Layer IDs.
     tileset_unloaded: Vec<String>,
@@ -124,6 +125,9 @@ impl Events {
     }
     pub fn take_vector_drape_changed(&mut self) -> Vec<TileHandle> {
         std::mem::take(&mut self.vector_drape_changed)
+    }
+    pub fn take_terrain_drape_evicted(&mut self) -> Vec<TileHandle> {
+        std::mem::take(&mut self.terrain_drape_evicted)
     }
     pub fn take_tileset_loaded(&mut self) -> Vec<TilesetLoadedEvent> {
         std::mem::take(&mut self.tileset_loaded)
@@ -451,6 +455,7 @@ impl From<navara_event::Events<'_>> for Events {
                 }
             }),
             vector_drape_changed: ev.vector_drape_changed,
+            terrain_drape_evicted: ev.terrain_drape_evicted,
             tileset_loaded: ev
                 .tileset_loaded
                 .into_iter()

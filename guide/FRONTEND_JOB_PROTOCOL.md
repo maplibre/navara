@@ -51,7 +51,10 @@ The kinds are registered in `registerEventHandlers`
 (`web/navara_three/src/event/index.ts`): tile meshes, delegated worker
 tasks, renderable features, texture fragments and data requests as jobs;
 kinds without async work (camera, transforms, `vector_drape_changed`, ...)
-through `registerSync`, which run first in each tick.
+through `registerSync`, which run first in each tick. `terrain_drape_evicted`
+is one of them: the engine decides which terrain drapes to free for the
+memory budget, and the handler frees them before the frame's render (see
+[MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#undrawn-terrain-drapes)).
 
 ## JobDispatcher
 

@@ -1410,8 +1410,12 @@ type MemoryStats = {
   externalBufferBytes: number;
   // バッファストアが追跡するバッファ数
   bufferCount: number;
-  // 推定 GPU バイト数（テクスチャ、ジオメトリ、レンダーターゲット）
+  // 推定 GPU バイト数（テクスチャ、ジオメトリ、レンダーターゲット）。undrawnGpuBytes を含みます
   gpuBytesEst: number;
+  // 直近に描画したフレームが描かなかった地形タイルのドレープの GPU バイト数。
+  // バジェットに余裕がある間は保持され、再び描画するタイルはベイクし直さずに済みます。
+  // 余裕がなくなると最初に解放されます。
+  undrawnGpuBytes: number;
   // バッファストア外の CPU バイト数（主にフィーチャ属性テーブル）
   externalCpuBytes: number;
   // 処理中フェッチの予約バイト数（フェッチ完了時に解放）

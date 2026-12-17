@@ -159,6 +159,7 @@ import {
   type ResolvedGBufferOptions,
 } from "./material";
 import type { TileMesh } from "./mesh/tile";
+import { TerrainDrapeReport } from "./mesh/tile/drapeReport";
 import { RenderPassOrchestrator } from "./orchestrators/RenderPassOrchestrator";
 import {
   CLICK_PIXEL_TOLERANCE,
@@ -419,7 +420,13 @@ export type MemoryStats = {
    * linear memory. Not part of `bufferTotalBytes`. */
   externalBufferBytes: number;
   bufferCount: number;
+  /** Estimated GPU bytes of every tile, `undrawnGpuBytes` included. */
   gpuBytesEst: number;
+  /** Estimated GPU bytes of terrain tile drapes (composite atlases and drape
+   * render targets) the last rendered frame did not draw. They are kept
+   * while the memory budget has room for them, so a tile drawn again needs
+   * no new bake, and freed first when it has not. */
+  undrawnGpuBytes: number;
   externalCpuBytes: number;
   reservedBytes: number;
   /** Estimated GPU bytes of fixed screen-sized allocations (the
@@ -1037,6 +1044,10 @@ export default class ThreeView<
     getCore: () => this._core,
     getRasterRevision: () => this._rasterRevision,
   });
+  private _terrainDrapeReport = new TerrainDrapeReport(
+    (handles, bytes, drawn) =>
+      this._tileHandler.reportTerrainDrapes(handles, bytes, drawn),
+  );
   private _globeHandler: GlobeHandler = {
     getTransparent: () => {
       return this._core?.getGlobeTransparent();
@@ -1699,6 +1710,7 @@ export default class ThreeView<
       externalBufferBytes: stats.externalBufferBytes,
       bufferCount: stats.bufferCount,
       gpuBytesEst: stats.gpuBytesEst,
+      undrawnGpuBytes: stats.undrawnGpuBytes,
       externalCpuBytes: stats.externalCpuBytes,
       reservedBytes: stats.reservedBytes,
       fixedGpuBytes: stats.fixedGpuBytes,
@@ -1924,6 +1936,7 @@ export default class ThreeView<
       texturizedSceneByTileCoordinates: this._texturizedSceneByTileCoordinates,
       tileTextureCompositor: this._tileTextureCompositor,
       tileMapByHandle: this._tileMapByHandle,
+      terrainDrapeReport: this._terrainDrapeReport,
       textureOptions: this._defaultTextureOptions,
       renderFlag: this._renderFlag,
       viewEvents: this,
@@ -2642,9 +2655,7 @@ export default class ThreeView<
     this.renderPassOrchestrator.render();
     this._pickHelper?.renderDebugCanvas();
 
-    for (const tile of this._tileMapByHandle.values()) {
-      tile.releaseDrapeGpuMemoryUnlessDrawn();
-    }
+    this._terrainDrapeReport.flush();
     if (this._tileTextureCompositor.needsLineFrame) {
       this._scheduleLineFrame();
     }

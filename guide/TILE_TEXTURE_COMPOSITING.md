@@ -577,23 +577,39 @@ Dirty reasons are coalesced per tile (`DirtyReason`: `material`,
 changes, and the atlas Textures persist across passes — only `needsUpdate` flips
 when a new bake overwrites them, except when the main material gains or loses
 hillshade and the atlas is swapped (see
-[What the bake produces](#what-the-bake-produces)), or when the tile stops
-being drawn and gives the atlas back (see
-[Undrawn tiles hold no drape memory](#undrawn-tiles-hold-no-drape-memory)).
+[What the bake produces](#what-the-bake-produces)), or when the engine frees
+the drape of a tile no frame draws (see
+[The drape memory of undrawn tiles](#the-drape-memory-of-undrawn-tiles)).
 
-### Undrawn tiles hold no drape memory
+### The drape memory of undrawn tiles
 
-After each rendered frame the view calls
-`TileMesh.releaseDrapeGpuMemoryUnlessDrawn()` on every tile. A tile the frame
-did not draw (hidden, or outside every camera) disposes its resolvers' render
-targets (`DrapeResolver.release`), returns its atlas to the pool
-(`TileTextureCache.releaseAtlas`), and reports the smaller footprint to the
-memory ledger. The atlas stays while the mesh being replaced still holds the
-handle's cache entry, since that mesh may still draw with it. A released tile
-keeps its Rust-resolved slots: its next `onBeforeRender` allocates the render
-targets again, bakes them and repaints the atlas before the draw. Rust's
-`active` flag cannot stand in for "drawn": a tile outside the frustum stays
-active.
+A tile keeps its drape (the resolvers' render targets and the atlas) across
+frames that do not draw it, until the engine frees it: the engine counts an
+undrawn drape apart from the budget's usage and frees the oldest first when
+the budget needs the room (see
+[MEMORY_MANAGEMENT.md](MEMORY_MANAGEMENT.md#undrawn-terrain-drapes)). Drawn
+again before that, the tile neither allocates nor bakes.
+
+- **Report.** `onBeforeRender` notes the tile drawn in the view's
+  `TerrainDrapeReport`, and every change to a tile's footprint (a bake that
+  allocates the atlas, a resolver that grows or shrinks its render targets,
+  a new mesh sharing the handle's atlas) notes it changed. After each
+  rendered frame `TerrainDrapeReport.flush` makes one `Core.reportTerrainDrapes`
+  call carrying, for the tiles drawn in this frame or the previous rendered
+  one and the tiles noted changed, the footprint and whether the frame drew
+  the tile, when either differs from what the engine holds. Only the mesh
+  registered for the handle reports: a change a replaced mesh makes to the
+  shared atlas is noted on the registered one. Rust's `active` flag cannot
+  stand in for "drawn": a tile outside the frustum stays active.
+- **Free.** The `terrain_drape_evicted` handler calls `TileMesh.evictDrape`
+  on the registered mesh of each listed handle: it disposes the render
+  targets (`DrapeResolver.release`) and returns the atlas to the pool
+  (`TileTextureCache.releaseAtlas`). The engine now holds 0 bytes for the
+  tile, so the next report states what the tile could not free: the atlas
+  stays while a mesh being replaced still holds the handle's cache entry,
+  since that mesh may still draw with it. A freed tile keeps its
+  Rust-resolved slots: its next `onBeforeRender` allocates the render
+  targets again, bakes them and repaints the atlas before the draw.
 
 ## Quantized-mesh and watermask
 

@@ -136,6 +136,13 @@ pub struct MemoryLedger {
     pub fixed_gpu_bytes: u64,
     /// Cumulative number of tiles evicted by budget enforcement (stats).
     pub evicted_count: u64,
+    /// Sum of every live [`UndrawnGpuCost`](crate::UndrawnGpuCost): GPU bytes
+    /// of tiles the last rendered frame did not draw, maintained by its
+    /// component hooks. Not part of [`Self::usage`] or [`Self::hard_usage`],
+    /// so eviction, the load gate and the pressure controller see what they
+    /// would if the frontend freed those bytes at once; the engine frees them
+    /// down to [`Self::undrawn_excess`] instead.
+    pub undrawn_gpu_bytes: u64,
 }
 
 impl Default for MemoryLedger {
@@ -154,6 +161,7 @@ impl Default for MemoryLedger {
             cost_hints: CostHints::default(),
             fixed_gpu_bytes: 0,
             evicted_count: 0,
+            undrawn_gpu_bytes: 0,
         }
     }
 }
@@ -175,6 +183,33 @@ impl MemoryLedger {
             cost.gpu_est
         );
         self.gpu_bytes_est = self.gpu_bytes_est.saturating_sub(cost.gpu_est);
+    }
+
+    pub fn add_undrawn(&mut self, bytes: u64) {
+        self.undrawn_gpu_bytes += bytes;
+    }
+
+    pub fn sub_undrawn(&mut self, bytes: u64) {
+        debug_assert!(
+            self.undrawn_gpu_bytes >= bytes,
+            "undrawn_gpu_bytes underflow: {} - {}",
+            self.undrawn_gpu_bytes,
+            bytes
+        );
+        self.undrawn_gpu_bytes = self.undrawn_gpu_bytes.saturating_sub(bytes);
+    }
+
+    /// How many of the [`Self::undrawn_gpu_bytes`] to free now, given
+    /// [`Self::usage`]: what `usage + undrawn` exceeds the budget by, at most
+    /// all of them; all of them without a budget.
+    pub fn undrawn_excess(&self, usage: u64) -> u64 {
+        match self.budget_bytes {
+            Some(budget) => usage
+                .saturating_add(self.undrawn_gpu_bytes)
+                .saturating_sub(budget)
+                .min(self.undrawn_gpu_bytes),
+            None => self.undrawn_gpu_bytes,
+        }
     }
 
     /// Current total usage: exact `BufferStore` CPU bytes + externally
@@ -381,6 +416,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(over.hard_usage(0), 0);
+    }
+
+    #[test]
+    fn undrawn_bytes_stay_out_of_usage_and_hard_usage() {
+        let ledger = MemoryLedger {
+            gpu_bytes_est: 100,
+            undrawn_gpu_bytes: 900,
+            ..Default::default()
+        };
+        assert_eq!(ledger.usage(50), 150);
+        assert_eq!(ledger.hard_usage(50), 150);
+    }
+
+    #[test]
+    fn undrawn_excess_is_what_usage_plus_undrawn_exceeds_the_budget_by() {
+        let ledger = MemoryLedger {
+            budget_bytes: Some(1000),
+            undrawn_gpu_bytes: 300,
+            ..Default::default()
+        };
+        // Down to the budget line, not the hysteresis target.
+        assert_eq!(ledger.undrawn_excess(600), 0);
+        assert_eq!(ledger.undrawn_excess(700), 0);
+        assert_eq!(ledger.undrawn_excess(750), 50);
+        // Usage alone over the budget: every undrawn byte, no more.
+        assert_eq!(ledger.undrawn_excess(1200), 300);
+        // No budget: every undrawn byte.
+        let unbudgeted = MemoryLedger {
+            undrawn_gpu_bytes: 300,
+            ..Default::default()
+        };
+        assert_eq!(unbudgeted.undrawn_excess(0), 300);
     }
 
     #[test]

@@ -6,7 +6,9 @@ use navara_buffer_store::BufferStore;
 use navara_cesium3dtiles::ModelContentIndex;
 use navara_feature_component::render::RenderableFeature;
 use navara_fog::{DynamicSse, DynamicSseConfig, Fog, LodFogConfig};
-use navara_memory::{MemoryLedger, TileCost};
+use navara_frame::FrameManager;
+use navara_memory::{MemoryLedger, TileCost, UndrawnGpuCost};
+use navara_tile::tile::undrawn_drape::TerrainCosts;
 use navara_tile_component::{TerrainTileGpuCost, TileHandle};
 use navara_vector_tile::{OwningVectorTile, VectorTileGpuCost};
 
@@ -24,7 +26,12 @@ pub struct MemoryStatsData {
     /// the JS `InMemoryBufferStore`, not in WASM linear memory.
     pub external_buffer_bytes: u64,
     pub buffer_count: u32,
+    /// Every tile's GPU estimate, [`Self::undrawn_gpu_bytes`] included.
     pub gpu_bytes_est: u64,
+    /// GPU bytes of terrain drapes the last rendered frame did not draw,
+    /// which the engine frees first when the budget is tight
+    /// ([`MemoryLedger::undrawn_gpu_bytes`]).
+    pub undrawn_gpu_bytes: u64,
     /// CPU bytes held outside `BufferStore` (attribute tables); dominant for
     /// attribute-rich data like Overture.
     pub external_cpu_bytes: u64,
@@ -135,40 +142,41 @@ impl App {
         }
     }
 
-    /// Updates a terrain tile's drape GPU footprint, measured on the JS side
-    /// where the `WebGLRenderTarget`s are lazily allocated (the composite atlas
-    /// once the tile is rendered, plus one per live clamp-to-ground vector
-    /// layer draped onto this tile). Preserves the
-    /// mesh geometry estimate and re-derives `TileCost.gpu_est = geometry +
-    /// drape`, so the memory ledger tracks drape memory that scales with terrain
-    /// subdivision past the vector `maxZoom`. No-op if the tile was already
-    /// evicted before the report arrived.
-    pub fn report_terrain_drape_gpu_bytes(&mut self, handle: TileHandle, gpu_bytes: u64) {
+    /// Takes the frontend's report of terrain tile drapes after a rendered
+    /// frame: per tile handle, the drape bytes it holds (the composite atlas
+    /// and the drape render targets, allocated on the JS side) and whether the
+    /// frame drew it (`drawn[i] != 0`). A drawn drape counts in the mesh's
+    /// `TileCost` next to its geometry; an undrawn one in its
+    /// [`UndrawnGpuCost`], undrawn since the frame of the first report that
+    /// found it undrawn (see [`TerrainCosts`]). A handle whose tile is gone is
+    /// skipped.
+    pub fn report_terrain_drapes(&mut self, handles: &[TileHandle], bytes: &[f64], drawn: &[u8]) {
+        debug_assert!(handles.len() == bytes.len() && handles.len() == drawn.len());
         let world = self.app.world_mut();
-        // Resolved through the tile cache: a destroyed tile's entry is gone,
-        // so the report never lands on a mesh marked `Deleted` (deferred
-        // despawn) while a new mesh reuses the same position-stable handle.
-        let Some(entity) = world
-            .get_resource::<navara_tile::tile::tile_cache_manager::TileCacheManager>()
-            .and_then(|tc| tc.rendered_tile_caches.get(&handle))
-            .and_then(|cache| cache.mesh_entity)
-        else {
-            return;
-        };
-        let mut cost = world
-            .get::<TerrainTileGpuCost>(entity)
-            .copied()
-            .unwrap_or_default();
-        cost.drape = gpu_bytes;
-        // Re-inserting TileCost fires on_discard (subtract old) then on_insert
-        // (add new), so the ledger auto-corrects.
-        world.entity_mut(entity).insert((
-            cost,
-            TileCost {
-                cpu: 0,
-                gpu_est: cost.total(),
-            },
-        ));
+        let frame = world.resource::<FrameManager>().rendered_frame();
+        for ((&handle, &bytes), &drawn) in handles.iter().zip(bytes).zip(drawn) {
+            // Resolved through the tile cache: a destroyed tile's entry is
+            // gone, so the report never lands on a mesh marked `Deleted`
+            // (deferred despawn) while a new mesh reuses the same
+            // position-stable handle.
+            let Some(entity) = world
+                .get_resource::<navara_tile::tile::tile_cache_manager::TileCacheManager>()
+                .and_then(|tc| tc.rendered_tile_caches.get(&handle))
+                .and_then(|cache| cache.mesh_entity)
+            else {
+                continue;
+            };
+            let geometry = world
+                .get::<TerrainTileGpuCost>(entity)
+                .map_or(0, |cost| cost.geometry);
+            let undrawn_since = (drawn == 0).then(|| {
+                world
+                    .get::<UndrawnGpuCost>(entity)
+                    .map_or(frame, |cost| cost.since)
+            });
+            TerrainCosts::new(geometry, bytes as u64, undrawn_since)
+                .insert_now(&mut world.entity_mut(entity));
+        }
     }
 
     /// Updates the LOD fog parameters (distance-based SSE relaxation used by
@@ -328,7 +336,10 @@ impl App {
             buffer_total_bytes: (store.total_bytes() - store.external_bytes()) as u64,
             external_buffer_bytes: store.external_bytes() as u64,
             buffer_count: store.len() as u32,
-            gpu_bytes_est: ledger.map(|l| l.gpu_bytes_est).unwrap_or(0),
+            gpu_bytes_est: ledger
+                .map(|l| l.gpu_bytes_est + l.undrawn_gpu_bytes)
+                .unwrap_or(0),
+            undrawn_gpu_bytes: ledger.map(|l| l.undrawn_gpu_bytes).unwrap_or(0),
             external_cpu_bytes: ledger.map(|l| l.external_cpu_bytes).unwrap_or(0),
             reserved_bytes: ledger.map(|l| l.reserved_bytes).unwrap_or(0),
             fixed_gpu_bytes: ledger.map(|l| l.fixed_gpu_bytes).unwrap_or(0),
@@ -720,7 +731,7 @@ mod report_vector_feature_bytes_tests {
 }
 
 #[cfg(test)]
-mod report_terrain_drape_gpu_bytes_tests {
+mod report_terrain_drapes_tests {
     use super::*;
     use navara_component::Deleted;
     use navara_tile::tile::tile_cache_manager::{RenderedTileCache, TileCacheManager};
@@ -746,67 +757,128 @@ mod report_terrain_drape_gpu_bytes_tests {
             );
     }
 
-    #[test]
-    fn adds_drape_to_geometry_and_corrects_ledger() {
-        let mut app = App::new();
-        app.update(0.);
+    /// A terrain mesh with a geometry-only cost, as `attach_terrain_mesh_cost`
+    /// leaves it, registered for `handle`.
+    fn spawn_mesh(app: &mut App, handle: TileHandle, geometry: u64) -> Entity {
         let world = app.app.world_mut();
-
-        // A terrain mesh tile with a geometry-only cost, keyed by its handle.
-        let handle: TileHandle = 42;
         let mesh = world
             .spawn((
                 TileMeshMarker {
                     handle,
                     ready_parent_tile_handle: None,
                 },
-                TerrainTileGpuCost {
-                    geometry: 1000,
-                    drape: 0,
-                },
+                TerrainTileGpuCost { geometry, drape: 0 },
                 TileCost {
                     cpu: 0,
-                    gpu_est: 1000,
+                    gpu_est: geometry,
                 },
             ))
             .id();
         register_mesh(world, handle, mesh);
-        assert_eq!(
-            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
-            1000
-        );
+        mesh
+    }
 
-        // JS reports the drape render-target footprint.
-        app.report_terrain_drape_gpu_bytes(handle, 500);
+    fn frame(app: &App) -> usize {
+        app.app.world().resource::<FrameManager>().rendered_frame()
+    }
 
-        let cost = app
-            .app
-            .world_mut()
-            .query::<&TileCost>()
-            .iter(app.app.world())
-            .next()
-            .copied()
-            .unwrap();
-        assert_eq!(cost.gpu_est, 1500);
-        assert_eq!(
-            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
-            1500
-        );
+    fn ledger(app: &App) -> (u64, u64) {
+        let ledger = app.app.world().resource::<MemoryLedger>();
+        (ledger.gpu_bytes_est, ledger.undrawn_gpu_bytes)
+    }
+
+    #[test]
+    fn a_drawn_drape_adds_to_the_geometry() {
+        let mut app = App::new();
+        app.update(0.);
+        let mesh = spawn_mesh(&mut app, 42, 1000);
+        assert_eq!(ledger(&app), (1000, 0));
+
+        app.report_terrain_drapes(&[42], &[500.], &[1]);
+
+        let world = app.app.world();
+        assert_eq!(world.get::<TileCost>(mesh).unwrap().gpu_est, 1500);
+        assert_eq!(world.get::<TerrainTileGpuCost>(mesh).unwrap().drape, 500);
+        assert!(world.get::<UndrawnGpuCost>(mesh).is_none());
+        assert_eq!(ledger(&app), (1500, 0));
 
         // A later report replaces (not accumulates) the drape term.
-        app.report_terrain_drape_gpu_bytes(handle, 200);
+        app.report_terrain_drapes(&[42], &[200.], &[1]);
+        assert_eq!(ledger(&app), (1200, 0));
+    }
+
+    #[test]
+    fn an_undrawn_drape_counts_beside_usage_since_its_first_undrawn_report() {
+        let mut app = App::new();
+        // Room for every drape: the engine frees none across the updates.
+        app.set_cache_bytes(Some(1e12));
+        app.update(0.);
+        let mesh = spawn_mesh(&mut app, 42, 1000);
+        app.report_terrain_drapes(&[42], &[500.], &[1]);
+        let first = frame(&app);
+
+        app.report_terrain_drapes(&[42], &[500.], &[0]);
+
+        let world = app.app.world();
+        assert_eq!(world.get::<TileCost>(mesh).unwrap().gpu_est, 1000);
+        assert_eq!(world.get::<TerrainTileGpuCost>(mesh).unwrap().drape, 500);
+        let undrawn = *world.get::<UndrawnGpuCost>(mesh).unwrap();
+        assert_eq!((undrawn.bytes, undrawn.since), (500, first));
+        assert_eq!(ledger(&app), (1000, 500));
+
+        // Undrawn again a frame later, with fewer bytes: still undrawn since
+        // the first report.
+        app.update(16.);
+        assert_ne!(frame(&app), first);
+        app.report_terrain_drapes(&[42], &[300.], &[0]);
+        let undrawn = *app.app.world().get::<UndrawnGpuCost>(mesh).unwrap();
+        assert_eq!((undrawn.bytes, undrawn.since), (300, first));
+        assert_eq!(ledger(&app), (1000, 300));
+
+        // Drawn again: the drape returns to the tile's cost.
+        app.report_terrain_drapes(&[42], &[300.], &[1]);
+        assert!(app.app.world().get::<UndrawnGpuCost>(mesh).is_none());
+        assert_eq!(ledger(&app), (1300, 0));
+
+        // Undrawn after being drawn: undrawn since this report's frame.
+        app.update(32.);
+        let later = frame(&app);
+        app.report_terrain_drapes(&[42], &[300.], &[0]);
         assert_eq!(
-            app.app.world().resource::<MemoryLedger>().gpu_bytes_est,
-            1200
+            app.app.world().get::<UndrawnGpuCost>(mesh).unwrap().since,
+            later
         );
+
+        // An undrawn tile that holds nothing has nothing undrawn.
+        app.report_terrain_drapes(&[42], &[0.], &[0]);
+        assert!(app.app.world().get::<UndrawnGpuCost>(mesh).is_none());
+        assert_eq!(ledger(&app), (1000, 0));
+    }
+
+    #[test]
+    fn one_report_carries_several_tiles() {
+        let mut app = App::new();
+        app.update(0.);
+        let drawn = spawn_mesh(&mut app, 1, 100);
+        let undrawn = spawn_mesh(&mut app, 2, 100);
+
+        app.report_terrain_drapes(&[1, 2], &[10., 20.], &[1, 0]);
+
+        let world = app.app.world();
+        assert_eq!(world.get::<TileCost>(drawn).unwrap().gpu_est, 110);
+        assert_eq!(world.get::<TileCost>(undrawn).unwrap().gpu_est, 100);
+        assert_eq!(ledger(&app), (210, 20));
     }
 
     #[test]
     fn unknown_handle_is_a_noop() {
         let mut app = App::new();
         app.update(0.);
-        // A handle with no matching terrain tile must not panic.
-        app.report_terrain_drape_gpu_bytes(999, 500);
+        let mesh = spawn_mesh(&mut app, 1, 100);
+        // A handle with no terrain tile is skipped; the others still land.
+        app.report_terrain_drapes(&[999, 1], &[500., 10.], &[0, 1]);
+        assert_eq!(app.app.world().get::<TileCost>(mesh).unwrap().gpu_est, 110);
+        assert_eq!(ledger(&app), (110, 0));
     }
 
     #[test]
@@ -836,36 +908,29 @@ mod report_terrain_drape_gpu_bytes_tests {
                 Deleted,
             ))
             .id();
-        let live_mesh = world
-            .spawn((
-                TileMeshMarker {
-                    handle,
-                    ready_parent_tile_handle: None,
-                },
-                TerrainTileGpuCost {
-                    geometry: 2000,
-                    drape: 0,
-                },
-                TileCost {
-                    cpu: 0,
-                    gpu_est: 2000,
-                },
-            ))
-            .id();
-        register_mesh(world, handle, live_mesh);
+        let live_mesh = spawn_mesh(&mut app, handle, 2000);
 
-        app.report_terrain_drape_gpu_bytes(handle, 500);
+        app.report_terrain_drapes(&[handle], &[500.], &[0]);
 
         // The drape lands on the live tile; the deleted one is untouched.
-        let live_cost = app.app.world().get::<TileCost>(live_mesh).copied().unwrap();
-        assert_eq!(live_cost.gpu_est, 2500);
-        let deleted_cost = app
-            .app
-            .world()
-            .get::<TileCost>(deleted_mesh)
-            .copied()
-            .unwrap();
-        assert_eq!(deleted_cost.gpu_est, 1000);
+        let world = app.app.world();
+        assert_eq!(world.get::<UndrawnGpuCost>(live_mesh).unwrap().bytes, 500);
+        assert!(world.get::<UndrawnGpuCost>(deleted_mesh).is_none());
+        assert_eq!(world.get::<TileCost>(deleted_mesh).unwrap().gpu_est, 1000);
+    }
+
+    #[test]
+    fn memory_stats_counts_undrawn_drapes_in_the_gpu_estimate() {
+        let mut app = App::new();
+        app.update(0.);
+        spawn_mesh(&mut app, 1, 100);
+        spawn_mesh(&mut app, 2, 100);
+
+        app.report_terrain_drapes(&[1, 2], &[10., 20.], &[1, 0]);
+
+        let stats = app.memory_stats().unwrap();
+        assert_eq!(stats.gpu_bytes_est, 230);
+        assert_eq!(stats.undrawn_gpu_bytes, 20);
     }
 }
 

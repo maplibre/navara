@@ -24,6 +24,7 @@ import {
 import { textureFragmentJobHandler } from "./textureFragment";
 import {
   processMeshGeometryReplaced,
+  processTerrainDrapeEvicted,
   processTerrainExaggerationUpdated,
   processVectorDrapeChanged,
   tileMeshJobHandler,
@@ -90,6 +91,11 @@ export function registerEventHandlers(ctx: EventContext): {
   );
   dispatcher.registerSync("vector_drape_changed", (handles) =>
     processVectorDrapeChanged(ctx, handles),
+  );
+  // Before the render, so a freed drape is baked again if the frame draws
+  // the tile.
+  dispatcher.registerSync("terrain_drape_evicted", (handles) =>
+    processTerrainDrapeEvicted(ctx, handles),
   );
   // Before `tileset_loaded`: a reload's new tileset must not be cleared.
   dispatcher.registerSync("tileset_unloaded", (layerId) => {

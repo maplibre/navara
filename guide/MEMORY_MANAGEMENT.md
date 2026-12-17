@@ -75,6 +75,7 @@ per-tile estimates that are corrected by JS-side measurements:
 | `gpu_bytes_est` | sum of per-tile `TileCost::gpu_est` components | estimated, JS-corrected (below) |
 | `fixed_gpu_bytes` | the fixed, screen-sized render-target stack (postprocessing ping-pong buffers, gbuffer MRT attachments, depth textures) — estimated by walking the composer/pass render targets on the JS side (`estimateFixedGpuBytes`, `web/navara_three`) and reported via `Core.setFixedGpuBytes` on init, resize, pass-list changes, and a ~120-frame resync (GL allocates targets lazily during rendering) | estimated (nominal texture-format byte sizes); only GL-allocated targets are counted — never-exercised targets (e.g. a render-to-screen `CopyPass`'s internal buffer) hold no memory. Unlike tiles it is not evictable — it shrinks only with the drawing buffer |
 | `reserved_bytes` | sum of live `ReservedCost` components (in-flight fetches) | estimated (EMA of past landed costs) |
+| `undrawn_gpu_bytes` | sum of live `UndrawnGpuCost` components: terrain drapes the last rendered frame did not draw. **Not part of `usage`** (see [Undrawn terrain drapes](#undrawn-terrain-drapes)) | JS-reported, like the drape term |
 
 `TileCost { cpu, gpu_est }` is a component with **lifecycle hooks**: inserting
 it adds `gpu_est` to the ledger, replacing/removing/despawning subtracts it.
@@ -105,7 +106,7 @@ side (which owns the actual Three.js allocations) reports corrections:
 
 | Tile kind | Rust-side seed | JS correction |
 | --- | --- | --- |
-| Terrain mesh | mesh buffer byte lengths, attached by `attach_terrain_mesh_cost`; the drape term starts at 0 | `reportTerrainDrapeGpuBytes` sets the drape term to the allocated footprint: the composite atlas (2 MB at 512², 3 MB with hillshade) once the first composite pass renders into it, plus one target per draped layer (clamp-to-ground vectors and, on Geographic terrain, baked rasters). The tile takes its atlas (a fresh one or one from the reuse pool) only in that first pass, so a tile that is never rendered (a hidden ancestor, or outside the frustum) holds no atlas memory. A tile that stops being drawn frees the atlas and the targets again and reports the drop (see [TILE_TEXTURE_COMPOSITING.md](TILE_TEXTURE_COMPOSITING.md#undrawn-tiles-hold-no-drape-memory)); a pooled tile's retention entry takes the new cost over in the terrain `enforce_memory_budget` |
+| Terrain mesh | mesh buffer byte lengths, attached by `attach_terrain_mesh_cost`; the drape term starts at 0 | After each rendered frame, `Core.reportTerrainDrapes` sets the drape term to the allocated footprint and says whether the frame drew the tile: the composite atlas (2 MB at 512², 3 MB with hillshade) once the first composite pass renders into it, plus one target per draped layer (clamp-to-ground vectors and, on Geographic terrain, baked rasters). The tile takes its atlas (a fresh one or one from the reuse pool) only in that first pass, so a tile that is never rendered (a hidden ancestor, or outside the frustum) holds no atlas memory. A drawn tile's drape counts in its `TileCost`, an undrawn one's in its `UndrawnGpuCost` (see [Undrawn terrain drapes](#undrawn-terrain-drapes)); every writer of the terrain costs goes through `TerrainCosts`, so the drape is never in both. A pooled tile's retention entry takes the new cost over in the terrain `enforce_memory_budget` |
 | Raster texture | `CostHints::raster_tile_bytes` (w×h×4 + ~33% mipmaps) per fragment, attached eagerly by `attach_texture_fragment_cost` | — (dimensions are known) |
 | Vector (MVT) geometry | geometry buffer bytes at mesh transfer | — |
 | Vector feature JS allocations | — (allocated lazily on the JS side: the batch data texture on the first evaluation that styles a feature, a billboard's image atlas as its images load) | `reportFeatureGpuBytes` folds the measured footprint of each point, billboard, text, polyline and polygon mesh into the owning vector tile's `VectorTileGpuCost` next to the geometry term: its batch data texture (the CPU buffer, spare rows included, + the GPU texture) plus a billboard's image atlas (CPU pixel buffer + equal-sized GPU texture — the CPU copy stays resident for growth re-blits). It re-reports on every growth and clears with `0` when the mesh is disposed; non-tiled (e.g. GeoJSON-layer) features have no owning tile and are not charged, and a 3D Tiles model's batch data texture is not charged |
@@ -162,7 +163,7 @@ every frame:
   pooled ancestor the traversal passes through leaves the pool but stays
   hidden.
 - A pool entry's cost follows its tile's `TileCost`, which keeps changing while
-  pooled (a terrain tile frees its drape memory once it is no longer drawn; a
+  pooled (a terrain tile's drape leaves `TileCost` once it is no longer drawn; a
   vector tile's features report growth): `enforce_memory_budget` updates the
   entries whose `TileCost` changed (`Changed<TileCost>`, a change-tick check
   per tile), not every entry.
@@ -202,6 +203,42 @@ drift):
    **hysteresis target** `budget × HYSTERESIS_RATIO` (0.85). Evicting to a
    target below the budget — instead of stopping exactly at it — prevents
    evict ↔ refetch thrashing right at the budget line.
+
+## Undrawn terrain drapes
+
+A terrain tile the last rendered frame did not draw (outside the frustum,
+hidden behind its children, pooled) keeps its drape (the composite atlas and
+the drape render targets, see
+[TILE_TEXTURE_COMPOSITING.md](TILE_TEXTURE_COMPOSITING.md#the-drape-memory-of-undrawn-tiles))
+while the budget has room for it, so a tile drawn again needs no new
+allocation or bake. Its bytes count in its `UndrawnGpuCost` and the ledger's
+`undrawn_gpu_bytes`, not in `TileCost`, so `usage` and `hard_usage`, and with
+them eviction in every pipeline, the load and prefetch gates and the SSE
+pressure, are what they would be if the frontend had freed the drape at once.
+
+`free_undrawn_drapes` (`navara_tile`) frees them, as the engine's decision,
+in `PostUpdate` after every system that writes usage:
+
+- with a budget, while `usage + undrawn > budget`
+  (`MemoryLedger::undrawn_excess`): to the budget line, not to eviction's
+  hysteresis target, since freeing an undrawn drape costs only a bake if
+  the tile is drawn again;
+- without a budget, all of them: an undrawn drape lasts until the next
+  update;
+- the oldest undrawn first (`UndrawnGpuCost::since`, the frame the tile was
+  first reported undrawn), the farther first among equals
+  (`eviction::order`).
+
+So once an update ends, `undrawn <= max(0, budget - usage)`. A freed tile's
+drape term drops to 0 and its handle is listed in the `terrain_drape_evicted`
+event, whose frontend handler frees the render targets and the atlas before
+the frame's render; a frame whose only event is this one still counts as an
+update. A destroyed tile drops its `UndrawnGpuCost` at once
+(`delete_terrain_mesh`): the frontend frees the drape with the mesh, and the
+handle may already belong to a new mesh. When a mesh being replaced still
+holds the handle's atlas, the frontend cannot free it: the next report
+counts it again, and the free system takes it again on a later update until
+the replaced mesh is torn down.
 
 ## In-flight reservations
 
@@ -427,7 +464,8 @@ costs.
 `RenderPassOrchestrator.estimateFixedGpuBytes`); `ThreeView` re-reports it on
 init, resize, and whenever effects add or remove passes.
 `Core.getMemoryStats` exposes the full ledger — buffer bytes/count, JS-side
-external buffer bytes, GPU estimate, fixed GPU bytes, external CPU bytes,
+external buffer bytes, GPU estimate (undrawn drapes included), undrawn drape
+bytes, fixed GPU bytes, external CPU bytes,
 reserved bytes, budget, eviction count, current SSE multiplier, and
 per-pipeline retained-tile counts — for the debug overlay and tests.
 
@@ -442,20 +480,25 @@ tweakpane panel for calibrating the presets above.
 
 ## Scheduling
 
-Everything runs in `PostUpdate`, ordered so each frame's decisions see that
-frame's bytes:
+Each frame's decisions run in `Update`, and the ledger they read is
+refreshed in `PostUpdate`:
 
-1. **`MemoryAccountingSet`** — contributors fold external bytes into the
-   ledger: `sync_batch_table_bytes` (attribute tables),
+1. **`Update`, per pipeline** — the traversal, `filter_requestable_*`
+   (applies the load gate the previous `PostUpdate` published and inserts
+   `ReservedCost` on dispatched requesters) and `clear_*` /
+   `enforce_memory_budget` (deactivate unvisited tiles into the pools;
+   evict down to the target when needed).
+2. **`PostUpdate`: `MemoryAccountingSet`** — contributors fold external bytes
+   into the ledger: `sync_batch_table_bytes` (attribute tables),
    `sync_retained_bytes` (evictable-pool total).
-2. **`sync_cpu_bytes` → `update_sse_pressure`** (chained, after the set) —
+3. **`sync_cpu_bytes` → `update_sse_pressure`** (chained, after the set) —
    mirror the exact `BufferStore` count, then update gate + pressure and
-   publish `SsePressure`.
-3. **Per-pipeline `clear_*` / `enforce_memory_budget`** — deactivate unvisited
-   tiles into the pools; evict down to the target when needed.
-4. **`DataRequesterSet::SendRequests`** — `filter_requestable_*` applies the
-   load gate and inserts `ReservedCost` on dispatched requesters;
+   publish `SsePressure` for the next frame's traversals and filters.
+4. **`DataRequesterSet::SendRequests`** — emits the dispatched requests;
    `release_landed_reservations` drops reservations whose fetch resolved.
+5. **`free_undrawn_drapes`** — after all of the above, frees undrawn terrain
+   drapes down to the budget line (see
+   [Undrawn terrain drapes](#undrawn-terrain-drapes)).
 
 ## Key constants
 

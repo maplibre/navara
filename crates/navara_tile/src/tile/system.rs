@@ -16,7 +16,7 @@ use navara_material::{ElevationHeatmapLayerData, RasterTileInternalMaterial};
 use navara_math::{FloatType, Transform};
 use navara_memory::{
     CostHints, GPU_GEOMETRY_RESIDENCY_FACTOR, MemoryLedger, ReserveEstimates, ReserveKey,
-    RetainedEntry, TileCost,
+    RetainedEntry, TileCost, UndrawnGpuCost,
 };
 
 use navara_mesh::{CachedMeshHandle, Mesh, MeshBundle, ObjectBundle};
@@ -55,6 +55,7 @@ use super::{
         prepare_upsamplable_terrain_data, show_tile_over_descendants, spawn_tile_entity,
         traverse_terrain,
     },
+    undrawn_drape::{TerrainCosts, delete_terrain_mesh},
 };
 
 use navara_layer::{
@@ -82,6 +83,7 @@ pub struct TerrainMeshSwap<'w, 's> {
             &'static mut Mesh,
             &'static mut Transform,
             Option<&'static TerrainTileGpuCost>,
+            Option<&'static UndrawnGpuCost>,
         ),
         (With<TileMeshMarker>, Without<Deleted>),
     >,
@@ -1327,7 +1329,7 @@ fn apply_built_heights(
 /// geometry under the same entity and tile handle — no second `TileMesh`
 /// competing for the handle-keyed drape state, and no frame without cover.
 /// The swapped geometry is re-costed against the memory ledger, keeping the
-/// drape term JS reported for the tile.
+/// drape term JS reported for the tile, drawn or undrawn.
 #[allow(clippy::too_many_arguments)]
 fn commit_tile_mesh(
     commands: &mut Commands,
@@ -1345,7 +1347,8 @@ fn commit_tile_mesh(
     };
 
     if let Some(mesh_entity) = cache.mesh_entity
-        && let Ok((mut live_mesh, mut transform, gpu_cost)) = swap.meshes.get_mut(mesh_entity)
+        && let Ok((mut live_mesh, mut transform, gpu_cost, undrawn)) =
+            swap.meshes.get_mut(mesh_entity)
     {
         // The old skirt buffers belong to the mesh alone (the shared ones were
         // released with the tile's cached mesh).
@@ -1367,12 +1370,15 @@ fn commit_tile_mesh(
         *transform = Transform::from_translation(rtc_translation);
         swap.events.mesh_geometry_replaced.push(mesh_entity);
 
-        let drape = gpu_cost.map_or(0, |c| c.drape);
-        let (cost, tile_cost) = terrain_mesh_cost(&live_mesh, buf, drape);
-        commands.entity(mesh_entity).insert((cost, tile_cost));
+        let costs = TerrainCosts::new(
+            terrain_mesh_geometry_bytes(&live_mesh, buf),
+            gpu_cost.map_or(0, |c| c.drape),
+            undrawn.map(|u| u.since),
+        );
+        costs.insert(&mut commands.entity(mesh_entity));
         swap.estimates.record(
             ReserveKey::Terrain,
-            terrain_reserve_sample(&cost, &swap.ledger.cost_hints),
+            terrain_reserve_sample(&costs.gpu, &swap.ledger.cost_hints),
         );
         return;
     }
@@ -1697,7 +1703,7 @@ pub fn sync_terrain_layer_changes(
             if let Ok(mesh) = meshes.get(mesh_entity) {
                 free_mesh_only_buffers(mesh, &mut buf);
             }
-            commands.entity(mesh_entity).try_insert(Deleted);
+            delete_terrain_mesh(&mut commands, mesh_entity);
         }
         commands.entity(rendered_tile_entity).despawn();
         tc.rendered_tile_caches.remove(&handle);
@@ -2169,7 +2175,7 @@ fn destroy_terrain_tile(
         if let Ok(mesh) = meshes.get(mesh_entity) {
             free_mesh_only_buffers(mesh, buf);
         }
-        commands.entity(mesh_entity).try_insert(Deleted);
+        delete_terrain_mesh(commands, mesh_entity);
     }
     commands.entity(rendered_tile_entity_id).despawn();
     tc.rendered_tile_caches.remove(&rendered_tile.tile_handle);
@@ -2190,10 +2196,10 @@ fn destroy_terrain_tile(
 /// ledger tracks their GPU footprint. The JS-side GPU buffers mirror the
 /// mesh's BufferStore contents, so their byte lengths are the estimate.
 ///
-/// The `drape` term starts at 0. The JS `TileMesh` reports it via
-/// [`report_terrain_drape_gpu_bytes`] once its composite atlas or drape render
-/// targets are allocated on the GPU, which happens only when the tile is
-/// rendered. See [`TerrainTileGpuCost`].
+/// The `drape` term starts at 0. The frontend reports it (with whether the
+/// frame drew the tile) once its composite atlas or drape render targets are
+/// allocated on the GPU, which happens only when the tile is rendered. See
+/// [`TerrainTileGpuCost`] and [`TerrainCosts`].
 #[allow(clippy::type_complexity)]
 pub fn attach_terrain_mesh_cost(
     mut commands: Commands,
@@ -2203,13 +2209,13 @@ pub fn attach_terrain_mesh_cost(
     meshes: Query<(Entity, &Mesh), (With<TileMeshMarker>, Added<Mesh>)>,
 ) {
     for (entity, mesh) in &meshes {
-        let (cost, tile_cost) = terrain_mesh_cost(mesh, &buf, 0);
-        commands.entity(entity).insert((cost, tile_cost));
+        let costs = TerrainCosts::new(terrain_mesh_geometry_bytes(mesh, &buf), 0, None);
+        costs.insert(&mut commands.entity(entity));
         // Re-meshes (e.g. upsample → real data) record again, which is fine:
         // the EMA tracks the cost of meshes currently being produced.
         estimates.record(
             ReserveKey::Terrain,
-            terrain_reserve_sample(&cost, &ledger.cost_hints),
+            terrain_reserve_sample(&costs.gpu, &ledger.cost_hints),
         );
     }
 }
@@ -2221,9 +2227,9 @@ fn terrain_reserve_sample(cost: &TerrainTileGpuCost, hints: &CostHints) -> u64 {
     cost.geometry + hints.atlas_tile_bytes
 }
 
-/// Cost of a terrain tile mesh's geometry as resident on the GPU, paired with
-/// the given `drape` term (see [`TerrainTileGpuCost`]).
-fn terrain_mesh_cost(mesh: &Mesh, buf: &BufferStore, drape: u64) -> (TerrainTileGpuCost, TileCost) {
+/// Bytes of a terrain tile mesh's geometry as resident on the GPU (the
+/// `geometry` term of [`TerrainTileGpuCost`]).
+fn terrain_mesh_geometry_bytes(mesh: &Mesh, buf: &BufferStore) -> u64 {
     let handles = [
         Some(mesh.vertices),
         Some(mesh.indices),
@@ -2248,15 +2254,7 @@ fn terrain_mesh_cost(mesh: &Mesh, buf: &BufferStore, drape: u64) -> (TerrainTile
     // (see the web `releaseGeometryArraysAfterUpload`), so only the GPU
     // copy stays resident (factor 1). The WASM `BufferStore` copy kept for
     // upsampling is counted separately in `cpu_bytes`.
-    let geometry = mesh_bytes.saturating_mul(GPU_GEOMETRY_RESIDENCY_FACTOR);
-    let cost = TerrainTileGpuCost { geometry, drape };
-    (
-        cost,
-        TileCost {
-            cpu: 0,
-            gpu_est: cost.total(),
-        },
-    )
+    mesh_bytes.saturating_mul(GPU_GEOMETRY_RESIDENCY_FACTOR)
 }
 
 /// Clears tile caches for tiles that are no longer visible.
@@ -2426,8 +2424,8 @@ pub fn enforce_memory_budget(
     tile_costs: Query<&TileCost>,
     changed_costs: Query<(Entity, &TileMeshMarker, &TileCost), Changed<TileCost>>,
 ) {
-    // A pooled tile's cost keeps changing (it frees its drape memory once it
-    // is no longer drawn), so its entry follows the mesh's `TileCost`. Only
+    // A pooled tile's cost keeps changing (its drape leaves `TileCost` once
+    // it is no longer drawn), so its entry follows the mesh's `TileCost`. Only
     // the costs that changed are looked at: a revisited tile left the pool
     // where the traversal reached it (`TileCacheManager::visit`), and every
     // destroy path drops its tile's entry.
@@ -2690,6 +2688,12 @@ mod memory_budget_tests {
     fn clear_caches_destroys_when_budget_disabled() {
         let mut app = new_app(None);
         let setup = setup(&mut app, 100);
+        app.world_mut()
+            .entity_mut(setup.mesh_entity)
+            .insert(UndrawnGpuCost {
+                bytes: 500,
+                since: 1,
+            });
         app.add_systems(Update, clear_caches);
 
         app.update();
@@ -2699,6 +2703,14 @@ mod memory_budget_tests {
             app.world().get::<Deleted>(setup.mesh_entity).is_some(),
             "mesh should be marked Deleted"
         );
+        // The frontend frees the drape with the mesh: the ledger drops it at
+        // once, not at the despawn.
+        assert!(
+            app.world()
+                .get::<UndrawnGpuCost>(setup.mesh_entity)
+                .is_none()
+        );
+        assert_eq!(app.world().resource::<MemoryLedger>().undrawn_gpu_bytes, 0);
         let tc = app.world().resource::<TileCacheManager>();
         assert!(tc.rendered_tile_caches.is_empty());
         assert!(tc.retained.is_empty());
@@ -4295,8 +4307,16 @@ mod delete_layer_tests {
             .initialize_zero(&|_c| TerrainInformation::new());
         app.insert_resource(terrain_qt);
 
-        // A rendered tile with a baked mesh entity tracked by the cache manager.
-        let mesh_entity = app.world_mut().spawn_empty().id();
+        // A rendered tile with a baked mesh entity tracked by the cache
+        // manager, holding a drape the last frame did not draw.
+        app.init_resource::<MemoryLedger>();
+        let mesh_entity = app
+            .world_mut()
+            .spawn(UndrawnGpuCost {
+                bytes: 500,
+                since: 1,
+            })
+            .id();
         let rendered_tile_entity = app
             .world_mut()
             .spawn(RenderedTile {
@@ -4363,8 +4383,11 @@ mod delete_layer_tests {
         let terrain_qt = app.world().resource::<TerrainInformationQuadtree>();
         assert!(terrain_qt.qt.get(handle).is_none());
 
-        // Old mesh entity marked for removal.
+        // Old mesh entity marked for removal, its undrawn drape out of the
+        // ledger.
         assert!(app.world().get::<Deleted>(mesh_entity).is_some());
+        assert!(app.world().get::<UndrawnGpuCost>(mesh_entity).is_none());
+        assert_eq!(app.world().resource::<MemoryLedger>().undrawn_gpu_bytes, 0);
     }
 
     /// The reset drops the pool entries and the visited records of the tiles
@@ -5285,6 +5308,71 @@ mod remesh_tests {
                 .is_none(),
             "the re-mesh flag is cleared once the real mesh is transferred"
         );
+    }
+
+    /// The geometry swapped in place is re-costed with the drape the frontend
+    /// reported: an undrawn drape stays out of the tile's cost, undrawn since
+    /// the same frame.
+    #[test]
+    fn transfer_mesh_keeps_an_undrawn_drape_out_of_the_swapped_cost() {
+        let mut app = new_app();
+        let setup = setup_upsampled_tile_with_landed_dem(&mut app);
+        TerrainCosts::new(7, 500, Some(1))
+            .insert_now(&mut app.world_mut().entity_mut(setup.mesh_entity));
+        app.add_systems(Update, (mark_landed_dem_for_remesh, transfer_mesh).chain());
+        app.update();
+        let constructor = constructor_entities(&mut app)[0];
+        let (vertices, indices, uvs, heights) = {
+            let mut buf = app.world_mut().resource_mut::<BufferStore>();
+            (
+                buf.new_f32(vec![1.; 9]),
+                buf.new_u32(vec![0, 1, 2]),
+                buf.new_f32(vec![1.; 6]),
+                buf.new_f32(vec![1.; 3]),
+            )
+        };
+        app.world_mut()
+            .entity_mut(constructor)
+            .insert(ConstructTerrainMeshResult {
+                geometry: TransferableGeometry {
+                    vertices,
+                    uvs,
+                    indices,
+                    normals: None,
+                    skirt_vertices: None,
+                    skirt_uvs: None,
+                    skirt_indices: None,
+                    skirt_normals: None,
+                    skirt_heights: None,
+                },
+                heights,
+                min_height: 1.,
+                max_height: 2.,
+                rtc_translation: None,
+                watermask: None,
+            });
+        app.world_mut()
+            .resource_mut::<TileCacheManager>()
+            .is_updated_in_this_frame = true;
+
+        app.update();
+
+        let world = app.world();
+        assert_eq!(
+            world.get::<Mesh>(setup.mesh_entity).unwrap().vertices,
+            vertices,
+            "geometry swapped in place"
+        );
+        let gpu = *world.get::<TerrainTileGpuCost>(setup.mesh_entity).unwrap();
+        assert_ne!(gpu.geometry, 7, "the swapped geometry is re-costed");
+        assert_eq!(gpu.drape, 500);
+        assert_eq!(
+            world.get::<TileCost>(setup.mesh_entity).unwrap().gpu_est,
+            gpu.geometry
+        );
+        let undrawn = *world.get::<UndrawnGpuCost>(setup.mesh_entity).unwrap();
+        assert_eq!((undrawn.bytes, undrawn.since), (500, 1));
+        assert_eq!(world.resource::<MemoryLedger>().undrawn_gpu_bytes, 500);
     }
 
     /// An upsample task that failed (and was despawned by the worker plugin)
