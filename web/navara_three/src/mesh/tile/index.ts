@@ -326,7 +326,8 @@ export class TileMesh
     this.renderCamera = camera;
 
     // Drape resolvers (see `drapeResolver.ts`): each refreshes its Rust-resolved
-    // slots on a revision bump and re-bakes on a slot/content signature change.
+    // slots on a revision bump and re-bakes when a slot or content input of the
+    // last bake changed.
     // The raster one is a no-op on WebMercator terrain (direct 1:1 slots).
     this.vectorDrape.update();
     this.rasterDrape.update();
