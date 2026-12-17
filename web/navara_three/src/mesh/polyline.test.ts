@@ -143,6 +143,43 @@ describe("PolylineMesh per-feature blur", () => {
   });
 });
 
+describe("PolylineMesh material", () => {
+  it("draws a draped line without the depth test, as the drape target it bakes into has no depth", () => {
+    const uniform = () => ({ value: null });
+    const mesh = new PolylineMesh({
+      viewContext: {
+        getRenderer: () => ({ capabilities: { maxTextureSize: 4096 } }),
+        getLineDashAtlasUniform: uniform,
+        applyShadowMaterial: () => {},
+        registerLineDash: () => 0,
+        releaseLineDash: () => {},
+      },
+      uniforms: {
+        viewportAndPixelRatio: uniform(),
+        frustumNearFar: uniform(),
+        frustumRatio: uniform(),
+        horizonMinHeight: uniform(),
+      },
+      tileTextureCompositor: { size: 512 },
+    } as unknown as PolylineMesh["ctx"]);
+
+    (
+      mesh as unknown as {
+        initMaterial(mesh: unknown, useRTE: boolean): void;
+      }
+    ).initMaterial(
+      {
+        material: materialWithBlur(0),
+        should_be_texturized: true,
+        active: true,
+      },
+      false,
+    );
+
+    expect(mesh.material.depthTest).toBe(false);
+  });
+});
+
 describe("PolylineMesh drape flags", () => {
   /** A dash atlas that gives a pattern row 1 and a solid line row 0. */
   const dashAtlas = () => ({
