@@ -16,6 +16,11 @@ export type SnowMeshConfig = MeshConfig & Description;
 
 export type SnowMeshUpdate = MeshUpdate & Description;
 
+/** What a snow mesh draws, from its `snow` options. */
+export function createSnowMesh(snow?: Partial<SnowConfig>): SnowMesh {
+  return new SnowMesh(snow ?? {});
+}
+
 export class SnowMeshDesc extends MeshDesc<
   SnowMeshConfig,
   SnowMeshUpdate,
@@ -33,9 +38,7 @@ export class SnowMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const snowConfig: Partial<SnowConfig> = this.config.snow ?? {};
-
-    return new SnowMesh(snowConfig);
+    return createSnowMesh(this.config.snow);
   }
 
   onUpdateConfig(updates: SnowMeshUpdate): void {

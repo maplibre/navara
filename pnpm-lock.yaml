@@ -204,9 +204,15 @@ importers:
       '@cesium/engine':
         specifier: 26.7.0
         version: 26.7.0
+      '@navaramap/three':
+        specifier: workspace:*
+        version: link:../../navara_three
       '@types/node':
         specifier: 26.6.12
         version: 26.6.12
+      '@types/three':
+        specifier: 0.187.0
+        version: 0.187.0
       fast-check:
         specifier: 4.11.0
         version: 4.11.0
@@ -219,6 +225,9 @@ importers:
       sharp:
         specifier: 0.35.6
         version: 0.35.6(@types/node@26.6.12)
+      three:
+        specifier: 0.187.0
+        version: 0.187.0
 
   web/integration-tests/navara-iife:
     devDependencies:
@@ -655,12 +664,21 @@ importers:
       '@navaramap/three-csm':
         specifier: workspace:*
         version: link:../navara_three_csm
+      '@navaramap/three-testing':
+        specifier: workspace:*
+        version: link:../experimental/navara_three_testing
       '@types/geojson':
         specifier: 7946.0.16
         version: 7946.0.16
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0
+      '@vitest/browser-playwright':
+        specifier: 5.1.2
+        version: 5.1.2(msw@2.11.3(@types/node@26.6.12)(typescript@7.0.2))(playwright@1.66.0)(vite@8.4.2(@types/node@26.6.12)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2)
+      playwright:
+        specifier: 1.66.0
+        version: 1.66.0
       postprocessing:
         specifier: 6.39.6
         version: 6.39.6(three@0.187.0)

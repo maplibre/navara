@@ -16,6 +16,28 @@ export type RainMeshConfig = MeshConfig & Description;
 
 export type RainMeshUpdate = MeshUpdate & Description;
 
+/** What a rain mesh draws, from its `rain` options with the defaults filled in. */
+export function createRainMesh(rain?: Partial<RainConfig>): RainMesh {
+  const rainConfig: Partial<RainConfig> = {
+    particleCount: rain?.particleCount ?? DefaultRainConfig.particleCount,
+    speed: rain?.speed ?? DefaultRainConfig.speed,
+    color: rain?.color ?? DefaultRainConfig.color,
+    areaWidth: rain?.areaWidth ?? DefaultRainConfig.areaWidth,
+    areaHeight: rain?.areaHeight ?? DefaultRainConfig.areaHeight,
+    width: rain?.width ?? DefaultRainConfig.width,
+    height: rain?.height ?? DefaultRainConfig.height,
+    radius: rain?.radius ?? DefaultRainConfig.radius,
+    opacity: rain?.opacity ?? DefaultRainConfig.opacity,
+    alphaMax: rain?.alphaMax ?? DefaultRainConfig.alphaMax,
+    alphaMin: rain?.alphaMin ?? DefaultRainConfig.alphaMin,
+    followCamera: rain?.followCamera ?? DefaultRainConfig.followCamera,
+    maxHeight: rain?.maxHeight ?? DefaultRainConfig.maxHeight,
+    baseFov: rain?.baseFov ?? DefaultRainConfig.baseFov,
+  };
+
+  return new RainMesh(rainConfig);
+}
+
 export class RainMeshDesc extends MeshDesc<
   RainMeshConfig,
   RainMeshUpdate,
@@ -33,26 +55,7 @@ export class RainMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const rainConfig: Partial<RainConfig> = {
-      particleCount:
-        this.config.rain?.particleCount ?? DefaultRainConfig.particleCount,
-      speed: this.config.rain?.speed ?? DefaultRainConfig.speed,
-      color: this.config.rain?.color ?? DefaultRainConfig.color,
-      areaWidth: this.config.rain?.areaWidth ?? DefaultRainConfig.areaWidth,
-      areaHeight: this.config.rain?.areaHeight ?? DefaultRainConfig.areaHeight,
-      width: this.config.rain?.width ?? DefaultRainConfig.width,
-      height: this.config.rain?.height ?? DefaultRainConfig.height,
-      radius: this.config.rain?.radius ?? DefaultRainConfig.radius,
-      opacity: this.config.rain?.opacity ?? DefaultRainConfig.opacity,
-      alphaMax: this.config.rain?.alphaMax ?? DefaultRainConfig.alphaMax,
-      alphaMin: this.config.rain?.alphaMin ?? DefaultRainConfig.alphaMin,
-      followCamera:
-        this.config.rain?.followCamera ?? DefaultRainConfig.followCamera,
-      maxHeight: this.config.rain?.maxHeight ?? DefaultRainConfig.maxHeight,
-      baseFov: this.config.rain?.baseFov ?? DefaultRainConfig.baseFov,
-    };
-
-    return new RainMesh(rainConfig);
+    return createRainMesh(this.config.rain);
   }
 
   onUpdateConfig(updates: RainMeshUpdate): void {

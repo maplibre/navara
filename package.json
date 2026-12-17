@@ -30,7 +30,7 @@
     "build:example": "pnpm build && pnpm -r run build:example",
     "build:integration": "pnpm integration-tests -r run build",
     "test": "pnpm --filter './web/**' -r run test && pnpm test:scripts && pnpm test:browser",
-    "test:browser": "[ \"$GITHUB_ACTIONS\" = true ] || pnpm -C web/navara_three run test:browser",
+    "test:browser": "[ \"$GITHUB_ACTIONS\" = true ] || (pnpm -C web/navara_three run test:browser && pnpm -C web/navara_three_default_descs run test:browser)",
     "test:scripts": "node --test 'scripts/*.test.mjs' 'skills/*/scripts/**/*.test.mjs' '.claude/hooks/*.test.mjs'",
     "test:maplibre": "pnpm -C web/navara_maplibre_style/integration-test test:maplibre",
     "format": "pnpm --filter './web/**' -r run format",

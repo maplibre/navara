@@ -35,5 +35,10 @@ export default defineConfig((env) => {
         external: ["three", "postprocessing", "@navaramap/three"],
       },
     },
+    test: {
+      ...common.test,
+      // Run by vitest.browser.config.ts (`pnpm test:browser`).
+      exclude: ["**/*.browser.test.ts", "**/node_modules/**", "**/dist/**"],
+    },
   };
 });

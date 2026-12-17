@@ -11,6 +11,10 @@
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./shaders": {
+      "types": "./dist/shaderCases.d.ts",
+      "default": "./dist/shaderCases.js"
+    },
     "./vite": {
       "types": "./dist/vite.d.ts",
       "default": "./dist/vite.js"
@@ -56,18 +60,26 @@
   },
   "peerDependencies": {
     "@antithesishq/bombadil": ">=0.8.0",
+    "@navaramap/three": "workspace:*",
     "playwright": ">=1.50.0",
     "sharp": ">=0.33.0",
+    "three": ">=0.183.0",
     "vite": ">=7.0.0"
   },
   "peerDependenciesMeta": {
     "@antithesishq/bombadil": {
       "optional": true
     },
+    "@navaramap/three": {
+      "optional": true
+    },
     "playwright": {
       "optional": true
     },
     "sharp": {
+      "optional": true
+    },
+    "three": {
       "optional": true
     },
     "vite": {
@@ -77,10 +89,13 @@
   "devDependencies": {
     "@antithesishq/bombadil": "0.8.1",
     "@cesium/engine": "26.7.0",
+    "@navaramap/three": "workspace:*",
     "@types/node": "26.6.12",
+    "@types/three": "0.187.0",
     "fast-check": "4.11.0",
     "playwright": "1.66.0",
     "proj4": "2.23.0",
-    "sharp": "0.35.6"
+    "sharp": "0.35.6",
+    "three": "0.187.0"
   }
 }
