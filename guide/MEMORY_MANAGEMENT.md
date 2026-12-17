@@ -227,7 +227,10 @@ in `PostUpdate` after every system that writes usage:
   update;
 - the oldest undrawn first (`UndrawnGpuCost::since`, the frame the tile was
   first reported undrawn), the farther first among equals
-  (`eviction::order`).
+  (`eviction::order`), and a mesh the same update showed again (a pan back)
+  last, since the frame about to render draws it unless it is culled. A
+  mesh shown all along that no frame draws (outside the frustum) keeps its
+  place; `WasShown` tells the two apart.
 
 So once an update ends, `undrawn <= max(0, budget - usage)`. A freed tile's
 drape term drops to 0 and its handle is listed in the `terrain_drape_evicted`

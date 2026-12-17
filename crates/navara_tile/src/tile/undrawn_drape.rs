@@ -14,7 +14,9 @@ use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance};
 use navara_event_store::EventStore;
 use navara_memory::{MemoryLedger, TileCost, UndrawnGpuCost};
-use navara_tile_component::{TerrainTileGpuCost, TileHandle, TileMeshMarker};
+use navara_mesh::Mesh;
+use navara_tile_component::{TerrainTileGpuCost, TileMeshMarker};
+use rustc_hash::FxHashSet;
 
 use super::tile_cache_manager::TileCacheManager;
 
@@ -75,6 +77,13 @@ impl TerrainCosts {
     }
 }
 
+/// Whether a terrain mesh was shown (`Mesh::active`) when
+/// [`free_undrawn_drapes`] last saw its `Mesh` change, so that the free tells
+/// a mesh the current update showed again from one shown all along.
+/// `attach_terrain_mesh_cost` inserts it with the mesh.
+#[derive(Component, Debug, Clone, Copy)]
+pub struct WasShown(pub bool);
+
 /// Marks a terrain mesh `Deleted` (the next frame's `remove_removed_mesh`
 /// despawns it) and drops its undrawn drape from the ledger at once: the
 /// frontend frees that drape with the mesh, and [`free_undrawn_drapes`] must
@@ -89,18 +98,25 @@ pub(crate) fn delete_terrain_mesh(commands: &mut Commands, mesh_entity: Entity) 
 /// Frees undrawn drapes while `usage + undrawn` exceeds the budget, all of
 /// them without a budget ([`MemoryLedger::undrawn_excess`]): the oldest
 /// undrawn first, the farther first among equals
-/// ([`navara_memory::eviction::order`]). A freed tile's drape term drops to
-/// 0 and its handle is listed once in `terrain_drape_evicted`, whose handler
+/// ([`navara_memory::eviction::order`]), and a mesh this update showed again
+/// (a pan back) last, as the frame about to render draws it unless it is
+/// culled. A freed tile's drape term drops to 0 and its handle is listed
+/// once in `terrain_drape_evicted`, whose handler
 /// frees the render targets and the atlas before the frame's render. Runs in
 /// `PostUpdate` after every system that writes usage, so
 /// `undrawn <= max(0, budget - usage)` holds once the update ends.
-#[allow(clippy::type_complexity)]
+///
+/// Each run checks the `Mesh` change tick of every terrain mesh to keep
+/// [`WasShown`] (the meshes whose `Mesh` changed are read), and walks the
+/// undrawn meshes only when some must be freed.
+#[allow(clippy::type_complexity, clippy::too_many_arguments)]
 pub fn free_undrawn_drapes(
     mut commands: Commands,
     ledger: Res<MemoryLedger>,
     buf: Res<BufferStore>,
     tc: Res<TileCacheManager>,
     distances: Query<&OrderByDistance>,
+    mut shown: Query<(Entity, &Mesh, &mut WasShown), (With<TileMeshMarker>, Changed<Mesh>)>,
     mut undrawn: Query<
         (
             Entity,
@@ -112,11 +128,21 @@ pub fn free_undrawn_drapes(
     >,
     mut events: ResMut<EventStore>,
 ) {
+    let mut shown_again = FxHashSet::default();
+    for (entity, mesh, mut was) in &mut shown {
+        if mesh.active && !was.0 {
+            shown_again.insert(entity);
+        }
+        if was.0 != mesh.active {
+            was.0 = mesh.active;
+        }
+    }
+
     let excess = ledger.undrawn_excess(ledger.usage(buf.total_bytes() as u64));
     if excess == 0 {
         return;
     }
-    let mut candidates: Vec<(usize, f64, TileHandle, Entity, u64)> = undrawn
+    let mut candidates: Vec<_> = undrawn
         .iter()
         .map(|(entity, marker, cost, _)| {
             let distance = tc
@@ -124,14 +150,24 @@ pub fn free_undrawn_drapes(
                 .get(&marker.handle)
                 .and_then(|cache| distances.get(cache.rendered_tile_entity).ok())
                 .map_or(0., |order| order.distance);
-            (cost.since, distance, marker.handle, entity, cost.bytes)
+            (
+                shown_again.contains(&entity),
+                cost.since,
+                distance,
+                marker.handle,
+                entity,
+                cost.bytes,
+            )
         })
         .collect();
-    candidates
-        .sort_by(|a, b| navara_memory::eviction::order((a.0, a.1), (b.0, b.1)).then(a.2.cmp(&b.2)));
+    candidates.sort_by(|a, b| {
+        a.0.cmp(&b.0)
+            .then(navara_memory::eviction::order((a.1, a.2), (b.1, b.2)))
+            .then(a.3.cmp(&b.3))
+    });
 
     let mut freed = 0;
-    for (_, _, handle, entity, bytes) in candidates {
+    for (_, _, _, handle, entity, bytes) in candidates {
         if freed >= excess {
             break;
         }
@@ -150,6 +186,9 @@ mod tests {
     use super::*;
     use bevy_app::{App, Update};
     use bevy_ecs::system::RunSystemOnce;
+
+    use navara_core::Aabb;
+    use navara_tile_component::TileHandle;
 
     use crate::tile::render::RenderedTile;
     use crate::tile::tile_cache_manager::RenderedTileCache;
@@ -183,10 +222,14 @@ mod tests {
         let world = app.world_mut();
         let costs = TerrainCosts::new(geometry, drape, since);
         let mesh = world
-            .spawn(TileMeshMarker {
-                handle,
-                ready_parent_tile_handle: None,
-            })
+            .spawn((
+                TileMeshMarker {
+                    handle,
+                    ready_parent_tile_handle: None,
+                },
+                mesh(false),
+                WasShown(false),
+            ))
             .id();
         costs.insert_now(&mut world.entity_mut(mesh));
         let rendered_tile_entity = world
@@ -215,6 +258,38 @@ mod tests {
                 },
             );
         mesh
+    }
+
+    fn mesh(active: bool) -> Mesh {
+        Mesh {
+            fill_quadrants: 0,
+            vertices: 0,
+            uvs: 0,
+            indices: 0,
+            active,
+            render_order: 0,
+            aabb: Aabb::default(),
+            normals: None,
+            skirt_vertices: None,
+            skirt_uvs: None,
+            skirt_indices: None,
+            skirt_normals: None,
+            heights: None,
+            skirt_heights: None,
+            min_height: 0.,
+            max_height: 0.,
+            watermask: None,
+        }
+    }
+
+    fn set_shown(app: &mut App, entity: Entity, active: bool, fill_quadrants: u8) {
+        let mut mesh = app.world_mut().get_mut::<Mesh>(entity).unwrap();
+        mesh.active = active;
+        mesh.fill_quadrants = fill_quadrants;
+    }
+
+    fn set_budget(app: &mut App, budget: u64) {
+        app.world_mut().resource_mut::<MemoryLedger>().budget_bytes = Some(budget);
     }
 
     fn evicted(app: &App) -> Vec<TileHandle> {
@@ -276,6 +351,45 @@ mod tests {
         app.update();
 
         assert_eq!(evicted(&app), vec![2, 3, 1]);
+    }
+
+    /// A pan back: the oldest undrawn tile is the one this update shows
+    /// again, so it is freed last.
+    #[test]
+    fn frees_a_mesh_the_update_showed_again_last() {
+        let mut app = new_app(Some(100 * MB));
+        let back = tile(&mut app, 1, MB, MB, Some(1), 0.);
+        tile(&mut app, 2, MB, MB, Some(2), 0.);
+        app.update();
+
+        set_shown(&mut app, back, true, 0);
+        // usage 2 MB + undrawn 2 MB over a 3 MB budget: one goes.
+        set_budget(&mut app, 3 * MB);
+        app.update();
+
+        assert_eq!(evicted(&app), vec![2]);
+    }
+
+    /// A tile shown all along that no frame draws (outside the frustum) stays
+    /// in the oldest-first order, also when the update changes which
+    /// quadrants it fills.
+    #[test]
+    fn keeps_a_mesh_shown_all_along_in_the_oldest_first_order() {
+        let mut app = new_app(Some(100 * MB));
+        let culled = tile(&mut app, 1, MB, MB, Some(1), 0.);
+        let back = tile(&mut app, 2, MB, MB, Some(2), 0.);
+        tile(&mut app, 3, MB, MB, Some(3), 0.);
+        set_shown(&mut app, culled, true, 0);
+        app.update();
+
+        set_shown(&mut app, culled, true, 1 << 2);
+        set_shown(&mut app, back, true, 0);
+        // usage 3 MB + undrawn 3 MB over a 4 MB budget: two go, the tile
+        // shown again last.
+        set_budget(&mut app, 4 * MB);
+        app.update();
+
+        assert_eq!(evicted(&app), vec![1, 3]);
     }
 
     #[test]

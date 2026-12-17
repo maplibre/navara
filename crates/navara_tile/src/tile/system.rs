@@ -55,7 +55,7 @@ use super::{
         prepare_upsamplable_terrain_data, show_tile_over_descendants, spawn_tile_entity,
         traverse_terrain,
     },
-    undrawn_drape::{TerrainCosts, delete_terrain_mesh},
+    undrawn_drape::{TerrainCosts, WasShown, delete_terrain_mesh},
 };
 
 use navara_layer::{
@@ -2210,7 +2210,7 @@ pub fn attach_terrain_mesh_cost(
 ) {
     for (entity, mesh) in &meshes {
         let costs = TerrainCosts::new(terrain_mesh_geometry_bytes(mesh, &buf), 0, None);
-        costs.insert(&mut commands.entity(entity));
+        costs.insert(commands.entity(entity).insert(WasShown(mesh.active)));
         // Re-meshes (e.g. upsample → real data) record again, which is fine:
         // the EMA tracks the cost of meshes currently being produced.
         estimates.record(

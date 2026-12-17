@@ -40,7 +40,8 @@
 //!   row.
 //! - `freesOldestFirst`, after every update: the handles freed are those
 //!   [`expectation::freed`] computes from what the frontend reported, the
-//!   tiles' distances and the usage.
+//!   tiles shown before and after the update, the tiles' distances and the
+//!   usage.
 //!
 //! The exploration fails when fewer than [`MIN_CASES_PER_STATE`] of its
 //! cases reach one of the [`REACH`] states, and prints the count per state.
@@ -103,7 +104,7 @@ const POSES: [[f64; 5]; 4] = [
     [138.6, 35.4, 300_000., 60., -60.],
 ];
 
-const REACH: [&str; 9] = [
+const REACH: [&str; 10] = [
     "undrawn kept across an update",
     "undrawn freed under a budget",
     "undrawn freed without a budget",
@@ -113,6 +114,7 @@ const REACH: [&str; 9] = [
     "destroyed with an undrawn drape",
     "load gate closed",
     "tiles evicted",
+    "frees with a tile the update showed again",
 ];
 const KEPT: usize = 0;
 const FREED_BUDGET: usize = 1;
@@ -123,6 +125,7 @@ const POOLED: usize = 5;
 const DESTROYED: usize = 6;
 const GATE: usize = 7;
 const EVICTED: usize = 8;
+const SHOWN_AGAIN: usize = 9;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -365,7 +368,24 @@ impl Explorer {
             }
         }
         self.time += 16.;
-        let undrawn_before: Vec<_> = self.sides[0].frontend.reported_undrawn();
+        // What the design app's frontend reported undrawn, and whether each
+        // mesh was shown before this update.
+        let undrawn_before: Vec<_> = {
+            let side = &self.sides[0];
+            let world = side.app.app.world();
+            side.frontend
+                .reported_undrawn()
+                .into_iter()
+                .map(|(handle, since, bytes)| {
+                    let shown = side
+                        .frontend
+                        .registered(handle)
+                        .and_then(|e| world.get::<Mesh>(e))
+                        .is_some_and(|m| m.active);
+                    (handle, since, bytes, shown)
+                })
+                .collect()
+        };
         let mut any_events = false;
         for side in &mut self.sides {
             side.app.update(self.time);
@@ -389,7 +409,10 @@ impl Explorer {
         self.check_decisions()
     }
 
-    fn check_update(&mut self, undrawn_before: &[(TileHandle, usize, u64)]) -> Result<(), String> {
+    fn check_update(
+        &mut self,
+        undrawn_before: &[(TileHandle, usize, u64, bool)],
+    ) -> Result<(), String> {
         for (name, side) in ["kept", "free-at-once"].iter().zip(&self.sides) {
             let app = &side.app;
             let undrawn = ledger(app).undrawn_gpu_bytes;
@@ -406,14 +429,14 @@ impl Explorer {
             }
         }
 
-        // The design app only: what it froze, against the rule.
+        // The design app only: what it freed, against the rule.
         let app = &self.sides[0].app;
         let world = app.app.world();
         let freed = world.resource::<EventStore>().terrain_drape_evicted.clone();
         let tc = world.resource::<TileCacheManager>();
         let candidates: Vec<expectation::Undrawn> = undrawn_before
             .iter()
-            .filter_map(|&(handle, since, bytes)| {
+            .filter_map(|&(handle, since, bytes, shown_before)| {
                 let cache = tc.rendered_tile_caches.get(&handle)?;
                 let mesh = cache.mesh_entity?;
                 if world.get::<Deleted>(mesh).is_some()
@@ -424,8 +447,10 @@ impl Explorer {
                 let distance = world
                     .get::<OrderByDistance>(cache.rendered_tile_entity)
                     .map_or(0., |o| o.distance);
+                let shown = world.get::<Mesh>(mesh).is_some_and(|m| m.active);
                 Some(expectation::Undrawn {
                     handle,
+                    shown_again: shown && !shown_before,
                     since,
                     distance,
                     bytes,
@@ -433,6 +458,7 @@ impl Explorer {
             })
             .collect();
         let destroyed = undrawn_before.len() > candidates.len();
+        let shown_again = candidates.iter().any(|c| c.shown_again);
         let expected = expectation::freed(candidates, usage(app), self.budget);
         if freed != expected {
             return Err(format!(
@@ -442,6 +468,7 @@ impl Explorer {
             ));
         }
         self.reach[DESTROYED] |= destroyed;
+        self.reach[SHOWN_AGAIN] |= shown_again && !freed.is_empty();
         if !freed.is_empty() {
             self.reach[if self.budget.is_some() {
                 FREED_BUDGET
