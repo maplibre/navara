@@ -6,6 +6,7 @@ import {
   type EffectUpdate,
 } from "../../core/EffectDesc";
 import { RenderPass } from "../../effects";
+import { TransparentScenePass } from "../../passes/TransparentScenePass";
 
 type Description = {
   // eslint-disable-next-line @typescript-eslint/no-empty-object-type
@@ -28,15 +29,16 @@ export class TransparentPassEffectDesc extends EffectDesc<
   lightsSyncMap = new Map<number, Object3D>();
 
   createPass(): RenderPass {
-    // Create render pass for transparent objects
     const scene = new Scene();
     scene.add(this.light);
     scene.add(this.ctx.scenes.transparent);
 
-    const camera = this.view.camera.raw;
-
-    const pass = new RenderPass(scene, camera);
-    pass.clear = false;
+    const pass = new TransparentScenePass(
+      scene,
+      this.view.camera.raw,
+      this.ctx.scenes.transparent,
+      () => this.ctx._getSceneDepthTarget(),
+    );
 
     this.ctx.scenes.light.addEventListener("childadded", this.onLightAdded);
     this.ctx.scenes.light.addEventListener("childremoved", this.onLightRemoved);
