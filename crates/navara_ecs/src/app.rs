@@ -148,6 +148,23 @@ mod test {
     /// Every system of `first` runs before every system of `then`, with a sync
     /// point between, so `then` sees what `first` spawned by command.
     fn assert_runs_before(schedule: &Schedule, first: impl SystemSet, then: impl SystemSet) {
+        let (last_first, first_then) = assert_ordered_before(schedule, first, then);
+        let systems: Vec<_> = schedule.systems().unwrap().collect();
+        assert!(
+            systems[last_first..first_then]
+                .iter()
+                .any(|(_, s)| s.system_type() == TypeId::of::<ApplyDeferred>())
+        );
+    }
+
+    /// Every system of `first` runs before every system of `then`, by a
+    /// declared order rather than by chance. Returns the run positions of the
+    /// last system of `first` and the first of `then`.
+    fn assert_ordered_before(
+        schedule: &Schedule,
+        first: impl SystemSet,
+        then: impl SystemSet,
+    ) -> (usize, usize) {
         let graph = schedule.graph();
         let first = graph.systems_in_set(first.intern()).unwrap().clone();
         let then = graph.systems_in_set(then.intern()).unwrap().clone();
@@ -163,12 +180,11 @@ mod test {
         let index = |key| systems.iter().position(|(k, _)| *k == key).unwrap();
         let last_first = first.iter().map(|k| index(*k)).max().unwrap();
         let first_then = then.iter().map(|k| index(*k)).min().unwrap();
-        assert!(last_first < first_then);
         assert!(
-            systems[last_first..first_then]
-                .iter()
-                .any(|(_, s)| s.system_type() == TypeId::of::<ApplyDeferred>())
+            last_first < first_then,
+            "{first:?} does not run before {then:?}"
         );
+        (last_first, first_then)
     }
 
     /// `then` is declared to run after `first`, not ordered by chance.
@@ -194,6 +210,33 @@ mod test {
         assert_declared_before(schedule, CameraSet::Update, CameraSet::Ground);
         assert_declared_before(schedule, CameraSet::Ground, CameraSet::Lift);
         assert_declared_before(schedule, CameraSet::Lift, TileSet);
+    }
+
+    /// The free of undrawn terrain drapes runs after every `PostUpdate`
+    /// system that writes usage, so `undrawn <= budget - usage` holds once
+    /// the update ends: the accounting set and the pressure update that
+    /// reads it, the polar DEM fill (all write the ledger or the buffer store
+    /// at once), and the request senders, which release reservations by
+    /// command, so with a sync point between.
+    #[test]
+    fn undrawn_drapes_are_freed_after_every_postupdate_writer_of_usage() {
+        use bevy_ecs::schedule::IntoSystemSet;
+        use navara_data_requester::DataRequesterSet;
+        use navara_tile::terrain::fill_polar_dem_nodata;
+        use navara_tile::tile::undrawn_drape::free_undrawn_drapes;
+
+        let mut app = crate::App::new();
+        app.update(0.);
+        let schedule = app.app.get_schedule(PostUpdate).unwrap();
+        let free = || free_undrawn_drapes.into_system_set();
+        assert_ordered_before(schedule, MemoryAccountingSet, free());
+        assert_ordered_before(
+            schedule,
+            navara_memory::update_sse_pressure.into_system_set(),
+            free(),
+        );
+        assert_ordered_before(schedule, fill_polar_dem_nodata.into_system_set(), free());
+        assert_runs_before(schedule, DataRequesterSet::SendRequests, free());
     }
 
     /// The camera learns of a terrain layer the layer events spawned in the

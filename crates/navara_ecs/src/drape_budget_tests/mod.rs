@@ -51,7 +51,12 @@
 //!
 //! Not reached here: an in-place re-mesh (the flat globe builds no DEM
 //! meshes); `transfer_mesh_keeps_an_undrawn_drape_out_of_the_swapped_cost`
-//! covers it.
+//! covers it. Nor a system that writes usage in `PostUpdate`: the scene has
+//! no MVT layer (so no attribute tables to sync), no DEM, hillshade or 3D
+//! Tiles fetch, and raster fragments take no reservation, so
+//! `undrawnWithinBudget` holds here wherever the free runs in `PostUpdate`;
+//! `app.rs`'s `undrawn_drapes_are_freed_after_every_postupdate_writer_of_usage`
+//! pins that order.
 //!
 //! # Faults seen caught
 //!
