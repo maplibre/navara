@@ -1,5 +1,12 @@
 import fc from "fast-check";
-import { LinearFilter, type Texture } from "three";
+import {
+  LinearFilter,
+  NearestFilter,
+  NoColorSpace,
+  SRGBColorSpace,
+  type Texture,
+  type WebGLRenderTarget,
+} from "three";
 import { describe, expect, it, vi } from "vitest";
 
 import {
@@ -143,6 +150,59 @@ describe("BakedRasterDrapeResolver.release", () => {
     expect(textures[0]).not.toBeNull();
     expect(renderRasterTiles).toHaveBeenCalledTimes(2);
     expect(getRasterTileStates).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("BakedRasterDrapeResolver kind flip", () => {
+  it("bakes a layer that flips between color and heatmap into a new target of its kind, and disposes the old one", () => {
+    const {
+      resolver,
+      textures,
+      userData,
+      renderRasterTiles,
+      syncMaterialSlots,
+    } = makeResolver();
+    const target = () =>
+      (resolver as unknown as { renderTargets: WebGLRenderTarget[] })
+        .renderTargets[0];
+    resolver.update();
+    const color = target();
+    expect(color.texture).toMatchObject({ colorSpace: SRGBColorSpace });
+
+    // The layer becomes a heatmap (`updateLayer`): a value-preserving target.
+    const disposeColor = vi.spyOn(color, "dispose");
+    userData.isElevationHeatmaps.value[0] = true;
+    syncMaterialSlots();
+    resolver.update();
+    const heatmap = target();
+    expect(heatmap).not.toBe(color);
+    expect(disposeColor).toHaveBeenCalledOnce();
+    expect(heatmap.texture).toMatchObject({
+      colorSpace: NoColorSpace,
+      minFilter: NearestFilter,
+      magFilter: NearestFilter,
+      generateMipmaps: false,
+    });
+    expect(textures[0]).toBe(heatmap.texture);
+
+    // And back to color.
+    const disposeHeatmap = vi.spyOn(heatmap, "dispose");
+    userData.isElevationHeatmaps.value[0] = false;
+    syncMaterialSlots();
+    resolver.update();
+    expect(target()).not.toBe(heatmap);
+    expect(disposeHeatmap).toHaveBeenCalledOnce();
+    expect(target().texture).toMatchObject({ colorSpace: SRGBColorSpace });
+    expect(textures[0]).toBe(target().texture);
+
+    // Each flip bakes its layer once, as its new kind.
+    expect(
+      renderRasterTiles.mock.calls.map(
+        ([slots]) =>
+          (slots as { isElevationHeatmap: boolean }[])[0].isElevationHeatmap,
+      ),
+    ).toEqual([false, true, false]);
+    expect(resolver.liveRenderTargetCount()).toBe(1);
   });
 });
 

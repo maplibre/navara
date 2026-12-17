@@ -92,7 +92,7 @@ function makeTile({
   let allocated = atlasAllocated;
   // A new cache entry starts dirty (see `TileTextureCache.acquire`).
   let dirty = true;
-  const markDirty = vi.fn(() => {
+  const markDirty = vi.fn((_handle: bigint, _reason: string) => {
     dirty = true;
   });
   const compositor = {
@@ -328,6 +328,35 @@ describe("TileMesh draped line width", () => {
     expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
       lineTexelsPerPixel: expect.closeTo(2 ** -0.5, 10),
     });
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(compositor.lineRebakes.waiting).toBe(false);
+  });
+
+  it("bakes the lines at the current width when another reason composites the tile while it waits for a turn, and uses the turn up", () => {
+    const {
+      tile,
+      compositor,
+      texturizedScenes,
+      renderVectorScenes,
+      getVectorTileStates,
+    } = makeTile({ level: 12 });
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    texturizedScenes.add(1n, "a", drapedLineMesh(), 0);
+    compositor.lineZoom = 12;
+    frame(tile);
+
+    // The zoom changes, and in the same frame a hillshade arrives.
+    compositor.lineZoom = 12.5;
+    compositor.markDirty(1n, "hillshade");
+    frame(tile);
+    expect(renderVectorScenes).toHaveBeenCalledTimes(2);
+    expect(renderVectorScenes.mock.lastCall?.[2]).toMatchObject({
+      lineTexelsPerPixel: expect.closeTo(2 ** -0.5, 10),
+    });
+
+    // The turn granted next frame finds the lines baked at that width.
+    frame(tile);
     frame(tile);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
     expect(compositor.lineRebakes.waiting).toBe(false);
