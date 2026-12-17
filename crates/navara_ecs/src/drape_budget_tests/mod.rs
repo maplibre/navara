@@ -70,6 +70,7 @@
 //! | `free_undrawn_drapes` leaves the freed tile's drape term | `ledgerMirrorsFrontend` |
 //! | Newest undrawn first | `freesOldestFirst` |
 //! | Nearer first among tiles undrawn as long | `freesOldestFirst` |
+//! | A mesh the update showed again keeps its place in the oldest-first order | `freesOldestFirst` |
 //! | `delete_terrain_mesh` leaves `UndrawnGpuCost` on the `Deleted` mesh | `undrawnWithinBudget` |
 //! | `report_terrain_drapes` takes every tile as undrawn | `ledgerMirrorsFrontend`; `freesOldestFirst`; `noEvictOfDrawn` |
 //! | `MemoryLedger::usage` counts the undrawn bytes | `decisionsMatchToday` |
