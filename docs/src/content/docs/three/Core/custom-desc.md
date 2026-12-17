@@ -11,13 +11,13 @@ In navara_three, you can implement your own mesh, effect, and light descriptors.
 
 Depending on the descriptor type, you inherit from the corresponding base class to implement your Descriptor.
 
-| Descriptor Type     | Base Class                      | Factory Method                          | Registration Method     |
-| -------------- | ------------------------------- | --------------------------------------- | ----------------------- |
-| Mesh           | `MeshDesc`          | `createMesh()`                          | `view.registerMesh()`   |
-| Instanced Mesh | `InstancedMeshDesc` | `createGeometry()` + `createMaterial()` | `view.registerMesh()`   |
-| Effect         | `EffectDesc`        | `createPass()`                          | `view.registerEffect()` |
-| Light          | `LightDesc`         | `createLight()`                         | `view.registerLight()`  |
-| Motion         | `MotionDesc`        | `createSource()`                        | `view.registerMotion()` |
+| Descriptor Type | Base Class          | Factory Method                          | Registration Method     |
+| --------------- | ------------------- | --------------------------------------- | ----------------------- |
+| Mesh            | `MeshDesc`          | `createMesh()`                          | `view.registerMesh()`   |
+| Instanced Mesh  | `InstancedMeshDesc` | `createGeometry()` + `createMaterial()` | `view.registerMesh()`   |
+| Effect          | `EffectDesc`        | `createPass()`                          | `view.registerEffect()` |
+| Light           | `LightDesc`         | `createLight()`                         | `view.registerLight()`  |
+| Motion          | `MotionDesc`        | `createSource()`                        | `view.registerMotion()` |
 
 All base classes inherit from `BaseDesc` and share a common lifecycle.
 
@@ -25,14 +25,14 @@ A motion moves the instances of other meshes over time and draws nothing itself.
 
 ## Common Lifecycle
 
-| Method                           | Timing                           | Description                                                                                            |
-| -------------------------------- | -------------------------------- | ------------------------------------------------------------------------------------------------------ |
-| `constructor(view, ctx, config)` | When the Descriptor is created   | Receives the ThreeView, ViewContext, and configuration                                                 |
+| Method                           | Timing                                                | Description                                                                                            |
+| -------------------------------- | ----------------------------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `constructor(view, ctx, config)` | When the Descriptor is created                        | Receives the ThreeView, ViewContext, and configuration                                                 |
 | `onCreate()`                     | When `addMesh()`/`addLight()`/`addEffect()` is called | Calls the factory method to create an instance and adds it to the scene. Implemented by the base class |
-| `onUpdateConfig(updates)`        | When `handle.update()` is called | Processes partial configuration updates                                                                |
-| `onDestroy()`                    | When `handle.delete()` or `view.dispose()` is called | Releases resources and removes from the scene                                                          |
-| `update(time)`                   | Before each frame that renders (optional) | Animation processing. Only called if implemented                                              |
-| `onResize(width, height)`        | On viewport resize (optional)    | Mesh Descriptors only. Only called if implemented                                                           |
+| `onUpdateConfig(updates)`        | When `handle.update()` is called                      | Processes partial configuration updates                                                                |
+| `onDestroy()`                    | When `handle.delete()` or `view.dispose()` is called  | Releases resources and removes from the scene                                                          |
+| `update(time)`                   | Before each frame that renders (optional)             | Animation processing. Only called if implemented                                                       |
+| `onResize(width, height)`        | On viewport resize (optional)                         | Mesh Descriptors only. Only called if implemented                                                      |
 
 ## Common Properties
 
@@ -85,42 +85,42 @@ See [ThreeView Properties](../../../three/api/threeview-properties/).
 
 #### Descriptor Lookup
 
-| Method                  | Description                                                                 |
-| ----------------------- | --------------------------------------------------------------------------- |
-| `ctx.findEffect(key)`   | First active effect Descriptor registered under `key` (e.g. `"mrt"`)         |
-| `ctx.findLight(key)`    | First active light Descriptor registered under `key` (e.g. `"sun"`)          |
-| `ctx.findMesh(key)`     | First active mesh Descriptor registered under `key` (e.g. `"gltfModel"`)     |
-| `ctx.findMotion(key)`   | First active motion Descriptor registered under `key` (e.g. `"sampledPositions"`) |
+| Method                | Description                                                                       |
+| --------------------- | --------------------------------------------------------------------------------- |
+| `ctx.findEffect(key)` | First active effect Descriptor registered under `key` (e.g. `"mrt"`)              |
+| `ctx.findLight(key)`  | First active light Descriptor registered under `key` (e.g. `"sun"`)               |
+| `ctx.findMesh(key)`   | First active mesh Descriptor registered under `key` (e.g. `"gltfModel"`)          |
+| `ctx.findMotion(key)` | First active motion Descriptor registered under `key` (e.g. `"sampledPositions"`) |
 
 Use these to inherit the scene's existing configuration instead of duplicating it: a custom lighting effect can read the sun's intensity and colour from `ctx.findLight("sun")` rather than taking its own options. Each returns `undefined` when no such Descriptor is active.
 
 #### Buffer / Texture Access
 
-| Method                        | Description                                      |
-| ----------------------------- | ------------------------------------------------ |
-| `ctx.getRenderTarget()`       | Get the main render target (includes G-buffer)   |
-| `ctx.getGlobeDepthTexture()`  | Get the globe depth texture for post-processing  |
+| Method                        | Description                                                                                                                   |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.getRenderTarget()`       | Get the main render target (includes G-buffer)                                                                                |
+| `ctx.getGlobeDepthTexture()`  | Get the globe depth texture for post-processing                                                                               |
 | `ctx.getGlobeNormalTexture()` | Get the terrain-only normal, sampled in screen space. Declare `globeNormal` in `requiredBuffers`. It is kept at 1x1 otherwise |
-| `ctx.getNormalTexture()`      | Get the scene normal texture from the G-buffer. Declare `normal` in `requiredBuffers` |
-| `ctx.getEffectIdsTexture()`   | Get the effect IDs texture from the G-buffer     |
-| `ctx.getEmissiveTexture()`    | Get the emissive texture from the G-buffer       |
-| `ctx.getShadowTexture()`      | Get the shadow texture (R=shadow amount, 0=lit..1=fully shadowed) from the G-buffer |
+| `ctx.getNormalTexture()`      | Get the scene normal texture from the G-buffer. Declare `normal` in `requiredBuffers`                                         |
+| `ctx.getEffectIdsTexture()`   | Get the effect IDs texture from the G-buffer                                                                                  |
+| `ctx.getEmissiveTexture()`    | Get the emissive texture from the G-buffer                                                                                    |
+| `ctx.getShadowTexture()`      | Get the shadow texture (R=shadow amount, 0=lit..1=fully shadowed) from the G-buffer                                           |
 
 #### Shared Uniforms
 
 Each method returns a `{ value }` ref that the view updates every frame. Assign the ref itself to a material's `uniforms`, not its current `value`, so the material follows the updates.
 
-| Method                                    | Description |
-| ----------------------------------------- | ----------- |
-| `ctx.getGlobeDepthTextureUniform()`       | The texture of `ctx.getGlobeDepthTexture()` |
-| `ctx.getGlobeNormalTextureUniform()`      | The texture of `ctx.getGlobeNormalTexture()`. Declare `globeNormal` as a required buffer to sample it |
-| `ctx.getSkyEnvMapTextureUniform()`        | The sky environment map |
+| Method                                    | Description                                                                                                                                                                                                           |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.getGlobeDepthTextureUniform()`       | The texture of `ctx.getGlobeDepthTexture()`                                                                                                                                                                           |
+| `ctx.getGlobeNormalTextureUniform()`      | The texture of `ctx.getGlobeNormalTexture()`. Declare `globeNormal` as a required buffer to sample it                                                                                                                 |
+| `ctx.getSkyEnvMapTextureUniform()`        | The sky environment map                                                                                                                                                                                               |
 | `ctx.getWaterState()`                     | The view's water state, used by the water shader chunk: `uniforms` holds what water materials share, and `createWaves(conditions)` holds one surface's waves. The first read of `uniforms` generates the wave texture |
-| `ctx.getViewportAndPixelRatioUniform()`   | `[width, height, pixelRatio]`, with the viewport size in CSS pixels |
-| `ctx.getFrustumNearFarUniform()`          | The camera's `[near, far]` |
-| `ctx.getFrustumRatioUniform()`            | The camera frustum's `[top, bottom, right, left]` on the near plane |
-| `ctx.getInverseProjectionMatrixUniform()` | The camera's inverse projection matrix |
-| `ctx.getTimeUniform()`                    | The frame timestamp passed to `preUpdate` |
+| `ctx.getViewportAndPixelRatioUniform()`   | `[width, height, pixelRatio]`, with the viewport size in CSS pixels                                                                                                                                                   |
+| `ctx.getFrustumNearFarUniform()`          | The camera's `[near, far]`                                                                                                                                                                                            |
+| `ctx.getFrustumRatioUniform()`            | The camera frustum's `[top, bottom, right, left]` on the near plane                                                                                                                                                   |
+| `ctx.getInverseProjectionMatrixUniform()` | The camera's inverse projection matrix                                                                                                                                                                                |
+| `ctx.getTimeUniform()`                    | The frame timestamp passed to `preUpdate`                                                                                                                                                                             |
 
 #### Shadow (Experimental)
 
@@ -135,13 +135,13 @@ Navara renders into a multiple-render-target (MRT) G-buffer. Depth/normal-based 
 
 Only color is always present. The rest, normal included, are allocated on demand and **packed after it with no gaps**, so their locations shift with the configuration. The shader receives each one's `layout(location = …)` as a stamped define.
 
-| Attachment | Location | Contents                                                     | Allocated                |
-| ---------- | -------- | ------------------------------------------------------------ | ------------------------ |
-| Color      | 0        | `gl_FragColor`                                                | always                   |
-| Normal     | 1        | View-space normal (plus material properties)                  | `buffers.normal`         |
-| Effect ID  | packed   | Selective-effect bitmask                                      | `buffers.selectiveEffect` |
-| Emissive   | packed   | Selective-effect additive emissive                            | `buffers.emissive`        |
-| Shadow     | packed   | R = shadow amount (0 = lit .. 1 = shadowed), G = albedo flag  | `buffers.shadow`          |
+| Attachment | Location | Contents                                                     | Allocated                 |
+| ---------- | -------- | ------------------------------------------------------------ | ------------------------- |
+| Color      | 0        | `gl_FragColor`                                               | always                    |
+| Normal     | 1        | View-space normal (plus material properties)                 | `buffers.normal`          |
+| Effect ID  | packed   | Selective-effect bitmask                                     | `buffers.selectiveEffect` |
+| Emissive   | packed   | Selective-effect additive emissive                           | `buffers.emissive`        |
+| Shadow     | packed   | R = shadow amount (0 = lit .. 1 = shadowed), G = albedo flag | `buffers.shadow`          |
 
 Never hardcode an optional attachment index. Read it from the `ViewContext` accessors below.
 
@@ -165,9 +165,9 @@ setupMaterialForMRT(material, { normal: "vNormal" });
 setupMaterialForMRT(lineMaterial);
 ```
 
-| Parameter        | Type             | Description                                                                                                                             |
-| ---------------- | ---------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| `material`       | `ShaderMaterial` | The custom material to patch. `LineMaterial` (which extends `ShaderMaterial`) is detected and handled automatically                    |
+| Parameter        | Type             | Description                                                                                                                                               |
+| ---------------- | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `material`       | `ShaderMaterial` | The custom material to patch. `LineMaterial` (which extends `ShaderMaterial`) is detected and handled automatically                                       |
 | `options.normal` | `string`         | Name of the **view-space** normal variable in the fragment shader. Defaults to `"normal"`. It is packed with `packNormalToVec2`, which assumes view space |
 
 If you skip this, the mesh writes nothing to the normal / effect-ID / emissive attachments, so depth/normal-based effects and selective effects break on that mesh (garbage normals, no bloom or outline).
@@ -272,7 +272,11 @@ Meshes that support selective effects render in the G-buffer pass only while a s
 ```typescript
 import { type GBufferName } from "@navaramap/three";
 
-export class MyEffectDesc extends EffectDesc<MyEffectConfig, MyEffectUpdate, MyPostProcessingPass> {
+export class MyEffectDesc extends EffectDesc<
+  MyEffectConfig,
+  MyEffectUpdate,
+  MyPostProcessingPass
+> {
   static key = "myEffect";
 
   private shadow: boolean;
@@ -310,9 +314,9 @@ Buffer encodings to be aware of when sampling:
 
 ```typescript
 class MyMeshDesc extends MeshDesc<
-  Config,      // Descriptor configuration type (extends MeshConfig)
+  Config, // Descriptor configuration type (extends MeshConfig)
   UpdateConfig, // Update configuration type (extends MeshUpdate)
-  InstanceObj,  // Three.js object type (extends Object3D)
+  InstanceObj // Three.js object type (extends Object3D)
 > {}
 ```
 
@@ -406,11 +410,7 @@ import ThreeView, {
   type ViewContext,
   Color,
 } from "@navaramap/three";
-import {
-  Mesh,
-  SphereGeometry,
-  MeshStandardMaterial,
-} from "three";
+import { Mesh, SphereGeometry, MeshStandardMaterial } from "three";
 
 // Define configuration types
 type MySphereMeshDescription = {
@@ -518,6 +518,97 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
 }
 ```
 
+### Testing the Shaders
+
+A custom material can fail to compile on a driver, in one of the view's depth modes, or with the G-buffer outputs the view adds to it in the `"mrt"`, `"globe"` and `"draped"` passes. To check every case in a test, without a running view:
+
+1. Build what the descriptor draws in a function of its configuration, and call that function from `createMesh()`. Pass what the shaders depend on in the view as a `ShaderEnv` (`shaderEnvOf(renderer)`), not the view.
+2. Declare the configurations whose shaders differ with `defineMeshShaderCases`, each with the pass keys `getPassKey()` returns for it.
+3. Draw them in a [Vitest browser mode](https://vitest.dev/guide/browser/) test with `@navaramap/three-testing/shaders` (published in nightly builds only).
+
+```typescript
+import {
+  MeshDesc,
+  defineMeshShaderCases,
+  shaderEnvOf,
+  type ShaderEnv,
+} from "@navaramap/three";
+import { Mesh, ShaderMaterial, SphereGeometry } from "three";
+
+type MySphereOptions = { radius?: number };
+
+// What the descriptor draws, from its options and the view's depth mode
+export function createMySphere(options: MySphereOptions, env: ShaderEnv) {
+  const material = new ShaderMaterial({
+    defines: env.reversedDepthBuffer ? { MY_REVERSED_DEPTH: 1 } : {},
+    vertexShader: /* glsl */ `
+      void main() {
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      void main() {
+        gl_FragColor = vec4(1.0);
+      }`,
+  });
+  return new Mesh(new SphereGeometry(options.radius ?? 1), material);
+}
+
+export class MySphereMeshDesc extends MeshDesc</* ... */> {
+  createMesh() {
+    return createMySphere(
+      this.config.mySphere ?? {},
+      shaderEnvOf(this.ctx.getRenderer()),
+    );
+  }
+}
+
+export const MY_SPHERE_SHADER_CASES = defineMeshShaderCases<MySphereOptions>({
+  desc: MySphereMeshDesc,
+  build: (options, env) => createMySphere(options, env),
+  cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
+});
+```
+
+```typescript
+// mySphere.browser.test.ts
+import {
+  DEPTH_MODES,
+  createShaderTarget,
+  drawMeshShaderCase,
+  meshShaderDraws,
+  type DepthModeName,
+} from "@navaramap/three-testing/shaders";
+import { afterAll, describe, expect, it } from "vitest";
+
+describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
+  "%s depth",
+  (mode) => {
+    // null where the browser cannot draw this depth mode
+    const target = createShaderTarget(mode);
+    afterAll(() => target?.dispose());
+
+    it.skipIf(!target).each(meshShaderDraws(MY_SPHERE_SHADER_CASES))(
+      "$name",
+      async (draw) => {
+        if (!target) return;
+        const problems = await drawMeshShaderCase(
+          target,
+          MY_SPHERE_SHADER_CASES,
+          draw,
+        );
+        expect(problems).toEqual([]);
+      },
+    );
+  },
+);
+```
+
+`meshShaderDraws` lists each case in each of its passes, in the `"mrt"`, `"globe"` and `"draped"` passes under three G-buffer layouts that move the outputs a material declares (none of the optional buffers, the normal alone, and all of them), and with the view's `lit` on and off. `drawMeshShaderCase` builds the case, gives its materials what the view gives them in that pass, draws it once, and returns what went wrong: an error thrown while building or drawing, a shader that failed to compile or link, a WebGL error, or nothing drawn at all. An empty list means the case drew cleanly. It checks that the shaders run, not what they draw.
+
+When `createMesh()` wraps what it draws in a `PickableMeshWrapper` for a configuration (a `pickable` option), set `pickable: true` on that case: `drawMeshShaderCase` wraps it too, so the picking code the wrapper adds to the shaders is compiled.
+
+`build` runs synchronously. Where the descriptor loads data from a URL, give `build` the loaded data, and give the cases a small sample of it.
+
 ## Custom Instanced Mesh Desc
 
 For rendering many copies of the same geometry in a single draw call, use `InstancedMeshDesc`. All instances share one geometry and material, with per-instance variation through `instanceMatrix` and `instanceColor`.
@@ -526,11 +617,11 @@ For rendering many copies of the same geometry in a single draw call, use `Insta
 
 ```typescript
 class MyInstancedDesc extends InstancedMeshDesc<
-  TGeometry,    // Three.js BufferGeometry type
-  TMaterial,    // Three.js Material type
-  Config,       // Descriptor configuration type (extends InstancedMeshConfig)
+  TGeometry, // Three.js BufferGeometry type
+  TMaterial, // Three.js Material type
+  Config, // Descriptor configuration type (extends InstancedMeshConfig)
   UpdateConfig, // Update configuration type (extends InstancedMeshUpdate)
-  ChildConfig,  // Per-instance configuration type (extends InstancedChildConfig)
+  ChildConfig // Per-instance configuration type (extends InstancedChildConfig)
 > {}
 ```
 
@@ -538,21 +629,21 @@ class MyInstancedDesc extends InstancedMeshDesc<
 
 Common transform fields for individual instances:
 
-| Property   | Type      | Description                                                                  |
-| ---------- | --------- | ---------------------------------------------------------------------------- |
+| Property   | Type                                   | Description                                                                  |
+| ---------- | -------------------------------------- | ---------------------------------------------------------------------------- |
 | `position` | [`XYZ`](../../../three/api/types/#xyz) | Local position relative to the parent group                                  |
 | `rotation` | [`XYZ`](../../../three/api/types/#xyz) | Local rotation (Euler angles in radians)                                     |
 | `scale`    | [`XYZ`](../../../three/api/types/#xyz) | Local scale                                                                  |
-| `matrix`   | `Matrix4` | Pre-computed transform matrix. When set, position/rotation/scale are ignored |
+| `matrix`   | `Matrix4`                              | Pre-computed transform matrix. When set, position/rotation/scale are ignored |
 
 ### Abstract Methods
 
-| Method                     | Return Type               | Description                                                         |
-| -------------------------- | ------------------------- | ------------------------------------------------------------------- |
-| `createGeometry()`         | `TGeometry`               | Create the shared geometry for all instances                        |
-| `createMaterial()`         | `TMaterial`               | Create the shared material for all instances                        |
+| Method                     | Return Type               | Description                                                              |
+| -------------------------- | ------------------------- | ------------------------------------------------------------------------ |
+| `createGeometry()`         | `TGeometry`               | Create the shared geometry for all instances                             |
+| `createMaterial()`         | `TMaterial`               | Create the shared material for all instances                             |
 | `getChildConfigs()`        | `ChildConfig[]`           | Extract the initial array of instance configs from the Descriptor config |
-| `getInstanceColor(config)` | `ThreeColor \| undefined` | Extract the per-instance color, or undefined for default white      |
+| `getInstanceColor(config)` | `ThreeColor \| undefined` | Extract the per-instance color, or undefined for default white           |
 
 ### Optional Override Methods
 
@@ -583,11 +674,7 @@ import ThreeView, {
   type ViewContext,
   Color,
 } from "@navaramap/three";
-import {
-  BoxGeometry,
-  MeshStandardMaterial,
-  Color as ThreeColor,
-} from "three";
+import { BoxGeometry, MeshStandardMaterial, Color as ThreeColor } from "three";
 
 // Per-instance configuration
 type MyBoxChild = InstancedChildConfig & {
@@ -647,14 +734,20 @@ const handle = view.addMesh<MyBoxesDesc>({
   boxes: {
     children: [
       { position: { x: 0, y: 0, z: 100 }, color: new Color().setHex(0xff0000) },
-      { position: { x: 200, y: 0, z: 100 }, color: new Color().setHex(0x00ff00) },
+      {
+        position: { x: 200, y: 0, z: 100 },
+        color: new Color().setHex(0x00ff00),
+      },
     ],
   },
   position: { x: 0, y: 0, z: 6378137 },
 });
 
 // Add an instance dynamically
-handle.ref.add({ position: { x: 400, y: 0, z: 100 }, color: new Color().setHex(0x0000ff) });
+handle.ref.add({
+  position: { x: 400, y: 0, z: 100 },
+  color: new Color().setHex(0x0000ff),
+});
 
 // Update instance at index 0
 handle.ref.updateAt(0, { color: new Color().setHex(0xffff00) });
@@ -669,9 +762,9 @@ handle.ref.removeAt(1);
 
 ```typescript
 class MyEffectDesc extends EffectDesc<
-  Config,      // Descriptor configuration type (extends EffectConfig)
+  Config, // Descriptor configuration type (extends EffectConfig)
   UpdateConfig, // Update configuration type (extends EffectUpdate)
-  InstanceObj,  // Post-processing pass type
+  InstanceObj // Post-processing pass type
 > {}
 ```
 
@@ -764,9 +857,9 @@ When the effect is deleted (`handle.delete()`, or `view.dispose()` for every des
 
 ```typescript
 class MyLightDesc extends LightDesc<
-  Config,      // Descriptor configuration type (extends LightConfig)
+  Config, // Descriptor configuration type (extends LightConfig)
   UpdateConfig, // Update configuration type (extends LightUpdate)
-  InstanceObj,  // Three.js Light type
+  InstanceObj // Three.js Light type
 > {}
 ```
 
@@ -845,13 +938,13 @@ export class MyPointLightDesc extends LightDesc<
 
 The `BaseHandle<T>` returned from `view.addMesh()`, `view.addLight()`, `view.addEffect()` or `view.addMotion()` is a handle for controlling the object.
 
-| Property / Method | Type      | Description                                    |
-| ----------------- | --------- | ---------------------------------------------- |
-| `id`              | `string`  | Unique identifier of the object                |
-| `visible`         | `boolean` | Get/set show/hide                              |
-| `ref`             | `T`       | Direct access to the base Descriptor instance  |
-| `update(updates)` | `void`    | Partial configuration update                   |
-| `delete()`        | `void`    | Delete the object. Calls `onDestroy()`         |
+| Property / Method | Type      | Description                                   |
+| ----------------- | --------- | --------------------------------------------- |
+| `id`              | `string`  | Unique identifier of the object               |
+| `visible`         | `boolean` | Get/set show/hide                             |
+| `ref`             | `T`       | Direct access to the base Descriptor instance |
+| `update(updates)` | `void`    | Partial configuration update                  |
+| `delete()`        | `void`    | Delete the object. Calls `onDestroy()`        |
 
 ## Implementing Picking in Custom Descriptors
 
@@ -875,9 +968,7 @@ import { Mesh, BoxGeometry, MeshStandardMaterial } from "three";
 type MyConfig = MeshConfig & { myBox?: { color?: Color } };
 type MyUpdate = MeshUpdate & { myBox?: { color?: Color } };
 
-class MyPickableBoxDesc extends MeshDesc<
-  MyConfig, MyUpdate, Mesh
-> {
+class MyPickableBoxDesc extends MeshDesc<MyConfig, MyUpdate, Mesh> {
   private config: MyConfig;
   private pickWrapper?: PickableMeshWrapper;
 
@@ -893,7 +984,9 @@ class MyPickableBoxDesc extends MeshDesc<
   createMesh() {
     const mesh = new Mesh(
       new BoxGeometry(1, 1, 1),
-      new MeshStandardMaterial({ color: this.config.myBox?.color?.raw ?? 0xffffff }),
+      new MeshStandardMaterial({
+        color: this.config.myBox?.color?.raw ?? 0xffffff,
+      }),
     );
 
     if (this.config.pickable) {
@@ -1012,11 +1105,11 @@ if (uPicking > 0.0) {
 
 ### ViewContext Picking API
 
-| Method                                          | Description                                |
-| ----------------------------------------------- | ------------------------------------------ |
-| `ctx.genGlobalBatchId()`                        | Generate a unique batch ID for picking     |
-| `ctx.registerPickableMesh(key, mesh)`           | Register a pickable mesh                   |
-| `ctx.unregisterPickableMesh(key)`               | Unregister a pickable mesh                 |
+| Method                                | Description                            |
+| ------------------------------------- | -------------------------------------- |
+| `ctx.genGlobalBatchId()`              | Generate a unique batch ID for picking |
+| `ctx.registerPickableMesh(key, mesh)` | Register a pickable mesh               |
+| `ctx.unregisterPickableMesh(key)`     | Unregister a pickable mesh             |
 
 ## Related Resources
 

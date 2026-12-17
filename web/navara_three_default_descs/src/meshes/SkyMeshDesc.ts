@@ -1,7 +1,9 @@
 import type ThreeView from "@navaramap/three";
 import {
   MeshDesc,
+  shaderEnvOf,
   type MeshConfig,
+  type ShaderEnv,
   type ViewContext,
   type MeshUpdate,
 } from "@navaramap/three";
@@ -15,6 +17,17 @@ type Description = {
 export type SkyMeshConfig = MeshConfig & Description;
 
 export type SkyMeshUpdate = MeshUpdate & Description;
+
+/**
+ * What a sky mesh draws, from its `sky` options. Its vertex shader follows
+ * the depth buffer: the sky sits on the far plane.
+ */
+export function createSkyMesh(
+  sky: SkyMeshOptions | undefined,
+  env: ShaderEnv,
+): SkyMesh {
+  return new SkyMesh(sky ?? {}, env.reversedDepthBuffer);
+}
 
 export class SkyMeshDesc extends MeshDesc<
   SkyMeshConfig,
@@ -37,11 +50,9 @@ export class SkyMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const skyOptions: SkyMeshOptions = this.config.sky ?? {};
-
-    const skyMesh = new SkyMesh(
-      skyOptions,
-      this.ctx.getRenderer().capabilities.reversedDepthBuffer,
+    const skyMesh = createSkyMesh(
+      this.config.sky,
+      shaderEnvOf(this.ctx.getRenderer()),
     );
     skyMesh.raw.material.ellipsoid = this.view.atmosphere.ellipsoid;
     this._skyMesh = skyMesh;

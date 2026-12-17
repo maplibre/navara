@@ -34,6 +34,7 @@ import {
   type GBufferOptions,
 } from "../gbufferLayout";
 import { overrideMaterialsForMRT } from "../overrideMaterialsForMRT";
+import { stampRenderDefines } from "../renderDefines";
 import { createShadowDepthMaterial } from "../shadowDepthMaterial";
 
 import { INSTANCED_SPRITE_SHADER_CASES } from "./instancedSprite/shaderCases";
@@ -270,10 +271,12 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (_, mode) => {
                   const material = new MaterialClass();
                   const enhancer = createEnhancer(material);
                   enhancer.mount(props);
-                  material.defines = {
-                    ...material.defines,
-                    ...computeGBufferDefines(resolveGBufferOptions(layout)),
-                  };
+                  stampRenderDefines(material, {
+                    gbuffer: computeGBufferDefines(
+                      resolveGBufferOptions(layout),
+                    ),
+                    sceneLit: true,
+                  });
                   material.customProgramCacheKey = () =>
                     enhancer.programCacheKey();
                   material.onBeforeCompile = enhancer.transformShader;
