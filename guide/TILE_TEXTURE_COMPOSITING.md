@@ -127,7 +127,7 @@ resolvers** (`mesh/tile/drapeResolver.ts`), created per `TileMesh`:
 
 Each resolver refreshes its Rust-resolved slots when Rust signals a change (the
 `vector_drape_changed` event listing the tile / a moved `rasterRevision()`), and
-re-bakes when its slot/content signature changed.
+re-bakes when a slot or content input of its last bake changed.
 
 Vector tiles are draped meshes (`PolygonMesh` / `PolylineMesh`, themselves
 Material-Enhancer materials). Each tile reserves a block of **vector-region**
@@ -293,11 +293,15 @@ per overlapping tile (see
   the same sorted list of shown layers (a hidden layer takes no slot);
 - keeps one render target per baked layer (lazily allocated per active
   ordinal, disposed when the layer vanishes or flips kind);
-- refreshes on a `rasterRevision()` bump and re-bakes on a slot+texture
-  signature change — which also catches a texture landing in `loadedTexs`
-  after the resolve (decode is async). Once every resolved texture is baked,
-  the per-frame signature hashing is skipped (`signatureSettled`) until the
-  next refresh; a vanished texture always comes with a Rust-side destroy bump.
+- refreshes on a `rasterRevision()` bump and re-bakes when
+  `bakeInputsChanged()` finds that an input of the last bake differs,
+  compared in place like the vector drape's: each baked slot's absolute
+  index and heatmap flag, and per source its fragment id, uv offset and
+  scale and whether its texture is in `loadedTexs` — which also catches a
+  texture landing after the resolve (decode is async). Once every resolved
+  texture is baked, the per-frame comparison is skipped (`bakeInputsSettled`)
+  until the next refresh; a vanished texture always comes with a Rust-side
+  destroy bump.
 
 `TileTextureCompositor.renderRasterTiles` then mosaics each layer's loaded
 source textures into its render target through the same shared bake loop and
@@ -552,7 +556,7 @@ sequenceDiagram
 
   TM->>TM: vectorDrape.update(): listed in vector_drape_changed? → refreshSlots()
   TM->>TM: rasterDrape.update(): rasterRevision() changed? → refreshSlots()
-  alt a resolver's slot/content signature changed
+  alt an input of a resolver's last bake changed
     TM->>C: renderVectorScenes() / renderRasterTiles() → per-layer RTs
     TM->>TM: bindSlots() (textures, UV, mesh attrs)
     TM->>Cache: markDirty("vector-revision" / "raster-revision")
@@ -718,7 +722,7 @@ and the base composite enhancer's per-slot reprojection.
 | File | Stage | Role |
 | --- | --- | --- |
 | `mesh/tile/index.ts` | 1–2, 5 | `TileMesh` — layer snapshot, drives the pass, main shader |
-| `mesh/tile/drapeResolver.ts` | 1 | `DrapeResolver` interface — per-family slot ownership + revision/signature gates |
+| `mesh/tile/drapeResolver.ts` | 1 | `DrapeResolver` interface — per-family slot ownership + revision/bake-input gates; `BakeInputs`, the in-place re-bake comparison both baked resolvers use |
 | `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / re-bake gate / bake driver + RT pool |
 | `mesh/tile/rasterDrapeResolver.ts` | 1 | `DirectRasterDrapeResolver` (WM, no-op) + `BakedRasterDrapeResolver` (Geographic mosaic) |
 | `utils/demNoDataColor.ts` | 1 | decoder boundary → no-data underlay color for baked heatmaps |

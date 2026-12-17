@@ -17,6 +17,7 @@ import type {
 import { demNoDataColorBytes } from "../../utils/demNoDataColor";
 
 import {
+  BakeInputs,
   configureTexturizedTexture,
   type DrapeResolver,
 } from "./drapeResolver";
@@ -99,7 +100,7 @@ export type RasterDrapeHost = {
 /**
  * Geographic (quantized-mesh) terrain: WebMercator raster draped cross-scheme.
  * Owns the baked-slot pairing, the per-layer drape render-target pool and the
- * revision/signature gates, mirroring the texturized-vector drape path.
+ * revision/bake-input gates, mirroring the texturized-vector drape path.
  * The material's k-th fragment-less non-hillshade slot (`bakedSlotIndices[k]`)
  * is backed by `rasterSlots[k]` baked into `renderTargets[k]`.
  */
@@ -115,12 +116,13 @@ export class BakedRasterDrapeResolver implements DrapeResolver {
   // in `syncMaterialSlots`.
   private bakedSlotIndices: number[] = [];
   private bakedSlotIsHeatmap: boolean[] = [];
-  private prevSignature = "";
+  // The values the last bake depended on (see `bakeInputsChanged`).
+  private bakedInputs = new BakeInputs();
   private lastRevision = -1;
   // True once every resolved source's texture was present at bake time: the
-  // signature can then only change via a slot refresh (revision bump / material
-  // slot change), so the per-frame signature hashing is skipped until one.
-  private signatureSettled = false;
+  // bake inputs can then only change via a slot refresh (revision bump /
+  // material slot change), so comparing them per frame is skipped until one.
+  private bakeInputsSettled = false;
   // Set by `release`: no render target is allocated until the next `update()`.
   private released = false;
 
@@ -132,27 +134,23 @@ export class BakedRasterDrapeResolver implements DrapeResolver {
     const wasReleased = this.released;
     this.released = false;
     // Gated exactly like the vector drape: refresh on the raster resolve
-    // revision, re-bake on a slot/texture signature change.
+    // revision, re-bake when a slot or texture input of the last bake changed.
     const revision = this.host.tileHandler.rasterRevision();
     if (revision !== this.lastRevision) {
       this.lastRevision = revision;
       this.refreshSlots();
-      this.signatureSettled = false;
+      this.bakeInputsSettled = false;
     } else if (wasReleased) {
       // The resolved slots still stand; only their targets are gone.
       this.syncRenderTargets();
     }
-    if (!this.signatureSettled) {
-      const signature = this.signature();
-      if (signature !== this.prevSignature) {
-        this.prevSignature = signature;
-        this.bakeSlots();
-      }
+    if (!this.bakeInputsSettled) {
+      if (this.bakeInputsChanged()) this.bakeSlots();
       // Once every resolved source's texture is present (and thus baked), the
-      // signature is stable until the next refresh — skip hashing per frame.
+      // inputs are stable until the next refresh — skip comparing per frame.
       // A vanished texture always comes with a Rust-side destroy bump, which
       // refreshes and un-settles.
-      this.signatureSettled = this.allTexturesLoaded();
+      this.bakeInputsSettled = this.allTexturesLoaded();
     }
   }
 
@@ -189,13 +187,13 @@ export class BakedRasterDrapeResolver implements DrapeResolver {
       this.bakedSlotIsHeatmap.some((v, i) => v !== prevIsHeatmap[i]);
     if (slotsChanged) {
       // Slot pairing changed (layers added/removed/reordered): re-resolve + re-bake.
-      this.prevSignature = "";
-      this.signatureSettled = false;
+      this.bakedInputs.clear();
+      this.bakeInputsSettled = false;
     } else {
       // Same slots, and the render targets still hold the last bake — but the
       // material texture reset nulled the bindings, so rebind them without
       // paying a re-bake. Material updates fire on every tile activation during
-      // camera motion; an unconditional signature reset here re-baked every such
+      // camera motion; an unconditional forced re-bake here re-baked every such
       // tile every time (an FPS killer).
       this.bindSlots();
     }
@@ -214,8 +212,8 @@ export class BakedRasterDrapeResolver implements DrapeResolver {
   }
 
   invalidate(): void {
-    this.prevSignature = "";
-    this.signatureSettled = false;
+    this.bakedInputs.clear();
+    this.bakeInputsSettled = false;
   }
 
   release(): void {
@@ -350,23 +348,33 @@ export class BakedRasterDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Identity of the baked slot set + each source texture's availability. A change
-   * means the sources must be re-baked and re-bound — including a texture arriving
-   * in `loadedTexs` after the resolve (decode is async).
+   * Whether the baked slot set or its sources' textures differ from
+   * {@link bakedInputs}, which take the current values: per baked slot its
+   * absolute index and heatmap flag, then per source its fragment id, uv
+   * offset and scale, and whether its texture is in `loadedTexs`. A slot
+   * starts at a number and a source at a string, so equal values mean equal
+   * slot sets. A change means the sources must be re-baked and re-bound —
+   * including a texture arriving after the resolve (decode is async).
    */
-  private signature(): string {
+  private bakeInputsChanged(): boolean {
     const { loadedTexs } = this.host;
-    return this.bakedSlotIndices
-      .map((absSlot, ordinal) => {
-        const sourceSig = this.rasterSlots[ordinal]?.sources
-          .map(
-            (s) =>
-              `${s.fragmentId}@${s.uvOffset[0]},${s.uvOffset[1]},${s.uvScale[0]},${s.uvScale[1]}#${loadedTexs.has(s.fragmentId) ? 1 : 0}`,
-          )
-          .join(",");
-        return `${absSlot}:${this.bakedSlotIsHeatmap[ordinal] ? 1 : 0}[${sourceSig ?? ""}]`;
-      })
-      .join("|");
+    const inputs = this.bakedInputs;
+    inputs.begin();
+    for (let ordinal = 0; ordinal < this.bakedSlotIndices.length; ordinal++) {
+      inputs.put(this.bakedSlotIndices[ordinal]);
+      inputs.put(this.bakedSlotIsHeatmap[ordinal] ? 1 : 0);
+      const sources = this.rasterSlots[ordinal]?.sources;
+      if (!sources) continue;
+      for (const s of sources) {
+        inputs.put(s.fragmentId);
+        inputs.put(s.uvOffset[0]);
+        inputs.put(s.uvOffset[1]);
+        inputs.put(s.uvScale[0]);
+        inputs.put(s.uvScale[1]);
+        inputs.put(loadedTexs.has(s.fragmentId) ? 1 : 0);
+      }
+    }
+    return inputs.end();
   }
 
   /** Whether every resolved source's texture is present in `loadedTexs`. */
