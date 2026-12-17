@@ -36,6 +36,12 @@ vi.mock("@navaramap/worker", () => ({
   })),
 }));
 
+vi.mock("@navaramap/engine", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  // The real one needs the WASM module; a tile's bounds read it.
+  exaggerateTerrainHeight: (height: number) => height,
+}));
+
 function createMockRenderer() {
   return {
     getContext: vi.fn(),
@@ -927,15 +933,19 @@ describe("TileMesh start timing", () => {
   /**
    * The guarantee the drape report's rule for a shared atlas
    * (`TileMesh.drapeCountsAsDrawn`) relies on: a tile mesh's start settles in
-   * the microtasks of the task that ran it, as `_init` awaits nothing that
-   * settles later, so it is no longer in flight at the next animation frame.
-   * The frame whose events replace the mesh then tears it down in
-   * `JobDispatcher.tick`, before that frame's render, and no render reports a
-   * drape while two meshes hold the handle's atlas. The drape exploration
-   * (`crates/navara_ecs/src/drape_budget_tests`) defers no teardown past a
-   * frame for this reason. A start that waits on a worker, a fetch or a decode
-   * fails here: the outgoing mesh would hold the atlas across renders, where
-   * the rule no longer keeps the budget deciding as with drapes freed at once.
+   * the microtasks of the task that ran it, so it is no longer in flight at
+   * the next animation frame, and the frame whose events replace the mesh
+   * tears it down in `JobDispatcher.tick`, before that frame's render; no
+   * render then reports a drape while two meshes hold the handle's atlas. The
+   * drape exploration (`crates/navara_ecs/src/drape_budget_tests`) defers no
+   * teardown past a frame for this reason.
+   *
+   * The start runs `createMesh` with every step it calls, on a flat tile with
+   * no skirt, normals, watermask or draped layer. The test fails when, on the
+   * paths these inputs take, the start waits on anything that settles in a
+   * later task (a worker, a fetch, a decode, a compile), and when the start
+   * fails instead of building the mesh. Paths these inputs do not take are
+   * not checked.
    */
   it("tears a replaced mesh down in the tick that replaces it", async () => {
     const scenes = { globe: new Scene() };
@@ -943,37 +953,67 @@ describe("TileMesh start timing", () => {
     // The meshes here are the dispatcher's.
     tile.dispose(ctx.tileMapByHandle);
     const setTileMeshPrepared = vi.fn();
+    // One flat triangle, as the engine's buffer store hands it over.
+    const buffers = new Map<number, Float32Array | Uint32Array>([
+      [1, new Float32Array([0, 0, 0, 1, 0, 0, 0, 1, 0])],
+      [2, new Uint32Array([0, 1, 2])],
+      [3, new Float32Array([0, 0, 1, 0, 0, 1])],
+    ]);
     Object.assign(ctx, {
+      buf: {
+        f32: (handle: number) => buffers.get(handle),
+        u32: (handle: number) => buffers.get(handle),
+      },
       meshes: new Map(),
-      uniforms: { terrainExaggeration: { value: [1, 0] } },
+      loadedTexs: new Map(),
+      uniforms: {
+        terrainExaggeration: { value: [1, 0] },
+        tSkyEnvMap: { value: null },
+        water: {
+          uniforms: {},
+          createWaves: () => ({ waves: {}, set: vi.fn(), dispose: vi.fn() }),
+        },
+      },
+      viewContext: {
+        retainGeometryArrays: true,
+        applyShadowMaterial: vi.fn(),
+        removeShadowMaterial: vi.fn(),
+      },
       meshHandler: { setTileMeshPrepared },
     });
-    // The steps of `createMesh` that read the WASM mesh and material, which
-    // these events leave out; each is synchronous.
-    const steps = TileMesh.prototype as unknown as Record<
-      string,
-      () => unknown
-    >;
-    const spies = [
-      vi.spyOn(steps, "installGeometry").mockImplementation(() => new Box3()),
-      vi
-        .spyOn(steps, "initMaterial")
-        .mockImplementation(() => new MeshBasicMaterial()),
-      vi.spyOn(steps, "setUniforms").mockImplementation(() => undefined),
-      vi
-        .spyOn(steps, "setupTextureFragments")
-        .mockImplementation(() => undefined),
-      vi.spyOn(steps, "setupTextures").mockImplementation(() => undefined),
-    ];
+    Object.assign(ctx.tileTextureCompositor, {
+      // Before the first composite pass picks an atlas.
+      acquireOutputs: () => ({ color: null, attr: null, normal: null }),
+    });
     const dispatcher = new JobDispatcher();
     dispatcher.register(tileMeshJobHandler(ctx as unknown as EventContext));
     const meshAdded = (ind: number) => ({
       ind,
       gen: 0,
       tile_handle: 1n,
-      mesh: { render_order: 0 },
-      material: { texture_fragments: () => [] },
-      globe: { isGeographicTiling: false, free: vi.fn() },
+      mesh: {
+        aabb: { center: { x: 0, y: 0, z: 0 }, extent: { x: 1, y: 1, z: 1 } },
+        vertices: 1,
+        indices: 2,
+        uvs: 3,
+        min_height: 0,
+        max_height: 0,
+        render_order: 0,
+      },
+      material: {
+        texture_fragments: () => [],
+        layerUvTransforms: () => [],
+        shows: [],
+        colors: [],
+        opacities: [],
+        isHillshades: [],
+        hillshadeExaggeration: 1,
+        waveStrength: 0,
+        waveDirection: 0,
+        flowSpeed: 0,
+        waveExaggeration: 1,
+      },
+      globe: { isGeographicTiling: false, color: 0xffffff, free: vi.fn() },
     });
     const frame = (added: object[], removed: object[]) =>
       ({
@@ -981,26 +1021,32 @@ describe("TileMesh start timing", () => {
         take_mesh_removed: () => removed,
         take_mesh_updated: () => [],
       }) as unknown as Events;
-
-    try {
-      dispatcher.tick(frame([meshAdded(1)], []));
-      const outgoing = ctx.tileMapByHandle.get(1n);
-      // The microtask checkpoint after the frame's task; no later task runs.
+    // The microtask checkpoint after the frame's task; no later task runs.
+    const checkpoint = async () => {
       for (let i = 0; i < 100 && dispatcher.inFlight() > 0; i++) {
         await Promise.resolve();
       }
-      expect(dispatcher.inFlight()).toBe(0);
-      expect(setTileMeshPrepared).toHaveBeenCalledWith(1n);
+    };
 
-      // The next frame's update rebuilt the tile: its tick starts the
-      // incoming mesh and tears the outgoing one down, and its render follows
-      // in the same task.
-      dispatcher.tick(frame([meshAdded(2)], [{ ind: 1, gen: 0 }]));
-      expect(ctx.tileMapByHandle.get(1n)).not.toBe(outgoing);
-      expect(ctx.tileTextureCompositor.isAtlasShared(1n)).toBe(false);
-    } finally {
-      for (const spy of spies) spy.mockRestore();
-    }
+    dispatcher.tick(frame([meshAdded(1)], []));
+    await checkpoint();
+    expect(dispatcher.inFlight()).toBe(0);
+    // The start built the mesh: a start that fails settles too, and reports
+    // the tile prepared all the same.
+    const outgoing = ctx.meshes.get("1_0");
+    expect(outgoing).toBeInstanceOf(TileMesh);
+    expect(outgoing?.parent).toBe(scenes.globe);
+    expect(ctx.tileMapByHandle.get(1n)).toBe(outgoing);
+    expect(setTileMeshPrepared).toHaveBeenCalledWith(1n);
+
+    // The next frame's update rebuilt the tile: its tick starts the incoming
+    // mesh and tears the one it replaces down, and its render follows in the
+    // same task.
+    dispatcher.tick(frame([meshAdded(2)], [{ ind: 1, gen: 0 }]));
+    expect(ctx.meshes.has("1_0")).toBe(false);
+    expect(ctx.tileTextureCompositor.isAtlasShared(1n)).toBe(false);
+    await checkpoint();
+    expect(ctx.meshes.get("2_0")).toBe(ctx.tileMapByHandle.get(1n));
   });
 });
 
