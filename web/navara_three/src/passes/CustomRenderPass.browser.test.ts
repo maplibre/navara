@@ -338,6 +338,8 @@ function createPass(
   scenes: Scenes,
   layout: GBufferOptions,
   lit: boolean,
+  globe: Globe = GLOBE,
+  allowTransparent?: boolean,
 ) {
   // A draped mesh requires the globe normal by default, a copy of the normal
   // attachment (RENDERING_PIPELINE.md §3), so the view asks for it whenever
@@ -350,8 +352,9 @@ function createPass(
     scenes,
     camera,
     composer.inputBuffer,
-    GLOBE,
+    globe,
     {
+      allowTransparent,
       buffers: resolveGBufferOptions({
         ...layout,
         globeNormal: layout.normal ?? false,
@@ -949,3 +952,85 @@ describe.each(Object.entries(DEPTH_MODES))("%s depth", (modeName, mode) => {
     },
   );
 });
+
+// The globe's settings choose how the pass draws the MRT scene over it
+// (CustomRenderPass.ts, `clearDepth` and `shouldBlend`): a mesh under the
+// surface stays hidden by default, shows over the globe once the underground
+// is shown or when picking a transparent globe, and shows through a
+// transparent globe blended with it. Faults planted by hand (2026-12-16),
+// each failing only its own case in every depth mode, on SwiftShader and on
+// an Apple M2 Pro: `hideUnderground` ignored, never blending, and picking
+// that keeps the underground hidden.
+describe.each(Object.entries(DEPTH_MODES))(
+  "%s depth, globe settings",
+  (_, mode) => {
+    const renderer = createRenderer(mode);
+    const reader = renderer && new TextureReader(renderer);
+    afterAll(() => {
+      reader?.dispose();
+      renderer?.dispose();
+    });
+
+    const globeColor = new Color(0.2, 0.4, 0.6);
+    const undergroundColor = new Color(0.8, 0.2, 0.1);
+    const blend = globeColor
+      .clone()
+      .multiplyScalar(0.5)
+      .add(undergroundColor.clone().multiplyScalar(0.5));
+
+    it.skipIf(!renderer).each([
+      ["the defaults", GLOBE, undefined, globeColor],
+      [
+        "the underground shown",
+        { hideUnderground: false, transparent: false } as Globe,
+        undefined,
+        undergroundColor,
+      ],
+      [
+        "a transparent globe",
+        { hideUnderground: true, transparent: true } as Globe,
+        undefined,
+        blend,
+      ],
+      [
+        "a transparent globe while picking",
+        { hideUnderground: true, transparent: true } as Globe,
+        false,
+        undergroundColor,
+      ],
+    ] as const)(
+      "draws a mesh under the surface as %s say",
+      (_, globe, allowTransparent, expected) => {
+        if (!renderer || !reader) return;
+        const scenes = createScenes();
+        // The globe's surface across the frame, and a mesh 10 units under it.
+        scenes.globe.add(
+          plane(
+            lambert(globeColor, undefined, globe.transparent),
+            [0, 0, -10],
+            40,
+          ),
+        );
+        scenes.mrt.add(plane(lambert(undergroundColor), [0, 0, -20], 60));
+        const { pass, render, dispose } = createPass(
+          renderer,
+          scenes,
+          {},
+          false,
+          globe,
+          allowTransparent,
+        );
+        render();
+        const color = reader.read(pass.gbufferRenderTarget.textures[0]);
+        const mismatches = new Mismatches();
+        mismatches.close(
+          at(color, [SIZE / 2, SIZE / 2]).slice(0, 3),
+          expected.toArray(),
+          "color at the center",
+        );
+        dispose();
+        expect(mismatches.list).toEqual([]);
+      },
+    );
+  },
+);
