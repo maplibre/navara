@@ -135,6 +135,18 @@ export class TileTextureCache {
   }
 
   /**
+   * Take the atlas away from a handle with nothing to composite. Every holder
+   * draws without one then, as a cleared atlas would draw, so a second holder
+   * does not keep it.
+   */
+  dropAtlas(handle: TileHandle): void {
+    const entry = this.entries.get(handle);
+    if (!entry?.atlas) return;
+    this.recycle(entry.atlas);
+    entry.atlas = null;
+  }
+
+  /**
    * Pool a rendered atlas no tile uses any more. A full pool disposes its
    * oldest atlas, so the pool follows the shape tiles currently release.
    */

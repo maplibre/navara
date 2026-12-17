@@ -81,34 +81,46 @@ function makeTile({
   const texturizedScenes = new TexturizedSceneByTileCoordinates(
     createMockRenderer(),
   );
-  const renderVectorScenes = vi.fn();
-  const markDirty = vi.fn();
+  // The bake returns per slot the texture it drew into; none here.
+  const renderVectorScenes = vi.fn(
+    (
+      _slots: unknown,
+      _textureOptions: unknown,
+      _options: unknown,
+    ): unknown[] => [],
+  );
   let allocated = atlasAllocated;
+  // A new cache entry starts dirty (see `TileTextureCache.acquire`).
+  let dirty = true;
+  const markDirty = vi.fn(() => {
+    dirty = true;
+  });
   const compositor = {
     acquire: vi.fn(),
     release: vi.fn(),
     renderVectorScenes,
     markDirty,
-    // Atlas / drape RT side length the TileMesh reads to size its render
-    // targets and per-tile GPU byte cost. The composite atlas is 512² on both
-    // desktop and mobile; this mock is parameterized so the sizing math can be
+    // Atlas side length the TileMesh reads for its per-tile GPU byte cost
+    // and draped line widths. The composite atlas is 512² on both desktop
+    // and mobile; this mock is parameterized so the sizing math can be
     // exercised at other side lengths too.
     size: atlasSize,
     // The view's zoom, quantized; see `setLineZoom`.
     lineZoom: undefined as number | undefined,
     // `frame` starts each frame's turns, as `setLineZoom` does.
     lineRebakes: new DrapeLineRebakeTurns(),
-    // The MRT composite pass runs only when dirty, and _onBeforeRender returns
-    // right after the vector bake when it isn't.
-    cache: { isDirty: vi.fn().mockReturnValue(false) },
+    // The bakes and the MRT composite pass run only when dirty.
+    cache: { isDirty: vi.fn(() => dirty) },
     // A tile without hillshade: color + attr attachments.
     atlasGpuBytes: vi.fn(() => (allocated ? atlasSize * atlasSize * 4 * 2 : 0)),
     runCompositePassIfDirty: vi.fn(() => {
+      dirty = false;
       allocated = true;
       return true;
     }),
     releaseAtlas: vi.fn(() => {
       allocated = false;
+      dirty = true;
       return true;
     }),
   };
@@ -157,21 +169,11 @@ function makeTile({
   };
 }
 
-const RT_BYTES = 512 * 512 * 4;
 const ATLAS_BYTES = 512 * 512 * 4 * 2;
-// A smaller 256² atlas / drape RT (a quarter of the 512² GPU cost), used to
-// exercise the sizing math at a non-default side length. NOTE: the real mobile
-// atlas is 512², same as desktop — 256² here is just a smaller parametric size.
-const RT_BYTES_SMALL = 256 * 256 * 4;
+// A smaller 256² atlas (a quarter of the 512² GPU cost), used to exercise the
+// sizing math at a non-default side length. NOTE: the real mobile atlas is
+// 512², same as desktop — 256² here is just a smaller parametric size.
 const ATLAS_BYTES_SMALL = 256 * 256 * 4 * 2;
-
-function renderTargetCount(tile: TileMesh): number {
-  return (
-    tile as unknown as {
-      vectorDrape: { liveRenderTargetCount(): number };
-    }
-  ).vectorDrape.liveRenderTargetCount();
-}
 
 /** Invoke the private onBeforeRender hook (args are ignored by the impl). */
 /** Render one frame of `tile`, starting the frame's line re-bake turns
@@ -475,106 +477,32 @@ describe("TileMesh draped line width", () => {
   });
 });
 
-describe("TileMesh drape render-target lazy allocation + accounting", () => {
-  it("allocates no render targets and reports nothing while nothing drapes", () => {
-    const { tile, reportDrapeGpuBytes } = makeTile();
-
-    frame(tile);
-
-    expect(renderTargetCount(tile)).toBe(0);
-    // A tile that never draped reports nothing (its footprint never left 0).
-    expect(reportDrapeGpuBytes).not.toHaveBeenCalled();
-  });
-
-  it("allocates one render target per draped layer and reports the footprint", () => {
+describe("TileMesh drape accounting", () => {
+  // test-floor: the per-layer vector render target cases went with the
+  // targets; the shared targets' and the raster targets' accounting is in
+  // sharedBakeTargets.test.ts.
+  it("reports the atlas only, however many vector layers drape the tile", () => {
     const {
       tile,
       texturizedScenes,
       getVectorTileStates,
       reportDrapeGpuBytes,
       markSourcesChanged,
-    } = makeTile({ atlasAllocated: true });
-
-    texturizedScenes.add(1n, "a", drapedMesh(), 0);
-    getVectorTileStates.mockReturnValue([state("a", 1n)]);
-    markSourcesChanged();
-    frame(tile);
-
-    expect(renderTargetCount(tile)).toBe(1);
-    // Footprint = composite atlas + one render target per draped layer.
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + RT_BYTES,
-    );
-
-    // A second draped layer resolves → pool grows to 2, RT footprint doubles.
-    texturizedScenes.add(2n, "b", drapedMesh(), 1);
-    getVectorTileStates.mockReturnValue([state("a", 1n), state("b", 2n)]);
-    markSourcesChanged();
-    frame(tile);
-
-    expect(renderTargetCount(tile)).toBe(2);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + 2 * RT_BYTES,
-    );
-  });
-
-  it("disposes render targets and re-reports when a draped layer vanishes", () => {
-    const {
-      tile,
-      texturizedScenes,
-      getVectorTileStates,
-      reportDrapeGpuBytes,
-      markSourcesChanged,
-    } = makeTile({ atlasAllocated: true });
+    } = makeTile();
 
     texturizedScenes.add(1n, "a", drapedMesh(), 0);
     texturizedScenes.add(2n, "b", drapedMesh(), 1);
     getVectorTileStates.mockReturnValue([state("a", 1n), state("b", 2n)]);
     markSourcesChanged();
     frame(tile);
-    expect(renderTargetCount(tile)).toBe(2);
 
-    // "b" is no longer draped here → pool shrinks to 1, RT footprint halves.
-    getVectorTileStates.mockReturnValue([state("a", 1n)]);
-    markSourcesChanged();
-    frame(tile);
-
-    expect(renderTargetCount(tile)).toBe(1);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
+    expect(reportDrapeGpuBytes).toHaveBeenCalledExactlyOnceWith(
       1n,
-      ATLAS_BYTES + RT_BYTES,
+      ATLAS_BYTES,
     );
   });
 
-  it("keeps charging the atlas when the last draped layer vanishes", () => {
-    const {
-      tile,
-      texturizedScenes,
-      getVectorTileStates,
-      reportDrapeGpuBytes,
-      markSourcesChanged,
-    } = makeTile({ atlasAllocated: true });
-
-    texturizedScenes.add(1n, "a", drapedMesh(), 0);
-    getVectorTileStates.mockReturnValue([state("a", 1n)]);
-    markSourcesChanged();
-    frame(tile);
-    expect(renderTargetCount(tile)).toBe(1);
-
-    // All draped layers vanish → the render targets go, but the allocated
-    // composite atlas is held for the tile's lifetime, so the report falls
-    // back to the atlas cost, not 0.
-    getVectorTileStates.mockReturnValue([]);
-    markSourcesChanged();
-    frame(tile);
-
-    expect(renderTargetCount(tile)).toBe(0);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES);
-  });
-
-  it("tracks the compositor's atlas size for the atlas + drape footprint", () => {
+  it("tracks the compositor's atlas size for the footprint", () => {
     // Drives the compositor size to 256² to confirm the per-tile cost tracks
     // `compositor.size` (not a hardcoded 512²). This is a parametric size, not
     // the mobile default — mobile also uses a 512² atlas.
@@ -584,27 +512,17 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
       getVectorTileStates,
       reportDrapeGpuBytes,
       markSourcesChanged,
-    } = makeTile({ atlasSize: 256, atlasAllocated: true });
+    } = makeTile({ atlasSize: 256 });
 
     texturizedScenes.add(1n, "a", drapedMesh(), 0);
     getVectorTileStates.mockReturnValue([state("a", 1n)]);
     markSourcesChanged();
     frame(tile);
 
-    // One draped layer → atlas + one 256² render target, a quarter of 512².
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES_SMALL + RT_BYTES_SMALL,
-    );
-
-    // Last draped layer vanishes → falls back to the atlas cost, not 0.
-    getVectorTileStates.mockReturnValue([]);
-    markSourcesChanged();
-    frame(tile);
     expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES_SMALL);
   });
 
-  it("frees render targets on dispose without a zero drape report", () => {
+  it("reports no zero drape cost on dispose", () => {
     const {
       tile,
       texturizedScenes,
@@ -617,20 +535,15 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     getVectorTileStates.mockReturnValue([state("a", 1n)]);
     markSourcesChanged();
     frame(tile);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(
-      1n,
-      ATLAS_BYTES + RT_BYTES,
-    );
     const callsBeforeDispose = reportDrapeGpuBytes.mock.calls.length;
 
     tile.dispose();
 
-    // Render targets are freed, but dispose must NOT report a zero cost: the
-    // handle is position-stable and reused by the replacement mesh entity, so a
-    // zero report would resolve (Without<Deleted>) to the NEW live entity and
-    // wipe the atlas cost it reported. The despawn of the old entity subtracts
-    // the cost from the ledger instead.
-    expect(renderTargetCount(tile)).toBe(0);
+    // Dispose must NOT report a zero cost: the handle is position-stable
+    // and reused by the replacement mesh entity, so a zero report would
+    // resolve (Without<Deleted>) to the NEW live entity and wipe the atlas
+    // cost it reported. The despawn of the old entity subtracts the cost from
+    // the ledger instead.
     expect(reportDrapeGpuBytes.mock.calls.length).toBe(callsBeforeDispose);
   });
 });
@@ -645,36 +558,35 @@ describe("TileMesh drape memory of an undrawn tile", () => {
     return made;
   }
 
-  it("keeps the render targets and the atlas of a tile the frame drew", () => {
+  it("keeps the atlas of a tile the frame drew", () => {
     const { tile, compositor } = drapedTile();
 
     tile.releaseDrapeGpuMemoryUnlessDrawn();
 
-    expect(renderTargetCount(tile)).toBe(1);
     expect(compositor.releaseAtlas).not.toHaveBeenCalled();
   });
 
-  it("frees them once a frame leaves the tile out", () => {
+  it("frees it once a frame leaves the tile out", () => {
     const { tile, compositor, reportDrapeGpuBytes } = drapedTile();
     tile.releaseDrapeGpuMemoryUnlessDrawn();
 
     tile.releaseDrapeGpuMemoryUnlessDrawn();
 
-    expect(renderTargetCount(tile)).toBe(0);
     expect(compositor.releaseAtlas).toHaveBeenCalledWith(1n);
     expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, 0);
   });
 
-  it("bakes the render targets again on the next render", () => {
-    const { tile, renderVectorScenes, reportDrapeGpuBytes } = drapedTile();
+  it("bakes and composites again on the next render", () => {
+    const { tile, compositor, renderVectorScenes, reportDrapeGpuBytes } =
+      drapedTile();
     tile.releaseDrapeGpuMemoryUnlessDrawn();
     tile.releaseDrapeGpuMemoryUnlessDrawn();
 
     frame(tile);
 
-    expect(renderTargetCount(tile)).toBe(1);
     expect(renderVectorScenes).toHaveBeenCalledTimes(2);
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, RT_BYTES);
+    expect(compositor.runCompositePassIfDirty).toHaveBeenCalledTimes(2);
+    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, ATLAS_BYTES);
   });
 
   it("keeps the handed slots, so the next render fetches none", () => {
@@ -711,20 +623,13 @@ describe("TileMesh drape memory of an undrawn tile", () => {
 
 describe("TileMesh composite atlas accounting", () => {
   it("charges no atlas before the first composite pass", () => {
-    const {
-      tile,
-      texturizedScenes,
-      getVectorTileStates,
-      reportDrapeGpuBytes,
-      markSourcesChanged,
-    } = makeTile();
+    const { tile, compositor, reportDrapeGpuBytes } = makeTile();
+    compositor.cache.isDirty.mockReturnValue(false);
 
-    texturizedScenes.add(1n, "a", drapedMesh(), 0);
-    getVectorTileStates.mockReturnValue([state("a", 1n)]);
-    markSourcesChanged();
     frame(tile);
 
-    expect(reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, RT_BYTES);
+    expect(compositor.runCompositePassIfDirty).not.toHaveBeenCalled();
+    expect(reportDrapeGpuBytes).not.toHaveBeenCalled();
   });
 
   it("charges the atlas once the composite pass allocates it", () => {

@@ -24,7 +24,7 @@ responsibility is deliberate and mirrors raster:
   WM→Geographic reprojection band are all decided in the engine.
 - **TypeScript is a dumb cache + offscreen renderer.** It keeps a
   `Map<tileHandle, Scene>` of rendered feature meshes and, told by Rust which
-  tiles to bake and where, renders them into a render target. It never searches
+  tiles to bake and where, renders them into a bake target. It never searches
   for a fallback tile itself.
 
 The vector data is tiled in **WebMercator** and baked in WebMercator; the paste
@@ -78,7 +78,7 @@ flowchart LR
   HO -->|"vector_drape_changed + getVectorTileStates"| JS
   subgraph JS["TypeScript"]
     CACHE["TexturizedSceneByTileCoordinates<br/>Map&lt;tileHandle, per-layer feature scenes&gt;"]
-    BAKE["renderVectorScenes()<br/>offscreen bake → per-layer RT"]
+    BAKE["renderVectorScenes()<br/>offscreen bake → shared bake target per layer"]
     COMP["composite paste<br/>(shared raster path + reproject)"]
     CACHE --> BAKE --> COMP
   end
@@ -86,9 +86,10 @@ flowchart LR
 
 Per terrain tile, every rendered frame, the tile's `VectorDrapeResolver`
 (`mesh/tile/vectorDrapeResolver.ts`, driven from `TileMesh._onBeforeRender`)
-holds the sources Rust handed over, grouped by layer, bakes the backing
-feature scenes into a per-layer render target when they change, and the
-composite pass pastes each RT onto the terrain tile (with reprojection on
+holds the sources Rust handed over, grouped by layer, and asks for a
+composite when the backing feature scenes change. Each composite of the tile
+bakes the scenes into bake targets every tile shares, one per layer, and
+pastes them onto the terrain tile in the same call (with reprojection on
 Geographic terrain).
 
 ## Rust side: the traverse and the drape source
@@ -125,7 +126,7 @@ quadtrees** (unit-testable without an `App`). For a terrain tile it:
    (`overlapping_tiles_within_budget`), capped **per layer** at
    `VECTOR_DRAPE_OVERLAP_BUDGET` (the overlap grows toward the poles; beyond the
    budget the query coarsens the zoom). It is per-layer, not divided across
-   layers, because each layer bakes into its own render target.
+   layers, because each layer bakes into its own target.
 3. For **each** overlap coord, gathers the bakeable sources covering it with
    `collect_drape_sources`, then dedupes and caps the total at
    `VECTOR_DRAPE_MAX_SOURCES`.
@@ -170,7 +171,7 @@ bakeable ancestor; without them such nodes swallowed the fallback and left the
 terrain tile blank.
 
 The descendant fan-out is bounded by `VECTOR_DRAPE_MAX_SOURCES` (all sources for a
-layer draw into that layer's one render target, so the bake cost is bounded).
+layer draw into that layer's one bake target, so the bake cost is bounded).
 
 ## TypeScript side: per-feature scene cache and bake
 
@@ -189,22 +190,22 @@ feature meshes. It is a **per-feature** cache:
 - **`markDirty`** on material/visibility changes bumps the scene revision so the
   consuming `TileMesh` re-bakes.
 
-`VectorDrapeResolver.update` → `TileTextureCompositor.renderVectorScenes`
-(`tileTexture/TileTextureCompositor.ts`) draws every resolved source's scene
-into the layer's render target — through the compositor's shared MSAA bake
-target, whose resolved image is copied into the slot RT (pick bakes render
-directly instead; see
+`VectorDrapeResolver.bake` → `TileTextureCompositor.renderVectorScenes`
+(`tileTexture/TileTextureCompositor.ts`), run by each composite of the tile,
+draws every resolved source's scene into a bake target the compositor shares
+between tiles — through its shared MSAA bake target, whose resolved image is
+copied into the bake target (pick bakes render directly instead; see
 [TILE_TEXTURE_COMPOSITING.md](TILE_TEXTURE_COMPOSITING.md) for the bake
 invariants). Each source is framed by a **single fixed** `[-1, 1]` orthographic
 camera reframed to the source's Rust-supplied `uvOffset` / `uvScale` sub-rect —
 there is no per-tile camera transform or JS-side parent walk anymore, because
 the ancestor/descendant fallback is already baked into those affines. The
 sources accumulate additively (in a `transparent` layer, each clipped in the
-stencil to the part of its own square no finer source took), so the RT ends up spanning the terrain tile's
+stencil to the part of its own square no finer source took), so the target ends up spanning the terrain tile's
 extent. The composite pass then pastes it like a raster layer (identity UV in
 longitude, latitude reprojected).
 
-`VectorDrapeResolver.bindSlots` then points the slot's texture at its RT and copies a
+`VectorDrapeResolver.bindSlots` then points the slot's texture at its bake and copies a
 **representative** source mesh's enhancer state (water/specular/emissive/effect id, …)
 into the main shader's per-slot uniforms via `copyMeshAttrs`. Any source mesh
 of a layer works as the representative because these attributes are uniform across a
@@ -267,7 +268,11 @@ tile looks it up again each frame until then). These re-bakes take
 turns (`DrapeLineRebakeTurns`): each frame grants
 `DRAPE_LINE_REBAKES_PER_FRAME` of the tiles that asked in the frame before,
 the largest on screen first, and the others keep their last bake while the
-view asks for another frame. A content change still bakes at once.
+view asks for another frame. A content change still bakes at once, and so
+does any other composite of the tile (a hillshade arriving, a raster
+re-resolve), at the current width: the bake targets are shared, so every
+composite bakes again (see
+[TILE_TEXTURE_COMPOSITING.md](TILE_TEXTURE_COMPOSITING.md#1-preparing-inputs)).
 
 The zoom a line's width refers to is `getSurfaceZoomLevel`, not the camera's
 zoom: it is measured to where the view ray meets the drawn terrain

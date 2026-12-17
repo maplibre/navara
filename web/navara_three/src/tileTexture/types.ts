@@ -72,7 +72,9 @@ export type AtlasFactory = (
  * cache entry, shared by every holder of the handle, that reads the entry's
  * current atlas: it follows the atlas the composite pass picks (see
  * `TileTextureCache.prepareAtlasForBake`). Every field is null until the
- * first composite pass, which runs before the tile's first draw.
+ * first composite pass, which runs before the tile's first draw, and while
+ * the tile has nothing to composite: three binds an all-zero texture to a
+ * null sampler, which reads as a cleared atlas.
  */
 export type CompositeOutputs = {
   readonly color: Texture | null;
@@ -99,8 +101,9 @@ export type CompositeFeatures = {
 /** A handle's cache entry. Public surface is via TileTextureCache methods. */
 export type CacheEntry = {
   readonly handle: TileHandle;
-  /** Null until the first composite pass, and again once `releaseAtlas` takes
-   * it from an undrawn tile. three allocates a render target on
+  /** Null until the first composite pass, while the tile has nothing to
+   * composite (`dropAtlas`), and once `releaseAtlas` takes it from an
+   * undrawn tile. three allocates a render target on
    * its first render, which follows right after the atlas is picked, so a
    * non-null atlas holds GPU memory. */
   atlas: CompositeAtlas | null;

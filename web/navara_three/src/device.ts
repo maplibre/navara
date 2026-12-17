@@ -173,8 +173,8 @@ export function getCompositeAtlasSize(isMobile: boolean): number {
 /**
  * GPU cost hints for the memory ledger, matching the actual allocation sizes.
  * The composite atlas is 512² on both desktop and mobile (see
- * `getCompositeAtlasSize`), so each rendered tile costs ~2MB, or ~3MB with
- * hillshade. The Rust terrain reservation stands in for a tile before it is
+ * `getCompositeAtlasSize`), so each rendered tile with something to composite
+ * costs ~2MB, or ~3MB with hillshade. The Rust terrain reservation stands in for a tile before it is
  * rendered, so the atlas hint is the hillshade size: a lower one would let a
  * hillshade burst past the load gate. The rendered tile reports its actual
  * size (`TileTextureCompositor.atlasGpuBytes`). The ledger must match reality

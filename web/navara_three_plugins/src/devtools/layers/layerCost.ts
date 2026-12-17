@@ -74,7 +74,9 @@ function textureBytes(texture: Texture): number {
 
 /**
  * Textures in uniform values, including texture arrays: a terrain tile's
- * `textures` holds one drape render target per draped layer.
+ * `textures` holds the drape texture of each draped layer, a vector layer's
+ * bake target that every tile shares (counted once per group) or a baked
+ * raster layer's render target of the tile.
  */
 function collectUniformTextures(
   uniforms: Record<string, unknown> | undefined,
@@ -113,9 +115,10 @@ function materialTextures(material: Material, out: Set<Texture>): void {
  * Terrain tiles (the `globe` scene) and untagged roots fall into their own
  * buckets. Geometries and textures shared between objects count once per
  * group. Draped layers bake into tile textures and own no objects here.
- * A tile the last frame did not draw has freed its atlas and drape targets
- * (`TileMesh.releaseDrapeGpuMemoryUnlessDrawn`), so they count only for the
- * tiles in view. Atlases waiting in the compositor's reuse pool count nowhere.
+ * A tile the last frame did not draw has freed its atlas and raster drape
+ * targets (`TileMesh.releaseDrapeGpuMemoryUnlessDrawn`), so they count only
+ * for the tiles in view. Atlases waiting in the compositor's reuse pool count
+ * nowhere.
  */
 export function collectLayerCosts(ctx: ViewContext): Map<string, LayerCost> {
   const costs = new Map<string, LayerCost>();

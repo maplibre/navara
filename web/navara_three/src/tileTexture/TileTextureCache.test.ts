@@ -167,6 +167,36 @@ describe("TileTextureCache.releaseAtlas", () => {
   });
 });
 
+describe("TileTextureCache.dropAtlas", () => {
+  it("pools the atlas, leaves the entry clean, and does so with a second holder too", () => {
+    const { cache } = makeCache(4);
+    const out = cache.acquire(1n);
+    cache.acquire(1n);
+    const atlas = bake(cache, 1n);
+    cache.consumeDirty(1n);
+
+    cache.dropAtlas(1n);
+
+    expect(cache.getEntry(1n)?.atlas).toBeNull();
+    expect(out.color).toBeNull();
+    expect(cache.isDirty(1n)).toBe(false);
+    expect(cache.pooledCount).toBe(1);
+    expect(atlas.dispose).not.toHaveBeenCalled();
+    expect(bake(cache, 1n)).toBe(atlas);
+  });
+
+  it("leaves an entry without an atlas and an unknown handle alone", () => {
+    const { cache } = makeCache(4);
+    cache.acquire(1n);
+
+    cache.dropAtlas(1n);
+    cache.dropAtlas(2n);
+
+    expect(cache.pooledCount).toBe(0);
+    expect(cache.size).toBe(1);
+  });
+});
+
 describe("TileTextureCache atlas pooling", () => {
   it("pools a fully-released atlas and reuses it for the next bake", () => {
     const { cache, factory } = makeCache(2);

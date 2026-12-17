@@ -3,6 +3,7 @@ import {
   LinearFilter,
   Mesh,
   MeshBasicMaterial,
+  Texture,
   type WebGLRenderer,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
@@ -60,10 +61,12 @@ function lineMesh(): Mesh {
 }
 
 /** A resolver on WebMercator terrain whose view has no zoom yet, so only
- * a change of its slots or their scenes bakes. */
+ * a change of its slots or their scenes bakes. Its tile composites, and so
+ * bakes, once per update that marks the atlas dirty. */
 function makeResolver({ slots = 4 }: { slots?: number } = {}) {
   const scenes = new TexturizedSceneByTileCoordinates({} as WebGLRenderer);
   const renderVectorScenes = vi.fn();
+  const markDirty = vi.fn();
   let handed: Source[] = [];
   const material = {
     userData: {
@@ -80,7 +83,7 @@ function makeResolver({ slots = 4 }: { slots?: number } = {}) {
     },
     compositor: {
       renderVectorScenes,
-      markDirty: vi.fn(),
+      markDirty,
       lineZoom: undefined,
       lineRebakes: new DrapeLineRebakeTurns(),
     },
@@ -97,7 +100,6 @@ function makeResolver({ slots = 4 }: { slots?: number } = {}) {
     numTexturizedVector: slots,
     texturizedSceneIndexFrom: slots,
     material: () => material,
-    reportDrapeGpuBytes: vi.fn(),
     screenSize: () => 1,
   } as unknown as VectorDrapeHost);
   return {
@@ -109,7 +111,16 @@ function makeResolver({ slots = 4 }: { slots?: number } = {}) {
       handed = sources;
       resolver.markSourcesChanged();
     },
-    bakes: () => renderVectorScenes.mock.calls.length,
+    /** The bakes the resolver asked for: the composites it marked the
+     * atlas dirty for, each with the reason of a vector change. */
+    bakes: () => {
+      for (const call of markDirty.mock.calls) {
+        expect(call).toEqual([100n, "vector-revision"]);
+      }
+      return markDirty.mock.calls.length;
+    },
+    material,
+    renderVectorScenes,
   };
 }
 
@@ -355,7 +366,6 @@ describe("VectorDrapeResolver re-bake", () => {
 
   it.each<[string, (resolver: VectorDrapeResolver) => void]>([
     ["invalidate", (r) => r.invalidate()],
-    ["release", (r) => r.release()],
     ["setPickBake(true)", (r) => r.setPickBake(true)],
     ["setPickBake(false)", (r) => r.setPickBake(false)],
     ["syncMaterialSlots", (r) => r.syncMaterialSlots()],
@@ -370,6 +380,56 @@ describe("VectorDrapeResolver re-bake", () => {
     resolver.update();
 
     expect(bakes()).toBe(2);
+  });
+});
+
+describe("VectorDrapeResolver bake", () => {
+  it("bakes every slot in one call and shows a slot on its texture only when the bake drew it", () => {
+    const { resolver, scenes, handOver, material, renderVectorScenes } =
+      makeResolver();
+    addScenes(scenes, [a1, b2]);
+    handOver(a1, b2);
+    resolver.update();
+    const drawn = new Texture();
+    renderVectorScenes.mockReturnValue([drawn, null]);
+
+    resolver.bake();
+
+    expect(renderVectorScenes).toHaveBeenCalledOnce();
+    const [slots, , options] = renderVectorScenes.mock.lastCall ?? [];
+    expect((slots as { layerId: string }[]).map((s) => s.layerId)).toEqual([
+      "a",
+      "b",
+    ]);
+    expect(options).toEqual({ antialias: true, lineTexelsPerPixel: 1 });
+    // The vector region is [4, 8): the drawn slot shows its bake, the rest
+    // hide on the shared empty texture.
+    const { shows, textures } = material.userData as unknown as {
+      shows: { value: number[] };
+      textures: { value: (Texture | undefined)[] };
+    };
+    expect(shows.value.slice(4, 8)).toEqual([1, 0, 0, 0]);
+    expect(textures.value[4]).toBe(drawn);
+    expect(textures.value[5]).toBeDefined();
+    expect(textures.value[5]).not.toBe(drawn);
+  });
+
+  it("bakes pick ids without MSAA while picking", () => {
+    const { resolver, scenes, handOver, renderVectorScenes } = makeResolver();
+    addScenes(scenes, [a1]);
+    handOver(a1);
+    resolver.update();
+    renderVectorScenes.mockReturnValue([null]);
+
+    resolver.setPickBake(true);
+    resolver.bake();
+    resolver.setPickBake(false);
+    resolver.bake();
+
+    expect(renderVectorScenes.mock.calls.map((c) => c[2])).toEqual([
+      { antialias: false, lineTexelsPerPixel: 1 },
+      { antialias: true, lineTexelsPerPixel: 1 },
+    ]);
   });
 });
 
@@ -522,14 +582,10 @@ describe("VectorDrapeResolver re-bake against the string signature", () => {
           scenes.add(source.handle, source.layer, mesh, 0);
           meshes.push({ handle: source.handle, layer: source.layer, mesh });
         } else if (op === 7) {
-          const force = Math.floor(random() * 4);
+          const force = Math.floor(random() * 3);
           if (force === 0) resolver.invalidate();
           if (force === 1) resolver.setPickBake(random() < 0.5);
           if (force === 2) resolver.syncMaterialSlots();
-          // `release` frees the render targets, if any, and only then
-          // forces a re-bake.
-          if (force === 3 && resolver.liveRenderTargetCount() === 0) continue;
-          if (force === 3) resolver.release();
           last = "";
           forced = true;
         } else {

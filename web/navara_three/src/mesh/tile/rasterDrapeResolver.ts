@@ -51,6 +51,26 @@ type RasterSlot = {
 };
 
 /**
+ * A {@link DrapeResolver} for a terrain tile's raster layers, which keeps the
+ * tile's baked drape render targets: unlike the vector bakes, a raster bake
+ * stays valid in its own target across composites, so a composite asked for
+ * by a material update, a pick or a vector change reads it without baking
+ * again.
+ */
+export type RasterDrapeResolver = DrapeResolver & {
+  /**
+   * Free the render targets of a tile that is not drawn. The next `update()`
+   * allocates and bakes them again.
+   */
+  release(): void;
+
+  /** Live drape render targets, counted into the tile's GPU byte report. */
+  liveRenderTargetCount(): number;
+
+  dispose(): void;
+};
+
+/**
  * The raster half of the {@link DrapeResolver} family: how a terrain tile's
  * raster (non-hillshade) layers get their textures onto its composite material
  * slots. Two implementations express the WebMercator vs Geographic
@@ -64,7 +84,7 @@ type RasterSlot = {
  * through the regular per-slot material path — there is nothing to resolve,
  * bake, or reproject on this side.
  */
-export class DirectRasterDrapeResolver implements DrapeResolver {
+export class DirectRasterDrapeResolver implements RasterDrapeResolver {
   update(): void {}
   syncMaterialSlots(): void {}
   slotReproject(): undefined {
@@ -104,7 +124,7 @@ export type RasterDrapeHost = {
  * The material's k-th fragment-less non-hillshade slot (`bakedSlotIndices[k]`)
  * is backed by `rasterSlots[k]` baked into `renderTargets[k]`.
  */
-export class BakedRasterDrapeResolver implements DrapeResolver {
+export class BakedRasterDrapeResolver implements RasterDrapeResolver {
   // Per-ordinal slots resolved by Rust and their render-target pool.
   private rasterSlots: (RasterSlot | undefined)[] = [];
   private renderTargets: (WebGLRenderTarget | undefined)[] = [];
