@@ -43,7 +43,7 @@
     "access": "public"
   },
   "devDependencies": {
-    "@types/node": "26.6.11"
+    "@types/node": "26.6.12"
   },
   "dependencies": {
     "@gltf-transform/core": "4.2.1",

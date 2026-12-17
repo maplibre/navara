@@ -85,7 +85,7 @@
     "@navaramap/three-plugins": "workspace:*",
     "@navaramap/three-testing": "workspace:*",
     "@types/earcut": "3.2.4",
-    "@types/node": "26.6.11",
+    "@types/node": "26.6.12",
     "@types/three": "0.187.0",
     "fast-check": "4.11.0",
     "h5wasm": "0.10.3",
