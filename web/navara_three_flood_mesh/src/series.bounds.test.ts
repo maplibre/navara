@@ -23,7 +23,7 @@ import { withAllocationLimit } from "./testing/allocation";
 
 const SLOW = { timeout: 60_000 };
 /** The loader's concurrent tile reads. */
-const CONCURRENCY = 8;
+const CONCURRENCY = 16;
 /** What the loader itself and zarrita take whatever the store declares. */
 const FIXED = 1 << 18;
 /** Where the guard stops a load, far beyond every bound checked. */
