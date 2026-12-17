@@ -26,11 +26,12 @@ void main() {
 `;
 
 /**
- * Writes a depth texture into a target's depth buffer with `gl_FragDepth`.
+ * Writes a depth texture into a target's depth buffer with `gl_FragDepth`,
+ * drawing one full-screen triangle and no color.
  * A depth blit cannot do it: on a multisampled target it reaches only the
  * resolved texture, not the multisampled buffer drawing tests against.
  */
-class SceneDepthCopyPass extends Pass {
+class DepthBufferCopyPass extends Pass {
   private readonly material = new ShaderMaterial({
     uniforms: { depth: { value: null } },
     vertexShader: PostProcessingCommon,
@@ -45,7 +46,7 @@ class SceneDepthCopyPass extends Pass {
   });
 
   constructor() {
-    super("SceneDepthCopyPass");
+    super("DepthBufferCopyPass");
     this.needsSwap = false;
     this.fullscreenMaterial = this.material;
   }
@@ -72,7 +73,7 @@ class SceneDepthCopyPass extends Pass {
  * into first.
  */
 export class TransparentScenePass extends RenderPass {
-  readonly depthCopy = new SceneDepthCopyPass();
+  readonly depthCopy = new DepthBufferCopyPass();
 
   constructor(
     scene: Scene,
