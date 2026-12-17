@@ -281,6 +281,12 @@ export class TileMesh
     );
   }
 
+  /** While the mesh this one replaces still holds the handle's atlas, the
+   * drape counts as drawn, so its memory stays in the budget's usage. */
+  drapeCountsAsDrawn(): boolean {
+    return this.compositor.isAtlasShared(this.handle);
+  }
+
   /**
    * Has the frame's drape report look at the tile's footprint again. A
    * change a replaced mesh makes to the shared atlas (a bake that allocates
@@ -1811,6 +1817,8 @@ ${generateTileCommonInjection(maxTextures)}
     // Release the per-tile composite atlas (refcounted via the compositor's
     // TileTextureCache). Mirrors the acquire() in the constructor.
     this.compositor.release(this.handle);
+    // The mesh that replaced this one no longer shares the atlas.
+    this.markDrapeChanged();
 
     // Note: the texturized-scene cache is keyed by WM vector tile handle and is
     // shared across terrain tiles (N:M draping), so it is NOT deleted here — its

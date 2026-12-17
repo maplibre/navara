@@ -14,8 +14,9 @@
  *
  * Rules checked after every flush:
  * - ledgerMirrorsFrontend: for every handle the engine has a mesh for, its
- *   record is the registered tile's bytes and whether the frame drew it (a
- *   tile holding 0 bytes is the same drawn or not);
+ *   record is the registered tile's bytes and whether the frame drew it or
+ *   a replaced mesh still shares its atlas (a tile holding 0 bytes is the
+ *   same drawn or not);
  * - oneCall: a flush calls the engine at most once;
  * - touchesOnlyRecent: a flush reads the bytes of no tile outside the ones
  *   drawn in this frame or the previous rendered one and the ones noted
@@ -29,6 +30,7 @@
  * - `flush` compares the bytes only, not the drawn state:
  *   ledgerMirrorsFrontend.
  * - `flush` visits every tile it ever saw: touchesOnlyRecent.
+ * - `flush` ignores `drapeCountsAsDrawn`: ledgerMirrorsFrontend.
  * - `forget` leaves the record (a later tile object reported against it):
  *   none, the record is keyed by the tile object and a forgotten tile never
  *   reports again (the TileMesh tests cover that dispose reports nothing).
@@ -49,6 +51,7 @@ const PR_SEED = 20261217;
 class Tile implements DrapeReportTile {
   reads = 0;
   owns = true;
+  shared = false;
   constructor(
     readonly handle: bigint,
     public bytes: number,
@@ -59,6 +62,9 @@ class Tile implements DrapeReportTile {
   drapeGpuBytes() {
     this.reads++;
     return this.bytes;
+  }
+  drapeCountsAsDrawn() {
+    return this.shared;
   }
 }
 
@@ -134,6 +140,24 @@ describe("TerrainDrapeReport", () => {
 
     expect(entries()).toEqual([
       { handle: 1n, bytes: 10, drawn: false },
+      { handle: 1n, bytes: 10, drawn: false },
+    ]);
+  });
+
+  it("reports a drape another mesh shares as drawn though the frame left the tile out", () => {
+    const { send, entries } = recorder();
+    const report = new TerrainDrapeReport(send);
+    const tile = new Tile(1n, 10);
+    tile.shared = true;
+    report.noteChanged(tile);
+    report.flush();
+
+    tile.shared = false;
+    report.noteChanged(tile);
+    report.flush();
+
+    expect(entries()).toEqual([
+      { handle: 1n, bytes: 10, drawn: true },
       { handle: 1n, bytes: 10, drawn: false },
     ]);
   });
@@ -230,6 +254,8 @@ function explore(actions: Action[], reached: Set<Reached>) {
     if (slots[i].registered) slots[i].registered.owns = false;
     slots[i].replaced = slots[i].registered;
     slots[i].registered = tile;
+    // `TileMesh.drapeCountsAsDrawn`: the replaced mesh shares the atlas.
+    tile.shared = slots[i].replaced !== undefined;
     engine.set(tile.handle, { bytes: 0, drawn: false });
     report.noteChanged(tile);
     changed.add(tile);
@@ -285,7 +311,7 @@ function explore(actions: Action[], reached: Set<Reached>) {
         "ledgerMirrorsFrontend",
       ).toEqual({
         bytes: tile.bytes,
-        drawn: drawn.has(tile) && tile.bytes > 0,
+        drawn: (drawn.has(tile) || tile.shared) && tile.bytes > 0,
       });
     }
     drawnLast = drawn;
@@ -334,6 +360,12 @@ function explore(actions: Action[], reached: Set<Reached>) {
         slots[step.slot].registered = undefined;
       } else {
         slots[step.slot].replaced = undefined;
+        // `TileMesh.dispose` has the registered mesh's report looked at again.
+        if (registered) {
+          registered.shared = false;
+          report.noteChanged(registered);
+          changed.add(registered);
+        }
       }
       reached.add("disposed");
     } else {

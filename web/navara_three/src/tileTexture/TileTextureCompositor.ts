@@ -354,6 +354,11 @@ export class TileTextureCompositor {
     return this.cache.releaseAtlas(handle);
   }
 
+  /** Whether a mesh being replaced still holds the handle's atlas. */
+  isAtlasShared(handle: TileHandle): boolean {
+    return this.cache.isShared(handle);
+  }
+
   /** GPU bytes the handle's atlas holds: one size² RGBA8 texture per
    * attachment, 0 before the first composite pass picks the atlas (see
    * `CacheEntry.atlas`). */

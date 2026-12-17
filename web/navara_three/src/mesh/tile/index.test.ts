@@ -86,9 +86,17 @@ function makeTile({
   const renderVectorScenes = vi.fn();
   const markDirty = vi.fn();
   let allocated = atlasAllocated;
+  // The meshes holding the handle's atlas entry, as `TileTextureCache` counts
+  // them.
+  let holders = 0;
   const compositor = {
-    acquire: vi.fn(),
-    release: vi.fn(),
+    acquire: vi.fn(() => {
+      holders++;
+    }),
+    release: vi.fn(() => {
+      holders--;
+    }),
+    isAtlasShared: vi.fn(() => holders > 1),
     renderVectorScenes,
     markDirty,
     // Atlas / drape RT side length the TileMesh reads to size its render
@@ -110,6 +118,7 @@ function makeTile({
       return true;
     }),
     releaseAtlas: vi.fn(() => {
+      if (holders > 1) return false;
       allocated = false;
       return true;
     }),
@@ -855,21 +864,42 @@ describe("TileMesh composite atlas accounting", () => {
     expect(reportTerrainDrapes).not.toHaveBeenCalled();
 
     // The outgoing mesh still renders and bakes the shared atlas; the
-    // registered mesh, which the frame did not draw, reports it.
+    // registered mesh, which the frame did not draw, reports it, counted as
+    // drawn while the outgoing mesh holds it.
     compositor.cache.isDirty.mockReturnValue(true);
     frame(tile);
 
     expect(drapeReports(reportTerrainDrapes)).toEqual([
-      { bytes: ATLAS_BYTES, drawn: false },
+      { bytes: ATLAS_BYTES, drawn: true },
     ]);
   });
 
   it("charges an already-allocated atlas on construction", () => {
-    const { tile, reportTerrainDrapes } = makeTile({ atlasAllocated: true });
+    // The mesh being replaced holds the handle's allocated atlas.
+    const { ctx, meshAdded, reportTerrainDrapes } = makeTile({
+      atlasAllocated: true,
+    });
+    const incoming = new TileMesh(ctx, meshAdded);
 
-    frameWithout(tile);
+    frameWithout(incoming);
 
     expect(drapeReports(reportTerrainDrapes)).toEqual([
+      { bytes: ATLAS_BYTES, drawn: true },
+    ]);
+  });
+
+  it("counts an atlas it has not drawn as undrawn once the replaced mesh is gone", () => {
+    const { tile, ctx, meshAdded, reportTerrainDrapes } = makeTile({
+      atlasAllocated: true,
+    });
+    const incoming = new TileMesh(ctx, meshAdded);
+    frameWithout(incoming);
+
+    tile.dispose(ctx.tileMapByHandle);
+    frameWithout(incoming);
+
+    expect(drapeReports(reportTerrainDrapes)).toEqual([
+      { bytes: ATLAS_BYTES, drawn: true },
       { bytes: ATLAS_BYTES, drawn: false },
     ]);
   });

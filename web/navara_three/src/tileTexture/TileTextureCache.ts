@@ -134,6 +134,12 @@ export class TileTextureCache {
     return true;
   }
 
+  /** Whether more than one mesh holds the handle's entry: the mesh being
+   * replaced still draws with its atlas. */
+  isShared(handle: TileHandle): boolean {
+    return (this.entries.get(handle)?.refCount ?? 0) > 1;
+  }
+
   /**
    * Pool a rendered atlas no tile uses any more. A full pool disposes its
    * oldest atlas, so the pool follows the shape tiles currently release.

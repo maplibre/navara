@@ -143,6 +143,7 @@ describe("TileTextureCache.releaseAtlas", () => {
     const atlas = bake(cache, 1n);
     cache.consumeDirty(1n);
 
+    expect(cache.isShared(1n)).toBe(true);
     expect(cache.releaseAtlas(1n)).toBe(false);
 
     expect(cache.getEntry(1n)?.atlas).toBe(atlas);
@@ -150,6 +151,7 @@ describe("TileTextureCache.releaseAtlas", () => {
 
     // The replaced mesh is gone: the atlas goes back to the pool.
     cache.release(1n);
+    expect(cache.isShared(1n)).toBe(false);
     expect(cache.releaseAtlas(1n)).toBe(true);
     expect(cache.getEntry(1n)?.atlas).toBeNull();
     expect(cache.pooledCount).toBe(1);

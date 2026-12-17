@@ -7,6 +7,10 @@ export type DrapeReportTile = {
   /** GPU bytes the tile's drape holds: the composite atlas and the drape
    * render targets. */
   drapeGpuBytes(): number;
+  /** Whether the drape counts as drawn though the frame left the tile out:
+   * while a mesh being replaced still holds the handle's atlas, so the
+   * budget keeps charging it as it did before the replacement. */
+  drapeCountsAsDrawn(): boolean;
 };
 
 /** Hands a report to the engine (`Core.reportTerrainDrapes`): per tile, its
@@ -72,7 +76,7 @@ export class TerrainDrapeReport {
     const visit = (tile: DrapeReportTile) => {
       if (!tile.ownsHandle()) return;
       const now = tile.drapeGpuBytes();
-      const isDrawn = this.drawn.has(tile);
+      const isDrawn = this.drawn.has(tile) || tile.drapeCountsAsDrawn();
       const prev = this.reported.get(tile);
       const prevBytes = prev?.bytes ?? 0;
       // With no bytes, drawn and undrawn are the same to the engine.
