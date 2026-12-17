@@ -1,3 +1,4 @@
+import fc from "fast-check";
 import { LinearFilter, type Texture } from "three";
 import { describe, expect, it, vi } from "vitest";
 
@@ -149,18 +150,19 @@ const s1: Source = { ordinal: 0, ind: 1 };
 const s2: Source = { ordinal: 0, ind: 2 };
 
 // Faults planted by hand in `rasterDrapeResolver.ts` and `drapeResolver.ts`,
-// and the tests here that failed on each:
+// and the tests here that failed on each (the property at its PR seed):
 // - one bake input left out (fragment id, each uv value, the loaded bit),
 //   only a slot's first source compared, a slot's sources not delimited
 //   from the next slot's, a shorter set not counted as a change, values
 //   never stored, `clear` forgetting nothing, a forced re-bake
 //   (`invalidate`, `release`, a changed slot pairing) not clearing, a
-//   refresh not un-settling: the example for that input or step, and the
-//   property;
+//   refresh not un-settling, the guard for a slot without sources removed:
+//   the example for that input or step, and the property;
 // - NaN never matching or matching any number, `Object.is` for -0: the NaN
 //   and -0 examples and the property;
 // - the inputs compared while settled, or never settling: the example of a
 //   texture vanishing after every one was baked, and the property;
+// - the sources of slots past the baked ones compared: the property;
 // - the absolute slot or the heatmap flag left out: none, as either changes
 //   only with the slot pairing, which forces a re-bake on its own.
 describe("BakedRasterDrapeResolver re-bake", () => {
@@ -400,173 +402,444 @@ function allTexturesLoaded(
   );
 }
 
-/** A seeded generator of floats in [0, 1) (mulberry32). */
-function seededRandom(seed: number): () => number {
-  let a = seed >>> 0;
-  return () => {
-    a = (a + 0x6d2b79f5) >>> 0;
-    let t = a;
-    t = Math.imul(t ^ (t >>> 15), t | 1);
-    t ^= t + Math.imul(t ^ (t >>> 7), t | 61);
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+/** A uv value of a source. */
+type UvField = "offsetX" | "offsetY" | "scaleX" | "scaleY";
+
+/** A value of a source that Rust may change between two resolves. */
+type Field = "ordinal" | "ind" | "gen" | UvField;
+
+/** The material's raster slots as `setupTextures` syncs them. */
+type Material = {
+  fragments: (string | null)[];
+  hillshades: boolean[];
+  heatmaps: boolean[];
+};
+
+/** What the outside world does to a tile's raster drape; see `explore`. */
+type Action =
+  /** Rust resolves these sources, bumping the raster revision. */
+  | { kind: "Resolve"; sources: Source[] }
+  /** Rust resolves the same sources with one value of one changed; when
+   * `framed`, between two updates. */
+  | { kind: "Change"; at: number; field: Field; value: number; framed: boolean }
+  /** Rust resolves the same sources with one uv value negated: 0 and -0
+   * swap, and NaN stays NaN; when `framed`, between two updates. */
+  | { kind: "Negate"; at: number; field: UvField; framed: boolean }
+  /** Rust resolves the same sources again. */
+  | { kind: "ResolveAgain" }
+  | { kind: "Load"; ind: number; gen: number }
+  /** Every resolved source's texture finishes decoding. */
+  | { kind: "LoadAll" }
+  /** `LoadAll`, then `Update`, after which the gate stops comparing. */
+  | { kind: "Settle" }
+  | { kind: "Unload"; ind: number; gen: number }
+  /** The texture of the `at`-th resolved source is dropped. */
+  | { kind: "UnloadResolved"; at: number }
+  /** `Settle`, then the texture of the `at`-th resolved source is dropped
+   * and the tile updates. */
+  | { kind: "Evict"; at: number }
+  /** `setupTextures` syncs the material's raster slots, and with `back`
+   * syncs the previous ones again before the next update, as a layer that
+   * flips its kind and back between two renders does. */
+  | ({ kind: "Sync"; back: boolean } & Material)
+  | { kind: "Invalidate" }
+  | { kind: "Release" }
+  | { kind: "Update" };
+
+const SLOTS = 3;
+const ordinals = fc.constantFrom(0, 1, 2);
+const inds = fc.constantFrom(1, 2, 3);
+const gens = fc.constantFrom(0, 1, 2);
+// NaN and -0 among the uv values, which `!==` and `Object.is` compare
+// unlike their strings.
+const offsets = fc.constantFrom(0, -0, 0.5, NaN);
+const scales = fc.constantFrom(1, 0.5, 0, -0, NaN);
+const rarely = <T>(often: T, rare: T, weight: number) =>
+  fc.oneof(
+    { weight, arbitrary: fc.constant(often) },
+    { weight: 1, arbitrary: fc.constant(rare) },
+  );
+const source: fc.Arbitrary<Source> = fc.record({
+  ordinal: ordinals,
+  ind: inds,
+  gen: gens,
+  uvOffset: fc.tuple(offsets, offsets),
+  uvScale: fc.tuple(scales, scales),
+});
+const change = (field: Field, value: fc.Arbitrary<number>) =>
+  fc.record({
+    kind: fc.constant("Change" as const),
+    at: fc.nat({ max: 3 }),
+    field: fc.constant(field),
+    value,
+    framed: rarely(true, false, 3),
+  });
+const perSlot = <T>(value: fc.Arbitrary<T>) => fc.tuple(value, value, value);
+const action: fc.Arbitrary<Action> = fc.oneof(
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("Resolve" as const),
+      sources: fc.array(source, { maxLength: 4 }),
+    }),
+  },
+  {
+    weight: 10,
+    arbitrary: fc.oneof(
+      change("ordinal", ordinals),
+      change("ind", inds),
+      change("gen", gens),
+      change("offsetX", offsets),
+      change("offsetY", offsets),
+      change("scaleX", scales),
+      change("scaleY", scales),
+    ),
+  },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("Negate" as const),
+      at: fc.nat({ max: 3 }),
+      field: fc.constantFrom<UvField>("offsetX", "offsetY", "scaleX", "scaleY"),
+      framed: rarely(true, false, 3),
+    }),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: "ResolveAgain" as const }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("Load" as const),
+      ind: inds,
+      gen: gens,
+    }),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: "LoadAll" as const }) },
+  { weight: 2, arbitrary: fc.constant({ kind: "Settle" as const }) },
+  {
+    weight: 2,
+    arbitrary: fc.record({
+      kind: fc.constant("Unload" as const),
+      ind: inds,
+      gen: gens,
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      kind: fc.constant("UnloadResolved" as const),
+      at: fc.nat({ max: 3 }),
+    }),
+  },
+  {
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("Evict" as const),
+      at: fc.nat({ max: 3 }),
+    }),
+  },
+  {
+    weight: 3,
+    arbitrary: fc.record({
+      kind: fc.constant("Sync" as const),
+      back: fc.boolean(),
+      fragments: perSlot(rarely<string | null>(null, "9_0", 3)),
+      hillshades: perSlot(rarely(false, true, 4)),
+      heatmaps: perSlot(rarely(false, true, 2)),
+    }),
+  },
+  {
+    // Every slot backed by a fragment: no slot is baked.
+    weight: 1,
+    arbitrary: fc.record({
+      kind: fc.constant("Sync" as const),
+      back: fc.boolean(),
+      fragments: fc.constant<(string | null)[]>(["9_0", "9_0", "9_0"]),
+      hillshades: perSlot(fc.constant(false)),
+      heatmaps: perSlot(fc.constant(false)),
+    }),
+  },
+  { weight: 2, arbitrary: fc.constant({ kind: "Invalidate" as const }) },
+  { weight: 2, arbitrary: fc.constant({ kind: "Release" as const }) },
+  { weight: 20, arbitrary: fc.constant({ kind: "Update" as const }) },
+);
+
+/** What forces a re-bake whatever the inputs. */
+type Cause = "invalidate" | "release" | "pairing";
+
+/** States a run reached, for the reachability check: besides each kind of
+ * decision, a re-bake decided by one input alone (`alone:`), and a forced
+ * re-bake by one cause alone whose inputs had not changed (`forced:`). */
+type Reached =
+  | "baked"
+  | "skipped"
+  | "unbaked"
+  | "settledStale"
+  | "nanKept"
+  | "signedZeroSwap"
+  | `alone:${Field | "loaded"}`
+  | `forced:${Cause}`;
+
+const REACHED: Reached[] = [
+  "baked",
+  "skipped",
+  "unbaked",
+  "settledStale",
+  "nanKept",
+  "signedZeroSwap",
+  "alone:ordinal",
+  "alone:ind",
+  "alone:gen",
+  "alone:offsetX",
+  "alone:offsetY",
+  "alone:scaleX",
+  "alone:scaleY",
+  "alone:loaded",
+  "forced:invalidate",
+  "forced:release",
+  "forced:pairing",
+];
+
+/**
+ * Applies `actions` to a resolver with three raster slots and checks, on
+ * every update, that it bakes exactly when the old gate would: computing
+ * the string signature while not settled (from the first update, and again
+ * after a resolve, a forced re-bake or a changed slot pairing, until every
+ * resolved texture is loaded), and baking when it differs from the last one
+ * computed, or, after a forced re-bake, from "".
+ */
+function explore(actions: readonly Action[], reached: Set<Reached>): void {
+  const r = makeResolver({ slots: SLOTS, sources: [] });
+  const gate = r.resolver as unknown as GateState;
+  const pairing = () =>
+    `${gate.bakedSlotIndices.join()}/${gate.bakedSlotIsHeatmap.join()}`;
+  let handed: Source[] = [];
+  let material: Material = {
+    fragments: [null, null, null],
+    hillshades: [false, false, false],
+    heatmaps: [false, false, false],
   };
-}
-
-describe("BakedRasterDrapeResolver re-bake against the string signature", () => {
-  it("re-bakes on an update exactly when the string signature, computed while the slots are not settled, changed or a re-bake was forced", () => {
-    const random = seededRandom(0x5eed);
-    const pick = <T>(values: readonly T[]): T =>
-      values[Math.floor(random() * values.length)];
-    const SLOTS = 3;
-    const ordinals = [0, 1, 2];
-    const inds = [1, 2, 3];
-    const gens = [0, 1];
-    // NaN and -0 among the uv values, which `!==` and `Object.is` compare
-    // unlike their strings.
-    const offsets = [0, -0, 0.5, NaN];
-    const scales = [1, 0.5, -0, NaN];
-    const randomSource = (): Source => ({
-      ordinal: pick(ordinals),
-      ind: pick(inds),
-      gen: pick(gens),
-      uvOffset: [pick(offsets), pick(offsets)],
-      uvScale: [pick(scales), pick(scales)],
-    });
-    const probes = {
-      bakes: 0,
-      skips: 0,
-      unbaked: 0,
-      forcedSame: 0,
-      settledStale: 0,
-      nanKept: 0,
-      signedZeroSwaps: 0,
+  let revision = 0;
+  // The old gate: the last string it computed, whether it stopped computing
+  // one, and the revision of its last refresh.
+  let last = "";
+  let settled = false;
+  let refreshed = -1;
+  // The string before the first forced re-bake since the gate last
+  // computed one, and what changed since then.
+  let beforeForce: string | undefined;
+  const since = new Set<Field | "loaded" | "resolve" | Cause>();
+  const force = (cause: Cause) => {
+    beforeForce ??= last;
+    last = "";
+    settled = false;
+    since.add(cause);
+  };
+  const resolve = (sources: Source[]) => {
+    handed = sources;
+    r.handOver(...handed);
+    revision++;
+  };
+  /** Resolves the same sources with the `at`-th one's `field` set to
+   * `next` of its value. */
+  const changeOne = (
+    at: number,
+    field: Field,
+    next: (old: number) => number,
+  ) => {
+    if (handed.length === 0) return;
+    const i = at % handed.length;
+    const {
+      ordinal,
+      ind,
+      gen = 0,
+      uvOffset = [0, 0],
+      uvScale = [1, 1],
+    } = handed[i];
+    const v: Record<Field, number> = {
+      ordinal,
+      ind,
+      gen,
+      offsetX: uvOffset[0],
+      offsetY: uvOffset[1],
+      scaleX: uvScale[0],
+      scaleY: uvScale[1],
     };
-    const mismatches: string[] = [];
-
-    for (let run = 0; run < 150; run++) {
-      const r = makeResolver({ slots: SLOTS, sources: [] });
-      const gate = r.resolver as unknown as GateState;
-      const pairing = () =>
-        `${gate.bakedSlotIndices.join()}/${gate.bakedSlotIsHeatmap.join()}`;
-      let handed: Source[] = [];
-      let revision = 0;
-      // The old gate: the last string it computed, whether it stopped
-      // computing one, and the revision of its last refresh.
-      let last = "";
-      let settled = false;
-      let refreshed = -1;
-      // The string before the last forced re-bake, while no update ran.
-      let beforeForce: string | undefined;
-      const force = () => {
-        beforeForce ??= last;
-        last = "";
+    const old = v[field];
+    v[field] = next(old);
+    if (old === v[field] && !Object.is(old, v[field])) {
+      reached.add("signedZeroSwap");
+    }
+    if (String(old) !== String(v[field])) since.add(field);
+    const s: Source = {
+      ordinal: v.ordinal,
+      ind: v.ind,
+      gen: v.gen,
+      uvOffset: [v.offsetX, v.offsetY],
+      uvScale: [v.scaleX, v.scaleY],
+    };
+    resolve(handed.map((h, j) => (j === i ? s : h)));
+  };
+  /** Loads or unloads textures, noting a change of what is loaded. */
+  const loading = (apply: () => void) => {
+    const was = [...r.loadedTexs.keys()].sort().join();
+    apply();
+    if ([...r.loadedTexs.keys()].sort().join() !== was) since.add("loaded");
+  };
+  const sync = (next: Material) => {
+    const was = pairing();
+    r.userData.isHillshades.value = next.hillshades;
+    r.userData.isElevationHeatmaps.value = next.heatmaps;
+    r.syncMaterialSlots(next.fragments);
+    material = next;
+    if (pairing() !== was) force("pairing");
+  };
+  const update = (step: number) => {
+    const before = r.bakes();
+    r.resolver.update();
+    let expected = false;
+    if (gate.bakedSlotIndices.length === 0) {
+      reached.add("unbaked");
+    } else {
+      if (revision !== refreshed) {
+        refreshed = revision;
         settled = false;
-      };
-      for (let step = 0; step < 60; step++) {
-        const op = Math.floor(random() * 12);
-        if (op === 0) {
-          handed = Array.from(
-            { length: Math.floor(random() * 5) },
-            randomSource,
-          );
-          r.handOver(...handed);
-          revision++;
-        } else if (op === 1 && handed.length > 0) {
-          // The same sources again, with at most one value of one changed.
-          const i = Math.floor(random() * handed.length);
-          const { uvOffset = [0, 0], uvScale = [1, 1] } = handed[i];
-          const offset: [number, number] = [...uvOffset];
-          const scale: [number, number] = [...uvScale];
-          const field = Math.floor(random() * 8);
-          if (field === 3) offset[0] = pick(offsets);
-          if (field === 4) offset[1] = pick(offsets);
-          if (field === 5) scale[0] = pick(scales);
-          if (field === 6) scale[1] = pick(scales);
-          for (const [a, b] of [
-            [uvOffset[0], offset[0]],
-            [uvOffset[1], offset[1]],
-            [uvScale[0], scale[0]],
-            [uvScale[1], scale[1]],
-          ]) {
-            if (a === b && !Object.is(a, b)) probes.signedZeroSwaps++;
-          }
-          const source = { ...handed[i], uvOffset: offset, uvScale: scale };
-          if (field === 0) source.ordinal = pick(ordinals);
-          if (field === 1) source.ind = pick(inds);
-          if (field === 2) source.gen = pick(gens);
-          handed = handed.map((s, j) => (j === i ? source : s));
-          r.handOver(...handed);
-          revision++;
-        } else if (op === 2) {
-          r.handOver(...handed);
-          revision++;
-        } else if (op === 3) {
-          r.load({ ordinal: 0, ind: pick(inds), gen: pick(gens) });
-        } else if (op === 4) {
-          r.unload({ ordinal: 0, ind: pick(inds), gen: pick(gens) });
-        } else if (op === 5) {
-          const was = pairing();
-          r.userData.isHillshades.value = ordinals.map(() => random() < 0.2);
-          r.userData.isElevationHeatmaps.value = ordinals.map(
-            () => random() < 0.3,
-          );
-          r.syncMaterialSlots(
-            Array.from({ length: SLOTS }, () =>
-              random() < 0.25 ? "9_0" : null,
-            ),
-          );
-          if (pairing() !== was) force();
-        } else if (op === 6) {
-          if (random() < 0.5) {
-            r.resolver.invalidate();
-            force();
-          } else {
-            // `release` frees the render targets, if any, and only then
-            // forces a re-bake.
-            const live = r.resolver.liveRenderTargetCount();
-            r.resolver.release();
-            if (live > 0) force();
-          }
-        } else {
-          const before = r.bakes();
-          r.resolver.update();
-          let expected = false;
-          if (gate.bakedSlotIndices.length === 0) {
-            probes.unbaked++;
-          } else {
-            if (revision !== refreshed) {
-              refreshed = revision;
-              settled = false;
-            }
-            const signature = stringSignature(gate, r.loadedTexs);
-            if (settled) {
-              if (signature !== last) probes.settledStale++;
-            } else {
-              expected = signature !== last;
-              if (expected && signature === beforeForce) probes.forcedSame++;
-              if (!expected && signature.includes("NaN")) probes.nanKept++;
-              last = signature;
-              settled = allTexturesLoaded(gate, r.loadedTexs);
-              beforeForce = undefined;
-            }
-          }
-          if (expected) probes.bakes++;
-          else probes.skips++;
-          if (r.bakes() - before !== (expected ? 1 : 0)) {
-            mismatches.push(`run ${run}, step ${step}: ${r.bakes() - before}`);
+      }
+      const signature = stringSignature(gate, r.loadedTexs);
+      if (settled) {
+        if (signature !== last) reached.add("settledStale");
+      } else {
+        expected = signature !== last;
+        if (!expected && signature.includes("NaN")) reached.add("nanKept");
+        const [only] = since;
+        if (expected && since.size === 1) {
+          if (
+            only === "invalidate" ||
+            only === "release" ||
+            only === "pairing"
+          ) {
+            if (signature === beforeForce) reached.add(`forced:${only}`);
+          } else if (only !== "resolve") {
+            reached.add(`alone:${only}`);
           }
         }
+        last = signature;
+        settled = allTexturesLoaded(gate, r.loadedTexs);
+        beforeForce = undefined;
+        since.clear();
       }
     }
+    reached.add(expected ? "baked" : "skipped");
+    expect(r.bakes() - before, `bakes on the update at ${step}`).toBe(
+      expected ? 1 : 0,
+    );
+  };
+  actions.forEach((a, step) => {
+    switch (a.kind) {
+      case "Resolve":
+        resolve(a.sources);
+        since.add("resolve");
+        break;
+      case "Change":
+        if (a.framed) update(step);
+        changeOne(a.at, a.field, () => a.value);
+        if (a.framed) update(step);
+        break;
+      case "Negate":
+        if (a.framed) update(step);
+        changeOne(a.at, a.field, (old) => -old);
+        if (a.framed) update(step);
+        break;
+      case "ResolveAgain":
+        resolve(handed);
+        break;
+      case "Load":
+        loading(() => r.load({ ordinal: 0, ind: a.ind, gen: a.gen }));
+        break;
+      case "LoadAll":
+        loading(() => r.load(...handed));
+        break;
+      case "Unload":
+        loading(() => r.unload({ ordinal: 0, ind: a.ind, gen: a.gen }));
+        break;
+      case "UnloadResolved":
+        if (handed.length === 0) break;
+        loading(() => r.unload(handed[a.at % handed.length]));
+        break;
+      case "Sync": {
+        const previous = material;
+        sync(a);
+        if (a.back) sync(previous);
+        break;
+      }
+      case "Invalidate":
+        r.resolver.invalidate();
+        force("invalidate");
+        break;
+      case "Release": {
+        // `release` frees the render targets, if any, and only then forces
+        // a re-bake.
+        const live = r.resolver.liveRenderTargetCount();
+        r.resolver.release();
+        if (live > 0) force("release");
+        break;
+      }
+      case "Settle":
+        loading(() => r.load(...handed));
+        update(step);
+        break;
+      case "Evict":
+        loading(() => r.load(...handed));
+        update(step);
+        if (handed.length > 0) {
+          loading(() => r.unload(handed[a.at % handed.length]));
+        }
+        update(step);
+        break;
+      case "Update":
+        update(step);
+        break;
+    }
+  });
+}
 
-    expect(mismatches).toEqual([]);
-    // Each kind of decision was reached.
-    expect(probes.bakes).toBeGreaterThan(100);
-    expect(probes.skips).toBeGreaterThan(100);
-    expect(probes.unbaked).toBeGreaterThan(0);
-    expect(probes.forcedSame).toBeGreaterThan(0);
-    expect(probes.settledStale).toBeGreaterThan(0);
-    expect(probes.nanKept).toBeGreaterThan(0);
-    expect(probes.signedZeroSwaps).toBeGreaterThan(0);
+const PR_SEED = 20261217;
+const runs = Number(process.env.FC_NUM_RUNS ?? 256);
+const seed = Number(process.env.FC_SEED ?? PR_SEED);
+
+/**
+ * Every update re-bakes exactly when the old string signature would have
+ * made it, over random sequences of resolves, texture loads and unloads,
+ * material syncs and forced re-bakes (see `explore`). Run deeper with
+ * `FC_NUM_RUNS=2000 FC_SEED=<n>`.
+ */
+describe("BakedRasterDrapeResolver re-bake against the string signature", () => {
+  it("re-bakes on an update exactly when the string signature, computed while the slots are not settled, changed or a re-bake was forced", () => {
+    const counts = new Map<Reached, number>();
+    fc.assert(
+      fc.property(
+        fc.array(action, { maxLength: 48, size: "max" }),
+        (actions) => {
+          const reached = new Set<Reached>();
+          explore(actions, reached);
+          for (const state of reached) {
+            counts.set(state, (counts.get(state) ?? 0) + 1);
+          }
+        },
+      ),
+      { seed, numRuns: runs },
+    );
+    // Reachability: a decision no case reaches is not checked.
+    console.info(
+      "raster drape re-bake reached",
+      Object.fromEntries(
+        REACHED.map((state) => [state, counts.get(state) ?? 0]),
+      ),
+    );
+    for (const state of REACHED) {
+      expect(
+        counts.get(state) ?? 0,
+        `reached ${state} in ${runs} runs`,
+      ).toBeGreaterThanOrEqual(Math.max(1, Math.floor(runs / 32)));
+    }
   });
 });
