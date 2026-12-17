@@ -383,34 +383,53 @@ impl App {
     /// layer — the same type accepted by `build_source_layer`. `update_layer`
     /// uses this so a partial update payload doesn't need to repeat `type`.
     pub fn get_layer_type(&self, layer_id: &str) -> Option<&'static str> {
-        let mut layer_type = None;
-        if let Some(layer_desc_store) = self.app.world().get_resource::<LayerDescStore>()
-            && let Some(desc) = layer_desc_store.get(layer_id)
-        {
-            layer_type = match desc {
-                LayerDescription::Tiles(_) => Some("raster"),
-                LayerDescription::Terrain(_) => Some("terrain"),
-                LayerDescription::GeoJson(_) | LayerDescription::Mvt(_) => Some("vector"),
-                LayerDescription::B3dm(_)
-                | LayerDescription::Pnts(_)
-                | LayerDescription::Cesium3dTiles(_) => Some("3d-tiles"),
-            };
-        }
-
-        layer_type
+        Some(match self.layer_description(layer_id)? {
+            LayerDescription::Tiles(_) => "raster",
+            LayerDescription::Terrain(_) => "terrain",
+            LayerDescription::GeoJson(_) | LayerDescription::Mvt(_) => "vector",
+            LayerDescription::B3dm(_)
+            | LayerDescription::Pnts(_)
+            | LayerDescription::Cesium3dTiles(_) => "3d-tiles",
+        })
     }
 
+    /// The description JS named last for a layer: its pending reset's while
+    /// one is queued, as the reset re-adds the layer from it; the store holds
+    /// the description from before the reset, or none once the teardown ran.
     pub fn get_layer_description(&self, layer_id: &str) -> Option<LayerDescription> {
-        if let Some(layer_desc_store) = self.app.world().get_resource::<LayerDescStore>()
-            && let Some(desc) = layer_desc_store.get(layer_id)
-        {
-            return Some(desc.clone());
-        }
+        self.layer_description(layer_id).cloned()
+    }
 
-        None
+    fn layer_description(&self, layer_id: &str) -> Option<&LayerDescription> {
+        let world = self.app.world();
+        world
+            .get_resource::<navara_layer_event::LayerReloadQueue>()
+            .and_then(|queue| {
+                queue
+                    .pending
+                    .iter()
+                    .find(|reload| reload.layer_id == layer_id)
+            })
+            .map(|reload| &reload.desc)
+            .or_else(|| world.get_resource::<LayerDescStore>()?.get(layer_id))
     }
 
     pub fn update_layer(&mut self, layer_id: &str, mut desc: LayerDescription) {
+        // A pending reset re-adds the layer from its description and tears
+        // down the entity an update event would reach.
+        if let Some(mut queue) = self
+            .app
+            .world_mut()
+            .get_resource_mut::<navara_layer_event::LayerReloadQueue>()
+            && let Some(reload) = queue
+                .pending
+                .iter_mut()
+                .find(|reload| reload.layer_id == layer_id)
+        {
+            reload.desc = desc;
+            return;
+        }
+
         match &mut desc {
             LayerDescription::GeoJson(layer) => {
                 for appearance in &layer.appearances {

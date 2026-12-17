@@ -1,6 +1,7 @@
 //! State exploration of the layer lifecycle as JS drives it: random
-//! sequences of `addLayer`, `Layer.delete()`, `Layer.update({ source })` and
-//! `Source.update()`, some in one JS task and some with 1–3 frames between,
+//! sequences of `addLayer`, `Layer.delete()`, `Layer.update({ source })`,
+//! `Layer.update({ <material> })` and `Source.update()`, some in one JS task
+//! and some with 1–3 frames between,
 //! run on the real `App` schedule with raster, 3D Tiles and terrain layers. Only
 //! `navara_wasm`'s `Core` is mirrored, by the functions named after the
 //! method they follow (`crates/navara_wasm/src/lib.rs`); nothing answers a
@@ -16,8 +17,9 @@
 //! - Once settled (10 frames after the last step), the settled layers match
 //!   what JS holds ([`expectation::Layers`]): per layer id ever added, one
 //!   layer entity (tagged `LiveLayer` and of its kind) when JS holds the
-//!   layer and none otherwise, a stored description naming its source and an
-//!   index only then, and a link from that source alone.
+//!   layer and none otherwise, a stored description naming its source and
+//!   the appearance JS named last and an index only then, and a link from
+//!   that source alone. The layer entity holds that appearance too.
 //! - Once settled, no reload is left pending.
 //! - Once settled, a globe with no terrain layer held is on the default
 //!   tiling scheme (`sync_terrain_layer_changes`): the terrain sources use
@@ -31,7 +33,9 @@
 //! Each `addLayer` takes a new id, as `Core::add_layer` does
 //! (`generate_id`): the same id is never added twice. A re-point names the
 //! other source of the layer's kind; `Core::update_layer` keeps the stored
-//! layer type. JS keeps a slot's layer after deleting it, so a delete or a
+//! layer type and merges the payload into the stored description, so a
+//! re-point keeps the layer's appearance and a restyle its source; each
+//! restyle names a new appearance. JS keeps a slot's layer after deleting it, so a delete or a
 //! re-point may name a deleted layer. Half the cases start after a layer was
 //! drawn and deleted, so layer ids and order indices do not start at zero.
 //! A macro step draws a terrain and leaves its reset pending
@@ -52,7 +56,7 @@ use navara_layer::{
     Cesium3dTilesLayer, LayerDescription, TerrainDataType, TerrainLayer, TilesLayer,
 };
 use navara_layer_event::{LayerReloadQueue, LiveLayer};
-use navara_material::Appearance;
+use navara_material::{Appearance, ModelMaterial, RasterMaterial, TerrainMaterial};
 use navara_source::{QuantizedMeshSource, RasterTileSource, Source, Tiles3dSource};
 use proptest::prelude::*;
 use proptest::test_runner::{RngSeed, TestRunner};
@@ -85,7 +89,7 @@ fn kind(source: usize) -> Kind {
 }
 
 /// The interesting states a case may reach, by the step that reaches them.
-const REACH: [&str; 7] = [
+const REACH: [&str; 8] = [
     "re-point in the task of the delete",
     "re-point of a layer deleted in an earlier task",
     "re-point of a live layer",
@@ -93,6 +97,7 @@ const REACH: [&str; 7] = [
     "reset in the task of the add",
     "reset of two layers at once",
     "delete of the last terrain, on its scheme, with its reset pending",
+    "restyle with a reset pending",
 ];
 const RE_POINT_IN_DELETE_TASK: usize = 0;
 const RE_POINT_DELETED: usize = 1;
@@ -101,37 +106,7 @@ const DELETE_DURING_RESET: usize = 3;
 const RESET_IN_ADD_TASK: usize = 4;
 const RESET_TWO: usize = 5;
 const LAST_TERRAIN_DELETE_DURING_RESET: usize = 6;
-
-/// Known bugs, each masked by its exact symptom and reproduced by an
-/// ignored test; `NAVARA_UNMASK_KNOWN_BUGS=<Name>,…|all` unmasks them.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum KnownBug {
-    /// While a layer's reset is pending, the store holds the description
-    /// from before it (a re-point's reset leaves the store as it was) or
-    /// none (the reset tears the layer down), so a re-point or a source
-    /// update of that layer reads a stale source and the layer settles on
-    /// another source than JS named last; an appearance update is lost the
-    /// same way (not generated here). Masked by not comparing the source
-    /// of a layer such a step acted on
-    /// (`it_should_keep_the_source_of_a_re_point_during_a_reset`).
-    StaleDescriptionDuringReset,
-}
-
-impl KnownBug {
-    const ALL: [KnownBug; 1] = [KnownBug::StaleDescriptionDuringReset];
-
-    fn masked_unless_env() -> Vec<KnownBug> {
-        let unmasked = std::env::var("NAVARA_UNMASK_KNOWN_BUGS").unwrap_or_default();
-        Self::ALL
-            .into_iter()
-            .filter(|bug| {
-                !unmasked
-                    .split(',')
-                    .any(|name| name == "all" || name == format!("{bug:?}"))
-            })
-            .collect()
-    }
-}
+const RESTYLE_DURING_RESET: usize = 7;
 
 #[derive(Clone, Copy, Debug)]
 enum Step {
@@ -145,6 +120,9 @@ enum Step {
     /// `Layer.update({ source })` on the slot's layer, naming the other
     /// source of its kind.
     RePoint(usize),
+    /// `Layer.update({ <material> })` on the slot's layer, deleted already or
+    /// not, naming a new appearance.
+    Restyle(usize),
     /// `Source.update()` with a new URL.
     UpdateSource(usize),
     Frames(usize),
@@ -159,6 +137,7 @@ fn generate_step() -> impl Strategy<Value = Step> {
         3 => (0..SLOTS, 0..SOURCES.len()).prop_map(|(slot, source)| Step::Add { slot, source }),
         3 => (0..SLOTS).prop_map(Step::Delete),
         3 => (0..SLOTS).prop_map(Step::RePoint),
+        2 => (0..SLOTS).prop_map(Step::Restyle),
         2 => (0..SOURCES.len()).prop_map(Step::UpdateSource),
         3 => (1..=3usize).prop_map(Step::Frames),
         1 => (0..SLOTS).prop_map(Step::ResetDrawnTerrain),
@@ -202,23 +181,74 @@ fn layer(layer_id: &str, source: usize) -> LayerDescription {
         Kind::Raster => LayerDescription::Tiles(Box::new(TilesLayer {
             layer_id: layer_id.to_owned(),
             source_id,
-            appearance: Some(Appearance::TerrainTile(Default::default())),
+            appearance: Some(Appearance::TerrainTile(RasterMaterial {
+                color: 0,
+                ..Default::default()
+            })),
             elevation_heatmap_config: None,
             hillshade_config: None,
         })),
         Kind::Tiles3d => LayerDescription::Cesium3dTiles(Cesium3dTilesLayer {
             layer_id: layer_id.to_owned(),
             source_id,
-            appearances: vec![],
+            appearances: vec![Appearance::Model(ModelMaterial {
+                color: 0,
+                ..Default::default()
+            })],
             crs: None,
         }),
         Kind::Terrain => LayerDescription::Terrain(Box::new(TerrainLayer {
             layer_id: layer_id.to_owned(),
             source_id,
             terrain_type: TerrainDataType::QuantizedMesh,
-            appearance: None,
+            appearance: Some(TerrainMaterial {
+                water_mask_color: Some(0),
+                ..Default::default()
+            }),
         })),
     }
+}
+
+/// The marker of the appearance `desc` holds: a material field no other step
+/// sets (a raster's and a model's `color`, a terrain's `water_mask_color`).
+fn appearance_of(desc: &LayerDescription) -> Option<u32> {
+    match desc {
+        LayerDescription::Tiles(t) => match &t.appearance {
+            Some(Appearance::TerrainTile(m)) => Some(m.color),
+            _ => None,
+        },
+        LayerDescription::Cesium3dTiles(t) => t.appearances.iter().find_map(|a| match a {
+            Appearance::Model(m) => Some(m.color),
+            _ => None,
+        }),
+        LayerDescription::Terrain(t) => t.appearance.as_ref()?.water_mask_color,
+        _ => None,
+    }
+}
+
+/// `desc` with the appearance whose marker is `appearance`.
+fn restyled(mut desc: LayerDescription, appearance: u32) -> LayerDescription {
+    match &mut desc {
+        LayerDescription::Tiles(t) => {
+            if let Some(Appearance::TerrainTile(m)) = &mut t.appearance {
+                m.color = appearance;
+            }
+        }
+        LayerDescription::Cesium3dTiles(t) => {
+            for a in &mut t.appearances {
+                if let Appearance::Model(m) = a {
+                    m.color = appearance;
+                }
+            }
+        }
+        LayerDescription::Terrain(t) => {
+            if let Some(m) = &mut t.appearance {
+                m.water_mask_color = Some(appearance);
+            }
+        }
+        _ => {}
+    }
+    desc
 }
 
 /// `Core::add_layer` with a source reference.
@@ -232,10 +262,12 @@ fn update_layer(app: &mut crate::App, layer_id: &str, source: usize) {
     if app.get_layer_type(layer_id).is_none() {
         return;
     }
-    let old_source = app
-        .get_layer_description(layer_id)
-        .and_then(|d| d.source_id().map(str::to_owned));
-    let desc = layer(layer_id, source);
+    let old = app.get_layer_description(layer_id);
+    let old_source = old.as_ref().and_then(|d| d.source_id().map(str::to_owned));
+    let mut desc = layer(layer_id, source);
+    if let Some(appearance) = old.as_ref().and_then(appearance_of) {
+        desc = restyled(desc, appearance);
+    }
     if old_source.as_deref() != Some(SOURCES[source]) {
         app.unlink_layer_source(layer_id);
         app.link_layer_source(layer_id, SOURCES[source]);
@@ -243,6 +275,17 @@ fn update_layer(app: &mut crate::App, layer_id: &str, source: usize) {
         return;
     }
     app.update_layer(layer_id, desc);
+}
+
+/// `Core::update_layer` with a material payload, which keeps the source.
+fn restyle_layer(app: &mut crate::App, layer_id: &str, appearance: u32) {
+    if app.get_layer_type(layer_id).is_none() {
+        return;
+    }
+    let Some(old) = app.get_layer_description(layer_id) else {
+        return;
+    };
+    app.update_layer(layer_id, restyled(old, appearance));
 }
 
 /// `Core::update_source`; returns the layers it reset.
@@ -268,18 +311,16 @@ struct Explorer {
     /// Every layer id added, and its kind.
     added: Vec<(String, Kind)>,
     versions: [u32; SOURCES.len()],
+    /// The marker of the last appearance named, by any restyle.
+    appearances: u32,
     /// Layers added and deleted since the last frame: the current JS task.
     added_in_task: HashSet<String>,
     deleted_in_task: HashSet<String>,
     reach: [bool; REACH.len()],
-    masked: Vec<KnownBug>,
-    /// Layers whose source is not compared, by
-    /// [`KnownBug::StaleDescriptionDuringReset`].
-    source_unchecked: HashSet<String>,
 }
 
 impl Explorer {
-    fn new(masked: Vec<KnownBug>) -> Self {
+    fn new() -> Self {
         let mut app = crate::App::new();
         for (index, source_id) in SOURCES.iter().enumerate() {
             app.add_source(source_id, source(index, 0));
@@ -290,11 +331,10 @@ impl Explorer {
             slots: Default::default(),
             added: vec![],
             versions: [0; SOURCES.len()],
+            appearances: 0,
             added_in_task: HashSet::new(),
             deleted_in_task: HashSet::new(),
             reach: [false; REACH.len()],
-            masked,
-            source_unchecked: HashSet::new(),
         }
     }
 
@@ -343,19 +383,26 @@ impl Explorer {
                         RE_POINT_LIVE
                     };
                     self.reach[reached] = true;
-                    if reached == RE_POINT_LIVE {
-                        self.mask_stale_description(&layer_id);
-                    }
                     let source = source ^ 1;
                     update_layer(&mut self.app, &layer_id, source);
                     self.model.re_point(&layer_id, SOURCES[source]);
                     self.slots[slot] = Some((layer_id, source));
                 }
             }
-            Step::UpdateSource(index) => {
-                for layer_id in self.app.layers_for_source(SOURCES[index]) {
-                    self.mask_stale_description(&layer_id);
+            Step::Restyle(slot) => {
+                if let Some((layer_id, _)) = &self.slots[slot] {
+                    let pending = &self.app.app.world().resource::<LayerReloadQueue>().pending;
+                    if self.model.source_of(layer_id).is_some()
+                        && pending.iter().any(|r| &r.layer_id == layer_id)
+                    {
+                        self.reach[RESTYLE_DURING_RESET] = true;
+                    }
+                    self.appearances += 1;
+                    restyle_layer(&mut self.app, layer_id, self.appearances);
+                    self.model.restyle(layer_id, self.appearances);
                 }
+            }
+            Step::UpdateSource(index) => {
                 self.versions[index] += 1;
                 let reset = update_source(&mut self.app, index, self.versions[index]);
                 if reset.iter().any(|id| self.added_in_task.contains(id)) {
@@ -378,25 +425,6 @@ impl Explorer {
             }
         }
         self.check_deleted_invisible()
-    }
-
-    /// Stops comparing the source of `layer_id` when its pending reset
-    /// holds another source than the store ([`KnownBug::StaleDescriptionDuringReset`]).
-    fn mask_stale_description(&mut self, layer_id: &str) {
-        if !self.masked.contains(&KnownBug::StaleDescriptionDuringReset) {
-            return;
-        }
-        let stored = self
-            .app
-            .get_layer_description(layer_id)
-            .and_then(|d| d.source_id().map(str::to_owned));
-        let pending = &self.app.app.world().resource::<LayerReloadQueue>().pending;
-        if pending
-            .iter()
-            .any(|r| r.layer_id == layer_id && r.desc.source_id() != stored.as_deref())
-        {
-            self.source_unchecked.insert(layer_id.to_owned());
-        }
     }
 
     fn frames(&mut self, n: usize) {
@@ -437,29 +465,34 @@ impl Explorer {
             .iter(world)
             .filter(|l| l.0 == layer_id)
             .count();
-        let of_kind = match kind {
+        // The appearance marker of each layer entity of its kind, from the
+        // component its update system writes.
+        let of_kind: Vec<Option<u32>> = match kind {
             Kind::Raster => world
                 .query::<&TilesLayer>()
                 .iter(world)
                 .filter(|l| l.layer_id == layer_id)
-                .count(),
+                .map(|l| appearance_of(&LayerDescription::Tiles(Box::new(l.clone()))))
+                .collect(),
             Kind::Tiles3d => world
                 .query::<&Cesium3dTilesLayer>()
                 .iter(world)
                 .filter(|l| l.layer_id == layer_id)
-                .count(),
+                .map(|l| appearance_of(&LayerDescription::Cesium3dTiles(l.clone())))
+                .collect(),
             Kind::Terrain => world
                 .query::<&TerrainLayer>()
                 .iter(world)
                 .filter(|l| l.layer_id == layer_id)
-                .count(),
+                .map(|l| appearance_of(&LayerDescription::Terrain(Box::new(l.clone()))))
+                .collect(),
         };
         Observed {
             entities: (tagged, of_kind),
-            stored_source: self
+            stored: self
                 .app
                 .get_layer_description(layer_id)
-                .map(|d| d.source_id().map(str::to_owned)),
+                .map(|d| (d.source_id().map(str::to_owned), appearance_of(&d))),
             index: self.app.get_layer_index(layer_id).is_some(),
             linked_from: SOURCES
                 .iter()
@@ -473,19 +506,18 @@ impl Explorer {
         self.frames(SETTLE_FRAMES);
         let mut wrong = vec![];
         for (layer_id, kind) in self.added.clone() {
-            let source = self.model.source_of(&layer_id).map(str::to_owned);
-            let held = usize::from(source.is_some());
+            let held = self.model.held(&layer_id).cloned();
+            let source = held.as_ref().map(|h| h.source_id.clone());
             let expected = Observed {
-                entities: (held, held),
-                stored_source: source.clone().map(Some),
+                entities: (
+                    usize::from(held.is_some()),
+                    held.iter().map(|h| Some(h.appearance)).collect(),
+                ),
+                stored: held.map(|h| (Some(h.source_id), Some(h.appearance))),
                 index: source.is_some(),
                 linked_from: source.into_iter().collect(),
             };
-            let mut observed = self.observe(&layer_id, kind);
-            if self.source_unchecked.contains(&layer_id) {
-                observed.stored_source.clone_from(&expected.stored_source);
-                observed.linked_from.clone_from(&expected.linked_from);
-            }
+            let observed = self.observe(&layer_id, kind);
             if observed != expected {
                 wrong.push(format!(
                     "{layer_id}: expected {expected:?}, got {observed:?}"
@@ -521,8 +553,11 @@ impl Explorer {
 
 #[derive(Debug, PartialEq)]
 struct Observed {
-    entities: (usize, usize),
-    stored_source: Option<Option<String>>,
+    /// The entities tagged `LiveLayer`, and the appearance marker of each
+    /// entity of the layer's kind.
+    entities: (usize, Vec<Option<u32>>),
+    /// The stored description's source and appearance marker.
+    stored: Option<(Option<String>, Option<u32>)>,
     index: bool,
     linked_from: Vec<String>,
 }
@@ -537,12 +572,8 @@ const WARM_START: [Step; 4] = [
 
 /// Runs `steps`, after [`WARM_START`] when `warm`, then settles and checks;
 /// returns the [`REACH`] states the steps reached.
-fn run_case(
-    masked: Vec<KnownBug>,
-    warm: bool,
-    steps: &[Step],
-) -> Result<[bool; REACH.len()], String> {
-    let mut explorer = Explorer::new(masked);
+fn run_case(warm: bool, steps: &[Step]) -> Result<[bool; REACH.len()], String> {
+    let mut explorer = Explorer::new();
     let start: &[Step] = if warm { &WARM_START } else { &[] };
     for step in start {
         explorer.apply(*step)?;
@@ -591,8 +622,7 @@ fn explore(config: ProptestConfig) -> Result<(), String> {
     );
     runner
         .run(&strategy, |(warm, steps)| {
-            let reach = run_case(KnownBug::masked_unless_env(), warm, &steps)
-                .map_err(TestCaseError::fail)?;
+            let reach = run_case(warm, &steps).map_err(TestCaseError::fail)?;
             let mut counts = cases_reaching.get();
             for (count, reached) in counts.iter_mut().zip(reach) {
                 *count += usize::from(reached);
@@ -652,17 +682,43 @@ fn it_should_fail_when_a_reach_state_falls_below_its_minimum() {
     }
 }
 
-/// A layer re-pointed from `t1` to `t0` and back in one JS task ends on
-/// `t1`, the source JS named last.
+/// While a layer's reset is pending, a re-point, a source update and a
+/// restyle of it act on what JS named last: a layer re-pointed from `t1` to
+/// `t0` and back in one JS task ends on `t1`, one re-pointed to `t0` whose
+/// new source is then updated ends on `t0`, and a restyle in the task of
+/// the reset, or in the frame its teardown runs, is kept.
 #[test]
-#[ignore = "bug: a re-point, source update or appearance update of a layer whose reset is pending reads the stale description and is lost (KnownBug::StaleDescriptionDuringReset)"]
-fn it_should_keep_the_source_of_a_re_point_during_a_reset() {
+fn it_should_act_on_what_js_named_last_during_a_reset() {
     use Step::*;
     let back = [Add { slot: 0, source: 3 }, RePoint(0), RePoint(0)];
     let then_update = [Add { slot: 0, source: 3 }, RePoint(0), UpdateSource(2)];
-    let wrong: Vec<_> = [&back[..], &then_update[..]]
+    // A restyle of a raster, a 3D Tiles and a terrain layer in the task of
+    // its reset and in the frame its teardown runs.
+    let restyles = [0, 2, 4].into_iter().flat_map(|source| {
+        [
+            vec![
+                Add { slot: 0, source },
+                Frames(3),
+                UpdateSource(source),
+                Restyle(0),
+            ],
+            vec![
+                Add { slot: 0, source },
+                Frames(3),
+                UpdateSource(source),
+                Frames(1),
+                Restyle(0),
+            ],
+        ]
+    });
+    let cases: Vec<Vec<Step>> = [back.to_vec(), then_update.to_vec()]
         .into_iter()
-        .filter_map(|steps| run_case(vec![], false, steps).err())
+        .chain(restyles)
+        .chain([vec![ResetDrawnTerrain(1), Restyle(1)]])
+        .collect();
+    let wrong: Vec<_> = cases
+        .iter()
+        .filter_map(|steps| run_case(false, steps).err())
         .collect();
     assert!(wrong.is_empty(), "{wrong:#?}");
 }
@@ -679,5 +735,5 @@ fn it_should_fall_back_to_the_default_scheme_when_a_terrain_comes_and_goes_with_
         Add { slot: 1, source: 4 },
         Delete(1),
     ];
-    run_case(vec![], false, &steps).unwrap();
+    run_case(false, &steps).unwrap();
 }
