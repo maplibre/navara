@@ -229,7 +229,11 @@ export type OpenPageOptions = {
 export type OpenedPage = {
   context: BrowserContext;
   page: Page;
-  /** Page errors and console errors, in order, from the first load on. */
+  /**
+   * Page errors and console errors, in order, from the first load on, except
+   * the line Chrome logs for a 404 of a tile URL (a replay miss's included:
+   * the miss counts in `failedRequests`).
+   */
   errors: string[];
   /**
    * Responses with status >= 400 and requests that failed, from the first
