@@ -605,7 +605,7 @@ describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
 
 `meshShaderDraws` lists each case in each of its passes, in the `"mrt"`, `"globe"` and `"draped"` passes under three G-buffer layouts that move the outputs a material declares (none of the optional buffers, the normal alone, and all of them), and with the view's `lit` on and off. `drawMeshShaderCase` builds the case, gives its materials what the view gives them in that pass, draws it once, and returns what went wrong: an error thrown while building or drawing, a shader that failed to compile or link, a WebGL error, or nothing drawn at all. An empty list means the case drew cleanly. It checks that the shaders run, not what they draw.
 
-When `createMesh()` wraps what it draws in a `PickableMeshWrapper` for a configuration (a `pickable` option), set `pickable: true` on that case: `drawMeshShaderCase` wraps it too, so the picking code the wrapper adds to the shaders is compiled.
+When `createMesh()` wraps what it draws in a picking wrapper for a configuration (a `pickable` option), set `pickable: true` on that case: `drawMeshShaderCase` wraps it too, so the picking code the wrapper adds to the shaders is compiled. It wraps an `InstancedMesh` in a `PickableInstancedMeshWrapper` and anything else in a `PickableMeshWrapper`, as the built-in descriptors do.
 
 `build` runs synchronously. Where the descriptor loads data from a URL, give `build` the loaded data, and give the cases a small sample of it.
 
@@ -668,6 +668,7 @@ Common transform fields for individual instances:
 ```typescript
 import ThreeView, {
   InstancedMeshDesc,
+  type InstanceLayout,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
   type InstancedChildConfig,
@@ -689,6 +690,14 @@ type MyBoxesUpdate = InstancedMeshUpdate & {
   boxes?: { children?: MyBoxChild[] };
 };
 
+// What the hooks below return, as functions a test calls too
+export const createMyBoxesGeometry = () => new BoxGeometry(1, 1, 1);
+export const createMyBoxesMaterial = () => new MeshStandardMaterial();
+export const MY_BOXES_LAYOUT = {
+  color: (config: MyBoxChild) =>
+    config.color ? new ThreeColor(config.color.raw) : undefined,
+} satisfies InstanceLayout<MyBoxChild>;
+
 export class MyBoxesDesc extends InstancedMeshDesc<
   BoxGeometry,
   MeshStandardMaterial,
@@ -704,11 +713,11 @@ export class MyBoxesDesc extends InstancedMeshDesc<
   }
 
   createGeometry() {
-    return new BoxGeometry(1, 1, 1);
+    return createMyBoxesGeometry();
   }
 
   createMaterial() {
-    return new MeshStandardMaterial();
+    return createMyBoxesMaterial();
   }
 
   getChildConfigs(): MyBoxChild[] {
@@ -716,7 +725,7 @@ export class MyBoxesDesc extends InstancedMeshDesc<
   }
 
   getInstanceColor(config: MyBoxChild): ThreeColor | undefined {
-    return config.color ? new ThreeColor(config.color.raw) : undefined;
+    return MY_BOXES_LAYOUT.color(config);
   }
 }
 ```
@@ -755,6 +764,35 @@ handle.ref.updateAt(0, { color: new Color().setHex(0xffff00) });
 // Remove instance at index 1
 handle.ref.removeAt(1);
 ```
+
+### Testing the Shaders
+
+`createMesh()` of an `InstancedMeshDesc` builds its mesh with `createInstancedMesh(geometry, material, children, layout)`, from what `createGeometry()` and `createMaterial()` return and the instance scale and color of `getInstanceScale()` and `getInstanceColor()`. Write those as functions the hooks call, as in the example above, and `build` makes the same mesh from them. The test draws the cases as for a [custom mesh descriptor](#testing-the-shaders).
+
+```typescript
+import { createInstancedMesh, defineMeshShaderCases } from "@navaramap/three";
+
+export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
+  desc: MyBoxesDesc,
+  // What createMesh() builds from the hooks above
+  build: (config) =>
+    createInstancedMesh(
+      createMyBoxesGeometry(),
+      createMyBoxesMaterial(),
+      config.boxes?.children ?? [],
+      MY_BOXES_LAYOUT,
+    ),
+  cases: [
+    {
+      name: "default",
+      config: { boxes: { children: [{}] } },
+      passKeys: ["opaque"],
+    },
+  ],
+});
+```
+
+Give each case at least one child: with none, nothing is drawn. A `pickable: true` case is wrapped in a `PickableInstancedMeshWrapper`, as `build` returns an `InstancedMesh`.
 
 ## Custom Effect Desc
 

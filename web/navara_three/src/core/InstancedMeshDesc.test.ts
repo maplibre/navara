@@ -1,6 +1,8 @@
 import {
   BoxGeometry,
   Color as ThreeColor,
+  Matrix4,
+  Vector3,
   MeshBasicMaterial,
   Scene,
   ShaderLib,
@@ -17,6 +19,7 @@ import type { PickedFeature } from "../type";
 
 import {
   InstancedMeshDesc,
+  createInstancedMesh,
   type InstancedChildConfig,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
@@ -141,6 +144,75 @@ function breakShader(mesh: { material: unknown }): ReturnType<typeof vi.fn> {
   (mesh.material as MeshBasicMaterial).onBeforeCompile = hook;
   return hook;
 }
+
+describe("createInstancedMesh", () => {
+  it("places and colors one instance per child, with room for 64", () => {
+    const children: Child[] = [
+      { position: { x: 1, y: 2, z: 3 }, scale: { x: 2, y: 3, z: 4 } },
+      {
+        matrix: new Matrix4().makeTranslation(4, 5, 6),
+        color: new Color().setStyle("#ff0000"),
+      },
+    ];
+    const mesh = createInstancedMesh(
+      new BoxGeometry(),
+      new MeshBasicMaterial(),
+      children,
+      { color: (child) => child.color && new ThreeColor(child.color.raw) },
+    );
+
+    expect(mesh.count).toBe(2);
+    expect(mesh.instanceMatrix.count).toBe(64);
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(0, matrix);
+    expect(matrix.elements).toEqual(
+      new Matrix4().makeTranslation(1, 2, 3).scale(new Vector3(2, 3, 4))
+        .elements,
+    );
+    mesh.getMatrixAt(1, matrix);
+    expect(matrix.elements).toEqual(
+      new Matrix4().makeTranslation(4, 5, 6).elements,
+    );
+    const color = new ThreeColor();
+    mesh.getColorAt(0, color);
+    expect(color.getHex()).toBe(0xffffff);
+    mesh.getColorAt(1, color);
+    expect(color.getHex()).toBe(0xff0000);
+  });
+});
+
+describe("InstancedMeshDesc with its own composeInstanceMatrix", () => {
+  /** Places every instance 10 m up, whatever its config says. */
+  class LiftedDesc extends TestInstancedDesc {
+    protected override composeInstanceMatrix(): Matrix4 {
+      return new Matrix4().makeTranslation(0, 10, 0);
+    }
+  }
+
+  it("places the instances it is created with, and those added later, by it", () => {
+    const ctx = {
+      scenes: { opaque: new Scene() },
+      emit: vi.fn(),
+      on: vi.fn(),
+      off: vi.fn(),
+      selectiveEffectRegistry: { slotCount: 0, computeMask: () => 0 },
+      _mrtPassRequired: false,
+    } as unknown as ViewContext;
+    const view = { buffers: {} } as unknown as ThreeView;
+    const desc = new LiftedDesc(view, ctx, { children: [{}] });
+    desc.onCreate();
+    desc.add({});
+    const mesh = desc.raw;
+    invariant(mesh, "created");
+
+    const lifted = new Matrix4().makeTranslation(0, 10, 0).elements;
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(0, matrix);
+    expect(matrix.elements).toEqual(lifted);
+    mesh.getMatrixAt(1, matrix);
+    expect(matrix.elements).toEqual(lifted);
+  });
+});
 
 describe("InstancedMeshDesc checked by a motion", () => {
   it("checks nothing before its mesh exists; the bind checks it", () => {

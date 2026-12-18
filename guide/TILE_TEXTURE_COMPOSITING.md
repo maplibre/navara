@@ -33,7 +33,7 @@ off.
 
 ```mermaid
 flowchart TD
-  IN["<b>1 · Prepare inputs</b><br/>raster · hillshade DEM · elevation DEM<br/>vector scenes → RTs · watermask"]
+  IN["<b>1 · Prepare inputs</b><br/>raster · hillshade DEM · elevation DEM<br/>vector scenes → bake targets · watermask"]
   IN --> SNAP["<b>2 · Snapshot</b><br/>buildCompositeLayers()<br/>CompositeLayer[] + globals"]
   SNAP --> PLAN["<b>3 · Plan</b><br/>planSlots() → SlotPlan"]
   PLAN --> BAKE["<b>4 · Bake</b><br/>enhancer chain → MRT atlas"]
@@ -127,27 +127,42 @@ resolvers** (`mesh/tile/drapeResolver.ts`), created per `TileMesh`:
 
 Each resolver refreshes its Rust-resolved slots when Rust signals a change (the
 `vector_drape_changed` event listing the tile / a moved `rasterRevision()`), and
-re-bakes when a slot or content input of its last bake changed.
+marks the tile's atlas dirty when a slot or content input of its last bake
+changed; the raster one re-bakes its render targets first.
+
+**Vector bake targets are shared, so a vector bake lives for one composite.**
+A tile owns no render target for its vector layers: `TileTextureCompositor`
+keeps one grow-only array of 512×512 vector bake targets, and a tile's n-th
+drawn vector slot bakes into the n-th target. Each composite of a tile
+(`TileMesh._onBeforeRender`, when the tile is dirty for any reason) first
+bakes every vector slot of the tile into those targets
+(`VectorDrapeResolver.bake`) and then composites, in the same synchronous
+call: the next tile's bake overwrites the targets, and WebGL runs the
+commands in issue order, so the composite reads this tile's bake. A tile
+with no dirty reason neither bakes nor composites. The array holds as many
+targets as the most vector slots one tile has drawn, and counts, with the
+MSAA target below, as fixed GPU memory
+(`TileTextureCompositor.fixedGpuBytes()`); a bake that adds a target asks
+the view to report the fixed bytes again at once
+(`onFixedGpuBytesChanged`). A baked raster layer keeps a render target of
+its own tile instead (see
+[Baked raster mosaics](#baked-raster-mosaics-geographic-terrain)), so a
+composite asked for by another reason reads its last bake without baking
+again.
 
 Vector tiles are draped meshes (`PolygonMesh` / `PolylineMesh`, themselves
 Material-Enhancer materials). Each tile reserves a block of **vector-region**
-slots — the upper half of its slot range — and a dedicated render target per
-slot:
+slots — the upper half of its slot range:
 
 - `numTexturizedVector = floor(maxTextures / 2) − additionalTextures`, so the
   region begins at `texturizedSceneIndexFrom = maxTextures − numTexturizedVector`.
-- One `WebGLRenderTarget` (512×512) per vector slot, kept in the
-  `VectorDrapeResolver`'s render-target pool (lazily sized to the draped-layer
-  count). The bake accumulates each slot's sources into the compositor's ONE
+- The bake accumulates each slot's sources into the compositor's ONE
   shared multisampled target (`DRAPE_BAKE_SAMPLES`× MSAA with a
   depth-stencil buffer for the source clip below — the flat bake shaders have
   no analytic edge AA, so geometric edges are resolved at bake time;
   multisample contents persist across the per-source `render()` calls on
-  WebGL2) and copies the resolved image into the slot's plain RT. Setting `samples` on the per-tile targets instead quintupled
-  every drape target's GPU footprint, starving the tile memory budget and
-  stalling terrain refinement (the drape then stayed coarse however far the
-  camera zoomed); the shared target is a single fixed allocation, reported to
-  the ledger via `TileTextureCompositor.fixedGpuBytes()`. Two invariants
+  WebGL2) and copies the resolved image into a shared vector bake target,
+  which has neither depth nor stencil. Two invariants
   shape the bake:
   - **The resolve copy un-premultiplies.** The MSAA resolve averages covered
     and transparent samples — premultiplying color by coverage — while the
@@ -205,8 +220,8 @@ slot:
   - **Pick bakes bypass MSAA** (`antialias: false`, driven by
     `VectorDrapeResolver.setPickBake`): their fragments encode batch ids as
     colors, and averaging them along feature edges decodes to ids that don't
-    exist. They render straight into the slot RT, hard-edged; an unclipped
-    layer in the display bake's order, fills before strokes. That RT has no
+    exist. They render straight into the bake target, hard-edged; an unclipped
+    layer in the display bake's order, fills before strokes. That target has no
     stencil, so a translucent or dashed layer draws coarser sources first,
     and each source after the first, and the first when its square covers
     only part of the target, clears its square through the scissor before
@@ -219,9 +234,10 @@ slot:
   camera window into a model transform breaks `flatPolyline`'s
   `projectionMatrix[0][0]` line-width compensation.
 
-  `userData.textures[texturizedSceneIndexFrom + i]` is bound to the RT's
-  `.texture`, or to a shared 1×1 empty texture while the slot has no RT —
-  GLSL requires every declared sampler-array entry to be valid.
+  `userData.textures[texturizedSceneIndexFrom + i]` is bound to the bake
+  target's `.texture` by the bake, or to a shared 1×1 empty texture, with the
+  slot hidden, while the bake drew nothing for the slot — GLSL requires every
+  declared sampler-array entry to be valid.
 
 `TexturizedSceneByTileCoordinates` (`scene.ts`) holds a `SceneGroup` of per-layer
 `TileScene`s per handle — one `TileScene` per `(tileHandle, layerId)`, each with a
@@ -235,16 +251,17 @@ on WM terrain, **several** on Geographic — N:M) each with a mercator affine
 `uvOffset`/`uvScale`. `VectorDrapeResolver.refreshSlots`
 (`mesh/tile/vectorDrapeResolver.ts`) pulls those (gated by the vector revision)
 into `vectorSlots`; `renderVectorScenes()` then bakes each layer's sources into
-that layer's render target:
+a shared vector bake target:
 
 ```mermaid
 flowchart TD
-  RES["Rust-resolved slots<br/>1 per layer · N WM sources each<br/>(refreshSlots)"] --> LOOP{"for each layer's RT i"}
-  LOOP --> CLR["clear RT[i] once<br/>(autoClear off → accumulate)"]
+  RES["Rust-resolved slots<br/>1 per layer · N WM sources each<br/>(refreshSlots)"] --> LOOP{"for each layer i"}
+  LOOP -->|"no source scene yet"| HIDE["no target touched →<br/>slot hidden"]
+  LOOP --> CLR["clear the MSAA target once<br/>(autoClear off → accumulate)"]
   CLR --> SRC{"for each source"}
   SRC -->|"scene not in cache yet"| SKIP["skip → sub-rect stays transparent"]
   SRC -->|"scene ready<br/>(finest first)"| DRAW["translucent or dashed layer: claim the<br/>source's square in the stencil, then<br/>render via one fixed [-1,1] camera<br/>reframed to the source's<br/>uvOffset/uvScale sub-rect"]
-  DRAW --> RT["RenderTarget[i].texture<br/>(spans the terrain tile's extent)"]
+  DRAW --> RT["resolve into the n-th shared<br/>vector bake target<br/>(spans the terrain tile's extent)"]
   SKIP --> RT
   RT --> BIND["bindSlots():<br/>textures[boundary+i], identity UV,<br/>copy representative mesh attrs"]
 ```
@@ -255,22 +272,25 @@ Rust** and baked into the `uvOffset`/`uvScale` of each source. TypeScript no lon
 walks a parent chain or transforms a per-tile camera — it uses a single shared
 `[-1, 1]` orthographic camera, reframed per source to that source's sub-rect
 (`camera.left = 2·ox − 1`, etc.), and draws additively so several sources mosaic
-into one RT. A source whose scene hasn't reached the cache yet is skipped; its
+into one target. A source whose scene hasn't reached the cache yet is skipped; its
 sub-rect stays transparent (a coarser ancestor already covers it via the Rust
 resolve). Because every source is framed to land in the terrain tile's footprint,
-the RT ends up spanning the terrain tile's extent, so the composite paste samples it
+the target ends up spanning the terrain tile's extent, so the composite paste samples it
 with **identity UV** (the WM→Geographic latitude reproject happens in the paste, not
 here).
 
-Re-baking is gated per tile by the resolver's `bakeInputsChanged()`, not by a
-scene `needsUpdate` flag: each frame it compares the values the last bake
-depended on, in place, with each slot's layer and sources (tile handle, uv
-offset and scale) and each backing scene's `revision` and child count (whether
-a scene draws lines changes only with its revision); when one differs, the
-resolver re-renders the RTs and marks the atlas dirty with `vector-revision`.
+A vector change asks for a composite through the resolver's
+`bakeInputsChanged()`, not through a scene `needsUpdate` flag: each frame it
+compares the values the last bake depended on, in place, with each slot's
+layer and sources (tile handle, uv offset and scale) and each backing scene's
+`revision` and child count (whether a scene draws lines changes only with its
+revision); when one differs, the resolver marks the atlas dirty with
+`vector-revision`, and the composite bakes the slots. A composite asked for
+by another reason (a hillshade arriving, a watermask, a raster re-resolve, a
+material update, a pick) bakes them too, with the lines at the current width.
 
-After the RTs are baked, `bindSlots()` points each vector slot's texture at its
-RT, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a
+After the bake, `bindSlots()` points each vector slot's texture at its bake
+target, sets identity UV, sets `shows`, and — via `copyMeshAttrs` — copies a
 **representative** source mesh's enhancer state (reflectivity, roughness, water,
 shininess, emissive, effect id, …) into the **main** shader's per-slot uniform
 arrays. Any source mesh of a layer is a faithful representative because these
@@ -292,7 +312,10 @@ per overlapping tile (see
   `layer_ordinal == k` from `getRasterTileStates` — both sides derive k from
   the same sorted list of shown layers (a hidden layer takes no slot);
 - keeps one render target per baked layer (lazily allocated per active
-  ordinal, disposed when the layer vanishes or flips kind);
+  ordinal, disposed when the layer vanishes or flips kind), which a composite
+  asked for by another reason (a material update, a pick, a vector change, a
+  hillshade) reads without baking again; a material sync that pairs the same
+  slots rebinds the targets as they stand;
 - refreshes on a `rasterRevision()` bump and re-bakes when
   `bakeInputsChanged()` finds that an input of the last bake differs,
   compared in place like the vector drape's: each baked slot's absolute
@@ -337,7 +360,7 @@ color, which would pass through the renderer's color management and could land
 one byte off — fatal for positional encodings where the high byte weighs 65536
 in the decoded value.
 
-With that, every slot — raster (direct or baked), DEM, or vector RT — is just a
+With that, every slot — raster (direct or baked), DEM, or vector bake — is just a
 texture, and the pipeline treats them uniformly from here.
 
 ## 2. Snapshotting the tile
@@ -465,6 +488,12 @@ entry's current atlas, and `atlasUniforms` reads the outputs on every upload,
 so every mesh holding the handle follows a swap. The pool keeps the most
 recently released atlases of either shape.
 
+A tile with nothing to composite — no active slot and no watermask — takes no
+atlas, and gives the one it holds back to the pool (`dropAtlas`). Its main
+shader then samples three's 1×1 all-zero texture for every attachment, which
+reads as a cleared atlas would: no color over the base, no winner, no water,
+no hillshade normal.
+
 That `attr.a` is how the absolute winning slot survives into the main shader,
 and `attr.g` is how raster and vector pixels stay distinguishable — both used in
 the next stage.
@@ -556,19 +585,23 @@ sequenceDiagram
 
   TM->>TM: vectorDrape.update(): listed in vector_drape_changed? → refreshSlots()
   TM->>TM: rasterDrape.update(): rasterRevision() changed? → refreshSlots()
+  alt an input of the raster resolver's last bake changed
+    TM->>C: renderRasterTiles() → the tile's raster RTs
+    TM->>TM: bindSlots() (textures, UV)
+  end
   alt an input of a resolver's last bake changed
-    TM->>C: renderVectorScenes() / renderRasterTiles() → per-layer RTs
-    TM->>TM: bindSlots() (textures, UV, mesh attrs)
     TM->>Cache: markDirty("vector-revision" / "raster-revision")
   end
   TM->>Cache: isDirty(handle)?
   alt dirty
+    TM->>C: renderVectorScenes() → shared vector bake targets
+    TM->>TM: bindSlots() (textures, UV, mesh attrs)
     TM->>TM: buildCompositeLayers() + planSlots()
     TM->>C: runCompositePassIfDirty(plan, globals, features)
     C->>C: getOrCreateMaterial() · bindUniforms()
     C->>Cache: render MRT atlas + consumeDirty()
   else clean
-    TM-->>TM: skip (no allocation, no bake)
+    TM-->>TM: skip (no vector bake, no composite)
   end
 ```
 
@@ -585,13 +618,14 @@ being drawn and gives the atlas back (see
 
 After each rendered frame the view calls
 `TileMesh.releaseDrapeGpuMemoryUnlessDrawn()` on every tile. A tile the frame
-did not draw (hidden, or outside every camera) disposes its resolvers' render
-targets (`DrapeResolver.release`), returns its atlas to the pool
+did not draw (hidden, or outside every camera) disposes its baked raster
+render targets (`RasterDrapeResolver.release`), returns its atlas to the pool
 (`TileTextureCache.releaseAtlas`), and reports the smaller footprint to the
-memory ledger. The atlas stays while the mesh being replaced still holds the
-handle's cache entry, since that mesh may still draw with it. A released tile
-keeps its Rust-resolved slots: its next `onBeforeRender` allocates the render
-targets again, bakes them and repaints the atlas before the draw. Rust's
+memory ledger; its vector layers hold no memory of their own. The atlas stays
+while the mesh being replaced still holds the handle's cache entry, since
+that mesh may still draw with it. A released tile keeps its Rust-resolved
+slots: its next `onBeforeRender` allocates the raster render targets again,
+bakes them and its vector slots, and repaints the atlas before the draw. Rust's
 `active` flag cannot stand in for "drawn": a tile outside the frustum stays
 active.
 
@@ -711,7 +745,7 @@ and the base composite enhancer's per-slot reprojection.
 
 > [!NOTE]
 > **Clamp-to-ground vector layers reuse this exact path.** Their features are
-> rendered offscreen to a per-layer render target, then pasted as `RasterCompositeLayer`s
+> rendered offscreen to a bake target per layer, then pasted as `RasterCompositeLayer`s
 > with the same `uReproject*` reprojection — the composite pass does not distinguish
 > them from raster imagery. What differs is the *pull*: the source is a rendered
 > feature scene (not a loaded texture), so the resolve walks up **or down** to the
@@ -723,11 +757,11 @@ and the base composite enhancer's per-slot reprojection.
 | --- | --- | --- |
 | `mesh/tile/index.ts` | 1–2, 5 | `TileMesh` — layer snapshot, drives the pass, main shader |
 | `mesh/tile/drapeResolver.ts` | 1 | `DrapeResolver` interface — per-family slot ownership + revision/bake-input gates; `BakeInputs`, the in-place re-bake comparison both baked resolvers use |
-| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / re-bake gate / bake driver + RT pool |
-| `mesh/tile/rasterDrapeResolver.ts` | 1 | `DirectRasterDrapeResolver` (WM, no-op) + `BakedRasterDrapeResolver` (Geographic mosaic) |
+| `mesh/tile/vectorDrapeResolver.ts` | 1 | vector slot refresh / re-bake gate / bake driver |
+| `mesh/tile/rasterDrapeResolver.ts` | 1 | `DirectRasterDrapeResolver` (WM, no-op) + `BakedRasterDrapeResolver` (Geographic mosaic) + per-layer RT pool |
 | `utils/demNoDataColor.ts` | 1 | decoder boundary → no-data underlay color for baked heatmaps |
 | `tileTexture/SlotPlanner.ts` | 3 | `planSlots()` — compact slot layout + quantization |
-| `tileTexture/TileTextureCompositor.ts` | 1, 4 | vector-scene + raster-mosaic bakes, material cache, MRT bake |
+| `tileTexture/TileTextureCompositor.ts` | 1, 4 | vector-scene bakes into the shared vector bake targets + raster-mosaic bakes, material cache, MRT bake |
 | `tileTexture/TileTextureCache.ts` | 4 | per-tile atlas lifecycle + dirty tracking |
 | `tileTexture/types.ts` | 2 | `CompositeLayer`, `CompositeGlobals` domain model |
 | `material/enhancer/tileComposite/tileCompositeBaseEnhancer/` | 4 | shader skeleton + core uniforms + N:M Mercator reprojection |

@@ -13,9 +13,11 @@ pub struct TileMeshMarker {
 /// GPU byte breakdown for a terrain tile mesh, split so the two contributions
 /// can be updated independently. `geometry` is measured from the mesh's GPU
 /// buffers when the mesh spawns. `drape` is the composite atlas (once the tile
-/// is rendered) plus one render target per live draped layer, reported from
-/// JS, which owns those lazily-allocated targets. It starts at 0. Both scale
-/// with terrain subdivision past the vector maxZoom, which per-vector-tile
+/// is rendered with something to composite) plus one render target per baked
+/// raster layer on Geographic terrain, reported from JS, which owns those
+/// lazily-allocated textures; the vector drape bake targets are shared by
+/// every tile and count as fixed GPU memory. It starts at 0. Both scale with
+/// terrain subdivision past the vector maxZoom, which per-vector-tile
 /// accounting cannot see. The owning `TileCost.gpu_est` is kept equal to
 /// `geometry + drape`.
 #[derive(Debug, Default, Clone, Copy, Component)]

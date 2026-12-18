@@ -1,8 +1,15 @@
 import type ThreeView from "@navaramap/three";
 import {
+  Color,
+  InstancedMeshDesc,
   MeshDesc,
+  createInstancedMesh,
   defineMeshShaderCases,
   shaderEnvOf,
+  type InstanceLayout,
+  type InstancedChildConfig,
+  type InstancedMeshConfig,
+  type InstancedMeshUpdate,
   type MeshConfig,
   type MeshUpdate,
   type ShaderEnv,
@@ -16,8 +23,13 @@ import {
   type DepthModeName,
 } from "@navaramap/three-testing/shaders";
 import {
+  BoxGeometry,
+  Color as ThreeColor,
+  InstancedMesh,
+  Matrix4,
   Mesh,
   MeshBasicMaterial,
+  MeshStandardMaterial,
   PlaneGeometry,
   ShaderMaterial,
   SphereGeometry,
@@ -26,10 +38,11 @@ import {
 import { afterAll, describe, expect, it } from "vitest";
 
 // What `drawMeshShaderCase` from @navaramap/three-testing/shaders does for a
-// custom descriptor, starting with the example of the custom descriptor docs
-// (docs/src/content/docs/three/Core/custom-desc.md, "Testing the Shaders"),
-// copied as written there with the descriptor's elided parts written out:
-// keep the two the same.
+// custom descriptor, starting with the examples of the custom descriptor docs
+// (docs/src/content/docs/three/Core/custom-desc.md, "Testing the Shaders" of
+// a mesh descriptor, and of an instanced one with its "Implementation
+// Example"), copied as written there with the descriptor's elided parts
+// written out: keep the two the same.
 
 // --- The docs example --------------------------------------------------
 
@@ -79,6 +92,79 @@ export const MY_SPHERE_SHADER_CASES = defineMeshShaderCases<MySphereOptions>({
   cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
 });
 
+// --- The instanced docs example ----------------------------------------
+
+// Per-instance configuration
+type MyBoxChild = InstancedChildConfig & {
+  color?: Color;
+};
+
+// Descriptor configuration
+type MyBoxesConfig = InstancedMeshConfig & {
+  boxes?: { children?: MyBoxChild[] };
+};
+type MyBoxesUpdate = InstancedMeshUpdate & {
+  boxes?: { children?: MyBoxChild[] };
+};
+
+// What the hooks below return, as functions a test calls too
+export const createMyBoxesGeometry = () => new BoxGeometry(1, 1, 1);
+export const createMyBoxesMaterial = () => new MeshStandardMaterial();
+export const MY_BOXES_LAYOUT = {
+  color: (config: MyBoxChild) =>
+    config.color ? new ThreeColor(config.color.raw) : undefined,
+} satisfies InstanceLayout<MyBoxChild>;
+
+export class MyBoxesDesc extends InstancedMeshDesc<
+  BoxGeometry,
+  MeshStandardMaterial,
+  MyBoxesConfig,
+  MyBoxesUpdate,
+  MyBoxChild
+> {
+  private config: MyBoxesConfig;
+
+  constructor(view: ThreeView, ctx: ViewContext, config: MyBoxesConfig) {
+    super(view, ctx, config);
+    this.config = config;
+  }
+
+  createGeometry() {
+    return createMyBoxesGeometry();
+  }
+
+  createMaterial() {
+    return createMyBoxesMaterial();
+  }
+
+  getChildConfigs(): MyBoxChild[] {
+    return this.config.boxes?.children ?? [];
+  }
+
+  getInstanceColor(config: MyBoxChild): ThreeColor | undefined {
+    return MY_BOXES_LAYOUT.color(config);
+  }
+}
+
+export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
+  desc: MyBoxesDesc,
+  // What createMesh() builds from the hooks above
+  build: (config) =>
+    createInstancedMesh(
+      createMyBoxesGeometry(),
+      createMyBoxesMaterial(),
+      config.boxes?.children ?? [],
+      MY_BOXES_LAYOUT,
+    ),
+  cases: [
+    {
+      name: "default",
+      config: { boxes: { children: [{}] } },
+      passKeys: ["opaque"],
+    },
+  ],
+});
+
 describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
   "%s depth",
   (mode) => {
@@ -93,6 +179,19 @@ describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
         const problems = await drawMeshShaderCase(
           target,
           MY_SPHERE_SHADER_CASES,
+          draw,
+        );
+        expect(problems).toEqual([]);
+      },
+    );
+
+    it.skipIf(!target).each(meshShaderDraws(MY_BOXES_SHADER_CASES))(
+      "my boxes: $name",
+      async (draw) => {
+        if (!target) return;
+        const problems = await drawMeshShaderCase(
+          target,
+          MY_BOXES_SHADER_CASES,
           draw,
         );
         expect(problems).toEqual([]);
@@ -268,6 +367,54 @@ describe("drawMeshShaderCase", () => {
       // Using the program that failed also leaves a WebGL error.
       const redefined = expect.arrayContaining([
         expect.stringMatching(/^shader: .*'nvr_uPickable' : redefinition/s),
+      ]);
+      expect(problems).toEqual({
+        "plain in opaque": [],
+        "plain in opaque, unlit scene": [],
+        "pickable in opaque": redefined,
+        "pickable in opaque, unlit scene": redefined,
+      });
+    },
+  );
+
+  it.skipIf(!target)(
+    "compiles a pickable InstancedMesh with the picking code of the view's instanced wrapper",
+    async () => {
+      if (!target) return;
+      // Declares the varying only the instanced picking code declares: a
+      // shader fails to compile with that code, and with no other.
+      const build = () => {
+        const material = new MeshBasicMaterial();
+        material.onBeforeCompile = (shader) => {
+          shader.fragmentShader = shader.fragmentShader.replace(
+            "void main() {",
+            "varying float nvr_vBatchId;\nvoid main() {",
+          );
+        };
+        const mesh = new InstancedMesh(new PlaneGeometry(), material, 1);
+        mesh.setMatrixAt(0, new Matrix4());
+        return mesh;
+      };
+      const cases = defineMeshShaderCases({
+        desc: MySphereMeshDesc,
+        build,
+        cases: [
+          { name: "plain", config: {}, passKeys: ["opaque"] },
+          {
+            name: "pickable",
+            config: {},
+            passKeys: ["opaque"],
+            pickable: true,
+          },
+        ],
+      });
+      const problems: Record<string, string[]> = {};
+      for (const draw of meshShaderDraws(cases)) {
+        problems[draw.name] = await drawMeshShaderCase(target, cases, draw);
+      }
+      // Using the program that failed also leaves a WebGL error.
+      const redefined = expect.arrayContaining([
+        expect.stringMatching(/^shader: .*'nvr_vBatchId' : redefinition/s),
       ]);
       expect(problems).toEqual({
         "plain in opaque": [],

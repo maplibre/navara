@@ -17,7 +17,7 @@ import {
   type TextGeometryOptions,
 } from "./geometry";
 
-type Text3DOptions = TextGeometryOptions & {
+export type Text3DOptions = TextGeometryOptions & {
   color?: Color;
   /** Color of the sides between the front and the back. Defaults to `color`. */
   sideColor?: Color;
@@ -93,6 +93,28 @@ function applyStyle(mesh: Text3DMesh, options: Text3DOptions): void {
 
   mesh.castShadow = options.castShadow ?? false;
   mesh.receiveShadow = options.receiveShadow ?? false;
+}
+
+/**
+ * What a {@link Text3DMeshDesc} draws, from the geometry of its text: its
+ * `createMesh()` builds it here, so a test builds the same without a view.
+ */
+export function createText3DMesh(
+  geometry: ExtrudeGeometry,
+  options: Text3DOptions,
+): Text3DMesh {
+  const materials: Text3DMaterials = [
+    new MeshLambertMaterial(),
+    new MeshLambertMaterial(),
+  ];
+
+  const mesh = new Mesh(geometry, materials);
+  applyStyle(mesh, options);
+
+  for (const material of materials) {
+    setupSelectiveEffectUniforms(material);
+  }
+  return mesh;
 }
 
 /**
@@ -178,16 +200,8 @@ export class Text3DMeshDesc extends MeshDescWithSelectiveEffect<
   createMesh(): Text3DMesh {
     const geometry = this.pendingGeometry ?? this.buildGeometry(this.options);
     this.pendingGeometry = undefined;
-    const materials: Text3DMaterials = [
-      new MeshLambertMaterial(),
-      new MeshLambertMaterial(),
-    ];
-
-    const mesh = new Mesh(geometry, materials);
-    applyStyle(mesh, this.options);
-
-    for (const material of materials) {
-      setupSelectiveEffectUniforms(material);
+    const mesh = createText3DMesh(geometry, this.options);
+    for (const material of mesh.material) {
       // Emit CSM event for shadow map integration
       this.ctx.applyShadowMaterial(material);
     }

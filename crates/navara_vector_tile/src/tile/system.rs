@@ -449,11 +449,13 @@ pub fn transfer_mesh(
 /// copy stays resident (the WASM `BufferStore` copy is freed a frame after
 /// upload, so unlike terrain it is not in `cpu_bytes`).
 ///
-/// Neither the composite atlas nor the drape render targets are charged here:
-/// both are owned per *terrain* tile (not per vector tile) and scale with
+/// Neither the composite atlas nor the vector drape bake targets are charged here:
+/// the atlas is owned per *terrain* tile (not per vector tile) and scales with
 /// terrain subdivision past the vector `maxZoom`, which per-vector-tile
-/// accounting cannot see. Both are reported from JS against
-/// `TerrainTileGpuCost.drape` (see `report_terrain_drape_gpu_bytes`).
+/// accounting cannot see; it is reported from JS against
+/// `TerrainTileGpuCost.drape` (see `report_terrain_drape_gpu_bytes`). The
+/// vector bake targets are shared by every terrain tile and count as fixed GPU
+/// memory.
 ///
 /// What each feature's JS mesh allocates and grows lazily (its batch data
 /// texture, and a billboard's image atlas) is also not charged here; it is

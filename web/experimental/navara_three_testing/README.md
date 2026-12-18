@@ -69,7 +69,7 @@ describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
 );
 ```
 
-`drawMeshShaderCase` gives the materials what a view gives them in that pass (three's built-in shaders with the G-buffer outputs, the defines, the drape in `"draped"`, the picking code of a `PickableMeshWrapper` in a `pickable` case), and returns the errors thrown while building or drawing, the logs of shaders that failed to compile or link, WebGL errors, and a draw that drew nothing. The descriptor docs: https://navara.world/docs/three/core/custom-desc/#testing-the-shaders
+`drawMeshShaderCase` gives the materials what a view gives them in that pass (three's built-in shaders with the G-buffer outputs, the defines, the drape in `"draped"`, the picking code in a `pickable` case, of a `PickableInstancedMeshWrapper` for an `InstancedMesh` and of a `PickableMeshWrapper` otherwise), and returns the errors thrown while building or drawing, the logs of shaders that failed to compile or link, WebGL errors, and a draw that drew nothing. An `InstancedMeshDesc` gives `build` the mesh `createInstancedMesh` builds from the parts its hooks return, as its `createMesh()` does. The descriptor docs: https://navara.world/docs/three/core/custom-desc/#testing-the-shaders
 
 ## Vite plugin
 

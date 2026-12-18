@@ -1348,12 +1348,7 @@ export default class ThreeView<
     // per-tile GPU estimate matches the real allocation.
     // `isMobileOptimized()` only reads `_options.mobileOptimization` (set
     // above) and the pure `isMobileDevice()`, so it is safe here in the ctor.
-    this._tileTextureCompositor = new TileTextureCompositor({
-      renderer: this._renderer,
-      texturizedSceneByTileCoordinates: this._texturizedSceneByTileCoordinates,
-      mercatorY: this._tileHandler.mercatorY,
-      size: getCompositeAtlasSize(this.isMobileOptimized()),
-    });
+    this._tileTextureCompositor = this._createTileTextureCompositor();
 
     this._scenes = {
       light: new Group(),
@@ -2316,6 +2311,23 @@ export default class ThreeView<
     if (bytes === this.lastReportedFixedGpuBytes) return;
     this.lastReportedFixedGpuBytes = bytes;
     this._core.setFixedGpuBytes(bytes);
+  }
+
+  /**
+   * The terrain tiles' compositor. The bake targets it creates as layers
+   * drape count in the fixed footprint from the bake that creates them, so
+   * each one is reported at once rather than at the next periodic resync.
+   */
+  private _createTileTextureCompositor(): TileTextureCompositor {
+    const compositor = new TileTextureCompositor({
+      renderer: this._renderer,
+      texturizedSceneByTileCoordinates: this._texturizedSceneByTileCoordinates,
+      mercatorY: this._tileHandler.mercatorY,
+      size: getCompositeAtlasSize(this.isMobileOptimized()),
+    });
+    compositor.onFixedGpuBytesChanged = () =>
+      this._scheduleFixedGpuBytesReport();
+    return compositor;
   }
 
   /**

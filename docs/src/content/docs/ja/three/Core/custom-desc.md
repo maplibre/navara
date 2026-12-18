@@ -601,7 +601,7 @@ describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
 
 `meshShaderDraws` は、各ケースをそれぞれのパスで描く組み合わせを並べます。`"mrt"`・`"globe"`・`"draped"` パスでは、マテリアルが宣言する出力の位置が変わる 3 つの G-Buffer レイアウト（オプションのバッファなし、normal のみ、すべて）ごとに並べ、ビューの `lit` がオンの場合とオフの場合も並べます。`drawMeshShaderCase` はケースを作り、そのパスでビューが与えるものをマテリアルに与えて一度描き、問題を返します。問題とは、作成中や描画中に投げられたエラー、コンパイルやリンクに失敗したシェーダー、WebGL エラー、何も描かれなかったことです。空のリストは、そのケースが問題なく描けたことを意味します。確かめるのはシェーダーが動くことで、何が描かれるかではありません。
 
-ある設定のときに `createMesh()` が描くものを `PickableMeshWrapper` で包む場合（`pickable` オプションなど）は、そのケースに `pickable: true` を書きます。`drawMeshShaderCase` も同じように包むので、ラッパーがシェーダーに加えるピッキングのコードもコンパイルされます。
+ある設定のときに `createMesh()` が描くものをピッキングのラッパーで包む場合（`pickable` オプションなど）は、そのケースに `pickable: true` を書きます。`drawMeshShaderCase` も同じように包むので、ラッパーがシェーダーに加えるピッキングのコードもコンパイルされます。組み込みのディスクリプタと同じく、`InstancedMesh` は `PickableInstancedMeshWrapper` で、それ以外は `PickableMeshWrapper` で包みます。
 
 `build` は同期的に実行されます。ディスクリプタが URL からデータを読み込む場合は、読み込んだデータを `build` に渡し、ケースにはその小さなサンプルを渡します。
 
@@ -664,6 +664,7 @@ class MyInstancedDesc extends InstancedMeshDesc<
 ```typescript
 import ThreeView, {
   InstancedMeshDesc,
+  type InstanceLayout,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
   type InstancedChildConfig,
@@ -685,6 +686,14 @@ type MyBoxesUpdate = InstancedMeshUpdate & {
   boxes?: { children?: MyBoxChild[] };
 };
 
+// What the hooks below return, as functions a test calls too
+export const createMyBoxesGeometry = () => new BoxGeometry(1, 1, 1);
+export const createMyBoxesMaterial = () => new MeshStandardMaterial();
+export const MY_BOXES_LAYOUT = {
+  color: (config: MyBoxChild) =>
+    config.color ? new ThreeColor(config.color.raw) : undefined,
+} satisfies InstanceLayout<MyBoxChild>;
+
 export class MyBoxesDesc extends InstancedMeshDesc<
   BoxGeometry,
   MeshStandardMaterial,
@@ -700,11 +709,11 @@ export class MyBoxesDesc extends InstancedMeshDesc<
   }
 
   createGeometry() {
-    return new BoxGeometry(1, 1, 1);
+    return createMyBoxesGeometry();
   }
 
   createMaterial() {
-    return new MeshStandardMaterial();
+    return createMyBoxesMaterial();
   }
 
   getChildConfigs(): MyBoxChild[] {
@@ -712,7 +721,7 @@ export class MyBoxesDesc extends InstancedMeshDesc<
   }
 
   getInstanceColor(config: MyBoxChild): ThreeColor | undefined {
-    return config.color ? new ThreeColor(config.color.raw) : undefined;
+    return MY_BOXES_LAYOUT.color(config);
   }
 }
 ```
@@ -751,6 +760,35 @@ handle.ref.updateAt(0, { color: new Color().setHex(0xffff00) });
 // Remove instance at index 1
 handle.ref.removeAt(1);
 ```
+
+### シェーダーのテスト
+
+`InstancedMeshDesc` の `createMesh()` は、`createGeometry()` と `createMaterial()` が返すもの、`getInstanceScale()` と `getInstanceColor()` が決めるインスタンスの拡大率と色から、`createInstancedMesh(geometry, material, children, layout)` でメッシュを作ります。上の例のように、それらをフックから呼ぶ関数として書けば、`build` も同じ関数から同じメッシュを作れます。テストでのケースの描き方は、[カスタムメッシュディスクリプタ](#シェーダーのテスト)と同じです。
+
+```typescript
+import { createInstancedMesh, defineMeshShaderCases } from "@navaramap/three";
+
+export const MY_BOXES_SHADER_CASES = defineMeshShaderCases<MyBoxesConfig>({
+  desc: MyBoxesDesc,
+  // createMesh() が上のフックから作るもの
+  build: (config) =>
+    createInstancedMesh(
+      createMyBoxesGeometry(),
+      createMyBoxesMaterial(),
+      config.boxes?.children ?? [],
+      MY_BOXES_LAYOUT,
+    ),
+  cases: [
+    {
+      name: "default",
+      config: { boxes: { children: [{}] } },
+      passKeys: ["opaque"],
+    },
+  ],
+});
+```
+
+各ケースには子を 1 つ以上渡します。子がないと何も描かれません。`build` が `InstancedMesh` を返すので、`pickable: true` のケースは `PickableInstancedMeshWrapper` で包まれます。
 
 ## カスタムエフェクト
 
