@@ -82,7 +82,7 @@ motion.update({
 });
 ```
 
-`motion.update({ targets })` はリストを置き換えます。リストから外したメッシュと、削除したモーションのすべてのターゲットは、再び自身の `children` を描きます。ターゲットのメッシュを削除すると、モーションのターゲットからも外れます。
+`motion.update({ targets })` はリストを置き換えます。`filter` が変わったターゲットは割り当て直されます。リストから外したメッシュと、削除したモーションのすべてのターゲットは、再び自身の `children` を描きます。ターゲットのメッシュを削除すると、モーションのターゲットからも外れます。
 
 ターゲットが次のいずれかのとき、`addMotion()` と `update()` は例外を投げ、何も変更しません。
 
@@ -91,7 +91,7 @@ motion.update({
 - 2 回挙げられたメッシュ
 - すでに別のモーションが動かしているメッシュ（1 つのメッシュを動かせるモーションは同時に 1 つです）
 
-モーションがメッシュを動かしている間、メッシュのインスタンス操作メソッド（`add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()`）は例外を投げ、`children` の更新は保持されますが描かれず、メッシュ自身の配置（`position`、`geodetic` などの変換プロパティ）は使われません。
+モーションがメッシュを動かしている間、メッシュのインスタンス操作メソッド（`add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()`）は例外を投げ、`children` の更新は保持されますが描かれません。メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに各オブジェクトの座標系が使われ、`points` 以外の組み込みのターゲットは、メッシュの `position`、`rotation`、`scale` で各インスタンスをその座標系の中に置きます。組み込みの各ターゲットが描くものと、インスタンスを遠くからでも見えるようにする設定の `minimumPixelSize` は、[Motion Descriptor](../../../three_default_descs/motion-desc/about/#ターゲット) を参照してください。
 
 ### MotionHandle
 
@@ -287,7 +287,8 @@ await view.init();
 view.registerMotion("orbit", OrbitMotionDesc);
 
 const spheres = view.addMesh<InstancedSphereMeshDesc>({
-  spheres: { motionInstance: { radius: 20 } },
+  scale: { x: 20, y: 20, z: 20 }, // 半径 20 m
+  spheres: {},
 });
 const orbit = view.addMotion<OrbitMotionDesc>({
   orbit: {
@@ -359,7 +360,7 @@ interface MotionTarget {
 
 ### InstancedMeshDesc のサブクラスでは
 
-protected の `moveInstances(binding, instance, options)` を呼びます。`binding` のオブジェクトごとに 1 つのインスタンスを、`instance` でオブジェクトの座標系に配置して描きます（オブジェクト自身の `color` は `instance` の色より優先されます）。`undefined` を渡すと、Descriptor 自身のインスタンスを再び描きます。動かされている間は `movedByMotion` が `true` で、インスタンス操作メソッドは例外を投げます。
+protected の `moveInstances(binding, options?)` を呼びます。`binding` のオブジェクトごとに 1 つのインスタンスを、メッシュの `position`、`rotation`、`scale` でオブジェクトの座標系に配置し、オブジェクトに `color` があればマテリアルの色に掛け合わせます。`options.minimumPixelSize`（既定値 `0`）は、画面上のインスタンスの直径の最小値（ピクセル）で、ジオメトリのバウンディング球について測ります。`undefined` を渡すと、Descriptor 自身のインスタンスを再び描きます。動かされている間は `movedByMotion` が `true` で、インスタンス操作メソッドは例外を投げます。
 
 ```typescript
 import {
@@ -373,7 +374,7 @@ class MyInstancedDesc
   implements MotionTarget
 {
   bindMotion(binding: MotionBinding | undefined): void {
-    this.moveInstances(binding, { scale: { x: 10, y: 10, z: 10 } }, {
+    this.moveInstances(binding, {
       minimumPixelSize: 4, // 画面上の直径の最小値（ピクセル）
       // Custom Descriptor の「Instanced Mesh Picking」の getter。ピックがモーションのオブジェクトとして通知される。
       batchIds: () => this.batchIds,

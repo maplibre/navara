@@ -82,7 +82,7 @@ motion.update({
 });
 ```
 
-`motion.update({ targets })` replaces the list. A mesh left out of the list, and every target of a deleted motion, draws its own `children` again. Deleting a target mesh removes it from the motion's targets.
+`motion.update({ targets })` replaces the list. A target whose `filter` changed is bound again. A mesh left out of the list, and every target of a deleted motion, draws its own `children` again. Deleting a target mesh removes it from the motion's targets.
 
 `addMotion()` and `update()` throw, and change nothing, when a target:
 
@@ -91,7 +91,7 @@ motion.update({
 - is listed twice
 - is already moved by another motion: a mesh is moved by one motion at a time
 
-While a motion moves a mesh, the mesh's instance methods (`add()`, `removeAt()`, `updateAt()`, `clear()`, `replaceAll()`) throw, its `children` updates are kept but not drawn, and its own placement (`position`, `geodetic` and the other transform properties) is not used.
+While a motion moves a mesh, the mesh's instance methods (`add()`, `removeAt()`, `updateAt()`, `clear()`, `replaceAll()`) throw, and its `children` updates are kept but not drawn. Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`, and the built-in targets other than `points` place each instance in that frame by the mesh's `position`, `rotation` and `scale`. See [Motion Descriptor](../../../three_default_descs/motion-desc/about/#targets) for what each built-in target draws, and for the `minimumPixelSize` of its config that keeps its instances visible from far away.
 
 ### MotionHandle
 
@@ -288,7 +288,8 @@ await view.init();
 view.registerMotion("orbit", OrbitMotionDesc);
 
 const spheres = view.addMesh<InstancedSphereMeshDesc>({
-  spheres: { motionInstance: { radius: 20 } },
+  scale: { x: 20, y: 20, z: 20 }, // 20 m in radius
+  spheres: {},
 });
 const orbit = view.addMotion<OrbitMotionDesc>({
   orbit: {
@@ -360,7 +361,7 @@ The code after the motion's GLSL cannot read the mesh's own matrices: while it i
 
 ### In an InstancedMeshDesc subclass
 
-Call the protected `moveInstances(binding, instance, options)`. It draws one instance per object of `binding`, each placed in its object's frame by `instance` (an object's own `color` takes precedence over the color of `instance`), or, with `undefined`, draws the descriptor's own instances again. While moved, `movedByMotion` is `true` and the instance methods throw.
+Call the protected `moveInstances(binding, options?)`. It draws one instance per object of `binding`, each placed in its object's frame by the mesh's `position`, `rotation` and `scale` and tinted by the object's `color` (multiplied into the material color) when it has one, or, with `undefined`, draws the descriptor's own instances again. `options.minimumPixelSize` (default `0`) is the smallest diameter, in pixels, of an instance on screen, measured on the bounding sphere of the geometry. While moved, `movedByMotion` is `true` and the instance methods throw.
 
 ```typescript
 import {
@@ -374,7 +375,7 @@ class MyInstancedDesc
   implements MotionTarget
 {
   bindMotion(binding: MotionBinding | undefined): void {
-    this.moveInstances(binding, { scale: { x: 10, y: 10, z: 10 } }, {
+    this.moveInstances(binding, {
       minimumPixelSize: 4, // smallest diameter on screen, in pixels
       // The getter of "Instanced Mesh Picking" in Custom Descriptor: picks then report the motion's objects.
       batchIds: () => this.batchIds,

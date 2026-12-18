@@ -3,11 +3,14 @@ import type { MotionBinding, ViewContext } from "@navaramap/three";
 import {
   AnimationClip,
   BoxGeometry,
+  Euler,
   Group,
   InstancedMesh,
   Matrix4,
   Mesh,
   MeshBasicMaterial,
+  Quaternion,
+  Vector3,
   VectorKeyframeTrack,
   type Material,
   type WebGLProgramParametersWithUniforms,
@@ -36,15 +39,38 @@ const loaded = vi.hoisted(() => ({
 // Importing the real @navaramap/three touches WASM at module load. The base
 // class is stubbed down to what the desc calls, and the motion helper to a
 // recorder: its shader and flags are tested with the helper itself.
-vi.mock("@navaramap/three", () => {
+vi.mock("@navaramap/three", async () => {
+  const three = await import("three");
+  type XYZ = { x: number; y: number; z: number };
+  type Transform = { position?: XYZ; rotation?: XYZ; scale?: XYZ };
   class MeshDesc {
     readonly id = "gltf-test";
     protected _instance?: unknown;
+    position?: XYZ;
+    rotation?: XYZ;
+    scale?: XYZ;
     constructor(
       protected view: unknown,
       protected ctx: unknown,
-      _config: unknown,
-    ) {}
+      config: Transform,
+    ) {
+      this.setTransform(config);
+    }
+    private setTransform(config: Transform) {
+      if (config.position) this.position = config.position;
+      if (config.rotation) this.rotation = config.rotation;
+      if (config.scale) this.scale = config.scale;
+    }
+    protected composeLocalTransform() {
+      const { position: p, rotation: r, scale: s } = this;
+      return new three.Matrix4().compose(
+        new three.Vector3(p?.x ?? 0, p?.y ?? 0, p?.z ?? 0),
+        new three.Quaternion().setFromEuler(
+          new three.Euler(r?.x ?? 0, r?.y ?? 0, r?.z ?? 0),
+        ),
+        new three.Vector3(s?.x ?? 1, s?.y ?? 1, s?.z ?? 1),
+      );
+    }
     get raw() {
       return this._instance;
     }
@@ -59,7 +85,9 @@ vi.mock("@navaramap/three", () => {
       ).createMesh();
     }
     emit() {}
-    onUpdateConfig() {}
+    onUpdateConfig(updates: Transform) {
+      this.setTransform(updates);
+    }
     onDestroy() {}
   }
   return {
@@ -149,10 +177,10 @@ async function setup() {
     unregisterPickResolver: vi.fn(),
   } as unknown as ViewContext;
   const desc = new InstancedGltfModelMeshDesc({} as ThreeView, ctx, {
+    scale: { x: 2, y: 2, z: 2 },
     gltfModels: {
       url: "model.glb",
       children: [{ position: { x: 100, y: 0, z: 0 } }],
-      motionInstance: { scale: { x: 2, y: 2, z: 2 } },
       animationActiveClip: "move",
       animationAutoPlay: true,
     },
@@ -276,7 +304,7 @@ describe("InstancedGltfModelMeshDesc moved by a motion", () => {
     desc.bindMotion(binding);
     expect(motion.options?.modelMatrixIsLocal).toBe(true);
     expect(parts).toHaveLength(2);
-    // Each instance holds the template alone.
+    // Each instance holds the mesh's own scale alone.
     const template = new Matrix4().makeScale(2, 2, 2);
     for (const part of parts) {
       expect(part.count).toBe(3);
@@ -294,6 +322,29 @@ describe("InstancedGltfModelMeshDesc moved by a motion", () => {
     expect(partB.matrixWorld.equals(b.matrixWorld)).toBe(true);
     expect(partB.matrixWorld.elements[12]).toBeCloseTo(5);
     expect(partA.matrixWorld.elements[13]).toBeCloseTo(1);
+  });
+
+  it("follows an update of the mesh's position, rotation and scale while moved", async () => {
+    const { desc, parts } = await setup();
+    desc.bindMotion(binding);
+    desc.onUpdateConfig({
+      position: { x: 0, y: 3, z: 0 },
+      rotation: { x: 0, y: Math.PI, z: 0 },
+    });
+    const want = new Matrix4().compose(
+      new Vector3(0, 3, 0),
+      new Quaternion().setFromEuler(new Euler(0, Math.PI, 0)),
+      new Vector3(2, 2, 2),
+    );
+    for (const part of parts) {
+      expect(part.count).toBe(3);
+      for (let i = 0; i < 3; i++) {
+        expect(instance(part, i).elements).toEqual(
+          want.elements.map((v) => expect.closeTo(v, 12)),
+        );
+      }
+    }
+    expect(motion.undone).toBe(0);
   });
 
   it("writes each instance as its child times its node once a motion lets go", async () => {

@@ -184,7 +184,10 @@ Returns a `MotionHandle<L>` for controlling the motion. It throws when a target 
 
 ```tsx
 // SampledPositionMotionDesc and InstancedSphereMeshDesc must be registered
-const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const spheres = view.addMesh<InstancedSphereMeshDesc>({
+  scale: { x: 5, y: 5, z: 5 },
+  spheres: {},
+});
 const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects, time: Date.now() },
   targets: [spheres],

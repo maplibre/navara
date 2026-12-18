@@ -170,20 +170,34 @@ export async function routeNetCache(
 }
 
 /**
+ * The extension of 3D Tiles content and subtrees. A tileset requests only
+ * the content it lists or its subtrees mark available, so a 404 there is
+ * broken data, not a source with no data, even on a `{level}/{x}/{y}` path.
+ */
+const TILES_3D_EXTENSION = /\.(?:b3dm|i3dm|pnts|cmpt|glb|gltf|subtree)$/i;
+
+/**
  * The `{z}/{x}/{y}` template of a tile URL: one whose path ends in three
- * integer segments, with an optional extension. The query is left out.
- * `undefined` for any other URL.
+ * integer segments, with an optional extension other than 3D Tiles content
+ * or a subtree. The query is left out. `undefined` for any other URL.
  */
 export function tileTemplate(url: string): string | undefined {
   if (!URL.canParse(url)) return undefined;
   const { origin, pathname } = new URL(url);
   const m = /\/\d+\/\d+\/\d+((?:\.[A-Za-z0-9]+)*)$/.exec(pathname);
-  if (!m) return undefined;
+  if (!m || TILES_3D_EXTENSION.test(m[1])) return undefined;
   return `${origin}${pathname.slice(0, m.index)}/{z}/{x}/{y}${m[1]}`;
 }
 
 /** Responses to tile URLs, by template: how many, and how many were 404. */
 export type TileResponses = Map<string, { requests: number; notFound: number }>;
+
+/**
+ * The console line Chrome logs, at the resource's URL, for a load answered
+ * 404 (`... status of 404 (Not Found)`; the status text may be empty).
+ */
+const LOAD_404 =
+  /^Failed to load resource: the server responded with a status of 404\b/;
 
 /**
  * One line per template with a 404. A template whose every request 404'd
@@ -222,20 +236,28 @@ export type OpenPageOptions = {
 export type OpenedPage = {
   context: BrowserContext;
   page: Page;
-  /** Page errors and console errors, in order, from the first load on. */
+  /**
+   * Page errors and console errors, in order, from the first load on, except
+   * the line Chrome logs for a 404 of a tile URL as `failedRequests` defines
+   * it (a replay miss's included: the miss counts in `failedRequests`).
+   */
   errors: string[];
   /**
    * Responses with status >= 400 and requests that failed, from the first
-   * load on, except those the page aborted itself (`net::ERR_ABORTED`) and
-   * 404s of tile URLs (a source with no data there):
-   * `<status|failure> <method> <url>`. Under a replayed net cache, a request
-   * the cache does not hold is one whatever its URL (`replay miss <method>
-   * <url>`): its 404 comes from the cache, not from the source.
+   * load on, as `<status|failure> <method> <url>`, except those the page
+   * aborted itself (`net::ERR_ABORTED`) and 404s of tile URLs, a source with
+   * no data there. A tile URL's path ends in `{z}/{x}/{y}` without the
+   * extension of 3D Tiles content or a subtree (`.b3dm`, `.i3dm`, `.pnts`,
+   * `.cmpt`, `.glb`, `.gltf`, `.subtree`), which a tileset requests only
+   * where it exists. Under a replayed net cache, a request the cache does
+   * not hold is one whatever its URL (`replay miss <method> <url>`): its 404
+   * comes from the cache, not from the source.
    */
   failedRequests: string[];
   /**
-   * Responses to tile URLs by `{z}/{x}/{y}` template; `close()` prints the
-   * templates with 404s ({@link tile404Lines}).
+   * Responses to tile URLs, as `failedRequests` defines them, by
+   * `{z}/{x}/{y}` template; `close()` prints the templates with 404s
+   * ({@link tile404Lines}).
    */
   tileResponses: TileResponses;
   net?: NetCacheStats;
@@ -307,7 +329,11 @@ export async function openPage(
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 300)));
   page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text().slice(0, 300));
+    if (m.type() !== "error") return;
+    // Chrome's line for a tile 404, which the response handler below leaves
+    // out of the failed requests: the source has no data there.
+    if (LOAD_404.test(m.text()) && tileTemplate(m.location().url)) return;
+    errors.push(m.text().slice(0, 300));
   });
   const failedRequests: string[] = [];
   const tileResponses: TileResponses = new Map();

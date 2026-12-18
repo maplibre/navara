@@ -177,18 +177,15 @@ class InstancedTarget
     if (binding && this.failNext) {
       this.failNext = false;
       // Fails after the descriptor let go of the motion it had.
-      this.moveInstances(
-        {
-          ...binding,
-          object: () => {
-            throw new Error("no object");
-          },
+      this.moveInstances({
+        ...binding,
+        object: () => {
+          throw new Error("no object");
         },
-        {},
-      );
+      });
       return;
     }
-    this.moveInstances(binding, {});
+    this.moveInstances(binding);
   }
   meshes(): InstancedMesh[] {
     return this.raw ? [this.raw] : [];

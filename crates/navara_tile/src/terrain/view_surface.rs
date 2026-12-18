@@ -50,6 +50,20 @@ pub struct ViewSurface {
     incomplete: bool,
     /// The surface held while a gesture moves the camera.
     hold: Option<Hold>,
+    /// The distance [`Self::zoom_distance`] answers.
+    zoom: Option<ZoomDistance>,
+}
+
+/// The distance [`ViewSurface::zoom_distance`] answers.
+#[derive(Clone, Copy, Debug)]
+struct ZoomDistance {
+    /// The distance last settled.
+    settled: FloatType,
+    /// [`CameraController::zoomed`] then; `None` for a depth below the
+    /// ground, which zooms leave as it is.
+    zoomed: Option<FloatType>,
+    /// The distance now.
+    distance: FloatType,
 }
 
 /// The surface held while a gesture moves the camera (see
@@ -75,16 +89,94 @@ impl ViewSurface {
         !self.incomplete && self.hold.is_none()
     }
 
+    /// Distance (meters) from the camera to the drawn surface at the center
+    /// of the view as zooms change it: that of [`Self::hit`] while it is
+    /// [settled](Self::settled); otherwise the last settled one, moved by
+    /// the user's zooms since ([`CameraController::zoomed`]); a programmatic
+    /// move leaves it until the next settled measurement. So a drag, tilt or
+    /// collision lift keeps it, and a pinch or wheel zoom moves it, also in
+    /// a frame that turns the camera too. A depth below the ground stays as
+    /// it settled. `None` where no settled measurement met a surface, or a
+    /// zoom carried the camera past it.
+    pub fn zoom_distance(&self) -> Option<FloatType> {
+        self.zoom
+            .map(|zoom| zoom.distance)
+            .filter(|&distance| distance > 0.)
+    }
+
+    /// Follows [`Self::zoom_distance`] after this frame's measurement, with
+    /// `zoomed` the camera's [`CameraController::zoomed`].
+    fn follow_zoom(&mut self, zoomed: FloatType) {
+        if self.settled() {
+            self.zoom = self.hit.map(|hit| ZoomDistance {
+                settled: hit.distance,
+                zoomed: (!hit.under_ground).then_some(zoomed),
+                distance: hit.distance,
+            });
+        } else if let Some(zoom) = self.zoom.as_mut() {
+            zoom.distance = zoom.settled + zoom.zoomed.map_or(0., |at| zoomed - at);
+        }
+    }
+
     /// Measures the drawn surface for `camera`, which the collision lift
     /// moved up by `lifted` in all, afresh.
-    fn measure(&mut self, camera: &Transform, lifted: FloatType, mut ground: DrawnGround) {
-        self.hit = view_surface_hit(camera, &mut ground);
+    fn measure(
+        &mut self,
+        camera: &Transform,
+        lifted: FloatType,
+        kept: Option<FloatType>,
+        mut ground: DrawnGround,
+    ) {
+        self.hit = view_surface_hit(camera, kept, &mut ground);
         self.measured = Some((*camera, ground.exaggeration));
         self.measured_lift = lifted;
         self.read_extent = ReadBounds::of(&ground.points);
         self.read_tiles = ground.tiles;
         self.incomplete = ground.passed_over && ground.decoded;
     }
+}
+
+/// Most a view ray may turn, and its origin move off the line of the one
+/// before (meters), and still count as the same line.
+const SAME_LINE_ANGLE: FloatType = 1e-5;
+const SAME_LINE_OFFSET: FloatType = 1.;
+
+impl ViewSurface {
+    /// The distance along the view ray of `camera` to the crossing the last
+    /// measurement found, when the camera has moved only along that ray (a
+    /// zoom) and nothing else the crossing rests on changed: the march then
+    /// looks for ground only before it, so the crossing cannot slip over a
+    /// crest the march stepped across.
+    fn kept_along(
+        &self,
+        camera: &Transform,
+        exaggeration: TerrainExaggeration,
+        tiles_changed: bool,
+    ) -> Option<FloatType> {
+        if self.incomplete || tiles_changed {
+            return None;
+        }
+        let (measured, measured_exaggeration) = self.measured?;
+        if measured_exaggeration != exaggeration {
+            return None;
+        }
+        let hit = self.hit.filter(|hit| !hit.under_ground)?;
+        let along = hit.distance - moved_along(&measured, camera)?;
+        (along > 0.).then_some(along)
+    }
+}
+
+/// How far `camera` lies ahead of `from` along the view ray of `from`, when
+/// both look along one line ([`SAME_LINE_ANGLE`], [`SAME_LINE_OFFSET`]).
+fn moved_along(from: &Transform, camera: &Transform) -> Option<FloatType> {
+    let from_dir = from.forward().try_normalize()?;
+    let dir = camera.forward().try_normalize()?;
+    if from_dir.dot(dir) < SAME_LINE_ANGLE.cos() {
+        return None;
+    }
+    let offset = camera.translation - from.translation;
+    let along = offset.dot(from_dir);
+    ((offset - from_dir * along).length() <= SAME_LINE_OFFSET).then_some(along)
 }
 
 /// Growth of the distance between two samples of the march along the view
@@ -122,7 +214,12 @@ const FIRST_SAMPLE: FloatType = 1.;
 /// Ground narrower than a step, about a quarter of its distance from the
 /// camera, can lie between two samples: the march then measures to the ground
 /// behind it (a 1.6 km wide ridge 12 km away is measured as the floor 24 km
-/// away, one zoom level off).
+/// away, one zoom level off). When the camera moved only along its view ray
+/// (a wheel zoom) since a settled measurement that met the ground, and no
+/// tile it read or the exaggeration changed, the march ends at the crossing
+/// that measurement found: the samples shift with the camera, and would
+/// otherwise step over that ridge in one frame and onto it in the next. Ground
+/// nearer than that crossing is still met; past it, the march starts afresh.
 ///
 /// Otherwise it measures again only when the camera moved, the exaggeration
 /// changed, a terrain tile landed over a point the last measurement read, or a
@@ -169,6 +266,7 @@ pub fn measure_view_surface(
     };
     let gesture_moving = controller.is_some_and(|controller| controller.gesture_moving);
     let lifted = controller.map_or(0., |controller| controller.lifted());
+    let zoomed = controller.map_or(0., |controller| controller.zoomed);
     let exaggeration = *exaggeration;
     let removed = removed_meshes.read().count() > 0;
     let tiles_changed = surface.read_extent.is_some_and(|read| {
@@ -206,6 +304,7 @@ pub fn measure_view_surface(
         }
         if let Some((start, start_lift)) = surface.hold.and_then(|hold| hold.start) {
             surface.hit = held_hit(camera, &start, lifted - start_lift);
+            surface.follow_zoom(zoomed);
             return;
         }
         false
@@ -218,9 +317,13 @@ pub fn measure_view_surface(
         || surface.measured != Some((*camera, exaggeration))
         || tiles_changed;
     if stale {
+        let kept = (!released && surface.hold.is_none())
+            .then(|| surface.kept_along(camera, exaggeration, tiles_changed))
+            .flatten();
         surface.measure(
             camera,
             lifted,
+            kept,
             DrawnGround::new(qt, buf, &requesters, exaggeration),
         );
     }
@@ -234,6 +337,7 @@ pub fn measure_view_surface(
         hold.start = Some((hit, surface.measured_lift));
         surface.hit = held_hit(camera, &hit, lifted - surface.measured_lift);
     }
+    surface.follow_zoom(zoomed);
 }
 
 /// Where the view ray of `camera` meets the height of `start`, the surface a
@@ -280,8 +384,13 @@ fn held_hit(camera: &Transform, start: &SurfaceHit, raised: FloatType) -> Option
 }
 
 /// Where the view ray of `camera` first meets the drawn ground (see
-/// [`measure_view_surface`]).
-fn view_surface_hit(camera: &Transform, ground: &mut DrawnGround) -> Option<SurfaceHit> {
+/// [`measure_view_surface`]); with `kept`, the distance to a crossing found
+/// before on the same line, it looks only up to that crossing.
+fn view_surface_hit(
+    camera: &Transform,
+    kept: Option<FloatType>,
+    ground: &mut DrawnGround,
+) -> Option<SurfaceHit> {
     let ray = Ray {
         origin: camera.transform_point(Vec3::ZERO),
         direction: camera.forward().try_normalize()?,
@@ -322,6 +431,7 @@ fn view_surface_hit(camera: &Transform, ground: &mut DrawnGround) -> Option<Surf
     } else {
         top.end
     };
+    let end = kept.unwrap_or(end);
 
     // The ray lies above the ground at `near` and below it at `far`.
     let mut near = start;
@@ -333,6 +443,10 @@ fn view_surface_hit(camera: &Transform, ground: &mut DrawnGround) -> Option<Surf
             break;
         }
         if far >= end {
+            if kept.is_some() {
+                // The crossing kept is no longer under the ground.
+                return view_surface_hit(camera, None, ground);
+            }
             // Nothing drawn was met. Without terrain along the ray, that is
             // the ellipsoid's answer as well, unless the steps passed over
             // where the ray dips under it.
@@ -945,6 +1059,25 @@ mod tests {
         assert_near(distance(&mut app), 1650. / 25_f64.to_radians().sin(), 1e-2);
     }
 
+    /// A camera that zooms along its view ray, and moves less than
+    /// [`SAME_LINE_OFFSET`] off it, can leave the crossing kept over other
+    /// ground: then the whole view ray is measured, as a fresh measurement
+    /// does. Looking straight down from 0.5 m east of the cliff's edge, the
+    /// crossing is on the land; 0.9 m west and 100 m lower, it hangs over the
+    /// floor.
+    #[test]
+    fn a_kept_crossing_no_longer_under_the_ground_measures_the_whole_ray() {
+        let metre = 1. / (111_320. * LAT.to_radians().cos());
+        let (mut app, _) = surface_app(
+            camera(CLIFF_EDGE + 0.5 * metre, 600., 0., -90.),
+            Some((cliff, (-1500., 100.))),
+        );
+        assert_near(distance(&mut app), 500., 1e-2);
+        move_camera(&mut app, camera(CLIFF_EDGE - 0.4 * metre, 500., 0., -90.));
+        assert_near(distance(&mut app), 2000., 1e-2);
+        assert_eq!(surface(&mut app).map(|(d, _)| d), fresh_distance(&mut app));
+    }
+
     /// Ocean floor 4,000 m below the ellipsoid with a ridge 1.6 km wide and
     /// 2,000 m high, 10.6 to 12.2 km west of lng 138.6.
     fn ridge(lng: FloatType) -> FloatType {
@@ -973,6 +1106,148 @@ mod tests {
             12_000. / 30_f64.to_radians().sin(),
             1e-2,
         );
+    }
+
+    /// `camera` moved `along` meters ahead along its view ray, as a zoom
+    /// moves it.
+    fn zoomed(camera: Transform, along: FloatType) -> Transform {
+        Transform {
+            translation: camera.translation + camera.forward() * along,
+            ..camera
+        }
+    }
+
+    /// Zooms from where [`known_limit_ground_narrower_than_a_step_is_stepped_over`]
+    /// steps over the ridge, in 37 m steps along the view ray, in and back
+    /// out, and returns how far along the line from that camera each
+    /// measurement put the crossing.
+    fn zoom_over_ridge(app: &mut App, start: Transform) -> Vec<FloatType> {
+        (0..160)
+            .chain((0..160).rev())
+            .map(|step| {
+                let along = FloatType::from(step) * 37.;
+                move_camera(app, zoomed(start, along));
+                along + distance(app).expect("a surface")
+            })
+            .collect()
+    }
+
+    /// A zoom moves the camera along its view ray, and every sample of the
+    /// march with it: the crossing a zoom measures on that line never lies
+    /// past the one measured before, so once a sample meets the ridge the
+    /// zoom keeps it, in and back out, instead of stepping over it in the
+    /// next frame. Nearer ground is still met: the zoom starts measuring the
+    /// floor behind the ridge, and comes to the ridge.
+    #[test]
+    fn a_zoom_along_the_view_ray_never_measures_past_the_ground_it_met() {
+        let start = camera(138.6, 8000., 270., -30.);
+        let (mut app, _) = surface_app(start, Some((ridge, (-4000., 2000.))));
+        let crossings = zoom_over_ridge(&mut app, start);
+        for pair in crossings.windows(2) {
+            assert!(
+                pair[1] <= pair[0] + 1.,
+                "the crossing moved from {} m to {} m along the line",
+                pair[0],
+                pair[1]
+            );
+        }
+        assert!(crossings[0] > 20_000., "the floor first: {}", crossings[0]);
+        assert!(
+            crossings[crossings.len() - 1] < 13_000.,
+            "the zoom never met the ridge: {:?}",
+            crossings.last()
+        );
+    }
+
+    /// A camera that leaves the line of the last measurement, or a gesture
+    /// motion, measures as a fresh measurement would, kept crossing or not.
+    #[test]
+    fn off_the_view_ray_or_in_a_motion_the_crossing_is_not_kept() {
+        let start = camera(138.6, 8000., 270., -30.);
+        let (mut app, _) = surface_app(start, Some((ridge, (-4000., 2000.))));
+        zoom_over_ridge(&mut app, start);
+        let up = start.translation.normalize();
+        let side = start.forward().cross(up).normalize();
+        for moved in [
+            Transform {
+                translation: start.translation + side * 5.,
+                ..start
+            },
+            camera(138.6, 8000., 270.01, -30.),
+        ] {
+            move_camera(&mut app, moved);
+            assert_eq!(distance(&mut app), fresh_distance(&mut app));
+            zoom_over_ridge(&mut app, start);
+        }
+        set_moving(&mut app, true);
+        move_camera(&mut app, zoomed(start, 100.));
+        app.update();
+        set_moving(&mut app, false);
+        assert_eq!(distance(&mut app), fresh_distance(&mut app));
+    }
+
+    fn zoom_distance(app: &App) -> Option<FloatType> {
+        app.world().resource::<ViewSurface>().zoom_distance()
+    }
+
+    /// Moves the camera to `camera` with [`CameraController::zoomed`] at
+    /// `zoomed`, as a frame of a gesture motion, and runs the frame.
+    fn gesture_frame(app: &mut App, camera: Transform, zoomed: FloatType) {
+        move_camera(app, camera);
+        let world = app.world_mut();
+        world
+            .query::<&mut CameraController>()
+            .single_mut(world)
+            .unwrap()
+            .zoomed = zoomed;
+        app.update();
+    }
+
+    /// While the surface is not settled, the zoom distance is the last
+    /// settled one moved by the zooms since: a pinch moves it, also in a
+    /// frame that turns the camera too, while a twist or a slow drag, whose
+    /// moves lie almost along the view ray, keeps it. Settled, it is the
+    /// distance measured.
+    #[test]
+    fn while_unsettled_the_zoom_distance_follows_only_zooms() {
+        let start = camera(138.6, 20., 200., -25.);
+        let (mut app, _) = surface_app(start, Some((floor, (FLOOR, FLOOR))));
+        let settled = distance(&mut app).expect("a surface");
+        assert_eq!(zoom_distance(&app), Some(settled));
+        set_moving(&mut app, true);
+
+        gesture_frame(&mut app, zoomed(start, 300.), -300.);
+        assert_near(zoom_distance(&app), settled - 300., 1e-9);
+        let twisted = camera(138.601, 20., 210., -25.);
+        gesture_frame(&mut app, twisted, -300.);
+        assert_near(zoom_distance(&app), settled - 300., 1e-9);
+        // A pinch out in a frame that also turns the camera.
+        let turned = camera(138.601, 20., 210.01, -25.);
+        gesture_frame(&mut app, zoomed(turned, -100.), -200.);
+        assert_near(zoom_distance(&app), settled - 200., 1e-9);
+        // A slow drag: 1 m east a frame.
+        let metre = 1. / (111_320. * LAT.to_radians().cos());
+        for frame in 1..=200 {
+            let lng = 138.601 + FloatType::from(frame) * metre;
+            gesture_frame(&mut app, camera(lng, 20., 210.01, -25.), -200.);
+        }
+        assert_near(zoom_distance(&app), settled - 200., 1e-9);
+
+        set_moving(&mut app, false);
+        let rest = distance(&mut app);
+        assert_eq!(zoom_distance(&app), rest);
+    }
+
+    /// From below the ground, the zoom distance is the camera's depth, which
+    /// a zoom during a motion leaves as it settled.
+    #[test]
+    fn under_the_ground_a_zoom_keeps_the_zoom_distance() {
+        let start = over_cliff(500., 50., -25.);
+        let (mut app, _) = surface_app(start, Some((cliff, (-1500., 100.))));
+        assert_near(distance(&mut app), 50., 1e-6);
+        set_moving(&mut app, true);
+        gesture_frame(&mut app, zoomed(start, 20.), -20.);
+        assert_near(zoom_distance(&app), 50., 1e-6);
     }
 
     /// Where the view ray stays above or below a tile's height range, the
@@ -1777,7 +2052,7 @@ mod tests {
             state.get_mut(app.world_mut()).unwrap();
         let camera = *cameras.single().unwrap();
         let mut ground = DrawnGround::new(&mut qt, &mut buf, &requesters, *exaggeration);
-        view_surface_hit(&camera, &mut ground)
+        view_surface_hit(&camera, None, &mut ground)
     }
 
     fn deep(_: FloatType) -> FloatType {

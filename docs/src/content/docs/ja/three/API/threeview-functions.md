@@ -109,7 +109,10 @@ MotionHandle<L>;
 
 ```tsx
 // SampledPositionMotionDesc と InstancedSphereMeshDesc が登録済みであること
-const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const spheres = view.addMesh<InstancedSphereMeshDesc>({
+  scale: { x: 5, y: 5, z: 5 },
+  spheres: {},
+});
 const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects, time: Date.now() },
   targets: [spheres],

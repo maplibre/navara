@@ -88,14 +88,9 @@ export type InstancedModelsDescription = {
   children?: ModelChildConfig[];
 
   /**
-   * While a motion moves the models: each one's place in its object's frame
-   * (+Y up, +Z ahead, +X to its left), scale and tint. An object's own
-   * `color` replaces the tint given here. The model's own axes: +Y up, +Z ahead.
-   */
-  motionInstance?: ModelChildConfig;
-  /**
-   * While a motion moves the models: smallest diameter of a model's bounding
-   * sphere on screen in pixels.
+   * While a motion moves the models: the smallest diameter, in pixels, of a
+   * model's bounding sphere on screen; a farther one is drawn larger.
+   * Default 0.
    */
   minimumPixelSize?: number;
 };
@@ -958,12 +953,12 @@ export class InstancedGltfModelMeshDesc
         }
         return;
       }
-      const template = this.config.gltfModels?.motionInstance ?? {};
       this.moving = true;
+      const matrix = this.composeLocalTransform();
       this.replaceAll(
         Array.from(binding.objects, (object) => {
           const color = binding.object(object).color;
-          return color ? { ...template, color } : template;
+          return color ? { matrix, color } : { matrix };
         }),
       );
       this.showsMotionInstances = true;
@@ -1283,10 +1278,7 @@ export class InstancedGltfModelMeshDesc
         ...u,
       } as InstancedModelsDescription;
 
-      if (
-        this.motionBinding &&
-        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
-      ) {
+      if (this.motionBinding && u.minimumPixelSize !== undefined) {
         this.applyMotion();
       }
 
@@ -1314,6 +1306,28 @@ export class InstancedGltfModelMeshDesc
       // Re-extract anchor from the freshly-applied raw.matrixWorld
       this.captureAnchorFromMatrixWorld();
     }
+    if (
+      this.motionUndo &&
+      (updates.position !== undefined ||
+        updates.rotation !== undefined ||
+        updates.scale !== undefined)
+    ) {
+      this.writeMotionMatrices();
+    }
+  }
+
+  /**
+   * While moved: every model's matrix in its object's frame, the mesh's
+   * `position`, `rotation` and `scale`, written in place so the batch ids stay.
+   */
+  private writeMotionMatrices(): void {
+    const matrix = this.composeLocalTransform();
+    this.configs = this.configs.map((config) => ({ ...config, matrix }));
+    for (const { inst } of this.subMeshes) {
+      for (let i = 0; i < this.configs.length; i++) inst.setMatrixAt(i, matrix);
+      inst.instanceMatrix.needsUpdate = true;
+    }
+    this.emit("needsUpdate");
   }
 
   override onDestroy(): void {
