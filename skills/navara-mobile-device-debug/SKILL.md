@@ -4,7 +4,8 @@ description: >
   Debug a failure that happens only on a real mobile device (iPhone/iPad Safari, Android):
   WebGL context lost, a blank map, `gl.getShaderPrecisionFormat(...)` on null in WebGLRenderer,
   or a page reload loop. Use when the bug does not reproduce on desktop or in Playwright and
-  needs logs and shader bisection on the device itself.
+  needs logs and shader bisection on the device itself, and before timing JavaScript on an
+  iPhone (load time, CPU-heavy decoding or derivation).
 ---
 
 # Debugging on a mobile device
@@ -35,6 +36,30 @@ works in any mobile browser; the sections marked iOS describe WebKit behavior.
    `http://<mac-ip>:5173/examples/__probe.html?page=<example>&variant=<name>`.
    `page` is the example's file name under `/examples/`. Leave out `variant` for
    the unmodified run.
+
+## Timing JavaScript over the LAN (iOS)
+
+WebKit 27 runs JavaScript and WebAssembly without the JIT on a plain-HTTP
+page served from a LAN IP or a `.local` name, which `dev:host` gives;
+WebKit calls this intended and says the details may change (ref:
+https://bugs.webkit.org/show_bug.cgi?id=324968). A 40 × 1M
+`Float32Array` multiply-add loop took 1.36 s on an iPhone (Safari 27.2)
+and 1.33 s in Mac Safari 27.0.1 over `http://<mac-ip>`, against 37 ms
+in Mac Safari over `http://localhost` and 38 to 73 ms over
+`http://127.0.0.1`. How much slower depends on the code.
+
+- Logs and GPU faults can still be debugged over `http`.
+- Timings of JavaScript on an iPhone (load time, decoding, derivation)
+  taken over `dev:host` do not show what users get over HTTPS. The repo
+  has no HTTPS setup for `dev:host`: ask the user before serving over
+  HTTPS (a tunnel publishes the page; a certificate the phone trusts must
+  be removed from the phone afterwards), or before turning off Safari's
+  "Enable EnhancedSecurity Heuristics" feature flag, which WebKit names as
+  the opt-out for testing. Read the timings on the page itself: the
+  probe's log server is plain HTTP, which an HTTPS page cannot reach.
+- Check that the JIT is on before trusting a timing: run the loop above
+  on the same phone over the page's origin and over plain HTTP. Without
+  the JIT both take about as long.
 
 ## Retrying after a crash (iOS)
 
