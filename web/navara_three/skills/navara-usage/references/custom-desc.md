@@ -122,6 +122,14 @@ flow.update({ sampledPositions: { time: nextTime } }); // every target follows
   }
   ```
 
+## Testing a custom mesh's shaders without a view
+
+Design the descriptor so its shaders can be drawn in a test without a `ThreeView` (no frames to wait for):
+
+- **Build in a function, wire in the desc.** `createMesh()` calls a function of the config, e.g. `createMySphere(options, env)`, and does only the view wiring (`applyShadowMaterial`, picking, `getPassKey`). What the shader reads from the view goes in as a `ShaderEnv` (`shaderEnvOf(this.ctx.getRenderer())`: the depth mode), never the view or `ctx`.
+- **Declare the cases.** `defineMeshShaderCases({ desc, build, cases: [{ name, config, passKeys }] })`, one case per config whose shader source or defines differ, with the pass keys `getPassKey()` returns for it: `"mrt"`, `"globe"` and `"draped"` get the view's G-buffer outputs, `"opaque"` and `"transparent"` none. A case whose config makes `createMesh()` wrap the mesh in a `PickableMeshWrapper` also sets `pickable: true`, so the test compiles the picking code the wrapper injects. `build` is synchronous: a descriptor that fetches (a URL in its config) builds from the loaded data, and its cases pass a small fixture of it (`new Stars(fixture, options)`, not `Stars.fromUrl`).
+- **Draw them** in a Vitest browser mode test with `@navaramap/three-testing/shaders` (nightly only): `createShaderTarget(mode)` per `DEPTH_MODES` entry (null where the browser cannot draw it), `it.each(meshShaderDraws(cases))`, and `expect(await drawMeshShaderCase(target, cases, draw)).toEqual([])`. The draws cover three G-buffer layouts (no optional buffer, normal only, all of them: they move the outputs' locations) and the view's `lit` on and off; a material in `"draped"` also gets the drape (`setupMaterialForDrape`), which throws on a shader without `#include <logdepthbuf_vertex>`. It returns thrown errors, shader compile or link logs, WebGL errors and "drew nothing" (an empty fixture); it checks that the shaders run, not what they draw. Docs: https://navara.world/docs/three/core/custom-desc/#testing-the-shaders
+
 ## Custom motion
 
 A motion that places objects by a rule rather than by samples subclasses `MotionDesc`: `createSource()` returns the GLSL and the objects, and per-frame state lives in uniforms.

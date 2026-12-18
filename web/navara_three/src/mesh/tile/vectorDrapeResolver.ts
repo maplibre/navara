@@ -20,6 +20,7 @@ import { PolygonMesh } from "../polygon";
 import { PolylineMesh } from "../polyline";
 
 import {
+  BakeInputs,
   configureTexturizedTexture,
   type DrapeResolver,
 } from "./drapeResolver";
@@ -54,50 +55,6 @@ type VectorSlot = {
   sources: VectorSource[];
   reproject?: [number, number];
 };
-
-/** A value a bake depends on; see {@link BakeInputs}. */
-type BakeInput = string | bigint | number;
-
-/**
- * The values the last bake depended on, compared in place with this
- * frame's: `put` each value in order between `begin` and `end`, and `end`
- * says whether one differed or their count did. Only the values that differ
- * are written, so a frame without a change builds nothing.
- */
-class BakeInputs {
-  private values: BakeInput[] = [];
-  private length = 0;
-  private changed = false;
-
-  begin(): void {
-    this.length = 0;
-    this.changed = false;
-  }
-
-  put(value: BakeInput): void {
-    const last = this.values[this.length];
-    // NaN matches NaN, or a NaN uv would re-bake on every frame; -0 matches
-    // 0 through `!==`.
-    if (last !== value && (last === last || value === value)) {
-      this.values[this.length] = value;
-      this.changed = true;
-    }
-    this.length++;
-  }
-
-  end(): boolean {
-    if (this.values.length !== this.length) {
-      this.values.length = this.length;
-      this.changed = true;
-    }
-    return this.changed;
-  }
-
-  /** Forget the values, as if the last bake depended on none. */
-  clear(): void {
-    this.values.length = 0;
-  }
-}
 
 /** Shared 1×1 transparent texture bound to texturized sampler slots that have
  * no drape render target yet (they are allocated lazily). WebGL requires every

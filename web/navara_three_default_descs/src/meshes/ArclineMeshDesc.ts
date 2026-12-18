@@ -21,6 +21,46 @@ export type ArclineMeshConfig = MeshConfigWithSelectiveEffect &
 
 export type ArclineMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
+/** What an arc line mesh draws, from its options with the defaults filled in. */
+export function createArcLine(config: ArclineMeshConfig): ArcLine {
+  const lineConfig: Partial<ArcLineConfig>[] = [];
+  if (config.arcLines) {
+    const configs = Array.isArray(config.arcLines)
+      ? config.arcLines
+      : [config.arcLines];
+
+    for (const cfg of configs) {
+      lineConfig.push({
+        thickness: cfg.thickness ?? DefaultArcLineConfig.thickness,
+        transparent: cfg.transparent ?? DefaultArcLineConfig.transparent,
+        opacity: cfg.opacity ?? DefaultArcLineConfig.opacity,
+        segments: cfg.segments ?? DefaultArcLineConfig.segments,
+        srcColor: cfg.srcColor ?? DefaultArcLineConfig.srcColor,
+        tgtColor: cfg.tgtColor ?? DefaultArcLineConfig.tgtColor,
+        height: cfg.height ?? DefaultArcLineConfig.height,
+        arcHeightScale:
+          cfg.arcHeightScale ?? DefaultArcLineConfig.arcHeightScale,
+        gradation: cfg.gradation ?? DefaultArcLineConfig.gradation,
+        dashed: cfg.dashed ?? DefaultArcLineConfig.dashed,
+        dashSize: cfg.dashSize ?? DefaultArcLineConfig.dashSize,
+        gapSize: cfg.gapSize ?? DefaultArcLineConfig.gapSize,
+        dashOffset: cfg.dashOffset ?? DefaultArcLineConfig.dashOffset,
+        geometry: cfg.geometry ?? DefaultArcLineConfig.geometry,
+      });
+    }
+  }
+
+  const arcLine = new ArcLine(lineConfig);
+
+  // Set initial emissive values via shared uniforms
+  arcLine.updateEmissive(
+    config.emissiveColor?.toHex() ?? 0,
+    config.emissiveIntensity ?? 0,
+  );
+
+  return arcLine;
+}
+
 export class ArclineMeshDesc extends MeshDescWithSelectiveEffect<
   ArclineMeshConfig,
   ArclineMeshUpdate,
@@ -44,40 +84,7 @@ export class ArclineMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const lineConfig: Partial<ArcLineConfig>[] = [];
-    if (this.config.arcLines) {
-      const configs = Array.isArray(this.config.arcLines)
-        ? this.config.arcLines
-        : [this.config.arcLines];
-
-      for (const cfg of configs) {
-        lineConfig.push({
-          thickness: cfg.thickness ?? DefaultArcLineConfig.thickness,
-          transparent: cfg.transparent ?? DefaultArcLineConfig.transparent,
-          opacity: cfg.opacity ?? DefaultArcLineConfig.opacity,
-          segments: cfg.segments ?? DefaultArcLineConfig.segments,
-          srcColor: cfg.srcColor ?? DefaultArcLineConfig.srcColor,
-          tgtColor: cfg.tgtColor ?? DefaultArcLineConfig.tgtColor,
-          height: cfg.height ?? DefaultArcLineConfig.height,
-          arcHeightScale:
-            cfg.arcHeightScale ?? DefaultArcLineConfig.arcHeightScale,
-          gradation: cfg.gradation ?? DefaultArcLineConfig.gradation,
-          dashed: cfg.dashed ?? DefaultArcLineConfig.dashed,
-          dashSize: cfg.dashSize ?? DefaultArcLineConfig.dashSize,
-          gapSize: cfg.gapSize ?? DefaultArcLineConfig.gapSize,
-          dashOffset: cfg.dashOffset ?? DefaultArcLineConfig.dashOffset,
-          geometry: cfg.geometry ?? DefaultArcLineConfig.geometry,
-        });
-      }
-    }
-
-    const arcLine = new ArcLine(lineConfig);
-
-    // Set initial emissive values via shared uniforms
-    arcLine.updateEmissive(
-      this.config.emissiveColor?.toHex() ?? 0,
-      this.config.emissiveIntensity ?? 0,
-    );
+    const arcLine = createArcLine(this.config);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(arcLine, this.ctx);

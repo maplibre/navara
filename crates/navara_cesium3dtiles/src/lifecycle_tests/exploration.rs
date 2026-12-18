@@ -1,6 +1,7 @@
 //! The randomized exploration: random step sequences from a fixed seed,
 //! every-frame and settled invariants, and the reachability check.
 
+use std::collections::BTreeSet;
 use std::fs::File;
 use std::io::Write;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -14,11 +15,12 @@ use serde_json::{Value, json};
 use super::expectation::{INITIAL_SPOT, Outside};
 use super::explorer::{BUDGETS, Explorer, Reach};
 use super::known_bugs::KnownBugs;
-use super::scene::{Scene, Volume, tileset};
-use super::steps::{Step, apply_step, generate_step};
+use super::scene::{Scene, TWO_CONTENTS, Volume, tileset};
+use super::steps::{Step, apply_step, generate_last_b3dm_steps, generate_step};
 
 /// The seed of the PR runs; a deep run sets `PROPTEST_RNG_SEED`. Under it
-/// the exploration finds each known bug when that bug alone is unmasked.
+/// the explorations find each known bug when that bug alone is unmasked,
+/// but two (mod.rs, "Not caught at the PR seed").
 const PR_SEED: u64 = 4;
 const PR_CASES: u32 = 128;
 const MAX_STEPS: usize = 48;
@@ -238,32 +240,57 @@ fn exploration_config() -> ProptestConfig {
 }
 
 /// Runs the exploration under `config` on the test tilesets `empty` draws,
-/// `c1` an implicit tree where `implicit`: fails on the first case that
-/// breaks an invariant, or when too few cases reach a [`Reach`] state (the
-/// states of tiles without content and implicit tiling only in the
-/// explorations that have them).
+/// `c1` an implicit tree where `implicit`, and b3dm contents with the tiles
+/// of [`TWO_CONTENTS`] holding two where `b3dm`: fails on the first case
+/// that breaks an invariant, or when too few cases reach a [`Reach`] state
+/// (the states of tiles without content, implicit tiling and b3dm contents
+/// only in the explorations that have them).
 fn explore(
     config: ProptestConfig,
     masked: KnownBugs,
     empty: Empties,
     implicit: bool,
+    b3dm: bool,
 ) -> Result<(), String> {
     let min_cases = (MIN_CASES_PER_STATE * config.cases as usize / PR_CASES as usize).max(1);
     let mut runner = TestRunner::new(config);
     let cases_reaching = std::cell::Cell::new([0usize; Reach::NAMES.len()]);
-    let names = tileset(Scene {
+    let two_contents = if b3dm { TWO_CONTENTS } else { &[] };
+    let spec = tileset(Scene {
         implicit,
+        b3dm,
+        two_contents,
         ..Scene::spheres(false)
-    })
-    .names();
+    });
+    let (names, b3dm_names) = (spec.names(), spec.b3dm_names());
     let steps = any::<bool>().prop_flat_map(move |with_failures| {
-        prop::collection::vec(generate_step(with_failures, names.clone()), 1..MAX_STEPS)
+        let steps = prop::collection::vec(
+            generate_step(with_failures, names.clone(), b3dm_names.clone()),
+            1..MAX_STEPS,
+        );
+        if !with_failures || b3dm_names.is_empty() {
+            return steps.boxed();
+        }
+        (steps, generate_last_b3dm_steps())
+            .prop_map(|(mut steps, last)| {
+                steps.extend(last);
+                steps
+            })
+            .boxed()
     });
     // Changing what a case draws changes every case at the PR seed: run the
     // unmask checks of mod.rs ("Faults seen caught") again after it.
     let volume = prop_oneof![Just(Volume::Sphere), Just(Volume::Box)];
+    // The states of contents without a model are compared under an ADD
+    // root: under a REPLACE one, the root waits for a child that never
+    // renders (`UnrenderedChildParent`, `FailedChildParent`).
+    let add_under_replace = if b3dm {
+        prop_oneof![1 => Just(true), 3 => Just(false)].boxed()
+    } else {
+        any::<bool>().boxed()
+    };
     let strategy = (
-        any::<bool>(),
+        add_under_replace,
         0..BUDGETS.len(),
         generate_start(),
         steps,
@@ -280,9 +307,14 @@ fn explore(
                 empty,
                 implicit,
                 unsupported: None,
+                b3dm,
+                two_contents,
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
+            if b3dm && matches!(steps.last(), Some(Step::WaitWithoutModel(_))) {
+                eprintln!("TMPDBG aur={add_under_replace} vol={volume:?} b={budget} start={start:?} past={} tail={:?} prev={:?}", reach.flags()[22], &steps[steps.len()-3..], &steps[steps.len().saturating_sub(6)..steps.len()-3]);
+            }
             let mut counts = cases_reaching.get();
             for (count, reached) in counts.iter_mut().zip(reach.flags()) {
                 *count += usize::from(reached);
@@ -299,6 +331,15 @@ fn explore(
     }
     if !implicit {
         skipped.extend(["child_subtree_loaded", "compared_implicit"]);
+    }
+    if !b3dm {
+        skipped.extend([
+            "drawn_beside_no_model",
+            "compared_without_model",
+            "compared_kept_under_two_contents",
+            "compared_past_no_model",
+            "compared_past_partly_failed",
+        ]);
     }
     let per_state = check_reached(&cases_reaching.get(), min_cases, &skipped)?;
     // Written past the test harness's capture so that every run shows it.
@@ -335,6 +376,7 @@ fn it_should_keep_the_lifecycle_invariants_on_any_step_sequence() {
         KnownBugs::masked_unless_env(),
         Empties::None,
         false,
+        false,
     ) {
         panic!("{e}");
     }
@@ -348,6 +390,7 @@ fn it_should_keep_the_lifecycle_invariants_with_a_tile_without_content() {
         exploration_config(),
         KnownBugs::masked_unless_env(),
         Empties::One,
+        false,
         false,
     ) {
         panic!("{e}");
@@ -364,6 +407,7 @@ fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset() {
         KnownBugs::masked_unless_env(),
         Empties::None,
         true,
+        false,
     ) {
         panic!("{e}");
     }
@@ -377,6 +421,25 @@ fn it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset_with_levels_wi
         exploration_config(),
         KnownBugs::masked_unless_env(),
         Empties::ImplicitLevels,
+        true,
+        false,
+    ) {
+        panic!("{e}");
+    }
+}
+
+/// The same on a tileset of b3dm contents whose root, `c1` and `c1a` have
+/// two, as 3D Tiles 1.1 `contents` lists them, and whose contents may be
+/// answered with bytes that build no model: a tile is drawn once all its
+/// contents are, draws nothing once one failed, and one whose contents
+/// built no model draws the others, or nothing when none built one.
+#[test]
+fn it_should_keep_the_lifecycle_invariants_with_two_contents_and_contents_without_a_model() {
+    if let Err(e) = explore(
+        exploration_config(),
+        KnownBugs::masked_unless_env(),
+        Empties::None,
+        false,
         true,
     ) {
         panic!("{e}");
@@ -405,7 +468,14 @@ fn it_should_fail_an_exploration_whose_cases_reach_too_few_states() {
         failure_persistence: None,
         ..ProptestConfig::default()
     };
-    let e = explore(config, KnownBugs::masked_unless_env(), Empties::None, false).unwrap_err();
+    let e = explore(
+        config,
+        KnownBugs::masked_unless_env(),
+        Empties::None,
+        false,
+        false,
+    )
+    .unwrap_err();
     assert!(e.starts_with("fewer than 1 cases reached"), "{e}");
 }
 
@@ -659,4 +729,101 @@ fn it_should_select_an_add_tile_with_unsupported_content_by_its_error() {
         ..Scene::spheres(false)
     };
     assert_eq!(super::explorer::drawn_at(skipped, 0), Default::default());
+}
+
+/// A REPLACE tile waiting for its children is drawn alone, and the children
+/// already loaded are built hidden: at `c1`'s close-up with `c1b.glb` held,
+/// `c1a` is loaded and `c1` is drawn in its place, as CesiumJS loads the
+/// children of a tile that waits for them without selecting them:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L206-L231>
+#[test]
+fn it_should_build_the_loaded_children_of_a_waiting_replace_tile_hidden() {
+    let mut explorer = Explorer::new(Scene::spheres(false), 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up_holding(20, &["c1b.glb"]).unwrap();
+    let drawn = explorer.drawn_by_slot(0);
+    let (_, loaded) = &explorer.loaded_by_layer()[0];
+    assert!(loaded.contains("c1a"), "{loaded:?}");
+    assert!(drawn.contains("c1") && !drawn.contains("c1a"), "{drawn:?}");
+}
+
+/// The tiles drawn over `c1`'s area, among `c1` and its children.
+fn drawn_over_c1(explorer: &Explorer) -> BTreeSet<&'static str> {
+    let mut drawn = explorer.drawn_by_slot(0);
+    drawn.retain(|name| ["c1", "c1a", "c1b"].contains(name));
+    drawn
+}
+
+/// A REPLACE tile hands over to its children in one frame once they are
+/// all rendered: from `c1` drawn alone, frame by frame after `c1b.glb`
+/// arrives, `c1`'s area shows `c1` or both its children, never neither,
+/// one child or `c1` with a child.
+#[test]
+fn it_should_hand_a_replace_tile_over_to_its_children_in_one_frame() {
+    let mut explorer = Explorer::new(Scene::spheres(false), 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up_holding(20, &["c1b.glb"]).unwrap();
+    assert_eq!(drawn_over_c1(&explorer), ["c1"].into());
+    let children = BTreeSet::from(["c1a", "c1b"]);
+    for _ in 0..10 {
+        explorer.keep_up(1).unwrap();
+        let drawn = drawn_over_c1(&explorer);
+        assert!(drawn == ["c1"].into() || drawn == children, "{drawn:?}");
+    }
+    assert_eq!(drawn_over_c1(&explorer), children);
+}
+
+/// Zoomed out, a REPLACE tile not loaded yet is built hidden and takes
+/// over from its children in one frame once rendered: with `c1.glb` held
+/// at `c1`'s close-up, the children are drawn without it; zoomed out, they
+/// stay drawn after `c1.glb` arrives until `c1`'s model is rendered, and
+/// `c1`'s area never shows both or neither.
+#[test]
+fn it_should_hand_children_over_to_their_replace_tile_in_one_frame() {
+    let mut explorer = Explorer::new(Scene::spheres(false), 0, KnownBugs::NONE);
+    explorer.add_layer(0);
+    explorer.look(2);
+    explorer.keep_up_holding(20, &["c1.glb"]).unwrap();
+    let children = BTreeSet::from(["c1a", "c1b"]);
+    assert_eq!(drawn_over_c1(&explorer), children);
+    explorer.look(INITIAL_SPOT);
+    explorer.keep_up_holding(5, &["c1.glb"]).unwrap();
+    // `c1.glb` arrives; the frontend has not rendered its model yet.
+    for _ in 0..5 {
+        explorer.frame().unwrap();
+        for (e, url) in explorer.outstanding() {
+            explorer.respond(e, &url);
+        }
+    }
+    assert_eq!(drawn_over_c1(&explorer), children);
+    for _ in 0..10 {
+        explorer.keep_up(1).unwrap();
+        let drawn = drawn_over_c1(&explorer);
+        assert!(drawn == children || drawn == ["c1"].into(), "{drawn:?}");
+    }
+    assert_eq!(drawn_over_c1(&explorer), ["c1"].into());
+}
+
+/// A REPLACE tile hands over to a nested tileset whose root refined to its
+/// children before its own content arrived: with the camera over `n`, the
+/// nested root, and `n.glb` held, `r` stops waiting for `n` once `n0` and
+/// `n1` are drawn in `n`'s place. CesiumJS would wait for `n.glb`: it
+/// loads a REPLACE tile that refines, and its empty traversal waits for
+/// the first content under `c3` to load. Navara does not fetch the content
+/// of a tile that refines past its error. `r` runs the empty traversal on
+/// `c3`, which has no renderable content:
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L140-L141>
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L206-L231>
+/// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetBaseTraversal.js#L247-L289>
+#[test]
+fn it_should_refine_past_a_nested_root_drawn_by_its_children() {
+    let mut explorer = Explorer::new(Scene::spheres(true), 0, KnownBugs::NONE);
+    explorer.look(4);
+    explorer.add_layer(0);
+    explorer.keep_up_holding(20, &["n.glb"]).unwrap();
+    assert_eq!(explorer.drawn_by_slot(0), ["n0", "n1"].into());
+    explorer.keep_up(20).unwrap();
+    assert_eq!(explorer.drawn_by_slot(0), ["n0", "n1"].into());
 }

@@ -706,6 +706,11 @@ pub struct Cesium3dTileContentState {
     pub touched_last_frame: bool,
     /// Whether the tile is within camera frustum.
     pub is_visible: bool,
+    /// Built but not drawn: the tiles drawn in its place stay until it is
+    /// rendered.
+    pub hidden: bool,
+    /// Its children are drawn in its place this frame.
+    pub refined: bool,
     /// Marked for removal (nested tileset cleanup).
     pub removed: bool,
     /// Whether this content was touched while traversing.
@@ -730,6 +735,8 @@ impl Cesium3dTileContentState {
         self.leaf = false;
         self.removed = false;
         self.is_visible = false;
+        self.hidden = false;
+        self.refined = false;
         self.touched = false;
         self.is_data_loaded = false;
         self.distance_from_camera = 0.;

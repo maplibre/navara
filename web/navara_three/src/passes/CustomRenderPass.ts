@@ -20,10 +20,8 @@ import {
 } from "three";
 
 import { RenderPass } from "../effects";
-import { NVR_BLENDED_DEFINE, NVR_UNLIT_SCENE_DEFINE } from "../material";
 import {
   GBUFFER_ATTACHMENT_NAMES,
-  GBUFFER_DEFINE_NAMES,
   appendOptionalGBufferAttachments,
   computeGBufferDefines,
   computeGBufferTextureIndex,
@@ -32,6 +30,14 @@ import {
   type GBufferTextureIndex,
   type ResolvedGBufferOptions,
 } from "../material/gbufferLayout";
+import {
+  FORWARD_PASS_KEYS,
+  GBUFFER_PASS_KEYS,
+  removeGBufferDefines,
+  writeBlendedDefine,
+  writeGBufferDefines,
+  writeSceneLitDefine,
+} from "../material/renderDefines";
 import { DrapedMesh, setupMaterialForDrape } from "../mesh/DrapedMesh";
 import { HiddenTileGroup, type Scenes } from "../scene";
 import type { RefThree } from "../uniforms";
@@ -85,6 +91,11 @@ export class CustomRenderPass extends RenderPass {
   globeDepthCopyPass: DepthCopyPass;
   globeNormalCopyPass: NormalCopyPass;
   allDepthCopyPass: AllDepthCopyPass;
+  /**
+   * The composer buffer whose depth texture holds the globe, MRT and opaque
+   * depth of the last frame; null while the pass renders to the screen.
+   */
+  sceneDepthTarget: WebGLRenderTarget | null = null;
   disableShadow: boolean;
   private globe: Globe;
   private combinedScene = new Scene();
@@ -155,8 +166,8 @@ export class CustomRenderPass extends RenderPass {
     this._camera = camera;
     this.globe = globe;
 
-    this.gbufferScenes = [scenes.globe, scenes.mrt, scenes.draped];
-    this.forwardScenes = [scenes.opaque, scenes.transparent];
+    this.gbufferScenes = GBUFFER_PASS_KEYS.map((key) => scenes[key]);
+    this.forwardScenes = FORWARD_PASS_KEYS.map((key) => scenes[key]);
 
     this.buffers = options?.buffers ?? resolveGBufferOptions();
     this.sceneLit = options?.lit ?? true;
@@ -343,30 +354,13 @@ export class CustomRenderPass extends RenderPass {
 
   private stampGBufferDefine(material: Material): void {
     this.gbufferVisited.add(material);
-    material.defines ??= {};
-    let changed = false;
-
     // `material.transparent` toggles at runtime (e.g. `globe.transparent`),
     // so this one is synced on every visit instead of being gated by the set.
-    const blended = material.transparent ? 1 : false;
-    if ((material.defines[NVR_BLENDED_DEFINE] ?? false) !== blended) {
-      material.defines[NVR_BLENDED_DEFINE] = blended;
-      changed = true;
-    }
-
+    let changed = writeBlendedDefine(material);
     if (!this.gbufferDefinesStamped.has(material)) {
       this.gbufferDefinesStamped.add(material);
-      for (const name of GBUFFER_DEFINE_NAMES) {
-        // `false` clears a stale define – three's generateDefines skips it.
-        const value = this.gbufferDefines[name] ?? false;
-        const current = material.defines[name] ?? false;
-        if (current !== value) {
-          material.defines[name] = value;
-          changed = true;
-        }
-      }
+      changed = writeGBufferDefines(material, this.gbufferDefines) || changed;
     }
-
     if (changed) {
       material.needsUpdate = true;
     }
@@ -379,42 +373,19 @@ export class CustomRenderPass extends RenderPass {
       this.gbufferDefinesStamped.has(material) &&
       !this.gbufferVisited.has(material)
     ) {
-      this.clearGBufferDefines(material);
-    }
-    this.stampLitDefine(material);
-  }
-
-  private clearGBufferDefines(material: Material): void {
-    this.gbufferDefinesStamped.delete(material);
-    const defines = material.defines;
-    if (!defines) return;
-    let changed = false;
-    for (const name of GBUFFER_DEFINE_NAMES) {
-      if (name in defines) {
-        // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-        delete defines[name];
-        changed = true;
+      this.gbufferDefinesStamped.delete(material);
+      if (removeGBufferDefines(material)) {
+        material.needsUpdate = true;
       }
     }
-    if (NVR_BLENDED_DEFINE in defines) {
-      // eslint-disable-next-line @typescript-eslint/no-dynamic-delete
-      delete defines[NVR_BLENDED_DEFINE];
-      changed = true;
-    }
-    if (changed) {
-      material.needsUpdate = true;
-    }
+    this.stampLitDefine(material);
   }
 
   /** Per-material `lit` (NVR_LIT / NVR_UNLIT) wins over this in the shader. */
   private stampLitDefine(material: Material): void {
     if (this.litStamped.has(material)) return;
     this.litStamped.add(material);
-
-    material.defines ??= {};
-    const sceneUnlit = this.sceneLit ? false : 1;
-    if ((material.defines[NVR_UNLIT_SCENE_DEFINE] ?? false) !== sceneUnlit) {
-      material.defines[NVR_UNLIT_SCENE_DEFINE] = sceneUnlit;
+    if (writeSceneLitDefine(material, this.sceneLit)) {
       material.needsUpdate = true;
     }
   }
@@ -526,6 +497,7 @@ export class CustomRenderPass extends RenderPass {
     this.debugNormalCopyPass?.render(renderer, null, null);
 
     const finalTarget = this.renderToScreen ? null : inputBuffer;
+    this.sceneDepthTarget = finalTarget;
 
     if (this.debugNormalCopyPass) {
       this.copyPass.setTexture(this.debugNormalCopyPass.texture);

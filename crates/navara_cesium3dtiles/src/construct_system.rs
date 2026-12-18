@@ -16,7 +16,7 @@ use navara_data_requester::{DataRequester, DataRequesterStatus};
 use navara_feature_component::{
     batch::BatchTable,
     id::FeatureId,
-    model::{ModelBin, ModelGeometry, TileContentMetadata},
+    model::{ModelBin, ModelGeometry, ModelInactive, TileContentMetadata},
 };
 use navara_layer::{Cesium3dTilesLayer, LayerId};
 use navara_material::Appearance;
@@ -153,6 +153,10 @@ pub fn construct_model_by_cesium3dtiles_layer<T: TileContentParser>(
         }
         if let Some(metadata) = metadata {
             entity_commands.insert(metadata.clone());
+        }
+        // Built hidden while the tile drawn in its place waits for it.
+        if !tile.is_visible {
+            entity_commands.insert(ModelInactive);
         }
 
         let model_geometry = entity_commands.id();

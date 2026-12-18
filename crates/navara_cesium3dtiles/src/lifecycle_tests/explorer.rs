@@ -19,7 +19,7 @@ use navara_feature::FeaturePlugin;
 use navara_feature_component::{
     batch::GlobalBatchIds,
     id::FeatureId,
-    model::{ModelBin, ModelGeometry},
+    model::{ModelBin, ModelGeometry, ModelInactive},
     render::RenderableFeature,
 };
 use navara_frame::{FrameManager, FramePlugin};
@@ -96,10 +96,25 @@ pub(super) struct Reach {
     /// The settled selection was compared and drew implicit tiles below
     /// the implicit root.
     compared_implicit: bool,
+    /// A tile was drawn while one of its contents had been built without a
+    /// model and tiles under it were loaded.
+    drawn_beside_no_model: bool,
+    /// The settled selection was compared on a layer with a content built
+    /// without a model.
+    compared_without_model: bool,
+    /// A failed selected tile with two contents kept tiles drawn under it in
+    /// a compared selection.
+    compared_kept_under_two_contents: bool,
+    /// A compared selection drew tiles under a tile whose contents were all
+    /// built without a model and that refined past its error.
+    compared_past_no_model: bool,
+    /// A compared selection drew tiles under a tile with two contents, one
+    /// of which failed, that refined past its error.
+    compared_past_partly_failed: bool,
 }
 
 impl Reach {
-    pub(super) const NAMES: [&str; 19] = [
+    pub(super) const NAMES: [&str; 24] = [
         "drawn",
         "pooled",
         "evicted",
@@ -119,6 +134,11 @@ impl Reach {
         "compared_past_empty",
         "child_subtree_loaded",
         "compared_implicit",
+        "drawn_beside_no_model",
+        "compared_without_model",
+        "compared_kept_under_two_contents",
+        "compared_past_no_model",
+        "compared_past_partly_failed",
     ];
 
     /// Adds what settling reached: it runs long enough to evict, answers
@@ -132,7 +152,7 @@ impl Reach {
     }
 
     /// The flags in the order of [`Reach::NAMES`].
-    pub(super) fn flags(&self) -> [bool; 19] {
+    pub(super) fn flags(&self) -> [bool; 24] {
         [
             self.drawn,
             self.pooled,
@@ -153,10 +173,15 @@ impl Reach {
             self.compared_past_empty,
             self.child_subtree_loaded,
             self.compared_implicit,
+            self.drawn_beside_no_model,
+            self.compared_without_model,
+            self.compared_kept_under_two_contents,
+            self.compared_past_no_model,
+            self.compared_past_partly_failed,
         ]
     }
 
-    fn from_flags(f: [bool; 19]) -> Self {
+    fn from_flags(f: [bool; 24]) -> Self {
         Self {
             drawn: f[0],
             pooled: f[1],
@@ -177,6 +202,11 @@ impl Reach {
             compared_past_empty: f[16],
             child_subtree_loaded: f[17],
             compared_implicit: f[18],
+            drawn_beside_no_model: f[19],
+            compared_without_model: f[20],
+            compared_kept_under_two_contents: f[21],
+            compared_past_no_model: f[22],
+            compared_past_partly_failed: f[23],
         }
     }
 }
@@ -199,6 +229,9 @@ struct Layer {
     model_landed_on_delete: bool,
     /// Its own tileset.json request failed for good.
     metadata_failed: bool,
+    /// Memory pressure coarsened the selection or held fetches back in some
+    /// frame while it was live.
+    pressure_seen: bool,
 }
 
 pub(super) struct Explorer {
@@ -220,13 +253,14 @@ pub(super) struct Explorer {
     answered: Vec<Entity>,
     /// How many times each layer requested each URL.
     requests: BTreeMap<(Entity, String), usize>,
-    /// Memory pressure coarsened the selection or held fetches back in some
-    /// frame.
-    pressure_seen: bool,
     /// Layers deleted since the last frame.
     deleted_since_frame: Vec<String>,
     /// URLs the mock server answers with an error.
     failing_urls: BTreeSet<String>,
+    /// URLs the mock server answers with bytes that build no model.
+    no_model_urls: BTreeSet<String>,
+    /// The contents each layer had built without a model.
+    no_model: BTreeSet<(Entity, &'static str)>,
     /// Models announced to the frontend and not removed since.
     shown: BTreeSet<Entity>,
     /// Every nested-tileset and subtree requester seen, with its layer.
@@ -235,6 +269,8 @@ pub(super) struct Explorer {
     subtree_urls: BTreeMap<Entity, String>,
     /// Active models whose content was not visible after the last frame.
     ghosts: BTreeSet<Entity>,
+    /// The model geometries built so far.
+    built: BTreeSet<Entity>,
     /// The retention pool's entries after the last frame.
     pooled: BTreeSet<Entity>,
     /// Pool entries already outside their layer's tree in their first frame
@@ -297,13 +333,15 @@ impl Explorer {
             failures: vec![],
             answered: vec![],
             requests: BTreeMap::new(),
-            pressure_seen: false,
             deleted_since_frame: vec![],
             failing_urls: BTreeSet::new(),
+            no_model_urls: BTreeSet::new(),
+            no_model: BTreeSet::new(),
             shown: BTreeSet::new(),
             nested_requesters: BTreeMap::new(),
             subtree_urls: BTreeMap::new(),
             ghosts: BTreeSet::new(),
+            built: BTreeSet::new(),
             pooled: BTreeSet::new(),
             pooled_outside_tree: BTreeSet::new(),
             selected_failed: BTreeMap::new(),
@@ -374,6 +412,7 @@ impl Explorer {
             deleted_before_tree: false,
             model_landed_on_delete: false,
             metadata_failed: false,
+            pressure_seen: false,
         });
     }
 
@@ -436,6 +475,25 @@ impl Explorer {
         }
     }
 
+    /// The server answers every URL again, from its next answer on.
+    pub(super) fn recover(&mut self) {
+        self.failing_urls.clear();
+        self.no_model_urls.clear();
+    }
+
+    /// The server answers the content `name` (a tile's or a second
+    /// content's) with bytes that build no model, for good; its outstanding
+    /// fetches are answered now.
+    pub(super) fn no_model(&mut self, name: &str) {
+        let url = self.spec.url_of(name);
+        self.no_model_urls.insert(url.clone());
+        for (e, fetch_url) in self.outstanding() {
+            if fetch_url == url {
+                self.respond(e, &url);
+            }
+        }
+    }
+
     /// The server answers the fetch `e` of `url`, with an error when the
     /// URL fails. Mirrors `navara_ecs::App::set_buffer_u8` and
     /// `trigger_data_requester_failed`; the requester may be gone or no
@@ -445,14 +503,20 @@ impl Explorer {
         self.answered.push(e);
         if self.failing_urls.contains(url) {
             self.reach.failed_content |= self.spec.tile_at(url).is_some_and(|t| !t.nested);
-            self.record_failures(handle, url);
+            self.record_failures(handle, url, false);
             self.app
                 .world_mut()
                 .write_message(BufferStoreFailedEvent { id: e, handle });
             return;
         }
+        let bytes = if self.no_model_urls.contains(url) {
+            self.record_failures(handle, url, true);
+            // Not a b3dm: its parse builds no model.
+            vec![0; GLB_BYTES]
+        } else {
+            self.spec.payload(url)
+        };
         let world = self.app.world_mut();
-        let bytes = self.spec.payload(url);
         world.resource_mut::<BufferStore>().set_u8(handle, bytes);
         world.write_message(BufferStoreLoadedEvent {
             id: e,
@@ -462,9 +526,10 @@ impl Explorer {
     }
 
     /// Records, for each live layer with a request waiting on `handle`, that
-    /// its request for the tile of `url` failed, with what it has loaded now,
-    /// or, for tileset.json, that it builds no tree.
-    fn record_failures(&mut self, handle: Handle, url: &str) {
+    /// its request for the content at `url` failed, or builds no model where
+    /// `no_model`, with what it has loaded now, or, for tileset.json, that it
+    /// builds no tree.
+    fn record_failures(&mut self, handle: Handle, url: &str, no_model: bool) {
         let world = self.app.world();
         let mut waiting = BTreeSet::new();
         for entity in world.iter_entities() {
@@ -487,14 +552,23 @@ impl Explorer {
             }
             return;
         };
+        let content = self.spec.content_at(url).unwrap();
         let mut failures = vec![];
         for layer in self.live_layers() {
             if waiting.contains(&layer.entity) {
                 failures.push(Failure {
                     layer: layer.id.clone(),
                     tile,
+                    content,
+                    no_model,
                     loaded: self.loaded(layer.entity),
                 });
+            }
+        }
+        if no_model {
+            for failure in &failures {
+                let layer = self.layers.iter().find(|l| l.id == failure.layer).unwrap();
+                self.no_model.insert((layer.entity, content));
             }
         }
         self.failures.extend(failures);
@@ -589,7 +663,11 @@ impl Explorer {
         self.app.update();
         self.frames += 1;
         let pressure = self.app.world().resource::<SsePressure>();
-        self.pressure_seen |= pressure.multiplier != 1. || pressure.load_gate_closed;
+        if pressure.multiplier != 1. || pressure.load_gate_closed {
+            for layer in &mut self.layers {
+                layer.pressure_seen |= layer.deleted_at.is_none();
+            }
+        }
         for e in std::mem::take(&mut self.answered) {
             let world = self.app.world();
             self.reach.answered_as_dropped |=
@@ -663,7 +741,63 @@ impl Explorer {
         self.check_deleted_layers_release(DELETE_GRACE_FRAMES)?;
         self.check_ledger_totals()?;
         self.check_contents_linked()?;
-        self.check_no_ghost()
+        self.check_no_ghost()?;
+        self.check_built_hidden()?;
+        self.check_drawn_once()
+    }
+
+    /// A model built this frame for a content kept hidden is marked
+    /// inactive, so that the frontend builds it hidden whatever order the
+    /// systems run in.
+    fn check_built_hidden(&mut self) -> Result<(), String> {
+        let world = self.app.world_mut();
+        let mut query = world.query_filtered::<(Entity, Has<ModelInactive>), With<ModelGeometry>>();
+        let models: Vec<_> = query.iter(world).collect();
+        let world = self.app.world();
+        let index = world.resource::<ModelContentIndex>();
+        for (geometry, inactive) in models {
+            if !self.built.insert(geometry) {
+                continue;
+            }
+            let hidden = index
+                .content_by_model
+                .get(&geometry)
+                .and_then(|c| world.get::<RenderedCesium3dTileContent>(*c))
+                .is_some_and(|t| t.touched && !t.is_visible);
+            if hidden && !inactive {
+                return Err(format!(
+                    "model built visible over a hidden content: the model {geometry:?} is built \
+                     active for a content kept hidden"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// No tile is drawn under a drawn REPLACE tile in any frame: a REPLACE
+    /// tile and the tiles that refine it are never drawn together, also
+    /// while it waits for them, culled tiles preloaded under it included.
+    fn check_drawn_once(&self) -> Result<(), String> {
+        for layer in self.live_layers() {
+            let mut drawn = BTreeSet::new();
+            for (name, e) in self.tree_contents(layer.entity) {
+                if self.is_active(e) {
+                    drawn.insert(name);
+                }
+            }
+            for name in &drawn {
+                for ancestor in self.spec.ancestors(name).unwrap() {
+                    if !ancestor.add && drawn.contains(ancestor.name) {
+                        return Err(format!(
+                            "drawn twice: {}: {name} is drawn under the drawn {}; drawn: \
+                             {drawn:?}",
+                            layer.id, ancestor.name
+                        ));
+                    }
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Whether a model of the layer `id` is built but not yet transferred to
@@ -695,16 +829,33 @@ impl Explorer {
                 !fetch.ends_with("/0.0.0.subtree") && nested_map.subtree(requester).is_some();
         }
         let mut drawn = false;
+        let mut beside_no_model = false;
         let mut loaded = vec![];
         for layer in self.live_layers() {
-            for (_, content) in self.tree_contents(layer.entity) {
-                drawn |= self.is_active(content);
+            let layer_loaded = self.loaded(layer.entity);
+            for (name, content) in self.tree_contents(layer.entity) {
+                let active = self.is_active(content);
+                drawn |= active;
+                let tile = self.spec.find(name).unwrap();
+                beside_no_model |= active
+                    && tile
+                        .content_names()
+                        .iter()
+                        .any(|c| self.no_model.contains(&(layer.entity, *c)))
+                    && layer_loaded.iter().any(|l| {
+                        self.spec
+                            .ancestors(l)
+                            .unwrap()
+                            .iter()
+                            .any(|a| a.name == name)
+                    });
             }
-            for name in self.loaded(layer.entity) {
+            for name in layer_loaded {
                 loaded.push((layer.entity, name));
             }
         }
         self.reach.drawn |= drawn;
+        self.reach.drawn_beside_no_model |= beside_no_model;
         self.ever_loaded.extend(loaded);
     }
 
@@ -968,8 +1119,14 @@ impl Explorer {
                 continue;
             };
             let ancestors = self.spec.ancestors(tile.name).unwrap();
-            let refetch = self.masked.masks(KnownBug::RefetchUnderFailed)
-                && self.ever_loaded.contains(&(layer.entity, tile.name));
+            let refetch = (self.masked.masks(KnownBug::RefetchUnderFailed)
+                && self.ever_loaded.contains(&(layer.entity, tile.name)))
+                || (self.masked.masks(KnownBug::RefetchFailedUnderFailed)
+                    && self.requests[&(layer.entity, url.clone())] > 1
+                    && tile.content_names().iter().any(|c| {
+                        let url = self.spec.url_of(c);
+                        self.failing_urls.contains(&url) || self.no_model_urls.contains(&url)
+                    }));
             if let Some(i) = ancestors.iter().position(|a| failed.contains(&a.name))
                 && !refetch
                 && !(self.masked.masks(KnownBug::PreloadUnderFailed)
@@ -1112,11 +1269,11 @@ impl Explorer {
         Ok(())
     }
 
-    /// The tiles of `layer` whose content is loaded: drawn, hidden or
-    /// pooled, so with its model reported rendered.
+    /// The tiles of `layer` whose contents are loaded: drawn, hidden or
+    /// pooled, so with every model reported rendered.
     fn loaded(&self, layer: Entity) -> BTreeSet<&'static str> {
         let world = self.app.world();
-        let mut loaded = BTreeSet::new();
+        let mut rendered_contents: BTreeMap<&'static str, usize> = BTreeMap::new();
         for (name, e) in self.tree_contents(layer) {
             let rendered = world
                 .get::<RenderedCesium3dTileContent>(e)
@@ -1128,6 +1285,12 @@ impl Explorer {
                     matches!(f, RenderableFeature::Model { render_info, .. } if render_info.is_rendered)
                 });
             if rendered {
+                *rendered_contents.entry(name).or_default() += 1;
+            }
+        }
+        let mut loaded = BTreeSet::new();
+        for (name, count) in rendered_contents {
+            if count == self.spec.find(name).unwrap().content_names().len() {
                 loaded.insert(name);
             }
         }
@@ -1168,15 +1331,39 @@ impl Explorer {
         let mut compared = Reach::default();
         for layer in self.live_layers() {
             let target = outside.settled_target(&layer.id);
-            if self.pressure_seen && !target.selected_failed.is_empty() {
+            if layer.pressure_seen && !target.selected_failed.is_empty() {
                 // Which tiles were selected, and so drawn, when a selected
                 // tile failed depends on the pressure then.
                 continue;
             }
             compared.settled_kept_on_reselect |= !target.kept_on_reselect.is_empty();
             let failed = outside.failed(&layer.id);
-            if self.check_layer_settled(layer, &target, failed)? {
-                compared.compared_with_failure |= failed.is_some_and(|f| !f.is_empty());
+            let no_model = outside.with_no_model(&layer.id);
+            if self.check_layer_settled(layer, &target, Some(&failed), &no_model)? {
+                compared.compared_with_failure |= !failed.is_empty();
+                compared.compared_without_model |= outside.has_no_model(&layer.id);
+                compared.compared_past_partly_failed |= target.tiles.iter().any(|t| {
+                    self.spec.ancestors(t).unwrap().iter().any(|a| {
+                        a.second.is_some()
+                            && failed.contains(a.name)
+                            && !target.selected_failed.contains(&a.name)
+                    })
+                });
+                let without_model = outside.without_model(&layer.id);
+                compared.compared_past_no_model |= target.tiles.iter().any(|t| {
+                    self.spec.ancestors(t).unwrap().iter().any(|a| {
+                        without_model.contains(a.name) && !target.selected_failed.contains(&a.name)
+                    })
+                });
+                compared.compared_kept_under_two_contents |=
+                    target.selected_failed.iter().any(|t| {
+                        let tile = self.spec.find(t).unwrap();
+                        tile.second.is_some()
+                            && target.kept.iter().any(|k| {
+                                target.tiles.contains(k)
+                                    && self.spec.ancestors(k).unwrap().iter().any(|a| a.name == *t)
+                            })
+                    });
                 compared.compared_add_under_replace |= self.spec.children.iter().any(|c| c.add);
                 compared.compared_kept_under_failed |=
                     target.kept.iter().any(|k| target.tiles.contains(k));
@@ -1206,50 +1393,9 @@ impl Explorer {
         Ok(())
     }
 
-    /// Whether the fetch `e` of `url` refetches a culled ADD child under a
-    /// REPLACE tile for the same layer ([`KnownBug::AddChildRefetch`],
-    /// masked).
-    fn is_culled_add_child_refetch(&self, e: Entity, url: &str) -> bool {
-        let world = self.app.world();
-        let Some(owner) = world.get::<Cesium3dTileContentLayerId>(e).map(|m| m.0) else {
-            return false;
-        };
-        self.is_culled_add_child_refetched(owner, url)
-    }
-
-    /// Whether `layer` requested `url`, the content of a culled ADD child
-    /// under a REPLACE tile, more than once ([`KnownBug::AddChildRefetch`],
-    /// masked).
-    fn is_culled_add_child_refetched(&self, layer: Entity, url: &str) -> bool {
-        let frustum = self.app.world().get::<CameraFrustum>(self.camera).unwrap();
-        let Some(child) = self.spec.tile_at(url).filter(|t| !t.nested) else {
-            return false;
-        };
-        let under_replace = self
-            .spec
-            .ancestors(child.name)
-            .unwrap()
-            .first()
-            .is_some_and(|p| !p.add);
-        self.masked.masks(KnownBug::AddChildRefetch)
-            && child.add
-            && under_replace
-            && !in_view(frustum, child)
-            && self
-                .requests
-                .get(&(layer, url.to_string()))
-                .is_some_and(|n| *n > 1)
-    }
-
-    /// A settled view fetches nothing, but the refetched ADD child of the
-    /// masked bug.
+    /// A settled view fetches nothing.
     fn check_nothing_fetched(&self) -> Result<(), String> {
-        let mut still = vec![];
-        for (e, url) in self.outstanding() {
-            if !self.is_culled_add_child_refetch(e, &url) {
-                still.push((e, url));
-            }
-        }
+        let still = self.outstanding();
         if !still.is_empty() {
             return Err(format!("not idle once settled: still fetching {still:?}"));
         }
@@ -1263,24 +1409,14 @@ impl Explorer {
         layer: &Layer,
         target: &Target,
         failed: Option<&BTreeSet<&'static str>>,
+        no_model: &BTreeSet<&'static str>,
     ) -> Result<bool, String> {
         if !self.check_tree_built(layer)? {
             return Ok(false);
         }
         let drawn = self.drawn(layer.entity);
-        if self.is_known_selection_bug(layer.entity, &drawn, target, failed) {
+        if self.is_known_selection_bug(&drawn, target, failed, no_model) {
             return Ok(false);
-        }
-        for name in &drawn {
-            for ancestor in self.spec.ancestors(name).unwrap() {
-                if !ancestor.add && drawn.contains(ancestor.name) {
-                    return Err(format!(
-                        "drawn twice once settled: {}: {name} is drawn under the drawn {}; \
-                         drawn: {drawn:?}",
-                        layer.id, ancestor.name
-                    ));
-                }
-            }
         }
         if drawn != target.tiles {
             return Err(format!(
@@ -1310,36 +1446,37 @@ impl Explorer {
     /// Whether `drawn` differs from `target` exactly as masked known bugs
     /// make it: each extra tile is a REPLACE tile kept drawn over its
     /// children because one of them failed
-    /// ([`KnownBug::FailedChildParent`]) or is a refetched ADD tile out of
-    /// view ([`KnownBug::AddChildRefetch`]); each missing one is a
-    /// kept tile with a failed sibling
-    /// ([`KnownBug::KeptBesideFailedDropped`]), kept by the root of a
-    /// tileset or a nested one ([`KnownBug::KeptUnderFailedRootDropped`]),
-    /// kept by a failed tile selected again
-    /// ([`KnownBug::KeptNotRedrawnOnReselect`]), or under such an extra
-    /// REPLACE tile drawn over a failed child.
+    /// ([`KnownBug::FailedChildParent`]); each missing one is under such
+    /// an extra tile, which hides the tiles under it, or is a kept tile with
+    /// a failed sibling ([`KnownBug::KeptBesideFailedDropped`]), kept by the
+    /// root of a tileset or a nested one
+    /// ([`KnownBug::KeptUnderFailedRootDropped`]), or kept by a failed tile
+    /// selected again ([`KnownBug::KeptNotRedrawnOnReselect`]). The same
+    /// for a REPLACE tile kept drawn over a child with a content built
+    /// without a model ([`KnownBug::UnrenderedChildParent`]), and for a kept
+    /// tile with such a sibling ([`KnownBug::KeptBesideUnrenderedDropped`]);
+    /// and a selected
+    /// tile with such a content (in `no_model`) may keep loaded tiles drawn
+    /// under it, and be missing itself where it is REPLACE
+    /// ([`KnownBug::UnrenderedNeverTakesOver`]).
     fn is_known_selection_bug(
         &self,
-        layer: Entity,
         drawn: &BTreeSet<&'static str>,
         target: &Target,
         failed: Option<&BTreeSet<&'static str>>,
+        no_model: &BTreeSet<&'static str>,
     ) -> bool {
         if *drawn == target.tiles {
             return false;
         }
         // A nested tileset's tile passes through to its root.
-        let failed_child = |spec: &Spec| {
-            let has_failed = |s: &Spec| failed.is_some_and(|f| f.contains(s.name));
+        let child_in = |spec: &Spec, tiles: Option<&BTreeSet<&'static str>>| {
+            let has = |s: &Spec| tiles.is_some_and(|t| t.contains(s.name));
             spec.children
                 .iter()
-                .any(|c| has_failed(c) || (c.nested && has_failed(&c.children[0])))
+                .any(|c| has(c) || (c.nested && has(&c.children[0])))
         };
-        let refetched_add_child = |spec: &Spec| {
-            spec.children
-                .iter()
-                .any(|c| self.is_culled_add_child_refetched(layer, &self.spec.url_of(c.name)))
-        };
+        let failed_child = |spec: &Spec| child_in(spec, failed);
         let kept_by_root = |name: &str| {
             let ancestors = self.spec.ancestors(name).unwrap();
             ancestors.iter().enumerate().any(|(i, a)| {
@@ -1347,29 +1484,60 @@ impl Explorer {
                     && ancestors.get(i + 1).is_none_or(|parent| parent.nested)
             })
         };
-        // REPLACE tiles drawn over a failed child.
+        // Selected tiles with a content built without a model, which never
+        // take over from the loaded tiles drawn under them.
+        let mut unrendered = BTreeSet::new();
+        if self.masked.masks(KnownBug::UnrenderedNeverTakesOver) {
+            for name in &target.tiles {
+                let under = drawn.iter().any(|d| {
+                    self.spec
+                        .ancestors(d)
+                        .unwrap()
+                        .iter()
+                        .any(|a| a.name == *name)
+                });
+                if under && no_model.contains(name) {
+                    unrendered.insert(*name);
+                }
+            }
+        }
+        // REPLACE tiles drawn over a failed child, or over a child with a
+        // content built without a model.
         let mut over_failed = BTreeSet::new();
         for name in drawn.difference(&target.tiles) {
             let spec = self.spec.find(name).unwrap();
-            if !spec.add && self.masked.masks(KnownBug::FailedChildParent) && failed_child(spec) {
+            let over_failed_child =
+                self.masked.masks(KnownBug::FailedChildParent) && failed_child(spec);
+            let over_unrendered_child = self.masked.masks(KnownBug::UnrenderedChildParent)
+                && child_in(spec, Some(no_model));
+            if !spec.add && (over_failed_child || over_unrendered_child) {
                 over_failed.insert(*name);
                 continue;
             }
-            if spec.add || !refetched_add_child(spec) {
-                return false;
+            let ancestors = self.spec.ancestors(name).unwrap();
+            if ancestors.iter().any(|a| unrendered.contains(a.name)) {
+                continue;
             }
+            return false;
         }
         for name in target.tiles.difference(drawn) {
             let ancestors = self.spec.ancestors(name).unwrap();
-            let beside_failed = self.masked.masks(KnownBug::KeptBesideFailedDropped)
-                && ancestors.first().is_some_and(|p| failed_child(p));
+            let beside_failed = (self.masked.masks(KnownBug::KeptBesideFailedDropped)
+                && ancestors.first().is_some_and(|p| failed_child(p)))
+                || (self.masked.masks(KnownBug::KeptBesideUnrenderedDropped)
+                    && ancestors
+                        .first()
+                        .is_some_and(|p| child_in(p, Some(no_model))));
             let root =
                 self.masked.masks(KnownBug::KeptUnderFailedRootDropped) && kept_by_root(name);
             let reselected = self.masked.masks(KnownBug::KeptNotRedrawnOnReselect)
                 && target.kept_on_reselect.contains(name);
-            // The parent drawn over a failed child stands in for its area.
-            let covered = ancestors.iter().any(|a| over_failed.contains(a.name));
-            if !(target.kept.contains(name) && (beside_failed || root || reselected || covered)) {
+            // The parent drawn over a failed child stands in for its area,
+            // and the tiles under a REPLACE tile that never takes over for
+            // the tile.
+            let covered = ancestors.iter().any(|a| over_failed.contains(a.name))
+                || (unrendered.contains(name) && !self.spec.find(name).unwrap().add);
+            if !(covered || (target.kept.contains(name) && (beside_failed || root || reselected))) {
                 return false;
             }
         }
@@ -1435,6 +1603,9 @@ impl Explorer {
             }
             if let Some(b) = e.get::<GlobalBatchIds>() {
                 referenced.insert(b.handle);
+                if is_leak {
+                    leaked.insert(b.handle);
+                }
             }
             if !is_leak {
                 contents += usize::from(e.contains::<RenderedCesium3dTileContent>());

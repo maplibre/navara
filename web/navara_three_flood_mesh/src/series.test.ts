@@ -604,8 +604,41 @@ describe("loadTimeSeriesFlood and a failing or aborted read", () => {
       "chunk failed",
     );
     await new Promise((resolve) => setTimeout(resolve, 100));
-    // At most the reads already in flight when it failed.
-    expect(counted.reads).toBeLessThanOrEqual(8);
+    // At most the reads already in flight when it failed, 16 at once.
+    expect(counted.reads).toBeLessThanOrEqual(16);
+  });
+});
+
+describe("loadTimeSeriesFlood reading a store over the network", () => {
+  it("reads up to 16 chunks of an array at once, and the time, latitude and longitude together", async () => {
+    // Water in every chunk of a row 40 chunks wide.
+    const cells = Array.from({ length: 40 }, (_, i) => i * 128 + 5);
+    const data = await writeRow([{ cells, level: cells.map(() => 10) }]);
+    const inFlight = new Map<string, number>();
+    const most = new Map<string, number>();
+    const axes: string[] = [];
+    const store = {
+      get: async (key: string) => {
+        if (/(zarr\.json|\.z\w+)$/.test(key)) return data.get(key);
+        const name = key.split("/")[1];
+        const axis = ["time", "lat", "lon"].includes(name);
+        const reading = (inFlight.get(name) ?? 0) + 1;
+        inFlight.set(name, reading);
+        most.set(name, Math.max(most.get(name) ?? 0, reading));
+        if (axis) axes.push(`start ${name}`);
+        await new Promise((resolve) => setTimeout(resolve, 1));
+        if (axis) axes.push(`end ${name}`);
+        inFlight.set(name, (inFlight.get(name) ?? 0) - 1);
+        return data.get(key);
+      },
+    };
+    await loadTimeSeriesFlood({ store });
+    expect(most.get("water_level")).toBe(16);
+    expect(axes.slice(0, 3).sort()).toEqual([
+      "start lat",
+      "start lon",
+      "start time",
+    ]);
   });
 });
 

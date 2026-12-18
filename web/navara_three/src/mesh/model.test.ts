@@ -75,6 +75,8 @@ const createModel = (
     featureIdTextures?: ReadonlyMap<Mesh, FeatureIdTextureSource>;
     /** `feature_id_sets` JSON of the engine's model mesh. */
     featureIdSets?: string;
+    /** Whether the engine draws the model; drawn by default. */
+    active?: boolean;
   } = {},
 ) => {
   const scene = new Group();
@@ -95,6 +97,7 @@ const createModel = (
     batchIds: new Uint32Array([10, 11]),
     dataSize: 1,
     featureIdSets: options.featureIdSets,
+    active: options.active ?? true,
   };
   return new ModelMesh(
     ctx,
@@ -420,5 +423,10 @@ describe("ModelMesh content", () => {
 
     expect(model.content?.featureIdSets).toEqual(sets);
     expect(createModel([batchedMesh()]).content?.featureIdSets).toBeUndefined();
+  });
+
+  it("is built hidden while the engine keeps it inactive", () => {
+    expect(createModel([batchedMesh()], { active: false }).visible).toBe(false);
+    expect(createModel([batchedMesh()]).visible).toBe(true);
   });
 });

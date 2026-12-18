@@ -11,6 +11,7 @@ import type {
   Object3D,
   Texture,
   WebGLRenderer,
+  WebGLRenderTarget,
 } from "three";
 import invariant from "tiny-invariant";
 
@@ -269,6 +270,15 @@ export class ViewContext extends EventHandler<ViewContextEvents> {
   getGlobeDepthTexture() {
     invariant(this._renderPass, "CustomRenderPass isn't initialized yet.");
     return this._renderPass.globeDepthCopyPass.texture;
+  }
+
+  /**
+   * @internal
+   * The composer buffer holding the scene depth the `mrt` pass left this
+   * frame, or null before that pass exists or while it renders to the screen.
+   */
+  _getSceneDepthTarget(): WebGLRenderTarget | null {
+    return this._renderPass?.sceneDepthTarget ?? null;
   }
 
   /**

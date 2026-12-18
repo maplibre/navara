@@ -9,6 +9,9 @@
       "@navaramap/three-csm": ["../navara_three_csm/src"],
       "@navaramap/core": ["../navara_core/src"],
       "@navaramap/worker": ["../navara_worker/src"],
+      "@navaramap/three-testing/shaders": [
+        "../experimental/navara_three_testing/src/shaderCases.ts"
+      ],
       "@shaders/*": ["../../shaders"]
     }
   },

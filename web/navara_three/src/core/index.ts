@@ -67,3 +67,10 @@ export {
 export * from "./ViewContext";
 export { SelectiveEffectRegistry } from "./SelectiveEffectRegistry";
 export { setupSelectiveEffectUniforms } from "../material/selectiveEffectMaterialSetup";
+export {
+  defineMeshShaderCases,
+  shaderEnvOf,
+  type MeshShaderCase,
+  type MeshShaderCases,
+  type ShaderEnv,
+} from "./shaderCases";

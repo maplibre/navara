@@ -2,7 +2,7 @@
 
 Tools to make pages built on [`@navaramap/three`](../../navara_three) verifiable and measurable: a browser probe a page exposes for UI property tests, a Vite plugin that hands every `ThreeView` to the Node tools, and Playwright-based Node APIs and a CLI for A/B image comparison, GPU frame timing, picking oracles and dataset sweeps. Install it as a devDependency. Published in nightly builds only.
 
-The package has four entries. `@navaramap/three-testing` is the browser part and imports nothing at run time, so it is safe in a page's bundle. `@navaramap/three-testing/vite` is the Vite plugin. `@navaramap/three-testing/node` and the `navara-testing` CLI need the optional peers `playwright` and `sharp`; `@navaramap/three-testing/bombadil` needs `@antithesishq/bombadil`.
+The package has five entries. `@navaramap/three-testing` is the browser part and imports nothing at run time, so it is safe in a page's bundle. `@navaramap/three-testing/shaders` draws a mesh descriptor's shader cases in a browser test and needs the optional peers `@navaramap/three` and `three`. `@navaramap/three-testing/vite` is the Vite plugin. `@navaramap/three-testing/node` and the `navara-testing` CLI need the optional peers `playwright` and `sharp`; `@navaramap/three-testing/bombadil` needs `@antithesishq/bombadil`.
 
 ## Exposing a probe from a page
 
@@ -42,6 +42,34 @@ exposeDebugProbe(
 Besides `state()` and `actions`, every probe has `render(n)`, which draws n frames although nothing changed (the view renders on demand, so a still page draws nothing to measure), and `gl()`, which lists the WebGL textures (internal format and size) and buffers alive that were created after the probe was exposed. `gl()` needs a page a tool opened with `trackGlResources` (`leak` does, to report what each cycle leaves behind); elsewhere the probe leaves the page's WebGL context untouched and `gl()` throws.
 
 When the Node tools' init script is installed, `exposeDebugProbe` also registers the view with `globalThis.__navaraBench`, so a probe page works with every command without the Vite plugin.
+
+## Drawing a descriptor's shader cases
+
+A mesh descriptor that builds what it draws in a function of its config declares its shader cases with `defineMeshShaderCases` (from `@navaramap/three`). A Vitest browser mode test then draws each case once, in each depth mode, in the G-buffer passes under each of `GBUFFER_LAYOUTS` (none of the optional buffers, the normal alone, all of them), and with the view's `lit` on and off, without a `ThreeView`:
+
+```ts
+import {
+  DEPTH_MODES,
+  createShaderTarget,
+  drawMeshShaderCase,
+  meshShaderDraws,
+  type DepthModeName,
+} from "@navaramap/three-testing/shaders";
+
+describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
+  "%s depth",
+  (mode) => {
+    const target = createShaderTarget(mode); // null where the browser cannot draw it
+    afterAll(() => target?.dispose());
+    it.skipIf(!target).each(meshShaderDraws(CASES))("$name", async (draw) => {
+      if (!target) return;
+      expect(await drawMeshShaderCase(target, CASES, draw)).toEqual([]);
+    });
+  },
+);
+```
+
+`drawMeshShaderCase` gives the materials what a view gives them in that pass (three's built-in shaders with the G-buffer outputs, the defines, the drape in `"draped"`, the picking code of a `PickableMeshWrapper` in a `pickable` case), and returns the errors thrown while building or drawing, the logs of shaders that failed to compile or link, WebGL errors, and a draw that drew nothing. The descriptor docs: https://navara.world/docs/three/core/custom-desc/#testing-the-shaders
 
 ## Vite plugin
 

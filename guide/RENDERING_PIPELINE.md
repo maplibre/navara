@@ -40,6 +40,11 @@ SkyEnvMapPass → CustomRenderPass(mrt) → selective effects
 → tone mapping → SMAA/FXAA → copy
 ```
 
+The `transparent` pass (`TransparentScenePass`) depth-tests its scene against
+the globe, MRT and opaque depth the `mrt` pass left. The composer's two
+buffers have separate depth textures, so when an effect in between swapped
+them, the pass first copies that depth into the buffer it draws into.
+
 The `transparent` pass is the boundary that matters when placing an effect:
 its scene writes no depth and no G-buffer data, so any effect that samples
 those buffers and runs after it will composite over that content as if it

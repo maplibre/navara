@@ -50,9 +50,12 @@ can pass without measuring anything, so it proves itself first:
 
 ## GPU checks in Vitest browser mode
 
-`*.browser.test.ts` under `web/navara_three/src` runs in Chromium with a
-real WebGL2 context: `pnpm -C web/navara_three test:browser` (headless,
-SwiftShader) and `test:gpu` (the installed Chrome on the machine's GPU).
+`*.browser.test.ts` under `web/navara_three/src` and
+`web/navara_three_default_descs/src` runs in Chromium with a real WebGL2
+context: `pnpm -C web/navara_three test:browser` and
+`pnpm -C web/navara_three_default_descs test:browser` (headless,
+SwiftShader), and `test:gpu` in each (the installed Chrome on the
+machine's GPU).
 The repository's `pnpm test`, and so `cargo make test`, runs
 `test:browser` after the unit tests, so the final loop runs them on every
 change, like format and lint. Run `test:gpu` too when the diff touches
@@ -77,6 +80,16 @@ Write one when the claim is decided by the driver, not by JS:
   class in `internalShaders.browser.test.ts`. Compile every variant a scene
   draws: a define the test never sets leaves its branch uncompiled, and a
   case that links no program proves nothing.
+- **A mesh descriptor's shaders**: its `createMesh()` calls a function of
+  the config and a `ShaderEnv`, and its cases (`defineMeshShaderCases`,
+  one per config whose shader differs, with the pass keys it draws in)
+  go in the package's `shaderCases.ts`; `shaderCases.browser.test.ts`
+  draws each with `@navaramap/three-testing/shaders` in every depth mode
+  and G-buffer layout, and fails on a descriptor the package exports
+  with neither cases nor a reason. A descriptor that builds its material
+  inside `createMesh()` from the view is moved to that shape first
+  (navara-usage `references/custom-desc.md`, "Testing a custom mesh's
+  shaders without a view").
 - **A numeric property a shader or pass claims**: a precision or margin
   stated in a comment (depth copies, packing, nudges), an encode/decode
   pair, how an attachment blends. Render known inputs into a target, read
@@ -93,7 +106,8 @@ Use another kind for:
 
 - what a page draws, picks or loads with the engine running: a probe page
   (navara-page-testing); the browser tests stay below the engine, with no
-  `ThreeView`, WASM or workers;
+  `ThreeView`, engine or workers (the geodetic WASM module that
+  `initNavaraApi()` loads is allowed);
 - how a shader looks or how fast it runs: navara-shader-quality;
 - a claim that holds only on phones (lowp and mediump honoured, tile-based
   GPUs): a device (navara-mobile-device-debug); desktop drivers run them

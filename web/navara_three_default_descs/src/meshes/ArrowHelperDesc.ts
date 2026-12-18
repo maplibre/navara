@@ -24,6 +24,38 @@ export type ArrowHelperConfig = MeshConfig & Description;
 export type ArrowHelperUpdate = Pick<MeshConfig, "position" | "visible"> &
   Description;
 
+/** What an arrow helper draws, from its `arrowHelper` options. */
+export function createArrowHelper(
+  cfg: Description["arrowHelper"],
+): ArrowHelper {
+  if (!cfg?.direction) {
+    throw new Error("ArrowHelper requires a direction");
+  }
+
+  const direction = new Vector3(
+    cfg.direction.x,
+    cfg.direction.y,
+    cfg.direction.z,
+  ).normalize();
+  const origin = cfg.origin
+    ? new Vector3(cfg.origin.x, cfg.origin.y, cfg.origin.z)
+    : new Vector3(0, 0, 0);
+  const length = cfg.length ?? 1;
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const color = colorValue.raw;
+  const headLength = cfg.headLength;
+  const headWidth = cfg.headWidth;
+
+  return new ArrowHelper(
+    direction,
+    origin,
+    length,
+    color,
+    headLength,
+    headWidth,
+  );
+}
+
 export class ArrowHelperDesc extends MeshDesc<
   ArrowHelperConfig,
   ArrowHelperUpdate,
@@ -37,33 +69,7 @@ export class ArrowHelperDesc extends MeshDesc<
   }
 
   createMesh(): ArrowHelper {
-    const cfg = this.config.arrowHelper;
-    if (!cfg?.direction) {
-      throw new Error("ArrowHelper requires a direction");
-    }
-
-    const direction = new Vector3(
-      cfg.direction.x,
-      cfg.direction.y,
-      cfg.direction.z,
-    ).normalize();
-    const origin = cfg.origin
-      ? new Vector3(cfg.origin.x, cfg.origin.y, cfg.origin.z)
-      : new Vector3(0, 0, 0);
-    const length = cfg.length ?? 1;
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    const color = colorValue.raw;
-    const headLength = cfg.headLength;
-    const headWidth = cfg.headWidth;
-
-    return new ArrowHelper(
-      direction,
-      origin,
-      length,
-      color,
-      headLength,
-      headWidth,
-    );
+    return createArrowHelper(this.config.arrowHelper);
   }
 
   onUpdateConfig(updates: ArrowHelperUpdate): void {
