@@ -105,6 +105,9 @@ importers:
       eslint-config-reearth:
         specifier: 0.4.0
         version: 0.4.0(@typescript-eslint/eslint-plugin@8.60.0(@typescript-eslint/parser@8.60.0(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2))(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2))(@typescript-eslint/utils@8.75.0(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2))(eslint-import-resolver-node@0.3.9(supports-color@10.2.2))(eslint@10.17.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@7.0.2)(vitest@5.1.2)
+      fast-check:
+        specifier: 4.11.0
+        version: 4.11.0
       jsdom:
         specifier: 31.2.0
         version: 31.2.0(@noble/hashes@1.8.0)
@@ -213,9 +216,6 @@ importers:
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0
-      fast-check:
-        specifier: 4.11.0
-        version: 4.11.0
       playwright:
         specifier: 1.66.0
         version: 1.66.0
@@ -347,9 +347,6 @@ importers:
       '@navaramap/three':
         specifier: workspace:*
         version: link:../navara_three
-      fast-check:
-        specifier: 4.11.0
-        version: 4.11.0
 
   web/navara_maplibre_style/integration-test:
     dependencies:
@@ -557,9 +554,6 @@ importers:
       dayjs:
         specifier: 1.11.23
         version: 1.11.23
-      fast-check:
-        specifier: 4.11.0
-        version: 4.11.0
       lucide-react:
         specifier: 1.90.0
         version: 1.90.0(@types/react@19.3.3)(react@19.3.1)
@@ -741,9 +735,6 @@ importers:
       '@types/three':
         specifier: 0.187.0
         version: 0.187.0
-      fast-check:
-        specifier: 4.11.0
-        version: 4.11.0
       h5wasm:
         specifier: 0.11.1
         version: 0.11.1
