@@ -8,6 +8,7 @@ import {
   type Scene,
   type Texture,
   Vector4,
+  type WebGLRenderTarget,
 } from "three";
 import { describe, expect, it, vi } from "vitest";
 
@@ -924,6 +925,13 @@ describe("TileTextureCompositor shared vector bake targets", () => {
       anisotropy: 4,
       generateMipmaps: false,
     });
+    // Every draw into it tests no depth (the MSAA resolve copy, a pick bake's
+    // draped meshes), so it holds only the color fixedGpuBytes counts.
+    const [target] = (
+      compositor as unknown as { vectorBakeTargets: WebGLRenderTarget[] }
+    ).vectorBakeTargets;
+    expect(target.depthBuffer).toBe(false);
+    expect(target.stencilBuffer).toBe(false);
   });
 
   it("asks for a fixed-bytes report when a bake creates a target, with the target counted, and not when it reuses one", () => {

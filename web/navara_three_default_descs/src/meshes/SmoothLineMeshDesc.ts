@@ -22,6 +22,38 @@ export type SmoothLineMeshConfig = MeshConfig &
 
 export type SmoothLineMeshUpdate = MeshUpdate & Description;
 
+/** What a smooth line mesh draws, from its options with the defaults filled in. */
+export function createSmoothLine(config: SmoothLineMeshConfig): SmoothLine {
+  const lineConfig: Partial<SmoothLineConfig>[] = [];
+  if (config.smoothLines) {
+    const configs = Array.isArray(config.smoothLines)
+      ? config.smoothLines
+      : [config.smoothLines];
+
+    for (const cfg of configs) {
+      lineConfig.push({
+        tension: cfg.tension ?? DefaultSmoothLineConfig.tension,
+        closed: cfg.closed ?? DefaultSmoothLineConfig.closed,
+        segments: cfg.segments ?? DefaultSmoothLineConfig.segments,
+        lineWidth: cfg.lineWidth ?? DefaultSmoothLineConfig.lineWidth,
+        dashed: cfg.dashed ?? DefaultSmoothLineConfig.dashed,
+        dashSize: cfg.dashSize ?? DefaultSmoothLineConfig.dashSize,
+        dashOffset: cfg.dashOffset ?? DefaultSmoothLineConfig.dashOffset,
+        gapSize: cfg.gapSize ?? DefaultSmoothLineConfig.gapSize,
+        color: cfg.color ?? DefaultSmoothLineConfig.color,
+        showPoints: cfg.showPoints ?? DefaultSmoothLineConfig.showPoints,
+        pointSize: cfg.pointSize ?? DefaultSmoothLineConfig.pointSize,
+        pointColor: cfg.pointColor ?? DefaultSmoothLineConfig.pointColor,
+        points: cfg.points ?? [],
+      });
+    }
+  }
+
+  const smoothLine = new SmoothLine(lineConfig);
+
+  return smoothLine;
+}
+
 export class SmoothLineMeshDesc extends MeshDesc<
   SmoothLineMeshConfig,
   SmoothLineMeshUpdate,
@@ -45,32 +77,7 @@ export class SmoothLineMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const lineConfig: Partial<SmoothLineConfig>[] = [];
-    if (this.config.smoothLines) {
-      const configs = Array.isArray(this.config.smoothLines)
-        ? this.config.smoothLines
-        : [this.config.smoothLines];
-
-      for (const cfg of configs) {
-        lineConfig.push({
-          tension: cfg.tension ?? DefaultSmoothLineConfig.tension,
-          closed: cfg.closed ?? DefaultSmoothLineConfig.closed,
-          segments: cfg.segments ?? DefaultSmoothLineConfig.segments,
-          lineWidth: cfg.lineWidth ?? DefaultSmoothLineConfig.lineWidth,
-          dashed: cfg.dashed ?? DefaultSmoothLineConfig.dashed,
-          dashSize: cfg.dashSize ?? DefaultSmoothLineConfig.dashSize,
-          dashOffset: cfg.dashOffset ?? DefaultSmoothLineConfig.dashOffset,
-          gapSize: cfg.gapSize ?? DefaultSmoothLineConfig.gapSize,
-          color: cfg.color ?? DefaultSmoothLineConfig.color,
-          showPoints: cfg.showPoints ?? DefaultSmoothLineConfig.showPoints,
-          pointSize: cfg.pointSize ?? DefaultSmoothLineConfig.pointSize,
-          pointColor: cfg.pointColor ?? DefaultSmoothLineConfig.pointColor,
-          points: cfg.points ?? [],
-        });
-      }
-    }
-
-    const smoothLine = new SmoothLine(lineConfig);
+    const smoothLine = createSmoothLine(this.config);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(smoothLine, this.ctx);

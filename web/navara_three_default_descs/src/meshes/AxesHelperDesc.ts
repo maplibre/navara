@@ -13,6 +13,13 @@ export type AxesHelperConfig = MeshConfig & Description;
 export type AxesHelperUpdate = Pick<MeshConfig, "position" | "visible"> &
   Description;
 
+/** What an axes helper draws, from its `axesHelper` options. */
+export function createAxesHelper(
+  axesHelper: Description["axesHelper"],
+): AxesHelper {
+  return new AxesHelper(axesHelper?.size ?? 5);
+}
+
 export class AxesHelperDesc extends MeshDesc<
   AxesHelperConfig,
   AxesHelperUpdate,
@@ -26,11 +33,7 @@ export class AxesHelperDesc extends MeshDesc<
   }
 
   createMesh(): AxesHelper {
-    const size = this.config.axesHelper?.size ?? 5;
-
-    const axesHelper = new AxesHelper(size);
-
-    return axesHelper;
+    return createAxesHelper(this.config.axesHelper);
   }
 
   onUpdateConfig(updates: AxesHelperUpdate): void {

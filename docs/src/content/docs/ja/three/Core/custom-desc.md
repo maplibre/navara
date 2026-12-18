@@ -30,7 +30,7 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 | `constructor(view, ctx, config)` | Descriptor 生成時                                     | ThreeView、ViewContext、設定を受け取る                                                     |
 | `onCreate()`                     | `addMesh()` / `addEffect()` / `addLight()` 呼び出し時 | ファクトリメソッドを呼び出してインスタンスを作成し、シーンに追加する。基底クラスが実装済み |
 | `onUpdateConfig(updates)`        | `handle.update()` 呼び出し時                          | 設定の部分更新を処理する                                                                   |
-| `onDestroy()`                    | `handle.delete()` または `view.dispose()` 呼び出し時 | リソースの解放とシーンからの削除                                                           |
+| `onDestroy()`                    | `handle.delete()` または `view.dispose()` 呼び出し時  | リソースの解放とシーンからの削除                                                           |
 | `update(time)`                   | 描画するフレームの前（オプション）                    | アニメーション処理。実装した場合のみ呼び出される                                           |
 | `onResize(width, height)`        | ビューポートリサイズ時（オプション）                  | メッシュのみ。実装した場合のみ呼び出される                                                 |
 
@@ -57,14 +57,14 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 
 #### ctx プロパティ
 
-| プロパティ               | 説明                                              |
-| ------------------------ | ------------------------------------------------- |
-| `ctx.scenes.opaque`      | 不透明オブジェクト用シーン                        |
-| `ctx.scenes.transparent` | 半透明オブジェクト用シーン                        |
+| プロパティ               | 説明                                        |
+| ------------------------ | ------------------------------------------- |
+| `ctx.scenes.opaque`      | 不透明オブジェクト用シーン                  |
+| `ctx.scenes.transparent` | 半透明オブジェクト用シーン                  |
 | `ctx.scenes.mrt`         | Selective Effect（Bloom / Outline）用シーン |
-| `ctx.scenes.skyEnvMap`   | 環境マップ用シーン                                |
-| `ctx.scenes.light`       | ライト用シーン                                    |
-| `ctx.scenes.draped`      | 地形ドレープメッシュ用シーン                      |
+| `ctx.scenes.skyEnvMap`   | 環境マップ用シーン                          |
+| `ctx.scenes.light`       | ライト用シーン                              |
+| `ctx.scenes.draped`      | 地形ドレープメッシュ用シーン                |
 
 #### パス管理
 
@@ -85,42 +85,42 @@ Descriptor の種類に応じて、対応する基底クラスを継承して実
 
 #### Descriptor の検索
 
-| メソッド                | 説明                                                                    |
-| ----------------------- | ----------------------------------------------------------------------- |
-| `ctx.findEffect(key)`   | `key` で登録されたアクティブなエフェクト Descriptor（例: `"mrt"`）      |
-| `ctx.findLight(key)`    | `key` で登録されたアクティブなライト Descriptor（例: `"sun"`）          |
-| `ctx.findMesh(key)`     | `key` で登録されたアクティブなメッシュ Descriptor（例: `"gltfModel"`）  |
-| `ctx.findMotion(key)`   | `key` で登録されたアクティブなモーション Descriptor（例: `"sampledPositions"`） |
+| メソッド              | 説明                                                                            |
+| --------------------- | ------------------------------------------------------------------------------- |
+| `ctx.findEffect(key)` | `key` で登録されたアクティブなエフェクト Descriptor（例: `"mrt"`）              |
+| `ctx.findLight(key)`  | `key` で登録されたアクティブなライト Descriptor（例: `"sun"`）                  |
+| `ctx.findMesh(key)`   | `key` で登録されたアクティブなメッシュ Descriptor（例: `"gltfModel"`）          |
+| `ctx.findMotion(key)` | `key` で登録されたアクティブなモーション Descriptor（例: `"sampledPositions"`） |
 
 シーンの既存設定を重複して持たずに引き継ぐために使います。たとえばカスタムのライティングエフェクトは、独自オプションを増やす代わりに `ctx.findLight("sun")` から太陽の強度と色を読めます。該当する Descriptor が無ければ `undefined` を返します。
 
 #### バッファ / テクスチャアクセス
 
-| メソッド                      | 説明                                                 |
-| ----------------------------- | ---------------------------------------------------- |
-| `ctx.getRenderTarget()`       | メインレンダーターゲット（G-buffer を含む）を取得    |
-| `ctx.getGlobeDepthTexture()`  | ポストプロセッシング用のグローブ深度テクスチャを取得 |
+| メソッド                      | 説明                                                                                                       |
+| ----------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| `ctx.getRenderTarget()`       | メインレンダーターゲット（G-buffer を含む）を取得                                                          |
+| `ctx.getGlobeDepthTexture()`  | ポストプロセッシング用のグローブ深度テクスチャを取得                                                       |
 | `ctx.getGlobeNormalTexture()` | 地形のみの法線を画面座標で取得。`requiredBuffers` に `globeNormal` を宣言すること（未宣言だと 1x1 のまま） |
-| `ctx.getNormalTexture()`      | G-buffer からシーン法線テクスチャを取得。`requiredBuffers` に `normal` を宣言すること |
-| `ctx.getEffectIdsTexture()`   | G-buffer からエフェクト ID テクスチャを取得          |
-| `ctx.getEmissiveTexture()`    | G-buffer からエミッシブテクスチャを取得              |
-| `ctx.getShadowTexture()`      | G-buffer からシャドウテクスチャ（R=影の量、0=非影..1=完全な影）を取得 |
+| `ctx.getNormalTexture()`      | G-buffer からシーン法線テクスチャを取得。`requiredBuffers` に `normal` を宣言すること                      |
+| `ctx.getEffectIdsTexture()`   | G-buffer からエフェクト ID テクスチャを取得                                                                |
+| `ctx.getEmissiveTexture()`    | G-buffer からエミッシブテクスチャを取得                                                                    |
+| `ctx.getShadowTexture()`      | G-buffer からシャドウテクスチャ（R=影の量、0=非影..1=完全な影）を取得                                      |
 
 #### 共有ユニフォーム
 
 各メソッドは、ビューが毎フレーム更新する `{ value }` の ref を返します。現在の `value` ではなく ref 自体をマテリアルの `uniforms` に代入すると、マテリアルが更新に追従します。
 
-| メソッド                                  | 説明 |
-| ----------------------------------------- | ---- |
-| `ctx.getGlobeDepthTextureUniform()`       | `ctx.getGlobeDepthTexture()` のテクスチャ |
-| `ctx.getGlobeNormalTextureUniform()`      | `ctx.getGlobeNormalTexture()` のテクスチャ。サンプリングするには `globeNormal` を必要なバッファとして宣言します |
-| `ctx.getSkyEnvMapTextureUniform()`        | 空の環境マップ |
+| メソッド                                  | 説明                                                                                                                                                                                                          |
+| ----------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `ctx.getGlobeDepthTextureUniform()`       | `ctx.getGlobeDepthTexture()` のテクスチャ                                                                                                                                                                     |
+| `ctx.getGlobeNormalTextureUniform()`      | `ctx.getGlobeNormalTexture()` のテクスチャ。サンプリングするには `globeNormal` を必要なバッファとして宣言します                                                                                               |
+| `ctx.getSkyEnvMapTextureUniform()`        | 空の環境マップ                                                                                                                                                                                                |
 | `ctx.getWaterState()`                     | 水面のシェーダーチャンクが使うビューの水面の状態。`uniforms` は水面のマテリアルが共有するもので、`createWaves(conditions)` は 1 つの水面の波を保持します。`uniforms` を最初に読むと波のテクスチャを生成します |
-| `ctx.getViewportAndPixelRatioUniform()`   | `[width, height, pixelRatio]`。ビューポートのサイズは CSS ピクセル単位です |
-| `ctx.getFrustumNearFarUniform()`          | カメラの `[near, far]` |
-| `ctx.getFrustumRatioUniform()`            | ニア平面上でのカメラのフラスタムの `[top, bottom, right, left]` |
-| `ctx.getInverseProjectionMatrixUniform()` | カメラの逆射影行列 |
-| `ctx.getTimeUniform()`                    | `preUpdate` に渡されるフレームのタイムスタンプ |
+| `ctx.getViewportAndPixelRatioUniform()`   | `[width, height, pixelRatio]`。ビューポートのサイズは CSS ピクセル単位です                                                                                                                                    |
+| `ctx.getFrustumNearFarUniform()`          | カメラの `[near, far]`                                                                                                                                                                                        |
+| `ctx.getFrustumRatioUniform()`            | ニア平面上でのカメラのフラスタムの `[top, bottom, right, left]`                                                                                                                                               |
+| `ctx.getInverseProjectionMatrixUniform()` | カメラの逆射影行列                                                                                                                                                                                            |
+| `ctx.getTimeUniform()`                    | `preUpdate` に渡されるフレームのタイムスタンプ                                                                                                                                                                |
 
 #### シャドウ（実験的）
 
@@ -135,13 +135,13 @@ Navara は複数のレンダーターゲット（MRT）からなる G-buffer に
 
 常に存在するのは color だけです。normal を含むそれ以外は必要に応じて確保され、**隙間なく後ろに詰められる**ため、ロケーションは構成によって変わります。シェーダーには各バッファの `layout(location = …)` が define として渡されます。
 
-| アタッチメント | ロケーション | 内容                                                         | 確保される条件            |
-| -------------- | ------------ | ------------------------------------------------------------ | ------------------------- |
-| Color          | 0            | `gl_FragColor`                                                | 常時                      |
-| Normal         | 1            | ビュー空間の法線（＋マテリアルプロパティ）                    | `buffers.normal`          |
-| Effect ID      | 可変         | Selective Effect のビットマスク                                | `buffers.selectiveEffect` |
-| Emissive       | 可変         | Selective Effect の加算エミッシブ                              | `buffers.emissive`        |
-| Shadow         | 可変         | R = 影の量（0=非影..1=完全な影）、G = albedo 出力フラグ       | `buffers.shadow`          |
+| アタッチメント | ロケーション | 内容                                                    | 確保される条件            |
+| -------------- | ------------ | ------------------------------------------------------- | ------------------------- |
+| Color          | 0            | `gl_FragColor`                                          | 常時                      |
+| Normal         | 1            | ビュー空間の法線（＋マテリアルプロパティ）              | `buffers.normal`          |
+| Effect ID      | 可変         | Selective Effect のビットマスク                         | `buffers.selectiveEffect` |
+| Emissive       | 可変         | Selective Effect の加算エミッシブ                       | `buffers.emissive`        |
+| Shadow         | 可変         | R = 影の量（0=非影..1=完全な影）、G = albedo 出力フラグ | `buffers.shadow`          |
 
 オプションのアタッチメント index はハードコードせず、後述の `ViewContext` のアクセサから取得してください。
 
@@ -165,9 +165,9 @@ setupMaterialForMRT(material, { normal: "vNormal" });
 setupMaterialForMRT(lineMaterial);
 ```
 
-| パラメータ       | 型               | 説明                                                                                                                                     |
-| ---------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
-| `material`       | `ShaderMaterial` | パッチ対象のカスタムマテリアル。`LineMaterial`（`ShaderMaterial` を継承）は自動的に検出・処理されます                                    |
+| パラメータ       | 型               | 説明                                                                                                                                         |
+| ---------------- | ---------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `material`       | `ShaderMaterial` | パッチ対象のカスタムマテリアル。`LineMaterial`（`ShaderMaterial` を継承）は自動的に検出・処理されます                                        |
 | `options.normal` | `string`         | フラグメントシェーダー内の**ビュー空間**法線変数名。既定は `"normal"`。`packNormalToVec2` でパックされるため、ビュー空間である必要があります |
 
 これを省略すると、メッシュは法線 / エフェクト ID / エミッシブのアタッチメントに何も書き込まないため、深度・法線ベースのエフェクトや Selective Effect がそのメッシュ上で壊れます（法線が不正になり、Bloom や Outline が効かなくなります）。
@@ -268,7 +268,11 @@ Selective Effect に対応するメッシュは、Selective Effect かオプシ�
 ```typescript
 import { type GBufferName } from "@navaramap/three";
 
-export class MyEffectDesc extends EffectDesc<MyEffectConfig, MyEffectUpdate, MyPostProcessingPass> {
+export class MyEffectDesc extends EffectDesc<
+  MyEffectConfig,
+  MyEffectUpdate,
+  MyPostProcessingPass
+> {
   static key = "myEffect";
 
   private shadow: boolean;
@@ -306,9 +310,9 @@ export class MyEffectDesc extends EffectDesc<MyEffectConfig, MyEffectUpdate, MyP
 
 ```typescript
 class MyMeshDesc extends MeshDesc<
-  Config,      // Descriptor の設定型（MeshConfig を拡張）
+  Config, // Descriptor の設定型（MeshConfig を拡張）
   UpdateConfig, // 更新時の設定型（MeshUpdate を拡張）
-  InstanceObj,  // Three.js オブジェクトの型（Object3D を拡張）
+  InstanceObj // Three.js オブジェクトの型（Object3D を拡張）
 > {}
 ```
 
@@ -336,13 +340,13 @@ type MyMeshUpdate = MeshUpdate & MyMeshDescription;
 
 `getPassKey()` をオーバーライドして、メッシュの描画先シーンを変更できます。
 
-| PassKey         | 説明                                        |
-| --------------- | ------------------------------------------- |
-| `"opaque"`      | 不透明レンダリング（デフォルト）            |
-| `"transparent"` | 半透明レンダリング                          |
+| PassKey         | 説明                                   |
+| --------------- | -------------------------------------- |
+| `"opaque"`      | 不透明レンダリング（デフォルト）       |
+| `"transparent"` | 半透明レンダリング                     |
 | `"mrt"`         | Selective Effect 用（Bloom / Outline） |
-| `"skyEnvMap"`   | 環境マップ用                                |
-| `"draped"`      | 地形ドレープレンダリング用                  |
+| `"skyEnvMap"`   | 環境マップ用                           |
+| `"draped"`      | 地形ドレープレンダリング用             |
 
 `"draped"` パスでは、`DrapedMesh` のボリュームが地面と交わる部分が地形に貼り付けて描画されます。`MeshLambertMaterial` のようなライティングありの組み込みマテリアルは、各ピクセルの下の地形の法線と位置で陰影が付きます。カスタムの `ShaderMaterial` は自身のボリュームの上で陰影が付きます。`DrapedMesh` はドレープ中は影を落としません。
 
@@ -402,11 +406,7 @@ import ThreeView, {
   type ViewContext,
   Color,
 } from "@navaramap/three";
-import {
-  Mesh,
-  SphereGeometry,
-  MeshStandardMaterial,
-} from "three";
+import { Mesh, SphereGeometry, MeshStandardMaterial } from "three";
 
 // 設定型を定義
 type MySphereMeshDescription = {
@@ -514,6 +514,97 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
 }
 ```
 
+### シェーダーのテスト
+
+カスタムマテリアルは、ドライバー、ビューの深度モードのどれか、または `"mrt"`・`"globe"`・`"draped"` パスでビューが加える G-Buffer 出力の組み合わせによっては、コンパイルに失敗することがあります。ビューを動かさずに、すべての組み合わせをテストで確かめるには次のようにします。
+
+1. ディスクリプタが描くものを、設定を受け取る関数で作り、`createMesh()` からその関数を呼びます。シェーダーがビューから受け取るものは、ビューそのものではなく `ShaderEnv`（`shaderEnvOf(renderer)`）として渡します。
+2. シェーダーが変わる設定を `defineMeshShaderCases` で宣言します。それぞれに、その設定で `getPassKey()` が返すパスキーを添えます。
+3. [Vitest のブラウザモード](https://vitest.dev/guide/browser/)のテストで、`@navaramap/three-testing/shaders`（nightly ビルドでのみ公開）を使って描きます。
+
+```typescript
+import {
+  MeshDesc,
+  defineMeshShaderCases,
+  shaderEnvOf,
+  type ShaderEnv,
+} from "@navaramap/three";
+import { Mesh, ShaderMaterial, SphereGeometry } from "three";
+
+type MySphereOptions = { radius?: number };
+
+// ディスクリプタが描くものを、オプションとビューの深度モードから作る
+export function createMySphere(options: MySphereOptions, env: ShaderEnv) {
+  const material = new ShaderMaterial({
+    defines: env.reversedDepthBuffer ? { MY_REVERSED_DEPTH: 1 } : {},
+    vertexShader: /* glsl */ `
+      void main() {
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }`,
+    fragmentShader: /* glsl */ `
+      void main() {
+        gl_FragColor = vec4(1.0);
+      }`,
+  });
+  return new Mesh(new SphereGeometry(options.radius ?? 1), material);
+}
+
+export class MySphereMeshDesc extends MeshDesc</* ... */> {
+  createMesh() {
+    return createMySphere(
+      this.config.mySphere ?? {},
+      shaderEnvOf(this.ctx.getRenderer()),
+    );
+  }
+}
+
+export const MY_SPHERE_SHADER_CASES = defineMeshShaderCases<MySphereOptions>({
+  desc: MySphereMeshDesc,
+  build: (options, env) => createMySphere(options, env),
+  cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
+});
+```
+
+```typescript
+// mySphere.browser.test.ts
+import {
+  DEPTH_MODES,
+  createShaderTarget,
+  drawMeshShaderCase,
+  meshShaderDraws,
+  type DepthModeName,
+} from "@navaramap/three-testing/shaders";
+import { afterAll, describe, expect, it } from "vitest";
+
+describe.each(Object.keys(DEPTH_MODES) as DepthModeName[])(
+  "%s depth",
+  (mode) => {
+    // ブラウザがこの深度モードで描けない場合は null
+    const target = createShaderTarget(mode);
+    afterAll(() => target?.dispose());
+
+    it.skipIf(!target).each(meshShaderDraws(MY_SPHERE_SHADER_CASES))(
+      "$name",
+      async (draw) => {
+        if (!target) return;
+        const problems = await drawMeshShaderCase(
+          target,
+          MY_SPHERE_SHADER_CASES,
+          draw,
+        );
+        expect(problems).toEqual([]);
+      },
+    );
+  },
+);
+```
+
+`meshShaderDraws` は、各ケースをそれぞれのパスで描く組み合わせを並べます。`"mrt"`・`"globe"`・`"draped"` パスでは、マテリアルが宣言する出力の位置が変わる 3 つの G-Buffer レイアウト（オプションのバッファなし、normal のみ、すべて）ごとに並べ、ビューの `lit` がオンの場合とオフの場合も並べます。`drawMeshShaderCase` はケースを作り、そのパスでビューが与えるものをマテリアルに与えて一度描き、問題を返します。問題とは、作成中や描画中に投げられたエラー、コンパイルやリンクに失敗したシェーダー、WebGL エラー、何も描かれなかったことです。空のリストは、そのケースが問題なく描けたことを意味します。確かめるのはシェーダーが動くことで、何が描かれるかではありません。
+
+ある設定のときに `createMesh()` が描くものを `PickableMeshWrapper` で包む場合（`pickable` オプションなど）は、そのケースに `pickable: true` を書きます。`drawMeshShaderCase` も同じように包むので、ラッパーがシェーダーに加えるピッキングのコードもコンパイルされます。
+
+`build` は同期的に実行されます。ディスクリプタが URL からデータを読み込む場合は、読み込んだデータを `build` に渡し、ケースにはその小さなサンプルを渡します。
+
 ## Custom Instanced Mesh Desc
 
 同じジオメトリの多数のコピーを1回の描画コールでレンダリングするには、`InstancedMeshDesc` を使用します。すべてのインスタンスは1つのジオメトリとマテリアルを共有し、`instanceMatrix` と `instanceColor` でインスタンスごとの差異を表現します。
@@ -522,11 +613,11 @@ export class RotatingBoxDesc extends MeshDesc</* ... */> {
 
 ```typescript
 class MyInstancedDesc extends InstancedMeshDesc<
-  TGeometry,    // Three.js BufferGeometry type
-  TMaterial,    // Three.js Material type
-  Config,       // Descriptor configuration type (extends InstancedMeshConfig)
+  TGeometry, // Three.js BufferGeometry type
+  TMaterial, // Three.js Material type
+  Config, // Descriptor configuration type (extends InstancedMeshConfig)
   UpdateConfig, // Update configuration type (extends InstancedMeshUpdate)
-  ChildConfig,  // Per-instance configuration type (extends InstancedChildConfig)
+  ChildConfig // Per-instance configuration type (extends InstancedChildConfig)
 > {}
 ```
 
@@ -534,12 +625,12 @@ class MyInstancedDesc extends InstancedMeshDesc<
 
 インスタンスごとの共通トランスフォームフィールド：
 
-| Property   | Type      | Description                                                                  |
-| ---------- | --------- | ---------------------------------------------------------------------------- |
+| Property   | Type                                   | Description                                                                  |
+| ---------- | -------------------------------------- | ---------------------------------------------------------------------------- |
 | `position` | [`XYZ`](../../../three/api/types/#xyz) | Local position relative to the parent group                                  |
 | `rotation` | [`XYZ`](../../../three/api/types/#xyz) | Local rotation (Euler angles in radians)                                     |
 | `scale`    | [`XYZ`](../../../three/api/types/#xyz) | Local scale                                                                  |
-| `matrix`   | `Matrix4` | Pre-computed transform matrix. When set, position/rotation/scale are ignored |
+| `matrix`   | `Matrix4`                              | Pre-computed transform matrix. When set, position/rotation/scale are ignored |
 
 ### Abstract Methods
 
@@ -579,11 +670,7 @@ import ThreeView, {
   type ViewContext,
   Color,
 } from "@navaramap/three";
-import {
-  BoxGeometry,
-  MeshStandardMaterial,
-  Color as ThreeColor,
-} from "three";
+import { BoxGeometry, MeshStandardMaterial, Color as ThreeColor } from "three";
 
 // Per-instance configuration
 type MyBoxChild = InstancedChildConfig & {
@@ -643,14 +730,20 @@ const handle = view.addMesh<MyBoxesDesc>({
   boxes: {
     children: [
       { position: { x: 0, y: 0, z: 100 }, color: new Color().setHex(0xff0000) },
-      { position: { x: 200, y: 0, z: 100 }, color: new Color().setHex(0x00ff00) },
+      {
+        position: { x: 200, y: 0, z: 100 },
+        color: new Color().setHex(0x00ff00),
+      },
     ],
   },
   position: { x: 0, y: 0, z: 6378137 },
 });
 
 // Add an instance dynamically
-handle.ref.add({ position: { x: 400, y: 0, z: 100 }, color: new Color().setHex(0x0000ff) });
+handle.ref.add({
+  position: { x: 400, y: 0, z: 100 },
+  color: new Color().setHex(0x0000ff),
+});
 
 // Update instance at index 0
 handle.ref.updateAt(0, { color: new Color().setHex(0xffff00) });
@@ -665,9 +758,9 @@ handle.ref.removeAt(1);
 
 ```typescript
 class MyEffectDesc extends EffectDesc<
-  Config,      // Descriptor の設定型（EffectConfig を拡張）
+  Config, // Descriptor の設定型（EffectConfig を拡張）
   UpdateConfig, // 更新時の設定型（EffectUpdate を拡張）
-  InstanceObj,  // ポストプロセッシングパスの型
+  InstanceObj // ポストプロセッシングパスの型
 > {}
 ```
 
@@ -760,9 +853,9 @@ createPass() {
 
 ```typescript
 class MyLightDesc extends LightDesc<
-  Config,      // Descriptor の設定型（LightConfig を拡張）
+  Config, // Descriptor の設定型（LightConfig を拡張）
   UpdateConfig, // 更新時の設定型（LightUpdate を拡張）
-  InstanceObj,  // Three.js Light の型
+  InstanceObj // Three.js Light の型
 > {}
 ```
 
@@ -871,9 +964,7 @@ import { Mesh, BoxGeometry, MeshStandardMaterial } from "three";
 type MyConfig = MeshConfig & { myBox?: { color?: Color } };
 type MyUpdate = MeshUpdate & { myBox?: { color?: Color } };
 
-class MyPickableBoxDesc extends MeshDesc<
-  MyConfig, MyUpdate, Mesh
-> {
+class MyPickableBoxDesc extends MeshDesc<MyConfig, MyUpdate, Mesh> {
   private config: MyConfig;
   private pickWrapper?: PickableMeshWrapper;
 
@@ -889,7 +980,9 @@ class MyPickableBoxDesc extends MeshDesc<
   createMesh() {
     const mesh = new Mesh(
       new BoxGeometry(1, 1, 1),
-      new MeshStandardMaterial({ color: this.config.myBox?.color?.raw ?? 0xffffff }),
+      new MeshStandardMaterial({
+        color: this.config.myBox?.color?.raw ?? 0xffffff,
+      }),
     );
 
     if (this.config.pickable) {

@@ -25,5 +25,17 @@ describe("polygonBaseEnhancer/material", () => {
       updateMaterialProps(material, { transparent: false }, true);
       expect(material.transparent).toBe(true);
     });
+
+    it("draws a texturized material without the depth test or depth writes", () => {
+      // The drape target a pick bake draws into has no depth buffer, and the
+      // display bake stacks sources by draw order too.
+      const material = new MeshLambertMaterial();
+      material.depthTest = true;
+      material.depthWrite = true;
+
+      updateMaterialProps(material, {}, true);
+      expect(material.depthTest).toBe(false);
+      expect(material.depthWrite).toBe(false);
+    });
   });
 });
