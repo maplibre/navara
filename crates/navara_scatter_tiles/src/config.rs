@@ -48,6 +48,10 @@ pub struct ModelConfig {
     pub size: Option<f64>,
     #[serde(default)]
     pub size_variation: Option<f64>,
+    /// Whether it is drawn with its levels of detail, instead of the
+    /// configuration's `lods`.
+    #[serde(default)]
+    pub lods: Option<bool>,
 }
 
 fn one() -> f32 {
@@ -132,6 +136,10 @@ pub struct Config {
     /// Most instances one tile draws.
     #[serde(default = "default_max_per_tile")]
     pub max_per_tile: usize,
+    /// Whether far tiles draw the coarser levels of detail that the models
+    /// hold (`MSFT_lod`).
+    #[serde(default)]
+    pub lods: bool,
 }
 
 impl Config {
@@ -145,6 +153,7 @@ impl Config {
                 values: Vec::new(),
                 size: None,
                 size_variation: None,
+                lods: None,
             }],
             None => return Err("the configuration needs \"url\" or \"models\"".into()),
         };

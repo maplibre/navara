@@ -1,3 +1,4 @@
+export { addModelLods } from "./lods";
 export {
   buildScatterTiles,
   type ModelTileset,

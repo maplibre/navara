@@ -8,9 +8,9 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
+import { type ConfigOptions, withConfigLods } from "./configLods";
 import { buildLods } from "./lods";
-
-import { buildScatterTiles, type ScatterTilesOptions } from "./index";
+import { buildScatterTiles } from "./scatterTiles";
 
 const USAGE = `Usage: navara-scatter-tiles <config.json | config.mjs>
        navara-scatter-tiles lods <model.gltf | model.glb> <out.glb>
@@ -35,12 +35,18 @@ configuration; "output" must not exist or be empty. For example:
   "sizeProperty": "height",
   "headingProperty": "heading",
   "properties": ["species", "height"],
-  "maxPerTile": 4096
+  "maxPerTile": 4096,
+  "lods": true
 }
 
-"lods" writes one GLB holding the model's levels of detail, finest first,
-as MSFT_lod, with about the given number of triangles each. Leaves (alpha
-materials) are thinned and the kept leaves grown, so crowns keep their cover;
+"lods": true (default false) draws far tiles with coarser levels of detail.
+Models that hold none (MSFT_lod) get levels of about 150000, 30000, 6000 and
+1000 triangles, or of { "triangles": [finest, ..., coarsest] }. A model of
+"models" may have its own "lods".
+
+The "lods" command writes one GLB holding the model's levels of detail, finest first,
+as MSFT_lod, with about the given number of triangles each. Leaves (small
+separate pieces) are thinned and the kept ones grown, so crowns keep their cover;
 blended materials become alpha-tested. --node picks the model when the file
 holds several; its translation is dropped so the model stands at the origin.
 `;
@@ -70,7 +76,7 @@ async function lods(args: string[]) {
   );
 }
 
-type Config = ScatterTilesOptions & { input: string; output: string };
+type Config = ConfigOptions & { input: string; output: string };
 
 async function loadConfig(path: string): Promise<Config> {
   const config = path.endsWith(".json")
@@ -112,11 +118,12 @@ async function main(args: string[]) {
     : options.url
       ? [options.url]
       : [];
-  const models = await Promise.all(
+  const files = await Promise.all(
     urls.map(async (url) => new Uint8Array(await readFile(resolve(base, url)))),
   );
   const geojson = await readFile(resolve(base, input), "utf8");
-  const result = buildScatterTiles(geojson, models, options);
+  const built = await withConfigLods(options, files);
+  const result = buildScatterTiles(geojson, built.models, built.options);
 
   let bytes = 0;
   for (const [path, data] of result.files) {
@@ -128,10 +135,12 @@ async function main(args: string[]) {
   const instances = result.models.reduce((sum, m) => sum + m.instances, 0);
   const lines = [
     `${instances} instances, ${result.files.size} files, ${(bytes / 1e6).toFixed(1)} MB in ${output}`,
-    ...result.models.map(
-      (m) =>
-        `  ${m.url}: ${m.instances} instances, ${m.tiles} tiles, ${m.levels} levels (${m.directory}/)`,
-    ),
+    ...result.models.map((m) => {
+      const lods = m.lods.length
+        ? `, levels of detail of ${m.lods.join(", ")} triangles`
+        : "";
+      return `  ${m.url}: ${m.instances} instances, ${m.tiles} tiles, ${m.levels} levels${lods} (${m.directory}/)`;
+    }),
     `  properties: ${
       result.properties
         .map((p) => (p.id === p.source ? p.id : `${p.id} (from "${p.source}")`))

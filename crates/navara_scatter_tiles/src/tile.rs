@@ -1,5 +1,5 @@
-//! A tile's GLB: the model's own JSON and BIN, with its scene replaced by one
-//! instanced node per model part.
+//! A tile's GLB: the model's own JSON and its BIN or the files that hold its
+//! data, with its scene replaced by one instanced node per model part.
 
 use navara_glb::write_glb;
 use navara_math::{Quat, Vec3};
@@ -123,6 +123,14 @@ pub fn build_tile_glb(
     );
     json["accessors"] = Value::Array(accessors);
     json["bufferViews"] = Value::Array(bin.buffer_views);
-    json["buffers"] = json!([{ "byteLength": bin.bytes.len() }]);
+    let mut buffers = vec![json!({ "byteLength": bin.bytes.len() })];
+    // A tile stands in the directory of its level, next to the shared files.
+    buffers.extend(
+        model
+            .shared_buffers
+            .iter()
+            .map(|(name, length)| json!({ "uri": format!("../{name}"), "byteLength": length })),
+    );
+    json["buffers"] = Value::Array(buffers);
     write_glb(&json, &bin.bytes)
 }

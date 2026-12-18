@@ -26,6 +26,8 @@ export type ScatterTilesModel = {
   /** Height and its spread for this model, instead of the options'. */
   size?: number;
   sizeVariation?: number;
+  /** `lods` for this model, instead of the options'. */
+  lods?: boolean;
 };
 
 /** How instances are made from points, with the names and meanings of the
@@ -58,6 +60,9 @@ export type ScatterTilesOptions = {
   properties?: string[] | Record<string, PropertyPath>;
   /** Most instances one tile draws. Default 4096. */
   maxPerTile?: number;
+  /** Draws far tiles with the coarser levels of detail that the models hold
+   * as `MSFT_lod` (see `addModelLods`). Default false. */
+  lods?: boolean;
 };
 
 /** The tileset of one model, under the root tileset. */
@@ -67,7 +72,11 @@ export type ModelTileset = {
   directory: string;
   instances: number;
   tiles: number;
+  /** Levels of the tile tree. */
   levels: number;
+  /** Triangles of each level of detail it is drawn with, finest first; empty
+   * when its tiles all draw the model as it is. */
+  lods: number[];
 };
 
 /** One per-instance property of the tiles. */

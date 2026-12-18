@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import edgeCases from "../../../../crates/navara_scatter_tiles/src/level_edge_cases.json";
 import type { Quality } from "../quality";
 
 import {
@@ -997,6 +998,14 @@ describe("radiusPerHeight", () => {
 });
 
 describe("levelEdges", () => {
+  it("is the rule navara-scatter-tiles switches levels by", () => {
+    for (const { triangles, edges } of edgeCases) {
+      const found = levelEdges(triangles, "ultra");
+      expect(found).toHaveLength(edges.length);
+      found.forEach((edge, k) => expect(edge).toBeCloseTo(edges[k], 2));
+    }
+  });
+
   const QUALITIES: Quality[] = ["low", "medium", "high", "ultra"];
   /** 1 to 4 levels, finest first, of 12 to 200 000 triangles each, in any
    * order (a file's coarser level may have more). */

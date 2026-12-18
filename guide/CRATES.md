@@ -117,7 +117,7 @@ This document provides detailed documentation for all 40+ Rust crates in the Nav
 
 ### **`navara_scatter_tiles`**
 - **Purpose**: Offline 3D Tiles tilesets of instanced models from GeoJSON points, configured like the `scatter` material
-- **Key Features**: Model choice by `navara_parser::scatter::ModelRule`, `ADD`-refined quadtree, `EXT_mesh_gpu_instancing` tiles with `EXT_structural_metadata` properties
+- **Key Features**: Model choice by `navara_parser::scatter::ModelRule`, `ADD`-refined quadtree, or a `REPLACE`-refined one of the models' levels of detail (`MSFT_lod`), `EXT_mesh_gpu_instancing` tiles with `EXT_structural_metadata` properties
 - **Used by**: `navara_wasm_scatter_tiles`
 
 ## Geometry Processing (2 crates)

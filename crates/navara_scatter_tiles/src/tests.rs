@@ -2,7 +2,7 @@ use navara_glb::read_glb;
 use navara_math::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
 
-use crate::model::tests::triangle_model;
+use crate::model::tests::{lod_model, triangle_model};
 use crate::tileset::ecef;
 use crate::{Config, ScatterTiles, build_scatter_tiles};
 
@@ -261,4 +261,103 @@ fn a_mirrored_instance_still_has_a_region_around_it() {
 fn a_model_count_that_does_not_match_is_refused() {
     let config: Config = serde_json::from_value(json!({ "url": "a.glb" })).unwrap();
     assert!(build_scatter_tiles(&geojson(), &[], &config).is_err());
+}
+
+/// The 40 points with `lod_model`, under `config`.
+fn build_lods(config: Value) -> Result<ScatterTiles, String> {
+    let config: Config = serde_json::from_value(config).unwrap();
+    build_scatter_tiles(&geojson(), &[lod_model()], &config)
+}
+
+/// Every tile of the first model's tileset, outer first.
+fn tiles_of(tiles: &ScatterTiles) -> Vec<Value> {
+    let path = format!("{}/tileset.json", tiles.models[0].directory);
+    let mut out = vec![json_file(tiles, &path)["root"].clone()];
+    let mut at = 0;
+    while at < out.len() {
+        let children = out[at]["children"].as_array().cloned();
+        out.extend(children.unwrap_or_default());
+        at += 1;
+    }
+    out
+}
+
+#[test]
+fn with_lods_far_tiles_draw_the_coarsest_level_from_a_file_tiles_share() {
+    let tiles = build_lods(json!({
+        "url": "oak.glb", "lods": true, "maxPerTile": 4, "sizeProperty": "height",
+    }))
+    .unwrap();
+    assert_eq!(tiles.models[0].lods, [3, 2, 1]);
+    let all = tiles_of(&tiles);
+    assert_eq!(all[0]["refine"], "REPLACE");
+    let file = |path: &str| tiles.files.iter().find(|(p, _)| p == path).map(|(_, b)| b);
+    let mut drawn = 0;
+    for tile in &all {
+        let uri = tile["content"]["uri"].as_str().unwrap();
+        let (gltf, bin) = read_glb(file(&format!("oak/{uri}")).unwrap()).unwrap();
+        let buffers = gltf["buffers"].as_array().unwrap();
+        assert_eq!(buffers.len(), 3);
+        assert_eq!(buffers[0]["byteLength"], bin.len());
+        // The shared files exist where the tile looks for them.
+        for shared in &buffers[1..] {
+            let name = shared["uri"].as_str().unwrap().strip_prefix("../").unwrap();
+            let bytes = file(&format!("oak/{name}")).unwrap();
+            assert_eq!(shared["byteLength"], bytes.len());
+        }
+        let level = buffers[1]["uri"].as_str().unwrap();
+        let instances = &gltf["nodes"][0]["extensions"]["EXT_instance_features"]["featureIds"][0];
+        let count = instances["featureCount"].as_u64().unwrap();
+        if tile.get("children").is_none() {
+            assert_eq!(level, "../lod0.bin");
+            drawn += count;
+        } else if count == 4 && tile["children"].as_array().unwrap().len() > 1 {
+            assert_eq!(level, "../lod2.bin");
+        }
+    }
+    assert_eq!(drawn, 40);
+    let mut paths: Vec<&String> = tiles.files.iter().map(|(p, _)| p).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    assert_eq!(paths.len(), tiles.files.len(), "no two files share a path");
+}
+
+#[test]
+fn an_instance_keeps_its_scale_and_lies_in_the_region_at_every_level() {
+    // The coarsest level is 4 m tall and the finest 3 m: 6 m instances are the
+    // finest scaled by 2, so the coarsest reaches 8 m.
+    let tiles = build_lods(json!({ "url": "oak.glb", "lods": true, "size": 6 })).unwrap();
+    for tile in tiles_of(&tiles) {
+        let path = format!("oak/{}", tile["content"]["uri"].as_str().unwrap());
+        let (_, bytes) = tiles.files.iter().find(|(p, _)| *p == path).unwrap();
+        let (gltf, bin) = read_glb(bytes).unwrap();
+        let scale =
+            &gltf["nodes"][0]["extensions"]["EXT_mesh_gpu_instancing"]["attributes"]["SCALE"];
+        let view = &gltf["accessors"][scale.as_u64().unwrap() as usize]["bufferView"];
+        let first = view_bytes(&gltf, bin, view).first_chunk::<4>().unwrap();
+        // The node's own scale of 2, times the instance's.
+        assert_eq!(f32::from_le_bytes(*first), 4.0, "{path}");
+        let region = &tile["boundingVolume"]["region"];
+        assert_eq!(region[5], 79.0 + 8.0, "the highest foot is at 79 m");
+    }
+}
+
+#[test]
+fn lods_are_off_by_default_and_set_per_model() {
+    let refused = build_lods(json!({ "url": "oak.glb" })).unwrap_err();
+    assert!(refused.contains("set \"lods\" to true"), "{refused}");
+    let entry = |lods: bool| json!([{ "url": "oak.glb", "lods": lods }]);
+    assert!(build_lods(json!({ "models": entry(false), "lods": true })).is_err());
+    let on = build_lods(json!({ "models": entry(true) })).unwrap();
+    assert_eq!(on.models[0].lods.len(), 3);
+    // Without coarser levels a model is written as without `lods`.
+    let files = |lods: bool| {
+        let config: Config =
+            serde_json::from_value(json!({ "url": "a.glb", "lods": lods, "maxPerTile": 4 }))
+                .unwrap();
+        build_scatter_tiles(&geojson(), &[triangle_model()], &config)
+            .unwrap()
+            .files
+    };
+    assert!(files(true) == files(false));
 }
