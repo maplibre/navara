@@ -16,7 +16,8 @@
 // checked in record mode, where a miss reaches the source; Chrome's console
 // line for a tile 404 counted as a page error, or every error at a tile URL
 // left out (no text check), every such line left out (no URL check), any
-// line containing "404" left out, or warnings counted.
+// line containing "404" left out, warnings counted, or the line kept for a
+// tile the replayed cache does not hold.
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -451,10 +452,12 @@ describe("tile 404s", () => {
       log(`${LOAD_FAILED} the server responded with a status of 404 ()`, {
         url: "https://t.test/dem/15/1/1.png",
       });
-      // The console line is Chrome's for any tile 404; the miss still counts.
+      // Chrome's line for a tile 404 is no error, the cache's 404 included;
+      // the miss itself still counts as a failed request.
       expect(opened.failedRequests).toEqual([
         "replay miss GET https://t.test/dem/15/1/1.png",
       ]);
+      expect(opened.errors).toEqual([]);
       lines.length = 0;
       await opened.close();
       expect(lines).toEqual([]);
