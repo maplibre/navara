@@ -27,7 +27,6 @@
     "src",
     "!src/**/*.test.ts",
     "!src/testing",
-    "!src/model",
     "dist",
     "skills"
   ],

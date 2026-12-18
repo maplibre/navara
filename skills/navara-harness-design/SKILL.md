@@ -114,10 +114,10 @@ navara-verify test-management.md, "Validating an oracle". On top of that:
 
 ## Explanations from models
 
-When a model, or a state exploration that writes a trace, exists, a
-diagram or table of behavior is generated from it with rule checks
-(navara-change-explainer, "From a model", which says which explorations
-write one), not drawn by hand. A hand-drawn chart is for behavior with
+When a model-based test or a state exploration writes a trace, a diagram
+or table of behavior is generated from it with rule checks
+(navara-change-explainer, "From a model", which says which tests write
+one), not drawn by hand. A hand-drawn chart is for behavior with
 neither, and each of its transitions is found in the code.
 
 ## A skill

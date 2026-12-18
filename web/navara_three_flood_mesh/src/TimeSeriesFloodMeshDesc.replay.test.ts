@@ -1,7 +1,7 @@
 /**
- * Replays the traces of the url-load lifecycle model (`model/urlLoad.qnt`)
- * against `TimeSeriesFloodMeshDesc` and compares the descriptor's state with
- * the model's after every step.
+ * Random action sequences run on the url-load lifecycle model
+ * (`testing/urlLoad.model.ts`) and on `TimeSeriesFloodMeshDesc`, comparing
+ * the descriptor's state with the model's after every step.
  *
  * Real: the descriptor, its lifecycle state from `BaseDesc`, and series
  * loaded by `loadTimeSeriesFlood`. Mocked: the worker (`loadInWorker`,
@@ -10,17 +10,37 @@
  * creation as `error`, and the shader and geometry helpers of
  * `@navaramap/three`. The model leaves out rendering, the waves, `visible`
  * and every appearance property but `frame` and `colorBy`.
+ *
+ * Faults planted by hand in `TimeSeriesFloodMeshDesc.ts`, each caught by
+ * the replay: `load` emitted after a listener of the progress deleted the
+ * mesh; the worker's core never released; a colorBy naming a missing
+ * property kept at creation; the progress 1 not emitted; no `error` for a
+ * colorBy an update drops; an update given while loading dropped. One more
+ * changes nothing the model sees: the surface created after a delete.
+ *
+ * A deep run sets `FC_SEED` and `FC_NUM_RUNS`.
+ * `NAVARA_EXPLORATION_TRACE=<file.jsonl>` writes every step of the model's
+ * own cases for navara-change-explainer's `statechart.mjs`.
  */
-import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
+import { appendFileSync, writeFileSync } from "node:fs";
 
 import { Color } from "@navaramap/three";
+import fc from "fast-check";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 
 import type { TimeSeriesFloodSeries } from "./series";
 import { createFakeView } from "./testing/fakeView";
 import { loadRow } from "./testing/rowSeries";
+import {
+  type Action,
+  COLOR_BYS,
+  type ColorBy,
+  FRAMES,
+  type Observation,
+  OBSERVATIONS,
+  type State,
+  UrlLoadModel,
+} from "./testing/urlLoad.model";
 import type {
   TimeSeriesFloodColorBy,
   TimeSeriesFloodMeshDesc,
@@ -38,59 +58,54 @@ vi.mock("./loadInWorker", async () => {
   return { loadInWorker: loader.fake.loadInWorker };
 });
 
-const MODEL = resolve(__dirname, "model/urlLoad.qnt");
-const TRACES = resolve(__dirname, "model/urlLoad.dropMissing.jsonl");
-const REGENERATE =
-  "node scripts/quint-traces.mjs web/navara_three_flood_mesh/src/model/urlLoad.qnt " +
-  "--main dropMissing --vars phase,instance,shownColorBy,shownFrame,loads,errors,coreReleases,rejected,reported " +
-  "--seed 7 --traces 300 --steps 15";
-/** Each observation of the model, and whether the traces must reach it. */
-const OBSERVATIONS: Record<string, boolean> = {
-  deletedWhileLoading: true,
-  droppedAtCreation: true,
-  appliedAtCreation: true,
-  tooLarge: true,
-  createdThenDeleted: true,
-  workerDoneBeforeSurface: true,
-  deletedOnComplete: true,
-  workerDoneThenTooLarge: true,
-};
+const SEED = Number(process.env.FC_SEED ?? 7);
+/** Cases of the replay; the model alone runs 20 times as many. */
+const NUM_RUNS = Number(process.env.FC_NUM_RUNS ?? 300);
+const MODEL_RUNS = NUM_RUNS * 20;
+const MAX_STEPS = 30;
+/**
+ * Of every 300 cases, how many must reach each observation. A state reached
+ * by only a few cases of the PR seed is missed by some random seeds of a deep
+ * run.
+ */
+const MIN_CASES_PER_OBSERVATION = 3;
 
-type Step = [string, Record<string, unknown>?, Record<string, unknown>?];
-type State = {
-  phase: string;
-  instance: boolean;
-  shownColorBy: string;
-  shownFrame: number;
-  loads: number;
-  errors: number;
-  coreReleases: number;
-  rejected: number;
-  reported: string;
-};
-
-const readTraces = () => {
-  const [header, ...lines] = readFileSync(TRACES, "utf8")
-    .split("\n")
-    .filter((line) => line !== "");
-  return {
-    header: JSON.parse(header) as {
-      sha256: string;
-      quint: string;
-      backend: string;
-      traces: number;
-      observations: Record<string, number>;
-    },
-    traces: lines.map((line) =>
-      (JSON.parse(line) as (string | Step)[]).map((step): Step =>
-        typeof step === "string" ? [step] : step,
-      ),
-    ),
-  };
-};
+/**
+ * A generated step; one the model does not enable is skipped. The weights
+ * keep every observation reached by at least 3 of 300 cases on 19 of 20
+ * random seeds: updates are common and the actions that end a load early
+ * rare, so that an update given while loading reaches the surface.
+ */
+const action: fc.Arbitrary<Action> = fc.oneof(
+  {
+    weight: 4,
+    arbitrary: fc
+      .boolean()
+      .map((last) => ({ kind: "progress", last }) as const),
+  },
+  {
+    weight: 4,
+    arbitrary: fc
+      .record({ fits: fc.boolean(), deleteOnComplete: fc.boolean() })
+      .map((r) => ({ kind: "done", ...r }) as const),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: "workerFails" } as const) },
+  {
+    weight: 8,
+    arbitrary: fc
+      .record({
+        colorBy: fc.constantFrom(...COLOR_BYS),
+        frame: fc.constantFrom(...FRAMES),
+      })
+      .map((r) => ({ kind: "update", ...r }) as const),
+  },
+  { weight: 1, arbitrary: fc.constant({ kind: "updateSeries" } as const) },
+  { weight: 2, arbitrary: fc.constant({ kind: "delete" } as const) },
+);
+const actions = fc.array(action, { maxLength: MAX_STEPS });
 
 const color = (style: string) => new Color().setStyle(style);
-const COLOR_BYS: Record<string, TimeSeriesFloodColorBy | null> = {
+const COLOR_BY_CONFIGS: Record<ColorBy, TimeSeriesFloodColorBy | null> = {
   NoColor: null,
   Valid: {
     property: "arrival",
@@ -125,6 +140,36 @@ beforeAll(async () => {
   ]);
 });
 
+/** The model's variables the descriptor's state is compared with. */
+type Compared = Pick<
+  State,
+  | "phase"
+  | "instance"
+  | "shownColorBy"
+  | "shownFrame"
+  | "loads"
+  | "errors"
+  | "coreReleases"
+  | "rejected"
+  | "reported"
+>;
+
+/**
+ * The model's state as compared; the surface's colorBy and frame mean
+ * something only while it shows.
+ */
+const expected = (s: State, actual: Compared): Compared => ({
+  phase: s.phase,
+  instance: s.instance,
+  shownColorBy: s.instance ? s.shownColorBy : actual.shownColorBy,
+  shownFrame: s.instance ? s.shownFrame : actual.shownFrame,
+  loads: s.loads,
+  errors: s.errors,
+  coreReleases: s.coreReleases,
+  rejected: s.rejected,
+  reported: s.reported,
+});
+
 /**
  * The progress emitted, as the model's `reported`; `Decreased` when it fell,
  * which the model never holds.
@@ -138,14 +183,19 @@ const reportedOf = (progress: number[]) =>
         ? "Complete"
         : "Partial";
 
+/** The descriptor and what it emitted. */
+const createReal = () => {
+  const { addMesh, cores } = createFakeView(LIMITS);
+  const mesh = addMesh({ url: "/flood.zarr", frame: 0 });
+  const progress: number[] = [];
+  mesh.desc.on("progress", (fraction) => progress.push(fraction));
+  return { mesh, cores, progress, rejected: 0 };
+};
+type Real = ReturnType<typeof createReal>;
+
 /** The descriptor's state, read as the model's variables. */
-const observe = (
-  desc: TimeSeriesFloodMeshDesc,
-  events: { loads: number; errors: unknown[] },
-  cores: { released: number },
-  rejected: number,
-  progress: number[],
-): State => {
+const observe = (real: Real): Compared => {
+  const desc = real.mesh.desc as TimeSeriesFloodMeshDesc;
   const internal = desc as unknown as {
     contents: ({ property: string } | null)[];
     uniforms: { uWaterFrame: { value: number } };
@@ -169,151 +219,230 @@ const observe = (
           ? "Valid"
           : "Missing",
     shownFrame: internal.uniforms.uWaterFrame.value,
-    loads: events.loads,
-    errors: events.errors.length,
-    coreReleases: cores.released,
-    rejected,
-    reported: reportedOf(progress),
+    loads: real.mesh.events.loads,
+    errors: real.mesh.events.errors.length,
+    coreReleases: real.cores.released,
+    rejected: real.rejected,
+    reported: reportedOf(real.progress) as State["reported"],
   };
 };
 
-/** Replays one trace; returns the first step that differs, if any. */
-const replay = async (trace: Step[]) => {
-  const { addMesh, cores } = createFakeView(LIMITS);
-  let mesh: ReturnType<typeof addMesh> | undefined;
-  let rejected = 0;
-  const progress: number[] = [];
-  const model: Partial<State> = {};
-  for (const [i, [action, picks = {}, vars = {}]] of trace.entries()) {
-    const worker = () => loader.fake?.workers[loader.fake.workers.length - 1];
-    switch (action) {
-      case "init":
-        mesh = addMesh({ url: "/flood.zarr", frame: 0 });
-        mesh.desc.on("progress", (fraction) => progress.push(fraction));
-        break;
-      case "progress":
-        // Rising, as the worker's are.
-        worker()?.progress(picks.last ? 1 : 0.5 + progress.length / 100);
-        break;
-      case "done":
-        if (picks.deleteOnComplete) {
-          const desc = mesh?.desc;
-          desc?.on("progress", (fraction) => {
-            if (fraction === 1) desc.onDestroy();
-          });
-        }
-        worker()?.done(picks.fits ? fitting : tooLarge);
-        break;
-      case "workerFails":
-        worker()?.fail(new Error("water_level is missing"));
-        break;
-      case "update":
-        try {
-          mesh?.desc.onUpdateConfig({
-            timeSeriesFlood: {
-              colorBy: COLOR_BYS[picks.c as string],
-              frame: picks.f as number,
-            },
-          });
-        } catch (error) {
-          // The model's updates never throw.
-          return {
-            step: i,
-            action,
-            picks,
-            expected: vars,
-            actual: String(error),
-          };
-        }
-        break;
-      case "updateSeries":
-        try {
-          mesh?.desc.onUpdateConfig({
-            timeSeriesFlood: { series: { ...fitting } },
-          });
-        } catch {
-          rejected++;
-        }
-        break;
-      case "delete":
-        mesh?.desc.onDestroy();
-        break;
-      default:
-        throw new Error(`unknown action ${action}`);
-    }
-    // Lets the worker's result reach the descriptor.
-    await new Promise((resolve) => setImmediate(resolve));
-    Object.assign(model, vars);
-    if (!mesh) throw new Error("the trace does not start with init");
-    const actual = observe(mesh.desc, mesh.events, cores, rejected, progress);
-    // The surface's colorBy and frame mean something only while it shows.
-    const expected = { ...actual, ...model } as State;
-    if (!expected.instance) {
-      expected.shownColorBy = actual.shownColorBy;
-      expected.shownFrame = actual.shownFrame;
-    }
-    if (JSON.stringify(actual) !== JSON.stringify(expected)) {
-      return { step: i, action, picks, expected, actual };
-    }
+/**
+ * Applies an action to the descriptor; an error is a divergence (the
+ * model's updates of colorBy and frame never throw).
+ */
+const apply = (real: Real, action: Action) => {
+  const desc = real.mesh.desc;
+  const worker = loader.fake?.workers[loader.fake.workers.length - 1];
+  switch (action.kind) {
+    case "progress":
+      // Rising, as the worker's are.
+      worker?.progress(action.last ? 1 : 0.5 + real.progress.length / 100);
+      return;
+    case "done":
+      if (action.deleteOnComplete) {
+        desc.on("progress", (fraction) => {
+          if (fraction === 1) desc.onDestroy();
+        });
+      }
+      worker?.done(action.fits ? fitting : tooLarge);
+      return;
+    case "workerFails":
+      worker?.fail(new Error("water_level is missing"));
+      return;
+    case "update":
+      desc.onUpdateConfig({
+        timeSeriesFlood: {
+          colorBy: COLOR_BY_CONFIGS[action.colorBy],
+          frame: action.frame,
+        },
+      });
+      return;
+    case "updateSeries":
+      try {
+        desc.onUpdateConfig({ timeSeriesFlood: { series: { ...fitting } } });
+      } catch {
+        real.rejected++;
+      }
+      return;
+    case "delete":
+      desc.onDestroy();
+      return;
   }
-  return undefined;
+};
+
+const snapshot = (s: State) => ({ ...s });
+let nextCase = 0;
+
+/**
+ * Runs one case on the model, and with `replay` on the descriptor too,
+ * skipping the actions the model does not enable. Throws with the rule
+ * broken or the difference, and the actions taken; returns the
+ * observations reached.
+ */
+const runCase = async (
+  steps: Action[],
+  options: { dropMissingColorBy: boolean; replay: boolean; trace: boolean },
+): Promise<Set<Observation>> => {
+  const model = new UrlLoadModel(options.dropMissingColorBy);
+  const real = options.replay ? createReal() : undefined;
+  const reached = new Set(model.observed());
+  const taken: Action[] = [];
+  const lines: string[] = [];
+  const caseId = nextCase++;
+  const fail = (what: string) =>
+    new Error(`${what}\n  actions: ${JSON.stringify(taken)}`);
+  const compare = () => {
+    if (!real) return;
+    const actual = observe(real);
+    const want = expected(model.state, actual);
+    if (JSON.stringify(actual) !== JSON.stringify(want))
+      throw fail(
+        `expected ${JSON.stringify(want)}, got ${JSON.stringify(actual)}`,
+      );
+  };
+  try {
+    compare();
+    for (const step of steps) {
+      if (!model.enabled(step)) continue;
+      taken.push(step);
+      const from = snapshot(model.state);
+      model.step(step);
+      const broken = model.broken();
+      if (options.trace) {
+        const { kind, ...args } = step;
+        lines.push(
+          JSON.stringify({
+            case: caseId,
+            from,
+            step: kind,
+            ...(Object.keys(args).length ? { args: JSON.stringify(args) } : {}),
+            to: snapshot(model.state),
+            ...(broken ? { broken: [broken] } : {}),
+          }),
+        );
+      }
+      if (broken) throw fail(`the model breaks ${broken}`);
+      if (real) {
+        try {
+          apply(real, step);
+        } catch (error) {
+          throw fail(`the descriptor threw ${String(error)}`);
+        }
+        // Lets the worker's result reach the descriptor.
+        await new Promise((resolve) => setImmediate(resolve));
+        compare();
+      }
+      for (const o of model.observed()) reached.add(o);
+    }
+  } finally {
+    const file = process.env.NAVARA_EXPLORATION_TRACE;
+    if (file && lines.length) appendFileSync(file, lines.join("\n") + "\n");
+  }
+  return reached;
+};
+
+/**
+ * The cases per observation, with an error naming those reached by fewer
+ * than `min` cases.
+ */
+const reachedTooFew = (counts: Map<Observation, number>, min: number) => {
+  const names = Object.keys(OBSERVATIONS) as Observation[];
+  const perObservation = names
+    .map((name) => `${name}=${counts.get(name) ?? 0}`)
+    .join(" ");
+  const unreached = names.filter((name) => (counts.get(name) ?? 0) < min);
+  return { perObservation, unreached };
+};
+
+const tally = (counts: Map<Observation, number>, reached: Set<Observation>) => {
+  for (const o of reached) counts.set(o, (counts.get(o) ?? 0) + 1);
 };
 
 describe("the url-load lifecycle model", () => {
-  const { header, traces } = readTraces();
-
-  it("was generated from the model on disk by the pinned Quint", () => {
-    const model = readFileSync(MODEL, "utf8").replace(/\r\n/g, "\n");
-    const pinned = (
-      JSON.parse(
-        readFileSync(resolve(__dirname, "../../../package.json"), "utf8"),
-      ) as { devDependencies: Record<string, string> }
-    ).devDependencies["@informalsystems/quint"];
-    expect({
-      // Named in a failure, which a stale file causes.
-      regenerate: REGENERATE,
-      sha256: createHash("sha256").update(model).digest("hex"),
-      quint: pinned,
-      backend: "typescript",
-      traces: header.traces,
-    }).toEqual({
-      regenerate: REGENERATE,
-      sha256: header.sha256,
-      quint: header.quint,
-      backend: header.backend,
-      traces: traces.length,
-    });
-  });
-
-  it("reaches every observation it must", () => {
-    expect(Object.keys(header.observations).sort()).toEqual(
-      Object.keys(OBSERVATIONS).sort(),
+  it("keeps its rules on any action sequence, and reaches every observation", async () => {
+    const file = process.env.NAVARA_EXPLORATION_TRACE;
+    if (file) writeFileSync(file, "");
+    const counts = new Map<Observation, number>();
+    await fc.assert(
+      fc.asyncProperty(actions, async (steps) => {
+        tally(
+          counts,
+          await runCase(steps, {
+            dropMissingColorBy: true,
+            replay: false,
+            trace: true,
+          }),
+        );
+      }),
+      { seed: SEED, numRuns: MODEL_RUNS },
     );
-    const unreached = Object.entries(OBSERVATIONS)
-      .filter(
-        ([name, required]) => required && !(header.observations[name] > 0),
-      )
-      .map(([name]) => name);
+    const min = Math.max(
+      1,
+      Math.floor((MIN_CASES_PER_OBSERVATION * MODEL_RUNS) / 300),
+    );
+    const { perObservation, unreached } = reachedTooFew(counts, min);
+    console.log(`model: ${MODEL_RUNS} cases; ${perObservation}`);
     expect(unreached).toEqual([]);
   });
 
+  it("breaks neverBlank in the design that throws on a colorBy naming a missing property", async () => {
+    const failure: unknown = await fc
+      .assert(
+        fc.asyncProperty(actions, async (steps) => {
+          await runCase(steps, {
+            dropMissingColorBy: false,
+            replay: false,
+            trace: false,
+          });
+        }),
+        { seed: SEED, numRuns: MODEL_RUNS },
+      )
+      .then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+    // fast-check reports the property's own error as the cause.
+    expect(String((failure as { cause?: unknown } | undefined)?.cause)).toMatch(
+      /the model breaks neverBlank/,
+    );
+  });
+
+  it("fails the reachability check below the minimum", () => {
+    const names = Object.keys(OBSERVATIONS) as Observation[];
+    const atMinimum = new Map(names.map((name) => [name, 3]));
+    expect(reachedTooFew(atMinimum, 3).unreached).toEqual([]);
+    for (const name of names) {
+      const counts = new Map(atMinimum).set(name, 2);
+      expect(reachedTooFew(counts, 3).unreached).toEqual([name]);
+    }
+  });
+
   it(
-    "holds for the descriptor after every step of every trace",
-    { timeout: 60_000 },
+    "holds for the descriptor after every step of every case",
+    { timeout: 120_000 },
     async () => {
-      const divergent = [];
-      for (const [line, trace] of traces.entries()) {
-        const difference = await replay(trace);
-        if (difference) divergent.push({ line: line + 2, ...difference });
-      }
-      const shortest = divergent.sort((a, b) => a.step - b.step)[0];
-      expect(
-        shortest &&
-          `${divergent.length} traces diverge; the shortest, line ${shortest.line} of ` +
-            `${TRACES}, at step ${shortest.step} (${shortest.action} ` +
-            `${JSON.stringify(shortest.picks)}): expected ${JSON.stringify(shortest.expected)}, ` +
-            `got ${JSON.stringify(shortest.actual)}`,
-      ).toBeUndefined();
+      const counts = new Map<Observation, number>();
+      await fc.assert(
+        fc.asyncProperty(actions, async (steps) => {
+          tally(
+            counts,
+            await runCase(steps, {
+              dropMissingColorBy: true,
+              replay: true,
+              trace: false,
+            }),
+          );
+        }),
+        { seed: SEED, numRuns: NUM_RUNS },
+      );
+      const min = Math.max(
+        1,
+        Math.floor((MIN_CASES_PER_OBSERVATION * NUM_RUNS) / 300),
+      );
+      const { perObservation, unreached } = reachedTooFew(counts, min);
+      console.log(`replay: ${NUM_RUNS} cases; ${perObservation}`);
+      expect(unreached).toEqual([]);
     },
   );
 });

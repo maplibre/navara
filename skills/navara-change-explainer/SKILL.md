@@ -251,30 +251,27 @@ Draw what the reader sees, following the
 
 ### From a model
 
-When the change has a Quint model, or a proptest state exploration that
-writes a trace, generate the chart from its state graph with
+When the change has a model-based test or a state exploration that writes
+a trace, generate the chart from its state graph with
 [scripts/statechart.mjs](scripts/statechart.mjs) and a view; do not draw it.
 
 ```bash
-node skills/navara-change-explainer/scripts/statechart.mjs model.qnt \
-  --main=<module> --view=view.mjs --invariant='<name>=<quint expression>' --out=<dir>
 NAVARA_EXPLORATION_TRACE=<dir>/steps.jsonl cargo test -p navara_cesium3dtiles lifecycle_tests
 node skills/navara-change-explainer/scripts/statechart.mjs <dir>/steps.jsonl \
   --view=view.mjs --out=<dir>
 ```
 
-It samples the model (`--traces`, `--max-steps`, `--seed`) or reads ITF
-traces or exploration JSONL (`{"case","from","step","args","to","broken"}`
-per step), and writes `chart.mmd` and `report.md`.
+It reads the JSONL steps (`{"case","from","step","args","to","broken"}` per
+step) and writes `chart.mmd` and `report.md`.
 
-An exploration writes the JSONL to the path `NAVARA_EXPLORATION_TRACE`
-names only when its code reads the variable, which
-`rg -l NAVARA_EXPLORATION_TRACE crates` lists (the 3D Tiles lifecycle
-exploration, `crates/navara_cesium3dtiles/src/lifecycle_tests/`). Give the
-path absolute, in an existing directory: cargo runs the test in the
-crate's directory. For an exploration that writes no trace, draw the chart
-as [Without a model](#without-a-model) says, each transition found in the
-exploration's steps or the code.
+A test writes the JSONL to the path `NAVARA_EXPLORATION_TRACE` names only
+when its code reads the variable, which `rg -l NAVARA_EXPLORATION_TRACE
+crates web --glob '!node_modules'` lists (the 3D Tiles lifecycle
+exploration, the vector tile hand-over model and the flood url-load model).
+Give the path absolute, in an existing directory: cargo and vitest run the
+test in the package's directory. For a test that writes no trace, draw the
+chart as [Without a model](#without-a-model) says, each transition found in
+the test's steps or the code.
 
 - The view exports `state(vars)`: a label, an array for a path of parent
   states, or an object of region to label for parallel regions; and
@@ -292,13 +289,10 @@ exploration's steps or the code.
   in different groups, there are more than `--max-arrows` (20) arrows, or the
   generated chart has a keyword ID or a `{`, `}` or `;` (the view's `title`
   included). Fix the view until it exits with 0.
-- Check an invariant in the scope of the chart: a chart of one entity takes
-  the one-entity form of a global invariant (`--invariant name=expr`).
 - An exploration marks only the checks that failed; a masked known bug is not
   broken, so show it with `group`.
-- The runs are samples. A Quint run ends when the step is disabled for its
-  random picks, so read the average run length in the report: an arrow
-  missing from the chart may only be unsampled.
+- The runs are samples, so read the average run length in the report: an
+  arrow missing from the chart may only be unsampled.
 - A state no sampled step leaves, other than an intended end, is a point
   to fix, or an open question when it may be intended.
 - Replay every bug path of the report against the code as a test, or point to

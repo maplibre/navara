@@ -23,7 +23,7 @@ and each stage narrows what the next one has to run.
 | --- | --- | --- |
 | What | Formats and algorithms defined outside Navara (3D Tiles, glTF, CZML, MapLibre Style Spec, WGS84 geodesy, …) | Navara's design (traversal, resource release, `idle`, evaluation, quality presets, budgets, …) |
 | Status | **Followed.** Navara cannot change it | **A hypothesis** the implementation is built on; verified and improved |
-| Specification and oracle | Spec text, official sample corpora, reference implementations | Its tests and models: unit and property tests, state explorations and their expectation models, Quint models with their replay tests |
+| Specification and oracle | Spec text, official sample corpora, reference implementations | Its tests and models: unit and property tests, state explorations and their expectation models, model-based tests |
 | A failing test means | A bug, unless the support table documents the deviation | A bug **or** a wrong expectation: decide which, with the user when the expectation changes |
 | Deviations live in | The support tables (`docs/src/content/docs/**`; how to write them: the supported-maplibre-status skill) | The test itself: a relaxed expectation says why and when to restore it |
 
@@ -143,13 +143,13 @@ it `n/a: <reason>`; do not drop it silently.
    - the code exists but has no exploration test → plan one as the tier-1
      test ([references/state-exploration.md](references/state-exploration.md)),
      starting from the rules this change touches;
-   - no code yet, or design alternatives to compare → a throwaway Quint
-     model with the rules as invariants →
-     [references/plan-check.md](references/plan-check.md);
+   - no code yet, or design alternatives to compare → a throwaway model
+     run as a fast-check property, with the rules checked after every
+     step → [references/plan-check.md](references/plan-check.md);
    - the rules are a small state machine whose outcome depends on the
-     order of events (a hand-over, a lifecycle) → a Quint model whose
-     traces replay against the real systems →
-     [references/model-replay.md](references/model-replay.md). The model
+     order of events (a hand-over, a lifecycle) → a model in the code's
+     language, replayed with it against the real systems →
+     [references/model-based.md](references/model-based.md). The model
      covers the ordering of events over a small state; the exploration
      covers geometry, budget and failures together, so a subsystem can
      have both.
@@ -166,9 +166,11 @@ it `n/a: <reason>`; do not drop it silently.
 
 ### 3. Implement with tier-0 tests
 
-- Write the property or unit test before the code when the criterion admits
-  one. For a fix, watch it fail on the unfixed code first: a test never seen
-  failing proves nothing. Keep the failing assertion line for the report.
+- Write the test before the code when the criterion admits one: a property
+  when an oracle independent of the implementation exists, examples when
+  only known answers do (test-selection.md, "Property first"). For a fix,
+  watch it fail on the unfixed code first: a test never seen failing
+  proves nothing. Keep the failing assertion line for the report.
 - Bring in only the tests that cover the criteria. A test file from another
   branch or worktree is ported in part; the rest is out of scope.
 - A narrower test than the approved plan (a smaller input range, a tier
@@ -322,7 +324,7 @@ Details (test metadata, tiers, from discovery to regression test, flakiness):
 
 | Thought                                                      | Rule                                                                                       |
 | ------------------------------------------------------------ | ------------------------------------------------------------------------------------------ |
-| "The design is simple; a model is overkill."                 | Stage 2's criteria decide, not the size of the diff. Extending the exploration test or a 60-line Quint model takes minutes. |
+| "The design is simple; a model is overkill."                 | Stage 2's criteria decide, not the size of the diff. Extending the exploration test or a 100-line model property takes minutes. |
 | "Run everything again to be safe."                           | Rerun what the edits since the last pass can affect; the same seed on the same code gives no new information. |
 | "The standard-spec test is too strict; relax the expectation." | Change the code, or document the deviation in the support table in the same change.        |
 | "Tests passed." (none ran, or the wrong package ran)         | Report the count. Zero is a failure.                                                        |
@@ -335,10 +337,10 @@ Details (test metadata, tiers, from discovery to regression test, flakiness):
 
 - [iteration.md](references/iteration.md) — the edit / change / final / deep loops, rerun rules and seeds; read before stage 3.
 - [test-selection.md](references/test-selection.md) — code characteristic → test kind; read when writing the test plan.
-- [plan-check.md](references/plan-check.md) — Quint at plan time; read when stage 2's criteria hold.
-- [model-replay.md](references/model-replay.md) — a Quint model's traces replayed against the real systems; read when stage 2 chooses it.
+- [plan-check.md](references/plan-check.md) — a model property at plan time; read when stage 2's criteria hold.
+- [model-based.md](references/model-based.md) — a model replayed against the real systems; read when stage 2 chooses it.
 - [state-exploration.md](references/state-exploration.md) — headless exploration of real systems; read when writing tier 1.
 - [test-management.md](references/test-management.md) — test metadata, tiers, regression flow, flakiness.
 - [verify-pages.md](references/verify-pages.md) — choosing the pages to check (`pnpm pages:for`), pick checks, probe pages.
 - [spec-sources.md](references/spec-sources.md) — where each standard's text, corpus and reference implementation live; grows with the specs changes touch.
-- [examples/tiles3d_lifecycle.qnt](references/examples/tiles3d_lifecycle.qnt) — a plan-time model comparing three designs.
+- [examples/tiles3d_lifecycle.test.mjs](references/examples/tiles3d_lifecycle.test.mjs) — a plan-time model comparing three designs.

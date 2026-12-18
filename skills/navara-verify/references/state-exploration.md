@@ -133,8 +133,7 @@ JS, job dispatch with abort, drape-source hand-over, deferred feature adds.
    masked run replays it.
 7. **Each invariant states its rule** in the exploration's doc comment,
    relaxations and their reasons included; its failure message starts
-   with its name, the plan's Quint invariant's when one exists (camelCase
-   there, plan-check.md).
+   with its name, the plan's model rule's when one exists (plan-check.md).
 8. **Each invariant is seen failing once:** on the unfixed code, with a
    known bug unmasked, or on a planted fault (test-management.md,
    "Checking the checks"). An invariant that nothing makes fail may be
@@ -154,7 +153,8 @@ hold. Use it for the properties and explorations of TypeScript code
   "broken" }`) and apply them yourself in `fc.property`, so a
   counterexample prints as a list that can be pasted into a test.
   `fc.commands` with `fc.modelRun` fits a small pure model only, as
-  `proptest-state-machine` does.
+  `proptest-state-machine` does; a model replayed against the real code is
+  model-based.md.
 - **Fix the seed and the run count unless the environment sets them:**
   `seed: Number(process.env.FC_SEED ?? PR_SEED)`,
   `numRuns: Number(process.env.FC_NUM_RUNS ?? 128)`. A deep run sets

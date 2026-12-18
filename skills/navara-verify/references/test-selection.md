@@ -27,8 +27,22 @@ says which oracle the test uses (SKILL.md "Two kinds of specification").
 | moves work in or out of the frame, or changes GPU synchronization | own: cost within the A/A floor | Wall time and CDP metrics, alternating A/B at least 3 rounds, confirmed on a device. The engine's self-reported timings can point the wrong way. |
 | patches the source of three's shaders (an `onBeforeCompile` hook, `createReplacer`, a `MaterialEnhancer`, code inserted next to a chunk) | own: every shader it may meet is patched or refused as intended, and reads what the patch hands it | Run the patch over every `ShaderLib` shader it may meet, listed from `ShaderLib` itself so that a new three entry is tested too, both as three ships them and after `overrideMaterialsForMRT` (in a test file of its own: it patches the global `ShaderLib`). Assert that each is accepted or refused as intended, that the code the patch leaves alone stays byte for byte, and, with the `#include`s expanded from `ShaderChunk` as three does (`resolveIncludes` in `web/navara_three/src/test-utils/threeShader.ts`), that what the patch relies on holds: an anchor found once, a name read only where the patch has set it. Snapshot the expanded lines it relies on, so that a three update fails the test and a person reads the diff before updating it. String tests cannot see a program that fails to compile or draws in the wrong place, so then, in a browser test ("GPU checks in Vitest browser mode"), compile every patched material under each define the patch selects, G-buffer layout and depth mode, the depth material its shadow is drawn with included, and read back each number the patch claims (a precision far from the origin) against a control that must fail; and from a probe page, draw them with the engine running and compare where each draws with a place computed from the page's data. Reference: `web/navara_three/src/mesh/instanceMotion.shaderLib.test.ts`, `web/navara_three/src/mesh/instanceMotion.browser.test.ts` and `web/navara_three/example/pages/debug/motion-shaders/probeCheck.mjs`. |
 | changes how a shader or effect looks or how fast it runs | own: each `quality` level names its loss | The quality/speed sweep and comparison sheets (navara-shader-quality). |
-| follows rules that form a small state machine whose outcome depends on the order of events (a hand-over, a lifecycle) | own | A Quint model whose traces replay against the real systems ([model-replay.md](model-replay.md)). |
-| is a protocol or concurrent design with no code yet                                         | own                                                     | A Quint model at plan time ([plan-check.md](plan-check.md)).                                                                                                    |
+| follows rules that form a small state machine whose outcome depends on the order of events (a hand-over, a lifecycle) | own | A model in the code's language replayed against the real systems ([model-based.md](model-based.md)). |
+| is a protocol or concurrent design with no code yet | own | A model property at plan time ([plan-check.md](plan-check.md)). |
+
+## Property first
+
+A unit test is a property when an oracle independent of the implementation
+exists: an identity (a round trip, a conservation law, an endpoint), a
+model, two paths that must agree, or the same result with and without an
+optimization. Write examples when the only oracle is known answers: the
+spec's own examples, a reference implementation's test vectors, values
+another tool computes. Next to a property, examples pin what generation
+rarely reaches (singular points, the boundary of a range) and each shrunk
+counterexample it found, as a named test. A property whose expectation
+recomputes the result the way the implementation does is no oracle, since
+it shares the implementation's bugs: write examples instead ("When these
+tests do not help").
 
 ## Readback checks
 

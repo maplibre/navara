@@ -1,39 +1,19 @@
-// Generates a Mermaid statechart from the state graph of a checked model: a
-// Quint model sampled with `quint run`, ITF traces, or the JSONL steps of a
-// Rust proptest exploration. A view module maps model states and steps to
-// reader-facing labels; the tool merges, checks and reports.
+// Generates a Mermaid statechart from the state graph of a checked model:
+// the JSONL steps of a model-based test or a state exploration. A view
+// module maps model states and steps to reader-facing labels; the tool
+// merges, checks and reports.
 //
-//   node statechart.mjs <model.qnt --main=<module> | traces.itf.json... |
-//     steps.jsonl...> --view=<view.mjs> [--out=<dir>]
-//     [--invariant=<name>[=<quint expression>]]... [--traces=1000]
-//     [--max-steps=30] [--max-samples=<n>] [--seed=<n>] [--init=init]
-//     [--step=step] [--max-arrows=20] [--quint=<command>]
-//
-// A model is sampled with the `@informalsystems/quint` the root package.json
-// pins (installed by `pnpm install`), on its typescript backend; `--quint`
-// names another command, its words split on spaces.
+//   node statechart.mjs <steps.jsonl>... --view=<view.mjs> [--out=<dir>]
+//     [--max-arrows=20]
 //
 // Writes <out>/chart.mmd and <out>/report.md. Exits with 0 when every rule
 // check passes, 1 when one fails, 2 on a usage or tool error.
 //
 // ref: https://github.com/cursor/plugins/tree/main/pstack/skills/statechart
-import {
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  realpathSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { dirname, join, relative, resolve } from "node:path";
+import { mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
-
-import { installedQuint, runQuint as runQuintCommand, ToolError } from "../../../scripts/quint-traces.mjs";
-
-const BROKEN_VAR = "statechartBroken";
 
 /** An error in the input or the view, reported with exit code 2. */
 export class UsageError extends Error {}
@@ -146,19 +126,10 @@ export function lintMermaid(text) {
 
 // ---------------------------------------------------------------- inputs
 
-/** A JSON text with object keys sorted, sets and maps in a fixed order. */
+/** A JSON text with object keys sorted. */
 function canonical(value) {
   if (Array.isArray(value)) return `[${value.map(canonical).join(",")}]`;
   if (value && typeof value === "object") {
-    if (value["#set"]) {
-      return `{"#set":[${value["#set"].map(canonical).sort().join(",")}]}`;
-    }
-    if (value["#map"]) {
-      const entries = value["#map"].map(
-        ([k, v]) => `[${canonical(k)},${canonical(v)}]`,
-      );
-      return `{"#map":[${entries.sort().join(",")}]}`;
-    }
     const keys = Object.keys(value).sort();
     return `{${keys.map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(",")}}`;
   }
@@ -166,93 +137,7 @@ function canonical(value) {
 }
 
 /**
- * An ITF value as JS: big integers as numbers (BigInt when unsafe), sets as
- * `Set`, maps as `Map`, tuples as arrays, a variant without payload as its
- * tag and one with a payload as `{ tag, value }`.
- */
-export function decodeItf(value) {
-  if (Array.isArray(value)) return value.map(decodeItf);
-  if (!value || typeof value !== "object") return value;
-  if ("#bigint" in value) {
-    const big = BigInt(value["#bigint"]);
-    return big >= Number.MIN_SAFE_INTEGER && big <= Number.MAX_SAFE_INTEGER
-      ? Number(big)
-      : big;
-  }
-  if ("#set" in value) return new Set(value["#set"].map(decodeItf));
-  if ("#map" in value) {
-    return new Map(value["#map"].map(([k, v]) => [decodeItf(k), decodeItf(v)]));
-  }
-  if ("#tup" in value) return value["#tup"].map(decodeItf);
-  const keys = Object.keys(value);
-  if (keys.length === 2 && "tag" in value && "value" in value) {
-    const payload = value.value;
-    if (payload && Array.isArray(payload["#tup"]) && payload["#tup"].length === 0) {
-      return value.tag;
-    }
-    return { tag: value.tag, value: decodeItf(payload) };
-  }
-  const record = {};
-  for (const k of keys) record[k] = decodeItf(value[k]);
-  return record;
-}
-
-/** The nondeterministic picks of an ITF state, `None` left out. */
-function decodePicks(raw) {
-  const picks = {};
-  for (const [name, value] of Object.entries(raw ?? {})) {
-    if (value?.tag === "Some") picks[name] = decodeItf(value.value);
-  }
-  return picks;
-}
-
-/**
- * Runs from ITF trace objects. A state's broken invariants come from the
- * `statechartBroken` variable of the next state (see `runQuint`); without it
- * only the last state of a violating trace is known to break one.
- */
-export function runsFromItf(traces, invariantNames = []) {
-  const runs = [];
-  const nameOf = (i) => invariantNames[i] ?? `invariant ${i}`;
-  for (const [t, trace] of traces.entries()) {
-    const varNames = [];
-    for (const name of trace.vars) {
-      if (!name.startsWith("mbt::") && name !== BROKEN_VAR && !varNames.includes(name)) {
-        varNames.push(name);
-      }
-    }
-    const tracked = trace.vars.includes(BROKEN_VAR);
-    const states = [];
-    const steps = [];
-    for (const [i, raw] of trace.states.entries()) {
-      const vars = {};
-      const keyParts = [];
-      for (const name of varNames) {
-        const short = name.split("::").at(-1);
-        vars[short] = decodeItf(raw[name]);
-        keyParts.push(`${JSON.stringify(short)}:${canonical(raw[name])}`);
-      }
-      states.push({ vars, key: `{${keyParts.join(",")}}`, broken: tracked ? null : [] });
-      if (tracked && i > 0) {
-        states[i - 1].broken = [...decodeItf(raw[BROKEN_VAR])].sort().map(nameOf);
-      }
-      if (i > 0) {
-        steps.push({
-          action: raw["mbt::actionTaken"] ?? "step",
-          picks: decodePicks(raw["mbt::nondetPicks"]),
-        });
-      }
-    }
-    if (!tracked && trace["#meta"]?.status === "violation" && states.length) {
-      states.at(-1).broken = invariantNames.length ? [...invariantNames] : ["violation"];
-    }
-    runs.push({ name: `trace ${t}`, states, steps });
-  }
-  return runs;
-}
-
-/**
- * Runs from JSONL exploration lines `{"case","from","step","to"}` with
+ * Runs from JSONL lines `{"case","from","step","to"}` with
  * optional `"args"` (the step's arguments) and `"broken"` (the invariants the
  * `to` state breaks). A case is one run; each line is one step.
  */
@@ -301,142 +186,6 @@ export function runsFromJsonl(text) {
     }
   }
   return runs;
-}
-
-/** The index of the `}` closing the `{` at `open`, skipping comments and strings. */
-function matchBrace(text, open) {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i];
-    if (c === "/" && text[i + 1] === "/") i = text.indexOf("\n", i) - 1;
-    else if (c === "/" && text[i + 1] === "*") {
-      const end = text.indexOf("*/", i + 2);
-      if (end < 0) throw new UsageError("unclosed /* comment in the Quint model");
-      i = end + 1;
-    } else if (c === '"') i = text.indexOf('"', i + 1);
-    else if (c === "{") depth++;
-    else if (c === "}" && --depth === 0) return i;
-    if (i < 0) break;
-  }
-  throw new UsageError("unbalanced braces in the Quint model");
-}
-
-/**
- * The model text with a `statechartBroken` variable in module `opts.main`
- * that records which of `opts.invariants` the previous state breaks, and
- * `statechartInit` / `statechartStep` actions that keep it. `movePath`
- * rewrites relative import paths for the copy's location.
- */
-export function instrumentQuint(text, opts, movePath = (path) => path) {
-  const copy = text.replace(/from\s+"(\.[^"]*)"/g, (_, path) => `from "${movePath(path)}"`);
-  const head = new RegExp(`\\bmodule\\s+${opts.main}\\s*\\{`).exec(copy);
-  if (!head) throw new UsageError(`no module ${opts.main} in the Quint model`);
-  const close = matchBrace(copy, head.index + head[0].length - 1);
-  const conditions = opts.invariants.map((e, i) => `(statechartIndex == ${i} and not(${e}))`);
-  const broken = conditions.length
-    ? `Set(${opts.invariants.map((_, i) => i).join(", ")}).filter(statechartIndex => ${conditions.join(" or ")})`
-    : "Set()";
-  const wrapper = `
-  var ${BROKEN_VAR}: Set[int]
-  action statechartInit = all { ${opts.init}, ${BROKEN_VAR}' = Set() }
-  action statechartStep = all { ${opts.step}, ${BROKEN_VAR}' = ${broken} }
-`;
-  return copy.slice(0, close) + wrapper + copy.slice(close);
-}
-
-/**
- * The `run(args)` of the Quint to sample with: `command` (words split on
- * spaces) when given, else the one the package.json under `root` pins,
- * installed there. Either runs with colour off.
- */
-export function quintRunner(command, root) {
-  if (command !== undefined) {
-    const words = command.split(/\s+/).filter(Boolean);
-    return (args) => runQuintCommand(args, words);
-  }
-  try {
-    return installedQuint(root).run;
-  } catch (error) {
-    if (error instanceof ToolError) throw new UsageError(error.message);
-    throw error;
-  }
-}
-
-/**
- * Samples `opts.traces` traces of a Quint model, instrumented by
- * `instrumentQuint` so that every state is checked against the invariants,
- * not only the first violation. `opts.quint` is a `quintRunner`.
- */
-export function runQuint(model, opts) {
-  const tmp = mkdtempSync(join(tmpdir(), "statechart-"));
-  try {
-    const modelDir = dirname(resolve(model));
-    const copy = instrumentQuint(readFileSync(model, "utf8"), opts, (path) => {
-      const moved = relative(tmp, resolve(modelDir, path));
-      return moved.startsWith(".") ? moved : `./${moved}`;
-    });
-    const file = join(tmp, "model.qnt");
-    writeFileSync(file, copy);
-    const args = [
-      "run",
-      file,
-      // The default rust backend downloads an evaluator binary unchecked.
-      "--backend=typescript",
-      `--main=${opts.main}`,
-      "--init=statechartInit",
-      "--step=statechartStep",
-      "--no-invariant",
-      "--mbt",
-      `--out-itf=${join(tmp, "t_{seq}.itf.json")}`,
-      `--n-traces=${opts.traces}`,
-      `--max-samples=${Math.max(opts.traces, opts.maxSamples ?? 0)}`,
-      // One step more, as the last state is evaluated by no later one.
-      `--max-steps=${opts.maxSteps + 1}`,
-      "--verbosity=1",
-    ];
-    if (opts.seed !== undefined) args.push(`--seed=${opts.seed}`);
-    let result;
-    try {
-      result = opts.quint(args);
-    } catch (error) {
-      if (error instanceof ToolError) throw new UsageError(error.message);
-      throw error;
-    }
-    if (result.status !== 0) {
-      throw new UsageError(`quint failed (${result.status}):\n${result.stdout ?? ""}${result.stderr ?? ""}`);
-    }
-    const traces = [];
-    for (const name of readdirSync(tmp).sort()) {
-      if (name.endsWith(".itf.json")) {
-        traces.push(JSON.parse(readFileSync(join(tmp, name), "utf8")));
-      }
-    }
-    return runsFromItf(traces, opts.invariantNames);
-  } finally {
-    rmSync(tmp, { recursive: true, force: true });
-  }
-}
-
-/**
- * Fills each state left unevaluated (`broken === null`) from another sample
- * of the same model state; drops a trailing one no sample evaluated.
- */
-export function settleUnevaluated(runs) {
-  const known = new Map();
-  for (const run of runs) {
-    for (const s of run.states) if (s.broken) known.set(s.key, s.broken);
-  }
-  let dropped = 0;
-  for (const run of runs) {
-    for (const s of run.states) if (!s.broken && known.has(s.key)) s.broken = known.get(s.key);
-    while (run.states.length > 1 && !run.states.at(-1).broken) {
-      run.states.pop();
-      run.steps.pop();
-      dropped++;
-    }
-    for (const s of run.states) s.broken ??= [];
-  }
-  return dropped;
 }
 
 // ---------------------------------------------------------------- chart
@@ -705,7 +454,6 @@ export function buildChart(runs, view, opts = {}) {
     steps: totalSteps,
     modelStates: modelStates.size,
     transitions: transitions.size,
-    dropped: opts.dropped ?? 0,
     meanLength: totalSteps / runs.length,
     maxLength: Math.max(...runs.map((r) => r.steps.length)),
   };
@@ -905,9 +653,6 @@ function renderReport(ctx) {
       `model states, ${stats.transitions} distinct transitions. The runs are samples, not ` +
       "every reachable state: a missing arrow may only be unsampled.",
   );
-  if (stats.dropped) {
-    out.push("", `${stats.dropped} trailing states no sample evaluated against the invariants were left out.`);
-  }
   out.push("", "## Rule checks", "");
   for (const c of checks) {
     out.push(`- ${c.failures.length ? "FAIL" : "ok"} **${c.name}**: ${c.rule}`);
@@ -971,10 +716,7 @@ function renderReport(ctx) {
 // ---------------------------------------------------------------- CLI
 
 const USAGE =
-  "usage: statechart.mjs <model.qnt --main=<module> | traces.itf.json... | steps.jsonl...> " +
-  "--view=<view.mjs> [--out=<dir>] [--invariant=<name>[=<expression>]]... [--traces=1000] " +
-  "[--max-steps=30] [--max-samples=<n>] [--seed=<n>] [--init=init] [--step=step] " +
-  "[--max-arrows=20] [--quint=<command>]";
+  "usage: statechart.mjs <steps.jsonl>... --view=<view.mjs> [--out=<dir>] [--max-arrows=20]";
 
 /** The value of a count option, which must be a positive integer. */
 function countOption(values, name) {
@@ -993,67 +735,25 @@ export async function main(argv) {
     options: {
       view: { type: "string" },
       out: { type: "string", default: "." },
-      main: { type: "string" },
-      invariant: { type: "string", multiple: true, default: [] },
-      traces: { type: "string", default: "1000" },
-      "max-steps": { type: "string", default: "30" },
-      "max-samples": { type: "string" },
-      seed: { type: "string" },
-      init: { type: "string", default: "init" },
-      step: { type: "string", default: "step" },
       "max-arrows": { type: "string", default: "20" },
-      quint: { type: "string" },
     },
   });
   if (!values.view || positionals.length === 0) throw new UsageError(USAGE);
   const counts = {};
-  for (const name of ["traces", "max-steps", "max-samples", "max-arrows"]) {
+  for (const name of ["max-arrows"]) {
     counts[name] = countOption(values, name);
   }
   const mod = await import(pathToFileURL(resolve(values.view)).href);
   const view = mod.default ?? mod;
   let runs = [];
-  let dropped = 0;
-  const kinds = new Set();
-  // `<name>=<expression>` names an expression; a bare name is its own name.
-  const invariants = values.invariant.map((text) => {
-    const m = /^([A-Za-z][\w-]*)=(?!=)(.*)$/s.exec(text);
-    return m ? [m[1], m[2]] : [text, text];
-  });
-  const itf = [];
   for (const file of positionals) {
-    if (file.endsWith(".qnt")) {
-      if (!values.main) throw new UsageError("a Quint model needs --main=<module>");
-      kinds.add("quint");
-      runs.push(
-        ...runQuint(file, {
-          main: values.main,
-          invariants: invariants.map(([, e]) => e),
-          invariantNames: invariants.map(([n]) => n),
-          traces: counts.traces,
-          maxSteps: counts["max-steps"],
-          maxSamples: counts["max-samples"],
-          seed: values.seed,
-          init: values.init,
-          step: values.step,
-          quint: quintRunner(values.quint),
-        }),
-      );
-    } else if (file.endsWith(".jsonl")) {
-      kinds.add("jsonl");
-      runs.push(...runsFromJsonl(readFileSync(file, "utf8")));
-    } else {
-      kinds.add("itf");
-      itf.push(JSON.parse(readFileSync(file, "utf8")));
-    }
+    if (!file.endsWith(".jsonl")) throw new UsageError(`${file}: not a .jsonl file\n${USAGE}`);
+    runs.push(...runsFromJsonl(readFileSync(file, "utf8")));
   }
-  if (itf.length) runs.push(...runsFromItf(itf, invariants.map(([n]) => n)));
-  if (kinds.has("quint") || kinds.has("itf")) dropped = settleUnevaluated(runs);
   runs = runs.filter((r) => r.states.length > 0);
   if (!runs.length) throw new UsageError("no states in the input");
   const result = buildChart(runs, view, {
     maxArrows: counts["max-arrows"],
-    dropped,
     source: positionals.join(", "),
   });
   mkdirSync(values.out, { recursive: true });

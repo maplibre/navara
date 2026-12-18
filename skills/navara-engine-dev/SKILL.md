@@ -92,6 +92,13 @@ named exports.
   class owns the data, add one beside the subsystem, so it is read and
   unit-tested without a view. Code already in `ThreeView` is moved out on
   the terms the rule above sets for logic already in TypeScript.
+- **Each side of the WASM boundary decides from what crosses it.** Rust
+  decides from the events and reports the frontend sends; a frontend
+  class acts on the events and values the engine hands it. Neither infers
+  the other's state from bookkeeping of its own, so each side is tested
+  alone with the messages as its input, and only the crossing itself needs
+  a page or integration check (navara-verify
+  `references/test-selection.md`, the row on state set on one side).
 - **Design for how many objects a path touches, and how large each is.**
   Before writing a loop, a copy or a serialization, name what it iterates
   and how often it runs (per frame, per update, per load). Features are

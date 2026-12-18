@@ -22,6 +22,16 @@
 //                                              opt-out per path root ...
 //   no crate name accepted                     exits 2 when there is no crate
 //                                              name to check
+//   a TS model's import, type import, re-export, dynamic import or require
+//     of the implementation accepted, an import of a `.model.mjs` file
+//     accepted                                 oracle-independent rejects an
+//                                              engine import
+//   fast-check, a model by `./b.model` or `../c/c.model.ts`, or a
+//     commented-out import flagged in a TS model
+//                                              passes a repository that ...
+//   the opt-out ignored in a TS model, accepted without a reason, or not
+//     read for a specifier with a dot          oracle-independent takes an
+//                                              opt-out per path root ...
 // oracle-has-reference
 //   index.ts or a test helper taken as an oracle module, the reference test
 //     ignored, the opt-out ignored, oracle modules not counted
@@ -58,18 +68,18 @@
 //                                              spec-header reads only the
 //                                              tests the change adds
 // the list of existing tests the change alters
-//   removed lines not recorded, added lines recorded, a `.qnt` change or a
-//     trace not listed, a `.jsonl` without a model taken as a trace, code
+//   removed lines not recorded, added lines recorded, a TS model's lines
+//     not listed (not test code, or not a model), a `.jsonl` listed, code
 //     outside tests, an import or check-harness's own test listed, an
 //     attribute above a test or a line that starts a function not named by
 //     it, every unnamed line listed, comment lines listed (in tests or in a
-//     Quint model), every function listed (helpers too), a test attribute,
+//     TS model), every function listed (helpers too), a test attribute,
 //     an assertion or a returned `Err` not read as an expectation, an
 //     expectation model's functions or its lines outside them not listed,
 //     a TS assertion outside a test not listed, a suite's own lines
 //     listed, describe titles left out, a renamed file
-//     listed under its old path, a deleted file not listed, a Quint
-//     definition not named, old line numbers off by one, `-M`, `--text` or
+//     listed under its old path, a deleted file not listed, old line
+//     numbers off by one, `-M`, `--text` or
 //     the plain-diff options dropped, the list printed on stdout or failing
 //     the run                                  lists the existing tests and
 //                                              models the change alters ...
@@ -123,6 +133,9 @@
 //   the guard on changed TS tests that hold nothing countable dropped
 //                                              test-floor exits 2 when the
 //                                              changed ...
+//   a TS model counted as a TS test (a change to one alone exits 2)
+//                                              test-floor passes a change
+//                                              to a TS model alone ...
 //   its own test counted (a change to it alone exits 2), the note dropped
 //                                              test-floor does not count its
 //                                              own test ...
@@ -222,9 +235,11 @@ function runWith(root, env, ...args) {
 
 test("passes a repository that follows the conventions, near misses included", () => {
   const { root } = repo({
-    "a.rs": "proptest! {\n    /// Every tile decodes to what was encoded.\n    #[test]\n    fn round_trip(t in tiles()) {}\n}\n",
+    "a.rs":
+      "proptest! {\n    /// Every tile decodes to what was encoded.\n    #[test]\n    fn round_trip(t in tiles()) {}\n}\n",
     // Prose that names a marker is not a test.
-    "b.test.ts": "// Wrap `fc.assert(` in an `it`; see it.fails(.\nconst s = 'fc.assert(x)';\n",
+    "b.test.ts":
+      "// Wrap `fc.assert(` in an `it`; see it.fails(.\nconst s = 'fc.assert(x)';\n",
     // A property outside a test file needs no doc comment.
     "src/gen.ts": "fc.assert(fc.property(a, f));\n",
     [`${ORACLES}/decoder.ts`]:
@@ -235,6 +250,11 @@ test("passes a repository that follows the conventions, near misses included", (
     [`${ORACLES}/index.ts`]: 'export * from "./decoder";\n',
     [`${ORACLES}/decoder.test-helper.ts`]: "export {};\n",
     "crates/m/src/expectation.rs": "use super::Model;\npub struct M;\n",
+    // A TS model may import fast-check and other TS models, also by
+    // `.model.ts`, and mention another import in a comment.
+    "src/testing/a.model.ts":
+      'import fc from "fast-check";\nimport { b } from "./b.model";\nimport type { C } from "../c/c.model.ts";\n// import { d } from "../d";\n',
+    "src/testing/b.model.ts": "export const b = 1;\n",
     // The script's own tests hold the patterns as data.
     "scripts/check-harness.test.mjs": readFileSync(
       join(dirname(SCRIPT), "check-harness.test.mjs"),
@@ -246,7 +266,7 @@ test("passes a repository that follows the conventions, near misses included", (
   // Counts guard against a pass that checked nothing.
   assert.match(
     out,
-    /10 source files, 3 oracle modules, 1 expectation models, 10 files under the change checks, 1 tests under spec-header/,
+    /12 source files, 3 oracle modules, 1 expectation models, 2 TS models, 12 files under the change checks, 1 tests under spec-header/,
   );
 });
 
@@ -267,8 +287,22 @@ test("oracle-independent rejects an engine import", () => {
       '// reference: none, test.\nimport { a } from "@navaramap/three";\n',
     "crates/x/src/expectation.rs": "use crate::system::run;\n",
     "crates/y/src/expectation.rs": "  use super::super::Coords;\n",
+    "src/x.model.ts": [
+      'import { run } from "../system";',
+      'import type { Desc } from "./desc";',
+      'export { Mesh } from "@navaramap/three";',
+      'const m = await import("./model");',
+      'const f = require("fast-check/lib");',
+      'import "./setup.model.mjs";',
+    ].join("\n"),
   });
   const { out } = run(root);
+  for (const line of [1, 2, 3, 4, 5, 6])
+    assert.match(
+      out,
+      new RegExp(`^oracle-independent src/x\\.model\\.ts:${line} `, "m"),
+      String(line),
+    );
   assert.match(out, /^oracle-independent .*decoder\.ts:2/m);
   assert.match(out, /^oracle-independent crates\/x\/src\/expectation\.rs:1/m);
   assert.match(out, /^oracle-independent crates\/y\/src\/expectation\.rs:1/m);
@@ -280,10 +314,14 @@ test("spec-header needs a doc comment, or a ref for a standard", () => {
     "noref.test.ts": "// standard: S\nfc.assert(fc.property(a, f));\n",
     // A test module may state the behaviour once, in its mod.rs.
     "crates/x/src/t_tests/run.rs": "fn explore() { TestRunner::new(c); }\n",
-    "crates/x/src/t_tests/mod.rs": "//! Every tile the traversal selects is drawn once.\n",
+    "crates/x/src/t_tests/mod.rs":
+      "//! Every tile the traversal selects is drawn once.\n",
   });
   const { out } = run(root);
-  assert.match(out, /^spec-header none\.test\.ts:1 this test has no doc comment/m);
+  assert.match(
+    out,
+    /^spec-header none\.test\.ts:1 this test has no doc comment/m,
+  );
   assert.match(out, /^spec-header noref\.test\.ts `standard:` without/m);
   assert.doesNotMatch(out, /run\.rs/);
 });
@@ -364,9 +402,15 @@ test("--base checks new untracked files and changed tracked ones", () => {
   );
   const r = runScoped(root, "--base", "HEAD");
   assert.equal(r.status, 1, r.out);
-  assert.match(r.out, /^spec-header new\.test\.ts:1 this test has no doc comment/m);
+  assert.match(
+    r.out,
+    /^spec-header new\.test\.ts:1 this test has no doc comment/m,
+  );
   // The file's header "ok" is its nearest doc comment.
-  assert.match(r.out, /^spec-header old\.test\.ts:5 the doc comment nearest this test holds no sentence/m);
+  assert.match(
+    r.out,
+    /^spec-header old\.test\.ts:5 the doc comment nearest this test holds no sentence/m,
+  );
   assert.match(r.out, /^skip-has-reason old\.test\.ts:2 a conditional skip/m);
   assert.doesNotMatch(r.out, /old\.test\.ts:4/);
 });
@@ -395,7 +439,10 @@ test("exits 2 on an unknown --base or a tool error", () => {
 });
 
 for (const [what, files] of [
-  ["source file", { [`${ORACLES}/base.ts`]: null, "crates/m/src/expectation.rs": null }],
+  [
+    "source file",
+    { [`${ORACLES}/base.ts`]: null, "crates/m/src/expectation.rs": null },
+  ],
   ["oracle module", { [`${ORACLES}/base.ts`]: null }],
   ["expectation.rs", { "crates/m/src/expectation.rs": null }],
   ["crate name", { "crates/m/Cargo.toml": null }],
@@ -614,7 +661,22 @@ test("test-floor exits 2 when the changed TS tests hold nothing it counts", () =
   );
 });
 
-const COMMIT = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
+test("test-floor passes a change to a TS model alone, which holds no test case", () => {
+  const r = floor(
+    { "src/testing/a.model.ts": "export const next = (s: number) => s + 1;\n" },
+    { "src/testing/a.model.ts": "export const next = (s: number) => s + 2;\n" },
+  );
+  assert.equal(r.status, 0, r.out + r.err);
+});
+
+const COMMIT = [
+  "-c",
+  "user.name=t",
+  "-c",
+  "user.email=t@t",
+  "-c",
+  "commit.gpgsign=false",
+];
 
 test("--base takes the merge base, not the tip of a main that moved on", () => {
   const { root, write, git } = repo({});
@@ -623,12 +685,18 @@ test("--base takes the merge base, not the tip of a main that moved on", () => {
   write("foo.test.ts", TS3);
   git("add", "-A");
   git(...COMMIT, "commit", "-qm", "main moves on");
-  const fork = execFileSync("git", ["merge-base", "main", "work"], { cwd: root, encoding: "utf8" }).trim();
+  const fork = execFileSync("git", ["merge-base", "main", "work"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
   git("checkout", "-q", "work");
   const r = runScoped(root, "--base", "main");
   assert.equal(r.status, 0, r.out + r.err);
   assert.doesNotMatch(r.out, /foo\.test\.ts/);
-  assert.match(r.out, new RegExp(`change since main \\(merge base ${fork.slice(0, 9)}\\)`));
+  assert.match(
+    r.out,
+    new RegExp(`change since main \\(merge base ${fork.slice(0, 9)}\\)`),
+  );
 });
 
 test("--base exits 2 on a ref that shares no history with HEAD", () => {
@@ -676,12 +744,24 @@ test("reads the diff whatever the git config, and an added `++ ` line is not a h
     },
   );
   assert.equal(r.status, 1, r.out + r.err);
-  for (const [f, line] of [["a", 2], ["é", 2], ["c", 3], ["bin", 2], ["conv", 2]])
-    assert.match(r.out, new RegExp(`^spec-header ${f}\\.test\\.ts:${line} `, "m"));
+  for (const [f, line] of [
+    ["a", 2],
+    ["é", 2],
+    ["c", 3],
+    ["bin", 2],
+    ["conv", 2],
+  ])
+    assert.match(
+      r.out,
+      new RegExp(`^spec-header ${f}\\.test\\.ts:${line} `, "m"),
+    );
 });
 
 test("exits 2 on a diff header it cannot read", () => {
-  const r = floor({ 'q"a.test.ts': "// q\n" }, { 'q"a.test.ts': `// q\n${PROPERTY}\n` });
+  const r = floor(
+    { 'q"a.test.ts': "// q\n" },
+    { 'q"a.test.ts': `// q\n${PROPERTY}\n` },
+  );
   assert.equal(r.status, 2, r.out + r.err);
   assert.match(r.err, /cannot read the diff header/);
 });
@@ -731,7 +811,10 @@ test("test-floor does not count its own test, so a change to it alone passes", (
     { "scripts/check-harness.test.mjs": `${TS3}\n// another line\n` },
   );
   assert.equal(r.status, 0, r.out + r.err);
-  assert.match(r.out, /^test-floor: the change touches no TS test but check-harness's own/m);
+  assert.match(
+    r.out,
+    /^test-floor: the change touches no TS test but check-harness's own/m,
+  );
 });
 
 test("oracle-independent reads every import form of an oracle, not a commented-out one", () => {
@@ -757,13 +840,18 @@ test("oracle-independent reads every import form of an oracle, not a commented-o
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   for (const line of [2, 3, 6, 7, 10, 15])
-    assert.match(out, new RegExp(`^oracle-independent \\S+decoder\\.ts:${line} `, "m"), String(line));
+    assert.match(
+      out,
+      new RegExp(`^oracle-independent \\S+decoder\\.ts:${line} `, "m"),
+      String(line),
+    );
   assert.equal(out.match(/^oracle-independent /gm).length, 6, out);
 });
 
 test("oracle-independent reads every path into the implementation from an expectation model", () => {
   const { root } = repo({
-    "crates/o/Cargo.toml": '[package] # the other crate\nversion = "0.1.0"\nname = "navara-other"\n',
+    "crates/o/Cargo.toml":
+      '[package] # the other crate\nversion = "0.1.0"\nname = "navara-other"\n',
     "crates/m/src/expectation.rs": [
       "pub use crate::system::run;", // 1
       "fn f() { crate::a::b(); }", // 2: inline
@@ -784,7 +872,14 @@ test("oracle-independent reads every path into the implementation from an expect
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   for (const line of [1, 2, 3, 4, 5, 6, 7])
-    assert.match(out, new RegExp(`^oracle-independent crates/m/src/expectation\\.rs:${line} `, "m"), String(line));
+    assert.match(
+      out,
+      new RegExp(
+        `^oracle-independent crates/m/src/expectation\\.rs:${line} `,
+        "m",
+      ),
+      String(line),
+    );
   assert.equal(out.match(/^oracle-independent /gm).length, 7, out);
 });
 
@@ -799,12 +894,19 @@ test("oracle-independent takes an opt-out per path root, only with its reason", 
     ].join("\n"),
     [`${ORACLES}/decoder.ts`]:
       '// reference: none, test.\n// oracle-independent: @navaramap/core: compares with its constant\nimport { R } from "@navaramap/core";\nimport { a } from "@navaramap/three";\n',
+    "src/x.model.ts": [
+      "// oracle-independent: ./units: the units are the input's",
+      'import { M } from "./units";',
+      "// oracle-independent: ./other:",
+      'import { O } from "./other";',
+    ].join("\n"),
   });
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   assert.match(out, /^oracle-independent crates\/m\/src\/expectation\.rs:5 /m);
   assert.match(out, /^oracle-independent \S+decoder\.ts:4 /m);
-  assert.equal(out.match(/^oracle-independent /gm).length, 2, out);
+  assert.match(out, /^oracle-independent src\/x\.model\.ts:4 /m);
+  assert.equal(out.match(/^oracle-independent /gm).length, 3, out);
 });
 
 test("skip-has-reason reads every form of an ignore attribute, not one in a comment or a string", () => {
@@ -823,7 +925,7 @@ test("skip-has-reason reads every form of an ignore attribute, not one in a comm
       '#[ignore="bug: x (#1)"]', // 11: reasons
       '#[cfg_attr(miri, ignore = "slow under miri")]',
       '#[ignore = r#"bug: "raw" (#2)"#]',
-      "#[ignore = \"bug: y\"] // and a comment",
+      '#[ignore = "bug: y"] // and a comment',
       "// #[ignore]", // 15: commented out
       'const S: &str = "#[ignore]";',
       "/* #[ignore] */",
@@ -834,7 +936,11 @@ test("skip-has-reason reads every form of an ignore attribute, not one in a comm
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   for (const line of [1, 2, 3, 4, 5, 6, 8, 9, 10])
-    assert.match(out, new RegExp(`^skip-has-reason a\\.rs:${line} `, "m"), String(line));
+    assert.match(
+      out,
+      new RegExp(`^skip-has-reason a\\.rs:${line} `, "m"),
+      String(line),
+    );
   assert.equal(out.match(/^skip-has-reason /gm).length, 9, out);
 });
 
@@ -853,13 +959,17 @@ test("skip-has-reason reads every form of a TS skip, not a commented-out one", (
       '// it.skip("x", () => {});', // 10: commented out
       ' * it.skip("x") in a JSDoc example',
       'it.skipIf(isCI)("x", () => {});', // 12: a case, not a skip
-      'const s = "it.skip(\'x\')";', // 13: in a string, read as a skip
+      "const s = \"it.skip('x')\";", // 13: in a string, read as a skip
     ].join("\n"),
   });
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   for (const line of [1, 2, 3, 4, 6, 7, 13])
-    assert.match(out, new RegExp(`^skip-has-reason pw\\.spec\\.ts:${line} `, "m"), String(line));
+    assert.match(
+      out,
+      new RegExp(`^skip-has-reason pw\\.spec\\.ts:${line} `, "m"),
+      String(line),
+    );
   assert.match(out, /^skip-has-reason pw\.spec\.ts:2 a known bug/m);
   assert.equal(out.match(/^skip-has-reason /gm).length, 7, out);
 });
@@ -868,11 +978,13 @@ test("skip-has-reason reads only the skips and attributes the change adds", () =
   const r = floor(
     {
       "a.rs": "#[ignore]\nfn t() {}\n",
-      "b.test.ts": 'it.skip("old", () => {});\nit("a", () => expect(1).toBe(1));\n',
+      "b.test.ts":
+        'it.skip("old", () => {});\nit("a", () => expect(1).toBe(1));\n',
     },
     {
       "a.rs": '#[ignore]\nfn t() {}\n#[ignore = ""]\nfn u() {}\n',
-      "b.test.ts": 'it.skip("old", () => {});\nit\n  .skip("new", () => {});\nit("a", () => expect(1).toBe(1));\n',
+      "b.test.ts":
+        'it.skip("old", () => {});\nit\n  .skip("new", () => {});\nit("a", () => expect(1).toBe(1));\n',
     },
   );
   assert.equal(r.status, 1, r.out + r.err);
@@ -898,7 +1010,11 @@ test("spec-header reads the other forms of a known-bug or property test", () => 
     ["crates/x/src/t\\.rs:3", "`t`"],
     ["crates/x/src/r\\.rs:3", "`t`"],
   ])
-    assert.match(out, new RegExp(`^spec-header ${f} ${name} has no doc comment`, "m"), f);
+    assert.match(
+      out,
+      new RegExp(`^spec-header ${f} ${name} has no doc comment`, "m"),
+      f,
+    );
 });
 
 test("test-floor reads the other forms of Rust test code", () => {
@@ -906,18 +1022,37 @@ test("test-floor reads the other forms of Rust test code", () => {
   const inner = `#![cfg(test)]\n${RS.replace("#[cfg(test)]\nmod tests {", "mod tests {").replace("pub fn g() { assert!(true); }", "")}`;
   const spaced = RS.replaceAll("#[test]", "#[ test ]");
   const r = floor(
-    { "crates/x/src/any.rs": any, "crates/x/src/inner.rs": inner, "crates/x/src/spaced.rs": spaced },
     {
-      "crates/x/src/any.rs": any.replace("    #[test]\n    fn b() { assert!(true); }\n", ""),
-      "crates/x/src/inner.rs": inner.replace("pub fn f() { debug_assert!(true); }", "pub fn f() {}"),
-      "crates/x/src/spaced.rs": spaced.replace("    #[ test ]\n    fn b() { assert!(true); }\n", ""),
+      "crates/x/src/any.rs": any,
+      "crates/x/src/inner.rs": inner,
+      "crates/x/src/spaced.rs": spaced,
+    },
+    {
+      "crates/x/src/any.rs": any.replace(
+        "    #[test]\n    fn b() { assert!(true); }\n",
+        "",
+      ),
+      "crates/x/src/inner.rs": inner.replace(
+        "pub fn f() { debug_assert!(true); }",
+        "pub fn f() {}",
+      ),
+      "crates/x/src/spaced.rs": spaced.replace(
+        "    #[ test ]\n    fn b() { assert!(true); }\n",
+        "",
+      ),
     },
   );
   assert.equal(r.status, 1, r.out + r.err);
   assert.match(r.out, /^test-floor crates\/x\/src\/any\.rs 2 → 1 test cases/m);
   // The whole file is test code: an assertion outside the module counts.
-  assert.match(r.out, /^test-floor crates\/x\/src\/inner\.rs 3 → 2 test assertions/m);
-  assert.match(r.out, /^test-floor crates\/x\/src\/spaced\.rs 2 → 1 test cases/m);
+  assert.match(
+    r.out,
+    /^test-floor crates\/x\/src\/inner\.rs 3 → 2 test assertions/m,
+  );
+  assert.match(
+    r.out,
+    /^test-floor crates\/x\/src\/spaced\.rs 2 → 1 test cases/m,
+  );
 });
 
 test("spec-header reads the doc comment nearest each test, and its first sentence", () => {
@@ -965,9 +1100,12 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
       '#[ignore = "bug: a tile is drawn twice"]',
       "fn it_should_draw_each_tile_once() {}",
     ].join("\n"),
-    "crates/x/src/gen_tests.rs": "prop_compose! { fn arb()(x in 0..1u8) -> u8 { x } }\n",
-    "fuzz/fuzz_targets/bare.rs": "#![no_main]\nfuzz_target!(|data: &[u8]| {});\n",
-    "fuzz/fuzz_targets/doc.rs": "//! Any input parses or fails, never panics.\n#![no_main]\nfuzz_target!(|data: &[u8]| {});\n",
+    "crates/x/src/gen_tests.rs":
+      "prop_compose! { fn arb()(x in 0..1u8) -> u8 { x } }\n",
+    "fuzz/fuzz_targets/bare.rs":
+      "#![no_main]\nfuzz_target!(|data: &[u8]| {});\n",
+    "fuzz/fuzz_targets/doc.rs":
+      "//! Any input parses or fails, never panics.\n#![no_main]\nfuzz_target!(|data: &[u8]| {});\n",
     "suite.test.ts": [
       'import { it } from "vitest";',
       "/** Every expression evaluates like the reference. */",
@@ -992,16 +1130,26 @@ test("spec-header reads the doc comment nearest each test, and its first sentenc
       'import fc from "fast-check";',
       'it("round-trips", () => fc.assert(fc.property(a, f)));',
     ].join("\n"),
-    "std.test.ts": "// standard: S §1\n// ref: https://x\nit('a', () => fc.assert(fc.property(a, f)));\n",
+    "std.test.ts":
+      "// standard: S §1\n// ref: https://x\nit('a', () => fc.assert(fc.property(a, f)));\n",
   });
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   for (const [where, why] of [
     ["crates/x/src/lib\\.rs:12", "`no_doc` has no doc comment"],
-    ["crates/x/src/lib\\.rs:16", "the doc comment nearest `tag_only` opens with the tag `note:`"],
-    ["crates/x/src/lib\\.rs:21", 'the doc comment nearest `placeholder` holds no sentence \\("TODO\\."\\)'],
+    [
+      "crates/x/src/lib\\.rs:16",
+      "the doc comment nearest `tag_only` opens with the tag `note:`",
+    ],
+    [
+      "crates/x/src/lib\\.rs:21",
+      'the doc comment nearest `placeholder` holds no sentence \\("TODO\\."\\)',
+    ],
     ["fuzz/fuzz_targets/bare\\.rs:2", "the fuzz target has no doc comment"],
-    ["suite\\.test\\.ts:10", "the doc comment nearest this test opens with the tag `note:`"],
+    [
+      "suite\\.test\\.ts:10",
+      "the doc comment nearest this test opens with the tag `note:`",
+    ],
     ["suite\\.test\\.ts:12", "this test has no doc comment"],
     ["suite\\.test\\.ts:13", "this test has no doc comment"],
     ["suite\\.test\\.ts:17", "this test has no doc comment"],
@@ -1019,7 +1167,8 @@ test("spec-header reads only the tests the change adds", () => {
       "kept.test.ts": 'it("kept", () => fc.assert(fc.property(a, f)));\n',
     },
     {
-      "kept.test.ts": 'it("kept", () => fc.assert(fc.property(a, f)));\nit("x", () => expect(1).toBe(1));\n',
+      "kept.test.ts":
+        'it("kept", () => fc.assert(fc.property(a, f)));\nit("x", () => expect(1).toBe(1));\n',
       "a.test.ts": [
         'it("old", () => fc.assert(fc.property(a, f, 1)));',
         "// Every input round-trips.",
@@ -1032,12 +1181,19 @@ test("spec-header reads only the tests the change adds", () => {
   );
   assert.equal(r.status, 1, r.out + r.err);
   // The old test's marker line is changed, so it is read too.
-  assert.match(r.out, /^spec-header a\.test\.ts:1 this test has no doc comment/m);
-  assert.match(r.out, /^spec-header a\.test\.ts:4 this test has no doc comment/m);
+  assert.match(
+    r.out,
+    /^spec-header a\.test\.ts:1 this test has no doc comment/m,
+  );
+  assert.match(
+    r.out,
+    /^spec-header a\.test\.ts:4 this test has no doc comment/m,
+  );
   assert.equal(r.out.match(/^spec-header /gm).length, 2, r.out);
 });
 
-const LISTED = /^check-harness: existing tests changed since the base \(each a spec change for the user to decide, or say why it is not\): (.*)$/m;
+const LISTED =
+  /^check-harness: existing tests changed since the base \(each a spec change for the user to decide, or say why it is not\): (.*)$/m;
 
 test("lists the existing tests and models the change alters, on stderr, without changing the exit code", () => {
   const RS_TESTS = [
@@ -1086,8 +1242,10 @@ test("lists the existing tests and models the change alters, on stderr, without 
     "    assert!(check(1).is_ok());",
     "}",
   ].join("\n");
-  const MODEL = "pub(super) const LIMIT: u32 = 3;\npub(super) const FLOOR: u32 = 1;\npub(super) fn select(n: u32) -> u32 { n.min(LIMIT).max(FLOOR) }\n";
-  const QNT = "module m {\n  // the state\n  var x: int\n  action init = x' = 0\n  invariant small = x < 3\n}\n";
+  const MODEL =
+    "pub(super) const LIMIT: u32 = 3;\npub(super) const FLOOR: u32 = 1;\npub(super) fn select(n: u32) -> u32 { n.min(LIMIT).max(FLOOR) }\n";
+  const TS_MODEL =
+    "export const LIMIT = 3;\n// the state\nexport const small = (x: number) => x < LIMIT;\n";
   const r = floor(
     {
       "crates/x/src/lib.rs": RS_TESTS,
@@ -1097,13 +1255,12 @@ test("lists the existing tests and models the change alters, on stderr, without 
       "gone.test.ts": 'it("removed", () => expect(1).toBe(1));\n',
       // Long enough for git to pair the rename below.
       "old_name.test.ts": `${"// a line git compares\n".repeat(20)}it("moved", () => expect(1).toBe(1));\nconst K = 1;\n`,
-      "m/model.qnt": QNT,
-      "m/model.one.jsonl": '{"seed":1}\n{"step":1}\n',
-      "m/other.one.jsonl": '{"step":1}\n',
+      "m/counter.model.ts": TS_MODEL,
+      "m/trace.one.jsonl": '{"step":1}\n',
       "src/code.ts": "export const x = 1;\n",
       "scripts/check-harness.test.mjs": "// its own test\n",
-      // A trace git would show as binary is read as text.
-      ".gitattributes": "m/model.one.jsonl -diff\n",
+      // A test git would show as binary is read as text.
+      ".gitattributes": "a.test.ts -diff\n",
     },
     {
       "crates/x/src/lib.rs": RS_TESTS.replace("-> u8 { 1 }", "-> u8 { 2 }")
@@ -1112,20 +1269,28 @@ test("lists the existing tests and models the change alters, on stderr, without 
         .replace("/// Two is two.", "/// Two equals two.")
         .replace('    #[ignore = "bug: four is not ready"]\n', "")
         .replace("let _ = f();", "let _ = f() + 1;")
-        .replace("\n}", "\n    #[test]\n    fn three() { assert_eq!(3, 3); }\n}"),
+        .replace(
+          "\n}",
+          "\n    #[test]\n    fn three() { assert_eq!(3, 3); }\n}",
+        ),
       "crates/x/tests/spec.rs": SPEC.replace("= 1;", "= 2;")
         .replace("= 8;", "= 9;")
         .replace("{ 1 }", "{ 2 }")
         .replace("x > 3", "x > 4")
         .replace("x < 5", "x < 6")
         .replace("note one", "note two"),
-      "crates/x/src/walk_tests/expectation.rs": MODEL.replace("= 3;", "= 4;").replace("= 1;", "= 0;").replace("n.min", "n.max"),
-      "a.test.ts": TS.replace("toBe(1)", "toBe(2)").replace("LessThan(3)", "LessThan(4)").replace("LIMIT = 1", "LIMIT = 2"),
+      "crates/x/src/walk_tests/expectation.rs": MODEL.replace("= 3;", "= 4;")
+        .replace("= 1;", "= 0;")
+        .replace("n.min", "n.max"),
+      "a.test.ts": TS.replace("toBe(1)", "toBe(2)")
+        .replace("LessThan(3)", "LessThan(4)")
+        .replace("LIMIT = 1", "LIMIT = 2"),
       "gone.test.ts": null,
       "fresh.test.ts": 'it("added", () => expect(1).toBe(1));\n',
-      "m/model.qnt": QNT.replace("x < 3", "x < 4").replace("the state", "the counter"),
-      "m/model.one.jsonl": '{"seed":1}\n{"step":2}\n',
-      "m/other.one.jsonl": '{"step":2}\n',
+      "m/counter.model.ts": TS_MODEL.replace("= 3", "= 4")
+        .replace("the state", "the counter")
+        .replace("x < LIMIT", "x <= LIMIT"),
+      "m/trace.one.jsonl": '{"step":2}\n',
       "src/code.ts": "export const x = 2;\n",
       "scripts/check-harness.test.mjs": "// its own test, changed\n",
     },
@@ -1161,8 +1326,8 @@ test("lists the existing tests and models the change alters, on stderr, without 
     "crates/x/tests/spec.rs::assert_small",
     "crates/x/tests/spec.rs::check",
     "gone.test.ts::removed",
-    "m/model.one.jsonl",
-    "m/model.qnt::small",
+    "m/counter.model.ts:1",
+    "m/counter.model.ts:3",
     "new_name.test.ts::moved",
   ]);
   assert.match(r.out, /, 13 existing tests changed\)/);
@@ -1186,7 +1351,10 @@ test("lists nothing under --all, without a base, or for a change that only adds"
 
   const adds = floor(
     { "a.test.ts": 'it("a", () => expect(1).toBe(1));\n' },
-    { "a.test.ts": 'it("a", () => expect(1).toBe(1));\nit("b", () => expect(2).toBe(2));\n' },
+    {
+      "a.test.ts":
+        'it("a", () => expect(1).toBe(1));\nit("b", () => expect(2).toBe(2));\n',
+    },
   );
   assert.equal(adds.status, 0, adds.out + adds.err);
   assert.equal(adds.err, "");
@@ -1195,10 +1363,16 @@ test("lists nothing under --all, without a base, or for a change that only adds"
 
 test("the list exits 2 on a diff header it cannot read", () => {
   // Only the list reads a deleted file's diff.
-  const r = floor({ 'q"gone.test.ts': 'it("a", () => expect(1).toBe(1));\n', "b.test.ts": TS3 }, {
-    'q"gone.test.ts': null,
-    "b.test.ts": `${TS3}\nit("c", () => expect(3).toBe(3));\n`,
-  });
+  const r = floor(
+    {
+      'q"gone.test.ts': 'it("a", () => expect(1).toBe(1));\n',
+      "b.test.ts": TS3,
+    },
+    {
+      'q"gone.test.ts': null,
+      "b.test.ts": `${TS3}\nit("c", () => expect(3).toBe(3));\n`,
+    },
+  );
   assert.equal(r.status, 2, r.out + r.err);
   assert.match(r.err, /cannot read the diff header "--- "a\/q/);
 });
