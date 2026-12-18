@@ -65,6 +65,7 @@ const query = new URLSearchParams(location.search);
 const settings: Settings = readSettings(query);
 const params = {
   triangles: settings.triangles.join(","),
+  draco: settings.draco,
   maxSse: Number(query.get("maxSse")) || 8,
   colors: query.get("colors") === "true",
   build: "",
@@ -153,6 +154,7 @@ async function load() {
     info.levels.length > 0
       ? `levels ${info.levels.join("/")} tri`
       : "one level",
+    ...(info.dracoInput ? ["from a Draco model"] : []),
     `${info.tiles} tiles, ${(info.bytes / 1e6).toFixed(1)} MB`,
     `built in ${info.buildMs} ms`,
   ].join("\n");
@@ -262,6 +264,7 @@ build.addBinding(settings, "lods", {
   },
 });
 build.addBinding(params, "triangles", { label: "triangles (made)" });
+build.addBinding(params, "draco", { label: "draco (made)" });
 let loadQueued = false;
 /** One load for the settings changed together (each fires a change event). */
 function queueLoad() {
@@ -270,6 +273,7 @@ function queueLoad() {
   queueMicrotask(() => {
     loadQueued = false;
     settings.triangles = readTriangles(params.triangles);
+    settings.draco = params.draco;
     void load();
   });
 }
@@ -277,7 +281,7 @@ function queueLoad() {
 build.on("change", ({ last }) => last && queueLoad());
 // The dev server rebuilt after a change to the tool or the models.
 import.meta.hot?.on("scatter-tiles:changed", queueLoad);
-pane.addBinding(params, "build", { readonly: true, multiline: true, rows: 3 });
+pane.addBinding(params, "build", { readonly: true, multiline: true, rows: 5 });
 pane
   .addBinding(params, "maxSse", { min: 1, max: 64, step: 1 })
   .on("change", () => {
@@ -323,6 +327,7 @@ exposeDebugProbe(
     set(patch: Partial<Settings>) {
       Object.assign(settings, patch);
       params.triangles = settings.triangles.join(",");
+      params.draco = settings.draco;
       // Refreshing fires the build folder's change handler for each value
       // that changed; they and this call share one load.
       pane.refresh();

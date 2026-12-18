@@ -44,18 +44,33 @@ describe("readSettings", () => {
     expect(tiles).toEqual([4000, 4000, 65_536, 65_536, 4000]);
   });
 
-  it("reads triangles only for levels made by the tool", () => {
-    const triangles = ["off", "own", "made"].map(
-      (lods) => read(`lods=${lods}&triangles=5000,500`).triangles,
-    );
-    expect(triangles).toEqual([[], [], [5000, 500]]);
+  it("reads triangles and draco only for levels made by the tool", () => {
+    const made = ["off", "own", "made"].map((lods) => {
+      const { triangles, draco } = read(
+        `lods=${lods}&triangles=5000,500&draco=true`,
+      );
+      return { triangles, draco };
+    });
+    expect(made).toEqual([
+      { triangles: [], draco: false },
+      { triangles: [], draco: false },
+      { triangles: [5000, 500], draco: true },
+    ]);
   });
 });
 
 describe("writeSettings", () => {
   it("writes the same text for settings that build the same tileset", () => {
-    expect(writeSettings({ ...DEFAULTS, lods: "own", triangles: [5000] })).toBe(
-      writeSettings({ ...DEFAULTS, lods: "own", triangles: [] }),
+    expect(
+      writeSettings({
+        ...DEFAULTS,
+        lods: "own",
+        triangles: [5000],
+        draco: true,
+      }),
+    ).toBe(writeSettings({ ...DEFAULTS, lods: "own", triangles: [] }));
+    expect(writeSettings({ ...DEFAULTS, lods: "made", draco: false })).toBe(
+      "model=oak_a&trees=20000&maxPerTile=1024&lods=made",
     );
   });
 
@@ -65,6 +80,7 @@ describe("writeSettings", () => {
       model: "pine_a" as const,
       lods: "made" as const,
       triangles: [4000, 500],
+      draco: true,
     };
     expect(read(writeSettings(settings))).toEqual(settings);
   });

@@ -27,6 +27,9 @@ export type Settings = {
   /** Triangles of the levels of `made`, empty for the tool's defaults, and
    * empty for the other `lods`. */
   triangles: number[];
+  /** With `made`, the levels are made from the model Draco-compressed;
+   * false for the other `lods`. */
+  draco: boolean;
 };
 
 export const DEFAULTS: Settings = {
@@ -35,6 +38,7 @@ export const DEFAULTS: Settings = {
   maxPerTile: 1024,
   lods: "own",
   triangles: [],
+  draco: false,
 };
 
 /** The path, under the server's base, that the dev server answers. */
@@ -42,6 +46,8 @@ export const TILES_PATH = "__scatter-tiles/";
 
 /** `/<base>/__scatter-tiles/<settings>/info.json`. */
 export type BuildInfo = {
+  /** Whether the model the tool read was Draco-compressed. */
+  dracoInput: boolean;
   /** Triangles of each level of detail, finest first. */
   levels: number[];
   tiles: number;
@@ -54,8 +60,11 @@ export type BuildInfo = {
 export function writeSettings(settings: Settings): string {
   return new URLSearchParams(
     Object.entries(settings)
-      .filter(([key]) => key !== "triangles" || settings.lods === "made")
-      .filter(([, value]) => String(value) !== "")
+      .filter(
+        ([key]) =>
+          (key !== "triangles" && key !== "draco") || settings.lods === "made",
+      )
+      .filter(([, value]) => String(value) !== "" && value !== false)
       .map(([key, value]) => [key, String(value)]),
   ).toString();
 }
@@ -88,6 +97,7 @@ export function readSettings(params: URLSearchParams): Settings {
     lods,
     triangles:
       lods === "made" ? readTriangles(params.get("triangles") ?? "") : [],
+    draco: lods === "made" && params.get("draco") === "true",
   };
 }
 

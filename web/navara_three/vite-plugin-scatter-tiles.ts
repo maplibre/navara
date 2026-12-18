@@ -13,6 +13,8 @@ import {
 
 type Build = { etag: string; files: Map<string, Uint8Array>; bytes: number };
 type Tool = typeof import("../navara_scatter_tiles/src/index");
+type DracoFixture =
+  typeof import("../navara_scatter_tiles/src/__fixtures__/dracoCompressed");
 type Accessor = {
   bufferView: number;
   byteOffset?: number;
@@ -149,6 +151,20 @@ async function makeBuild(
     resolve(__dirname, "example/public/glTF/trees", url),
   );
   if (settings.lods !== "own") model = editGltf(model, removeLevels);
+  if (settings.draco) {
+    const { dracoCompressed } = (await server.ssrLoadModule(
+      normalizePath(
+        resolve(
+          __dirname,
+          "../navara_scatter_tiles/src/__fixtures__/dracoCompressed.ts",
+        ),
+      ),
+    )) as DracoFixture;
+    model = await dracoCompressed(model);
+  }
+  const dracoInput =
+    readGltf(model).extensionsUsed?.includes("KHR_draco_mesh_compression") ??
+    false;
   if (settings.lods === "made") {
     model = await addModelLods(
       model,
@@ -166,6 +182,7 @@ async function makeBuild(
     },
   );
   const info: BuildInfo = {
+    dracoInput,
     levels: models[0].lods,
     tiles: models[0].tiles,
     files: files.size,
@@ -321,11 +338,8 @@ function editGltf(
   glb: Uint8Array,
   edit: (gltf: Gltf, bin: Uint8Array) => Uint8Array,
 ): Uint8Array {
-  const read = new DataView(glb.buffer, glb.byteOffset, glb.byteLength);
-  const end = 20 + read.getUint32(12, true);
-  const gltf = JSON.parse(
-    new TextDecoder().decode(glb.subarray(20, end)),
-  ) as Gltf;
+  const gltf = readGltf(glb);
+  const end = 20 + new DataView(glb.buffer, glb.byteOffset).getUint32(12, true);
   const bin = glb.subarray(end + 8);
   const newBin = edit(gltf, bin);
   const text = new TextEncoder().encode(JSON.stringify(gltf));
@@ -345,6 +359,12 @@ function editGltf(
     new Uint8Array(binHead.buffer),
     newBin,
   ]);
+}
+
+/** The JSON chunk of the GLB `glb`. */
+function readGltf(glb: Uint8Array): Gltf {
+  const end = 20 + new DataView(glb.buffer, glb.byteOffset).getUint32(12, true);
+  return JSON.parse(new TextDecoder().decode(glb.subarray(20, end))) as Gltf;
 }
 
 function concat(parts: Uint8Array[]): Uint8Array {
