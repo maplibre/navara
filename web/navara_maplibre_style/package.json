@@ -40,7 +40,6 @@
     "@types/geojson": "7946.0.16"
   },
   "devDependencies": {
-    "@navaramap/three": "workspace:*",
-    "fast-check": "4.11.0"
+    "@navaramap/three": "workspace:*"
   }
 }
