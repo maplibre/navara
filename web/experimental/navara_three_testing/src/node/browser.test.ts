@@ -13,7 +13,10 @@
 // that only 404s; tileTemplate keeping the query, or accepting a path that
 // ends in two integer segments; a replay miss on a tile URL taken for the
 // source's 404 (not failed, and counted as a tile 404), or a replay miss
-// checked in record mode, where a miss reaches the source.
+// checked in record mode, where a miss reaches the source; Chrome's console
+// line for a tile 404 counted as a page error, or every error at a tile URL
+// left out (no text check), every such line left out (no URL check), any
+// line containing "404" left out, or warnings counted.
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -32,6 +35,9 @@ import {
 } from "./browser.js";
 
 type Upstream = { status: number; body: string } | Error;
+
+/** How Chrome's console line for a failed load begins. */
+const LOAD_FAILED = "Failed to load resource:";
 
 /**
  * A browser context whose requests reach `upstream`; `request(url)` returns
@@ -275,8 +281,8 @@ describe("WASM build", () => {
 });
 
 /**
- * `openPage` on a fake page; `respond` and `fail` fire its response and
- * requestfailed events, and `request` sends a request through the context's
+ * `openPage` on a fake page; `respond`, `fail` and `log` fire its response,
+ * requestfailed and console events, and `request` sends a request through the context's
  * route (the net cache), which fires the response it answers.
  */
 async function openFakePage(netCache?: NetCacheOptions) {
@@ -321,6 +327,16 @@ async function openFakePage(netCache?: NetCacheOptions) {
         }),
       }),
     respond,
+    /** A console message, as Chrome logs a failed load: at the resource's URL. */
+    log: (
+      text: string,
+      { url, type = "error" }: { url: string; type?: string },
+    ) =>
+      handlers.get("console")?.({
+        type: () => type,
+        text: () => text,
+        location: () => ({ url, lineNumber: 0, columnNumber: 0 }),
+      }),
     fail: (errorText: string, url: string) =>
       handlers.get("requestfailed")?.({
         failure: () => ({ errorText }),
@@ -363,6 +379,50 @@ describe("tile 404s", () => {
     expect(opened.failedRequests).toEqual([]);
   });
 
+  it("does not count Chrome's console line for a tile 404 as a page error", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { opened, respond, log } = await openFakePage();
+    // Chrome logs this line after the response event, at the tile's URL.
+    respond(404, "https://t.test/v/7/115/48.pbf");
+    log(`${LOAD_FAILED} the server responded with a status of 404 ()`, {
+      url: "https://t.test/v/7/115/48.pbf",
+    });
+    log(
+      `${LOAD_FAILED} the server responded with a status of 404 (Not Found)`,
+      {
+        url: "https://t.test/dem/15/29104/12902.png",
+      },
+    );
+    expect(opened.errors).toEqual([]);
+    expect(opened.failedRequests).toEqual([]);
+  });
+
+  it("still counts an error line for a load that is no tile 404 and other errors at a tile URL, but no warning", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { opened, log } = await openFakePage();
+    const lines = [
+      [
+        `${LOAD_FAILED} the server responded with a status of 404 ()`,
+        "https://t.test/a/tileset.json",
+      ],
+      [
+        `${LOAD_FAILED} the server responded with a status of 500 ()`,
+        "https://t.test/v/7/115/48.pbf",
+      ],
+      [
+        `${LOAD_FAILED} net::ERR_CONNECTION_RESET`,
+        "https://t.test/v/7/115/49.pbf",
+      ],
+      ["Uncaught Error: status of 404", "https://t.test/v/7/115/50.pbf"],
+    ] as const;
+    for (const [text, url] of lines) log(text, { url });
+    log("WebGL: too many errors, no more errors will be reported", {
+      url: "https://t.test/a/tileset.json",
+      type: "warning",
+    });
+    expect(opened.errors).toEqual(lines.map(([text]) => text));
+  });
+
   it("still fails a 404 that is no tile, and a tile's other errors", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { opened, respond, fail } = await openFakePage();
@@ -383,8 +443,15 @@ describe("tile 404s", () => {
     vi.spyOn(console, "error").mockImplementation((line) => lines.push(line));
     const dir = mkdtempSync(path.join(tmpdir(), "netcache-"));
     try {
-      const { opened, request } = await openFakePage({ dir, mode: "replay" });
+      const { opened, request, log } = await openFakePage({
+        dir,
+        mode: "replay",
+      });
       await request("https://t.test/dem/15/1/1.png");
+      log(`${LOAD_FAILED} the server responded with a status of 404 ()`, {
+        url: "https://t.test/dem/15/1/1.png",
+      });
+      // The console line is Chrome's for any tile 404; the miss still counts.
       expect(opened.failedRequests).toEqual([
         "replay miss GET https://t.test/dem/15/1/1.png",
       ]);

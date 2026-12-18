@@ -186,6 +186,13 @@ export function tileTemplate(url: string): string | undefined {
 export type TileResponses = Map<string, { requests: number; notFound: number }>;
 
 /**
+ * The console line Chrome logs, at the resource's URL, for a load answered
+ * 404 (`... status of 404 (Not Found)`; the status text may be empty).
+ */
+const LOAD_404 =
+  /^Failed to load resource: the server responded with a status of 404\b/;
+
+/**
  * One line per template with a 404. A template whose every request 404'd
  * may be a wrong URL rather than missing data, so its line asks to check
  * with the user.
@@ -307,7 +314,11 @@ export async function openPage(
   const errors: string[] = [];
   page.on("pageerror", (e) => errors.push(String(e).slice(0, 300)));
   page.on("console", (m) => {
-    if (m.type() === "error") errors.push(m.text().slice(0, 300));
+    if (m.type() !== "error") return;
+    // Chrome's line for a tile 404, which the response handler below leaves
+    // out of the failed requests: the source has no data there.
+    if (LOAD_404.test(m.text()) && tileTemplate(m.location().url)) return;
+    errors.push(m.text().slice(0, 300));
   });
   const failedRequests: string[] = [];
   const tileResponses: TileResponses = new Map();
