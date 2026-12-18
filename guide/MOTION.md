@@ -96,6 +96,10 @@ a broken shader never reaches a frame:
   `targets` updates, new objects, swapped and chained hooks,
   `castShadow`, failing binds and deletes
   (`core/MotionDesc.exploration.test.ts`); it states the rules it checks.
+  A glTF target's phase groups are explored the same way with binds, the
+  motion letting go, `motionPhases`, play and stop, loop, speed and
+  `visible` (`meshes/gltf/motionPhases.exploration.test.ts` in
+  `navara_three_default_descs`).
 - three runs `onBeforeCompile` only for a program key it has not compiled,
   and draws a key it has compiled with that program. Each patch remembers
   the keys it refused; a bind whose key was refused bumps a generation in
@@ -103,8 +107,8 @@ a broken shader never reaches a frame:
   fixed hook moves the mesh, a broken one is refused at that compile).
 - The check runs the material's own hook as it is during the call, so a
   target whose hook makes a different shader while moved puts itself in
-  that state around the call: `InstancedGltfModelMeshDesc` sets `moving`,
-  which turns its anchor RTE patch off.
+  that state around the call. `InstancedGltfModelMeshDesc` needs none: it
+  moves material clones that carry no anchor RTE patch.
 - A target checked by `checkMotion` skips the check in `bindMotion` for the
   same binding. A mesh created or rebuilt later (a glTF that loads, a
   geometry update) is checked there, and a refusal is logged with
@@ -173,6 +177,16 @@ a broken shader never reaches a frame:
   `matrixAutoUpdate` flags off until undone), and three sends `modelMatrix`
   per draw in every pass, so meshes that share a material still get their
   own.
+- `skin` draws a mesh with a `SkinnedMesh`'s skin: the patch sets
+  `USE_SKINNING` and three's skinning uniforms (`bindMatrix`,
+  `bindMatrixInverse`, `boneTexture`), which three sets only for a
+  `SkinnedMesh`, on the mesh's materials and its depth material, so three's
+  `skinning_vertex` chunks bend the vertex before the motion places it. The
+  `#define` goes in `customDefines`, ahead of three's `#ifdef USE_SKINNING`
+  attribute declarations. A patch holds one skin per material: three sends a
+  material's uniforms again only when the material changes between draws.
+  The caller updates the skeleton, which three updates only for a drawn
+  `SkinnedMesh`.
 
 `InstancedMeshDesc.moveInstances` wraps this for the instanced primitives:
 one child per object whose `matrix` is the mesh's local transform
@@ -185,11 +199,22 @@ instance's matrix in place rather than through `replaceAll`, so the batch
 ids stay. `minimumPixelSize` is a field of each primitive's own config
 (`spheres.minimumPixelSize`, ...), passed through `moveInstances`
 options; updating it while moved binds the mesh again.
-`InstancedGltfModelMeshDesc` does the same for its sub-meshes and turns off
-its own anchor RTE patch while moved. It uses `modelMatrixIsLocal`: every
-instance holds the mesh's local transform alone and each sub-mesh's
-`matrixWorld` is its node's, so a frame of glTF animation copies one matrix
-per node instead of rewriting one per instance and node. `InstancedPointMeshDesc` rebuilds its
+`InstancedGltfModelMeshDesc` hides its own models while moved and draws the
+objects with `MotionPhases`
+(`web/navara_three_default_descs/src/meshes/gltf/motionPhases.ts`): up to 32
+groups, each a copy of the glTF scene (`SkeletonUtils.clone` for skins) with
+its own mixer playing the clip `k / count` of a cycle ahead, and one
+`InstancedMesh` per mesh node bound with `modelMatrixIsLocal` (and `skin` for
+a skinned node). Every instance holds the mesh's local transform alone and
+each mesh's `matrixWorld` is its node's, so a frame copies one matrix per
+node and updates each skeleton per group, whatever the number of objects; a
+`position`, `rotation` or `scale` update rewrites the instances' matrices in
+place. A group's
+geometries share the source's attributes (and so its GPU buffers) but are
+geometries of their own, since the object index and batch ids live on the
+geometry; its materials are clones, since a material binds to one motion
+call and one skin. The groups last until the descriptor is destroyed, so a
+new bind reuses their buffers and programs. `InstancedPointMeshDesc` rebuilds its
 sprite material with `USE_MOTION`: `instancedSprite.vert.glsl` declares
 `nvr_motionObject` and inserts the motion's GLSL at `#pragma nvr_motion`.
 

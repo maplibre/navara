@@ -6,6 +6,7 @@ export default {
     "web/navara_three/src/mesh/instanceMotion.ts",
     "web/navara_three_default_descs/src/motions/**",
     "web/navara_three_default_descs/src/meshes/Instanced*MeshDesc.ts",
+    "web/navara_three_default_descs/src/meshes/gltf/**",
     "shaders/glsl/chunks/moving_object_*",
     "shaders/glsl/chunks/sampled_position_motion_pars_vertex.glsl",
     "shaders/glsl/movingObjectEvaluate.*",
@@ -17,7 +18,9 @@ export default {
   params: {
     n: "Number of objects (default 2000).",
     target:
-      "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders`, `planes`, or `chunkless`, a `ShaderMaterial` that projects through `modelViewMatrix` and `instanceMatrix` itself, with only the chunks `setupMaterialForMRT` adds (`<common>` and logarithmic depth).",
+      "Mesh that draws the walkers: `points` (default), `spheres`, `boxes`, `cylinders`, `planes`, `skinned` (the skinned Soldier glTF playing its walk in `phases` groups), or `chunkless`, a `ShaderMaterial` that projects through `modelViewMatrix` and `instanceMatrix` itself, with only the chunks `setupMaterialForMRT` adds (`<common>` and logarithmic depth).",
+    phases:
+      "With `target=skinned`, the `motionPhases` of the walkers' mesh (default 8).",
     case: "`long-span` adds an object sampled a year before the others, so the times the GPU compares are a year from the epoch.",
     czml: "URL of a CZML document to show instead, paused at its start (`window.movingObjects.doc`).",
   },

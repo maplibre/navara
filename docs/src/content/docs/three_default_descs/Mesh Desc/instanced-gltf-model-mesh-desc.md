@@ -17,7 +17,7 @@ The descriptor selects one of two internal rendering paths automatically based o
 The mesh uses Relative-To-Eye (RTE) precision, so it can be anchored anywhere on the globe without floating-point precision artifacts.
 
 :::warning
-Picking is only supported on the non-skinned path. On the skinned path, `batchIds` is empty.
+Picking is only supported on the non-skinned path and while a [motion](#moved-by-a-motion) moves the models. On the skinned path, `batchIds` is otherwise empty.
 :::
 
 ## Shared Properties (InstancedModelsDescription)
@@ -130,6 +130,41 @@ Properties for each individual model instance, specified in the `children` array
 
 **Default:** `undefined`
 
+## Motion Properties :since[0.3.2]
+
+Specified in the `gltfModels` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
+
+### motionPhases
+
+**Type:** `number | undefined`
+
+**Description:** The number of groups the objects are split into, so that they are not all in the same pose. Group `k` plays the clip `k / motionPhases` of its cycle ahead of group 0; a clip that does not loop starts at the same time in every group. Rounded down, from 1 to 32. Each group draws every mesh node of the model once more, so keep it small (8 to 16 is enough for a crowd).
+
+**Default:** `1`
+
+### motionPhaseProperty
+
+**Type:** `string | undefined`
+
+**Description:** The name of the object property that puts each object in a group of [`motionPhases`](#motionphases). The property holds a fraction of the cycle from 0 to 1 (the fractional part of any other number), and the object goes to group `floor(fraction × motionPhases)`. An object without a number there goes to group 0; when no object has one, the mesh warns once, since they would all move in step. Without this property, the objects go to the groups in turn, in the order the motion gives them.
+
+**Default:** `undefined`
+
+**Example:**
+
+```typescript
+// Objects whose `phase` property is a fraction of a stride, in 8 groups.
+{
+  gltfModels: {
+    url: "/models/person.glb",
+    animationActiveClip: "walk",
+    animationAutoPlay: true,
+    motionPhases: 8,
+    motionPhaseProperty: "phase",
+  }
+}
+```
+
 ## Moved by a motion :since[0.3.2]
 
 While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one model per object the motion selects for it, where the motion places that object, instead of its `children`:
@@ -142,8 +177,8 @@ While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
 - With `pickable`, a pick of a model reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
-- Animations of the model's nodes keep playing. A frame of playback writes one matrix per node, whatever the number of models.
-- A glTF with skinned meshes cannot be moved: `addMotion` throws if the model has loaded, and a model that loads later logs an error and keeps drawing its `children`.
+- The clip `playAnimation()` plays keeps playing, on skinned meshes too, split into [`motionPhases`](#motionphases) groups. A frame of playback updates, per group, one matrix per node and the bones of each skin, whatever the number of models.
+- A clip that moves the whole model over its cycle adds that travel to where the motion places the model, and jumps back at each loop: the mesh warns once. Use a clip that stays in place.
 
 ```typescript
 // Each model at twice its size.
@@ -161,7 +196,7 @@ Once the motion is deleted, or drops this mesh from its `targets`, the mesh draw
 
 **Type:** `boolean` (optional)
 
-**Description:** Enables picking for individual instances. Only effective on the non-skinned path.
+**Description:** Enables picking for individual instances. Only effective on the non-skinned path and while a motion moves the models.
 
 **Default:** `false`
 

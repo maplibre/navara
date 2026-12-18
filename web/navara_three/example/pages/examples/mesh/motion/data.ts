@@ -15,12 +15,9 @@ export type Traffic = {
   objects: SampledPositionObject[];
 };
 
-/** How many groups the people are split into, each walking out of step. */
-export const WALK_GROUPS = 4;
-
 /**
  * Loads the cars, buses and people, each with its `kind` as a property, and each
- * person with its `group`, from 0 to {@link WALK_GROUPS} - 1.
+ * person with the `phase` of its walk, a fraction of a stride.
  */
 export const loadTraffic = async (url: string): Promise<Traffic> => {
   const file = (await (await fetch(url)).json()) as TrafficFile;
@@ -43,8 +40,9 @@ export const loadTraffic = async (url: string): Promise<Traffic> => {
       positions[i * 3 + 2] = height / 10;
     }
     durationMs = Math.max(durationMs, time * 100);
+    // The golden ratio spreads consecutive ids over the stride.
     const properties =
-      kind === "person" ? { kind, group: id % WALK_GROUPS } : { kind };
+      kind === "person" ? { kind, phase: (id * 0.618034) % 1 } : { kind };
     return { id, times, positions, properties };
   });
   return { epochMs: file.epochMs, durationMs, objects };

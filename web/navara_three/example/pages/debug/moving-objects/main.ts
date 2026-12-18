@@ -15,7 +15,7 @@ import {
 import { CZMLPlugin } from "@navaramap/three-plugins";
 import { Pane } from "tweakpane";
 
-import { TILE_DATASETS } from "../../../helpers/constants";
+import { LOCAL_DATASETS, TILE_DATASETS } from "../../../helpers/constants";
 
 import { ChunklessMeshDesc, type ChunklessConfig } from "./chunklessTarget";
 
@@ -245,6 +245,20 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
         position: { x: 0, y: 3, z: 0 },
         scale: { x: 1, y: 6, z: 1 },
         cylinders: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
+        pickable: true,
+      });
+    case "skinned":
+      return view.addMesh<InstancedGltfModelMeshDesc>({
+        // Soldier.glb faces -Z; a motion's objects face +Z.
+        rotation: { x: 0, y: Math.PI, z: 0 },
+        gltfModels: {
+          url: LOCAL_DATASETS.soldierGLTF.url,
+          castShadow: true,
+          animationActiveClip: "Walk",
+          animationAutoPlay: true,
+          motionPhases: Number(params.get("phases") ?? 8),
+          minimumPixelSize: 24,
+        },
         pickable: true,
       });
     case "planes":

@@ -38,7 +38,7 @@ An entry of `targets` is a mesh handle, or an object with these fields:
 - `mesh`: the mesh handle.
 - `filter`: selects the objects the mesh draws. See [Motion](../../../three/core/motion/#targets).
 
-A glTF with skinned meshes cannot be moved: `addMotion` throws if the model has loaded, and a model that loads later logs an error and keeps drawing its `children`.
+A glTF model keeps playing its clip, skinned or not, and its `motionPhases` splits the objects into groups in different poses.
 
 While a motion moves a target:
 

@@ -360,7 +360,7 @@
           "status": "⚠️ Constant only; a hidden graphic is not drawn"
         },
         "gltf": {
-          "status": "⚠️ Constant only; a glTF with a skin is not drawn"
+          "status": "⚠️ Constant only"
         },
         "scale": {
           "status": "⚠️ Constant only"

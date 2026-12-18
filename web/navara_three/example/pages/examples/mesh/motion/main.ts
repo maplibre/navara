@@ -1,4 +1,4 @@
-import ThreeView, { Color, type MotionObject } from "@navaramap/three";
+import ThreeView, { Color } from "@navaramap/three";
 import type {
   InstancedGltfModelMeshDesc,
   SampledPositionMotionDesc,
@@ -13,7 +13,7 @@ import { addButton } from "../../../../helpers/button";
 import { LOCAL_DATASETS, MOTION_DATASETS } from "../../../../helpers/constants";
 import { initializeExample } from "../../../../helpers/initialize";
 
-import { WALK_GROUPS, loadTraffic } from "./data";
+import { loadTraffic } from "./data";
 
 const view = new ThreeView<DefaultDescriptions>();
 
@@ -71,27 +71,27 @@ const cars = view.addMesh<InstancedGltfModelMeshDesc>({
 const buses = view.addMesh<InstancedGltfModelMeshDesc>({
   gltfModels: { url: LOCAL_DATASETS.busGLB.url },
 });
-// One mesh per group of people, each playing the walk a quarter of a stride
-// after the one before, so that the crowd does not step in time.
-const people = Array.from({ length: WALK_GROUPS }, (_, group) =>
-  view.addMesh<InstancedGltfModelMeshDesc>({
-    gltfModels: {
-      url: LOCAL_DATASETS.personGLB.url,
-      animationActiveClip: `walk${group}`,
-      animationAutoPlay: true,
-    },
-  }),
-);
+// The people walk in 8 phases, each person's from its `phase` property, so
+// that the crowd does not step in time.
+const people = view.addMesh<InstancedGltfModelMeshDesc>({
+  gltfModels: {
+    url: LOCAL_DATASETS.personGLB.url,
+    animationActiveClip: "walk",
+    animationAutoPlay: true,
+    motionPhases: 8,
+    motionPhaseProperty: "phase",
+  },
+});
 
 const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects: traffic.objects, time: traffic.epochMs },
   targets: [
     { mesh: cars, filter: ({ properties }) => properties.kind === "car" },
     { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
-    ...people.map((mesh, group) => ({
-      mesh,
-      filter: ({ properties }: MotionObject) => properties.group === group,
-    })),
+    {
+      mesh: people,
+      filter: ({ properties }) => properties.kind === "person",
+    },
   ],
 });
 
@@ -111,10 +111,8 @@ view.on("preUpdate", (now) => {
 
 const button = addButton("Pause", () => {
   playing = !playing;
-  // The walk is the meshes' own animation: stop it with the motion.
-  for (const mesh of people) {
-    mesh.update({ gltfModels: { animationSpeed: playing ? 1 : 0 } });
-  }
+  // The walk is the mesh's own animation: stop it with the motion.
+  people.update({ gltfModels: { animationSpeed: playing ? 1 : 0 } });
   button.textContent = playing ? "Pause" : "Play";
 });
 
@@ -138,4 +136,4 @@ view.attribution?.add([
   },
 ]);
 
-initializeExample(view, [cars, buses, ...people]);
+initializeExample(view, [cars, buses, people]);
