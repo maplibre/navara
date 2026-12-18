@@ -514,7 +514,7 @@
       "status": "⚠️ Drawn above all but transparent layers; kernels are flat discs on terrain",
       "paint": {
         "heatmap-radius": {
-          "status": "✅"
+          "status": "⚠️ Kernels nearer than the center of the view grow to at most twice the radius"
         },
         "heatmap-weight": {
           "status": "✅"

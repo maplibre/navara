@@ -1066,9 +1066,14 @@ impl Core {
     }
 
     /// Distance in meters from the camera to the drawn surface at the center
-    /// of the view, the one `getSurfaceZoomLevel` takes its zoom from:
-    /// constant while a user's drag or tilt holds the height of the surface
-    /// it started on. Returns `undefined` where the view ray meets no surface.
+    /// of the view as zooms change it: the one `getSurfaceZoomLevel` takes
+    /// its zoom from while `isSurfaceZoomSettled`; otherwise the last settled
+    /// one, moved by the user's zooms since: a pinch or wheel zoom moves it,
+    /// and a drag, tilt, twist or collision lift keeps it. A depth below the
+    /// ground, and a programmatic move while the terrain under it still
+    /// decodes, leave it as it settled until the next settled measurement.
+    /// Returns `undefined` where no settled measurement met a surface, or a
+    /// zoom carried the camera past it.
     #[wasm_bindgen(js_name = getCameraTargetDistance)]
     pub fn get_camera_target_distance(&self) -> Option<FloatType> {
         self.app.get_camera_target_distance()
