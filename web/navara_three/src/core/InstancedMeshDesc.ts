@@ -29,6 +29,8 @@ export type InstancedMeshConfig = MeshConfigWithSelectiveEffect;
 
 /** What a motion's instances need besides the binding. */
 export type InstancedMotionOptions = {
+  /** Smallest diameter of an instance on screen in pixels. Default 0. */
+  minimumPixelSize?: number;
   /** Batch id of each instance, for resolving picks into the motion's objects. */
   batchIds?: () => readonly number[];
 };
@@ -469,6 +471,7 @@ export abstract class InstancedMeshDesc<
     mesh.geometry.computeBoundingSphere();
     const undo = applyInstanceMotion([mesh], binding, {
       radius: mesh.geometry.boundingSphere?.radius ?? 0,
+      minimumPixelSize: options.minimumPixelSize,
       label: this.id,
     });
     this.motion = { binding, undo };

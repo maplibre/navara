@@ -143,6 +143,24 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** [モーション](../../motion-desc/about/)がこのメッシュを動かしている間の、画面上のボックスのバウンディング球の直径の最小値（ピクセル）です。これより小さくなるボックスはオブジェクトの位置を中心に大きく描かれ、遠くからでも見えます。`children` のボックスには適用されません。
+
+**Default:** `0`
+
+**Example:**
+
+```typescript
+{
+  boxes: {
+    minimumPixelSize: 6,
+  }
+}
+```
+
 ## インスタンスごとのプロパティ (BoxChildConfig)
 
 個々のボックスインスタンスのプロパティです。`children` 配列内で指定します。
@@ -318,8 +336,8 @@ import { Matrix4 } from "three";
 - メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
 - メッシュの `position`、`rotation`、`scale` は、各ボックスをオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべてのボックスが動きます。
 - ボックスの各辺は 1 なので、`scale` が幅（`x`）、高さ（`y`）、奥行き（`z`、オブジェクトの向いている方向）をメートルで表します。`children` の `width`、`height`、`depth` は使われません。
-- ボックスは、オブジェクトに `color` があればその色で、なければ共有マテリアルの [`color`](#color) で描かれます。ほかの共有マテリアルプロパティはそのまま適用されます。
-- 遠くからでもボックスが見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
+- ボックスの色は共有マテリアルの [`color`](#color) で、オブジェクトに `color` があればそれを掛け合わせた色になります（白いマテリアルなら、オブジェクトの色そのものです）。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでもボックスが見えるようにするには、[`minimumPixelSize`](#minimumpixelsize) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
 - `pickable` のとき、ボックスのピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。

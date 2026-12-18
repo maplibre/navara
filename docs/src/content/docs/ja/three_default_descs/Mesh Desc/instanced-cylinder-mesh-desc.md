@@ -127,6 +127,14 @@ sidebar:
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** [モーション](../../motion-desc/about/)がこのメッシュを動かしている間の、画面上の円柱のバウンディング球の直径の最小値（ピクセル）です。これより小さくなる円柱はオブジェクトの位置を中心に大きく描かれ、遠くからでも見えます。`children` の円柱には適用されません。
+
+**Default:** `0`
+
 ## インスタンスごとのプロパティ (CylinderChildConfig)
 
 各円柱インスタンスのプロパティを `children` 配列内で指定します。
@@ -194,8 +202,8 @@ sidebar:
 - メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
 - メッシュの `position`、`rotation`、`scale` は、各円柱をオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべての円柱が動きます。
 - 円柱は共有の [`radiusTop`](#radiustop) と [`radiusBottom`](#radiusbottom)、+Y 方向の高さ 1 を持ち、`scale` がそれらに掛かります。`x` と `z` が半径に、`y` が高さ（メートル）に掛かります。`children` の `radius` と `height` は使われません。
-- 円柱は、オブジェクトに `color` があればその色で、なければ共有マテリアルの [`color`](#color) で描かれます。ほかの共有マテリアルプロパティはそのまま適用されます。
-- 遠くからでも円柱が見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
+- 円柱の色は共有マテリアルの [`color`](#color) で、オブジェクトに `color` があればそれを掛け合わせた色になります（白いマテリアルなら、オブジェクトの色そのものです）。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでも円柱が見えるようにするには、[`minimumPixelSize`](#minimumpixelsize) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
 - `pickable` のとき、円柱のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。

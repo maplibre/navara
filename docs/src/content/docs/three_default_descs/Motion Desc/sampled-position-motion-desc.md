@@ -31,7 +31,7 @@ await view.init();
 // Buses are drawn as a glTF model.
 const buses = view.addMesh<InstancedGltfModelMeshDesc>({
   scale: { x: 1.5, y: 1.5, z: 1.5 },
-  gltfModels: { url: "/models/bus.glb" },
+  gltfModels: { url: "/models/bus.glb", minimumPixelSize: 24 },
   pickable: true,
 });
 
@@ -61,11 +61,7 @@ const motion = view.addMotion<SampledPositionMotionDesc>({
     time: t0 + 150_000,
   },
   targets: [
-    {
-      mesh: buses,
-      filter: ({ properties }) => properties.kind === "bus",
-      minimumPixelSize: 24,
-    },
+    { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
     {
       mesh: points,
       filter: ({ properties }) =>
@@ -155,7 +151,7 @@ Specified in the `sampledPositions` config object.
 
 **Type:** `MotionTargetConfig[] | undefined`
 
-**Description:** The meshes that draw the objects. Each mesh can draw all objects or use a `filter` callback to select a subset, and `minimumPixelSize` keeps its instances at least that many pixels across on screen. Set `targets` alongside `sampledPositions`. See [Motion](../../../three/core/motion/#targets) for the selection rules and [Motion Descriptor](../about/#targets) for `minimumPixelSize`.
+**Description:** The meshes that draw the objects. Each mesh can draw all objects or use a `filter` callback to select a subset. Set `targets` alongside `sampledPositions`. See [Motion](../../../three/core/motion/#targets) for the selection rules.
 
 **Default:** `[]`
 
@@ -203,7 +199,7 @@ Specified in the `sampledPositions` config object.
 | `sampledPositions.time`    | Every object moves on the GPU. The work on the CPU does not grow with the number of objects.                                                                           |
 | `sampledPositions.heading` | Every object turns. The samples are not loaded again.                                                                                                                  |
 | `sampledPositions.objects` | Every sample is loaded again, and every target draws the new objects.                                                                                                  |
-| `targets`                  | New targets and targets whose selection or `minimumPixelSize` changed are bound again. A new `filter` function counts as a selection change. A mesh left out draws its own `children` again. |
+| `targets`                  | New targets and targets whose selection changed are bound again. A new `filter` function counts as a selection change. A mesh left out draws its own `children` again. |
 | `visible`                  | Every instance the motion moves is shown or hidden.                                                                                                                    |
 
 ## Methods

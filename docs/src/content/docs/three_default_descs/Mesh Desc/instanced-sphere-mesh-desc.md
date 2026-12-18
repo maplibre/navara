@@ -129,6 +129,14 @@ import { Color } from "@navaramap/three";
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** The smallest diameter, in pixels, of a sphere on screen while a [motion](../../motion-desc/about/) moves this mesh. A sphere that would be smaller is drawn larger, about its object's position, so it stays visible from far away. It does not apply to the spheres of `children`.
+
+**Default:** `0`
+
 ## Per-Instance Properties (SphereChildConfig)
 
 Properties for each individual sphere instance, specified in the `children` array.
@@ -200,8 +208,8 @@ While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the
 - Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`. In that frame +Y is up, +Z points the way the object faces and +X to its left.
 - The mesh's `position`, `rotation` and `scale` place each sphere in its object's frame, in meters. Updating them with `handle.update()` moves every sphere.
 - A sphere has a radius of 1, so `scale` gives its radius in meters. The `radius` of `children` is not used.
-- A sphere is drawn in its object's `color` when the object has one, otherwise in the shared material [`color`](#color). The other shared material properties still apply.
-- To keep the spheres visible from far away, give the motion's target a [`minimumPixelSize`](../../motion-desc/about/#targets).
+- A sphere's color is the shared material [`color`](#color), multiplied by its object's `color` when the object has one (on a white material, the object's color as it is). The other shared material properties still apply.
+- To keep the spheres visible from far away, set [`minimumPixelSize`](#minimumpixelsize).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
 - With `pickable`, a pick of a sphere reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.

@@ -86,6 +86,14 @@ Specified in the `gltfModels` config object.
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** The smallest diameter, in pixels, of a model's bounding sphere on screen while a [motion](../../motion-desc/about/) moves this mesh. A model that would be smaller is drawn larger, about its object's position, so it stays visible from far away. It does not apply to the models of `children`.
+
+**Default:** `0`
+
 ## Per-Instance Properties (ModelChildConfig)
 
 Properties for each individual model instance, specified in the `children` array. The transform is applied to every sub-mesh of that instance.
@@ -130,7 +138,7 @@ While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the
 - The mesh's `position`, `rotation` and `scale` place each model in its object's frame, in meters. Updating them with `handle.update()` moves every model.
 - `scale` scales each model in the model's own axes, where +Y is up and +Z points ahead.
 - A model is tinted by its object's `color` when the object has one, otherwise it shows the model's own colors. The shared properties still apply.
-- To keep the models visible from far away, give the motion's target a [`minimumPixelSize`](../../motion-desc/about/#targets).
+- To keep the models visible from far away, set [`minimumPixelSize`](#minimumpixelsize).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
 - With `pickable`, a pick of a model reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.

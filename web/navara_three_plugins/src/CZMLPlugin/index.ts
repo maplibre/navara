@@ -900,7 +900,10 @@ function addMoving(
     for (const model of group.models) {
       const mesh = view.addMesh<InstancedGltfModelMeshDesc>({
         scale: { x: model.scale, y: model.scale, z: model.scale },
-        gltfModels: { url: options.url ?? model.url },
+        gltfModels: {
+          url: options.url ?? model.url,
+          minimumPixelSize: model.minimumPixelSize,
+        },
         pickable: true,
       });
       const modelIndex = String(models.length);
@@ -909,7 +912,6 @@ function addMoving(
       modelTargets.push({
         mesh,
         filter: ({ properties }) => properties.model === modelIndex,
-        minimumPixelSize: model.minimumPixelSize,
       });
     }
     motion = view.addMotion<SampledPositionMotionDesc>({

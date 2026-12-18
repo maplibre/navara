@@ -86,6 +86,14 @@ GLTF の内容に基づき、2 つの内部レンダリングパスのいずれ�
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** [モーション](../../motion-desc/about/)がこのメッシュを動かしている間の、画面上のモデルのバウンディング球の直径の最小値（ピクセル）です。これより小さくなるモデルはオブジェクトの位置を中心に大きく描かれ、遠くからでも見えます。`children` のモデルには適用されません。
+
+**Default:** `0`
+
 ## インスタンスごとのプロパティ (ModelChildConfig)
 
 各モデルインスタンスのプロパティを `children` 配列内で指定します。変換はそのインスタンスのすべてのサブメッシュに適用されます。
@@ -130,7 +138,7 @@ GLTF の内容に基づき、2 つの内部レンダリングパスのいずれ�
 - メッシュの `position`、`rotation`、`scale` は、各モデルをオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべてのモデルが動きます。
 - `scale` は各モデルをモデル自身の軸で拡大縮小します。モデルの軸は +Y が上、+Z が前です。
 - オブジェクトに `color` があればモデルにその色が掛かり、なければモデル自身の色で描かれます。共有プロパティはそのまま適用されます。
-- 遠くからでもモデルが見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
+- 遠くからでもモデルが見えるようにするには、[`minimumPixelSize`](#minimumpixelsize) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
 - `pickable` のとき、モデルのピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。

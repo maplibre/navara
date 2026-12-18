@@ -97,6 +97,14 @@ import { Color } from "@navaramap/three";
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** The smallest diameter, in pixels, of a plane's bounding sphere on screen while a [motion](../../motion-desc/about/) moves this mesh. A plane that would be smaller is drawn larger, about its object's position, so it stays visible from far away. It does not apply to the planes of `children`.
+
+**Default:** `0`
+
 ## Per-Instance Properties (PlaneChildConfig)
 
 Properties for each individual plane instance, specified in the `children` array.
@@ -164,8 +172,8 @@ While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the
 - Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`. In that frame +Y is up, +Z points the way the object faces and +X to its left.
 - The mesh's `position`, `rotation` and `scale` place each plane in its object's frame, in meters. Updating them with `handle.update()` moves every plane.
 - A plane has sides of 1 along its X and Y axes and faces +Z, the way the object faces, so `scale` gives its width (`x`) and height (`y`) in meters. The `width` and `height` of `children` are not used.
-- A plane is drawn in its object's `color` when the object has one, otherwise in the shared material [`color`](#color). The other shared material properties still apply.
-- To keep the planes visible from far away, give the motion's target a [`minimumPixelSize`](../../motion-desc/about/#targets).
+- A plane's color is the shared material [`color`](#color), multiplied by its object's `color` when the object has one (on a white material, the object's color as it is). The other shared material properties still apply.
+- To keep the planes visible from far away, set [`minimumPixelSize`](#minimumpixelsize).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
 - With `pickable`, a pick of a plane reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.

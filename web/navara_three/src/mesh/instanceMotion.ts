@@ -548,9 +548,11 @@ function meshUniforms(
 export type InstanceMotionOptions = {
   /**
    * Radius in the instance's own units of what the meshes draw for one
-   * instance, for the binding's `minimumPixelSize`.
+   * instance, for `minimumPixelSize`.
    */
   radius: number;
+  /** Smallest diameter on screen in pixels. Default 0. */
+  minimumPixelSize?: number;
   /**
    * Places an instance in the object's frame by `instanceMatrix ×
    * matrixWorld` of its mesh instead of `instanceMatrix` alone, so one write
@@ -571,10 +573,7 @@ const _cameraPosition = new Vector3();
  * `binding.objects[i]`, and its `instanceMatrix` places it in the object's
  * frame (+Y up, +Z ahead, +X to its left) instead of in the mesh's. Every pass
  * draws it there: the materials (and the pick pass that shares them) and a
- * depth material for shadows go through the same vertex code. An instance
- * whose bounding sphere (`radius` times the largest scale of its
- * `instanceMatrix`) is smaller on screen than `binding.minimumPixelSize`
- * pixels is drawn larger.
+ * depth material for shadows go through the same vertex code.
  *
  * The meshes' instance count must already match `binding.objects`. Meshes
  * that share materials or a geometry are passed together. Returns the
@@ -613,7 +612,7 @@ export function applyInstanceMotion(
   if (problems.length > 0) {
     throw new Error(refusal(binding, options.label, problems));
   }
-  const uniforms = meshUniforms(options.radius, binding.minimumPixelSize);
+  const uniforms = meshUniforms(options.radius, options.minimumPixelSize);
 
   // The meshes of one bind share the uniforms, and the encoding depends on
   // the position alone: it is encoded once per position the drawing camera

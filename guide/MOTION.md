@@ -25,8 +25,7 @@ A subclass returns a `MotionSource` from `createSource()`:
 
 The base class appends `nvr_motion` (same signature), which also returns
 false while the motion is not visible, and hands each target a
-`MotionBinding` (`shader`, `objects`, `object`, and the target's
-`minimumPixelSize`). `rebuild()` creates the next
+`MotionBinding` (`shader`, `objects`, `object`). `rebuild()` creates the next
 source, rebinds every target to it, then disposes the previous one, so no
 target reads a freed texture.
 
@@ -34,9 +33,8 @@ Binding rules, all in `MotionDesc`: a mesh is bound to one motion at a time
 (a module-level `WeakMap`), must be a mesh of the same view
 (`ctx._getMeshes()`), and is validated before anything changes, so a
 rejected `targets` update leaves the bindings as they were. An update rebinds
-only the targets whose selection or `minimumPixelSize` changed, and
-rejects a `minimumPixelSize` that is not a finite number of 0 or more.
-A `filter` is compared by function identity. It runs in JavaScript over the source's `objects` list when a
+only the targets whose selection changed. A `filter` is compared by function
+identity. It runs in JavaScript over the source's `objects` list when a
 target binds or the source rebuilds. A deleted target is
 dropped without calling into it; a removed or orphaned target gets
 `bindMotion(undefined)` and draws its own instances again.
@@ -166,7 +164,7 @@ a broken shader never reaches a frame:
   material (picking only toggles a uniform), and a patched
   `MeshDepthMaterial` is the `customDepthMaterial` for the shadow map.
   `onBeforeShadow` sets the RTE camera to the shadow camera.
-- `minimumPixelSize` (from the binding, so set per target) is measured
+- `minimumPixelSize` (an option of `applyInstanceMotion`) is measured
   from the main camera in every pass, so the shadow matches the drawn
   size.
 
@@ -184,7 +182,9 @@ material color shows), a pick resolver for the instances'
 batch ids, and the instance methods refuse to run while moved. A
 `position`, `rotation` or `scale` update while moved rewrites every
 instance's matrix in place rather than through `replaceAll`, so the batch
-ids stay.
+ids stay. `minimumPixelSize` is a field of each primitive's own config
+(`spheres.minimumPixelSize`, ...), passed through `moveInstances`
+options; updating it while moved binds the mesh again.
 `InstancedGltfModelMeshDesc` does the same for its sub-meshes and turns off
 its own anchor RTE patch while moved. It uses `modelMatrixIsLocal`: every
 instance holds the mesh's local transform alone and each sub-mesh's

@@ -103,7 +103,7 @@ addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | Non
 MotionHandle<L>;
 ```
 
-モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのとき、またはターゲットの `minimumPixelSize` が 0 以上の有限な数でないときは例外を投げます。
+モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのときは例外を投げます。
 
 **Example:**
 

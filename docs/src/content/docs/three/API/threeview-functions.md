@@ -178,7 +178,7 @@ addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | Non
 MotionHandle<L>;
 ```
 
-Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves, and when a target's `minimumPixelSize` is not a finite number of 0 or more.
+Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves.
 
 **Example:**
 

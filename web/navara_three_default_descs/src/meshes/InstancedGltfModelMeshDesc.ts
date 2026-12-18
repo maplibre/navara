@@ -86,6 +86,13 @@ export type InstancedModelsDescription = {
   animationAutoPlay?: boolean;
 
   children?: ModelChildConfig[];
+
+  /**
+   * While a motion moves the models: the smallest diameter, in pixels, of a
+   * model's bounding sphere on screen; a farther one is drawn larger.
+   * Default 0.
+   */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -966,6 +973,7 @@ export class InstancedGltfModelMeshDesc
       binding,
       {
         radius,
+        minimumPixelSize: this.config.gltfModels?.minimumPixelSize,
         modelMatrixIsLocal: true,
         label: this.id,
       },
@@ -1269,6 +1277,10 @@ export class InstancedGltfModelMeshDesc
         ...this.config.gltfModels,
         ...u,
       } as InstancedModelsDescription;
+
+      if (this.motionBinding && u.minimumPixelSize !== undefined) {
+        this.applyMotion();
+      }
 
       if (
         u.emissiveColor !== undefined ||

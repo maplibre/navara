@@ -50,6 +50,11 @@ export type SharedBoxMaterialConfig = {
 /** The `boxes` config object containing shared material props and children. */
 export type BoxesDescription = SharedBoxMaterialConfig & {
   children?: BoxChildConfig[];
+  /**
+   * While a motion moves the boxes: the smallest diameter, in pixels, of
+   * one on screen; a farther one is drawn larger. Default 0.
+   */
+  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -127,6 +132,7 @@ export class InstancedBoxMeshDesc
 {
   private config: InstancedBoxMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
+  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -148,7 +154,9 @@ export class InstancedBoxMeshDesc
 
   /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
+    this.motionBinding = binding;
     this.moveInstances(binding, {
+      minimumPixelSize: this.boxesConfig?.minimumPixelSize,
       batchIds: this.pickWrapper ? () => this.batchIds : undefined,
     });
   }
@@ -267,6 +275,10 @@ export class InstancedBoxMeshDesc
         ...this.config.boxes,
         ...boxesUpdate,
       };
+
+      if (this.motionBinding && boxesUpdate.minimumPixelSize !== undefined) {
+        this.bindMotion(this.motionBinding);
+      }
     }
 
     super.onUpdateConfig(updates);

@@ -64,7 +64,7 @@ const motion = view.addMotion<SampledPositionMotionDesc>({
 
 ### targets
 
-A mesh handle or `{ mesh }` in `targets` draws every object. Use `{ mesh, filter }` to draw a subset. `minimumPixelSize` in `{ mesh, minimumPixelSize }` is the smallest diameter, in pixels, of an instance's bounding sphere on screen: an instance that would be smaller is drawn larger, about its object's position (default `0`). A `points` target ignores it.
+A mesh handle or `{ mesh }` in `targets` draws every object. Use `{ mesh, filter }` to draw a subset.
 
 The mesh draws the objects for which the synchronous, side-effect-free `filter: (object: MotionObject) => boolean` returns `true`. The filter runs when the target binds or the object set is rebuilt. To update which objects are drawn from the same set, pass a new filter function to `motion.update({ targets })`. If the filter throws or returns a non-boolean value, the view logs an error and the target draws no objects.
 
@@ -82,7 +82,7 @@ motion.update({
 });
 ```
 
-`motion.update({ targets })` replaces the list. A target whose `filter` or `minimumPixelSize` changed is bound again. A mesh left out of the list, and every target of a deleted motion, draws its own `children` again. Deleting a target mesh removes it from the motion's targets.
+`motion.update({ targets })` replaces the list. A target whose `filter` changed is bound again. A mesh left out of the list, and every target of a deleted motion, draws its own `children` again. Deleting a target mesh removes it from the motion's targets.
 
 `addMotion()` and `update()` throw, and change nothing, when a target:
 
@@ -90,9 +90,8 @@ motion.update({
 - is a mesh that a motion cannot move
 - is listed twice
 - is already moved by another motion: a mesh is moved by one motion at a time
-- has a `minimumPixelSize` that is not a finite number of 0 or more
 
-While a motion moves a mesh, the mesh's instance methods (`add()`, `removeAt()`, `updateAt()`, `clear()`, `replaceAll()`) throw, and its `children` updates are kept but not drawn. Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`, and the built-in targets other than `points` place each instance in that frame by the mesh's `position`, `rotation` and `scale`. See [Motion Descriptor](../../../three_default_descs/motion-desc/about/#targets) for what each built-in target draws.
+While a motion moves a mesh, the mesh's instance methods (`add()`, `removeAt()`, `updateAt()`, `clear()`, `replaceAll()`) throw, and its `children` updates are kept but not drawn. Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`, and the built-in targets other than `points` place each instance in that frame by the mesh's `position`, `rotation` and `scale`. See [Motion Descriptor](../../../three_default_descs/motion-desc/about/#targets) for what each built-in target draws, and for the `minimumPixelSize` of its config that keeps its instances visible from far away.
 
 ### MotionHandle
 
@@ -326,7 +325,6 @@ Before each `bindMotion(binding)`, the motion calls `checkMotion(binding)` with 
 | `shader`                 | `MotionShader`                    | The motion's GLSL. Its `vertex` defines `bool nvr_motion(int object, out vec3 positionHigh, out vec3 positionLow, out mat3 axes)`, with the arguments of `nvr_motionPose`, which also returns `false` while the motion is not visible |
 | `objects`                | `Int32Array`                      | The object each instance follows, by instance                                                                                                                                                                                         |
 | `object(index)`          | `(index: number) => MotionObject` | The object at `index` (a value of `objects`), for its `id`, `properties` and `color`                                                                                                                                                  |
-| `minimumPixelSize`       | `number \| undefined`             | The target's `minimumPixelSize`: the smallest diameter, in pixels, of an instance's bounding sphere on screen. `applyInstanceMotion` applies it |
 
 Two helpers do the shader work for an `InstancedMesh`, and `checkInstanceMotion` checks it.
 
@@ -352,7 +350,7 @@ While a mesh is moved, the motion's GLSL goes right after `#include <common>` in
 
 | Name | Holds while moved |
 | --- | --- |
-| `instanceMatrix` | The instance's place in the world's axes: the object's axes, times the scale for the target's `minimumPixelSize`, times the instance's own `instanceMatrix` (and the mesh's `matrixWorld` with `modelMatrixIsLocal`) |
+| `instanceMatrix` | The instance's place in the world's axes: the object's axes, times the scale for `minimumPixelSize`, times the instance's own `instanceMatrix` (and the mesh's `matrixWorld` with `modelMatrixIsLocal`) |
 | `modelViewMatrix` | The view's rotation, translated by the object's position relative to the camera of the pass (the main camera, or the light's for a shadow), computed in high and low parts so that it keeps centimeter precision far from the origin |
 | `modelMatrix` | A translation to the object's position on the Earth (ECEF, meters) |
 | `normalMatrix` | The view's rotation |
@@ -363,7 +361,7 @@ The code after the motion's GLSL cannot read the mesh's own matrices: while it i
 
 ### In an InstancedMeshDesc subclass
 
-Call the protected `moveInstances(binding, options?)`. It draws one instance per object of `binding`, each placed in its object's frame by the mesh's `position`, `rotation` and `scale` and drawn in the object's `color` when it has one, or, with `undefined`, draws the descriptor's own instances again. `binding.minimumPixelSize` applies to its instances, measured on the bounding sphere of the geometry. While moved, `movedByMotion` is `true` and the instance methods throw.
+Call the protected `moveInstances(binding, options?)`. It draws one instance per object of `binding`, each placed in its object's frame by the mesh's `position`, `rotation` and `scale` and tinted by the object's `color` (multiplied into the material color) when it has one, or, with `undefined`, draws the descriptor's own instances again. `options.minimumPixelSize` (default `0`) is the smallest diameter, in pixels, of an instance on screen, measured on the bounding sphere of the geometry. While moved, `movedByMotion` is `true` and the instance methods throw.
 
 ```typescript
 import {
@@ -378,6 +376,7 @@ class MyInstancedDesc
 {
   bindMotion(binding: MotionBinding | undefined): void {
     this.moveInstances(binding, {
+      minimumPixelSize: 4, // smallest diameter on screen, in pixels
       // The getter of "Instanced Mesh Picking" in Custom Descriptor: picks then report the motion's objects.
       batchIds: () => this.batchIds,
     });
@@ -412,7 +411,8 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
     if (!mesh || !binding) return; // draw the mesh's own instances again
     mesh.count = binding.objects.length;
     this.undo = applyInstanceMotion([mesh], binding, {
-      radius: 1, // radius of one instance in its own units, for binding.minimumPixelSize
+      radius: 1, // radius of one instance in its own units, for minimumPixelSize
+      minimumPixelSize: 4,
       label: this.id, // names the mesh in the errors it reports
     });
   }

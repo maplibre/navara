@@ -134,31 +134,33 @@ const run = async () => {
   const walkers = addWalkers(view, objects.length);
   const cars = view.addMesh<InstancedGltfModelMeshDesc>({
     scale: { x: 1.2, y: 1.2, z: 1.2 },
-    gltfModels: { url: `${ASSETS}glTF/car/scene.gltf`, castShadow: true },
+    gltfModels: {
+      url: `${ASSETS}glTF/car/scene.gltf`,
+      castShadow: true,
+      minimumPixelSize: 24,
+    },
     pickable: true,
   });
   const lanterns = view.addMesh<InstancedGltfModelMeshDesc>({
     scale: { x: 0.5, y: 0.5, z: 0.5 },
-    gltfModels: { url: `${ASSETS}glTF/Lantern/Lantern.glb`, castShadow: true },
+    gltfModels: {
+      url: `${ASSETS}glTF/Lantern/Lantern.glb`,
+      castShadow: true,
+      minimumPixelSize: 24,
+    },
     pickable: true,
   });
   const handle = view.addMotion<SampledPositionMotionDesc>({
     sampledPositions: { objects, time: state.time },
     targets: [
-      {
-        mesh: cars,
-        filter: ({ properties }) => properties.kind === "car",
-        minimumPixelSize: 24,
-      },
+      { mesh: cars, filter: ({ properties }) => properties.kind === "car" },
       {
         mesh: lanterns,
         filter: ({ properties }) => properties.kind === "lantern",
-        minimumPixelSize: 24,
       },
       {
         mesh: walkers,
         filter: ({ properties }) => properties.kind === "walker",
-        minimumPixelSize: 6,
       },
     ],
   });
@@ -227,7 +229,7 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
       return view.addMesh({
         position: { x: 0, y: 2, z: 0 },
         scale: { x: 2, y: 2, z: 2 },
-        spheres: { color: YELLOW, castShadow: true },
+        spheres: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
         pickable: true,
       });
     case "boxes":
@@ -235,21 +237,21 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
         position: { x: 0, y: 1, z: 0 },
         // Longer ahead (+Z), so the heading shows.
         scale: { x: 2, y: 2, z: 6 },
-        boxes: { color: YELLOW, castShadow: true },
+        boxes: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
         pickable: true,
       });
     case "cylinders":
       return view.addMesh({
         position: { x: 0, y: 3, z: 0 },
         scale: { x: 1, y: 6, z: 1 },
-        cylinders: { color: YELLOW, castShadow: true },
+        cylinders: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
         pickable: true,
       });
     case "planes":
       return view.addMesh({
         position: { x: 0, y: 2, z: 0 },
         scale: { x: 4, y: 4, z: 1 },
-        planes: { color: YELLOW },
+        planes: { color: YELLOW, minimumPixelSize: 6 },
         pickable: true,
       });
     default:

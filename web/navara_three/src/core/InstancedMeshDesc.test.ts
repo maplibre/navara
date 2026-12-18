@@ -63,8 +63,12 @@ class TestInstancedDesc
   protected getInstanceColor(config: Child): ThreeColor | undefined {
     return config.color ? new ThreeColor(config.color.raw) : undefined;
   }
+  minimumPixelSize?: number;
   bindMotion(binding: MotionBinding | undefined): void {
-    this.moveInstances(binding, { batchIds: () => [101, 102, 103] });
+    this.moveInstances(binding, {
+      minimumPixelSize: this.minimumPixelSize,
+      batchIds: () => [101, 102, 103],
+    });
   }
 }
 
@@ -383,7 +387,7 @@ describe("InstancedMeshDesc moved by a motion", () => {
     expect(color.getHexString()).toBe("ff0000");
   });
 
-  it("keeps instances the binding's minimumPixelSize across on screen", () => {
+  it("keeps instances the minimumPixelSize it is given across on screen", () => {
     const { desc, mesh } = setup();
     const uniformsOf = () => {
       const shader = {
@@ -400,7 +404,8 @@ describe("InstancedMeshDesc moved by a motion", () => {
     };
     desc.bindMotion(binding);
     expect(uniformsOf().nvr_motionMinPixelSize.value).toBe(0);
-    desc.bindMotion({ ...binding, minimumPixelSize: 12 });
+    desc.minimumPixelSize = 12;
+    desc.bindMotion(binding);
     expect(uniformsOf().nvr_motionMinPixelSize.value).toBe(12);
   });
 

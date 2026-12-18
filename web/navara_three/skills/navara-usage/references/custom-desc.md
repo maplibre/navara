@@ -88,32 +88,28 @@ view.addMesh<MarchingCubesDesc>({
 ```typescript
 const buses = view.addMesh({
   scale: { x: 2, y: 2, z: 2 }, // in each bus's frame while moved
-  gltfModels: { url: "bus.glb" },
+  gltfModels: { url: "bus.glb", minimumPixelSize: 24 }, // never smaller on screen
   pickable: true,
 });
 const people = view.addMesh({ points: { pixelSize: 6 }, pickable: true });
 const flow = view.addMotion({
   sampledPositions: { objects, time },
   targets: [
-    {
-      mesh: buses,
-      filter: ({ properties }) => properties.kind === "bus",
-      minimumPixelSize: 24, // never smaller on screen
-    },
+    { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
     { mesh: people, filter: ({ properties }) => properties.kind === "walk" },
   ],
 });
 flow.update({ sampledPositions: { time: nextTime } }); // every target follows
 ```
 
-- Targets: `points`, `spheres`, `boxes`, `cylinders`, `planes`, `gltfModels`. Each draws one instance per selected object. While moved, the object's frame (+Y up, +Z ahead, +X to its left, glTF faces +Z) replaces the mesh's `geodetic`/`matrix`/`matrixWorld`, and the mesh's own `position`/`rotation`/`scale` place the instance in it (`handle.update()` of them moves all instances). Size comes from `scale` only: sphere radius 1, box/plane sides 1, cylinder = shared `radiusTop`/`radiusBottom` × height 1; `children` sizes are ignored. An object's `color` colors its instance; without one, the shared material `color` (glTF: the model's own colors) shows.
-- `minimumPixelSize` is per target: `{ mesh, minimumPixelSize }` (pixels, bounding-sphere diameter, default 0; not finite ≥ 0 throws; `points` ignore it). Changing it in `motion.update({ targets })` rebinds that target.
+- Targets: `points`, `spheres`, `boxes`, `cylinders`, `planes`, `gltfModels`. Each draws one instance per selected object. While moved, the object's frame (+Y up, +Z ahead, +X to its left, glTF faces +Z) replaces the mesh's `geodetic`/`matrix`/`matrixWorld`, and the mesh's own `position`/`rotation`/`scale` place the instance in it (`handle.update()` of them moves all instances). Size comes from `scale` only: sphere radius 1, box/plane sides 1, cylinder = shared `radiusTop`/`radiusBottom` × height 1; `children` sizes are ignored. An object's `color` is multiplied into its instance's material color (glTF: the model's own colors); without one, the material color shows as it is.
+- `minimumPixelSize` is a field of the mesh's own config (`spheres`/`boxes`/`cylinders`/`planes`/`gltfModels.minimumPixelSize`; pixels, bounding-sphere diameter, default 0; `points` have none). Used only while moved, where `handle.update({ spheres: { minimumPixelSize } })` applies it.
 - A mesh follows one motion at a time (a second throws). While moved, its instance methods (`add`, `replaceAll`, …) throw; removing it from `targets` (or deleting the motion) brings its `children` back.
 - Changing a target's look (`buses.update({ gltfModels: { … } })`) or the motion's `targets` never repacks the samples; changing `objects` does.
 - Motions move pose only. A value that changes the look over time is a feature evaluator transition ([feature-evaluator.md](feature-evaluator.md)).
 - Pass a mesh handle for all objects, or `{ mesh, filter }` for a subset. The predicate receives a `MotionObject` at binding and source rebuild. Pass a new function in `motion.update({ targets })` to change the selection.
 - Models draw every triangle per object (no LOD); glTF node animations keep playing, skinned glTFs are not moved. Picks report the object's `id` as `featureId`, its `properties`, and the target mesh id as `layerId`.
-- A custom target implements `bindMotion` with `applyInstanceMotion` (it applies `binding.minimumPixelSize`; `options.radius` is one instance's radius) or `moveInstances(binding, { batchIds })` in an `InstancedMeshDesc` (instances placed by the mesh's `position`/`rotation`/`scale`). `MeshDesc`'s `checkMotion` checks `motionMeshes()` (`raw`, or the `InstancedMesh`es under it), so `addMotion` throws for a mesh the check finds it cannot move; override `motionMeshes()` when `bindMotion` moves other meshes. Pass meshes that share a geometry to one `applyInstanceMotion` call (a geometry another call moves is refused); the geometry keeps the `nvr_motionObject` attribute after undo, reused by the next bind and freed with the geometry, so `clone()`, `toJSON()` and merging the geometry see it. Docs: https://navara.world/docs/three/core/motion/ and https://navara.world/docs/three_default_descs/motion-desc/sampled-position-motion-desc/
+- A custom target implements `bindMotion` with `applyInstanceMotion(meshes, binding, { radius, minimumPixelSize?, … })` (`radius` is one instance's radius) or `moveInstances(binding, { minimumPixelSize?, batchIds? })` in an `InstancedMeshDesc` (instances placed by the mesh's `position`/`rotation`/`scale`). `MeshDesc`'s `checkMotion` checks `motionMeshes()` (`raw`, or the `InstancedMesh`es under it), so `addMotion` throws for a mesh the check finds it cannot move; override `motionMeshes()` when `bindMotion` moves other meshes. Pass meshes that share a geometry to one `applyInstanceMotion` call (a geometry another call moves is refused); the geometry keeps the `nvr_motionObject` attribute after undo, reused by the next bind and freed with the geometry, so `clone()`, `toJSON()` and merging the geometry see it. Docs: https://navara.world/docs/three/core/motion/ and https://navara.world/docs/three_default_descs/motion-desc/sampled-position-motion-desc/
 - Decide whether a mesh may be moved when you design it: an `InstancedMesh` with a built-in material, or a `ShaderMaterial` with `void main() {` that places the vertex through `instanceMatrix` and `modelViewMatrix` after `#include <common>` when it has one (while moved, `instanceMatrix`, `modelViewMatrix`, `modelMatrix` and `normalMatrix` hold the moved place there, and a read before `<common>` is refused; `modelMatrix` holds the position in f32, about half a meter at the Earth's radius, so project through `modelViewMatrix`), and leaves the shadow to the motion (no `customDepthMaterial`, no vertex moved by its own code on a shadow caster). `checkInstanceMotion` refuses what it can find in the source with the fix, but not a position computed from the shader's own uniforms, a moved vertex other than `transformed`, or a matrix read inside a chunk of your own included before `<common>` (it reads the source before three expands `#include`s); the motion docs list them under "Requirements of a moved mesh". It runs the material's `onBeforeCompile` as it is when called, so put a hook that changes while moved in its moved state first, and do not change the hook while moved (remove the mesh from `targets`, change it, add it back).
 - The smallest `ShaderMaterial` vertex shader a motion can move (the code after the motion's GLSL cannot read the mesh's own matrices, and names starting with `nvr_mo` or `NVR_MO` are taken; the normal line assumes an `instanceMatrix` that scales every axis alike); `setupMaterialForMRT(material, { normal: "vNormal" })` then adds `#include <common>` at its start, so all of it reads the moved matrices:
 

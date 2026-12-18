@@ -129,6 +129,14 @@ import { Color } from "@navaramap/three";
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** [モーション](../../motion-desc/about/)がこのメッシュを動かしている間の、画面上の球の直径の最小値（ピクセル）です。これより小さくなる球はオブジェクトの位置を中心に大きく描かれ、遠くからでも見えます。`children` の球には適用されません。
+
+**Default:** `0`
+
 ## インスタンスごとのプロパティ (SphereChildConfig)
 
 各球インスタンスのプロパティを `children` 配列内で指定します。
@@ -188,8 +196,8 @@ import { Color } from "@navaramap/three";
 - メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
 - メッシュの `position`、`rotation`、`scale` は、各球をオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべての球が動きます。
 - 球の半径は 1 なので、`scale` が半径（メートル）になります。`children` の `radius` は使われません。
-- 球は、オブジェクトに `color` があればその色で、なければ共有マテリアルの [`color`](#color) で描かれます。ほかの共有マテリアルプロパティはそのまま適用されます。
-- 遠くからでも球が見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
+- 球の色は共有マテリアルの [`color`](#color) で、オブジェクトに `color` があればそれを掛け合わせた色になります（白いマテリアルなら、オブジェクトの色そのものです）。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでも球が見えるようにするには、[`minimumPixelSize`](#minimumpixelsize) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
 - `pickable` のとき、球のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
