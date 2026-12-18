@@ -39,9 +39,13 @@ failed requests "not run" and exit 0 when any run counted. shader-sweep
 exits 2 when any of its page loads did not count.
 
 Failed requests leave out those the page aborted itself and 404s of tile
-URLs (a path ending in {z}/{x}/{y}), where the source has no data; under
---offline a request the cache does not hold is one whatever its URL. Each
-page prints its tile 404s on stderr, one line per URL template:
+URLs (a path ending in {z}/{x}/{y}, but not with the extension of 3D
+Tiles content or a subtree, .b3dm .i3dm .pnts .cmpt .glb .gltf .subtree,
+which a tileset requests only where it exists), where the source has no
+data; under --offline a request the cache does not hold is one whatever
+its URL. Errors leave out the console line Chrome logs for a 404 of a tile
+URL, the cache's 404 under --offline included. Each page prints its tile
+404s on stderr, one line per URL template:
 "tile-404 <template> <n> of <m> requests", after "check with the user:"
 when every request to the template 404'd (a wrong URL looks like that).`;
 
