@@ -40,6 +40,50 @@ export type PlaneMeshConfig = MeshConfigWithSelectiveEffect &
 
 export type PlaneMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
+/**
+ * What a {@link PlaneMeshDesc} draws: its `createMesh()` builds it here, so a
+ * test builds the same without a view.
+ */
+export function createPlaneMesh(
+  config: PlaneMeshConfig,
+): Mesh<PlaneGeometry, MeshLambertMaterial, PlaneMeshEventMap> {
+  const cfg = config.plane;
+  if (!cfg) {
+    throw new Error("PlaneMesh configuration is required");
+  }
+
+  // Create geometry from parameters
+  const geometry = new PlaneGeometry(
+    cfg.width ?? 1,
+    cfg.height ?? 1,
+    cfg.widthSegments ?? 1,
+    cfg.heightSegments ?? 1,
+  );
+
+  // Create material from properties
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg.emissiveIntensity ?? 0,
+    opacity: cfg.opacity ?? 1,
+    transparent: cfg.transparent ?? false,
+  });
+
+  // Set up selective effect uniforms
+  setupSelectiveEffectUniforms(material);
+
+  const mesh = new Mesh<PlaneGeometry, MeshLambertMaterial, PlaneMeshEventMap>(
+    geometry,
+    material,
+  );
+
+  mesh.castShadow = cfg.castShadow ?? false;
+  mesh.receiveShadow = cfg.receiveShadow ?? false;
+  return mesh;
+}
+
 export class PlaneMeshDesc extends MeshDescWithSelectiveEffect<
   PlaneMeshConfig,
   PlaneMeshUpdate,
@@ -63,43 +107,10 @@ export class PlaneMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const cfg = this.config.plane;
-    if (!cfg) {
-      throw new Error("PlaneMesh configuration is required");
-    }
+    const mesh = createPlaneMesh(this.config);
 
-    // Create geometry from parameters
-    const geometry = new PlaneGeometry(
-      cfg.width ?? 1,
-      cfg.height ?? 1,
-      cfg.widthSegments ?? 1,
-      cfg.heightSegments ?? 1,
-    );
-
-    // Create material from properties
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg.emissiveIntensity ?? 0,
-      opacity: cfg.opacity ?? 1,
-      transparent: cfg.transparent ?? false,
-    });
-
-    // Set up selective effect uniforms
-    setupSelectiveEffectUniforms(material);
-
-    const mesh = new Mesh<
-      PlaneGeometry,
-      MeshLambertMaterial,
-      PlaneMeshEventMap
-    >(geometry, material);
-
-    mesh.castShadow = cfg.castShadow ?? false;
-    mesh.receiveShadow = cfg.receiveShadow ?? false;
-
-    this.ctx.applyShadowMaterial(material);
+    // Emit CSM event for shadow map integration
+    this.ctx.applyShadowMaterial(mesh.material);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(mesh, this.ctx);

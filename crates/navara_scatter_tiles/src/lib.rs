@@ -2,6 +2,7 @@
 
 pub mod config;
 pub mod input;
+pub mod levels;
 pub mod model;
 pub mod properties;
 pub mod quadtree;
@@ -13,6 +14,7 @@ use serde_json::json;
 
 pub use config::Config;
 use input::{Instance, read_instances};
+use levels::{ModelLevels, read_levels};
 use model::read_model;
 use properties::{PropertyColumn, property_columns};
 use tileset::{GENERATOR, model_tileset, union_region};
@@ -27,6 +29,9 @@ pub struct ModelTileset {
     pub instances: usize,
     pub tiles: usize,
     pub levels: u32,
+    /// Triangles of each level of detail it is drawn with, finest first;
+    /// empty when its tiles all draw the model as it is.
+    pub lods: Vec<usize>,
 }
 
 /// A built tileset and what it holds.
@@ -96,9 +101,16 @@ pub fn build_scatter_tiles(
     let read: Vec<_> = list
         .iter()
         .zip(models)
-        .map(|(entry, bytes)| read_model(bytes).map_err(|e| format!("{}: {e}", entry.url)))
+        .map(|(entry, bytes)| {
+            let levels = if entry.lods.unwrap_or(config.lods) {
+                read_levels(bytes)
+            } else {
+                read_model(bytes).map(ModelLevels::of_one)
+            };
+            levels.map_err(|e| format!("{}: {e}", entry.url))
+        })
         .collect::<Result<_, _>>()?;
-    let heights: Vec<f64> = read.iter().map(|m| m.height).collect();
+    let heights: Vec<f64> = read.iter().map(|m| m.levels[0].height).collect();
     let input = read_instances(geojson, config, &list, &heights)?;
     if input.instances.is_empty() {
         return Err("no instances: the input has no points where a model may be placed".into());
@@ -113,7 +125,7 @@ pub fn build_scatter_tiles(
     let mut children = Vec::new();
     let mut regions = Vec::new();
     let mut geometric_error = 0f64;
-    for (index, model) in read.iter().enumerate() {
+    for (index, model) in read.into_iter().enumerate() {
         let instances: Vec<&Instance> = input
             .instances
             .iter()
@@ -125,12 +137,19 @@ pub fn build_scatter_tiles(
         let directory = &directories[index];
         let built = model_tileset(
             &instances,
-            model,
+            &model.levels,
+            &model.triangles,
             &columns,
             &input.properties,
             config.max_per_tile,
             directory,
             &mut files,
+        );
+        files.extend(
+            model
+                .files
+                .into_iter()
+                .map(|(name, bytes)| (format!("{directory}/{name}"), bytes)),
         );
         let error = built.json["geometricError"].as_f64().unwrap_or(0.0);
         geometric_error = geometric_error.max(error);
@@ -150,6 +169,11 @@ pub fn build_scatter_tiles(
             instances: instances.len(),
             tiles: built.tiles,
             levels: built.levels,
+            lods: if model.levels.len() > 1 {
+                model.triangles
+            } else {
+                Vec::new()
+            },
         });
     }
     let root = json!({

@@ -28,6 +28,7 @@
     "src",
     "example",
     "vite-plugin-mpa.ts",
+    "vite-plugin-scatter-tiles.ts",
     "example-pages.ts",
     "scripts/devPages.ts",
     "scripts/devPages.test.ts",

@@ -148,6 +148,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
     // The tileset, then the instanced tree models of each tile.
     waitTime: 20000,
   },
+  "debug-scatter-tiles-lods": {
+    // The dev server builds the tileset, then the tiles load.
+    waitTime: 20000,
+  },
   "mesh/forest": {
     waitTime: 30000,
   },

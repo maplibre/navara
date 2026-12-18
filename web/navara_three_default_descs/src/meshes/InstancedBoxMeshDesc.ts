@@ -3,6 +3,8 @@ import {
   Color,
   InstancedMeshDesc,
   PickableInstancedMeshWrapper,
+  createInstancedMesh,
+  type InstanceLayout,
   setupSelectiveEffectUniforms,
   type InstancedChildConfig,
   type InstancedMeshConfig,
@@ -67,6 +69,60 @@ export type InstancedBoxMeshConfig = InstancedMeshConfig &
 
 export type InstancedBoxMeshUpdate = InstancedMeshUpdate & Description;
 
+function createBoxesGeometry(): BoxGeometry {
+  // Unit box — per-instance dimensions are encoded as scale in instanceMatrix
+  return new BoxGeometry(1, 1, 1);
+}
+
+function createBoxesMaterial(
+  cfg: BoxesDescription | undefined,
+): MeshLambertMaterial {
+  const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
+
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg?.emissiveIntensity ?? 0,
+    opacity: cfg?.opacity ?? 1,
+    transparent: cfg?.transparent ?? false,
+  });
+  setupSelectiveEffectUniforms(material);
+  return material;
+}
+
+/** Each box's size, as the scale of its instance, and color. */
+const BOX_LAYOUT = {
+  scale: (config, target) => {
+    const s = config.scale;
+    target.set(
+      (config.width ?? 1) * (s?.x ?? 1),
+      (config.height ?? 1) * (s?.y ?? 1),
+      (config.depth ?? 1) * (s?.z ?? 1),
+    );
+  },
+  color: (config) => {
+    if (!config.color) return undefined;
+    return _tempColor.set(config.color.raw);
+  },
+} satisfies InstanceLayout<BoxChildConfig>;
+
+/**
+ * What an {@link InstancedBoxMeshDesc} draws: its `createMesh()` builds it from
+ * these parts, so a test builds the same without a view.
+ */
+export function createInstancedBoxes(
+  config: InstancedBoxMeshConfig,
+): ThreeInstancedMesh<BoxGeometry, MeshLambertMaterial> {
+  const cfg = config.boxes;
+  return createInstancedMesh(
+    createBoxesGeometry(),
+    createBoxesMaterial(cfg),
+    cfg?.children ?? [],
+    BOX_LAYOUT,
+  );
+}
+
 export class InstancedBoxMeshDesc
   extends InstancedMeshDesc<
     BoxGeometry,
@@ -117,41 +173,22 @@ export class InstancedBoxMeshDesc
   }
 
   protected createGeometry(): BoxGeometry {
-    // Unit box — per-instance dimensions are encoded as scale in instanceMatrix
-    return new BoxGeometry(1, 1, 1);
+    return createBoxesGeometry();
   }
 
   protected createMaterial(): MeshLambertMaterial {
-    const cfg = this.boxesConfig;
-    const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
-
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg?.emissiveIntensity ?? 0,
-      opacity: cfg?.opacity ?? 1,
-      transparent: cfg?.transparent ?? false,
-    });
-    setupSelectiveEffectUniforms(material);
-    return material;
+    return createBoxesMaterial(this.boxesConfig);
   }
 
   protected override getInstanceScale(
     config: BoxChildConfig,
     target: Vector3,
   ): void {
-    const s = config.scale;
-    target.set(
-      (config.width ?? 1) * (s?.x ?? 1),
-      (config.height ?? 1) * (s?.y ?? 1),
-      (config.depth ?? 1) * (s?.z ?? 1),
-    );
+    BOX_LAYOUT.scale(config, target);
   }
 
   protected getInstanceColor(config: BoxChildConfig): ThreeColor | undefined {
-    if (!config.color) return undefined;
-    return _tempColor.set(config.color.raw);
+    return BOX_LAYOUT.color(config);
   }
 
   override onCreate(): void {

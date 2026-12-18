@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use crate::input::{Instance, RANK_SALT};
 use crate::model::Model;
 use crate::properties::PropertyColumn;
-use crate::quadtree::{QuadNode, area_meters, build_quadtree, root_bounds};
+use crate::quadtree::{LodTree, QuadNode, area_meters, build_quadtree, root_bounds};
 use crate::tile::{Placed, build_tile_glb};
 
 const EARTH_RADIUS: f64 = 6_378_137.0;
@@ -52,13 +52,17 @@ pub struct BuiltTileset {
 struct Builder<'a> {
     instances: &'a [&'a Instance],
     scale: Vec<f64>,
-    model: &'a Model,
+    /// The model's levels of detail, finest first.
+    levels: &'a [Model],
+    /// Top and reach of the model at any level (see `Model`).
+    height: f64,
+    radius: f64,
     columns: &'a [PropertyColumn],
     properties: &'a [Map<String, Value>],
     directory: &'a str,
     files: &'a mut Vec<(String, Vec<u8>)>,
     tiles: usize,
-    levels: u32,
+    depth: u32,
 }
 
 impl Builder<'_> {
@@ -69,11 +73,11 @@ impl Builder<'_> {
             let t = self.instances[i];
             // A negative size draws the model mirrored.
             let scale = self.scale[i];
-            let reach = (self.model.radius * scale.abs() / EARTH_RADIUS).to_degrees();
+            let reach = (self.radius * scale.abs() / EARTH_RADIUS).to_degrees();
             let reach_lng = reach / t.lat.to_radians().cos();
             (w, e) = (w.min(t.lng - reach_lng), e.max(t.lng + reach_lng));
             (s, n) = (s.min(t.lat - reach), n.max(t.lat + reach));
-            let top = t.height + self.model.height * scale;
+            let top = t.height + self.height * scale;
             lo = lo.min(t.height.min(top));
             hi = hi.max(t.height.max(top));
         }
@@ -89,7 +93,7 @@ impl Builder<'_> {
     }
 
     fn tile(&mut self, node: &QuadNode, parent_frame: Mat4) -> Value {
-        self.levels = self.levels.max(node.level + 1);
+        self.depth = self.depth.max(node.level + 1);
         let [w, s, e, n] = node.bounds;
         let frame = enu_frame((w + e) / 2.0, (s + n) / 2.0);
         let mut json = json!({
@@ -113,7 +117,12 @@ impl Builder<'_> {
                 })
                 .collect();
             let uri = format!("{}/{}_{}.glb", node.level, node.x, node.y);
-            let glb = build_tile_glb(self.model, &placed, self.columns, self.properties);
+            let glb = build_tile_glb(
+                &self.levels[node.lod],
+                &placed,
+                self.columns,
+                self.properties,
+            );
             self.files.push((format!("{}/{uri}", self.directory), glb));
             json["content"] = json!({ "uri": uri });
             self.tiles += 1;
@@ -127,16 +136,21 @@ impl Builder<'_> {
 }
 
 /// The tileset of one model's instances, its tiles written into `files`
-/// under `directory`.
+/// under `directory`. `levels` are the model's levels of detail, finest first,
+/// with their `triangles`: with more than one, far tiles draw the coarser.
+#[allow(clippy::too_many_arguments)]
 pub fn model_tileset(
     instances: &[&Instance],
-    model: &Model,
+    levels: &[Model],
+    triangles: &[usize],
     columns: &[PropertyColumn],
     properties: &[Map<String, Value>],
     max_per_tile: usize,
     directory: &str,
     files: &mut Vec<(String, Vec<u8>)>,
 ) -> BuiltTileset {
+    // Sizes are those of the finest level, whichever level draws.
+    let model = &levels[0];
     let lng: Vec<f64> = instances.iter().map(|t| t.lng).collect();
     let lat: Vec<f64> = instances.iter().map(|t| t.lat).collect();
     let rank: Vec<f64> = instances
@@ -147,28 +161,39 @@ pub fn model_tileset(
         .iter()
         .map(|t| (t.size / model.height).abs() * model.height.max(2.0 * model.radius))
         .collect();
-    let root = build_quadtree(
-        &lng,
-        &lat,
-        &rank,
-        &extent,
-        root_bounds(&lng, &lat),
-        max_per_tile,
-    );
+    let bounds = root_bounds(&lng, &lat);
+    let (root, refine) = if levels.len() > 1 {
+        let size: Vec<f64> = instances.iter().map(|t| t.size.abs()).collect();
+        let tree = LodTree {
+            lng: &lng,
+            lat: &lat,
+            rank: &rank,
+            size: &size,
+            extent: &extent,
+            triangles,
+            max_per_node: max_per_tile,
+        };
+        (tree.build(bounds), "REPLACE")
+    } else {
+        let root = build_quadtree(&lng, &lat, &rank, &extent, bounds, max_per_tile);
+        (root, "ADD")
+    };
     let mut builder = Builder {
         instances,
         scale: instances.iter().map(|t| t.size / model.height).collect(),
-        model,
+        levels,
+        height: levels.iter().map(|m| m.height).fold(0.0, f64::max),
+        radius: levels.iter().map(|m| m.radius).fold(0.0, f64::max),
         columns,
         properties,
         directory,
         files,
         tiles: 0,
-        levels: 0,
+        depth: 0,
     };
     // The root's transform is relative to the identity.
     let mut root_json = builder.tile(&root, Mat4::IDENTITY);
-    root_json["refine"] = json!("ADD");
+    root_json["refine"] = json!(refine);
     let region = builder.region(&root.subtree);
     let json = json!({
         "asset": { "version": "1.1", "generator": GENERATOR },
@@ -184,6 +209,6 @@ pub fn model_tileset(
         json,
         region,
         tiles: builder.tiles,
-        levels: builder.levels,
+        levels: builder.depth,
     }
 }

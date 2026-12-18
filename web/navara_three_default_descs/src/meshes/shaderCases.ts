@@ -3,18 +3,56 @@ import {
   defineMeshShaderCases,
   type MeshShaderCases,
 } from "@navaramap/three";
-import { Data3DTexture, DataTexture, FloatType, RGBAFormat } from "three";
+import {
+  Data3DTexture,
+  DataTexture,
+  FloatType,
+  Matrix4,
+  RGBAFormat,
+  Vector3,
+} from "three";
+import type { FontData } from "three/examples/jsm/loaders/FontLoader.js";
 
 import { createArcLine, ArclineMeshDesc } from "./ArclineMeshDesc";
 import { ArrowHelperDesc, createArrowHelper } from "./ArrowHelperDesc";
 import { AxesHelperDesc, createAxesHelper } from "./AxesHelperDesc";
+import { BoxMeshDesc, createBoxMesh } from "./BoxMeshDesc";
+import { createCylinderMesh, CylinderMeshDesc } from "./CylinderMeshDesc";
+import { createGlowGlobeMesh, GlowGlobeMeshDesc } from "./GlowGlobeMeshDesc";
+import {
+  createInstancedBoxes,
+  InstancedBoxMeshDesc,
+} from "./InstancedBoxMeshDesc";
+import {
+  createInstancedCylinders,
+  InstancedCylinderMeshDesc,
+} from "./InstancedCylinderMeshDesc";
+import {
+  createInstancedPlanes,
+  InstancedPlaneMeshDesc,
+} from "./InstancedPlaneMeshDesc";
+import {
+  createInstancedSpheres,
+  InstancedSphereMeshDesc,
+} from "./InstancedSphereMeshDesc";
+import { createPlaneMesh, PlaneMeshDesc } from "./PlaneMeshDesc";
 import { createRainMesh, RainMeshDesc } from "./RainMeshDesc";
+import { createSkyBoxMesh, SkyBoxMeshDesc } from "./SkyBoxMeshDesc";
 import type { SkyMeshOptions } from "./skyMesh";
 import { createSkyMesh, SkyMeshDesc } from "./SkyMeshDesc";
 import { createSmoothLine, SmoothLineMeshDesc } from "./SmoothLineMeshDesc";
 import { createSnowMesh, SnowMeshDesc } from "./SnowMeshDesc";
+import { createSphereMesh, SphereMeshDesc } from "./SphereMeshDesc";
 import { Stars, type StarsOptions } from "./stars";
 import { StarsDesc } from "./StarsDesc";
+import {
+  createText3DMesh,
+  Text3DMeshDesc,
+  type Text3DOptions,
+} from "./Text3DMeshDesc";
+import type { TextFont } from "./Text3DMeshDesc/font";
+import { createTextGeometry } from "./Text3DMeshDesc/geometry";
+import { createTubeMesh, TubeMeshDesc } from "./TubeMeshDesc";
 
 /**
  * The textures the view's atmosphere hands a sky or stars descriptor
@@ -269,6 +307,297 @@ const arrowHelper = defineMeshShaderCases({
   ],
 });
 
+/**
+ * The scenes a mesh with selective effects is drawn in: the opaque scene,
+ * and the MRT scene while an effect, a G-buffer or the MRT pass needs it
+ * (`MeshDescWithSelectiveEffect.getPassKey`).
+ */
+const SELECTIVE_EFFECT_PASS_KEYS = ["opaque", "mrt"];
+
+/** Half opaque, which the view blends. */
+const SEE_THROUGH = { transparent: true, opacity: 0.5 };
+
+const boxes = defineMeshShaderCases({
+  desc: BoxMeshDesc,
+  build: (config) => createBoxMesh(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { box: {} },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { box: SEE_THROUGH },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    { name: "draped", config: { box: { draped: true } }, passKeys: ["draped"] },
+    {
+      name: "pickable",
+      config: { box: {}, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const spheres = defineMeshShaderCases({
+  desc: SphereMeshDesc,
+  build: (config) => createSphereMesh(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { sphere: {} },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { sphere: SEE_THROUGH },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { sphere: {}, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const cylinders = defineMeshShaderCases({
+  desc: CylinderMeshDesc,
+  build: (config) => createCylinderMesh(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { cylinder: {} },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { cylinder: SEE_THROUGH },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "draped",
+      config: { cylinder: { draped: true } },
+      passKeys: ["draped"],
+    },
+    {
+      name: "pickable",
+      config: { cylinder: {}, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+/** Two points 1.4 m apart, the fewest a tube takes. */
+const TUBE_POINTS = [
+  { x: 0, y: 0, z: 0 },
+  { x: 1, y: 1, z: 0 },
+];
+
+const tubes = defineMeshShaderCases({
+  desc: TubeMeshDesc,
+  build: (config) => createTubeMesh(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { tube: { points: TUBE_POINTS } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { tube: { points: TUBE_POINTS, ...SEE_THROUGH } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { tube: { points: TUBE_POINTS }, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const planes = defineMeshShaderCases({
+  desc: PlaneMeshDesc,
+  build: (config) => createPlaneMesh(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { plane: {} },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { plane: SEE_THROUGH },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { plane: {}, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const glowGlobe = defineMeshShaderCases({
+  desc: GlowGlobeMeshDesc,
+  build: (config) => createGlowGlobeMesh(config),
+  cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
+});
+
+const skyBox = defineMeshShaderCases({
+  desc: SkyBoxMeshDesc,
+  // The view's sun direction and camera, standing in.
+  build: (config) =>
+    createSkyBoxMesh(config, new Vector3(0, 0, 1), new Matrix4()),
+  cases: [{ name: "default", config: {}, passKeys: ["opaque"] }],
+});
+
+/** A typeface.json font of one square glyph, `a`, which also stands for `?`. */
+const SQUARE_FONT: TextFont = {
+  dataFor: (): FontData => {
+    const square = {
+      ha: 1000,
+      x_min: 0,
+      x_max: 1000,
+      o: "m 0 0 l 0 1000 l 1000 1000 l 1000 0 ",
+    };
+    return {
+      glyphs: { a: square, "?": square },
+      familyName: "Test",
+      ascender: 1250,
+      descender: -500,
+      underlinePosition: 0,
+      underlineThickness: 0,
+      boundingBox: { xMin: 0, xMax: 1000, yMin: -500, yMax: 1250 },
+      resolution: 1000,
+      original_font_information: {},
+    };
+  },
+};
+
+const text3D = defineMeshShaderCases<Text3DOptions>({
+  desc: Text3DMeshDesc,
+  // `Text3DMeshDesc` builds the geometry the same way once its font loads.
+  build: (options) =>
+    createText3DMesh(createTextGeometry(SQUARE_FONT, options), options),
+  cases: [
+    {
+      name: "opaque",
+      config: { text: "a" },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { text: "a", ...SEE_THROUGH },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+  ],
+});
+
+/** Two instances, the second with a color of its own. */
+const CHILDREN = [
+  { position: { x: -1, y: 0, z: 0 } },
+  { position: { x: 1, y: 0, z: 0 }, color: new Color().setStyle("#ff0000") },
+];
+
+const instancedBoxes = defineMeshShaderCases({
+  desc: InstancedBoxMeshDesc,
+  build: (config) => createInstancedBoxes(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { boxes: { children: CHILDREN } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { boxes: { children: CHILDREN, ...SEE_THROUGH } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { boxes: { children: CHILDREN }, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const instancedSpheres = defineMeshShaderCases({
+  desc: InstancedSphereMeshDesc,
+  build: (config) => createInstancedSpheres(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { spheres: { children: CHILDREN } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { spheres: { children: CHILDREN, ...SEE_THROUGH } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { spheres: { children: CHILDREN }, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const instancedCylinders = defineMeshShaderCases({
+  desc: InstancedCylinderMeshDesc,
+  build: (config) => createInstancedCylinders(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { cylinders: { children: CHILDREN } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { cylinders: { children: CHILDREN, ...SEE_THROUGH } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { cylinders: { children: CHILDREN }, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
+const instancedPlanes = defineMeshShaderCases({
+  desc: InstancedPlaneMeshDesc,
+  build: (config) => createInstancedPlanes(config),
+  cases: [
+    {
+      name: "opaque",
+      config: { planes: { children: CHILDREN } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "transparent",
+      config: { planes: { children: CHILDREN, ...SEE_THROUGH } },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+    },
+    {
+      name: "pickable",
+      config: { planes: { children: CHILDREN }, pickable: true },
+      passKeys: SELECTIVE_EFFECT_PASS_KEYS,
+      pickable: true,
+    },
+  ],
+});
+
 /** The shader cases of the mesh descriptors this package exports. */
 export const MESH_SHADER_CASES = [
   rain,
@@ -279,4 +608,16 @@ export const MESH_SHADER_CASES = [
   smoothLines,
   axesHelper,
   arrowHelper,
+  boxes,
+  spheres,
+  cylinders,
+  tubes,
+  planes,
+  glowGlobe,
+  skyBox,
+  text3D,
+  instancedBoxes,
+  instancedSpheres,
+  instancedCylinders,
+  instancedPlanes,
 ] as MeshShaderCases<unknown>[];

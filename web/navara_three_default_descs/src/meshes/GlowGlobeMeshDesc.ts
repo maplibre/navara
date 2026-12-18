@@ -109,6 +109,49 @@ export type GlowGlobeMeshConfig = MeshConfig & Description;
 
 export type GlowGlobeMeshUpdate = MeshUpdate & Description;
 
+/**
+ * What a {@link GlowGlobeMeshDesc} draws: its `createMesh()` builds it here,
+ * so a test builds the same without a view.
+ */
+export function createGlowGlobeMesh(
+  config: GlowGlobeMeshConfig,
+): Mesh<SphereGeometry, ShaderMaterial> {
+  const cfg = { ...DEFAULT_GLOW_GLOBE_OPTIONS, ...config.glowGlobe };
+
+  // Create geometry from parameters
+  const geometry = new SphereGeometry(
+    cfg.radiusScale * getWGS84SemiMajorAxis(),
+    64,
+    32,
+    0,
+    Math.PI * 2,
+    0,
+    Math.PI,
+  );
+
+  // Apply flattening to simulate oblate spheroid shape
+  geometry.scale(1, 1, 1 - getWGS84Flattening());
+
+  // Create material from properties
+  const material = new ShaderMaterial();
+  material.vertexShader = GlowGlobeVS;
+  material.fragmentShader = GlowGlobeFS;
+  material.transparent = true;
+  material.side = BackSide;
+
+  const color = cfg.glowColor.toArray();
+
+  material.uniforms = {
+    exponent: { value: cfg.exponent },
+    coefficient: { value: cfg.coefficient },
+    glowColor: {
+      value: new Vector4(color[0], color[1], color[2], cfg.opacity),
+    },
+  };
+
+  return new Mesh(geometry, material);
+}
+
 export class GlowGlobeMeshDesc extends MeshDesc<
   GlowGlobeMeshConfig,
   GlowGlobeMeshUpdate,
@@ -121,41 +164,9 @@ export class GlowGlobeMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const cfg = { ...DEFAULT_GLOW_GLOBE_OPTIONS, ...this.config.glowGlobe };
-
-    // Create geometry from parameters
-    const geometry = new SphereGeometry(
-      cfg.radiusScale * getWGS84SemiMajorAxis(),
-      64,
-      32,
-      0,
-      Math.PI * 2,
-      0,
-      Math.PI,
-    );
-
-    // Apply flattening to simulate oblate spheroid shape
-    geometry.scale(1, 1, 1 - getWGS84Flattening());
-
-    // Create material from properties
-    const material = new ShaderMaterial();
-    material.vertexShader = GlowGlobeVS;
-    material.fragmentShader = GlowGlobeFS;
-    material.transparent = true;
-    material.side = BackSide;
-
-    const color = cfg.glowColor.toArray();
-
-    material.uniforms = {
-      exponent: { value: cfg.exponent },
-      coefficient: { value: cfg.coefficient },
-      glowColor: {
-        value: new Vector4(color[0], color[1], color[2], cfg.opacity),
-      },
-    };
-
-    this.ctx.applyShadowMaterial(material);
-    return new Mesh(geometry, material);
+    const mesh = createGlowGlobeMesh(this.config);
+    this.ctx.applyShadowMaterial(mesh.material);
+    return mesh;
   }
 
   onUpdateConfig(updates: GlowGlobeMeshUpdate): void {

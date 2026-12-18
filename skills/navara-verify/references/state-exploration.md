@@ -146,8 +146,9 @@ fast-check is the TypeScript counterpart of proptest, and the same rules
 hold. Use it for the properties and explorations of TypeScript code
 (TS-only state such as material patches, descriptor lifecycles, caches):
 
-- **Pin it exactly** in the package's `devDependencies`, at the version the
-  workspace already uses.
+- **Declare it once**, pinned exactly in the root `package.json`
+  `devDependencies`, which every workspace package resolves; a package does
+  not declare it again.
 - **Actions are plain values.** Generate `fc.array(action, { maxLength: 32 })`
   of tagged records (`{ kind: "Frame" }`, `{ kind: "Hook", target: 1, hook:
   "broken" }`) and apply them yourself in `fc.property`, so a

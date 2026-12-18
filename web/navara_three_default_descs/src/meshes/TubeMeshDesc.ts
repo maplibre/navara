@@ -45,6 +45,59 @@ export type TubeMeshConfig = MeshConfigWithSelectiveEffect &
 
 export type TubeMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
+/**
+ * What a {@link TubeMeshDesc} draws: its `createMesh()` builds it here, so a
+ * test builds the same without a view.
+ */
+export function createTubeMesh(
+  config: TubeMeshConfig,
+): Mesh<TubeGeometry, MeshLambertMaterial, TubeMeshEventMap> {
+  const cfg = config.tube;
+  if (!cfg) {
+    throw new Error("TubeMesh configuration is required");
+  }
+
+  if (!cfg.points || cfg.points.length < 2) {
+    throw new Error("TubeMesh requires points array with at least 2 points");
+  }
+
+  // Create geometry from points
+  const vector3Points = cfg.points.map((p) => new Vector3(p.x, p.y, p.z));
+  const curve = new CatmullRomCurve3(vector3Points);
+  curve.tension = cfg.tension ?? 0.5;
+
+  const geometry = new TubeGeometry(
+    curve,
+    cfg.tubularSegments ?? 64,
+    cfg.radius ?? 1,
+    cfg.radialSegments ?? 8,
+    cfg.closed ?? false,
+  );
+
+  // Create material from properties
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg.emissiveIntensity ?? 0,
+    opacity: cfg.opacity ?? 1,
+    transparent: cfg.transparent ?? false,
+  });
+
+  // Set up selective effect uniforms
+  setupSelectiveEffectUniforms(material);
+
+  const mesh = new Mesh<TubeGeometry, MeshLambertMaterial, TubeMeshEventMap>(
+    geometry,
+    material,
+  );
+
+  mesh.castShadow = cfg.castShadow ?? false;
+  mesh.receiveShadow = cfg.receiveShadow ?? false;
+  return mesh;
+}
+
 export class TubeMeshDesc extends MeshDescWithSelectiveEffect<
   TubeMeshConfig,
   TubeMeshUpdate,
@@ -68,51 +121,10 @@ export class TubeMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const cfg = this.config.tube;
-    if (!cfg) {
-      throw new Error("TubeMesh configuration is required");
-    }
+    const mesh = createTubeMesh(this.config);
 
-    if (!cfg.points || cfg.points.length < 2) {
-      throw new Error("TubeMesh requires points array with at least 2 points");
-    }
-
-    // Create geometry from points
-    const vector3Points = cfg.points.map((p) => new Vector3(p.x, p.y, p.z));
-    const curve = new CatmullRomCurve3(vector3Points);
-    curve.tension = cfg.tension ?? 0.5;
-
-    const geometry = new TubeGeometry(
-      curve,
-      cfg.tubularSegments ?? 64,
-      cfg.radius ?? 1,
-      cfg.radialSegments ?? 8,
-      cfg.closed ?? false,
-    );
-
-    // Create material from properties
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg.emissiveIntensity ?? 0,
-      opacity: cfg.opacity ?? 1,
-      transparent: cfg.transparent ?? false,
-    });
-
-    // Set up selective effect uniforms
-    setupSelectiveEffectUniforms(material);
-
-    const mesh = new Mesh<TubeGeometry, MeshLambertMaterial, TubeMeshEventMap>(
-      geometry,
-      material,
-    );
-
-    mesh.castShadow = cfg.castShadow ?? false;
-    mesh.receiveShadow = cfg.receiveShadow ?? false;
-
-    this.ctx.applyShadowMaterial(material);
+    // Emit CSM event for shadow map integration
+    this.ctx.applyShadowMaterial(mesh.material);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(mesh, this.ctx);

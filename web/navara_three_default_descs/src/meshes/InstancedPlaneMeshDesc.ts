@@ -3,6 +3,8 @@ import {
   Color,
   InstancedMeshDesc,
   PickableInstancedMeshWrapper,
+  createInstancedMesh,
+  type InstanceLayout,
   setupSelectiveEffectUniforms,
   type InstancedChildConfig,
   type InstancedMeshConfig,
@@ -66,6 +68,66 @@ export type InstancedPlaneMeshConfig = InstancedMeshConfig &
 
 export type InstancedPlaneMeshUpdate = InstancedMeshUpdate & Description;
 
+function createPlanesGeometry(
+  cfg: PlanesDescription | undefined,
+): PlaneGeometry {
+  return new PlaneGeometry(
+    1,
+    1,
+    cfg?.widthSegments ?? 1,
+    cfg?.heightSegments ?? 1,
+  );
+}
+
+function createPlanesMaterial(
+  cfg: PlanesDescription | undefined,
+): MeshLambertMaterial {
+  const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
+
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg?.emissiveIntensity ?? 0,
+    opacity: cfg?.opacity ?? 1,
+    transparent: cfg?.transparent ?? false,
+  });
+  setupSelectiveEffectUniforms(material);
+  return material;
+}
+
+/** Each plane's size, as the scale of its instance, and color. */
+const PLANE_LAYOUT = {
+  scale: (config, target) => {
+    const s = config.scale;
+    target.set(
+      (config.width ?? 1) * (s?.x ?? 1),
+      (config.height ?? 1) * (s?.y ?? 1),
+      s?.z ?? 1,
+    );
+  },
+  color: (config) => {
+    if (!config.color) return undefined;
+    return _tempColor.set(config.color.raw);
+  },
+} satisfies InstanceLayout<PlaneChildConfig>;
+
+/**
+ * What an {@link InstancedPlaneMeshDesc} draws: its `createMesh()` builds it from
+ * these parts, so a test builds the same without a view.
+ */
+export function createInstancedPlanes(
+  config: InstancedPlaneMeshConfig,
+): ThreeInstancedMesh<PlaneGeometry, MeshLambertMaterial> {
+  const cfg = config.planes;
+  return createInstancedMesh(
+    createPlanesGeometry(cfg),
+    createPlanesMaterial(cfg),
+    cfg?.children ?? [],
+    PLANE_LAYOUT,
+  );
+}
+
 export class InstancedPlaneMeshDesc
   extends InstancedMeshDesc<
     PlaneGeometry,
@@ -114,46 +176,22 @@ export class InstancedPlaneMeshDesc
   }
 
   protected createGeometry(): PlaneGeometry {
-    const cfg = this.planesConfig;
-    return new PlaneGeometry(
-      1,
-      1,
-      cfg?.widthSegments ?? 1,
-      cfg?.heightSegments ?? 1,
-    );
+    return createPlanesGeometry(this.planesConfig);
   }
 
   protected createMaterial(): MeshLambertMaterial {
-    const cfg = this.planesConfig;
-    const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
-
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg?.emissiveIntensity ?? 0,
-      opacity: cfg?.opacity ?? 1,
-      transparent: cfg?.transparent ?? false,
-    });
-    setupSelectiveEffectUniforms(material);
-    return material;
+    return createPlanesMaterial(this.planesConfig);
   }
 
   protected override getInstanceScale(
     config: PlaneChildConfig,
     target: Vector3,
   ): void {
-    const s = config.scale;
-    target.set(
-      (config.width ?? 1) * (s?.x ?? 1),
-      (config.height ?? 1) * (s?.y ?? 1),
-      s?.z ?? 1,
-    );
+    PLANE_LAYOUT.scale(config, target);
   }
 
   protected getInstanceColor(config: PlaneChildConfig): ThreeColor | undefined {
-    if (!config.color) return undefined;
-    return _tempColor.set(config.color.raw);
+    return PLANE_LAYOUT.color(config);
   }
 
   override onCreate(): void {

@@ -20,6 +20,9 @@ pub struct ModelPart {
 pub struct Model {
     pub json: Value,
     pub bin: Vec<u8>,
+    /// The files that hold its data instead, in its directory: name and
+    /// length of the glTF buffers 1, 2…; none when `bin` holds it.
+    pub shared_buffers: Vec<(String, usize)>,
     /// Its meshes, flattened with their placement in model space, since
     /// `EXT_mesh_gpu_instancing` instances one node's mesh at a time.
     pub parts: Vec<ModelPart>,
@@ -36,6 +39,26 @@ fn f64s(value: &Value) -> Option<Vec<f64>> {
 /// Reads a model's GLB and measures it.
 pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
     let (json, bin) = read_glb(bytes)?;
+    check_model(&json)?;
+    // Only the scene's nodes are instanced: the coarser levels would be
+    // copied into every tile and never drawn.
+    if has_extension(&json, "MSFT_lod") {
+        return Err(
+            "the model holds levels of detail (MSFT_lod): set \"lods\" to true to use them".into(),
+        );
+    }
+    let roots = scene_roots(&json)?;
+    model_of(json, bin, &roots)
+}
+
+fn has_extension(json: &Value, name: &str) -> bool {
+    json["extensionsUsed"]
+        .as_array()
+        .is_some_and(|list| list.iter().any(|e| e == name))
+}
+
+/// Refuses what a model to be instanced may not hold.
+pub(crate) fn check_model(json: &Value) -> Result<(), String> {
     let list = |key: &str| json[key].as_array().map_or(&[][..], Vec::as_slice);
     let buffers = list("buffers");
     if buffers.len() > 1 || buffers.iter().any(|b| b.get("uri").is_some()) {
@@ -47,26 +70,44 @@ pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
     if !list("skins").is_empty() {
         return Err("skinned models are not supported".into());
     }
-    // Only the scene's nodes are instanced: the coarser levels would be
-    // copied into every tile and never drawn.
-    if list("extensionsUsed").iter().any(|e| e == "MSFT_lod") {
-        return Err(
-            "models with MSFT_lod levels are not supported: give the finest level alone".into(),
-        );
-    }
     if json["extensions"].get("EXT_structural_metadata").is_some() {
         return Err("the model must not carry EXT_structural_metadata".into());
     }
+    Ok(())
+}
 
-    let scene = &json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize];
-    let roots: Option<Vec<usize>> = scene["nodes"]
+const MALFORMED: &str = "the model's nodes are malformed or form a cycle";
+
+/// The root nodes of the model's scene.
+pub(crate) fn scene_roots(json: &Value) -> Result<Vec<usize>, String> {
+    json["scenes"][json["scene"].as_u64().unwrap_or(0) as usize]["nodes"]
         .as_array()
         .into_iter()
         .flatten()
         .map(|n| n.as_u64().map(|n| n as usize))
-        .collect();
-    let malformed = "the model's nodes are malformed or form a cycle";
-    let found = mesh_nodes(list("nodes"), &roots.ok_or(malformed)?).ok_or(malformed)?;
+        .collect::<Option<_>>()
+        .ok_or_else(|| MALFORMED.into())
+}
+
+/// What a stored component of `accessor` is divided by to get its value: the
+/// `min` and `max` of normalized integers are the stored ones.
+fn divisor(accessor: &Value) -> f64 {
+    if accessor["normalized"] != true {
+        return 1.0;
+    }
+    match accessor["componentType"].as_u64() {
+        Some(5120) => 127.0,
+        Some(5121) => 255.0,
+        Some(5122) => 32767.0,
+        Some(5123) => 65535.0,
+        _ => 1.0,
+    }
+}
+
+/// The model that the nodes `roots` of `json` draw, measured.
+pub(crate) fn model_of(json: Value, bin: &[u8], roots: &[usize]) -> Result<Model, String> {
+    let nodes = json["nodes"].as_array().map_or(&[][..], Vec::as_slice);
+    let found = mesh_nodes(nodes, roots).ok_or(MALFORMED)?;
     let mut parts = Vec::new();
     let (mut height, mut radius) = (f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (index, world) in found {
@@ -94,6 +135,8 @@ pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
             ) else {
                 return Err("POSITION accessors need min and max of 3 numbers".into());
             };
+            let divisor = divisor(accessor);
+            let [lo, hi] = [lo, hi].map(|v| [0, 1, 2].map(|i| v[i] / divisor));
             for x in [lo[0], hi[0]] {
                 for y in [lo[1], hi[1]] {
                     for z in [lo[2], hi[2]] {
@@ -115,6 +158,7 @@ pub fn read_model(bytes: &[u8]) -> Result<Model, String> {
     Ok(Model {
         json,
         bin: bin.to_vec(),
+        shared_buffers: Vec::new(),
         parts,
         height,
         radius,
@@ -156,6 +200,44 @@ pub(crate) mod tests {
         )
     }
 
+    /// `triangle_model` with two coarser levels (`MSFT_lod`) of its mesh node:
+    /// 3, 2 and 1 triangles, the coarsest reaching 4 m up instead of 3, each
+    /// level with bytes of its own (its number) and all with one image.
+    pub(crate) fn lod_model() -> Vec<u8> {
+        let bytes = triangle_model();
+        let (mut json, _) = read_glb(&bytes).unwrap();
+        let mut bin = Vec::new();
+        let (mut accessors, mut views, mut meshes) = (Vec::new(), Vec::new(), Vec::new());
+        // The image lies first, so every level's data moves when it is split.
+        views.push(json!({ "buffer": 0, "byteOffset": 0, "byteLength": 5 }));
+        bin.extend_from_slice(b"image\0\0\0");
+        for (level, triangles) in [3, 2, 1].into_iter().enumerate() {
+            let length = triangles * 36;
+            views.push(json!({ "buffer": 0, "byteOffset": bin.len(), "byteLength": length }));
+            bin.resize(bin.len() + length, level as u8);
+            let top = if level == 2 { 1.5 } else { 1.0 };
+            accessors.push(json!({
+                "bufferView": level + 1, "componentType": 5126, "count": triangles * 3,
+                "type": "VEC3", "min": [0, 0, 0], "max": [1, top, 0]
+            }));
+            meshes.push(json!({ "primitives": [{ "attributes": { "POSITION": level } }] }));
+        }
+        json["bufferViews"] = json!(views);
+        json["accessors"] = json!(accessors);
+        json["meshes"] = json!(meshes);
+        json["images"] = json!([{ "bufferView": 0, "mimeType": "image/png" }]);
+        json["buffers"] = json!([{ "byteLength": bin.len() }]);
+        json["extensionsUsed"] = json!(["MSFT_lod"]);
+        json["nodes"][1]["extensions"] = json!({ "MSFT_lod": { "ids": [2, 3] } });
+        for mesh in [1, 2] {
+            let mut node = json["nodes"][1].clone();
+            node.as_object_mut().unwrap().remove("extensions");
+            node["mesh"] = json!(mesh);
+            json["nodes"].as_array_mut().unwrap().push(node);
+        }
+        write_glb(&json, &bin)
+    }
+
     #[test]
     fn a_model_is_flattened_and_measured() {
         let model = read_model(&triangle_model()).unwrap();
@@ -175,6 +257,19 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_model_with_normalized_positions_is_measured_by_their_values() {
+        for (component, most) in [(5120, 127), (5121, 255), (5122, 32767), (5123, 65535)] {
+            let stored = edited(|json| {
+                json["accessors"][0]["componentType"] = json!(component);
+                json["accessors"][0]["normalized"] = json!(true);
+                json["accessors"][0]["max"] = json!([most, most, 0]);
+            });
+            let model = read_model(&stored).unwrap();
+            assert_eq!((model.height, model.radius), (3.0, 2.0), "{component}");
+        }
+    }
+
+    #[test]
     fn a_model_that_cannot_be_measured_is_refused() {
         let flat = edited(|json| {
             json["nodes"][1]["translation"] = json!([0, -5, 0]);
@@ -191,7 +286,7 @@ pub(crate) mod tests {
         let lod = edited(|json| json["extensionsUsed"] = json!(["MSFT_lod"]));
         assert_eq!(
             read_model(&lod).unwrap_err(),
-            "models with MSFT_lod levels are not supported: give the finest level alone"
+            "the model holds levels of detail (MSFT_lod): set \"lods\" to true to use them"
         );
         let cycle = edited(|json| json["nodes"][1]["children"] = json!([0]));
         assert_eq!(
