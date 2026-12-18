@@ -520,6 +520,22 @@ describe("TileMesh drape render-target lazy allocation + accounting", () => {
     );
   });
 
+  it("gives a drape render target only the color the footprint counts", () => {
+    const { tile, texturizedScenes, getVectorTileStates, markSourcesChanged } =
+      makeTile();
+    texturizedScenes.add(1n, "a", drapedMesh(), 0);
+    getVectorTileStates.mockReturnValue([state("a", 1n)]);
+    markSourcesChanged();
+
+    frame(tile);
+
+    const [target] = (
+      tile as unknown as { vectorDrape: { renderTargets: WebGLRenderTarget[] } }
+    ).vectorDrape.renderTargets;
+    expect(target.depthBuffer).toBe(false);
+    expect(target.stencilBuffer).toBe(false);
+  });
+
   it("disposes render targets and re-reports when a draped layer vanishes", () => {
     const {
       tile,

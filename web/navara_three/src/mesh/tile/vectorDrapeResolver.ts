@@ -333,9 +333,9 @@ export class VectorDrapeResolver implements DrapeResolver {
       const rt = new WebGLRenderTarget(
         this.host.drapeRtSize,
         this.host.drapeRtSize,
-        {
-          format: RGBAFormat,
-        },
+        // Bakes stack sources by draw order: every draw into this target
+        // (the MSAA resolve copy, a pick bake's draped meshes) tests no depth.
+        { format: RGBAFormat, depthBuffer: false },
       );
       // Match the sampler settings syncMaterialSlots applies to rebound RTs,
       // so the lazily-grown one binds identically when bindSlots picks it up.
