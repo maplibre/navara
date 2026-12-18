@@ -83,11 +83,12 @@ treat the commands as black boxes.
 | Did it change where picks land?                                       | `navara-testing pick-accuracy` (analytic ellipsoid oracle)                                                                                                                                                                                                                                                                                            |
 | Did it change CPU-side work?                                          | `navara-testing bench --count-gl` (count metrics are stable; timings are not)                                                                                                                                                                                                                                                                         |
 
-A 404 on a `{z}/{x}/{y}` tile URL is a source with no data there: the
-commands report it per URL template (`tile-404 <template> <n> of <m>
-requests`) instead of failing the run. Ask the user when those counts look
-wrong: a whole template 404s (`check with the user:`), or tiles 404 where
-the page shows land data.
+A 404 on a `{z}/{x}/{y}` tile URL is a source with no data there (3D Tiles
+content and subtrees are no tile URLs: a tileset requests them only where
+they exist, so their 404 fails): the commands report it per URL template
+(`tile-404 <template> <n> of <m> requests`) instead of failing the run. Ask
+the user when those counts look wrong: a whole template 404s (`check with
+the user:`), or tiles 404 where the page shows land data.
 
 Take each command's verdict from its exit code: 0 pass, 1 findings, 2 a
 usage error or nothing it could judge. The commands apply the rules above

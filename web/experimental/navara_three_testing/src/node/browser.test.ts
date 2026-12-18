@@ -17,7 +17,9 @@
 // line for a tile 404 counted as a page error, or every error at a tile URL
 // left out (no text check), every such line left out (no URL check), any
 // line containing "404" left out, warnings counted, or the line kept for a
-// tile the replayed cache does not hold.
+// tile the replayed cache does not hold; a 3D Tiles content or subtree URL
+// taken for a tile URL (no extension check, a case-sensitive one, or subtree,
+// glb or b3dm left out of it).
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -372,6 +374,32 @@ describe("tile 404s", () => {
     }
   });
 
+  it("takes no 3D Tiles content or subtree for a tile URL, on a {level}/{x}/{y} path either", () => {
+    for (const ext of [
+      "subtree",
+      "b3dm",
+      "i3dm",
+      "pnts",
+      "cmpt",
+      "glb",
+      "gltf",
+      "B3DM",
+    ]) {
+      expect(
+        tileTemplate(`https://t.test/t/content/3/2/1.${ext}`),
+      ).toBeUndefined();
+    }
+    // An octree's {level}/{x}/{y}/{z}.
+    expect(
+      tileTemplate("https://t.test/t/content/3/2/1/0.glb"),
+    ).toBeUndefined();
+    for (const ext of ["pbf", "mvt", "png", "webp", "terrain"]) {
+      expect(tileTemplate(`https://t.test/t/3/2/1.${ext}`)).toBe(
+        `https://t.test/t/{z}/{x}/{y}.${ext}`,
+      );
+    }
+  });
+
   it("does not count a tile 404 as a failed request", async () => {
     vi.spyOn(console, "error").mockImplementation(() => {});
     const { opened, respond } = await openFakePage();
@@ -422,6 +450,23 @@ describe("tile 404s", () => {
       type: "warning",
     });
     expect(opened.errors).toEqual(lines.map(([text]) => text));
+  });
+
+  it("fails a 404 on 3D Tiles content or a subtree and counts Chrome's line for it", async () => {
+    vi.spyOn(console, "error").mockImplementation(() => {});
+    const { opened, respond, log } = await openFakePage();
+    const line = `${LOAD_FAILED} the server responded with a status of 404 ()`;
+    const urls = [
+      "https://t.test/t/subtrees/3/2/1.subtree",
+      "https://t.test/t/content/3/2/1.b3dm",
+    ];
+    for (const url of urls) {
+      respond(404, url);
+      log(line, { url });
+    }
+    expect(opened.failedRequests).toEqual(urls.map((u) => `404 GET ${u}`));
+    expect(opened.errors).toEqual([line, line]);
+    expect(opened.tileResponses.size).toBe(0);
   });
 
   it("still fails a 404 that is no tile, and a tile's other errors", async () => {

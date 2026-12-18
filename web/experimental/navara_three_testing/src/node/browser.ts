@@ -170,15 +170,22 @@ export async function routeNetCache(
 }
 
 /**
+ * The extension of 3D Tiles content and subtrees. A tileset requests only
+ * the content it lists or its subtrees mark available, so a 404 there is
+ * broken data, not a source with no data, even on a `{level}/{x}/{y}` path.
+ */
+const TILES_3D_EXTENSION = /\.(?:b3dm|i3dm|pnts|cmpt|glb|gltf|subtree)$/i;
+
+/**
  * The `{z}/{x}/{y}` template of a tile URL: one whose path ends in three
- * integer segments, with an optional extension. The query is left out.
- * `undefined` for any other URL.
+ * integer segments, with an optional extension other than 3D Tiles content
+ * or a subtree. The query is left out. `undefined` for any other URL.
  */
 export function tileTemplate(url: string): string | undefined {
   if (!URL.canParse(url)) return undefined;
   const { origin, pathname } = new URL(url);
   const m = /\/\d+\/\d+\/\d+((?:\.[A-Za-z0-9]+)*)$/.exec(pathname);
-  if (!m) return undefined;
+  if (!m || TILES_3D_EXTENSION.test(m[1])) return undefined;
   return `${origin}${pathname.slice(0, m.index)}/{z}/{x}/{y}${m[1]}`;
 }
 
