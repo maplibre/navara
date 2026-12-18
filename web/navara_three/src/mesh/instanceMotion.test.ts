@@ -1,6 +1,7 @@
 import { encodePositionRTE } from "@navaramap/three-api";
 import { CascadedShadowMaps } from "@navaramap/three-csm";
 import {
+  Bone,
   BoxGeometry,
   BufferAttribute,
   Group,
@@ -20,6 +21,8 @@ import {
   ShaderLib,
   Scene,
   ShaderMaterial,
+  Skeleton,
+  SkinnedMesh,
   Texture,
   Vector2,
   Vector3,
@@ -99,6 +102,137 @@ describe("applyInstanceMotion with modelMatrixIsLocal", () => {
     // The next update derives it from the mesh's own transform again.
     mesh.updateMatrixWorld();
     expect(mesh.matrixWorld.elements[12]).toBe(0);
+  });
+});
+
+/** A box bound to one bone, with its skin attributes. */
+function skinnedBox(): SkinnedMesh {
+  const geometry = new BoxGeometry();
+  const count = geometry.getAttribute("position").count;
+  geometry.setAttribute(
+    "skinIndex",
+    new BufferAttribute(new Uint16Array(count * 4), 4),
+  );
+  geometry.setAttribute(
+    "skinWeight",
+    new BufferAttribute(
+      Float32Array.from({ length: count * 4 }, (_, i) => (i % 4 ? 0 : 1)),
+      4,
+    ),
+  );
+  const mesh = new SkinnedMesh(geometry, new MeshBasicMaterial());
+  const bone = new Bone();
+  mesh.add(bone);
+  mesh.bind(new Skeleton([bone]));
+  return mesh;
+}
+
+describe("applyInstanceMotion with a skin", () => {
+  it("draws the mesh and its shadow with three's skinning and the skin's uniforms while bound", () => {
+    const source = skinnedBox();
+    const material = new MeshBasicMaterial();
+    const mesh = new InstancedMesh(source.geometry, material, 2);
+    const plainKey = material.customProgramCacheKey();
+    const undo = applyInstanceMotion([mesh], binding, {
+      radius: 1,
+      skin: () => source,
+    });
+    const depth = mesh.customDepthMaterial as MeshDepthMaterial;
+    for (const [drawn, lib] of [
+      [material, "basic"],
+      [depth, "depth"],
+    ] as const) {
+      const shader = {
+        vertexShader: ShaderLib[lib].vertexShader,
+        fragmentShader: ShaderLib[lib].fragmentShader,
+        uniforms: {},
+        defines: {},
+      } as unknown as WebGLProgramParametersWithUniforms;
+      drawn.onBeforeCompile(shader, {} as WebGLRenderer);
+      expect(shader.defines?.USE_SKINNING).toBe("");
+      expect(shader.uniforms.bindMatrix.value).toBe(source.bindMatrix);
+      expect(shader.uniforms.bindMatrixInverse.value).toBe(
+        source.bindMatrixInverse,
+      );
+      expect(shader.uniforms.boneTexture.value).toBe(
+        source.skeleton.boneTexture,
+      );
+    }
+    expect(source.skeleton.boneTexture).not.toBeNull();
+    expect(material.customProgramCacheKey()).toContain("_skin");
+
+    undo();
+    expect(compile(material).defines?.USE_SKINNING).toBeUndefined();
+    expect(material.customProgramCacheKey()).toBe(plainKey);
+  });
+
+  it("leaves a mesh the skin function gives none to unskinned", () => {
+    const material = new MeshBasicMaterial();
+    const mesh = new InstancedMesh(new BoxGeometry(), material, 2);
+    const undo = applyInstanceMotion([mesh], binding, {
+      radius: 1,
+      skin: () => undefined,
+    });
+    const shader = compile(material);
+    expect(shader.defines?.USE_SKINNING).toBeUndefined();
+    // No skin uniforms join its uniform map: a SkinnedMesh drawing it keeps three's own.
+    expect(shader.uniforms.bindMatrix).toBeUndefined();
+    expect(shader.uniforms.boneTexture).toBeUndefined();
+    expect(material.customProgramCacheKey()).not.toContain("_skin");
+    undo();
+  });
+
+  it("refuses a geometry without the skin's attributes", () => {
+    const mesh = new InstancedMesh(
+      new BoxGeometry(),
+      new MeshBasicMaterial(),
+      2,
+    );
+    const source = skinnedBox();
+    expect(() =>
+      applyInstanceMotion([mesh], binding, { radius: 1, skin: () => source }),
+    ).toThrow(/no `skinIndex` and `skinWeight`/);
+    expect(() =>
+      checkInstanceMotion(checkingContext().ctx, [mesh], binding, {
+        skin: () => source,
+      }),
+    ).toThrow(/no `skinIndex` and `skinWeight`/);
+  });
+
+  it("refuses a SkinnedMesh without a skeleton", () => {
+    const source = skinnedBox();
+    const unbound = new SkinnedMesh(source.geometry, new MeshBasicMaterial());
+    const mesh = new InstancedMesh(source.geometry, new MeshBasicMaterial(), 2);
+    expect(() =>
+      applyInstanceMotion([mesh], binding, { radius: 1, skin: () => unbound }),
+    ).toThrow(/has no skeleton/);
+  });
+
+  it("refuses a material shared by meshes of different skins, or with an unskinned mesh", () => {
+    const a = skinnedBox();
+    const b = skinnedBox();
+    const shared = new MeshBasicMaterial();
+    const meshA = new InstancedMesh(a.geometry, shared, 2);
+    const meshB = new InstancedMesh(b.geometry, shared, 2);
+    const skins = new Map<InstancedMesh, SkinnedMesh>([
+      [meshA, a],
+      [meshB, b],
+    ]);
+    expect(() =>
+      applyInstanceMotion([meshA, meshB], binding, {
+        radius: 1,
+        skin: (mesh) => skins.get(mesh),
+      }),
+    ).toThrow(/give each skinned mesh its own material/);
+    skins.delete(meshB);
+    expect(() =>
+      applyInstanceMotion([meshA, meshB], binding, {
+        radius: 1,
+        skin: (mesh) => skins.get(mesh),
+      }),
+    ).toThrow(/give each skinned mesh its own material/);
+    // Nothing was bound.
+    expect(meshA.customDepthMaterial).toBeUndefined();
   });
 });
 

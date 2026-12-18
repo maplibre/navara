@@ -387,6 +387,26 @@ class MyInstancedDesc
 
 `applyInstanceMotion(meshes, binding, options)` は、各メッシュのインスタンス `i` をオブジェクト `binding.objects[i]` に追従させ、その `instanceMatrix` でオブジェクトの座標系に配置します。影を含むすべてのパスでメッシュを動かし、元に戻す関数を返します。モーションが各ジオメトリに加えるオブジェクト番号（属性 `nvr_motionObject`、メッシュが描けるインスタンス 1 つにつき float 1 つ）は、元に戻した後もジオメトリに残ります。次の束縛はそれを使い回し、ジオメトリを dispose すると three が解放します。ジオメトリの属性として残るので、`clone()`、`toJSON()`、ジオメトリの結合からも見えます。より多くのインスタンスを描けるメッシュで束縛すると、より大きいものに置き換わり、置き換えられた方は three が解放しません。先にメッシュのインスタンス数を `binding.objects.length` にしておき、マテリアルかジオメトリを共有するメッシュはまとめて渡します。`InstancedMesh` でないメッシュ、`RawShaderMaterial`、独自の `customDepthMaterial`、影の切り抜きや変位がマテリアル間で異なる影を落とすメッシュ、別の呼び出しが動かしているジオメトリ、オブジェクト数と異なるインスタンス数に対しては、何も変えずに例外を投げます。
 
+option `skin` :since[0.3.2] は、メッシュの頂点を曲げる `SkinnedMesh` を返します。three がその `SkinnedMesh` を描くのと同じように、インスタンスを置く前に頂点をスキンで曲げます。スキンのないメッシュには `undefined` を返します。メッシュのジオメトリにはスキンの `skinIndex` と `skinWeight` が必要です（`SkinnedMesh` のジオメトリを使います）。マテリアルは 1 つのスキンで描かれるので、スキンのあるメッシュにはそれぞれ専用のマテリアルを持たせます。`SkinnedMesh` 自体は描かれないので three は更新しません。各フレームを描く前に骨の姿勢を決め、`skeleton.update()` を呼んでください。骨格のない `SkinnedMesh`、スキンの属性のないジオメトリ、別のスキン（またはスキンなし）のメッシュと共有するマテリアルに対しては、何も変えずに例外を投げます。`checkInstanceMotion` にも 4 つ目の引数で同じ `skin` を渡します。
+
+```typescript
+// モデルのスキンのあるノードごとに InstancedMesh を 1 つ、専用のマテリアルで作る
+// （ここではマテリアルが 1 つのノード。組み込みマテリアルの `clone()` は、
+// 自分で設定した `defines` を引き継がない）
+const material = (skinned.material as MeshStandardMaterial).clone();
+const mesh = new InstancedMesh(skinned.geometry, material, count);
+const undo = applyInstanceMotion([mesh], binding, {
+  radius: 1,
+  modelMatrixIsLocal: true,
+  skin: () => skinned,
+});
+// 毎フレーム：骨の姿勢を決めてから（AnimationMixer など）、モデルの scene 全体を
+// 更新する。glTF の骨は SkinnedMesh の下にはない
+gltf.scene.updateMatrixWorld(true);
+skinned.skeleton.update();
+mesh.matrixWorld.copy(skinned.matrixWorld);
+```
+
 `checkInstanceMotion(ctx, meshes, binding)` は、さらに three がコンパイルするシェーダーのソースに各マテリアル自身の `onBeforeCompile` を適用し、その結果から描画時と同じ方法で動かした頂点シェーダーを作って、[要件](#動かすメッシュの要件)と照らし合わせます。コンパイルはせず、マテリアルも変えません。`MeshDesc` の `checkMotion` がこれを呼びます。`checkMotion` を override するときは、その中から呼びます。メッシュを動かしている間は別のシェーダーを作る `onBeforeCompile` は、呼び出し時点の状態で検査されるので、先に動かしている状態にしておきます。
 
 ```typescript

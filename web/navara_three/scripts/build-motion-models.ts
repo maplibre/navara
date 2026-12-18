@@ -4,13 +4,12 @@
  * origin, faces +Z (the front of an object a motion moves) and is in meters.
  * They load them from `example/public/glTF/motion/`, `examples/mesh/motion`
  * all three and `examples/mesh/custom-motion` the person, and play the clips
- * by name (`walk0` to `walk3`).
+ * by name (`walk`).
  *
  * - `person.glb`: a pictogram 1.7 m tall, a sphere for the head and cylinders
  *   for the body, arms and legs. The arms and legs are nodes of their own
- *   that turn at the shoulder and the hip, and the clips `walk0` to `walk3`
- *   swing them through one stride a second, each a quarter of a stride after
- *   the one before.
+ *   that turn at the shoulder and the hip, and the clip `walk` swings them
+ *   through one stride a second.
  * - `car.glb`: a car 4.6 m long, a box for the body, a cabin whose sides
  *   are trapezoids, a flat roof and cylinders for the wheels.
  * - `bus.glb`: a bus 10.5 m long in the car's color, a box for the body, a
@@ -101,7 +100,6 @@ const material = (color: number) =>
 
 // The person.
 const STRIDE_S = 1;
-const PHASES = 4;
 // Largest swing either way, in degrees.
 const LEG_SWING = 25;
 const ARM_SWING = 20;
@@ -149,8 +147,8 @@ const arms = [
   joint("armRight", shoulder, new Vector3(-0.3, 0.92, 0)),
 ];
 
-/** The walk starting `phase` strides in: each arm swings with the other leg. */
-function walk(name: string, phase: number): AnimationClip {
+/** One stride: each arm swings with the other leg. */
+function walk(): AnimationClip {
   const times = Array.from(
     { length: KEYS + 1 },
     (_, i) => (i / KEYS) * STRIDE_S,
@@ -161,7 +159,7 @@ function walk(name: string, phase: number): AnimationClip {
     const values = times.flatMap((t) => {
       const angle =
         side *
-        Math.sin(2 * Math.PI * (t / STRIDE_S + phase)) *
+        Math.sin((2 * Math.PI * t) / STRIDE_S) *
         ((degrees * Math.PI) / 180);
       return _q.setFromAxisAngle(_x, angle).toArray();
     });
@@ -171,7 +169,7 @@ function walk(name: string, phase: number): AnimationClip {
       values,
     );
   };
-  return new AnimationClip(name, STRIDE_S, [
+  return new AnimationClip("walk", STRIDE_S, [
     track(legs[0], LEG_SWING, 1),
     track(legs[1], LEG_SWING, -1),
     track(arms[0], ARM_SWING, -1),
@@ -345,10 +343,6 @@ async function write(
   );
 }
 
-await write(
-  "person.glb",
-  person,
-  Array.from({ length: PHASES }, (_, k) => walk(`walk${k}`, k / PHASES)),
-);
+await write("person.glb", person, [walk()]);
 await write("car.glb", car);
 await write("bus.glb", bus);

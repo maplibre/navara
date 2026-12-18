@@ -388,6 +388,26 @@ class MyInstancedDesc
 
 `applyInstanceMotion(meshes, binding, options)` makes instance `i` of each mesh follow object `binding.objects[i]`, with its `instanceMatrix` placing it in the object's frame. It moves the mesh in every pass, shadows included, and returns the function that undoes it. Each geometry keeps the object index the motion adds to it (the attribute `nvr_motionObject`, one float per instance its meshes can draw) after it is undone: the next bind reuses it, and three frees it when the geometry is disposed. It stays among the geometry's attributes, so `clone()`, `toJSON()` and merging geometries see it. A bind whose meshes can draw more instances replaces it with a larger one, and three does not free the one it replaces. Set the meshes' instance count to `binding.objects.length` first, and pass meshes that share materials or a geometry together. It throws, before changing anything, for a mesh that is not an `InstancedMesh`, a `RawShaderMaterial`, an own `customDepthMaterial`, a shadow caster whose materials cut out or displace the shadow differently, a geometry that another call moves, or an instance count that is not the number of objects.
 
+The option `skin` :since[0.3.2] gives a mesh the `SkinnedMesh` whose skin bends its vertices, as three draws that `SkinnedMesh`, before the instance is placed; it returns `undefined` for a mesh without one. The mesh's geometry carries the skin's `skinIndex` and `skinWeight` (use the `SkinnedMesh`'s geometry), and each skinned mesh has materials of its own, since a material is drawn with one skin. The `SkinnedMesh` itself is not drawn, so three does not update it: pose its bones and call `skeleton.update()` before each frame is drawn. The call throws, before changing anything, for a `SkinnedMesh` without a skeleton, a geometry without the skin's attributes, or a material shared with a mesh of another skin or of none. Pass the same `skin` to `checkInstanceMotion` as its fourth argument.
+
+```typescript
+// One InstancedMesh per skinned node of a model, each with its own material
+// (here a node with one material; `clone()` of a built-in material drops
+// the `defines` you set on it).
+const material = (skinned.material as MeshStandardMaterial).clone();
+const mesh = new InstancedMesh(skinned.geometry, material, count);
+const undo = applyInstanceMotion([mesh], binding, {
+  radius: 1,
+  modelMatrixIsLocal: true,
+  skin: () => skinned,
+});
+// Every frame: pose the bones (e.g. with an AnimationMixer), then update the
+// model's whole scene: a glTF's bones are not under its SkinnedMesh.
+gltf.scene.updateMatrixWorld(true);
+skinned.skeleton.update();
+mesh.matrixWorld.copy(skinned.matrixWorld);
+```
+
 `checkInstanceMotion(ctx, meshes, binding)` also runs each material's own `onBeforeCompile` on the shader source three would compile, makes the moved vertex shader from the result as drawing does, and checks it against the [requirements](#requirements-of-a-moved-mesh), without compiling or changing the material. `MeshDesc`'s `checkMotion` calls it; call it yourself from a `checkMotion` you override. An `onBeforeCompile` that makes a different shader while the mesh is moved is checked as it is during the call, so put it in its moved state first.
 
 ```typescript

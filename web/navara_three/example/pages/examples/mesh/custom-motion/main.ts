@@ -147,7 +147,7 @@ view.addLayer({ type: "raster", source: basemap });
 const people = view.addMesh<InstancedGltfModelMeshDesc>({
   gltfModels: {
     url: LOCAL_DATASETS.personGLB.url,
-    animationActiveClip: "walk0",
+    animationActiveClip: "walk",
     animationAutoPlay: true,
   },
 });

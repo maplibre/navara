@@ -7,8 +7,6 @@ import {
   encodePositionRTE,
   setupRTEBeforeRender,
   RTE_ONE_UNIFORM,
-  applyInstanceMotion,
-  checkInstanceMotion,
   type MeshConfig,
   type MotionBinding,
   type MotionTarget,
@@ -21,17 +19,12 @@ import {
 import ProjectVertexRteModel from "@shaders/glsl/chunks/project_vertex_rte_model.glsl";
 import RteUniformParsVertex from "@shaders/glsl/chunks/rte_uniform_pars_vertex.glsl";
 import {
-  AnimationAction,
-  AnimationMixer,
-  Box3,
   BufferGeometry,
   Cache,
   Color as ThreeColor,
   Euler,
   Group,
   InstancedMesh,
-  LoopOnce,
-  LoopRepeat,
   Material,
   Matrix4,
   Mesh,
@@ -39,7 +32,6 @@ import {
   Quaternion,
   ShaderChunk,
   SkinnedMesh,
-  Sphere,
   Texture,
   Vector3,
   type NormalBufferAttributes,
@@ -47,6 +39,16 @@ import {
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
 import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import invariant from "tiny-invariant";
+
+import {
+  createClipPlayer,
+  playClip,
+  setClipLoop,
+  setClipSpeed,
+  stopClip,
+  type ClipPlayer,
+} from "./gltf/clipPlayer";
+import { MotionPhases } from "./gltf/motionPhases";
 
 /**
  * Per-instance configuration for a single model instance.
@@ -93,6 +95,22 @@ export type InstancedModelsDescription = {
    * Default 0.
    */
   minimumPixelSize?: number;
+  /**
+   * While a motion moves the models: the number of groups the objects are
+   * split into, each playing the clip a share of its cycle ahead of the one
+   * before (group k by k / `motionPhases` of the cycle), so that objects of
+   * different groups are in different poses. A looping clip only. Rounded
+   * down, from 1 to 32 (default 1); each group adds a draw per mesh node.
+   */
+  motionPhases?: number;
+  /**
+   * While a motion moves the models: the name of the object property that
+   * puts each object in a group of {@link motionPhases}: a fraction of the
+   * cycle from 0 to 1 (the fractional part of other numbers), the group being
+   * `floor(fraction × motionPhases)`; group 0 for an object without a number
+   * there. Without it, objects go to the groups in turn.
+   */
+  motionPhaseProperty?: string;
 };
 
 type Description = {
@@ -159,17 +177,6 @@ const _composed = new Matrix4();
 const _tempColor = new ThreeColor();
 
 /**
- * An animation "slot" — one mixer, its cached actions, and the currently
- * playing one. Non-skinned path has a single slot driving the source scene;
- * skinned path has one slot per cloned instance.
- */
-type Anim = {
-  mixer: AnimationMixer;
-  actions: Map<string, AnimationAction>;
-  currentAction: AnimationAction | null;
-};
-
-/**
  * Instanced GLTF model descriptor.
  *
  * Loads a GLTF once, then fans out every `Mesh` node into a sibling
@@ -181,18 +188,19 @@ type Anim = {
  *   `InstancedMesh`. All instances share one `AnimationMixer` running on the
  *   source scene; per-frame, we re-sample each source mesh's `matrixWorld` and
  *   rewrite every instance's matrix as `T_i * sourceLocal_s`. Node-TRS and
- *   morph-target animations both play back correctly. While a motion moves
- *   the models, the instances hold `T` alone and each `InstancedMesh`'s
- *   `matrixWorld` holds the node's matrix, so a frame writes one matrix per
- *   node.
+ *   morph-target animations both play back correctly.
  * - **Skinned path (per-instance clone fallback):** because three.js's core
  *   `InstancedMesh` cannot apply skinning, skinned GLTFs fall back to one
  *   `SkeletonUtils.clone` per instance, each with its own `AnimationMixer`.
  *   This gives up instanced rendering for the skinned parts, but keeps the
  *   same desc API and plays shared clips in lockstep across clones.
  *
+ * While a motion moves the models, both draw nothing and a
+ * {@link MotionPhases} draws one model per object instead, skinned or not.
+ *
  * Limitations:
- * - Skinned-path picking is currently unsupported (`batchIds` is empty).
+ * - Skinned-path picking works only while a motion moves the models
+ *   (`batchIds` is empty otherwise).
  */
 export class InstancedGltfModelMeshDesc
   extends MeshDesc<
@@ -221,7 +229,9 @@ export class InstancedGltfModelMeshDesc
 
   // Animation slots. Non-skinned: 0 or 1 entry driving gltf.scene.
   // Skinned: one per cloned instance, parallel to `skinnedScenes`.
-  private anims: Anim[] = [];
+  private anims: ClipPlayer[] = [];
+  /** The clip {@link playAnimation} plays, whatever draws the models. */
+  private playing?: string;
 
   // Shared
   private configs: ModelChildConfig[] = [];
@@ -240,20 +250,12 @@ export class InstancedGltfModelMeshDesc
   private checkedMotion?: MotionBinding;
   /** The last refusal logged, so binding the same motion again does not repeat it. */
   private loggedRefusal?: string;
-  /**
-   * The instances are a motion's (one per object), set once they replace
-   * `children` and kept until those come back, so a bind that throws after
-   * the replacement still gives them back.
-   */
-  private showsMotionInstances = false;
-  private motionUndo?: () => void;
-  /**
-   * While set, materials compile with the motion's placement, not the
-   * anchor's, and an instance's matrix is its `T` alone.
-   */
-  private moving = false;
-  /** Lets the motion's own writes through the guard of the instance methods. */
-  private writingMotion = false;
+  /** The models a motion moves, made at the first check or bind and kept until destroyed. */
+  private motionModels?: MotionPhases;
+  /** Whether {@link motionModels} draws a motion's objects. */
+  private moved = false;
+  /** `children` was updated while moved, to be drawn once the motion lets go. */
+  private childrenChanged = false;
 
   // RTE (Relative-To-Eye) state
   // `raw.matrixWorld` is decomposed into an anchor translation (encoded into
@@ -281,10 +283,12 @@ export class InstancedGltfModelMeshDesc
   }
 
   get batchIds(): readonly number[] {
+    if (this.moved) return this.motionModels?.batchIds ?? [];
     return this.pickWrapper?.batchIds ?? [];
   }
 
   get count(): number {
+    if (this.moved) return this.motionBinding?.objects.length ?? 0;
     return this.configs.length;
   }
 
@@ -402,8 +406,6 @@ export class InstancedGltfModelMeshDesc
     material.onBeforeCompile = (shader, renderer) => {
       prevOnBeforeCompile?.call(material, shader, renderer);
 
-      // Set even while moved: three hands a reused program the uniform map
-      // of the program compiled last.
       shader.uniforms.u_cameraPositionHigh = this.rteUserData
         .cameraPositionHigh ?? { value: new Vector3() };
       shader.uniforms.u_cameraPositionLow = this.rteUserData
@@ -413,8 +415,6 @@ export class InstancedGltfModelMeshDesc
       shader.uniforms.modelViewMatrixRTE = this.rteUserData
         .modelViewMatrixRTE ?? { value: new Matrix4() };
       shader.uniforms.u_rteOne = RTE_ONE_UNIFORM;
-      // A motion's placement replaces the anchor's.
-      if (this.moving) return;
 
       shader.vertexShader = createReplacer(shader.vertexShader)
         .replace(
@@ -436,7 +436,7 @@ export class InstancedGltfModelMeshDesc
         ).source;
     };
     material.customProgramCacheKey = () =>
-      (prevCacheKey?.() ?? "") + (this.moving ? "" : "_nvr_rte_gltf");
+      (prevCacheKey?.() ?? "") + "_nvr_rte_gltf";
     material.needsUpdate = true;
 
     this.rtePatchedMaterials.add(material);
@@ -590,6 +590,7 @@ export class InstancedGltfModelMeshDesc
     this.configs = [...initialConfigs];
 
     this.applyMaterialOverrides(root);
+    this.applyLit();
     if (this.motionBinding) this.applyMotion();
 
     const cfg = this.config.gltfModels;
@@ -603,58 +604,35 @@ export class InstancedGltfModelMeshDesc
 
   // ---------- Animation (shared) ----------
 
-  /** Build an Anim slot whose mixer drives `target`. */
-  private createAnim(target: Object3D): Anim {
+  /** A player whose mixer drives `target`. */
+  private createAnim(target: Object3D): ClipPlayer {
     invariant(this.gltf, "GLTF must be loaded before createAnim");
     const cfg = this.config.gltfModels;
-    const speed = cfg?.animationSpeed ?? 1;
-    const loop = cfg?.animationLoop ?? true;
-
-    const mixer = new AnimationMixer(target);
-    const actions = new Map<string, AnimationAction>();
-    for (const clip of this.gltf.animations) {
-      const action = mixer.clipAction(clip);
-      action.setLoop(loop ? LoopRepeat : LoopOnce, Infinity);
-      action.setEffectiveTimeScale(speed);
-      action.setEffectiveWeight(0);
-      action.enabled = true;
-      actions.set(clip.name, action);
-    }
-    return { mixer, actions, currentAction: null };
-  }
-
-  private playOn(anim: Anim, name: string): void {
-    const action = anim.actions.get(name);
-    if (!action) return;
-    if (anim.currentAction && anim.currentAction !== action) {
-      anim.currentAction.stop();
-    }
-    action.reset();
-    action.setEffectiveWeight(1);
-    action.play();
-    anim.currentAction = action;
-  }
-
-  private stopOn(anim: Anim): void {
-    if (anim.currentAction) {
-      anim.currentAction.stop();
-      anim.currentAction = null;
-    }
+    return createClipPlayer(
+      target,
+      this.gltf.animations,
+      cfg?.animationSpeed ?? 1,
+      cfg?.animationLoop ?? true,
+    );
   }
 
   playAnimation(name: string): void {
-    if (this.anims.length === 0) return;
-    if (!this.hasSkinned && !this.anims[0].actions.has(name)) {
+    if (!this.gltf) return;
+    if (!this.gltf.animations.some((clip) => clip.name === name)) {
       console.warn(`Animation "${name}" not found`);
       return;
     }
-    for (const a of this.anims) this.playOn(a, name);
+    this.playing = name;
+    for (const a of this.anims) playClip(a, name);
+    if (this.moved) this.motionModels?.play(name);
     this.emit("needsUpdate");
   }
 
   stopAnimation(): void {
-    if (this.anims.length === 0) return;
-    for (const a of this.anims) this.stopOn(a);
+    if (!this.gltf) return;
+    this.playing = undefined;
+    for (const a of this.anims) stopClip(a);
+    this.motionModels?.stop();
     this.emit("needsUpdate");
   }
 
@@ -723,11 +701,8 @@ export class InstancedGltfModelMeshDesc
   private composeInstanceTransform(
     config: ModelChildConfig,
     out: Matrix4,
-  ): void {
-    if (config.matrix) {
-      out.copy(config.matrix);
-      return;
-    }
+  ): Matrix4 {
+    if (config.matrix) return out.copy(config.matrix);
     const pos = config.position;
     _position.set(pos?.x ?? 0, pos?.y ?? 0, pos?.z ?? 0);
 
@@ -742,7 +717,7 @@ export class InstancedGltfModelMeshDesc
     const s = config.scale;
     _scale.set(s?.x ?? 1, s?.y ?? 1, s?.z ?? 1);
 
-    out.compose(_position, _quaternion, _scale);
+    return out.compose(_position, _quaternion, _scale);
   }
 
   /** Apply a ModelChildConfig to an Object3D via compose/decompose. */
@@ -754,15 +729,11 @@ export class InstancedGltfModelMeshDesc
     _T.decompose(obj.position, obj.quaternion, obj.scale);
   }
 
-  /**
-   * Write instance slot `i` into every sub-mesh as `T_i * sourceLocal_s`, or
-   * as `T_i` while moved (the sub-mesh's `matrixWorld` then holds the node's).
-   */
+  /** Write instance slot `i` into every sub-mesh as `T_i * sourceLocal_s`. */
   private writeInstanceAt(i: number, config: ModelChildConfig): void {
     this.composeInstanceTransform(config, _T);
     for (const { inst, sourceLocal } of this.subMeshes) {
-      if (this.moving) _composed.copy(_T);
-      else _composed.multiplyMatrices(_T, sourceLocal);
+      _composed.multiplyMatrices(_T, sourceLocal);
       inst.setMatrixAt(i, _composed);
     }
     this.writeColorAt(i, config);
@@ -804,13 +775,6 @@ export class InstancedGltfModelMeshDesc
     }
   }
 
-  /** While moved: each sub-mesh's matrix is its node's, for every instance. */
-  private followNodes(): void {
-    for (const { inst, sourceMesh } of this.subMeshes) {
-      inst.matrixWorld.copy(sourceMesh.matrixWorld);
-    }
-  }
-
   private markAllInstancesDirty(): void {
     for (const { inst } of this.subMeshes) {
       inst.instanceMatrix.needsUpdate = true;
@@ -831,9 +795,9 @@ export class InstancedGltfModelMeshDesc
       this.addSkinnedInstance(root, cfg);
     }
 
-    if (this.config.pickable) {
+    if (this.config.pickable && initialConfigs.length > 0) {
       console.warn(
-        "InstancedGltfModelMeshDesc: picking is not supported for skinned GLTFs (fallback clone path).",
+        "InstancedGltfModelMeshDesc: skinned GLTFs are picked only while a motion moves them, not when drawn from `children`.",
       );
     }
   }
@@ -875,38 +839,37 @@ export class InstancedGltfModelMeshDesc
    * (`add`, `removeAt`, `updateAt`, `clear`, `replaceAll`) throw.
    */
   get movedByMotion(): boolean {
-    return this.motionUndo !== undefined;
+    return this.moved;
   }
 
   /**
    * Throws when a motion cannot move the model's meshes with `binding`
-   * (`checkInstanceMotion`), or the model has skinned meshes. Before the
-   * model loads, the check runs when it is moved.
+   * (`checkInstanceMotion`). Before the model loads, the check runs when it
+   * is moved.
    */
   override checkMotion(binding: MotionBinding): void {
     if (!this.gltf || !this.raw) return;
-    this.checkMeshes(binding);
+    this.models().check(binding);
     this.checkedMotion = binding;
   }
 
-  protected override motionMeshes(): InstancedMesh[] {
-    return this.subMeshes.map((s) => s.inst);
-  }
-
-  private checkMeshes(binding: MotionBinding): void {
-    if (this.hasSkinned) {
-      throw new Error(
-        "- it has skinned meshes, which a motion cannot move: use a glTF without skins, or leave this mesh out of `targets`",
-      );
+  /** The models a motion moves, made on first use. */
+  private models(): MotionPhases {
+    invariant(this.gltf && this.raw, "GLTF must be loaded before it moves");
+    if (!this.motionModels) {
+      const cfg = this.config.gltfModels;
+      this.motionModels = new MotionPhases(this.gltf, this.ctx, {
+        id: this.id,
+        castShadow: cfg?.castShadow ?? false,
+        receiveShadow: cfg?.receiveShadow ?? false,
+        pickable: this.config.pickable ?? false,
+        speed: cfg?.animationSpeed ?? 1,
+        loop: cfg?.animationLoop ?? true,
+      });
+      this.raw.add(this.motionModels.root);
+      this.motionModels.setShown(this.visible);
     }
-    // Check the shader the meshes draw with while moved, without the anchor's projection.
-    const moving = this.moving;
-    this.moving = true;
-    try {
-      checkInstanceMotion(this.ctx, this.motionMeshes(), binding);
-    } finally {
-      this.moving = moving;
-    }
+    return this.motionModels;
   }
 
   /**
@@ -920,7 +883,7 @@ export class InstancedGltfModelMeshDesc
     this.checkedMotion = undefined;
     if (!binding || binding === checked) return binding;
     try {
-      this.checkMeshes(binding);
+      this.models().check(binding);
       this.loggedRefusal = undefined;
       return binding;
     } catch (error) {
@@ -938,68 +901,47 @@ export class InstancedGltfModelMeshDesc
   }
 
   private applyMotion(): void {
-    this.motionUndo?.();
-    this.motionUndo = undefined;
-    this.moving = false;
-    this.ctx.unregisterPickResolver(this.id);
     if (!this.gltf || !this.raw) return;
     const binding = this.acceptedBinding();
-    this.writingMotion = true;
+    if (!binding) {
+      this.motionModels?.unbind();
+      this.showOwnModels(true);
+      return;
+    }
+    const cfg = this.config.gltfModels;
+    const models = this.models();
     try {
-      if (!binding) {
-        if (this.showsMotionInstances) {
-          this.replaceAll(this.config.gltfModels?.children ?? []);
-          this.showsMotionInstances = false;
-        }
-        return;
-      }
-      this.moving = true;
-      const matrix = this.composeLocalTransform();
-      this.replaceAll(
-        Array.from(binding.objects, (object) => {
-          const color = binding.object(object).color;
-          return color ? { matrix, color } : { matrix };
-        }),
-      );
-      this.showsMotionInstances = true;
-    } finally {
-      this.writingMotion = false;
-    }
-    const radius = new Box3()
-      .setFromObject(this.gltf.scene)
-      .getBoundingSphere(new Sphere()).radius;
-    this.motionUndo = applyInstanceMotion(
-      this.subMeshes.map((s) => s.inst),
-      binding,
-      {
-        radius,
-        minimumPixelSize: this.config.gltfModels?.minimumPixelSize,
-        modelMatrixIsLocal: true,
-        label: this.id,
-      },
-    );
-    this.followNodes();
-    const pick = this.pickWrapper;
-    if (pick) {
-      const instances = new Map<number, number>();
-      pick.batchIds.forEach((b, i) => instances.set(b, i));
-      this.ctx.registerPickResolver(this.id, (batchId) => {
-        const i = instances.get(batchId);
-        if (i === undefined) return undefined;
-        const object = binding.object(binding.objects[i]);
-        return {
-          batchId,
-          featureId: object.id,
-          properties: object.properties,
-          layerId: this.id,
-        };
+      models.bind(binding, {
+        phases: cfg?.motionPhases,
+        clip: this.playing,
+        phaseProperty: cfg?.motionPhaseProperty,
+        instanceMatrix: this.composeLocalTransform(),
+        minimumPixelSize: cfg?.minimumPixelSize,
       });
+    } catch (error) {
+      this.showOwnModels(true);
+      throw error;
     }
+    this.showOwnModels(false);
+    // The copies of groups made by this bind take the current settings.
+    this.applyMaterialOverrides(models.root);
+    this.applyLit();
     this.emit("needsUpdate");
   }
 
+  /** Shows or hides the models of `children`, which a motion's replace. */
+  private showOwnModels(shown: boolean): void {
+    this.moved = !shown;
+    for (const { inst } of this.subMeshes) inst.visible = shown;
+    for (const scene of this.skinnedScenes) scene.visible = shown;
+    if (shown && this.childrenChanged) {
+      this.childrenChanged = false;
+      this.replaceAll(this.config.gltfModels?.children ?? []);
+    }
+  }
+
   private assertNotMoved(): void {
-    if (this.motionUndo && !this.writingMotion) {
+    if (this.moved) {
       throw new Error(
         `Mesh "${this.id}": its models are moved by motion "${this.motionBinding?.motionId}"`,
       );
@@ -1017,9 +959,8 @@ export class InstancedGltfModelMeshDesc
       this.addSkinnedInstance(root, config);
       this.configs.push(config);
 
-      const activeClip = this.config.gltfModels?.animationActiveClip;
-      if (activeClip) {
-        this.playOn(this.anims[this.anims.length - 1], activeClip);
+      if (this.playing) {
+        playClip(this.anims[this.anims.length - 1], this.playing);
       }
 
       this.emit("needsUpdate");
@@ -1121,8 +1062,7 @@ export class InstancedGltfModelMeshDesc
       for (const c of configs) this.addSkinnedInstance(root, c);
       this.configs = [...configs];
 
-      const activeClip = this.config.gltfModels?.animationActiveClip;
-      if (activeClip) this.playAnimation(activeClip);
+      if (this.playing) this.playAnimation(this.playing);
       this.emit("needsUpdate");
       return;
     }
@@ -1209,23 +1149,27 @@ export class InstancedGltfModelMeshDesc
     this.lastUpdateTime = time;
     this.running = false;
 
+    // While moved, only the motion's models play.
+    const models = this.moved ? this.motionModels : undefined;
+    const players = models?.players ?? this.anims;
     // Only step mixers when an action is set. A loaded-but-idle GLTF (clips
     // present, currentAction null) has nothing to advance.
-    const active = this.anims.some((a) => a.currentAction);
-    if (!active) return;
+    if (!players.some((a) => a.currentAction)) return;
 
-    for (const a of this.anims) a.mixer.update(delta);
-
-    if (!this.hasSkinned) {
-      this.gltf?.scene.updateMatrixWorld(true);
-      if (this.moving) this.followNodes();
-      else this.resampleAndRewriteAll();
-      this.syncMorphTargets();
+    if (models) {
+      models.update(delta);
+    } else {
+      for (const a of this.anims) a.mixer.update(delta);
+      if (!this.hasSkinned) {
+        this.gltf?.scene.updateMatrixWorld(true);
+        this.resampleAndRewriteAll();
+        this.syncMorphTargets();
+      }
     }
 
     // The next frame only while a shown clip still advances: not while
     // hidden, not at speed 0, nor once a clip that does not loop has ended.
-    this.running = this.anims.some((a) => a.currentAction?.isRunning());
+    this.running = players.some((a) => a.currentAction?.isRunning());
     if (this.running && this.visible) this.emit("needsUpdate");
   }
 
@@ -1251,36 +1195,30 @@ export class InstancedGltfModelMeshDesc
               inst.receiveShadow = u.receiveShadow;
           }
         }
+        this.motionModels?.setShadows(u.castShadow, u.receiveShadow);
       }
 
       if (u.animationSpeed !== undefined) {
-        for (const anim of this.anims) {
-          for (const a of anim.actions.values())
-            a.setEffectiveTimeScale(u.animationSpeed);
-        }
+        for (const anim of this.anims) setClipSpeed(anim, u.animationSpeed);
+        this.motionModels?.setSpeed(u.animationSpeed);
       }
       if (u.animationLoop !== undefined) {
-        const mode = u.animationLoop ? LoopRepeat : LoopOnce;
-        for (const anim of this.anims) {
-          for (const a of anim.actions.values()) a.setLoop(mode, Infinity);
-        }
+        for (const anim of this.anims) setClipLoop(anim, u.animationLoop);
+        this.motionModels?.setLoop(u.animationLoop);
       }
       if (u.animationActiveClip !== undefined) {
         this.playAnimation(u.animationActiveClip);
       }
 
-      if (u.children !== undefined && !this.movedByMotion) {
-        this.replaceAll(u.children);
+      if (u.children !== undefined) {
+        if (this.moved) this.childrenChanged = true;
+        else this.replaceAll(u.children);
       }
 
       this.config.gltfModels = {
         ...this.config.gltfModels,
         ...u,
       } as InstancedModelsDescription;
-
-      if (this.motionBinding && u.minimumPixelSize !== undefined) {
-        this.applyMotion();
-      }
 
       if (
         u.emissiveColor !== undefined ||
@@ -1301,40 +1239,44 @@ export class InstancedGltfModelMeshDesc
       updates.rotation !== undefined;
 
     super.onUpdateConfig(updates);
+    // The groups are picked by their own roots, which `visible` does not reach.
+    if (updates.visible !== undefined) {
+      this.motionModels?.setShown(this.visible);
+    }
 
     if (spatialChanged) {
       // Re-extract anchor from the freshly-applied raw.matrixWorld
       this.captureAnchorFromMatrixWorld();
     }
     if (
-      this.motionUndo &&
+      this.moved &&
       (updates.position !== undefined ||
         updates.rotation !== undefined ||
         updates.scale !== undefined)
     ) {
-      this.writeMotionMatrices();
+      this.motionModels?.setInstanceMatrix(this.composeLocalTransform());
+      this.emit("needsUpdate");
     }
-  }
 
-  /**
-   * While moved: every model's matrix in its object's frame, the mesh's
-   * `position`, `rotation` and `scale`, written in place so the batch ids stay.
-   */
-  private writeMotionMatrices(): void {
-    const matrix = this.composeLocalTransform();
-    this.configs = this.configs.map((config) => ({ ...config, matrix }));
-    for (const { inst } of this.subMeshes) {
-      for (let i = 0; i < this.configs.length; i++) inst.setMatrixAt(i, matrix);
-      inst.instanceMatrix.needsUpdate = true;
+    // Last, so that a bind that throws leaves the rest of the update applied.
+    const u = updates.gltfModels;
+    if (
+      this.moved &&
+      u &&
+      (u.minimumPixelSize !== undefined ||
+        u.motionPhases !== undefined ||
+        u.motionPhaseProperty !== undefined)
+    ) {
+      this.checkedMotion = this.motionBinding;
+      this.applyMotion();
     }
-    this.emit("needsUpdate");
   }
 
   override onDestroy(): void {
-    this.motionUndo?.();
-    this.motionUndo = undefined;
+    this.motionModels?.dispose();
+    this.motionModels = undefined;
+    this.moved = false;
     this.motionBinding = undefined;
-    this.ctx.unregisterPickResolver(this.id);
     if (this.pickWrapper) {
       this.ctx.unregisterPickableMesh(this.id);
       this.pickWrapper = undefined;

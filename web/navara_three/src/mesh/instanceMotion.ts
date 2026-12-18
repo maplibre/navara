@@ -15,6 +15,7 @@ import {
   type Object3D,
   type PerspectiveCamera,
   type ShaderMaterial,
+  type SkinnedMesh,
   type WebGLProgramParametersWithUniforms,
   type WebGLRenderer,
 } from "three";
@@ -47,6 +48,13 @@ type MaterialPatch = {
   modelLocal: boolean;
   binding?: MotionBinding;
   uniforms?: MotionMeshUniforms;
+  /** The skin its meshes are drawn with, by three's skinning chunks. */
+  skin?: SkinnedMesh;
+  /**
+   * Bound with a skin once: its programs' uniform maps carry the skin's
+   * uniforms from then on, and the maps of other materials never do.
+   */
+  skinned: boolean;
   /** Names of every motion uniform this material was bound with. */
   names: Set<string>;
   label?: string;
@@ -382,6 +390,66 @@ function refusal(
 const listOf = (problems: readonly string[]) =>
   [...new Set(problems)].map((problem) => `- ${problem}`).join("\n");
 
+/** What three's skinning chunks read, which three sets only for a SkinnedMesh. */
+const SKIN_UNIFORMS = [
+  "bindMatrix",
+  "bindMatrixInverse",
+  "boneTexture",
+] as const;
+
+function skinUniform(
+  skin: SkinnedMesh,
+  name: (typeof SKIN_UNIFORMS)[number],
+): unknown {
+  if (name !== "boneTexture") return skin[name];
+  if (skin.skeleton.boneTexture === null) skin.skeleton.computeBoneTexture();
+  return skin.skeleton.boneTexture;
+}
+
+/**
+ * Why `meshes` cannot be drawn with the skins `skin` gives them: a patch
+ * holds one skin per material, and three's chunks read the skin's
+ * attributes from the geometry.
+ */
+function skinProblems(
+  meshes: readonly Object3D[],
+  skin: InstanceMotionOptions["skin"],
+): string[] {
+  if (!skin) return [];
+  const problems = new Set<string>();
+  const skins = new Map<Material, SkinnedMesh | undefined>();
+  for (const mesh of meshes) {
+    const instanced = mesh as InstancedMesh;
+    if (!instanced.isInstancedMesh) continue;
+    const name = mesh.name ? `"${mesh.name}" ` : "";
+    const own = skin(instanced);
+    if (own && !own.skeleton) {
+      problems.add(
+        `${name}is drawn with a SkinnedMesh that has no skeleton: bind one with \`bind()\` first`,
+      );
+    }
+    const geometry = instanced.geometry;
+    if (
+      own &&
+      (!geometry.getAttribute("skinIndex") ||
+        !geometry.getAttribute("skinWeight"))
+    ) {
+      problems.add(
+        `${name}is drawn with a skin, but its geometry has no \`skinIndex\` and \`skinWeight\`: draw it with the SkinnedMesh's geometry`,
+      );
+    }
+    for (const material of [instanced.material].flat()) {
+      if (skins.has(material) && skins.get(material) !== own) {
+        problems.add(
+          `${name}shares a material with a mesh drawn with another skin or with none, and a material is drawn with one skin: give each skinned mesh its own material`,
+        );
+      }
+      skins.set(material, own);
+    }
+  }
+  return [...problems];
+}
+
 type CompileHook = (
   shader: WebGLProgramParametersWithUniforms,
   renderer: WebGLRenderer,
@@ -401,6 +469,7 @@ function patchOf(material: Material): MaterialPatch {
     state = {
       active: false,
       modelLocal: false,
+      skinned: false,
       names: new Set(),
       own: material.onBeforeCompile.bind(material),
       inside: false,
@@ -465,6 +534,13 @@ function wrap(material: Material, state: MaterialPatch): void {
         },
       } as IUniform;
     }
+    for (const name of state.skinned ? SKIN_UNIFORMS : []) {
+      shader.uniforms[name] = {
+        get value() {
+          return state.skin && skinUniform(state.skin, name);
+        },
+      } as IUniform;
+    }
     if (!state.active) return;
     const made = motionVertex(shader.vertexShader, binding);
     const key = material.customProgramCacheKey();
@@ -483,12 +559,15 @@ function wrap(material: Material, state: MaterialPatch): void {
     state.refused.delete(key);
     shader.defines = { ...shader.defines, ...binding.shader.defines };
     if (state.modelLocal) shader.defines.NVR_MOTION_MODEL_LOCAL = 1;
+    // three defines it only for a SkinnedMesh; its chunks then skin
+    // `transformed` and `objectNormal` in every pass.
+    if (state.skin) shader.defines.USE_SKINNING = "";
     shader.vertexShader = made.vertex;
   };
   const keyWrapper = () => {
     const key = previousKey();
     return state.active && state.binding
-      ? `${key}_nvr_motion${state.modelLocal ? "_model" : ""}${state.generation ? `_${state.generation}` : ""}|${state.binding.shader.cacheKey}`
+      ? `${key}_nvr_motion${state.modelLocal ? "_model" : ""}${state.skin ? "_skin" : ""}${state.generation ? `_${state.generation}` : ""}|${state.binding.shader.cacheKey}`
       : key;
   };
   state.wrapper = wrapper;
@@ -516,9 +595,12 @@ function bindPatch(
   binding: MotionBinding,
   uniforms: MotionMeshUniforms,
   options: Pick<InstanceMotionOptions, "modelMatrixIsLocal" | "label">,
+  skin: SkinnedMesh | undefined,
 ): void {
   patch.active = true;
   patch.modelLocal = options.modelMatrixIsLocal ?? false;
+  patch.skin = skin;
+  if (skin) patch.skinned = true;
   patch.binding = binding;
   patch.uniforms = uniforms;
   patch.label = options.label;
@@ -563,6 +645,15 @@ export type InstanceMotionOptions = {
   modelMatrixIsLocal?: boolean;
   /** Names the mesh in the errors a refusal reports (e.g. the descriptor's id). */
   label?: string;
+  /**
+   * The SkinnedMesh whose skin bends a mesh's vertices, as three draws that
+   * SkinnedMesh, before the instance is placed; `undefined` for a mesh
+   * without one. The SkinnedMesh is not drawn, so three does not update it:
+   * pose its bones and call `skeleton.update()` before the frame is drawn.
+   * Its geometry's `skinIndex` and `skinWeight` must be on the mesh's
+   * geometry, and a skinned mesh needs materials of its own.
+   */
+  skin?: (mesh: InstancedMesh) => SkinnedMesh | undefined;
 };
 
 const _size = new Vector2();
@@ -587,8 +678,10 @@ const _cameraPosition = new Vector3();
  * Throws, before changing anything, for a mesh that is not an
  * `InstancedMesh`, a `RawShaderMaterial`, an own `customDepthMaterial`, a
  * shadow caster whose materials cut out or displace the shadow differently,
- * a geometry another bind moves, or an instance count that is not the number
- * of objects. What only the shader
+ * a geometry another bind moves, an instance count that is not the number
+ * of objects, or a `skin` its mesh cannot be drawn with (a SkinnedMesh
+ * without a skeleton, a geometry without skin attributes, a material shared
+ * with a mesh of another skin). What only the shader
  * shows ({@link checkInstanceMotion} finds it before binding) is reported
  * with `console.error` when the mesh is drawn, and every mesh passed is
  * hidden until it is undone.
@@ -600,6 +693,7 @@ export function applyInstanceMotion(
 ): () => void {
   const problems = [
     ...geometryProblems(meshes, false),
+    ...skinProblems(meshes, options.skin),
     ...meshes.flatMap((mesh) => [
       ...meshProblems(mesh),
       ...(mesh.isInstancedMesh && mesh.count !== binding.objects.length
@@ -630,6 +724,8 @@ export function applyInstanceMotion(
   };
 
   const patched = new Set<Material>();
+  /** The skin each patched material is drawn with. */
+  const skins = new Map<Material, SkinnedMesh | undefined>();
   const restores: (() => void)[] = [];
   /** Meshes a refusal found while drawing hid. */
   const hidden = new Map<InstancedMesh, number>();
@@ -656,11 +752,16 @@ export function applyInstanceMotion(
   }
   for (const mesh of meshes) {
     const materials = [mesh.material].flat() as Material[];
-    for (const material of materials) patched.add(material);
+    const skin = options.skin?.(mesh);
+    for (const material of materials) {
+      patched.add(material);
+      skins.set(material, skin);
+    }
 
     const depth = new MeshDepthMaterial({ depthPacking: RGBADepthPacking });
     motionDepths.add(depth);
     patched.add(depth);
+    skins.set(depth, skin);
 
     const previous = {
       frustumCulled: mesh.frustumCulled,
@@ -727,7 +828,7 @@ export function applyInstanceMotion(
 
   for (const material of patched) {
     const patch = patchOf(material);
-    bindPatch(patch, binding, uniforms, options);
+    bindPatch(patch, binding, uniforms, options, skins.get(material));
     // By the instance count, which three reads after compiling, so the draw
     // that finds the refusal draws nothing either; `visible` is the owner's.
     // The meshes passed together are one target, hidden as a whole.
@@ -769,15 +870,18 @@ export function applyInstanceMotion(
  * before binding, it runs each material's own compile hook on the source
  * three would hand it and makes the motion's vertex shader from the result,
  * as drawing does, without compiling or changing the material. Instance
- * counts are not checked, so it runs before the caller sets them.
+ * counts are not checked, so it runs before the caller sets them. Pass the
+ * `skin` the meshes will be bound with.
  */
 export function checkInstanceMotion(
   ctx: ViewContext,
   meshes: readonly Object3D[],
   binding: MotionBinding,
+  options: Pick<InstanceMotionOptions, "skin"> = {},
 ): void {
   let problems = [
     ...geometryProblems(meshes, true),
+    ...skinProblems(meshes, options.skin),
     ...meshes.flatMap(meshProblems),
   ];
   if (problems.length === 0) {
