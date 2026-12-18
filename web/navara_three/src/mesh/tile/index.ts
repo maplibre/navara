@@ -88,11 +88,11 @@ import {
   releaseGeometryArraysAfterUpload,
 } from "../releaseGeometryArrays";
 
-import type { DrapeResolver } from "./drapeResolver";
 import { hasActiveHillshade } from "./hillshadeActive";
 import {
   BakedRasterDrapeResolver,
   DirectRasterDrapeResolver,
+  type RasterDrapeResolver,
 } from "./rasterDrapeResolver";
 import {
   exaggeratedTerrainBounds,
@@ -127,9 +127,10 @@ export class TileMesh
   // raster one is chosen at construction from the globe tiling scheme —
   // direct 1:1 material slots on WebMercator terrain, baked per-layer render
   // targets (with Mercator latitude reprojection) on Geographic terrain.
-  // Concrete type: pick baking (setPickBake) is vector-drape-specific.
+  // Concrete type: the composite's bake and pick baking (setPickBake) are
+  // vector-drape-specific.
   private readonly vectorDrape: VectorDrapeResolver;
-  private readonly rasterDrape: DrapeResolver;
+  private readonly rasterDrape: RasterDrapeResolver;
 
   // Index count of the terrain surface, which sits in front of the skirt in
   // the geometry's index buffer.
@@ -147,10 +148,10 @@ export class TileMesh
 
   private compositor: TileTextureCompositor;
 
-  // Drape RT side length, read from the compositor (the single source of truth
-  // shared with the Rust cost hints) in the constructor. Per-instance rather
-  // than a module constant because the compositor size is a runtime value
-  // (512² on both desktop and mobile today, but configurable).
+  // Bake target side length, read from the compositor (the single source of
+  // truth shared with the Rust cost hints) in the constructor. Per-instance
+  // rather than a module constant because the compositor size is a runtime
+  // value (512² on both desktop and mobile today, but configurable).
   private readonly drapeRtSize: number;
   /** Current `Mesh::fill_quadrants` mask (see `setFillQuadrants`). */
   private fillQuadrants = 0;
@@ -185,8 +186,8 @@ export class TileMesh
 
     this.compositor = tileTextureCompositor;
 
-    // Device-dependent atlas / drape RT sizing, sourced from the compositor so
-    // it always matches the ledger cost hints (see device.ts).
+    // Device-dependent atlas / bake target sizing, sourced from the
+    // compositor so it always matches the ledger cost hints (see device.ts).
     this.drapeRtSize = this.compositor.size;
 
     // Acquire the per-tile composite atlas from the compositor. Pairing the
@@ -206,12 +207,6 @@ export class TileMesh
     this.numTexturizedVector =
       Math.floor(textureOptions.maxTextures / 2) - numAdditionalTextures;
     this.texturizedSceneIndexFrom = this.maxTextures - this.numTexturizedVector;
-
-    // Drape render targets are allocated lazily (see `ensureRenderTargets`),
-    // one per live clamp-to-ground layer draped onto this tile — most terrain
-    // tiles drape 0–2 layers, so eagerly reserving `numTexturizedVector` (~5)
-    // drape targets per tile wasted GPU memory and, worse, scaled with terrain
-    // subdivision past the vector maxZoom (a mobile OOM driver).
 
     this.tileHandler = tileHandler;
 
@@ -235,7 +230,6 @@ export class TileMesh
       numTexturizedVector: this.numTexturizedVector,
       texturizedSceneIndexFrom: this.texturizedSceneIndexFrom,
       material: () => this.material,
-      reportDrapeGpuBytes: () => this.reportDrapeGpuBytesIfChanged(),
       screenSize: () => this.screenSize(),
     });
 
@@ -264,12 +258,13 @@ export class TileMesh
   }
 
   /**
-   * Report the tile's drape GPU footprint (composite atlas + vector and baked-raster
-   * drape render targets) to the memory ledger when it changed. The atlas counts while
-   * it is allocated, regardless of draping;
-   * it grows by the normal attachment while the tile has hillshade.
-   * The render targets on top of it scale with terrain subdivision past the layers'
-   * maxZoom — a cost per-source-tile accounting cannot see.
+   * Report the tile's drape GPU footprint (composite atlas + baked-raster
+   * drape render targets) to the memory ledger when it changed. The atlas
+   * counts while it is allocated; it grows by the normal attachment while the
+   * tile has hillshade. Both scale with terrain subdivision past the layers'
+   * maxZoom — a cost per-source-tile accounting cannot see. The vector bake
+   * targets the tiles share are fixed GPU memory
+   * (`TileTextureCompositor.fixedGpuBytes`).
    */
   private reportDrapeGpuBytesIfChanged() {
     // Only the mesh currently registered for this position-stable handle may
@@ -287,12 +282,9 @@ export class TileMesh
       owner?.reportDrapeGpuBytesIfChanged();
       return;
     }
-    const rtCount =
-      this.vectorDrape.liveRenderTargetCount() +
-      this.rasterDrape.liveRenderTargetCount();
     const bytes =
       this.compositor.atlasGpuBytes(this.handle) +
-      rtCount * drapeRtBytes(this.drapeRtSize);
+      this.rasterDrape.liveRenderTargetCount() * drapeRtBytes(this.drapeRtSize);
     if (bytes === this.reportedDrapeGpuBytes) return;
     this.reportedDrapeGpuBytes = bytes;
     this.tileHandler.reportDrapeGpuBytes(this.handle, bytes);
@@ -300,8 +292,9 @@ export class TileMesh
 
   /**
    * Called after each rendered frame. A tile the frame did not draw (hidden,
-   * or outside every camera) frees its drape render targets and composite
-   * atlas; its next render bakes them again.
+   * or outside every camera) frees its baked-raster drape render targets and
+   * gives its composite atlas back; its next render bakes and composites them
+   * again.
    */
   releaseDrapeGpuMemoryUnlessDrawn() {
     if (this.drawnInFrame) {
@@ -310,7 +303,6 @@ export class TileMesh
       return;
     }
     if (this.drapeGpuMemoryReleased) return;
-    this.vectorDrape.release();
     this.rasterDrape.release();
     this.drapeGpuMemoryReleased = this.compositor.releaseAtlas(this.handle);
     this.reportDrapeGpuBytesIfChanged();
@@ -326,15 +318,19 @@ export class TileMesh
     this.renderCamera = camera;
 
     // Drape resolvers (see `drapeResolver.ts`): each refreshes its Rust-resolved
-    // slots on a revision bump and re-bakes when a slot or content input of the
-    // last bake changed.
-    // The raster one is a no-op on WebMercator terrain (direct 1:1 slots).
+    // slots on a revision bump and marks the atlas dirty when a slot or content
+    // input of the last bake changed; the raster one re-bakes its own render
+    // targets then. The raster one is a no-op on WebMercator terrain (direct
+    // 1:1 slots).
     this.vectorDrape.update();
     this.rasterDrape.update();
 
     // MRT composite pass: bakes N source textures into the per-tile atlas.
     // Skip building the layer snapshot entirely when nothing is dirty.
     if (!this.compositor.cache.isDirty(this.handle)) return;
+    // The vector layers bake into bake targets every tile shares, so they
+    // bake for every composite, in this same call, right before it reads them.
+    this.vectorDrape.bake();
     const { layers, globals } = this.buildCompositeLayers();
     const plan = planSlots(
       layers,
@@ -1800,8 +1796,7 @@ ${generateTileCommonInjection(maxTextures)}
     // Note: geometry disposal is handled by disposeObject3D() in event/index.ts
     // before removedFromWorld is dispatched.
 
-    // Dispose the drape resolvers' WebGLRenderTargets to free GPU memory
-    this.vectorDrape.dispose();
+    // Dispose the raster drape resolver's WebGLRenderTargets to free GPU memory
     this.rasterDrape.dispose();
     // Do NOT report a zero drape cost here. The Rust `TerrainTileGpuCost` /
     // `TileCost` live on the mesh entity, whose despawn already subtracts the

@@ -3,8 +3,8 @@ import {
   Color,
   DataTexture,
   RGBAFormat,
-  WebGLRenderTarget,
   type Object3D,
+  type Texture,
   type Vector2,
 } from "three";
 
@@ -19,11 +19,7 @@ import {
 import { PolygonMesh } from "../polygon";
 import { PolylineMesh } from "../polyline";
 
-import {
-  BakeInputs,
-  configureTexturizedTexture,
-  type DrapeResolver,
-} from "./drapeResolver";
+import { BakeInputs, type DrapeResolver } from "./drapeResolver";
 
 import type { TileMaterial } from ".";
 
@@ -56,10 +52,10 @@ type VectorSlot = {
   reproject?: [number, number];
 };
 
-/** Shared 1×1 transparent texture bound to texturized sampler slots that have
- * no drape render target yet (they are allocated lazily). WebGL requires every
- * sampler to reference a valid texture; the shader gates sampling with `shows`,
- * so this placeholder's content is never visible. */
+/** Shared 1×1 transparent texture bound to texturized sampler slots with no
+ * bake. WebGL requires every sampler to reference a valid texture; the shader
+ * gates sampling with `shows`, so this placeholder's content is never
+ * visible. */
 const EMPTY_TEXTURIZED_TEXTURE = new DataTexture(
   new Uint8Array([0, 0, 0, 0]),
   1,
@@ -78,7 +74,7 @@ export type VectorDrapeHost = {
   /** Offscreen per-(tile, layer) vector scenes the bake rasterizes. */
   texturizedScenes: TexturizedSceneByTileCoordinates;
   textureOptions: TextureOptions;
-  /** Drape render target side length in texels. */
+  /** Bake target side length in texels. */
   drapeRtSize: number;
   /** Whether the terrain is tiled Geographic (two root tiles) rather than
    * WebMercator; with the tile's level it gives the tile's width. */
@@ -88,8 +84,6 @@ export type VectorDrapeHost = {
   /** First texturized-vector slot index (the region is `[from, maxTextures)`). */
   texturizedSceneIndexFrom: number;
   material: () => TileMaterial;
-  /** Re-report the tile's drape GPU footprint after the RT pool changed. */
-  reportDrapeGpuBytes: () => void;
   /** How large the tile is on screen, any measure that ranks tiles: the
    * larger ones re-bake their lines first (see `DrapeLineRebakeTurns`). */
   screenSize: () => number;
@@ -97,8 +91,8 @@ export type VectorDrapeHost = {
 
 /**
  * Clamp-to-ground vector layers: always the baked path, on every tiling scheme.
- * Vector content is an offscreen three.js scene, so rasterizing into a
- * per-layer render target is intrinsic — WebMercator terrain is just the
+ * Vector content is an offscreen three.js scene, so rasterizing it into a
+ * bake target per layer is intrinsic — WebMercator terrain is just the
  * degenerate case (one source, identity affine, no reprojection band) of the
  * Geographic N:M mosaic. That is why, unlike the raster side, there is no
  * direct/baked split here.
@@ -109,7 +103,6 @@ export class VectorDrapeResolver implements DrapeResolver {
   // backs it. Ancestor fallback is already resolved in Rust, so this side just
   // caches + bakes.
   private vectorSlots: VectorSlot[] = [];
-  private renderTargets: WebGLRenderTarget[] = [];
   // The values the last bake depended on (see `bakeInputsChanged`). Once
   // cleared, every slot set but the empty one differs from them.
   private bakedInputs = new BakeInputs();
@@ -153,19 +146,14 @@ export class VectorDrapeResolver implements DrapeResolver {
     if (this.sourcesChanged) {
       this.sourcesChanged = false;
       this.refreshSlots();
-    } else if (this.renderTargets.length < this.vectorSlots.length) {
-      // `release` freed the targets; the handed slots still stand.
-      this.syncRenderTargets();
     }
 
-    // Re-bake the offscreen vector scenes at once when the resolved slots or
-    // their backing scenes changed. Lines whose width in texels changed with
-    // the view's zoom, or once the tile's level is known, re-bake on their
-    // turn; until then the existing render targets stay valid.
+    // Composite the tile again at once when the resolved slots or their
+    // backing scenes changed. Lines whose width in texels changed with the
+    // view's zoom, or once the tile's level is known, are baked again on
+    // their turn; until then the atlas keeps the last bake.
     if (this.bakeInputsChanged()) {
-      // Without the tile's level the lines are baked one texel per pixel,
-      // and again on a turn once it is known.
-      this.bake(this.lineTexelsPerPixel() ?? 1);
+      this.host.compositor.markDirty(this.host.handle, "vector-revision");
       return;
     }
     if (!this.zoomDependent) return;
@@ -180,18 +168,31 @@ export class VectorDrapeResolver implements DrapeResolver {
     ) {
       return;
     }
-    this.bake(lineTexelsPerPixel);
+    this.host.compositor.markDirty(this.host.handle, "vector-revision");
   }
 
-  private bake(lineTexelsPerPixel: number) {
+  /**
+   * Bake the slots into the compositor's shared vector bake targets and bind
+   * them to the material, right before the tile's composite reads them in
+   * the same call: the next tile's bake overwrites the targets.
+   */
+  bake(): void {
+    if (this.vectorSlots.length === 0) {
+      this.bindSlots([]);
+      return;
+    }
+    // A composite asked for by anything else bakes the lines at the current
+    // width too. Without the tile's level they are baked one texel per pixel,
+    // and again on a turn once it is known.
+    const lineTexelsPerPixel = this.lineTexelsPerPixel() ?? 1;
     this.bakedLineTexelsPerPixel = lineTexelsPerPixel;
-    this.host.compositor.renderVectorScenes(
-      this.vectorSlots,
-      this.renderTargets,
-      { antialias: !this.pickBake, lineTexelsPerPixel },
+    this.bindSlots(
+      this.host.compositor.renderVectorScenes(
+        this.vectorSlots,
+        this.host.textureOptions,
+        { antialias: !this.pickBake, lineTexelsPerPixel },
+      ),
     );
-    this.bindSlots();
-    this.host.compositor.markDirty(this.host.handle, "vector-revision");
   }
 
   syncMaterialSlots(): void {
@@ -199,14 +200,10 @@ export class VectorDrapeResolver implements DrapeResolver {
     const textures = m.userData.textures.value;
     for (let i = 0; i < this.host.numTexturizedVector; i++) {
       // Every texturized sampler slot must reference a valid texture (GLSL/WebGL
-      // requires it even for a sampler never read). Drape render targets are
-      // allocated lazily, so a slot without one binds the shared empty texture;
-      // `bindSlots` swaps in the real RT texture once a layer drapes here.
+      // requires it even for a sampler never read); `bindSlots` binds the
+      // bake's texture once a layer drapes here.
       const lastIndex = this.host.texturizedSceneIndexFrom + i;
-      const rt = this.renderTargets[i];
-      textures[lastIndex] = rt
-        ? configureTexturizedTexture(rt.texture, this.host.textureOptions)
-        : EMPTY_TEXTURIZED_TEXTURE;
+      textures[lastIndex] = EMPTY_TEXTURIZED_TEXTURE;
 
       // Per-slot visibility + material attributes are bound by bindSlots once
       // the Rust-resolved slots are known; default to hidden here.
@@ -214,7 +211,7 @@ export class VectorDrapeResolver implements DrapeResolver {
       m.userData.colors.value[lastIndex] = new Color(0xffffff);
       m.userData.opacities.value[lastIndex] = 1.0;
     }
-    // Re-bind vector slots on the next frame now that render targets were rebound.
+    // Bind the vector slots again with the next bake.
     this.bakedInputs.clear();
   }
 
@@ -228,25 +225,6 @@ export class VectorDrapeResolver implements DrapeResolver {
 
   invalidate(): void {
     this.bakedInputs.clear();
-  }
-
-  release(): void {
-    if (this.renderTargets.length === 0) return;
-    this.dispose();
-    // The slots pointed at the disposed targets.
-    this.bindSlots();
-    this.bakedInputs.clear();
-  }
-
-  liveRenderTargetCount(): number {
-    return this.renderTargets.length;
-  }
-
-  dispose(): void {
-    for (const rt of this.renderTargets) {
-      rt.dispose();
-    }
-    this.renderTargets.length = 0;
   }
 
   /**
@@ -263,7 +241,7 @@ export class VectorDrapeResolver implements DrapeResolver {
 
     // Group the flattened per-(layer, source) states back into one slot per
     // layer, each carrying every overlapping WM source tile (N:M on Geographic
-    // terrain). First-seen layer order assigns the render-target index, kept
+    // terrain). First-seen layer order assigns the slot index, kept
     // consistent by renderVectorScenes / bindSlots / buildCompositeLayers.
     const byLayer = new Map<string, VectorSlot>();
     const droppedLayers = new Set<string>();
@@ -315,38 +293,6 @@ export class VectorDrapeResolver implements DrapeResolver {
     }
 
     this.vectorSlots = [...byLayer.values()];
-    this.syncRenderTargets();
-  }
-
-  /**
-   * Size the drape render-target pool to the live slot count (already capped to
-   * `numTexturizedVector` by {@link refreshSlots}): allocate the ones a
-   * newly-draped layer needs, dispose the ones a vanished layer freed. Then
-   * report the pool's GPU footprint to the memory ledger so it tracks drape
-   * memory that scales with terrain subdivision past the vector maxZoom — a cost
-   * per-vector-tile accounting cannot see. Reports only when the count changes.
-   */
-  private syncRenderTargets() {
-    const target = this.vectorSlots.length;
-    const rts = this.renderTargets;
-    while (rts.length < target) {
-      const rt = new WebGLRenderTarget(
-        this.host.drapeRtSize,
-        this.host.drapeRtSize,
-        // Bakes stack sources by draw order: every draw into this target
-        // (the MSAA resolve copy, a pick bake's draped meshes) tests no depth.
-        { format: RGBAFormat, depthBuffer: false },
-      );
-      // Match the sampler settings syncMaterialSlots applies to rebound RTs,
-      // so the lazily-grown one binds identically when bindSlots picks it up.
-      configureTexturizedTexture(rt.texture, this.host.textureOptions);
-      rts.push(rt);
-    }
-    while (rts.length > target) {
-      rts.pop()?.dispose();
-    }
-
-    this.host.reportDrapeGpuBytes();
   }
 
   /**
@@ -358,8 +304,8 @@ export class VectorDrapeResolver implements DrapeResolver {
    * slot sets. Also records in {@link zoomDependent} whether a scene draws
    * lines, which needs no value of its own: a scene's mesh flags change only
    * with its revision, and a scene created again takes a new revision. A
-   * change means the offscreen scenes must be re-baked and the per-slot
-   * material state re-bound.
+   * change means the offscreen scenes must be baked again and the per-slot
+   * material state re-bound, in a composite.
    */
   private bakeInputsChanged(): boolean {
     const inputs = this.bakedInputs;
@@ -410,15 +356,15 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Drive each vector slot's main-shader state: texture, per-slot UV transform,
-   * visibility and the draped mesh's material attributes. One slot per layer,
-   * sourced from the WM vector tile the Rust resolve picked. The resolve walks
-   * up to the nearest rendered tile (readiness derived from ECS activation /
-   * the Rust resolve, not a JS-side scene_ready flag), so the slot's scene is
-   * always bakeable (its own render target was framed by the bake) and the UV
-   * is identity — the ancestor LOD fallback lives entirely in Rust.
+   * Drive each vector slot's main-shader state from a bake: texture, per-slot
+   * UV transform, visibility and the draped mesh's material attributes. One
+   * slot per layer, sourced from the WM vector tile the Rust resolve picked.
+   * A slot the bake drew nothing for (`baked[i]` null: no source scene
+   * with a mesh yet), and a slot past the layer count, is hidden on the
+   * shared empty texture, so the composite never reads another tile's bake.
+   * The UV is identity — the ancestor LOD fallback lives entirely in Rust.
    */
-  private bindSlots() {
+  private bindSlots(baked: readonly (Texture | null)[]) {
     const m = this.host.material();
     if (!m || !m.userData || !m.userData.textures?.value) return;
     const textures = m.userData.textures.value;
@@ -427,29 +373,24 @@ export class VectorDrapeResolver implements DrapeResolver {
 
     for (let i = 0; i < this.host.numTexturizedVector; i++) {
       const lastIdx = this.host.texturizedSceneIndexFrom + i;
-      const ownRt = this.renderTargets[i];
-      // Slots past the live pool (lazily sized to the draped-layer count) have
-      // no render target: hide the slot and rebind the shared empty texture so
-      // the shader never samples a stale / disposed texture from a layer that
-      // is no longer draped here.
-      if (!ownRt) {
+      const texture = baked[i];
+      const slot = this.vectorSlots[i];
+      const mesh = texture && slot ? this.representativeMesh(slot) : undefined;
+      if (!texture || !mesh) {
         m.userData.shows.value[lastIdx] = 0;
         textures[lastIdx] = EMPTY_TEXTURIZED_TEXTURE;
         continue;
       }
 
-      textures[lastIdx] = ownRt.texture;
-      // The bake framed every source into this RT so it spans the terrain tile's
-      // extent: the paste samples it 1:1 in longitude (identity UV here); the
-      // latitude axis is reprojected WebMercator→Geographic in the composite
-      // shader via the slot's reproject band (see `slotReproject`).
+      textures[lastIdx] = texture;
+      // The bake framed every source into the target so it spans the terrain
+      // tile's extent: the paste samples it 1:1 in longitude (identity UV
+      // here); the latitude axis is reprojected WebMercator→Geographic in the
+      // composite shader via the slot's reproject band (see `slotReproject`).
       uvOffsets[lastIdx]?.set(0, 0);
       uvScales[lastIdx]?.set(1, 1);
-
-      const slot = this.vectorSlots[i];
-      const mesh = slot ? this.representativeMesh(slot) : undefined;
-      m.userData.shows.value[lastIdx] = mesh ? 1 : 0;
-      if (mesh) this.copyMeshAttrs(lastIdx, mesh);
+      m.userData.shows.value[lastIdx] = 1;
+      this.copyMeshAttrs(lastIdx, mesh);
     }
   }
 

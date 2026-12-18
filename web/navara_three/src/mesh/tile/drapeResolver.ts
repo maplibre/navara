@@ -11,27 +11,29 @@ import type { TextureOptions } from "../../textures";
 /**
  * A drape resolver owns one family of composite material slots for a terrain
  * tile: how its layers' pixels reach those slots (direct texture binding or an
- * offscreen bake into per-layer render targets), gated so the work only runs
- * when the Rust-side resolve or the backing content actually changed.
+ * offscreen bake), and when the tile's atlas must be composited again because
+ * the Rust-side resolve or the backing content changed.
  *
  * Three implementations, side by side, spell out the rendering differences:
  * - {@link VectorDrapeResolver} (`vectorDrapeResolver.ts`) — clamp-to-ground
  *   vector layers. Always baked on every tiling scheme (vector content is an
  *   offscreen scene, so rasterizing is intrinsic); WebMercator terrain is the
  *   degenerate single-source identity case, Geographic terrain the N:M mosaic.
+ *   Baked by every composite of the tile into bake targets every tile shares.
  * - `DirectRasterDrapeResolver` (`rasterDrapeResolver.ts`) — raster layers on
  *   WebMercator terrain. Same-scheme 1:1: the fetched tile texture is bound
  *   straight to its slot by `setupTextures`; every hook is a no-op.
  * - `BakedRasterDrapeResolver` (`rasterDrapeResolver.ts`) — raster layers on
  *   Geographic (quantized-mesh) terrain. Cross-scheme N:M mosaic bake with
- *   per-slot Mercator latitude reprojection.
+ *   per-slot Mercator latitude reprojection, into render targets of the tile.
  */
 export type DrapeResolver = {
   /**
    * Per-frame hook (`_onBeforeRender`): refresh the Rust-resolved slots when
-   * the resolve revision moved, and re-bake when a slot or content input of
-   * the last bake changed (which also catches async content landing after
-   * the resolve).
+   * the resolve revision moved, and, when a slot or content input of the
+   * last bake changed (which also catches async content landing after the
+   * resolve), mark the atlas dirty: the raster resolver re-bakes its targets
+   * first, the vector resolver's slots are baked by the composite.
    */
   update(): void;
 
@@ -57,17 +59,6 @@ export type DrapeResolver = {
    * slots are unchanged (e.g. picking passes repaint the offscreen content).
    */
   invalidate(): void;
-
-  /**
-   * Free the render targets of a tile that is not drawn. The next `update()`
-   * allocates and bakes them again.
-   */
-  release(): void;
-
-  /** Live drape render targets, counted into the tile's GPU byte report. */
-  liveRenderTargetCount(): number;
-
-  dispose(): void;
 };
 
 /** A value a bake depends on; see {@link BakeInputs}. */

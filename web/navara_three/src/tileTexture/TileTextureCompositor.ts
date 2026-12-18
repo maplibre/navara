@@ -37,11 +37,13 @@ import {
   type CompositeUniformTarget,
   type CoreUniformMutates,
 } from "../material/enhancer/tileComposite";
+import { configureTexturizedTexture } from "../mesh/tile/drapeResolver";
 import { STROKE_RENDER_ORDER } from "../renderOrder";
 import {
   type TexturizedSceneByTileCoordinates,
   type TileScene,
 } from "../scene";
+import type { TextureOptions } from "../textures";
 
 import {
   DRAPE_TEXELS_PER_PIXEL_UNIFORM,
@@ -70,6 +72,21 @@ const FIRST_SOURCE_STENCIL_REF = 0xff;
  * rims) are resolved at bake time. 4 samples on RGBA8 is guaranteed by
  * WebGL2. */
 export const DRAPE_BAKE_SAMPLES = 4;
+
+/** A size² RGBA target for a vector drape bake. Nothing reads its depth:
+ * every bake material draws with depth test and write off. */
+function createVectorBakeTarget(
+  size: number,
+  textureOptions: TextureOptions,
+): WebGLRenderTarget {
+  const target = new WebGLRenderTarget(size, size, {
+    format: RGBAFormat,
+    depthBuffer: false,
+    stencilBuffer: false,
+  });
+  configureTexturizedTexture(target.texture, textureOptions);
+  return target;
+}
 
 /**
  * Default atlas factory: a single MRT WebGLRenderTarget sized `size × size`
@@ -181,8 +198,9 @@ export type RasterBakeSlot = {
  *
  * Responsibilities:
  * - Owns the per-tile composite atlas via TileTextureCache.
- * - Runs the per-layer vector-scene offscreen render (ported wholesale from
- *   the previous TileMesh._onBeforeRender so behaviour is unchanged).
+ * - Bakes a tile's vector layers into bake targets every tile shares, right
+ *   before that tile's composite reads them, and its Geographic raster
+ *   mosaics into the tile's own render targets (see `bakeSlotTargets`).
  * - Runs the MRT composite pass that bakes N source textures (raster + vector
  *   + hillshade) into the atlas (color + attr + normal). The TileMesh main
  *   shader then samples each atlas attachment once instead of looping over N
@@ -194,9 +212,8 @@ export type RasterBakeSlot = {
 export class TileTextureCompositor {
   readonly renderer: WebGLRenderer;
   readonly cache: TileTextureCache;
-  /** Atlas / drape RT side length in texels (device-dependent). TileMesh reads
-   * this to size its lazily-allocated drape render targets and to compute the
-   * per-tile GPU byte cost it reports to the memory ledger. */
+  /** Atlas and bake target side length in texels (device-dependent); a
+   * draped line's width in texels follows it (see `drapeLineScale.ts`). */
   readonly size: number;
   /** The view's zoom (MapLibre's, for 512-pixel tiles), quantized, that
    * draped lines are baked at; undefined until the view knows it (see
@@ -204,6 +221,10 @@ export class TileTextureCompositor {
   lineZoom: number | undefined;
   /** Turns for the line re-bakes a change of {@link lineZoom} asks for. */
   readonly lineRebakes = new DrapeLineRebakeTurns();
+  /** Called when a bake creates a target {@link fixedGpuBytes} counts, so
+   * the view reports the fixed footprint at once rather than at its next
+   * periodic resync. */
+  onFixedGpuBytesChanged: (() => void) | undefined;
   private lineZoomSettled = true;
   private readonly texturizedScenes: TexturizedSceneByTileCoordinates;
   private readonly mercatorY: (lat: number) => number;
@@ -218,11 +239,11 @@ export class TileTextureCompositor {
   private readonly quadCamera = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
   private readonly quadMesh: Mesh;
   private readonly materialCache = new Map<string, CachedMaterial>();
-  // Drape render targets this compositor has ever rendered to. three.js
-  // allocates a render target's GL framebuffer on first setRenderTarget, so
-  // an empty slot whose target was never touched must be skipped entirely —
-  // clearing it would allocate size² × 4 bytes of GPU memory for nothing.
-  private readonly touchedTargets = new WeakSet<WebGLRenderTarget>();
+  // The vector bake targets every tile shares: a tile's n-th drawn vector
+  // slot bakes into the n-th target, so there are as many as the most vector
+  // slots one tile has drawn. They only grow; a target is created (and
+  // GL-allocated) by the first bake that draws into it.
+  private readonly vectorBakeTargets: WebGLRenderTarget[] = [];
 
   // Raster-bake machinery (lazily used): a textured quad drawn once per source
   // through the same windowing camera as the vector bake. `toneMapped: false` +
@@ -355,8 +376,8 @@ export class TileTextureCompositor {
   }
 
   /** GPU bytes the handle's atlas holds: one size² RGBA8 texture per
-   * attachment, 0 before the first composite pass picks the atlas (see
-   * `CacheEntry.atlas`). */
+   * attachment, 0 before the first composite pass picks the atlas and while
+   * the tile has nothing to composite (see `runCompositePassIfDirty`). */
   atlasGpuBytes(handle: TileHandle): number {
     const atlas = this.cache.getEntry(handle)?.atlas;
     if (!atlas) return 0;
@@ -368,8 +389,12 @@ export class TileTextureCompositor {
   // ---------------------------------------------------------------------
 
   /**
-   * Bake each resolved vector layer's WM source scenes into its per-layer render
-   * target (slot `i` → `renderTargets[i]`). A layer can be backed by several WM
+   * Bake each resolved vector layer's WM source scenes into a shared vector
+   * bake target and return, per slot, that target's texture, or null when the
+   * slot has nothing to draw (no source scene with a mesh yet), which leaves
+   * no target touched. The textures hold this bake only until the next bake
+   * of any tile: the caller composites them in the same synchronous call
+   * (see `bakeSlotTargets`). A layer can be backed by several WM
    * vector tiles when the terrain is Geographic (N:M); every source is drawn into
    * the one render target, each framed by the Rust-supplied mercator affine
    * `uvOffset`/`uvScale` so it lands in its sub-rect. Since the affine maps the
@@ -377,6 +402,7 @@ export class TileTextureCompositor {
    * equal to the terrain UV — i.e. the RT spans the terrain tile's extent, ready
    * for the composite paste's latitude reprojection. `(0,0)/(1,1)` (an exact
    * same-tile drape, WebMercator terrain) maps a single source to the full RT.
+   * `textureOptions` sets the sampler of a target the call creates.
    *
    * The mosaic target is cleared once, then each source is drawn additively
    * (autoClear off) so the sources mosaic instead of overwriting one another.
@@ -403,11 +429,10 @@ export class TileTextureCompositor {
    * the same texels to each source as the claims do. A source whose scene
    * hasn't reached the cache yet is skipped; its sub-rect stays
    * transparent until it arrives (no flashing — coarser ancestors back the gaps
-   * via the Rust scene-ready walk-up). The caller owns the dirty gate and only
-   * calls this when the resolved slots or scenes change.
+   * via the Rust scene-ready walk-up).
    *
    * With `antialias` (the default), the scenes render through the shared MSAA
-   * bake target and the resolved image is copied into the slot's render target
+   * bake target and the resolved image is copied into the slot's bake target
    * (see `msaaBakeTarget` / `msaaResolveMaterial`). Pick bakes MUST pass
    * `antialias: false`: their fragments encode batch ids as colors, and the
    * MSAA resolve averages them along feature edges into ids that don't exist —
@@ -422,7 +447,7 @@ export class TileTextureCompositor {
         uvScale: [number, number];
       }[];
     }[],
-    renderTargets: WebGLRenderTarget[],
+    textureOptions: TextureOptions,
     {
       antialias = true,
       lineTexelsPerPixel = 1,
@@ -432,13 +457,14 @@ export class TileTextureCompositor {
        * `drapeLineScale.ts`). */
       lineTexelsPerPixel?: number;
     } = {},
-  ): void {
+  ): (Texture | null)[] {
     // Every flat polyline material reads it; the bakes below run before the
     // next call sets it again.
     DRAPE_TEXELS_PER_PIXEL_UNIFORM.value = lineTexelsPerPixel;
-    this.bakeSlotTargets(
+    let drawn = 0;
+    return this.bakeSlotTargets(
       slots,
-      renderTargets,
+      () => this.vectorBakeTarget(drawn++, textureOptions),
       (slot) => {
         const sources: {
           scene: TileScene;
@@ -557,26 +583,45 @@ export class TileTextureCompositor {
    * clips overlapping sources (see {@link renderVectorScenes}). Only color
    * is resolved: nothing reads the depth or stencil back. */
   private acquireMsaaBakeTarget(): WebGLRenderTarget {
-    this.msaaBakeTarget ??= new WebGLRenderTarget(this.size, this.size, {
-      format: RGBAFormat,
-      samples: DRAPE_BAKE_SAMPLES,
-      depthBuffer: true,
-      stencilBuffer: true,
-      resolveDepthBuffer: false,
-      resolveStencilBuffer: false,
-    });
+    if (!this.msaaBakeTarget) {
+      this.msaaBakeTarget = new WebGLRenderTarget(this.size, this.size, {
+        format: RGBAFormat,
+        samples: DRAPE_BAKE_SAMPLES,
+        depthBuffer: true,
+        stencilBuffer: true,
+        resolveDepthBuffer: false,
+        resolveStencilBuffer: false,
+      });
+      this.onFixedGpuBytesChanged?.();
+    }
     return this.msaaBakeTarget;
   }
 
-  /** GPU bytes of the shared MSAA bake target (multisample color and
-   * depth-stencil renderbuffers, resolve texture and the depth-stencil
-   * renderbuffer three attaches beside it), for the fixed-footprint report —
-   * a single allocation the per-tile drape accounting cannot see. Zero until
-   * first use. */
+  /** GPU bytes of the bake targets every tile shares, for the
+   * fixed-footprint report: the vector bake targets and the MSAA bake target
+   * (multisample color and depth-stencil renderbuffers, resolve texture and
+   * the depth-stencil renderbuffer three attaches beside it). Each counts
+   * from the first bake that draws into it, which reports the change through
+   * {@link onFixedGpuBytesChanged}. */
   fixedGpuBytes(): number {
-    return this.msaaBakeTarget
-      ? this.size * this.size * 4 * (2 * DRAPE_BAKE_SAMPLES + 2)
-      : 0;
+    const targets = this.vectorBakeTargets.length;
+    const msaa = this.msaaBakeTarget ? 2 * DRAPE_BAKE_SAMPLES + 2 : 0;
+    return this.size * this.size * 4 * (targets + msaa);
+  }
+
+  /** The `index`-th shared vector bake target, created when first asked for;
+   * `textureOptions` sets its sampler, which is fixed at GL allocation. */
+  private vectorBakeTarget(
+    index: number,
+    textureOptions: TextureOptions,
+  ): WebGLRenderTarget {
+    const targets = this.vectorBakeTargets;
+    if (index < targets.length) return targets[index];
+    while (targets.length <= index) {
+      targets.push(createVectorBakeTarget(this.size, textureOptions));
+    }
+    this.onFixedGpuBytesChanged?.();
+    return targets[index];
   }
 
   /**
@@ -587,7 +632,8 @@ export class TileTextureCompositor {
    * tile's (Mercator-projected) extent and the composite treats the whole layer
    * as one slot with the terrain-band reprojection — instead of one composite
    * slot per overlapping tile, which overflowed the GPU slot budget on
-   * Geographic terrain once 3+ layers were draped.
+   * Geographic terrain once 3+ layers were draped. The targets are the
+   * tile's own, so a bake stays valid across composites.
    *
    * Sources are drawn coarse-first (ascending `uvScale`): an ancestor fallback
    * covers the whole terrain rect, so painting it first lets the finer tiles
@@ -604,75 +650,82 @@ export class TileTextureCompositor {
     slots: (RasterBakeSlot | undefined)[],
     renderTargets: (WebGLRenderTarget | undefined)[],
   ): void {
-    this.bakeSlotTargets(slots, renderTargets, (slot) => () => {
-      // Heatmap targets: paint the decoder's no-data color across the whole
-      // target first, so regions no source covers decode as "no elevation"
-      // (the composite renders them transparent) instead of decoding the
-      // cleared black as a height.
-      if (slot.isElevationHeatmap && slot.noDataColor) {
-        this.drawRasterBakeQuad(
-          this.demNoDataUnderlay(slot.noDataColor),
-          true,
-          [0, 0],
-          [1, 1],
-        );
-      }
+    this.bakeSlotTargets(
+      slots,
+      (_, i) => renderTargets[i],
+      (slot) => () => {
+        // Heatmap targets: paint the decoder's no-data color across the whole
+        // target first, so regions no source covers decode as "no elevation"
+        // (the composite renders them transparent) instead of decoding the
+        // cleared black as a height.
+        if (slot.isElevationHeatmap && slot.noDataColor) {
+          this.drawRasterBakeQuad(
+            this.demNoDataUnderlay(slot.noDataColor),
+            true,
+            [0, 0],
+            [1, 1],
+          );
+        }
 
-      // Coarse-first painter's order: a shared ancestor spans every finer
-      // source's rect, so it must not be drawn over them.
-      const sources = [...slot.sources].sort(
-        (a, b) => a.uvScale[0] - b.uvScale[0],
-      );
-      for (const source of sources) {
-        this.drawRasterBakeQuad(
-          source.texture,
-          slot.isElevationHeatmap,
-          source.uvOffset,
-          source.uvScale,
+        // Coarse-first painter's order: a shared ancestor spans every finer
+        // source's rect, so it must not be drawn over them.
+        const sources = [...slot.sources].sort(
+          (a, b) => a.uvScale[0] - b.uvScale[0],
         );
-      }
-    });
+        for (const source of sources) {
+          this.drawRasterBakeQuad(
+            source.texture,
+            slot.isElevationHeatmap,
+            source.uvOffset,
+            source.uvScale,
+          );
+        }
+      },
+    );
   }
 
   /**
-   * Shared bake loop over per-layer drape render targets (slot `i` →
-   * `renderTargets[i]`): saves/restores the renderer state and owns every
-   * target/clear decision. `prepareSlot` returns the slot's draw closure, or
-   * null when it has nothing to draw. autoClear stays off so a closure's
-   * multiple draws mosaic into one cleared target instead of wiping it.
+   * Shared bake loop over a tile's slots: saves/restores the renderer state,
+   * owns every target/clear decision, and returns per slot the texture its
+   * draw landed in, or null when it has nothing to draw or no target.
+   * `prepareSlot` returns the slot's draw closure, or null; `target` hands
+   * out the target of slot `index`, and is asked only for a slot that draws,
+   * so a slot with nothing to draw touches no target. autoClear stays off so
+   * a closure's multiple draws mosaic into one cleared target instead of
+   * wiping it.
+   *
+   * The vector bake targets are shared by every tile, so the textures they
+   * return hold this bake only until the next one: the caller composites
+   * them in the same synchronous call. WebGL runs a context's commands in the
+   * order they are issued, so the composite reads this bake, and the next
+   * tile's bake overwrites the targets only after it.
    *
    * Without `via`, the closure draws straight into the slot target (cleared
    * first). With `via` (the shared MSAA intermediate — a lazy getter so it is
    * only ever GL-allocated when something actually draws), the closure draws
    * into the cleared intermediate and the resolved image is copied into the
    * slot target by the full-frame resolve quad, which overwrites every texel
-   * (NoBlending), so the slot target itself needs no clear. A slot with
-   * nothing to draw is cleared either way — wiping a stale previous bake —
-   * except when its target was never touched: render-targeting it then would
-   * allocate its GL storage for nothing.
+   * (NoBlending), so the slot target itself needs no clear.
    */
   private bakeSlotTargets<S>(
     slots: readonly (S | undefined)[],
-    renderTargets: readonly (WebGLRenderTarget | undefined)[],
+    target: (slot: S, index: number) => WebGLRenderTarget | undefined,
     prepareSlot: (slot: S) => (() => void) | null,
     via?: () => WebGLRenderTarget,
-  ): void {
+  ): (Texture | null)[] {
     const prevTarget = this.renderer.getRenderTarget();
     const prevClear = this.renderer.getClearColor(PREV_CLEAR_COLOR);
     const prevClearAlpha = this.renderer.getClearAlpha();
     const prevAutoClear = this.renderer.autoClear;
     this.renderer.autoClear = false;
 
-    for (let i = 0; i < renderTargets.length; i++) {
-      const renderTarget = renderTargets[i];
-      if (!renderTarget) continue;
-
-      const slot = slots[i];
+    const textures = slots.map((slot, index) => {
       const draw = slot ? prepareSlot(slot) : null;
-      if (!draw && !this.touchedTargets.has(renderTarget)) continue;
-      this.touchedTargets.add(renderTarget);
+      if (!slot || !draw) return null;
+      const renderTarget = target(slot, index);
+      if (!renderTarget) return null;
 
-      if (draw && via) {
+      if (via) {
         const intermediate = via();
         this.renderer.setRenderTarget(intermediate);
         this.renderer.setClearColor(0x000, 0);
@@ -684,15 +737,17 @@ export class TileTextureCompositor {
         this.renderer.setRenderTarget(renderTarget);
         this.renderer.setClearColor(0x000, 0);
         this.renderer.clear();
-        draw?.();
+        draw();
       }
 
       renderTarget.texture.needsUpdate = true;
-    }
+      return renderTarget.texture;
+    });
 
     this.renderer.autoClear = prevAutoClear;
     this.renderer.setRenderTarget(prevTarget);
     this.renderer.setClearColor(prevClear, prevClearAlpha);
+    return textures;
   }
 
   /** Copy a resolved MSAA image into the current render target, dividing
@@ -832,7 +887,14 @@ export class TileTextureCompositor {
    * than `features.hasHillshade`, which also needs the hillshade texture to
    * be loaded, so the shape is fixed before that texture arrives.
    *
-   * Returns true when a render happened.
+   * A tile with no active slot and no watermask has nothing to composite: it
+   * takes no atlas and gives back the one it holds. Its main shader then
+   * samples three's 1×1 all-zero texture for every attachment, which reads
+   * as the cleared atlas would: no color over the base, no winner, no water,
+   * no hillshade normal.
+   *
+   * Returns true when the pass ran, so the atlas the handle holds may have
+   * changed.
    */
   runCompositePassIfDirty(
     handle: TileHandle,
@@ -842,31 +904,23 @@ export class TileTextureCompositor {
     withNormal: boolean,
   ): boolean {
     if (!this.cache.isDirty(handle)) return false;
+
+    // A slot-independent feature can still need the atlas with no active
+    // slot. Currently that's watermask only: it samples a per-tile texture
+    // and bakes the result into attr.r so water reflection works on tiles
+    // that have no raster/vector layers (e.g. open-ocean quantized-mesh).
+    if (plan.rasterCount + plan.vectorCount === 0 && !features.hasWatermask) {
+      this.cache.dropAtlas(handle);
+      this.cache.consumeDirty(handle);
+      return true;
+    }
+
     const atlas = this.cache.prepareAtlasForBake(handle, withNormal);
     if (!atlas) return false;
 
     const prevTarget = this.renderer.getRenderTarget();
     const prevClear = this.renderer.getClearColor(PREV_CLEAR_COLOR);
     const prevClearAlpha = this.renderer.getClearAlpha();
-
-    // No active slots → either clear (nothing to bake) or fall through to the
-    // shader path when a slot-independent feature still needs to write the
-    // atlas. Currently that's watermask only: it samples a per-tile texture
-    // and bakes the result into attr.r so water reflection works on tiles
-    // that have no raster/vector layers (e.g. open-ocean quantized-mesh).
-    const noSlots = plan.rasterCount + plan.vectorCount === 0;
-    if (noSlots && !features.hasWatermask) {
-      this.renderer.setRenderTarget(atlas.target);
-      this.renderer.setClearColor(0x000000, 0);
-      this.renderer.clear();
-      this.renderer.setRenderTarget(prevTarget);
-      this.renderer.setClearColor(prevClear, prevClearAlpha);
-      atlas.color.needsUpdate = true;
-      atlas.attr.needsUpdate = true;
-      if (atlas.normal) atlas.normal.needsUpdate = true;
-      this.cache.consumeDirty(handle);
-      return true;
-    }
 
     const mat = this.getOrCreateMaterial(plan, features, withNormal);
 
@@ -986,6 +1040,8 @@ export class TileTextureCompositor {
     this.msaaResolveMaterial.dispose();
     this.msaaBakeTarget?.dispose();
     this.msaaBakeTarget = null;
+    for (const target of this.vectorBakeTargets) target.dispose();
+    this.vectorBakeTargets.length = 0;
     this.demNoDataTexture?.dispose();
     this.demNoDataTexture = null;
   }
