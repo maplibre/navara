@@ -57,6 +57,62 @@ export type CylinderMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
 type CylinderMeshMaterial = MeshLambertMaterial | MeshBasicMaterial;
 
+function createCylinderMaterial(
+  cfg: NonNullable<CylinderMeshConfig["cylinder"]>,
+): CylinderMeshMaterial {
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
+  return new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg.emissiveIntensity ?? 0,
+    opacity: cfg.opacity ?? 1,
+    transparent: cfg.transparent ?? false,
+  });
+}
+
+/**
+ * What a {@link CylinderMeshDesc} draws: its `createMesh()` builds it here, so a
+ * test builds the same without a view.
+ */
+export function createCylinderMesh(
+  config: CylinderMeshConfig,
+): DrapedMesh<CylinderGeometry, CylinderMeshMaterial, CylinderMeshEventMap> {
+  const cfg = config.cylinder;
+  if (!cfg) {
+    throw new Error("Cylinder configuration is required");
+  }
+
+  const geometry = new CylinderGeometry(
+    cfg.radiusTop ?? 1,
+    cfg.radiusBottom ?? 1,
+    cfg.height ?? 1,
+    cfg.radialSegments ?? 32,
+    cfg.heightSegments ?? 1,
+    cfg.openEnded ?? false,
+    cfg.thetaStart ?? 0,
+    cfg.thetaLength ?? Math.PI * 2,
+  );
+
+  // Create material from properties
+  const material = createCylinderMaterial(cfg);
+
+  // Set up selective effect uniforms
+  if (material instanceof MeshLambertMaterial) {
+    setupSelectiveEffectUniforms(material);
+  }
+
+  const mesh = new DrapedMesh<
+    CylinderGeometry,
+    CylinderMeshMaterial,
+    CylinderMeshEventMap
+  >(geometry, material, cfg.draped ?? false);
+
+  mesh.castShadow = cfg.castShadow ?? false;
+  mesh.receiveShadow = cfg.receiveShadow ?? false;
+  return mesh;
+}
+
 export class CylinderMeshDesc extends MeshDescWithSelectiveEffect<
   CylinderMeshConfig,
   CylinderMeshUpdate,
@@ -80,40 +136,10 @@ export class CylinderMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const cfg = this.config.cylinder;
-    if (!cfg) {
-      throw new Error("Cylinder configuration is required");
-    }
+    const mesh = createCylinderMesh(this.config);
 
-    const geometry = new CylinderGeometry(
-      cfg.radiusTop ?? 1,
-      cfg.radiusBottom ?? 1,
-      cfg.height ?? 1,
-      cfg.radialSegments ?? 32,
-      cfg.heightSegments ?? 1,
-      cfg.openEnded ?? false,
-      cfg.thetaStart ?? 0,
-      cfg.thetaLength ?? Math.PI * 2,
-    );
-
-    // Create material from properties
-    const material = this.createMaterial(cfg);
-
-    // Set up selective effect uniforms
-    if (material instanceof MeshLambertMaterial) {
-      setupSelectiveEffectUniforms(material);
-    }
-
-    const mesh = new DrapedMesh<
-      CylinderGeometry,
-      CylinderMeshMaterial,
-      CylinderMeshEventMap
-    >(geometry, material, cfg.draped ?? false);
-
-    mesh.castShadow = cfg.castShadow ?? false;
-    mesh.receiveShadow = cfg.receiveShadow ?? false;
-
-    this.ctx.applyShadowMaterial(material);
+    // Emit CSM event for shadow map integration
+    this.ctx.applyShadowMaterial(mesh.material);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(mesh, this.ctx);
@@ -121,20 +147,6 @@ export class CylinderMeshDesc extends MeshDescWithSelectiveEffect<
     }
 
     return mesh;
-  }
-
-  private createMaterial(
-    cfg: NonNullable<CylinderMeshConfig["cylinder"]>,
-  ): CylinderMeshMaterial {
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg.emissiveColor ? cfg.emissiveColor.raw : 0;
-    return new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg.emissiveIntensity ?? 0,
-      opacity: cfg.opacity ?? 1,
-      transparent: cfg.transparent ?? false,
-    });
   }
 
   protected override getPassKey(): PassKey {

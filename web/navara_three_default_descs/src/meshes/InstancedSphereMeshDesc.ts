@@ -3,6 +3,8 @@ import {
   Color,
   InstancedMeshDesc,
   PickableInstancedMeshWrapper,
+  createInstancedMesh,
+  type InstanceLayout,
   setupSelectiveEffectUniforms,
   type InstancedChildConfig,
   type InstancedMeshConfig,
@@ -68,6 +70,66 @@ export type InstancedSphereMeshConfig = InstancedMeshConfig &
 
 export type InstancedSphereMeshUpdate = InstancedMeshUpdate & Description;
 
+function createSpheresGeometry(
+  cfg: SpheresDescription | undefined,
+): SphereGeometry {
+  return new SphereGeometry(
+    1,
+    cfg?.widthSegments ?? 32,
+    cfg?.heightSegments ?? 16,
+    cfg?.phiStart ?? 0,
+    cfg?.phiLength ?? Math.PI * 2,
+    cfg?.thetaStart ?? 0,
+    cfg?.thetaLength ?? Math.PI,
+  );
+}
+
+function createSpheresMaterial(
+  cfg: SpheresDescription | undefined,
+): MeshLambertMaterial {
+  const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
+
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg?.emissiveIntensity ?? 0,
+    opacity: cfg?.opacity ?? 1,
+    transparent: cfg?.transparent ?? false,
+  });
+  setupSelectiveEffectUniforms(material);
+  return material;
+}
+
+/** Each sphere's size, as the scale of its instance, and color. */
+const SPHERE_LAYOUT = {
+  scale: (config, target) => {
+    const s = config.scale;
+    const r = config.radius ?? 1;
+    target.set(r * (s?.x ?? 1), r * (s?.y ?? 1), r * (s?.z ?? 1));
+  },
+  color: (config) => {
+    if (!config.color) return undefined;
+    return _tempColor.set(config.color.raw);
+  },
+} satisfies InstanceLayout<SphereChildConfig>;
+
+/**
+ * What an {@link InstancedSphereMeshDesc} draws: its `createMesh()` builds it from
+ * these parts, so a test builds the same without a view.
+ */
+export function createInstancedSpheres(
+  config: InstancedSphereMeshConfig,
+): ThreeInstancedMesh<SphereGeometry, MeshLambertMaterial> {
+  const cfg = config.spheres;
+  return createInstancedMesh(
+    createSpheresGeometry(cfg),
+    createSpheresMaterial(cfg),
+    cfg?.children ?? [],
+    SPHERE_LAYOUT,
+  );
+}
+
 export class InstancedSphereMeshDesc
   extends InstancedMeshDesc<
     SphereGeometry,
@@ -116,48 +178,24 @@ export class InstancedSphereMeshDesc
   }
 
   protected createGeometry(): SphereGeometry {
-    const cfg = this.spheresConfig;
-    return new SphereGeometry(
-      1,
-      cfg?.widthSegments ?? 32,
-      cfg?.heightSegments ?? 16,
-      cfg?.phiStart ?? 0,
-      cfg?.phiLength ?? Math.PI * 2,
-      cfg?.thetaStart ?? 0,
-      cfg?.thetaLength ?? Math.PI,
-    );
+    return createSpheresGeometry(this.spheresConfig);
   }
 
   protected createMaterial(): MeshLambertMaterial {
-    const cfg = this.spheresConfig;
-    const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
-
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg?.emissiveIntensity ?? 0,
-      opacity: cfg?.opacity ?? 1,
-      transparent: cfg?.transparent ?? false,
-    });
-    setupSelectiveEffectUniforms(material);
-    return material;
+    return createSpheresMaterial(this.spheresConfig);
   }
 
   protected override getInstanceScale(
     config: SphereChildConfig,
     target: Vector3,
   ): void {
-    const s = config.scale;
-    const r = config.radius ?? 1;
-    target.set(r * (s?.x ?? 1), r * (s?.y ?? 1), r * (s?.z ?? 1));
+    SPHERE_LAYOUT.scale(config, target);
   }
 
   protected getInstanceColor(
     config: SphereChildConfig,
   ): ThreeColor | undefined {
-    if (!config.color) return undefined;
-    return _tempColor.set(config.color.raw);
+    return SPHERE_LAYOUT.color(config);
   }
 
   override onCreate(): void {

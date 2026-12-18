@@ -55,6 +55,54 @@ export type BoxMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
 type BoxMeshMaterial = MeshLambertMaterial | MeshBasicMaterial;
 
+/**
+ * What a {@link BoxMeshDesc} draws: its `createMesh()` builds it here, so a
+ * test builds the same without a view.
+ */
+export function createBoxMesh(
+  config: BoxMeshConfig,
+): DrapedMesh<BoxGeometry, BoxMeshMaterial, BoxMeshEventMap> {
+  const cfg = config.box;
+  if (!cfg) {
+    throw new Error("BoxMesh configuration is required");
+  }
+
+  // Create geometry from parameters
+  const geometry = new BoxGeometry(
+    cfg.width ?? 1,
+    cfg.height ?? 1,
+    cfg.depth ?? 1,
+    cfg.widthSegments ?? 1,
+    cfg.heightSegments ?? 1,
+    cfg.depthSegments ?? 1,
+  );
+
+  // Create material from properties
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const material: BoxMeshMaterial = new MeshLambertMaterial({
+    color: colorValue.raw,
+    opacity: cfg.opacity ?? 1,
+    transparent: cfg.transparent ?? false,
+  });
+
+  // Set up selective effect uniforms and emissive properties
+  if (material instanceof MeshLambertMaterial) {
+    material.emissive.set(cfg.emissiveColor?.raw ?? 0x000000);
+    material.emissiveIntensity = cfg.emissiveIntensity ?? 0;
+    setupSelectiveEffectUniforms(material);
+  }
+
+  const mesh = new DrapedMesh<BoxGeometry, BoxMeshMaterial, BoxMeshEventMap>(
+    geometry,
+    material,
+    cfg.draped ?? false,
+  );
+
+  mesh.castShadow = cfg.castShadow ?? false;
+  mesh.receiveShadow = cfg.receiveShadow ?? false;
+  return mesh;
+}
+
 export class BoxMeshDesc extends MeshDescWithSelectiveEffect<
   BoxMeshConfig,
   BoxMeshUpdate,
@@ -78,42 +126,10 @@ export class BoxMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const cfg = this.config.box;
-    if (!cfg) {
-      throw new Error("BoxMesh configuration is required");
-    }
-
-    // Create geometry from parameters
-    const geometry = new BoxGeometry(
-      cfg.width ?? 1,
-      cfg.height ?? 1,
-      cfg.depth ?? 1,
-      cfg.widthSegments ?? 1,
-      cfg.heightSegments ?? 1,
-      cfg.depthSegments ?? 1,
-    );
-
-    // Create material from properties
-    const material = this.createMaterial(cfg);
-
-    // Set up selective effect uniforms and emissive properties
-    if (material instanceof MeshLambertMaterial) {
-      material.emissive.set(cfg.emissiveColor?.raw ?? 0x000000);
-      material.emissiveIntensity = cfg.emissiveIntensity ?? 0;
-      setupSelectiveEffectUniforms(material);
-    }
-
-    const mesh = new DrapedMesh<BoxGeometry, BoxMeshMaterial, BoxMeshEventMap>(
-      geometry,
-      material,
-      cfg.draped ?? false,
-    );
-
-    mesh.castShadow = cfg.castShadow ?? false;
-    mesh.receiveShadow = cfg.receiveShadow ?? false;
+    const mesh = createBoxMesh(this.config);
 
     // Emit CSM event for shadow map integration
-    this.ctx.applyShadowMaterial(material);
+    this.ctx.applyShadowMaterial(mesh.material);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(mesh, this.ctx);
@@ -121,17 +137,6 @@ export class BoxMeshDesc extends MeshDescWithSelectiveEffect<
     }
 
     return mesh;
-  }
-
-  private createMaterial(
-    cfg: NonNullable<BoxMeshConfig["box"]>,
-  ): BoxMeshMaterial {
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    return new MeshLambertMaterial({
-      color: colorValue.raw,
-      opacity: cfg.opacity ?? 1,
-      transparent: cfg.transparent ?? false,
-    });
   }
 
   protected override getPassKey(): PassKey {
