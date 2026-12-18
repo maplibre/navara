@@ -47,6 +47,11 @@ export type MotionBinding = {
   readonly objects: Int32Array;
   /** The object at index `object` of the motion (a value of `objects`). */
   object(object: number): MotionObject;
+  /**
+   * Smallest diameter, in pixels, of an instance's bounding sphere on
+   * screen, from the target's config. `applyInstanceMotion` applies it.
+   */
+  readonly minimumPixelSize?: number;
 };
 
 /**
@@ -83,7 +88,16 @@ export function isMotionTarget(value: unknown): value is MotionTarget {
  * objects when the target is bound or the source is rebuilt.
  */
 export type MotionTargetConfig =
-  MeshHandle | { mesh: MeshHandle; filter?: (object: MotionObject) => boolean };
+  | MeshHandle
+  | {
+      mesh: MeshHandle;
+      filter?: (object: MotionObject) => boolean;
+      /**
+       * Smallest diameter, in pixels, of an instance's bounding sphere on
+       * screen: a farther instance is drawn larger. Default 0.
+       */
+      minimumPixelSize?: number;
+    };
 
 export type MotionConfig = {
   type?: "motion";
@@ -108,6 +122,7 @@ export type MotionSource = {
 type TargetEntry = {
   handle: MeshHandle;
   filter?: (object: MotionObject) => boolean;
+  minimumPixelSize?: number;
 };
 
 /**
@@ -132,7 +147,19 @@ const boundBy = new WeakMap<MeshDesc, MotionDesc>();
 
 function entryOf(config: MotionTargetConfig): TargetEntry {
   if (!("mesh" in config)) return { handle: config };
-  return { handle: config.mesh, filter: config.filter };
+  return {
+    handle: config.mesh,
+    filter: config.filter,
+    minimumPixelSize: config.minimumPixelSize,
+  };
+}
+
+/** Whether a target bound with `bound` draws as `entry` asks. */
+function sameTarget(bound: TargetEntry, entry: TargetEntry): boolean {
+  return (
+    bound.filter === entry.filter &&
+    bound.minimumPixelSize === entry.minimumPixelSize
+  );
 }
 
 function selectObjects(source: MotionSource, entry: TargetEntry): Int32Array {
@@ -286,8 +313,16 @@ export abstract class MotionDesc<
     const seen = new Set<MeshDesc>();
     const meshes = new Set<MeshDesc>();
     for (const handle of this.ctx._getMeshes()) meshes.add(handle.ref);
-    for (const { handle } of entries) {
+    for (const { handle, minimumPixelSize } of entries) {
       const desc = handle.ref;
+      if (
+        minimumPixelSize !== undefined &&
+        !(Number.isFinite(minimumPixelSize) && minimumPixelSize >= 0)
+      ) {
+        throw new Error(
+          `Motion "${this.id}": mesh "${handle.id}" has minimumPixelSize ${minimumPixelSize}: give a finite number of pixels, 0 or more`,
+        );
+      }
       if (!meshes.has(desc)) {
         throw new Error(
           `Motion "${this.id}": mesh "${handle.id}" is not a mesh of this view`,
@@ -323,7 +358,7 @@ export abstract class MotionDesc<
       bound &&
       !force &&
       bound.source === this.source &&
-      bound.entry.filter === entry.filter
+      sameTarget(bound.entry, entry)
     );
   }
 
@@ -391,7 +426,7 @@ export abstract class MotionDesc<
         bound &&
         !force &&
         bound.source === source &&
-        bound.entry.filter === entry.filter
+        sameTarget(bound.entry, entry)
       )
         continue;
       if (bound) {
@@ -477,6 +512,7 @@ export abstract class MotionDesc<
       },
       objects: selectObjects(source, entry),
       object: (object) => source.object(object),
+      minimumPixelSize: entry.minimumPixelSize,
     };
   }
 }

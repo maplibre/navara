@@ -311,45 +311,27 @@ import { Matrix4 } from "three";
 }
 ```
 
-## モーション用プロパティ :since[0.3.2]
-
-`boxes` 設定オブジェクト内で指定します。[モーション](../../motion-desc/about/)がこのメッシュを動かしている間だけ使われます（[モーションで動かされている間](#モーションで動かされている間) を参照）。
-
-### motionInstance
-
-**Type:** `BoxChildConfig | undefined`
-
-**Description:** 各オブジェクトに描く箱。フィールドは `children` と同じで、`width`、`height`、`depth` と `color`、そしてオブジェクトの座標系での `position`、`rotation`、`scale`、`matrix`（メートル）です。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。オブジェクト自身の `color` は、ここで指定した `color` より優先されます。
-
-**Default:** `{}`（オブジェクトの位置に既定の箱）
-
-**Example:**
-
-```typescript
-{
-  boxes: {
-    motionInstance: { width: 2, height: 1.5, depth: 4.5 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** モーションがこのメッシュを動かしている間の、画面上の箱の直径の最小値（ピクセル）です。これより小さくなる箱はオブジェクトの位置を中心に拡大され、遠くからでも見えます。
-
-**Default:** `0`
-
 ## モーションで動かされている間 :since[0.3.2]
 
-[モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとに箱を 1 つ、モーションがそのオブジェクトを置く位置に描きます。
+[モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとにボックスを 1 つ、モーションがそのオブジェクトを置く位置に描きます。
 
-- 各箱は [`motionInstance`](#motioninstance) で、少なくとも [`minimumPixelSize`](#minimumpixelsize) の大きさで描かれます。共有マテリアルプロパティはそのまま適用されます。
+- メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
+- メッシュの `position`、`rotation`、`scale` は、各ボックスをオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべてのボックスが動きます。
+- ボックスの各辺は 1 なので、`scale` が幅（`x`）、高さ（`y`）、奥行き（`z`、オブジェクトの向いている方向）をメートルで表します。`children` の `width`、`height`、`depth` は使われません。
+- ボックスは、オブジェクトに `color` があればその色で、なければ共有マテリアルの [`color`](#color) で描かれます。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでもボックスが見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
-- メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
-- `pickable` のとき、箱のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+- `pickable` のとき、ボックスのピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+
+```typescript
+// 各ボックス: 幅 2 m、高さ 1.5 m、オブジェクトの向いている方向に長さ 4.5 m で、オブジェクトの位置に立つ
+{
+  position: { x: 0, y: 0.75, z: 0 },
+  scale: { x: 2, y: 1.5, z: 4.5 },
+  boxes: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
 

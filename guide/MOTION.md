@@ -25,7 +25,8 @@ A subclass returns a `MotionSource` from `createSource()`:
 
 The base class appends `nvr_motion` (same signature), which also returns
 false while the motion is not visible, and hands each target a
-`MotionBinding` (`shader`, `objects`, `object`). `rebuild()` creates the next
+`MotionBinding` (`shader`, `objects`, `object`, and the target's
+`minimumPixelSize`). `rebuild()` creates the next
 source, rebinds every target to it, then disposes the previous one, so no
 target reads a freed texture.
 
@@ -33,8 +34,9 @@ Binding rules, all in `MotionDesc`: a mesh is bound to one motion at a time
 (a module-level `WeakMap`), must be a mesh of the same view
 (`ctx._getMeshes()`), and is validated before anything changes, so a
 rejected `targets` update leaves the bindings as they were. An update rebinds
-only the targets whose selection changed. A `filter` is compared by function
-identity. It runs in JavaScript over the source's `objects` list when a
+only the targets whose selection or `minimumPixelSize` changed, and
+rejects a `minimumPixelSize` that is not a finite number of 0 or more.
+A `filter` is compared by function identity. It runs in JavaScript over the source's `objects` list when a
 target binds or the source rebuilds. A deleted target is
 dropped without calling into it; a removed or orphaned target gets
 `bindMotion(undefined)` and draws its own instances again.
@@ -155,8 +157,8 @@ a broken shader never reaches a frame:
   unchanged, so a shader not built from chunks moves too; CSM receivers
   sample the right cascade from the absolute `worldPosition`. The
   instance's own matrix is its place in the object's frame, which is how
-  `motionInstance` (radius, size, offset) and glTF node animation keep
-  working. A hidden object returns before the rest of `main()`, and the
+  the mesh's `position`, `rotation` and `scale` and glTF node animation
+  keep working. A hidden object returns before the rest of `main()`, and the
   matrices are filled once there rather than on first read: running a
   hidden object's vertices to the end, or checking a flag at each read,
   each cost a few percent of GPU time with 20000 objects.
@@ -164,8 +166,9 @@ a broken shader never reaches a frame:
   material (picking only toggles a uniform), and a patched
   `MeshDepthMaterial` is the `customDepthMaterial` for the shadow map.
   `onBeforeShadow` sets the RTE camera to the shadow camera.
-- `minimumPixelSize` is measured from the main camera in every pass, so the
-  shadow matches the drawn size.
+- `minimumPixelSize` (from the binding, so set per target) is measured
+  from the main camera in every pass, so the shadow matches the drawn
+  size.
 
 - `modelMatrixIsLocal` places an instance by `instanceMatrix × modelMatrix`
   instead: the meshes' `matrixWorld` becomes the caller's (both
@@ -174,12 +177,17 @@ a broken shader never reaches a frame:
   own.
 
 `InstancedMeshDesc.moveInstances` wraps this for the instanced primitives:
-one child per object from the template (`motionInstance`), the object's
-color when the template has none, a pick resolver for the instances'
-batch ids, and the instance methods refuse to run while moved.
+one child per object whose `matrix` is the mesh's local transform
+(`composeLocalTransform()`, its `position`, `rotation` and `scale`) and
+whose color is the object's when it has one (otherwise none, so the shared
+material color shows), a pick resolver for the instances'
+batch ids, and the instance methods refuse to run while moved. A
+`position`, `rotation` or `scale` update while moved rewrites every
+instance's matrix in place rather than through `replaceAll`, so the batch
+ids stay.
 `InstancedGltfModelMeshDesc` does the same for its sub-meshes and turns off
 its own anchor RTE patch while moved. It uses `modelMatrixIsLocal`: every
-instance holds the template's matrix alone and each sub-mesh's
+instance holds the mesh's local transform alone and each sub-mesh's
 `matrixWorld` is its node's, so a frame of glTF animation copies one matrix
 per node instead of rewriting one per instance and node. `InstancedPointMeshDesc` rebuilds its
 sprite material with `USE_MOTION`: `instancedSprite.vert.glsl` declares

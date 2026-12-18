@@ -178,13 +178,16 @@ addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | Non
 MotionHandle<L>;
 ```
 
-Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves.
+Returns a `MotionHandle<L>` for controlling the motion. It throws when a target is a mesh of another view, a mesh a motion cannot move, a mesh listed twice, or a mesh another motion already moves, and when a target's `minimumPixelSize` is not a finite number of 0 or more.
 
 **Example:**
 
 ```tsx
 // SampledPositionMotionDesc and InstancedSphereMeshDesc must be registered
-const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const spheres = view.addMesh<InstancedSphereMeshDesc>({
+  scale: { x: 5, y: 5, z: 5 },
+  spheres: {},
+});
 const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects, time: Date.now() },
   targets: [spheres],

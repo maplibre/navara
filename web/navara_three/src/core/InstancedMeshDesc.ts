@@ -27,10 +27,8 @@ import type { MotionBinding } from "./MotionDesc";
 
 export type InstancedMeshConfig = MeshConfigWithSelectiveEffect;
 
-/** How instances look while a motion moves them. */
+/** What a motion's instances need besides the binding. */
 export type InstancedMotionOptions = {
-  /** Smallest diameter of an instance on screen in pixels. Default 0. */
-  minimumPixelSize?: number;
   /** Batch id of each instance, for resolving picks into the motion's objects. */
   batchIds?: () => readonly number[];
 };
@@ -163,6 +161,9 @@ export function createInstancedMesh<
  *
  * The parent's transform fields (position, scale, rotation, matrix, matrixWorld, geodetic)
  * define the parent coordinate space. Each instance's transform is local to the parent.
+ * While a motion moves the instances ({@link moveInstances}), each object's frame
+ * replaces `matrix`, `matrixWorld` and `geodetic`, and `position`, `rotation` and
+ * `scale` are every instance's matrix in that frame.
  *
  * Subclasses that maintain external per-instance state (e.g. picking batchIds)
  * can override the `onInstance*` lifecycle hooks to stay in sync with
@@ -437,13 +438,13 @@ export abstract class InstancedMeshDesc<
 
   /**
    * For a subclass that implements `MotionTarget`: draw one instance per
-   * object of `binding`, each placed in its object's frame by `instance`
-   * (an object's own color replaces the template's), or with `undefined`, draw the
-   * descriptor's own instances ({@link getChildConfigs}) again.
+   * object of `binding`, each placed in its object's frame by the mesh's
+   * `position`, `rotation` and `scale` and colored with the object's
+   * `color`, or with `undefined`, draw the descriptor's own instances
+   * ({@link getChildConfigs}) again.
    */
   protected moveInstances(
     motion: MotionBinding | undefined,
-    instance: ChildConfig,
     options: InstancedMotionOptions = {},
   ): void {
     this.stopMotion();
@@ -459,13 +460,7 @@ export abstract class InstancedMeshDesc<
         }
         return;
       }
-      const base = instance as ChildConfig & { color?: unknown };
-      this.replaceAll(
-        Array.from(binding.objects, (object) => {
-          const color = binding.object(object).color;
-          return (color ? { ...base, color } : base) as ChildConfig;
-        }),
-      );
+      this.replaceAll(this.motionInstances(binding));
       this.showsMotionInstances = true;
     } finally {
       this.writingMotion = false;
@@ -474,7 +469,6 @@ export abstract class InstancedMeshDesc<
     mesh.geometry.computeBoundingSphere();
     const undo = applyInstanceMotion([mesh], binding, {
       radius: mesh.geometry.boundingSphere?.radius ?? 0,
-      minimumPixelSize: options.minimumPixelSize,
       label: this.id,
     });
     this.motion = { binding, undo };
@@ -496,6 +490,35 @@ export abstract class InstancedMeshDesc<
         },
       );
     }
+    this.requestUpdate();
+  }
+
+  /** One instance per object of `binding`, by the mesh's transform. */
+  private motionInstances(binding: MotionBinding): ChildConfig[] {
+    const matrix = this.composeLocalTransform();
+    return Array.from(binding.objects, (object) => {
+      const color = binding.object(object).color;
+      return (color ? { matrix, color } : { matrix }) as ChildConfig;
+    });
+  }
+
+  override onUpdateConfig(updates: UpdateConfig): void {
+    super.onUpdateConfig(updates);
+    const mesh = this.raw;
+    if (
+      !this.motion ||
+      !mesh ||
+      (updates.position === undefined &&
+        updates.rotation === undefined &&
+        updates.scale === undefined)
+    ) {
+      return;
+    }
+    // In place: `replaceAll` would give the instances new batch ids.
+    const matrix = this.composeLocalTransform();
+    for (let i = 0; i < mesh.count; i++) mesh.setMatrixAt(i, matrix);
+    mesh.instanceMatrix.needsUpdate = true;
+    this.configs = this.configs.map((config) => ({ ...config, matrix }));
     this.requestUpdate();
   }
 

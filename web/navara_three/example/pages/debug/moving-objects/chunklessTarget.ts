@@ -66,7 +66,6 @@ export class ChunklessMeshDesc
     mesh.count = binding.objects.length;
     this.undo = applyInstanceMotion([mesh], binding, {
       radius: 3,
-      minimumPixelSize: 6,
       label: this.id,
     });
   }

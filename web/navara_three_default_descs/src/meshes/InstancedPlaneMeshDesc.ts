@@ -49,14 +49,6 @@ export type SharedPlaneConfig = {
 
 export type PlanesDescription = SharedPlaneConfig & {
   children?: PlaneChildConfig[];
-  /**
-   * While a motion moves the planes: each one's place in its object's frame
-   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
-   * `color` replaces the color given here.
-   */
-  motionInstance?: PlaneChildConfig;
-  /** While a motion moves the planes: smallest diameter on screen in pixels. */
-  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -140,7 +132,6 @@ export class InstancedPlaneMeshDesc
 {
   private config: InstancedPlaneMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
-  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -160,9 +151,7 @@ export class InstancedPlaneMeshDesc
 
   /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
-    this.motionBinding = binding;
-    this.moveInstances(binding, this.planesConfig?.motionInstance ?? {}, {
-      minimumPixelSize: this.planesConfig?.minimumPixelSize,
+    this.moveInstances(binding, {
       batchIds: this.pickWrapper ? () => this.batchIds : undefined,
     });
   }
@@ -268,13 +257,6 @@ export class InstancedPlaneMeshDesc
         ...this.config.planes,
         ...u,
       };
-
-      if (
-        this.motionBinding &&
-        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
-      ) {
-        this.bindMotion(this.motionBinding);
-      }
     }
 
     super.onUpdateConfig(updates);

@@ -103,13 +103,16 @@ addMotion<L extends MotionDesc = MotionDesc>(config: OmitType<MotionConfig | Non
 MotionHandle<L>;
 ```
 
-モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのときは例外を投げます。
+モーションを制御する `MotionHandle<L>` を返します。ターゲットが別のビューのメッシュ、モーションが動かせないメッシュ、2 回挙げられたメッシュ、すでに別のモーションが動かしているメッシュのとき、またはターゲットの `minimumPixelSize` が 0 以上の有限な数でないときは例外を投げます。
 
 **Example:**
 
 ```tsx
 // SampledPositionMotionDesc と InstancedSphereMeshDesc が登録済みであること
-const spheres = view.addMesh<InstancedSphereMeshDesc>({ spheres: { motionInstance: { radius: 5 } } });
+const spheres = view.addMesh<InstancedSphereMeshDesc>({
+  scale: { x: 5, y: 5, z: 5 },
+  spheres: {},
+});
 const motion = view.addMotion<SampledPositionMotionDesc>({
   sampledPositions: { objects, time: Date.now() },
   targets: [spheres],

@@ -1,7 +1,9 @@
 import {
   BoxGeometry,
   Color as ThreeColor,
+  Euler,
   Matrix4,
+  Quaternion,
   Vector3,
   MeshBasicMaterial,
   Scene,
@@ -62,17 +64,16 @@ class TestInstancedDesc
     return config.color ? new ThreeColor(config.color.raw) : undefined;
   }
   bindMotion(binding: MotionBinding | undefined): void {
-    this.moveInstances(
-      binding,
-      { scale: { x: 2, y: 2, z: 2 } },
-      { batchIds: () => [101, 102, 103] },
-    );
+    this.moveInstances(binding, { batchIds: () => [101, 102, 103] });
   }
 }
 
 const RED = new Color().setStyle("#ff0000");
 
-function setup(children: Child[] = [{}, {}]) {
+function setup(
+  children: Child[] = [{}, {}],
+  transform: Pick<InstancedMeshConfig, "position" | "rotation" | "scale"> = {},
+) {
   const resolvers = new Map<string, (b: number) => PickedFeature | undefined>();
   const ctx = {
     scenes: {
@@ -97,7 +98,7 @@ function setup(children: Child[] = [{}, {}]) {
     getRenderer: () => ({ properties: { get: () => ({}) } }),
   } as unknown as ViewContext;
   const view = { buffers: {} } as unknown as ThreeView;
-  const desc = new TestInstancedDesc(view, ctx, { children });
+  const desc = new TestInstancedDesc(view, ctx, { children, ...transform });
   desc.onCreate();
   const mesh = desc.raw;
   invariant(mesh, "created");
@@ -318,6 +319,89 @@ describe("InstancedMeshDesc moved by a motion", () => {
       layerId: desc.id,
     });
     expect(resolvers.get(desc.id)?.(5)).toBeUndefined();
+  });
+
+  it("places each instance by the mesh's position, rotation and scale in its object's frame", () => {
+    const transform = {
+      position: { x: 1, y: 2, z: 3 },
+      rotation: { x: 0, y: Math.PI / 2, z: 0 },
+      scale: { x: 2, y: 3, z: 4 },
+    };
+    const { desc, mesh } = setup([{}, {}], transform);
+    desc.bindMotion(binding);
+
+    const expected = new Matrix4().compose(
+      new Vector3(1, 2, 3),
+      new Quaternion().setFromEuler(new Euler(0, Math.PI / 2, 0)),
+      new Vector3(2, 3, 4),
+    );
+    const matrix = new Matrix4();
+    for (let i = 0; i < 3; i++) {
+      mesh.getMatrixAt(i, matrix);
+      expect(matrix.elements).toEqual(
+        expected.elements.map((v) => expect.closeTo(v, 12)),
+      );
+    }
+  });
+
+  it("draws every instance at its object's origin when the mesh has no transform", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(2, matrix);
+    expect(matrix.equals(new Matrix4())).toBe(true);
+  });
+
+  it("follows an update of the mesh's position, rotation and scale while moved, keeping its picks", () => {
+    const { desc, mesh, resolvers } = setup();
+    desc.bindMotion(binding);
+    desc.onUpdateConfig({ position: { x: 0, y: 5, z: 0 } });
+    desc.onUpdateConfig({ scale: { x: 2, y: 2, z: 2 } });
+
+    const matrix = new Matrix4();
+    mesh.getMatrixAt(1, matrix);
+    expect(
+      matrix.equals(
+        new Matrix4().compose(
+          new Vector3(0, 5, 0),
+          new Quaternion(),
+          new Vector3(2, 2, 2),
+        ),
+      ),
+    ).toBe(true);
+    expect(mesh.count).toBe(3);
+    expect(resolvers.get(desc.id)?.(102)?.featureId).toBe("o7");
+  });
+
+  it("colors an instance with its object's color, and leaves the others to the material", () => {
+    const { desc, mesh } = setup();
+    desc.bindMotion(binding);
+    const color = new ThreeColor();
+    mesh.getColorAt(0, color);
+    expect(color.getHexString()).toBe("ffffff");
+    mesh.getColorAt(1, color);
+    expect(color.getHexString()).toBe("ff0000");
+  });
+
+  it("keeps instances the binding's minimumPixelSize across on screen", () => {
+    const { desc, mesh } = setup();
+    const uniformsOf = () => {
+      const shader = {
+        vertexShader: ShaderLib.basic.vertexShader,
+        fragmentShader: ShaderLib.basic.fragmentShader,
+        uniforms: {} as Record<string, { value: unknown }>,
+        defines: {},
+      };
+      mesh.material.onBeforeCompile(
+        shader as unknown as WebGLProgramParametersWithUniforms,
+        {} as WebGLRenderer,
+      );
+      return shader.uniforms;
+    };
+    desc.bindMotion(binding);
+    expect(uniformsOf().nvr_motionMinPixelSize.value).toBe(0);
+    desc.bindMotion({ ...binding, minimumPixelSize: 12 });
+    expect(uniformsOf().nvr_motionMinPixelSize.value).toBe(12);
   });
 
   it("refuses the instance methods while moved", () => {

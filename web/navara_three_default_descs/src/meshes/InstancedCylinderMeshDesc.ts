@@ -64,14 +64,6 @@ export type SharedCylinderConfig = {
 
 export type CylindersDescription = SharedCylinderConfig & {
   children?: CylinderChildConfig[];
-  /**
-   * While a motion moves the cylinders: each one's place in its object's frame
-   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
-   * `color` replaces the color given here.
-   */
-  motionInstance?: CylinderChildConfig;
-  /** While a motion moves the cylinders: smallest diameter on screen in pixels. */
-  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -157,7 +149,6 @@ export class InstancedCylinderMeshDesc
 {
   private config: InstancedCylinderMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
-  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -177,9 +168,7 @@ export class InstancedCylinderMeshDesc
 
   /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
-    this.motionBinding = binding;
-    this.moveInstances(binding, this.cylindersConfig?.motionInstance ?? {}, {
-      minimumPixelSize: this.cylindersConfig?.minimumPixelSize,
+    this.moveInstances(binding, {
       batchIds: this.pickWrapper ? () => this.batchIds : undefined,
     });
   }
@@ -287,13 +276,6 @@ export class InstancedCylinderMeshDesc
         ...this.config.cylinders,
         ...u,
       };
-
-      if (
-        this.motionBinding &&
-        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
-      ) {
-        this.bindMotion(this.motionBinding);
-      }
     }
 
     super.onUpdateConfig(updates);

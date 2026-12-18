@@ -51,14 +51,6 @@ export type SharedSphereConfig = {
 
 export type SpheresDescription = SharedSphereConfig & {
   children?: SphereChildConfig[];
-  /**
-   * While a motion moves the spheres: each one's place in its object's frame
-   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
-   * `color` replaces the color given here.
-   */
-  motionInstance?: SphereChildConfig;
-  /** While a motion moves the spheres: smallest diameter on screen in pixels. */
-  minimumPixelSize?: number;
 };
 
 type Description = {
@@ -142,7 +134,6 @@ export class InstancedSphereMeshDesc
 {
   private config: InstancedSphereMeshConfig;
   private pickWrapper?: PickableInstancedMeshWrapper;
-  private motionBinding?: MotionBinding;
 
   constructor(
     view: ThreeView,
@@ -162,9 +153,7 @@ export class InstancedSphereMeshDesc
 
   /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
-    this.motionBinding = binding;
-    this.moveInstances(binding, this.spheresConfig?.motionInstance ?? {}, {
-      minimumPixelSize: this.spheresConfig?.minimumPixelSize,
+    this.moveInstances(binding, {
       batchIds: this.pickWrapper ? () => this.batchIds : undefined,
     });
   }
@@ -272,13 +261,6 @@ export class InstancedSphereMeshDesc
         ...this.config.spheres,
         ...u,
       };
-
-      if (
-        this.motionBinding &&
-        (u.motionInstance !== undefined || u.minimumPixelSize !== undefined)
-      ) {
-        this.bindMotion(this.motionBinding);
-      }
     }
 
     super.onUpdateConfig(updates);

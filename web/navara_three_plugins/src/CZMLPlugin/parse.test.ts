@@ -1013,6 +1013,20 @@ describe("parseCZML moving packets", () => {
     expect(group.pixelSize).toBeUndefined();
   });
 
+  it("reads a negative model minimumPixelSize as 0, which draws the model at its own size", () => {
+    const { moving } = parseCZML(
+      [
+        {
+          id: "ball",
+          position: { cartographicDegrees: [T0, 139, 35, 0, T1, 140, 36, 0] },
+          model: { gltf: "ball.glb", minimumPixelSize: -4 },
+        },
+      ],
+      BASE,
+    );
+    expect(moving[0].models[0].minimumPixelSize).toBe(0);
+  });
+
   it("turns a model along its velocity with velocityReference and to the east without an orientation", () => {
     const packet = (id: string, orientation?: unknown): CZMLPacket => ({
       id,

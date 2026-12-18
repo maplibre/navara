@@ -1047,15 +1047,16 @@ describe("CZMLDocument moving packets", () => {
       time?: number;
       heading: number | "direction";
     };
-    targets: { mesh: unknown; filter: (object: MotionObject) => boolean }[];
+    targets: {
+      mesh: unknown;
+      filter: (object: MotionObject) => boolean;
+      minimumPixelSize?: number;
+    }[];
   };
   type MeshConfig = {
     points?: { pixelSize: number };
-    gltfModels?: {
-      url: string;
-      motionInstance: { scale: { x: number; y: number; z: number } };
-      minimumPixelSize: number;
-    };
+    scale?: { x: number; y: number; z: number };
+    gltfModels?: { url: string };
     pickable: boolean;
   };
 
@@ -1096,12 +1097,15 @@ describe("CZMLDocument moving packets", () => {
       ([config]) => config as MeshConfig,
     );
     expect(meshConfigs.map((c) => c.points?.pixelSize)).toContain(5);
-    const gltf = meshConfigs.find((c) => c.gltfModels)?.gltfModels;
-    expect(gltf).toEqual({
-      url: new URL("ball.glb", document.baseURI).href,
-      motionInstance: { scale: { x: 2, y: 2, z: 2 } },
-      minimumPixelSize: 3,
+    const gltf = meshConfigs.find((c) => c.gltfModels);
+    expect(gltf).toMatchObject({
+      scale: { x: 2, y: 2, z: 2 },
+      gltfModels: { url: new URL("ball.glb", document.baseURI).href },
     });
+    expect(model?.targets.map((t) => t.minimumPixelSize)).toEqual([
+      undefined,
+      3,
+    ]);
     expect(meshConfigs.every((c) => c.pickable)).toBe(true);
     expect(
       model?.targets.map((t) => [

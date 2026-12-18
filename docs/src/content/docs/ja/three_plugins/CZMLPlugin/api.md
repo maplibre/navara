@@ -159,7 +159,7 @@ if (p) view.setCamera({ lng: p.lng, lat: p.lat, height: 300, heading: p.heading,
 
 **Type:** `readonly MeshHandle[]`
 
-**Description:** 位置がサンプルされたパケットを描くメッシュです。モーションごとに、[`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) メッシュと、glTF ごとの [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) メッシュがあります。`pixelSize`、`castShadow`、`minimumPixelSize` など、ポイントやモデルの描き方を変えるのに使います。
+**Description:** 位置がサンプルされたパケットを描くメッシュです。モーションごとに、[`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) メッシュと、glTF ごとの [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) メッシュがあります。`pixelSize`、`castShadow`、モデルの `scale` など、ポイントやモデルの描き方を変えるのに使います。
 
 ### play(options)
 

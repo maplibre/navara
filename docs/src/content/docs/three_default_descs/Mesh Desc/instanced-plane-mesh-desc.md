@@ -157,45 +157,27 @@ Properties for each individual plane instance, specified in the `children` array
 
 **Default:** `undefined`
 
-## Motion Properties :since[0.3.2]
-
-Specified in the `planes` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
-
-### motionInstance
-
-**Type:** `PlaneChildConfig | undefined`
-
-**Description:** The plane drawn for each object. Its fields are those of `children`: `width`, `height` and `color`, and `position`, `rotation`, `scale` and `matrix` in the object's frame (meters), where +Y is up, +Z points the way the object faces and +X to its left. An object's own `color` takes precedence over the `color` given here.
-
-**Default:** `{}` (the default plane at the object's position)
-
-**Example:**
-
-```typescript
-{
-  planes: {
-    motionInstance: { width: 3, height: 2 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** While a motion moves this mesh, the smallest diameter, in pixels, of a plane on screen. A plane that would be smaller is scaled up about its object's position, so it stays visible from far away.
-
-**Default:** `0`
-
 ## Moved by a motion :since[0.3.2]
 
 While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one plane per object the motion selects for it, where the motion places that object, instead of its `children`:
 
-- Each plane is [`motionInstance`](#motioninstance), at least [`minimumPixelSize`](#minimumpixelsize) across. The shared material properties still apply.
+- Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`. In that frame +Y is up, +Z points the way the object faces and +X to its left.
+- The mesh's `position`, `rotation` and `scale` place each plane in its object's frame, in meters. Updating them with `handle.update()` moves every plane.
+- A plane has sides of 1 along its X and Y axes and faces +Z, the way the object faces, so `scale` gives its width (`x`) and height (`y`) in meters. The `width` and `height` of `children` are not used.
+- A plane is drawn in its object's `color` when the object has one, otherwise in the shared material [`color`](#color). The other shared material properties still apply.
+- To keep the planes visible from far away, give the motion's target a [`minimumPixelSize`](../../motion-desc/about/#targets).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
-- The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
 - With `pickable`, a pick of a plane reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
+
+```typescript
+// Each plane: 3 m wide and 2 m high, its center 1 m above its object's position.
+{
+  position: { x: 0, y: 1, z: 0 },
+  scale: { x: 3, y: 2, z: 1 },
+  planes: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
 

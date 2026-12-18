@@ -145,45 +145,27 @@ sidebar:
 
 **Default:** `undefined`
 
-## モーション用プロパティ :since[0.3.2]
-
-`planes` 設定オブジェクト内で指定します。[モーション](../../motion-desc/about/)がこのメッシュを動かしている間だけ使われます（[モーションで動かされている間](#モーションで動かされている間) を参照）。
-
-### motionInstance
-
-**Type:** `PlaneChildConfig | undefined`
-
-**Description:** 各オブジェクトに描く平面。フィールドは `children` と同じで、`width`、`height` と `color`、そしてオブジェクトの座標系での `position`、`rotation`、`scale`、`matrix`（メートル）です。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。オブジェクト自身の `color` は、ここで指定した `color` より優先されます。
-
-**Default:** `{}`（オブジェクトの位置に既定の平面）
-
-**Example:**
-
-```typescript
-{
-  planes: {
-    motionInstance: { width: 3, height: 2 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** モーションがこのメッシュを動かしている間の、画面上の平面の直径の最小値（ピクセル）です。これより小さくなる平面はオブジェクトの位置を中心に拡大され、遠くからでも見えます。
-
-**Default:** `0`
-
 ## モーションで動かされている間 :since[0.3.2]
 
 [モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとに平面を 1 つ、モーションがそのオブジェクトを置く位置に描きます。
 
-- 各平面は [`motionInstance`](#motioninstance) で、少なくとも [`minimumPixelSize`](#minimumpixelsize) の大きさで描かれます。共有マテリアルプロパティはそのまま適用されます。
+- メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
+- メッシュの `position`、`rotation`、`scale` は、各平面をオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべての平面が動きます。
+- 平面は X 軸と Y 軸に沿って各辺 1 で、+Z（オブジェクトの向いている方向）を向くので、`scale` が幅（`x`）と高さ（`y`）をメートルで表します。`children` の `width` と `height` は使われません。
+- 平面は、オブジェクトに `color` があればその色で、なければ共有マテリアルの [`color`](#color) で描かれます。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでも平面が見えるようにするには、モーションのターゲットに [`minimumPixelSize`](../../motion-desc/about/#ターゲット) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
-- メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
 - `pickable` のとき、平面のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+
+```typescript
+// 各平面: 幅 3 m、高さ 2 m、中心はオブジェクトの位置の 1 m 上
+{
+  position: { x: 0, y: 1, z: 0 },
+  scale: { x: 3, y: 2, z: 1 },
+  planes: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
 

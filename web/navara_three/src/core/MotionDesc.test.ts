@@ -399,6 +399,46 @@ describe("MotionDesc targets", () => {
     expect(target.last?.motionId).toBe(second.id);
   });
 
+  it("hands a target its minimumPixelSize, and rebinds it when only that changes", () => {
+    const { addTarget, motion } = setup();
+    const a = addTarget("a");
+    const b = addTarget("b");
+    const desc = motion({
+      targets: [{ mesh: a.handle, minimumPixelSize: 12 }, b.handle],
+    });
+    desc.onCreate();
+    expect(a.target.last?.minimumPixelSize).toBe(12);
+    expect(b.target.last?.minimumPixelSize).toBeUndefined();
+
+    desc.onUpdateConfig({
+      targets: [{ mesh: a.handle, minimumPixelSize: 12 }, b.handle],
+    });
+    expect(a.target.bindings).toHaveLength(1);
+
+    desc.onUpdateConfig({
+      targets: [{ mesh: a.handle, minimumPixelSize: 4 }, b.handle],
+    });
+    expect(a.target.bindings).toHaveLength(2);
+    expect(a.target.last?.minimumPixelSize).toBe(4);
+    expect(b.target.bindings).toHaveLength(1);
+  });
+
+  it("refuses a minimumPixelSize that is not a number of pixels and changes nothing", () => {
+    const { addTarget, motion } = setup();
+    const { target, handle } = addTarget("t");
+    const desc = motion({ targets: [handle] });
+    desc.onCreate();
+    for (const minimumPixelSize of [-1, Number.NaN, Infinity]) {
+      expect(() =>
+        desc.onUpdateConfig({ targets: [{ mesh: handle, minimumPixelSize }] }),
+      ).toThrow(/minimumPixelSize/);
+    }
+    expect(() =>
+      motion({ targets: [{ mesh: handle, minimumPixelSize: -1 }] }).onCreate(),
+    ).toThrow(/minimumPixelSize/);
+    expect(target.bindings).toHaveLength(1);
+  });
+
   it("refuses a target it cannot take and changes nothing", () => {
     const { addTarget, motion } = setup();
     const { target, handle } = addTarget("t");

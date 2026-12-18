@@ -30,11 +30,8 @@ await view.init();
 
 // バスは glTF モデルで描く。
 const buses = view.addMesh<InstancedGltfModelMeshDesc>({
-  gltfModels: {
-    url: "/models/bus.glb",
-    motionInstance: { scale: { x: 1.5, y: 1.5, z: 1.5 } },
-    minimumPixelSize: 24,
-  },
+  scale: { x: 1.5, y: 1.5, z: 1.5 },
+  gltfModels: { url: "/models/bus.glb" },
   pickable: true,
 });
 
@@ -64,7 +61,11 @@ const motion = view.addMotion<SampledPositionMotionDesc>({
     time: t0 + 150_000,
   },
   targets: [
-    { mesh: buses, filter: ({ properties }) => properties.kind === "bus" },
+    {
+      mesh: buses,
+      filter: ({ properties }) => properties.kind === "bus",
+      minimumPixelSize: 24,
+    },
     {
       mesh: points,
       filter: ({ properties }) =>
@@ -154,7 +155,7 @@ view.on("featureClick", (info) => {
 
 **Type:** `MotionTargetConfig[] | undefined`
 
-**Description:** オブジェクトを描くメッシュ。メッシュごとに全オブジェクトを描くか、`filter` で絞り込めます。`targets` は `sampledPositions` の隣に指定します。選択の規則は [Motion](../../../three/core/motion/#targets) を参照してください。
+**Description:** オブジェクトを描くメッシュ。メッシュごとに全オブジェクトを描くか、`filter` で絞り込めます。`minimumPixelSize` を指定すると、そのメッシュのインスタンスは画面上で少なくともそのピクセル数の大きさで描かれます。`targets` は `sampledPositions` の隣に指定します。選択の規則は [Motion](../../../three/core/motion/#targets) を、`minimumPixelSize` は [Motion Descriptor](../about/#ターゲット) を参照してください。
 
 **Default:** `[]`
 
@@ -202,7 +203,7 @@ view.on("featureClick", (info) => {
 | `sampledPositions.time`    | 全オブジェクトが GPU 上で動きます。CPU の処理量はオブジェクト数によらず一定です。                                                                                        |
 | `sampledPositions.heading` | 全オブジェクトの向きが変わります。標本は読み込み直しません。                                                                                                             |
 | `sampledPositions.objects` | 全標本を読み込み直し、全ターゲットが新しいオブジェクトを描きます。                                                                                                       |
-| `targets`                  | 新しく加わったターゲットと、選択条件が変わったターゲットを割り当て直します。新しい `filter` 関数を渡すと条件が変わります。外したメッシュは自身の `children` を描きます。 |
+| `targets`                  | 新しく加わったターゲットと、選択条件か `minimumPixelSize` が変わったターゲットを割り当て直します。新しい `filter` 関数を渡すと条件が変わります。外したメッシュは自身の `children` を描きます。 |
 | `visible`                  | モーションが動かすすべてのインスタンスを表示、または非表示にします。                                                                                                     |
 
 ## メソッド

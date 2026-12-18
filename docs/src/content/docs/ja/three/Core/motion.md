@@ -64,7 +64,7 @@ const motion = view.addMotion<SampledPositionMotionDesc>({
 
 ### targets
 
-`targets` にメッシュのハンドルか `{ mesh }` を渡すと全オブジェクトを描きます。描くオブジェクトを絞るには `{ mesh, filter }` を渡します。
+`targets` にメッシュのハンドルか `{ mesh }` を渡すと全オブジェクトを描きます。描くオブジェクトを絞るには `{ mesh, filter }` を渡します。`{ mesh, minimumPixelSize }` の `minimumPixelSize` は、画面上のインスタンスのバウンディング球の直径の最小値（ピクセル）です。これより小さくなるインスタンスは、オブジェクトの位置を中心に大きく描かれます（既定値 `0`）。`points` のターゲットはこの値を使いません。
 
 `filter: (object: MotionObject) => boolean` は副作用のない同期関数です。`true` を返したオブジェクトを描きます。ターゲットを接続するときとオブジェクト集合を作り直すときに評価します。同じ集合を別の条件で絞るには、`motion.update({ targets })` に新しい関数を渡します。`filter` が例外を投げるか真偽値以外を返すと、エラーがログに出て、そのターゲットは何も描きません。
 
@@ -82,7 +82,7 @@ motion.update({
 });
 ```
 
-`motion.update({ targets })` はリストを置き換えます。リストから外したメッシュと、削除したモーションのすべてのターゲットは、再び自身の `children` を描きます。ターゲットのメッシュを削除すると、モーションのターゲットからも外れます。
+`motion.update({ targets })` はリストを置き換えます。`filter` か `minimumPixelSize` が変わったターゲットは割り当て直されます。リストから外したメッシュと、削除したモーションのすべてのターゲットは、再び自身の `children` を描きます。ターゲットのメッシュを削除すると、モーションのターゲットからも外れます。
 
 ターゲットが次のいずれかのとき、`addMotion()` と `update()` は例外を投げ、何も変更しません。
 
@@ -90,8 +90,9 @@ motion.update({
 - モーションが動かせないメッシュ
 - 2 回挙げられたメッシュ
 - すでに別のモーションが動かしているメッシュ（1 つのメッシュを動かせるモーションは同時に 1 つです）
+- `minimumPixelSize` が 0 以上の有限な数でない
 
-モーションがメッシュを動かしている間、メッシュのインスタンス操作メソッド（`add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()`）は例外を投げ、`children` の更新は保持されますが描かれず、メッシュ自身の配置（`position`、`geodetic` などの変換プロパティ）は使われません。
+モーションがメッシュを動かしている間、メッシュのインスタンス操作メソッド（`add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()`）は例外を投げ、`children` の更新は保持されますが描かれません。メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに各オブジェクトの座標系が使われ、`points` 以外の組み込みのターゲットは、メッシュの `position`、`rotation`、`scale` で各インスタンスをその座標系の中に置きます。組み込みの各ターゲットが描くものは [Motion Descriptor](../../../three_default_descs/motion-desc/about/#ターゲット) を参照してください。
 
 ### MotionHandle
 
@@ -287,7 +288,8 @@ await view.init();
 view.registerMotion("orbit", OrbitMotionDesc);
 
 const spheres = view.addMesh<InstancedSphereMeshDesc>({
-  spheres: { motionInstance: { radius: 20 } },
+  scale: { x: 20, y: 20, z: 20 }, // 半径 20 m
+  spheres: {},
 });
 const orbit = view.addMotion<OrbitMotionDesc>({
   orbit: {
@@ -323,6 +325,7 @@ interface MotionTarget {
 | `shader`                     | `MotionShader`                    | モーションの GLSL。その `vertex` は `bool nvr_motion(int object, out vec3 positionHigh, out vec3 positionLow, out mat3 axes)` を定義する。引数は `nvr_motionPose` と同じで、モーションが非表示の間も `false` を返す |
 | `objects`                    | `Int32Array`                      | インスタンスごとの、追従するオブジェクト                                                                                                                                                                            |
 | `object(index)`              | `(index: number) => MotionObject` | `index`（`objects` の値）のオブジェクト。その `id`、`properties`、`color` に使う                                                                                                                                    |
+| `minimumPixelSize`           | `number \| undefined`             | ターゲットの `minimumPixelSize`。画面上のインスタンスのバウンディング球の直径の最小値（ピクセル）。`applyInstanceMotion` がこれを適用する |
 
 `InstancedMesh` のシェーダーの処理は 2 つのヘルパーが行い、`checkInstanceMotion` がそれを検査します。
 
@@ -348,7 +351,7 @@ interface MotionTarget {
 
 | 名前 | 動かしている間に持つ値 |
 | --- | --- |
-| `instanceMatrix` | ワールドの軸でのインスタンスの配置。物体の軸 × `minimumPixelSize` のための拡大 × インスタンス自身の `instanceMatrix`（`modelMatrixIsLocal` ではさらにメッシュの `matrixWorld`） |
+| `instanceMatrix` | ワールドの軸でのインスタンスの配置。物体の軸 × ターゲットの `minimumPixelSize` のための拡大 × インスタンス自身の `instanceMatrix`（`modelMatrixIsLocal` ではさらにメッシュの `matrixWorld`） |
 | `modelViewMatrix` | ビューの回転に、そのパスのカメラ（通常のカメラ、影ではライトのカメラ）から見た物体の位置の平行移動を加えたもの。high と low に分けて求めるので、原点から遠くでもセンチメートルの精度を保つ |
 | `modelMatrix` | 地球上の物体の位置（ECEF、メートル）への平行移動 |
 | `normalMatrix` | ビューの回転 |
@@ -359,7 +362,7 @@ interface MotionTarget {
 
 ### InstancedMeshDesc のサブクラスでは
 
-protected の `moveInstances(binding, instance, options)` を呼びます。`binding` のオブジェクトごとに 1 つのインスタンスを、`instance` でオブジェクトの座標系に配置して描きます（オブジェクト自身の `color` は `instance` の色より優先されます）。`undefined` を渡すと、Descriptor 自身のインスタンスを再び描きます。動かされている間は `movedByMotion` が `true` で、インスタンス操作メソッドは例外を投げます。
+protected の `moveInstances(binding, options?)` を呼びます。`binding` のオブジェクトごとに 1 つのインスタンスを、メッシュの `position`、`rotation`、`scale` でオブジェクトの座標系に配置し、オブジェクトに `color` があればその色で描きます。インスタンスには `binding.minimumPixelSize` が、ジオメトリのバウンディング球について適用されます。`undefined` を渡すと、Descriptor 自身のインスタンスを再び描きます。動かされている間は `movedByMotion` が `true` で、インスタンス操作メソッドは例外を投げます。
 
 ```typescript
 import {
@@ -373,8 +376,7 @@ class MyInstancedDesc
   implements MotionTarget
 {
   bindMotion(binding: MotionBinding | undefined): void {
-    this.moveInstances(binding, { scale: { x: 10, y: 10, z: 10 } }, {
-      minimumPixelSize: 4, // 画面上の直径の最小値（ピクセル）
+    this.moveInstances(binding, {
       // Custom Descriptor の「Instanced Mesh Picking」の getter。ピックがモーションのオブジェクトとして通知される。
       batchIds: () => this.batchIds,
     });
@@ -409,8 +411,7 @@ class MyMeshDesc extends MeshDesc</* ... */> implements MotionTarget {
     if (!mesh || !binding) return; // メッシュ自身のインスタンスを再び描く
     mesh.count = binding.objects.length;
     this.undo = applyInstanceMotion([mesh], binding, {
-      radius: 1, // minimumPixelSize のための、インスタンス 1 つの半径（インスタンス自身の単位）
-      minimumPixelSize: 4,
+      radius: 1, // binding.minimumPixelSize のための、インスタンス 1 つの半径（インスタンス自身の単位）
       label: this.id, // 報告するエラーでメッシュを名指しする
     });
   }

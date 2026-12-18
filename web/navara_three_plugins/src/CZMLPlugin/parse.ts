@@ -804,10 +804,10 @@ function readModel(
     model: {
       url: resolveUri(uri, baseUrl, "model gltf"),
       scale: readConstant(model.scale, "model scale", 1),
-      minimumPixelSize: readConstant(
-        model.minimumPixelSize,
-        "model minimumPixelSize",
+      // A size below 0 never applies; a motion target refuses one.
+      minimumPixelSize: Math.max(
         0,
+        readConstant(model.minimumPixelSize, "model minimumPixelSize", 0),
       ),
     },
     color: readConstantColor(model.color, "model color", WHITE),
