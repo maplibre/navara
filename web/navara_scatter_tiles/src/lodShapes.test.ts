@@ -299,28 +299,33 @@ const geojson = JSON.stringify({
 });
 
 describe("every level of a model keeps its size, its trunk and its cover", () => {
-  it.each(models)("%s", async (_, model) => {
-    const glb = await write(model);
-    const source = measure(
-      model.parts.flatMap((p) => p.soup),
-      model.trunkTop,
-    );
-    const total = model.parts.reduce((n, p) => n + p.soup.length / 9, 0);
-    for (const triangles of [undefined, [4000, 800, 200]]) {
-      const made = await addModelLods(glb, triangles);
-      if (made === glb) continue;
-      const lost = (await soups(made)).flatMap((soup) =>
-        losses(model, source, measure(soup, model.trunkTop), {
-          triangles: soup.length / 9,
-          total,
-        }),
+  it.each(models)(
+    "%s",
+    async (_, model) => {
+      const glb = await write(model);
+      const source = measure(
+        model.parts.flatMap((p) => p.soup),
+        model.trunkTop,
       );
-      expect(lost).toEqual([]);
-      const { models: built } = buildScatterTiles(geojson, [made], {
-        url: "m.glb",
-        lods: true,
-      });
-      expect(built[0].lods.length).toBeGreaterThan(1);
-    }
-  });
+      const total = model.parts.reduce((n, p) => n + p.soup.length / 9, 0);
+      for (const triangles of [undefined, [4000, 800, 200]]) {
+        const made = await addModelLods(glb, triangles);
+        if (made === glb) continue;
+        const lost = (await soups(made)).flatMap((soup) =>
+          losses(model, source, measure(soup, model.trunkTop), {
+            triangles: soup.length / 9,
+            total,
+          }),
+        );
+        expect(lost).toEqual([]);
+        const { models: built } = buildScatterTiles(geojson, [made], {
+          url: "m.glb",
+          lods: true,
+        });
+        expect(built[0].lods.length).toBeGreaterThan(1);
+      }
+    },
+    // About 0.3 s alone; up to 5 s on a CI runner shared with other packages.
+    60_000,
+  );
 });
