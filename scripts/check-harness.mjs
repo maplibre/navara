@@ -166,13 +166,7 @@ function closing(masked, open) {
 }
 
 // Tracked, staged and new (not ignored) files, minus deleted ones.
-const tracked = git(
-  "ls-files",
-  "-z",
-  "--cached",
-  "--others",
-  "--exclude-standard",
-)
+const tracked = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
   .split("\0")
   .filter((f) => f && existsSync(join(ROOT, f)) && !SELF.has(f));
 const isSource = (f) => /\.(rs|ts|mts|mjs)$/.test(f) && !f.endsWith(".d.ts");
@@ -187,8 +181,7 @@ const RUST_TEST_PATH =
   /(^|\/)(tests|benches)\/|(^|[/_])(prop)?tests?(\/|\.rs$)/;
 // `#[cfg(test)]`, also inside `all(...)` or `any(...)`, and the inner
 // `#![cfg(test)]` that makes the whole file test code.
-const CFG_TEST =
-  /^\s*#\s*(!?)\s*\[\s*cfg\s*\(\s*(?:(?:all|any)\s*\(\s*)?test\b/;
+const CFG_TEST = /^\s*#\s*(!?)\s*\[\s*cfg\s*\(\s*(?:(?:all|any)\s*\(\s*)?test\b/;
 
 /** The merge base of HEAD and --base (default: the first main that exists). */
 function base() {
@@ -203,9 +196,7 @@ function base() {
     try {
       return git("merge-base", "HEAD", given);
     } catch {
-      console.error(
-        `check-harness: --base ${given} shares no history with HEAD`,
-      );
+      console.error(`check-harness: --base ${given} shares no history with HEAD`);
       process.exit(2);
     }
   }
@@ -281,10 +272,9 @@ requireSome(models.length, "expectation.rs");
 // The workspace's crates, by their `[package]` name as Rust spells it.
 const crateNames = new Set();
 for (const f of tracked.filter((f) => basename(f) === "Cargo.toml")) {
-  const pkg =
-    /^\[package\][^\S\n]*(?:#[^\n]*)?\n([\s\S]*?)(?=^\s*\[|(?![\s\S]))/m.exec(
-      read(f),
-    );
+  const pkg = /^\[package\][^\S\n]*(?:#[^\n]*)?\n([\s\S]*?)(?=^\s*\[|(?![\s\S]))/m.exec(
+    read(f),
+  );
   const name = pkg && /^\s*name\s*=\s*["']([\w-]+)["']/m.exec(pkg[1]);
   if (name) crateNames.add(name[1].replace(/-/g, "_"));
 }
@@ -454,10 +444,7 @@ function callArguments(text, open) {
       if (c === "\\") i++;
       else if (c === quote) quote = null;
     } else if (c === "/" && (text[i + 1] === "/" || text[i + 1] === "*")) {
-      const end =
-        text[i + 1] === "/"
-          ? text.indexOf("\n", i)
-          : text.indexOf("*/", i + 2) + 1;
+      const end = text[i + 1] === "/" ? text.indexOf("\n", i) : text.indexOf("*/", i + 2) + 1;
       if (end <= 0) return null;
       kept += `${text.slice(start, i)} `;
       start = end + 1;
@@ -520,14 +507,11 @@ function ignoreWithoutReason(attr, masked) {
     parts.push([start, close]);
     return parts
       .slice(1)
-      .some(([a, b]) =>
-        ignoreWithoutReason(attr.slice(a, b), masked.slice(a, b)),
-      );
+      .some(([a, b]) => ignoreWithoutReason(attr.slice(a, b), masked.slice(a, b)));
   }
   const a = attr.trim();
   if (!/^ignore\b/.test(a)) return false;
-  const reason =
-    /^ignore\s*=\s*(?:r(#*)"([\s\S]*)"\1|"((?:\\[\s\S]|[^"\\])*)")$/.exec(a);
+  const reason = /^ignore\s*=\s*(?:r(#*)"([\s\S]*)"\1|"((?:\\[\s\S]|[^"\\])*)")$/.exec(a);
   return !reason || (reason[2] ?? reason[3]).trim() === "";
 }
 
@@ -634,24 +618,14 @@ function rustItems(text) {
       else if (c === ")" || c === "]") depth--;
       else if (depth === 0 && c === ";") break;
       else if (depth === 0 && c === "{") {
-        items.fns.push({
-          name: m[1],
-          start: m.index,
-          open: i,
-          end: closing(masked, i),
-        });
+        items.fns.push({ name: m[1], start: m.index, open: i, end: closing(masked, i) });
         break;
       }
     }
   }
   for (const m of masked.matchAll(/\bmod\s+(\w+)\s*\{/g)) {
     const open = m.index + m[0].length - 1;
-    items.mods.push({
-      name: m[1],
-      start: m.index,
-      open,
-      end: closing(masked, open),
-    });
+    items.mods.push({ name: m[1], start: m.index, open, end: closing(masked, open) });
   }
   for (const m of masked.matchAll(/\bproptest!\s*[({[]/g)) {
     const open = m.index + m[0].length - 1;
@@ -674,7 +648,7 @@ function tsCalls(text) {
     let open = m.index + m[0].length - 1;
     let end = closing(masked, open);
     if (end < 0) continue;
-    for (let next = /^\s*\(/.exec(masked.slice(end + 1)); next;) {
+    for (let next = /^\s*\(/.exec(masked.slice(end + 1)); next; ) {
       open = end + next[0].length;
       const e = closing(masked, open);
       if (e < 0) break;
@@ -733,43 +707,28 @@ function markedTests(f, text, isAdded) {
   const calls = rust ? null : tsCalls(text);
   const lineOf = rs?.lineOf ?? lineIndex(text);
   const testFile =
-    !rust ||
-    RUST_TEST_PATH.test(f) ||
-    lines.some((l) => CFG_TEST.exec(l)?.[1] === "!");
+    !rust || RUST_TEST_PATH.test(f) || lines.some((l) => CFG_TEST.exec(l)?.[1] === "!");
   const modRs = join(dirname(f), "mod.rs");
   const header = (always) => {
     if (!testFile && !always) return [];
     const docs = [fileHeader(lines, rust)];
-    if (
-      rust &&
-      RUST_TEST_PATH.test(f) &&
-      basename(f) !== "mod.rs" &&
-      existsSync(join(ROOT, modRs))
-    )
+    if (rust && RUST_TEST_PATH.test(f) && basename(f) !== "mod.rs" && existsSync(join(ROOT, modRs)))
       docs.push(fileHeader(read(modRs).split("\n"), true));
     return docs;
   };
   const tests = new Map();
   const add = (at, name, docs) => {
-    if (!tests.has(at))
-      tests.set(at, { line: lineOf(at) + 1, name, docs: docs.filter(Boolean) });
+    if (!tests.has(at)) tests.set(at, { line: lineOf(at) + 1, name, docs: docs.filter(Boolean) });
   };
   const rustTest = (fn) => {
     const docs = [docAbove(lines, lineOf(fn.start), true, rs.attributes)];
     for (const mod of rs.mods
       .filter((m) => m.start < fn.start && fn.start < m.end)
       .sort((a, b) => b.start - a.start)) {
-      docs.push(
-        docAbove(lines, lineOf(mod.start), true, rs.attributes),
-        innerDoc(lines, lineOf(mod.open) + 1),
-      );
+      docs.push(docAbove(lines, lineOf(mod.start), true, rs.attributes), innerDoc(lines, lineOf(mod.open) + 1));
       // The modules around a `#[cfg(test)]` one are the code under test.
       let j = lineOf(mod.start) - 1;
-      while (
-        j >= 0 &&
-        (rs.attributes.has(j) || lines[j].trim().startsWith("//")) &&
-        !CFG_TEST.test(lines[j])
-      )
+      while (j >= 0 && (rs.attributes.has(j) || lines[j].trim().startsWith("//")) && !CFG_TEST.test(lines[j]))
         j--;
       if (j >= 0 && CFG_TEST.test(lines[j])) break;
     }
@@ -779,14 +738,10 @@ function markedTests(f, text, isAdded) {
     if (m[0].startsWith("prop_compose")) continue;
     // A marker in a comment or a string is prose.
     if (masked[m.index] !== text[m.index]) continue;
-    if (!isAdded(lineOf(m.index) + 1, lineOf(m.index + m[0].length - 1) + 1))
-      continue;
+    if (!isAdded(lineOf(m.index) + 1, lineOf(m.index + m[0].length - 1) + 1)) continue;
     if (rust) {
       if (m[2]) {
-        add(m.index, "the fuzz target", [
-          docAbove(lines, lineOf(m.index), true, rs.attributes),
-          ...header(true),
-        ]);
+        add(m.index, "the fuzz target", [docAbove(lines, lineOf(m.index), true, rs.attributes), ...header(true)]);
         continue;
       }
       const macro = m[1] && rs.macros.find((x) => x.start === m.index);
@@ -795,33 +750,21 @@ function markedTests(f, text, isAdded) {
         : [];
       // The tests of a `proptest!` block are its outermost functions.
       const fns = macro
-        ? inMacro.filter(
-            (fn) =>
-              !inMacro.some(
-                (o) => o !== fn && o.start < fn.start && fn.end < o.end,
-              ),
-          )
+        ? inMacro.filter((fn) => !inMacro.some((o) => o !== fn && o.start < fn.start && fn.end < o.end))
         : m[4]
           ? [rs.fns.find((fn) => fn.start > m.index)].filter(Boolean)
           : [innermost(rs.fns, m.index)].filter(Boolean);
       if (fns.length === 0) {
         const fn = innermost(rs.fns, m.index);
         if (fn) rustTest(fn);
-        else
-          add(lineOf.start(lineOf(m.index)), "this test", [
-            docAbove(lines, lineOf(m.index), true, rs.attributes),
-            ...header(false),
-          ]);
+        else add(lineOf.start(lineOf(m.index)), "this test", [docAbove(lines, lineOf(m.index), true, rs.attributes), ...header(false)]);
       }
       for (const fn of fns) rustTest(fn);
       continue;
     }
     const call = m[3]
       ? calls.find((c) => c.start === m.index)
-      : (innermost(
-          calls.filter((c) => !c.suite),
-          m.index,
-        ) ?? innermost(calls, m.index));
+      : (innermost(calls.filter((c) => !c.suite), m.index) ?? innermost(calls, m.index));
     const start = call?.start ?? lineOf.start(lineOf(m.index));
     const docs = [docAbove(lines, lineOf(start), false)];
     for (const suite of calls
@@ -894,19 +837,10 @@ for (const f of changed) {
       const first = lineAt(text, m.index);
       if (!touches(first, close < 0 ? first : lineAt(text, close))) continue;
       if (close < 0) {
-        fail(
-          "skip-has-reason",
-          `${f}:${first}`,
-          "cannot read this attribute: its `[` never closes",
-        );
+        fail("skip-has-reason", `${f}:${first}`, "cannot read this attribute: its `[` never closes");
         continue;
       }
-      if (
-        ignoreWithoutReason(
-          text.slice(open + 1, close),
-          masked.slice(open + 1, close),
-        )
-      )
+      if (ignoreWithoutReason(text.slice(open + 1, close), masked.slice(open + 1, close)))
         fail(
           "skip-has-reason",
           `${f}:${first}`,
@@ -944,8 +878,7 @@ const ASSERTION = {
 function testLines(f, lines) {
   if (!f.endsWith(".rs")) return lines.map(() => isTest(f));
   if (RUST_TEST_PATH.test(f)) return lines.map(() => true);
-  if (lines.some((l) => CFG_TEST.exec(l)?.[1] === "!"))
-    return lines.map(() => true);
+  if (lines.some((l) => CFG_TEST.exec(l)?.[1] === "!")) return lines.map(() => true);
   const mask = lines.map(() => false);
   for (let i = 0; i < lines.length; i++) {
     if (!CFG_TEST.test(lines[i])) continue;
@@ -993,7 +926,7 @@ let floorFiles = 0;
 const pairs = [];
 if (from) {
   const fields = git("diff", "-M", "--name-status", "-z", from).split("\0");
-  for (let i = 0; i + 1 < fields.length;) {
+  for (let i = 0; i + 1 < fields.length; ) {
     const s = fields[i];
     const a = fields[i + 1];
     if (/^[RC]/.test(s)) {
@@ -1110,16 +1043,7 @@ if (from) {
 function removedLines(paths) {
   const out = new Map();
   if (paths.length === 0) return out;
-  const diff = git(
-    "diff",
-    "-U0",
-    "-M",
-    "--text",
-    ...PLAIN_DIFF,
-    from,
-    "--",
-    ...paths,
-  );
+  const diff = git("diff", "-U0", "-M", "--text", ...PLAIN_DIFF, from, "--", ...paths);
   let file = null;
   let lineNo = 0;
   let oldLeft = 0;
@@ -1135,10 +1059,7 @@ function removedLines(paths) {
     }
     if (line.startsWith("--- ")) {
       file = line === "--- /dev/null" ? null : line.slice(6);
-      if (
-        file !== null &&
-        (!line.startsWith("--- a/") || !paths.includes(file))
-      )
+      if (file !== null && (!line.startsWith("--- a/") || !paths.includes(file)))
         throw new Error(`cannot read the diff header "${line}"`);
       if (file !== null && !out.has(file)) out.set(file, []);
       continue;
@@ -1185,8 +1106,7 @@ function alteredIn(o, shown, removed) {
     if (model) return true;
     let j = lineOf(fn.start) - 1;
     const above = [];
-    const kept = (k) =>
-      items.attributes.has(k) || ANY_COMMENT_LINE.test(lines[k]);
+    const kept = (k) => items.attributes.has(k) || ANY_COMMENT_LINE.test(lines[k]);
     for (; j >= 0 && kept(j); j--) above.push(lines[j]);
     if (new RegExp(CASE.rs.source).test(above.join("\n"))) return true;
     const body = masked.slice(fn.open, fn.end + 1);
@@ -1202,8 +1122,7 @@ function alteredIn(o, shown, removed) {
   // An attribute line belongs to the function below it, past comments.
   const below = (i) => {
     let j = i;
-    const kept = (k) =>
-      items?.attributes.has(k) || ANY_COMMENT_LINE.test(lines[k]);
+    const kept = (k) => items?.attributes.has(k) || ANY_COMMENT_LINE.test(lines[k]);
     while (j < lines.length && kept(j)) j++;
     return j > i ? spans.find((s) => lineOf(s.start) === j) : undefined;
   };
@@ -1252,11 +1171,7 @@ if (from) {
   for (const [o, n] of listed) {
     const lines = removed.get(o) ?? [];
     if (lines.length === 0) continue;
-    for (const name of alteredIn(
-      o,
-      n && existsSync(join(ROOT, n)) ? n : o,
-      lines,
-    ))
+    for (const name of alteredIn(o, n && existsSync(join(ROOT, n)) ? n : o, lines))
       altered.add(name);
   }
   // Each is the user's decision, even when every check passes
