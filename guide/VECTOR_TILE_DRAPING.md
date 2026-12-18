@@ -293,6 +293,15 @@ the inertia is shorter than a frame, so `isSurfaceZoomSettled` is false for
 the whole motion, and the view asks for another frame. A wheel zoom or a
 programmatic move ends the hold, and a pinch keeps it.
 
+The march that finds where the view ray meets the terrain steps by a growing
+fraction of the distance, so it can pass over a ridge narrower than a step.
+A wheel zoom moves the camera along its view ray, and with it every sample:
+the march would step onto the ridge in one frame and over it in the next,
+and the zoom would swing between the ridge and the ground behind it. So
+while the camera moves only along the ray of a settled measurement that met
+the terrain, and the tiles it read are unchanged, the march ends at the
+crossing that measurement found.
+
 ## Scheme cases
 
 The vector data is always WebMercator; only the **terrain** scheme varies. The WM

@@ -100,7 +100,10 @@ export class HeatmapLayers {
   constructor(
     /** Draw order of a layer; lower draws first. */
     private readonly layerOrder: (layerId: string) => number,
-    /** Distance to the point the camera looks at; `undefined` when it looks at none. */
+    /**
+     * Distance to the point the camera looks at, as zooms change it (the
+     * engine's `getCameraTargetDistance`); `undefined` when none is known.
+     */
     private readonly cameraTargetDistance: () => number | undefined = () =>
       undefined,
   ) {
@@ -165,8 +168,8 @@ export class HeatmapLayers {
       renderer.getSize(_size).y,
       1,
     );
-    // A camera looking at neither terrain nor the ellipsoid keeps the last
-    // distance.
+    // Without a distance (no settled measurement met a surface, or a zoom
+    // carried the camera past it) the last one stays.
     this.uniforms.uCenterDepth.value =
       this.cameraTargetDistance() ?? this.uniforms.uCenterDepth.value;
     this.uniforms.uLogDepthBufFC.value = 2.0 / (Math.log(far + 1.0) / Math.LN2);
