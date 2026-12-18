@@ -14,7 +14,11 @@ import {
   type WriterContext,
   NodeIO,
 } from "@gltf-transform/core";
-import { ALL_EXTENSIONS } from "@gltf-transform/extensions";
+import {
+  ALL_EXTENSIONS,
+  KHRDracoMeshCompression,
+} from "@gltf-transform/extensions";
+import { createDecoderModule, type DecoderModule } from "draco3d";
 import { MeshoptSimplifier } from "meshoptimizer";
 
 import { boxAround, splitLeaves, thinComponents, type Box } from "./thin";
@@ -290,8 +294,24 @@ function compact(geometry: Geometry) {
 
 export type LodReport = { level: number; triangles: number }[];
 
-const createIo = () =>
-  new NodeIO().registerExtensions([...ALL_EXTENSIONS, MsftLod]);
+let dracoDecoder: Promise<DecoderModule> | undefined;
+
+/** Reads Draco-compressed geometry into plain accessors; a document it read
+ * goes through `dropDraco` before it is written, or writing needs an encoder. */
+const createIo = async () =>
+  new NodeIO()
+    .registerExtensions([...ALL_EXTENSIONS, MsftLod])
+    .registerDependencies({
+      "draco3d.decoder": await (dracoDecoder ??= createDecoderModule()),
+    });
+
+/** Writes the geometry of `doc` uncompressed. */
+function dropDraco(doc: Document) {
+  for (const extension of doc.getRoot().listExtensionsUsed()) {
+    if (extension.extensionName === KHRDracoMeshCompression.EXTENSION_NAME)
+      extension.dispose();
+  }
+}
 
 const trianglesOf = (geometries: Geometry[]) =>
   geometries.reduce((n, g) => n + g.indices.length / 3, 0);
@@ -307,8 +327,9 @@ export async function buildLods(
   options: LodOptions,
 ): Promise<LodReport> {
   await MeshoptSimplifier.ready;
-  const io = createIo();
+  const io = await createIo();
   const doc: Document = await io.read(input);
+  dropDraco(doc);
   const root = doc.getRoot();
   const scene = root.getDefaultScene() ?? root.listScenes()[0];
   const roots = scene.listChildren();
@@ -357,10 +378,11 @@ export async function addModelLods(
 ): Promise<Uint8Array> {
   checkTriangles(triangles);
   await MeshoptSimplifier.ready;
-  const io = createIo();
+  const io = await createIo();
   const { json } = await io.binaryToJSON(model);
   if (json.nodes?.some((node) => node.extensions?.["MSFT_lod"])) return model;
   const doc = await io.readBinary(model);
+  dropDraco(doc);
   const root = doc.getRoot();
   const scene = root.getDefaultScene() ?? root.listScenes()[0];
   const tops = scene?.listChildren() ?? [];

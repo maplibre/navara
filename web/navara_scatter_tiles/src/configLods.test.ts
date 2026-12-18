@@ -1,20 +1,25 @@
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+
 import { Document, NodeIO, type Node } from "@gltf-transform/core";
 import { describe, expect, it } from "vitest";
 
+import { dracoCompressed } from "./__fixtures__/dracoCompressed";
 import { triangleModel } from "./__fixtures__/triangleModel";
 import { withConfigLods } from "./configLods";
-import { addModelLods } from "./lods";
+import { addModelLods, buildLods } from "./lods";
 import { buildScatterTiles } from "./scatterTiles";
 
 /** Two bumpy walls of 2 × `side`² triangles each, standing 10 m apart, red on
- * the left and green on the right, in vertex colors. */
+ * the left (node `left`) and green on the right (`right`), in vertex colors. */
 async function walls(side = 40): Promise<Uint8Array> {
   const doc = new Document();
   const buffer = doc.createBuffer();
   const scene = doc.createScene();
-  for (const [x, color] of [
-    [-5, [1, 0, 0]],
-    [5, [0, 1, 0]],
+  for (const [name, x, color] of [
+    ["left", -5, [1, 0, 0]],
+    ["right", 5, [0, 1, 0]],
   ] as const) {
     const positions: number[] = [];
     const indices: number[] = [];
@@ -43,7 +48,7 @@ async function walls(side = 40): Promise<Uint8Array> {
       .setAttribute("COLOR_0", accessor("VEC3").setArray(colors));
     scene.addChild(
       doc
-        .createNode()
+        .createNode(name)
         .setTranslation([x, 0, 0])
         .setMesh(doc.createMesh().addPrimitive(prim)),
     );
@@ -96,6 +101,55 @@ describe("addModelLods", () => {
     expect(coarser).toHaveLength(1);
     const walled = finest.listChildren().map(trianglesOf);
     expect(walled).toEqual([3200, 3200]);
+  });
+});
+
+const usesDraco = async (glb: Uint8Array) =>
+  (await new NodeIO().binaryToJSON(glb)).json.extensionsUsed?.includes(
+    "KHR_draco_mesh_compression",
+  ) ?? false;
+
+describe("a Draco-compressed model", () => {
+  it("gets levels, written uncompressed", async () => {
+    const model = await dracoCompressed(await walls());
+    expect(await usesDraco(model)).toBe(true);
+    const glb = await addModelLods(model, [2000, 400]);
+    expect(await usesDraco(glb)).toBe(false);
+    const levels = await levelsOf(glb);
+    expect(levels).toHaveLength(2);
+    expect(trianglesOf(levels[0])).toBeLessThan(2400);
+    expect(trianglesOf(levels[1])).toBeLessThan(600);
+  });
+
+  it("keeps itself, decoded, as its finest level", async () => {
+    // The walls are 6,400 triangles, fewer than the first level's.
+    const model = await dracoCompressed(await walls());
+    const glb = await addModelLods(model, [10_000, 400]);
+    expect(await usesDraco(glb)).toBe(false);
+    const [finest, ...coarser] = await levelsOf(glb);
+    expect(finest.listChildren().map(trianglesOf)).toEqual([3200, 3200]);
+    expect(coarser).toHaveLength(1);
+  });
+
+  it("that needs no levels is returned as it is", async () => {
+    const model = await dracoCompressed(await walls());
+    expect(await addModelLods(model, [100_000])).toBe(model);
+  });
+
+  it("gets levels from the lods command", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "navara-lods-"));
+    try {
+      const [input, output] = [join(dir, "in.glb"), join(dir, "out.glb")];
+      await writeFile(input, await dracoCompressed(await walls()));
+      const report = await buildLods(input, output, {
+        node: "left",
+        triangles: [2000, 400],
+      });
+      expect(report).toHaveLength(2);
+      expect(await usesDraco(await readFile(output))).toBe(false);
+    } finally {
+      await rm(dir, { recursive: true });
+    }
   });
 });
 

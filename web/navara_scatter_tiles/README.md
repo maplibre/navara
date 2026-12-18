@@ -46,11 +46,11 @@ The tileset is built in Rust (`crates/navara_scatter_tiles`), compiled to the WA
 
 ### Models
 
-A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer; Draco-compressed geometry is copied as it is. Skinned models are not supported, and animations are dropped. A model with levels of detail (`MSFT_lod`, as the `lods` command writes) needs `lods`.
+A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer; Draco-compressed geometry is copied as it is, unless `lods` makes levels of the model. Skinned models are not supported, and animations are dropped. A model with levels of detail (`MSFT_lod`, as the `lods` command writes) needs `lods`.
 
 ### `lods`
 
-With `"lods": true`, far tiles draw a coarser level of the model and closer tiles replace them (`REPLACE` refinement). A model that holds levels keeps them; any other gets levels of about 150000, 30000, 6000 and 1000 triangles (or of `triangles`), made as [below](#levels-of-detail) but with its materials unchanged, and with the model as it is for the finest level unless it has more triangles than the first number or a sheared part; one with no more triangles than the coarsest is written as without `lods`. A level of `T` triangles takes over where an instance may be `√(T / 0.25)` pixels tall, and at least 1.6 times as tall as for the next coarser level (64 for the coarsest), as in a `scatter` layer, at the default `maxSse` of 8. An instance lies in a tile of each level with its own `batchId`: recognize it by its properties.
+With `"lods": true`, far tiles draw a coarser level of the model and closer tiles replace them (`REPLACE` refinement). A model that holds levels keeps them; any other gets levels of about 150000, 30000, 6000 and 1000 triangles (or of `triangles`), made as [below](#levels-of-detail) but with its materials unchanged, and with the model as it is for the finest level unless it has more triangles than the first number or a sheared part; one with no more triangles than the coarsest is written as without `lods`. A Draco-compressed model that gets levels is written uncompressed, its finest level included. A level of `T` triangles takes over where an instance may be `√(T / 0.25)` pixels tall, and at least 1.6 times as tall as for the next coarser level (64 for the coarsest), as in a `scatter` layer, at the default `maxSse` of 8. An instance lies in a tile of each level with its own `batchId`: recognize it by its properties.
 
 ## Output
 
@@ -79,6 +79,7 @@ With `lods`, the children of a tile draw its instances again and add more, with 
 - Leaves (separate pieces of at most 64 triangles in an alpha material, or at least 200 of them in any other, such as needles modeled as geometry; in an alpha material also heavier pieces of at most 1/200 of the triangles; never a piece over 3 times as long as the typical one) are simplified inside each leaf's outline, then thinned: an even share of the leaves is kept, each grown around its center by `1 / √share` (at most 4×, inside the box around all the leaves), so the crown keeps about its cover and size. The rest is simplified by edge collapse, moving a surface by at most 5% of its size; small detached pieces are dropped, but never all of a primitive. A level may therefore be heavier than asked.
 - `BLEND` materials become `MASK` (cutoff 0.5), and `KHR_materials_*` extensions are dropped. Texture coordinates and vertex colors are kept.
 - `--node` picks the model by its root node's name when the file holds several side by side. Its translation is dropped, so the model stands at the origin.
+- Draco-compressed geometry is read, and the output is written uncompressed.
 
 ## API
 

@@ -60,7 +60,7 @@ A point where no model may be placed (no model lists its `modelProperty` value) 
 
 ## Models
 
-A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer. Draco-compressed geometry is copied as it is. Skinned models are not supported, and animations are dropped. A model with levels of detail (`MSFT_lod`) needs `lods`.
+A model is a GLB file, Y up, in meters, with its origin at its foot. It keeps its data in the GLB itself (one embedded buffer, embedded images), which rules out meshopt compression and its fallback buffer. Draco-compressed geometry is copied as it is, unless `lods` makes levels of the model. Skinned models are not supported, and animations are dropped. A model with levels of detail (`MSFT_lod`) needs `lods`.
 
 ## Levels of Detail
 
@@ -76,7 +76,7 @@ By default every tile draws the model as it is, so a detailed model costs as muc
 ```
 
 - A model that already holds levels, as [`navara-scatter-tiles lods`](../levels-of-detail/) writes them, keeps them.
-- Any other model gets levels of about 150000, 30000, 6000 and 1000 triangles, or of the numbers in `{ "triangles": [12000, 3000, 800] }`, made [as the `lods` command makes them](../levels-of-detail/#how-the-levels-are-made). The finest level is the model as it is, unless it has more triangles than the first number or a sheared part (rotated under an uneven scale). Materials are not changed. The whole scene of the file is one model. Points and lines are drawn only by a finest level that is the model as it is. Draco-compressed models cannot be read for this.
+- Any other model gets levels of about 150000, 30000, 6000 and 1000 triangles, or of the numbers in `{ "triangles": [12000, 3000, 800] }`, made [as the `lods` command makes them](../levels-of-detail/#how-the-levels-are-made). The finest level is the model as it is, unless it has more triangles than the first number or a sheared part (rotated under an uneven scale). Materials are not changed. The whole scene of the file is one model. Points and lines are drawn only by a finest level that is the model as it is. A Draco-compressed model that gets levels is written uncompressed, its finest level included.
 - A model with no more triangles than the coarsest level is written as without `lods`.
 
 The command prints the triangles of each level:

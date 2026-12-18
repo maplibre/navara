@@ -54,4 +54,4 @@ At the default [`quality`](../../three/material/scatter-material/#quality), a `s
 
 ## Model Requirements
 
-The model is a glTF or GLB file, Y up, in meters, with its origin at the foot of the trunk. Only triangles are kept (lists, strips and fans), not points and lines.
+The model is a glTF or GLB file, Y up, in meters, with its origin at the foot of the trunk. Only triangles are kept (lists, strips and fans), not points and lines. Draco-compressed geometry is read, and the output is written uncompressed.
