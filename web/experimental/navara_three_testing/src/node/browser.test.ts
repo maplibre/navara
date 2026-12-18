@@ -484,7 +484,7 @@ describe("tile 404s", () => {
     ]);
   });
 
-  it("fails a tile the replayed cache does not hold, which is no tile 404", async () => {
+  it("fails a tile the replayed cache does not hold, which is no tile 404, and leaves Chrome's line for it out of errors", async () => {
     const lines: string[] = [];
     vi.spyOn(console, "error").mockImplementation((line) => lines.push(line));
     const dir = mkdtempSync(path.join(tmpdir(), "netcache-"));

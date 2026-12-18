@@ -238,22 +238,26 @@ export type OpenedPage = {
   page: Page;
   /**
    * Page errors and console errors, in order, from the first load on, except
-   * the line Chrome logs for a 404 of a tile URL (a replay miss's included:
-   * the miss counts in `failedRequests`).
+   * the line Chrome logs for a 404 of a tile URL as `failedRequests` defines
+   * it (a replay miss's included: the miss counts in `failedRequests`).
    */
   errors: string[];
   /**
    * Responses with status >= 400 and requests that failed, from the first
-   * load on, except those the page aborted itself (`net::ERR_ABORTED`) and
-   * 404s of tile URLs (a source with no data there):
-   * `<status|failure> <method> <url>`. Under a replayed net cache, a request
-   * the cache does not hold is one whatever its URL (`replay miss <method>
-   * <url>`): its 404 comes from the cache, not from the source.
+   * load on, as `<status|failure> <method> <url>`, except those the page
+   * aborted itself (`net::ERR_ABORTED`) and 404s of tile URLs, a source with
+   * no data there. A tile URL's path ends in `{z}/{x}/{y}` without the
+   * extension of 3D Tiles content or a subtree (`.b3dm`, `.i3dm`, `.pnts`,
+   * `.cmpt`, `.glb`, `.gltf`, `.subtree`), which a tileset requests only
+   * where it exists. Under a replayed net cache, a request the cache does
+   * not hold is one whatever its URL (`replay miss <method> <url>`): its 404
+   * comes from the cache, not from the source.
    */
   failedRequests: string[];
   /**
-   * Responses to tile URLs by `{z}/{x}/{y}` template; `close()` prints the
-   * templates with 404s ({@link tile404Lines}).
+   * Responses to tile URLs, as `failedRequests` defines them, by
+   * `{z}/{x}/{y}` template; `close()` prints the templates with 404s
+   * ({@link tile404Lines}).
    */
   tileResponses: TileResponses;
   net?: NetCacheStats;
