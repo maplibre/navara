@@ -14,6 +14,7 @@ import {
   Mesh,
   ShaderMaterial,
   Vector3,
+  type Matrix4,
   Vector4,
 } from "three";
 
@@ -37,6 +38,77 @@ export const DEFAULT_SKY_BOX_OPTIONS: Required<
   sunColor: new Color().setHex(0xffddae), // light orange
 };
 
+/**
+ * What a {@link SkyBoxMeshDesc} draws: its `createMesh()` builds it here, so
+ * a test builds the same without a view. `sunDirection` is the vector the
+ * mesh keeps following (the view's `atmosphere.sunDirection`), and
+ * `viewMatrix` the camera's `matrixWorldInverse`.
+ */
+export function createSkyBoxMesh(
+  config: SkyBoxMeshConfig,
+  sunDirection: Vector3,
+  viewMatrix: Matrix4,
+): Mesh<BufferGeometry, ShaderMaterial> {
+  const cfg = { ...DEFAULT_SKY_BOX_OPTIONS, ...config.skyBox };
+
+  // Create geometry from parameters
+  const geometry = new BufferGeometry();
+
+  // vector positions for a single large triangle filling clip space
+  const vertices = new Float32Array([
+    -1.0,
+    -1.0,
+    1.0, // v0
+    3.0,
+    -1.0,
+    1.0, // v1
+    -1.0,
+    3.0,
+    1.0, // v2
+  ]);
+
+  geometry.setAttribute("position", new BufferAttribute(vertices, 3));
+
+  // Create material from properties
+  const material = new ShaderMaterial();
+  material.vertexShader = SkyBoxVS;
+  material.fragmentShader = SkyBoxFS;
+  material.transparent = true;
+  material.premultipliedAlpha = true;
+
+  const dayColor = cfg.dayColor.toArray();
+  const nightColor = cfg.nightColor.toArray();
+  const sunColor = cfg.sunColor.toArray();
+  const sunDirView = new Vector4(
+    sunDirection.x,
+    sunDirection.y,
+    sunDirection.z,
+    0,
+  ).applyMatrix4(viewMatrix);
+
+  material.uniforms = {
+    uDayColor: {
+      value: new Vector3(dayColor[0], dayColor[1], dayColor[2]),
+    },
+    uNightColor: {
+      value: new Vector3(nightColor[0], nightColor[1], nightColor[2]),
+    },
+    uSunColor: {
+      value: new Vector3(sunColor[0], sunColor[1], sunColor[2]),
+    },
+    uSunDirection: {
+      value: sunDirection,
+    },
+    uSunDirView: {
+      value: new Vector3(sunDirView.x, sunDirView.y, sunDirView.z),
+    },
+  };
+
+  const mesh = new Mesh(geometry, material);
+  mesh.frustumCulled = false;
+  return mesh;
+}
+
 export class SkyBoxMeshDesc extends MeshDesc<
   SkyBoxMeshConfig,
   SkyBoxMeshUpdate,
@@ -49,65 +121,11 @@ export class SkyBoxMeshDesc extends MeshDesc<
   }
 
   createMesh() {
-    const cfg = { ...DEFAULT_SKY_BOX_OPTIONS, ...this.config.skyBox };
-
-    // Create geometry from parameters
-    const geometry = new BufferGeometry();
-
-    // vector positions for a single large triangle filling clip space
-    const vertices = new Float32Array([
-      -1.0,
-      -1.0,
-      1.0, // v0
-      3.0,
-      -1.0,
-      1.0, // v1
-      -1.0,
-      3.0,
-      1.0, // v2
-    ]);
-
-    geometry.setAttribute("position", new BufferAttribute(vertices, 3));
-
-    // Create material from properties
-    const material = new ShaderMaterial();
-    material.vertexShader = SkyBoxVS;
-    material.fragmentShader = SkyBoxFS;
-    material.transparent = true;
-    material.premultipliedAlpha = true;
-
-    const dayColor = cfg.dayColor.toArray();
-    const nightColor = cfg.nightColor.toArray();
-    const sunColor = cfg.sunColor.toArray();
-    const sunDirection = this.view.atmosphere.sunDirection;
-    const sunDirView = new Vector4(
-      sunDirection.x,
-      sunDirection.y,
-      sunDirection.z,
-      0,
-    ).applyMatrix4(this.view.camera.raw.matrixWorldInverse);
-
-    material.uniforms = {
-      uDayColor: {
-        value: new Vector3(dayColor[0], dayColor[1], dayColor[2]),
-      },
-      uNightColor: {
-        value: new Vector3(nightColor[0], nightColor[1], nightColor[2]),
-      },
-      uSunColor: {
-        value: new Vector3(sunColor[0], sunColor[1], sunColor[2]),
-      },
-      uSunDirection: {
-        value: sunDirection,
-      },
-      uSunDirView: {
-        value: new Vector3(sunDirView.x, sunDirView.y, sunDirView.z),
-      },
-    };
-
-    const mesh = new Mesh(geometry, material);
-    mesh.frustumCulled = false;
-    return mesh;
+    return createSkyBoxMesh(
+      this.config,
+      this.view.atmosphere.sunDirection,
+      this.view.camera.raw.matrixWorldInverse,
+    );
   }
 
   onUpdateConfig(updates: SkyBoxMeshUpdate): void {

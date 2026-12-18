@@ -43,6 +43,53 @@ export type SphereMeshConfig = MeshConfigWithSelectiveEffect &
 
 export type SphereMeshUpdate = MeshUpdateWithSelectiveEffect & Description;
 
+/**
+ * What a {@link SphereMeshDesc} draws: its `createMesh()` builds it here, so a
+ * test builds the same without a view.
+ */
+export function createSphereMesh(
+  config: SphereMeshConfig,
+): Mesh<SphereGeometry, MeshLambertMaterial, SphereMeshEventMap> {
+  const cfg = config.sphere;
+  if (!cfg) {
+    throw new Error("SphereMesh configuration is required");
+  }
+
+  // Create geometry from parameters
+  const geometry = new SphereGeometry(
+    cfg.radius ?? 1,
+    cfg.widthSegments ?? 32,
+    cfg.heightSegments ?? 16,
+    cfg.phiStart ?? 0,
+    cfg.phiLength ?? Math.PI * 2,
+    cfg.thetaStart ?? 0,
+    cfg.thetaLength ?? Math.PI,
+  );
+
+  // Create material from properties
+  const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    opacity: cfg.opacity ?? 1,
+    transparent: cfg.transparent ?? false,
+  });
+
+  // Set up selective effect uniforms and emissive properties
+  material.emissive.set(cfg.emissiveColor?.raw ?? 0x000000);
+  material.emissiveIntensity = cfg.emissiveIntensity ?? 0;
+  setupSelectiveEffectUniforms(material);
+
+  const mesh = new Mesh<
+    SphereGeometry,
+    MeshLambertMaterial,
+    SphereMeshEventMap
+  >(geometry, material);
+
+  mesh.castShadow = cfg.castShadow ?? false;
+  mesh.receiveShadow = cfg.receiveShadow ?? false;
+  return mesh;
+}
+
 export class SphereMeshDesc extends MeshDescWithSelectiveEffect<
   SphereMeshConfig,
   SphereMeshUpdate,
@@ -66,45 +113,10 @@ export class SphereMeshDesc extends MeshDescWithSelectiveEffect<
   }
 
   createMesh() {
-    const cfg = this.config.sphere;
-    if (!cfg) {
-      throw new Error("SphereMesh configuration is required");
-    }
+    const mesh = createSphereMesh(this.config);
 
-    // Create geometry from parameters
-    const geometry = new SphereGeometry(
-      cfg.radius ?? 1,
-      cfg.widthSegments ?? 32,
-      cfg.heightSegments ?? 16,
-      cfg.phiStart ?? 0,
-      cfg.phiLength ?? Math.PI * 2,
-      cfg.thetaStart ?? 0,
-      cfg.thetaLength ?? Math.PI,
-    );
-
-    // Create material from properties
-    const colorValue = cfg.color ?? new Color().setStyle("#ffffff");
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      opacity: cfg.opacity ?? 1,
-      transparent: cfg.transparent ?? false,
-    });
-
-    // Set up selective effect uniforms and emissive properties
-    material.emissive.set(cfg.emissiveColor?.raw ?? 0x000000);
-    material.emissiveIntensity = cfg.emissiveIntensity ?? 0;
-    setupSelectiveEffectUniforms(material);
-
-    const mesh = new Mesh<
-      SphereGeometry,
-      MeshLambertMaterial,
-      SphereMeshEventMap
-    >(geometry, material);
-
-    mesh.castShadow = cfg.castShadow ?? false;
-    mesh.receiveShadow = cfg.receiveShadow ?? false;
-
-    this.ctx.applyShadowMaterial(material);
+    // Emit CSM event for shadow map integration
+    this.ctx.applyShadowMaterial(mesh.material);
 
     if (this.config.pickable) {
       this.pickWrapper = new PickableMeshWrapper(mesh, this.ctx);

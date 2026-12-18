@@ -3,6 +3,8 @@ import {
   Color,
   InstancedMeshDesc,
   PickableInstancedMeshWrapper,
+  createInstancedMesh,
+  type InstanceLayout,
   setupSelectiveEffectUniforms,
   type InstancedChildConfig,
   type InstancedMeshConfig,
@@ -81,6 +83,68 @@ export type InstancedCylinderMeshConfig = InstancedMeshConfig &
 
 export type InstancedCylinderMeshUpdate = InstancedMeshUpdate & Description;
 
+function createCylindersGeometry(
+  cfg: CylindersDescription | undefined,
+): CylinderGeometry {
+  return new CylinderGeometry(
+    cfg?.radiusTop ?? 1,
+    cfg?.radiusBottom ?? 1,
+    1,
+    cfg?.radialSegments ?? 16,
+    cfg?.heightSegments ?? 1,
+    cfg?.openEnded ?? false,
+    cfg?.thetaStart ?? 0,
+    cfg?.thetaLength ?? Math.PI * 2,
+  );
+}
+
+function createCylindersMaterial(
+  cfg: CylindersDescription | undefined,
+): MeshLambertMaterial {
+  const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
+  const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
+
+  const material = new MeshLambertMaterial({
+    color: colorValue.raw,
+    emissive: emissiveColorValue,
+    emissiveIntensity: cfg?.emissiveIntensity ?? 0,
+    opacity: cfg?.opacity ?? 1,
+    transparent: cfg?.transparent ?? false,
+  });
+  setupSelectiveEffectUniforms(material);
+  return material;
+}
+
+/** Each cylinder's size, as the scale of its instance, and color. */
+const CYLINDER_LAYOUT = {
+  scale: (config, target) => {
+    const s = config.scale;
+    const r = config.radius ?? 1;
+    const h = config.height ?? 1;
+    target.set(r * (s?.x ?? 1), h * (s?.y ?? 1), r * (s?.z ?? 1));
+  },
+  color: (config) => {
+    if (!config.color) return undefined;
+    return _tempColor.set(config.color.raw);
+  },
+} satisfies InstanceLayout<CylinderChildConfig>;
+
+/**
+ * What an {@link InstancedCylinderMeshDesc} draws: its `createMesh()` builds it from
+ * these parts, so a test builds the same without a view.
+ */
+export function createInstancedCylinders(
+  config: InstancedCylinderMeshConfig,
+): ThreeInstancedMesh<CylinderGeometry, MeshLambertMaterial> {
+  const cfg = config.cylinders;
+  return createInstancedMesh(
+    createCylindersGeometry(cfg),
+    createCylindersMaterial(cfg),
+    cfg?.children ?? [],
+    CYLINDER_LAYOUT,
+  );
+}
+
 export class InstancedCylinderMeshDesc
   extends InstancedMeshDesc<
     CylinderGeometry,
@@ -129,50 +193,24 @@ export class InstancedCylinderMeshDesc
   }
 
   protected createGeometry(): CylinderGeometry {
-    const cfg = this.cylindersConfig;
-    return new CylinderGeometry(
-      cfg?.radiusTop ?? 1,
-      cfg?.radiusBottom ?? 1,
-      1,
-      cfg?.radialSegments ?? 16,
-      cfg?.heightSegments ?? 1,
-      cfg?.openEnded ?? false,
-      cfg?.thetaStart ?? 0,
-      cfg?.thetaLength ?? Math.PI * 2,
-    );
+    return createCylindersGeometry(this.cylindersConfig);
   }
 
   protected createMaterial(): MeshLambertMaterial {
-    const cfg = this.cylindersConfig;
-    const colorValue = cfg?.color ?? new Color().setStyle("#ffffff");
-    const emissiveColorValue = cfg?.emissiveColor ? cfg.emissiveColor.raw : 0;
-
-    const material = new MeshLambertMaterial({
-      color: colorValue.raw,
-      emissive: emissiveColorValue,
-      emissiveIntensity: cfg?.emissiveIntensity ?? 0,
-      opacity: cfg?.opacity ?? 1,
-      transparent: cfg?.transparent ?? false,
-    });
-    setupSelectiveEffectUniforms(material);
-    return material;
+    return createCylindersMaterial(this.cylindersConfig);
   }
 
   protected override getInstanceScale(
     config: CylinderChildConfig,
     target: Vector3,
   ): void {
-    const s = config.scale;
-    const r = config.radius ?? 1;
-    const h = config.height ?? 1;
-    target.set(r * (s?.x ?? 1), h * (s?.y ?? 1), r * (s?.z ?? 1));
+    CYLINDER_LAYOUT.scale(config, target);
   }
 
   protected getInstanceColor(
     config: CylinderChildConfig,
   ): ThreeColor | undefined {
-    if (!config.color) return undefined;
-    return _tempColor.set(config.color.raw);
+    return CYLINDER_LAYOUT.color(config);
   }
 
   override onCreate(): void {

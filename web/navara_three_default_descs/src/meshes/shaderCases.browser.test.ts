@@ -35,41 +35,31 @@ import * as meshes from ".";
 // - the stars built from an empty catalogue: their 18 draws fail as drawing
 //   nothing;
 // - an undeclared identifier in the unlit branch three's built-in shaders
-//   get from overrideMaterialsForMRT.ts: the 6 axes and arrow helper draws
-//   in an unlit scene fail, with the 2 helper tests that draw a built-in
-//   material unlit, and no other;
+//   get from overrideMaterialsForMRT.ts (2026-12-18): the 375 draws of a
+//   built-in material in an unlit scene (the axes and arrow helpers, the
+//   shapes, the text, the instanced descriptors and the docs' instanced
+//   example) fail, with the 3 helper tests that draw a built-in material
+//   unlit, and no other;
 // - an undeclared identifier in the picking code PickableMeshWrapper adds
 //   to a ShaderMaterial: the 36 pickable arc line and smooth line draws
-//   fail, and no other.
+//   fail, and no other;
+// - an undeclared identifier in glowGlobe.frag.glsl, or in skyBox.frag.glsl
+//   (2026-12-18): the 6 glow globe draws, or the 6 sky box draws, fail;
+// - an undeclared identifier in the picking code PickableInstancedMeshWrapper
+//   adds (2026-12-18): the 96 pickable instanced box, sphere, cylinder and
+//   plane draws fail, and no other.
 
 /**
  * The mesh descriptors without shader cases yet, each with the reason: the
  * coverage test below fails on a descriptor in neither list.
  */
 const NOT_COVERED: Record<string, string> = {
-  BoxMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  SphereMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  CylinderMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
-  TubeMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  PlaneMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  Text3DMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  GlowGlobeMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
-  SkyBoxMeshDesc: "builds its material inside createMesh: moves in a later PR",
-  GLTFModelDesc: "builds its materials after a load: moves in a later PR",
-  InstancedBoxMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
-  InstancedSphereMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
-  InstancedCylinderMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
-  InstancedPlaneMeshDesc:
-    "builds its material inside createMesh: moves in a later PR",
+  GLTFModelDesc:
+    "builds its materials after a load: moves in a later PR, with a glTF fixture",
   InstancedGltfModelMeshDesc:
-    "builds its materials after a load: moves in a later PR",
+    "builds its materials after a load: moves in a later PR, with a glTF fixture",
   InstancedPointMeshDesc:
-    "an enhancer's shader: material/enhancer/shaderCompile.browser.test.ts in @navaramap/three; its descriptor moves in a later PR",
+    "an enhancer's shader: material/enhancer/shaderCompile.browser.test.ts in @navaramap/three; its descriptor, whose shaders differ mostly by the motion it binds, moves with the motion descriptors",
   PolygonMeshDesc:
     "an enhancer's shader: material/enhancer/shaderCompile.browser.test.ts in @navaramap/three; its geometry comes from the engine",
   PolylineMeshDesc:

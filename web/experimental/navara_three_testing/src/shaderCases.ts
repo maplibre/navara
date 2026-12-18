@@ -2,6 +2,7 @@ import {
   computeGBufferDefines,
   gbufferDefinesOfPass,
   initNavaraApi,
+  PickableInstancedMeshWrapper,
   PickableMeshWrapper,
   resolveGBufferOptions,
   setupMaterialForDrape,
@@ -18,6 +19,7 @@ import {
   DataTexture,
   DirectionalLight,
   FrontSide,
+  InstancedMesh,
   PerspectiveCamera,
   Scene,
   WebGLRenderer,
@@ -192,8 +194,9 @@ function materialsOf(object: Object3D): Material[] {
 
 /**
  * Builds `draw`'s case with `cases.build` (after loading the WASM module
- * geodetic math runs on, as a view does), wraps it in a `PickableMeshWrapper`
- * when the case is `pickable`, gives its materials what the view gives them
+ * geodetic math runs on, as a view does), wraps it when the case is
+ * `pickable` (an `InstancedMesh` in a `PickableInstancedMeshWrapper`, anything
+ * else in a `PickableMeshWrapper`), gives its materials what the view gives them
  * in that scene (three's built-in shaders with the G-buffer
  * outputs, the defines of the G-buffer layout and lighting, the drape in the
  * draped scene), and draws it once, synchronously, in a scene with a sun and
@@ -226,9 +229,14 @@ export async function drawMeshShaderCase<Config>(
     object = built;
     if (draw.case.pickable) {
       // The wrapper adds the picking code to the materials it finds; of the
-      // view's context it only takes a batch ID.
+      // view's context it only takes a batch ID. An instanced mesh's is a
+      // per-instance attribute, which only the instanced wrapper adds.
       const ctx = { genGlobalBatchId: () => 1 } as unknown as ViewContext;
-      new PickableMeshWrapper(built, ctx);
+      if (built instanceof InstancedMesh) {
+        new PickableInstancedMeshWrapper(built, built.count, ctx);
+      } else {
+        new PickableMeshWrapper(built, ctx);
+      }
     }
     const gbuffer = gbufferDefinesOfPass(
       draw.passKey,

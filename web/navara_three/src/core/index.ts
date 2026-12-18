@@ -21,6 +21,8 @@ export {
 } from "./MeshDescWithSelectiveEffect";
 export {
   InstancedMeshDesc,
+  createInstancedMesh,
+  type InstanceLayout,
   type InstancedMeshConfig,
   type InstancedMeshUpdate,
   type InstancedChildConfig,

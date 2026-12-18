@@ -67,6 +67,93 @@ const _defaultColor = new ThreeColor(0xffffff);
 const _swapMatrix = new Matrix4();
 const _swapColor = new ThreeColor();
 
+/** How an instanced mesh places and colors each instance from its configuration. */
+export type InstanceLayout<ChildConfig extends InstancedChildConfig> = {
+  /**
+   * The instance's matrix; without it, `config.matrix` when set, otherwise
+   * composed from `config.position`, `config.rotation` and {@link scale}.
+   */
+  matrix?: (config: ChildConfig) => Matrix4;
+  /** Writes the instance's scale into `target`; without it, `config.scale`. */
+  scale?: (config: ChildConfig, target: Vector3) => void;
+  /** The instance's color; `undefined`, or no function, draws it white. */
+  color?: (config: ChildConfig) => ThreeColor | undefined;
+};
+
+/** `config.scale`, 1 on an axis it leaves out. */
+function defaultInstanceScale(
+  config: InstancedChildConfig,
+  target: Vector3,
+): void {
+  const s = config.scale;
+  target.set(s?.x ?? 1, s?.y ?? 1, s?.z ?? 1);
+}
+
+/**
+ * The instance matrix of `config`: its `matrix` when set, otherwise composed
+ * from its `position`, `rotation` and the scale `scale` writes. Returns a
+ * matrix the next call overwrites.
+ */
+function composeMatrixOf<ChildConfig extends InstancedChildConfig>(
+  config: ChildConfig,
+  scale: (config: ChildConfig, target: Vector3) => void,
+): Matrix4 {
+  if (config.matrix) return config.matrix;
+
+  const pos = config.position;
+  _position.set(pos?.x ?? 0, pos?.y ?? 0, pos?.z ?? 0);
+
+  const rot = config.rotation;
+  if (rot) {
+    _euler.set(rot.x, rot.y, rot.z);
+    _quaternion.setFromEuler(_euler);
+  } else {
+    _quaternion.identity();
+  }
+
+  scale(config, _scale);
+
+  _matrix.compose(_position, _quaternion, _scale);
+  return _matrix;
+}
+
+/**
+ * The `InstancedMesh` an {@link InstancedMeshDesc} draws: one instance per
+ * entry of `children`, placed and colored by `layout`, with room for at
+ * least 64. Its `createMesh()` builds the mesh here, so a test builds the
+ * same without a view.
+ */
+export function createInstancedMesh<
+  TGeometry extends BufferGeometry,
+  TMaterial extends Material,
+  ChildConfig extends InstancedChildConfig,
+>(
+  geometry: TGeometry,
+  material: TMaterial,
+  children: readonly ChildConfig[],
+  layout: InstanceLayout<ChildConfig> = {},
+): InstancedMesh<TGeometry, TMaterial> {
+  const mesh = new InstancedMesh(
+    geometry,
+    material,
+    Math.max(children.length, DEFAULT_CAPACITY),
+  );
+  mesh.count = children.length;
+
+  for (let i = 0; i < children.length; i++) {
+    mesh.setMatrixAt(
+      i,
+      layout.matrix?.(children[i]) ??
+        composeMatrixOf(children[i], layout.scale ?? defaultInstanceScale),
+    );
+    mesh.setColorAt(i, layout.color?.(children[i]) ?? _defaultColor);
+  }
+
+  mesh.instanceMatrix.needsUpdate = true;
+  if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+  return mesh;
+}
+
 /**
  * Abstract base class for instanced mesh descriptors using GPU instancing via Three.js `InstancedMesh`.
  *
@@ -117,6 +204,14 @@ export abstract class InstancedMeshDesc<
    * throws after the replacement still gives them back.
    */
   private showsMotionInstances = false;
+  /** {@link getInstanceScale}, bound once for {@link composeInstanceMatrix}. */
+  private readonly scaleOf = (config: ChildConfig, target: Vector3): void =>
+    this.getInstanceScale(config, target);
+  /** The subclass's matrix and color, as {@link createInstancedMesh} takes them. */
+  private readonly layout: InstanceLayout<ChildConfig> = {
+    matrix: (config) => this.composeInstanceMatrix(config),
+    color: (config) => this.getInstanceColor(config),
+  };
 
   /** Create the shared geometry for all instances. */
   protected abstract createGeometry(): TGeometry;
@@ -143,23 +238,7 @@ export abstract class InstancedMeshDesc<
    * (e.g., width/height/depth for boxes) into the scale.
    */
   protected composeInstanceMatrix(config: ChildConfig): Matrix4 {
-    if (config.matrix) return config.matrix;
-
-    const pos = config.position;
-    _position.set(pos?.x ?? 0, pos?.y ?? 0, pos?.z ?? 0);
-
-    const rot = config.rotation;
-    if (rot) {
-      _euler.set(rot.x, rot.y, rot.z);
-      _quaternion.setFromEuler(_euler);
-    } else {
-      _quaternion.identity();
-    }
-
-    this.getInstanceScale(config, _scale);
-
-    _matrix.compose(_position, _quaternion, _scale);
-    return _matrix;
+    return composeMatrixOf(config, this.scaleOf);
   }
 
   /**
@@ -169,31 +248,19 @@ export abstract class InstancedMeshDesc<
    * The default implementation uses `config.scale` directly.
    */
   protected getInstanceScale(config: ChildConfig, target: Vector3): void {
-    const s = config.scale;
-    target.set(s?.x ?? 1, s?.y ?? 1, s?.z ?? 1);
+    defaultInstanceScale(config, target);
   }
 
   createMesh(): InstancedMesh<TGeometry, TMaterial> {
     const configs = this.getChildConfigs();
-    this.capacity = Math.max(configs.length, DEFAULT_CAPACITY);
-
-    const mesh = new InstancedMesh(
+    const mesh = createInstancedMesh(
       this.createGeometry(),
       this.createMaterial(),
-      this.capacity,
+      configs,
+      this.layout,
     );
-    mesh.count = configs.length;
-
-    for (let i = 0; i < configs.length; i++) {
-      mesh.setMatrixAt(i, this.composeInstanceMatrix(configs[i]));
-      const color = this.getInstanceColor(configs[i]) ?? _defaultColor;
-      mesh.setColorAt(i, color);
-    }
-
-    mesh.instanceMatrix.needsUpdate = true;
-    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true;
+    this.capacity = mesh.instanceMatrix.count;
     this.configs = [...configs];
-
     return mesh;
   }
 
