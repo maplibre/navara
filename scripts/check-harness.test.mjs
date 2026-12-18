@@ -22,6 +22,16 @@
 //                                              opt-out per path root ...
 //   no crate name accepted                     exits 2 when there is no crate
 //                                              name to check
+//   a TS model's import, type import, re-export, dynamic import or require
+//     of the implementation accepted, an import of a `.model.mjs` file
+//     accepted                                 oracle-independent rejects an
+//                                              engine import
+//   fast-check, a model by `./b.model` or `../c/c.model.ts`, or a
+//     commented-out import flagged in a TS model
+//                                              passes a repository that ...
+//   the opt-out ignored in a TS model, accepted without a reason, or not
+//     read for a specifier with a dot          oracle-independent takes an
+//                                              opt-out per path root ...
 // oracle-has-reference
 //   index.ts or a test helper taken as an oracle module, the reference test
 //     ignored, the opt-out ignored, oracle modules not counted
@@ -58,18 +68,18 @@
 //                                              spec-header reads only the
 //                                              tests the change adds
 // the list of existing tests the change alters
-//   removed lines not recorded, added lines recorded, a `.qnt` change or a
-//     trace not listed, a `.jsonl` without a model taken as a trace, code
+//   removed lines not recorded, added lines recorded, a TS model's lines
+//     not listed (not test code, or not a model), a `.jsonl` listed, code
 //     outside tests, an import or check-harness's own test listed, an
 //     attribute above a test or a line that starts a function not named by
 //     it, every unnamed line listed, comment lines listed (in tests or in a
-//     Quint model), every function listed (helpers too), a test attribute,
+//     TS model), every function listed (helpers too), a test attribute,
 //     an assertion or a returned `Err` not read as an expectation, an
 //     expectation model's functions or its lines outside them not listed,
 //     a TS assertion outside a test not listed, a suite's own lines
 //     listed, describe titles left out, a renamed file
-//     listed under its old path, a deleted file not listed, a Quint
-//     definition not named, old line numbers off by one, `-M`, `--text` or
+//     listed under its old path, a deleted file not listed, old line
+//     numbers off by one, `-M`, `--text` or
 //     the plain-diff options dropped, the list printed on stdout or failing
 //     the run                                  lists the existing tests and
 //                                              models the change alters ...
@@ -123,6 +133,9 @@
 //   the guard on changed TS tests that hold nothing countable dropped
 //                                              test-floor exits 2 when the
 //                                              changed ...
+//   a TS model counted as a TS test (a change to one alone exits 2)
+//                                              test-floor passes a change
+//                                              to a TS model alone ...
 //   its own test counted (a change to it alone exits 2), the note dropped
 //                                              test-floor does not count its
 //                                              own test ...
@@ -235,6 +248,11 @@ test("passes a repository that follows the conventions, near misses included", (
     [`${ORACLES}/index.ts`]: 'export * from "./decoder";\n',
     [`${ORACLES}/decoder.test-helper.ts`]: "export {};\n",
     "crates/m/src/expectation.rs": "use super::Model;\npub struct M;\n",
+    // A TS model may import fast-check and other TS models, also by
+    // `.model.ts`, and mention another import in a comment.
+    "src/testing/a.model.ts":
+      'import fc from "fast-check";\nimport { b } from "./b.model";\nimport type { C } from "../c/c.model.ts";\n// import { d } from "../d";\n',
+    "src/testing/b.model.ts": "export const b = 1;\n",
     // The script's own tests hold the patterns as data.
     "scripts/check-harness.test.mjs": readFileSync(
       join(dirname(SCRIPT), "check-harness.test.mjs"),
@@ -246,7 +264,7 @@ test("passes a repository that follows the conventions, near misses included", (
   // Counts guard against a pass that checked nothing.
   assert.match(
     out,
-    /10 source files, 3 oracle modules, 1 expectation models, 10 files under the change checks, 1 tests under spec-header/,
+    /12 source files, 3 oracle modules, 1 expectation models, 2 TS models, 12 files under the change checks, 1 tests under spec-header/,
   );
 });
 
@@ -267,8 +285,22 @@ test("oracle-independent rejects an engine import", () => {
       '// reference: none, test.\nimport { a } from "@navaramap/three";\n',
     "crates/x/src/expectation.rs": "use crate::system::run;\n",
     "crates/y/src/expectation.rs": "  use super::super::Coords;\n",
+    "src/x.model.ts": [
+      'import { run } from "../system";',
+      'import type { Desc } from "./desc";',
+      'export { Mesh } from "@navaramap/three";',
+      'const m = await import("./model");',
+      'const f = require("fast-check/lib");',
+      'import "./setup.model.mjs";',
+    ].join("\n"),
   });
   const { out } = run(root);
+  for (const line of [1, 2, 3, 4, 5, 6])
+    assert.match(
+      out,
+      new RegExp(`^oracle-independent src/x\\.model\\.ts:${line} `, "m"),
+      String(line),
+    );
   assert.match(out, /^oracle-independent .*decoder\.ts:2/m);
   assert.match(out, /^oracle-independent crates\/x\/src\/expectation\.rs:1/m);
   assert.match(out, /^oracle-independent crates\/y\/src\/expectation\.rs:1/m);
@@ -614,6 +646,14 @@ test("test-floor exits 2 when the changed TS tests hold nothing it counts", () =
   );
 });
 
+test("test-floor passes a change to a TS model alone, which holds no test case", () => {
+  const r = floor(
+    { "src/testing/a.model.ts": "export const next = (s: number) => s + 1;\n" },
+    { "src/testing/a.model.ts": "export const next = (s: number) => s + 2;\n" },
+  );
+  assert.equal(r.status, 0, r.out + r.err);
+});
+
 const COMMIT = ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false"];
 
 test("--base takes the merge base, not the tip of a main that moved on", () => {
@@ -799,12 +839,19 @@ test("oracle-independent takes an opt-out per path root, only with its reason", 
     ].join("\n"),
     [`${ORACLES}/decoder.ts`]:
       '// reference: none, test.\n// oracle-independent: @navaramap/core: compares with its constant\nimport { R } from "@navaramap/core";\nimport { a } from "@navaramap/three";\n',
+    "src/x.model.ts": [
+      "// oracle-independent: ./units: the units are the input's",
+      'import { M } from "./units";',
+      "// oracle-independent: ./other:",
+      'import { O } from "./other";',
+    ].join("\n"),
   });
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   assert.match(out, /^oracle-independent crates\/m\/src\/expectation\.rs:5 /m);
   assert.match(out, /^oracle-independent \S+decoder\.ts:4 /m);
-  assert.equal(out.match(/^oracle-independent /gm).length, 2, out);
+  assert.match(out, /^oracle-independent src\/x\.model\.ts:4 /m);
+  assert.equal(out.match(/^oracle-independent /gm).length, 3, out);
 });
 
 test("skip-has-reason reads every form of an ignore attribute, not one in a comment or a string", () => {
@@ -1087,7 +1134,7 @@ test("lists the existing tests and models the change alters, on stderr, without 
     "}",
   ].join("\n");
   const MODEL = "pub(super) const LIMIT: u32 = 3;\npub(super) const FLOOR: u32 = 1;\npub(super) fn select(n: u32) -> u32 { n.min(LIMIT).max(FLOOR) }\n";
-  const QNT = "module m {\n  // the state\n  var x: int\n  action init = x' = 0\n  invariant small = x < 3\n}\n";
+  const TS_MODEL = "export const LIMIT = 3;\n// the state\nexport const small = (x: number) => x < LIMIT;\n";
   const r = floor(
     {
       "crates/x/src/lib.rs": RS_TESTS,
@@ -1097,13 +1144,12 @@ test("lists the existing tests and models the change alters, on stderr, without 
       "gone.test.ts": 'it("removed", () => expect(1).toBe(1));\n',
       // Long enough for git to pair the rename below.
       "old_name.test.ts": `${"// a line git compares\n".repeat(20)}it("moved", () => expect(1).toBe(1));\nconst K = 1;\n`,
-      "m/model.qnt": QNT,
-      "m/model.one.jsonl": '{"seed":1}\n{"step":1}\n',
-      "m/other.one.jsonl": '{"step":1}\n',
+      "m/counter.model.ts": TS_MODEL,
+      "m/trace.one.jsonl": '{"step":1}\n',
       "src/code.ts": "export const x = 1;\n",
       "scripts/check-harness.test.mjs": "// its own test\n",
-      // A trace git would show as binary is read as text.
-      ".gitattributes": "m/model.one.jsonl -diff\n",
+      // A test git would show as binary is read as text.
+      ".gitattributes": "a.test.ts -diff\n",
     },
     {
       "crates/x/src/lib.rs": RS_TESTS.replace("-> u8 { 1 }", "-> u8 { 2 }")
@@ -1123,9 +1169,10 @@ test("lists the existing tests and models the change alters, on stderr, without 
       "a.test.ts": TS.replace("toBe(1)", "toBe(2)").replace("LessThan(3)", "LessThan(4)").replace("LIMIT = 1", "LIMIT = 2"),
       "gone.test.ts": null,
       "fresh.test.ts": 'it("added", () => expect(1).toBe(1));\n',
-      "m/model.qnt": QNT.replace("x < 3", "x < 4").replace("the state", "the counter"),
-      "m/model.one.jsonl": '{"seed":1}\n{"step":2}\n',
-      "m/other.one.jsonl": '{"step":2}\n',
+      "m/counter.model.ts": TS_MODEL.replace("= 3", "= 4")
+        .replace("the state", "the counter")
+        .replace("x < LIMIT", "x <= LIMIT"),
+      "m/trace.one.jsonl": '{"step":2}\n',
       "src/code.ts": "export const x = 2;\n",
       "scripts/check-harness.test.mjs": "// its own test, changed\n",
     },
@@ -1161,8 +1208,8 @@ test("lists the existing tests and models the change alters, on stderr, without 
     "crates/x/tests/spec.rs::assert_small",
     "crates/x/tests/spec.rs::check",
     "gone.test.ts::removed",
-    "m/model.one.jsonl",
-    "m/model.qnt::small",
+    "m/counter.model.ts:1",
+    "m/counter.model.ts:3",
     "new_name.test.ts::moved",
   ]);
   assert.match(r.out, /, 13 existing tests changed\)/);

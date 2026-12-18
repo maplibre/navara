@@ -94,7 +94,7 @@ const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 // skills, so a stale one fails.
 const NOT_RUN = {
   "skills/navara-change-explainer/scripts/statechart.mjs":
-    "samples a Quint model with the installed Quint (seconds per run) or reads an exploration's steps with a view module; statechart.test.mjs runs it on fixtures",
+    "reads the steps a test wrote with a view module the reader writes; statechart.test.mjs runs it on fixtures",
   "skills/navara-change-explainer/scripts/render-check.mjs":
     "needs Playwright's Chrome from web/navara_three",
   "skills/navara-release-video/compose.sh": "needs ffmpeg and recorded clips",

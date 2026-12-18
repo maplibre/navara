@@ -115,7 +115,7 @@ describe("the packed files", () => {
 
   it("hold no test, test stub or model", () => {
     expect(
-      files.filter((path) => /\.test\.ts$|^src\/(testing|model)\//.test(path)),
+      files.filter((path) => /\.(test|model)\.ts$|^src\/testing\//.test(path)),
     ).toEqual([]);
   });
 

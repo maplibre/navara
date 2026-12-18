@@ -11,7 +11,9 @@
 //                         side-effect or dynamic import, or require), an
 //                         expectation model no `crate::` or `super::super`
 //                         path and no path into a crate of the workspace,
-//                         in a `use` or inline. Opt out per path root with
+//                         in a `use` or inline, a TS model (`*.model.ts`)
+//                         nothing but `fast-check` and other TS models.
+//                         Opt out per path root with
 //                         a comment line `oracle-independent: <root>[,
 //                         <root>...]: <why>` in the file
 //   oracle-has-reference  every module of an oracle directory is compared
@@ -55,10 +57,10 @@
 // Listed on stderr in one line when the change has a base, without changing
 // the exit code, each a spec change for the user to decide: every test (a
 // test attribute, an `it` / `test` call), check (test code that asserts,
-// panics or returns an `Err`), expectation-model item, TS assertion and
-// Quint definition whose code lines the change removes or changes, as
+// panics or returns an `Err`), item of an expectation or TS model and TS
+// assertion whose code lines the change removes or changes, as
 // `<file>::<name>` (function, or describe titles and title) or
-// `<file>:<line>`, and a trace beside a model (`<model>.<instance>.jsonl`).
+// `<file>:<line>`.
 // Comments, imports and helpers without an expectation are left out.
 //
 // Exit 1 when a check fails, printing `<check> <file>:<line> <why>`; exit 2 on
@@ -167,10 +169,12 @@ function closing(masked, open) {
 const tracked = git("ls-files", "-z", "--cached", "--others", "--exclude-standard")
   .split("\0")
   .filter((f) => f && existsSync(join(ROOT, f)) && !SELF.has(f));
-const isSource = (f) =>
-  /\.(rs|ts|mts|mjs|qnt)$/.test(f) && !f.endsWith(".d.ts");
+const isSource = (f) => /\.(rs|ts|mts|mjs)$/.test(f) && !f.endsWith(".d.ts");
+/** A TS model of a model-based test, test code like the tests it serves. */
+const isTsModel = (f) => f.endsWith(".model.ts");
 // Rust tests live beside the code; TS tests in `*.test.*` / `*.spec.*`.
-const isTest = (f) => f.endsWith(".rs") || /\.(test|spec)\.[cm]?[jt]s$/.test(f);
+const isTest = (f) =>
+  f.endsWith(".rs") || /\.(test|spec)\.[cm]?[jt]s$/.test(f) || isTsModel(f);
 // Test code: TS test files, Rust files under a test path, and Rust items
 // under `#[cfg(test)]`.
 const RUST_TEST_PATH =
@@ -212,13 +216,14 @@ requireSome(sources.length, "source file");
 // --- oracle-independent and oracle-has-reference ----------------------------
 
 /**
- * Path roots a file exempts from oracle-independent, each named on a comment
- * line `oracle-independent: <root>[, <root>...]: <why>` with its reason.
+ * Path roots (for a TS model, import specifiers) a file exempts from
+ * oracle-independent, each named on a comment line
+ * `oracle-independent: <root>[, <root>...]: <why>` with its reason.
  */
 const independenceOptOuts = (text) => {
   const roots = new Set();
   for (const m of text.matchAll(
-    /^[ \t]*(?:\/\/[/!]?|\*)[ \t]*oracle-independent:[ \t]*([\w@/-]+(?:[ \t]*,[ \t]*[\w@/-]+)*)[ \t]*:[ \t]*\S/gm,
+    /^[ \t]*(?:\/\/[/!]?|\*)[ \t]*oracle-independent:[ \t]*([\w@/.-]+(?:[ \t]*,[ \t]*[\w@/.-]+)*)[ \t]*:[ \t]*\S/gm,
   ))
     for (const r of m[1].split(",")) roots.add(r.trim());
   return roots;
@@ -291,6 +296,29 @@ for (const f of models) {
       "oracle-independent",
       `${f}:${lineAt(text, m.index)}`,
       `the expectation model reaches the implementation through \`${m[0].replace(/\s*::\s*/g, "::")}\`: compute it in the model, or add an \`oracle-independent: ${root}: <why>\` comment line`,
+    );
+  }
+}
+
+// A TS model imports only fast-check and other TS models, so it cannot
+// reach the code it checks; an import of types is an import too.
+const tsModels = tracked.filter(isTsModel);
+const MODEL_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"']+)["']/g;
+const allowedInModel = (spec) =>
+  spec === "fast-check" ||
+  /^\.\.?\/(?:[^"']*\/)?[^/"']+\.model(?:\.ts)?$/.test(spec);
+for (const f of tsModels) {
+  const text = read(f);
+  const lines = text.split("\n");
+  const optOut = independenceOptOuts(text);
+  for (const m of text.matchAll(MODEL_IMPORT)) {
+    const line = lineAt(text, m.index);
+    if (COMMENT_LINE.test(lines[line - 1])) continue;
+    if (allowedInModel(m[1]) || optOut.has(m[1])) continue;
+    fail(
+      "oracle-independent",
+      `${f}:${line}`,
+      `the model imports ${m[1]}: compute it in the model (it may import fast-check and other *.model.ts files), or add an \`oracle-independent: ${m[1]}: <why>\` comment line`,
     );
   }
 }
@@ -944,7 +972,10 @@ if (from) {
         : { cases: 0, assertions: 0 };
     const held =
       before.cases + before.assertions + after.cases + after.assertions;
-    if ([o, n].some((f) => f && !f.endsWith(".rs") && isTest(f))) {
+    // A TS model holds no test case, so it is not one of the TS tests.
+    if (
+      [o, n].some((f) => f && !f.endsWith(".rs") && !isTsModel(f) && isTest(f))
+    ) {
       tsTests += 1;
       tsCounted += held;
     }
@@ -1004,11 +1035,6 @@ if (from) {
 
 // --- existing tests the change alters (a list, not a finding) ---------------
 
-/** A trace committed beside a Quint model: `<model>.<instance>.jsonl`. */
-const isTrace = (f) => {
-  const m = /^((?:.*\/)?[^/.]+)\.[^/]+\.jsonl$/.exec(f);
-  return m !== null && (tracked.includes(`${m[1]}.qnt`) || show(`${m[1]}.qnt`) !== null);
-};
 /**
  * The lines the change removes or changes, per path at the base, each
  * `[line, text]`; a hunk's lengths are counted, so a removed line starting
@@ -1055,11 +1081,10 @@ const ANY_COMMENT_LINE = /^\s*(\/\/|\/\*|\*)/;
  * The tests, checks and model definitions around the removed lines of `o`:
  * a test (a function with a test attribute, an `it` / `test` call), a check
  * (a function in test code that asserts, panics or returns an `Err`), any
- * item of an expectation model, a Quint definition. Comment lines and
- * helpers that hold no expectation (drivers, generators, data) are left out.
+ * item of an expectation or TS model. Comment lines and helpers that hold
+ * no expectation (drivers, generators, data) are left out.
  */
 function alteredIn(o, shown, removed) {
-  if (isTrace(o)) return [shown];
   const text = show(o) ?? "";
   const lines = text.split("\n");
   const names = [];
@@ -1069,20 +1094,7 @@ function alteredIn(o, shown, removed) {
     if (l !== last + 1) names.push(`${shown}:${l}`);
     last = l;
   };
-  if (o.endsWith(".qnt")) {
-    for (const [l, t] of removed) {
-      if (t.trim() === "" || ANY_COMMENT_LINE.test(t)) continue;
-      let def;
-      for (let j = l - 1; j >= 0 && !def; j--)
-        def = /^\s*(?:pure\s+)?(?:def|val|action|invariant|temporal|observation|run|const|var|type|module)\s+(\w+)/.exec(
-          lines[j],
-        )?.[1];
-      if (def) names.push(`${shown}::${def}`);
-      else unnamed(l);
-    }
-    return names;
-  }
-  const model = models.includes(o);
+  const model = models.includes(o) || isTsModel(o);
   const mask = testLines(o, lines);
   const lineOf = lineIndex(text);
   const rust = o.endsWith(".rs");
@@ -1153,9 +1165,7 @@ const altered = new Set();
 if (from) {
   const listed = pairs.filter(
     ([o, n]) =>
-      o &&
-      ![o, n].some((f) => f && SELF.has(f)) &&
-      (o.endsWith(".qnt") || isTrace(o) || (isSource(o) && isTest(o))),
+      o && ![o, n].some((f) => f && SELF.has(f)) && isSource(o) && isTest(o),
   );
   const removed = removedLines([...new Set(listed.flat().filter(Boolean))]);
   for (const [o, n] of listed) {
@@ -1178,7 +1188,7 @@ const scope = from
   : all
     ? "all files"
     : "repository-wide only";
-const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
+const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${tsModels.length} TS models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
 console.log(
   failures.length === 0
     ? `harness checks passed (${scope}; ${counts})`

@@ -12,28 +12,19 @@
 //   mermaid check given no lint     -> "fails mermaid for a bad label no other ..."
 //   no union of a model state's broken invariants across samples
 //                                   -> "unions the invariants each sample ..."
-//   unclosed /* comment rescans from the start (loops forever)
-//                                   -> "exits with 2 on a Quint model with an unclosed ..."
 //   --max-arrows read with Number() unchecked (NaN passes)
 //                                   -> "exits with 2 on a count option that is not ..."
 //   count options accept 0 (`\d+` instead of `[1-9]\d*`)
 //                                   -> "exits with 2 on a count option that is not ..."
-//   --backend=typescript dropped from the quint run
-//                                   -> "samples a Quint model on the typescript backend"
-//   the default Quint back to `npx -y @informalsystems/quint@0.34.0`
-//                                   -> "uses the Quint installed under the root ...",
-//                                      "rejects an installed Quint of another version ..."
-//   the installed version not compared with the pin (in quint-traces.mjs)
-//                                   -> "rejects an installed Quint of another version ..."
-//   `--quint` ignored (the installed Quint always runs)
-//                                   -> "samples a Quint model on the typescript backend"
-//   `--quint` run with the caller's FORCE_COLOR
-//                                   -> "samples a Quint model on the typescript backend"
+//   an input other than .jsonl read as JSONL
+//                                   -> "exits with 2 without a view or on bad input"
 //   main-module guard on argv[1] without its real path
 //                                   -> "runs when started through a symbolic link ..."
+// test-floor: the removed cases checked the Quint sampling and ITF input, which the script no longer has
+// test-floor: quint-traces.test.mjs checked the Quint trace generator, which is deleted with the committed traces it wrote
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
@@ -41,14 +32,10 @@ import { fileURLToPath } from "node:url";
 
 import {
   buildChart,
-  instrumentQuint,
   labelProblems,
   lintMermaid,
   mermaidId,
-  quintRunner,
-  runsFromItf,
   runsFromJsonl,
-  settleUnevaluated,
   UsageError,
 } from "./statechart.mjs";
 
@@ -261,32 +248,6 @@ describe("labels and IDs", () => {
 });
 
 describe("inputs", () => {
-  const itf = (status, states) => ({
-    "#meta": { status },
-    vars: ["m::x", "statechartBroken", "mbt::actionTaken", "mbt::nondetPicks"],
-    states: states.map(([x, broken, action, pick]) => ({
-      "m::x": { "#bigint": String(x) },
-      statechartBroken: { "#set": broken.map((b) => ({ "#bigint": String(b) })) },
-      "mbt::actionTaken": action,
-      "mbt::nondetPicks": {
-        n: pick === undefined ? { tag: "None", value: { "#tup": [] } } : { tag: "Some", value: { "#bigint": String(pick) } },
-      },
-    })),
-  });
-
-  it("reads each state's broken invariants from the next ITF state", () => {
-    const runs = runsFromItf(
-      [itf("ok", [[0, [], "init"], [1, [], "inc", 1], [2, [0], "inc", 1]])],
-      ["small"],
-    );
-    assert.deepEqual(runs[0].states.map((s) => s.broken), [[], ["small"], null]);
-    assert.deepEqual(runs[0].steps[0], { action: "inc", picks: { n: 1 } });
-    assert.equal(runs[0].states[0].vars.x, 0);
-    // The last state is evaluated by no sample, so it is left out.
-    assert.equal(settleUnevaluated(runs), 1);
-    assert.equal(runs[0].states.length, 2);
-  });
-
   it("splits a JSONL case where a step does not start where the last ended", () => {
     const text = [
       '{"case":0,"from":{"s":"a"},"step":"go","to":{"s":"b"}}',
@@ -297,13 +258,6 @@ describe("inputs", () => {
     assert.deepEqual(runs[1].steps[0].picks, { args: "1" });
   });
 
-  it("instruments the main module of a Quint model", () => {
-    const model = 'module m {\n  // }\n  val s = "}"\n  import x.* from "./x"\n}\nmodule other {}\n';
-    const out = instrumentQuint(model, { main: "m", init: "init", step: "step", invariants: ["ok"] }, (p) => `../${p}`);
-    assert.match(out, /from "\.\.\/\.\/x"/);
-    assert.match(out, /action statechartStep = all \{ step, statechartBroken' = Set\(0\)\.filter/);
-    assert.ok(out.indexOf("statechartBroken") < out.indexOf("module other"));
-  });
 });
 
 describe("command line", () => {
@@ -337,10 +291,15 @@ describe("command line", () => {
     const result = run(bad, `--view=${goodView}`, `--out=${dir}`);
     assert.equal(result.status, 2);
     assert.match(result.stderr, /line 1/);
+    const itf = join(dir, "trace.itf.json");
+    writeFileSync(itf, "{}\n");
+    const other = run(itf, `--view=${goodView}`, `--out=${dir}`);
+    assert.equal(other.status, 2);
+    assert.match(other.stderr, /not a \.jsonl file/);
   });
 
   it("exits with 2 on a count option that is not a positive integer", () => {
-    for (const option of ["--max-arrows", "--traces", "--max-steps", "--max-samples"]) {
+    for (const option of ["--max-arrows"]) {
       for (const value of ["l", "0", "-3", "2.5", ""]) {
         const result = run(steps, `--view=${goodView}`, `--out=${join(dir, "count")}`, `${option}=${value}`);
         assert.equal(result.status, 2, `${option}=${value}: ${result.stdout}`);
@@ -349,84 +308,6 @@ describe("command line", () => {
     }
   });
 
-  it("exits with 2 on a Quint model with an unclosed comment", () => {
-    const model = join(dir, "unclosed.qnt");
-    writeFileSync(model, "module m {\n  /* never closed\n  var s: int\n}\n");
-    // The timeout ends the run if the brace scan loops instead of failing.
-    const result = spawnSync(
-      process.execPath,
-      [SCRIPT, model, "--main=m", `--view=${goodView}`, `--out=${dir}`, "--quint=false"],
-      { encoding: "utf8", timeout: 10_000 },
-    );
-    assert.equal(result.status, 2, result.error?.message);
-    assert.match(result.stderr, /unclosed \/\* comment/);
-  });
-
-  it("samples a Quint model on the typescript backend", () => {
-    const model = join(dir, "backend.qnt");
-    writeFileSync(model, "module m {\n  var s: int\n  action init = s' = 0\n  action step = s' = s\n}\n");
-    // A stand-in for quint that prints the arguments and FORCE_COLOR it got, and fails.
-    const fake = join(dir, "fake-quint.mjs");
-    writeFileSync(
-      fake,
-      "console.log(process.argv.slice(2).join(' '));\nconsole.log(`FORCE_COLOR=${process.env.FORCE_COLOR}`);\nprocess.exit(1);\n",
-    );
-    const result = spawnSync(
-      process.execPath,
-      [SCRIPT, model, "--main=m", `--view=${goodView}`, `--out=${dir}`, `--quint=${process.execPath} ${fake}`],
-      { encoding: "utf8", env: { ...process.env, FORCE_COLOR: "1" } },
-    );
-    assert.equal(result.status, 2);
-    assert.match(result.stderr, /^run \S+ --backend=typescript /m);
-    assert.match(result.stderr, /^FORCE_COLOR=0$/m);
-  });
-});
-
-describe("the Quint it runs", () => {
-  /** A root whose package.json pins `pinned` and whose installed Quint is `installed`. */
-  function fakeRoot(pinned, installed) {
-    const root = mkdtempSync(join(tmpdir(), "statechart-root-"));
-    writeFileSync(
-      join(root, "package.json"),
-      JSON.stringify({ devDependencies: { "@informalsystems/quint": pinned } }),
-    );
-    const pkg = join(root, "node_modules", "@informalsystems", "quint");
-    mkdirSync(join(pkg, "dist"), { recursive: true });
-    writeFileSync(
-      join(pkg, "package.json"),
-      JSON.stringify({ name: "@informalsystems/quint", version: installed, bin: { quint: "dist/cli.js" } }),
-    );
-    writeFileSync(join(pkg, "dist", "cli.js"), "console.log(`installed ${process.argv.slice(2).join(' ')}`);\n");
-    return root;
-  }
-
-  it("uses the Quint installed under the root at the pinned version", () => {
-    const root = fakeRoot("9.9.9", "9.9.9");
-    try {
-      const result = quintRunner(undefined, root)(["--version"]);
-      assert.equal(result.status, 0, result.stderr);
-      assert.equal(result.stdout, "installed --version\n");
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("rejects an installed Quint of another version than the pin", () => {
-    const root = fakeRoot("9.9.9", "9.9.8");
-    try {
-      assert.throws(() => quintRunner(undefined, root), (e) => e instanceof UsageError && /pnpm install/.test(e.message));
-    } finally {
-      rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("runs the Quint the root package.json pins by default", () => {
-    const pinned = JSON.parse(readFileSync(new URL("../../../package.json", import.meta.url), "utf8"))
-      .devDependencies["@informalsystems/quint"];
-    const result = quintRunner(undefined)(["--version"]);
-    assert.equal(result.status, 0, result.stderr);
-    assert.equal(result.stdout.trim(), pinned);
-  });
 });
 
 describe("the command line", () => {

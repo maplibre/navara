@@ -1,4 +1,4 @@
-//! The app the traces drive: the scene of `keep_drawn_descendants_tests`
+//! The app the cases drive: the scene of `keep_drawn_descendants_tests`
 //! with a camera that sees exactly the model's tiles, `clear_caches` after
 //! the traversal and a memory budget nothing exceeds.
 
