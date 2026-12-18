@@ -51,12 +51,9 @@ export type SharedBoxMaterialConfig = {
 export type BoxesDescription = SharedBoxMaterialConfig & {
   children?: BoxChildConfig[];
   /**
-   * While a motion moves the boxes: each one's place in its object's frame
-   * (+Y up, +Z ahead, +X to its left), size and color. An object's own
-   * `color` replaces the color given here.
+   * While a motion moves the boxes: the smallest diameter, in pixels, of
+   * one on screen; a farther one is drawn larger. Default 0.
    */
-  motionInstance?: BoxChildConfig;
-  /** While a motion moves the boxes: smallest diameter on screen in pixels. */
   minimumPixelSize?: number;
 };
 
@@ -158,7 +155,7 @@ export class InstancedBoxMeshDesc
   /** Moves one instance per object of `binding`; `undefined` draws `children` again. */
   bindMotion(binding: MotionBinding | undefined): void {
     this.motionBinding = binding;
-    this.moveInstances(binding, this.boxesConfig?.motionInstance ?? {}, {
+    this.moveInstances(binding, {
       minimumPixelSize: this.boxesConfig?.minimumPixelSize,
       batchIds: this.pickWrapper ? () => this.batchIds : undefined,
     });
@@ -279,11 +276,7 @@ export class InstancedBoxMeshDesc
         ...boxesUpdate,
       };
 
-      if (
-        this.motionBinding &&
-        (boxesUpdate.motionInstance !== undefined ||
-          boxesUpdate.minimumPixelSize !== undefined)
-      ) {
+      if (this.motionBinding && boxesUpdate.minimumPixelSize !== undefined) {
         this.bindMotion(this.motionBinding);
       }
     }

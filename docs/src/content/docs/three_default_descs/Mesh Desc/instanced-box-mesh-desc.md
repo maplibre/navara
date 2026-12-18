@@ -143,6 +143,24 @@ import { Color } from "@navaramap/three";
 }
 ```
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** The smallest diameter, in pixels, of a box's bounding sphere on screen while a [motion](../../motion-desc/about/) moves this mesh. A box that would be smaller is drawn larger, about its object's position, so it stays visible from far away. It does not apply to the boxes of `children`.
+
+**Default:** `0`
+
+**Example:**
+
+```typescript
+{
+  boxes: {
+    minimumPixelSize: 6,
+  }
+}
+```
+
 ## Per-Instance Properties (BoxChildConfig)
 
 Properties for each individual box instance, specified in the `children` array.
@@ -311,45 +329,27 @@ import { Matrix4 } from "three";
 }
 ```
 
-## Motion Properties :since[0.3.2]
-
-Specified in the `boxes` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
-
-### motionInstance
-
-**Type:** `BoxChildConfig | undefined`
-
-**Description:** The box drawn for each object. Its fields are those of `children`: `width`, `height`, `depth` and `color`, and `position`, `rotation`, `scale` and `matrix` in the object's frame (meters), where +Y is up, +Z points the way the object faces and +X to its left. An object's own `color` takes precedence over the `color` given here.
-
-**Default:** `{}` (the default box at the object's position)
-
-**Example:**
-
-```typescript
-{
-  boxes: {
-    motionInstance: { width: 2, height: 1.5, depth: 4.5 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** While a motion moves this mesh, the smallest diameter, in pixels, of a box on screen. A box that would be smaller is scaled up about its object's position, so it stays visible from far away.
-
-**Default:** `0`
-
 ## Moved by a motion :since[0.3.2]
 
 While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one box per object the motion selects for it, where the motion places that object, instead of its `children`:
 
-- Each box is [`motionInstance`](#motioninstance), at least [`minimumPixelSize`](#minimumpixelsize) across. The shared material properties still apply.
+- Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`. In that frame +Y is up, +Z points the way the object faces and +X to its left.
+- The mesh's `position`, `rotation` and `scale` place each box in its object's frame, in meters. Updating them with `handle.update()` moves every box.
+- A box has sides of 1, so `scale` gives its width (`x`), height (`y`) and depth (`z`, the way the object faces) in meters. The `width`, `height` and `depth` of `children` are not used.
+- A box's color is the shared material [`color`](#color), multiplied by its object's `color` when the object has one (on a white material, the object's color as it is). The other shared material properties still apply.
+- To keep the boxes visible from far away, set [`minimumPixelSize`](#minimumpixelsize).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
-- The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
 - With `pickable`, a pick of a box reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
+
+```typescript
+// Each box: 2 m wide, 1.5 m high and 4.5 m long the way its object faces, standing on its object's position.
+{
+  position: { x: 0, y: 0.75, z: 0 },
+  scale: { x: 2, y: 1.5, z: 4.5 },
+  boxes: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
 

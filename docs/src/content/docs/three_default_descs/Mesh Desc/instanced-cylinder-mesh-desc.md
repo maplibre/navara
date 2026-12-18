@@ -139,6 +139,14 @@ import { Color } from "@navaramap/three";
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** The smallest diameter, in pixels, of a cylinder's bounding sphere on screen while a [motion](../../motion-desc/about/) moves this mesh. A cylinder that would be smaller is drawn larger, about its object's position, so it stays visible from far away. It does not apply to the cylinders of `children`.
+
+**Default:** `0`
+
 ## Per-Instance Properties (CylinderChildConfig)
 
 Properties for each individual cylinder instance, specified in the `children` array.
@@ -199,45 +207,27 @@ Properties for each individual cylinder instance, specified in the `children` ar
 
 **Default:** `undefined`
 
-## Motion Properties :since[0.3.2]
-
-Specified in the `cylinders` config object. They are used only while a [motion](../../motion-desc/about/) moves this mesh (see [Moved by a motion](#moved-by-a-motion)).
-
-### motionInstance
-
-**Type:** `CylinderChildConfig | undefined`
-
-**Description:** The cylinder drawn for each object. Its fields are those of `children`: `radius`, `height` and `color`, and `position`, `rotation`, `scale` and `matrix` in the object's frame (meters), where +Y is up, +Z points the way the object faces and +X to its left. An object's own `color` takes precedence over the `color` given here.
-
-**Default:** `{}` (the default cylinder at the object's position)
-
-**Example:**
-
-```typescript
-{
-  cylinders: {
-    motionInstance: { radius: 0.3, height: 1.7 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** While a motion moves this mesh, the smallest diameter, in pixels, of a cylinder on screen. A cylinder that would be smaller is scaled up about its object's position, so it stays visible from far away.
-
-**Default:** `0`
-
 ## Moved by a motion :since[0.3.2]
 
 While a [motion](../../motion-desc/about/) lists this mesh in its `targets`, the mesh draws one cylinder per object the motion selects for it, where the motion places that object, instead of its `children`:
 
-- Each cylinder is [`motionInstance`](#motioninstance), at least [`minimumPixelSize`](#minimumpixelsize) across. The shared material properties still apply.
+- Each object's frame takes the place of the mesh's `geodetic`, `matrix` and `matrixWorld`. In that frame +Y is up, +Z points the way the object faces and +X to its left.
+- The mesh's `position`, `rotation` and `scale` place each cylinder in its object's frame, in meters. Updating them with `handle.update()` moves every cylinder.
+- A cylinder has the shared [`radiusTop`](#radiustop) and [`radiusBottom`](#radiusbottom) and a height of 1 along +Y, and `scale` multiplies them: `x` and `z` the radii, `y` the height in meters. The `radius` and `height` of `children` are not used.
+- A cylinder's color is the shared material [`color`](#color), multiplied by its object's `color` when the object has one (on a white material, the object's color as it is). The other shared material properties still apply.
+- To keep the cylinders visible from far away, set [`minimumPixelSize`](#minimumpixelsize).
 - `add()`, `removeAt()`, `updateAt()`, `clear()` and `replaceAll()` throw, and `handle.ref.movedByMotion` is `true`.
 - `children` given to `handle.update()` are kept but not drawn.
-- The mesh's own `position`, `rotation`, `scale`, `matrix`, `matrixWorld` and `geodetic` are not used.
 - With `pickable`, a pick of a cylinder reports the object's `id` as `featureId`, the object's `properties`, and this mesh's id as `layerId`.
+
+```typescript
+// Each cylinder: 0.3 m in radius and 1.7 m high, standing on its object's position.
+{
+  position: { x: 0, y: 0.85, z: 0 },
+  scale: { x: 0.3, y: 1.7, z: 0.3 },
+  cylinders: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 Once the motion is deleted, or drops this mesh from its `targets`, the mesh draws its `children` again. See [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) for an example.
 

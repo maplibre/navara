@@ -899,11 +899,9 @@ function addMoving(
     meshes.push(points);
     for (const model of group.models) {
       const mesh = view.addMesh<InstancedGltfModelMeshDesc>({
+        scale: { x: model.scale, y: model.scale, z: model.scale },
         gltfModels: {
           url: options.url ?? model.url,
-          motionInstance: {
-            scale: { x: model.scale, y: model.scale, z: model.scale },
-          },
           minimumPixelSize: model.minimumPixelSize,
         },
         pickable: true,

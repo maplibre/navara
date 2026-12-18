@@ -1051,11 +1051,8 @@ describe("CZMLDocument moving packets", () => {
   };
   type MeshConfig = {
     points?: { pixelSize: number };
-    gltfModels?: {
-      url: string;
-      motionInstance: { scale: { x: number; y: number; z: number } };
-      minimumPixelSize: number;
-    };
+    scale?: { x: number; y: number; z: number };
+    gltfModels?: { url: string; minimumPixelSize: number };
     pickable: boolean;
   };
 
@@ -1096,11 +1093,13 @@ describe("CZMLDocument moving packets", () => {
       ([config]) => config as MeshConfig,
     );
     expect(meshConfigs.map((c) => c.points?.pixelSize)).toContain(5);
-    const gltf = meshConfigs.find((c) => c.gltfModels)?.gltfModels;
-    expect(gltf).toEqual({
-      url: new URL("ball.glb", document.baseURI).href,
-      motionInstance: { scale: { x: 2, y: 2, z: 2 } },
-      minimumPixelSize: 3,
+    const gltf = meshConfigs.find((c) => c.gltfModels);
+    expect(gltf).toMatchObject({
+      scale: { x: 2, y: 2, z: 2 },
+      gltfModels: {
+        url: new URL("ball.glb", document.baseURI).href,
+        minimumPixelSize: 3,
+      },
     });
     expect(meshConfigs.every((c) => c.pickable)).toBe(true);
     expect(

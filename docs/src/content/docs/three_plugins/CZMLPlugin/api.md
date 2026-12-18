@@ -159,7 +159,7 @@ if (p) view.setCamera({ lng: p.lng, lat: p.lat, height: 300, heading: p.heading,
 
 **Type:** `readonly MeshHandle[]`
 
-**Description:** The meshes that draw the packets whose position is sampled: for each motion, a [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) mesh and a [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) mesh per glTF. Use them to change how the points and models are drawn, for example `pixelSize`, `castShadow` or `minimumPixelSize`.
+**Description:** The meshes that draw the packets whose position is sampled: for each motion, a [`points`](../../../three_default_descs/mesh-desc/instanced-point-mesh-desc/) mesh and a [`gltfModels`](../../../three_default_descs/mesh-desc/instanced-gltf-model-mesh-desc/) mesh per glTF. Use them to change how the points and models are drawn, for example `pixelSize`, `castShadow`, `minimumPixelSize` or the models' `scale`.
 
 ### play(options)
 

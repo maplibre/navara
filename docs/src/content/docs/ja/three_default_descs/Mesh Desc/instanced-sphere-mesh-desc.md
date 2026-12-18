@@ -129,6 +129,14 @@ import { Color } from "@navaramap/three";
 
 **Default:** `false`
 
+### minimumPixelSize :since[0.3.2]
+
+**Type:** `number | undefined`
+
+**Description:** [モーション](../../motion-desc/about/)がこのメッシュを動かしている間の、画面上の球の直径の最小値（ピクセル）です。これより小さくなる球はオブジェクトの位置を中心に大きく描かれ、遠くからでも見えます。`children` の球には適用されません。
+
+**Default:** `0`
+
 ## インスタンスごとのプロパティ (SphereChildConfig)
 
 各球インスタンスのプロパティを `children` 配列内で指定します。
@@ -181,45 +189,27 @@ import { Color } from "@navaramap/three";
 
 **Default:** `undefined`
 
-## モーション用プロパティ :since[0.3.2]
-
-`spheres` 設定オブジェクト内で指定します。[モーション](../../motion-desc/about/)がこのメッシュを動かしている間だけ使われます（[モーションで動かされている間](#モーションで動かされている間) を参照）。
-
-### motionInstance
-
-**Type:** `SphereChildConfig | undefined`
-
-**Description:** 各オブジェクトに描く球。フィールドは `children` と同じで、`radius` と `color`、そしてオブジェクトの座標系での `position`、`rotation`、`scale`、`matrix`（メートル）です。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。オブジェクト自身の `color` は、ここで指定した `color` より優先されます。
-
-**Default:** `{}`（オブジェクトの位置に既定の球）
-
-**Example:**
-
-```typescript
-{
-  spheres: {
-    motionInstance: { radius: 2.5 },
-  }
-}
-```
-
-### minimumPixelSize
-
-**Type:** `number | undefined`
-
-**Description:** モーションがこのメッシュを動かしている間の、画面上の球の直径の最小値（ピクセル）です。これより小さくなる球はオブジェクトの位置を中心に拡大され、遠くからでも見えます。
-
-**Default:** `0`
-
 ## モーションで動かされている間 :since[0.3.2]
 
 [モーション](../../motion-desc/about/)が `targets` にこのメッシュを含めている間、メッシュは `children` の代わりに、モーションが選んだオブジェクトごとに球を 1 つ、モーションがそのオブジェクトを置く位置に描きます。
 
-- 各球は [`motionInstance`](#motioninstance) で、少なくとも [`minimumPixelSize`](#minimumpixelsize) の大きさで描かれます。共有マテリアルプロパティはそのまま適用されます。
+- メッシュの `geodetic`、`matrix`、`matrixWorld` の代わりに、各オブジェクトの座標系が使われます。この座標系は +Y が上、+Z がオブジェクトの向いている方向、+X がその左です。
+- メッシュの `position`、`rotation`、`scale` は、各球をオブジェクトの座標系の中に置きます（メートル）。`handle.update()` でこれらを更新すると、すべての球が動きます。
+- 球の半径は 1 なので、`scale` が半径（メートル）になります。`children` の `radius` は使われません。
+- 球の色は共有マテリアルの [`color`](#color) で、オブジェクトに `color` があればそれを掛け合わせた色になります（白いマテリアルなら、オブジェクトの色そのものです）。ほかの共有マテリアルプロパティはそのまま適用されます。
+- 遠くからでも球が見えるようにするには、[`minimumPixelSize`](#minimumpixelsize) を指定します。
 - `add()`、`removeAt()`、`updateAt()`、`clear()`、`replaceAll()` は例外を投げ、`handle.ref.movedByMotion` は `true` になります。
 - `handle.update()` で渡した `children` は保持されますが、描かれません。
-- メッシュ自身の `position`、`rotation`、`scale`、`matrix`、`matrixWorld`、`geodetic` は使われません。
 - `pickable` のとき、球のピックはオブジェクトの `id` を `featureId` に、オブジェクトの `properties` を、このメッシュの id を `layerId` に通知します。
+
+```typescript
+// 各球: 半径 2.5 m、中心はオブジェクトの位置の 2.5 m 上
+{
+  position: { x: 0, y: 2.5, z: 0 },
+  scale: { x: 2.5, y: 2.5, z: 2.5 },
+  spheres: { color: new Color().setStyle("#ff6600") },
+}
+```
 
 モーションが削除されるか、`targets` からこのメッシュを外すと、メッシュは再び `children` を描きます。例は [SampledPositionMotionDesc](../../motion-desc/sampled-position-motion-desc/) を参照してください。
 

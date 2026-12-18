@@ -30,11 +30,8 @@ await view.init();
 
 // バスは glTF モデルで描く。
 const buses = view.addMesh<InstancedGltfModelMeshDesc>({
-  gltfModels: {
-    url: "/models/bus.glb",
-    motionInstance: { scale: { x: 1.5, y: 1.5, z: 1.5 } },
-    minimumPixelSize: 24,
-  },
+  scale: { x: 1.5, y: 1.5, z: 1.5 },
+  gltfModels: { url: "/models/bus.glb", minimumPixelSize: 24 },
   pickable: true,
 });
 
