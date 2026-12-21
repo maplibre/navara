@@ -1,5 +1,19 @@
 ## v0.4.0 - 2026-12-21
 
+### ✨ Highlights
+
+- **Objects that move:** a new descriptor kind, [Motion](https://navara.world/docs/three/core/motion/), moves the instances of other meshes along sampled positions on the GPU, such as people and vehicles, skinned glTF models included. Add one with `view.addMotion()`.
+- **Animated styling:** a `FeatureEvaluator` result can carry a [`transition`](https://navara.world/docs/three/api/feature-evaluator/#transition-type), so colors, heights, opacity and more blend on the GPU instead of jumping. It works on polygons, polylines, points, billboards, text and 3D Tiles.
+- **CZML:** [CZMLPlugin](https://navara.world/docs/three_plugins/czmlplugin/) plays CZML documents over time. Part of the format is supported.
+- **Flood and tsunami simulations:** the new package [`@navaramap/three-flood-mesh`](https://navara.world/docs/three_flood_mesh/about/) plays simulation results as a moving water surface, and converts CSV, netCDF and CZML output for it.
+- **Forests and scattered models:** [TreesPlugin](https://navara.world/docs/three_plugins/treesplugin/) and the [`scatter`](https://navara.world/docs/three/material/scatter-material/) material place glTF models over vector tiles. The new package [`@navaramap/scatter-tiles`](https://navara.world/docs/scatter_tiles/about/) builds 3D Tiles and levels of detail for them.
+- **More of 3D Tiles:** implicit tiling, instanced models, multiple contents, feature ID textures and [metadata](https://navara.world/docs/three/source/3d-tiles-source/).
+- **More of MapLibre Style:** sprites, heatmaps, line gradients, line caps, global state, terrain exaggeration, and paint changes that blend with [`setPaintProperty`](https://navara.world/docs/maplibre_style/about/).
+- **Developer tools:** [DevtoolsPlugin](https://navara.world/docs/three_plugins/devtoolsplugin/) shows a profiler, a layer inspector and a camera panel. [MaterialSchemaPlugin](https://navara.world/docs/three_plugins/materialschemaplugin/) and the new package `@navaramap/material-schema` describe layer styles as JSON for a style editor.
+- **Faster depth:** the view renders with a reversed-Z depth buffer by default, so the GPU can skip hidden fragments.
+
+This release has 5 breaking changes, marked **BREAKING** below with what to change. It requires three 0.187.0 or later.
+
 ### 🚀 Features
 
 - *(example)* Add night city use case ([#898](https://github.com/maplibre/navara/pull/898))
