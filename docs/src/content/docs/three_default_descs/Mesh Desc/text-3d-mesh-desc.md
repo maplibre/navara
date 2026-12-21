@@ -614,7 +614,7 @@ view.addMesh<Text3DMeshDesc>({
 The format is detected from the file content, not from the URL.
 
 :::note
-- OTF fonts load, but the holes of their letters render incorrectly with three.js before 0.185. WOFF2 fonts are not supported; use the TTF file of the font.
+- OTF fonts also load. WOFF2 fonts are not supported; use the TTF file of the font.
 - A variable font is drawn in its default style. Use a static font file for a specific weight.
 :::
 

@@ -20,7 +20,7 @@ Under the hood, Navara is a headless GIS core, independent of the rendering engi
 pnpm add @navaramap/three @navaramap/three-default-plugin three postprocessing
 ```
 
-`three` and `postprocessing` are peer dependencies. Most apps also want `@navaramap/three-default-plugin`, which registers the built-in mesh/effect/light Descriptors.
+`three` (0.187.0 or later) and `postprocessing` are peer dependencies. Most apps also want `@navaramap/three-default-plugin`, which registers the built-in mesh/effect/light Descriptors.
 
 ## Quick Start
 
