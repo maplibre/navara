@@ -1071,9 +1071,9 @@ dependencies = [
 
 [[package]]
 name = "getrandom"
-version = "0.4.3"
+version = "0.4.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "300e883d756b2e4ec94e02791f39b04b522276138852cfc41d9fb7e904106099"
+checksum = "5f75376cdd048a779756122d303fbc591883b726d51683b0d6f681990d188f3f"
 dependencies = [
  "cfg-if",
  "js-sys",
@@ -1570,9 +1570,9 @@ checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
 
 [[package]]
 name = "libc"
-version = "0.2.189"
+version = "0.2.192"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3eaf3ede3fee6db1a4c2ee091bf8a8b4dccdc6d17f656fb07896ee72867612f2"
+checksum = "8cccbe505377e09edd634cc071be482879f2a2c6e8503a71693da34dba924308"
 
 [[package]]
 name = "libm"
@@ -1794,7 +1794,7 @@ dependencies = [
  "bevy_ecs",
  "bevy_log",
  "navara_math",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -1843,7 +1843,7 @@ dependencies = [
  "navara_tile_component",
  "navara_window",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
  "smallvec",
@@ -1881,7 +1881,7 @@ dependencies = [
  "navara_math",
  "radians",
  "regex",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
  "url",
 ]
@@ -1898,7 +1898,7 @@ dependencies = [
  "navara_event_store",
  "navara_memory",
  "navara_worker_component",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "url",
 ]
 
@@ -2029,7 +2029,7 @@ dependencies = [
  "proptest",
  "prost",
  "rand",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
 ]
@@ -2084,7 +2084,7 @@ dependencies = [
  "navara_vector_tile",
  "navara_window",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde_json",
 ]
 
@@ -2096,7 +2096,7 @@ dependencies = [
  "geojson",
  "navara_quadtree",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
  "serde_json",
 ]
@@ -2113,7 +2113,7 @@ dependencies = [
  "navara_core",
  "navara_math",
  "radians",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
@@ -2148,7 +2148,7 @@ dependencies = [
  "bevy_log",
  "navara_math",
  "navara_window",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -2209,7 +2209,7 @@ dependencies = [
  "bevy_app",
  "bevy_ecs",
  "navara_buffer_store",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -2271,7 +2271,7 @@ dependencies = [
  "navara_window",
  "navara_worker",
  "prost",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde_json",
 ]
 
@@ -2351,7 +2351,7 @@ version = "0.1.0"
 dependencies = [
  "bevy_ecs",
  "num",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
@@ -2419,7 +2419,7 @@ dependencies = [
  "navara_window",
  "navara_worker",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "url",
 ]
 
@@ -2482,7 +2482,7 @@ dependencies = [
  "navara_tile_component",
  "navara_window",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde_json",
 ]
 
@@ -2563,7 +2563,7 @@ dependencies = [
  "nalgebra",
  "navara_wasm_types",
  "navara_wasm_utils",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "rustybuzz",
  "sdf_glyph_renderer",
  "skrifa",
@@ -2688,7 +2688,7 @@ dependencies = [
  "navara_tile_component",
  "navara_worker_component",
  "proptest",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
  "serde",
 ]
 
@@ -3038,9 +3038,9 @@ dependencies = [
 
 [[package]]
 name = "r-efi"
-version = "6.0.0"
+version = "7.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f8dcc9c7d52a811697d2151c701e0d08956f92b0e24136cf4cf27b57a6a0d9bf"
+checksum = "985ede7b27e96936c369ba18787c9178af0ef38d130792fc88e936242a7071c4"
 
 [[package]]
 name = "radians"
@@ -3053,9 +3053,9 @@ dependencies = [
 
 [[package]]
 name = "rand"
-version = "0.10.4"
+version = "0.10.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "8f6fa277c67e6ea590466f04c3fe82cb509f0864fe470643e5570de9514a9b11"
+checksum = "c3c39e495a89562f371647a166266ac5e2e5e1734a9961edbf41222eab2697d7"
 dependencies = [
  "chacha20",
  "getrandom",
@@ -3252,9 +3252,9 @@ checksum = "08d43f7aa6b08d49f382cde6a7982047c3426db949b1424bc4b7ec9ae12c6ce2"
 
 [[package]]
 name = "rustc-hash"
-version = "2.1.3"
+version = "2.1.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6b1e7f9a428571be2dc5bc0505c13fb6bf936822b894ec87abf8a08a4e51742d"
+checksum = "2af34bff64b5830c0d8e220b4e63492bc310b6abc7a97cd7dd4e28899b98ffbf"
 
 [[package]]
 name = "rustc_version"
@@ -3837,7 +3837,7 @@ checksum = "501a7adf1a4bd9951501e5c66621e972ef8874d787628b7f90e64f936ef7ec0a"
 dependencies = [
  "mutants",
  "proc-macro2",
- "rustc-hash 2.1.3",
+ "rustc-hash 2.1.5",
 ]
 
 [[package]]
