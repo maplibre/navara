@@ -98,7 +98,10 @@ vi.mock("@navaramap/three", async () => {
     onUpdateConfig(updates: Transform) {
       this.setTransform(updates);
     }
-    onDestroy() {}
+    destroyed = false;
+    onDestroy() {
+      this.destroyed = true;
+    }
   }
   return {
     Color: class Color {
@@ -873,4 +876,33 @@ describe("the frames a playing clip asks for", () => {
     desc.update(5350);
     expect(b.position.x).toBeCloseTo(3);
   });
+});
+
+describe("an InstancedGltfModelMeshDesc deleted while its model loads", () => {
+  it.each([
+    ["a skinned model", skinnedModel],
+    ["a model without a skin", model],
+  ])(
+    "leaves %s it loads afterwards out of the shadows, and frees it",
+    async (_, make) => {
+      const m = make();
+      loaded.gltf = m;
+      const ctx = context();
+      const desc = new InstancedGltfModelMeshDesc({} as ThreeView, ctx, {
+        gltfModels: { url: "model.glb" },
+      });
+      const disposed = vi.fn();
+      m.scene.traverse((o) => {
+        if (o instanceof Mesh) {
+          (o.material as Material).addEventListener("dispose", disposed);
+        }
+      });
+      desc.onCreate();
+      desc.onDestroy();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(ctx.applyShadowMaterial).not.toHaveBeenCalled();
+      expect(desc.animationClips).toEqual([]);
+      expect(disposed).toHaveBeenCalled();
+    },
+  );
 });

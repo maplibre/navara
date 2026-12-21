@@ -2,9 +2,13 @@ import ThreeView, {
   Color,
   geodeticToVector3,
   type MeshHandle,
+  type MotionObject,
 } from "@navaramap/three";
 import type {
+  InstancedBoxMeshDesc,
+  InstancedCylinderMeshDesc,
   InstancedGltfModelMeshDesc,
+  InstancedSphereMeshDesc,
   SampledPositionMotionDesc,
   SampledPositionObject,
 } from "@navaramap/three-default-descs";
@@ -27,8 +31,19 @@ const COUNT = Number(params.get("n") ?? 2000);
 const START = Date.UTC(2026, 0, 1, 0, 0, 0);
 const HOUR = 3_600_000;
 const KINDS = ["car", "lantern", "walker"] as const;
-/** The mesh that draws the walkers. */
-const TARGET = params.get("target") ?? "points";
+/** The meshes that can draw the walkers, chosen with `?target=` or the pane. */
+const TARGETS = [
+  "points",
+  "spheres",
+  "boxes",
+  "cylinders",
+  "planes",
+  "skinned",
+  "chunkless",
+] as const;
+type Target = (typeof TARGETS)[number];
+const TARGET: Target =
+  TARGETS.find((t) => t === params.get("target")) ?? "points";
 const CASE = params.get("case");
 const ORANGE = new Color().setStyle("#ff5a36");
 const YELLOW = new Color().setStyle("#ffd400");
@@ -129,9 +144,13 @@ const run = async () => {
     playing: true,
     speed: 60,
     picked: "",
+    target: TARGET,
+    cars: true,
+    lanterns: true,
+    shadows: true,
   };
   const objects = makeObjects();
-  const walkers = addWalkers(view, objects.length);
+  let walkers = addWalkers(view, objects.length, state.target, state.shadows);
   const cars = view.addMesh<InstancedGltfModelMeshDesc>({
     scale: { x: 1.2, y: 1.2, z: 1.2 },
     gltfModels: {
@@ -150,20 +169,32 @@ const run = async () => {
     },
     pickable: true,
   });
+  const isCar = ({ properties }: MotionObject) => properties.kind === "car";
+  const isLantern = ({ properties }: MotionObject) =>
+    properties.kind === "lantern";
+  const isWalker = ({ properties }: MotionObject) =>
+    properties.kind === "walker";
   const handle = view.addMotion<SampledPositionMotionDesc>({
     sampledPositions: { objects, time: state.time },
     targets: [
-      { mesh: cars, filter: ({ properties }) => properties.kind === "car" },
-      {
-        mesh: lanterns,
-        filter: ({ properties }) => properties.kind === "lantern",
-      },
-      {
-        mesh: walkers,
-        filter: ({ properties }) => properties.kind === "walker",
-      },
+      { mesh: cars, filter: isCar },
+      { mesh: lanterns, filter: isLantern },
+      { mesh: walkers, filter: isWalker },
     ],
   });
+  /** Draws the walkers with a new mesh of `state.target`. */
+  const replaceWalkers = () => {
+    const previous = walkers;
+    walkers = addWalkers(view, objects.length, state.target, state.shadows);
+    handle.update({
+      targets: [
+        { mesh: cars, filter: isCar },
+        { mesh: lanterns, filter: isLantern },
+        { mesh: walkers, filter: isWalker },
+      ],
+    });
+    previous.delete();
+  };
 
   view.on("featureClick", (info) => {
     state.picked = info ? String(info.featureId ?? "") : "";
@@ -194,6 +225,45 @@ const run = async () => {
       handle.update({ sampledPositions: { time: state.time } }),
     );
   pane.addBinding(state, "picked", { readonly: true });
+  pane
+    .addBinding(state, "target", {
+      options: Object.fromEntries(TARGETS.map((t) => [t, t])),
+    })
+    .on("change", replaceWalkers);
+  pane.addBinding(state, "cars").on("change", () => {
+    cars.visible = state.cars;
+  });
+  pane.addBinding(state, "lanterns").on("change", () => {
+    lanterns.visible = state.lanterns;
+  });
+  pane.addBinding(state, "shadows").on("change", () => {
+    const castShadow = state.shadows;
+    cars.update({ gltfModels: { castShadow } });
+    lanterns.update({ gltfModels: { castShadow } });
+    // points, planes and chunkless cast no shadow.
+    switch (state.target) {
+      case "spheres":
+        (walkers as MeshHandle<InstancedSphereMeshDesc>).update({
+          spheres: { castShadow },
+        });
+        break;
+      case "boxes":
+        (walkers as MeshHandle<InstancedBoxMeshDesc>).update({
+          boxes: { castShadow },
+        });
+        break;
+      case "cylinders":
+        (walkers as MeshHandle<InstancedCylinderMeshDesc>).update({
+          cylinders: { castShadow },
+        });
+        break;
+      case "skinned":
+        (walkers as MeshHandle<InstancedGltfModelMeshDesc>).update({
+          gltfModels: { castShadow },
+        });
+        break;
+    }
+  });
 
   /** CSS pixel position of object `id` now, for probes. */
   const screenOf = (id: string) => {
@@ -209,7 +279,13 @@ const run = async () => {
     movingObjects: {
       view,
       handle,
-      meshes: { cars, lanterns, walkers },
+      meshes: {
+        cars,
+        lanterns,
+        get walkers() {
+          return walkers;
+        },
+      },
       state,
       START,
       HOUR,
@@ -218,9 +294,14 @@ const run = async () => {
   });
 };
 
-/** The mesh of `?target=` that draws the walkers, out of `count` objects. */
-function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
-  switch (TARGET) {
+/** The mesh of `target` that draws the walkers, out of `count` objects. */
+function addWalkers(
+  view: ThreeView<Descriptions>,
+  count: number,
+  target: Target,
+  castShadow: boolean,
+): MeshHandle {
+  switch (target) {
     case "chunkless":
       return view.addMesh<ChunklessMeshDesc>({
         chunkless: { capacity: count },
@@ -229,7 +310,7 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
       return view.addMesh({
         position: { x: 0, y: 2, z: 0 },
         scale: { x: 2, y: 2, z: 2 },
-        spheres: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
+        spheres: { color: YELLOW, castShadow, minimumPixelSize: 6 },
         pickable: true,
       });
     case "boxes":
@@ -237,14 +318,14 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
         position: { x: 0, y: 1, z: 0 },
         // Longer ahead (+Z), so the heading shows.
         scale: { x: 2, y: 2, z: 6 },
-        boxes: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
+        boxes: { color: YELLOW, castShadow, minimumPixelSize: 6 },
         pickable: true,
       });
     case "cylinders":
       return view.addMesh({
         position: { x: 0, y: 3, z: 0 },
         scale: { x: 1, y: 6, z: 1 },
-        cylinders: { color: YELLOW, castShadow: true, minimumPixelSize: 6 },
+        cylinders: { color: YELLOW, castShadow, minimumPixelSize: 6 },
         pickable: true,
       });
     case "skinned":
@@ -253,7 +334,7 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
         rotation: { x: 0, y: Math.PI, z: 0 },
         gltfModels: {
           url: LOCAL_DATASETS.soldierGLTF.url,
-          castShadow: true,
+          castShadow,
           animationActiveClip: "Walk",
           animationAutoPlay: true,
           motionPhases: Number(params.get("phases") ?? 8),
@@ -268,7 +349,7 @@ function addWalkers(view: ThreeView<Descriptions>, count: number): MeshHandle {
         planes: { color: YELLOW, minimumPixelSize: 6 },
         pickable: true,
       });
-    default:
+    case "points":
       return view.addMesh({
         points: { color: YELLOW, pixelSize: 8 },
         pickable: true,

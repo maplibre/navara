@@ -553,6 +553,10 @@ export class InstancedGltfModelMeshDesc
 
   private async loadModel(url: string, root: Group): Promise<void> {
     let gltf = await this.loader.loadAsync(url);
+    if (this.destroyed) {
+      disposeScene(gltf.scene);
+      return;
+    }
     // three.js's `ImageBitmapLoader` caches the in-flight fetch promise but its
     // terminal `.then` does not return the resolved bitmap (three r184,
     // src/loaders/ImageBitmapLoader.js line 181). When a second
@@ -568,6 +572,10 @@ export class InstancedGltfModelMeshDesc
         gltf = await this.loader.loadAsync(url);
       } finally {
         Cache.enabled = wasEnabled;
+      }
+      if (this.destroyed) {
+        disposeScene(gltf.scene);
+        return;
       }
     }
     this.gltf = gltf;
@@ -1331,4 +1339,14 @@ export class InstancedGltfModelMeshDesc
 
     super.onDestroy();
   }
+}
+
+/** Frees the geometries and materials of a loaded scene nothing draws. */
+function disposeScene(scene: Object3D): void {
+  scene.traverse((o) => {
+    const mesh = o as Mesh;
+    const m = mesh.material as Material | Material[] | undefined;
+    if (m) for (const mat of [m].flat()) mat.dispose();
+    mesh.geometry?.dispose();
+  });
 }
