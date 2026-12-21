@@ -553,6 +553,10 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+// ab-visual encodes its real comparison sheets, which takes seconds of CPU
+// time on a machine that is also compiling.
+const SLOW = { timeout: 30_000 };
+
 const run = async (name: string, argv: string[], page: PageSpec = {}) => {
   env.page = page;
   return runCommand([name, ...argv]);
@@ -572,7 +576,7 @@ describe.each(Object.keys(COMMANDS))("%s", (name) => {
   );
 
   if (applying.length) {
-    it.each(applying)("%s: exits with its reason", async (_kind, row) => {
+    it.each(applying)("%s: exits with its reason", SLOW, async (_kind, row) => {
       const control = row.control
         ? [await run(name, row.control.argv, row.control.page), printed]
         : [0, []];

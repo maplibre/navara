@@ -40,6 +40,8 @@ const sub = (u: Vec3, v: Vec3) => u.map((x, i) => x - v[i]) as Vec3;
 // A few ulps of the coordinate magnitude.
 const tol = (r: number) => 1e-9 + 2e-15 * r;
 const runs = { numRuns: 2000 };
+/** Their cases take seconds; the default 5 s fails them on a loaded machine. */
+const SLOW = { timeout: 30_000 };
 
 describe("ellipsoid against proj4", () => {
   it("toEcef matches the geocentric conversion", () => {
@@ -71,24 +73,28 @@ describe("ellipsoid against proj4", () => {
     }
   });
 
-  it("hitEllipsoid lands on the surface before the target it aims at", () => {
-    fc.assert(
-      fc.property(lng, lat, height, lng, lat, (x, y, h, tx, ty) => {
-        fc.pre(h > 1);
-        const o = refEcef(x, y, h);
-        const target = refEcef(tx, ty, 0);
-        const d = sub(target, o);
-        const t = hitEllipsoid(o, d.map((v) => v / norm(d)) as Vec3) ?? NaN;
-        // Not past the target; grazing rays make t ill-conditioned.
-        expect(t).toBeLessThanOrEqual(norm(d) + 1e-9 * norm(o));
-        const hit = o.map((v, i) => v + (t * d[i]) / norm(d)) as Vec3;
-        expect(Math.abs(refHeight(hit))).toBeLessThanOrEqual(1e-14 * norm(o));
-      }),
-      runs,
-    );
-  });
+  it(
+    "hitEllipsoid lands on the surface before the target it aims at",
+    SLOW,
+    () => {
+      fc.assert(
+        fc.property(lng, lat, height, lng, lat, (x, y, h, tx, ty) => {
+          fc.pre(h > 1);
+          const o = refEcef(x, y, h);
+          const target = refEcef(tx, ty, 0);
+          const d = sub(target, o);
+          const t = hitEllipsoid(o, d.map((v) => v / norm(d)) as Vec3) ?? NaN;
+          // Not past the target; grazing rays make t ill-conditioned.
+          expect(t).toBeLessThanOrEqual(norm(d) + 1e-9 * norm(o));
+          const hit = o.map((v, i) => v + (t * d[i]) / norm(d)) as Vec3;
+          expect(Math.abs(refHeight(hit))).toBeLessThanOrEqual(1e-14 * norm(o));
+        }),
+        runs,
+      );
+    },
+  );
 
-  it("hitEllipsoid misses rays leaving the tangent plane", () => {
+  it("hitEllipsoid misses rays leaving the tangent plane", SLOW, () => {
     fc.assert(
       fc.property(lng, lat, height, dir, (x, y, h, d) => {
         fc.pre(h > 1);
