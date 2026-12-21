@@ -32,7 +32,7 @@
   "peerDependencies": {
     "@navaramap/three": "workspace:*",
     "react": ">=19",
-    "three": ">=0.183.0"
+    "three": ">=0.187.0"
   },
   "devDependencies": {
     "@navaramap/three": "workspace:*",

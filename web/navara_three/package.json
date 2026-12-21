@@ -44,7 +44,7 @@
   },
   "peerDependencies": {
     "postprocessing": ">=6.38.0",
-    "three": ">=0.183.0"
+    "three": ">=0.187.0"
   },
   "dependencies": {
     "@navaramap/core": "workspace:*",
