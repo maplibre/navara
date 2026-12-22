@@ -65,7 +65,11 @@ import {
 } from "three";
 import invariant from "tiny-invariant";
 
-import { Atmosphere, type AtmosphereOptions } from "./atmosphere";
+import {
+  Atmosphere,
+  toAtmosphereDate,
+  type AtmosphereOptions,
+} from "./atmosphere";
 import {
   flushBatchTextureUpdates,
   releaseBatchTransitions,
@@ -1215,6 +1219,10 @@ export default class ThreeView<
 
   constructor(options: Options = {}) {
     super();
+
+    // Before anything is created: a throw leaves the caller no view to dispose.
+    const date = options.atmosphere?.date;
+    if (date != null) toAtmosphereDate(date);
 
     // Patches the global ShaderLib, but the injected source is
     // view-independent (defines carry the layout). Here rather than at module

@@ -125,7 +125,8 @@ export type AtmosphereOptions = {
   stbnUrl?: string;
   /**
    * Time used for calculating sun/moon positions: a `Date`, epoch milliseconds
-   * or a `Temporal` instant. Defaults to the current time.
+   * or a `Temporal` instant. Defaults to the current time. An invalid time
+   * throws a `RangeError`.
    */
   date?: TimeInput;
 };
@@ -143,8 +144,16 @@ export const DEFAULT_ATMOSPHERE_OPTIONS: Required<
 };
 
 // A `Date` is kept as it is, so that reading `date` returns the one that was set.
-const toDate = (time: TimeInput): Date =>
-  time instanceof Date ? time : new Date(toEpochMilliseconds(time));
+// An invalid time is refused here: later it would fail in the frame loop, far from
+// the code that set it.
+export const toAtmosphereDate = (time: TimeInput): Date => {
+  const date =
+    time instanceof Date ? time : new Date(toEpochMilliseconds(time));
+  if (Number.isNaN(date.getTime())) {
+    throw new RangeError("The atmosphere date is not a valid time");
+  }
+  return date;
+};
 
 /**
  * Context for atmosphere rendering.
@@ -235,7 +244,7 @@ export class Atmosphere extends EventHandler<AtmosphereEvents> {
     this.options = {
       ...DEFAULT_ATMOSPHERE_OPTIONS,
       ...options,
-      date: toDate(options.date ?? DEFAULT_ATMOSPHERE_OPTIONS.date),
+      date: toAtmosphereDate(options.date ?? DEFAULT_ATMOSPHERE_OPTIONS.date),
     };
     this._camera = camera;
 
@@ -519,9 +528,10 @@ export class Atmosphere extends EventHandler<AtmosphereEvents> {
    * Sets the date used for calculating sun/moon positions, as a `Date`, epoch
    * milliseconds or a `Temporal` instant. It reads back as a `Date`.
    * Triggers an update to recalculate celestial body directions.
+   * Throws a `RangeError` for an invalid time, and keeps the current date.
    */
   set date(v: TimeInput) {
-    this.options.date = toDate(v);
+    this.options.date = toAtmosphereDate(v);
     this.onUpdate();
   }
 

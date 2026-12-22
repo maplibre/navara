@@ -58,6 +58,8 @@ view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 
 ある場所の現地時刻で指定するには、`Temporal.ZonedDateTime` でタイムゾーンを明示します（[TimeInput](#timeinput) を参照）。 :since[0.4.1]
 
+`NaN` や `new Date("invalid")` のような無効な時刻を代入すると `RangeError` を投げ、日時は変わりません。[`AtmosphereOptions.date`](#atmosphereoptions) に渡した場合は、ビューの作成時に投げます。 :since[0.4.1]
+
 カメラを他の国に移動する場合は、日時を手動で計算し直すのではなく、[`setDateFromCameraAt()`](#setdatefromcameraat) や [`setElevationFromCameraAt()`](#setelevationfromcameraat) を使ってローカル太陽時や太陽高度を保ってください。
 :::
 

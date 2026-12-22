@@ -58,6 +58,8 @@ view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 
 To give the local time of a place, name its timezone with `Temporal.ZonedDateTime` (see [TimeInput](#timeinput)). :since[0.4.1]
 
+An invalid time, such as `NaN` or `new Date("invalid")`, throws a `RangeError` and keeps the current date. As [`AtmosphereOptions.date`](#atmosphereoptions) it throws when the view is created. :since[0.4.1]
+
 When moving the camera to another country, use [`setDateFromCameraAt()`](#setdatefromcameraat) or [`setElevationFromCameraAt()`](#setelevationfromcameraat) to preserve the local solar time or sun elevation instead of recomputing the date manually.
 :::
 

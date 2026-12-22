@@ -419,6 +419,19 @@ describe("Atmosphere.date", () => {
     expect(new Atmosphere({ date: undefined }).date).toBeInstanceOf(Date);
   });
 
+  it.each([
+    ["NaN", NaN],
+    ["an invalid Date", new Date(NaN)],
+    ["milliseconds outside the range of a Date", 8.64e15 + 1],
+  ])("throws for %s and keeps the current date", (_, time) => {
+    const atmosphere = createAtmosphere({ date: UTC });
+    expect(() => {
+      atmosphere.date = time;
+    }).toThrow(RangeError);
+    expect(atmosphere.date).toBe(UTC);
+    expect(() => createAtmosphere({ date: time })).toThrow(RangeError);
+  });
+
   it("rejects a Temporal.PlainDateTime, which names no instant", () => {
     const atmosphere = createAtmosphere();
     expect(() => {
