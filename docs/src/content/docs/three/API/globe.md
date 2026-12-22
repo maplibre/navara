@@ -58,7 +58,7 @@ console.log(view.globe.maxSse);
 
 **Type:** `number`
 
-**Description:** Minimum number of segments per side of each tile's mesh, for tiles drawn without terrain. A tile at a low zoom level covers a large part of the globe, so it is split further when this value is too small to keep the globe's outline round. Larger values add triangles to the many tiles of close views and have a performance impact.
+**Description:** Minimum number of segments per side of each tile's mesh, for tiles drawn without terrain. A tile at a low zoom level covers a large part of the globe, so it is split further when this value is too small to keep the globe's outline round. The split doubles this value until the outline is round, so a value above the default can give slightly fewer segments than the default at the lowest zoom levels: `32` gives 128, 64 and 32 at zoom levels 0 to 2, and `10` gives 160, 80 and 40. Larger values add triangles to the many tiles of close views and have a performance impact.
 
 **Default:** `10`
 
