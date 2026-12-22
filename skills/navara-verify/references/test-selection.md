@@ -104,6 +104,22 @@ Write one when the claim is decided by the driver, not by JS:
   inside `createMesh()` from the view is moved to that shape first
   (navara-usage `references/custom-desc.md`, "Testing a custom mesh's
   shaders without a view").
+- **An internal mesh whose material the view varies** (`TileMesh`): a
+  function of the module builds the material from its options and a
+  `state()` callback, the class only wires it to the view, and the
+  browser test passes the class to `defineMeshShaderCases`
+  (`mesh/tile/tileMaterial.browser.test.ts`). The cases are the programs
+  the view can draw, not the product of every option:
+  - an axis is a value that changes the shader source or a define;
+  - a combination the shader ignores is left out (a Basic material reads
+    no feature flag);
+  - a value that comes from the rest of the view rather than the mesh's
+    own data is an axis too (the sky's env map, a texture unit the color
+    map reserves);
+  - the test lists the feature keys with a type check, so a new key
+    fails `tsc` until the cases cover it;
+  - a count the view computes (texture slots) comes from a function the
+    test calls too, never from a copy in the test.
 - **A numeric property a shader or pass claims**: a precision or margin
   stated in a comment (depth copies, packing, nudges), an encode/decode
   pair, how an attachment blends. Render known inputs into a target, read
