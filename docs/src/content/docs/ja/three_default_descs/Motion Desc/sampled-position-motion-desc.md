@@ -113,9 +113,9 @@ view.on("featureClick", (info) => {
 
 ### time
 
-**Type:** `number | Date | undefined`
+**Type:** `TimeInput | undefined`
 
-**Description:** オブジェクトを表示する時刻。`Date` か Unix エポックからのミリ秒で指定します。時刻の分解能は、標本の期間の長さによらず 1 ミリ秒よりずっと細かくなります。
+**Description:** オブジェクトを表示する時刻。[`TimeInput`](../../../three/api/atmosphere/#timeinput)（`Date`、Unix エポックからのミリ秒、`Temporal` の瞬間）で指定します。時刻の分解能は、標本の期間の長さによらず 1 ミリ秒よりずっと細かくなります。 :since[0.4.1]
 
 **Default:** `objects` を最後に設定した時刻（そのときの `Date.now()`）。ひとりでには進まないので、物体を動かすには `time` を設定してください。
 
@@ -206,7 +206,7 @@ view.on("featureClick", (info) => {
 
 ### getPosition
 
-**Signature:** `getPosition(id: string | number, time?: number | Date): MovingObjectPosition | undefined`
+**Signature:** `getPosition(id: string | number, time?: TimeInput): MovingObjectPosition | undefined`
 
 **Description:** `time`（省略時は表示中の時刻）におけるオブジェクトの位置を `{ lng, lat, height, heading }` で返します。`heading` は北から時計回りの度数です。表示されていない時刻では `undefined` を返します。描画と同じ規則で求めるので、例えばカメラをオブジェクトに追従させるのに使えます。同じ `id` のオブジェクトが複数あるときは、`objects` で最初のオブジェクトの位置を返します。描画とピックは、それぞれのオブジェクトごとに行われます。
 

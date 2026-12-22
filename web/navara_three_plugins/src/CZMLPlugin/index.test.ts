@@ -10,7 +10,8 @@ import { CZMLPlugin } from ".";
 // as runtime values, so stub the module. The Color stub keeps what it was
 // set to, taking linear and sRGB components as the same.
 /* eslint-disable @typescript-eslint/no-extraneous-class */
-vi.mock("@navaramap/three", () => ({
+vi.mock("@navaramap/three", async () => ({
+  ...(await import("../../../navara_core/src/timeInput")),
   default: class ThreeView {},
   Plugin: class Plugin {},
   Color: class Color {
@@ -620,6 +621,20 @@ describe("CZMLDocument.setTime", () => {
     doc.setTime(Date.parse(T2) + 1);
     expect(doc.sample).toBe(2);
     expect(layers[0].evaluate({}, [0]).results[0].extrudedHeight).toBe(50);
+  });
+
+  it("takes a Temporal instant, which refuses to convert to a number", async () => {
+    const { view } = makeFakeView();
+    const doc = await initPlugin(view).load({ data: POLYGONS });
+
+    doc.setTime({
+      epochMilliseconds: Date.parse("2011-03-04T01:00:00+09:00"),
+      valueOf: () => {
+        throw new TypeError("Cannot use valueOf");
+      },
+    });
+
+    expect(doc.sample).toBe(1.5);
   });
 
   it("starts at the start of a clock interval before the first sample, where the playback starts over", async () => {

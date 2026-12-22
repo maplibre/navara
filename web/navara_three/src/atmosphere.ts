@@ -1,4 +1,10 @@
-import { EventHandler, Observed, type XYZ } from "@navaramap/core";
+import {
+  EventHandler,
+  Observed,
+  toEpochMilliseconds,
+  type TimeInput,
+  type XYZ,
+} from "@navaramap/core";
 import { exaggerateTerrainHeight } from "@navaramap/engine";
 import {
   getECIToECEFRotationMatrix,
@@ -117,21 +123,28 @@ export type AtmosphereOptions = {
   atmosphereAssetsUrl?: string | undefined;
   /** URL to load STBN (Spatio-Temporal Blue Noise) textures from. */
   stbnUrl?: string;
-  /** Date used for calculating sun/moon positions. Defaults to current date. */
-  date?: Date;
+  /**
+   * Time used for calculating sun/moon positions: a `Date`, epoch milliseconds
+   * or a `Temporal` instant. Defaults to the current time.
+   */
+  date?: TimeInput;
 };
 
 /**
  * Default values for {@link AtmosphereOptions}.
  */
 export const DEFAULT_ATMOSPHERE_OPTIONS: Required<
-  Omit<AtmosphereOptions, "atmosphereAssetsUrl">
+  Omit<AtmosphereOptions, "atmosphereAssetsUrl" | "date">
 > &
-  Pick<AtmosphereOptions, "atmosphereAssetsUrl"> = {
+  Pick<AtmosphereOptions, "atmosphereAssetsUrl"> & { date: Date } = {
   atmosphereAssetsUrl: undefined,
   stbnUrl: STBN_URL,
   date: new Date(),
 };
+
+// A `Date` is kept as it is, so that reading `date` returns the one that was set.
+const toDate = (time: TimeInput): Date =>
+  time instanceof Date ? time : new Date(toEpochMilliseconds(time));
 
 /**
  * Context for atmosphere rendering.
@@ -197,7 +210,7 @@ export class Atmosphere extends EventHandler<AtmosphereEvents> {
   /**
    * @private
    */
-  private options: AtmosphereOptions;
+  private options: Omit<AtmosphereOptions, "date"> & { date: Date };
 
   /**
    * @private
@@ -219,7 +232,11 @@ export class Atmosphere extends EventHandler<AtmosphereEvents> {
   constructor(options: AtmosphereOptions = {}, camera?: ThreeViewCamera) {
     super();
 
-    this.options = { ...DEFAULT_ATMOSPHERE_OPTIONS, ...options };
+    this.options = {
+      ...DEFAULT_ATMOSPHERE_OPTIONS,
+      ...options,
+      date: toDate(options.date ?? DEFAULT_ATMOSPHERE_OPTIONS.date),
+    };
     this._camera = camera;
 
     this.onUpdate();
@@ -494,16 +511,17 @@ export class Atmosphere extends EventHandler<AtmosphereEvents> {
   /**
    * Gets the current date used for calculating sun/moon positions.
    */
-  get date() {
-    return this.options.date ?? DEFAULT_ATMOSPHERE_OPTIONS.date;
+  get date(): Date {
+    return this.options.date;
   }
 
   /**
-   * Sets the date used for calculating sun/moon positions.
+   * Sets the date used for calculating sun/moon positions, as a `Date`, epoch
+   * milliseconds or a `Temporal` instant. It reads back as a `Date`.
    * Triggers an update to recalculate celestial body directions.
    */
-  set date(v: Date) {
-    this.options.date = v;
+  set date(v: TimeInput) {
+    this.options.date = toDate(v);
     this.onUpdate();
   }
 

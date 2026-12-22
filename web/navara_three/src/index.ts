@@ -370,6 +370,7 @@ export {
 export type { RenderTargetEntry } from "./utils/fixedGpuFootprint";
 
 export { Atmosphere, type AtmosphereOptions } from "./atmosphere";
+export { toEpochMilliseconds, type TimeInput } from "@navaramap/core";
 export type {
   WaterState,
   WaterUniforms,

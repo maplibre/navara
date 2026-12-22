@@ -49,6 +49,7 @@
 import ThreeView, {
   Color,
   Plugin,
+  toEpochMilliseconds,
   type EvaluatedResult,
   type EvaluatedTransition,
   type Layer,
@@ -56,6 +57,7 @@ import ThreeView, {
   type MotionHandle,
   type MotionTargetConfig,
   type Source,
+  type TimeInput,
   type Transition,
   type ViewContext,
 } from "@navaramap/three";
@@ -301,12 +303,12 @@ export class CZMLDocument {
   }
 
   /**
-   * Shows the document as it is at `time`: a `Date`, or milliseconds since
-   * the Unix epoch. A time before the first sample or after the last shows
+   * Shows the document as it is at `time`: a `Date`, milliseconds since the
+   * Unix epoch or a `Temporal` instant. A time before the first sample or after the last shows
    * that sample. A playing document plays on from there.
    */
-  setTime(time: Date | number): void {
-    this.moveTo(Number(time), this.rate);
+  setTime(time: TimeInput): void {
+    this.moveTo(toEpochMilliseconds(time), this.rate);
   }
 
   /**

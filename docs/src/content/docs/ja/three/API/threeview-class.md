@@ -189,7 +189,7 @@ const view = new ThreeView({
 export type AtmosphereOptions = {
   atmosphereAssetsUrl?: string; // 大気アセットファイルの URL
   stbnUrl?: string; // STBNテクスチャの URL
-  date?: Date; // 太陽・月の位置計算に使用する日時
+  date?: TimeInput; // 太陽・月の位置計算に使用する日時
 };
 ```
 

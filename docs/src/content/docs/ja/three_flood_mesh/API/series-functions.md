@@ -101,9 +101,9 @@ const depths = series.times.map(
 
 ## timeToFrame / frameToTime
 
-**型:** `(series: TimeSeriesFloodSeries, time: Date | number) => number` / `(series: TimeSeriesFloodSeries, frame: number) => Date`
+**型:** `(series: TimeSeriesFloodSeries, time: TimeInput) => number` / `(series: TimeSeriesFloodSeries, frame: number) => Date`
 
-**説明:** 時刻（`Date` またはエポックからのミリ秒）と、その時刻を表示する小数のフレームを相互に変換します。前後のフレームの間を補間するので、フレームの間隔が一定でなくても使えます。どちらも最初と最後のフレームの範囲に収め、数でない時刻やフレームには `RangeError` を投げます。
+**説明:** 時刻（[`TimeInput`](../../../three/api/atmosphere/#timeinput)：`Date`、エポックからのミリ秒、`Temporal` の瞬間）と、その時刻を表示する小数のフレームを相互に変換します。前後のフレームの間を補間するので、フレームの間隔が一定でなくても使えます。どちらも最初と最後のフレームの範囲に収め、数でない時刻やフレームには `RangeError` を投げます。 :since[0.4.1]
 
 **例:**
 
