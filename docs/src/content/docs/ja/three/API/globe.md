@@ -58,9 +58,9 @@ console.log(view.globe.maxSse);
 
 **Type:** `number`
 
-**Description:** メッシュテッセレーションのセグメント数。値が大きいほど滑らかな地球表面になりますが、パフォーマンスへの影響があります。
+**Description:** 地形なしで描画されるタイルについて、メッシュの 1 辺を分割する最小の数。低いズームレベルのタイルは地球の広い範囲を覆うため、この値では地球の輪郭が丸く見えない場合に、さらに細かく分割されます。値を大きくすると、近い視点で描画される多数のタイルの三角形が増え、パフォーマンスに影響します。
 
-**Default:** `64`
+**Default:** `10`
 
 :::warning
 このプロパティは初期化時のみ有効です。ThreeView のコンストラクタで設定してください。
@@ -222,7 +222,7 @@ import ThreeView, { Color } from "@navaramap/three";
 const view = new ThreeView({
   // 初期化時のみ設定可能なプロパティ
   maxSse: 1,
-  segments: 64,
+  segments: 32,
   useNormal: true,
   // 実行時に変更可能なプロパティ
   color: new Color().setHex(0x1a1a2e),

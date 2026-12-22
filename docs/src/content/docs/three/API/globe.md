@@ -58,9 +58,9 @@ console.log(view.globe.maxSse);
 
 **Type:** `number`
 
-**Description:** Number of segments for mesh tessellation. Larger values produce a smoother globe surface but have a performance impact.
+**Description:** Minimum number of segments per side of each tile's mesh, for tiles drawn without terrain. A tile at a low zoom level covers a large part of the globe, so it is split further when this value is too small to keep the globe's outline round. Larger values add triangles to the many tiles of close views and have a performance impact.
 
-**Default:** `64`
+**Default:** `10`
 
 :::warning
 This property is only effective at initialization time. Set it in the ThreeView constructor.
@@ -222,7 +222,7 @@ import ThreeView, { Color } from "@navaramap/three";
 const view = new ThreeView({
   // Properties that can only be set at initialization
   maxSse: 1,
-  segments: 64,
+  segments: 32,
   useNormal: true,
   // Properties that can be changed at runtime
   color: new Color().setHex(0x1a1a2e),

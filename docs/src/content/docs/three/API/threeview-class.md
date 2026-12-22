@@ -532,7 +532,7 @@ The SSE multiplier range can also be changed at runtime via [`setSseMultiplierRa
 ```typescript
 type GlobeOptions = {
   maxSse?: number; // Screen space error threshold for LOD calculations (initialization only)
-  segments?: number; // Number of segments for mesh tessellation (initialization only)
+  segments?: number; // Minimum number of segments per side of a tile's mesh (initialization only)
   color?: Color; // Base color of the globe surface
   hideUnderground?: boolean; // Whether to hide underground geometry
   shouldComputeNormalFromVertex?: boolean; // Whether to compute normals from vertex positions (initialization only)
