@@ -1,3 +1,5 @@
+import path from "node:path";
+
 import { playwright } from "@vitest/browser-playwright";
 import { mergeConfig } from "vite";
 import { defineConfig } from "vitest/config";
@@ -17,6 +19,24 @@ export default defineConfig((env) => {
   // The unit tests' settings (jsdom, the exclusion of these files) stay out.
   const { test: _unit, ...base } = viteConfig(env);
   return mergeConfig(base, {
+    resolve: {
+      // A test that draws with @navaramap/three-testing's helpers gets them
+      // from source, on this package's source: a second copy of
+      // @navaramap/three would patch three's ShaderLib a second time.
+      alias: [
+        {
+          find: /^@navaramap\/three$/,
+          replacement: path.resolve(import.meta.dirname, "src/index.ts"),
+        },
+        {
+          find: /^@navaramap\/three-testing\/shaders$/,
+          replacement: path.resolve(
+            import.meta.dirname,
+            "../experimental/navara_three_testing/src/shaderCases.ts",
+          ),
+        },
+      ],
+    },
     // Pre-bundled up front: a dependency found mid-run reloads the page and
     // reruns the tests.
     optimizeDeps: {
