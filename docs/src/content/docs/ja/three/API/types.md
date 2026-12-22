@@ -67,9 +67,9 @@ type XYZ = { x: number; y: number; z: number };
 - `@navaramap/three-flood-mesh` の [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime)
 
 ```typescript
-type TimeInput = Date | number | { readonly epochMilliseconds: number };
+type TimeInput = Date | number | Temporal.Instant | Temporal.ZonedDateTime;
 ```
 
-数値は Unix エポックからのミリ秒です。オブジェクトの形は、[Temporal API](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Temporal) の `Temporal.Instant` と `Temporal.ZonedDateTime` を受け付けます。ブラウザー組み込みのものでも、ポリフィルのものでも使えます。Navara にポリフィルは含まれません。`Temporal.PlainDateTime` はタイムゾーンを持たないため、型エラーになります。先に `toZonedDateTime()` で変換してください。
+数値は Unix エポックからのミリ秒です。`Temporal.Instant` と `Temporal.ZonedDateTime` は [Temporal API](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Temporal) のもので、ブラウザー組み込みのものでも、[`temporal-polyfill`](https://www.npmjs.com/package/temporal-polyfill) のものでも使えます。Navara にポリフィルは含まれません。`TimeInput` のために `tsconfig.json` を設定する必要はありません。ブラウザー組み込みの `Temporal` を自分のコードで使うには、`lib` に `esnext.temporal` を追加してください。`@js-temporal/polyfill` など、型が一致しないポリフィルでは、代わりに `instant.epochMilliseconds` を渡してください。`Temporal.PlainDateTime` はタイムゾーンを持たないため、型エラーになります。先に `toZonedDateTime()` で変換してください。
 
 `toEpochMilliseconds(time)` は、`TimeInput` を Unix エポックからのミリ秒に変換します。時刻を受け取る Descriptor を自作するときなどに使えます。

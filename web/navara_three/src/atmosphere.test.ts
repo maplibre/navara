@@ -435,7 +435,7 @@ describe("Atmosphere.date", () => {
   it("rejects a Temporal.PlainDateTime, which names no instant", () => {
     const atmosphere = createAtmosphere();
     expect(() => {
-      // @ts-expect-error -- it has no epochMilliseconds
+      // @ts-expect-error -- neither a Temporal.Instant nor a ZonedDateTime
       atmosphere.date = ZONED.toPlainDateTime();
     }).toThrow(TypeError);
   });

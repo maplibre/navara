@@ -118,8 +118,10 @@ named exports.
   the material.
 - **A public API that takes a time takes a `TimeInput`, and no published
   package depends on a `Temporal` polyfill.** `TimeInput`
-  (`web/navara_core/src/timeInput.ts`) accepts `Temporal` values by their
-  `epochMilliseconds`, so the app brings its own `Temporal`. Convert at the
+  (`web/navara_core/src/timeInput.ts`) takes its `Temporal` types from
+  `temporal-spec`, which has no code, and the app brings its own `Temporal`.
+  A published package whose type declarations name them lists it in
+  `dependencies`. Convert at the
   entry with `toEpochMilliseconds` and keep a `Date` or Unix ms inside: a
   polyfill adds about 19 KB gzipped and reads date strings many times slower
   than `Date.parse`. Examples and tests may use `temporal-polyfill`.

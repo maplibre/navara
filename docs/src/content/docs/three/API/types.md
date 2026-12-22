@@ -67,9 +67,9 @@ An instant, accepted by:
 - [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime) of `@navaramap/three-flood-mesh`
 
 ```typescript
-type TimeInput = Date | number | { readonly epochMilliseconds: number };
+type TimeInput = Date | number | Temporal.Instant | Temporal.ZonedDateTime;
 ```
 
-A number is milliseconds since the Unix epoch. The object form accepts the `Temporal.Instant` and `Temporal.ZonedDateTime` of the [Temporal API](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal), from the browser or from a polyfill. Navara does not include a polyfill. A `Temporal.PlainDateTime` has no timezone, so it is a type error: convert it with `toZonedDateTime()` first.
+A number is milliseconds since the Unix epoch. `Temporal.Instant` and `Temporal.ZonedDateTime` are those of the [Temporal API](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal), from the browser or from [`temporal-polyfill`](https://www.npmjs.com/package/temporal-polyfill). Navara does not include a polyfill. `TimeInput` needs no setting in your `tsconfig.json`; to use the browser's `Temporal` in your own code, add `esnext.temporal` to `lib`. The types of some polyfills, such as `@js-temporal/polyfill`, do not match: pass `instant.epochMilliseconds` instead. A `Temporal.PlainDateTime` has no timezone, so it is a type error: convert it with `toZonedDateTime()` first.
 
 `toEpochMilliseconds(time)` converts a `TimeInput` to milliseconds since the Unix epoch, for example in a Descriptor of your own that takes a time.

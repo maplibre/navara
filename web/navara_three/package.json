@@ -63,6 +63,7 @@
     "astronomy-engine": "2.1.19",
     "draco3d": "1.5.9",
     "stats.js": "0.17.0",
+    "temporal-spec": "1.0.1",
     "three-stdlib": "2.36.1"
   },
   "devDependencies": {

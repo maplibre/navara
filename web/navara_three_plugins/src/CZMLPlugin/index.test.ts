@@ -1,4 +1,5 @@
 import type { MotionObject } from "@navaramap/three";
+import { Temporal } from "temporal-polyfill";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CZMLPacket } from "./parse";
@@ -627,12 +628,7 @@ describe("CZMLDocument.setTime", () => {
     const { view } = makeFakeView();
     const doc = await initPlugin(view).load({ data: POLYGONS });
 
-    doc.setTime({
-      epochMilliseconds: Date.parse("2011-03-04T01:00:00+09:00"),
-      valueOf: () => {
-        throw new TypeError("Cannot use valueOf");
-      },
-    });
+    doc.setTime(Temporal.Instant.from("2011-03-04T01:00:00+09:00"));
 
     expect(doc.sample).toBe(1.5);
   });

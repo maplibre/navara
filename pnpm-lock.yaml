@@ -304,10 +304,16 @@ importers:
       d3:
         specifier: 7.9.2
         version: 7.9.2
+      temporal-spec:
+        specifier: 1.0.1
+        version: 1.0.1
     devDependencies:
       '@types/d3':
         specifier: 7.4.3
         version: 7.4.3
+      temporal-polyfill:
+        specifier: 1.0.9
+        version: 1.0.9
 
   web/navara_font:
     dependencies:
@@ -480,6 +486,9 @@ importers:
       stats.js:
         specifier: 0.17.0
         version: 0.17.0
+      temporal-spec:
+        specifier: 1.0.1
+        version: 1.0.1
       three-stdlib:
         specifier: 2.36.1
         version: 2.36.1(three@0.187.0)
@@ -687,6 +696,9 @@ importers:
       postprocessing:
         specifier: 6.39.6
         version: 6.39.6(three@0.187.0)
+      temporal-polyfill:
+        specifier: 1.0.9
+        version: 1.0.9
       three:
         specifier: 0.187.0
         version: 0.187.0
@@ -755,6 +767,9 @@ importers:
       sharp:
         specifier: 0.35.6
         version: 0.35.6(@types/node@26.6.12)
+      temporal-polyfill:
+        specifier: 1.0.9
+        version: 1.0.9
       three:
         specifier: 0.187.0
         version: 0.187.0
@@ -795,6 +810,9 @@ importers:
       postprocessing:
         specifier: 6.39.6
         version: 6.39.6(three@0.187.0)
+      temporal-polyfill:
+        specifier: 1.0.9
+        version: 1.0.9
       three:
         specifier: 0.187.0
         version: 0.187.0

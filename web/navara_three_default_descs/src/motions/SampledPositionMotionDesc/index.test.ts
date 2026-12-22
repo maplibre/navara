@@ -1,4 +1,5 @@
 import type { MotionBinding, MotionObject } from "@navaramap/three";
+import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@navaramap/three", async () => {
@@ -81,7 +82,11 @@ describe("SampledPositionMotionDesc times", () => {
       _getMeshes: () => [],
       requestUpdate: () => {},
     };
-    const inputs = [new Date(500), 500, { epochMilliseconds: 500 }];
+    const inputs = [
+      new Date(500),
+      500,
+      Temporal.Instant.fromEpochMilliseconds(500),
+    ];
     const desc = new SampledPositionMotionDesc({} as never, ctx as never, {
       id: "motion",
       sampledPositions: {
