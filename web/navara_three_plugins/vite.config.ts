@@ -24,7 +24,6 @@ export default defineConfig((env) => {
           "@navaramap/three-default-descs",
           "@navaramap/three-default-plugin",
           "postprocessing",
-          "temporal-polyfill/implementation",
           "three",
           "tweakpane",
         ],

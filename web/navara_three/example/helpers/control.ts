@@ -57,7 +57,7 @@ export const addDateControl = (
 
   const apply = (next: Temporal.ZonedDateTime) => {
     dt = next;
-    view.atmosphere.date = toDate(dt);
+    view.atmosphere.date = dt;
   };
   apply(dt);
 

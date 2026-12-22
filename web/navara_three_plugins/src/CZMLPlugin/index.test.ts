@@ -1,7 +1,5 @@
 import type { MotionObject } from "@navaramap/three";
-import { beforeAll, afterEach, describe, expect, it, vi } from "vitest";
-
-import { getTemporal, hasTemporal, loadTemporal } from "../temporal";
+import { afterEach, describe, expect, it, vi } from "vitest";
 
 import type { CZMLPacket } from "./parse";
 
@@ -12,8 +10,8 @@ import { CZMLPlugin } from ".";
 // as runtime values, so stub the module. The Color stub keeps what it was
 // set to, taking linear and sRGB components as the same.
 /* eslint-disable @typescript-eslint/no-extraneous-class */
-vi.mock("../temporal", { spy: true });
-vi.mock("@navaramap/three", () => ({
+vi.mock("@navaramap/three", async () => ({
+  ...(await import("../../../navara_core/src/timeInput")),
   default: class ThreeView {},
   Plugin: class Plugin {},
   Color: class Color {
@@ -160,11 +158,6 @@ function makeFakeView() {
   return { view, layers, sources, meshes, motions };
 }
 
-// Awaited by `view.init()`, which the tests stand in for.
-beforeAll(async () => {
-  await loadTemporal();
-});
-
 function initPlugin(view: unknown) {
   const plugin = new CZMLPlugin();
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -225,45 +218,6 @@ afterEach(() => {
 });
 
 describe("CZMLPlugin.load", () => {
-  it("waits for Temporal in init(), so that load() can read times", async () => {
-    let resolve = () => {};
-    vi.mocked(loadTemporal).mockReturnValueOnce(
-      new Promise((done) => (resolve = () => done(getTemporal()))),
-    );
-    let ready = false;
-    const init = new CZMLPlugin()
-      .init({} as never, {} as never)
-      .then(() => (ready = true));
-    await new Promise((done) => setTimeout(done));
-    expect(ready).toBe(false);
-    resolve();
-    await init;
-    expect(ready).toBe(true);
-  });
-
-  it("starts the view without Temporal, and rejects where a document needs it", async () => {
-    const failed = new Error("chunk not found");
-    vi.mocked(loadTemporal)
-      .mockRejectedValueOnce(failed)
-      .mockRejectedValueOnce(failed);
-    vi.mocked(hasTemporal).mockReturnValueOnce(false);
-    const { view } = makeFakeView();
-    const plugin = new CZMLPlugin();
-    await expect(
-      plugin.init(view as never, {} as never),
-    ).resolves.toBeUndefined();
-    await expect(plugin.load({ data: POLYGONS })).rejects.toBe(failed);
-    await expect(plugin.load({ data: POLYGONS })).resolves.toBeDefined();
-  });
-
-  it("resolves for `data` even when the plugin is disposed right after", async () => {
-    const { view } = makeFakeView();
-    const plugin = initPlugin(view);
-    const loading = plugin.load({ data: POLYGONS });
-    plugin.dispose();
-    await expect(loading).resolves.toBeDefined();
-  });
-
   it("throws before the view is initialized", async () => {
     await expect(new CZMLPlugin().load({ data: POLYGONS })).rejects.toThrow(
       /after view\.init\(\)/,
@@ -667,6 +621,20 @@ describe("CZMLDocument.setTime", () => {
     doc.setTime(Date.parse(T2) + 1);
     expect(doc.sample).toBe(2);
     expect(layers[0].evaluate({}, [0]).results[0].extrudedHeight).toBe(50);
+  });
+
+  it("takes a Temporal instant, which refuses to convert to a number", async () => {
+    const { view } = makeFakeView();
+    const doc = await initPlugin(view).load({ data: POLYGONS });
+
+    doc.setTime({
+      epochMilliseconds: Date.parse("2011-03-04T01:00:00+09:00"),
+      valueOf: () => {
+        throw new TypeError("Cannot use valueOf");
+      },
+    });
+
+    expect(doc.sample).toBe(1.5);
   });
 
   it("starts at the start of a clock interval before the first sample, where the playback starts over", async () => {

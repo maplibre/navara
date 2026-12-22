@@ -7,7 +7,6 @@ import type {
 } from "@navaramap/three";
 import type { WebGLRenderer } from "three";
 
-import { loadTemporal } from "../../temporal";
 import { DevtoolPlugin, type DevtoolPluginOptions } from "../DevtoolPlugin";
 import { formatBytes, formatCount, formatMs, hostOf } from "../util/format";
 import { addGraph } from "../util/graph";
@@ -211,7 +210,7 @@ export class ProfilerPlugin extends DevtoolPlugin {
       .on("click", () => this.startCapture());
     capture
       .addButton({ title: "Download JSON" })
-      .on("click", () => void this.downloadCapture());
+      .on("click", () => this.downloadCapture());
   }
 
   protected onEnable(): void {
@@ -707,18 +706,14 @@ ${rows.join("\n")}
     done?.(this.capture ?? []);
   }
 
-  private async downloadCapture(): Promise<void> {
-    const frames = this.capture;
-    if (!frames || frames.length === 0) return;
-    const { Now } = await loadTemporal();
+  private downloadCapture(): void {
+    if (!this.capture || this.capture.length === 0) return;
     const blob = new Blob(
       [
         JSON.stringify({
-          capturedAt: Now.instant().toString({
-            fractionalSecondDigits: 3,
-          }),
+          capturedAt: new Date().toISOString(),
           gpuTiming: this.passes.gpu.supported,
-          frames,
+          frames: this.capture,
         }),
       ],
       { type: "application/json" },

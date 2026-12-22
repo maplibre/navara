@@ -50,7 +50,6 @@ The call rejects when:
 - two sampled values of the document use different sample times
 - the sample times do not increase
 - the plugin is disposed before a document given by `url` is fetched
-- the browser has no `Temporal` and the polyfill, downloaded only then, cannot be fetched
 
 Returns the [`CZMLDocument`](#czmldocument). The document shows its `clock.currentTime` at first. Without one it shows the start of its [`clock.interval`](#clock), and without an interval its first sample time.
 
@@ -201,10 +200,10 @@ Stops the document at the time it is shown at.
 ### setTime(time)
 
 ```typescript
-setTime(time: Date | number): void
+setTime(time: TimeInput): void
 ```
 
-Shows the document as it is at `time`, given as a `Date` or as milliseconds since the Unix epoch. Values are interpolated linearly between the two samples around `time`. A time before the first sample shows the first sample, and a time after the last shows the last. A packet with an `availability` is hidden outside its interval, and shown at its start and stop times. A playing document plays on from `time`.
+Shows the document as it is at `time`, given as a [`TimeInput`](../../../three/api/atmosphere/#timeinput) :since[0.4.1]: a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. Values are interpolated linearly between the two samples around `time`. A time before the first sample shows the first sample, and a time after the last shows the last. A packet with an `availability` is hidden outside its interval, and shown at its start and stop times. A playing document plays on from `time`.
 
 **Example:**
 

@@ -1,12 +1,6 @@
-import { beforeAll, describe, expect, it } from "vitest";
-
-import { loadTemporal } from "../temporal";
+import { describe, expect, it } from "vitest";
 
 import { parseCZML, type CZMLGroup, type CZMLPacket } from "./parse";
-
-beforeAll(async () => {
-  await loadTemporal();
-});
 
 /** The group as the kind a test expects it to be. */
 function ofKind<K extends CZMLGroup["kind"]>(

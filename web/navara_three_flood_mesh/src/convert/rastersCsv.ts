@@ -1,5 +1,3 @@
-import { Temporal } from "temporal-polyfill";
-
 import { boundsOf, checkGridSize, fitGrid } from "./grid";
 import type { Input } from "./input";
 import { sourcesOf } from "./properties";
@@ -217,7 +215,7 @@ export const readRastersCsv = async (
     cells.forEach((cell, i) => {
       if (seen.has(cell)) {
         throw new Error(
-          `Two rows share the cell at ${group.xs[i]}, ${group.ys[i]} at ${isoOf(t)}.`,
+          `Two rows share the cell at ${group.xs[i]}, ${group.ys[i]} at ${new Date(t * 1000).toISOString()}.`,
         );
       }
       seen.add(cell);
@@ -255,11 +253,6 @@ export const readRastersCsv = async (
     },
   };
 };
-
-const isoOf = (seconds: number) =>
-  Temporal.Instant.fromEpochMilliseconds(Math.trunc(seconds * 1000)).toString({
-    fractionalSecondDigits: 3,
-  });
 
 // The cell is the shortest gap between distinct coordinates.
 const stepOf = (values: number[]) => {

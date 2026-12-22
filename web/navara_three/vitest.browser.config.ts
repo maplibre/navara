@@ -40,7 +40,20 @@ export default defineConfig((env) => {
     // Pre-bundled up front: a dependency found mid-run reloads the page and
     // reruns the tests.
     optimizeDeps: {
-      include: ["three", "postprocessing", "@takram/three-geospatial/shaders"],
+      include: [
+        "three",
+        "three/addons/libs/meshopt_decoder.module.js",
+        "three/addons/loaders/GLTFLoader.js",
+        "three-stdlib",
+        "postprocessing",
+        "@takram/three-atmosphere",
+        "@takram/three-geospatial",
+        "@takram/three-geospatial/shaders",
+        "astronomy-engine",
+        "lodash-es",
+        "stats.js",
+        "tiny-invariant",
+      ],
     },
     test: {
       include: ["src/**/*.browser.test.ts"],

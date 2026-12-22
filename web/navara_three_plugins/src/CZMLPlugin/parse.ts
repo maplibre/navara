@@ -5,8 +5,6 @@
 import type { Anchor } from "@navaramap/three";
 import type { Feature, FeatureCollection } from "geojson";
 
-import { parseIsoTime } from "./time";
-
 /** One CZML packet. Only the fields listed in the plugin's docs are read. */
 export type CZMLPacket = Record<string, unknown>;
 
@@ -332,7 +330,7 @@ function isDrawn(graphic: Record<string, unknown>, name: string): boolean {
 }
 
 function parseTime(value: unknown, name: string): number {
-  const ms = typeof value === "string" ? parseIsoTime(value) : NaN;
+  const ms = typeof value === "string" ? Date.parse(value) : NaN;
   if (Number.isNaN(ms))
     throw new Unsupported(`${name} with a time of this form`);
   return ms;

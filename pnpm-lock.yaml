@@ -718,9 +718,6 @@ importers:
       earcut:
         specifier: 3.2.4
         version: 3.2.4
-      temporal-polyfill:
-        specifier: 1.0.9
-        version: 1.0.9
       zarrita:
         specifier: 0.7.7
         version: 0.7.7
@@ -773,9 +770,6 @@ importers:
       pbf:
         specifier: 5.2.1
         version: 5.2.1
-      temporal-polyfill:
-        specifier: 1.0.9
-        version: 1.0.9
       tweakpane:
         specifier: 4.0.5
         version: 4.0.5

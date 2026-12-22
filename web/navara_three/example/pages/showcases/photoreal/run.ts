@@ -57,24 +57,21 @@ type SceneDate = {
 };
 
 const resolveSceneDate = ({
-  timezone,
   year,
   month,
   day,
   hour,
-  minute = 0,
-}: SceneDate): Date => {
-  const now = Temporal.Now.plainDateISO(timezone);
-  const date = Temporal.PlainDate.from({
-    year: year ?? now.year,
-    month: month ?? now.month,
-    day: day ?? now.day,
-  });
-  const time = date.toZonedDateTime({
-    timeZone: timezone,
-    plainTime: { hour, minute },
-  });
-  return new Date(time.epochMilliseconds);
+  minute,
+  timezone,
+}: SceneDate): Temporal.ZonedDateTime => {
+  const today = Temporal.Now.plainDateISO(timezone);
+  return Temporal.PlainDateTime.from({
+    year: year ?? today.year,
+    month: month ?? today.month,
+    day: day ?? today.day,
+    hour,
+    minute,
+  }).toZonedDateTime(timezone);
 };
 
 type Scene = {

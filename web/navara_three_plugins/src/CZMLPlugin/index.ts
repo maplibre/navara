@@ -49,6 +49,7 @@
 import ThreeView, {
   Color,
   Plugin,
+  toEpochMilliseconds,
   type EvaluatedResult,
   type EvaluatedTransition,
   type Layer,
@@ -56,6 +57,7 @@ import ThreeView, {
   type MotionHandle,
   type MotionTargetConfig,
   type Source,
+  type TimeInput,
   type Transition,
   type ViewContext,
 } from "@navaramap/three";
@@ -66,8 +68,6 @@ import type {
   SampledPositionObject,
 } from "@navaramap/three-default-descs";
 import type { DefaultDescriptions } from "@navaramap/three-default-plugin";
-
-import { hasTemporal, loadTemporal } from "../temporal";
 
 import {
   parseCZML,
@@ -303,12 +303,12 @@ export class CZMLDocument {
   }
 
   /**
-   * Shows the document as it is at `time`: a `Date`, or milliseconds since
-   * the Unix epoch. A time before the first sample or after the last shows
+   * Shows the document as it is at `time`: a `Date`, milliseconds since the
+   * Unix epoch or a `Temporal` instant. A time before the first sample or after the last shows
    * that sample. A playing document plays on from there.
    */
-  setTime(time: Date | number): void {
-    this.moveTo(Number(time), this.rate);
+  setTime(time: TimeInput): void {
+    this.moveTo(toEpochMilliseconds(time), this.rate);
   }
 
   /**
@@ -948,9 +948,6 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
 
   async init(view: View, _ctx: ViewContext): Promise<void> {
     this.view = view;
-    // A failed download must not stop the view from starting: load() tries
-    // again and rejects.
-    await loadTemporal().catch(() => undefined);
   }
 
   /**
@@ -959,9 +956,8 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
    * against the page for `data`.
    *
    * Must be called after `view.init()`. Rejects when the document cannot be
-   * fetched, when its sampled values do not share their sample times, when the
-   * plugin is disposed before the document arrives, or when a browser without
-   * `Temporal` cannot download its polyfill.
+   * fetched, when its sampled values do not share their sample times, or when
+   * the plugin is disposed before the document arrives.
    */
   async load(options: CZMLLoadOptions): Promise<CZMLDocument> {
     const view = this.view;
@@ -970,7 +966,6 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
     }
     const packets =
       "url" in options ? await this.fetchPackets(options.url) : options.data;
-    if (!hasTemporal()) await loadTemporal();
     if (this.view !== view) {
       throw new Error("CZMLPlugin: disposed while loading the document.");
     }

@@ -2,9 +2,11 @@
  * The example helpers set a wall-clock time in the zone they are given,
  * whatever the zone of the machine and across daylight saving time.
  */
-import type ThreeView from "@navaramap/three";
+import type { default as ThreeView, TimeInput } from "@navaramap/three";
 import type { Pane } from "tweakpane";
 import { describe, expect, it } from "vitest";
+
+import { toEpochMilliseconds } from "../../../navara_core/src/timeInput";
 
 import { addDateControl, atZoneDate, atZoneTime } from "./control";
 
@@ -59,7 +61,17 @@ describe("addDateControl", () => {
         },
       }),
     };
-    const view = { atmosphere: { date: new Date(0) } };
+    const atmosphere = {
+      _date: new Date(0),
+      get date(): Date {
+        return this._date;
+      },
+      // Reads back as a `Date`, as `Atmosphere` does.
+      set date(time: TimeInput) {
+        this._date = new Date(toEpochMilliseconds(time));
+      },
+    };
+    const view = { atmosphere };
     addDateControl(
       view as unknown as ThreeView,
       { addFolder: () => folder } as unknown as Pane,

@@ -42,7 +42,6 @@ export default defineConfig((env) => {
           "@zarrita/storage",
           "delaunator",
           "earcut",
-          "temporal-polyfill",
           // A dependency; a browser shares the instance `ThreeView` inits.
           "@navaramap/engine-api",
         ],

@@ -39,12 +39,7 @@ describe("the browser entry", () => {
   it("reaches no Node module or converter", () => {
     const { files, packages } = reach("index.ts");
     expect(files.filter((file) => file.includes("/convert/"))).toEqual([]);
-    expect(packages).toEqual([
-      "@navaramap/three",
-      "temporal-polyfill",
-      "three",
-      "zarrita",
-    ]);
+    expect(packages).toEqual(["@navaramap/three", "three", "zarrita"]);
   });
 });
 
