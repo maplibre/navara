@@ -140,7 +140,7 @@ cargo fmt --all --check
 
 [tasks.lint-rust]
 script = ['''
-cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings -W clippy::ignore_without_reason
 ''']
 
 

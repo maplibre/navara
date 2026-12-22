@@ -5,15 +5,11 @@
 //   node scripts/check-harness.mjs [--base <ref>] [--all]
 //
 // Repository-wide checks:
-//   oracle-independent    an oracle or expectation model does not import the
-//                         code it checks: an oracle no `@navaramap/` package
-//                         but three-testing (an import, re-export,
-//                         side-effect or dynamic import, or require), an
-//                         expectation model no `crate::` or `super::super`
-//                         path and no path into a crate of the workspace,
-//                         in a `use` or inline, a TS model (`*.model.ts`)
-//                         nothing but `fast-check` and other TS models.
-//                         Opt out per path root with
+//   oracle-independent    an expectation model does not reach the code it
+//                         checks: no `crate::` or `super::super` path and no
+//                         path into a crate of the workspace, in a `use` or
+//                         inline (ESLint checks the imports of a TS oracle
+//                         and a TS model). Opt out per path root with
 //                         a comment line `oracle-independent: <root>[,
 //                         <root>...]: <why>` in the file
 //   oracle-has-reference  every module of an oracle directory is compared
@@ -39,7 +35,8 @@
 //                         `ref:`) and holds three words or more
 //   skip-has-reason       an added `ignore` attribute (`#[ignore]`,
 //                         `#[ignore = ""]`, inside `cfg_attr`) gives a
-//                         reason, and TS tests use `it.fails` instead of
+//                         reason, also in code under a `cfg` that Clippy
+//                         never compiles, and TS tests use `it.fails` instead of
 //                         `.skip` or `.fixme` (in any chain, `.skip.each`
 //                         included); a conditional skip
 //                         (`test.skip(<condition>, "<why>")`) passes
@@ -89,10 +86,6 @@ const SELF = new Set([
 // Directories whose modules are oracles: test-side reimplementations of a
 // standard that the engine's output is compared with.
 const ORACLE_DIRS = ["web/experimental/navara_three_testing/src/node"];
-// Engine packages an oracle must not import: `from`, a side-effect or dynamic
-// `import`, or `require`, across lines.
-const ENGINE_IMPORT =
-  /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["'](@navaramap\/(?!three-testing["'/])[^"']+)["']/g;
 /** A line that is a comment (`//`, or a block comment's `*` line). */
 const COMMENT_LINE = /^\s*(\/\/|\*)/;
 
@@ -242,18 +235,6 @@ for (const dir of ORACLE_DIRS) {
   oracleModules += modules.length;
   for (const f of modules) {
     const text = read(f);
-    const lines = text.split("\n");
-    const optOut = independenceOptOuts(text);
-    for (const m of text.matchAll(ENGINE_IMPORT)) {
-      const line = lineAt(text, m.index);
-      if (COMMENT_LINE.test(lines[line - 1])) continue;
-      if (optOut.has(m[1].split("/").slice(0, 2).join("/"))) continue;
-      fail(
-        "oracle-independent",
-        `${f}:${line}`,
-        `imports ${m[1]}, the code the oracle checks`,
-      );
-    }
     const reference = f.replace(/\.ts$/, ".reference.test.ts");
     if (
       !tracked.includes(reference) &&
@@ -296,29 +277,6 @@ for (const f of models) {
       "oracle-independent",
       `${f}:${lineAt(text, m.index)}`,
       `the expectation model reaches the implementation through \`${m[0].replace(/\s*::\s*/g, "::")}\`: compute it in the model, or add an \`oracle-independent: ${root}: <why>\` comment line`,
-    );
-  }
-}
-
-// A TS model imports only fast-check and other TS models, so it cannot
-// reach the code it checks; an import of types is an import too.
-const tsModels = tracked.filter(isTsModel);
-const MODEL_IMPORT = /(?:\bfrom|\bimport|\brequire)\s*\(?\s*["']([^"']+)["']/g;
-const allowedInModel = (spec) =>
-  spec === "fast-check" ||
-  /^\.\.?\/(?:[^"']*\/)?[^/"']+\.model(?:\.ts)?$/.test(spec);
-for (const f of tsModels) {
-  const text = read(f);
-  const lines = text.split("\n");
-  const optOut = independenceOptOuts(text);
-  for (const m of text.matchAll(MODEL_IMPORT)) {
-    const line = lineAt(text, m.index);
-    if (COMMENT_LINE.test(lines[line - 1])) continue;
-    if (allowedInModel(m[1]) || optOut.has(m[1])) continue;
-    fail(
-      "oracle-independent",
-      `${f}:${line}`,
-      `the model imports ${m[1]}: compute it in the model (it may import fast-check and other *.model.ts files), or add an \`oracle-independent: ${m[1]}: <why>\` comment line`,
     );
   }
 }
@@ -1188,7 +1146,7 @@ const scope = from
   : all
     ? "all files"
     : "repository-wide only";
-const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${tsModels.length} TS models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
+const counts = `${sources.length} source files, ${oracleModules} oracle modules, ${models.length} expectation models, ${changed.length} files under the change checks, ${specTests} tests under spec-header, ${floorFiles} test files under test-floor${from ? `, ${altered.size} existing tests changed` : ""}`;
 console.log(
   failures.length === 0
     ? `harness checks passed (${scope}; ${counts})`

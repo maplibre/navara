@@ -4,34 +4,20 @@
 // grouped by check, each with the test that caught it:
 //
 // oracle-independent
-//   an engine import or `use super::super` allowed
-//                                              oracle-independent rejects ...
-//   an @navaramap/three-testing import, or `use super::` in an expectation
-//     model, flagged                           passes a repository that ...
-//   side-effect, dynamic (across lines) or `require` imports not read, a
-//     package whose name starts with three-testing exempted, a
-//     commented-out import flagged             oracle-independent reads every
-//                                              import form of an oracle ...
+//   `use super::super` allowed                 oracle-independent rejects an
+//                                              implementation path ...
+//   `use super::` in an expectation model flagged
+//                                              passes a repository that ...
 //   the model not masked (a comment or string flagged), a hyphen kept in a
 //     crate name, `crate::`, `super::super`, a workspace crate or
 //     `extern crate` not read, a path segment named like a crate flagged
 //                                              oracle-independent reads every
 //                                              path into the implementation ...
-//   the opt-out ignored in an oracle or a model, read across lines, or
-//     accepted without a reason                oracle-independent takes an
+//   the opt-out ignored, read across lines, or accepted without a reason
+//                                              oracle-independent takes an
 //                                              opt-out per path root ...
 //   no crate name accepted                     exits 2 when there is no crate
 //                                              name to check
-//   a TS model's import, type import, re-export, dynamic import or require
-//     of the implementation accepted, an import of a `.model.mjs` file
-//     accepted                                 oracle-independent rejects an
-//                                              engine import
-//   fast-check, a model by `./b.model` or `../c/c.model.ts`, or a
-//     commented-out import flagged in a TS model
-//                                              passes a repository that ...
-//   the opt-out ignored in a TS model, accepted without a reason, or not
-//     read for a specifier with a dot          oracle-independent takes an
-//                                              opt-out per path root ...
 // oracle-has-reference
 //   index.ts or a test helper taken as an oracle module, the reference test
 //     ignored, the opt-out ignored, oracle modules not counted
@@ -248,11 +234,6 @@ test("passes a repository that follows the conventions, near misses included", (
     [`${ORACLES}/index.ts`]: 'export * from "./decoder";\n',
     [`${ORACLES}/decoder.test-helper.ts`]: "export {};\n",
     "crates/m/src/expectation.rs": "use super::Model;\npub struct M;\n",
-    // A TS model may import fast-check and other TS models, also by
-    // `.model.ts`, and mention another import in a comment.
-    "src/testing/a.model.ts":
-      'import fc from "fast-check";\nimport { b } from "./b.model";\nimport type { C } from "../c/c.model.ts";\n// import { d } from "../d";\n',
-    "src/testing/b.model.ts": "export const b = 1;\n",
     // The script's own tests hold the patterns as data.
     "scripts/check-harness.test.mjs": readFileSync(
       join(dirname(SCRIPT), "check-harness.test.mjs"),
@@ -264,7 +245,7 @@ test("passes a repository that follows the conventions, near misses included", (
   // Counts guard against a pass that checked nothing.
   assert.match(
     out,
-    /12 source files, 3 oracle modules, 1 expectation models, 2 TS models, 12 files under the change checks, 1 tests under spec-header/,
+    /10 source files, 3 oracle modules, 1 expectation models, 10 files under the change checks, 1 tests under spec-header/,
   );
 });
 
@@ -279,29 +260,12 @@ test("oracle-has-reference needs a reference test or a stated reason", () => {
   assert.match(out, /^oracle-has-reference .*bare\.ts/m);
 });
 
-test("oracle-independent rejects an engine import", () => {
+test("oracle-independent rejects an implementation path in an expectation model", () => {
   const { root } = repo({
-    [`${ORACLES}/decoder.ts`]:
-      '// reference: none, test.\nimport { a } from "@navaramap/three";\n',
     "crates/x/src/expectation.rs": "use crate::system::run;\n",
     "crates/y/src/expectation.rs": "  use super::super::Coords;\n",
-    "src/x.model.ts": [
-      'import { run } from "../system";',
-      'import type { Desc } from "./desc";',
-      'export { Mesh } from "@navaramap/three";',
-      'const m = await import("./model");',
-      'const f = require("fast-check/lib");',
-      'import "./setup.model.mjs";',
-    ].join("\n"),
   });
   const { out } = run(root);
-  for (const line of [1, 2, 3, 4, 5, 6])
-    assert.match(
-      out,
-      new RegExp(`^oracle-independent src/x\\.model\\.ts:${line} `, "m"),
-      String(line),
-    );
-  assert.match(out, /^oracle-independent .*decoder\.ts:2/m);
   assert.match(out, /^oracle-independent crates\/x\/src\/expectation\.rs:1/m);
   assert.match(out, /^oracle-independent crates\/y\/src\/expectation\.rs:1/m);
 });
@@ -320,15 +284,15 @@ test("spec-header needs a doc comment, or a ref for a standard", () => {
   assert.doesNotMatch(out, /run\.rs/);
 });
 
-test("skip-has-reason rejects a bare ignore and a TS skip, not prose", () => {
+test("skip-has-reason rejects a bare ignore in code Clippy never compiles, and a TS skip, not prose", () => {
   const { root } = repo({
     "a.rs":
-      '#[ignore]\nfn t() {}\n#[ignore = "bug: x"]\nfn u() {}\n//! remove its `#[ignore]`\n',
+      '#![cfg(target_arch = "wasm32")]\n#[ignore]\nfn t() {}\n#[ignore = "bug: x"]\nfn u() {}\n//! remove its `#[ignore]`\n',
     "b.test.ts": "it.skip('x', () => {});\n",
   });
   const { out } = run(root);
-  assert.match(out, /^skip-has-reason a\.rs:1 /m);
-  assert.doesNotMatch(out, /a\.rs:[35] /);
+  assert.match(out, /^skip-has-reason a\.rs:2 /m);
+  assert.doesNotMatch(out, /a\.rs:[146] /);
   assert.match(out, /^skip-has-reason b\.test\.ts:1 /m);
 });
 
@@ -774,33 +738,6 @@ test("test-floor does not count its own test, so a change to it alone passes", (
   assert.match(r.out, /^test-floor: the change touches no TS test but check-harness's own/m);
 });
 
-test("oracle-independent reads every import form of an oracle, not a commented-out one", () => {
-  const { root } = repo({
-    [`${ORACLES}/decoder.ts`]: [
-      "// reference: none, test.",
-      'import "@navaramap/core";', // 2: side effect
-      "const m = await import(", // 3: dynamic, across lines
-      '  "@navaramap/three"',
-      ");",
-      'const r = require("@navaramap/engine");', // 6
-      'export { x } from "@navaramap/three/sub";', // 7
-      "import {", // 8: across lines
-      "  a,",
-      '} from "@navaramap/engine-api";', // 10
-      '// import { b } from "@navaramap/three";', // 11: commented out
-      ' * import("@navaramap/three") in a JSDoc example', // 12
-      'import { probe } from "@navaramap/three-testing";', // 13: its own package
-      'import { t } from "@navaramap/three-testing/node";', // 14
-      'import { u } from "@navaramap/three-testingx";', // 15: another package
-    ].join("\n"),
-  });
-  const { status, out } = run(root);
-  assert.equal(status, 1, out);
-  for (const line of [2, 3, 6, 7, 10, 15])
-    assert.match(out, new RegExp(`^oracle-independent \\S+decoder\\.ts:${line} `, "m"), String(line));
-  assert.equal(out.match(/^oracle-independent /gm).length, 6, out);
-});
-
 test("oracle-independent reads every path into the implementation from an expectation model", () => {
   const { root } = repo({
     "crates/o/Cargo.toml": '[package] # the other crate\nversion = "0.1.0"\nname = "navara-other"\n',
@@ -837,21 +774,11 @@ test("oracle-independent takes an opt-out per path root, only with its reason", 
       "/// oracle-independent: super:",
       "use super::super::Coords;",
     ].join("\n"),
-    [`${ORACLES}/decoder.ts`]:
-      '// reference: none, test.\n// oracle-independent: @navaramap/core: compares with its constant\nimport { R } from "@navaramap/core";\nimport { a } from "@navaramap/three";\n',
-    "src/x.model.ts": [
-      "// oracle-independent: ./units: the units are the input's",
-      'import { M } from "./units";',
-      "// oracle-independent: ./other:",
-      'import { O } from "./other";',
-    ].join("\n"),
   });
   const { status, out } = run(root);
   assert.equal(status, 1, out);
   assert.match(out, /^oracle-independent crates\/m\/src\/expectation\.rs:5 /m);
-  assert.match(out, /^oracle-independent \S+decoder\.ts:4 /m);
-  assert.match(out, /^oracle-independent src\/x\.model\.ts:4 /m);
-  assert.equal(out.match(/^oracle-independent /gm).length, 3, out);
+  assert.equal(out.match(/^oracle-independent /gm).length, 1, out);
 });
 
 test("skip-has-reason reads every form of an ignore attribute, not one in a comment or a string", () => {
@@ -861,7 +788,7 @@ test("skip-has-reason reads every form of an ignore attribute, not one in a comm
       '#[ignore="  "]', // 2
       "#[ cfg_attr(miri, ignore) ]", // 3
       '#[cfg_attr(miri, ignore = "")]', // 4
-      "#[test] #[ignore] fn t() {}", // 5: after another attribute
+      "#[test] #[ignore] fn t() {}", // 5: bare, also Clippy's, which skips code under an off `cfg`
       "#[ignore =", // 6: across lines
       '    ""]',
       "#[ignore(slow)]", // 8: no reason it can read
