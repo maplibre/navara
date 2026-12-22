@@ -315,9 +315,6 @@ fn explore(
             };
             let reach =
                 run_case(scene, budget, masked, start, &steps).map_err(TestCaseError::fail)?;
-            if b3dm && matches!(steps.last(), Some(Step::WaitWithoutModel(_))) {
-                eprintln!("TMPDBG aur={add_under_replace} vol={volume:?} b={budget} start={start:?} past={} tail={:?} prev={:?}", reach.flags()[22], &steps[steps.len()-3..], &steps[steps.len().saturating_sub(6)..steps.len()-3]);
-            }
             let mut counts = cases_reaching.get();
             for (count, reached) in counts.iter_mut().zip(reach.flags()) {
                 *count += usize::from(reached);
