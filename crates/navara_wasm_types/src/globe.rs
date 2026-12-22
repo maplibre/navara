@@ -12,7 +12,8 @@ pub struct Globe {
     #[wasm_bindgen(js_name = maxSse)]
     pub max_sse: f32,
 
-    /// Number of segments for mesh tessellation. Initialization only.
+    /// Fewest segments per side of a flat tile's mesh; a low-zoom tile gets
+    /// more. Initialization only.
     pub segments: f32,
 
     /// Base color for the globe surface (RGB as u32).
