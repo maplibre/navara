@@ -83,6 +83,8 @@ view.addMesh<MarchingCubesDesc>({
 
 `InstancedMeshDesc` adds `add/removeAt/updateAt/clear/replaceAll/count` for per-instance management. Meshes can override `getPassKey()` to choose which scene/pass they render in.
 
+A descriptor that attaches materials after `createMesh()` returned (a model it loads, or loads again when its URL changes) calls `this.applyLit()` once they are under `raw`: the base class applies `lit` at creation and on `update({ lit })` only.
+
 **Objects that move over time** (people, vehicles, aircraft with timed positions): add a motion instead of updating instances per frame. A motion (`view.addMotion`, the fourth descriptor kind) moves the instances of the meshes in its `targets` and draws nothing itself; the built-in `sampledPositions` takes `objects: [{ id, times (Unix ms), positions (lng, lat, h per sample), availability?, properties?, color? }]` and moves every target with `handle.update({ sampledPositions: { time } })`, O(1) on the CPU per frame. Samples are joined linearly in ECEF; outside the samples and `availability` an object is hidden. `handle.ref.getPosition(id, time?)` gives the same position on the CPU (camera follow).
 
 ```typescript

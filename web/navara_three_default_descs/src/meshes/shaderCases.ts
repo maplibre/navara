@@ -19,6 +19,7 @@ import { AxesHelperDesc, createAxesHelper } from "./AxesHelperDesc";
 import { BoxMeshDesc, createBoxMesh } from "./BoxMeshDesc";
 import { createCylinderMesh, CylinderMeshDesc } from "./CylinderMeshDesc";
 import { createGlowGlobeMesh, GlowGlobeMeshDesc } from "./GlowGlobeMeshDesc";
+import { gltfModel, instancedGltfModels } from "./gltf/gltfShaderCases";
 import {
   createInstancedBoxes,
   InstancedBoxMeshDesc,
@@ -620,4 +621,6 @@ export const MESH_SHADER_CASES = [
   instancedSpheres,
   instancedCylinders,
   instancedPlanes,
+  gltfModel,
+  instancedGltfModels,
 ] as MeshShaderCases<unknown>[];

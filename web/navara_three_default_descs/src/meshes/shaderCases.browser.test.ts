@@ -47,17 +47,25 @@ import * as meshes from ".";
 //   (2026-12-18): the 6 glow globe draws, or the 6 sky box draws, fail;
 // - an undeclared identifier in the picking code PickableInstancedMeshWrapper
 //   adds (2026-12-18): the 96 pickable instanced box, sphere, cylinder and
-//   plane draws fail, and no other.
+//   plane draws fail, and no other;
+// - an undeclared identifier in project_vertex_rte_model.glsl (2026-12-22),
+//   in its USE_INSTANCING branch: the 180 instanced glTF draws without a skin
+//   fail; in its other branch: the 180 GLTFModelDesc draws and the 18
+//   skinned instanced ones fail; in the world position modelRte.ts writes:
+//   the 36 transmissive glTF draws fail; and no other;
+// - the guard against patching a material twice taken out of modelRte.ts:
+//   the 18 GLTFModelDesc draws of two meshes sharing a material fail;
+// - the morph influences not handed to the instances (instancedModel.ts):
+//   the 18 instanced draws with a morph target fail;
+// - an undeclared identifier under USE_INSTANCING_COLOR in the shader
+//   modelRte.ts writes: the 18 instanced glTF draws with instance colors
+//   fail, and no other.
 
 /**
  * The mesh descriptors without shader cases yet, each with the reason: the
  * coverage test below fails on a descriptor in neither list.
  */
 const NOT_COVERED: Record<string, string> = {
-  GLTFModelDesc:
-    "builds its materials after a load: moves in a later PR, with a glTF fixture",
-  InstancedGltfModelMeshDesc:
-    "builds its materials after a load: moves in a later PR, with a glTF fixture",
   InstancedPointMeshDesc:
     "an enhancer's shader: material/enhancer/shaderCompile.browser.test.ts in @navaramap/three; its descriptor, whose shaders differ mostly by the motion it binds, moves with the motion descriptors",
   PolygonMeshDesc:

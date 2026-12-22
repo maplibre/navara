@@ -3,26 +3,17 @@ import {
   Color,
   MeshDesc,
   PickableMultiInstancedMeshWrapper,
-  createReplacer,
-  encodePositionRTE,
-  setupRTEBeforeRender,
-  RTE_ONE_UNIFORM,
   type MeshConfig,
   type MotionBinding,
   type MotionTarget,
   type MeshUpdate,
   type PassKey,
-  type RTEUserData,
   type ViewContext,
   createGltfLoader,
 } from "@navaramap/three";
-import ProjectVertexRteModel from "@shaders/glsl/chunks/project_vertex_rte_model.glsl";
-import RteUniformParsVertex from "@shaders/glsl/chunks/rte_uniform_pars_vertex.glsl";
 import {
-  BufferGeometry,
   Cache,
   Color as ThreeColor,
-  Euler,
   Group,
   InstancedMesh,
   Material,
@@ -30,14 +21,11 @@ import {
   Mesh,
   Object3D,
   Quaternion,
-  ShaderChunk,
   SkinnedMesh,
   Texture,
   Vector3,
-  type NormalBufferAttributes,
 } from "three";
 import type { GLTF } from "three/examples/jsm/loaders/GLTFLoader.js";
-import { clone as cloneSkinned } from "three/examples/jsm/utils/SkeletonUtils.js";
 import invariant from "tiny-invariant";
 
 import {
@@ -48,20 +36,24 @@ import {
   stopClip,
   type ClipPlayer,
 } from "./gltf/clipPlayer";
+import { disposeModel } from "./gltf/disposeModel";
+import {
+  applyTransformToObject,
+  composeInstanceTransform,
+  createInstances,
+  createSkinnedInstance,
+  createSubMeshes,
+  hasSkinnedMesh,
+  modelMaterials,
+  patchSceneForModelRTE,
+  writeInstanceAt,
+  type ModelChildConfig,
+  type SubMesh,
+} from "./gltf/instancedModel";
+import { createModelRTE, setModelRTEPosition } from "./gltf/modelRte";
 import { MotionPhases } from "./gltf/motionPhases";
 
-/**
- * Per-instance configuration for a single model instance.
- * Represents one full model; the transform is applied to every sub-mesh of that instance.
- */
-export type ModelChildConfig = {
-  position?: { x: number; y: number; z: number };
-  rotation?: { x: number; y: number; z: number };
-  scale?: { x: number; y: number; z: number };
-  matrix?: Matrix4;
-  /** Per-instance tint multiplied into the material color. */
-  color?: Color;
-};
+export type { ModelChildConfig };
 
 export type InstancedModelsDescription = {
   url: string;
@@ -168,10 +160,6 @@ function hasMissingTextureData(gltf: GLTF): boolean {
   return missing;
 }
 
-const _position = new Vector3();
-const _quaternion = new Quaternion();
-const _scale = new Vector3();
-const _euler = new Euler();
 const _T = new Matrix4();
 const _composed = new Matrix4();
 const _tempColor = new ThreeColor();
@@ -216,11 +204,7 @@ export class InstancedGltfModelMeshDesc
   private gltf: GLTF | null = null;
 
   // Non-skinned (instanced) path
-  private subMeshes: {
-    inst: InstancedMesh;
-    sourceMesh: Mesh;
-    sourceLocal: Matrix4;
-  }[] = [];
+  private subMeshes: SubMesh[] = [];
   private capacity = 0;
 
   // Skinned fallback path: one cloned scene per instance, parallel to `anims`.
@@ -258,20 +242,10 @@ export class InstancedGltfModelMeshDesc
   private childrenChanged = false;
 
   // RTE (Relative-To-Eye) state
-  // `raw.matrixWorld` is decomposed into an anchor translation (encoded into
-  // rtePosHigh/rtePosLow uniforms) and a residual rotation+scale kept on
-  // `raw.matrixWorld` with translation zeroed. All materials used by sub-
-  // meshes or skinned clones get patched with RTE shader chunks; one shared
-  // onBeforeRender updates `modelViewMatrixRTE` and camera high/low per frame.
-  private rteAnchor = new Vector3();
-  private rtePosHigh = new Vector3();
-  private rtePosLow = new Vector3();
-  private rteUserData: RTEUserData = {
-    modelViewMatrixRTE: { value: new Matrix4() },
-    cameraPositionHigh: { value: new Vector3() },
-    cameraPositionLow: { value: new Vector3() },
-  };
-  private rtePatchedMaterials = new WeakSet<Material>();
+  // `raw.matrixWorld` is decomposed into an anchor translation, which goes to
+  // these uniforms, and a residual rotation+scale kept on `raw.matrixWorld`
+  // with translation zeroed.
+  private rte = createModelRTE();
 
   constructor(
     view: ThreeView,
@@ -366,8 +340,7 @@ export class InstancedGltfModelMeshDesc
     const p = new Vector3();
     this.raw.matrixWorld.decompose(p, q, s);
 
-    this.rteAnchor.copy(p);
-    encodePositionRTE(this.rteAnchor, this.rtePosHigh, this.rtePosLow);
+    setModelRTEPosition(this.rte, p);
 
     // Rebuild matrixWorld with translation zeroed so the shader sees a
     // modelMatrix that only carries rotation+scale. The residual rotation+
@@ -383,7 +356,7 @@ export class InstancedGltfModelMeshDesc
   /**
    * A terrain-height observation (under `geodetic` + `heightReference:
    * "terrain"`) must redo the RTE anchor capture, not just the base class's
-   * direct `matrixWorld` write — the rtePosHigh/rtePosLow uniforms would
+   * direct `matrixWorld` write — the RTE position uniforms would
    * otherwise go stale while `matrixWorld` moved out from under them.
    */
   protected override reapplyGeodeticFrame(): void {
@@ -391,68 +364,12 @@ export class InstancedGltfModelMeshDesc
     this.captureAnchorFromMatrixWorld();
   }
 
-  /**
-   * Inject RTE shader chunks into a material. The chunk branches on
-   * `USE_INSTANCING` internally, so the same patch works for both
-   * `InstancedMesh` sub-meshes (non-skinned path) and `SkeletonUtils.clone`
-   * fallback meshes (skinned path).
-   */
-  private modifyMaterialForRTE(material: Material): void {
-    if (this.rtePatchedMaterials.has(material)) return;
-
-    const prevOnBeforeCompile = material.onBeforeCompile;
-    const prevCacheKey = material.customProgramCacheKey?.bind(material);
-
-    material.onBeforeCompile = (shader, renderer) => {
-      prevOnBeforeCompile?.call(material, shader, renderer);
-
-      shader.uniforms.u_cameraPositionHigh = this.rteUserData
-        .cameraPositionHigh ?? { value: new Vector3() };
-      shader.uniforms.u_cameraPositionLow = this.rteUserData
-        .cameraPositionLow ?? { value: new Vector3() };
-      shader.uniforms.rtePosHigh = { value: this.rtePosHigh };
-      shader.uniforms.rtePosLow = { value: this.rtePosLow };
-      shader.uniforms.modelViewMatrixRTE = this.rteUserData
-        .modelViewMatrixRTE ?? { value: new Matrix4() };
-      shader.uniforms.u_rteOne = RTE_ONE_UNIFORM;
-
-      shader.vertexShader = createReplacer(shader.vertexShader)
-        .replace(
-          "#include <common>",
-          `
-          #include <common>
-          ${RteUniformParsVertex}
-          `,
-        )
-        .replace("#include <project_vertex>", ProjectVertexRteModel)
-        .replace(
-          "#include <worldpos_vertex>",
-          createReplacer(ShaderChunk.worldpos_vertex)
-            .replace(
-              "vec4 worldPosition = vec4( transformed, 1.0 );",
-              "vec4 worldPosition = vec4( absTransformed, 1.0 );",
-            )
-            .replace("worldPosition = modelMatrix * worldPosition;", "").source,
-        ).source;
-    };
-    material.customProgramCacheKey = () =>
-      (prevCacheKey?.() ?? "") + "_nvr_rte_gltf";
-    material.needsUpdate = true;
-
-    this.rtePatchedMaterials.add(material);
-  }
-
-  /** Patch every material reachable from a scene graph for RTE + shadows. */
-  private patchMaterials(root: Object3D): void {
-    root.traverse((o) => {
-      const m = (o as Mesh).material as Material | Material[] | undefined;
-      if (!m) return;
-      const mats = Array.isArray(m) ? m : [m];
-      for (const mat of mats) {
-        this.ctx.applyShadowMaterial(mat);
-        this.modifyMaterialForRTE(mat);
-      }
-    });
+  /** Registers every material of the loaded scene for shadows and draws it with RTE. */
+  private setupMaterials(scene: Object3D): void {
+    for (const material of modelMaterials(scene)) {
+      this.ctx.applyShadowMaterial(material);
+    }
+    patchSceneForModelRTE(scene, this.rte);
   }
 
   /**
@@ -498,63 +415,10 @@ export class InstancedGltfModelMeshDesc
     });
   }
 
-  /**
-   * Install the per-frame RTE callback on a mesh. The callback writes shared
-   * uniforms (same values regardless of which mesh drives it), so we install
-   * on every mesh that might be rendered — that way the uniforms stay live
-   * even when individual meshes/clones are removed via removeAt/clear/grow.
-   *
-   * The shadow pass is handled separately by {@link setupShadowDepth}, which
-   * the caller must install on every shadow-casting mesh (not just the RTE
-   * callback host): the built-in depth material carries no RTE shader chunks,
-   * and `modelViewMatrix` is per-mesh, so the RTE uniforms alone would draw the
-   * shadow at the translation-stripped origin.
-   */
-  private installRTECallback(mesh: Mesh | InstancedMesh): void {
-    const cb = setupRTEBeforeRender(mesh, this.rteUserData, new Matrix4());
-    if (cb) {
-      mesh.onBeforeRender = cb;
-    }
-  }
-
-  /**
-   * Make the shadow/depth pass draw the mesh at its true ECEF position. That
-   * pass uses three.js' built-in depth material, which has no RTE shader
-   * chunks, so we restore the full translation on the CPU: rebuild the world
-   * matrix with `rteAnchor` added back and write `shadowCamera.matrixWorldInverse
-   * × fullMatrix` straight into `modelViewMatrix`. The product is formed in JS
-   * f64 and only the small, view-relative result is uploaded as f32, so no
-   * precision is lost. For an `InstancedMesh` the GPU applies each
-   * `instanceMatrix` on top of this shared base.
-   */
-  private setupShadowDepth(mesh: Mesh | InstancedMesh): void {
-    const stripped = new Vector3();
-    const fullMatrix = new Matrix4();
-    mesh.onBeforeShadow = (
-      _renderer: unknown,
-      _scene: unknown,
-      _camera: unknown,
-      shadowCamera: { matrixWorldInverse: Matrix4 },
-    ) => {
-      if (!mesh.castShadow) return;
-      stripped.setFromMatrixPosition(mesh.matrixWorld);
-      fullMatrix.copy(mesh.matrixWorld);
-      fullMatrix.setPosition(
-        this.rteAnchor.x + stripped.x,
-        this.rteAnchor.y + stripped.y,
-        this.rteAnchor.z + stripped.z,
-      );
-      mesh.modelViewMatrix.multiplyMatrices(
-        shadowCamera.matrixWorldInverse,
-        fullMatrix,
-      );
-    };
-  }
-
   private async loadModel(url: string, root: Group): Promise<void> {
     let gltf = await this.loader.loadAsync(url);
     if (this.destroyed) {
-      disposeScene(gltf.scene);
+      disposeModel(gltf.scene);
       return;
     }
     // three.js's `ImageBitmapLoader` caches the in-flight fetch promise but its
@@ -574,18 +438,17 @@ export class InstancedGltfModelMeshDesc
         Cache.enabled = wasEnabled;
       }
       if (this.destroyed) {
-        disposeScene(gltf.scene);
+        disposeModel(gltf.scene);
         return;
       }
     }
     this.gltf = gltf;
 
     // Detect skinned meshes — if any, we fall back to per-instance clones
-    gltf.scene.traverse((c) => {
-      if (c instanceof SkinnedMesh) this.hasSkinned = true;
-    });
+    this.hasSkinned = hasSkinnedMesh(gltf.scene);
 
     gltf.scene.updateMatrixWorld(true);
+    this.setupMaterials(gltf.scene);
 
     const initialConfigs = this.config.gltfModels?.children ?? [];
 
@@ -655,40 +518,14 @@ export class InstancedGltfModelMeshDesc
     this.capacity = Math.max(initialConfigs.length, DEFAULT_CAPACITY);
     const modelCfg = this.config.gltfModels;
 
-    // Walk scene, spin up one InstancedMesh per source Mesh node
-    gltf.scene.traverse((node) => {
-      if (!(node instanceof Mesh)) return;
-      const sourceMesh = node as Mesh<BufferGeometry<NormalBufferAttributes>>;
-
-      const sourceLocal = sourceMesh.matrixWorld.clone();
-
-      const material = sourceMesh.material as Material | Material[];
-      const inst = new InstancedMesh(
-        sourceMesh.geometry,
-        material,
-        this.capacity,
-      );
-      inst.count = initialConfigs.length;
-      inst.frustumCulled = false;
-      inst.castShadow = modelCfg?.castShadow ?? false;
-      inst.receiveShadow = modelCfg?.receiveShadow ?? false;
-
-      const mats = Array.isArray(material) ? material : [material];
-      for (const m of mats) {
-        this.ctx.applyShadowMaterial(m);
-        this.modifyMaterialForRTE(m);
-      }
-
-      root.add(inst);
-      this.subMeshes.push({ inst, sourceMesh, sourceLocal });
-      this.installRTECallback(inst);
-      this.setupShadowDepth(inst);
-    });
-
-    for (let i = 0; i < initialConfigs.length; i++) {
-      this.writeInstanceAt(i, initialConfigs[i]);
-    }
-    this.markAllInstancesDirty();
+    this.subMeshes = createSubMeshes(
+      gltf.scene,
+      initialConfigs,
+      this.capacity,
+      modelCfg ?? {},
+      this.rte,
+    );
+    for (const { inst } of this.subMeshes) root.add(inst);
 
     if (gltf.animations.length > 0) {
       this.anims.push(this.createAnim(gltf.scene));
@@ -706,67 +543,6 @@ export class InstancedGltfModelMeshDesc
     }
   }
 
-  private composeInstanceTransform(
-    config: ModelChildConfig,
-    out: Matrix4,
-  ): Matrix4 {
-    if (config.matrix) return out.copy(config.matrix);
-    const pos = config.position;
-    _position.set(pos?.x ?? 0, pos?.y ?? 0, pos?.z ?? 0);
-
-    const rot = config.rotation;
-    if (rot) {
-      _euler.set(rot.x, rot.y, rot.z);
-      _quaternion.setFromEuler(_euler);
-    } else {
-      _quaternion.identity();
-    }
-
-    const s = config.scale;
-    _scale.set(s?.x ?? 1, s?.y ?? 1, s?.z ?? 1);
-
-    return out.compose(_position, _quaternion, _scale);
-  }
-
-  /** Apply a ModelChildConfig to an Object3D via compose/decompose. */
-  private applyTransformToObject(
-    obj: Object3D,
-    config: ModelChildConfig,
-  ): void {
-    this.composeInstanceTransform(config, _T);
-    _T.decompose(obj.position, obj.quaternion, obj.scale);
-  }
-
-  /** Write instance slot `i` into every sub-mesh as `T_i * sourceLocal_s`. */
-  private writeInstanceAt(i: number, config: ModelChildConfig): void {
-    this.composeInstanceTransform(config, _T);
-    for (const { inst, sourceLocal } of this.subMeshes) {
-      _composed.multiplyMatrices(_T, sourceLocal);
-      inst.setMatrixAt(i, _composed);
-    }
-    this.writeColorAt(i, config);
-  }
-
-  /**
-   * Set per-instance tint on every sub-mesh. Three.js's `setColorAt` lazily
-   * allocates `instanceColor` (filled white) on first call, so omitting color
-   * stays free until at least one instance opts in. Once `instanceColor`
-   * exists, an unset color resets the slot to white so stale colors from a
-   * prior occupant (after swap-with-last removal or replaceAll) don't leak.
-   */
-  private writeColorAt(i: number, config: ModelChildConfig): void {
-    if (config.color) {
-      _tempColor.set(config.color.raw);
-    } else {
-      _tempColor.setRGB(1, 1, 1);
-    }
-    for (const { inst } of this.subMeshes) {
-      if (!config.color && !inst.instanceColor) continue;
-      inst.setColorAt(i, _tempColor);
-      if (inst.instanceColor) inst.instanceColor.needsUpdate = true;
-    }
-  }
-
   /**
    * Rewrite every instance's matrix for every sub-mesh using the
    * current per-frame `sourceMesh.matrixWorld` instead of the baked local.
@@ -775,16 +551,10 @@ export class InstancedGltfModelMeshDesc
   private resampleAndRewriteAll(): void {
     for (const { inst, sourceMesh } of this.subMeshes) {
       for (let i = 0; i < this.configs.length; i++) {
-        this.composeInstanceTransform(this.configs[i], _T);
+        composeInstanceTransform(this.configs[i], _T);
         _composed.multiplyMatrices(_T, sourceMesh.matrixWorld);
         inst.setMatrixAt(i, _composed);
       }
-      inst.instanceMatrix.needsUpdate = true;
-    }
-  }
-
-  private markAllInstancesDirty(): void {
-    for (const { inst } of this.subMeshes) {
       inst.instanceMatrix.needsUpdate = true;
     }
   }
@@ -796,9 +566,6 @@ export class InstancedGltfModelMeshDesc
     initialConfigs: ModelChildConfig[],
   ): void {
     invariant(this.gltf, "GLTF must be loaded before initSkinnedPath");
-    // SkeletonUtils.clone shares materials — patch the source scene once.
-    this.patchMaterials(this.gltf.scene);
-
     for (const cfg of initialConfigs) {
       this.addSkinnedInstance(root, cfg);
     }
@@ -812,29 +579,12 @@ export class InstancedGltfModelMeshDesc
 
   private addSkinnedInstance(root: Group, config: ModelChildConfig): void {
     invariant(this.gltf, "GLTF must be loaded before addSkinnedInstance");
-    const scene = cloneSkinned(this.gltf.scene);
-    this.applyTransformToObject(scene, config);
-
-    const modelCfg = this.config.gltfModels;
-    let callbackHost: Mesh | SkinnedMesh | null = null;
-    scene.traverse((o) => {
-      if (o instanceof Mesh || o instanceof SkinnedMesh) {
-        o.castShadow = modelCfg?.castShadow ?? false;
-        o.receiveShadow = modelCfg?.receiveShadow ?? false;
-        // RTE re-projects vertices in the shader, so the CPU-side bounding
-        // sphere transformed by matrixWorld doesn't match rendered position.
-        // Disable frustum culling to avoid false-positive culls.
-        o.frustumCulled = false;
-        // The shadow depth override is per-mesh, so it must run on every mesh
-        // of the clone — not only the RTE callback host below.
-        this.setupShadowDepth(o);
-        if (!callbackHost) callbackHost = o;
-      }
-    });
-    // Install the RTE callback once per clone. If this clone gets removed,
-    // remaining clones' callbacks still keep the shared uniforms live.
-    if (callbackHost) this.installRTECallback(callbackHost);
-
+    const scene = createSkinnedInstance(
+      this.gltf.scene,
+      config,
+      this.config.gltfModels ?? {},
+      this.rte,
+    );
     root.add(scene);
     this.skinnedScenes.push(scene);
     this.anims.push(this.createAnim(scene));
@@ -979,8 +729,7 @@ export class InstancedGltfModelMeshDesc
     const index = this.configs.length;
     this.configs.push(config);
     for (const { inst } of this.subMeshes) inst.count = this.configs.length;
-    this.writeInstanceAt(index, config);
-    this.markAllInstancesDirty();
+    writeInstanceAt(this.subMeshes, index, config);
     this.pickWrapper?.addInstance();
     this.emit("needsUpdate");
     return index;
@@ -1012,11 +761,10 @@ export class InstancedGltfModelMeshDesc
     const last = this.configs.length - 1;
     if (index !== last) {
       this.configs[index] = this.configs[last];
-      this.writeInstanceAt(index, this.configs[index]);
+      writeInstanceAt(this.subMeshes, index, this.configs[index]);
     }
     this.configs.pop();
     for (const { inst } of this.subMeshes) inst.count = this.configs.length;
-    this.markAllInstancesDirty();
     this.pickWrapper?.removeInstanceAt(index);
     this.emit("needsUpdate");
   }
@@ -1030,10 +778,9 @@ export class InstancedGltfModelMeshDesc
     this.configs[index] = merged;
 
     if (this.hasSkinned) {
-      this.applyTransformToObject(this.skinnedScenes[index], merged);
+      applyTransformToObject(this.skinnedScenes[index], merged);
     } else {
-      this.writeInstanceAt(index, merged);
-      this.markAllInstancesDirty();
+      writeInstanceAt(this.subMeshes, index, merged);
     }
     this.emit("needsUpdate");
   }
@@ -1079,8 +826,7 @@ export class InstancedGltfModelMeshDesc
     this.configs = [...configs];
     for (const { inst } of this.subMeshes) inst.count = configs.length;
     for (let i = 0; i < configs.length; i++)
-      this.writeInstanceAt(i, configs[i]);
-    this.markAllInstancesDirty();
+      writeInstanceAt(this.subMeshes, i, configs[i]);
     this.pickWrapper?.replaceAll(configs.length);
     this.emit("needsUpdate");
   }
@@ -1096,15 +842,8 @@ export class InstancedGltfModelMeshDesc
 
     const newSubs: typeof this.subMeshes = [];
     for (const { inst, sourceMesh, sourceLocal } of this.subMeshes) {
-      const newInst = new InstancedMesh(
-        inst.geometry,
-        inst.material,
-        newCapacity,
-      );
+      const newInst = createInstances(sourceMesh, newCapacity, inst, this.rte);
       newInst.count = oldCount;
-      newInst.frustumCulled = false;
-      newInst.castShadow = inst.castShadow;
-      newInst.receiveShadow = inst.receiveShadow;
 
       const m = new Matrix4();
       for (let i = 0; i < oldCount; i++) {
@@ -1125,28 +864,12 @@ export class InstancedGltfModelMeshDesc
       root.add(newInst);
       inst.dispose();
 
-      // The old inst held the onBeforeRender/onBeforeShadow closures; transfer
-      // them to its replacement so RTE uniforms keep updating per frame and the
-      // shadow pass keeps drawing at the true ECEF position.
-      this.installRTECallback(newInst);
-      this.setupShadowDepth(newInst);
-
       newSubs.push({ inst: newInst, sourceMesh, sourceLocal });
     }
     this.subMeshes = newSubs;
     this.capacity = newCapacity;
 
     this.pickWrapper?.syncMeshes(this.subMeshes.map((s) => s.inst));
-  }
-
-  /** Copy morph-target influences from each source mesh to its sub-InstancedMesh. */
-  private syncMorphTargets(): void {
-    for (const { inst, sourceMesh } of this.subMeshes) {
-      if (sourceMesh.morphTargetInfluences) {
-        inst.morphTargetInfluences = sourceMesh.morphTargetInfluences;
-        inst.morphTargetDictionary = sourceMesh.morphTargetDictionary;
-      }
-    }
   }
 
   update(time: number): void {
@@ -1171,7 +894,6 @@ export class InstancedGltfModelMeshDesc
       if (!this.hasSkinned) {
         this.gltf?.scene.updateMatrixWorld(true);
         this.resampleAndRewriteAll();
-        this.syncMorphTargets();
       }
     }
 
@@ -1319,7 +1041,7 @@ export class InstancedGltfModelMeshDesc
       // SkeletonUtils.clone shares geometries and materials with the source
       // gltf.scene, so dispose them from the source once — disposing on each
       // clone would double-dispose. removeShadowMaterial mirrors the one-time
-      // registration done by patchMaterials on the source scene.
+      // registration done by setupMaterials on the source scene.
       this.gltf.scene.traverse((o) => {
         const mesh = o as Mesh;
         const m = mesh.material as Material | Material[] | undefined;
@@ -1339,14 +1061,4 @@ export class InstancedGltfModelMeshDesc
 
     super.onDestroy();
   }
-}
-
-/** Frees the geometries and materials of a loaded scene nothing draws. */
-function disposeScene(scene: Object3D): void {
-  scene.traverse((o) => {
-    const mesh = o as Mesh;
-    const m = mesh.material as Material | Material[] | undefined;
-    if (m) for (const mat of [m].flat()) mat.dispose();
-    mesh.geometry?.dispose();
-  });
 }

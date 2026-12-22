@@ -9,18 +9,9 @@ import {
   type MeshUpdate,
   type PassKey,
   type ViewContext,
-  createShadowMapDepthEnhancer,
-  type ShadowMapDepthSupportedMaterial,
-  setupRTEBeforeRender,
-  type RTEUserData,
-  createReplacer,
-  encodePositionRTE,
   composeWorldMatrixForRTE,
-  RTE_ONE_UNIFORM,
   createGltfLoader,
 } from "@navaramap/three";
-import ProjectVertexRteModel from "@shaders/glsl/chunks/project_vertex_rte_model.glsl";
-import RteUniformParsVertex from "@shaders/glsl/chunks/rte_uniform_pars_vertex.glsl";
 import {
   Group,
   Mesh,
@@ -33,15 +24,15 @@ import {
   Matrix4,
   Quaternion,
   Vector3,
-  BufferGeometry,
-  type NormalBufferAttributes,
-  RGBADepthPacking,
-  ShaderChunk,
 } from "three";
 import type {
   GLTF,
   GLTFLoader,
 } from "three/examples/jsm/loaders/GLTFLoader.js";
+
+import { disposeModel } from "./gltf/disposeModel";
+import { createModelRTE, setModelRTEPosition } from "./gltf/modelRte";
+import { setupGltfModel } from "./gltf/singleModel";
 
 type Description = {
   gltfModel?: {
@@ -73,6 +64,13 @@ export const DEFAULT_GLTF_MODEL_DESCRIPTION: NonNullable<
   animationLoop: true,
   animationCrossfadeDuration: 0.3,
 };
+
+/** `config` without the fields that are `undefined`, which an update leaves as they are. */
+function definedFields<T extends object>(config: T): Partial<T> {
+  return Object.fromEntries(
+    Object.entries(config).filter(([, value]) => value !== undefined),
+  ) as Partial<T>;
+}
 
 export type GLTFModelConfig = MeshConfig & Description & { pickable?: boolean };
 
@@ -137,19 +135,12 @@ export class GLTFModelDesc extends MeshDesc<
   >();
   private isBlendMode = false;
 
-  // RTE (Relative-To-Eye) state
-  private originalWorldPosition: Vector3 = new Vector3();
-  private modelPositionHigh: Vector3 = new Vector3();
-  private modelPositionLow: Vector3 = new Vector3();
-
-  // Shared RTE uniforms for all materials in this model
-  private rteUserData: RTEUserData = {
-    modelViewMatrixRTE: { value: new Matrix4() },
-    cameraPositionHigh: { value: new Vector3() },
-    cameraPositionLow: { value: new Vector3() },
-  };
+  private rte = createModelRTE();
 
   private pickWrapper?: PickableMeshWrapper;
+
+  /** Counts the loads started: only the last one's model is drawn. */
+  private loads = 0;
 
   /** The batch ID assigned to this model when picking is enabled (after load). */
   get batchId(): number | undefined {
@@ -218,32 +209,52 @@ export class GLTFModelDesc extends MeshDesc<
     const group = new Group();
 
     if (modelConfig?.url) {
-      this.loadModel(modelConfig.url, group)
-        .then(() => {
-          // Initialize animations if conditions are met
-          if (this.shouldInitializeAnimation()) {
-            this.initAnimation();
-          }
-        })
-        .catch((error) => {
-          console.error("Failed to initialize GLTF model layer:", error);
-        });
+      this.showModel(modelConfig.url, group);
     }
 
     return group;
   }
 
+  /** Draws the model at `url` once it loads, and prepares its clips. */
+  private showModel(url: string, group: Group): void {
+    this.loadModel(url, group)
+      .then(() => {
+        // After the code that waited for `load`, so that it can listen for
+        // `animationReady`.
+        if (this.destroyed || this.mixer) return;
+        if (this.shouldInitializeAnimation()) this.initAnimation();
+      })
+      .catch((error) => {
+        console.error("Failed to initialize GLTF model layer:", error);
+      });
+  }
+
+  /**
+   * Draws the model at `url` once it loads, in place of the one drawn until
+   * then, unless another load started or the descriptor was destroyed
+   * meanwhile.
+   */
   private async loadModel(url: string, targetGroup: Group): Promise<void> {
+    const load = ++this.loads;
+    const isStale = () => this.destroyed || load !== this.loads;
+    let gltf: GLTF;
     try {
-      const gltf = await this.loader.loadAsync(url);
+      gltf = await this.loader.loadAsync(url);
+    } catch (error) {
+      if (isStale()) return;
+      // An update with the same url tries again.
+      delete this.config.gltfModel?.url;
+      this.reportLoadError(error);
+      return;
+    }
+    if (isStale()) {
+      disposeModel(gltf.scene);
+      return;
+    }
 
+    try {
+      this.releaseModel(targetGroup);
       this.gltf = gltf;
-
-      // Clear any existing children
-      while (targetGroup.children.length > 0) {
-        targetGroup.remove(targetGroup.children[0]);
-      }
-
       targetGroup.add(gltf.scene);
       this.setupModel(targetGroup);
 
@@ -257,13 +268,18 @@ export class GLTFModelDesc extends MeshDesc<
           this.pickWrapper.syncMaterials();
         }
       }
+      this.applyLit();
 
       this.emit("needsUpdate");
       this.emit("load");
     } catch (error) {
-      console.warn("Failed to load GLTF model:", error);
-      this.emit("error", error);
+      this.reportLoadError(error);
     }
+  }
+
+  private reportLoadError(error: unknown): void {
+    console.warn("Failed to load GLTF model:", error);
+    this.emit("error", error);
   }
 
   private setupModel(model: Group): void {
@@ -275,46 +291,17 @@ export class GLTFModelDesc extends MeshDesc<
     // encoded the world position. Only encode from this.position when there
     // is no base frame matrix.
     if (!this.matrixWorld && !this.matrix && !this.geodetic && this.position) {
-      this.setPositionRTE(
+      setModelRTEPosition(
+        this.rte,
         new Vector3(this.position.x, this.position.y, this.position.z),
       );
     }
 
-    const IDENTITY_MATRIX = new Matrix4();
-
-    // Setup shadows and CSM
+    setupGltfModel(model, modelConfig, this.rte);
     model.traverse((child) => {
-      if (child instanceof Mesh) {
-        if (modelConfig.castShadow) child.castShadow = true;
-        if (modelConfig.receiveShadow) child.receiveShadow = true;
-
-        child.frustumCulled = false;
-        this.setupRTEShadersForMesh(child);
-
-        this.initDepthMaterial(child);
-
-        // Refresh the shared RTE uniforms on every child draw. With the
-        // callback on a single host mesh, children sorted earlier in the
-        // render list would be drawn with the previous frame's camera and
-        // visibly lag behind during camera movement.
-        const rteCallback = setupRTEBeforeRender(
-          child,
-          this.rteUserData,
-          IDENTITY_MATRIX,
-        );
-        if (rteCallback) {
-          child.onBeforeRender = rteCallback;
-          child.onBeforeShadow = rteCallback;
-        }
-
-        // Setup CSM for materials if shadows are enabled
-        if (Array.isArray(child.material)) {
-          child.material.forEach((mat) => {
-            this.ctx.applyShadowMaterial(mat);
-          });
-        } else {
-          this.ctx.applyShadowMaterial(child.material);
-        }
+      if (!(child instanceof Mesh)) return;
+      for (const material of [child.material].flat()) {
+        this.ctx.applyShadowMaterial(material);
       }
     });
 
@@ -353,61 +340,6 @@ export class GLTFModelDesc extends MeshDesc<
         }
       }
     });
-  }
-
-  /**
-   * Override a material that is used to generate a shadow map.
-   * Uses the shadowMapDepthEnhancer to inject shadow map depth shaders.
-   */
-  private initDepthMaterial(
-    mesh: Mesh<BufferGeometry<NormalBufferAttributes>>,
-  ) {
-    const origMaterial = Array.isArray(mesh.material)
-      ? mesh.material[0]
-      : mesh.material;
-    mesh.customDepthMaterial = origMaterial.clone();
-    mesh.customDepthMaterial.needsUpdate = true;
-
-    // Create enhancer for depth material
-    const enhancer = createShadowMapDepthEnhancer(
-      mesh.customDepthMaterial as ShadowMapDepthSupportedMaterial,
-    );
-
-    // Mount the enhancer with RTE uniforms
-    enhancer.mount({});
-
-    // Set up custom program cache key
-    mesh.customDepthMaterial.customProgramCacheKey = () =>
-      enhancer.programCacheKey();
-
-    // Set up onBeforeCompile using the enhancer's transformShader
-    mesh.customDepthMaterial.onBeforeCompile = (shader, renderer) => {
-      // The original material's state is shared through `origMaterial`.
-      origMaterial.onBeforeCompile(shader, renderer);
-
-      enhancer.transformShader(shader);
-
-      shader.defines ??= {};
-      Object.assign(shader.defines, origMaterial.userData?.defines || {});
-      shader.defines["USE_SHADOWMAP_DEPTH"] = 1;
-      shader.defines["DEPTH_PACKING"] = RGBADepthPacking;
-    };
-  }
-
-  private setPositionRTE(worldPosition: Vector3): void {
-    // Store the original world position
-    this.originalWorldPosition.set(
-      worldPosition.x,
-      worldPosition.y,
-      worldPosition.z,
-    );
-
-    // Encode the world position as high/low components
-    encodePositionRTE(
-      worldPosition,
-      this.modelPositionHigh,
-      this.modelPositionLow,
-    );
   }
 
   /**
@@ -457,7 +389,7 @@ export class GLTFModelDesc extends MeshDesc<
       return;
     }
 
-    this.setPositionRTE(position);
+    setModelRTEPosition(this.rte, position);
 
     this.raw.matrixAutoUpdate = false;
     this.raw.matrixWorldAutoUpdate = false;
@@ -475,72 +407,16 @@ export class GLTFModelDesc extends MeshDesc<
     this.applyRTETransform();
   }
 
-  private setupRTEShadersForMesh(mesh: Mesh): void {
-    const materials = Array.isArray(mesh.material)
-      ? mesh.material
-      : [mesh.material];
-
-    // Setup shader modifications BEFORE triggering recompilation
-    this.modifyMaterialForRTE(materials);
-  }
-
-  private modifyMaterialForRTE(materials: Material[]): void {
-    materials.forEach((material) => {
-      // A material shared by multiple child meshes must be patched only once;
-      // a second wrapper would re-run the replacements on the already-patched
-      // shader and throw.
-      if (material.userData.nvrRteApplied) return;
-      material.userData.nvrRteApplied = true;
-
-      // Store original onBeforeCompile if it exists
-      const originalOnBeforeCompile = material.onBeforeCompile;
-
-      material.onBeforeCompile = (shader, renderer) => {
-        // Call original onBeforeCompile if it existed
-        if (originalOnBeforeCompile) {
-          originalOnBeforeCompile.call(material, shader, renderer);
-        }
-
-        // Add RTE uniforms to shader
-        shader.uniforms.u_cameraPositionHigh = this.rteUserData
-          .cameraPositionHigh || { value: new Vector3() };
-        shader.uniforms.u_cameraPositionLow = this.rteUserData
-          .cameraPositionLow || { value: new Vector3() };
-        shader.uniforms.rtePosHigh = { value: this.modelPositionHigh };
-        shader.uniforms.rtePosLow = { value: this.modelPositionLow };
-        shader.uniforms.modelViewMatrixRTE = this.rteUserData
-          .modelViewMatrixRTE || { value: new Matrix4() };
-        shader.uniforms.u_rteOne = RTE_ONE_UNIFORM;
-
-        // Modify vertex shader with RTE chunks
-        shader.vertexShader = createReplacer(shader.vertexShader)
-          .replace(
-            "#include <common>",
-            `
-            #include <common>
-            ${RteUniformParsVertex}
-            `,
-          )
-          .replace("#include <project_vertex>", ProjectVertexRteModel)
-          .replace(
-            "#include <worldpos_vertex>",
-            createReplacer(ShaderChunk.worldpos_vertex)
-              // Use RTE absolute position.
-              .replace(
-                "vec4 worldPosition = vec4( transformed, 1.0 );",
-                "vec4 worldPosition = vec4( absTransformed, 1.0 );",
-              )
-              // RTE absolute position don't need modelMatrix multiplication.
-              .replace("worldPosition = modelMatrix * worldPosition;", "")
-              .source,
-          ).source;
-      };
-    });
-  }
-
   onUpdateConfig(updates: GLTFModelUpdate): void {
     if (updates.gltfModel && this._instance) {
       const modelConfig = updates.gltfModel;
+      const url = this.config.gltfModel?.url;
+      // Kept for the models still to load.
+      this.config.gltfModel = {
+        ...this.config.gltfModel,
+        ...definedFields(modelConfig),
+        url: modelConfig.url || url,
+      };
 
       // Update shadows
       if (
@@ -562,13 +438,6 @@ export class GLTFModelDesc extends MeshDesc<
         modelConfig.emissiveColor !== undefined ||
         modelConfig.emissiveIntensity !== undefined
       ) {
-        if (this.config.gltfModel) {
-          if (modelConfig.emissiveColor !== undefined)
-            this.config.gltfModel.emissiveColor = modelConfig.emissiveColor;
-          if (modelConfig.emissiveIntensity !== undefined)
-            this.config.gltfModel.emissiveIntensity =
-              modelConfig.emissiveIntensity;
-        }
         this.applyEmissive(this._instance);
       }
 
@@ -586,7 +455,8 @@ export class GLTFModelDesc extends MeshDesc<
 
         // Animation switching
         if (modelConfig.animationActiveClip !== undefined) {
-          const duration = modelConfig.animationCrossfadeDuration ?? 0.3;
+          const duration =
+            this.config.gltfModel.animationCrossfadeDuration ?? 0.3;
           if (this.currentAction) {
             this.crossFadeAnimation(
               this.getCurrentAnimationName() ?? "",
@@ -609,11 +479,8 @@ export class GLTFModelDesc extends MeshDesc<
       }
 
       // If URL changes, reload the model
-      if (modelConfig.url && modelConfig.url !== this.config.gltfModel?.url) {
-        this.loadModel(modelConfig.url, this._instance);
-        if (this.config.gltfModel) {
-          this.config.gltfModel.url = modelConfig.url;
-        }
+      if (modelConfig.url && modelConfig.url !== url) {
+        this.showModel(modelConfig.url, this._instance);
       }
 
       this.emit("needsUpdate");
@@ -693,7 +560,8 @@ export class GLTFModelDesc extends MeshDesc<
     } else if (updates.position !== undefined) {
       // RTE-only path (no frame matrix)
       this.position = updates.position;
-      this.setPositionRTE(
+      setModelRTEPosition(
+        this.rte,
         new Vector3(updates.position.x, updates.position.y, updates.position.z),
       );
       const { position, ...restUpdates } = updates;
@@ -712,30 +580,21 @@ export class GLTFModelDesc extends MeshDesc<
   }
 
   protected disposeMesh(): void {
-    // Clean up animation-related resources
+    if (this._instance) this.releaseModel(this._instance);
+    this._instance = undefined;
+  }
+
+  /** Takes the model out of `group` and frees it, its animation included. */
+  private releaseModel(group: Group): void {
     this.disposeAnimation();
-
-    if (this._instance) {
-      this._instance.traverse((child) => {
-        if (child instanceof Mesh) {
-          this.ctx.removeShadowMaterial(child.material);
-
-          child.geometry.dispose();
-          if (child.material) {
-            if (Array.isArray(child.material)) {
-              child.material.forEach((mat) => mat.dispose());
-            } else {
-              child.material.dispose();
-            }
-          }
-          // Dispose custom depth material
-          if (child.customDepthMaterial) {
-            child.customDepthMaterial.dispose();
-          }
-        }
-      });
-      this._instance = undefined;
-    }
+    group.traverse((child) => {
+      if (!(child instanceof Mesh)) return;
+      for (const material of [child.material].flat()) {
+        this.ctx.removeShadowMaterial(material);
+      }
+    });
+    disposeModel(group);
+    group.clear();
   }
 
   /**
@@ -747,6 +606,9 @@ export class GLTFModelDesc extends MeshDesc<
       this.currentAction.stop();
       this.currentAction = null;
     }
+
+    this.activeBlendAnimations.clear();
+    this.isBlendMode = false;
 
     // Clear animation actions
     this.actions.clear();
@@ -787,6 +649,8 @@ export class GLTFModelDesc extends MeshDesc<
 
     // Create AnimationMixer
     this.mixer = new AnimationMixer(this.gltf.scene);
+    // Its clips start now, however long ago the last frame was drawn.
+    this.lastUpdateTime = undefined;
 
     // Apply configuration values
     const speed = animConfig?.animationSpeed ?? this.animationSpeed;
@@ -1208,6 +1072,7 @@ export class GLTFModelDesc extends MeshDesc<
    */
   setAnimationSpeed(speed: number): void {
     this.animationSpeed = speed;
+    if (this.config.gltfModel) this.config.gltfModel.animationSpeed = speed;
     // Apply to all actions so both single and blend modes are covered
     this.actions.forEach((action) => {
       action.setEffectiveTimeScale(speed);
@@ -1219,6 +1084,7 @@ export class GLTFModelDesc extends MeshDesc<
    */
   setAnimationLoop(loop: boolean): void {
     this.isLooping = loop;
+    if (this.config.gltfModel) this.config.gltfModel.animationLoop = loop;
     this.actions.forEach((action) => {
       action.setLoop(loop ? LoopRepeat : LoopOnce, Infinity);
     });
@@ -1340,7 +1206,7 @@ export class GLTFModelDesc extends MeshDesc<
 
   getWorldPosition(): Vector3 {
     // Return stored world position (RTE mode)
-    return this.originalWorldPosition;
+    return this.rte.position;
   }
 
   private lastUpdateTime?: number;

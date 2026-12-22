@@ -15,7 +15,7 @@ In addition to the properties below, all common properties from the base class (
 
 **Type:** `string`
 
-**Description:** Specifies the URL of the GLTF/GLB file to load. This is a required parameter.
+**Description:** Specifies the URL of the GLTF/GLB file to load. This is a required parameter. When it is updated, the current model stays on screen until the new one loads, and the other settings apply to the new model. A clip starts on the new model by itself only with `animationAutoPlay`.
 
 **Example:**
 
@@ -399,7 +399,7 @@ modelDesc.ref.on("error", (error) => {
 
 ### animationReady
 
-**Description:** Fired when animation initialization is complete.
+**Description:** Fired when animation initialization is complete, for each model loaded that has animations.
 
 **Example:**
 
