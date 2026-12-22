@@ -116,6 +116,22 @@ named exports.
   slots, re-evaluating) is too heavy for an update path. Prefer a design
   that needs no such pass, e.g. leaving an unwritten slot to fall back to
   the material.
+- **Dates inside a package are Temporal; `Date` stays at its edge.**
+  Calendar math, time zones and reading or writing date strings use
+  `Temporal`; ESLint rejects the `Date` forms
+  (`web/eslint.config.common.mjs`). A `Date` appears only where the public
+  API or a dependency takes or returns one (`atmosphere.date`,
+  astronomy-engine): convert with `date.getTime()` and `new Date(ms)`. A
+  time that is only compared, interpolated or cut to a UTC day stays a
+  number of Unix ms. `Temporal.Instant.fromEpochMilliseconds` throws on a
+  fraction or `NaN`, which `new Date` takes: truncate or check first.
+- **Never read the global `Temporal`: older Safari and Node lack it.** The
+  polyfill (`temporal-polyfill`, about 19 KB gzipped) stays out of
+  `@navaramap/three`. A package with an async entry point awaits a loader
+  that imports it only where the browser has no `Temporal`
+  (`web/navara_three_plugins/src/temporal.ts`). Code bundled into a
+  single-file worker cannot split it off, so `navara_three_flood_mesh`
+  imports it statically.
 - **Reuse the subsystem's existing mechanisms.** Each guide documents the
   sanctioned patterns (e.g. BATCH_TEXTURE.md "Slot mechanisms"); extend the
   nearest one instead of inventing a new mechanism. Keep semantics identical

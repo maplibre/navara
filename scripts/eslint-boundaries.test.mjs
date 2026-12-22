@@ -6,7 +6,8 @@
 // three-testing (web/experimental/navara_three_testing/eslint.config.mjs) no
 // `@navaramap/` package but its own; a disable comment in either needs its
 // reason. No file is covered by two of these restrictions, since the later
-// one's options would replace the earlier one's.
+// one's options would replace the earlier one's. The packages' sources read
+// and compute dates with Temporal, not with `Date`.
 //
 // Faults planted by hand in the configs, one at a time (17, all caught):
 //   the model pattern allowing any relative path, or `fast-check/…`
@@ -114,6 +115,29 @@ test("a disable comment needs its reason", async () => {
     "export const used = [a, b];",
   ]);
   assert.deepEqual(found, ["1 require-description"]);
+});
+
+test("the engine's sources use Temporal, not the calendar of Date", async () => {
+  const lines = [
+    'export const a = Date.parse("2024-01-01");', // 1
+    "export const b = Date.UTC(2024, 0, 1);", // 2
+    "export const c = new Date(2024, 0, 1);", // 3
+    'export const d = new Date("2024-01-01");', // 4
+    "export const e = (x: string) => new Date(`${x}Z`);", // 5
+    "export const f = (x: Date) => x.getUTCFullYear();", // 6
+    "export const g = (x: Date) => x.setHours(0);", // 7
+    "export const h = (x: Date) => x.toISOString();", // 8
+    "export const i = (x: Date) => x.getTimezoneOffset();", // 9
+    "export const j = (x: Date): Date => new Date(x.getTime());", // 10: allowed from here on
+    "export const k = new Date();",
+    "export const l = Date.now();",
+  ];
+  assert.deepEqual(
+    await lint(MODEL_PACKAGE, "src/probe.ts", lines),
+    [1, 2, 3, 4, 5, 6, 7, 8, 9].map((n) => `${n} no-restricted-syntax`),
+  );
+  for (const path of ["src/probe.test.ts", "src/testing/probe.ts"])
+    assert.deepEqual(await lint(MODEL_PACKAGE, path, lines), [], path);
 });
 
 test("other files keep their imports", async () => {

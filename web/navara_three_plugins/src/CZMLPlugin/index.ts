@@ -67,6 +67,8 @@ import type {
 } from "@navaramap/three-default-descs";
 import type { DefaultDescriptions } from "@navaramap/three-default-plugin";
 
+import { hasTemporal, loadTemporal } from "../temporal";
+
 import {
   parseCZML,
   type CZMLBounds,
@@ -946,6 +948,9 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
 
   async init(view: View, _ctx: ViewContext): Promise<void> {
     this.view = view;
+    // A failed download must not stop the view from starting: load() tries
+    // again and rejects.
+    await loadTemporal().catch(() => undefined);
   }
 
   /**
@@ -954,8 +959,9 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
    * against the page for `data`.
    *
    * Must be called after `view.init()`. Rejects when the document cannot be
-   * fetched, when its sampled values do not share their sample times, or when
-   * the plugin is disposed before the document arrives.
+   * fetched, when its sampled values do not share their sample times, when the
+   * plugin is disposed before the document arrives, or when a browser without
+   * `Temporal` cannot download its polyfill.
    */
   async load(options: CZMLLoadOptions): Promise<CZMLDocument> {
     const view = this.view;
@@ -964,6 +970,7 @@ export class CZMLPlugin extends Plugin<View, ViewContext> {
     }
     const packets =
       "url" in options ? await this.fetchPackets(options.url) : options.data;
+    if (!hasTemporal()) await loadTemporal();
     if (this.view !== view) {
       throw new Error("CZMLPlugin: disposed while loading the document.");
     }

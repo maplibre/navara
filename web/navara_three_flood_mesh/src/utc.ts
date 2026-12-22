@@ -1,3 +1,5 @@
+import { Temporal } from "temporal-polyfill";
+
 // A date, then optionally a time and a zone, as ISO 8601 and the reference
 // times of CF time units write them ("1992-10-8 15:15:42.5 -6:00"); a
 // fraction takes a point or ISO 8601's comma.
@@ -41,15 +43,15 @@ const instantOf = (
   offset: number,
 ) => {
   const endOfDay = h === 24 && mi === 0 && s === 0;
-  if (mo < 1 || mo > 12 || (h > 23 && !endOfDay) || mi > 59 || s >= 60) {
+  if ((h > 23 && !endOfDay) || mi > 59 || s >= 60) return NaN;
+  let date: Temporal.PlainDate;
+  try {
+    date = new Temporal.PlainDate(y, mo, d);
+  } catch {
     return NaN;
   }
-  // Unlike `Date.UTC`, it takes years before 100 as they are.
-  const date = new Date(0);
-  date.setUTCFullYear(y, mo - 1, d);
-  if (date.getUTCDate() !== d) return NaN;
   return (
-    date.getTime() +
+    date.toZonedDateTime("UTC").epochMilliseconds +
     ((h * 60 + mi - offset) * 60 + Math.floor(s)) * 1000 +
     Math.round((s % 1) * 1000)
   );

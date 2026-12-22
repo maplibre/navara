@@ -50,6 +50,7 @@ The call rejects when:
 - two sampled values of the document use different sample times
 - the sample times do not increase
 - the plugin is disposed before a document given by `url` is fetched
+- the browser has no `Temporal` and the polyfill, downloaded only then, cannot be fetched
 
 Returns the [`CZMLDocument`](#czmldocument). The document shows its `clock.currentTime` at first. Without one it shows the start of its [`clock.interval`](#clock), and without an interval its first sample time.
 

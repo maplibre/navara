@@ -75,6 +75,7 @@
     "@zarrita/storage": "0.2.1",
     "delaunator": "5.1.0",
     "earcut": "3.2.4",
+    "temporal-polyfill": "1.0.9",
     "zarrita": "0.7.7"
   },
   "devDependencies": {

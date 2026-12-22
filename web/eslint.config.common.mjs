@@ -42,6 +42,9 @@ export const restrictImports = ({ files, ignores = [], restricted, message }) =>
   };
 };
 
+const TEMPORAL =
+  "Calendar math, time zones and date strings use Temporal (temporal-polyfill). A `Date` only crosses the public API or a dependency's: `new Date(ms)`, `date.getTime()`.";
+
 /** @type { import("eslint").Linter.Config[] } */
 export default [
   ...reearthConfig("navara_three"),
@@ -64,6 +67,36 @@ export default [
         "error",
         {
           allowShortCircuit: true,
+        },
+      ],
+    },
+  },
+  // Before the import restrictions below, whose `no-restricted-syntax` options
+  // replace these on the files they cover.
+  {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["**/*.test.{ts,tsx}", "src/testing/**", "src/test-utils/**"],
+    rules: {
+      "no-restricted-syntax": [
+        "error",
+        {
+          selector:
+            "MemberExpression[object.name='Date'][property.name=/^(parse|UTC)$/]",
+          message: TEMPORAL,
+        },
+        {
+          selector: "NewExpression[callee.name='Date'][arguments.length>1]",
+          message: TEMPORAL,
+        },
+        {
+          selector:
+            "NewExpression[callee.name='Date'] > :matches(TemplateLiteral, Literal[raw=/^[\"']/]).arguments",
+          message: TEMPORAL,
+        },
+        {
+          selector:
+            "CallExpression[callee.property.name=/^((get|set)(UTC)?(FullYear|Month|Date|Day|Hours|Minutes|Seconds|Milliseconds)|getTimezoneOffset|to(ISO|UTC|Date|Time|LocaleDate|LocaleTime)String)$/]",
+          message: TEMPORAL,
         },
       ],
     },

@@ -50,6 +50,7 @@ CZML ドキュメントを読み込み、そのポリゴン、ポリライン、
 - ドキュメント内の 2 つのサンプル値が異なるサンプル時刻を使っている
 - サンプル時刻が増加していない
 - `url` で指定したドキュメントを取得する前にプラグインが dispose された
+- ブラウザに `Temporal` がなく、その場合だけダウンロードする polyfill を取得できない
 
 [`CZMLDocument`](#czmldocument) を返します。ドキュメントは最初に `clock.currentTime` の状態を表示します。`clock.currentTime` がない場合は [`clock.interval`](#clock) の開始時刻の状態を、interval もない場合は最初のサンプル時刻の状態を表示します。
 
