@@ -203,7 +203,7 @@ pause(): void
 setTime(time: TimeInput): void
 ```
 
-ドキュメントを `time` の時点の状態で表示します。`time` は [`TimeInput`](../../../three/api/atmosphere/#timeinput)（`Date`、Unix エポックからのミリ秒、`Temporal` の瞬間）で指定します。値は `time` の前後 2 つのサンプルの間で線形に補間されます。最初のサンプルより前の時刻は最初のサンプルを、最後のサンプルより後の時刻は最後のサンプルを表示します。`availability` を持つパケットは、その区間の外では非表示になり、開始時刻と終了時刻では表示されます。再生中のドキュメントは `time` から再生を続けます。 :since[0.4.1]
+ドキュメントを `time` の時点の状態で表示します。`time` は [`TimeInput`](../../../three/api/atmosphere/#timeinput) :since[0.4.1]（`Date`、Unix エポックからのミリ秒、`Temporal` の瞬間）で指定します。値は `time` の前後 2 つのサンプルの間で線形に補間されます。最初のサンプルより前の時刻は最初のサンプルを、最後のサンプルより後の時刻は最後のサンプルを表示します。`availability` を持つパケットは、その区間の外では非表示になり、開始時刻と終了時刻では表示されます。再生中のドキュメントは `time` から再生を続けます。
 
 **Example:**
 

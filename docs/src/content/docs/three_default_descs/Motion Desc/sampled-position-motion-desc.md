@@ -115,7 +115,7 @@ Specified in the `sampledPositions` config object.
 
 **Type:** `TimeInput | undefined`
 
-**Description:** The time the objects are shown at, as a [`TimeInput`](../../../three/api/atmosphere/#timeinput): a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. Times are resolved to well under a millisecond, however long the samples span. :since[0.4.1]
+**Description:** The time the objects are shown at, as a [`TimeInput`](../../../three/api/atmosphere/#timeinput) :since[0.4.1]: a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. Times are resolved to well under a millisecond, however long the samples span.
 
 **Default:** The time `objects` were last set (`Date.now()` then). It does not advance by itself: set `time` to move the objects.
 
@@ -208,7 +208,7 @@ Specified in the `sampledPositions` config object.
 
 **Signature:** `getPosition(id: string | number, time?: TimeInput): MovingObjectPosition | undefined`
 
-**Description:** The position of an object at `time` (a [`TimeInput`](../../../three/api/atmosphere/#timeinput), default: the shown time), as `{ lng, lat, height, heading }` with `heading` in degrees clockwise from north, or `undefined` while it is not shown. It follows the same rules as the drawing, for example to move the camera with an object. When several objects share `id`, it returns the position of the first of them in `objects`; each is still drawn and picked on its own. :since[0.4.1]
+**Description:** The position of an object at `time` (a [`TimeInput`](../../../three/api/atmosphere/#timeinput) :since[0.4.1], default: the shown time), as `{ lng, lat, height, heading }` with `heading` in degrees clockwise from north, or `undefined` while it is not shown. It follows the same rules as the drawing, for example to move the camera with an object. When several objects share `id`, it returns the position of the first of them in `objects`; each is still drawn and picked on its own.
 
 **Example:**
 
