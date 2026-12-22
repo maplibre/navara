@@ -27,15 +27,14 @@ total slope statistics at every distance.
 
 ## 1. Surfaces that shade as water
 
-| Surface                          | Where it calls the chunk                                       | Per-surface inputs                                |
-| -------------------------------- | -------------------------------------------------------------- | ------------------------------------------------- |
+| Surface                          | Where it calls the chunk                                       | Per-surface inputs                                                                                      |
+| -------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------- |
 | Terrain watermask sea and rivers | `material/macro/tileShader.ts` (`tileWater`, `watermaskWater`) | ocean scale, `terrain.waveExaggeration`, `waveStrength`, `waveDirection`, `flowSpeed`, `waterMaskColor` |
-| Vector layers draped on terrain  | `tileShader.ts`, the winning slot's `uWaterParams[N]`          | `water`, `waveExaggeration` and waves per slot (section 2) |
-| Polygon meshes                   | `material/enhancer/polygon/polygonWaterEnhancer`               | `uWaveExaggeration`, and waves from `waveStrength`, `waveDirection`, `flowSpeed`, `waterScale` |
-| Model meshes                     | `material/enhancer/model/modelWaterEnhancer`                   | `uWaveExaggeration`, and waves from `waveStrength`, `waveDirection`, `flowSpeed`, `waterScale` |
+| Vector layers draped on terrain  | `tileShader.ts`, the winning layer's settings row              | `water`, `waveExaggeration` and waves per layer (section 2)                                             |
+| Polygon meshes                   | `material/enhancer/polygon/polygonWaterEnhancer`               | `uWaveExaggeration`, and waves from `waveStrength`, `waveDirection`, `flowSpeed`, `waterScale`          |
+| Model meshes                     | `material/enhancer/model/modelWaterEnhancer`                   | `uWaveExaggeration`, and waves from `waveStrength`, `waveDirection`, `flowSpeed`, `waterScale`          |
 
-- In the tile shader, the attr atlas's water flag ORs the watermask into the
-  winner's flag. A vector layer drawn over the sea counts as water only when
+- In the tile shader, a vector layer drawn over the sea counts as water only when
   its own `water` is set. Water that no vector layer owns is the watermask's,
   and it takes `waterMaskColor` as its body color when the terrain layer sets
   one.
@@ -46,9 +45,8 @@ total slope statistics at every distance.
   `nvrWaterShade(surface, viewPosition, normal, bodyLight)` in place of its
   lit color. `bodyLight` is the surface's own lit diffuse, so shadows and
   `waterMaskColor` reach the water body through it.
-- Per-surface inputs are packed by meaning. The tile shader's `uWaterParams` is
-  `(waveExaggeration, 1 for a water slot)`. `uWaterMaskColor` is a vec4 whose alpha
-  is 1 when the terrain layer sets a color.
+- `uWaterMaskColor` is a vec4 whose alpha is 1 when the terrain layer sets a
+  color.
 - The polygon and model enhancers share their state, uniform refs and chunk
   injection (`material/enhancer/water`); only their marker replacements
   differ.
@@ -75,15 +73,15 @@ their number.
 Materials read `uniform NvrWaterWaves nvrWaterWaves[NVR_WATER_WAVES_COUNT]`:
 
 - Polygon and model materials hold one set, at index 0.
-- The tile shader holds one per vector slot plus the watermask's
-  (`generateTileWaterDefines`). Index 0 is the watermask's, and a vector winner
-  reads `1 + winIdx - TILE_FIRST_VECTOR_SLOT`. One pixel reads one entry, so
-  the array costs uniform rows and no texture reads. A tile without a water
-  layer compiles the watermask's entry alone, since each entry adds uniform
-  upload per tile. With 5 vector slots, the shader takes about 145 rows under
-  the GLSL ES packing rules, against a 224 minimum. Counting array elements
-  overstates this: `float` arrays share rows with the free columns of `vec3`
-  and `vec2` arrays.
+- The tile shader holds the watermask's set at index 0 and up to 8 distinct sets
+  of its vector layers after it (`MAX_VECTOR_WAVES`), and a vector winner's
+  settings row names its index. Layers with the same conditions share an entry.
+  When a tile drapes more distinct sets than 8, the layers past them share the
+  last entry, with one console warning. One pixel reads one entry, so the array
+  costs uniform rows and no texture reads. A tile without a water layer compiles
+  the watermask's entry alone, since each entry adds uniform upload per tile
+  (`generateTileWaterDefines`). An entry takes 10 rows under the GLSL ES packing
+  rules, and the largest tile program about 125, against a 224 minimum.
 - The GLSL functions take an index, not the struct. Passing the struct copies
   it, which cost 2 to 5 ms at 3200×1800 of water.
 

@@ -7,7 +7,6 @@ import type {
 import type { CompositeShaderContributions } from "./tileCompositeBaseEnhancer";
 import { createTileElevationHeatmapEnhancer } from "./tileElevationHeatmapEnhancer";
 import { createTileHillshadeEnhancer } from "./tileHillshadeEnhancer";
-import { createTileWaterEnhancer } from "./tileWaterEnhancer";
 import { createTileWatermaskEnhancer } from "./tileWatermaskEnhancer";
 import type { CompositeLayerEnhancer } from "./types";
 
@@ -15,7 +14,7 @@ import type { CompositeLayerEnhancer } from "./types";
  * Build the ordered composite layer enhancer chain for a feature set —
  * inactive expressions return undefined and drop out. Order is significant: it
  * fixes how per-slot uniform declarations and post-loop blocks concatenate
- * (hillshade, elevation, water for slot uniforms; hillshade then watermask for
+ * (hillshade, elevation for slot uniforms; hillshade then watermask for
  * the post-loop). A new expression is added by writing an enhancer and slotting
  * it in here.
  */
@@ -25,7 +24,6 @@ export function createCompositeLayerEnhancers(
   return [
     createTileHillshadeEnhancer(features.hasHillshade),
     createTileElevationHeatmapEnhancer(features.hasElevationHeatmap),
-    createTileWaterEnhancer(features.hasWater),
     createTileWatermaskEnhancer(features.hasWatermask),
   ].filter((e): e is CompositeLayerEnhancer => e !== undefined);
 }
@@ -43,7 +41,6 @@ export function deriveCompositeFeatures(
   return {
     hasHillshade: layers.some((l) => l.kind === "hillshade"),
     hasElevationHeatmap: layers.some((l) => l.kind === "elevationHeatmap"),
-    hasWater: layers.some((l) => l.kind === "raster" && l.water),
     hasWatermask: globals.watermask != null,
   };
 }
@@ -99,10 +96,6 @@ export function composeCompositeContributions(
     sampleProducer,
     perSlotPostSample: (ctx) =>
       collect(enhancers, (e) => e.perSlotPostSample)
-        .map((fn) => fn(ctx))
-        .join(""),
-    perSlotOnWinner: (ctx) =>
-      collect(enhancers, (e) => e.perSlotOnWinner)
         .map((fn) => fn(ctx))
         .join(""),
     postLoop: collect(enhancers, (e) => e.postLoop)

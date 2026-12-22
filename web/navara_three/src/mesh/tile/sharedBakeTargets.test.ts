@@ -661,7 +661,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
 
     expect(view.composites).toHaveLength(1);
     expect(view.compositor.atlasGpuBytes(1n)).toBe(0);
-    expect(view.compositor.acquireOutputs(1n).color).toBeNull();
+    expect(view.compositor.cache.getEntry(1n)?.outputs.color).toBeNull();
     expect(view.reportDrapeGpuBytes).not.toHaveBeenCalled();
   });
 

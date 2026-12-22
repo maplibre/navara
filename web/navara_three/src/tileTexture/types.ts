@@ -8,6 +8,9 @@ import type {
 } from "three";
 
 import type { ColorRampRow } from "../colorMapAtlas";
+import type { WaterWaves } from "../water/waterState";
+
+import type { LayerSettings, LayerSettingsTable } from "./layerSettings";
 
 /**
  * A mesh drawn into a vector drape bake. A bake material always blends, so
@@ -45,7 +48,8 @@ export type DirtyReason =
 /**
  * A composite atlas is a single MRT render target with named attachments:
  * - color: composited diffuse (sRGB)
- * - attr:  packed per-pixel material attributes (water flag/scale/speed, …)
+ * - attr:  the settings row of the vector layer that won the texel, and the
+ *          watermask (see `buildCompositeFragmentShader`)
  * - normal: hillshade normal map in [0,1], `a = 1` where a hillshade slot won
  *
  * `normal` exists only while the tile's main shader reads it (its hillshade
@@ -83,18 +87,19 @@ export type CompositeOutputs = {
    * null sampler, and its `a = 0` is what the composite pass writes where no
    * hillshade slot won. */
   readonly normal: Texture | null;
+  /** The settings rows `attr` names (see `LayerSettingsTable`); null while no
+   * vector layer is composited. */
+  readonly settings: Texture | null;
+  /** The waves the settings rows index; empty while no vector layer is
+   * water. */
+  readonly waves: readonly WaterWaves[];
 };
 
 /** Features detected from the Rust material — drives CPU shader branch elision. */
 export type CompositeFeatures = {
   hasHillshade: boolean;
-  hasWater: boolean;
   hasElevationHeatmap: boolean;
-  /**
-   * Quantized-mesh watermask is present. Sampled once after the slot loop
-   * and OR'd into `isWater` so it takes priority even when no per-slot
-   * `uWaters[k]` is set. Independent of `hasWater` (per-slot flag path).
-   */
+  /** Quantized-mesh watermask is present, sampled once after the slot loop. */
   hasWatermask: boolean;
 };
 
@@ -107,6 +112,8 @@ export type CacheEntry = {
    * its first render, which follows right after the atlas is picked, so a
    * non-null atlas holds GPU memory. */
   atlas: CompositeAtlas | null;
+  /** Written with the atlas and released with it. */
+  readonly settings: LayerSettingsTable;
   readonly outputs: CompositeOutputs;
   refCount: number;
   dirty: Set<DirtyReason>;
@@ -119,19 +126,14 @@ export type CacheEntry = {
 // isHillshades[]/… read out of material.userData). Each active layer is one
 // self-describing record; the SlotPlanner flattens them into compact slots and
 // the composite layer enhancers consume them. `region` keeps the existing
-// raster/vector split (the compact-slot space skips the gap between them) and
-// drives the compile-time `isTexturized` constant.
+// raster/vector split (the compact-slot space skips the gap between them).
 // ---------------------------------------------------------------------------
 
 /** Which compact-slot region a layer lives in (raster low indices vs vector). */
 export type CompositeLayerRegion = "raster" | "vector";
 
 type CompositeLayerBase = {
-  /**
-   * Absolute slot index into the TileMesh main shader's per-slot uniform
-   * arrays. Baked into the atlas as the winning slot so the main shader can
-   * look the layer's precision-sensitive attrs back up.
-   */
+  /** Index of the layer's slot in the tile's `userData` arrays. */
   absSlot: number;
   region: CompositeLayerRegion;
   texture: Texture | null;
@@ -144,7 +146,9 @@ export type RasterCompositeLayer = CompositeLayerBase & {
   kind: "raster";
   color: Color;
   opacity: number;
-  water: boolean;
+  /** A vector layer's settings, which get a row in the tile's settings
+   * texture; undefined for a raster tile. */
+  settings?: LayerSettings;
   /**
    * `[south, north]` latitude (radians) of the terrain tile when this slot is a
    * WebMercator raster draped on Geographic terrain — the composite shader uses

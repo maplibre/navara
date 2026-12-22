@@ -2,6 +2,9 @@ import { Color, Uniform, Vector2, Vector4, type Texture } from "three";
 
 import type { CompositeLayer } from "../../../../tileTexture/types";
 
+/** `uSettingsRows` of a slot whose layer has no settings row. */
+export const NO_SETTINGS_ROW = -1;
+
 /** Shader uniform dictionary the composite ShaderMaterial is built from. */
 export type CompositeUniformTarget = Record<string, Uniform>;
 
@@ -22,8 +25,13 @@ export type CoreUniformMutates = {
     numTextures: number,
     placeholder: Texture,
   ) => void;
-  /** Sync slot `compactSlot` from the layer occupying it (or clear it). */
-  bindSlot: (compactSlot: number, layer: CompositeLayer | undefined) => void;
+  /** Sync slot `compactSlot` from the layer occupying it (or clear it), whose
+   * settings are in row `settingsRow` ({@link NO_SETTINGS_ROW} without). */
+  bindSlot: (
+    compactSlot: number,
+    layer: CompositeLayer | undefined,
+    settingsRow: number,
+  ) => void;
 };
 
 /** `mercatorY` is Rust's clamped WebMercator northing, injected through the
@@ -38,6 +46,7 @@ export function createCoreUniformMutates(
     uTextures: new Uniform<Texture[]>([]),
     uLayerUvOffset: new Uniform<Vector2[]>([]),
     uLayerUvScale: new Uniform<Vector2[]>([]),
+    uSettingsRows: new Uniform<number[]>([]),
     // Per-slot Mercator reprojection: uReproject[k] = 1 means sample this slot's
     // texture using the latitude reprojection driven by uReprojectTerrainLat[k]
     // (the terrain tile's [south, north] latitude in radians).
@@ -67,6 +76,9 @@ export function createCoreUniformMutates(
         { length: numTextures },
         () => new Vector2(1, 1),
       );
+      refs.uSettingsRows.value = new Array<number>(numTextures).fill(
+        NO_SETTINGS_ROW,
+      );
       refs.uReproject.value = new Array<number>(numTextures).fill(0);
       refs.uReprojectTerrainLat.value = Array.from(
         { length: numTextures },
@@ -82,12 +94,14 @@ export function createCoreUniformMutates(
       target.uTextures = refs.uTextures;
       target.uLayerUvOffset = refs.uLayerUvOffset;
       target.uLayerUvScale = refs.uLayerUvScale;
+      target.uSettingsRows = refs.uSettingsRows;
       target.uReproject = refs.uReproject;
       target.uReprojectTerrainLat = refs.uReprojectTerrainLat;
       target.uReprojectMerc = refs.uReprojectMerc;
     },
 
-    bindSlot: (k, layer) => {
+    bindSlot: (k, layer, settingsRow) => {
+      refs.uSettingsRows.value[k] = settingsRow;
       refs.uShows.value[k] = layer ? 1 : 0;
       refs.uTextures.value[k] =
         layer?.texture ?? placeholderTexture ?? refs.uTextures.value[k];

@@ -115,13 +115,12 @@ function namedMesh(name: string, stroke: boolean) {
   });
 }
 
-const emptyPlan = { rasterCount: 0, vectorCount: 0, boundary: 2, slots: [] };
+const emptyPlan = { rasterCount: 0, vectorCount: 0, slots: [] };
 const emptyGlobals = { watermask: null, colorMapTexture: null };
 /** Features of a tile with no slot; with a watermask, it still takes an
  * atlas. */
 const featuresWith = (hasHillshade: boolean, hasWatermask = true) => ({
   hasHillshade,
-  hasWater: false,
   hasElevationHeatmap: false,
   hasWatermask,
 });

@@ -9,7 +9,6 @@ import {
   MeshBasicMaterial,
   MeshLambertMaterial,
   ShaderChunk,
-  Vector2,
   Vector4,
   type ColorRepresentation,
   type Texture,
@@ -18,7 +17,6 @@ import {
 import {
   GBUFFER_EFFECT_WRITE_BUILTIN,
   GBUFFER_NORMAL_WRITE_BASIC,
-  GBUFFER_PHONG_ROUGHNESS,
   generateTileCommonInjection,
   generateTileMapFragment,
   generateTileNormalBufferReplacement,
@@ -31,7 +29,8 @@ import {
 } from "../../material";
 import type { TileShaderFeatures } from "../../material/macro/tileShader";
 import type { TerrainExaggeration } from "../../terrain/exaggeration";
-import type { atlasUniforms } from "../../tileTexture";
+import { atlasUniforms, type CompositeOutputs } from "../../tileTexture";
+import { MAX_VECTOR_WAVES } from "../../tileTexture/layerSettings";
 import { createReplacer } from "../../utils";
 import type { WaterState, WaterWaves } from "../../water/waterState";
 
@@ -40,8 +39,8 @@ import { injectTerrainExaggeration } from "./terrainExaggeration";
 export type TileMaterial = MeshBasicMaterial | MeshLambertMaterial;
 
 /**
- * What a tile's program is compiled from, besides the material's class and
- * its slot count: read again at each compile, as a tile's layers and geometry
+ * What a tile's program is compiled from, besides the material's class:
+ * read again at each compile, as a tile's layers and geometry
  * change, and the whole of its program cache key.
  */
 export type TileShaderState = {
@@ -57,15 +56,14 @@ export type TileMaterialOptions = {
    */
   useNormal: boolean;
   color: ColorRepresentation;
-  /** Texture slots of the tile: the length of its per-slot uniform arrays. */
+  /** Texture slots of the tile: the length of its per-slot arrays. */
   maxTextures: number;
-  /** Slots, at the end, that hold vector layers baked into textures. */
-  numTexturizedVector: number;
   envMap: Texture | null;
   /** Read only when the program has a water surface. */
   water: WaterState;
   terrainExaggeration: { value: TerrainExaggeration };
-  atlas: ReturnType<typeof atlasUniforms>;
+  /** The composite outputs the tile draws with. */
+  outputs: CompositeOutputs;
   /** `Mesh::fill_quadrants` of the tile. */
   fillQuadrants: number;
   /** The waves of the watermask's water. */
@@ -75,20 +73,12 @@ export type TileMaterialOptions = {
 
 /**
  * The material a terrain tile draws with: three's basic or Lambert material
- * whose shader samples the tile's composite atlas through per-slot uniform
- * arrays, displaces its vertices by the terrain exaggeration, and writes the
- * tile's normal, effect and pick outputs.
+ * whose shader samples the tile's composite outputs, displaces its vertices by
+ * the terrain exaggeration, and writes the tile's normal, effect and pick
+ * outputs.
  */
 export function createTileMaterial(options: TileMaterialOptions): TileMaterial {
-  const {
-    useNormal,
-    maxTextures,
-    numTexturizedVector,
-    state,
-    water,
-    terrainExaggeration,
-  } = options;
-  const texturizedSceneIndexFrom = maxTextures - numTexturizedVector;
+  const { useNormal, maxTextures, state, water, terrainExaggeration } = options;
   const m = useNormal
     ? new MeshLambertMaterial({
         stencilWrite: false,
@@ -113,18 +103,18 @@ export function createTileMaterial(options: TileMaterialOptions): TileMaterial {
   m.envMap = options.envMap;
   m.combine = AddOperation;
 
-  // Bind the compositor's atlas outputs as TileMesh-visible uniforms so the
-  // slim shader can sample them.
-  Object.assign(m.userData, options.atlas);
-  ensureTileSlotUniforms(
-    m,
-    maxTextures,
-    numTexturizedVector,
-    options.waterMaskWaves,
-  );
+  // In `userData`, where the devtools count the textures a material samples.
+  const atlas = atlasUniforms(options.outputs);
+  Object.assign(m.userData, atlas);
+  const waterWaves = waterWavesUniform(options.waterMaskWaves, options.outputs);
+  ensureTileSlotUniforms(m, maxTextures);
 
-  m.customProgramCacheKey = () =>
-    `TILE${numTexturizedVector}${JSON.stringify(state())}`;
+  m.customProgramCacheKey = () => `TILE${JSON.stringify(state())}`;
+
+  // three calls onBeforeCompile only for a program `m` has not used yet, and
+  // draws any other with the uniforms of the last call. So once a program of
+  // `m` reads the water uniforms, every later call attaches them.
+  let attachesWater = false;
 
   m.onBeforeCompile = (shader) => {
     const { hasNormalAttribute, features } = state();
@@ -135,32 +125,18 @@ export function createTileMaterial(options: TileMaterialOptions): TileMaterial {
     shader.uniforms.reflectivity = { value: 0 };
 
     shader.uniforms.uPickable = m.userData.uPickable;
-    shader.uniforms.uColorAtlas = m.userData.uColorAtlas;
-    shader.uniforms.uAttrAtlas = m.userData.uAttrAtlas;
-    shader.uniforms.uNormalAtlas = m.userData.uNormalAtlas;
-
-    // Per-slot uniform arrays — indexed once per fragment by the winning
-    // slot decoded from attr.a (no per-fragment loop any more).
-    shader.uniforms.uColors = m.userData.colors;
-    shader.uniforms.uReflectivities = m.userData.reflectivities;
-    shader.uniforms.uRoughnesses = m.userData.roughnesses;
-    shader.uniforms.uWaterParams = m.userData.waterParams;
+    Object.assign(shader.uniforms, atlas);
     shader.uniforms.uWaterMaskColor = m.userData.waterMaskColor;
     shader.uniforms.uWaterMaskExaggeration = m.userData.waterMaskExaggeration;
-    shader.uniforms.uShininesses = m.userData.shininesses;
-    shader.uniforms.uSpecularStrengths = m.userData.specularStrengths;
-    shader.uniforms.uSpeculars = m.userData.speculars;
-    shader.uniforms.uEmissiveIntensities = m.userData.emissiveIntensities;
-    shader.uniforms.uEmissiveColors = m.userData.emissiveColors;
-    shader.uniforms.uEffectIdsMasks = m.userData.effectIdsMasks;
-    // Satisfy MRT-injected single uniform declarations (tile uses per-slot
-    // arrays + winIdx indexing instead).
+    // Satisfy MRT-injected single uniform declarations (tile reads the
+    // winning layer's settings instead).
     shader.uniforms.uEffectIdsMask = { value: 0 };
     shader.uniforms.uEmissiveIntensity = { value: 0 };
     const hasWaterSurface = features.hasWater || features.hasWatermask;
-    if (useNormal && hasWaterSurface) {
+    attachesWater ||= useNormal && hasWaterSurface;
+    if (attachesWater) {
       Object.assign(shader.uniforms, water.uniforms, {
-        nvrWaterWaves: m.userData.waterWaves,
+        nvrWaterWaves: waterWaves,
       });
     }
     shader.uniforms.uHillshadeExaggeration = m.userData.hillshadeExaggeration;
@@ -192,7 +168,7 @@ export function createTileMaterial(options: TileMaterialOptions): TileMaterial {
       .replace(
         "#include <common>",
         `
-${generateTileCommonInjection(maxTextures)}
+${generateTileCommonInjection()}
 
 #include <common>
 `,
@@ -202,13 +178,13 @@ ${generateTileCommonInjection(maxTextures)}
         `
       #include <lights_lambert_pars_fragment>
 
-      ${hasWaterSurface ? `${generateTileWaterDefines(features.hasWater, numTexturizedVector, texturizedSceneIndexFrom)}\n${WaterParsFragment}` : ""}
+      ${hasWaterSurface ? `${generateTileWaterDefines(features.hasWater)}\n${WaterParsFragment}` : ""}
       ${SpecularParsFragment}
       ${BranchFreeTernary}
       `,
         useNormal,
       )
-      .replace("#include <map_fragment>", generateTileMapFragment(maxTextures))
+      .replace("#include <map_fragment>", generateTileMapFragment())
       .replaceWithCondition(
         "#include <normal_fragment_maps>",
         generateTileNormalFragmentMaps(features),
@@ -253,14 +229,35 @@ ${generateTileCommonInjection(maxTextures)}
 }
 
 /**
- * Gives `m` each per-slot uniform its shader and the composite read, at its
- * default, where it has none yet.
+ * The waves a tile's water shader reads: the watermask's, then the vector
+ * layers' in the order their settings index. Each upload reads the current
+ * ones into one array, whose entries past the last are the watermask's, as
+ * three uploads every entry the program declares.
+ */
+function waterWavesUniform(
+  waterMaskWaves: () => WaterWaves,
+  outputs: CompositeOutputs,
+): { readonly value: WaterWaves[] } {
+  const value = new Array<WaterWaves>(MAX_VECTOR_WAVES + 1);
+  return {
+    get value() {
+      const maskWaves = waterMaskWaves();
+      value[0] = maskWaves;
+      for (let i = 0; i < MAX_VECTOR_WAVES; i++) {
+        value[i + 1] = outputs.waves[i] ?? maskWaves;
+      }
+      return value;
+    },
+  };
+}
+
+/**
+ * Gives `m` each per-slot value the composite reads, at its default, where it
+ * has none yet.
  */
 export function ensureTileSlotUniforms(
   m: TileMaterial,
   maxTextures: number,
-  numTexturizedVector: number,
-  waterMaskWaves: () => WaterWaves,
 ): void {
   if (!m.userData.shows) {
     m.userData.shows = {
@@ -277,64 +274,11 @@ export function ensureTileSlotUniforms(
       value: [...new Array(maxTextures)].fill(1),
     };
   }
-  if (!m.userData.reflectivities) {
-    m.userData.reflectivities = {
-      value: [...new Array(maxTextures)].fill(0),
-    };
-  }
-  if (!m.userData.roughnesses) {
-    m.userData.roughnesses = {
-      value: [...new Array(maxTextures)].fill(GBUFFER_PHONG_ROUGHNESS),
-    };
-  }
-  if (!m.userData.waterParams) {
-    m.userData.waterParams = {
-      value: [...new Array(maxTextures)].map(() => new Vector2()),
-    };
-  }
-  // The watermask's and then one per vector slot, which `VectorDrapeResolver`
-  // binds. The shader reads a slot's entry only when that slot is water.
-  if (!m.userData.waterWaves) {
-    const waves = waterMaskWaves();
-    m.userData.waterWaves = {
-      value: new Array(numTexturizedVector + 1).fill(waves),
-    };
-  }
   if (!m.userData.waterMaskColor) {
     m.userData.waterMaskColor = { value: new Vector4() };
   }
   if (!m.userData.waterMaskExaggeration) {
     m.userData.waterMaskExaggeration = { value: 1 };
-  }
-  if (!m.userData.shininesses) {
-    m.userData.shininesses = {
-      value: [...new Array(maxTextures)].fill(0),
-    };
-  }
-  if (!m.userData.specularStrengths) {
-    m.userData.specularStrengths = {
-      value: [...new Array(maxTextures)].fill(0),
-    };
-  }
-  if (!m.userData.speculars) {
-    m.userData.speculars = {
-      value: [...new Array(maxTextures)].fill(false),
-    };
-  }
-  if (!m.userData.emissiveIntensities) {
-    m.userData.emissiveIntensities = {
-      value: [...new Array(maxTextures)].fill(0),
-    };
-  }
-  if (!m.userData.emissiveColors) {
-    m.userData.emissiveColors = {
-      value: [...new Array(maxTextures)].map(() => new Color()),
-    };
-  }
-  if (!m.userData.effectIdsMasks) {
-    m.userData.effectIdsMasks = {
-      value: [...new Array(maxTextures)].fill(0),
-    };
   }
 
   // Elevation Heatmap uniforms

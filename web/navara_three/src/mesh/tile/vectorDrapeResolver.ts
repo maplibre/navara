@@ -16,6 +16,10 @@ import {
   drapeTexelsPerPixel,
   terrainTileMercatorWidth,
 } from "../../tileTexture/drapeLineScale";
+import {
+  DEFAULT_LAYER_SETTINGS,
+  type LayerSettings,
+} from "../../tileTexture/layerSettings";
 import { PolygonMesh } from "../polygon";
 import { PolylineMesh } from "../polyline";
 
@@ -103,6 +107,9 @@ export class VectorDrapeResolver implements DrapeResolver {
   // backs it. Ancestor fallback is already resolved in Rust, so this side just
   // caches + bakes.
   private vectorSlots: VectorSlot[] = [];
+  // Per vector slot the settings its layer was last baked with; undefined for
+  // a slot the bake drew nothing for.
+  private slotSettings: (LayerSettings | undefined)[] = [];
   // The values the last bake depended on (see `bakeInputsChanged`). Once
   // cleared, every slot set but the empty one differs from them.
   private bakedInputs = new BakeInputs();
@@ -205,7 +212,7 @@ export class VectorDrapeResolver implements DrapeResolver {
       const lastIndex = this.host.texturizedSceneIndexFrom + i;
       textures[lastIndex] = EMPTY_TEXTURIZED_TEXTURE;
 
-      // Per-slot visibility + material attributes are bound by bindSlots once
+      // Per-slot visibility and settings are set by bindSlots once
       // the Rust-resolved slots are known; default to hidden here.
       m.userData.shows.value[lastIndex] = 0;
       m.userData.colors.value[lastIndex] = new Color(0xffffff);
@@ -221,6 +228,11 @@ export class VectorDrapeResolver implements DrapeResolver {
     // undefined on WebMercator terrain.
     return this.vectorSlots[absSlot - this.host.texturizedSceneIndexFrom]
       ?.reproject;
+  }
+
+  /** The settings of the layer slot `absSlot` was last baked from. */
+  layerSettings(absSlot: number): LayerSettings | undefined {
+    return this.slotSettings[absSlot - this.host.texturizedSceneIndexFrom];
   }
 
   invalidate(): void {
@@ -356,8 +368,8 @@ export class VectorDrapeResolver implements DrapeResolver {
   }
 
   /**
-   * Drive each vector slot's main-shader state from a bake: texture, per-slot
-   * UV transform, visibility and the draped mesh's material attributes. One
+   * Drive each vector slot's state from a bake: texture, per-slot UV
+   * transform, visibility and the draped mesh's settings. One
    * slot per layer, sourced from the WM vector tile the Rust resolve picked.
    * A slot the bake drew nothing for (`baked[i]` null: no source scene
    * with a mesh yet), and a slot past the layer count, is hidden on the
@@ -379,6 +391,7 @@ export class VectorDrapeResolver implements DrapeResolver {
       if (!texture || !mesh) {
         m.userData.shows.value[lastIdx] = 0;
         textures[lastIdx] = EMPTY_TEXTURIZED_TEXTURE;
+        this.slotSettings[i] = undefined;
         continue;
       }
 
@@ -390,7 +403,7 @@ export class VectorDrapeResolver implements DrapeResolver {
       uvOffsets[lastIdx]?.set(0, 0);
       uvScales[lastIdx]?.set(1, 1);
       m.userData.shows.value[lastIdx] = 1;
-      this.copyMeshAttrs(lastIdx, mesh);
+      this.slotSettings[i] = settingsOf(mesh);
     }
   }
 
@@ -411,33 +424,31 @@ export class VectorDrapeResolver implements DrapeResolver {
     }
     return undefined;
   }
+}
 
-  /** Copy a draped mesh's material attributes into the main shader's slot `lastIdx`. */
-  private copyMeshAttrs(lastIdx: number, mesh: Object3D) {
-    const m = this.host.material();
-    if (mesh instanceof PolygonMesh) {
-      // Use PolygonMesh getters that expose material enhancer state
-      m.userData.reflectivities.value[lastIdx] = mesh.reflectivity;
-      m.userData.roughnesses.value[lastIdx] = mesh.roughness;
-      m.userData.waterParams.value[lastIdx].set(
-        mesh.waveExaggeration,
-        mesh.water ? 1 : 0,
-      );
-      if (mesh.water) {
-        m.userData.waterWaves.value[
-          1 + lastIdx - this.host.texturizedSceneIndexFrom
-        ] = mesh.waterWaves;
-      }
-      m.userData.shininesses.value[lastIdx] = mesh.shininess;
-      m.userData.specularStrengths.value[lastIdx] = mesh.specularStrength;
-      m.userData.speculars.value[lastIdx] = mesh.specular;
-      m.userData.emissiveIntensities.value[lastIdx] = mesh.emissiveIntensity;
-      m.userData.emissiveColors.value[lastIdx].set(mesh.emissiveColor);
-      m.userData.effectIdsMasks.value[lastIdx] = mesh.effectIdsMask;
-    } else if (mesh instanceof PolylineMesh) {
-      m.userData.emissiveIntensities.value[lastIdx] = mesh.emissiveIntensity;
-      m.userData.emissiveColors.value[lastIdx].set(mesh.emissiveColor);
-      m.userData.effectIdsMasks.value[lastIdx] = mesh.effectIdsMask;
-    }
+/** The settings of a draped layer, read from one of its meshes. */
+function settingsOf(mesh: Object3D): LayerSettings {
+  if (mesh instanceof PolygonMesh) {
+    return {
+      reflectivity: mesh.reflectivity,
+      roughness: mesh.roughness,
+      shininess: mesh.shininess,
+      specularStrength: mesh.specularStrength,
+      specular: mesh.specular,
+      emissiveColor: mesh.emissiveColor,
+      emissiveIntensity: mesh.emissiveIntensity,
+      effectIdsMask: mesh.effectIdsMask,
+      waveExaggeration: mesh.waveExaggeration,
+      water: mesh.waterWaves,
+    };
   }
+  if (mesh instanceof PolylineMesh) {
+    return {
+      ...DEFAULT_LAYER_SETTINGS,
+      emissiveColor: mesh.emissiveColor,
+      emissiveIntensity: mesh.emissiveIntensity,
+      effectIdsMask: mesh.effectIdsMask,
+    };
+  }
+  return DEFAULT_LAYER_SETTINGS;
 }

@@ -9,6 +9,7 @@ import type {
 
 import {
   createCoreUniformMutates,
+  NO_SETTINGS_ROW,
   type CompositeUniformTarget,
 } from "./mutates";
 
@@ -28,7 +29,6 @@ const rasterLayer = (
   kind: "raster",
   color: new Color(1, 1, 1),
   opacity: 1,
-  water: false,
   reproject,
 });
 
@@ -36,7 +36,7 @@ const bind = (reproject: [number, number] | undefined) => {
   const mutates = createCoreUniformMutates(mercatorY);
   const target: CompositeUniformTarget = {};
   mutates.attachUniforms(target, 1, new Texture());
-  mutates.bindSlot(0, rasterLayer(reproject));
+  mutates.bindSlot(0, rasterLayer(reproject), NO_SETTINGS_ROW);
   return target;
 };
 
@@ -100,7 +100,7 @@ describe("bindSlot opacity and color", () => {
       opacity: 0.4,
     };
 
-    mutates.bindSlot(0, hillshade);
+    mutates.bindSlot(0, hillshade, NO_SETTINGS_ROW);
 
     expect(target.uOpacities.value[0]).toBe(0.4);
     expect(target.uColors.value[0].getHex()).toBe(0xffffff);

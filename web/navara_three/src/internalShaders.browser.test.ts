@@ -304,7 +304,7 @@ const CASES: Case[] = [
     [false, true].map((withNormal): Case => ({
       name: `TileTextureCompositor composite, ${name}${withNormal ? ", with normals" : ""}`,
       draw: (renderer) => {
-        const [rasterCount, vectorCount, boundary, features] = args;
+        const [numTextures, features] = args;
         const compositor = new TileTextureCompositor({
           renderer,
           texturizedSceneByTileCoordinates:
@@ -314,7 +314,7 @@ const CASES: Case[] = [
         const { material } = (
           compositor as unknown as CompositorInternals
         ).getOrCreateMaterial(
-          { rasterCount, vectorCount, boundary, slots: [] },
+          { rasterCount: numTextures, vectorCount: 0, slots: [] },
           features,
           withNormal,
         );
