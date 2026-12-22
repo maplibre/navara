@@ -8,6 +8,7 @@ import {
   LAYER_FLAG_SPECULAR,
   LAYER_FLAG_WATER,
   LayerSettingsTable,
+  MAX_SETTINGS_ROWS,
   MAX_VECTOR_WAVES,
   type LayerSettings,
 } from "./layerSettings";
@@ -92,6 +93,41 @@ describe("LayerSettingsTable", () => {
     expect(disposed).toHaveBeenCalledOnce();
     expect(table.texture?.image.height).toBe(16);
     expect(row(table.texture, 8)[11]).toBe(8);
+  });
+
+  it("counts the bytes of the texture it holds", () => {
+    const table = new LayerSettingsTable();
+    expect(table.gpuBytes).toBe(0);
+
+    // 8 rows of 3 RGBA32F texels, however few of them are used.
+    table.write([settings({})]);
+    expect(table.gpuBytes).toBe(8 * 3 * 16);
+
+    table.write(Array.from({ length: 9 }, () => settings({})));
+    expect(table.gpuBytes).toBe(16 * 3 * 16);
+
+    table.write([]);
+    expect(table.gpuBytes).toBe(0);
+  });
+
+  it("stops at the largest texture every device has, and warns once", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const table = new LayerSettingsTable();
+    const layers = Array.from({ length: MAX_SETTINGS_ROWS + 1 }, (_, i) =>
+      settings({ effectIdsMask: i }),
+    );
+    table.write(layers.slice(0, MAX_SETTINGS_ROWS));
+    expect(warn).not.toHaveBeenCalled();
+
+    table.write(layers);
+    table.write(layers);
+
+    expect(table.texture?.image.height).toBe(MAX_SETTINGS_ROWS);
+    expect(row(table.texture, MAX_SETTINGS_ROWS - 1)[11]).toBe(
+      MAX_SETTINGS_ROWS - 1,
+    );
+    expect(warn).toHaveBeenCalledOnce();
+    warn.mockRestore();
   });
 
   it("has no texture without a vector layer", () => {

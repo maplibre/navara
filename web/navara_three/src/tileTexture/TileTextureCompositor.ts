@@ -370,13 +370,15 @@ export class TileTextureCompositor {
     return this.cache.releaseAtlas(handle);
   }
 
-  /** GPU bytes the handle's atlas holds: one size² RGBA8 texture per
-   * attachment, 0 before the first composite pass picks the atlas and while
-   * the tile has nothing to composite (see `runCompositePassIfDirty`). */
-  atlasGpuBytes(handle: TileHandle): number {
-    const atlas = this.cache.getEntry(handle)?.atlas;
-    if (!atlas) return 0;
-    return this.size * this.size * 4 * (atlas.normal ? 3 : 2);
+  /** GPU bytes the handle's composite outputs hold: one size² RGBA8 texture
+   * per attachment of the atlas, plus the settings texture. 0 before the first
+   * composite pass picks the atlas and while the tile has nothing to composite
+   * (see `runCompositePassIfDirty`). */
+  outputsGpuBytes(handle: TileHandle): number {
+    const entry = this.cache.getEntry(handle);
+    if (!entry?.atlas) return 0;
+    const attachments = entry.atlas.normal ? 3 : 2;
+    return this.size * this.size * 4 * attachments + entry.settings.gpuBytes;
   }
 
   // ---------------------------------------------------------------------

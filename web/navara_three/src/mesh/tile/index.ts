@@ -241,10 +241,10 @@ export class TileMesh
   }
 
   /**
-   * Report the tile's drape GPU footprint (composite atlas + baked-raster
-   * drape render targets) to the memory ledger when it changed. The atlas
-   * counts while it is allocated; it grows by the normal attachment while the
-   * tile has hillshade. Both scale with terrain subdivision past the layers'
+   * Report the tile's drape GPU footprint (composite atlas and settings
+   * texture + baked-raster drape render targets) to the memory ledger when it
+   * changed. The atlas counts while it is allocated; it grows by the normal
+   * attachment while the tile has hillshade. The footprint scales with terrain subdivision past the layers'
    * maxZoom — a cost per-source-tile accounting cannot see. The vector bake
    * targets the tiles share are fixed GPU memory
    * (`TileTextureCompositor.fixedGpuBytes`).
@@ -266,7 +266,7 @@ export class TileMesh
       return;
     }
     const bytes =
-      this.compositor.atlasGpuBytes(this.handle) +
+      this.compositor.outputsGpuBytes(this.handle) +
       this.rasterDrape.liveRenderTargetCount() * drapeRtBytes(this.drapeRtSize);
     if (bytes === this.reportedDrapeGpuBytes) return;
     this.reportedDrapeGpuBytes = bytes;

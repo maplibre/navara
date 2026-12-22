@@ -47,6 +47,12 @@ const TEXELS_PER_ROW = 3;
 const FLOATS_PER_ROW = TEXELS_PER_ROW * 4;
 const MIN_ROWS = 8;
 
+/**
+ * Rows of the settings texture at most: the smallest MAX_TEXTURE_SIZE WebGL2
+ * allows. The main shader reads the last row for the layers past it.
+ */
+export const MAX_SETTINGS_ROWS = 2048;
+
 /** Bits of the third texel's x. */
 export const LAYER_FLAG_SPECULAR = 1;
 export const LAYER_FLAG_WATER = 2;
@@ -60,6 +66,7 @@ export const MAX_VECTOR_WAVES = 8;
 
 const _color = new Color();
 let warnedTooManyWaves = false;
+let warnedTooManyRows = false;
 
 /**
  * The settings of one tile's vector layers, one row each, as the RGBA32F
@@ -82,8 +89,24 @@ export class LayerSettingsTable {
    */
   readonly waves: WaterWaves[] = [];
 
-  /** Make row `i` hold `rows[i]`. */
-  write(rows: readonly LayerSettings[]): void {
+  /** Bytes of the texture on the GPU, 0 without one. */
+  get gpuBytes(): number {
+    return (
+      (this.texture?.image.height ?? 0) *
+      FLOATS_PER_ROW *
+      Float32Array.BYTES_PER_ELEMENT
+    );
+  }
+
+  /** Make row `i` hold `layers[i]`, up to {@link MAX_SETTINGS_ROWS}. */
+  write(layers: readonly LayerSettings[]): void {
+    if (layers.length > MAX_SETTINGS_ROWS && !warnedTooManyRows) {
+      warnedTooManyRows = true;
+      console.warn(
+        `More than ${MAX_SETTINGS_ROWS} vector layers are draped on one terrain tile; the layers past them share the settings of another layer.`,
+      );
+    }
+    const rows = layers.slice(0, MAX_SETTINGS_ROWS);
     this.waves.length = 0;
     if (rows.length === 0) {
       this.dispose();

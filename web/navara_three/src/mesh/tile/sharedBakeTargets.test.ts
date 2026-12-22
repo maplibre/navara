@@ -480,6 +480,8 @@ function ownsRenderTarget(object: object): boolean {
   );
 }
 
+/** A settings texture of up to 8 vector layers. */
+const SETTINGS_BYTES = 8 * 3 * 16;
 const ATLAS_BYTES = SIZE * SIZE * 4 * 2;
 const TARGET_BYTES = SIZE * SIZE * 4;
 /** The MSAA bake target: 4× color and depth-stencil, resolve texture and
@@ -632,7 +634,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
     ]);
   });
 
-  it("reports the atlas and its raster drape targets, and the shared vector targets and the MSAA target as fixed memory", () => {
+  it("reports the atlas, the settings texture and the raster drape targets, and the shared vector targets and the MSAA target as fixed memory", () => {
     const view = makeView(1);
     view.scenes.add(10n, "a", drapedMesh(), 0);
     view.scenes.add(10n, "b", drapedMesh(), 1);
@@ -647,7 +649,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
 
     expect(view.reportDrapeGpuBytes).toHaveBeenLastCalledWith(
       1n,
-      ATLAS_BYTES + TARGET_BYTES,
+      ATLAS_BYTES + SETTINGS_BYTES + TARGET_BYTES,
     );
     expect(view.compositor.fixedGpuBytes()).toBe(2 * TARGET_BYTES + MSAA_BYTES);
   });
@@ -660,7 +662,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
     view.render(0);
 
     expect(view.composites).toHaveLength(1);
-    expect(view.compositor.atlasGpuBytes(1n)).toBe(0);
+    expect(view.compositor.outputsGpuBytes(1n)).toBe(0);
     expect(view.compositor.cache.getEntry(1n)?.outputs.color).toBeNull();
     expect(view.reportDrapeGpuBytes).not.toHaveBeenCalled();
   });
@@ -671,12 +673,14 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
     view.scenes.add(10n, "a", drapedMesh(), 0);
     view.handVector(0, [{ layer: "a", handle: 10n }]);
     view.render(0);
-    expect(view.compositor.atlasGpuBytes(1n)).toBe(ATLAS_BYTES);
+    expect(view.compositor.outputsGpuBytes(1n)).toBe(
+      ATLAS_BYTES + SETTINGS_BYTES,
+    );
 
     view.handVector(0, []);
     view.render(0);
 
-    expect(view.compositor.atlasGpuBytes(1n)).toBe(0);
+    expect(view.compositor.outputsGpuBytes(1n)).toBe(0);
     expect(view.compositor.cache.pooledCount).toBe(1);
     expect(view.reportDrapeGpuBytes).toHaveBeenLastCalledWith(1n, 0);
   });
@@ -690,7 +694,7 @@ describe("TileMesh drape bakes into the compositor's shared targets", () => {
 
     view.render(0);
 
-    expect(view.compositor.atlasGpuBytes(1n)).toBe(ATLAS_BYTES);
+    expect(view.compositor.outputsGpuBytes(1n)).toBe(ATLAS_BYTES);
   });
 });
 

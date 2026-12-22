@@ -192,12 +192,12 @@ describe("TileTextureCompositor atlas accounting", () => {
   it("charges no bytes until the composite pass renders into the atlas", () => {
     const { compositor } = setup();
     compositor.acquire(1n);
-    expect(compositor.atlasGpuBytes(1n)).toBe(0);
+    expect(compositor.outputsGpuBytes(1n)).toBe(0);
 
     bake(compositor, false, false);
 
     // color + attr, 512² RGBA8 each.
-    expect(compositor.atlasGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
+    expect(compositor.outputsGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
   });
 
   it("adds the normal attachment while the main shader reads it, and drops it after", () => {
@@ -209,12 +209,12 @@ describe("TileTextureCompositor atlas accounting", () => {
     expect(atlas?.normal).not.toBeNull();
     expect(out.normal).toBe(atlas?.normal);
     expect(renderer.setRenderTarget).toHaveBeenCalledWith(atlas?.target);
-    expect(compositor.atlasGpuBytes(1n)).toBe(3 * 512 * 512 * 4);
+    expect(compositor.outputsGpuBytes(1n)).toBe(3 * 512 * 512 * 4);
 
     compositor.markDirty(1n, "material");
     bake(compositor, false, false);
     expect(compositor.cache.getEntry(1n)?.atlas?.normal).toBeNull();
-    expect(compositor.atlasGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
+    expect(compositor.outputsGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
   });
 
   it("keeps the atlas shape when the hillshade texture arrives after the first bake", () => {
@@ -244,18 +244,18 @@ describe("TileTextureCompositor atlas accounting", () => {
       );
 
     expect(empty()).toBe(true);
-    expect(compositor.atlasGpuBytes(1n)).toBe(0);
+    expect(compositor.outputsGpuBytes(1n)).toBe(0);
     expect(out.color).toBeNull();
     expect(renderer.render).not.toHaveBeenCalled();
     expect(compositor.cache.isDirty(1n)).toBe(false);
 
     compositor.markDirty(1n, "watermask");
     bake(compositor, false, false);
-    expect(compositor.atlasGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
+    expect(compositor.outputsGpuBytes(1n)).toBe(2 * 512 * 512 * 4);
 
     compositor.markDirty(1n, "watermask");
     expect(empty()).toBe(true);
-    expect(compositor.atlasGpuBytes(1n)).toBe(0);
+    expect(compositor.outputsGpuBytes(1n)).toBe(0);
     expect(compositor.cache.pooledCount).toBe(1);
   });
 

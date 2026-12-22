@@ -510,8 +510,12 @@ three texels a layer:
 - The composite pass writes the rows with the atlas, whose `attr` names them, so
   the two always describe the same layers. The cache entry owns both, and they
   are given back together; only the atlas is pooled.
-- The texture starts at 8 rows and doubles when a tile has more vector layers. A
-  tile without one has none, and three binds its 1×1 texture.
+- The texture starts at 8 rows and doubles when a tile has more vector layers, up
+  to 2048 rows, the smallest `MAX_TEXTURE_SIZE` WebGL2 allows. Layers past that
+  read the last row, with one warning. A tile without a vector layer has no
+  settings texture, and three binds its 1×1 texture.
+- The tile reports its bytes to the memory ledger with the atlas's
+  (`TileTextureCompositor.outputsGpuBytes`).
 - The waves of water layers stay uniforms, since they advance every frame. The
   wave index names the entry ([WATER.md](WATER.md)).
 

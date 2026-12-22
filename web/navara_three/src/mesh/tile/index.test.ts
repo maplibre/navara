@@ -114,7 +114,9 @@ function makeTile({
     // The bakes and the MRT composite pass run only when dirty.
     cache: { isDirty: vi.fn(() => dirty) },
     // A tile without hillshade: color + attr attachments.
-    atlasGpuBytes: vi.fn(() => (allocated ? atlasSize * atlasSize * 4 * 2 : 0)),
+    outputsGpuBytes: vi.fn(() =>
+      allocated ? atlasSize * atlasSize * 4 * 2 : 0,
+    ),
     runCompositePassIfDirty: vi.fn(() => {
       dirty = false;
       allocated = true;

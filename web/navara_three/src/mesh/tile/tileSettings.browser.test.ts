@@ -13,7 +13,8 @@
  * (the property, as does a vector layer's waves replaced by the watermask's,
  * lit only); the water uniforms attached only to a program with water (a layer
  * that comes back); picking not masked by the winner's kind (picking); the
- * row's high byte dropped (past 255).
+ * row's high byte dropped (past 255); the row not clamped to the texture
+ * (past its rows).
  */
 import fc from "fast-check";
 import {
@@ -334,13 +335,23 @@ describe.each([
     ]);
   });
 
-  it("decodes a settings row past 255 from the high byte", () => {
+  it.each([
+    {
+      name: "decodes a settings row past 255 from the high byte",
+      named: [0, 254, 255, 256, 511, 512, 599, 300],
+      read: [0, 254, 255, 256, 511, 512, 599, 300],
+    },
+    {
+      name: "reads the last row for a layer past the texture's rows",
+      named: [598, 599, 600, 601, 767, 768, 2048, 2100],
+      read: [598, 599, 599, 599, 599, 599, 599, 599],
+    },
+  ])("$name", ({ named, read: expected }) => {
     const rows = 600;
     const data = new Float32Array(rows * 12);
     for (let i = 0; i < rows; i++) data[i * 12] = i;
     const settings = new DataTexture(data, 3, rows, RGBAFormat, FloatType);
     settings.needsUpdate = true;
-    const named = [0, 254, 255, 256, 511, 512, 599, 300];
     const attr = new DataTexture(
       new Uint8Array(
         named.flatMap((i) => [(i + 1) & 255, 0, (i + 1) >> 8, 255]),
@@ -357,7 +368,7 @@ describe.each([
     disposeTile(mesh);
     settings.dispose();
     attr.dispose();
-    expect(read.map(([reflectivity]) => reflectivity)).toEqual(named);
+    expect(read.map(([reflectivity]) => reflectivity)).toEqual(expected);
   });
 });
 
