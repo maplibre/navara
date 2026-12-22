@@ -7,7 +7,10 @@ use std::{collections::HashMap, fmt};
 use serde::Deserialize;
 use serde_json::Value;
 
-use crate::tileset::SubdivisionScheme;
+use crate::{
+    tile_semantics::{TileOverrides, TileSemantics},
+    tileset::{METADATA_EXTENSION, SubdivisionScheme},
+};
 
 impl SubdivisionScheme {
     /// The number of children of a tile.
@@ -142,14 +145,73 @@ impl Availability {
     }
 }
 
-/// The availability of the tiles, contents and child subtrees of one
-/// subtree. Metadata is not read.
+/// The rows of the available elements in a property table, which packs them
+/// in the order of their indices.
+/// standard: 3D Tiles 1.1 §Implicit Tiling, Tile Metadata
 #[derive(Clone, Debug, PartialEq, Eq)]
+struct Rows {
+    /// The number of available elements before each [`Self::BLOCK`] bytes
+    /// of the bitstream; empty for a constant.
+    before: Box<[u64]>,
+}
+
+impl Rows {
+    const BLOCK: usize = 32;
+
+    fn new(availability: &Availability) -> Self {
+        let Availability::Bitstream(bits) = availability else {
+            return Self { before: [].into() };
+        };
+        let before = bits.chunks(Self::BLOCK).scan(0, |total, block| {
+            let before = *total;
+            *total += count_ones(block);
+            Some(before)
+        });
+        Self {
+            before: before.collect(),
+        }
+    }
+
+    /// The row of the element at `index` of the `availability` the rows are
+    /// of; `None` when it is not available.
+    fn row(&self, availability: &Availability, index: u64) -> Option<usize> {
+        if !availability.get(index) {
+            return None;
+        }
+        let Availability::Bitstream(bits) = availability else {
+            return usize::try_from(index).ok();
+        };
+        let byte = usize::try_from(index / 8).ok()?;
+        let block = byte / Self::BLOCK;
+        let lower_bits = bits[byte] & ((1u8 << (index % 8)) - 1);
+        let row = self.before[block]
+            + count_ones(&bits[block * Self::BLOCK..byte])
+            + u64::from(lower_bits.count_ones());
+        usize::try_from(row).ok()
+    }
+}
+
+fn count_ones(bytes: &[u8]) -> u64 {
+    bytes.iter().map(|b| u64::from(b.count_ones())).sum()
+}
+
+/// The availability of the tiles, contents and child subtrees of one
+/// subtree, and what its tile metadata gives in place of computed values.
+/// Its other metadata is not read.
+#[derive(Clone, Debug, PartialEq)]
 pub struct Subtree {
     pub tiles: Availability,
     /// One per content of the implicit root tile.
     pub contents: Vec<Availability>,
     pub child_subtrees: Availability,
+    pub tile_metadata: Option<TileMetadata>,
+}
+
+/// The semantics of the tile property table, with the rows of the tiles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TileMetadata {
+    semantics: TileSemantics,
+    rows: Rows,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -183,6 +245,10 @@ struct SubtreeJson {
     /// An array in 3D Tiles 1.1, one object in `3DTILES_implicit_tiling`.
     content_availability: Option<ContentAvailabilityJson>,
     child_subtree_availability: AvailabilityJson,
+    /// Read as they are, so that malformed metadata leaves the tiles of the
+    /// subtree available.
+    property_tables: Option<Value>,
+    tile_metadata: Option<Value>,
     extensions: Option<HashMap<String, Value>>,
 }
 
@@ -224,12 +290,14 @@ impl Subtree {
     /// ones (`packSubtree`).
     ///
     /// `content_count` is the number of contents of the implicit root
-    /// tile; without `contentAvailability` none is available.
+    /// tile; without `contentAvailability` none is available. `schema` is
+    /// the root tileset's, which the classes of the metadata are in.
     pub fn parse(
         bytes: &[u8],
         scheme: SubdivisionScheme,
         subtree_levels: u32,
         content_count: usize,
+        schema: Option<&Value>,
     ) -> Result<Self, SubtreeError> {
         if subtree_levels == 0 || subtree_levels > MAX_SUBTREE_LEVELS {
             return Err(error(format!("subtreeLevels {subtree_levels}")));
@@ -309,13 +377,50 @@ impl Subtree {
             .collect::<Result<Vec<_>, _>>()?;
         // `3DTILES_multiple_contents` of 1.0 is not read: its contents are
         // not either.
-        let _ = json.extensions;
         contents.resize(content_count, Availability::Constant(false));
+
+        // The 1.0 extension is the table itself.
+        let tile_table = json
+            .extensions
+            .as_ref()
+            .and_then(|e| e.get(METADATA_EXTENSION))
+            .or_else(|| {
+                let index = usize::try_from(json.tile_metadata.as_ref()?.as_u64()?).ok()?;
+                json.property_tables.as_ref()?.get(index)
+            });
+        let tile_metadata = tile_table
+            .zip(schema)
+            .and_then(|(table, schema)| {
+                TileSemantics::read(table, schema, |index| view(index).ok())
+            })
+            .map(|semantics| TileMetadata {
+                semantics,
+                rows: Rows::new(&tiles),
+            });
         Ok(Self {
             tiles,
             contents,
             child_subtrees,
+            tile_metadata,
         })
+    }
+
+    /// What the metadata of the tile at `coords` gives in place of the
+    /// values computed for it.
+    pub fn tile_overrides(
+        &self,
+        scheme: SubdivisionScheme,
+        root: TileCoords,
+        coords: TileCoords,
+    ) -> TileOverrides {
+        self.tile_metadata
+            .as_ref()
+            .and_then(|metadata| {
+                let index = tile_index(scheme, root, coords);
+                let row = metadata.rows.row(&self.tiles, index)?;
+                Some(metadata.semantics.at(row))
+            })
+            .unwrap_or_default()
     }
 
     /// Whether the tile at `coords` exists, given the coordinates of the
@@ -434,7 +539,7 @@ mod tests {
         let mut binary = [0u8; 16];
         binary[0] = 0b1_1001; // the root and children 2 and 3
         binary[8] = 0b0100; // child subtree 2
-        let subtree = Subtree::parse(&binary_subtree(&json, &binary), QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&binary_subtree(&json, &binary), QUAD, 2, 1, None).unwrap();
 
         let root = TileCoords::ROOT;
         assert!(subtree.tile_available(QUAD, root, root.child(3)));
@@ -476,10 +581,14 @@ mod tests {
             tiles: Availability::Constant(true),
             contents: vec![Availability::Constant(true)],
             child_subtrees: Availability::Constant(false),
+            tile_metadata: None,
         };
-        assert_eq!(Subtree::parse(&binary, QUAD, 2, 1).unwrap(), every_tile);
         assert_eq!(
-            Subtree::parse(json.as_bytes(), QUAD, 2, 1).unwrap(),
+            Subtree::parse(&binary, QUAD, 2, 1, None).unwrap(),
+            every_tile
+        );
+        assert_eq!(
+            Subtree::parse(json.as_bytes(), QUAD, 2, 1, None).unwrap(),
             every_tile
         );
 
@@ -490,7 +599,7 @@ mod tests {
             "contentAvailability": [{ "constant": 1 }, { "bitstream": 0 }],
             "childSubtreeAvailability": { "constant": 0 }
         });
-        let subtree = Subtree::parse(&binary_subtree(&packed, &[0x1e]), QUAD, 2, 2).unwrap();
+        let subtree = Subtree::parse(&binary_subtree(&packed, &[0x1e]), QUAD, 2, 2, None).unwrap();
         // `sky` has content at level 1 only.
         let root = TileCoords::ROOT;
         assert!(!subtree.content_available(QUAD, root, root, 1));
@@ -506,7 +615,7 @@ mod tests {
             "contentAvailability": { "constant": 0 },
             "childSubtreeAvailability": { "constant": 1 }
         });
-        let subtree = Subtree::parse(&serde_json::to_vec(&json).unwrap(), OCT, 3, 1).unwrap();
+        let subtree = Subtree::parse(&serde_json::to_vec(&json).unwrap(), OCT, 3, 1, None).unwrap();
         assert_eq!(subtree.contents, [Availability::Constant(false)]);
         assert_eq!(subtree.child_subtrees, Availability::Constant(true));
 
@@ -516,7 +625,7 @@ mod tests {
             "tileAvailability": { "bufferView": 0 },
             "childSubtreeAvailability": { "constant": 0 }
         });
-        let subtree = Subtree::parse(&binary_subtree(&json, &[0b11]), QUAD, 1, 0).unwrap();
+        let subtree = Subtree::parse(&binary_subtree(&json, &[0b11]), QUAD, 1, 0, None).unwrap();
         assert_eq!(subtree.tiles, Availability::Bitstream([0b11].into()));
     }
 
@@ -530,7 +639,8 @@ mod tests {
             "contentAvailability": [{ "constant": 1 }],
             "childSubtreeAvailability": { "constant": 0 }
         });
-        let subtree = Subtree::parse(&serde_json::to_vec(&json).unwrap(), QUAD, 2, 2).unwrap();
+        let subtree =
+            Subtree::parse(&serde_json::to_vec(&json).unwrap(), QUAD, 2, 2, None).unwrap();
         let root = TileCoords::ROOT;
         assert!(subtree.content_available(QUAD, root, root, 0));
         assert!(!subtree.content_available(QUAD, root, root, 1));
@@ -544,7 +654,7 @@ mod tests {
             "tileAvailability": { "bitstream": 0 },
             "childSubtreeAvailability": { "constant": 0 }
         });
-        let e = Subtree::parse(&serde_json::to_vec(&external).unwrap(), QUAD, 1, 0);
+        let e = Subtree::parse(&serde_json::to_vec(&external).unwrap(), QUAD, 1, 0, None);
         assert_eq!(
             e.unwrap_err().to_string(),
             "invalid subtree: buffer 0 is external"
@@ -557,7 +667,7 @@ mod tests {
             "tileAvailability": { "bitstream": 0 },
             "childSubtreeAvailability": { "constant": 0 }
         });
-        let e = Subtree::parse(&binary_subtree(&short, &[0xff; 8]), QUAD, 3, 0);
+        let e = Subtree::parse(&binary_subtree(&short, &[0xff; 8]), QUAD, 3, 0, None);
         assert_eq!(
             e.unwrap_err().to_string(),
             "invalid subtree: tileAvailability is shorter than 21 bits"
@@ -565,9 +675,9 @@ mod tests {
 
         let mut bytes = binary_subtree(&short, &[0xff; 8]);
         bytes[4] = 2;
-        assert!(Subtree::parse(&bytes, QUAD, 3, 0).is_err());
-        assert!(Subtree::parse(&bytes[..30], QUAD, 3, 0).is_err());
-        assert!(Subtree::parse(b"{}", QUAD, 0, 0).is_err());
+        assert!(Subtree::parse(&bytes, QUAD, 3, 0, None).is_err());
+        assert!(Subtree::parse(&bytes[..30], QUAD, 3, 0, None).is_err());
+        assert!(Subtree::parse(b"{}", QUAD, 0, 0, None).is_err());
     }
 
     #[test]
@@ -604,6 +714,76 @@ mod tests {
             z: 0,
         }
         .morton_index(OCT);
+    }
+
+    /// A JSON value with the keys a property of a table or class has.
+    fn malformed_metadata() -> impl Strategy<Value = Value> {
+        let leaf = prop_oneof![
+            Just(Value::Null),
+            any::<bool>().prop_map(Value::from),
+            (0u64..4).prop_map(Value::from),
+            any::<u64>().prop_map(Value::from),
+            any::<f64>().prop_map(Value::from),
+            prop::sample::select(vec!["SCALAR", "VEC3", "UINT8", "FLOAT64", "STRING", "x"])
+                .prop_map(Value::from),
+        ];
+        let keys = prop::sample::select(vec![
+            "values",
+            "bufferView",
+            "offset",
+            "scale",
+            "array",
+            "count",
+            "componentType",
+            "normalized",
+            "noData",
+            "default",
+        ]);
+        leaf.prop_recursive(2, 16, 6, move |inner| {
+            prop_oneof![
+                prop::collection::vec(inner.clone(), 0..5).prop_map(Value::from),
+                prop::collection::btree_map(keys.clone(), inner, 0..6)
+                    .prop_map(|map| map.into_iter().map(|(k, v)| (k.to_owned(), v)).collect()),
+            ]
+        })
+    }
+
+    /// Only the available tiles have a row in the metadata, in the order of
+    /// their indices.
+    /// standard: 3D Tiles 1.1 §Implicit Tiling, Tile Metadata
+    #[test]
+    fn it_should_read_the_tile_metadata_of_a_sparse_subtree() {
+        let schema = json!({ "classes": { "tile": { "properties": {
+            "e": { "type": "SCALAR", "componentType": "UINT8", "semantic": "TILE_GEOMETRIC_ERROR" },
+        } } } });
+        let json = json!({
+            "buffers": [{ "byteLength": 8 }],
+            "bufferViews": [
+                { "buffer": 0, "byteOffset": 0, "byteLength": 1 },
+                { "buffer": 0, "byteOffset": 1, "byteLength": 3 },
+            ],
+            "tileAvailability": { "bitstream": 0 },
+            "childSubtreeAvailability": { "constant": 0 },
+            "tileMetadata": 0,
+            "propertyTables": [{
+                "class": "tile",
+                "count": 3,
+                "properties": { "e": { "values": 1 } },
+            }],
+        });
+        // The subtree's root and its children 1 and 3.
+        let bytes = binary_subtree(&json, &[0b1_0101, 70, 71, 72]);
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 0, Some(&schema)).unwrap();
+        // A subtree whose root is not the implicit root.
+        let root = TileCoords::ROOT.child(2).child(1);
+        let error = |coords| subtree.tile_overrides(QUAD, root, coords).geometric_error;
+        assert_eq!(error(root), Some(70.));
+        let children = [0, 1, 2, 3].map(|i| error(root.child(i)));
+        assert_eq!(children, [None, Some(71.), None, Some(72.)]);
+
+        // Without the schema there is no metadata.
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 0, None).unwrap();
+        assert_eq!(subtree.tile_metadata, None);
     }
 
     proptest! {
@@ -653,8 +833,65 @@ mod tests {
             if header && bytes.len() >= 8 {
                 bytes[..8].copy_from_slice(b"subt\x01\0\0\0");
             }
-            let _ = Subtree::parse(&bytes, QUAD, levels, 1);
-            let _ = Subtree::parse(&bytes, OCT, levels, 2);
+            let _ = Subtree::parse(&bytes, QUAD, levels, 1, None);
+            let _ = Subtree::parse(&bytes, OCT, levels, 2, None);
+        }
+
+        /// The row of an available element is the number of those before
+        /// it; one that is not available has none.
+        /// standard: 3D Tiles 1.1 §Implicit Tiling, Tile Metadata
+        #[test]
+        fn it_should_number_the_rows_of_the_available_elements(
+            bits in prop::collection::vec(any::<u8>(), 0..200),
+        ) {
+            let availability = Availability::Bitstream(bits.clone().into());
+            let rows = Rows::new(&availability);
+            let mut expected = 0;
+            for index in 0..bits.len() as u64 * 8 + 9 {
+                let available = availability.get(index);
+                prop_assert_eq!(
+                    rows.row(&availability, index),
+                    available.then_some(expected),
+                    "index {}", index
+                );
+                expected += usize::from(available);
+            }
+        }
+
+        /// Metadata that is malformed, or whose values do not fit, neither
+        /// panics nor takes the tiles away.
+        #[test]
+        fn it_should_read_the_tiles_beside_any_metadata(
+            table in malformed_metadata(),
+            class_property in malformed_metadata(),
+            index in malformed_metadata(),
+            view in (0u64..80, 0u64..80),
+        ) {
+            let json = json!({
+                "buffers": [{ "byteLength": 64 }],
+                "bufferViews": [{ "buffer": 0, "byteOffset": view.0, "byteLength": view.1 }],
+                "tileAvailability": { "constant": 1 },
+                "childSubtreeAvailability": { "constant": 0 },
+                "tileMetadata": index,
+                "propertyTables": [{ "class": "tile", "properties": { "p": table } }],
+            });
+            let mut definition = json!({
+                "type": "SCALAR", "componentType": "FLOAT32", "semantic": "TILE_GEOMETRIC_ERROR",
+            });
+            if let Some(fields) = class_property.as_object() {
+                for (key, value) in fields {
+                    definition[key] = value.clone();
+                }
+            }
+            let schema = json!({ "classes": { "tile": { "properties": { "p": definition } } } });
+            let bytes = binary_subtree(&json, &[0xff; 64]);
+            let subtree = Subtree::parse(&bytes, QUAD, 3, 0, Some(&schema)).unwrap();
+            let root = TileCoords::ROOT;
+            for coords in [root, root.child(3), root.child(3).child(3)] {
+                prop_assert!(subtree.tile_available(QUAD, root, coords));
+                let error = subtree.tile_overrides(QUAD, root, coords).geometric_error;
+                prop_assert!(error.is_none_or(f64::is_finite));
+            }
         }
     }
 }
@@ -842,7 +1079,7 @@ mod cesium_specs {
     #[test]
     fn it_should_get_availability_from_the_binary_chunk() {
         let bytes = generate(TILES, Some(&[CONTENTS]), CHILDREN, false);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         expect_availability(&subtree, QUAD, 2, TILES, &[CONTENTS], CHILDREN);
     }
 
@@ -854,7 +1091,8 @@ mod cesium_specs {
             "contentAvailability": { "constant": 1 },
             "childSubtreeAvailability": { "constant": 0 },
         });
-        let subtree = Subtree::parse(&serde_json::to_vec(&json).unwrap(), QUAD, 2, 1).unwrap();
+        let subtree =
+            Subtree::parse(&serde_json::to_vec(&json).unwrap(), QUAD, 2, 1, None).unwrap();
         let (tiles, contents, children) =
             (Desc::Bits("11111"), Desc::Bits("11111"), Desc::Constant(0));
         expect_availability(&subtree, QUAD, 2, tiles, &[contents], children);
@@ -864,7 +1102,7 @@ mod cesium_specs {
     #[test]
     fn it_should_get_availability_with_buffer_views() {
         let bytes = generate(TILES, Some(&[CONTENTS]), CHILDREN, true);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         expect_availability(&subtree, QUAD, 2, TILES, &[CONTENTS], CHILDREN);
     }
 
@@ -872,7 +1110,7 @@ mod cesium_specs {
     #[test]
     fn it_should_share_the_tile_buffer_with_the_content() {
         let bytes = generate(TILES, Some(&[Desc::SharesTileBuffer]), CHILDREN, false);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         expect_availability(&subtree, QUAD, 2, TILES, &[TILES], CHILDREN);
     }
 
@@ -880,7 +1118,7 @@ mod cesium_specs {
     #[test]
     fn it_should_read_a_missing_content_availability_as_zeros() {
         let bytes = generate(TILES, None, CHILDREN, false);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         expect_availability(&subtree, QUAD, 2, TILES, &[Desc::Constant(0)], CHILDREN);
     }
 
@@ -890,12 +1128,12 @@ mod cesium_specs {
     fn it_should_read_availability_of_quadtrees_and_octrees() {
         let (one, zero) = (Desc::Constant(1), Desc::Constant(0));
         let bytes = generate(one, Some(&[one]), zero, false);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         expect_availability(&subtree, QUAD, 2, one, &[one], zero);
 
         let (tiles, contents) = (Desc::Bits("110101111"), Desc::Bits("110101011"));
         let bytes = generate(tiles, Some(&[contents]), one, false);
-        let subtree = Subtree::parse(&bytes, OCT, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, OCT, 2, 1, None).unwrap();
         expect_availability(&subtree, OCT, 2, tiles, &[contents], one);
     }
 
@@ -904,7 +1142,7 @@ mod cesium_specs {
     fn it_should_read_a_constant_only_subtree() {
         let (one, zero) = (Desc::Constant(1), Desc::Constant(0));
         let bytes = generate(one, Some(&[zero]), zero, false);
-        let subtree = Subtree::parse(&bytes, OCT, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, OCT, 2, 1, None).unwrap();
         expect_availability(&subtree, OCT, 2, one, &[zero], zero);
     }
 
@@ -920,7 +1158,7 @@ mod cesium_specs {
         let tiles = Desc::Bits("11000");
         let children = Desc::Bits("100000000000000");
         let bytes = generate(tiles, Some(&[tiles]), children, false);
-        let subtree = Subtree::parse(&bytes, QUAD, 2, 1).unwrap();
+        let subtree = Subtree::parse(&bytes, QUAD, 2, 1, None).unwrap();
         let full = at(1, 0, 0, 0);
         assert_eq!(tile_index(QUAD, root, full), 1);
         assert!(subtree.tile_available(QUAD, root, full));
@@ -1055,6 +1293,6 @@ mod cesium_specs {
         bytes.extend(8u64.to_le_bytes());
         bytes.extend(text);
         bytes.extend([0xff, 0x02, 0, 0, 0, 0, 0, 0]);
-        assert!(Subtree::parse(&bytes, QUAD, 3, 0).is_err());
+        assert!(Subtree::parse(&bytes, QUAD, 3, 0, None).is_err());
     }
 }

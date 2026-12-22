@@ -68,7 +68,7 @@ A feature ID texture is read only on primitives with a lit material (not `KHR_ma
 :::
 
 :::note
-A tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension, is subdivided as its subtrees say, in the binary or the JSON format, with their external buffers. As in CesiumJS, each tile's bounding volume is the root's `region` or `box` divided for its level, its geometric error is the root's halved at each level, and its contents are the root's template URIs filled with its coordinates. The metadata of subtrees is not read, so the `TILE_*` and `CONTENT_*` semantics that give tighter bounding volumes or other geometric errors do not apply: such a tileset loads more tiles than CesiumJS does. A subtree that fails to load or parse leaves nothing under its tile, and the rest of the tileset still renders. A tile whose `3DTILES_implicit_tiling` cannot be read, or whose bounding volume is a `sphere` or an S2 cell, which cannot be subdivided here, is drawn without content or tiles under it. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
+A tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling` extension, is subdivided as its subtrees say, in the binary or the JSON format, with their external buffers. As in CesiumJS, each tile's bounding volume is the root's `region` or `box` divided for its level, its geometric error is the root's halved at each level, and its contents are the root's template URIs filled with its coordinates. The tile metadata of a subtree replaces the computed values, see [Subtree metadata](#subtree-metadata). A subtree that fails to load or parse leaves nothing under its tile, and the rest of the tileset still renders. A tile whose `3DTILES_implicit_tiling` cannot be read, or whose bounding volume is a `sphere` or an S2 cell, which cannot be subdivided here, is drawn without content or tiles under it. A malformed `implicitTiling` fails the whole tileset, as any malformed tile field does.
 :::
 
 ### Tileset features
@@ -82,10 +82,24 @@ A tile with `implicitTiling`, or with the 3D Tiles 1.0 `3DTILES_implicit_tiling`
 | Multiple contents per tile (`contents`)               | ✅                        |
 | Pre-1.0 tilesets (`content.url`, legacy b3dm headers) | ✅                        |
 | `viewerRequestVolume`                                 | ❌                        |
-| Implicit tiling (`implicitTiling`, `3DTILES_implicit_tiling`) | ⚠️ the metadata of subtrees is not read |
+| Implicit tiling (`implicitTiling`, `3DTILES_implicit_tiling`) | ✅ see [Subtree metadata](#subtree-metadata) for the semantics |
 | `3DTILES_bounding_volume_S2`                          | ❌                        |
 | 1.0 `3DTILES_multiple_contents`                       | ❌                        |
 | `asset.gltfUpAxis`                                    | ⚠️ `Y` (the default) only |
+
+### Subtree metadata :since[0.4.1]
+
+The tile property table of a subtree (`tileMetadata`, or the `3DTILES_metadata` extension in 3D Tiles 1.0) can give each tile a tighter bounding volume and its own geometric error. Navara uses them in place of the computed ones when it chooses which tiles to load and draw. The classes are read from the root tileset's `schema`.
+
+| Semantic                                                                | Support                                                                 |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `TILE_BOUNDING_BOX`, `TILE_BOUNDING_REGION`, `TILE_BOUNDING_SPHERE`     | ✅ the first of them that a tile has, in this order                     |
+| `TILE_MINIMUM_HEIGHT`, `TILE_MAXIMUM_HEIGHT`                            | ✅ when the implicit root's volume or the tile's metadata volume is a `region` |
+| `TILE_GEOMETRIC_ERROR`                                                  | ✅                                                                      |
+| `TILE_BOUNDING_S2_CELL`, `TILE_REFINE`, `TILE_TRANSFORM`, `TILE_*_HORIZON_OCCLUSION_POINT` | ❌                                                   |
+| `CONTENT_*`                                                             | ❌                                                                      |
+
+When the implicit root's volume is a `region` and a tile has a height, its `TILE_BOUNDING_BOX` or `TILE_BOUNDING_SPHERE` is not used: the heights apply to the computed region, as in CesiumJS. A tile without a value gets the property's `default`, and keeps the computed value when there is none, as it does when the property's type does not fit its semantic.
 
 ## Feature ID sets :since[0.3.2]
 
@@ -140,7 +154,7 @@ Navara reads the metadata of the tileset, tiles, contents and groups, written in
 - Tile, content and group metadata arrive with each feature set in the layer's `featureCreated` event, as `content.metadata: { tile?, content?, group? }` where `content.type` is `"3d-tiles"`. Each picked feature carries the same `content` in the view's `featureClick` / `featureHover` / `featureEnter` events.
 - Tileset metadata and the schema arrive once per load in the layer's `tilesetLoaded` event, and stay readable as `layer.tileset`.
 
-The schema is read from the root tileset JSON, inline or through `schemaUri`. As in CesiumJS, every tile resolves against the root tileset's `schema` and `groups`, and those of an external (nested) tileset are ignored. Metadata in implicit tiling subtrees is not read.
+The schema is read from the root tileset JSON, inline or through `schemaUri`. As in CesiumJS, every tile resolves against the root tileset's `schema` and `groups`, and those of an external (nested) tileset are ignored. The metadata of implicit tiling subtrees is used only for [bounding volumes and geometric errors](#subtree-metadata) and does not appear in `content.metadata`.
 
 ```typescript
 const layer = view.addLayer({ type: "3d-tiles", source: tileset });

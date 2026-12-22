@@ -12,13 +12,15 @@ use navara_core::BoundingVolume;
 use navara_math::Transform;
 use navara_parser::cesium3dtiles::{
     implicit::{Subtree, TileCoords},
+    tile_semantics::{TileOverrides, TileVolume},
     tileset::{ImplicitTiling, Refine, SubdivisionScheme, Tile},
 };
+use serde_json::Value;
 use smallvec::SmallVec;
 
 use super::{
     Cesium3dTileContent, Cesium3dTileContentState, ContentKind, ContentSlot, TilesetMetadataScope,
-    component::{box_volume, region_volume},
+    component::{box_volume, region_volume, sphere_volume},
 };
 
 /// What every tile of one implicit tree shares: the implicit root tile of
@@ -27,6 +29,9 @@ use super::{
 pub struct ImplicitRoot {
     pub scheme: SubdivisionScheme,
     pub subtree_levels: u32,
+    /// The schema of the root tileset, which the metadata of the subtrees
+    /// uses.
+    pub schema: Option<Arc<Value>>,
     subtree_uri: String,
     /// The content templates, by content index: `None` where the format is
     /// not supported. Their metadata and group apply to every content.
@@ -97,6 +102,7 @@ impl ImplicitRoot {
         Ok(Self {
             scheme: implicit.subdivision_scheme,
             subtree_levels: implicit.subtree_levels,
+            schema: scope.schema.clone(),
             subtree_uri: implicit.subtrees.uri.clone(),
             contents,
             volume,
@@ -125,7 +131,8 @@ impl ImplicitRoot {
     pub fn placeholder(self: &Arc<Self>, coords: TileCoords) -> Cesium3dTileContent {
         let mut contents = SmallVec::new();
         contents.push(self.subtree_slot(coords));
-        self.tile_with(coords, contents, None)
+        // Its metadata, if any, is in the subtree it stands for.
+        self.tile_with(coords, contents, None, TileOverrides::default())
     }
 
     /// The tile at `coords` of `subtree`, with its available contents.
@@ -153,7 +160,8 @@ impl ImplicitRoot {
                 metadata: template.metadata.clone(),
             });
         }
-        let mut tile = self.tile_with(coords, contents, Some(subtree_ref));
+        let overrides = subtree.tile_overrides(self.scheme, subtree_ref.root, coords);
+        let mut tile = self.tile_with(coords, contents, Some(subtree_ref), overrides);
         tile.skipped_content = skipped && tile.contents.is_empty();
         tile
     }
@@ -163,14 +171,17 @@ impl ImplicitRoot {
         coords: TileCoords,
         contents: SmallVec<[ContentSlot; 1]>,
         subtree: Option<SubtreeRef>,
+        overrides: TileOverrides,
     ) -> Cesium3dTileContent {
         Cesium3dTileContent {
             contents,
             children: None,
-            bounding_volume: Some(self.volume_at(coords)),
+            bounding_volume: Some(self.volume_at(coords, &overrides)),
             refine: self.refine,
             transform: self.transform,
-            geometric_error: self.geometric_error / 2f64.powi(coords.level as i32),
+            geometric_error: overrides
+                .geometric_error
+                .unwrap_or_else(|| self.geometric_error / 2f64.powi(coords.level as i32)),
             implicit: Some(ImplicitTile {
                 root: Arc::clone(self),
                 coords,
@@ -184,17 +195,36 @@ impl ImplicitRoot {
     /// The volume of the tile at `coords`, computed from the root's for
     /// its level rather than from its parent's.
     /// standard: 3D Tiles 1.1 §Implicit Tiling, Subdivision Rules
-    fn volume_at(&self, coords: TileCoords) -> BoundingVolume {
+    ///
+    /// A volume the tile's metadata gives replaces it. The heights replace
+    /// those of a region, and only of one: given beside a box or sphere,
+    /// they apply to the computed volume instead when it is a region.
+    /// <https://github.com/CesiumGS/cesium/blob/b982cf73c94432673bc351dd681e7554687ff6e7/packages/engine/Source/Scene/Implicit3DTileContent.js#L730-L765>
+    fn volume_at(&self, coords: TileCoords, overrides: &TileOverrides) -> BoundingVolume {
         let scale = 0.5f64.powi(coords.level as i32);
         let octree = self.scheme == SubdivisionScheme::Octree;
-        match self.volume {
-            RootVolume::Region(region) => {
-                region_volume(subdivide_region(region, scale, coords, octree))
+        let heights_apply = matches!(self.volume, RootVolume::Region(_))
+            && (overrides.minimum_height.is_some() || overrides.maximum_height.is_some());
+        let mut region = match (overrides.volume, self.volume) {
+            (Some(TileVolume::Region(region)), _) => region,
+            (Some(TileVolume::Box(box_)), _) if !heights_apply => {
+                return box_volume(box_, &self.transform);
             }
-            RootVolume::Box(box_) => {
-                box_volume(subdivide_box(box_, scale, coords, octree), &self.transform)
+            (Some(TileVolume::Sphere(sphere)), _) if !heights_apply => {
+                return sphere_volume(sphere, &self.transform);
             }
+            (_, RootVolume::Region(region)) => subdivide_region(region, scale, coords, octree),
+            (_, RootVolume::Box(box_)) => {
+                return box_volume(subdivide_box(box_, scale, coords, octree), &self.transform);
+            }
+        };
+        if let Some(height) = overrides.minimum_height {
+            region[4] = height;
         }
+        if let Some(height) = overrides.maximum_height {
+            region[5] = height;
+        }
+        region_volume(region)
     }
 }
 
@@ -370,6 +400,7 @@ mod tests {
                 Availability::Constant(true),
             ],
             child_subtrees: Availability::Constant(false),
+            tile_metadata: None,
         };
         let at = coords(2, 3, 1, 0);
         let subtree_ref = SubtreeRef {
@@ -411,7 +442,7 @@ mod tests {
 /// Cases ported from the CesiumJS spec (Apache-2.0), with their inputs and
 /// expected values:
 /// <https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Specs/Scene/Implicit3DTileContentSpec.js>
-/// Cases of what Navara does not do (S2, metadata semantics, releasing
+/// Cases of what Navara does not do (S2, content metadata, releasing
 /// tiles, argument checks) are not ported.
 #[cfg(test)]
 mod cesium_specs {
@@ -522,6 +553,7 @@ mod cesium_specs {
             tiles: Availability::Bitstream([0b0_1011].into()),
             contents: vec![Availability::Bitstream([0b0_1010].into())],
             child_subtrees: Availability::Bitstream([0b1111, 0b1111].into()),
+            tile_metadata: None,
         };
         let subtree_ref = SubtreeRef {
             key: Entity::from_raw_u32(1).unwrap(),
@@ -562,5 +594,312 @@ mod cesium_specs {
             assert_eq!(tile.transform, placeholder.transform);
         }
         assert_eq!(placeholders.len(), 8);
+    }
+
+    /// The heights of the 21 tiles of `ImplicitHeightSemantics` and the
+    /// tilesets that combine them with volumes, minimum then maximum.
+    fn heights() -> (Vec<f64>, Vec<f64>) {
+        let steps = |from: f64, step: f64, n: u32| (0..n).map(move |i| from + step * f64::from(i));
+        let minimum = [1000.]
+            .into_iter()
+            .chain(steps(1000., 1000., 4))
+            .chain(steps(1000., 250., 16));
+        let maximum = [5000.]
+            .into_iter()
+            .chain(steps(2000., 1000., 4))
+            .chain(steps(1250., 250., 16));
+        (minimum.collect(), maximum.collect())
+    }
+
+    /// The tiles of a full implicit tree of `levels` levels in one subtree,
+    /// in the order of their rows, and its root's `boundingVolume`:
+    /// `columns` are the `FLOAT64` properties of the tile metadata, each its
+    /// semantic, the length of its array (1 for a scalar) and its values.
+    /// `legacy` writes the metadata as 3D Tiles 1.0's `3DTILES_metadata`.
+    fn tiles_with_metadata(
+        root_volume: serde_json::Value,
+        (scheme, levels): (&str, u32),
+        columns: &[(&str, usize, Vec<f64>)],
+        legacy: bool,
+    ) -> Vec<Cesium3dTileContent> {
+        use serde_json::json;
+
+        let mut binary: Vec<u8> = vec![];
+        let (mut views, mut class, mut properties) = (vec![], json!({}), json!({}));
+        for (semantic, count, values) in columns {
+            views.push(json!({
+                "buffer": 0,
+                "byteOffset": binary.len(),
+                "byteLength": values.len() * 8,
+            }));
+            binary.extend(values.iter().flat_map(|v| v.to_le_bytes()));
+            class[semantic] = json!({
+                "type": "SCALAR",
+                "componentType": "FLOAT64",
+                "semantic": semantic,
+            });
+            if *count > 1 {
+                class[semantic]["array"] = json!(true);
+                class[semantic]["count"] = json!(count);
+            }
+            let key = if legacy { "bufferView" } else { "values" };
+            properties[semantic] = json!({ key: views.len() - 1 });
+        }
+        let schema = json!({ "id": "s", "classes": { "tile": { "properties": class } } });
+        let implicit = json!({
+            "subdivisionScheme": scheme,
+            "subtreeLevels": levels,
+            "availableLevels": levels,
+            "subtrees": { "uri": "subtrees/{level}.{x}.{y}.json" }
+        });
+        let mut root = json!({ "geometricError": 2048, "boundingVolume": root_volume });
+        let mut tileset = json!({ "asset": { "version": "1.1" }, "geometricError": 4096 });
+        let mut subtree = json!({
+            "buffers": [{ "byteLength": binary.len() }],
+            "bufferViews": views,
+            "tileAvailability": { "constant": 1 },
+            "contentAvailability": [{ "constant": 1 }],
+            "childSubtreeAvailability": { "constant": 0 },
+        });
+        let table = json!({ "class": "tile", "properties": properties });
+        if legacy {
+            root["extensions"] = json!({ "3DTILES_implicit_tiling": implicit });
+            tileset["asset"]["version"] = json!("1.0");
+            tileset["extensions"] = json!({ "3DTILES_metadata": { "schema": schema } });
+            subtree["extensions"] = json!({ "3DTILES_metadata": table });
+        } else {
+            root["implicitTiling"] = implicit;
+            tileset["schema"] = schema;
+            subtree["propertyTables"] = json!([table]);
+            subtree["tileMetadata"] = json!(0);
+        }
+        tileset["root"] = root;
+
+        let mut json = serde_json::to_vec(&subtree).unwrap();
+        json.resize(json.len().next_multiple_of(8), b' ');
+        let mut bytes = b"subt".to_vec();
+        bytes.extend(1u32.to_le_bytes());
+        bytes.extend((json.len() as u64).to_le_bytes());
+        bytes.extend((binary.len() as u64).to_le_bytes());
+        bytes.extend(json);
+        bytes.extend(binary);
+
+        let tileset = navara_parser::cesium3dtiles::tileset::Tileset::from_slice(
+            &serde_json::to_vec(&tileset).unwrap(),
+        )
+        .unwrap();
+        let scope = TilesetMetadataScope::new(&tileset);
+        let placeholder = Cesium3dTileContent::new(&tileset.root, None, &scope);
+        let root = &placeholder.implicit.as_ref().unwrap().root;
+        let schema = root.schema.as_deref();
+        let subtree = Subtree::parse(&bytes, root.scheme, levels, 1, schema).unwrap();
+        let subtree_ref = SubtreeRef {
+            key: Entity::from_raw_u32(1).unwrap(),
+            root: TileCoords::ROOT,
+        };
+        let mut level = vec![TileCoords::ROOT];
+        let mut tiles = vec![];
+        for _ in 0..levels {
+            // Each tile's children follow each other, so that the rows of a
+            // level are in Morton order.
+            let next = level
+                .iter()
+                .flat_map(|c| (0..root.scheme.branching_factor()).map(|i| c.child(i)))
+                .collect();
+            for coords in std::mem::replace(&mut level, next) {
+                tiles.push(root.tile(coords, subtree_ref, &subtree));
+            }
+        }
+        tiles
+    }
+
+    const QUADTREE: (&str, u32) = ("QUADTREE", 3);
+    const REGION: [f64; 6] = [0., 0., 0.00314, 0.00314, 0., 10000.];
+
+    /// The volume of the region `[west, south, east, north]` with the
+    /// heights of `row`, as an explicit tile has it.
+    fn region_with_heights([west, south, east, north]: [f64; 4], row: usize) -> String {
+        let (minimum, maximum) = heights();
+        let region = [west, south, east, north, minimum[row], maximum[row]];
+        format!("{:?}", region_volume(region))
+    }
+
+    fn volume(tile: &Cesium3dTileContent) -> String {
+        format!("{:?}", tile.bounding_volume.as_ref().unwrap())
+    }
+
+    /// The region subdivision computes for the tile, without its heights.
+    fn computed_region(tile: &Cesium3dTileContent) -> [f64; 4] {
+        let c = tile.implicit.as_ref().unwrap().coords;
+        let [w, s, e, n, ..] = derive_region(REGION, c.level, c.x, c.y, None);
+        [w, s, e, n]
+    }
+
+    /// "uses height semantics to adjust region bounding volumes", and its
+    /// legacy case.
+    #[test]
+    fn it_should_take_the_heights_of_regions_from_the_metadata() {
+        let (minimum, maximum) = heights();
+        let columns = [
+            ("TILE_MINIMUM_HEIGHT", 1, minimum),
+            ("TILE_MAXIMUM_HEIGHT", 1, maximum),
+        ];
+        let root = serde_json::json!({ "region": REGION });
+        for legacy in [false, true] {
+            let tiles = tiles_with_metadata(root.clone(), QUADTREE, &columns, legacy);
+            assert_eq!(tiles.len(), 21);
+            for (row, tile) in tiles.iter().enumerate() {
+                let expected = region_with_heights(computed_region(tile), row);
+                assert_eq!(volume(tile), expected, "legacy {legacy}, row {row}");
+            }
+        }
+    }
+
+    /// "ignores height semantics if the implicit volume is a box".
+    #[test]
+    fn it_should_ignore_heights_where_the_implicit_volume_is_a_box() {
+        let (minimum, maximum) = heights();
+        let columns = [
+            ("TILE_MINIMUM_HEIGHT", 1, minimum),
+            ("TILE_MAXIMUM_HEIGHT", 1, maximum),
+        ];
+        let box_ = [6378237., 0., 0., 10., 0., 0., 0., 10., 0., 0., 0., 10.];
+        let root = serde_json::json!({ "box": box_ });
+        for tile in tiles_with_metadata(root, QUADTREE, &columns, false) {
+            let c = tile.implicit.as_ref().unwrap().coords;
+            let computed = derive_box(box_, c.level, c.x, c.y, None);
+            let expected = box_volume(computed, &Transform::IDENTITY);
+            assert_eq!(volume(&tile), format!("{expected:?}"));
+        }
+    }
+
+    /// Heights that cannot apply leave a box of the metadata in place. Not
+    /// a case of the spec, but what its implementation does.
+    #[test]
+    fn it_should_keep_a_metadata_box_beside_heights_where_the_implicit_volume_is_a_box() {
+        let (minimum, _) = heights();
+        let box_ = [6378237., 0., 0., 10., 0., 0., 0., 10., 0., 0., 0., 10.];
+        let tight = [6378237., 1., 2., 3., 0., 0., 0., 3., 0., 0., 0., 3.];
+        let columns = [
+            ("TILE_MINIMUM_HEIGHT", 1, minimum),
+            ("TILE_BOUNDING_BOX", 12, tight.repeat(21)),
+        ];
+        let root = serde_json::json!({ "box": box_ });
+        let expected = format!("{:?}", box_volume(tight, &Transform::IDENTITY));
+        for tile in tiles_with_metadata(root, QUADTREE, &columns, false) {
+            assert_eq!(volume(&tile), expected);
+        }
+    }
+
+    /// "uses tile bounding box from metadata semantics if present", on an
+    /// octree of 4 levels, whose tiles are given boxes a third as wide as
+    /// the root's or less, and its legacy case.
+    #[test]
+    fn it_should_take_bounding_boxes_from_the_metadata() {
+        let root_box = [0., 0., 0., 1., 0., 0., 0., 1., 0., 0., 0., 1.];
+        let row_box = |row: usize| {
+            let (at, half) = (row as f64 / 1000., 1. / (3. + row as f64));
+            [at, -at, at, half, 0., 0., 0., half, 0., 0., 0., half]
+        };
+        let boxes = (0..585).flat_map(row_box).collect();
+        let columns = [("TILE_BOUNDING_BOX", 12, boxes)];
+        let root = serde_json::json!({ "box": root_box });
+        for legacy in [false, true] {
+            let tiles = tiles_with_metadata(root.clone(), ("OCTREE", 4), &columns, legacy);
+            assert_eq!(tiles.len(), 585);
+            for (row, tile) in tiles.iter().enumerate() {
+                let expected = box_volume(row_box(row), &Transform::IDENTITY);
+                assert_eq!(volume(tile), format!("{expected:?}"), "row {row}");
+            }
+        }
+    }
+
+    /// "prioritizes height semantics over bounding volume semantics" (the
+    /// spheres are ignored), and its legacy case. Without the heights the
+    /// spheres are used.
+    #[test]
+    fn it_should_prefer_heights_over_bounding_spheres() {
+        let (minimum, maximum) = heights();
+        let sphere = |row: usize| [6381121., row as f64, 0., 10013.];
+        let spheres = (0..21).flat_map(sphere).collect();
+        let columns = [
+            ("TILE_MINIMUM_HEIGHT", 1, minimum),
+            ("TILE_MAXIMUM_HEIGHT", 1, maximum),
+            ("TILE_BOUNDING_SPHERE", 4, spheres),
+        ];
+        let root = serde_json::json!({ "region": REGION });
+        for legacy in [false, true] {
+            let tiles = tiles_with_metadata(root.clone(), QUADTREE, &columns, legacy);
+            for (row, tile) in tiles.iter().enumerate() {
+                assert_eq!(
+                    volume(tile),
+                    region_with_heights(computed_region(tile), row)
+                );
+            }
+        }
+        let tiles = tiles_with_metadata(root, QUADTREE, &columns[2..], false);
+        for (row, tile) in tiles.iter().enumerate() {
+            let expected = sphere_volume(sphere(row), &Transform::IDENTITY);
+            assert_eq!(volume(tile), format!("{expected:?}"));
+        }
+    }
+
+    /// "uses height semantics to adjust region semantic", and its legacy
+    /// case.
+    #[test]
+    fn it_should_adjust_bounding_regions_of_the_metadata_by_its_heights() {
+        let (minimum, maximum) = heights();
+        let row_region = |row: usize| {
+            let shrink = 5e-5 + row as f64 * 1e-6;
+            [shrink, shrink, 0.00314 - shrink, 0.00314 - shrink]
+        };
+        let regions = (0..21)
+            .flat_map(|row| {
+                let [w, s, e, n] = row_region(row);
+                [w, s, e, n, 0., 10000.]
+            })
+            .collect();
+        let columns = [
+            ("TILE_MINIMUM_HEIGHT", 1, minimum),
+            ("TILE_MAXIMUM_HEIGHT", 1, maximum),
+            ("TILE_BOUNDING_REGION", 6, regions),
+        ];
+        let root = serde_json::json!({ "region": REGION });
+        for legacy in [false, true] {
+            let tiles = tiles_with_metadata(root.clone(), QUADTREE, &columns, legacy);
+            for (row, tile) in tiles.iter().enumerate() {
+                assert_eq!(volume(tile), region_with_heights(row_region(row), row));
+            }
+        }
+    }
+
+    /// "uses geometric error from metadata semantics if present", and its
+    /// legacy case: the values of `ImplicitGeometricErrorSemantics` and the
+    /// spec's preorder.
+    #[test]
+    fn it_should_take_geometric_errors_from_the_metadata() {
+        let errors = [300., 200., 201., 202., 203.]
+            .into_iter()
+            .chain((100..116).map(f64::from))
+            .collect();
+        let columns = [("TILE_GEOMETRIC_ERROR", 1, errors)];
+        let root = serde_json::json!({ "region": REGION });
+        // `gatherTilesPreorder`: a tile, then the tiles under its children
+        // in the order CesiumJS keeps them, here sorted by distance.
+        #[rustfmt::skip]
+        let expected = [
+            300., 203., 112., 113., 114., 115., 201., 104., 105., 106.,
+            107., 202., 108., 109., 110., 111., 200., 103., 101., 102., 100.,
+        ];
+        #[rustfmt::skip]
+        let rows = [
+            0, 4, 17, 18, 19, 20, 2, 9, 10, 11,
+            12, 3, 13, 14, 15, 16, 1, 8, 6, 7, 5,
+        ];
+        for legacy in [false, true] {
+            let tiles = tiles_with_metadata(root.clone(), QUADTREE, &columns, legacy);
+            let errors = rows.map(|row| tiles[row].geometric_error);
+            assert_eq!(errors, expected, "legacy {legacy}");
+        }
     }
 }

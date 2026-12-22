@@ -76,8 +76,11 @@
 //! (`it_should_keep_the_lifecycle_invariants_with_a_tile_without_content`),
 //! and a third with `c1` the root of a sparse implicit quadtree whose
 //! subtrees the mock server writes from the scene
-//! (`it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset`), and
-//! another on b3dm contents, `r`, `c1` and `c1a` with two as 3D Tiles 1.1
+//! (`it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset`), a
+//! fourth on the same quadtree with tile metadata in its subtrees that gives
+//! other boxes and errors than subdivision
+//! (`it_should_keep_the_lifecycle_invariants_on_an_implicit_tileset_with_tile_metadata`),
+//! and another on b3dm contents, `r`, `c1` and `c1a` with two as 3D Tiles 1.1
 //! `contents` lists them ([`scene::TWO_CONTENTS`]), and steps that answer a
 //! content with bytes that build no model
 //! (`it_should_keep_the_lifecycle_invariants_with_two_contents_and_contents_without_a_model`),
@@ -186,6 +189,10 @@
 //! | Engine: a tile without content refines whatever its error (the traversal before it selected by its error) | "settled off the selection", in the exploration with a tile without content |
 //! | Engine: an implicit box takes its x from the y coordinate and its y from the x | "settled off the selection", in the implicit exploration |
 //! | Engine: the bottom of a subtree is one level too deep | "settled off the selection", in the implicit exploration |
+//! | Engine: the tile metadata of subtrees is ignored | "settled off the selection", in the implicit exploration with tile metadata |
+//! | Engine: a subtree's placeholder is in view by its own computed volume | `it_should_keep_a_replace_tile_drawn_where_only_the_placeholder_under_it_is_in_view` |
+//! | Engine: a subtree's root tile refines from its placeholder's computed error alone | `it_should_select_a_subtree_root_by_an_error_larger_than_its_placeholders` |
+//! | Engine: a subtree's placeholder hands its own computed answer to meeting the error down | `it_should_hand_a_failed_subtree_root_over_to_the_tile_above_its_placeholder` |
 //! | Engine: a deleted layer keeps its subtrees | "held after delete", in the implicit exploration |
 //! | Engine: a REPLACE tile waiting for its children draws the loaded ones too | "drawn twice" |
 //! | Engine: a REPLACE tile waiting for its children draws the culled ones it preloads | "drawn twice" |
