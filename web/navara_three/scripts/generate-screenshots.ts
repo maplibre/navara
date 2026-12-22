@@ -183,6 +183,10 @@ const PAGE_CONFIGS: Record<string, PageConfig> = {
   "use-cases-interior-explore": {
     waitTime: 60000,
   },
+  "use-cases-walk-area": {
+    // The flight down to the start follows a terrain fetch under it.
+    waitTime: 20000,
+  },
   "showcase/night-city": {
     // Vector tile buildings plus 25 road tiles streamed in around the camera.
     waitTime: 90000,
