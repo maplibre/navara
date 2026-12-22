@@ -5,11 +5,16 @@ use navara_memory::RetainedEntry;
 use navara_tile_component::{MinZoomDescentBudget, TileHandle, VectorTileQuadtree};
 use rustc_hash::{FxHashMap, FxHashSet};
 
+use crate::tile::supplement::TileSupplements;
+
 // Manage the tiles that are going to be rendered.
 #[derive(Default, Component)]
 pub struct TileCacheManager {
     pub rendered_tile_caches: FxHashMap<TileHandle, Entity>,
     pub requested_tile_caches: FxHashMap<TileHandle, Entity>,
+    /// The features of the layers that joined the source, on their way to the
+    /// tiles built without them.
+    pub supplements: TileSupplements,
     /// The tiles the last traversal asked data for, with the priority it
     /// asked at. A request still waiting for a slot is ranked by this, and is
     /// dropped once its tile is no longer in it.
@@ -77,6 +82,13 @@ pub struct DrapeDropScratch {
 impl TileCacheManager {
     pub fn has_same_rendered_tile(&self, handle: &TileHandle, target: &Entity) -> bool {
         self.rendered_tile_caches.get(handle) == Some(target)
+    }
+
+    /// Whether features built for `target` are still wanted: it is the
+    /// tile's [`RenderedTile`](crate::RenderedTile) entity, or that of one of
+    /// its supplements.
+    pub fn takes_features(&self, handle: &TileHandle, target: Entity) -> bool {
+        self.has_same_rendered_tile(handle, &target) || self.supplements.is_held_by(handle, target)
     }
 
     /// Records that the traversal stamps `handle` visited. A pooled tile

@@ -6,33 +6,24 @@ use navara_data_requester::{
 };
 use navara_tile_component::{TileHandle, VectorTile};
 
-use super::{MvtDataRequesterMarker, MvtDataRequesterQuery};
+use super::MvtDataRequesterMarker;
 
 pub(crate) fn request_mvt_data(
     commands: &mut Commands,
-    tile: &mut VectorTile,
+    tile: &VectorTile,
     buf: &mut BufferStore,
     url: String,
     handle: TileHandle,
-    data_requesters: &MvtDataRequesterQuery,
     priority: Priority,
-) -> Option<Entity> {
-    let data_requester_entity_id = tile.data_requester_entity_id;
-    if matches!(data_requester_entity_id, Some(e) if data_requesters.contains(e)) {
-        return None;
-    }
-
-    let e = commands
+) -> Entity {
+    commands
         .spawn((
             MvtDataRequesterMarker(handle),
             DataRequester::from_store(url, buf, DataRequesterExtension::Mvt),
             tile.load_order(),
             priority,
         ))
-        .id();
-    tile.data_requester_entity_id = Some(e);
-
-    Some(e)
+        .id()
 }
 
 /// Like [`request_mvt_data`], but every request for `url` shares one fetch and
@@ -41,19 +32,13 @@ pub(crate) fn request_mvt_data(
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn request_shared_mvt_data(
     commands: &mut Commands,
-    tile: &mut VectorTile,
+    tile: &VectorTile,
     buf: &mut BufferStore,
     data_manager: &mut DataManager,
     url: String,
     handle: TileHandle,
-    data_requesters: &MvtDataRequesterQuery,
     priority: Priority,
-) -> Option<Entity> {
-    let data_requester_entity_id = tile.data_requester_entity_id;
-    if matches!(data_requester_entity_id, Some(e) if data_requesters.contains(e)) {
-        return None;
-    }
-
+) -> Entity {
     let e = commands.spawn_empty().id();
     let (shared, is_new, fetch_enqueued) =
         data_manager.register_consumer(url.clone(), None, e, buf);
@@ -75,7 +60,6 @@ pub(crate) fn request_shared_mvt_data(
     if waits {
         entity.insert(Requested);
     }
-    tile.data_requester_entity_id = Some(e);
 
-    Some(e)
+    e
 }

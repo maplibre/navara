@@ -144,7 +144,10 @@ before; with it enabled they *deactivate* into the pool instead (the entity and
 its buffers stay alive, rendering stops). A terrain tile whose first mesh is
 not built yet is destroyed either way, with its pending mesh task and data
 requests: pooled, its task would stay queued ahead of the tiles in view, and a
-revisit builds it as a new tile anyway. A drawn tile is pooled only past the
+revisit builds it as a new tile anyway. So is a vector tile that lacks the
+features of a layer added to its source
+([TILE_TERRAIN_TRAVERSAL.md](TILE_TERRAIN_TRAVERSAL.md#a-layer-joining-a-vector-source)).
+A drawn tile is pooled only past the
 one-frame revisit grace (`eviction::is_past_revisit_grace`: it missed the latest
 traversal and the one before), so a tile that flickers out of the traversal
 for a single frame stays drawn.

@@ -25,7 +25,7 @@ struct SourceEntities {
 }
 
 /// The source whose cache manager holds `e` as the requester of its tile
-/// `handle`. None once another request took the tile's slot.
+/// `handle`, or of a supplement of it. None once another request took the tile's slot.
 fn source_of(
     sources: &Query<(Entity, &VectorTileSourceResources)>,
     tcs: &Query<&mut TileCacheManager>,
@@ -34,7 +34,9 @@ fn source_of(
 ) -> Option<SourceEntities> {
     sources.iter().find_map(|(source, resources)| {
         let tc = tcs.get(resources.tile_cache_manager).ok()?;
-        (tc.requested_tile_caches.get(&handle) == Some(&e)).then_some(SourceEntities {
+        (tc.requested_tile_caches.get(&handle) == Some(&e)
+            || tc.supplements.is_requested_by(&handle, e))
+        .then_some(SourceEntities {
             source,
             quadtree: resources.quadtree,
             tile_cache_manager: resources.tile_cache_manager,
@@ -50,7 +52,8 @@ fn source_of(
 /// traversal asks for a tile once, and the tile keeps its requester. A waiting
 /// request is ranked by what the last traversal asked for its tile
 /// (`TileCacheManager::wanted_data`), and is dropped once the traversal stops
-/// asking. Within a priority, the slots go round-robin across sources,
+/// asking; one for a supplement (`tile::supplement`) is wanted until its
+/// tile or its layer goes. Within a priority, the slots go round-robin across sources,
 /// counting the ones each source already has in flight, so no source is
 /// starved by the order the sources are traversed in.
 #[allow(clippy::type_complexity, clippy::too_many_arguments)]
@@ -139,7 +142,11 @@ pub fn filter_requestable_data_requester(
         // The traversal no longer asks for the tile: drop the request, as it
         // would ask again with a fresh one, and the tile's node with it once
         // it is out of view, as `clear_caches` does for requested tiles.
-        let wanted = tc.wanted_data.get(&handle).copied();
+        let wanted = if tc.supplements.is_requested_by(&handle, entity) {
+            Some(*priority)
+        } else {
+            tc.wanted_data.get(&handle).copied()
+        };
         let Some(wanted) = wanted else {
             tc.requested_tile_caches.remove(&handle);
             if let Some(tile) = qt.qt.get_mut(handle)
@@ -618,5 +625,49 @@ mod tests {
 
         assert!(is_waiting(&app, a_next));
         assert!(!is_waiting(&app, b_next));
+    }
+
+    /// The data of a layer added to a built tile is fetched like a tile's: it
+    /// takes a slot, and waits while the load gate is closed. The traversal,
+    /// which does not ask for a built tile, does not drop it.
+    #[test]
+    fn a_supplement_request_waits_for_a_slot_and_the_load_gate() {
+        const BUILT: TileHandle = 10;
+        let mut app = setup(true, 1);
+        let a = spawn_source(&mut app, "a");
+        let held = app.world_mut().spawn_empty().id();
+        let e = app
+            .world_mut()
+            .spawn((
+                DataRequester::default(),
+                VectorTileDataRequesterMarker(BUILT),
+                OrderByDistance {
+                    sse: 1.0,
+                    distance: 0.0,
+                },
+                Priority::Medium,
+            ))
+            .id();
+        tile_cache_manager(&mut app, a)
+            .supplements
+            .insert_requested(BUILT, held, e, "added");
+        traverse(&mut app, a, &[]);
+        app.update();
+        assert!(is_waiting(&app, e));
+        assert!(!is_deleted(&app, e));
+
+        set_gate_closed(&mut app, false);
+        let tile = spawn_requester_of(&mut app, a, 11, Priority::High, 1.0);
+        app.update();
+        assert!(is_requested(&app, tile));
+        assert!(is_waiting(&app, e), "the only slot is taken");
+
+        app.world_mut().entity_mut(tile).remove::<Requested>();
+        app.update();
+        assert_eq!(sent(&app), vec![tile, e]);
+
+        let next = spawn_requester_of(&mut app, a, 12, Priority::High, 1.0);
+        app.update();
+        assert!(is_waiting(&app, next), "it holds the slot while pending");
     }
 }
