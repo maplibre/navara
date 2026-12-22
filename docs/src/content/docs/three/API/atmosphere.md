@@ -36,7 +36,7 @@ const moonDirection = view.atmosphere.getMoonDirection();
 
 ### date
 
-**Type:** `Date` when read, [`TimeInput`](#timeinput) when set
+**Type:** `Date` when read, [`TimeInput`](../../../three/api/types/#timeinput) when set
 
 **Description:** The date and time used for sun/moon position calculations. Changing the value automatically recalculates celestial positions.
 
@@ -56,7 +56,14 @@ A `Date` follows the standard `Date` parsing rules. A string without a timezone 
 view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 ```
 
-To give the local time of a place, name its timezone with `Temporal.ZonedDateTime` (see [TimeInput](#timeinput)). :since[0.4.1]
+To give the local time of a place, name its timezone with `Temporal.ZonedDateTime` (see [TimeInput](../../../three/api/types/#timeinput)): :since[0.4.1]
+
+```typescript
+// 10:00 in Tokyo, on any device
+view.atmosphere.date = Temporal.ZonedDateTime.from(
+  "2024-06-21T10:00[Asia/Tokyo]",
+);
+```
 
 An invalid time, such as `NaN` or `new Date("invalid")`, throws a `RangeError` and keeps the current date. As [`AtmosphereOptions.date`](#atmosphereoptions) it throws when the view is created. :since[0.4.1]
 
@@ -403,30 +410,4 @@ const view = new ThreeView({
     date: new Date("2024-06-21T12:00:00"),
   },
 });
-```
-
-## TimeInput :since[0.4.1]
-
-An instant, accepted by:
-
-- `atmosphere.date` and [`AtmosphereOptions.date`](#atmosphereoptions)
-- `time` and `getPosition()` of [SampledPositionMotionDesc](../../../three_default_descs/motion-desc/sampled-position-motion-desc/#time)
-- `setTime()` of a [CZMLDocument](../../../three_plugins/czmlplugin/api/#settimetime)
-- [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime) of `@navaramap/three-flood-mesh`
-
-```typescript
-type TimeInput = Date | number | { readonly epochMilliseconds: number };
-```
-
-A number is milliseconds since the Unix epoch. The object form accepts the `Temporal.Instant` and `Temporal.ZonedDateTime` of the [Temporal API](https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Temporal), from the browser or from a polyfill. Navara does not include a polyfill. A `Temporal.PlainDateTime` has no timezone, so it is a type error: convert it with `toZonedDateTime()` first.
-
-`toEpochMilliseconds(time)` converts a `TimeInput` to milliseconds since the Unix epoch, for example in a Descriptor of your own that takes a time.
-
-**Example:**
-
-```typescript
-// 10:00 in Tokyo, on any device
-view.atmosphere.date = Temporal.ZonedDateTime.from(
-  "2024-06-21T10:00[Asia/Tokyo]",
-);
 ```

@@ -103,7 +103,7 @@ const depths = series.times.map(
 
 **Type:** `(series: TimeSeriesFloodSeries, time: TimeInput) => number` / `(series: TimeSeriesFloodSeries, frame: number) => Date`
 
-**Description:** Convert between a time (a [`TimeInput`](../../../three/api/atmosphere/#timeinput) :since[0.4.1]: a `Date`, epoch milliseconds, or a `Temporal` instant) and the fractional frame showing it, interpolating between the frames around it, which need not be evenly spaced. Both clamp to the first and last frame, and throw a `RangeError` for a time or frame that is not a number.
+**Description:** Convert between a time (a [`TimeInput`](../../../three/api/types/#timeinput) :since[0.4.1]: a `Date`, epoch milliseconds, or a `Temporal` instant) and the fractional frame showing it, interpolating between the frames around it, which need not be evenly spaced. Both clamp to the first and last frame, and throw a `RangeError` for a time or frame that is not a number.
 
 **Example:**
 

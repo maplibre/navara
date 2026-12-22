@@ -36,7 +36,7 @@ const moonDirection = view.atmosphere.getMoonDirection();
 
 ### date
 
-**Type:** 読み取り時は `Date`、設定時は [`TimeInput`](#timeinput)
+**Type:** 読み取り時は `Date`、設定時は [`TimeInput`](../../../three/api/types/#timeinput)
 
 **Description:** 太陽・月の位置計算に使用する日時。値を変更すると自動的に天体位置が再計算されます。
 
@@ -56,7 +56,14 @@ view.atmosphere.date = new Date("2024-06-21T12:00:00");
 view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 ```
 
-ある場所の現地時刻で指定するには、`Temporal.ZonedDateTime` でタイムゾーンを明示します（[TimeInput](#timeinput) を参照）。 :since[0.4.1]
+ある場所の現地時刻で指定するには、`Temporal.ZonedDateTime` でタイムゾーンを明示します（[TimeInput](../../../three/api/types/#timeinput) を参照）: :since[0.4.1]
+
+```typescript
+// どのデバイスでも東京の 10:00
+view.atmosphere.date = Temporal.ZonedDateTime.from(
+  "2024-06-21T10:00[Asia/Tokyo]",
+);
+```
 
 `NaN` や `new Date("invalid")` のような無効な時刻を代入すると `RangeError` を投げ、日時は変わりません。[`AtmosphereOptions.date`](#atmosphereoptions) に渡した場合は、ビューの作成時に投げます。 :since[0.4.1]
 
@@ -403,30 +410,4 @@ const view = new ThreeView({
     date: new Date("2024-06-21T12:00:00"),
   },
 });
-```
-
-## TimeInput :since[0.4.1]
-
-ある瞬間を表す値です。次のオプションとメソッドに渡せます：
-
-- `atmosphere.date`、[`AtmosphereOptions.date`](#atmosphereoptions)
-- [SampledPositionMotionDesc](../../../three_default_descs/motion-desc/sampled-position-motion-desc/#time) の `time` と `getPosition()`
-- [CZMLDocument](../../../three_plugins/czmlplugin/api/#settimetime) の `setTime()`
-- `@navaramap/three-flood-mesh` の [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime)
-
-```typescript
-type TimeInput = Date | number | { readonly epochMilliseconds: number };
-```
-
-数値は Unix エポックからのミリ秒です。オブジェクトの形は、[Temporal API](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Temporal) の `Temporal.Instant` と `Temporal.ZonedDateTime` を受け付けます。ブラウザー組み込みのものでも、ポリフィルのものでも使えます。Navara にポリフィルは含まれません。`Temporal.PlainDateTime` はタイムゾーンを持たないため、型エラーになります。先に `toZonedDateTime()` で変換してください。
-
-`toEpochMilliseconds(time)` は、`TimeInput` を Unix エポックからのミリ秒に変換します。時刻を受け取る Descriptor を自作するときなどに使えます。
-
-**Example:**
-
-```typescript
-// どのデバイスでも東京の 10:00
-view.atmosphere.date = Temporal.ZonedDateTime.from(
-  "2024-06-21T10:00[Asia/Tokyo]",
-);
 ```

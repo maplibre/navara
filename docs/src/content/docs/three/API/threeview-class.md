@@ -193,7 +193,7 @@ export type AtmosphereOptions = {
 };
 ```
 
-`date` takes a [`TimeInput`](../../../three/api/atmosphere/#timeinput): a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. :since[0.4.1]
+`date` takes a [`TimeInput`](../../../three/api/types/#timeinput): a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. :since[0.4.1]
 
 **Example:**
 

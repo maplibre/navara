@@ -1,11 +1,11 @@
 ---
 title: Common Types
-description: navara_three のマテリアルやディスクリプタ間で共有されるプリミティブ型の API リファレンス
+description: navara_three の複数の API で共有される型の API リファレンス
 sidebar:
   order: 1030
 ---
 
-このページでは、`navara_three` の複数のマテリアルやディスクリプタで共有されるプリミティブ型について説明します。
+このページでは、`navara_three` の複数の API で共有される型について説明します。
 
 ## Vec2
 
@@ -56,3 +56,20 @@ type XYZ = { x: number; y: number; z: number };
 **Type:** `number`
 
 **Description:** Z 座標値。
+
+## TimeInput :since[0.4.1]
+
+ある瞬間を表す値です。次のオプションとメソッドに渡せます：
+
+- `atmosphere.date`、[`AtmosphereOptions.date`](../../../three/api/atmosphere/#atmosphereoptions)
+- [SampledPositionMotionDesc](../../../three_default_descs/motion-desc/sampled-position-motion-desc/#time) の `time` と `getPosition()`
+- [CZMLDocument](../../../three_plugins/czmlplugin/api/#settimetime) の `setTime()`
+- `@navaramap/three-flood-mesh` の [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime)
+
+```typescript
+type TimeInput = Date | number | { readonly epochMilliseconds: number };
+```
+
+数値は Unix エポックからのミリ秒です。オブジェクトの形は、[Temporal API](https://developer.mozilla.org/ja/docs/Web/JavaScript/Reference/Global_Objects/Temporal) の `Temporal.Instant` と `Temporal.ZonedDateTime` を受け付けます。ブラウザー組み込みのものでも、ポリフィルのものでも使えます。Navara にポリフィルは含まれません。`Temporal.PlainDateTime` はタイムゾーンを持たないため、型エラーになります。先に `toZonedDateTime()` で変換してください。
+
+`toEpochMilliseconds(time)` は、`TimeInput` を Unix エポックからのミリ秒に変換します。時刻を受け取る Descriptor を自作するときなどに使えます。
