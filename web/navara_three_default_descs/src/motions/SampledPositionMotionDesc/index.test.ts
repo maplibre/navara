@@ -1,4 +1,5 @@
 import type { MotionBinding, MotionObject } from "@navaramap/three";
+import { Temporal } from "temporal-polyfill";
 import { describe, expect, it, vi } from "vitest";
 
 vi.mock("@navaramap/three", async () => {
@@ -6,13 +7,17 @@ vi.mock("@navaramap/three", async () => {
     await import("../../../../navara_three/src/core/MotionDesc");
   const { MeshHandle } =
     await import("../../../../navara_three/src/core/BaseHandle");
+  const { toEpochMilliseconds } =
+    await import("../../../../navara_core/src/timeInput");
   return {
     MeshHandle,
     MotionDesc,
+    toEpochMilliseconds,
     packMovingObjects: () => {
       let disposed = false;
       return {
-        positionAt: () => {
+        positionAt: (_index: number, time: number) => {
+          positionTimes.push(time);
           // A freed set reads memory the WASM heap has handed to others.
           if (disposed) throw new Error("read after free");
           return { lng: 0, lat: 0, height: 0, heading: 0 };
@@ -26,6 +31,7 @@ vi.mock("@navaramap/three", async () => {
 });
 
 const evaluation = vi.hoisted(() => ({ refuse: false }));
+const positionTimes = vi.hoisted((): number[] => []);
 
 vi.mock("./evaluation", () => ({
   MovingObjectEvaluation: class {
@@ -66,6 +72,39 @@ describe("SampledPositionMotionDesc.getPosition", () => {
 
     desc.onDestroy();
     expect(desc.getPosition("a")).toBeUndefined();
+  });
+});
+
+describe("SampledPositionMotionDesc times", () => {
+  it("reads a Date, Unix ms and a Temporal instant as the same time, shown or asked for", () => {
+    const ctx = {
+      getRenderer: () => ({}),
+      _getMeshes: () => [],
+      requestUpdate: () => {},
+    };
+    const inputs = [
+      new Date(500),
+      500,
+      Temporal.Instant.fromEpochMilliseconds(500),
+    ];
+    const desc = new SampledPositionMotionDesc({} as never, ctx as never, {
+      id: "motion",
+      sampledPositions: {
+        objects: [{ id: "a", times: [0, 1000], positions: [0, 0, 0, 0, 0, 0] }],
+        time: 0,
+      },
+    });
+    desc.onCreate();
+    positionTimes.length = 0;
+
+    for (const time of inputs) {
+      desc.onUpdateConfig({ sampledPositions: { time: 0 } });
+      desc.onUpdateConfig({ sampledPositions: { time } });
+      desc.getPosition("a");
+      desc.getPosition("a", time);
+    }
+
+    expect(positionTimes).toEqual([500, 500, 500, 500, 500, 500]);
   });
 });
 

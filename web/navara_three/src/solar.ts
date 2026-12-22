@@ -9,6 +9,12 @@ import {
   SearchHourAngle,
 } from "astronomy-engine";
 
+const DAY_MS = 86_400_000;
+
+/** The start of the UTC day `date` falls on. */
+const startOfUtcDay = (date: Date): AstroTime =>
+  new AstroTime(new Date(Math.floor(date.getTime() / DAY_MS) * DAY_MS));
+
 /**
  * Returns the sun elevation angle in degrees at the given location and time.
  * Includes atmospheric refraction correction.
@@ -37,11 +43,7 @@ export function getSolarTime(date: Date, lng: number): number {
  */
 export function dateForSolarTime(date: Date, lng: number, hours: number): Date {
   const targetHourAngle = (((hours - 12) % 24) + 24) % 24;
-  const dayStart = new AstroTime(
-    new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-    ),
-  );
+  const dayStart = startOfUtcDay(date);
   return SearchHourAngle(
     Body.Sun,
     new Observer(0, lng, 0),
@@ -67,11 +69,7 @@ export function shiftDateToHourAngle(
 ): Date {
   const time = new AstroTime(date);
   const ha = HourAngle(Body.Sun, time, new Observer(0, fromLng, 0));
-  const dayStart = new AstroTime(
-    new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-    ),
-  );
+  const dayStart = startOfUtcDay(date);
   return SearchHourAngle(
     Body.Sun,
     new Observer(targetLat, targetLng, 0),
@@ -103,11 +101,7 @@ export function shiftDateToElevation(
     HourAngle(Body.Sun, new AstroTime(date), new Observer(0, fromLng, 0)) > 12;
 
   const observer = new Observer(targetLat, targetLng, 0);
-  const dayStart = new AstroTime(
-    new Date(
-      Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()),
-    ),
-  );
+  const dayStart = startOfUtcDay(date);
 
   const noonTime = SearchHourAngle(Body.Sun, observer, 0, dayStart, 1).time;
   const midnightTime = SearchHourAngle(

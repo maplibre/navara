@@ -1,4 +1,5 @@
 import fc from "fast-check";
+import { Temporal } from "temporal-polyfill";
 import { beforeAll, describe, expect, it } from "vitest";
 
 import { writeFloodZarr, type FloodZarrInfo } from "./convert/zarr";
@@ -193,6 +194,9 @@ describe("loadTimeSeriesFlood", () => {
     it("map times between unevenly spaced frames", () => {
       expect(timeToFrame(series, 1_800_000)).toBeCloseTo(0.5);
       expect(timeToFrame(series, new Date(7_200_000))).toBeCloseTo(1.5);
+      expect(
+        timeToFrame(series, Temporal.Instant.fromEpochMilliseconds(7_200_000)),
+      ).toBeCloseTo(1.5);
       expect(frameToTime(series, 1.5).getTime()).toBe(7_200_000);
     });
 

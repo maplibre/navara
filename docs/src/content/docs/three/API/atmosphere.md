@@ -36,7 +36,7 @@ const moonDirection = view.atmosphere.getMoonDirection();
 
 ### date
 
-**Type:** `Date`
+**Type:** `Date` when read, [`TimeInput`](../../../three/api/types/#timeinput) when set
 
 **Description:** The date and time used for sun/moon position calculations. Changing the value automatically recalculates celestial positions.
 
@@ -49,12 +49,23 @@ view.atmosphere.date = new Date("2024-06-21T12:00:00");
 ```
 
 :::caution
-`atmosphere.date` is a plain JavaScript `Date`, so it follows the standard `Date` parsing rules. A string without a timezone such as `new Date("2024-06-21T12:00:00")` is interpreted in the **device's local timezone**, which means the sun ends up in a different position on machines in different timezones. To pin a global instant, specify the time in UTC with a trailing `Z`:
+A `Date` follows the standard `Date` parsing rules. A string without a timezone such as `new Date("2024-06-21T12:00:00")` is interpreted in the **device's local timezone**, which means the sun ends up in a different position on machines in different timezones. To pin a global instant, specify the time in UTC with a trailing `Z`:
 
 ```typescript
 // Same instant everywhere, regardless of device timezone
 view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 ```
+
+To give the local time of a place, name its timezone with `Temporal.ZonedDateTime` (see [TimeInput](../../../three/api/types/#timeinput)): :since[0.4.1]
+
+```typescript
+// 10:00 in Tokyo, on any device
+view.atmosphere.date = Temporal.ZonedDateTime.from(
+  "2024-06-21T10:00[Asia/Tokyo]",
+);
+```
+
+An invalid time, such as `NaN` or `new Date("invalid")`, throws a `RangeError` and keeps the current date. As [`AtmosphereOptions.date`](#atmosphereoptions) it throws when the view is created. :since[0.4.1]
 
 When moving the camera to another country, use [`setDateFromCameraAt()`](#setdatefromcameraat) or [`setElevationFromCameraAt()`](#setelevationfromcameraat) to preserve the local solar time or sun elevation instead of recomputing the date manually.
 :::
@@ -385,7 +396,7 @@ type AtmosphereOptions = {
   /** URL for STBN (Spatiotemporal Blue Noise) textures */
   stbnUrl?: string;
   /** Date and time used for sun/moon position calculations */
-  date?: Date;
+  date?: TimeInput;
 };
 ```
 

@@ -1,4 +1,5 @@
 import { AstroTime, Body, HourAngle, Observer } from "astronomy-engine";
+import fc from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
@@ -89,6 +90,36 @@ describe("getSolarTime / dateForSolarTime", () => {
       const diff = Math.abs(getSolarTime(date, 139.69) - hours);
       expect(Math.min(diff, 24 - diff)).toBeCloseTo(0, 2);
     }
+  });
+
+  /**
+   * The solar time is looked for from the start of the UTC day the date falls
+   * on, so the date returned is at most one solar day after it.
+   */
+  it("stays within a solar day of the start of the UTC day of the date", () => {
+    fc.assert(
+      fc.property(
+        fc.date({
+          min: new Date("1900-01-01T00:00:00Z"),
+          max: new Date("2099-12-31T23:59:59.999Z"),
+          noInvalidDate: true,
+        }),
+        fc.double({ min: -180, max: 180, noNaN: true }),
+        fc.double({ min: 0, max: 24, noNaN: true }),
+        (date, lng, hours) => {
+          const day = Date.UTC(
+            date.getUTCFullYear(),
+            date.getUTCMonth(),
+            date.getUTCDate(),
+          );
+          const elapsed = dateForSolarTime(date, lng, hours).getTime() - day;
+          expect(elapsed).toBeGreaterThanOrEqual(-1000);
+          // The longest solar day is about 30 s over 24 h.
+          expect(elapsed).toBeLessThan(86_400_000 + 60_000);
+        },
+      ),
+      { seed: 42, numRuns: 200 },
+    );
   });
 
   it("puts the sun above the horizon at midday and below at midnight", () => {
