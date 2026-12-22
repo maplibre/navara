@@ -7,7 +7,7 @@
   "dependencies": {
     "@hono/node-server": "2.1.13",
     "canvas": "3.2.5",
-    "hono": "4.13.23"
+    "hono": "5.0.3"
   },
   "devDependencies": {
     "@types/node": "26.6.12",
