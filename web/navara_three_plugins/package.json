@@ -50,6 +50,7 @@
     "@types/node": "26.6.12",
     "@types/three": "0.187.0",
     "postprocessing": "6.39.6",
+    "temporal-polyfill": "1.0.9",
     "three": "0.187.0"
   }
 }

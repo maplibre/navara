@@ -1,3 +1,4 @@
+import type { TimeInput } from "@navaramap/three";
 import { DataUtils } from "three";
 
 import { layerSize } from "./layout";
@@ -108,9 +109,16 @@ export function sampleTimeSeriesFlood(
  */
 export function timeToFrame(
   series: TimeSeriesFloodSeries,
-  time: Date | number,
+  time: TimeInput,
 ): number {
-  const ms = typeof time === "number" ? time : time.getTime();
+  // `toEpochMilliseconds` of `@navaramap/three`, whose import would load the
+  // engine wherever a series is only sampled.
+  const ms =
+    typeof time === "number"
+      ? time
+      : "epochMilliseconds" in time
+        ? time.epochMilliseconds
+        : time.getTime();
   if (Number.isNaN(ms)) throw new RangeError("The time is not a number");
   const { times } = series;
   if (ms <= times[0].getTime()) return 0;

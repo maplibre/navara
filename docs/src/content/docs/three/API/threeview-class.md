@@ -189,9 +189,11 @@ const view = new ThreeView({
 export type AtmosphereOptions = {
   atmosphereAssetsUrl?: string; // URL for atmosphere asset files
   stbnUrl?: string; // URL for STBN textures
-  date?: Date; // Date and time used for sun/moon position calculations
+  date?: TimeInput; // Date and time used for sun/moon position calculations
 };
 ```
+
+`date` takes a [`TimeInput`](../../../three/api/types/#timeinput): a `Date`, milliseconds since the Unix epoch, or a `Temporal` instant. :since[0.4.1]
 
 **Example:**
 

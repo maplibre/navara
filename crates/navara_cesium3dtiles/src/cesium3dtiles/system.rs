@@ -260,6 +260,7 @@ pub fn load_cesium_3d_tiles_subtrees(
             marker.scheme,
             marker.subtree_levels,
             marker.content_count,
+            marker.schema.as_deref(),
         ) {
             Ok(subtree) => nested_map.insert_subtree(e, subtree),
             Err(err) => error!("{err}: {}", req.url),

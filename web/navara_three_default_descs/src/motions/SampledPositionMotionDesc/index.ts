@@ -2,6 +2,7 @@ import type ThreeView from "@navaramap/three";
 import {
   MotionDesc,
   packMovingObjects,
+  toEpochMilliseconds,
   type Color,
   type MotionConfig,
   type MotionObject,
@@ -9,6 +10,7 @@ import {
   type MotionUpdate,
   type MovingObjectPosition,
   type MovingObjectSampleSet,
+  type TimeInput,
   type ViewContext,
 } from "@navaramap/three";
 import PoseVertex from "@shaders/glsl/chunks/sampled_position_motion_pars_vertex.glsl";
@@ -34,10 +36,10 @@ export type SampledPositionObject = {
 export type SampledPositionsDescription = {
   objects?: SampledPositionObject[];
   /**
-   * The time shown, as a `Date` or Unix ms. Default: the time `objects` were
-   * last set; it does not advance by itself.
+   * The time shown, as a `Date`, Unix ms or a `Temporal` instant. Default: the
+   * time `objects` were last set; it does not advance by itself.
    */
-  time?: number | Date;
+  time?: TimeInput;
   /**
    * Degrees clockwise from north the objects face, or `"direction"` to face
    * the way they move. Default `"direction"`.
@@ -54,8 +56,8 @@ type Built = {
   evaluation: MovingObjectEvaluation;
 };
 
-function timeMs(time: number | Date | undefined): number {
-  return time instanceof Date ? time.getTime() : (time ?? Date.now());
+function timeMs(time: TimeInput | undefined): number {
+  return time === undefined ? Date.now() : toEpochMilliseconds(time);
 }
 
 /**
@@ -121,7 +123,7 @@ export class SampledPositionMotionDesc extends MotionDesc<
    */
   getPosition(
     id: string | number,
-    time?: number | Date,
+    time?: TimeInput,
   ): MovingObjectPosition | undefined {
     const index = this.ids.get(id);
     if (index === undefined || !this.current) return undefined;

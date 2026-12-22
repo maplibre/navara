@@ -36,7 +36,7 @@ const moonDirection = view.atmosphere.getMoonDirection();
 
 ### date
 
-**Type:** `Date`
+**Type:** 読み取り時は `Date`、設定時は [`TimeInput`](../../../three/api/types/#timeinput)
 
 **Description:** 太陽・月の位置計算に使用する日時。値を変更すると自動的に天体位置が再計算されます。
 
@@ -49,12 +49,23 @@ view.atmosphere.date = new Date("2024-06-21T12:00:00");
 ```
 
 :::caution
-`atmosphere.date` は素の JavaScript `Date` であり、標準の `Date` のパース規則に従います。`new Date("2024-06-21T12:00:00")` のようにタイムゾーンを含まない文字列は**デバイスのローカルタイムゾーン**として解釈されるため、タイムゾーンが異なるマシンでは太陽の位置がずれてしまいます。世界基準で固定したい場合は、末尾に `Z` を付けて UTC で指定してください:
+`Date` は標準のパース規則に従います。`new Date("2024-06-21T12:00:00")` のようにタイムゾーンを含まない文字列は**デバイスのローカルタイムゾーン**として解釈されるため、タイムゾーンが異なるマシンでは太陽の位置がずれてしまいます。世界基準で固定したい場合は、末尾に `Z` を付けて UTC で指定してください:
 
 ```typescript
 // デバイスのタイムゾーンに関わらず、どこでも同じ瞬間になる
 view.atmosphere.date = new Date("2024-06-21T12:00:00Z");
 ```
+
+ある場所の現地時刻で指定するには、`Temporal.ZonedDateTime` でタイムゾーンを明示します（[TimeInput](../../../three/api/types/#timeinput) を参照）: :since[0.4.1]
+
+```typescript
+// どのデバイスでも東京の 10:00
+view.atmosphere.date = Temporal.ZonedDateTime.from(
+  "2024-06-21T10:00[Asia/Tokyo]",
+);
+```
+
+`NaN` や `new Date("invalid")` のような無効な時刻を代入すると `RangeError` を投げ、日時は変わりません。[`AtmosphereOptions.date`](#atmosphereoptions) に渡した場合は、ビューの作成時に投げます。 :since[0.4.1]
 
 カメラを他の国に移動する場合は、日時を手動で計算し直すのではなく、[`setDateFromCameraAt()`](#setdatefromcameraat) や [`setElevationFromCameraAt()`](#setelevationfromcameraat) を使ってローカル太陽時や太陽高度を保ってください。
 :::
@@ -385,7 +396,7 @@ type AtmosphereOptions = {
   /** STBN（時空間ブルーノイズ）テクスチャの URL */
   stbnUrl?: string;
   /** 太陽・月の位置計算に使用する日時 */
-  date?: Date;
+  date?: TimeInput;
 };
 ```
 

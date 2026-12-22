@@ -116,7 +116,9 @@ function frameTileset(tileset: TilesetJson) {
   let target: { lng: number; lat: number; height: number };
   let radius: number;
   if (bv.region) {
-    const [w, s, e, n, minH, maxH] = bv.region;
+    const [w, s, east, n, minH, maxH] = bv.region;
+    // Across the antimeridian, east is below west.
+    const e = east < w ? east + 2 * Math.PI : east;
     const lat = (s + n) / 2;
     target = {
       lng: (((w + e) / 2) * 180) / Math.PI,

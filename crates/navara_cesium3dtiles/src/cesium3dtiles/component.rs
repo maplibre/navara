@@ -30,7 +30,7 @@
 
 use bevy_ecs::{component::Component, entity::Entity, system::Query};
 use bevy_log::warn;
-use navara_core::{BoundingSphere, BoundingVolume, Extent, LngLat, Obb};
+use navara_core::{Angle, BoundingSphere, BoundingVolume, Extent, Obb};
 use navara_data_requester::DataRequesterExtension;
 use navara_feature_component::{id::FeatureId, model::GltfResourceBase, render::RenderableFeature};
 use navara_layer::Cesium3dTilesLayer;
@@ -44,7 +44,7 @@ use navara_parser::cesium3dtiles::{
 use serde::Serialize;
 use serde_json::Value;
 use smallvec::SmallVec;
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, f64::consts::TAU, sync::Arc};
 use url::{ParseError, Url};
 
 use super::implicit::{ImplicitRoot, ImplicitTile};
@@ -418,14 +418,21 @@ pub(crate) fn bounding_volume(
 
 /// An OBB aligned with the local east-north-up frame at the center of a
 /// `region`. The transform does not apply to a region.
+///
+/// A region across the antimeridian has its east below its west; its extent
+/// then goes on east past π, so that it is not the rest of the globe.
+/// standard: 3D Tiles 1.1 §Bounding Volumes (Region)
 pub(crate) fn region_volume(
     [west, south, east, north, min_height, max_height]: [f64; 6],
 ) -> BoundingVolume {
+    let east = if east < west { east + TAU } else { east };
     BoundingVolume::Obb(Obb::from_oriented_extent(
-        Extent::from_points(&[
-            LngLat::new(south as FloatType, west as FloatType),
-            LngLat::new(north as FloatType, east as FloatType),
-        ]),
+        Extent {
+            west: Angle::new(west as FloatType),
+            south: Angle::new(south as FloatType),
+            east: Angle::new(east as FloatType),
+            north: Angle::new(north as FloatType),
+        },
         min_height as FloatType,
         max_height as FloatType,
     ))
@@ -785,6 +792,8 @@ pub struct TileTransform {
 
 #[cfg(test)]
 mod tests {
+    use std::f64::consts::PI;
+
     use super::*;
 
     #[test]
@@ -946,6 +955,8 @@ mod tests {
         let tile = build(json, None);
         let obb = obb(&tile);
 
+        // Across the antimeridian, east is below west.
+        let east = if east < west { east + 2. * PI } else { east };
         let mut points = vec![];
         for lng in [west, (west + east) / 2., east] {
             for lat in [south, (south + north) / 2., north] {
@@ -994,6 +1005,17 @@ mod tests {
         );
     }
 
+    /// A region whose east is below its west crosses the antimeridian: its
+    /// volume encloses it, and not the rest of the globe between its edges.
+    /// standard: 3D Tiles 1.1 §Bounding Volumes (Region)
+    /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-bounding-volumes
+    #[test]
+    fn region_volume_crosses_the_antimeridian() {
+        for (west, east) in [(3.13, -3.13), (3.13, -PI), (PI, -3.13)] {
+            check_region_volume([west, 0.6, east, 0.61, 0., 100.], None, 2_000.);
+        }
+    }
+
     /// A fixed seed for PR runs; a deep run sets `PROPTEST_RNG_SEED`.
     fn region_config() -> proptest::prelude::ProptestConfig {
         let mut config = proptest::prelude::ProptestConfig::default();
@@ -1006,24 +1028,25 @@ mod tests {
     proptest::proptest! {
         #![proptest_config(region_config())]
 
-        /// Any region within one hemisphere of longitude, away from the
-        /// poles, is enclosed by its volume, and the volume is not much
+        /// Any region within one hemisphere of longitude, across the
+        /// antimeridian or not, away from the poles, is enclosed by its volume, and the volume is not much
         /// larger: past the samples by at most the bulge of the ellipsoid
         /// over the region's diagonal, plus 10 m.
         /// standard: 3D Tiles 1.1 §Bounding Volumes (Region)
         /// ref: https://github.com/CesiumGS/3d-tiles/tree/main/specification#core-bounding-volumes
         #[test]
         fn region_volume_encloses_any_region(
-            west in -3.1_f64..3.0,
+            west in -PI..PI,
             south in -1.4_f64..1.3,
             width in 0.000_1_f64..0.3,
             height in 0.000_1_f64..0.1,
             min_height in -500_f64..5_000.,
             thickness in 0_f64..3_000.,
         ) {
-            let east = (west + width).min(std::f64::consts::PI);
+            let east = west + width;
+            let east = if east > PI { east - 2. * PI } else { east };
             let region = [west, south, east, south + height, min_height, min_height + thickness];
-            let half_diagonal = 0.5 * ((east - west).powi(2) + height.powi(2)).sqrt();
+            let half_diagonal = 0.5 * (width.powi(2) + height.powi(2)).sqrt();
             let bulge = (6_378_137. + min_height + thickness) * (1. - half_diagonal.cos());
             check_region_volume(region, None, 2. * bulge + 10.);
         }
