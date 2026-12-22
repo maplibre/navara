@@ -1,11 +1,13 @@
 import {
   BoxGeometry,
   DataTexture,
+  DirectionalLight,
   FloatType,
   HalfFloatType,
   Matrix4,
   type Material,
   Mesh,
+  MeshBasicMaterial,
   MeshStandardMaterial,
   PerspectiveCamera,
   PlaneGeometry,
@@ -18,10 +20,13 @@ import {
 import { afterAll, describe, expect, it } from "vitest";
 
 import { bakeImpostor } from "./mesh/impostor";
+import { terrainDepthMaterial } from "./mesh/tile/terrainExaggeration";
+import { createTileGeometry } from "./mesh/tile/tileMaterial";
 import { NormalCopyPass } from "./passes/NormalCopyPass";
 import { PickHelper } from "./pick/pickHelper";
 import { TerrainPicker } from "./pick/pickTerrain";
 import { TexturizedSceneByTileCoordinates } from "./scene";
+import { IDENTITY_TERRAIN_EXAGGERATION } from "./terrain/exaggeration";
 import { COMPOSITE_SHADER_CASES } from "./tileTexture/compositeShaderCases";
 import type { SlotPlan } from "./tileTexture/SlotPlanner";
 import { TileTextureCompositor } from "./tileTexture/TileTextureCompositor";
@@ -49,6 +54,8 @@ import { HillshadeNormalMapGenerator } from "./utils/hillshadeNormalMapGenerator
 // colors; in the hillshade composite, the 4 hillshade cases; in the globe
 // depth scene, its case. The bake's `vUv = uv` taken out of its HAS_UV
 // guard fails only the case without texture coordinates.
+// An undeclared identifier in the terrain shadow depth material's vertex
+// shader (terrainExaggeration.ts, 2026-12-18) fails only its case.
 
 /**
  * The compositor's materials, private to it: a composite is built per tile
@@ -194,6 +201,39 @@ const CASES: Case[] = [
       helper.dispose();
       target.dispose();
       depth.dispose();
+    },
+  },
+  {
+    name: "terrain shadow depth",
+    draw: (renderer) => {
+      // A tile casting a shadow, as the view draws it in a shadow map:
+      // three draws it with its customDepthMaterial.
+      renderer.shadowMap.enabled = true;
+      const light = new DirectionalLight();
+      light.castShadow = true;
+      light.shadow.mapSize.set(16, 16);
+      const tile = new Mesh(
+        createTileGeometry({
+          position: new Float32Array([-1, -1, 0, 1, -1, 0, -1, 1, 0]),
+          uv: new Float32Array([0, 0, 1, 0, 0, 1]),
+          normals: null,
+          heights: new Float32Array([0, 10, 20]),
+          indices: new Uint32Array([0, 1, 2]),
+        }),
+        new MeshBasicMaterial(),
+      );
+      tile.castShadow = true;
+      tile.frustumCulled = false;
+      tile.customDepthMaterial = terrainDepthMaterial({
+        value: IDENTITY_TERRAIN_EXAGGERATION,
+      });
+      const scene = new Scene().add(light, light.target, tile);
+      renderer.render(scene, new PerspectiveCamera());
+      renderer.shadowMap.enabled = false;
+      light.shadow.dispose();
+      tile.geometry.dispose();
+      tile.material.dispose();
+      tile.customDepthMaterial.dispose();
     },
   },
   {
