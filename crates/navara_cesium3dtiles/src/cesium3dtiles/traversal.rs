@@ -487,8 +487,27 @@ fn mark_leaves(
     // with content stands in once rendered, as it is built hidden until then.
     let is_activated = (tile.is_empty() && !tile.skipped_content)
         || tile.is_rendered(rendered_tiles, features, renderable_features);
-    let geometric_error = tile.geometric_error;
     let is_placeholder = tile.is_placeholder();
+    // The parent of a subtree's root tile is the tile above the
+    // placeholder: the placeholder's own volume and error are computed, and
+    // the metadata may give the root tile, and the tile above, others.
+    let from_parent = if tile.subtree_requester_id().is_some() {
+        FromParent {
+            geometric_error: tile.geometric_error.max(parent_geometric_error),
+            is_ancestor_activated,
+            meets_sse_ancestors,
+        }
+    } else {
+        FromParent {
+            geometric_error: tile.geometric_error,
+            is_ancestor_activated: if meets_sse_ancestors {
+                is_ancestor_activated
+            } else {
+                is_activated
+            },
+            meets_sse_ancestors: meets_sse,
+        }
+    };
 
     let children = children_of(
         tile,
@@ -531,15 +550,7 @@ fn mark_leaves(
                 children.tileset,
                 children.meta(i),
                 child_tile,
-                FromParent {
-                    geometric_error,
-                    is_ancestor_activated: if meets_sse_ancestors {
-                        is_ancestor_activated
-                    } else {
-                        is_activated
-                    },
-                    meets_sse_ancestors: meets_sse,
-                },
+                from_parent,
             );
             any_child_within_frustum |= child_tile.state.is_visible;
             match result {
@@ -577,6 +588,14 @@ fn mark_leaves(
                 );
                 all_children_rendered &= child_stands_in;
             }
+        }
+
+        // A placeholder is in view where its subtree's root tile is: the
+        // metadata may give the root a volume other than the one computed
+        // for the placeholder. As in CesiumJS:
+        // https://github.com/CesiumGS/cesium/blob/068c05c0dc2dc2e5d87c8a6c3a1232057d2bc7f8/packages/engine/Source/Scene/Cesium3DTilesetTraversal.js#L213-L222
+        if tile.subtree_requester_id().is_some() {
+            tile.state.is_visible = any_child_within_frustum;
         }
 
         // For REPLACE refinement, preload culled siblings when any sibling is in frustum.

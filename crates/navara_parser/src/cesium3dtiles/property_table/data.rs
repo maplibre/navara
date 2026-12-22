@@ -2,6 +2,8 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::Arc;
 
+pub use navara_cesiumtiles::metadata_value::{component_size, encode_no_data};
+use navara_cesiumtiles::metadata_value::{read_raw_f64_at, transform_component};
 use navara_property::{PropertyValue, json_value_to_property_value};
 
 /// Stores property table metadata from EXT_structural_metadata for lazy decoding.
@@ -183,18 +185,6 @@ fn transform_column_component(col: &PropertyColumnData, raw: f64, i: usize) -> f
     )
 }
 
-/// `offset + scale * normalize(raw)` for one component, per 3D Tiles 1.1.
-/// `normalized_type` is the component type of a `normalized` property.
-pub(crate) fn transform_component(
-    raw: f64,
-    normalized_type: Option<&str>,
-    offset: Option<f64>,
-    scale: Option<f64>,
-) -> f64 {
-    let value = normalized_type.map_or(raw, |ct| normalize_value(raw, ct));
-    offset.unwrap_or(0.0) + scale.unwrap_or(1.0) * value
-}
-
 /// The value of a `noData` entry: the schema `default`, or null. As in CesiumJS:
 /// <https://github.com/CesiumGS/cesium/blob/main/packages/engine/Source/Scene/MetadataTableProperty.js>
 fn no_data_value<V: PropertyValue>(col: &PropertyColumnData) -> V {
@@ -217,51 +207,6 @@ fn is_no_data(col: &PropertyColumnData, values: &[u8], index: usize) -> bool {
     values
         .get(offset..offset + size)
         .is_some_and(|bytes| bytes == no_data.as_slice())
-}
-
-/// Encode a single scalar JSON value to little-endian bytes matching the given component type.
-fn encode_scalar_no_data(value: &serde_json::Value, component_type: &str) -> Option<Vec<u8>> {
-    match component_type {
-        "INT8" => value.as_i64().map(|v| (v as i8).to_le_bytes().to_vec()),
-        "UINT8" => value.as_u64().map(|v| (v as u8).to_le_bytes().to_vec()),
-        "INT16" => value.as_i64().map(|v| (v as i16).to_le_bytes().to_vec()),
-        "UINT16" => value.as_u64().map(|v| (v as u16).to_le_bytes().to_vec()),
-        "INT32" => value.as_i64().map(|v| (v as i32).to_le_bytes().to_vec()),
-        "UINT32" => value.as_u64().map(|v| (v as u32).to_le_bytes().to_vec()),
-        "INT64" => value.as_i64().map(|v| v.to_le_bytes().to_vec()),
-        "UINT64" => value.as_u64().map(|v: u64| v.to_le_bytes().to_vec()),
-        "FLOAT32" => value.as_f64().map(|v| (v as f32).to_le_bytes().to_vec()),
-        "FLOAT64" => value.as_f64().map(|v: f64| v.to_le_bytes().to_vec()),
-        _ => None,
-    }
-}
-
-/// Encode a JSON `noData` value to little-endian bytes matching the given component type.
-///
-/// Supports both scalar values (for SCALAR element type) and array values
-/// (for VEC2/VEC3/VEC4/MAT2/MAT3/MAT4 element types). For arrays, each
-/// element is encoded as a scalar component and concatenated.
-pub fn encode_no_data(no_data: &serde_json::Value, component_type: &str) -> Option<Vec<u8>> {
-    if let Some(arr) = no_data.as_array() {
-        let mut bytes = Vec::new();
-        for elem in arr {
-            bytes.extend(encode_scalar_no_data(elem, component_type)?);
-        }
-        if bytes.is_empty() { None } else { Some(bytes) }
-    } else {
-        encode_scalar_no_data(no_data, component_type)
-    }
-}
-
-/// Returns the byte size of a single component for the given 3D Tiles 1.1 component type.
-pub fn component_size(component_type: &str) -> usize {
-    match component_type {
-        "INT8" | "UINT8" => 1,
-        "INT16" | "UINT16" => 2,
-        "INT32" | "UINT32" | "FLOAT32" => 4,
-        "INT64" | "UINT64" | "FLOAT64" => 8,
-        _ => 0,
-    }
 }
 
 /// Returns the number of scalar components per element for the given element type.
@@ -426,56 +371,6 @@ fn read_string_value(
 fn read_raw_f64(bytes: &[u8], index: usize, component_type: &str) -> Option<f64> {
     let size = component_size(component_type);
     read_raw_f64_at(bytes, index * size, component_type)
-}
-
-/// Read a single scalar value as f64 from binary data at the given byte offset.
-fn read_raw_f64_at(bytes: &[u8], offset: usize, component_type: &str) -> Option<f64> {
-    match component_type {
-        "INT8" => bytes.get(offset).map(|&b| (b as i8) as f64),
-        "UINT8" => bytes.get(offset).map(|&b| b as f64),
-        "INT16" => bytes
-            .get(offset..offset + 2)
-            .map(|b| i16::from_le_bytes([b[0], b[1]]) as f64),
-        "UINT16" => bytes
-            .get(offset..offset + 2)
-            .map(|b| u16::from_le_bytes([b[0], b[1]]) as f64),
-        "INT32" => bytes
-            .get(offset..offset + 4)
-            .map(|b| i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
-        "UINT32" => bytes
-            .get(offset..offset + 4)
-            .map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
-        "INT64" => bytes
-            .get(offset..offset + 8)
-            .map(|b| i64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64),
-        "UINT64" => bytes
-            .get(offset..offset + 8)
-            .map(|b| u64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f64),
-        "FLOAT32" => bytes
-            .get(offset..offset + 4)
-            .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64),
-        "FLOAT64" => bytes
-            .get(offset..offset + 8)
-            .map(|b| f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]])),
-        _ => None,
-    }
-}
-
-/// Normalize an integer value per 3D Tiles 1.1 spec.
-/// Unsigned: value / maxUint, Signed: max(value / maxInt, -1.0)
-fn normalize_value(raw: f64, component_type: &str) -> f64 {
-    match component_type {
-        "UINT8" => raw / 255.0,
-        "UINT16" => raw / 65535.0,
-        "UINT32" => raw / 4294967295.0,
-        "UINT64" => raw / u64::MAX as f64,
-        "INT8" => (raw / 127.0).max(-1.0),
-        "INT16" => (raw / 32767.0).max(-1.0),
-        "INT32" => (raw / 2147483647.0).max(-1.0),
-        "INT64" => (raw / i64::MAX as f64).max(-1.0),
-        // FLOAT types: no normalization needed
-        _ => raw,
-    }
 }
 
 /// Infer the component type and element type from the buffer size and feature count.

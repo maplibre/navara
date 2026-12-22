@@ -68,7 +68,7 @@ feature ID テクスチャを読むのは、ライティングされるマテリ
 :::
 
 :::note
-`implicitTiling` を持つタイルと、3D Tiles 1.0 の `3DTILES_implicit_tiling` 拡張を持つタイルは、subtree の内容に従って分割します。subtree はバイナリ形式でも JSON 形式でもよく、外部の buffer も読みます。CesiumJS と同じく、各タイルの bounding volume はルートの `region` または `box` をそのレベルに合わせて分割したもの、geometric error はルートの値をレベルごとに半分にしたもの、コンテンツはルートのテンプレート URI にタイルの座標を入れたものになります。subtree のメタデータは読まないため、より狭い bounding volume や別の geometric error を与える `TILE_*` と `CONTENT_*` の semantic は反映されません。そのようなタイルセットでは、CesiumJS より多くのタイルを読み込みます。読み込みや解析に失敗した subtree の下には何も描かず、タイルセットの残りはそのまま描画します。`3DTILES_implicit_tiling` の中身が読めないタイルと、bounding volume が `sphere` または S2 セルで分割できないタイルは、コンテンツも下のタイルも持たないタイルとして扱います。`implicitTiling` の中身が壊れているときは、タイルのほかのフィールドが壊れているときと同じく、タイルセット全体を読み込めません。
+`implicitTiling` を持つタイルと、3D Tiles 1.0 の `3DTILES_implicit_tiling` 拡張を持つタイルは、subtree の内容に従って分割します。subtree はバイナリ形式でも JSON 形式でもよく、外部の buffer も読みます。CesiumJS と同じく、各タイルの bounding volume はルートの `region` または `box` をそのレベルに合わせて分割したもの、geometric error はルートの値をレベルごとに半分にしたもの、コンテンツはルートのテンプレート URI にタイルの座標を入れたものになります。subtree にタイルのメタデータがあれば、計算した値の代わりにその値を使います。詳しくは[subtree のメタデータ](#subtree-のメタデータ)を参照してください。読み込みや解析に失敗した subtree の下には何も描かず、タイルセットの残りはそのまま描画します。`3DTILES_implicit_tiling` の中身が読めないタイルと、bounding volume が `sphere` または S2 セルで分割できないタイルは、コンテンツも下のタイルも持たないタイルとして扱います。`implicitTiling` の中身が壊れているときは、タイルのほかのフィールドが壊れているときと同じく、タイルセット全体を読み込めません。
 :::
 
 ### タイルセットの機能
@@ -82,10 +82,24 @@ feature ID テクスチャを読むのは、ライティングされるマテリ
 | タイルごとの複数のコンテンツ（`contents`）                      | ✅                   |
 | 1.0 以前のタイルセット（`content.url`、旧形式の b3dm ヘッダー） | ✅                   |
 | `viewerRequestVolume`                                           | ❌                   |
-| Implicit tiling（`implicitTiling`、`3DTILES_implicit_tiling`） | ⚠️ subtree のメタデータは読まない |
+| Implicit tiling（`implicitTiling`、`3DTILES_implicit_tiling`） | ✅ 対応する semantic は[subtree のメタデータ](#subtree-のメタデータ)を参照 |
 | `3DTILES_bounding_volume_S2`                                    | ❌                        |
 | 1.0 の `3DTILES_multiple_contents`                              | ❌                        |
 | `asset.gltfUpAxis`                                              | ⚠️ `Y`（既定値）のみ |
+
+### subtree のメタデータ :since[0.4.1]
+
+subtree のタイル用プロパティテーブル（`tileMetadata`、3D Tiles 1.0 では `3DTILES_metadata` 拡張）は、タイルごとに、より狭い bounding volume と個別の geometric error を指定できます。Navara は、読み込んで描画するタイルを選ぶときに、計算した値の代わりにこれらの値を使います。クラスはルート tileset の `schema` から読みます。
+
+| semantic                                                                | 対応状況                                                                |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `TILE_BOUNDING_BOX`、`TILE_BOUNDING_REGION`、`TILE_BOUNDING_SPHERE`     | ✅ タイルが持つもののうち、この順で最初のもの                           |
+| `TILE_MINIMUM_HEIGHT`、`TILE_MAXIMUM_HEIGHT`                            | ✅ 分割元のルートの volume か、タイルのメタデータの volume が `region` のとき |
+| `TILE_GEOMETRIC_ERROR`                                                  | ✅                                                                      |
+| `TILE_BOUNDING_S2_CELL`、`TILE_REFINE`、`TILE_TRANSFORM`、`TILE_*_HORIZON_OCCLUSION_POINT` | ❌                                                   |
+| `CONTENT_*`                                                             | ❌                                                                      |
+
+分割元のルートの volume が `region` で、タイルに高さの指定があるときは、そのタイルの `TILE_BOUNDING_BOX` と `TILE_BOUNDING_SPHERE` は使いません。CesiumJS と同じく、計算した region に高さを適用します。値がないタイルでは、プロパティの `default` を使い、`default` もなければ計算した値を使います。型が semantic に合わないプロパティは使わず、計算した値のままにします。
 
 ## Feature ID セット :since[0.3.2]
 
@@ -140,7 +154,7 @@ Navara は tileset・タイル・コンテンツ・グループのメタデー�
 - タイル・コンテンツ・グループのメタデータは、レイヤーの `featureCreated` イベントでフィーチャーセットごとに `content.metadata: { tile?, content?, group? }` として届きます（`content.type` は `"3d-tiles"`）。ビューの `featureClick` / `featureHover` / `featureEnter` イベントでも、ピックしたフィーチャーに同じ `content` が付きます。
 - tileset のメタデータと schema は、読み込みごとに 1 回レイヤーの `tilesetLoaded` イベントで届き、その後も `layer.tileset` から読めます。
 
-schema はルート tileset JSON から読みます（インラインでも `schemaUri` でも構いません）。CesiumJS と同じく、すべてのタイルはルート tileset の `schema` と `groups` で解決し、外部（ネストした）tileset の `schema` と `groups` は無視します。implicit tiling の subtree にあるメタデータは読みません。
+schema はルート tileset JSON から読みます（インラインでも `schemaUri` でも構いません）。CesiumJS と同じく、すべてのタイルはルート tileset の `schema` と `groups` で解決し、外部（ネストした）tileset の `schema` と `groups` は無視します。implicit tiling の subtree にあるメタデータは [bounding volume と geometric error](#subtree-のメタデータ) にだけ使い、`content.metadata` には入りません。
 
 ```typescript
 const layer = view.addLayer({ type: "3d-tiles", source: tileset });

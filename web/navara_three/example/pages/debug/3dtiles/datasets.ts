@@ -152,6 +152,74 @@ const implicitBesideExplicit = `data:application/json,${encodeURIComponent(
   }),
 )}`;
 
+/**
+ * ImplicitTileset (1.1) with its URIs made absolute and a subtree whose tile
+ * metadata gives every tile a geometric error of 0, so that the root's
+ * children are not needed.
+ */
+const implicitWithTileMetadata = `data:application/json,${encodeURIComponent(
+  JSON.stringify({
+    asset: { version: "1.1" },
+    schema: {
+      id: "errors",
+      classes: {
+        tile: {
+          properties: {
+            error: {
+              type: "SCALAR",
+              componentType: "UINT8",
+              semantic: "TILE_GEOMETRIC_ERROR",
+            },
+          },
+        },
+      },
+    },
+    geometricError: 240,
+    root: {
+      boundingVolume: {
+        region: [
+          -1.3197209591796106, 0.6988424218, -1.3196390408203893, 0.6989055782,
+          0, 88,
+        ],
+      },
+      geometricError: 70,
+      refine: "ADD",
+      content: {
+        uri: `${CESIUM_SPECS}/Implicit/ImplicitTileset/content/{level}/{x}/{y}.b3dm`,
+      },
+      implicitTiling: {
+        subdivisionScheme: "QUADTREE",
+        subtreeLevels: 2,
+        availableLevels: 2,
+        subtrees: {
+          uri: `data:application/json,${encodeURIComponent(
+            JSON.stringify({
+              buffers: [
+                {
+                  uri: "data:application/octet-stream;base64,AAAAAAA=",
+                  byteLength: 5,
+                },
+              ],
+              bufferViews: [{ buffer: 0, byteOffset: 0, byteLength: 5 }],
+              tileAvailability: { constant: 1 },
+              contentAvailability: [{ constant: 1 }],
+              childSubtreeAvailability: { constant: 0 },
+              propertyTables: [
+                {
+                  class: "tile",
+                  count: 5,
+                  properties: { error: { values: 0 } },
+                },
+              ],
+              tileMetadata: 0,
+            }),
+          )}`,
+        },
+      },
+    },
+  }),
+)}`;
+
 export const DATASETS: Dataset[] = [
   ...specs("Batched", [
     "BatchedColors",
@@ -371,6 +439,13 @@ export const DATASETS: Dataset[] = [
     url: implicitBesideExplicit,
     expect: "renders",
     note: "An implicit tile beside an explicit one: both render",
+  },
+  {
+    group: "Implicit",
+    name: "Implicit with tile metadata",
+    url: implicitWithTileMetadata,
+    expect: "renders",
+    note: "Subtree metadata gives a geometric error of 0: only the root's content loads, 1 feature set where ImplicitTileset has 5",
   },
   ...(["SparseImplicitQuadtree", "SparseImplicitOctree"] as const).map(
     (name): Dataset => ({
