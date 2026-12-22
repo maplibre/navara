@@ -208,7 +208,7 @@ view.on("featureClick", (info) => {
 
 **Signature:** `getPosition(id: string | number, time?: TimeInput): MovingObjectPosition | undefined`
 
-**Description:** `time`（省略時は表示中の時刻）におけるオブジェクトの位置を `{ lng, lat, height, heading }` で返します。`heading` は北から時計回りの度数です。表示されていない時刻では `undefined` を返します。描画と同じ規則で求めるので、例えばカメラをオブジェクトに追従させるのに使えます。同じ `id` のオブジェクトが複数あるときは、`objects` で最初のオブジェクトの位置を返します。描画とピックは、それぞれのオブジェクトごとに行われます。
+**Description:** `time`（[`TimeInput`](../../../three/api/atmosphere/#timeinput)、省略時は表示中の時刻）におけるオブジェクトの位置を `{ lng, lat, height, heading }` で返します。`heading` は北から時計回りの度数です。表示されていない時刻では `undefined` を返します。描画と同じ規則で求めるので、例えばカメラをオブジェクトに追従させるのに使えます。同じ `id` のオブジェクトが複数あるときは、`objects` で最初のオブジェクトの位置を返します。描画とピックは、それぞれのオブジェクトごとに行われます。 :since[0.4.1]
 
 **Example:**
 

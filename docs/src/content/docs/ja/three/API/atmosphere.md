@@ -405,7 +405,12 @@ const view = new ThreeView({
 
 ## TimeInput :since[0.4.1]
 
-時刻を受け取るオプションやメソッドに渡せる、ある瞬間を表す値です：
+ある瞬間を表す値です。次のオプションとメソッドに渡せます：
+
+- `atmosphere.date`、[`AtmosphereOptions.date`](#atmosphereoptions)
+- [SampledPositionMotionDesc](../../../three_default_descs/motion-desc/sampled-position-motion-desc/#time) の `time` と `getPosition()`
+- [CZMLDocument](../../../three_plugins/czmlplugin/api/#settimetime) の `setTime()`
+- `@navaramap/three-flood-mesh` の [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime)
 
 ```typescript
 type TimeInput = Date | number | { readonly epochMilliseconds: number };

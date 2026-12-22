@@ -193,6 +193,8 @@ export type AtmosphereOptions = {
 };
 ```
 
+`date` には [`TimeInput`](../../../three/api/atmosphere/#timeinput)（`Date`、Unix エポックからのミリ秒、`Temporal` の瞬間）を渡せます。 :since[0.4.1]
+
 **Example:**
 
 ```typescript

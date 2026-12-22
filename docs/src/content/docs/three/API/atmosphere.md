@@ -405,7 +405,12 @@ const view = new ThreeView({
 
 ## TimeInput :since[0.4.1]
 
-An instant, accepted by the options and methods that take a time:
+An instant, accepted by:
+
+- `atmosphere.date` and [`AtmosphereOptions.date`](#atmosphereoptions)
+- `time` and `getPosition()` of [SampledPositionMotionDesc](../../../three_default_descs/motion-desc/sampled-position-motion-desc/#time)
+- `setTime()` of a [CZMLDocument](../../../three_plugins/czmlplugin/api/#settimetime)
+- [`timeToFrame()`](../../../three_flood_mesh/api/series-functions/#timetoframe--frametotime) of `@navaramap/three-flood-mesh`
 
 ```typescript
 type TimeInput = Date | number | { readonly epochMilliseconds: number };
