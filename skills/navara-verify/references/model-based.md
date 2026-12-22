@@ -40,10 +40,11 @@ The worked examples:
   every step too, so a replay that matches the model keeps them.
 - **Independent of the implementation.** It lives in `expectation.rs` (Rust)
   or `<name>.model.ts` (TypeScript, beside the test helpers the package's
-  build leaves out), and `check-harness` (`oracle-independent`) fails one
-  that imports the code it checks: an `expectation.rs` that reaches its
-  crate, a `*.model.ts` that imports anything but `fast-check` and other
-  models.
+  build leaves out), and `cargo make lint` fails one that imports the
+  code it checks: `check-harness` (`oracle-independent`) an
+  `expectation.rs` that reaches its crate, ESLint a `*.model.ts` that
+  imports anything but `fast-check` and other models (an
+  `eslint-disable` comment needs its reason after `--`).
 - **Each rule seen failing:** a test builds a state each rule must reject,
   or the model keeps a rejected design as a flag whose property must fail
   (`dropMissingColorBy` in the url-load model).

@@ -112,6 +112,9 @@ The comparison is `<module>.reference.test.ts` beside the oracle, run by
 keep the spec's answer and normalize the tool's documented deviation in
 the test. `check-harness` fails for an oracle module without a
 reference test unless the module states `// reference: none, <why>`.
+An oracle module computes its answer without the engine it checks: the
+ESLint config of three-testing fails its import of any other
+`@navaramap/` package.
 
 ## Flakiness
 

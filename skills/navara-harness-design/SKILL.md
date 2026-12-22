@@ -25,7 +25,12 @@ they must reject.
   cannot decide.
 - **A rule a script can decide is a script.** Names that must exist
   elsewhere, required headers and markers, forbidden imports, a file that
-  must sit beside another, artifacts left untracked: these go in a check
+  must sit beside another, artifacts left untracked: these go in a check.
+  A rule decided by one file's syntax (an import it may not make, an
+  argument an attribute needs) goes in the linter when its config can
+  express it (an ESLint `files` block in `web/`, a Clippy lint in
+  `makes/rust.toml` `lint-rust`): it reads the syntax tree and shows in
+  the editor. A rule over the diff or across files goes in a script
   (`scripts/check-harness.mjs` or a new one). The skill then says why the
   rule exists and which command enforces it, not the rule's details (what
   counts, the patterns it accepts); the opt-out marker is the one detail
