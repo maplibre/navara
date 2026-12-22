@@ -8,9 +8,6 @@ import type {
   MeshChanged,
   Globe,
 } from "@navaramap/engine";
-import BranchFreeTernary from "@shaders/glsl/chunks/branchFreeTernary.glsl?raw";
-import SpecularParsFragment from "@shaders/glsl/chunks/spucular_pars_fragment.glsl";
-import WaterParsFragment from "@shaders/glsl/chunks/water_pars_fragment.glsl";
 import {
   BufferAttribute,
   BufferGeometry,
@@ -26,15 +23,12 @@ import {
   Vector2,
   Vector3,
   Vector4,
-  AddOperation,
   Object3D,
   type MagnificationTextureFilter,
   type MinificationTextureFilter,
-  ShaderChunk,
   Box3,
   Box3Helper,
   NoColorSpace,
-  MeshBasicMaterial,
   LinearFilter,
   type Camera,
 } from "three";
@@ -42,25 +36,11 @@ import invariant from "tiny-invariant";
 
 import { setTransform } from "../../event";
 import type { EventContext, TileHandler } from "../../event/context";
-import {
-  GBUFFER_EFFECT_WRITE_BUILTIN,
-  GBUFFER_NORMAL_WRITE_BASIC,
-  GBUFFER_PHONG_ROUGHNESS,
-  generateTileCommonInjection,
-  generateTileMapFragment,
-  generateTileNormalBufferReplacement,
-  generateTileNormalFragmentMaps,
-  generateTileOutgoingLight,
-  TILE_EMISSIVE_EFFECT_BUFFER_REPLACEMENT,
-  generateTileWaterDefines,
-  TILE_PICK_FRAGMENT_OVERRIDE,
-  TILE_VERTEX_INJECTIONS,
-  applyLitOption,
-} from "../../material";
+import { applyLitOption } from "../../material";
 import { deriveCompositeFeatures } from "../../material/enhancer/tileComposite";
 import type { CustomObject3DEventMap } from "../../object3DEvent";
 import { hiddenTileGroup } from "../../scene";
-import type { TextureOptions } from "../../textures";
+import { texturizedVectorSlots, type TextureOptions } from "../../textures";
 import {
   atlasUniforms,
   DEFAULT_ELEVATION_HEATMAP_LOG_BOUNDARY,
@@ -72,7 +52,6 @@ import {
 } from "../../tileTexture";
 import type { TileMapByHandle } from "../../type";
 import type { CommonUniforms } from "../../uniforms";
-import { createReplacer } from "../../utils";
 import {
   type TextureSlot,
   updateTextureFragmentIndex,
@@ -96,12 +75,17 @@ import {
 } from "./rasterDrapeResolver";
 import {
   exaggeratedTerrainBounds,
-  injectTerrainExaggeration,
   terrainDepthMaterial,
 } from "./terrainExaggeration";
+import {
+  createTileGeometry,
+  createTileMaterial,
+  ensureTileSlotUniforms,
+  type TileMaterial,
+} from "./tileMaterial";
 import { VectorDrapeResolver } from "./vectorDrapeResolver";
 
-export type TileMaterial = MeshBasicMaterial | MeshLambertMaterial;
+export type { TileMaterial } from "./tileMaterial";
 
 // Scratch vectors for `TileMesh.screenSize`.
 const _sphereCenter = new Vector3();
@@ -198,14 +182,7 @@ export class TileMesh
 
     this.maxTextures = textureOptions.maxTextures;
 
-    // Calculate numAdditionalTextures based on which additional textures are in use
-    const additionalTexturesInUse =
-      textureOptions.additionalTexturesInUse ?? {};
-    let numAdditionalTextures = 0;
-    if (additionalTexturesInUse.colorMapTexture) numAdditionalTextures++;
-
-    this.numTexturizedVector =
-      Math.floor(textureOptions.maxTextures / 2) - numAdditionalTextures;
+    this.numTexturizedVector = texturizedVectorSlots(textureOptions);
     this.texturizedSceneIndexFrom = this.maxTextures - this.numTexturizedVector;
 
     this.tileHandler = tileHandler;
@@ -663,10 +640,6 @@ export class TileMesh
 
     if (hadNormalAttribute !== this.userData.hasNormalAttribute) {
       // USE_VERTEX_NORMAL is compiled into the program: recompile it.
-      this.material.userData.defines.USE_VERTEX_NORMAL = this.userData
-        .hasNormalAttribute
-        ? 1
-        : 0;
       this.material.needsUpdate = true;
     }
 
@@ -834,89 +807,59 @@ export class TileMesh
       skirtHeightsHandle != null ? buf.f32(skirtHeightsHandle) : null;
     const vertexCount = position.length / 3;
 
-    const geometry = new BufferGeometry();
-    if (hasSkirt && skirtPosition && skirtIndices) {
-      // Combine vertices: terrain vertices + skirt vertices
-      const combinedPosition = new Float32Array(
-        position.length + skirtPosition.length,
-      );
-      combinedPosition.set(position);
-      combinedPosition.set(skirtPosition, position.length);
-      geometry.setAttribute(
-        "position",
-        new BufferAttribute(combinedPosition, 3),
-      );
-
-      // Combine UVs
-      if (uv) {
-        const combinedUv = new Float32Array(uv.length + (skirtUv?.length ?? 0));
-        combinedUv.set(uv);
-        if (skirtUv) {
-          combinedUv.set(skirtUv, uv.length);
-        }
-        geometry.setAttribute("uv", new BufferAttribute(combinedUv, 2));
-      }
-
-      // Combine normals: terrain normals + skirt normals (computed in Rust as edge normals)
-      if (normals) {
-        const combinedNormals = new Float32Array(
-          normals.length + (skirtNormals?.length ?? 0),
-        );
-        combinedNormals.set(normals);
-        if (skirtNormals) {
-          combinedNormals.set(skirtNormals, normals.length);
-        }
-        geometry.setAttribute(
-          "normal",
-          new BufferAttribute(combinedNormals, 3),
-        );
-      }
-
-      // Combine heights: terrain heights + skirt heights. A flat tile's
-      // terrain vertices stay zero.
-      invariant(skirtHeights, "a terrain skirt carries its vertex heights");
-      const combinedHeights = new Float32Array(
-        vertexCount + skirtHeights.length,
-      );
-      if (heights) combinedHeights.set(heights);
-      combinedHeights.set(skirtHeights, vertexCount);
-      geometry.setAttribute(
-        "terrainHeight",
-        new BufferAttribute(combinedHeights, 1),
-      );
-
-      // Combine indices: terrain indices + skirt indices
-      const combinedIndices = new Uint32Array(
-        indices.length + skirtIndices.length,
-      );
-      combinedIndices.set(indices);
-      combinedIndices.set(skirtIndices, indices.length);
-      geometry.setIndex(new BufferAttribute(combinedIndices, 1));
-    } else {
-      // No skirt data - build the terrain geometry from the arrays. slice()
-      // copies out of the WASM-memory views since BufferAttribute retains them.
-      geometry.setAttribute(
-        "position",
-        new BufferAttribute(position.slice(), 3),
-      );
-      if (uv) {
-        geometry.setAttribute("uv", new BufferAttribute(uv.slice(), 2));
-      }
-      if (normals) {
-        geometry.setAttribute(
-          "normal",
-          new BufferAttribute(normals.slice(), 3),
-        );
-      }
-      geometry.setAttribute(
-        "terrainHeight",
-        new BufferAttribute(
-          heights ? heights.slice() : new Float32Array(vertexCount),
-          1,
-        ),
-      );
-      geometry.setIndex(new BufferAttribute(indices.slice(), 1));
+    if (!hasSkirt || !skirtPosition || !skirtIndices) {
+      return createTileGeometry({ position, uv, normals, heights, indices });
     }
+
+    const geometry = new BufferGeometry();
+    // Combine vertices: terrain vertices + skirt vertices
+    const combinedPosition = new Float32Array(
+      position.length + skirtPosition.length,
+    );
+    combinedPosition.set(position);
+    combinedPosition.set(skirtPosition, position.length);
+    geometry.setAttribute("position", new BufferAttribute(combinedPosition, 3));
+
+    // Combine UVs
+    if (uv) {
+      const combinedUv = new Float32Array(uv.length + (skirtUv?.length ?? 0));
+      combinedUv.set(uv);
+      if (skirtUv) {
+        combinedUv.set(skirtUv, uv.length);
+      }
+      geometry.setAttribute("uv", new BufferAttribute(combinedUv, 2));
+    }
+
+    // Combine normals: terrain normals + skirt normals (computed in Rust as edge normals)
+    if (normals) {
+      const combinedNormals = new Float32Array(
+        normals.length + (skirtNormals?.length ?? 0),
+      );
+      combinedNormals.set(normals);
+      if (skirtNormals) {
+        combinedNormals.set(skirtNormals, normals.length);
+      }
+      geometry.setAttribute("normal", new BufferAttribute(combinedNormals, 3));
+    }
+
+    // Combine heights: terrain heights + skirt heights. A flat tile's
+    // terrain vertices stay zero.
+    invariant(skirtHeights, "a terrain skirt carries its vertex heights");
+    const combinedHeights = new Float32Array(vertexCount + skirtHeights.length);
+    if (heights) combinedHeights.set(heights);
+    combinedHeights.set(skirtHeights, vertexCount);
+    geometry.setAttribute(
+      "terrainHeight",
+      new BufferAttribute(combinedHeights, 1),
+    );
+
+    // Combine indices: terrain indices + skirt indices
+    const combinedIndices = new Uint32Array(
+      indices.length + skirtIndices.length,
+    );
+    combinedIndices.set(indices);
+    combinedIndices.set(skirtIndices, indices.length);
+    geometry.setIndex(new BufferAttribute(combinedIndices, 1));
 
     return geometry;
   }
@@ -941,168 +884,22 @@ export class TileMesh
     uniforms: CommonUniforms,
     globe: Globe,
   ): TileMaterial {
-    const useNormal = this.shouldUseNormal(_mat, globe);
-    const m = useNormal
-      ? new MeshLambertMaterial({
-          stencilWrite: false,
-          color: globe.color,
-        })
-      : new MeshBasicMaterial({
-          stencilWrite: false,
-          color: globe.color,
-        });
-
-    m.userData.uPickable = {
-      value: 0,
-    };
-
-    m.userData.fillQuadrants = { value: this.fillQuadrants };
-
-    m.userData.defines = {
-      USE_UV: 1,
-      USE_SELECTIVE_EFFECT: 1,
-      USE_VERTEX_NORMAL: this.userData.hasNormalAttribute ? 1 : 0,
-    };
-
-    m.envMap = uniforms.tSkyEnvMap.value ?? null;
-    m.combine = AddOperation;
-
-    const maxTextures = this.maxTextures;
-
-    // Bind the compositor's atlas outputs as TileMesh-visible uniforms so the
-    // slim shader can sample them.
-    Object.assign(
-      m.userData,
-      atlasUniforms(this.compositor.acquireOutputs(this.handle)),
-    );
-
-    m.customProgramCacheKey = () =>
-      `TILE${this.numTexturizedVector}${JSON.stringify(this.computeFeatures())}`;
-
-    m.onBeforeCompile = (shader) => {
-      shader.defines ??= {};
-      Object.assign(shader.defines, m.userData.defines);
-      shader.uniforms.reflectivity = { value: 0 };
-
-      const features = this.computeFeatures();
-
-      shader.uniforms.uPickable = m.userData.uPickable;
-      shader.uniforms.uColorAtlas = m.userData.uColorAtlas;
-      shader.uniforms.uAttrAtlas = m.userData.uAttrAtlas;
-      shader.uniforms.uNormalAtlas = m.userData.uNormalAtlas;
-
-      // Per-slot uniform arrays — indexed once per fragment by the winning
-      // slot decoded from attr.a (no per-fragment loop any more).
-      shader.uniforms.uColors = m.userData.colors;
-      shader.uniforms.uReflectivities = m.userData.reflectivities;
-      shader.uniforms.uRoughnesses = m.userData.roughnesses;
-      shader.uniforms.uWaterParams = m.userData.waterParams;
-      shader.uniforms.uWaterMaskColor = m.userData.waterMaskColor;
-      shader.uniforms.uWaterMaskExaggeration = m.userData.waterMaskExaggeration;
-      shader.uniforms.uShininesses = m.userData.shininesses;
-      shader.uniforms.uSpecularStrengths = m.userData.specularStrengths;
-      shader.uniforms.uSpeculars = m.userData.speculars;
-      shader.uniforms.uEmissiveIntensities = m.userData.emissiveIntensities;
-      shader.uniforms.uEmissiveColors = m.userData.emissiveColors;
-      shader.uniforms.uEffectIdsMasks = m.userData.effectIdsMasks;
-      // Satisfy MRT-injected single uniform declarations (tile uses per-slot
-      // arrays + winIdx indexing instead).
-      shader.uniforms.uEffectIdsMask = { value: 0 };
-      shader.uniforms.uEmissiveIntensity = { value: 0 };
-      const hasWaterSurface = features.hasWater || features.hasWatermask;
-      if (useNormal && hasWaterSurface) {
-        Object.assign(shader.uniforms, uniforms.water.uniforms, {
-          nvrWaterWaves: m.userData.waterWaves,
-        });
-      }
-      shader.uniforms.uHillshadeExaggeration = m.userData.hillshadeExaggeration;
-      shader.uniforms.uIor = { value: 1.33333 };
-      shader.uniforms.uFillQuadrants = m.userData.fillQuadrants;
-      shader.uniforms.uTerrainExaggeration = uniforms.terrainExaggeration;
-
-      shader.vertexShader = injectTerrainExaggeration(
-        createReplacer(shader.vertexShader),
-        true,
-      )
-        .replace(
-          "#include <common>",
-          `${TILE_VERTEX_INJECTIONS.afterCommon}
-#include <common>`,
-        )
-        .replace(
-          "#include <uv_vertex>",
-          `#include <uv_vertex>
-          ${TILE_VERTEX_INJECTIONS.afterUvVertex}`,
-        )
-        .replace(
-          "#include <envmap_vertex>",
-          `#include <envmap_vertex>
-          ${TILE_VERTEX_INJECTIONS.afterEnvmapVertex}`,
-        ).source;
-
-      shader.fragmentShader = createReplacer(shader.fragmentShader)
-        .replace(
-          "#include <common>",
-          `
-${generateTileCommonInjection(maxTextures)}
-
-  #include <common>
-  `,
-        )
-        .replaceWithCondition(
-          "#include <lights_lambert_pars_fragment>",
-          `
-        #include <lights_lambert_pars_fragment>
-
-        ${hasWaterSurface ? `${generateTileWaterDefines(features.hasWater, this.numTexturizedVector, this.texturizedSceneIndexFrom)}\n${WaterParsFragment}` : ""}
-        ${SpecularParsFragment}
-        ${BranchFreeTernary}
-        `,
-          useNormal,
-        )
-        .replace(
-          "#include <map_fragment>",
-          generateTileMapFragment(maxTextures),
-        )
-        .replaceWithCondition(
-          "#include <normal_fragment_maps>",
-          generateTileNormalFragmentMaps(features),
-          useNormal,
-        )
-        .replaceWithCondition(
-          "vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;",
-          `
-          vec3 outgoingLight = reflectedLight.directDiffuse + reflectedLight.indirectDiffuse + totalEmissiveRadiance;
-          ${generateTileOutgoingLight(features)}
-        `,
-          useNormal,
-        )
-        .replaceWithCondition(
-          "#include <envmap_fragment>",
-          createReplacer(ShaderChunk.envmap_fragment).replace(
-            "outgoingLight += envColor.xyz * specularStrength * reflectivity;",
-            "outgoingLight += nvr_branchFreeTernary(useSpecular || tileWater, vec3(0.0), envColor.xyz * specularStrength * tileReflectivity);",
-          ).source,
-          useNormal,
-        )
-        // Pick override is the LAST write of the fragment shader (after
-        // tonemapping/colorspace/fog/dithering), so the encoded batchId
-        // reaches the pick buffer bit-for-bit. See TILE_PICK_FRAGMENT_OVERRIDE.
-        .replace(
-          "#include <dithering_fragment>",
-          `#include <dithering_fragment>
-          ${TILE_PICK_FRAGMENT_OVERRIDE}`,
-        )
-        .replaceWithCondition(
-          GBUFFER_NORMAL_WRITE_BASIC,
-          generateTileNormalBufferReplacement(features),
-          useNormal,
-        )
-        .replace(
-          GBUFFER_EFFECT_WRITE_BUILTIN,
-          TILE_EMISSIVE_EFFECT_BUFFER_REPLACEMENT,
-        ).source;
-    };
+    const m = createTileMaterial({
+      useNormal: this.shouldUseNormal(_mat, globe),
+      color: globe.color,
+      maxTextures: this.maxTextures,
+      numTexturizedVector: this.numTexturizedVector,
+      envMap: uniforms.tSkyEnvMap.value ?? null,
+      water: uniforms.water,
+      terrainExaggeration: uniforms.terrainExaggeration,
+      atlas: atlasUniforms(this.compositor.acquireOutputs(this.handle)),
+      fillQuadrants: this.fillQuadrants,
+      waterMaskWaves: () => this.waterMaskWaves().waves,
+      state: () => ({
+        hasNormalAttribute: !!this.userData.hasNormalAttribute,
+        features: this.computeFeatures(),
+      }),
+    });
 
     this.ctx.viewContext?.applyShadowMaterial(m);
 
@@ -1225,155 +1022,12 @@ ${generateTileCommonInjection(maxTextures)}
   private setUniforms(mat: RasterTileInternalMaterial, maxTextures: number) {
     const m = this.material;
 
-    if (!m.userData.shows) {
-      m.userData.shows = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.colors) {
-      m.userData.colors = {
-        value: [...new Array(maxTextures)].map(() => new Color()),
-      };
-    }
-    if (!m.userData.opacities) {
-      m.userData.opacities = {
-        value: [...new Array(maxTextures)].fill(1),
-      };
-    }
-    if (!m.userData.reflectivities) {
-      m.userData.reflectivities = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.roughnesses) {
-      m.userData.roughnesses = {
-        value: [...new Array(maxTextures)].fill(GBUFFER_PHONG_ROUGHNESS),
-      };
-    }
-    if (!m.userData.waterParams) {
-      m.userData.waterParams = {
-        value: [...new Array(maxTextures)].map(() => new Vector2()),
-      };
-    }
-    // The watermask's and then one per vector slot, which `VectorDrapeResolver`
-    // binds. The shader reads a slot's entry only when that slot is water.
-    if (!m.userData.waterWaves) {
-      const { waves } = this.waterMaskWaves();
-      m.userData.waterWaves = {
-        value: new Array(this.numTexturizedVector + 1).fill(waves),
-      };
-    }
-    if (!m.userData.waterMaskColor) {
-      m.userData.waterMaskColor = { value: new Vector4() };
-    }
-    if (!m.userData.waterMaskExaggeration) {
-      m.userData.waterMaskExaggeration = { value: 1 };
-    }
-    if (!m.userData.shininesses) {
-      m.userData.shininesses = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.specularStrengths) {
-      m.userData.specularStrengths = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.speculars) {
-      m.userData.speculars = {
-        value: [...new Array(maxTextures)].fill(false),
-      };
-    }
-    if (!m.userData.emissiveIntensities) {
-      m.userData.emissiveIntensities = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.emissiveColors) {
-      m.userData.emissiveColors = {
-        value: [...new Array(maxTextures)].map(() => new Color()),
-      };
-    }
-    if (!m.userData.effectIdsMasks) {
-      m.userData.effectIdsMasks = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-
-    // Elevation Heatmap uniforms
-    if (!m.userData.isElevationHeatmaps) {
-      m.userData.isElevationHeatmaps = {
-        value: [...new Array(maxTextures)].fill(false),
-      };
-    }
-    // Elevation Heatmap shader-side resampling (true = bilinear, false = nearest)
-    if (!m.userData.elevationHeatmapUsesBilinear) {
-      m.userData.elevationHeatmapUsesBilinear = {
-        value: [...new Array(maxTextures)].fill(true),
-      };
-    }
-    // Per-slot layer IDs for colorMap atlas row lookup at composite time
-    if (!m.userData.elevationHeatmapLayerIds) {
-      m.userData.elevationHeatmapLayerIds = {
-        value: [...new Array(maxTextures)].fill(undefined),
-      };
-    }
-    // Per-layer elevation min/max heights for normalization
-    if (!m.userData.elevationMinHeights) {
-      m.userData.elevationMinHeights = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    if (!m.userData.elevationMaxHeights) {
-      m.userData.elevationMaxHeights = {
-        value: [...new Array(maxTextures)].fill(1),
-      };
-    }
-    // Per-layer logarithmic scaling (0 = off, >0 = on with boundary value)
-    if (!m.userData.elevationLogBoundaries) {
-      m.userData.elevationLogBoundaries = {
-        value: [...new Array(maxTextures)].fill(0),
-      };
-    }
-    // Per-layer DEM decoder parameters
-    if (!m.userData.elevationRGBScalersAndBoundaries) {
-      m.userData.elevationRGBScalersAndBoundaries = {
-        value: Array.from(
-          { length: maxTextures },
-          () => new Vector4(0, 0, 0, 0),
-        ),
-      };
-    }
-    if (!m.userData.elevationDecoderOffsets) {
-      m.userData.elevationDecoderOffsets = {
-        value: Array.from(
-          { length: maxTextures },
-          () => new Vector4(0, 0, 1, 0),
-        ),
-      };
-    }
-
-    // Hillshade uniforms
-    if (!m.userData.isHillshades) {
-      m.userData.isHillshades = {
-        value: [...new Array(maxTextures)].fill(false),
-      };
-    }
-    if (!m.userData.hillshadeOffset) {
-      m.userData.hillshadeOffset = {
-        value: 0.0,
-      };
-    }
-    if (!m.userData.hillshadeExaggeration) {
-      m.userData.hillshadeExaggeration = {
-        value: 1.0,
-      };
-    }
-    if (!m.userData.metersPerTexel) {
-      m.userData.metersPerTexel = {
-        value: [...new Array(maxTextures)].fill(1.0),
-      };
-    }
+    ensureTileSlotUniforms(
+      m,
+      maxTextures,
+      this.numTexturizedVector,
+      () => this.waterMaskWaves().waves,
+    );
 
     // Reset all texture properties
     for (let i = 0; i < m.userData.shows.value.length; i++) {

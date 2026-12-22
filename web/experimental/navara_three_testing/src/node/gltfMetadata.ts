@@ -1,4 +1,4 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable @typescript-eslint/no-explicit-any -- glTF JSON is read untyped, field by field as the spec defines it */
 import { resolveEntity, type MetadataSchema } from "./metadata.js";
 
 type Json = Record<string, any>;

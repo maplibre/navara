@@ -59,11 +59,13 @@ mode, `quality` level).
 
 `scripts/check-harness.mjs` (`pnpm check:harness`, part of `cargo make
 lint`) checks the test conventions of this skill: property, exploration
-and known-bug tests read as their spec, skips carry a reason, oracles do
-not import the engine and each oracle module has a reference test,
+and known-bug tests read as their spec, skips carry a reason, expectation
+models do not reach their crate and each oracle module has a reference test,
 proptest regressions are tracked, a change does not thin or delete tests
 or hide a mutant without a stated reason (test-management.md, "Thinning a
-test"); it also lists the existing tests and models a change alters. Its
+test"); it also lists the existing tests and models a change alters. The lint
+step itself keeps TS oracles and models from importing the code they
+check (ESLint) and a Rust `#[ignore]` without a reason out (Clippy). Their
 failures are fixed, not argued with. A convention you find yourself
 checking by reading goes into the script (navara-harness-design, "Prose or tool").
 

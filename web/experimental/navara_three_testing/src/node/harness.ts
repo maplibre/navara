@@ -1,5 +1,5 @@
 // reference: none, drives the bench inside the page; it computes no expected value.
-/* eslint-disable @typescript-eslint/no-explicit-any */
+/* eslint-disable @typescript-eslint/no-explicit-any -- the view and effects are the engine's, whose types an oracle module cannot import */
 // Runs inside the page. Playwright serializes `installBench` by its source,
 // so it must not reference anything outside its own body.
 

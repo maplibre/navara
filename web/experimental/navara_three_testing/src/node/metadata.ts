@@ -137,7 +137,7 @@ export type TilesetExpectations = {
   skipped: string[];
 };
 
-type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
+type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any -- schema JSON is read untyped, field by field
 
 /** `fetchImpl(url)`, throwing on a status outside 2xx. */
 async function fetchOk(

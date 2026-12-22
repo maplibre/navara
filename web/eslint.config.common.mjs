@@ -1,5 +1,46 @@
+import eslintComments from "@eslint-community/eslint-plugin-eslint-comments";
 import { globalIgnores } from "eslint/config";
 import reearthConfig from "eslint-config-reearth";
+
+/** The name of each config `restrictImports` returns. */
+export const RESTRICT_IMPORTS = "navara/restrict-imports";
+
+/**
+ * A config that keeps `files` from importing a module whose specifier
+ * `restricted` (a regular expression source) matches, statically, by
+ * re-export, by `import()` (in a type too) or by `require`, and that rejects a disable
+ * comment in them without its reason (`-- <why>`). On a file two of these
+ * configs cover, the later one's options replace the earlier one's, so their
+ * `files` must not overlap.
+ */
+export const restrictImports = ({ files, ignores = [], restricted, message }) => {
+  // `/` cannot be written inside an esquery regular expression.
+  const selectorRegex = restricted.replaceAll("/", "\\u002F");
+  return {
+    name: RESTRICT_IMPORTS,
+    files,
+    ignores,
+    plugins: { "@eslint-community/eslint-comments": eslintComments },
+    rules: {
+      "no-restricted-imports": [
+        "error",
+        { patterns: [{ regex: restricted, message }] },
+      ],
+      "no-restricted-syntax": [
+        "error",
+        { selector: "ImportExpression[source.type!='Literal']", message },
+        { selector: `ImportExpression[source.value=/${selectorRegex}/]`, message },
+        // `import("…")` in a type, which no-restricted-imports does not read.
+        { selector: `TSImportType[source.value=/${selectorRegex}/]`, message },
+        {
+          selector: `CallExpression[callee.name='require'][arguments.0.value=/${selectorRegex}/]`,
+          message,
+        },
+      ],
+      "@eslint-community/eslint-comments/require-description": "error",
+    },
+  };
+};
 
 /** @type { import("eslint").Linter.Config[] } */
 export default [
@@ -27,5 +68,13 @@ export default [
       ],
     },
   },
+  // A model of a model-based test cannot import the code it checks
+  // (navara-verify references/model-based.md).
+  restrictImports({
+    files: ["**/*.model.ts"],
+    restricted: "^(?!fast-check$|\\.\\.?/(?:.*/)?[^/]+\\.model(?:\\.ts)?$)",
+    message:
+      "A model imports only fast-check and other *.model.ts files: compute it in the model.",
+  }),
   globalIgnores(["dist/**/*", "dist-example/**/*", "*/public"]),
 ];

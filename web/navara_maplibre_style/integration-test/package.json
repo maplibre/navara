@@ -27,7 +27,7 @@
     "three": "0.187.0"
   },
   "devDependencies": {
-    "@maplibre/maplibre-gl-style-spec": "27.2.0",
+    "@maplibre/maplibre-gl-style-spec": "27.5.0",
     "@playwright/test": "1.66.0",
     "@types/node": "26.6.12",
     "@types/three": "0.187.0",

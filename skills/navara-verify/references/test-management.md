@@ -87,6 +87,13 @@ behaviour (an equivalent mutant), which you judge from the code. Each
 mutant rebuilds and runs the tests, so this is T3: limit it to the files
 of the new check's target.
 
+Shader cases run in browser mode, so no mutant reaches them: plant one
+fault per shader branch by hand (an undeclared identifier in the code the
+branch adds, whether an `#ifdef` or JS picks it), from a copy restored
+afterwards, and count the failing draws. Each count must be above zero
+and equal the draws whose case compiles that branch: zero means no case
+compiles it, more means the cases do not separate the branches.
+
 ## Validating an oracle
 
 An oracle written for the test can misread the spec the same way the
@@ -112,6 +119,9 @@ The comparison is `<module>.reference.test.ts` beside the oracle, run by
 keep the spec's answer and normalize the tool's documented deviation in
 the test. `check-harness` fails for an oracle module without a
 reference test unless the module states `// reference: none, <why>`.
+An oracle module computes its answer without the engine it checks: the
+ESLint config of three-testing fails its import of any other
+`@navaramap/` package.
 
 ## Flakiness
 

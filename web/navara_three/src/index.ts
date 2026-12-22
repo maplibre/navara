@@ -182,7 +182,7 @@ import {
   type TerrainSampleSource,
 } from "./terrain/sampleTerrainMostDetailed";
 import { hasObservedTerrainHeight } from "./terrain/terrainHeightEvent";
-import type { TextureOptions } from "./textures";
+import { tileTextureSlots, type TextureOptions } from "./textures";
 import { TileTextureCompositor } from "./tileTexture";
 import {
   type LayerDescription,
@@ -1468,18 +1468,14 @@ export default class ThreeView<
       horizonMinHeight: { value: 0 },
     };
 
-    // This is necessary to avoid attaching a texture beyond the max textures capabilities of GPU.
-    // TODO: Allow to change this value dynamically.
-    const NUM_CASCADED_SHADOW_MAPS = 6;
-
     this._defaultTextureOptions = {
       maxAnisotropy: this._renderer.capabilities.getMaxAnisotropy(),
       magFilter: LinearFilter,
       minFilter: LinearFilter,
       useMipmaps: true,
-      maxTextures:
-        Math.max(this._renderer.capabilities.maxTextures, 8) -
-        NUM_CASCADED_SHADOW_MAPS,
+      // Never beyond the GPU's texture units.
+      // TODO: Allow to change this value dynamically.
+      maxTextures: tileTextureSlots(this._renderer.capabilities.maxTextures),
     };
 
     this._atmosphere = new Atmosphere(options.atmosphere, this._camera);
