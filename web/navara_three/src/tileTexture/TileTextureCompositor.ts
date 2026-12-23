@@ -945,7 +945,8 @@ export class TileTextureCompositor {
    * Composite the vector layers of `plan`, baked as pick ids, for the pick
    * render's draw of the tile, whose outputs read the result until
    * {@link endPick}. The atlas is shared, so this runs right before every
-   * draw of the tile in a pick render, also when one draws it twice. The
+   * draw of the tile in a pick render, also when one draws it twice. It
+   * reads the layers by single texels, as filtering would mix two ids. The
    * tile's own atlas, settings and dirty reasons stay as they are, so the
    * next frame draws the tile without another composite.
    */
@@ -967,6 +968,7 @@ export class TileTextureCompositor {
       { watermask: null, colorMapTexture: null },
       { hasHillshade: false, hasElevationHeatmap: false, hasWatermask: false },
       false,
+      true,
     );
   }
 
@@ -976,14 +978,16 @@ export class TileTextureCompositor {
     if (entry) entry.pickAtlas = undefined;
   }
 
-  /** Render the plan's layers over the whole atlas. Returns the settings its
-   * `attr` names the rows of. */
+  /** Render the plan's layers over the whole atlas, reading them by single
+   * texels with `nearestTexel`. Returns the settings its `attr` names the
+   * rows of. */
   private renderComposite(
     atlas: CompositeAtlas,
     plan: SlotPlan,
     globals: CompositeGlobals,
     features: CompositeFeatures,
     withNormal: boolean,
+    nearestTexel = false,
   ): LayerSettings[] {
     const prevTarget = this.renderer.getRenderTarget();
     const prevClear = this.renderer.getClearColor(PREV_CLEAR_COLOR);
@@ -992,6 +996,7 @@ export class TileTextureCompositor {
     const mat = this.getOrCreateMaterial(plan, features, withNormal);
 
     const settings = this.bindUniforms(mat, plan, globals);
+    mat.core.setNearestTexel(nearestTexel);
     this.quadMesh.material = mat.material;
 
     this.renderer.setRenderTarget(atlas.target);

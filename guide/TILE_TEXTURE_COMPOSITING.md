@@ -643,7 +643,10 @@ While a tile's `uPickable` is set, its `onBeforeRender` only:
    the lines at the width the tile's own atlas shows them at;
 2. composites those slots, and no raster, hillshade or watermask, into the pick
    atlas (`TileTextureCompositor.compositePick`). A raster has nothing to pick,
-   and a feature is picked whatever raster covers it;
+   and a feature is picked whatever raster covers it. It reads single texels
+   of the bakes (`uNearestTexel`), because their linear filter would mix two
+   ids into one no feature has where the latitude reproject samples between
+   two rows;
 3. points the tile's outputs at the pick atlas (`CacheEntry.pickAtlas`), or at
    nothing when no vector layer drapes the tile, which reads as "no feature".
    `onAfterPicking` points them back (`endPick`).

@@ -32,6 +32,8 @@ export type CoreUniformMutates = {
     layer: CompositeLayer | undefined,
     settingsRow: number,
   ) => void;
+  /** Whether the color layers are read by single texels, without a filter. */
+  setNearestTexel: (nearest: boolean) => void;
 };
 
 /** `mercatorY` is Rust's clamped WebMercator northing, injected through the
@@ -47,6 +49,7 @@ export function createCoreUniformMutates(
     uLayerUvOffset: new Uniform<Vector2[]>([]),
     uLayerUvScale: new Uniform<Vector2[]>([]),
     uSettingsRows: new Uniform<number[]>([]),
+    uNearestTexel: new Uniform(false),
     // Per-slot Mercator reprojection: uReproject[k] = 1 means sample this slot's
     // texture using the latitude reprojection driven by uReprojectTerrainLat[k]
     // (the terrain tile's [south, north] latitude in radians).
@@ -95,9 +98,14 @@ export function createCoreUniformMutates(
       target.uLayerUvOffset = refs.uLayerUvOffset;
       target.uLayerUvScale = refs.uLayerUvScale;
       target.uSettingsRows = refs.uSettingsRows;
+      target.uNearestTexel = refs.uNearestTexel;
       target.uReproject = refs.uReproject;
       target.uReprojectTerrainLat = refs.uReprojectTerrainLat;
       target.uReprojectMerc = refs.uReprojectMerc;
+    },
+
+    setNearestTexel: (nearest) => {
+      refs.uNearestTexel.value = nearest;
     },
 
     bindSlot: (k, layer, settingsRow) => {
