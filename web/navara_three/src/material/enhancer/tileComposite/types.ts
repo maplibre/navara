@@ -32,8 +32,6 @@ export type CompositeLayerEnhancer = {
   sampleProducer?: CompositeShaderContributions["sampleProducer"];
   /** Additive transform on `texColor${k}` after sampling. */
   perSlotPostSample?: (ctx: CompositeSlotContext) => string;
-  /** Additive attr update when a slot wins the alpha-over blend. */
-  perSlotOnWinner?: (ctx: CompositeSlotContext) => string;
   /** GLSL injected after the slot loop. */
   postLoop?: (numTextures: number) => string;
 

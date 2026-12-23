@@ -2,7 +2,7 @@ use bevy_ecs::prelude::*;
 use navara_buffer_store::BufferStore;
 use navara_component::{Deleted, OrderByDistance, Rendered};
 use navara_core::{TileXYZ, WGS84_64};
-use navara_data_requester::DataManager;
+use navara_data_requester::{DataManager, DataRequester};
 use navara_feature_component::{
     Dormant, DormantAfterCommit, batch::BatchTable, batch::BatchedFeature, id::FeatureId,
     render::RenderableFeature,
@@ -27,10 +27,10 @@ use navara_window::Window;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    ReloadSourceTiles, VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
+    VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
     data_requester::{ChangedVectorTileDataRequesterQuery, VectorTileDataRequesterQuery},
     layer::{resource::LayerResources, tile_cache_manager::TileCacheManager},
-    source::TileSource,
+    source::{TileSource, VectorTileSource},
 };
 
 use super::render::{OwningVectorTile, RenderedTile, VectorTileGpuCost};
@@ -376,58 +376,21 @@ pub fn transfer_mesh(
                 .and_then(|e| data_requester.get(e).ok())
                 .map(|(_, dr)| dr);
 
-            // The geometry buffers `construct_geometry` writes into the store
-            // are handed to Three.js and removed from `BufferStore` a frame
-            // later, so they leave the CPU byte count but persist on the GPU.
-            // Measure their size here to charge the real per-tile GPU cost
-            // rather than a flat guess.
-            //
-            // The store total alone is not a clean proxy: the synchronous MVT
-            // path removes its source pbf from the store *inside*
-            // `construct_geometry` (see `MvtSource::construct_geometry`), so the
-            // net delta would be `geometry − pbf` and saturate toward zero when
-            // the pbf is larger than the built geometry. Capture the pbf's byte
-            // length up front (it is still resident here) and add it back so we
-            // recover the geometry bytes alone. Sources with no store-resident
-            // pbf (e.g. GeoJSON) contribute 0, leaving a plain additive delta.
-            // A `DataManager`-shared pbf is read, not taken, by the parse.
-            let pbf_bytes_before = data_req
-                .filter(|dr| !dr.managed_by_data_manager)
-                .and_then(|dr| buf.get(&dr.handle).map(|b| b.byte_len()))
-                .unwrap_or(0) as u64;
-            let buf_before = buf.total_bytes() as u64;
-
-            if let Some(feature_ids) = tile_source.0.construct_geometry(
+            if rendered_tile.feature_ids.is_some() {
+                panic!("It should be cleaned before new feature is added");
+            }
+            if let Some(geometry_bytes) = build_tile_features(
                 &mut commands,
                 &mut batch_table,
                 &mut buf,
+                &mut *tile_source.0,
                 tile,
-                rendered_tile.tile_handle,
                 rendered_tile_id,
+                &mut rendered_tile,
                 order,
                 data_req,
+                None,
             ) {
-                if rendered_tile.feature_ids.is_some() {
-                    panic!("It should be cleaned before new feature is added");
-                }
-                // Point each feature back at its owning tile so JS-side
-                // per-feature memory reports (batch data textures, billboard
-                // atlases) can land on this tile's cost (see
-                // `App::report_feature_gpu_bytes`).
-                for feature_entity in &feature_ids {
-                    commands
-                        .entity(*feature_entity)
-                        .insert(OwningVectorTile(rendered_tile_id));
-                }
-                rendered_tile.feature_ids = Some(feature_ids);
-
-                // geometry = (total_after + pbf_removed) − total_before.
-                let geometry_bytes =
-                    (buf.total_bytes() as u64 + pbf_bytes_before).saturating_sub(buf_before);
-                let cost = estimate_vector_tile_cost(geometry_bytes);
-                commands
-                    .entity(rendered_tile_id)
-                    .insert((cost, VectorTileGpuCost::new(cost.gpu_est)));
                 // Feed the per-source reservation estimator with the landed
                 // actual cost — this is the finalize point the dispatch-time
                 // `ReservedCost` was protecting until. Failed fetches never
@@ -440,6 +403,75 @@ pub fn transfer_mesh(
             }
         }
     }
+}
+
+/// Builds the features of `tile` for `only_layers` (or every layer of the
+/// source) into `rendered_tile`, the component of `entity`, and charges their
+/// geometry to `entity`. Returns the geometry's bytes, or `None` when the
+/// source builds nothing now: a worker's result fills `entity` later.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_tile_features(
+    commands: &mut Commands,
+    batch_table: &mut BatchTable,
+    buf: &mut BufferStore,
+    source: &mut dyn VectorTileSource,
+    tile: &VectorTile,
+    entity: Entity,
+    rendered_tile: &mut RenderedTile,
+    order: &OrderByDistance,
+    data_req: Option<&DataRequester>,
+    only_layers: Option<&[String]>,
+) -> Option<u64> {
+    // The geometry buffers `construct_geometry` writes into the store
+    // are handed to Three.js and removed from `BufferStore` a frame
+    // later, so they leave the CPU byte count but persist on the GPU.
+    // Measure their size here to charge the real per-tile GPU cost
+    // rather than a flat guess.
+    //
+    // The store total alone is not a clean proxy: the synchronous MVT
+    // path removes its source pbf from the store *inside*
+    // `construct_geometry` (see `MvtSource::construct_geometry`), so the
+    // net delta would be `geometry − pbf` and saturate toward zero when
+    // the pbf is larger than the built geometry. Capture the pbf's byte
+    // length up front (it is still resident here) and add it back so we
+    // recover the geometry bytes alone. Sources with no store-resident
+    // pbf (e.g. GeoJSON) contribute 0, leaving a plain additive delta.
+    // A `DataManager`-shared pbf is read, not taken, by the parse.
+    let pbf_bytes_before = data_req
+        .filter(|dr| !dr.managed_by_data_manager)
+        .and_then(|dr| buf.get(&dr.handle).map(|b| b.byte_len()))
+        .unwrap_or(0) as u64;
+    let buf_before = buf.total_bytes() as u64;
+
+    let feature_ids = source.construct_geometry(
+        commands,
+        batch_table,
+        buf,
+        tile,
+        rendered_tile.tile_handle,
+        entity,
+        order,
+        data_req,
+        only_layers,
+    )?;
+    // Point each feature back at its owning tile so JS-side
+    // per-feature memory reports (batch data textures, billboard
+    // atlases) can land on this tile's cost (see
+    // `App::report_feature_gpu_bytes`).
+    for feature_entity in &feature_ids {
+        commands
+            .entity(*feature_entity)
+            .insert(OwningVectorTile(entity));
+    }
+    rendered_tile.feature_ids = Some(feature_ids);
+
+    // geometry = (total_after + pbf_removed) − total_before.
+    let geometry_bytes = (buf.total_bytes() as u64 + pbf_bytes_before).saturating_sub(buf_before);
+    let cost = estimate_vector_tile_cost(geometry_bytes);
+    commands
+        .entity(entity)
+        .insert((cost, VectorTileGpuCost::new(cost.gpu_est)));
+    Some(geometry_bytes)
 }
 
 /// GPU cost estimate for a rendered vector tile: the geometry buffer bytes,
@@ -474,86 +506,48 @@ pub fn estimate_vector_tile_cost(geometry_bytes: u64) -> TileCost {
 /// single destroy path shared by `clear_caches` (budget disabled) and
 /// `enforce_memory_budget` (eviction).
 #[allow(clippy::too_many_arguments)]
-fn destroy_rendered_tile(
+pub(crate) fn destroy_rendered_tile(
     commands: &mut Commands,
     layer_store: &mut LayerStore,
     qt: &mut VectorTileQuadtree,
     tc: &mut TileCacheManager,
     tile_sources: &mut Query<&mut TileSource>,
     source_entity: Entity,
-    rendered_tile_entity_id: Entity,
-    rendered_tile: &mut RenderedTile,
+    handle: TileHandle,
+    rendered_tiles: &mut Query<&mut RenderedTile>,
     features: &Query<(&FeatureId, &LayerId)>,
     batched_features: &Query<&BatchedFeature>,
 ) {
+    let rendered_tile_entity_id = tc.rendered_tile_caches.remove(&handle).unwrap();
     commands.entity(rendered_tile_entity_id).despawn();
-    tc.rendered_tile_caches.remove(&rendered_tile.tile_handle);
-    tc.requested_tile_caches.remove(&rendered_tile.tile_handle);
-    tc.retained.remove(&rendered_tile.tile_handle);
-    tc.active_handles.remove(&rendered_tile.tile_handle);
-    tc.kept_off_view.remove(&rendered_tile.tile_handle);
+    tc.requested_tile_caches.remove(&handle);
+    tc.retained.remove(&handle);
+    tc.active_handles.remove(&handle);
+    tc.kept_off_view.remove(&handle);
+    tc.supplements.cancel_tile(
+        commands,
+        layer_store,
+        &handle,
+        rendered_tiles,
+        features,
+        batched_features,
+    );
 
-    let removed_by_layer = rendered_tile.destroy(commands, features, batched_features);
-    let mut tile = qt.qt.remove(rendered_tile.tile_handle).unwrap();
+    let removed_by_layer = rendered_tiles
+        .get_mut(rendered_tile_entity_id)
+        .unwrap()
+        .destroy(commands, features, batched_features);
+    let mut tile = qt.qt.remove(handle).unwrap();
     tc.drape_changes.record(tile.coords);
     tile.destroy(commands);
 
     if let Ok(mut ts) = tile_sources.get_mut(source_entity) {
-        ts.0.evict_tile(rendered_tile.tile_handle);
+        ts.0.evict_tile(handle);
     }
 
     // Remove features from each layer's store
     for (layer_id, removed_features) in removed_by_layer {
         layer_store.remove_features(&layer_id, &removed_features);
-    }
-}
-
-/// Destroys every resident tile of sources marked with [`ReloadSourceTiles`].
-///
-/// A layer that attaches to an already-cached source finds tiles that were
-/// rendered without it; nothing re-parses a resident tile, so the layer would
-/// stay invisible until natural eviction. Dropping the rendered tiles (and
-/// flagging a re-traversal) rebuilds each tile with the source's current layer
-/// list; worker parses in flight for the destroyed tiles are cancelled by the
-/// existing eviction handling.
-#[allow(clippy::too_many_arguments)]
-pub fn reload_source_tiles(
-    mut commands: Commands,
-    mut layer_store: ResMut<LayerStore>,
-    marked: Query<(Entity, &VectorTileSourceResources), With<ReloadSourceTiles>>,
-    mut qts: Query<&mut VectorTileQuadtree>,
-    mut tcs: Query<&mut TileCacheManager>,
-    mut rendered_tiles: Query<&mut RenderedTile>,
-    features: Query<(&FeatureId, &LayerId)>,
-    batched_features: Query<&BatchedFeature>,
-    mut tile_sources: Query<&mut TileSource>,
-) {
-    for (source_entity, resources) in &marked {
-        if let (Ok(mut qt), Ok(mut tc)) = (
-            qts.get_mut(resources.quadtree),
-            tcs.get_mut(resources.tile_cache_manager),
-        ) {
-            let cached: Vec<Entity> = tc.rendered_tile_caches.values().copied().collect();
-            for entity in cached {
-                let Ok(mut rendered_tile) = rendered_tiles.get_mut(entity) else {
-                    continue;
-                };
-                destroy_rendered_tile(
-                    &mut commands,
-                    &mut layer_store,
-                    &mut qt,
-                    &mut tc,
-                    &mut tile_sources,
-                    source_entity,
-                    entity,
-                    &mut rendered_tile,
-                    &features,
-                    &batched_features,
-                );
-            }
-            tc.needs_update = true;
-        }
-        commands.entity(source_entity).remove::<ReloadSourceTiles>();
     }
 }
 
@@ -663,10 +657,10 @@ pub fn clear_caches(
                     tc.retained.remove(&handle);
                     continue;
                 };
-                let Ok(mut rendered_tile) = rendered_tiles.get_mut(entity) else {
+                if !rendered_tiles.contains(entity) {
                     tc.retained.remove(&handle);
                     continue;
-                };
+                }
                 destroy_rendered_tile(
                     &mut commands,
                     &mut layer_store,
@@ -674,8 +668,8 @@ pub fn clear_caches(
                     &mut tc,
                     &mut tile_sources,
                     resources.source,
-                    entity,
-                    &mut rendered_tile,
+                    handle,
+                    &mut rendered_tiles,
                     &features,
                     &batched_features,
                 );
@@ -746,17 +740,19 @@ pub fn clear_caches(
                 qt.qt.get(handle).is_some() && rendered_tiles.contains(entity),
                 "a cached tile keeps its node and its RenderedTile until it is destroyed"
             );
-            let Ok(mut rendered_tile) = rendered_tiles.get_mut(entity) else {
+            let Ok(rendered_tile) = rendered_tiles.get(entity) else {
                 continue;
             };
 
-            if ledger.enabled() {
+            // A tile still missing the features of a layer that joined its
+            // source is destroyed: the pool holds complete tiles only.
+            if ledger.enabled() && !tc.supplements.contains_tile(&handle) {
                 // Retain: hide the tile's features but keep the entity, the
                 // quadtree node, and the data requester alive so a revisit
                 // reactivates it without refetching.
                 pool_rendered_tile_features(
                     &mut commands,
-                    &rendered_tile,
+                    rendered_tile,
                     &features,
                     &mut renderable_features,
                 );
@@ -778,8 +774,8 @@ pub fn clear_caches(
                 &mut tc,
                 &mut tile_sources,
                 resources.source,
-                entity,
-                &mut rendered_tile,
+                handle,
+                &mut rendered_tiles,
                 &features,
                 &batched_features,
             );
@@ -839,7 +835,7 @@ struct EvictionCandidate {
     source: Entity,
     quadtree: Entity,
     tile_cache_manager: Entity,
-    entity: Entity,
+    handle: TileHandle,
     visited_at: usize,
     distance: f64,
     gpu_est: u64,
@@ -858,7 +854,8 @@ pub fn enforce_memory_budget(
     mut qts: Query<&mut VectorTileQuadtree>,
     mut tcs: Query<&mut TileCacheManager>,
     layers: Query<&LayerResources>,
-    mut rendered_tiles: Query<(Entity, &mut RenderedTile, &OrderByDistance)>,
+    mut rendered_tiles: Query<&mut RenderedTile>,
+    orders: Query<&OrderByDistance>,
     batched_features: Query<&BatchedFeature>,
     features: Query<(&FeatureId, &LayerId)>,
     mut tile_sources: Query<&mut TileSource>,
@@ -875,7 +872,7 @@ pub fn enforce_memory_budget(
     // drops its tile's entry. This runs regardless of the budget, so it
     // precedes the under-budget early-out below.
     for (entity, cost) in &changed_costs {
-        let Ok((_, rendered_tile, _)) = rendered_tiles.get(entity) else {
+        let Ok(rendered_tile) = rendered_tiles.get(entity) else {
             continue;
         };
         let handle = rendered_tile.tile_handle;
@@ -942,18 +939,19 @@ pub fn enforce_memory_budget(
             let Some(tile) = qt.qt.get(handle) else {
                 continue;
             };
-            let distance = rendered_tiles
-                .get(entity)
-                .map(|(_, _, order)| order.distance)
-                .unwrap_or(0.);
-            let gpu_est = pooled_gpu_est
-                .unwrap_or_else(|| tile_costs.get(entity).map(|cost| cost.gpu_est).unwrap_or(0));
+            let distance = orders.get(entity).map_or(0., |order| order.distance);
+            let cost_of = |e: Entity| tile_costs.get(e).map_or(0, |cost| cost.gpu_est);
+            // A pooled tile has no supplement.
+            let gpu_est = pooled_gpu_est.unwrap_or_else(|| {
+                let supplements = tc.supplements.of(&handle).iter();
+                cost_of(entity) + supplements.map(|s| cost_of(s.entity)).sum::<u64>()
+            });
             candidates.push(EvictionCandidate {
                 is_kept_off_view,
                 source: resources.source,
                 quadtree: resources.quadtree,
                 tile_cache_manager: resources.tile_cache_manager,
-                entity,
+                handle,
                 visited_at: tile.visited_at,
                 distance,
                 gpu_est,
@@ -981,9 +979,6 @@ pub fn enforce_memory_budget(
         let Ok(mut tc) = tcs.get_mut(candidate.tile_cache_manager) else {
             continue;
         };
-        let Ok((_, mut rendered_tile, _)) = rendered_tiles.get_mut(candidate.entity) else {
-            continue;
-        };
 
         // Snapshot the exact store total around the destroy so we can credit
         // whatever CPU bytes it frees *synchronously*. In practice a rendered
@@ -1003,8 +998,8 @@ pub fn enforce_memory_budget(
             &mut tc,
             &mut tile_sources,
             candidate.source,
-            candidate.entity,
-            &mut rendered_tile,
+            candidate.handle,
+            &mut rendered_tiles,
             &features,
             &batched_features,
         );
@@ -1030,6 +1025,7 @@ pub fn enforce_memory_budget(
 mod memory_budget_tests {
     use super::*;
     use crate::source::{ReadyState, VectorTileSource};
+    use crate::{AddedSourceLayers, tile::supplement::supplement_source_tiles};
     use bevy_app::{App, PreUpdate, Update};
     use navara_component::Priority;
     use navara_frame::FramePlugin;
@@ -1067,6 +1063,7 @@ mod memory_budget_tests {
             _rendered_tile: Entity,
             _order: &OrderByDistance,
             _data_requester: Option<&navara_data_requester::DataRequester>,
+            _only_layers: Option<&[String]>,
         ) -> Option<Vec<Entity>> {
             None
         }
@@ -1149,13 +1146,13 @@ mod memory_budget_tests {
     }
 
     #[test]
-    fn reload_source_tiles_rebuilds_marked_source() {
+    fn it_should_keep_the_drawn_tiles_of_a_source_a_layer_joins() {
         use crate::source_cache::{SourceId, TraversalConfig};
 
         let mut app = new_app(None);
         let setup = setup(&mut app, 100);
 
-        // Attach the shared resources + reload marker to a source entity, as
+        // Attach the shared resources + the added layer to a source entity, as
         // `prepare_layer_resource` does when a layer joins a cached source.
         let source_entity = app
             .world_mut()
@@ -1172,26 +1169,66 @@ mod memory_budget_tests {
                 setup.tile_cache_manager,
                 vec![],
             ),
-            ReloadSourceTiles,
+            AddedSourceLayers {
+                layer_ids: vec!["added".to_string()],
+            },
         ));
 
-        app.add_systems(Update, reload_source_tiles);
+        app.add_systems(Update, supplement_source_tiles);
         app.update();
 
-        // The resident tile is destroyed so the next traversal re-renders it
-        // with the source's current layer list, and the marker is consumed.
-        assert!(app.world().get_entity(setup.rendered_tile_entity).is_err());
+        assert!(app.world().get_entity(setup.rendered_tile_entity).is_ok());
         let tc = app
             .world()
             .get::<TileCacheManager>(setup.tile_cache_manager)
             .unwrap();
-        assert!(tc.rendered_tile_caches.is_empty());
-        assert!(tc.needs_update);
+        assert_eq!(
+            tc.rendered_tile_caches.get(&setup.handle),
+            Some(&setup.rendered_tile_entity)
+        );
+        let supplements = tc.supplements.of(&setup.handle);
+        assert_eq!(supplements.len(), 1);
+        assert_eq!(supplements[0].layer_ids, ["added"]);
         assert!(
             app.world()
-                .get::<ReloadSourceTiles>(source_entity)
+                .get::<AddedSourceLayers>(source_entity)
                 .is_none()
         );
+    }
+
+    /// Evicting a tile kept off view frees the features built for a layer that
+    /// joined its source, not joined to the tile yet: they are credited too.
+    #[test]
+    fn it_should_credit_the_supplements_of_an_evicted_tile() {
+        let mut app = new_app(Some(10));
+        let setup = setup(&mut app, 100);
+        let world = app.world_mut();
+        let held = world
+            .spawn((
+                RenderedTile {
+                    tile_handle: setup.handle,
+                    feature_ids: None,
+                },
+                TileCost {
+                    cpu: 0,
+                    gpu_est: 50,
+                },
+            ))
+            .id();
+        let requester = world.spawn_empty().id();
+        let mut tc = world
+            .get_mut::<TileCacheManager>(setup.tile_cache_manager)
+            .unwrap();
+        tc.kept_off_view.insert(setup.handle);
+        tc.supplements
+            .insert_requested(setup.handle, held, requester, "added");
+        app.add_systems(Update, enforce_memory_budget);
+
+        app.update();
+
+        let ledger = app.world().resource::<MemoryLedger>();
+        assert_eq!(ledger.gpu_bytes_est, 0);
+        assert_eq!(ledger.pending_evicted_gpu_bytes, 150);
     }
 
     #[test]
@@ -1597,7 +1634,8 @@ mod memory_budget_tests {
 #[cfg(test)]
 pub(crate) mod keep_drawn_descendants_tests {
     use super::*;
-    use crate::source::{ReadyState, VectorTileSource};
+    use crate::data_requester::VectorTileDataRequesterMarker;
+    use crate::source::{ReadyState, SupplementRequest, VectorTileSource};
     use crate::source_cache::{SourceId, TraversalConfig};
     use bevy_app::{App, Update};
     use navara_component::Priority;
@@ -1637,6 +1675,11 @@ pub(crate) mod keep_drawn_descendants_tests {
         /// Tiles whose request was cancelled by an eviction and not made
         /// again.
         pub(crate) cancelled: FxHashSet<Coords>,
+        /// The layers of the source.
+        pub(crate) layers: Vec<String>,
+        /// The builds a worker has in flight: the layers per `RenderedTile`
+        /// entity they fill.
+        pub(crate) builds: rustc_hash::FxHashMap<Entity, Vec<String>>,
         requested_handles: rustc_hash::FxHashMap<navara_tile_component::TileHandle, Coords>,
     }
 
@@ -1686,11 +1729,36 @@ pub(crate) mod keep_drawn_descendants_tests {
             _buf: &mut BufferStore,
             _tile: &VectorTile,
             _tile_handle: navara_tile_component::TileHandle,
-            _rendered_tile: Entity,
+            rendered_tile: Entity,
             _order: &OrderByDistance,
             _data_requester: Option<&navara_data_requester::DataRequester>,
+            only_layers: Option<&[String]>,
         ) -> Option<Vec<Entity>> {
+            let layers = self
+                .layers
+                .iter()
+                .filter(|l| only_layers.is_none_or(|only| only.contains(l)));
+            self.builds.insert(rendered_tile, layers.cloned().collect());
             None
+        }
+
+        fn request_supplement(
+            &mut self,
+            commands: &mut Commands,
+            _tile: &VectorTile,
+            handle: navara_tile_component::TileHandle,
+            _buf: &mut BufferStore,
+            _data_manager: &mut DataManager,
+            _priority: Priority,
+        ) -> SupplementRequest {
+            SupplementRequest::Requested(
+                commands
+                    .spawn((
+                        VectorTileDataRequesterMarker(handle),
+                        DataRequester::default(),
+                    ))
+                    .id(),
+            )
         }
 
         fn ready_state(

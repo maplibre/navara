@@ -14,3 +14,6 @@ navara_component.workspace = true
 navara_data_requester.workspace = true
 navara_feature_component.workspace = true
 navara_tile_component.workspace = true
+
+[dev-dependencies]
+navara_core.workspace = true

@@ -8,16 +8,17 @@
 //! added, removed, replaced, deactivated or changed, and draped layers added, removed or
 //! reordered.
 //!
-//! Real systems: `update_tiles`, `clear_caches`, `enforce_memory_budget` and
-//! `hand_over_vector_drape_sources`, over two clamp-to-ground sources, the first with two
+//! Real systems: `supplement_source_tiles`, `advance_supplements`, `update_tiles`,
+//! `clear_caches`, `enforce_memory_budget` and `hand_over_vector_drape_sources`, over two clamp-to-ground sources, the first with two
 //! layers and fetched down to z2 with z3 overscaled, the second fetched down to z3. The
 //! reference is [`full_hand_over`]: it runs when the hand-over runs, resolves every shown
 //! terrain tile, and hands over into a resource of its own, after the real one in the same
 //! frame. Mocked edges:
 //! - the sources: a request is answered (`Deliver`, `Load`, `LoadDeep`) or fails for good
 //!   (`Fail`) (`keep_drawn_descendants_tests::MockSource`);
-//! - the frontend: it builds a rendered tile's feature, draped or not, and reports it
-//!   rendered;
+//! - the frontend: it builds the feature of a rendered tile, or of a layer added to one
+//!   (its supplement), draped or not, and reports it rendered; the features a tile has of
+//!   a removed layer stay;
 //! - the terrain: meshes come and go over a fixed terrain quadtree, WebMercator (z0 to z2)
 //!   or Geographic (z0 to z2), with no traversal of its own;
 //! - the memory budget: none (unvisited tiles are destroyed), or unbounded with `Evict`
@@ -55,16 +56,18 @@
 //!
 //! Not caught: no change recorded for the root `update_tiles` creates again. The traversal
 //! visits the root on every pass, so its node is removed only with its rendered tile, by
-//! `reload_source_tiles`, which asks for a traversal in the same frame: the root is created
-//! again before the hand-over runs, and the record of its removal reaches every walk.
+//! `supplement_source_tiles` when the root is pooled: the traversal that creates it again
+//! records its drape source as changed.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use bevy_app::{App, PreUpdate, Update};
 use bevy_ecs::prelude::*;
 use navara_core::{Aabb, TileXYZ, TilingScheme};
+use navara_data_requester::{DataRequester, DataRequesterStatus};
 use navara_event_store::EventStore;
 use navara_feature_component::{
+    batch::BatchTable,
     id::FeatureId,
     render::{PolygonRenderInformation, RenderableFeature},
 };
@@ -83,13 +86,14 @@ use super::{
     hand_over_vector_drape_sources,
 };
 use crate::source_cache::{SourceId, TraversalConfig};
+use crate::tile::supplement::{advance_supplements, supplement_source_tiles};
 use crate::tile::system::keep_drawn_descendants_tests::{
     MockSource, Scene, look_with_fov, setup, traversal_config,
 };
 use crate::tile::system::{clear_caches, enforce_memory_budget, update_tiles};
 use crate::{
-    LayerResources, RenderedTile, ResolvedVectorTileState, TileCacheManager, TileSource,
-    VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
+    AddedSourceLayers, LayerResources, RenderedTile, ResolvedVectorTileState, TileCacheManager,
+    TileSource, VectorResolveRevision, VectorTileFeatureMarker, VectorTileSourceResources,
     resolve_vector_tile_states,
 };
 
@@ -125,6 +129,10 @@ enum Action {
     Traverse,
     /// A frame where nothing asks for a traversal.
     Frame,
+    /// The n-th supplement of the source, the feature of a layer added to a built tile,
+    /// takes its next step: its data arrives, it is built, draped or not, or it is reported
+    /// rendered.
+    Supplement { source: u8, n: u8, draped: bool },
     /// Frames answering every request, building every rendered tile (draped, but one in
     /// three) and reporting every feature: the view gets drawn.
     Load,
@@ -166,6 +174,8 @@ fn action() -> impl Strategy<Value = Action> {
         3 => (0..2u8, any::<u8>(), any::<bool>())
             .prop_map(|(source, n, draped)| Action::Construct { source, n, draped }),
         3 => (0..2u8, any::<u8>()).prop_map(|(source, n)| Action::Report { source, n }),
+        3 => (0..2u8, any::<u8>(), any::<bool>())
+            .prop_map(|(source, n, draped)| Action::Supplement { source, n, draped }),
         4 => Just(Action::Traverse),
         2 => Just(Action::Frame),
         1 => Just(Action::Load),
@@ -341,6 +351,8 @@ enum Reach {
     RequestedNodeRemoved,
     /// A source recorded more changes than it keeps between two hand-overs.
     Overflowed,
+    /// The draped feature of an added layer joined a tile that had none.
+    FirstDrapedFeatureJoined,
 }
 
 const SOURCES: usize = 2;
@@ -455,6 +467,7 @@ impl Explorer {
             second,
         ];
         app.init_resource::<LayerStore>();
+        app.init_resource::<BatchTable>();
         app.init_resource::<EventStore>();
         app.init_resource::<VectorDrapeSources>();
         app.init_resource::<Full>();
@@ -473,6 +486,12 @@ impl Explorer {
         }
         app.insert_resource(orders);
         app.add_systems(PreUpdate, reset_pending_evicted_gpu_bytes);
+        app.add_systems(
+            Update,
+            (supplement_source_tiles, advance_supplements)
+                .chain()
+                .before(update_tiles),
+        );
         app.add_systems(
             Update,
             (
@@ -607,7 +626,58 @@ impl Explorer {
                         })
                         .id(),
                 );
+                self.app
+                    .world_mut()
+                    .entity_mut(source)
+                    .insert(AddedSourceLayers {
+                        layer_ids: vec![id.to_string()],
+                    });
             }
+        }
+    }
+
+    /// The entities holding the features of the layers added to the source's tiles, with
+    /// their requester.
+    fn supplements(&self, source: usize) -> Vec<(Entity, Option<Entity>)> {
+        let world = self.app.world();
+        let (quadtree, tc, _) = self.sources[source];
+        let qt = world.get::<VectorTileQuadtree>(quadtree).unwrap();
+        let tc = world.get::<TileCacheManager>(tc).unwrap();
+        let mut supplements: Vec<_> = tc
+            .rendered_tile_caches
+            .keys()
+            .flat_map(|h| {
+                let c = qt.qt.get(*h).unwrap().coords;
+                tc.supplements
+                    .of(h)
+                    .iter()
+                    .map(move |s| ((c.z, c.y, c.x), s.entity, s.requester()))
+            })
+            .collect();
+        supplements.sort();
+        supplements.into_iter().map(|(_, e, r)| (e, r)).collect()
+    }
+
+    /// The next step of a supplement the frontend answers, if it waits for one.
+    fn step_supplement(&mut self, source: usize, held: Entity, requester: Entity, draped: bool) {
+        let mut data = self
+            .app
+            .world_mut()
+            .get_mut::<DataRequester>(requester)
+            .unwrap();
+        if data.is_pending() {
+            data.status = DataRequesterStatus::Success;
+        } else if self.mock(source).builds.remove(&held).is_some() {
+            self.construct(held, draped);
+        } else if let Some(ids) = &self
+            .app
+            .world()
+            .get::<RenderedTile>(held)
+            .unwrap()
+            .feature_ids
+        {
+            let renderable = self.app.world().get::<FeatureId>(ids[0]).unwrap().0;
+            self.report(renderable.unwrap());
         }
     }
 
@@ -717,6 +787,11 @@ impl Explorer {
                 for r in self.unreported(source) {
                     self.report(r);
                 }
+                for (held, requester) in self.supplements(source) {
+                    if let Some(requester) = requester {
+                        self.step_supplement(source, held, requester, true);
+                    }
+                }
             }
         }
         frames.push(self.traverse());
@@ -767,6 +842,18 @@ impl Explorer {
                 let unreported = self.unreported(source as usize);
                 if !unreported.is_empty() {
                     self.report(unreported[n as usize % unreported.len()]);
+                }
+            }
+            Action::Supplement { source, n, draped } => {
+                let source = source as usize;
+                let supplements: Vec<_> = self
+                    .supplements(source)
+                    .into_iter()
+                    .filter_map(|(held, requester)| Some((held, requester?)))
+                    .collect();
+                if !supplements.is_empty() {
+                    let (held, requester) = supplements[n as usize % supplements.len()];
+                    self.step_supplement(source, held, requester, draped);
                 }
             }
             Action::Traverse => frames.push(self.traverse()),
@@ -922,6 +1009,27 @@ impl Explorer {
             })
     }
 
+    /// The built tiles without a draped feature.
+    fn undraped_tiles(&self) -> BTreeSet<Entity> {
+        (0..SOURCES)
+            .flat_map(|s| self.rendered_tiles(s).into_iter().map(move |t| (s, t)))
+            .filter(|(_, (_, e))| {
+                let tile = self.app.world().get::<RenderedTile>(*e).unwrap();
+                tile.feature_ids.is_some()
+            })
+            .filter(|(s, (_, e))| {
+                let handle = self
+                    .app
+                    .world()
+                    .get::<RenderedTile>(*e)
+                    .unwrap()
+                    .tile_handle;
+                !self.has_draped_feature(self.sources[*s].1, handle)
+            })
+            .map(|(_, (_, e))| e)
+            .collect()
+    }
+
     /// The rendered tile entities of every source, and the source evictions so far.
     fn census(&mut self) -> (BTreeSet<Entity>, usize) {
         let rendered = (0..SOURCES)
@@ -973,6 +1081,7 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
     let warm = case.warm.then_some(Action::Load);
     for (step, action) in warm.iter().chain(&case.actions).enumerate() {
         let before = explorer.census();
+        let undraped = explorer.undraped_tiles();
         let frames = explorer.apply(*action);
         for (frame, (changed, full)) in frames.iter().enumerate() {
             prop_assert_eq!(
@@ -993,6 +1102,14 @@ fn run(case: &Case, reach: &mut BTreeSet<Reach>) -> Result<(), TestCaseError> {
             action
         );
         explorer.record_reach(&before, reach);
+        let (tiles, _) = explorer.census();
+        let still_undraped = explorer.undraped_tiles();
+        if undraped
+            .iter()
+            .any(|e| tiles.contains(e) && !still_undraped.contains(e))
+        {
+            reach.insert(Reach::FirstDrapedFeatureJoined);
+        }
     }
     Ok(())
 }
@@ -1107,6 +1224,73 @@ fn it_should_resolve_a_terrain_tile_again_when_its_walk_root_is_created_again() 
     }
 }
 
+/// Adding a draped layer to a source whose tiles drape leaves what they drape as it is in
+/// every frame until the layer's own features join them.
+#[test]
+fn it_should_keep_draping_the_tiles_of_a_source_a_layer_joins() {
+    let mut e = Explorer::new(&Case {
+        geographic: false,
+        pool: false,
+        layers: 0b001,
+        warm: false,
+        actions: vec![],
+    });
+    e.apply(Action::Load);
+    e.apply(Action::Load);
+    let drapes_of = |e: &Explorer, layer: &str| -> Vec<(TileHandle, TileHandle)> {
+        let [handed, _] = e.handed();
+        handed
+            .iter()
+            .flat_map(|(terrain, sources)| {
+                sources
+                    .iter()
+                    .filter(|s| s.layer_id == layer)
+                    .map(|s| (*terrain, s.tile_handle))
+            })
+            .collect()
+    };
+    let drapes = drapes_of(&e, "a");
+    let tiles = e.rendered_tiles(0);
+    assert!(!drapes.is_empty());
+
+    e.apply(Action::Layer(1));
+    let mut frames = 0;
+    loop {
+        e.traverse();
+        frames += 1;
+        // A tile that draped nothing drapes once the added features join it.
+        let now = drapes_of(&e, "a");
+        assert!(drapes.iter().all(|d| now.contains(d)), "in frame {frames}");
+        assert_eq!(e.rendered_tiles(0), tiles, "in frame {frames}");
+        let supplements = e.supplements(0);
+        if supplements.is_empty() {
+            break;
+        }
+        assert!(frames < 10, "the features never join");
+        for (held, requester) in supplements {
+            e.step_supplement(0, held, requester.unwrap(), true);
+        }
+    }
+    assert!(frames > 1);
+    // The terrain tiles take the new layer a few per frame.
+    while !e
+        .app
+        .world()
+        .resource::<VectorDrapeSources>()
+        .waiting
+        .is_empty()
+    {
+        e.traverse();
+        frames += 1;
+        assert!(frames < 20, "the terrain tiles never take the layer");
+    }
+    assert_eq!(drapes_of(&e, "b"), drapes_of(&e, "a"));
+    for (_, tile) in tiles {
+        let features = &e.app.world().get::<RenderedTile>(tile).unwrap().feature_ids;
+        assert_eq!(features.as_ref().unwrap().len(), 2);
+    }
+}
+
 /// The minimum number of cases that must reach each state.
 const MIN_CASES: usize = 3;
 /// The case count of the PR runs; a deep run sets `PROPTEST_CASES`.
@@ -1158,6 +1342,7 @@ fn drape_hand_over_exploration_hands_over_what_resolving_every_tile_does() {
         Reach::RenderedTileDestroyed,
         Reach::RequestedNodeRemoved,
         Reach::Overflowed,
+        Reach::FirstDrapedFeatureJoined,
     ] {
         let n = counts.get(&r).copied().unwrap_or(0);
         assert!(

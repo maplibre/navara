@@ -424,6 +424,42 @@ descent, and a vector tile reports `Culled`. The traversals are depth-first,
 so the tiles reached first show the source and the rest of the view goes
 without it.
 
+## A layer joining a vector source
+
+Vector layers with the same source share one quadtree, one cache manager and
+one rendered tile per handle, which holds the features of all of them. A
+tile's data is freed once its features are built, so a layer added later needs
+it fetched again.
+
+The tiles already in use stay as they are, drawn and draped, while each gets a
+**supplement** (`TileSupplement`): a rendered-tile entity of its own that
+fetches the tile's data, builds only the added layers, and hands their features
+to the tile once the frontend has rendered every one of them. The traversal
+does not see a supplement; `supplement_source_tiles` starts them and
+`advance_supplements` moves them on, before `update_tiles`:
+
+```mermaid
+stateDiagram-v2
+  state "Waiting for the data" as Requested
+  state "Building the added layers" as Building
+  state "Left without them" as Failed
+  [*] --> Requested: a layer joins the source
+  Requested --> Building: the data arrives
+  Requested --> Failed: the fetch fails
+  Building --> [*]: every feature is rendered, they join the tile
+```
+
+- Its request takes a slot like a tile's (`filter_requestable_data_requester`)
+  and waits while the load gate is closed.
+- Layers added before the data arrives share the supplement; one added later
+  gets its own.
+- Its cost is charged to its own entity and moves to the tile with the
+  features.
+- Deleting its last layer, or destroying the tile, cancels it.
+- A tile with an unfinished or failed supplement is destroyed when it leaves
+  the view, never pooled, and the tiles pooled when a layer joins are destroyed
+  at once: a revisit builds them with every layer.
+
 ## Joining the two — the pull
 
 When `update_mesh_material` (`crates/navara_tile/src/tile/system.rs`) builds a
@@ -722,6 +758,7 @@ a query yields; a source it does not render is sampled unexaggerated.
 | Material drape (one slot per shown layer) | `crates/navara_tile/src/tile/system.rs` (`update_mesh_material`) |
 | Hillshade request | `crates/navara_tile/src/texture_fragment/helpers.rs` |
 | Plugin / system order | `crates/navara_tile/src/lib.rs` |
+| Layer joining a vector source | `crates/navara_vector_tile/src/tile/supplement.rs` |
 | Terrain exaggeration | `crates/navara_tile_component/src/terrain_exaggeration.rs`, `web/navara_three/src/mesh/tile/terrainExaggeration.ts`, `shaders/glsl/chunks/terrain_exaggeration_pars_vertex.glsl` |
 
 ## WebMercator polar geometry
@@ -758,9 +795,8 @@ no separate treatment. The RTC origin itself is derived from the *unextended*
 extent, so the terrain grid keeps its precision and only the cap pays the
 distance.
 
-The cap is textured by the tile's own compositor atlas
-(`compositor.acquireOutputs(handle)`) plus the per-slot hillshade, water, and
-effect uniform arrays, so it cannot be moved to a standalone pole-centred mesh
+The cap is textured by the tile's own composite outputs
+(`compositor.acquire(handle)`: the atlas and the layers' settings), so it cannot be moved to a standalone pole-centred mesh
 without reimplementing the whole drape and appearance path. Caps stay per-tile
 and close their seams geometrically.
 

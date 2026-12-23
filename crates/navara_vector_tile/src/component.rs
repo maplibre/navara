@@ -3,10 +3,11 @@ use bevy_ecs::component::Component;
 #[derive(Component)]
 pub struct VectorTileFeatureMarker;
 
-/// Marker inserted on a vector-tile source entity when a layer attaches to it
-/// after tiles already rendered (e.g. a layer rebuilt against a live, cached
-/// source). Resident tiles were built without that layer's features, so
-/// `reload_source_tiles` destroys them and the next traversal re-renders each
-/// tile with the source's current layer list.
+/// Inserted on a vector-tile source entity when layers join it while it may
+/// hold tiles built without them (e.g. a layer added to a live, cached
+/// source). `supplement_source_tiles` takes it, and gives those tiles the
+/// features of `layer_ids`.
 #[derive(Component)]
-pub struct ReloadSourceTiles;
+pub struct AddedSourceLayers {
+    pub layer_ids: Vec<String>,
+}

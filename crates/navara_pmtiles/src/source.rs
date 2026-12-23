@@ -37,7 +37,7 @@ use navara_feature_component::batch::BatchTable;
 use navara_parser::pmtiles::{Archive, ByteRange, Compression, Resolution};
 use navara_tile_component::{TileHandle, VectorTile};
 use navara_vector_tile::{
-    ReadyState, TileCacheManager, TileSource, VectorTileSource,
+    ReadyState, SupplementRequest, TileCacheManager, TileSource, VectorTileSource,
     data_requester::{VectorTileDataRequesterMarker, VectorTileDataRequesterQuery},
 };
 
@@ -171,6 +171,65 @@ impl PmtilesSource {
         }
     }
 
+    /// Finds where the archive holds `tile`, requesting the container bytes it
+    /// needs for that.
+    fn locate(
+        &mut self,
+        commands: &mut Commands,
+        buf: &mut BufferStore,
+        tile: &VectorTile,
+    ) -> Location {
+        self.drive(commands, buf);
+
+        if self.archive.is_failed() {
+            return Location::Absent;
+        }
+        if !self.archive.is_ready() {
+            return Location::Locating;
+        }
+        match self.archive.resolve(
+            tile.coords.z as u8,
+            tile.coords.x as u32,
+            tile.coords.y as u32,
+        ) {
+            Resolution::Tile { request } => Location::At(request),
+            Resolution::NeedLeaf {
+                leaf_offset,
+                request,
+            } => {
+                if !self.leaf_reqs.contains_key(&leaf_offset) {
+                    // Order this leaf by the tile that needs it, so leaves for
+                    // the view center are fetched before peripheral ones.
+                    let order = PmtilesMetaOrder(tile.load_order());
+                    let req = self.spawn_meta(commands, buf, request, order);
+                    self.leaf_reqs.insert(leaf_offset, req);
+                }
+                Location::Locating
+            }
+            Resolution::Absent => Location::Absent,
+        }
+    }
+
+    fn request_tile(
+        &self,
+        commands: &mut Commands,
+        buf: &mut BufferStore,
+        tile: &VectorTile,
+        handle: TileHandle,
+        range: ByteRange,
+        priority: Priority,
+    ) -> Entity {
+        commands
+            .spawn((
+                VectorTileDataRequesterMarker(handle),
+                DataRequester::from_store(self.url.clone(), buf, DataRequesterExtension::Mvt)
+                    .with_byte_range(range.offset, range.length),
+                tile.load_order(),
+                priority,
+            ))
+            .id()
+    }
+
     /// Resolve a tile's data-requester status into a [`ReadyState`] (mirrors the
     /// `{z}/{x}/{y}` MVT source).
     fn tile_ready_state(
@@ -232,6 +291,14 @@ impl PmtilesSource {
             commands.entity(entity).despawn();
         }
     }
+}
+
+/// Where the archive holds a tile.
+enum Location {
+    At(ByteRange),
+    /// The container bytes that tell are still loading.
+    Locating,
+    Absent,
 }
 
 /// Maximum number of PMTiles container (header/leaf) fetches allowed in flight
@@ -339,59 +406,40 @@ impl VectorTileSource for PmtilesSource {
         data_requesters: &VectorTileDataRequesterQuery,
         priority: Priority,
     ) -> bool {
-        self.drive(commands, buf);
-
-        if !self.archive.is_ready() {
-            // Keep the update loop alive while bootstrapping (a failed archive
-            // stops here, leaving tiles to resolve as `Failed` in ready_state).
-            if !self.archive.is_failed() {
+        let range = match self.locate(commands, buf, tile) {
+            Location::At(range) => range,
+            Location::Locating => {
+                // Keep the update loop alive until the container bytes land.
                 tc.needs_update = true;
+                return false;
             }
+            Location::Absent => return false,
+        };
+        // Don't duplicate a tile request that's already in flight.
+        if matches!(tile.data_requester_entity_id, Some(e) if data_requesters.contains(e)) {
             return false;
         }
+        let entity = self.request_tile(commands, buf, tile, handle, range, priority);
+        tile.data_requester_entity_id = Some(entity);
+        tc.requested_tile_caches.insert(handle, entity);
+        true
+    }
 
-        match self.archive.resolve(
-            tile.coords.z as u8,
-            tile.coords.x as u32,
-            tile.coords.y as u32,
-        ) {
-            Resolution::Tile { request } => {
-                // Don't duplicate a tile request that's already in flight.
-                if matches!(tile.data_requester_entity_id, Some(e) if data_requesters.contains(e)) {
-                    return false;
-                }
-                let entity = commands
-                    .spawn((
-                        VectorTileDataRequesterMarker(handle),
-                        DataRequester::from_store(
-                            self.url.clone(),
-                            buf,
-                            DataRequesterExtension::Mvt,
-                        )
-                        .with_byte_range(request.offset, request.length),
-                        tile.load_order(),
-                        priority,
-                    ))
-                    .id();
-                tile.data_requester_entity_id = Some(entity);
-                tc.requested_tile_caches.insert(handle, entity);
-                true
-            }
-            Resolution::NeedLeaf {
-                leaf_offset,
-                request,
-            } => {
-                if !self.leaf_reqs.contains_key(&leaf_offset) {
-                    // Order this leaf by the tile that needs it, so leaves for
-                    // the view center are fetched before peripheral ones.
-                    let order = PmtilesMetaOrder(tile.load_order());
-                    let req = self.spawn_meta(commands, buf, request, order);
-                    self.leaf_reqs.insert(leaf_offset, req);
-                }
-                tc.needs_update = true; // keep polling until the leaf lands
-                false
-            }
-            Resolution::Absent => false,
+    fn request_supplement(
+        &mut self,
+        commands: &mut Commands,
+        tile: &VectorTile,
+        handle: TileHandle,
+        buf: &mut BufferStore,
+        _data_manager: &mut navara_data_requester::DataManager,
+        priority: Priority,
+    ) -> SupplementRequest {
+        match self.locate(commands, buf, tile) {
+            Location::At(range) => SupplementRequest::Requested(
+                self.request_tile(commands, buf, tile, handle, range, priority),
+            ),
+            Location::Locating => SupplementRequest::Locating,
+            Location::Absent => SupplementRequest::NoData,
         }
     }
 
@@ -405,6 +453,7 @@ impl VectorTileSource for PmtilesSource {
         rendered_tile: Entity,
         order: &OrderByDistance,
         data_requester: Option<&DataRequester>,
+        only_layers: Option<&[String]>,
     ) -> Option<Vec<Entity>> {
         let data_req = data_requester?;
 
@@ -426,6 +475,7 @@ impl VectorTileSource for PmtilesSource {
             tile_handle,
             rendered_tile,
             order,
+            only_layers,
         )
     }
 
@@ -455,5 +505,153 @@ impl VectorTileSource for PmtilesSource {
 
     fn max_feature_height(&self) -> f64 {
         self.decoder.max_feature_height()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use bevy_ecs::{
+        system::{ResMut, RunSystemOnce},
+        world::World,
+    };
+    use navara_core::TileXYZ;
+    use navara_data_requester::DataManager;
+
+    use super::*;
+
+    /// 265 bytes: one leaf directory, tiles of zooms 0 and 1.
+    const ARCHIVE: &[u8] = include_bytes!("../../pmtiles/tests/fixtures/leaf.pmtiles");
+
+    /// The layers each build was limited to.
+    type Builds = Arc<Mutex<Vec<Option<Vec<String>>>>>;
+
+    struct Decoder(Builds);
+
+    impl TilePayloadDecoder for Decoder {
+        fn as_any_mut(&mut self) -> &mut dyn Any {
+            self
+        }
+
+        fn decode(
+            &self,
+            _commands: &mut Commands,
+            _batch_table: &mut BatchTable,
+            _buf: &mut BufferStore,
+            _pbf_handle: Handle,
+            _compression: Compression,
+            _tile: &VectorTile,
+            _tile_handle: TileHandle,
+            _rendered_tile: Entity,
+            _order: &OrderByDistance,
+            only_layers: Option<&[String]>,
+        ) -> Option<Vec<Entity>> {
+            self.0
+                .lock()
+                .unwrap()
+                .push(only_layers.map(<[String]>::to_vec));
+            None
+        }
+    }
+
+    fn request(world: &mut World, coords: (usize, usize, usize)) -> SupplementRequest {
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut buf: ResMut<BufferStore>,
+                      mut data_manager: ResMut<DataManager>,
+                      mut sources: Query<&mut TileSource>| {
+                    let (x, y, z) = coords;
+                    sources.single_mut().unwrap().0.request_supplement(
+                        &mut commands,
+                        &VectorTile::new(TileXYZ { x, y, z }, 0., 0.),
+                        7,
+                        &mut buf,
+                        &mut data_manager,
+                        Priority::Medium,
+                    )
+                },
+            )
+            .unwrap()
+    }
+
+    /// The bytes of the container request in flight arrive.
+    fn answer_meta(world: &mut World) {
+        let (handle, range) = world
+            .query_filtered::<&DataRequester, With<PmtilesMetaMarker>>()
+            .single(world)
+            .map(|req| (req.handle, req.byte_range.unwrap()))
+            .unwrap();
+        let start = range.0 as usize;
+        let end = ARCHIVE.len().min(start + range.1 as usize);
+        world
+            .resource_mut::<BufferStore>()
+            .set_u8(handle, ARCHIVE[start..end].to_vec());
+    }
+
+    /// The features of a layer added to a built tile come from the archive as
+    /// the tile's did: its directories tell where the data is, or that there
+    /// is none, and only the added layer is decoded.
+    #[test]
+    fn it_should_fetch_the_data_of_an_added_layer_where_the_directories_tell() {
+        let decoded = Builds::default();
+        let mut world = World::new();
+        world.init_resource::<BufferStore>();
+        world.init_resource::<DataManager>();
+        world.init_resource::<BatchTable>();
+        world.spawn(TileSource(Box::new(PmtilesSource::new(
+            "https://example.com/a.pmtiles".to_string(),
+            Box::new(Decoder(Arc::clone(&decoded))),
+        ))));
+
+        // The header, then the leaf directory.
+        for _ in 0..2 {
+            let answer = request(&mut world, (1, 0, 1));
+            assert!(matches!(answer, SupplementRequest::Locating));
+            answer_meta(&mut world);
+        }
+        let SupplementRequest::Requested(requester) = request(&mut world, (1, 0, 1)) else {
+            panic!("the archive holds the tile");
+        };
+        assert_eq!(
+            world.get::<DataRequester>(requester).unwrap().byte_range,
+            Some((264, 1))
+        );
+        assert_eq!(
+            world
+                .get::<VectorTileDataRequesterMarker>(requester)
+                .unwrap()
+                .0,
+            7
+        );
+        assert!(matches!(
+            request(&mut world, (3, 3, 2)),
+            SupplementRequest::NoData
+        ));
+
+        world
+            .run_system_once(
+                move |mut commands: Commands,
+                      mut batch_table: ResMut<BatchTable>,
+                      mut buf: ResMut<BufferStore>,
+                      mut sources: Query<&mut TileSource>,
+                      requesters: Query<&DataRequester>| {
+                    let tile = VectorTile::new(TileXYZ { x: 1, y: 0, z: 1 }, 0., 0.);
+                    sources.single_mut().unwrap().0.construct_geometry(
+                        &mut commands,
+                        &mut batch_table,
+                        &mut buf,
+                        &tile,
+                        7,
+                        Entity::PLACEHOLDER,
+                        &tile.load_order(),
+                        requesters.get(requester).ok(),
+                        Some(&["added".to_string()]),
+                    );
+                },
+            )
+            .unwrap();
+        assert_eq!(*decoded.lock().unwrap(), [Some(vec!["added".to_string()])]);
     }
 }

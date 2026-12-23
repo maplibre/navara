@@ -10,6 +10,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { TexturizedSceneByTileCoordinates, type TileScene } from "../../scene";
 import { DrapeLineRebakeTurns } from "../../tileTexture/drapeLineScale";
+import {
+  DEFAULT_LAYER_SETTINGS,
+  type LayerSettings,
+} from "../../tileTexture/layerSettings";
+import type { WaterWaves } from "../../water/waterState";
+import { PolygonMesh } from "../polygon";
+import { PolylineMesh } from "../polyline";
 
 import {
   VectorDrapeResolver,
@@ -390,6 +397,69 @@ describe("VectorDrapeResolver re-bake requests", () => {
       expect(dirtyMarks()).toBe(2);
     },
   );
+});
+
+describe("VectorDrapeResolver layer settings", () => {
+  const SETTINGS: LayerSettings = {
+    reflectivity: 0.1,
+    roughness: 0.2,
+    shininess: 30,
+    specularStrength: 0.4,
+    specular: true,
+    emissiveColor: 0x123456,
+    emissiveIntensity: 6,
+    effectIdsMask: 7,
+    waveExaggeration: 0.8,
+    water: {} as WaterWaves,
+  };
+  /** `mesh` with the getters its enhancer would back answering `values`. */
+  const withValues = <M extends Mesh>(
+    mesh: M,
+    { water, ...values }: Partial<LayerSettings>,
+  ): M => {
+    for (const [key, value] of Object.entries({
+      ...values,
+      waterWaves: water,
+    })) {
+      Object.defineProperty(mesh, key, { value });
+    }
+    return mesh;
+  };
+
+  it("hands a polygon layer's own settings and a line layer's emissive and effects", () => {
+    const { resolver, scenes, handOver, renderVectorScenes } = makeResolver();
+    const ctx = {} as ConstructorParameters<typeof PolygonMesh>[0];
+    scenes.add(
+      1n,
+      "a",
+      withValues(new PolygonMesh(ctx, "a") as unknown as Mesh, SETTINGS),
+      0,
+    );
+    const { emissiveColor, emissiveIntensity, effectIdsMask } = SETTINGS;
+    const own = { emissiveColor, emissiveIntensity, effectIdsMask };
+    scenes.add(
+      1n,
+      "b",
+      withValues(new PolylineMesh(ctx) as unknown as Mesh, own),
+      0,
+    );
+    handOver(a1, b1);
+    resolver.update();
+    renderVectorScenes.mockReturnValue([new Texture(), new Texture()]);
+    resolver.bake();
+
+    // The vector region starts at slot 4.
+    expect(resolver.layerSettings(4)).toEqual(SETTINGS);
+    expect(resolver.layerSettings(5)).toEqual({
+      ...DEFAULT_LAYER_SETTINGS,
+      ...own,
+    });
+
+    // A slot the next bake draws nothing for has none.
+    renderVectorScenes.mockReturnValue([null, new Texture()]);
+    resolver.bake();
+    expect(resolver.layerSettings(4)).toBeUndefined();
+  });
 });
 
 describe("VectorDrapeResolver bake", () => {

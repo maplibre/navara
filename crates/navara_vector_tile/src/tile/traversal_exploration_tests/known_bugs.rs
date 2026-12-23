@@ -46,6 +46,9 @@ known_bugs! {
     /// those tiles, and fetched: the traversal counts a failed child as
     /// having no data.
     ParentDrawnOverKept,
+    /// A tile still building when the tile above it that failed for good
+    /// becomes selected is drawn once built, though it was not loaded then.
+    BuiltUnderFailed,
 }
 
 /// The set of masked [`KnownBug`]s.
@@ -302,7 +305,42 @@ fn reproductions(bug: KnownBug) -> Vec<Case> {
                 ZoomOutAndFail,
             ],
         )],
+        // `(0, 0, 1)` is building when the root fails and is selected.
+        KnownBug::BuiltUnderFailed => vec![case(
+            3,
+            false,
+            Variant {
+                empty_tiles: true,
+                lone_children: true,
+                ..Variant::default()
+            },
+            &[
+                ZoomOutAndFail,
+                ZoomOutAndFail,
+                ZoomOutAndFail,
+                FailUnderAbsentAndTurn(1),
+                ZoomOut,
+                Traverse,
+                Deliver(0),
+                Deliver(0),
+                Deliver(0),
+                Traverse,
+                ZoomOutAndFail,
+                Look {
+                    lng: 2,
+                    narrow: false,
+                },
+            ],
+        )],
     }
+}
+
+#[test]
+#[ignore = "bug: a vector tile still building when the tile above it that failed for good is selected starts being drawn"]
+fn it_should_not_draw_a_tile_built_after_the_selected_tile_above_it_failed() {
+    reproductions(KnownBug::BuiltUnderFailed)[0]
+        .run(KnownBugs::NONE)
+        .unwrap();
 }
 
 #[test]

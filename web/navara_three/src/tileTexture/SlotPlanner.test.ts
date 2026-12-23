@@ -16,7 +16,6 @@ function rasterLayer(absSlot: number): CompositeLayer {
     uvScale: new Vector2(1, 1),
     color: new Color(),
     opacity: 1,
-    water: false,
   };
 }
 
@@ -57,7 +56,6 @@ describe("planSlots", () => {
     expect(plan).toMatchObject({
       rasterCount: 0,
       vectorCount: 0,
-      boundary: 24,
     });
     expect(plan.slots).toHaveLength(0);
   });

@@ -7,20 +7,25 @@
  *
  * After the refactor, TileTextureCompositor bakes all N source textures into
  * a per-tile MRT atlas (color + attr + normal) only when something is dirty.
- * The main pass then does **at most three** texture lookups per fragment and
- * uses the attr atlas's encoded winning-slot index to dynamically index the
- * per-slot uniform arrays for shininess/specular/emissive/effect/etc.
+ * The main pass then samples each atlas once per fragment, and reads the
+ * shininess/specular/emissive/effect/etc. of a texel a vector layer won from
+ * the row of the tile's settings texture that the attr atlas names.
  *
  * Each function returns a snippet that's spliced into a chunk via the
  * existing `createReplacer` machinery in mesh/tile.ts.
  */
 
-import { GBUFFER_PHONG_ROUGHNESS } from "../gbufferLayout";
+import {
+  DEFAULT_LAYER_SETTINGS,
+  LAYER_FLAG_SPECULAR,
+  LAYER_FLAG_WATER,
+  MAX_VECTOR_WAVES,
+} from "../../tileTexture/layerSettings";
 
 export type TileShaderFeatures = {
   /** Atlas has a hillshade normal that should override the default normal. */
   hasHillshade: boolean;
-  /** Some layer uses Water material → emit the water surface. */
+  /** Some draped vector layer is water → emit the water surface. */
   hasWater: boolean;
   /**
    * Quantized-mesh watermask is present (source requested `requestWaterMask`),
@@ -34,10 +39,10 @@ const hasWaterSurface = (features: TileShaderFeatures) =>
 
 /**
  * Goes after `#include <common>` in the fragment shader. Declares the three
- * atlas samplers + the per-slot uniform arrays we still index by winning
- * slot. Adds varying for the original UV.
+ * atlas samplers and the settings of the vector layers. Adds varying for the
+ * original UV.
  */
-export function generateTileCommonInjection(numTextures: number): string {
+export function generateTileCommonInjection(): string {
   return `
   uniform sampler2D uColorAtlas;
   uniform sampler2D uAttrAtlas;
@@ -46,22 +51,11 @@ export function generateTileCommonInjection(numTextures: number): string {
   // at (i % 2 east, i / 2 south). Tile UV has v = 0 at the south edge.
   uniform int uFillQuadrants;
 
-  // Per-slot uniforms retained because they need full float precision and are
-  // indexed once per fragment by the winning slot from attr.a.
-  uniform vec3 uColors[${numTextures}];
-  uniform float uReflectivities[${numTextures}];
-  uniform float uRoughnesses[${numTextures}];
-  // x: wave exaggeration, y: 1 when the slot is water.
-  uniform vec2 uWaterParams[${numTextures}];
+  // One row per vector layer in full float precision (LayerSettingsTable).
+  uniform highp sampler2D uLayerSettings;
   // The watermask's water body color; a = 1 when the terrain layer sets one.
   uniform vec4 uWaterMaskColor;
   uniform float uWaterMaskExaggeration;
-  uniform float uShininesses[${numTextures}];
-  uniform float uSpecularStrengths[${numTextures}];
-  uniform bool uSpeculars[${numTextures}];
-  uniform float uEmissiveIntensities[${numTextures}];
-  uniform vec3 uEmissiveColors[${numTextures}];
-  uniform float uEffectIdsMasks[${numTextures}];
 
   uniform float uHillshadeExaggeration;
   uniform float uPickable;
@@ -74,28 +68,22 @@ export function generateTileCommonInjection(numTextures: number): string {
 
 /**
  * Goes before the water chunk. `nvrWaterWaves` holds the watermask's waves and
- * then those of each vector slot, in slot order. Without a water layer the
- * watermask's are the only ones, which saves uploading the others per tile.
+ * then the vector layers' (`LayerSettingsTable.waves`). Without a water layer
+ * the watermask's are the only ones, which saves uploading the others per tile.
  */
 export const generateTileWaterDefines = (
   hasWater: boolean,
-  numVectorSlots: number,
-  firstVectorSlot: number,
-): string => `#define NVR_WATER_WAVES_COUNT ${hasWater ? numVectorSlots + 1 : 1}
-#define TILE_WATERMASK_WAVES 0
-#define TILE_FIRST_VECTOR_SLOT ${firstVectorSlot}`;
+): string => `#define NVR_WATER_WAVES_COUNT ${hasWater ? MAX_VECTOR_WAVES + 1 : 1}
+#define TILE_WATERMASK_WAVES 0`;
 
 /**
  * Goes in place of `#include <map_fragment>`. Reads the color and attr atlas
- * textures once, decodes the winning slot index, and (when present) pulls
- * per-slot precision-sensitive attrs by dynamic indexing. Picking suppresses
- * the raster contribution by masking colour with the attr's isTexturized flag.
- *
- * `texturizedSceneIndexFrom` is captured at material-build time (used by
- * generateTileEmissiveBuffer below to decide what gets written to the
- * emissive/effect MRT attachments).
+ * textures once and, where a vector layer won the texel, reads that layer's
+ * settings row. Picking suppresses the raster contribution by masking colour
+ * where no vector layer won.
  */
-export function generateTileMapFragment(maxTextures: number): string {
+export function generateTileMapFragment(): string {
+  const defaults = DEFAULT_LAYER_SETTINGS;
   return `
   // The color atlas is linear-filtered for display, but the pick pass reads
   // encoded batch ids out of atlasColor: interpolating id colors at feature
@@ -114,25 +102,21 @@ export function generateTileMapFragment(maxTextures: number): string {
   vec4 atlasColor = texture2D(uColorAtlas, nvr_atlasUv);
   vec4 atlasAttr  = texture2D(uAttrAtlas,  nvr_atlasUv);
 
-  // attr.a encodes (winningSlot + 1) / 255 — 0 means no contributing slot.
-  int winIdx = int(round(atlasAttr.a * 255.0)) - 1;
-  // Bound + clamp the decoded index to the valid uniform-array range. A tile drawn
-  // BEFORE its composite atlas is initialized samples an undefined attr.a that can
-  // decode to an out-of-range winIdx. An out-of-bounds DYNAMIC array index
-  // is undefined behavior that HANGS the Apple/iOS GPU with no WebGL error —
-  bool hasWinner = winIdx >= 0 && winIdx < ${maxTextures};
-  winIdx = clamp(winIdx, 0, ${maxTextures - 1});
+  // attr.r and attr.b are the low and high byte of (settings row + 1), 0 where
+  // a raster layer or none won.
+  int settingsRow = int(round(atlasAttr.r * 255.0))
+    + int(round(atlasAttr.b * 255.0)) * 256 - 1;
+  bool isTexturizedLayer = settingsRow >= 0;
 
   // Picking: only vector (texturized) layers carry a pickable entity.
-  // attr.g is 1.0 on a vector pixel, 0.0 on a raster pixel — masking by
-  // attr.g zeroes raster contribution and leaves the vector mesh's own
-  // pick-shader output (composited into atlasColor via the per-layer RT
-  // path) untouched. We snapshot the masked colour BEFORE the diffuse
+  // Masking by the winner's kind zeroes raster contribution and leaves the
+  // vector mesh's own pick-shader output (composited into atlasColor via the
+  // per-layer RT path) untouched. We snapshot the masked colour BEFORE the diffuse
   // merge so the final gl_FragColor override (after dithering_fragment)
   // can write the encoded batchId straight through, bypassing envmap,
   // tonemapping, colorspace, and fog — all of which would corrupt the ID.
-  if (uPickable > 0.) {
-    atlasColor.rgb *= atlasAttr.g;
+  if (uPickable > 0. && !isTexturizedLayer) {
+    atlasColor.rgb = vec3(0.0);
   }
   vec3 nvr_pickColor = atlasColor.rgb;
 
@@ -145,32 +129,41 @@ export function generateTileMapFragment(maxTextures: number): string {
   // and matches the legacy per-slot mix(diffuse, color, alpha) semantics
   // exactly (verified algebraically for 1 and 2 stacked layers).
 
-  bool useWater = atlasAttr.r > 0.5;
-  bool isTexturizedLayer = atlasAttr.g > 0.5;
+  // Water no vector layer owns is the watermask's; a vector layer over the sea
+  // is water only through its own flag. Must not depend on tileWater: on iOS
+  // the unlit path lost the WebGL context when it read a layer's water flag.
+  bool watermaskWater = atlasAttr.g > 0.5 && !isTexturizedLayer;
 
-  // Per-slot uniforms indexed by the winner. Dynamic indexing of non-sampler
-  // arrays is well-defined in GLSL ES 3.00. Fallbacks keep the default
-  // lighting reasonable for fully-transparent pixels.
-  float tileReflectivity      = hasWinner ? uReflectivities[winIdx]      : 0.0;
-  float tileRoughness         = hasWinner ? uRoughnesses[winIdx]         : ${GBUFFER_PHONG_ROUGHNESS.toFixed(4)};
-
-  // attr.r ORs the watermask into every winner's water flag, so a vector
-  // winner is water only through its own flag (y). Raster winners and open
-  // ocean have no wave params and are the watermask's water.
-  vec2 tileWaterParams = (hasWinner && isTexturizedLayer) ? uWaterParams[winIdx] : vec2(uWaterMaskExaggeration, 1.0);
-  bool tileWater = useWater && tileWaterParams.y > 0.5;
-  float tileWaveExaggeration = tileWaterParams.x;
-  // Water no vector layer owns is the watermask's. Equals
-  // tileWater && !(hasWinner && isTexturizedLayer), but must not read
-  // tileWater: the unlit path then never reads uWaterParams, and doing so
-  // there loses the WebGL context on iOS.
-  bool watermaskWater = useWater && !(hasWinner && isTexturizedLayer);
-  float tileShininess         = hasWinner ? uShininesses[winIdx]       : 0.0;
-  float tileSpecularStrength  = hasWinner ? uSpecularStrengths[winIdx] : 0.0;
-  bool  useSpecular           = !tileWater && hasWinner && uSpeculars[winIdx];
-  float tileEmissiveIntensity = (hasWinner && isTexturizedLayer) ? uEmissiveIntensities[winIdx] : 0.0;
-  vec3  tileEmissiveColor     = (hasWinner && isTexturizedLayer) ? uEmissiveColors[winIdx]      : vec3(0.0);
-  float tileEffectIdsMask     = (hasWinner && isTexturizedLayer) ? uEffectIdsMasks[winIdx]      : 0.0;
+  float tileReflectivity = float(${defaults.reflectivity});
+  float tileRoughness = float(${defaults.roughness});
+  float tileShininess = float(${defaults.shininess});
+  float tileSpecularStrength = float(${defaults.specularStrength});
+  bool useSpecular = false;
+  bool tileWater = watermaskWater;
+  float tileWaveExaggeration = uWaterMaskExaggeration;
+  int tileWaves = 0;
+  vec3 tileEmissiveColor = vec3(0.0);
+  float tileEmissiveIntensity = 0.0;
+  float tileEffectIdsMask = 0.0;
+  if (isTexturizedLayer) {
+    int row = min(settingsRow, textureSize(uLayerSettings, 0).y - 1);
+    vec4 settings0 = texelFetch(uLayerSettings, ivec2(0, row), 0);
+    vec4 settings1 = texelFetch(uLayerSettings, ivec2(1, row), 0);
+    vec4 settings2 = texelFetch(uLayerSettings, ivec2(2, row), 0);
+    tileReflectivity = settings0.x;
+    tileRoughness = settings0.y;
+    tileShininess = settings0.z;
+    tileSpecularStrength = settings0.w;
+    tileEmissiveColor = settings1.rgb;
+    tileEmissiveIntensity = settings1.a;
+    int flags = int(settings2.x);
+    tileWater = (flags & ${LAYER_FLAG_WATER}) != 0;
+    useSpecular = !tileWater && (flags & ${LAYER_FLAG_SPECULAR}) != 0;
+    tileWaveExaggeration = settings2.y;
+    // An out-of-range uniform array index hangs the iOS GPU.
+    tileWaves = clamp(int(settings2.z), 0, ${MAX_VECTOR_WAVES});
+    tileEffectIdsMask = settings2.w;
+  }
 
   diffuseColor.rgb = atlasColor.rgb + diffuseColor.rgb * (1.0 - atlasColor.a);
   diffuseColor.rgb = mix(diffuseColor.rgb, uWaterMaskColor.rgb, watermaskWater ? uWaterMaskColor.a : 0.0);
@@ -232,9 +225,7 @@ export function generateTileNormalFragmentMaps(
     NvrWaterSurface nvr_waterSurface;
     if (tileWater) {
       nvr_waterSurface = nvrWaterSurface(nvr_waterCoord, origNormal, tileWaveExaggeration, ${
-        features.hasWater
-          ? "watermaskWater ? TILE_WATERMASK_WAVES : 1 + winIdx - TILE_FIRST_VECTOR_SLOT"
-          : "TILE_WATERMASK_WAVES"
+        features.hasWater ? "tileWaves" : "TILE_WATERMASK_WAVES"
       });
     }
     `
@@ -314,7 +305,7 @@ if (isTexturizedLayer) {
  * Draped vector meshes stay in their TileScene during the pick pass (see
  * PickHelper's TileScene guard) and render their own pick IDs into the
  * per-layer RT in pick mode. The composite atlas then carries those IDs
- * forward; here we write them straight through, masked by attr.g so raster
+ * forward; here we write them straight through, masked so raster
  * pixels contribute batchId=0 (no entity) instead of polluting the pick
  * buffer. `nvr_pickColor` is set up by `generateTileMapFragment`.
  */
