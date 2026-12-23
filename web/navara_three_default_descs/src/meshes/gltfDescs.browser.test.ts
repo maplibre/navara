@@ -225,6 +225,28 @@ describe.skipIf(!target)("GLTFModelDesc", () => {
     expect(desc.getAnimationAvailable()).toEqual([]);
   });
 
+  it("draws a clip's first pose in the first frame after a load, which may be the only one", async () => {
+    const { ctx, scene } = context();
+    const desc = new GLTFModelDesc({} as ThreeView, ctx, {
+      id: "gltf",
+      lit: false,
+      gltfModel: {
+        url: urlOf(CLIP),
+        animationAutoPlay: true,
+        animationActiveClip: "clip",
+      },
+    });
+    for (const time of [1000, 60_000]) {
+      const ready = animationReady(desc);
+      if (time === 1000) desc.onCreate();
+      else desc.onUpdateConfig({ gltfModel: { url: urlOf(CLIP) } });
+      await ready;
+      desc.update(time);
+      expect(draw(scene)).toEqual(GREEN);
+      expect(desc.getAnimationCurrentState().playbackTime).toBe(0);
+    }
+  });
+
   it("prepares the clips once the listeners of load have run, though one throws", async () => {
     vi.spyOn(console, "warn").mockImplementation(() => {});
     const { ctx } = context();

@@ -1180,6 +1180,8 @@ export class GLTFModelDesc extends MeshDesc<
     // Record previous update time and calculate deltaTime
     if (!this.lastUpdateTime) {
       this.lastUpdateTime = time;
+      // Poses the model for this frame: the view may render no other for it.
+      this.updateAnimationMixer(0);
       return;
     }
 
