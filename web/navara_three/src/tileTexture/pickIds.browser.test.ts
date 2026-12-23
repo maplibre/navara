@@ -158,7 +158,7 @@ describe("TileTextureCompositor.compositePick", () => {
     },
   );
 
-  it("leaves the display composite after it filtering its layers", () => {
+  it("keeps filtering the layers in the display composite after a pick", () => {
     // Two rows of the bake alternate, so a filtered fetch between them gives
     // a value neither has.
     const ids = Array.from({ length: SIZE * SIZE }, (_, i) =>
