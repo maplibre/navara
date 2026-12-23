@@ -15,7 +15,7 @@ sidebar:
 
 **Type:** `string`
 
-**Description:** 読み込むGLTF/GLBファイルのURLを指定します。必須パラメータです。
+**Description:** 読み込むGLTF/GLBファイルのURLを指定します。必須パラメータです。更新すると、新しいモデルを読み込むまで今のモデルを表示し、ほかの設定は新しいモデルにも適用します。新しいモデルのアニメーションが自動で再生されるのは、`animationAutoPlay` を指定したときだけです。
 
 **Example:**
 
@@ -399,7 +399,7 @@ modelDesc.ref.on("error", (error) => {
 
 ### animationReady
 
-**Description:** アニメーションの初期化が完了したときに発火します。
+**Description:** アニメーションの初期化が完了したときに発火します。アニメーションを持つモデルを読み込むたびに発火します。
 
 **Example:**
 
